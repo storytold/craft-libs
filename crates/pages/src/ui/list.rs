@@ -23,9 +23,7 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use craft_behavior::{
-    Buttons, ColumnKey, ColumnWidth, EditEvent, IconId, Mixed, PointerButton, Selection, SelectionChange, SelectionModel as _, keyed,
-};
+use craft_behavior::{Buttons, ColumnKey, ColumnWidth, EditEvent, IconId, Mixed, PointerButton, Selection, SelectionChange, keyed};
 use craft_theme::Srgba;
 use craft_ui::contract::{
     Bind, CollectionEvent, ColumnSpec, ContextMenuRequest, LeadSource, ListDrag, NoValue, Outcome, Props as _, ReorderMove, ReorderRule, SelectMode,
@@ -467,9 +465,9 @@ impl<'a> PageList<'a> {
                         CollectionEvent::Activate(row) => events.push(PageListEvent::Activate(row)),
                         CollectionEvent::Rename(EditEvent::Begin { before: Mixed::Same(rename), .. }) => {
                             if restored.last() == Some(&rename.key) {
-                                let change = SelectionChange::Set(restored.clone());
-                                picked.apply(change.clone());
-                                events.push(PageListEvent::Selection(change));
+                                // The clicked row stays the one a Shift-click ranges from.
+                                *picked = Selection::new(restored.clone(), Some(rename.key), Some(rename.key));
+                                events.push(PageListEvent::Selection(SelectionChange::Set(restored.clone())));
                             }
                             session.begin_rename(renamed_with(rename.key, several.as_deref(), &restored), rows);
                         }

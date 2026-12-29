@@ -262,6 +262,7 @@ fn a_double_click_on_a_name_renames_the_rows_picked_before_it() {
         assert_eq!(host.rows(), [1], "go_picks {go_picks}: the first click picks its row alone");
         host.click("Spread");
         assert_eq!(host.rows(), [0, 1, 2], "go_picks {go_picks}: the second click picks the three again");
+        assert_eq!(host.picked.borrow().anchor, Some(1), "go_picks {go_picks}: a Shift-click ranges from the clicked row");
         host.type_name("abc");
         host.fixture.key(Key::Enter, Modifiers::NONE);
         host.fixture.idle(2);
@@ -292,6 +293,24 @@ fn a_double_click_beside_the_name_activates_the_row() {
     host.fixture.idle(2);
     let renames = host.renames();
     assert!(matches!(&renames[..], [(1, rows, _)] if *rows == [1]), "F2 after it names that row alone: {renames:?}");
+}
+
+/// A double-click with Cmd/Ctrl held takes the row out of the pick and puts it back, and the name goes to the rows
+/// picked then.
+#[trial]
+fn a_double_click_with_cmd_renames_the_rows_it_leaves_picked() {
+    let mut host = Host::new(false);
+    host.pick_three();
+    host.fixture.hold(Modifiers::COMMAND);
+    host.click("Spread");
+    assert_eq!(host.rows(), [0, 2], "CONTROL: the first click takes the row out");
+    host.click("Spread");
+    host.fixture.hold(Modifiers::NONE);
+    assert_eq!(host.rows(), [0, 1, 2]);
+    host.type_name("abc");
+    host.fixture.key(Key::Enter, Modifiers::NONE);
+    host.fixture.idle(2);
+    assert_eq!(host.renames(), [(1, vec![0, 1, 2], "abc".to_owned())]);
 }
 
 /// Alt does not change what a click picks, so a double-click with Alt held renames the picked rows too. Of those, a row
