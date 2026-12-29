@@ -767,6 +767,23 @@ fn advance_frame_keeps_time_across_slow_frames_pauses_and_bad_rates() {
     }
 }
 
+/// Automation sets the animation's frame by a whole number, also one written with a zero fraction.
+#[trial]
+fn the_frame_field_takes_a_whole_number() {
+    let (host, fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).animation(Animation::new(4, 10.0)));
+    let set = |value: serde_json::Value| {
+        host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "frame", value).is_ok()
+    };
+    assert!(set(serde_json::json!(2.0)));
+    assert_eq!(frame_of(&host), 2);
+    for refused in [serde_json::json!(1.5), serde_json::json!(-1), serde_json::json!("1")] {
+        assert!(!set(refused.clone()), "{refused} is no frame");
+    }
+    assert_eq!(frame_of(&host), 2, "a refused frame changes nothing");
+    assert!(set(serde_json::json!(u64::MAX)));
+    assert_eq!(frame_of(&host), 3, "a frame past the last one is the last");
+}
+
 /// The textures a pass paints, other than the font atlas.
 fn painted_textures(fixture: &mut Fixture) -> Vec<egui::TextureId> {
     fn collect(shape: &egui::Shape, into: &mut Vec<egui::TextureId>) {
