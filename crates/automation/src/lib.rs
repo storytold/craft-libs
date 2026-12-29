@@ -1,4 +1,4 @@
-#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::unreachable)]
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 //! Drive a running Craft app from tests, agents and the CLI, and record and play actions.
 //!
@@ -61,7 +61,7 @@ pub mod server;
 
 #[cfg(feature = "ui")]
 pub use control::{ControlChannel, ControlRequest, ControlResponse, Dispatch, Reply};
-pub use protocol::REPLY_DEADLINE;
+pub use protocol::{PICKUP_DEADLINE, REPLY_DEADLINE};
 #[cfg(feature = "ui")]
 pub use screenshot::Captures;
 #[cfg(not(target_arch = "wasm32"))]

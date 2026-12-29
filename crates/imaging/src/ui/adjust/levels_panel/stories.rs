@@ -52,6 +52,17 @@ fn levels_panel_after_auto(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     rgb_panel(ui, data, levels, None)
 }
 
+#[story(LevelsPanel<'static>, covers = [], drive = Drive::Never, group = "Channels", title = "With the Auto options button")]
+fn levels_panel_auto_options(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let (levels, levels_at) = data.value_at("levels", vec![Levels::identity(0.0..=255.0); 4]);
+    let histograms = [counts(0.0), counts(0.0), counts(12.0), counts(-12.0)];
+    LevelsPanel::new("Levels", levels_at.bind(levels), ToneChannels::of(ToneSpace::Rgb, false))
+        .histograms(&histograms)
+        .auto_options(true)
+        .show(ui)
+        .into()
+}
+
 #[story(LevelsPanel<'static>, covers = [], drive = Drive::Never, group = "Channels", title = "Black point picker armed")]
 fn levels_panel_picker(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     rgb_panel(ui, data, vec![Levels::identity(0.0..=255.0); 4], Some(TonePicker::Black))

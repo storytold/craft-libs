@@ -39,7 +39,8 @@
 //!   dictionary (not bundled), dictionary-driven suggestions and generic checks with Gujarati
 //!   messages. Hyphenation uses the existing English fallback.
 //! - **Hindi** ([`ProofLang::Hi`], module [`hi`]): the installed Hunspell `hi_IN` dictionary
-//!   (not bundled, matching nukta letters however either side spells them), dictionary-driven
+//!   (not bundled, matching nukta letters however either side spells them, and a loanword with
+//!   or without the nukta on `क ख ग ज फ`), dictionary-driven
 //!   suggestions and the generic checks Gujarati shares, with Hindi messages. Hyphenation breaks
 //!   between aksharas ([`indic`]).
 //! - **Spanish** ([`ProofLang::Es`], [`ProofLang::EsMx`], [`ProofLang::Es419`], [`ProofLang::EsUy`],
@@ -112,6 +113,7 @@ pub mod tr;
 mod user_dict;
 pub mod vi;
 mod vowel_letters;
+mod work;
 
 use std::collections::HashSet;
 use std::ops::Range;

@@ -1,6 +1,7 @@
 //! `PropertiesDialog` and `HostedPropertiesDialog`: Reset Panel next to the form's own Reset, and the shown tab and the
 //! values as the fields automation reads and sets.
 
+use craft_host::target::Os;
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, CanvasGesture, Outcome as _, Show as _, clicked};
 use craft_ui::dialog::{DialogHost, DialogId};
@@ -82,7 +83,10 @@ fn reset_panel_puts_the_shown_tabs_keys_back_to_their_defaults() {
 
 #[trial]
 fn properties_form_shows_shared_rows_and_reports_extra_button_actions() {
-    for shared_rows in [SharedRows::Above, SharedRows::Below] {
+    // The footer's button order is the platform's.
+    for (os, shared_rows) in
+        [Os::Linux, Os::Mac, Os::Windows].into_iter().flat_map(|os| [SharedRows::Above, SharedRows::Below].map(|shared_rows| (os, shared_rows)))
+    {
         let fields = Rc::new(RefCell::new(DialogFields::new()));
         let action = Rc::new(RefCell::new(None));
         let invalid = Arc::new(AtomicBool::new(true));
@@ -120,6 +124,7 @@ fn properties_form_shows_shared_rows_and_reports_extra_button_actions() {
                 confirmed.set(true);
             }
         });
+        fixture.os(os);
         fixture.room(Vec2::new(900.0, 700.0));
         fixture.settle();
         assert_eq!(fields.borrow().number("shared-size"), Some(6.0));
@@ -298,6 +303,59 @@ fn the_shown_tab_and_the_values_are_json_fields() {
     let preview = fixture.by_label("Preview").expect("the dialog has the Preview check box");
     fixture.click(&preview).idle(4);
     assert_eq!(listed(&host, id).get("preview"), Some(&json!(true)), "the check box writes the field the host lists");
+}
+
+/// A batch whose last field is refused leaves a key without a value absent, a mixed key mixed, and a disabled row, the
+/// shown tab and the Preview check box as they were; the same batch without the refused field applies.
+#[trial]
+fn a_refused_batch_leaves_the_hosted_dialog_as_it_was() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(900.0, 700.0));
+    let ctx = fixture.ctx().clone();
+    let mut fields = DialogFields::new();
+    fields.set("note", "kept");
+    fields.set_mixed("title");
+    let dialog = HostedPropertiesDialog::new("properties", fields, |values| {
+        let mut tabs = tabs();
+        tabs[0].rows.push(PropertyRow::field(Param::new("note", "Note", ParamKind::text("")).enabled_when("locked", true)));
+        PropertiesDialog::new("properties", "Properties", tabs, values)
+    });
+    let id = host.borrow_mut().open(dialog.previews());
+    fixture.idle(10);
+    let marks = || {
+        let host = host.borrow();
+        let fields = host.get_by_id::<HostedPropertiesDialog>(id).expect("the dialog is open").fields();
+        (fields.contains("extra"), fields.is_mixed("title"))
+    };
+
+    let before = listed(&host, id);
+    assert_eq!(marks(), (false, true), "extra opens without a value and title opens mixed");
+    // `note` takes a value only while `locked` is checked, so it can't be set back once `locked` is off again.
+    let mut batch: Vec<(String, Value)> = [
+        ("extra", json!(5.0)),
+        ("title", json!("typed")),
+        ("locked", json!(true)),
+        ("note", json!("written")),
+        ("tab", json!("paragraph")),
+        ("preview", json!(false)),
+        ("noSuchField", json!(1)),
+    ]
+    .into_iter()
+    .map(|(field, value)| (field.to_owned(), value))
+    .collect();
+    assert!(host.borrow_mut().set_json_fields(&ctx, id, &batch).is_err(), "the unknown field refuses the batch");
+    assert_eq!(listed(&host, id), before, "the refused batch changes no listed field");
+    assert_eq!(marks(), (false, true), "extra has no value and title is mixed again");
+
+    batch.pop();
+    assert_eq!(host.borrow_mut().set_json_fields(&ctx, id, &batch), Ok(()), "every other field is taken");
+    let after = listed(&host, id);
+    for (field, value) in &batch {
+        assert_eq!(after.get(field), Some(value), "{field} takes the batch's value: {after}");
+    }
+    assert_eq!(marks(), (true, false), "extra has a value and title is no longer mixed");
 }
 
 #[trial]

@@ -2,6 +2,7 @@
 
 use super::BodyHooks;
 use super::reorder::REORDER_SCOPE;
+use super::scroll::scroll_of;
 use super::view::ContainerPass;
 use crate::contract::{ContainerProps, DragBand, Mount, QuietHeader, Scroll};
 use crate::runtime::commands::{self, CommandSet as _, WindowCommand};
@@ -54,15 +55,28 @@ impl BodyHooks<'_> {
         let id = core.id;
         // A layer's content starts from its opener's scope with the layer-local fields fresh, in a measure under the
         // opener's env as in the run under the layer's.
-        if matches!(props.mount, Mount::Layer(_) | Mount::Viewport { .. } | Mount::FullWindow) {
+        let layer = matches!(props.mount, Mount::Layer(_) | Mount::Viewport { .. } | Mount::FullWindow);
+        if layer {
             scoped.start_layer();
-            let floor = self.layer_floor(props, &scoped.tokens);
+            let floor = self.layer_floor((&core.ctx, id), props, &scoped.tokens);
             scoped.inherited_mut().values.set(crate::contract::overlay::LayerFloor(floor));
+        }
+        // A labeled row's toggle belongs with those of the rows beside it. A container with a header is a group of its own.
+        if props.toggle_sweep {
+            scoped.sweep_group = Some(id);
+        } else if props.header.is_some() {
+            scoped.sweep_group = None;
+        } else if props.label.is_some() && !layer {
+            scoped.sweep_group = core.pointer_group.or(scoped.sweep_group);
         }
         // The container's own `enabled(false)` greys everything inside it, as a scope would.
         scoped.enabled &= core.resolved.enabled;
         if let Some(collection) = props.fallback_collection {
             scoped.fallback_collection = Some(collection);
+        }
+        // A layer opens with the focus on a button outside its body.
+        if layer && scroll_of(props).is_some() {
+            scoped.page_keys = Some(id);
         }
         if let Some(window) = window {
             scoped.inherited_mut().commands = scoped.commands.pushed(WindowCommand::SCOPE, window);
@@ -83,7 +97,13 @@ impl BodyHooks<'_> {
         };
         // A unit of a row given its width, counted in no room (`mount_room`).
         let counted = crate::layout::counts_in_no_room(scoped, props.fit_rank.is_some());
+        // The row whose counting sweep runs the container as a unit: a ranked row in its body hands that row its units.
+        let unit_of = match scoped.shrink {
+            Some(crate::layout::Shrink::Count(row)) => Some(row),
+            _ => None,
+        };
         scoped.start_room();
+        scoped.shrink_unit_of = unit_of;
         // The view the row scrolls in along x is no room of the unit either: the rows in it keep their whole widths.
         if let Some(view) = scoped.lazy.as_mut().filter(|_| counted) {
             view.no_room_x = true;

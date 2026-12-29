@@ -20,6 +20,8 @@ use crate::{Discovery, InstanceRecord, RuntimeDir};
 
 const RECORD_WAIT: Duration = Duration::from_secs(15);
 const RECORD_POLL: Duration = Duration::from_millis(50);
+/// Largest `installed.json` that is read.
+const MAX_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Progress reported by [`launch_at`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -235,8 +237,9 @@ fn linux_data_dir(env: &BTreeMap<String, String>, home: Option<&Path>) -> Option
 }
 
 /// Only `path` is required. An unknown `kind` is ignored. A path that is not a file is skipped.
+/// So is a manifest that is not a file or is larger than [`MAX_MANIFEST_BYTES`].
 fn from_manifest(app: &str, path: &Path) -> Option<PathBuf> {
-    let bytes = std::fs::read(path).ok()?;
+    let bytes = crate::fsopen::read_regular(path, MAX_MANIFEST_BYTES).ok()?;
     let value: Value = serde_json::from_slice(&bytes).ok()?;
     let text = value.get("apps")?.get(app)?.get("path")?.as_str()?;
     let bin = PathBuf::from(text);
@@ -581,6 +584,39 @@ mod tests {
         assert_eq!(got, bin);
     }
 
+    #[test]
+    fn installed_json_is_read_up_to_the_size_limit() {
+        let root = Tmp::new("man-size");
+        let bin = root.path().join("from-manifest");
+        touch(&bin);
+        let manifest = root.path().join("installed.json");
+        write_manifest(&manifest, "effectcraft", &bin);
+        // Spaces after the JSON value leave the manifest valid.
+        let mut bytes = std::fs::read(&manifest).unwrap();
+        bytes.resize(usize::try_from(super::MAX_MANIFEST_BYTES).unwrap(), b' ');
+        std::fs::write(&manifest, &bytes).unwrap();
+        assert_eq!(super::from_manifest("effectcraft", &manifest), Some(bin));
+        bytes.push(b' ');
+        std::fs::write(&manifest, &bytes).unwrap();
+        assert_eq!(super::from_manifest("effectcraft", &manifest), None);
+    }
+
+    // The pipe offers a manifest that names a program. A search that read it would return that program.
+    #[cfg(unix)]
+    #[test]
+    fn a_named_pipe_in_place_of_installed_json_is_skipped() {
+        let root = Tmp::new("man-pipe");
+        let bin = root.path().join("from-manifest");
+        touch(&bin);
+        let manifest = root.path().join("installed.json");
+        write_manifest(&manifest, "effectcraft", &bin);
+        assert_eq!(super::from_manifest("effectcraft", &manifest), Some(bin));
+        let offered = std::fs::read(&manifest).unwrap();
+        std::fs::remove_file(&manifest).unwrap();
+        let found = crate::fsopen::with_offered_pipe(&manifest, &offered, || super::from_manifest("effectcraft", &manifest));
+        assert_eq!(found, None);
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn relative_xdg_data_home_uses_home() {
@@ -684,13 +720,15 @@ mod tests {
         let app = "effectcraft";
         let pid = std::process::id();
         std::fs::write(runtime.path().join("child.pid"), pid.to_string()).unwrap();
+        // The parent scans meanwhile, and deletes a socket whose lock nobody holds.
+        let claim = Discovery::claim(&runtime, app, pid).unwrap();
         let sock = runtime.socket_file(app, pid);
         let _ = std::fs::remove_file(&sock);
         let listener = UnixListener::bind(&sock).unwrap();
         crate::discovery::enforce_mode(&sock, 0o600).unwrap();
         let endpoint = runtime.unix_endpoint(app, pid).unwrap();
         let record = InstanceRecord::new(app, "0.8.3", pid, endpoint).unwrap();
-        let published = Discovery::publish(&runtime, record.clone()).unwrap();
+        let published = claim.publish(record.clone()).unwrap();
         std::fs::write(runtime.path().join("ready"), pid.to_string()).unwrap();
         let (stream, _) = listener.accept().unwrap();
         stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();

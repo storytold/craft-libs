@@ -301,6 +301,11 @@ impl Component for OutlineBand<'_> {
         }
     }
 
+    /// A group's button collapses and expands it; a level button sets its level.
+    fn flips_on_activation(&self, _: &Cx<'_, Self>, part: Option<PartRef>) -> bool {
+        part.is_some_and(|part| part.key == TOGGLE)
+    }
+
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         for button in &self.laid.buttons {
             if cx.part_activated(button.part()).is_some() {
