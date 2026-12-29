@@ -698,7 +698,14 @@ fn a_picture_keeps_its_brightness_contrast_and_transparency() {
         }
     }
     let unadjusted = crate::text::tests::content_of(&crate::text::tests::export_model(&plain).unwrap());
-    assert!(!unadjusted.contains("draw:luminance") && c.len() > unadjusted.len(), "{unadjusted}");
+    assert!(!unadjusted.contains("draw:luminance"), "{unadjusted}");
+    // Without them the two pictures' styles are the same, so one style is written for both:
+    // the second style is the first under its own name, and leaving it out gives the same file.
+    let stripped = c.replacen(FX, "", 1);
+    let mut styles_written = stripped.split_inclusive("</style:style>");
+    let (first, second) = (styles_written.next().unwrap(), styles_written.next().unwrap());
+    assert!(second.starts_with(r#"<style:style style:name="fr2""#) && first.ends_with(&second.replace(r#""fr2""#, r#""fr1""#)), "{stripped}");
+    assert_eq!(stripped.replacen(second, "", 1).replace(r#"draw:style-name="fr2""#, r#"draw:style-name="fr1""#), unadjusted);
     // A paragraph nobody edited is written as it was read, adjustments and all.
     let kept = crate::text::tests::content_of(&export(&doc).unwrap());
     assert!(kept.contains(&frame("fr1")) && kept.contains(&styles), "{kept}");
