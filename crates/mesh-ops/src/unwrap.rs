@@ -32,7 +32,7 @@ pub struct UnwrapLimits {
 
 impl UnwrapLimits {
     /// Allows at most `u32::MAX` vertices and [`MAX_NUMBERED_TRIANGLES`] triangles in the mesh.
-    /// Submesh triangle listings are uncapped.
+    /// The submeshes may list up to `usize::MAX` triangles in all.
     pub const UNLIMITED: UnwrapLimits = UnwrapLimits { max_vertices: usize::MAX, max_triangles: usize::MAX };
 
     /// The most vertices these limits allow. Welded ids and new indices are `u32`.

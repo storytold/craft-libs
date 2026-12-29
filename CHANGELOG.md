@@ -10,7 +10,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the most triangles. `UnwrapLimits::UNLIMITED` allows at most `u32::MAX` vertices and `MAX_NUMBERED_TRIANGLES`
   triangles in the mesh. `auto_unwrap` keeps its limits of 20 million vertices and 4 million triangles.
 - `unwrap::auto_unwrap` returns `GeomError::OutOfMemory` and leaves the mesh unchanged when the memory for the layout
-  cannot be reserved. Before, the process ended. Allocating the new tangents still ends it.
+  cannot be reserved. It already returned this error when it could not reserve memory for welding or additional UV
+  layouts. Before this change, the process ended if it could not allocate the rest of the layout's memory.
+  Allocating the new tangents still ends the process if it fails.
 
 ### craft-ui: value controls end steps, drags and wheel gestures where they should
 
