@@ -6,14 +6,15 @@ use craft_behavior::{CanvasTransform, keyed};
 use craft_i18n::Direction;
 use craft_ui::buttons::Button;
 use craft_ui::contract::overlay::{Anchor, Place};
-use craft_ui::contract::{Bind, LeastWidth, Pad, PaintUi, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
+use craft_ui::contract::{Bind, LeastWidth, MemoProps, MemoView, Pad, PaintUi, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
 use craft_ui::graph::{Node, NodeGraph, NodeId, NodeKind};
 use craft_ui::layout_components::Stack;
 use craft_ui::popover::Popover;
 use craft_ui::runtime::env::Env;
 use craft_ui::style::SurfaceKind;
+use craft_ui::testing::layout::in_region;
 use craft_ui::testing::snapshot::layer_rects;
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, MemoRun, in_audit_run, last_pass_memo_runs, trial};
 use egui::{Rect, Ui, Vec2, pos2, vec2};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -147,6 +148,86 @@ fn a_filling_popover_follows_its_panel_and_stays_in_the_window() {
             assert!(rect.left() >= -SNAP && rect.right() <= 900.0 + SNAP, "{rect:?} stays in the window: {cut:?}");
             assert!(rect.left() >= cut.panel.left() && rect.right() <= cut.panel.right(), "{rect:?} stays in the panel: {cut:?}");
         }
+    }
+}
+
+/// The filters of a panel as a memoized view, `beside` as in `Scene`. It returns the popover's rect.
+#[derive(MemoProps)]
+struct Filters {
+    beside: bool,
+}
+
+fn filters(props: &mut Filters, ui: &mut Ui) -> Rect {
+    let opener = Button::new("Filters").show(ui);
+    let popover = Popover::new("Filters", Bind::given(true)).opened_by(&opener);
+    let popover = if props.beside {
+        popover.overlay(|overlay| overlay.place(Place::anchored(Anchor::Panel, Side::End, Align::Start)).opener_anchor(Anchor::Panel))
+    } else {
+        popover.fill_panel()
+    };
+    let output = popover.show(ui, |ui, _| {
+        Button::new(SHORT).show(ui);
+    });
+    output.output.response.rect
+}
+
+thread_local! {
+    static PLAIN_RUNS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// A view in the same panel that opens nothing. It counts its runs.
+#[derive(MemoProps)]
+struct Plain;
+
+fn plain(_: &mut Plain, ui: &mut Ui) {
+    if !in_audit_run(ui.ctx()) {
+        PLAIN_RUNS.set(PLAIN_RUNS.get() + 1);
+    }
+    Button::new("Plain").show(ui);
+}
+
+/// The panel gets wider while the view that opened the popover keeps its room: the view runs again, so the popover
+/// follows the panel. A view in the panel that opens no such layer replays.
+#[trial]
+fn a_popover_opened_in_a_memoized_view_follows_its_panel() {
+    for beside in [false, true] {
+        let scene = Rc::new(Cell::new(FILTERS));
+        let empty = Shown { panel: Rect::NOTHING, opener: Rect::NOTHING, popover: Rect::NOTHING, line: Rect::NOTHING, pad: 0.0 };
+        let seen = Rc::new(Cell::new(empty));
+        let (given, out) = (Rc::clone(&scene), Rc::clone(&seen));
+        let mut fixture = Fixture::new(move |ui| {
+            let (left, width) = given.get().at;
+            let panel = Rect::from_min_size(pos2(left, 20.0), vec2(width, 300.0));
+            let pad = Env::of(ui).tokens.space.pad.regular;
+            let mut popover = None;
+            Stack::new().fill().surface(SurfaceKind::Panel).pad(Pad::Regular).show_at(ui, panel, |ui, _| {
+                for at in 0..2 {
+                    let room = Rect::from_min_size(pos2(120.0, 40.0 + 50.0 * at as f32), vec2(140.0, 40.0));
+                    in_region(ui, room, |ui| {
+                        ui.set_clip_rect(room);
+                        if at == 0 {
+                            popover = MemoView::new("filters", Filters { beside }, filters).show(ui);
+                        } else {
+                            MemoView::new("plain", Plain, plain).show(ui);
+                        }
+                    });
+                }
+            });
+            if let Some(popover) = popover.filter(|_| !ui.is_sizing_pass()) {
+                out.set(Shown { panel, popover, pad, ..empty });
+            }
+        });
+        let placed = |shown: &Shown| if beside { (shown.popover.left() - shown.panel.right()).abs() <= 20.0 } else { fills(shown) };
+        fixture.room(Vec2::new(900.0, 600.0)).settle();
+        fixture.idle(30);
+        assert!(placed(&seen.get()), "beside {beside}: {:?}", seen.get());
+        let runs = last_pass_memo_runs(fixture.ctx()).into_iter().filter(|(of, ..)| of.ends_with("Filters")).map(|(.., run)| run);
+        assert_eq!(runs.collect::<Vec<_>>(), [MemoRun::Replayed], "beside {beside}: a panel that stays runs nothing");
+        let plain_runs = PLAIN_RUNS.get();
+        scene.set(Scene { at: (100.0, 480.0), ..FILTERS });
+        fixture.settle();
+        assert_eq!(PLAIN_RUNS.get(), plain_runs, "beside {beside}: the view that opens nothing replays");
+        assert!(placed(&seen.get()), "beside {beside}, wider: {:?}", seen.get());
     }
 }
 

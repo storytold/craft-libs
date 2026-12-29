@@ -44,6 +44,8 @@ use craft_theme::Opacity;
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
 use node::port_center;
 use std::cell::Cell;
+use std::collections::HashSet;
+use std::hash::Hash;
 
 const WIRE: PartKey = PartKey::new("wire");
 const WIRE_KEYS: KeyRole = KeyRole::new().moves(true).space(true).multi_select(true);
@@ -214,6 +216,33 @@ fn runs([from, out, into, to]: [Pos2; 4]) -> Vec<Pos2> {
     }
 }
 
+/// Small selections and short runs of lookups are cheaper to scan than to index.
+const INDEX_AFTER: usize = 128;
+
+/// Keep existing selection order, then the first occurrence of each newly swept key in drawing order.
+/// SpatialLayout returns each row just once, so a plain drag with unique keys can take the rows directly.
+fn add_hits<K: Copy + Eq + Hash>(items: &mut Vec<K>, hits: impl Iterator<Item = K>, unique: bool) {
+    if items.is_empty() && unique {
+        items.extend(hits);
+    } else if hits.size_hint().1.is_none_or(|n| n > INDEX_AFTER) {
+        let mut seen: HashSet<_> = items.iter().copied().collect();
+        items.extend(hits.filter(|id| seen.insert(*id)));
+    } else {
+        for id in hits {
+            if !items.contains(&id) {
+                items.push(id);
+            }
+        }
+    }
+}
+
+/// Index large selections once per pass over the visible wires. A selection can change between parts and paint.
+fn membership<K: Copy + Eq + Hash>(selection: Option<&Selection<K>>, checks: usize) -> impl Fn(&K) -> bool + '_ {
+    let items = selection.map_or(&[][..], |held| held.items.as_slice());
+    let index = (items.len() > INDEX_AFTER && checks > INDEX_AFTER).then(|| items.iter().copied().collect::<HashSet<_>>());
+    move |key| index.as_ref().map_or_else(|| items.contains(key), |set| set.contains(key))
+}
+
 /// Writes `edit` of the value `bind` holds as one set event, when it changes the value. A given binding is not
 /// written (`BindMut::write`).
 fn edit_selection<T: Value + Clone + Default + PartialEq, C: Component>(mut bind: BindMut<'_, T>, cx: &mut Cx<'_, C>, edit: impl FnOnce(&mut T)) {
@@ -322,6 +351,14 @@ pub struct NodeGraph<'a, E: 'static = ()> {
     #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
     #[prop]
     frame_timings: Option<&'a Cell<timings::FrameWork>>,
+    /// For a graph with `zoom` set whose cards only draw, share the collection's run across visible nodes.
+    /// A card with a rich tooltip keeps its own run. Leave batching off for cards with inline controls.
+    /// Nodes have fixed rects, so auto-height detail bodies are unavailable in either mode.
+    /// Switching modes or adding or removing a rich tooltip on a batched card changes its accessibility ID.
+    /// Keep both stable while assistive technology is active, or reacquire the target after a change.
+    /// Node selection, port presses, drag and drop, plain tooltips and accessibility remain active.
+    #[prop]
+    batch_nodes: bool,
     declared_wires: Vec<usize>,
     /// The selection, owned by the app.
     #[prop]
@@ -464,6 +501,7 @@ impl<'a, E: 'static> NodeGraph<'a, E> {
             row_layout: None,
             #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
             frame_timings: None,
+            batch_nodes: false,
             declared_wires: Vec::new(),
             selection: None,
             wire_selection: None,
@@ -560,35 +598,24 @@ impl<'a, E: 'static> NodeGraph<'a, E> {
         }
         let swept = Rect::from_two_pos(from, to).translate(-origin.to_vec2());
         let keep = own.mods.shift || own.mods.cmd;
-        let mut nodes: Vec<NodeId> =
-            if keep { self.selection.as_ref().and_then(Bind::value).map(|held| held.items.clone()).unwrap_or_default() } else { Vec::new() };
+        let held = self.selection.as_ref().and_then(Bind::value).map_or(&[][..], |held| held.items.as_slice());
+        let mut nodes = if keep { held.to_vec() } else { Vec::new() };
         let mut hits = Vec::new();
         self.geometry.get().nodes.intersecting(swept, &mut hits);
-        for at in hits {
-            let id = NodeId::new(at as u32);
-            if !nodes.contains(&id) {
-                nodes.push(id);
-            }
-        }
-        let held = self.selection.as_ref().and_then(Bind::value).map(|held| held.items.clone()).unwrap_or_default();
+        add_hits(&mut nodes, hits.into_iter().map(|at| NodeId::new(at as u32)), true);
         let changed = (held != nodes).then(|| nodes.clone());
         if let Some(bind) = self.selection.as_mut() {
-            let picked = nodes.clone();
-            edit_selection(bind.reborrow(), cx, |all: &mut Selection<NodeId>| *all = Selection::new(picked, None, None));
+            edit_selection(bind.reborrow(), cx, |all: &mut Selection<NodeId>| *all = Selection::new(nodes, None, None));
         }
         self.marquee = Some((Rect::from_two_pos(start.origin, pos), changed, own.mods));
-        let crossed: Vec<u64> = {
-            let cache = self.geometry.get();
-            cache.wires_in(swept).into_iter().filter(|&i| cache.points(i).is_some_and(|p| crosses(p, swept))).map(|i| self.wires[i].id).collect()
-        };
         // A kept wire selection reads what its memory holds, as `press_wire` reads it.
-        let before = read_held(self.wire_selection.as_mut(), cx).unwrap_or_default();
         let Some(bind) = self.wire_selection.as_mut() else { return };
+        let before = read_held(Some(bind), cx).unwrap_or_default();
         let mut wires = if keep { before.clone() } else { Selection::default() };
-        for id in crossed {
-            if !wires.contains(&id) {
-                wires.items.push(id);
-            }
+        {
+            let cache = self.geometry.get();
+            let crossed = cache.wires_in(swept).into_iter().filter(|&i| cache.points(i).is_some_and(|p| crosses(p, swept))).map(|i| self.wires[i].id);
+            add_hits(&mut wires.items, crossed, cache.by_id.len() == self.wires.len());
         }
         if before != wires {
             edit_selection(bind.reborrow(), cx, |all: &mut Selection<u64>| *all = wires);
@@ -641,8 +668,10 @@ impl<'a, E: 'static> NodeGraph<'a, E> {
         let enter = cx.take_part_key_activation(part).map(|activation| activation.mods);
         let mut space = None;
         if cx.active_part() == Some(part) {
+            let ctx = cx.core.ctx.clone();
             let select = cx.intents().take(Intent::Space);
-            let toggle = cx.intents().take(Intent::TogglePick);
+            // A held chord toggles the wire at its press.
+            let toggle = cx.intents().take_press(&ctx, &Intent::TogglePick);
             space = if toggle { Some(Mods::CMD) } else { select.then_some(Mods::NONE) };
         }
         if !cx.resolved.enabled {
@@ -659,6 +688,11 @@ impl<E: 'static> Component for NodeGraph<'_, E> {
 
     fn keys(&self) -> KeyUse {
         if self.keeps_tab { Self::KEYS.with_keep(KeepKeys::Tab) } else { Self::KEYS }
+    }
+
+    /// Ctrl or Cmd with Enter toggles the focused wire in the selection.
+    fn flips_on_activation(&self, _: &Cx<'_, Self>, part: Option<PartRef>) -> bool {
+        part.is_some_and(|part| part.key == WIRE)
     }
 
     fn style(cx: &StyleCx<'_>, _: NodeGraphStyleKey<E>) -> NodeGraphStyle {
@@ -727,10 +761,11 @@ impl<E: 'static> Component for NodeGraph<'_, E> {
         {
             self.declared_wires.push(i);
         }
+        let picked = membership(selected, self.declared_wires.len());
         for &i in &self.declared_wires {
             let wire = &self.wires[i];
             let Some(local) = cache.points(i) else { continue };
-            let flags = if selected.is_some_and(|wires| wires.contains(&wire.id)) { Flags::SELECTED } else { Flags::empty() };
+            let flags = if picked(&wire.id) { Flags::SELECTED } else { Flags::empty() };
             let part = cx
                 .in_body(WIRE.at(wire.id), HitShape::shared_path(local.clone(), origin.to_vec2()))
                 .sense(sense)
@@ -863,6 +898,10 @@ impl<E: 'static> Collection for NodeGraph<'_, E> {
     type Item<'r> = Node<'r, E>;
     type ItemEvent = NodeEvent<E>;
 
+    fn batch_transformed_items(&self) -> bool {
+        self.batch_nodes
+    }
+
     fn items(&self) -> &CollectionProps {
         &self.items
     }
@@ -899,8 +938,8 @@ impl<E: 'static> Collection for NodeGraph<'_, E> {
         #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
         let _wire_paint = timings::span(self.frame_timings, |work| &mut work.wire_paint);
         let detached = cx.dragging::<WireDrag>().and_then(|(drag, _)| drag.detached);
-        let selected = self.held.wires.as_ref();
-        let nodes = self.selection.as_ref().and_then(Bind::value);
+        let selected = membership(self.held.wires.as_ref(), self.declared_wires.len());
+        let nodes = membership(self.selection.as_ref().and_then(Bind::value), self.declared_wires.len());
         let draw = ui.draw();
         let cache = self.geometry.get();
         let origin = cx.rect.min.to_vec2();
@@ -911,13 +950,13 @@ impl<E: 'static> Collection for NodeGraph<'_, E> {
             }
             let Some(local) = cache.points(i) else { continue };
             let points: Vec<Pos2> = local.iter().map(|p| *p + origin).collect();
-            let picked = selected.is_some_and(|wires| wires.contains(&wire.id));
+            let picked = selected(&wire.id);
             let hovered = cx.part(WIRE.at(wire.id)).hovered;
             // `parts` declared the wire's flags before `update` changed the selection, so the look reads it as it is now.
             let mut state = cx.part_state(WIRE.at(wire.id));
             state.flags.set(Flags::SELECTED, picked);
             let focused = state.flags.contains(Flags::FOCUS_VISIBLE);
-            let hot = !picked && !hovered && !focused && nodes.is_some_and(|nodes| nodes.contains(&wire.from.node) || nodes.contains(&wire.to.node));
+            let hot = !picked && !hovered && !focused && (nodes(&wire.from.node) || nodes(&wire.to.node));
             let width = draw.width(if picked || hovered || focused { StrokeWidth::Thick } else { StrokeWidth::Medium });
             let look = wire.look;
             let color = match look.ink {

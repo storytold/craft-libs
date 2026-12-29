@@ -1,6 +1,9 @@
-//! Where the draft records are kept: the app's recovery folder (native), or one item of the settings store, which
-//! the web fills with browser storage.
+//! Where the draft records are kept: the app's recovery folder (native), one item of browser storage per record (the
+//! web), or one item of the settings store.
 
+use super::items::{HeldItem, ItemsBox};
+#[cfg(not(target_arch = "wasm32"))]
+use craft_host::FileError;
 use craft_host::Files;
 #[cfg(not(target_arch = "wasm32"))]
 use craft_platform::autosave::{RecoveryEntry, RecoveryMeta, RecoveryStore};
@@ -17,22 +20,24 @@ use std::sync::{Arc, Mutex, MutexGuard};
 /// A record an earlier run left, and where it was found.
 pub(super) struct Leftover {
     origin: Origin,
-    /// The record's bytes; none when they could not be read.
-    pub(super) bytes: Option<Vec<u8>>,
+    /// The record's bytes, or why they could not be read.
+    pub(super) bytes: Result<Vec<u8>, String>,
 }
 
 enum Origin {
     #[cfg(not(target_arch = "wasm32"))]
     Recovery(RecoveryEntry),
     Settings(Held),
+    Items(HeldItem),
 }
 
 /// The record store behind [`Drafts`](super::Drafts).
 pub(super) enum Backend {
-    // Boxed: both stores are large beside the enum's tag.
+    // Boxed: the stores are large beside the enum's tag.
     #[cfg(not(target_arch = "wasm32"))]
     Recovery(Box<RecoveryStore>),
     Settings(Box<SettingsBox>),
+    Items(Box<ItemsBox>),
     /// The trials' store, which reports each step and can hold a write.
     #[cfg(feature = "testing")]
     Probe(Arc<super::testing::Probe>),
@@ -40,19 +45,19 @@ pub(super) enum Backend {
 
 impl Backend {
     /// Writes the record of document `doc`, the draft of the theme `name`, at `revision`; the settings item keeps it
-    /// under `key`.
+    /// under `key`, and browser storage under a key made from it.
     pub(super) fn write(&self, doc: u64, name: &str, key: &str, revision: u64, bytes: &[u8]) -> Result<(), String> {
+        // Only the recovery folder's listing names a record by its theme.
+        #[cfg(target_arch = "wasm32")]
+        let _ = name;
         match self {
             #[cfg(not(target_arch = "wasm32"))]
             Backend::Recovery(store) => {
                 let meta = RecoveryMeta { name: name.to_owned(), original: None, extension: super::EXTENSION.to_owned(), revision, protected: false };
                 store.write(doc, &meta, bytes).map_err(|error| error.to_string())
             }
-            Backend::Settings(settings) => {
-                // The settings item names a record by its key; `name` is for the recovery folder's listing.
-                let _ = name;
-                settings.write(doc, key, revision, bytes)
-            }
+            Backend::Settings(settings) => settings.write(doc, key, revision, bytes),
+            Backend::Items(items) => items.write(doc, key, bytes),
             #[cfg(feature = "testing")]
             Backend::Probe(probe) => {
                 probe.write(doc, revision);
@@ -68,6 +73,7 @@ impl Backend {
             #[cfg(not(target_arch = "wasm32"))]
             Backend::Recovery(store) => store.discard(doc).map_err(|error| error.to_string()),
             Backend::Settings(settings) => settings.discard(doc),
+            Backend::Items(items) => items.discard(doc),
             #[cfg(feature = "testing")]
             Backend::Probe(probe) => probe.discard(doc),
         }
@@ -101,52 +107,61 @@ impl Backend {
         }
     }
 
-    /// The records earlier runs left, read through `files` where they are files.
-    pub(super) fn leftovers(&self, files: &dyn Files) -> Vec<Leftover> {
-        match self {
+    /// The records earlier runs left, read through `files` where they are files. An error when browser storage cannot be
+    /// listed.
+    pub(super) fn leftovers(&self, files: &dyn Files) -> Result<Vec<Leftover>, String> {
+        #[cfg(target_arch = "wasm32")]
+        let _ = files;
+        Ok(match self {
             #[cfg(not(target_arch = "wasm32"))]
             Backend::Recovery(store) => store
                 .leftovers()
                 .into_iter()
                 .filter(|entry| entry.meta.extension == super::EXTENSION)
-                .map(|entry| Leftover { bytes: files.read(&entry.path).ok(), origin: Origin::Recovery(entry) })
+                .filter_map(|entry| match files.read(&entry.path) {
+                    // Another window of the app removed it since the listing.
+                    Err(FileError::NotFound(_)) => None,
+                    read => Some(Leftover { bytes: read.map_err(|error| error.to_string()), origin: Origin::Recovery(entry) }),
+                })
                 .collect(),
-            Backend::Settings(settings) => {
-                let _ = files;
-                settings.leftovers()
+            Backend::Settings(settings) => settings.leftovers(),
+            Backend::Items(items) => {
+                let records = items.leftovers().map_err(|error| error.to_string())?;
+                let left = |(held, read): (HeldItem, io::Result<Vec<u8>>)| Leftover {
+                    bytes: read.map_err(|error| error.to_string()),
+                    origin: Origin::Items(held),
+                };
+                records.into_iter().map(left).collect()
             }
             #[cfg(feature = "testing")]
             Backend::Probe(_) => Vec::new(),
-        }
+        })
     }
 
     /// Makes document `doc`'s next write replace `left`. False when another window of the app changed or removed `left`
-    /// in the settings item since this one read it: the draft is that window's, and this one does not restore it.
-    pub(super) fn adopt(&self, doc: u64, left: &Leftover) -> bool {
+    /// in the settings item or in browser storage since this one read it: the draft is that window's, and this one does
+    /// not restore it. An error when browser storage cannot be read again to tell.
+    pub(super) fn adopt(&self, doc: u64, left: &Leftover) -> Result<bool, String> {
         match (self, &left.origin) {
             #[cfg(not(target_arch = "wasm32"))]
             (Backend::Recovery(store), Origin::Recovery(entry)) => {
                 store.adopt(doc, entry);
-                true
+                Ok(true)
             }
-            (Backend::Settings(settings), Origin::Settings(left)) => settings.adopt(doc, left),
-            #[cfg(feature = "testing")]
-            (Backend::Probe(_), _) => true,
-            #[cfg(not(target_arch = "wasm32"))]
-            _ => true,
+            (Backend::Settings(settings), Origin::Settings(left)) => Ok(settings.adopt(doc, left)),
+            (Backend::Items(items), Origin::Items(left)) => items.adopt(doc, left).map_err(|error| error.to_string()),
+            _ => Ok(true),
         }
     }
 
-    /// Removes `left`; false when it is still there: the removal failed, or, in the settings item, another window of
-    /// the app wrote a record under its key since this one read it.
+    /// Removes `left`; false when it is still there: the removal failed, or, in the settings item or in browser storage,
+    /// another window of the app wrote a record under its key since this one read it.
     pub(super) fn remove(&self, left: &Leftover) -> bool {
         match (self, &left.origin) {
             #[cfg(not(target_arch = "wasm32"))]
             (Backend::Recovery(store), Origin::Recovery(entry)) => store.remove(entry).is_ok(),
             (Backend::Settings(settings), Origin::Settings(left)) => settings.remove(left),
-            #[cfg(feature = "testing")]
-            (Backend::Probe(_), _) => true,
-            #[cfg(not(target_arch = "wasm32"))]
+            (Backend::Items(items), Origin::Items(left)) => items.remove(left),
             _ => true,
         }
     }
@@ -223,8 +238,7 @@ struct Held {
 /// The files of one change of the item: what the change writes replaces the text it was read from, or nothing. Every
 /// read after the first fails when another window of the app has changed the item since, and the item is read again just
 /// before the backup, the write and the move of a damaged item. The change holds the files' lock, so on disk no window
-/// comes between; browser storage has no lock across tabs, so there the last read and the write run one after the other
-/// in one call, as `craft-theme-store`'s browser storage does.
+/// comes between; files without a lock have the last read and the write one after the other in one call.
 struct Unchanged {
     files: Arc<dyn SettingsFiles>,
     /// The item's text as the change read it, once it has.
@@ -294,7 +308,7 @@ pub(super) struct SettingsBox {
     files: Arc<dyn SettingsFiles>,
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
@@ -403,7 +417,7 @@ impl SettingsBox {
         let records = lock(&self.known).item.records.clone();
         let (own, bare): (Vec<_>, Vec<_>) = records.into_iter().partition(|(key, _)| key.contains(':'));
         let left = |(key, stored): (String, Value)| Leftover {
-            bytes: Some(text_of(&stored).unwrap_or_default().as_bytes().to_vec()),
+            bytes: Ok(text_of(&stored).unwrap_or_default().as_bytes().to_vec()),
             origin: Origin::Settings(Held { key: own_key(&key, &stored), stored }),
         };
         own.into_iter().chain(bare).map(left).collect()
