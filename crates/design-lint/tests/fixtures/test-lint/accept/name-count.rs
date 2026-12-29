@@ -53,6 +53,39 @@ fn one_label_node_is_named() {
     assert_eq!(tree.keys().into_iter().filter(|key| tree.selected_of(*key) == Some(true)).count(), 1);
 }
 
+/// The condition on the role can stand in the block of the condition on the name.
+#[trial]
+fn a_block_asks_for_the_role_too() {
+    let update = fixture.tree().update();
+    let labels = update.nodes.iter().filter(|(_, node)| node.label().is_some_and(|name| { name == "Set" && node.role() == Role::LABEL })).count();
+    assert_eq!(labels, 1);
+    let labels = update.nodes.iter().filter(|(_, node)| node.label().is_some_and(|name| {
+        let label = name == "Set" && node.role() == Role::LABEL;
+        label
+    })).count();
+    assert_eq!(labels, 1);
+    let labels = update.nodes.iter().filter(|(_, node)| node.label().is_some_and(|name| {
+        if node.role() != Role::LABEL {
+            return false;
+        }
+        name == "Set"
+    })).count();
+    assert_eq!(labels, 1);
+}
+
+/// The count in the pattern is another one.
+#[trial]
+fn a_pattern_hides_a_count_in_its_branch() {
+    let count = named(&fixture, "Gamma");
+    if let Some(count) = rows.first() {
+        assert_eq!(*count, 1);
+    }
+    while let Some(count) = queue.pop() {
+        assert_eq!(count, 1);
+    }
+    assert!(count > 0);
+}
+
 /// The names travel with their roles, and another file's `rows_named` counts rows.
 #[trial]
 fn one_button_is_named() {

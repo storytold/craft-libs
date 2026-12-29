@@ -3,7 +3,8 @@
 use std::{collections::HashSet, hash::Hash};
 
 use super::{
-    action::Action,
+    DockSide,
+    action::{Action, DockPlacement},
     edit::{leaves, tree_panels},
     groups::{Target, Unit},
     inner::unit_of,
@@ -120,9 +121,23 @@ impl<P: Clone + Eq + Hash> Layout<P> {
             _ => {}
         }
         let closed = self.closed_by(&action)?;
+        let to_side_edge = match &action {
+            Action::Move { panel, placement, .. }
+            | Action::OpenAt { panel, placement, .. }
+            | Action::MovePanel { panel, to: Target::At { placement, .. } }
+            | Action::MoveGroup { panel, to: Target::At { placement, .. } }
+            | Action::MoveColumn { panel, to: Target::At { placement, .. } } => {
+                matches!(placement, DockPlacement::Edge(DockSide::Start | DockSide::End)) && permissions(panel).side_edge_columns
+            }
+            _ => false,
+        };
         let mut proposed = self.clone();
-        proposed.apply_inner(action, &|p| permissions(p).is_protected())?;
+        proposed.apply_inner(action, &permissions)?;
         proposed.validate()?;
+        if to_side_edge && proposed.same_arrangement(self) {
+            // A column moved to the edge it stands at keeps its width.
+            return Ok(closed);
+        }
         if !proposed.breaks_columns_beyond(self, &permissions) {
             *self = proposed;
             return Ok(closed);
