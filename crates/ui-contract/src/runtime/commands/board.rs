@@ -1148,6 +1148,43 @@ impl KeyScopes {
         // PLAN: assumed `Matcher::hold(layout, keymap, input, active, outer) -> Option<Hit>` (kb.C13f, shortcuts-w3)
         self.matching(typing, |active, outer| Matcher::hold(layout, &self.keymap, input, active, outer))
     }
+
+    /// Whether Alt with one of `command`'s chords runs its variant (`CommandDef::has_alt_variant`).
+    fn has_alt_variant(&self, command: &CommandRef) -> bool {
+        self.keymap.bindable(command).is_some_and(|def| def.has_alt_variant)
+    }
+
+    /// Whether a press of the Alt chord `chord`, `typing` or not, runs the Alt variant of a command bound to the chord
+    /// without Alt, among the commands `reaches` takes, as the matcher finds it when nothing is bound to `chord` itself:
+    /// a command `runs` refuses (a disabled one) is passed over. Without `enabled`, the variant of a disabled command
+    /// counts too, where no enabled command is nearer.
+    fn finds_variant(
+        &self,
+        chord: &Chord,
+        typing: bool,
+        enabled: bool,
+        reaches: &dyn Fn(&CommandRef) -> bool,
+        runs: &dyn Fn(&CommandRef) -> bool,
+    ) -> bool {
+        if typing && !self.keymap.typing_rule().fires(chord, self.keymap.platform()) {
+            return false;
+        }
+        let plain = without_alt(chord);
+        self.matching(typing, |active, outer| {
+            let active = Active { typing: false, ..*active };
+            let finds = |accept: &dyn Fn(&CommandRef) -> bool| match self.keymap.lookup_where(&plain, false, &active, outer, accept) {
+                craft_keymap::Lookup::Run(command) => self.has_alt_variant(&command),
+                _ => false,
+            };
+            finds(&|command| reaches(command) && runs(command))
+                || (!enabled && finds(&|command| reaches(command) && (self.has_alt_variant(command) || runs(command))))
+        })
+    }
+}
+
+/// `chord` with its Alt released.
+fn without_alt(chord: &Chord) -> Chord {
+    Chord::new(craft_keymap::Mods { alt: false, ..chord.mods }, chord.key)
 }
 
 /// A press of `chord` known only by its key, as injected key events carry it: the typed key at its own position.
@@ -1554,8 +1591,10 @@ pub(crate) fn holder(ctx: &Context, chord: &Chord) -> Option<CommandRef> {
 
 /// Whether a press of `chord` in `viewport` can run something: a command the window's keymap binds it to in a scope
 /// around the viewport's recorded focus, matched as the key stage matches a press outside typing, is enabled with
-/// the current external modal flag. A binding in a scope that is not around the focus (a typing scope with no editor
-/// shown) runs nothing. Notes no reader.
+/// the current external modal flag. An Alt chord runs the Alt variant of a command bound to it without Alt too
+/// (`CommandDef::has_alt_variant`); that is matched as typing where a text component has the keys, whose typing rule can
+/// keep the chord. A binding in a scope that is not around the focus (a typing scope with no editor shown) runs nothing.
+/// Notes no reader.
 pub(crate) fn runs_now(ctx: &Context, viewport: ViewportId, chord: &Chord) -> bool {
     binds_where(ctx, viewport, chord, true)
 }
@@ -1579,28 +1618,41 @@ pub(crate) fn binds_now(ctx: &Context, viewport: ViewportId, chord: &Chord) -> b
     binds_where(ctx, viewport, chord, false)
 }
 
+/// Whether a press of `chord` in `viewport` is matched as one while typing, as the dispatcher decides it: a text component
+/// has the keys, and it does not leave the chord to the app (`KeyUse::command_keys`).
+fn matched_as_typing(ctx: &Context, viewport: ViewportId, chord: &Chord, platform: Platform) -> bool {
+    let command_keys = focus::with_viewport(ctx, viewport, |state| state.record.keys.is_some_and(|keys| keys.command_keys));
+    focus::typing(ctx, viewport) && !(command_keys && TypingRule::CommandKeysOnly.fires(chord, platform))
+}
+
 /// Whether `chord` in `viewport` matches a binding of a command whose scope the focus reaches, in a scope around the
-/// focus ([`key_scopes_at_focus`]); with `enabled`, only of a command enabled there.
+/// focus ([`key_scopes_at_focus`]), or runs the Alt variant of one; with `enabled`, only of a command enabled there.
 fn binds_where(ctx: &Context, viewport: ViewportId, chord: &Chord, enabled: bool) -> bool {
     let Some((keys, from)) = key_scopes_at_focus(ctx, viewport) else { return false };
-    let accept =
-        |command: &CommandRef| with(ctx, |board| keys.reaches(board, command)) && (!enabled || resolve_from(ctx, command, Some(&from)).0.enabled);
+    let reaches = |command: &CommandRef| with(ctx, |board| keys.reaches(board, command));
+    let runs = |command: &CommandRef| resolve_from(ctx, command, Some(&from)).0.enabled;
+    let accept = |command: &CommandRef| reaches(command) && (!enabled || runs(command));
     keys.matching(false, |active, outer| !matches!(keys.keymap.lookup_where(chord, false, active, outer, &accept), craft_keymap::Lookup::None))
+        || (chord.mods.alt && {
+            let typing = matched_as_typing(ctx, viewport, chord, keys.keymap.platform());
+            keys.finds_variant(chord, typing, enabled, &reaches, &runs)
+        })
 }
 
 /// Whether the window's keymap binds a single press of `chord` in `viewport` in a scope that applies to its document canvas
 /// `canvas`, whether or not the command is enabled: a scope that applies to the focus ([`scope_applies`]), or one the canvas
 /// is itself an instance of, which it is with nothing focused too. A binding that would run only through panel fallthrough
 /// (another panel's key) does not count. A command the app runs itself ([`Dispatch::App`]) counts too: the lookup matches
-/// none of its chords, and the app reads the press. Notes no reader.
+/// none of its chords, and the app reads the press. An Alt chord counts for the Alt variant it runs, as in [`runs_now`];
+/// it runs none while another panel's enabled command is bound to the Alt chord itself. Notes no reader.
 pub(crate) fn binds_on_canvas(ctx: &Context, viewport: ViewportId, canvas: Id, chord: &Chord) -> bool {
-    let Some((keys, _)) = key_scopes_at_focus(ctx, viewport) else { return false };
+    let Some((keys, from)) = key_scopes_at_focus(ctx, viewport) else { return false };
     let own = with(ctx, |board| board.scopes_around(&[canvas]));
     let keymap = &keys.keymap;
     let platform = keymap.platform();
-    let want = chord.effective(platform);
     keys.matching(false, |active, outer| {
-        let applies = |command: &CommandRef| {
+        let applies_to = |command: &CommandRef, want: Chord| {
+            let want = want.effective(platform);
             let home = with(ctx, |board| keys.reaches(board, command).then(|| board.def(command).map_or_else(Scope::app, |def| def.scope.clone())));
             home.is_some_and(|home| {
                 keymap.bindings(command).iter().any(|binding| {
@@ -1610,8 +1662,18 @@ pub(crate) fn binds_on_canvas(ctx: &Context, viewport: ViewportId, canvas: Id, c
                 })
             })
         };
+        let applies = |command: &CommandRef| applies_to(command, *chord);
         !matches!(keymap.lookup_where(chord, false, active, outer, &applies), craft_keymap::Lookup::None)
             || keymap.catalog().iter().any(|def| def.dispatch == Dispatch::App && applies(&def.command))
+            || (chord.mods.alt && {
+                let applies = |command: &CommandRef| applies_to(command, without_alt(chord));
+                let runs = |command: &CommandRef| resolve_from(ctx, command, Some(&from)).0.enabled;
+                // The matcher runs an enabled command bound to the Alt chord itself before any variant. One found here
+                // is another panel's.
+                let exact = |command: &CommandRef| with(ctx, |board| keys.reaches(board, command)) && runs(command);
+                matches!(keymap.lookup_where(chord, false, active, outer, &exact), craft_keymap::Lookup::None)
+                    && keys.finds_variant(chord, matched_as_typing(ctx, viewport, chord, platform), false, &applies, &runs)
+            })
     })
 }
 
@@ -2780,7 +2842,7 @@ pub fn binds_scoped(ctx: &Context, chord: &Chord) -> bool {
     let Some(hit) = press else { return false };
     // An Alt variant runs the command bound to the chord without Alt.
     let variant = hit.trigger.chord().filter(|_| hit.alt_variant);
-    let bound = variant.map_or(hit.trigger, |chord| Trigger::single(Chord::new(craft_keymap::Mods { alt: false, ..chord.mods }, chord.key)));
+    let bound = variant.map_or(hit.trigger, |chord| Trigger::single(without_alt(&chord)));
     let trigger = bound.effective(platform);
     std::iter::once(&hit.command).chain(&hit.cycle).any(|command| bound_around(command, &trigger))
 }
@@ -3390,6 +3452,157 @@ pub(crate) mod raw_focus_tests {
     fn raw_keymap_eligibility_uses_recorded_instance_state() {
         let result = raw_shortcut_eligibility(false, false);
         assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[trial]
+    fn an_alt_chord_counts_as_bound_to_the_variant_it_runs() {
+        let result = alt_variants_count();
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    /// Checks `runs_now`, `binds_now` and `binds_on_canvas` for Alt chords that only a command's Alt variant answers.
+    fn alt_variants_count() -> Result<(), String> {
+        use crate::runtime::egui::memory::unique;
+        use craft_keymap::{Key, Mods};
+
+        const ADJUST: &str = "rawVariant.adjust";
+        const PLAIN: &str = "rawVariant.plain";
+        const TOOL: &str = "rawVariant.tool";
+        const INNER: &str = "rawVariant.inner";
+        const OUTER: &str = "rawVariant.outer";
+        const SECOND: &str = "rawVariant.second";
+        let ctx = Context::default();
+        install(&ctx, false).map_err(|error| format!("{error:?}"))?;
+        let scope = CommandScope::new("rawVariant.panel");
+        let panel = scope.scope().ok_or("invalid scope")?;
+        let app = craft_keymap::Scope::app();
+        let def = |id: &str, scope: &craft_keymap::Scope, mods: Mods, key: Key| {
+            CommandDef::new(id, id, scope.clone()).with_default(craft_keymap::Binding::new(Trigger::single(Chord::new(mods, key))))
+        };
+        let in_group = |def: CommandDef| def.with_kind(craft_keymap::CommandKind::Tool { group: Some("rawVariant".to_owned()) }).with_alt_variant();
+        let defs = vec![
+            def(ADJUST, &app, Mods::CMD, Key::L).with_alt_variant(),
+            def(PLAIN, &app, Mods::CMD, Key::K),
+            def(TOOL, &app, Mods::NONE, Key::O).with_alt_variant(),
+            def(INNER, &panel, Mods::CMD, Key::J),
+            def(OUTER, &app, Mods::CMD, Key::J).with_alt_variant(),
+            in_group(def("rawVariant.first", &app, Mods::CMD, Key::U)),
+            in_group(def(SECOND, &app, Mods::CMD, Key::U)),
+        ];
+        let catalog = AppCatalog::new(defs, 1).map_err(|error| format!("{error:?}"))?;
+        let (id, stop) = (unique("panel"), unique("focus"));
+        register_instance(&ctx, scope, id);
+        focus::with_viewport(&ctx, ViewportId::ROOT, |state| state.record.focused = Some(stop));
+        with(&ctx, |board| board.chains.insert(ViewportId::ROOT, (stop, CommandChain::default().pushed(scope, id))));
+
+        let alt_cmd = Mods { alt: true, ..Mods::CMD };
+        /// What is disabled, whether a text component has the keys, the chord, whether it runs and whether it is bound.
+        type Case<'a> = (&'a [&'a str], bool, Mods, Key, bool, bool);
+        let cases: &[Case<'_>] = &[
+            (&[], false, alt_cmd, Key::L, true, true),
+            (&[ADJUST], false, alt_cmd, Key::L, false, true),
+            (&[], false, alt_cmd, Key::K, false, false),
+            (&[], false, Mods::ALT, Key::O, true, true),
+            // An enabled inner command without a variant keeps the Alt chord from the outer one; a disabled one does not.
+            (&[], false, alt_cmd, Key::J, false, false),
+            (&[INNER], false, alt_cmd, Key::J, true, true),
+            (&[INNER, OUTER], false, alt_cmd, Key::J, false, true),
+            // Two tools that share a key cycle, and a cycle has no variant; with one disabled the other runs alone.
+            (&[], false, alt_cmd, Key::U, false, false),
+            (&[SECOND], false, alt_cmd, Key::U, true, true),
+            // Alt+O types a character in a text field, where the typing rule lets only command chords run.
+            (&[], true, Mods::ALT, Key::O, false, false),
+            (&[], true, alt_cmd, Key::L, true, true),
+            (&[ADJUST], true, alt_cmd, Key::L, false, true),
+        ];
+        for &(disabled, typing, mods, key, runs, binds) in cases {
+            let mut states = crate::runtime::commands::CommandStates::new();
+            for id in disabled {
+                states.set(*id, CommandState::new().enabled(false));
+            }
+            set_input(&ctx, &CommandInput::new().catalog(catalog.clone()).states(&crate::contract::Tracked::new(states)));
+            let keys = typing.then(|| focus::KeyUse::of(crate::contract::Input::Text));
+            focus::with_viewport(&ctx, ViewportId::ROOT, |state| state.record.keys = keys);
+            let chord = Chord::new(mods, key);
+            let actual = (
+                runs_now(&ctx, ViewportId::ROOT, &chord),
+                super::binds_now(&ctx, ViewportId::ROOT, &chord),
+                super::binds_on_canvas(&ctx, ViewportId::ROOT, unique("canvas"), &chord),
+            );
+            assert_eq!(actual, (runs, binds, binds), "{chord:?} with {disabled:?} disabled, typing: {typing}");
+        }
+        Ok(())
+    }
+
+    #[trial]
+    fn a_canvas_keeps_an_alt_chord_another_panel_binds_over_a_variant() {
+        let result = exact_binding_before_a_variant();
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    /// Checks `runs_now` and `binds_on_canvas` for an Alt chord that a panel's command is bound to itself, while an
+    /// application command bound to the chord without Alt has a variant. The panel's command goes before the variant.
+    fn exact_binding_before_a_variant() -> Result<(), String> {
+        use crate::runtime::commands::{CommandSet as _, WindowCommand};
+        use crate::runtime::egui::memory::unique;
+        use craft_keymap::{Binding, Key, Mods, Scope};
+        use egui::Id;
+
+        const STEP: &str = "rawExact.step";
+        let ctx = Context::default();
+        install(&ctx, false).map_err(|error| format!("{error:?}"))?;
+        let chord = Chord::new(Mods { alt: true, ..Mods::CMD }, Key::Up);
+        let step =
+            CommandDef::new(STEP, "Step", Scope::app()).with_default(Binding::new(Trigger::single(super::without_alt(&chord)))).with_alt_variant();
+        let catalog = AppCatalog::new(vec![step], 1)
+            .map_err(|error| format!("{error:?}"))?
+            .replace_defaults(WindowCommand::Move.id(), vec![Binding::new(Trigger::single(chord))]);
+        let [panel, canvas] = [unique("panel"), unique("canvas")];
+        register_instance(&ctx, WindowCommand::SCOPE, panel);
+        let chain = CommandChain::default().pushed(WindowCommand::SCOPE, panel);
+        // Whether the panel's command and the application's are enabled, the canvas the press is for, whether the press
+        // runs something and whether the canvas leaves it.
+        let cases: [(bool, bool, Id, bool, bool); 5] = [
+            (true, true, canvas, true, false),
+            (true, false, canvas, true, false),
+            (false, true, canvas, true, true),
+            (false, false, canvas, false, true),
+            // The canvas is the panel itself, so the panel's binding is the canvas's own.
+            (true, true, panel, true, true),
+        ];
+        for (exact, variant, canvas, runs, binds) in cases {
+            let mut states = crate::runtime::commands::CommandStates::new();
+            states.set(STEP, CommandState::new().enabled(variant));
+            set_input(&ctx, &CommandInput::new().catalog(catalog.clone()).states(&crate::contract::Tracked::new(states)));
+            super::publish(&ctx, &chain, &CommandRef::new(WindowCommand::Move.id()), CommandState::new().enabled(exact));
+            let actual = (runs_now(&ctx, ViewportId::ROOT, &chord), super::binds_on_canvas(&ctx, ViewportId::ROOT, canvas, &chord));
+            assert_eq!(actual, (runs, binds), "panel's enabled: {exact}, app's enabled: {variant}, canvas is the panel: {}", canvas == panel);
+        }
+        Ok(())
+    }
+
+    #[trial]
+    fn a_held_scope_s_alt_variant_waits_while_typing() {
+        let result = held_variant_while_typing();
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    /// A held scope's keys stay with the text while typing (`KeyScopes::matching`), so a variant bound only there runs
+    /// nothing in a text field, also under a typing rule that lets Alt chords run.
+    fn held_variant_while_typing() -> Result<(), String> {
+        use craft_keymap::{Key, Keymap, Mods, Platform, Scope, Scopes, TypingRule};
+
+        const HELD: &str = "rawHeld.keys";
+        let scope = Scope::new(HELD).ok_or("invalid scope")?;
+        let def = CommandDef::new("rawHeld.command", "Command", scope)
+            .with_default(craft_keymap::Binding::new(Trigger::single(Chord::new(Mods::NONE, Key::O))))
+            .with_alt_variant();
+        let keymap = Keymap::new(vec![def], Scopes::new().with_context(HELD), Platform::Mac).with_typing_rule(TypingRule::PlainKeysWait);
+        let keys = super::KeyScopes { keymap: std::sync::Arc::new(keymap), scopes: Vec::new(), held: vec![HELD], typing: Vec::new() };
+        let chord = Chord::new(Mods::ALT, Key::O);
+        let found = [false, true].map(|typing| keys.finds_variant(&chord, typing, true, &|_| true, &|_| true));
+        assert_eq!(found, [true, false], "outside typing the held scope's variant runs");
+        Ok(())
     }
 
     #[trial]

@@ -198,10 +198,11 @@ pub fn step(shape: NavShape, outline: &dyn NavOutline, state: &mut NavState, mv:
     if len == 0 {
         return NavStep::Stay;
     }
-    let Some(lead) = state.lead else {
+    let Some(held) = state.lead else {
         return first_move(outline, state, mv, mods);
     };
-    let lead = lead.min(len - 1);
+    // A lead past the last position (a row cap cut it off) moves as the last one does.
+    let lead = held.min(len - 1);
     if let Some(step) = header_rule(shape, outline, lead, mv) {
         return step;
     }
@@ -223,7 +224,7 @@ pub fn step(shape: NavShape, outline: &dyn NavOutline, state: &mut NavState, mv:
     if let NavStep::Moved(to) = result {
         state.anchor = if mods.extend { state.anchor.or(Some(lead)) } else { None };
         state.lead = Some(to);
-        if to == lead {
+        if to == held {
             return NavStep::Stay;
         }
     }

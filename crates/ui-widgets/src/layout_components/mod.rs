@@ -461,9 +461,8 @@ impl Grid {
     ///
     /// Under `Stack`, a container asking for more than its column's room makes the grid measure the least width of each
     /// column, and the cells stack when those widths do not fit. What a container scrolls along x does not count,
-    /// nor does a container in a fixed column, one that fills both axes of a grid given its height, or one that fills
-    /// its width inside another container that fills its width. A giving-way column still narrows to its declared
-    /// least.
+    /// nor does a container in a fixed column or one that fills both axes of a grid given its height. A giving-way
+    /// column still narrows to its declared least.
     pub fn fit(mut self, fit: GridFit) -> Self {
         self.props.layout = std::mem::replace(&mut self.props.layout, BodyLayout::Stack).fit(fit);
         self

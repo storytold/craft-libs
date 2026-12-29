@@ -118,6 +118,7 @@ fn probe_euid(dir: &Path) -> Result<u32, LinkError> {
     let mut rand = [0u8; 8];
     getrandom::getrandom(&mut rand).map_err(LinkError::io)?;
     let path = dir.join(format!(".craft-uid-{}-{}", std::process::id(), crate::auth::encode_hex(&rand)));
+    // file/private-mode: allow(the file stays empty and is removed at once)
     let file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)?;
     let uid = file.metadata().map(|meta| meta.uid());
     drop(file);

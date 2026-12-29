@@ -103,6 +103,14 @@ pub struct GridCursor {
     over: Vec<f32>,
     /// The widest request reported by a cell in each column; 0 where none was reported.
     wanted: Vec<f32>,
+    /// The widths cells set as they were placed.
+    took: Vec<f32>,
+    /// The widest content of the cells in each column that fill the column's width (`fills_next`).
+    filled: Vec<f32>,
+    /// The width of the next cell's content, where that cell fills its column's width.
+    next_fills: Option<f32>,
+    /// Whether the last cell fills a column sized from its cells.
+    last_fills: bool,
     next: usize,
     measured: GridMeasure,
 }
@@ -131,7 +139,8 @@ impl GridCursor {
 
     /// A cursor for the sweep that asks each column for its least: the cells of every `Content` and `Fill` column
     /// measure in no bound along x, so each column measures its widest cell. A `Fill` column stays one, so a child
-    /// that fills its width measures its own width there, where a `Content` column would hold it and take none.
+    /// that fills its width measures its own width there, where a `Content` column would take it only without a cell of
+    /// another kind (`fills_next`).
     pub fn unbounded(flow: Flow, columns: &[ColumnWidth], gap: Vec2) -> Self {
         let mut cursor = Self::placed(flow, columns, columns, gap, &GridMeasure::default());
         cursor.unbounded = true;
@@ -176,6 +185,11 @@ impl GridCursor {
             placed_at: 0.0,
             over: vec![0.0; placed.len()],
             wanted: vec![0.0; placed.len()],
+            // `cell` counts a grid with no columns as one of one column.
+            took: vec![0.0; placed.len().max(1)],
+            filled: vec![0.0; placed.len().max(1)],
+            next_fills: None,
+            last_fills: false,
             next: 0,
             measured: GridMeasure::default(),
         }
@@ -309,6 +323,16 @@ impl GridCursor {
         }
     }
 
+    /// The next child fills its column's width, and its content is `width` wide. A column sized from its cells takes its
+    /// width from the cells that do not fill it, and measures the widest such content where every cell fills it: with
+    /// no width of its own the next column would cover it. Other columns record what the cell takes. Negative and
+    /// non-finite widths are ignored.
+    pub fn fills_next(&mut self, width: f32) {
+        if width.is_finite() && width >= 0.0 {
+            self.next_fills = Some(width);
+        }
+    }
+
     /// How far from the start edge `rect` ends.
     fn end_of(&self, rect: Rect) -> f32 {
         if self.flow.is_rtl() { self.flow.start_x() - rect.left() } else { rect.right() - self.flow.start_x() }
@@ -321,6 +345,8 @@ impl GridCursor {
         let cell = self.cell_at(size, place);
         self.reached = self.reached.max(start + cell.width());
         self.placed_at = start;
+        let fills = self.next_fills.take().filter(|_| self.in_content_column() && !self.fills[column]);
+        self.last_fills = fills.is_some();
         self.next += 1;
         self.measured.columns.resize(count, 0.0);
         if self.measured.rows.len() <= row {
@@ -330,6 +356,9 @@ impl GridCursor {
         if row >= self.last_rows.len() && column + 1 == count {
             let height = self.cull_rows.get(row).copied().unwrap_or(self.measured.rows[row]);
             self.new_row_offset += height + self.gap.y;
+        }
+        if let Some(content) = fills {
+            self.filled[column] = self.filled[column].max(content);
         }
         self.hold(column, size.x);
         cell
@@ -415,8 +444,8 @@ impl GridCursor {
     }
 
     /// The room the next child fills when it fills its width: its column's width, which for a `Content` column is the
-    /// width its cells have measured, not the room the cell measures in. A column no pass has measured yet offers 0,
-    /// so a filling child there takes its content width.
+    /// width its cells have measured, not the room the cell measures in. A column no pass has measured yet offers 0;
+    /// a child that fills it hands over its content width with `fills_next`.
     pub fn fill_room(&self) -> Vec2 {
         let mut room = self.room();
         if self.in_content_column() {
@@ -451,10 +480,14 @@ impl GridCursor {
 
     /// `column` measured a cell `width` wide: the pass records it, and a column sized from its cells is at least that
     /// wide from here on, so a column no pass has measured yet takes its first cell's width and the cells after it are
-    /// placed past it. Every `Even` column takes the width of the widest.
+    /// placed past it. Every `Even` column takes the width of the widest. A column whose cells all fill it measures the
+    /// widest content of theirs (`fills_next`).
     fn hold(&mut self, column: usize, width: f32) {
-        if let Some(measured) = self.measured.columns.get_mut(column) {
-            *measured = measured.max(width);
+        if !self.last_fills {
+            self.took[column] = self.took[column].max(width);
+        }
+        for (at, measured) in self.measured.columns.iter_mut().enumerate() {
+            *measured = if self.took[at] > 0.0 { self.took[at] } else { self.filled[at] };
         }
         even_out(&self.columns, &mut self.measured.columns);
         if self.by_cells(column) {
@@ -640,6 +673,36 @@ mod tests {
         assert_eq!(content.taken(cell), cell, "columns sized by their cells share no room");
         assert!(!content.overhang(cell.expand(10.0)), "the flow takes what runs past such a cell");
         assert_eq!(content.settled_end(), None, "such cells end where they are placed");
+    }
+
+    /// A content column measures the widest content of the cells that fill it, where no other cell sets its width; an
+    /// invalid width leaves the cell's own width.
+    #[test]
+    fn a_content_column_of_filling_cells_measures_their_content() {
+        let sweep = |kind, cells: &[(Option<f32>, f32)]| {
+            let columns = [kind, ColumnWidth::Fixed(60.0)];
+            let mut cursor = GridCursor::new(flow(false), &columns, Vec2::ZERO, &GridMeasure::default());
+            for (fills, took) in cells {
+                if let Some(content) = fills {
+                    cursor.fills_next(*content);
+                }
+                cursor.cell(Vec2::new(*took, 10.0));
+                cursor.cell(Vec2::new(5.0, 10.0));
+            }
+            cursor.measured().columns[0]
+        };
+        for kind in [ColumnWidth::Content, ColumnWidth::Even] {
+            assert_eq!(sweep(kind, &[(Some(80.0), 0.0), (Some(120.0), 0.0)]), 120.0, "the widest content");
+            assert_eq!(sweep(kind, &[(Some(120.0), 140.0), (None, 40.0)]), 40.0, "a cell with its own width sets the column");
+            assert_eq!(sweep(kind, &[(None, 40.0), (Some(120.0), 140.0)]), 40.0, "a later filling cell keeps that width");
+            assert_eq!(sweep(kind, &[(Some(120.0), 140.0), (None, 0.0)]), 120.0, "an empty cell sets none");
+            for invalid in [f32::INFINITY, f32::NAN, -3.0] {
+                assert_eq!(sweep(kind, &[(Some(invalid), 40.0)]), 40.0, "an invalid width leaves the cell's own width");
+            }
+        }
+        for kind in [ColumnWidth::Fixed(60.0), ColumnWidth::fill(1.0)] {
+            assert_eq!(sweep(kind, &[(Some(120.0), 60.0)]), 60.0, "the column records what its cell took");
+        }
     }
 
     /// The content that runs past a cell ends as far from the cell's start in the next pass: a column that starts where
