@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-mesh-ops: apps can set the size limits of an unwrap
+
+- New `unwrap::auto_unwrap_with_limits` takes `unwrap::UnwrapLimits`: the most vertices, before and after the unwrap, and
+  the most triangles. `UnwrapLimits::UNLIMITED` allows at most `u32::MAX` vertices and `MAX_NUMBERED_TRIANGLES`
+  triangles in the mesh. `auto_unwrap` keeps its limits of 20 million vertices and 4 million triangles.
+- `unwrap::auto_unwrap` returns `GeomError::OutOfMemory` and leaves the mesh unchanged when the memory for the layout
+  cannot be reserved. It already returned this error when it could not reserve memory for welding or additional UV
+  layouts. Before this change, the process ended if it could not allocate the rest of the layout's memory.
+  Allocating the new tangents still ends the process if it fails.
+
 ### craft-pathops: merges of a drawing with many areas take less time
 
 - `FaceMerger` finds the faces of its shapes, the size of each region and the edges that faces share once for all of its
