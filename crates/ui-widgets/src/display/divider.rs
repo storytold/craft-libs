@@ -69,12 +69,16 @@ pub enum DividerRoom {
 /// offered (at least one control height; in a content-sized column it never widens the column) and a vertical one the height of its row, at least a control's height. In a bar it
 /// shows only with the member after it. In a panel whose scope sets [`PanelRules`] it has that look, and in a bar or a tool rail the look the app
 /// gives its rules (`Bar::rules`, `ToolRail::rules`). Decoration: it is not in the AccessKit tree.
-#[derive(crate::contract::Component)]
+#[derive(crate::contract::Component, crate::contract::Props)]
 pub struct Divider {
     #[common]
     common: Common,
     axis: Axis,
     rule: RuleKind,
+    /// The room a horizontal line keeps above and below it: [`DividerRoom::Flush`] (the default) none,
+    /// [`DividerRoom::Separator`] the room of a menu's separator. A vertical line has none either way, and a
+    /// horizontal line in a menu has the separator's room either way.
+    #[prop(must_use)]
     room: DividerRoom,
 }
 
@@ -82,15 +86,6 @@ impl Divider {
     /// A line across the width offered.
     pub fn horizontal() -> Self {
         Divider { common: Common::new(), axis: Axis::Horizontal, rule: RuleKind::Divider, room: DividerRoom::Flush }
-    }
-
-    /// The room a horizontal line keeps above and below it: [`DividerRoom::Flush`] (the default) none,
-    /// [`DividerRoom::Separator`] the room of a menu's separator. A vertical line has none either way, and a
-    /// horizontal line in a menu has the separator's room either way.
-    #[must_use]
-    pub fn room(mut self, room: DividerRoom) -> Self {
-        self.room = room;
-        self
     }
 
     /// A horizontal menu separator whose paint meets the non-text contrast minimum.
