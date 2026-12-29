@@ -18,10 +18,13 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
 
 pub mod diarize;
+pub mod diarize_neural;
+pub mod forced_align;
 pub mod mel;
 pub mod models;
 pub mod transcript;
 pub mod vad;
+pub mod vad_neural;
 #[cfg(feature = "candle")]
 pub mod whisper;
 
@@ -78,11 +81,39 @@ pub struct Options {
     pub diarize: bool,
     /// Upper bound for the number of speakers found.
     pub max_speakers: usize,
+    /// Optional custom vocabulary / initial prompt (names, jargon, domain terms) conditioned via
+    /// Whisper's `<|startofprev|>` prompt mechanism.
+    pub initial_prompt: Option<String>,
+    /// Keep spoken filler words (`um`, `uh`, `ah`, `er`, `like`, `you know`) instead of letting
+    /// Whisper clean up disfluencies, so filler detection & removal can find them accurately.
+    pub preserve_fillers: bool,
+    /// Preferred compute device (automatic CPU fallback when GPU is unavailable).
+    pub device: crate::ComputeDevice,
+    /// Use neural Silero VAD pre-segmentation when the model is installed in `models_dir`.
+    pub use_neural_vad: bool,
+    /// Use neural forced word alignment when installed in `models_dir`.
+    pub use_forced_aligner: bool,
+    /// Use neural ECAPA-TDNN speaker embeddings when installed in `models_dir` (falls back to
+    /// classical MFCC diarization automatically when absent).
+    pub use_neural_diarizer: bool,
+    /// Optional directory containing downloaded auxiliary speech models (VAD, aligner, diarizer).
+    pub models_dir: Option<std::path::PathBuf>,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { language: None, diarize: true, max_speakers: 6 }
+        Self {
+            language: None,
+            diarize: true,
+            max_speakers: 6,
+            initial_prompt: None,
+            preserve_fillers: true,
+            device: crate::ComputeDevice::Auto,
+            use_neural_vad: true,
+            use_forced_aligner: true,
+            use_neural_diarizer: true,
+            models_dir: None,
+        }
     }
 }
 
@@ -121,16 +152,24 @@ impl Transcriber for FixedTranscriber {
     }
 }
 
-/// Load the transcriber for catalogue model `id` from `models_dir` (feature `candle`).
+/// Load the transcriber for catalogue model `id` from `models_dir` using automatic GPU/CPU
+/// selection (feature `candle`).
 pub fn load(models_dir: &std::path::Path, id: &str) -> Result<std::sync::Arc<dyn Transcriber>, SpeechError> {
+    load_on_device(models_dir, id, crate::ComputeDevice::Auto)
+}
+
+/// Load the transcriber for catalogue model `id` from `models_dir` on `device` (feature `candle`),
+/// falling back cleanly to CPU when the requested GPU is unavailable.
+pub fn load_on_device(models_dir: &std::path::Path, id: &str, device: crate::ComputeDevice) -> Result<std::sync::Arc<dyn Transcriber>, SpeechError> {
     let m = models::find(id).ok_or_else(|| SpeechError::UnknownModel(id.into()))?;
-    // `Whisper::load` checks each file as it reads it, so the files are read once.
+    // `Whisper::load_on_device` checks each file as it reads it, so the files are read once.
     #[cfg(feature = "candle")]
     {
-        Ok(std::sync::Arc::new(whisper::Whisper::load(&models::model_dir(models_dir, m), m.id)?))
+        Ok(std::sync::Arc::new(whisper::Whisper::load_on_device(&models::model_dir(models_dir, m), m.id, device)?))
     }
     #[cfg(not(feature = "candle"))]
     {
+        let _ = device;
         if !models::installed(models_dir, m) {
             return Err(SpeechError::NotInstalled(id.into()));
         }
