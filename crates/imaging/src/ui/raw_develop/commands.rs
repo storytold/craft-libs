@@ -18,6 +18,24 @@ pub enum RawDevelopCommands {
     /// Shows the picture before the settings until pressed again: the button under the preview.
     #[command(modal = "in_dialogs", label = "Show Before", kind = "toggle", default = "\\")]
     ShowBefore,
+    /// Goes through the before and after views: the button under the preview.
+    #[command(modal = "in_dialogs", label = "Before and After Views", kind = "toggle", default = "Q")]
+    BeforeAfterViews,
+    /// One picture, after the settings.
+    #[command(modal = "in_dialogs", label = "Single View", kind = "radio", group = "rawDevelop.beforeAfter")]
+    ViewSingle,
+    /// Before and after side by side.
+    #[command(modal = "in_dialogs", label = "Left and Right", kind = "radio", group = "rawDevelop.beforeAfter")]
+    ViewLeftRight,
+    /// One picture split into a left half before and a right half after.
+    #[command(modal = "in_dialogs", label = "Left and Right Split", kind = "radio", group = "rawDevelop.beforeAfter")]
+    ViewLeftRightSplit,
+    /// Before above after.
+    #[command(modal = "in_dialogs", label = "Top and Bottom", kind = "radio", group = "rawDevelop.beforeAfter")]
+    ViewTopBottom,
+    /// One picture split into a top half before and a bottom half after.
+    #[command(modal = "in_dialogs", label = "Top and Bottom Split", kind = "radio", group = "rawDevelop.beforeAfter")]
+    ViewTopBottomSplit,
     /// The sampler tool.
     #[command(modal = "in_dialogs", label = "Color Sampler Tool", default = "S")]
     SamplerTool,

@@ -304,6 +304,26 @@ pub fn easing_view(ctx: &Context, canvas: Id) -> Option<CanvasView> {
     with_session(ctx, ViewMotion::id(canvas), |motion: &mut ViewMotion| motion.animation.drawn())
 }
 
+/// Whether a zoom of the canvas `canvas` eases from its next pass on: this pass still drew the view before it.
+pub(crate) fn ease_waits(ctx: &Context, canvas: Id) -> bool {
+    with_session(ctx, ViewMotion::id(canvas), |motion: &mut ViewMotion| matches!(motion.steer, Some(Steer::Ease { .. })))
+}
+
+/// Moves the canvas `to`, which shows the view of the canvas `from` in a rect `by` away, as `from` moves: an ease that
+/// waits on `from` waits on `to` too, and one that ended or never ran on `from` ends on `to`.
+pub(crate) fn share_ease(ctx: &Context, from: Id, to: Id, by: Vec2) {
+    let (waiting, running) = with_session(ctx, ViewMotion::id(from), |motion: &mut ViewMotion| (motion.steer, motion.animation.running()));
+    match waiting {
+        Some(Steer::Ease { from, anchor, step, .. }) => {
+            let anchor = anchor.map(|(doc, screen)| (doc, screen + by));
+            steer(ctx, to, Steer::Ease { from, anchor, token: None, step });
+        }
+        None if running => {}
+        _ if ease_waits(ctx, to) || easing_view(ctx, to).is_some() => steer(ctx, to, Steer::Stop),
+        _ => {}
+    }
+}
+
 /// Asks the canvas `canvas` (its id, `CanvasOutput::response.id`) to ease its next view or to stop easing: the
 /// tool host for a tool's view, the Navigator for a preview zoom. The canvas applies it in its next pass.
 pub(crate) fn steer(ctx: &Context, canvas: Id, steer: Steer) {
