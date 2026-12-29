@@ -1860,6 +1860,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
   cannot press it. The texts of the plug-in's manifest show their hidden characters.
 - The `craft` facade has it as `craft::plugin_ui` with the feature `plugin-ui`.
 
+### craft-imaging: RAW Develop's Open button says how many photos it opens
+
+- With several photos selected the button reads "Open 3 Images". With one it stays "Open".
+
 ### craft-color-ui: the Color panel's default button shows the default fill over the default stroke
 
 - In the `FillStroke` layout of `ColorPanel`, the glyph of the default button is a white square over a black one. It was
