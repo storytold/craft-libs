@@ -242,6 +242,8 @@ pub struct DisclosureStyle {
     /// The triangle.
     #[style(icon)]
     glyph: IconLook,
+    /// A disabled triangle is an outline: at high contrast.
+    hollows: bool,
     /// The side of the square the disclosure measures ([`Disclosure::side`]).
     side: f32,
 }
@@ -254,7 +256,8 @@ pub enum DisclosureTurn {
     #[default]
     Down,
     /// Along an axis: on `Axis::X` it points to the end edge while open and to the start edge while closed, mirrored in a
-    /// right-to-left interface; on `Axis::Y` it points down while open and up while closed.
+    /// right-to-left interface unless the disclosure declares `ltr_axis`; on `Axis::Y` it points down while open and up
+    /// while closed.
     Along(Axis),
 }
 
@@ -307,7 +310,8 @@ impl Component for Disclosure<'_> {
     fn style(cx: &StyleCx<'_>, _: DisclosureStyleKey) -> DisclosureStyle {
         let side = Self::side(cx.control());
         let metrics = Metrics::new().min_size(Vec2::splat(side));
-        DisclosureStyle { metrics, focus: cx.focus_look(), glyph: IconLook::new(side, cx.quiet_ink()), side }
+        let hollows = cx.contrast() == craft_theme::Contrast::High;
+        DisclosureStyle { metrics, focus: cx.focus_look(), glyph: IconLook::new(side, cx.quiet_ink()), hollows, side }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
@@ -339,8 +343,14 @@ impl Component for Disclosure<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let open = cx.anim_bool("open", cx.value().copied().unwrap_or(false), spec::OPEN_RISE);
         let rect = Rect::from_center_size(cx.rect.center(), Vec2::splat(cx.style.glyph.side));
-        let points = DisclosureGlyph::new(open).turned(self.turn).path(rect, cx.env.direction());
-        ui.draw().fill(&PaintShape::Polygon(points), cx.resolve(&cx.style.glyph.color));
+        let points = DisclosureGlyph::new(open).turned(self.turn).outline(rect, cx.flow.is_rtl());
+        let (glyph, color) = (PaintShape::Polygon(points), cx.resolve(&cx.style.glyph.color));
+        // At high contrast a disabled triangle is hollow: its color alone stands only a small step from the enabled one.
+        if cx.state().is_disabled() && cx.style.hollows {
+            ui.draw().stroke(&glyph, StrokeWidth::Thin, color);
+        } else {
+            ui.draw().fill(&glyph, color);
+        }
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> EditResponse<bool> {

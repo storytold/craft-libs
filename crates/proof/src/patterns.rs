@@ -271,6 +271,7 @@ impl Patterns {
         apply(&self.map, self.max_len, &codes, &mut vals);
         for start in 0..codes.len() {
             for len in MAX_PATTERN_LEN + 1..=self.max_len.min(codes.len() - start) {
+                crate::work::steps(1);
                 if let Some(values) = self.long.get(&codes[start..start + len]) {
                     for (j, &value) in values.iter().enumerate() {
                         if let Some(slot) = vals.get_mut(start + j) {
@@ -341,6 +342,7 @@ pub fn apply(map: &FxMap<u128, Box<[u8]>>, max_len: usize, codes: &[u8], vals: &
     for s in 0..n {
         let mut k = 0u128;
         for (len, &c) in codes.iter().skip(s).take(max_len.min(MAX_PATTERN_LEN)).enumerate() {
+            crate::work::steps(1);
             k = (k << 6) | c as u128;
             if let Some(v) = map.get(&(k | (((len + 1) as u128) << 120))) {
                 for (j, &x) in v.iter().enumerate() {

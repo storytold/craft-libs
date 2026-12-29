@@ -29,6 +29,10 @@ pub(super) fn route_to_scroll_owner(core: &mut CxCore<'_>) {
     while let Some(mv) = core.intents.take_move_where(scrolls) {
         moves.push(mv);
     }
+    // Home and End belong to the caret of the text field that received them.
+    if !moves.is_empty() && crate::runtime::keys::routed_to_text_field(&core.ctx, core.id) {
+        moves.retain(|(mv, _)| !matches!(mv, NavMove::Start | NavMove::End));
+    }
     let reveal = match core.intents.take_scroll_access(true) {
         Some(_) => Some(core.rect),
         None => {
@@ -48,9 +52,10 @@ pub(super) fn route_to_scroll_owner(core: &mut CxCore<'_>) {
     if moves.is_empty() && reveal.is_none() {
         return;
     }
-    let Some(owner) = core.env.scroll_owner().filter(|owner| !reset_in_pass(&core.ctx, *owner)) else { return };
-    pass_state::with::<ScrollMoves, _>(&core.ctx, |queue| queue.0.extend(moves.into_iter().map(|(mv, mods)| (owner, mv, mods, false))));
-    if let Some(rect) = reveal {
+    let takes = |owner: &Id| !reset_in_pass(&core.ctx, *owner);
+    let Some(target) = core.env.page_keys().filter(takes) else { return };
+    pass_state::with::<ScrollMoves, _>(&core.ctx, |queue| queue.0.extend(moves.into_iter().map(|(mv, mods)| (target, mv, mods, false))));
+    if let (Some(rect), Some(owner)) = (reveal, core.env.scroll_owner()) {
         let (rect, layer) = strip_reveal_target(core, rect);
         pass_state::with::<Reveals, _>(&core.ctx, |reveals| reveals.0.push(Reveal { owner, to: RevealTo::Rect(rect), from: Some(layer) }));
     }

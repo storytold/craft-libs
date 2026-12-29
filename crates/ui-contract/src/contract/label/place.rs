@@ -10,6 +10,7 @@ use crate::runtime::access::scope::{self};
 use crate::runtime::egui::{alloc, child};
 use crate::runtime::env::Env;
 use crate::runtime::memory::sub;
+use craft_behavior::layout_memory::measure_tolerance;
 use craft_behavior::{ColumnKey, ColumnWidth, Flow, LabelColumn};
 use egui::{Align, Rect, Ui, UiBuilder, Vec2};
 
@@ -29,6 +30,12 @@ pub(crate) struct Placed {
     pub column: Option<(ColumnKey, f32)>,
 }
 
+/// `room` as the label step compares it with what a row needs: half a physical pixel wider. A row placed at the width it
+/// measured can come out a rounding narrower, since egui rounds placed rects to its layout grid.
+pub(crate) fn with_tolerance(ctx: &egui::Context, room: f32) -> f32 {
+    room + measure_tolerance(crate::runtime::egui::scale::pixels_per_point(ctx))
+}
+
 /// The `After` placement: the control's cell first, then the gap, then the label. A leaf control (a box, circle or
 /// track has no text baseline) and its label are centred on each other across the row. For a field's control, as in
 /// `LabelColumn::place`, the one with the lower baseline moves down so the two baselines line up, using the baseline
@@ -37,7 +44,9 @@ fn place_after(ctx: &egui::Context, input: &LabelIn<'_>, flow: Flow, gap: f32, l
     let rtl = flow.is_rtl();
     let (control_cell, rest) = flow.take_start(input.control_min.min(flow.rect().width()));
     let (_, rest) = rest.take_start(gap);
-    let label_width = label.x.min(rest.rect().width());
+    // A label the room holds within the tolerance keeps its whole width, so its text lays out as it measured.
+    let room = rest.rect().width();
+    let label_width = if label.x <= with_tolerance(ctx, room) { label.x } else { room };
     if input.leaf {
         // The control and the label's first line are centred on each other; a wrapped label runs on below.
         let line = control_cell.height().max(first_line);
@@ -64,14 +73,15 @@ pub(super) fn hidden_control(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>
     if input.side.layout != FieldLayout::Beside || starts {
         return (input.row, None);
     }
+    let room = with_tolerance(ctx, input.room);
     match shared_labels(ctx, input, gap, 0.0).filter(|column| *column > 0.0) {
-        Some(column) if input.room >= column + gap + input.control_min => {
-            crate::layout::note_beside(ctx, &crate::layout::LABELS, input.room - gap - input.control_min);
+        Some(column) if room >= column + gap + input.control_min => {
+            crate::layout::note_beside(ctx, &crate::layout::LABELS, room - gap - input.control_min);
             // The help line under the control wraps in the control column, so its measure holds only at the column read.
             if input.help.is_some() {
                 crate::layout::note_beside(ctx, &crate::layout::LABELS, column);
             }
-            let (_, rest) = flow.take_start(column);
+            let (_, rest) = widened(flow, column + gap + input.control_min, Grows::End).take_start(column);
             (rest.take_start(gap).1.rect(), Some(column))
         }
         Some(_) => (input.row, None),
@@ -101,7 +111,7 @@ fn after_column(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, gap: f32, l
         return None;
     }
     // What the column and the label share: the row less the control and both gaps.
-    let shared = input.room - gap - input.control_min - gap;
+    let shared = with_tolerance(ctx, input.room) - gap - input.control_min - gap;
     match shared_labels(ctx, input, gap, 0.0).filter(|column| *column > 0.0) {
         Some(column) if shared >= column + label.min(column) => {
             // The widest column that still leaves the label its room: half the shared room while the label is wider
@@ -137,9 +147,11 @@ pub(super) fn shared_column(ctx: &egui::Context, gap: f32, own: f32, row: Column
     let width = crate::layout::ambient_width(ctx, &crate::layout::LABELS, own)?;
     let room = crate::layout::ambient_label_room(ctx).filter(|room| room.is_finite() && *room > 0.0);
     let Some(room) = room.filter(|_| row.bounded) else { return Some(width) };
+    let (own_room, half) = (room, room * 0.5);
+    let room = with_tolerance(ctx, room);
     let known = crate::layout::ambient_existing_width(ctx, &crate::layout::LABEL_CONTROL).unwrap_or(0.0);
     let stack = crate::layout::ambient_existing_width(ctx, &crate::layout::LABEL_STACK).unwrap_or(0.0);
-    if width <= room * 0.5 && width + gap + row.control_min <= room && known == 0.0 && stack == 0.0 {
+    if width <= half && width + gap + row.control_min <= room && known == 0.0 && stack == 0.0 {
         return Some(width);
     }
     let least = crate::layout::ambient_width(ctx, &crate::layout::LABEL_CONTROL, row.control_min)?;
@@ -153,8 +165,9 @@ pub(super) fn shared_column(ctx: &egui::Context, gap: f32, own: f32, row: Column
     if stack > 0.0 && width + gap + stack > room {
         return Some(width);
     }
-    let limit = (room * 0.5).min(room - gap - least);
-    Some(if limit > 0.0 { width.min(limit) } else { width })
+    // A column wider than the cap by no more than the tolerance keeps its width; a capped one stays inside the room.
+    let limit = half.min(own_room - gap - least);
+    Some(if limit > 0.0 && width > with_tolerance(ctx, limit) { limit } else { width })
 }
 
 /// The column a beside label takes: its width, whether it read the group's column, whether it shares one, and its
@@ -210,7 +223,7 @@ fn beside_column(
 }
 
 /// Decides where the label and the control of `input` sit, from `input.control_min`, `input.room` and the group's
-/// label column. Shows and records nothing.
+/// label column. Shows nothing. It reports the row's own width to that column, the same each time it is asked in a pass.
 pub(super) fn decide(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, kids: &Ui, leaf: &mut LabelLeaf, glyph: bool, flow: Flow) -> Placed {
     let rtl = env.direction.is_rtl();
     let gap = label_gap(env);
@@ -226,12 +239,12 @@ pub(super) fn decide(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, kids: 
     if input.side.layout == FieldLayout::After && !input.egui_cell {
         // The label takes the room the control and the gap leave, and its detail wraps there.
         let room = (input.row.width() - indent - input.control_min - gap).max(0.0);
-        let wraps = natural.x > room;
+        let wraps = natural.x > with_tolerance(ctx, room);
         // A wider label column leaves the label less room: the row's measure holds while the group's column stays
         // within the column it read, or for a label on one line, within the widest column that keeps it there. A help
         // line under the control wraps in the control column, so with one the measure holds only at the column read.
         if let Some(column) = after_column {
-            let one_line = input.row.width() - input.control_min - gap - natural.x - gap;
+            let one_line = with_tolerance(ctx, input.row.width()) - input.control_min - gap - natural.x - gap;
             let holds = if wraps || input.help.is_some() { column } else { one_line };
             crate::layout::note_beside(ctx, &crate::layout::LABELS, holds);
         }
@@ -285,10 +298,11 @@ pub(super) fn decide(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, kids: 
     // The room decides; a beside label gets the width it needs even where last frame's content was narrower. A label
     // that never sits beside stacks in an unbounded room as well.
     let pinned = (input.content_row || input.egui_cell) && input.side.layout == FieldLayout::Beside;
-    let stacks = (input.room < stack_below || stack_below == f32::INFINITY) && !pinned;
+    let room = with_tolerance(ctx, input.room);
+    let stacks = (room < stack_below || stack_below == f32::INFINITY) && !pinned;
     // A label that sits beside the group's column measured so far stacks once the column passes this.
     if read && !stacks && !pinned {
-        crate::layout::note_beside(ctx, &key, input.room - gap - input.control_min);
+        crate::layout::note_beside(ctx, &key, room - gap - input.control_min);
         // The help line under the control wraps in the control column, so its measure holds only at the column read.
         if input.help.is_some() {
             crate::layout::note_beside(ctx, &key, column);
@@ -388,10 +402,28 @@ pub(crate) fn label_gap(env: &Env) -> f32 {
 /// measuring run calls it after the body ran, with the control minimum that run recorded.
 pub(crate) fn control_after(ui: &mut Ui, env: &Env, input: &LabelIn<'_>) -> Placed {
     let ctx = ui.ctx().clone();
+    control_in(&ctx, env, input, |builder| alloc::child(ui, builder.scope_id(sub(input.scope, "label_ui"))))
+}
+
+/// Where `run` puts the control, asked in `ui` before the body step runs it. The label is measured apart from `ui`, and
+/// no transcript around keeps the question: the label step reads the same facts again.
+pub(crate) fn control_ahead(ui: &Ui, env: &Env, input: &LabelIn<'_>) -> Placed {
+    let ctx = ui.ctx().clone();
+    crate::runtime::layout_memory::boundary(&ctx, true, || {
+        control_in(&ctx, env, input, |builder| {
+            let builder = builder.layer_id(ui.layer_id()).sizing_pass().invisible();
+            Ui::new(ctx.clone(), sub(input.scope, "label_ahead"), builder)
+        })
+    })
+}
+
+/// The label step's decision without the label: `open` opens the `Ui` the label is measured in, for a label that shows
+/// a leaf.
+fn control_in(ctx: &egui::Context, env: &Env, input: &LabelIn<'_>, open: impl FnOnce(UiBuilder) -> Ui) -> Placed {
     let flow = Flow::new(input.row, env.direction.is_rtl());
     let content = input.trailing.x > 0.0;
     if input.side.shows_no_leaf(content) {
-        let (control, column) = hidden_control(&ctx, env, input, flow, label_gap(env));
+        let (control, column) = hidden_control(ctx, env, input, flow, label_gap(env));
         return Placed {
             label: Rect::NOTHING,
             control,
@@ -400,7 +432,7 @@ pub(crate) fn control_after(ui: &mut Ui, env: &Env, input: &LabelIn<'_>) -> Plac
             caption: 0.0,
         };
     }
-    let reset = scope::last_reset(&ctx, input.scope);
+    let reset = scope::last_reset(ctx, input.scope);
     let slot = reset_slot(env, input.side, reset.is_some());
     let mut leaf = LabelLeaf::new(input.side.kind.shown(input.text).clone(), slot);
     leaf.resettable = reset.is_some();
@@ -416,10 +448,9 @@ pub(crate) fn control_after(ui: &mut Ui, env: &Env, input: &LabelIn<'_>) -> Plac
         }
     }
     let glyph = leaf.glyph.is_some();
-    let builder = UiBuilder::new().max_rect(input.row).layout(child::pinned_layout()).scope_id(sub(input.scope, "label_ui"));
-    let kids = alloc::child(ui, builder);
+    let kids = open(UiBuilder::new().max_rect(input.row).layout(child::pinned_layout()));
     let installed = Env::install_for(&kids, crate::contract::cx::child_env(env, &crate::contract::cx::Under::new(input.enabled, input.size)));
-    let placed = decide(&ctx, env, input, &kids, &mut leaf, glyph, flow);
-    Env::restore(&ctx, installed);
+    let placed = decide(ctx, env, input, &kids, &mut leaf, glyph, flow);
+    Env::restore(ctx, installed);
     placed
 }
