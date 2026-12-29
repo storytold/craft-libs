@@ -311,6 +311,7 @@ fn source_pixels(bytes: &[u8], width: u32, height: u32) -> Result<Vec<u8>, Error
     if u64::from(width) * u64::from(height) > MAX_PIXELS {
         return Err(Error::Limit("embedded image pixels"));
     }
+    craft_png::check_palette(bytes).map_err(|_| Error::Malformed("embedded image palette"))?;
     let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(|_| Error::Malformed("embedded image format"))?;
     if !matches!(reader.format(), Some(ImageFormat::Jpeg | ImageFormat::Png)) {
         return Err(Error::Unsupported("embedded source pixel format"));
@@ -683,5 +684,11 @@ mod tests {
         assert!(matches!(source_pixels(&bytes, 299, 2), Err(Error::Malformed(_))));
         assert!(matches!(source_pixels(&bytes, u32::MAX, u32::MAX), Err(Error::Limit(_))));
         assert_eq!(source_pixels(&bytes, 300, 2).unwrap().len(), 300 * 2 * 4);
+    }
+
+    #[test]
+    fn an_embedded_png_with_a_cut_palette_is_an_error() {
+        let bytes = craft_png::test_support::cut_palette_png(3, 2).unwrap();
+        assert!(matches!(source_pixels(&bytes, 3, 2), Err(Error::Malformed(_))));
     }
 }

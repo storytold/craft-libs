@@ -4,6 +4,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-png and the crates that decode PNG: a palette that ends inside a color is an error
+
+- An indexed PNG whose palette ends inside a color made the decoder panic. It is now an image that can't be read in
+  `craft-affinity`, `craft-doc-binary`, `craft-fcproj-format`, `craft-metafile`, `craft-platform` (clipboard),
+  `craft-review`, `craft-rtf`, `craft-svg` (`tree::draw::validate_raster`), `craft-testkit`, `vendor/krilla` and
+  `vendor/vello_common`. `craft-image-codecs` returns an error for an icon that holds such a PNG, and
+  `craft_svg::tree::draw::render`, `render_node` and `check` (feature `draw`) refuse a drawing that shows one.
+- New: `craft_png::check_palette` returns an error for such a PNG and for an icon that holds one, without decoding it.
+  An app calls it before it gives an untrusted file to the `image` crate or to `png`. `check_icon_palettes` does the
+  same for a file that the app reads as an icon whatever its first bytes are.
+- On X11, the clipboard library decodes a copied PNG itself. A panic there made every later image, text and HTML read of
+  the same `SystemClipboard` time out. It is now an error of that one read.
+- An app that takes `vendor/krilla` or `vendor/vello_common` through its own `[patch.crates-io]` entry moves that entry
+  to get the change.
+
 ### craft-svg, `vendor/usvg`: a filter primitive in box units covers the filter region by default
 
 - In an SVG filter with `primitiveUnits="objectBoundingBox"`, a primitive without `x`, `y`, `width` and `height` covers

@@ -160,9 +160,13 @@ fn unix_uri_paths(bytes: &[u8], expected: usize) -> Vec<PathBuf> {
         .collect()
 }
 
-fn image_matches(bytes: &[u8], hash: u64, width: u32, height: u32, rgba_bytes: u64) -> bool {
+/// Checks the PNG palette, then decodes with allocation limits and compares the dimensions, RGBA byte count, and pixel hash.
+pub(super) fn image_matches(bytes: &[u8], hash: u64, width: u32, height: u32, rgba_bytes: u64) -> bool {
     use image::ImageDecoder;
 
+    if craft_png::check_palette(bytes).is_err() {
+        return false;
+    }
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(width);
@@ -1520,6 +1524,7 @@ pub(super) fn read_deferred_image(state: &mut State, limit: u64) -> Option<Resul
 }
 
 pub(super) fn decode_image_bytes(bytes: &[u8], format: image::ImageFormat, limit: u64) -> Result<ClipboardImage, ClipboardError> {
+    craft_png::check_palette(bytes).map_err(|_| ClipboardError::Undecodable)?;
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(limit.max(64 * 1024));

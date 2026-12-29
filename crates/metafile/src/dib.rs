@@ -159,6 +159,7 @@ pub(crate) fn compressed_size(bytes: &[u8]) -> Option<(usize, usize)> {
 pub(crate) fn decode_compressed(bytes: &[u8]) -> Option<Rgba> {
     let file = image_file(bytes)?;
     let bytes = file.as_ref();
+    craft_png::check_palette(bytes).ok()?;
     let reader = |left| {
         let data = Metered { data: std::io::Cursor::new(bytes), left };
         let mut r = image::ImageReader::new(data).with_guessed_format().ok()?;
@@ -750,6 +751,14 @@ fn swap_rows(px: &mut [u8], a: usize, b: usize, len: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_png_with_a_cut_palette_is_not_decoded() {
+        use craft_png::test_support::{cut_palette_png, indexed_png};
+        let whole = decode_compressed(&indexed_png(1, 1, &[10, 20, 30]).unwrap()).unwrap();
+        assert_eq!(whole.px, [10, 20, 30, 128]);
+        assert!(decode_compressed(&cut_palette_png(1, 1).unwrap()).is_none());
+    }
 
     /// The pipeline before `decode_clip`: decode the whole bitmap, then copy the clipped part out.
     fn decode_whole(info: Bytes, bits: Bytes, keep_alpha: bool) -> Option<Rgba> {

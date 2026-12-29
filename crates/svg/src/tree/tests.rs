@@ -1051,6 +1051,47 @@ mod invalid_image_accounting {
         format!(r#"<image width="1" height="1" xlink:href="data:image/png,{encoded}"/>"#)
     }
 
+    #[cfg(feature = "draw")]
+    #[test]
+    fn drawing_a_png_with_a_cut_palette_is_refused() {
+        use craft_png::test_support::cut_palette_png;
+
+        let parse = |data: &[u8]| usvg::Tree::from_str(&svg(&image(data)), &usvg::Options::default()).unwrap();
+        let ts = usvg::Transform::identity();
+        let budget = 4096;
+        let mut target = draw::tiny_skia::Pixmap::new(1, 1).unwrap();
+
+        let cut = parse(&cut_palette_png(1, 1).unwrap());
+        let refusal = draw::render(&cut, ts, 1, 1, 0, budget).unwrap_err();
+        assert!(!refusal.complex && !refusal.memory && refusal.message.contains("palette"), "{refusal:?}");
+        let node = cut.root().children().first().unwrap();
+        assert_eq!(draw::render_node(node, ts, &mut target, 0, budget), Err(refusal));
+
+        #[cfg(feature = "tree-render")]
+        {
+            let whole = parse(&craft_png::test_support::indexed_png(1, 1, &[10, 20, 30]).unwrap());
+            let pixmap = draw::render(&whole, ts, 1, 1, 0, budget).unwrap();
+            assert!(pixmap.pixel(0, 0).unwrap().alpha() > 0);
+            let node = whole.root().children().first().unwrap();
+            assert_eq!(draw::render_node(node, ts, &mut target, 0, budget), Ok(true));
+            assert!(target.pixel(0, 0).unwrap().alpha() > 0);
+        }
+    }
+
+    #[cfg(feature = "draw")]
+    #[test]
+    fn a_hidden_png_with_a_cut_palette_does_not_stop_rendering() {
+        let image = image(&craft_png::test_support::cut_palette_png(1, 1).unwrap());
+        let body = format!("<g visibility='hidden' opacity='0.5'>{image}</g><rect width='1' height='1'/>");
+        let tree = usvg::Tree::from_str(&svg(&body), &usvg::Options::default()).unwrap();
+        let mut found = Vec::new();
+        images(tree.root(), &mut found);
+        assert_eq!(found, [false], "the hidden raster image is still in the tree");
+
+        let pixmap = draw::render(&tree, usvg::Transform::identity(), 1, 1, 0, 4096).unwrap();
+        assert!(pixmap.pixel(0, 0).unwrap().alpha() > 0);
+    }
+
     #[test]
     fn malformed_base64_is_counted_before_usvg_discards_it() {
         let bad = r#"<image width="1" height="1" xlink:href="data:image/png;base64,A"/>"#;
