@@ -374,6 +374,7 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   with a bounded reader and a writer that keep what they do not know, and the encodings of its
   values (keyframes, ease tangents, bezier paths, gradients, data URIs). From EffectCraft; mapping
   onto an app's document stays in the app.
+- [`craft-memory`](crates/memory/README.md): the physical memory a program can still take and the memory it holds, on Linux, macOS and Windows.
 - [`craft-menu`](crates/menu/README.md): an app's menus as a macOS menu bar: the Mac layout
   (app menu, Window, Help, system-key clashes), a platform backend trait, and key equivalents
   fed back to egui as the input egui-winit would have made. Commands and their enabled state
@@ -396,6 +397,8 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
 - [`craft-naming`](crates/naming/README.md): file-name templates: `{name}`, `{num}`, `{seq:3}`,
   `{date:%Y%m%d}`, folder and photo-metadata tokens and typed text, expanded into a name every file
   system can hold, and safe folder levels. The caller fills the input; no I/O. From LightCraft.
+- [`craft-native-crash`](crates/native-crash/src/lib.rs): crashes that are not Rust panics (fatal signals, unhandled
+  Windows exceptions), written to the crash log that `craft_platform::logs::crash` writes panics to.
 - [`craft-nest`](crates/nest/README.md): nesting, packing shapes onto a sheet or roll: the bottom-left
   box skyline, and the voxel skyline for concave shapes. No I/O and no units of its own; which
   shapes, which rotations and what to do with one that does not fit stay in the apps. From
@@ -542,7 +545,8 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   only) generates test fixtures under `target/fixtures` and publishes each one under a lock. Its `temp`
   module makes a new test folder, private to the user on Unix, that is removed with its contents when
   dropped (best effort). Its `port` module (native targets only) holds a loopback port number for one
-  test, which can close it and listen on it again. Behind its `geom` feature (RFC-0030) sit the vector kernel's proptest
+  test, which can close it and listen on it again. Its `peak_memory` module (Linux only) measures how far a
+  call raises the peak of the memory a process has allocated. Behind its `geom` feature (RFC-0030) sit the vector kernel's proptest
   strategies and geometry assertions (Hausdorff closeness); that feature alone pulls in `craft-geom`,
   `kurbo` and `proptest`, and the kernel crates take it from integration tests only. Not published.
 - [`craft-text`](crates/text/README.md): text processing below the composer: line breaking, bidi and
@@ -631,7 +635,9 @@ architecture: [docs/craft-framework.md](docs/craft-framework.md).
 - [`craft-theme`](crates/theme/README.md) and [`craft-theme-store`](crates/theme-store/README.md): the token model,
   the built-in themes and the suite's theme selection ([docs/suite-themes.md](docs/suite-themes.md)).
 - [`craft-host`](crates/host/README.md): the services an app installs once and every feature reads.
-- `craft-win32`: the window-procedure, window-handle, display colour-profile and file security Win32 calls that need `unsafe`, behind a safe API.
+- [`craft-owner-only`](crates/owner-only/README.md): files and folders that only their user can use, through access lists
+  on Windows and macOS. `craft-platform` exposes it as `owner_only`.
+- `craft-win32`: the window-procedure, window-handle, display colour-profile, file security and socket Win32 calls that need `unsafe`, behind a safe API.
 - Tools, not shipped in apps: `craft-ui-gallery` (the story viewer), `story-render` (one component's stories to
   PNG files), [`craft-design-lint`](crates/design-lint/README.md), `craft-ui-bench`, `craft-ui-test-kit`.
 

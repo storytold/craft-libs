@@ -120,8 +120,12 @@ pub(crate) struct Observed {
     /// Whether every pending pipe reader had stopped when a failed run returned, including readers
     /// stopped after the grace period.
     pub(crate) readers_stopped: bool,
-    #[cfg(all(test, windows))]
+    /// Called when both pipes have closed, before the run looks for the child's exit.
+    #[cfg(test)]
     before_wait_for_exit: Option<fn(&mut Child)>,
+    /// Replaces the pause between two looks for the child's exit.
+    #[cfg(test)]
+    exit_pause: Option<fn(Duration)>,
     #[cfg(all(test, unix))]
     wait_readers: Option<WaitReaders>,
     #[cfg(test)]
@@ -399,11 +403,11 @@ fn collect(child: &mut Child, limits: RunLimits, stdout_slot: Slot, stderr_slot:
             }
         }
     }
-    #[cfg(all(test, windows))]
+    #[cfg(test)]
     if let Some(before_wait) = seen.before_wait_for_exit {
         before_wait(child);
     }
-    let status = match wait_for_exit(child, deadline) {
+    let status = match wait_for_exit(child, deadline, seen) {
         Ok(status) => status,
         Err(e) => return abort(child, &readers, 0, seen, e.map_or_else(timeout, RunError::Read)),
     };
@@ -657,8 +661,11 @@ fn child_exit(child: &mut Child) -> io::Result<Option<ExitStatus>> {
 
 /// Wait for a child whose pipes have closed. Past `deadline` the error is `None`; a failed exit
 /// check returns its error. The caller handles cleanup.
-fn wait_for_exit(child: &mut Child, deadline: Option<Instant>) -> Result<ExitStatus, Option<io::Error>> {
-    wait_for_exit_with_clock(child, deadline, Instant::now, child_exit, std::thread::sleep)
+fn wait_for_exit(child: &mut Child, deadline: Option<Instant>, _seen: &Observed) -> Result<ExitStatus, Option<io::Error>> {
+    let pause: fn(Duration) = std::thread::sleep;
+    #[cfg(test)]
+    let pause = _seen.exit_pause.unwrap_or(pause);
+    wait_for_exit_with_clock(child, deadline, Instant::now, child_exit, pause)
 }
 
 /// The deadline is checked before each look at the child. An exit seen after a clock sample that
@@ -721,6 +728,22 @@ mod tests {
         }
         drop(held);
         waiter.join().unwrap().expect("a run waits for the slots instead of being refused");
+    }
+
+    /// For a run whose child leaves a descendant running. The direct child has exited before the run
+    /// first looks for its exit, so the run must see that exit at once. A run that finds no exit
+    /// then is waiting for the descendant, and fails the test instead of pausing.
+    fn only_the_direct_child_is_waited_for() -> Observed {
+        Observed {
+            before_wait_for_exit: Some(|child| {
+                #[cfg(windows)]
+                let child = child.inner_mut();
+                let status = child.wait().unwrap();
+                assert!(status.success(), "the direct child failed before run waited for it: {status:?}");
+            }),
+            exit_pause: Some(|_| panic!("the direct child has exited, but run still waits")),
+            ..Observed::default()
+        }
     }
 
     /// Run `script` with the platform's Unix shell.
@@ -1132,8 +1155,8 @@ mod tests {
              while [ ! -f ready ]; do :; done; \
              read ready < ready; [ \"$ready\" = ready ] || exit 2; printf 'ready\\n'",
         );
-        let mut seen = Observed::default();
-        // The bound only ends a run that waits on the descendant, which holds `held` open until
+        let mut seen = only_the_direct_child_is_waited_for();
+        // The bound only ends a run whose pipes stay open. The descendant holds `held` open until
         // this test drops it; such a run is a failure, not a hang.
         let limits = RunLimits { max_output_bytes: 1024, timeout: Some(Duration::from_secs(60)) };
         let got = run(command, limits, &mut seen);
@@ -1159,7 +1182,7 @@ mod tests {
         let mut command = Command::new(&powershell);
         command.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script]);
         command.env("CRAFT_TEST_PROCESS_POWERSHELL", &powershell);
-        let got = run(command, LIMITS, &mut Observed::default());
+        let got = run(command, LIMITS, &mut only_the_direct_child_is_waited_for());
         let out = got.unwrap();
         assert!(out.status.success(), "{out:?}");
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "started");
@@ -1208,15 +1231,10 @@ while (-not [IO.File]::Exists($env:CRAFT_TEST_PROCESS_READY)) {
         command.env("CRAFT_TEST_PROCESS_PORT", port.to_string());
         command.env("CRAFT_TEST_PROCESS_POWERSHELL", &powershell);
         let running = std::thread::spawn(move || {
-            let mut seen = Observed {
-                before_wait_for_exit: Some(|child| {
-                    // The descendant stays blocked on the socket while the direct child exits.
-                    let status = child.inner_mut().wait().unwrap();
-                    assert!(status.success(), "the direct child failed before run waited for it: {status:?}");
-                }),
-                ..Observed::default()
-            };
-            // A run that waits on the descendant ends at this timeout with an error instead of hanging.
+            // The descendant stays blocked on the socket while the direct child exits, so a run that
+            // waits on the whole job fails at its first look. The timeout only ends a run whose
+            // descendant never connects.
+            let mut seen = only_the_direct_child_is_waited_for();
             run(command, RunLimits { max_output_bytes: 1024, timeout: Some(Duration::from_secs(120)) }, &mut seen)
         });
         // The run's own timeout ends the run thread when the descendant never connects, so this loop stops either
@@ -1259,6 +1277,7 @@ while (-not [IO.File]::Exists($env:CRAFT_TEST_PROCESS_READY)) {
 
     #[cfg(windows)]
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "the test keeps the copy to hear from the descendant")]
     fn windows_descendants_release_the_output_pipes_after_abort() {
         use std::io::Write;
         use std::net::TcpListener;

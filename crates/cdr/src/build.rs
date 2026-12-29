@@ -225,6 +225,28 @@ struct Vectors<'b> {
     read: HashMap<u32, VectorDrawing>,
     /// The ids of those whose losses count in [`Ctx::left_out`], in the order they were counted.
     counted: Vec<u32>,
+    /// The ids of the drawings that shapes in linked groups show, by where the drawing's objects
+    /// are: [`Vectors::read`] keeps them there.
+    linked: HashMap<*const Vec<Object>, u32>,
+}
+
+impl Vectors<'_> {
+    /// Counts the losses of pattern `id` in `left_out`, unless they count already.
+    fn count(&mut self, id: u32, left_out: &mut LeftOut) {
+        let Some(read) = self.read.get_mut(&id) else { return };
+        if !read.counted {
+            read.counted = true;
+            self.counted.push(id);
+            left_out.add(&read.left_out);
+        }
+    }
+
+    /// [`Vectors::count`] for the pattern of `drawing`, which a shape in a linked group keeps.
+    fn count_kept(&mut self, drawing: &Arc<Vec<Object>>, left_out: &mut LeftOut) {
+        if let Some(&id) = self.linked.get(&Arc::as_ptr(drawing)) {
+            self.count(id, left_out);
+        }
+    }
 }
 
 /// The drawing of a vector pattern as it was read.
@@ -257,6 +279,10 @@ struct LinkTable<'b> {
     text_lines: HashMap<u32, Option<TextLine>>,
     /// For each of those paths, the matrix of its object and whether text can lie along it there.
     own_places: HashMap<*const Geometry, (Matrix, bool)>,
+    /// The paragraph objects imported as rectangular frames, in drawing order.
+    paragraph_frames: Vec<&'b Chunk>,
+    /// The frames already recorded, including from clips reused by another object.
+    seen_paragraph_frames: HashSet<*const Chunk>,
 }
 
 impl<'b> LinkTable<'b> {
@@ -271,6 +297,15 @@ impl<'b> LinkTable<'b> {
             texts: HashMap::new(),
             text_lines: HashMap::new(),
             own_places: HashMap::new(),
+            paragraph_frames: Vec::new(),
+            seen_paragraph_frames: HashSet::new(),
+        }
+    }
+
+    /// Forgets frames first recorded while reading artwork that was discarded.
+    fn discard_paragraph_frames(&mut self, checkpoint: usize) {
+        for frame in self.paragraph_frames.drain(checkpoint..) {
+            self.seen_paragraph_frames.remove(&std::ptr::from_ref(frame));
         }
     }
 }
@@ -479,14 +514,17 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>, 
     let mut paths = Vec::new();
     let mut shadows: Vec<DropShadow> = Vec::new();
     for page in &found.pages {
+        ix.check_source()?;
         let is_master = flags(ix, page).is_some_and(|f| f[2] != 0);
         let size = cx.page_size(page);
         let mut layers = Vec::new();
         for list in page_layers(ix, page) {
+            let paragraph_checkpoint = cx.links.paragraph_frames.len();
             let (mut layer, chains) = cx.layer(list);
             let location = if is_master {
                 guides.append(&mut layer.guides);
                 if layer.objects.is_empty() || layer.kind == LayerKind::Grid {
+                    cx.links.discard_paragraph_frames(paragraph_checkpoint);
                     // The blends and drop shadows go with the layer.
                     for _ in 0..chains.iter().map(|chain| chain.steps.len() + usize::from(chain.shadow.is_some())).sum::<usize>() {
                         cx.leave_out_linked();
@@ -498,6 +536,7 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>, 
                 location
             } else {
                 if layer.objects.is_empty() && layer.guides.is_empty() && layer.kind != LayerKind::Drawing {
+                    cx.links.discard_paragraph_frames(paragraph_checkpoint);
                     continue;
                 }
                 let location = BlendLayer::Page { page: pages.len(), layer: layers.len() };
@@ -517,6 +556,7 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>, 
             pages.push(Page { size, layers });
         }
     }
+    ix.check_source()?;
     // The search for a path reads objects of every page, so it comes after what they take of the
     // limits.
     for (chain, paths) in blends.iter_mut().zip(paths) {
@@ -539,6 +579,7 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>, 
         push(cx.warn, Warning::Damaged);
         None
     });
+    cx.warn_shaped_paragraph_frames();
     let warnings = std::mem::take(cx.warn);
     let drawing = Drawing { version, page_size, open_curves_filled, pages, master, guides, warnings, left_out: cx.left_out };
     Ok(Blended { drawing, blends, shadows })
@@ -983,6 +1024,9 @@ impl<'a, 'b> Ctx<'a, 'b> {
         // mapped once the walk ends, so that a linked group they left empty still counts by kind.
         let mut lost = false;
         loop {
+            if ix.check_source().is_err() {
+                break;
+            }
             let Some(top) = stack.last_mut() else { return (Vec::new(), Vec::new()) };
             let (here, outer, around) = (top.chunks, top.outer, top.around);
             let Some(c) = here.get(top.next) else {
@@ -1077,6 +1121,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
                 stack.push(frame);
             }
         }
+        (Vec::new(), Vec::new())
     }
 
     /// Hands the objects and chains of `done` to the frame of the list around it.
@@ -1114,7 +1159,8 @@ impl<'a, 'b> Ctx<'a, 'b> {
             }
             // The outermost linked group has given its shapes their last place.
             if !parent.around.linked {
-                tiles::settle(&mut done.objects, self.warn);
+                let (vectors, left_out) = (&mut self.vectors, &mut self.left_out);
+                tiles::settle(&mut done.objects, self.warn, |drawing| vectors.count_kept(drawing, left_out));
                 settle_paths(&mut done.objects, &self.links.own_places, self.budget, self.warn);
             }
         }
@@ -1405,6 +1451,25 @@ impl<'a, 'b> Ctx<'a, 'b> {
             return None;
         }
         self.links(Reads::Blends)
+    }
+
+    /// Reports the rectangular fallback after artwork, blends and preferences have had their share of the read
+    /// limits. Each paragraph's own number is only looked up once, even when multiple clips reuse it.
+    fn warn_shaped_paragraph_frames(&mut self) {
+        let ix = self.ix;
+        let profile = self.p;
+        let frames = std::mem::take(&mut self.links.paragraph_frames);
+        let mut numbers = frames.into_iter().filter_map(|list| spnd(ix, &profile, list, Reads::Drawing)).peekable();
+        // A frame without a readable object number cannot be named by the link table.
+        if numbers.peek().is_none() {
+            return;
+        }
+        let shaped = self
+            .links(Reads::Drawing)
+            .is_some_and(|links| !links.shaped_text_frames.is_empty() && numbers.any(|id| links.shaped_text_frames.contains(&id)));
+        if shaped {
+            push(self.warn, Warning::UnsupportedObjects);
+        }
     }
 
     /// The first object with `number`, for the texts and paths that the link table names.
@@ -1806,10 +1871,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
             Some(tile) => tiles::fit(tile, part, self.warn)?,
             None => Matrix::IDENTITY,
         };
-        let objects = self.vector_drawing(id, b)?;
-        if objects.is_empty() {
-            return None;
-        }
+        let objects = self.vector_drawing(id, b, linked)?;
         // Where a matrix of the fill's own moves the tiles from is not known (R107): they stay as
         // they are without it.
         if self.own(list, Own::FillMatrix)?.is_some_and(|c| !records::is_plain_fill(self.ix.data(c))) {
@@ -1832,19 +1894,22 @@ impl<'a, 'b> Ctx<'a, 'b> {
     /// The objects of the drawing in `vpat` chunk `b` of pattern `id`: a `.cmx` file after the id
     /// (R107), read once however many shapes it fills. Its chunks, objects and points count toward
     /// the limits of this read, also those of one that stops at a limit, and the objects it lost
-    /// count once in [`Ctx::left_out`]. `None`, with a warning, for one that can't be read.
-    fn vector_drawing(&mut self, id: u32, b: &[u8]) -> Option<Arc<Vec<Object>>> {
-        let mut read = match self.vectors.read.remove(&id) {
-            Some(read) => read,
-            None => self.read_vector_drawing(b),
-        };
-        if !read.counted {
-            read.counted = true;
-            self.vectors.counted.push(id);
-            self.left_out.add(&read.left_out);
+    /// count once in [`Ctx::left_out`]: for a shape in a linked group (`linked`) when
+    /// [`tiles::settle`] gives its tiles a place. `None` for one without objects, and, with a
+    /// warning, for one that can't be read.
+    fn vector_drawing(&mut self, id: u32, b: &[u8], linked: bool) -> Option<Arc<Vec<Object>>> {
+        if !self.vectors.read.contains_key(&id) {
+            let read = self.read_vector_drawing(b);
+            self.vectors.read.insert(id, read);
         }
-        let objects = read.objects.clone();
-        self.vectors.read.insert(id, read);
+        let objects = self.vectors.read.get(&id).and_then(|read| read.objects.clone()).filter(|objects| !objects.is_empty());
+        match &objects {
+            Some(objects) if linked => {
+                self.vectors.linked.insert(Arc::as_ptr(objects), id);
+            }
+            // Without tiles to place, the losses are why the shape shows none.
+            _ => self.vectors.count(id, &mut self.left_out),
+        }
         objects
     }
 
@@ -1896,7 +1961,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
         }
         let read = match self.pattern_chunks.get(&id) {
             None => Err(Fault::Damaged),
-            Some(c) => bitmap::read_pattern(self.ix.data(c), |bytes| self.budget.take_tile(bytes)).map(Arc::new),
+            Some(c) => bitmap::read_pattern(self.ix.data(c), |bytes| self.budget.take_tile(bytes) && self.ix.has_room(bytes)).map(Arc::new),
         };
         if let Err(fault) = read {
             self.fault(fault, Warning::UnsupportedFills);
@@ -2122,7 +2187,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
         }
         let read = match self.bitmap_chunk(id) {
             None => Err(Fault::Damaged),
-            Some(b) => bitmap::read(b, head, |bytes| take(self.budget, bytes)).map(|read| {
+            Some(b) => bitmap::read(b, head, |bytes| take(self.budget, bytes) && self.ix.has_room(bytes)).map(|read| {
                 if read.damaged {
                     push(self.warn, Warning::Damaged);
                 }
@@ -2213,11 +2278,13 @@ impl<'a, 'b> Ctx<'a, 'b> {
         self.open_clips.push(id);
         let (ix, mark, counted, dropped, misplaced) = (self.ix, guides.len(), self.left_out, self.dropped, self.misplaced);
         let patterns = self.vectors.counted.len();
+        let paragraph_checkpoint = self.links.paragraph_frames.len();
         let (objects, mut clipped_chains) = self.objects(group, guides, around);
         self.misplaced = misplaced;
         self.open_clips.pop();
         if std::mem::take(&mut self.clip_cut) {
             guides.truncate(mark);
+            self.links.discard_paragraph_frames(paragraph_checkpoint);
             self.left_out = LeftOut { emptied_clips: counted.emptied_clips + 1, ..counted };
             // The losses of the patterns first shown in the group count with the next shape that
             // shows them.
@@ -2336,6 +2403,9 @@ impl<'a, 'b> Ctx<'a, 'b> {
         }
         if t.frame_unread {
             push(self.warn, Warning::UnsupportedObjects);
+        }
+        if frame.is_some() && self.links.chunk.is_some() && self.links.seen_paragraph_frames.insert(std::ptr::from_ref(list)) {
+            self.links.paragraph_frames.push(list);
         }
         let mut paragraphs: Vec<Paragraph> = t.paras.iter().map(|p| self.paragraph(p, fill, outline)).collect();
         paragraphs.extend(t.styled.iter().map(|p| self.styled_paragraph(p, fill, outline)));
@@ -3280,6 +3350,45 @@ fn id_of(b: &[u8]) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_object_walk_stops_after_the_source_refuses_a_picture() {
+        use std::io;
+
+        use crate::input::{Bytes, File};
+        use crate::{ReadAt, synth};
+
+        struct RefusesMemory;
+
+        impl ReadAt for RefusesMemory {
+            fn len(&self) -> u64 {
+                0
+            }
+
+            fn read_at(&self, _: u64, _: &mut [u8]) -> io::Result<()> {
+                Err(io::ErrorKind::Unsupported.into())
+            }
+
+            fn check_memory(&self, _: usize) -> io::Result<()> {
+                Err(io::ErrorKind::OutOfMemory.into())
+            }
+        }
+
+        let v = synth::V(1300);
+        let bitmap = synth::Bitmap { model: 1, bpp: 24, width: 1, height: 1, palette: vec![], rows: vec![vec![1, 2, 3]] };
+        let picture = synth::bitmap_object(v, 1, (0.0, 10.0), (10.0, 0.0), None);
+        let shape = synth::object(v, RECTANGLE, &[(ARG_COORDS, v.rect(10.0, 10.0, 0.0))], None);
+        let layer = synth::layer(v, [0, 0, 0, 0x98], "Art", vec![picture, shape.clone(), shape]);
+        let bytes = synth::riff(v.0, &[synth::list(b"bmpt", vec![synth::bmp(v, 1, &bitmap, None)]), synth::page(false, vec![layer])]);
+        let file = File::new(&RefusesMemory, 0);
+        let mut budget = Budget::new(crate::Limits::default());
+        let mut warn = Vec::new();
+        let ix = Index::build(Bytes::Unpacked(&bytes, &file), None, &mut budget, &mut warn).unwrap();
+
+        assert!(matches!(drawing(&ix, &mut budget, &mut warn, Extent::Drawing), Err(Error::Limit("memory"))));
+        // Visiting either later shape would report damage because its bytes could no longer be read.
+        assert_eq!(warn, [Warning::TooDeep]);
+    }
 
     /// Alternating styles with the same look compare their dashes only when first resolved.
     #[test]

@@ -63,28 +63,14 @@ pub(super) fn keep_download(paths: &Paths, asset: &crate::release::Asset) -> boo
     }
 }
 
-/// Keeps the download `file` for the next try when the install's `result` is a failure that
-/// [`keeps_download`] allows and [`keep_download`] `recorded` it; otherwise removes the file and
-/// its record. A download without a record is removed, since nothing would remove it later.
+/// Keeps the download `file` for the next try when the install's `result` is a failure and
+/// [`keep_download`] `recorded` it; otherwise removes the file and its record. A download without a
+/// record is removed, since nothing would remove it later.
 #[cfg(not(windows))]
 pub(super) fn after_install<T>(paths: &Paths, file: &Path, recorded: bool, result: &Result<T, String>) {
-    if !(recorded && keeps_download(result)) {
+    if !(recorded && result.is_err()) {
         let _ = std::fs::remove_file(file);
         let _ = std::fs::remove_file(kept_download_record(paths));
-    }
-}
-
-/// Whether the download stays for the next try after the install's `result`. A failed install
-/// keeps it, except on macOS when the disk image could not be opened: an image still attached
-/// from an install that ended part way makes hdiutil refuse every attach of the same file with
-/// "Resource busy", while a new download of it attaches.
-#[cfg(not(windows))]
-pub(super) fn keeps_download<T>(result: &Result<T, String>) -> bool {
-    match result {
-        Ok(_) => false,
-        #[cfg(target_os = "macos")]
-        Err(e) if e.starts_with(install::macos::IMAGE_NOT_OPENED) => false,
-        Err(_) => true,
     }
 }
 
@@ -98,12 +84,13 @@ pub(super) fn unmark_unless_scheduled<T>(paths: &Paths, scheduled: Result<T, Str
 }
 
 /// Copies the new AppImage beside the running one and renames it over it. The running copy is
-/// mounted from its own (now unlinked) file, so it keeps working until it exits.
+/// mounted from its own (now unlinked) file, so it keeps working until it exits. A download that
+/// changed after it was checked is an error.
 #[cfg(target_os = "linux")]
-pub(super) fn replace_appimage(new: &Path, path: &Path) -> Result<(), String> {
+pub(super) fn replace_appimage(new: &install::Checked, path: &Path) -> Result<(), String> {
     path.parent().ok_or("the AppImage isn't in a folder")?;
     // The replacement AppImage must be executable; 0o755 is not group/world-writable.
-    let staged = stage_copy(new, path, 0o755)?; // NOSONAR
+    let staged = stage_with(path, 0o755, |copy| new.copy_into(copy))?; // NOSONAR
     std::fs::rename(&staged, path).map_err(|e| {
         let _ = std::fs::remove_file(&staged);
         format!("couldn't replace {} ({e})", path.display())
@@ -116,38 +103,15 @@ pub(super) fn replace_appimage(new: &Path, path: &Path) -> Result<(), String> {
 /// under the tarball's `share` (data, desktop entry, icons). A copy on its own in some folder gets
 /// only its executable. Files the release doesn't ship are never touched. Every file is copied
 /// next to its destination before any is renamed over it, so a copy that fails (full disk,
-/// unwritable folder) changes nothing; the executable is renamed last.
+/// unwritable folder) changes nothing; the executable is renamed last. A tarball that changed
+/// after it was checked is an error.
 #[cfg(unix)]
-pub(super) fn replace_standalone(app: &App, paths: &Paths, tarball: &Path, exe: &Path) -> Result<(), String> {
+pub(super) fn replace_standalone(app: &App, paths: &Paths, tarball: &install::Checked, exe: &Path) -> Result<(), String> {
     // Per-process names, so two updates running at once can't remove each other's files.
     let staging = paths.cache.join(format!("{}.standalone.{}", app.id, std::process::id()));
     let result = install::tree::unpack(app, tarball, &staging).and_then(|tree| replace_from_tree(app, &tree, exe));
-    remove_staging(&staging);
+    let _ = install::tree::remove_staging(&staging);
     result
-}
-
-/// Removes an unpacked release. The archive sets each folder's mode, and a folder its owner can't
-/// list or write can't be emptied, so those folders get owner access back first.
-#[cfg(unix)]
-pub(super) fn remove_staging(staging: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    if std::fs::remove_dir_all(staging).is_ok() || std::fs::symlink_metadata(staging).is_err() {
-        return;
-    }
-    let mut pending = vec![staging.to_path_buf()];
-    while let Some(dir) = pending.pop() {
-        if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_dir()) {
-            continue;
-        }
-        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-        for entry in entries.flatten() {
-            if entry.file_type().is_ok_and(|t| t.is_dir()) {
-                pending.push(entry.path());
-            }
-        }
-    }
-    let _ = std::fs::remove_dir_all(staging);
 }
 
 #[cfg(unix)]
@@ -219,18 +183,31 @@ pub(super) fn stage(from: &Path, to: &Path, executable: bool) -> Result<PathBuf,
     stage_copy(from, to, if executable { 0o755 } else { mode & 0o755 })
 }
 
-/// Copies `from` to a new file beside `to` and returns its path. The file is created exclusively
-/// under an unpredictable name, so a link someone left at a guessable name is never followed,
-/// and its bytes and `mode` go through the open handle. Removed again when any step fails.
+/// Copies `from` to a new file beside `to` and returns its path (see [`stage_with`]).
 #[cfg(unix)]
 pub(super) fn stage_copy(from: &Path, to: &Path, mode: u32) -> Result<PathBuf, String> {
+    stage_with(to, mode, |staged| {
+        let mut source = std::fs::File::open(from).map_err(|e| format!("couldn't read {} ({e})", from.display()))?;
+        std::io::copy(&mut source, staged).map_err(|e| write_error(to, &e))?;
+        Ok(())
+    })
+}
+
+#[cfg(unix)]
+fn write_error(to: &Path, e: &std::io::Error) -> String {
+    format!("couldn't write next to {} ({e})", to.display())
+}
+
+/// Creates a new file beside `to`, has `fill` write it, and returns its path. The file is created
+/// exclusively under an unpredictable name, so a link someone left at a guessable name is never
+/// followed, and its bytes and `mode` go through the open handle. Removed again when any step fails.
+#[cfg(unix)]
+fn stage_with(to: &Path, mode: u32, fill: impl FnOnce(&mut std::fs::File) -> Result<(), String>) -> Result<PathBuf, String> {
     use std::os::unix::fs::PermissionsExt;
     let dir = to.parent().ok_or_else(|| format!("{} isn't in a folder", to.display()))?;
-    let write_error = |e: std::io::Error| format!("couldn't write next to {} ({e})", to.display());
     // fixed prefix: the temp name's length must not grow with the destination's basename
-    let mut staged = tempfile::Builder::new().prefix(".staged-").suffix(".update").tempfile_in(dir).map_err(write_error)?;
-    let mut source = std::fs::File::open(from).map_err(|e| format!("couldn't read {} ({e})", from.display()))?;
-    std::io::copy(&mut source, staged.as_file_mut()).map_err(write_error)?;
+    let mut staged = tempfile::Builder::new().prefix(".staged-").suffix(".update").tempfile_in(dir).map_err(|e| write_error(to, &e))?;
+    fill(staged.as_file_mut())?;
     staged.as_file().set_permissions(std::fs::Permissions::from_mode(mode)).map_err(|e| e.to_string())?;
     staged.into_temp_path().keep().map_err(|e| e.to_string())
 }

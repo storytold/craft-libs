@@ -8,15 +8,14 @@
 //! It reads the usual forms and is no second clippy. `Option::unwrap(value)`, the span of a `quote_spanned!` and a `deny`
 //! inside an `allow` are left to clippy.
 
-use syn::parse::ParseStream;
 use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
 use syn::{
-    Arm, Attribute, Expr, ExprMethodCall, FieldValue, ImplItemConst, ImplItemFn, Item, Macro, Meta, MetaList, Pat, Stmt, Token, TraitItemConst,
+    Arm, Attribute, Expr, ExprMethodCall, FieldValue, ImplItemConst, ImplItemFn, Item, Macro, Meta, MetaList, Stmt, Token, TraitItemConst,
     TraitItemFn,
 };
 
-use super::{SYSTEM_UNWRAP, Words, finding, is_test_fn, macro_args};
+use super::{SYSTEM_UNWRAP, Words, evaluated_macro_args, finding, is_test_fn};
 use crate::report::Finding;
 use crate::time_bounds::{expr_attrs, item_attrs, stmt_attrs};
 
@@ -96,18 +95,6 @@ fn names_a_system(condition: &Meta) -> bool {
     ["unix", "windows", "target_os", "target_family", "target_vendor", "target_env"].iter().any(|name| words.has(name))
 }
 
-/// The expressions in the arguments of `matches!(value, pattern if guard)`.
-fn matched(input: ParseStream) -> syn::Result<Vec<Expr>> {
-    let mut args = vec![input.parse()?];
-    input.parse::<Token![,]>()?;
-    Pat::parse_multi_with_leading_vert(input)?;
-    if input.parse::<Option<Token![if]>>()?.is_some() {
-        args.push(input.parse()?);
-    }
-    input.parse::<Option<Token![,]>>()?;
-    Ok(args)
-}
-
 impl<'ast> Visit<'ast> for Calls {
     fn visit_item(&mut self, item: &'ast Item) {
         let constant = matches!(item, Item::Const(_) | Item::Static(_));
@@ -163,22 +150,12 @@ impl<'ast> Visit<'ast> for Calls {
     }
 
     fn visit_macro(&mut self, mac: &'ast Macro) {
-        let Some(name) = mac.path.segments.last().map(|name| &name.ident) else { return };
-        // These run nothing of what they get.
-        if ["stringify", "quote", "quote_spanned"].iter().any(|tokens| name == tokens) {
-            return;
+        if let Some(name) = mac.path.segments.last()
+            && name.ident == "panic"
+        {
+            self.call(&name.ident, "panic");
         }
-        if name == "panic" {
-            self.call(name, "panic");
-        }
-        // `vec![value; count]`
-        let repeated = mac.parse_body_with(|input: ParseStream| {
-            let value: Expr = input.parse()?;
-            input.parse::<Token![;]>()?;
-            Ok(vec![value, input.parse()?])
-        });
-        let args = || if name == "matches" { mac.parse_body_with(matched).unwrap_or_default() } else { macro_args(mac) };
-        for arg in repeated.unwrap_or_else(|_| args()) {
+        for arg in evaluated_macro_args(mac) {
             Calls::visit_expr(self, &arg);
         }
     }

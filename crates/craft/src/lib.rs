@@ -311,6 +311,8 @@ pub use craft_media as media;
 pub use craft_media_catalog as media_catalog;
 #[cfg(feature = "media-source")]
 pub use craft_media_source as media_source;
+#[cfg(feature = "memory")]
+pub use craft_memory as memory;
 #[cfg(feature = "menu")]
 pub use craft_menu as menu;
 #[cfg(feature = "mesh")]
@@ -327,6 +329,8 @@ pub use craft_midi as midi;
 pub use craft_mime as mime;
 #[cfg(feature = "naming")]
 pub use craft_naming as naming;
+#[cfg(feature = "native-crash")]
+pub use craft_native_crash as native_crash;
 #[cfg(feature = "nest")]
 pub use craft_nest as nest;
 #[cfg(feature = "nightly")]

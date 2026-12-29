@@ -7,6 +7,9 @@
 //! checks it belongs to this sign-in and [`SignIn::exchange`] trades it for [`Tokens`]. The
 //! refresh token lasts until the user revokes it (7 days while the consent screen is in Testing);
 //! [`refresh`] turns it into a new access token, which lasts about an hour.
+//!
+//! [`Pkce`], [`random_text`], [`form`], [`parse_query`] and [`Loopback::receive`] name no provider, so a
+//! sign-in with another service can use them.
 
 use crate::PublishError;
 use crate::http::{Method, Request, Response, Transport};
@@ -108,11 +111,16 @@ impl Pkce {
     pub fn challenge(&self) -> String {
         URL_SAFE_NO_PAD.encode(Sha256::digest(self.verifier.as_bytes()))
     }
+
+    /// The secret itself, for the request that trades the code for tokens. It never goes to the browser.
+    pub fn verifier(&self) -> &str {
+        &self.verifier
+    }
 }
 
-/// 32 random bytes from the operating system as base64url.
+/// 32 random bytes from the operating system as base64url, for a state or a nonce.
 #[cfg(not(target_family = "wasm"))]
-fn random_text() -> Result<String, PublishError> {
+pub fn random_text() -> Result<String, PublishError> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|e| PublishError::SignIn(format!("no random source: {e}")))?;
     Ok(URL_SAFE_NO_PAD.encode(bytes))
@@ -318,8 +326,8 @@ pub(crate) fn encode(s: &str) -> String {
     out
 }
 
-/// `k=v&…`, each part percent-encoded.
-pub(crate) fn form(pairs: &[(&str, &str)]) -> String {
+/// `k=v&…`, each part percent-encoded: a query or the body of a form.
+pub fn form(pairs: &[(&str, &str)]) -> String {
     pairs.iter().map(|(k, v)| format!("{}={}", encode(k), encode(v))).collect::<Vec<_>>().join("&")
 }
 
@@ -343,8 +351,9 @@ pub(crate) fn decode(s: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// `k=v&…` decoded; at most 32 parameters.
-pub(crate) fn parse_query(query: &str) -> Option<Vec<(String, String)>> {
+/// Decodes `k=v&…` and skips empty parts. A part without `=` is a key with an empty value.
+/// Returns `None` when a part is malformed or there are more than 32 parameters.
+pub fn parse_query(query: &str) -> Option<Vec<(String, String)>> {
     let params: Vec<_> = query.split('&').filter(|p| !p.is_empty()).collect();
     if params.len() > 32 {
         return None;
@@ -353,7 +362,7 @@ pub(crate) fn parse_query(query: &str) -> Option<Vec<(String, String)>> {
 }
 
 #[cfg(not(target_family = "wasm"))]
-pub use loopback::Loopback;
+pub use loopback::{Loopback, Received};
 
 #[cfg(not(target_family = "wasm"))]
 mod loopback {
@@ -378,43 +387,107 @@ mod loopback {
     /// deadline and the Cancel button.
     const POLL: Duration = Duration::from_millis(50);
 
-    /// The local address Google sends the browser back to.
+    /// The local address the browser is sent back to.
     pub struct Loopback {
         listener: TcpListener,
-        /// The app's name, escaped for the page.
+        /// The app's name, the title of the page.
         app: String,
+        redirect_path: String,
+    }
+
+    /// What a request on the redirect address is. The page is plain text, which the listener escapes.
+    pub enum Received<T> {
+        /// It does not belong to this sign-in. The browser gets an error page with this text, and the
+        /// wait goes on.
+        NotOurs {
+            /// The text shown in the browser.
+            page: String,
+        },
+        /// The answer the wait is for.
+        Answer {
+            /// The text shown in the browser.
+            page: String,
+            /// The value returned to the caller.
+            value: T,
+        },
     }
 
     impl Loopback {
-        /// Listen on `127.0.0.1` on a free port, for the app called `app_name`.
+        /// Listen on `127.0.0.1` on a free port, for the app called `app_name`. The redirect address
+        /// ends at the port, and requests come in on `/`.
         pub fn bind(app_name: &str) -> Result<Self, PublishError> {
+            Self::listen(app_name, "")
+        }
+
+        /// Like [`Self::bind`], for a client registered with a redirect address that has a `path`,
+        /// such as `/callback`: a `/` and then letters, digits, `/`, `-`, `.`, `_` or `~`. No part is
+        /// `.` or `..`, which a browser takes out of the address. The redirect address includes
+        /// the whole path, even when it is just `/`.
+        pub fn bind_at(app_name: &str, path: &str) -> Result<Self, PublishError> {
+            let plain = path.bytes().all(|b| b == b'/' || super::unreserved(b));
+            if !path.starts_with('/') || !plain || path.split('/').any(|part| matches!(part, "." | "..")) {
+                return Err(PublishError::Config("the path of the redirect address isn't valid".into()));
+            }
+            Self::listen(app_name, path)
+        }
+
+        fn listen(app_name: &str, redirect_path: &str) -> Result<Self, PublishError> {
             let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
             listener.set_nonblocking(true)?;
-            Ok(Self { listener, app: escape(app_name) })
+            Ok(Self { listener, app: app_name.into(), redirect_path: redirect_path.into() })
         }
 
+        /// `http://127.0.0.1:<port>` with the path given to [`Self::bind_at`], if any.
         pub fn redirect_uri(&self) -> Result<String, PublishError> {
-            Ok(format!("http://127.0.0.1:{}", self.listener.local_addr()?.port()))
+            Ok(format!("http://127.0.0.1:{}{}", self.listener.local_addr()?.port(), self.redirect_path))
         }
 
-        /// Wait until the browser comes back for `sign_in` and return the code. Other paths
-        /// (`/favicon.ico`) get a 404, and a request without this sign-in's state gets an error
-        /// page. The wait goes on after both. Up to 16 connections stay open while their request
-        /// heads are read side by side. If more than 16 are still unfinished, the oldest is answered
-        /// with what it has sent, or closed if its request line hasn't arrived in full.
+        /// Wait until the browser comes back for `sign_in` and return the code. A request without
+        /// this sign-in's state gets an error page. [`Self::receive`] says how requests are read.
         pub fn wait(&self, sign_in: &SignIn, cancel: &AtomicBool, timeout: Duration) -> Result<String, PublishError> {
+            let app = &self.app;
+            let read = |target: &str| {
+                if !sign_in.is_own_callback(target) {
+                    let page = format!("This answer doesn't belong to the sign-in {app} is waiting for. {app} is still waiting.");
+                    return Received::NotOurs { page };
+                }
+                let value = sign_in.code_from_callback(target);
+                let page = match &value {
+                    Ok(_) => format!("Go back to {app} to finish signing in. You can close this tab."),
+                    Err(e) => format!("Sign-in didn't finish: {e}. You can close this tab and try again in {app}."),
+                };
+                Received::Answer { page, value }
+            };
+            self.receive(&read, &|| cancel.load(Ordering::Relaxed), timeout)?
+        }
+
+        /// Wait for the request that `read` takes as the answer. `read` gets the target of each GET
+        /// request on the redirect path, such as `/?state=…&code=…`. Other requests
+        /// (`/favicon.ico`) get a 404, and the wait goes on after them. `cancelled` is asked several
+        /// times a second, and the wait then ends with [`PublishError::Cancelled`].
+        ///
+        /// Up to 16 connections stay open while their request heads are read side by side. If more
+        /// than 16 are still unfinished, the oldest is answered with what it has sent, or closed if
+        /// its request line hasn't arrived in full.
+        pub fn receive<T>(&self, read: &dyn Fn(&str) -> Received<T>, cancelled: &dyn Fn() -> bool, timeout: Duration) -> Result<T, PublishError> {
             let deadline = Instant::now().checked_add(timeout);
+            let answer = |incoming: Incoming| -> Option<Result<T, PublishError>> {
+                if cancelled() {
+                    return Some(Err(PublishError::Cancelled));
+                }
+                incoming.answer(self, read).map(Ok)
+            };
             // the connections whose heads are being read, oldest first
             let mut open: Vec<Incoming> = Vec::new();
             loop {
-                if cancel.load(Ordering::Relaxed) {
+                if cancelled() {
                     return Err(PublishError::Cancelled);
                 }
                 if deadline.is_some_and(|d| Instant::now() >= d) {
                     // an answer whose request line came in time counts without the rest of its head
                     let answer = open.into_iter().find_map(|mut incoming| {
                         incoming.read();
-                        incoming.answer(sign_in, &self.app, cancel)
+                        answer(incoming)
                     });
                     return answer.unwrap_or_else(|| Err(PublishError::SignIn("the browser didn't come back in time".into())));
                 }
@@ -442,7 +515,7 @@ mod loopback {
                         }
                         Progress::Ended => {
                             busy = true;
-                            if let Some(result) = incoming.answer(sign_in, &self.app, cancel) {
+                            if let Some(result) = answer(incoming) {
                                 return result;
                             }
                         }
@@ -453,7 +526,7 @@ mod loopback {
                 if open.len() > OPEN_MAX {
                     let mut oldest = open.remove(0);
                     while let Progress::Read = oldest.read() {}
-                    if let Some(result) = oldest.answer(sign_in, &self.app, cancel) {
+                    if let Some(result) = answer(oldest) {
                         return result;
                     }
                 }
@@ -533,44 +606,42 @@ mod loopback {
         }
 
         /// Answer the request with what was read of it and close the connection. Return `None`
-        /// when it isn't the sign-in answer. If canceled, return the cancellation error without
-        /// writing a page.
-        fn answer(self, sign_in: &SignIn, app: &str, cancel: &AtomicBool) -> Option<Result<String, PublishError>> {
-            if cancel.load(Ordering::Relaxed) {
-                return Some(Err(PublishError::Cancelled));
-            }
+        /// when it isn't the answer.
+        fn answer<T>(self, loopback: &Loopback, read: &dyn Fn(&str) -> Received<T>) -> Option<T> {
             let line = self.request_line()?;
             let stream = self.stream;
             stream.set_nonblocking(false).ok()?;
             stream.set_write_timeout(Some(Duration::from_secs(5))).ok()?;
-            serve(stream, &line, sign_in, app)
+            serve(stream, &line, loopback, read)
         }
     }
 
-    /// Answer the browser request that starts with `line`: `None` when it isn't the sign-in answer.
-    fn serve(mut stream: TcpStream, line: &str, sign_in: &SignIn, app: &str) -> Option<Result<String, PublishError>> {
+    /// Answer the browser request that starts with `line`: `None` when it isn't the answer.
+    fn serve<T>(mut stream: TcpStream, line: &str, loopback: &Loopback, read: &dyn Fn(&str) -> Received<T>) -> Option<T> {
+        let app = &loopback.app;
         let mut words = line.lines().next().unwrap_or_default().split(' ');
         let (method, target) = (words.next().unwrap_or_default(), words.next().unwrap_or_default());
         let path = target.split(['?', '#']).next().unwrap_or_default();
-        if method != "GET" || path != "/" {
+        let callback_path = if loopback.redirect_path.is_empty() { "/" } else { loopback.redirect_path.as_str() };
+        if method != "GET" || path != callback_path {
             let _ = respond(&mut stream, app, "404 Not Found", "Not found.");
             return None;
         }
-        if !sign_in.is_own_callback(target) {
-            let page = format!("This answer doesn't belong to the sign-in {app} is waiting for. {app} is still waiting.");
-            let _ = respond(&mut stream, app, "400 Bad Request", &page);
-            return None;
+        match read(target) {
+            Received::NotOurs { page } => {
+                let _ = respond(&mut stream, app, "400 Bad Request", &page);
+                None
+            }
+            Received::Answer { page, value } => {
+                let _ = respond(&mut stream, app, "200 OK", &page);
+                Some(value)
+            }
         }
-        let result = sign_in.code_from_callback(target);
-        let page = match &result {
-            Ok(_) => format!("{app} is signed in. You can close this tab and go back to {app}."),
-            Err(e) => format!("Sign-in didn't finish: {}. You can close this tab and try again in {app}.", escape(&e.to_string())),
-        };
-        let _ = respond(&mut stream, app, "200 OK", &page);
-        Some(result)
     }
 
+    /// Writes a page. `app` and `text` are plain text.
     fn respond(stream: &mut TcpStream, app: &str, status: &str, text: &str) -> std::io::Result<()> {
+        let (app, text) = (escape(app), escape(text));
         let body = format!("<!doctype html><meta charset=\"utf-8\"><title>{app}</title><p style=\"font: 16px system-ui; margin: 3em\">{text}</p>");
         let head = format!(
             "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
@@ -581,7 +652,8 @@ mod loopback {
         stream.flush()
     }
 
+    /// For the content of an element, and not for an attribute.
     fn escape(s: &str) -> String {
-        s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
+        s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
     }
 }

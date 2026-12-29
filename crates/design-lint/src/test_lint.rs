@@ -60,7 +60,9 @@
 //!   with such a function, a wheel on a fixture that a function takes passes too. The rule follows the focus of one fixture
 //!   at a time. While the field has the focus, any mention of it other than as a place to click, point or type is a read.
 //!   So is its name in the arguments of a function of the file, unless the function only clicks, points or types there.
-//!   A function that hands the name to another lookup function of the file or to a closure counts as a reader of the field.
+//!   A function of the file that does nothing but find a control or a place is no reader, and a closure uses the name as
+//!   the function around it does. A function that hands the name to any other lookup function of the file, or whose closure
+//!   keeps the control that it finds in a local, counts as a reader of the field.
 //!   After a click on another control, only `number(..)` and an assertion read it, until the test types into it again. A
 //!   read on one branch counts for a wheel before the branches, and not for a wheel on another one. A read of another
 //!   fixture does not count when the function built both fixtures in locals and drove both, when it built the one that it
@@ -93,7 +95,81 @@
 //!   So does an item under a `cfg` that only tests or a feature for tests turn on (`any(test, feature = "testing")`, not
 //!   `any(test, windows)`) or in a file that only such items declare, and so do build scripts and examples with the files
 //!   that only they declare. A name is followed through imports, the modules written out in the file, and `self`, `super`
-//!   and `crate` within the file.
+//!   and `crate` within the file;
+//! - `file/private-mode`: `.mode(0o600)`, `.mode(0o700)` or another mode for the owner alone, outside test code, for a
+//!   file or folder that gets the access list of its folder on Windows, since its function gives it none there. The
+//!   functions `create_private_*`, `open_new_private_file*` and `restrict_to_owner*` of `craft_platform::owner_only`, which
+//!   is the crate `craft_owner_only`, give one. A module of that name in another module or crate does not. A `DirBuilder`
+//!   needs one for a folder and `OpenOptions` one for a file; for a builder that the function does not name, the owner's
+//!   execute bit makes it a folder. They count in the code of the function that Windows compiles, and in the functions of
+//!   the file that this code calls. One counts for every file, or every folder, of its function, and a `cfg` that also
+//!   depends on a feature counts as one that holds. The function of the same name for Windows is read for a function with
+//!   `#[cfg(unix)]`, and one without a counterpart passes. So does a call with no `cfg` around it in its file, which is a
+//!   file for Unix. For `self.name(..)`, a method of the type in the same module is read first, then one of a type of that
+//!   name anywhere in the file; a method of the type itself goes before one of its traits. `name(..)` alone is never a
+//!   method. A mode can be a constant of the file, one of a type or trait included, a choice, or integer literals in any
+//!   radix with `&`, `|`, `^` and `!`. An import or a constant outside test code counts in the whole file. A mode set with
+//!   `set_permissions(..)` is not read, and neither is a function of another file or one named by a path that starts with
+//!   `crate`. The rule reads the files that `thread/spawn` reads.
+//!   On macOS, `open_new_file_without_list` and `replace_if_listed` cover new files.
+//!   `create_private_dir*_where_kept` covers new folders. `remove_access_list*` and
+//!   `restrict_to_owner_where_kept` cover new folders and existing files or folders. `has_access_list` also covers
+//!   existing files and folders. Helpers count in the function or a function it calls in the same file.
+//!   A comparison such as `meta.mode() & 0o077 == 0` or `meta.mode() & 0o777 == 0o600` also needs an existing-file
+//!   helper on macOS. With a mask of more bits than `0o077`, only one with a mode that gives the group and others nothing
+//!   counts. All callers in the file can supply the helper for a function with no `pub`, other than a method, one that an
+//!   import gives another name, or one that the code keeps, returns or passes on. One that it passes to `all`, `any`,
+//!   `is_none_or`, `is_ok_and`, `is_some_and`, `map_or` or `map_or_else` counts as called there. The rule does not read a module in another file as a caller, even when it can call the function, nor a call through
+//!   another name of its module. It compares the arguments of types as text and infers none, so it doesn't always find the
+//!   method that Rust calls. A place flagged on both systems gets one finding;
+//! - `root/unchecked`: each place outside test code and test support that runs a command as root. A marker there says
+//!   why no file the command takes can change after its checksum was checked. In `craft-update`, `with_checked_copies`
+//!   builds a command that compares the SHA-256 again as root. The rule finds `run_as_root`, the field `run` of
+//!   `Root` (only in `craft-update` files), a call of `pkexec()` other than `pkexec().is_some()` and `pkexec().is_none()`,
+//!   and a string that is the name or the path of `pkexec`, `sudo`, `doas` or `run0`. The rule goes by names, so it also
+//!   reports uses of another function named `run_as_root` or, in `craft-update`, another field named `run`.
+//!   Renamed imports of `run_as_root` and `pkexec` in the same file are checked where the alias is used. The two functions
+//!   that find and start `pkexec`, in `craft-update`'s `src/install.rs`, pass. A shell script in a string and a macro whose
+//!   arguments are not expressions are not read;
+//! - `http/logged-credential`: outside test code, in a file that names `ureq`, a credential that is added to a request in a
+//!   function that does not ask `craft_http_log::records_bytes()`. A credential is a `.header(..)` or `.header_raw(..)`,
+//!   or an `insert` or `append` on `headers_mut()` (including through `?`, `.unwrap()`, `.expect(..)` and parentheses),
+//!   whose name says so (`Authorization`, `Cookie`, `X-Api-Key`, a name with the word `token`) or comes from the caller,
+//!   and a field such as `client_secret` or `refresh_token` in `.send_form(..)`, `.query(..)`, `.query_pairs(..)`,
+//!   `.query_raw(..)` or `.query_pairs_raw(..)`. Local bindings follow scope, including patterns, constants of
+//!   a function and names bound to string literals or to other locals. An assignment inside a branch, loop, closure or
+//!   `cfg` part keeps a possible credential, and so does a `let` under a `cfg`. Headers on responses built from
+//!   `Response` or returned by `call`, `send*` or `run` are skipped. A credential in a query needs `records_addresses()` too. A function also passes
+//!   when it calls one of the file that asks and adds no credential, and a private one passes when every other
+//!   function of the file that names it passes. Calls of methods are followed on `self`, a local for it and a parameter of
+//!   the type. A call of an `async` function that asks counts even when nothing awaits it. A question in a closure, an
+//!   async block, or a statement, match arm or struct field value under a `cfg` covers only what that part sends.
+//!   Checks come from `craft_http_log`, `craft::http_log`, or imports from those paths. An import counts in its whole module, and a question in the
+//!   closure of `is_some_and`, `and_then`, `map_or` or `map_or_else` counts for the function. A function of another file
+//!   is not followed, and neither are a user name and password in an address, a secret in a JSON body, and a map of
+//!   headers kept in a local. The code that `thread/spawn` leaves out for tests, build scripts and examples passes;
+//! - `random/source`: a random value outside test code that another run can have too, or random numbers whose error is
+//!   dropped. It reports the time (`SystemTime::now()`, `unix_now()`) or `process::id()` in a value whose name has the word
+//!   `entropy`, `guid`, `id`, `key`, `nonce`, `salt`, `secret`, `seed`, `token` or `uuid` (a local, a field, a static, the
+//!   argument of a function, or what a function returns) or in what a hash reads, also through the locals of the function.
+//!   In a call like `set_key(unix_now())`, the rule uses the called function's name regardless of the parameter's name.
+//!   It reports the standard library's `RandomState::new()` and `::default()`, whose keys are the same on every page
+//!   load in a browser. It also reports `getrandom::fill(..)`, `getrandom::u64()` and `try_fill_bytes(..)` under
+//!   `let _ =`, `.ok();`, `drop(..)`, `.unwrap_or_default()`, `.or(Ok(..))` or `.or_else(|_| Ok(..))`, including
+//!   when a local holds the result. A name with the word `pid`, `process` or `thread` passes, and so does the hasher
+//!   of `with_hasher(..)`. The rule does not follow the time into another function or a field, read `Instant::now()`
+//!   or macros whose arguments are not expressions, or find an error that a `match` or an `if` drops. It skips
+//!   assignments that take a tuple apart and `Hasher` and `Default` methods called by the trait's name. It reads
+//!   the files that `thread/spawn` reads;
+//! - `server/waiting-places`: in files whose source contains `Listener` (such as `TcpListener` or `UnixListener`), checks
+//!   `for` loops over `listener.incoming()` outside test code for a place from `admit` or `admit_tcp`, the methods of
+//!   `craft_control_protocol::connections::Connections`. A call in a closure in the loop body counts. Immediately
+//!   discarding the place does not count; a `match` or an `if let` keeps it until its own code ends. A server that counts the connections that have not signed in together with
+//!   its clients lets them keep a client with the token out.
+//!   In those files, a loop over another type's `incoming()` is also reported and takes a
+//!   `// server/waiting-places: allow(<reason>)` marker.
+//!   A loop around `listener.accept()`, an iterator kept in a local and a call of `admit` in another function are not followed.
+//!   `self.incoming()` passes, and so does the code that `thread/spawn` leaves out for tests, build scripts and examples.
 //!
 //! The five rules from `test/save-key` to `test/wheel-focus` go by names, so a helper, a closure or a rect can hide a
 //! finding on another one of the same name.
@@ -101,17 +177,23 @@
 //! Test code is what [`check_time_bounds`](crate::check_time_bounds) takes as test code.
 //!
 //! The marker `// <rule>: allow(<reason>)`, such as `// test/sleep: allow(the pause is what the test measures)`, covers
-//! the findings of that rule on its line, or on the next code line when it stands alone. Alone above a function in test
-//! code, or above one with an `atomic/unflushed` finding, it covers the whole function. A `thread/spawn` marker alone
-//! above a function with a `thread/spawn` finding covers the whole function for that rule. `test/marker` reports a marker
-//! that has no reason or covers nothing.
+//! the findings of that rule on its line, or on the next code line when it stands alone. An `http/logged-credential` or
+//! `root/unchecked` marker covers nothing else. A `thread/spawn`, `random/source` or `file/private-mode` marker alone
+//! above a function with a finding of that rule covers the whole function for that rule. Other markers alone above a
+//! function in test code, or above one with an `atomic/unflushed` finding, cover the whole function. `test/marker`
+//! reports a marker that has no reason or covers nothing.
 
 mod held_folder;
+mod logged_credential;
+mod private_mode;
 mod random_seed;
+mod random_source;
+mod root_command;
 mod system_unwrap;
 mod thread_spawn;
 mod ui_rules;
 mod unflushed;
+mod waiting_places;
 mod wheel_focus;
 mod window_os;
 
@@ -134,7 +216,7 @@ use syn::{Attribute, BinOp, Block, Expr, ExprCall, ExprMethodCall, Item, Lit, Ma
 use self::unflushed::AtomicWrites;
 use self::wheel_focus::WheelFocus;
 use crate::report::{Finding, Report};
-use crate::rules::{PARSE, is_test_attr};
+use crate::rules::{PARSE, is_test_attr, is_test_support_attr};
 use crate::time_bounds::{
     FileModules, FileUse, FunctionLines, Marker, MarkerForm, Purpose, Sources, Targets, apply_markers, bound_name, file_uses, function_lines,
     is_crate_root, is_developer_source, is_test_harness, markers, normalize, parse_finding, render_named_check,
@@ -173,13 +255,24 @@ pub const SYSTEM_UNWRAP: &str = "test/system-unwrap";
 pub const UNFLUSHED: &str = "atomic/unflushed";
 /// Rule id of a thread whose start panics when the system can start no more threads.
 pub const THREAD_SPAWN: &str = "thread/spawn";
+/// Rule id of a file or folder that is private by its mode alone, and open to others through the access list of its folder
+/// on Windows or macOS.
+pub const PRIVATE_MODE: &str = "file/private-mode";
+/// Rule id of a place that runs a command as root and has no marker that says why its files cannot change.
+pub const ROOT_UNCHECKED: &str = "root/unchecked";
+/// Rule id of a credential sent through `ureq` without asking whether the log records requests.
+pub const LOGGED_CREDENTIAL: &str = "http/logged-credential";
+/// Rule id of a random value that another run can have too, or of random numbers whose error is dropped.
+pub const RANDOM_SOURCE: &str = "random/source";
+/// Rule id of a server that does not count the connections that have not signed in apart.
+pub const WAITING_PLACES: &str = "server/waiting-places";
 /// Rule id of a `// <rule>: allow(<reason>)` marker that has no reason, is malformed, or covers nothing.
 pub const TEST_MARKER: &str = "test/marker";
 
 /// The baseline `craft-design-lint test-lint` reads by default, relative to the root.
 pub const TEST_LINT_BASELINE: &str = "design/test-lint.toml";
 
-const FORMS: [MarkerForm; 16] = [
+const FORMS: [MarkerForm; 21] = [
     MarkerForm { prefix: "test/temp-path-text: allow", rule: TEST_MARKER, covers: "test/temp-path-text finding" },
     MarkerForm { prefix: "test/committed-text: allow", rule: TEST_MARKER, covers: "test/committed-text finding" },
     MarkerForm { prefix: "test/thread-jobs: allow", rule: TEST_MARKER, covers: "test/thread-jobs finding" },
@@ -196,9 +289,14 @@ const FORMS: [MarkerForm; 16] = [
     MarkerForm { prefix: "test/system-unwrap: allow", rule: TEST_MARKER, covers: "test/system-unwrap finding" },
     MarkerForm { prefix: "atomic/unflushed: allow", rule: TEST_MARKER, covers: "atomic/unflushed finding" },
     MarkerForm { prefix: "thread/spawn: allow", rule: TEST_MARKER, covers: "thread/spawn finding" },
+    MarkerForm { prefix: "file/private-mode: allow", rule: TEST_MARKER, covers: "file/private-mode finding" },
+    MarkerForm { prefix: "root/unchecked: allow", rule: TEST_MARKER, covers: "root/unchecked finding" },
+    MarkerForm { prefix: "http/logged-credential: allow", rule: TEST_MARKER, covers: "http/logged-credential finding" },
+    MarkerForm { prefix: "random/source: allow", rule: TEST_MARKER, covers: "random/source finding" },
+    MarkerForm { prefix: "server/waiting-places: allow", rule: TEST_MARKER, covers: "server/waiting-places finding" },
 ];
 /// The rule that each entry of [`FORMS`] exempts.
-const RULES: [&str; 16] = [
+const RULES: [&str; 21] = [
     TEMP_PATH_TEXT,
     COMMITTED_TEXT,
     THREAD_JOBS,
@@ -215,13 +313,21 @@ const RULES: [&str; 16] = [
     SYSTEM_UNWRAP,
     UNFLUSHED,
     THREAD_SPAWN,
+    PRIVATE_MODE,
+    ROOT_UNCHECKED,
+    LOGGED_CREDENTIAL,
+    RANDOM_SOURCE,
+    WAITING_PLACES,
 ];
 
 const USAGE: &str = "usage:
   craft-design-lint test-lint [--root <dir>] [--baseline <path> | --write-baseline <path> | --all]
       tests under <root>/crates that pass on one system or by luck of timing, or check nothing, atomic writes that
-      report a file in place as a failed save, threads whose start panics when the system can start no more, and font
-      store files used by path in a folder that is held open.
+      report a file in place as a failed save, threads whose start panics when the system can start no more, files made
+      for their user alone by mode but exposed on Windows or macOS, checks of existing files that go by mode alone
+      on macOS, credentials sent without asking whether the log records them, random values made from the time or
+      the process id, servers that do not count connections that have not signed in apart, font store files used by
+      path in a folder that is held open, and commands that run as root and do not say in a marker why they are safe.
       Fails when a file has more findings of a rule than its entry in the baseline (default
       <root>/design/test-lint.toml; none when that file is missing). --write-baseline records the current counts;
       --all lists every site and does not fail.";
@@ -407,12 +513,23 @@ struct FileScan {
     /// The `test/no-assertion` finding of each test that asserts nothing itself, with the names it uses.
     silent: Vec<(Finding, HashSet<String>)>,
     /// The markers of each of [`FORMS`].
-    markers: [Vec<Marker>; 16],
+    markers: [Vec<Marker>; FORMS.len()],
     functions: Vec<FunctionLines>,
-    /// The functions outside test code that hold a `thread/spawn` finding, for the markers of that rule.
-    spawn_functions: Vec<FunctionLines>,
+    /// The functions with a finding of each rule of [`SHIPPED`], for the markers of that rule.
+    shipped: [ShippedFunctions; SHIPPED.len()],
     /// The functions and macros of test code, by name.
     bodies: Vec<(String, Body)>,
+}
+
+/// The rules for code that ships whose marker above a function covers the function's findings of that rule.
+const SHIPPED: [&str; 3] = [THREAD_SPAWN, RANDOM_SOURCE, PRIVATE_MODE];
+
+/// The functions with a finding of one rule of [`SHIPPED`], also in a file that is test code and ships.
+#[derive(Default)]
+struct ShippedFunctions {
+    /// The lines of the rule's findings.
+    lines: BTreeSet<usize>,
+    functions: Vec<FunctionLines>,
 }
 
 impl FileScan {
@@ -437,6 +554,21 @@ impl FileScan {
         if file.ships && !is_kit(path) && src.contains("spawn") {
             outside_tests.extend(thread_spawn::check(tree, file.crate_root));
         }
+        if file.ships && !is_kit(path) && private_mode::applies(src) {
+            outside_tests.extend(private_mode::check(tree));
+        }
+        if file.ships && !is_kit(path) {
+            outside_tests.extend(root_command::check(src, tree, path));
+        }
+        if file.ships && !is_kit(path) && src.contains("ureq") {
+            outside_tests.extend(logged_credential::check(tree, file.crate_root));
+        }
+        if file.ships && !is_kit(path) && random_source::applies(src) {
+            outside_tests.extend(random_source::check(tree));
+        }
+        if file.ships && !is_kit(path) && src.contains("incoming") && src.contains("Listener") {
+            outside_tests.extend(waiting_places::check(tree));
+        }
         let cx = Cx { path, converts };
         let mut walk = Walk {
             cx: &cx,
@@ -445,24 +577,26 @@ impl FileScan {
             test_trait: false,
             system: usize::from(tree.attrs.iter().any(cfg_names_a_system)),
             owner: None,
-            spawn_lines: outside_tests.iter().filter(|f| f.rule == THREAD_SPAWN).map(|f| f.line).collect(),
+            shipped: SHIPPED.map(|rule| ShippedFunctions {
+                lines: outside_tests.iter().filter(|f| f.rule == rule).map(|f| f.line).collect(),
+                functions: Vec::new(),
+            }),
             findings: outside_tests,
             silent: Vec::new(),
             functions: Vec::new(),
-            spawn_functions: Vec::new(),
             bodies: Vec::new(),
             window_uses: src.contains("Windows::").then(Vec::new),
             wheel_focus: ["wheel", "MouseWheel", "trackpad"].iter().any(|word| src.contains(word)).then(|| WheelFocus::of(tree)),
         };
         walk.visit_file(tree);
-        let Walk { mut findings, silent, mut functions, spawn_functions, bodies, window_uses, wheel_focus, .. } = walk;
+        let Walk { mut findings, silent, mut functions, shipped, bodies, window_uses, wheel_focus, .. } = walk;
         findings.extend(window_uses.iter().flat_map(|uses| window_os::check(uses)));
         findings.extend(wheel_focus.into_iter().flat_map(WheelFocus::findings));
         let (random, properties) = random_seed::check(src, tree, test > 0);
         findings.extend(random);
         functions.extend(properties);
         let markers = FORMS.each_ref().map(|form| markers(form, src, &lines));
-        Self { path: path.to_owned(), findings, silent, markers, functions, spawn_functions, bodies }
+        Self { path: path.to_owned(), findings, silent, markers, functions, shipped, bodies }
     }
 
     /// The findings after the markers, when `asserting` names the helpers that assert.
@@ -474,7 +608,12 @@ impl FileScan {
         let mut out = Vec::new();
         for ((form, rule), markers) in FORMS.iter().zip(RULES).zip(&self.markers) {
             let of_rule = findings.iter().filter(|f| f.rule == rule).cloned().collect();
-            let functions = if rule == THREAD_SPAWN { &self.spawn_functions } else { &self.functions };
+            let shipped = SHIPPED.iter().zip(&self.shipped).find(|(shipped, _)| **shipped == rule);
+            let functions = match shipped {
+                Some((_, shipped)) => shipped.functions.as_slice(),
+                None if matches!(rule, LOGGED_CREDENTIAL | ROOT_UNCHECKED) => &[],
+                None => self.functions.as_slice(),
+            };
             out.extend(apply_markers(form, markers, of_rule, functions));
         }
         out.sort_by_key(|f| (f.line, f.column));
@@ -752,6 +891,33 @@ fn chain_has_jobs(mut expr: &Expr) -> bool {
 /// The arguments of a macro that takes expressions, such as `assert_eq!`.
 fn macro_args(mac: &Macro) -> Vec<Expr> {
     mac.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated).map(|args| args.into_iter().collect()).unwrap_or_default()
+}
+
+/// The expressions a macro evaluates.
+fn evaluated_macro_args(mac: &Macro) -> Vec<Expr> {
+    let Some(name) = mac.path.segments.last().map(|name| &name.ident) else { return Vec::new() };
+    if ["stringify", "quote", "quote_spanned"].iter().any(|tokens| name == tokens) {
+        return Vec::new();
+    }
+    // `vec![value; count]`
+    let repeated = mac.parse_body_with(|input: syn::parse::ParseStream| {
+        let value: Expr = input.parse()?;
+        input.parse::<Token![;]>()?;
+        Ok(vec![value, input.parse()?])
+    });
+    repeated.unwrap_or_else(|_| if name == "matches" { mac.parse_body_with(matched).unwrap_or_default() } else { macro_args(mac) })
+}
+
+/// The expressions in the arguments of `matches!(value, pattern if guard)`.
+fn matched(input: syn::parse::ParseStream) -> syn::Result<Vec<Expr>> {
+    let mut args = vec![input.parse()?];
+    input.parse::<Token![,]>()?;
+    Pat::parse_multi_with_leading_vert(input)?;
+    if input.parse::<Option<Token![if]>>()?.is_some() {
+        args.push(input.parse()?);
+    }
+    input.parse::<Option<Token![,]>>()?;
+    Ok(args)
 }
 
 /// The names of the functions that a test uses, for each test that settles or idles a fixture and reads
@@ -1066,9 +1232,8 @@ struct Walk<'a> {
     findings: Vec<Finding>,
     silent: Vec<(Finding, HashSet<String>)>,
     functions: Vec<FunctionLines>,
-    /// The lines of the `thread/spawn` findings.
-    spawn_lines: BTreeSet<usize>,
-    spawn_functions: Vec<FunctionLines>,
+    /// What each rule of [`SHIPPED`] found, and in which functions.
+    shipped: [ShippedFunctions; SHIPPED.len()],
     bodies: Vec<(String, Body)>,
     /// What each function does with windows; `None` when the file cannot break `test/window-os`.
     window_uses: Option<Vec<window_os::WindowUse>>,
@@ -1101,7 +1266,7 @@ impl<'ast> Visit<'ast> for Walk<'_> {
     }
 
     fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
-        self.spawn_function(&f.attrs, &f.vis, &f.sig, f.span());
+        self.shipped_function(&f.attrs, &f.vis, &f.sig, f.span());
         self.function(&f.attrs, &f.vis, &f.sig, f.span(), &f.block);
         let test = usize::from(is_test_code(&f.attrs));
         self.test += test;
@@ -1110,7 +1275,7 @@ impl<'ast> Visit<'ast> for Walk<'_> {
     }
 
     fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
-        self.spawn_function(&f.attrs, &f.vis, &f.sig, f.span());
+        self.shipped_function(&f.attrs, &f.vis, &f.sig, f.span());
         self.function(&f.attrs, &f.vis, &f.sig, f.span(), &f.block);
         let test = usize::from(is_test_code(&f.attrs));
         self.test += test;
@@ -1126,7 +1291,7 @@ impl<'ast> Visit<'ast> for Walk<'_> {
     }
 
     fn visit_trait_item_fn(&mut self, f: &'ast syn::TraitItemFn) {
-        self.spawn_function(&f.attrs, &Visibility::Inherited, &f.sig, f.span());
+        self.shipped_function(&f.attrs, &Visibility::Inherited, &f.sig, f.span());
         // The rules for tests do not read the default methods of a trait.
         if let Some(block) = f.default.as_ref().filter(|_| self.test == 0 && !self.test_trait) {
             self.function(&f.attrs, &Visibility::Inherited, &f.sig, f.span(), block);
@@ -1165,16 +1330,23 @@ fn is_test_fn(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|a| is_test_harness(a) || a.path().segments.last().is_some_and(|s| s.ident == "trial"))
 }
 
+/// Whether the attributes make code test code or test support.
+fn for_tests(attrs: &[Attribute]) -> bool {
+    is_test_fn(attrs) || attrs.iter().any(is_test_support_attr)
+}
+
 /// Whether the attributes of an item or a function make it, and what is inside it, test code.
 fn is_test_code(attrs: &[Attribute]) -> bool {
     is_test_fn(attrs) || attrs.iter().any(is_test_attr)
 }
 
 impl Walk<'_> {
-    /// Notes the lines of a function that holds a `thread/spawn` finding, also in a file that is test code and ships.
-    fn spawn_function(&mut self, attrs: &[Attribute], vis: &Visibility, sig: &Signature, span: Span) {
-        if self.spawn_lines.range(span.start().line..=span.end().line).next().is_some() {
-            self.spawn_functions.push(function_lines(attrs, vis, sig, span));
+    /// Notes the lines of a function for each rule of [`SHIPPED`] with a finding in it.
+    fn shipped_function(&mut self, attrs: &[Attribute], vis: &Visibility, sig: &Signature, span: Span) {
+        for shipped in &mut self.shipped {
+            if shipped.lines.range(span.start().line..=span.end().line).next().is_some() {
+                shipped.functions.push(function_lines(attrs, vis, sig, span));
+            }
         }
     }
 

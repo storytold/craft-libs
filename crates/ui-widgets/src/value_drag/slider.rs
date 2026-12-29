@@ -181,7 +181,7 @@ pub struct Slider<'a> {
     scalar_delegate: bool,
     /// What the value belongs to, from a SliderField's edit target. When the target changes during a drag, the drag
     /// ends with `CancelReason::HostChanged` and the rest of the press changes nothing, even when the two values are
-    /// equal.
+    /// equal. A wheel run ends the same way, with the rest of its wheel gesture.
     #[prop(vis = "pub(crate)")]
     edit_target: Option<egui::IdSalt>,
     /// Reports a completed primary pointer interaction to the composite that owns this slider.
@@ -221,6 +221,10 @@ pub struct Slider<'a> {
     /// The decimals the host keeps of a value: a key or a wheel notch goes past a stop that they round to the value.
     #[prop(vis = "pub(crate)")]
     stored_decimals: Option<usize>,
+    /// The value the first arrow, wheel notch or fine drag of a mixed slider counts from; the middle of the track
+    /// without one. A custom stepper always starts from the middle.
+    #[prop(quantity = "field value", vis = "pub(crate)")]
+    mixed_start: Option<f64>,
     /// The look of the groove ([`Slider::track_face`]).
     track_face: Option<TrackFace<'a>>,
     /// The kept part of the range, its ends drawn across the track ([`Slider::trim`]).
@@ -333,6 +337,7 @@ impl<'a> Slider<'a> {
             typed_decimals: None,
             committed: None,
             stored_decimals: None,
+            mixed_start: None,
             track_face: None,
             trim: None,
             short: false,
@@ -351,9 +356,14 @@ impl<'a> Slider<'a> {
         let scale = self.track_scale();
         let offset = policy.offset(movement, modifiers)?;
         if let Some(step) = policy.model_quantum() {
-            return model_grid_landing(value.unwrap_or_else(|| scale.middle()) + offset, step, (scale.min, scale.max));
+            return model_grid_landing(value.unwrap_or_else(|| self.first_from(&scale)) + offset, step, (scale.min, scale.max));
         }
-        Some(scale.snap(value.unwrap_or_else(|| scale.middle()) + offset))
+        Some(scale.snap(value.unwrap_or_else(|| self.first_from(&scale)) + offset))
+    }
+
+    /// The value the first relative edit of a mixed slider counts from.
+    fn first_from(&self, scale: &Scale) -> f64 {
+        self.mixed_start.unwrap_or_else(|| scale.middle())
     }
 
     /// Values drawn as marks under the track. Drags and presses snap to nearby marks by default. A mark outside
@@ -418,7 +428,7 @@ impl<'a> Slider<'a> {
             return None;
         }
         let Some(stepper) = self.stepper.as_ref() else {
-            return scale.stepped(from.unwrap_or_else(|| scale.middle()), (scale.min, scale.max), movement, mods);
+            return scale.stepped(from.unwrap_or_else(|| self.first_from(scale)), (scale.min, scale.max), movement, mods);
         };
         let StepResult::Set(steps) = step_value(&ladder_steps(), ValueAxes::Both, movement, mods) else {
             return None;
@@ -474,10 +484,10 @@ impl<'a> Slider<'a> {
         [Self::THUMB, TRACK].map(|key| cx.part_if_declared(key).map_or(PressPhase::Idle, |part| part.press.phase))
     }
 
-    /// Follows the edit target into this pass: a change ends the running gesture with `CancelReason::HostChanged`.
-    /// Returns whether this pass's press is dead: open when the target changed, or ending in that pass, it neither moves
-    /// nor sets the value of the new target until it ends.
-    fn follow_target(&self, cx: &mut Cx<'_, Self>) -> bool {
+    /// Follows the edit target into this pass: a change drops the running edit ([`Cx::drop_edit`]). Returns whether this
+    /// pass's press is dead: open when the target changed, or ending in that pass, it neither moves nor sets the value of
+    /// the new target until it ends.
+    fn follow_target(&mut self, cx: &mut Cx<'_, Self>) -> bool {
         let phases = Self::phases(cx);
         let pressed = phases.iter().any(PressPhase::is_press);
         let last = cx.memory::<Target>().clone();
@@ -489,7 +499,7 @@ impl<'a> Slider<'a> {
         let held = dead && phases.iter().any(PressPhase::button_down);
         *cx.memory::<Target>() = Target { seen: true, key: self.edit_target, dead: held };
         if changed {
-            cx.cancel(craft_behavior::CancelReason::HostChanged);
+            cx.drop_edit(self);
         }
         dead
     }
@@ -669,7 +679,7 @@ impl Component for Slider<'_> {
             }
             snapped.unwrap_or_else(|| scale.snap(scale.at_position(position)))
         };
-        let current = |cx: &Cx<'_, Self>| cx.value().copied().unwrap_or_else(|| scale.middle());
+        let current = |cx: &Cx<'_, Self>| cx.value().copied().unwrap_or_else(|| self.first_from(&scale));
         // A mixed value has no thumb to grab, so every press follows the track policy.
         let press_at = |cx: &Cx<'_, Self>, point: Pos2| match cx.value() {
             Some(value) => pick.press(&[along.at(scale.position(*value))], along.coord(point)),
@@ -758,7 +768,7 @@ impl Component for Slider<'_> {
         // run the wheel began holds nothing back; a key or SetValue commits it first, so no one-shot change lands
         // beside its open proposal.
         // The press check reads the gesture slot, which holds for the whole press whatever this pass's press phase is.
-        let pressing = cx.gesture().is_some() && !cx.in_wheel_run();
+        let pressing = cx.in_press_gesture();
         let wheel = if pressing {
             let _ = cx.take_wheel();
             None

@@ -9,8 +9,9 @@
 use std::path::{Path, PathBuf};
 
 use craft_design_lint::{
-    COMMITTED_TEXT, CONTROL_CLICK, HELD_FOLDER, NAME_COUNT, NO_ASSERTION, RANDOM_SEED, SAVE_KEY, SLEEP, SYSTEM_UNWRAP, TEMP_PATH_TEXT,
-    TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS, THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
+    COMMITTED_TEXT, CONTROL_CLICK, HELD_FOLDER, LOGGED_CREDENTIAL, NAME_COUNT, NO_ASSERTION, PRIVATE_MODE, RANDOM_SEED, RANDOM_SOURCE,
+    ROOT_UNCHECKED, SAVE_KEY, SLEEP, SYSTEM_UNWRAP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS, THREAD_SPAWN, UNFLUSHED,
+    VISIBLE_CENTER, WAITING_PLACES, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
 };
 
 /// Each rule, its fixture's name, and the lines it reports in the reject fixture.
@@ -30,7 +31,8 @@ const RULES: [(&str, &str, &[usize]); 12] = [
         "wheel-focus.rs",
         &[
             10, 22, 32, 40, 50, 82, 106, 119, 122, 137, 142, 153, 191, 201, 216, 227, 237, 251, 261, 270, 273, 294, 297, 301, 324, 328, 332, 346,
-            351, 356, 372, 383, 393, 396, 417, 436, 441, 457, 461, 466, 478, 481, 484, 488, 514, 523, 527, 543, 547,
+            351, 356, 372, 383, 393, 396, 417, 436, 441, 457, 461, 466, 478, 481, 484, 488, 514, 523, 527, 543, 547, 560, 563, 566, 603, 606, 624,
+            627, 630, 652, 667, 670, 683, 696,
         ],
     ),
     (RANDOM_SEED, "random-seed.rs", &[7, 8, 9, 10, 11, 11, 18, 19, 20, 21, 27, 33, 35, 42, 43, 51, 62, 62, 63, 69, 79, 87, 96, 106, 118, 131, 140]),
@@ -404,6 +406,200 @@ fn an_atomic_write_whose_flush_is_not_considered_is_checked() {
     assert_eq!(hits(&fixture("reject", "unflushed.rs"), &[]), []);
 }
 
+/// The rule reads code outside tests, except build scripts, examples and test kits.
+#[test]
+fn a_file_that_is_private_on_unix_alone_is_checked() {
+    let found =
+        |src: &str, path: &str| -> Vec<_> { analyze_tests(src, Path::new(path), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect() };
+    let reject = fixture("reject", "private-mode.rs");
+    let lines = [
+        10, 17, 25, 26, 33, 43, 51, 67, 82, 96, 109, 116, 136, 141, 148, 153, 163, 172, 186, 193, 201, 213, 222, 231, 240, 258, 265, 278, 286, 295,
+        309, 316, 323, 329, 350, 369, 385, 400, 411, 428, 452, 459, 466, 473, 482, 506, 525, 531, 548, 555, 584, 603, 611, 640, 647, 666, 674,
+    ];
+    // Keep `cfg(unix)` mode settings out of the macOS walk.
+    let without_macos = |src: &str| src.replace("cfg(unix)", "cfg(all(unix, not(target_os = \"macos\")))");
+    let findings = analyze_tests(&without_macos(&reject), Path::new("crates/x/src/lib.rs"), false, &|_| true);
+    assert_eq!(findings.iter().map(|f| (f.rule, f.line)).collect::<Vec<_>>(), lines.map(|line| (PRIVATE_MODE, line)));
+    assert_eq!(found(&without_macos(&fixture("accept", "private-mode.rs")), "crates/x/src/lib.rs"), []);
+    assert!(findings.iter().all(|f| f.message.contains("on Windows")), "{findings:?}");
+    for path in ["crates/x/build.rs", "crates/x/examples/load.rs", "crates/x-testkit/src/lib.rs"] {
+        assert_eq!(found(&reject, path), [], "{path}");
+    }
+    assert_eq!(hits(&reject, &[]), []);
+    // A file that only a `cfg(unix)` elsewhere declares calls `mode` without a `cfg` of its own.
+    let unix = "fn f(p: &Path) {\n    OpenOptions::new().mode(0o600).open(p);\n}\n";
+    assert_eq!(found(unix, "crates/x/src/unix.rs"), []);
+    let marked = "fn f(p: &Path) {\n    #[cfg(unix)]\n    // file/private-mode: allow(the file is empty)\n    options.mode(0o600);\n}\n";
+    assert_eq!(found(marked, "crates/x/src/lib.rs"), []);
+    assert_eq!(found(&marked.replace("the file is empty", ""), "crates/x/src/lib.rs"), [(TEST_MARKER, 3), (PRIVATE_MODE, 4)]);
+    // A marker above the function covers it, whatever else the function does.
+    for write in ["", "    craft_atomic::atomic_write(p, b\"\")?;\n"] {
+        let body = format!("fn f(p: &Path) -> io::Result<()> {{\n    #[cfg(unix)]\n    options.mode(0o600);\n{write}    Ok(())\n}}\n");
+        assert_eq!(found(&body, "crates/x/src/lib.rs").iter().filter(|(rule, _)| *rule == PRIVATE_MODE).count(), 1, "{body}");
+        let marked = format!("// file/private-mode: allow(the file is empty)\n{body}");
+        let left: Vec<_> = found(&marked, "crates/x/src/lib.rs").into_iter().filter(|(rule, _)| [PRIVATE_MODE, TEST_MARKER].contains(rule)).collect();
+        assert_eq!(left, [], "{marked}");
+    }
+}
+
+/// On macOS a file can also get an access control list from its folder, which counts besides its mode.
+#[test]
+fn a_private_file_that_keeps_an_access_control_list_on_macos_is_checked() {
+    let found = |src: &str| analyze_tests(src, Path::new("crates/x/src/lib.rs"), false, &|_| true);
+    let lines = |src: &str| -> Vec<_> { found(src).into_iter().map(|f| (f.rule, f.line)).collect() };
+    let expected = [9, 16, 24, 32, 38, 44, 54, 62, 70, 88, 93, 98, 114, 122, 138, 144, 163, 179, 196, 201, 206, 217, 230, 241, 246]
+        .map(|line| (PRIVATE_MODE, line));
+    let reject = fixture("reject", "private-mode-macos.rs");
+    assert_eq!(lines(&reject), expected);
+    assert!(found(&reject).iter().all(|f| f.message.contains("macOS") && !f.message.contains("Windows")));
+    assert_eq!(lines(&fixture("accept", "private-mode-macos.rs")), []);
+    // One finding names both systems.
+    let both = found("fn f(p: &Path) {\n    #[cfg(unix)]\n    OpenOptions::new().mode(0o600).open(p);\n}\n");
+    assert_eq!(both.len(), 1, "{both:?}");
+    assert!(both[0].message.contains("on Windows") && both[0].message.contains("on macOS"), "{both:?}");
+    let marked =
+        "#[cfg(unix)]\nfn f(m: &Metadata) -> bool {\n    // file/private-mode: allow(the caller has the path)\n    m.mode() & 0o077 == 0\n}\n";
+    assert_eq!(lines(marked), []);
+}
+
+/// A function that `Option`, `Result` or `Iterator` calls before it returns has the helper of its caller, in every form of
+/// the call. One that other code gets as a value can be called without it.
+#[test]
+fn a_check_that_is_called_at_once_has_the_helper_of_its_caller() {
+    let found = |declared: &str, called: &str| -> Vec<_> {
+        let src = format!(
+            "{declared}\n#[cfg(target_os = \"macos\")]\nfn check(meta: Metadata) -> bool {{\n    meta.mode() & 0o077 == 0\n}}\n\
+             #[cfg(target_os = \"macos\")]\nfn f(path: &Path) -> io::Result<bool> {{\n    craft_owner_only::remove_access_list(path)?;\n    Ok({called})\n}}\n"
+        );
+        analyze_tests(&src, Path::new("crates/x/src/lib.rs"), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect()
+    };
+    let at_once: &[(&str, &str)] = &[
+        ("", "fs::metadata(path).is_ok_and(check)"),
+        ("", "fs::metadata(path).is_ok_and(&check)"),
+        ("", "fs::metadata(path).is_ok_and((check))"),
+        ("", "opened(path).map_or_else((check), &kept)"),
+        ("", "(check)(fs::metadata(path)?)"),
+        ("", "(&check)(fs::metadata(path)?)"),
+        ("", "Result::is_ok_and(fs::metadata(path), check)"),
+        ("", "Result::<Metadata, io::Error>::is_ok_and(fs::metadata(path), &check)"),
+        ("", "(Result::is_ok_and)(fs::metadata(path), (check))"),
+        ("", "Result::map_or_else(opened(path), check, kept)"),
+        ("", "io::Result::is_ok_and(fs::metadata(path), check)"),
+        ("", "std::option::Option::is_none_or(found(path), check)"),
+        ("", "core::option::Option::map_or(found(path), false, check)"),
+        ("", "Iterator::any(&mut all_in(path), check)"),
+        ("", "<Found as Iterator>::all(&mut all_in(path), check)"),
+        ("use std::io::Result;", "Result::is_ok_and(fs::metadata(path), check)"),
+        ("type Result<T> = std::result::Result<T, Error>;", "Result::is_ok_and(fs::metadata(path), check)"),
+    ];
+    for (declared, called) in at_once {
+        assert_eq!(found(declared, called), [], "{declared} {called}");
+    }
+    let as_a_value: &[(&str, &str)] = &[
+        ("", "keeps(&check)"),
+        ("", "keeps((check))"),
+        ("", "is_ok_and(fs::metadata(path), check)"),
+        ("", "Option::insert(slot, check)"),
+        ("", "Option::is_some_and(check, kept)"),
+        ("", "Option::map_or(found(path), check, kept)"),
+        ("", "Store::is_some_and(store, check)"),
+        ("", "store::Option::is_some_and(store, check)"),
+        ("use crate::store::Option;", "Option::is_some_and(store, check)"),
+        ("use crate::store::Store as Option;", "Option::is_some_and(store, check)"),
+        ("use crate::io;", "io::Result::is_ok_and(store, check)"),
+        ("use io::Result; use crate::store as io;", "Result::is_ok_and(store, check)"),
+        ("mod io;", "io::Result::is_ok_and(store, check)"),
+        ("struct Option(Store);", "Option::is_some_and(store, check)"),
+        ("enum Option { Store }", "Option::is_some_and(store, check)"),
+        ("union Option { store: u32 }", "Option::is_some_and(store, check)"),
+        ("trait Iterator {}", "Iterator::any(store, check)"),
+        ("type Option = Store;", "Option::is_some_and(store, check)"),
+    ];
+    for (declared, called) in as_a_value {
+        assert_eq!(found(declared, called), [(PRIVATE_MODE, 4)], "{declared} {called}");
+    }
+}
+
+/// The module that gives an access list counts by its whole path, in a call and in an import.
+#[test]
+fn the_guards_of_a_private_file_are_those_of_craft_platform() {
+    let found = |import: &str, call: &str| -> Vec<_> {
+        let src = format!(
+            "{import}\nfn f(p: &Path) {{\n    #[cfg(windows)]\n    {call}(p);\n    #[cfg(target_os = \"linux\")]\n    OpenOptions::new().mode(0o600).open(p);\n}}\n"
+        );
+        analyze_tests(&src, Path::new("crates/x/src/lib.rs"), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect()
+    };
+    let ours = [
+        ("use craft_platform::owner_only;", "owner_only::open_new_private_file"),
+        ("use craft_platform::{owner_only};", "owner_only::open_new_private_file"),
+        ("use craft_platform::owner_only::{self};", "owner_only::open_new_private_file"),
+        ("use craft_owner_only as owner_only;", "owner_only::open_new_private_file"),
+        ("use craft_owner_only::{self as files};", "files::open_new_private_file"),
+        ("use crate::owner_only as files;", "files::open_new_private_file"),
+        ("use craft_platform as platform;", "platform::owner_only::open_new_private_file"),
+        ("use platform::owner_only as files; use craft_platform as platform;", "files::open_new_private_file"),
+        ("mod owner_only; mod m { use other::owner_only; }", "owner_only::open_new_private_file"),
+        ("use craft_platform::owner_only::open_new_private_file as open;", "open"),
+        ("use super::owner_only::*;", "open_new_private_file"),
+        ("", "craft_owner_only::open_new_private_file"),
+    ];
+    for (import, call) in ours {
+        assert_eq!(found(import, call), [], "{import} {call}");
+    }
+    let of_others = [
+        ("use other::owner_only;", "owner_only::open_new_private_file"),
+        ("use other::files as owner_only;", "owner_only::open_new_private_file"),
+        ("use other::owner_only::{self};", "owner_only::open_new_private_file"),
+        ("use other::owner_only::{self as files};", "files::open_new_private_file"),
+        ("use other as platform;", "platform::owner_only::open_new_private_file"),
+        ("use other::owner_only::open_new_private_file as open;", "open"),
+        ("use other::owner_only::*;", "open_new_private_file"),
+        (
+            "use crate::owner_only as files; mod m { use other::files; pub use self::files as others; } use m::others;",
+            "others::open_new_private_file",
+        ),
+        ("", "crate::other::owner_only::open_new_private_file"),
+    ];
+    for (import, call) in of_others {
+        assert_eq!(found(import, call), [(PRIVATE_MODE, 6)], "{import} {call}");
+    }
+}
+
+const UPDATER: &str = "crates/update/src/install/linux.rs";
+
+#[test]
+fn a_root_command_needs_a_marker() {
+    let expected = [5, 8, 12, 13, 14, 18, 22, 26, 27, 28, 33, 38, 39, 48, 55, 59, 67, 68, 76, 87, 88, 93].map(|line| (ROOT_UNCHECKED, line));
+    let rejected = fixture("reject", "root-command.rs");
+    assert_eq!(hits_at(UPDATER, &rejected), expected);
+    // Another crate can have a field `run` that starts something else.
+    let elsewhere: Vec<_> = expected.into_iter().filter(|(_, line)| !(26..=28).contains(line)).collect();
+    assert_eq!(hits_at("crates/x/src/lib.rs", &rejected), elsewhere);
+    assert_eq!(hits_at(UPDATER, &fixture("accept", "root-command.rs")), []);
+    assert_eq!(hits(&rejected, &[]), []);
+    let unused = "// root/unchecked: allow(it takes no file)\nfn f() {}\n";
+    assert_eq!(hits_at(UPDATER, unused), [(TEST_MARKER, 1)]);
+    let both = r#"// root/unchecked: allow(it takes no file)
+fn f(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    run_as_root(&[]);
+    craft_atomic::atomic_write(path, bytes).map_err(|e| e.to_string())
+}
+"#;
+    assert_eq!(hits_at(UPDATER, both), [(TEST_MARKER, 1), (ROOT_UNCHECKED, 3), (UNFLUSHED, 4)]);
+}
+
+/// The two functions that find and start `pkexec` are the ones the rule sends other code to.
+#[test]
+fn only_the_updaters_installer_may_start_pkexec() {
+    let src =
+        "fn pkexec() -> Option<PathBuf> {\n    find(\"pkexec\")\n}\nfn run_as_root(args: &[&OsStr]) {\n    start(pkexec().unwrap(), args);\n}\n";
+    assert_eq!(hits_at("crates/update/src/install.rs", src), []);
+    for path in [UPDATER, "crates/x/src/install.rs"] {
+        assert_eq!(hits_at(path, src), [(ROOT_UNCHECKED, 2), (ROOT_UNCHECKED, 5)], "{path}");
+    }
+    assert_eq!(hits_at("crates/update/src/install.rs", &format!("{src}fn f() {{\n    run_as_root(&[]);\n}}\n")), [(ROOT_UNCHECKED, 8)]);
+}
+
 /// The rule reads code outside tests, except build scripts and examples.
 #[test]
 fn a_thread_whose_start_can_panic_is_checked() {
@@ -420,10 +616,111 @@ fn a_thread_whose_start_can_panic_is_checked() {
     assert_eq!(hits(&fixture("reject", "thread-spawn.rs"), &[]), []);
 }
 
-/// Files that test support declares are left out of this rule alone: the rules for tests still take them as product code.
+/// The rule reads code outside tests, except build scripts, examples and test kits.
 #[test]
-fn a_file_of_test_support_may_start_threads() {
-    let src = "pub fn start() {\n    std::thread::spawn(read);\n    std::thread::sleep(WAIT);\n}\n";
+fn a_random_value_that_can_repeat_is_checked() {
+    let found = |dir: &str, path: &str| -> Vec<_> {
+        analyze_tests(&fixture(dir, "random-source.rs"), Path::new(path), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect()
+    };
+    let lines = [
+        8, 11, 15, 21, 27, 33, 35, 40, 41, 42, 43, 49, 50, 51, 56, 57, 58, 59, 60, 61, 62, 71, 73, 80, 88, 89, 105, 106, 107, 112, 118, 122, 127,
+        138, 146, 147, 151, 153, 158, 159, 160, 169, 178, 184, 189, 198, 203, 208, 214, 215,
+    ];
+    assert_eq!(found("reject", "crates/x/src/lib.rs"), lines.map(|line| (RANDOM_SOURCE, line)));
+    assert_eq!(found("accept", "crates/x/src/lib.rs"), []);
+    for path in ["crates/x/build.rs", "crates/x/examples/load.rs", "crates/x-testkit/src/lib.rs"] {
+        assert_eq!(found("reject", path), [], "{path}");
+    }
+    assert_eq!(hits(&fixture("reject", "random-source.rs"), &[]), []);
+}
+
+/// The rule reads the same code as `thread/spawn`.
+#[test]
+fn a_server_without_places_for_waiting_connections_is_found() {
+    let found = |dir: &str, path: &str| -> Vec<_> {
+        analyze_tests(&fixture(dir, "waiting-places.rs"), Path::new(path), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect()
+    };
+    let lines = [
+        6, 13, 23, 31, 40, 46, 58, 62, 66, 70, 74, 78, 82, 86, 90, 94, 98, 102, 108, 118, 122, 128, 132, 139, 147, 151, 158, 162, 169, 176, 183, 190,
+        197, 207, 214, 220, 227, 234, 245, 251, 260, 267, 277, 283, 288, 294, 301, 311, 320, 332, 344, 353, 362, 371, 387, 396, 408, 417, 426, 436,
+        445, 452, 463,
+    ];
+    assert_eq!(found("reject", "crates/x/src/lib.rs"), lines.map(|line| (WAITING_PLACES, line)));
+    assert_eq!(found("accept", "crates/x/src/lib.rs"), []);
+    assert_eq!(hits_at("crates/x/src/lib.rs", "fn f(service: &Service) { for r in service.incoming() { answer(r); } }"), []);
+    for path in ["crates/x/build.rs", "crates/x/examples/load.rs", "crates/x-testkit/src/lib.rs"] {
+        assert_eq!(found("reject", path), [], "{path}");
+    }
+    assert_eq!(hits(&fixture("reject", "waiting-places.rs"), &[]), []);
+}
+
+/// The rule reads the same code as `thread/spawn`, in files that name the HTTP client.
+#[test]
+fn a_credential_sent_without_a_question_about_the_log_is_found() {
+    let found = |dir: &str, path: &str| analyze_tests(&fixture(dir, "logged-credential.rs"), Path::new(path), false, &|_| true);
+    let lines = [
+        8, 12, 13, 13, 19, 25, 30, 34, 43, 59, 70, 83, 89, 97, 103, 112, 118, 124, 138, 143, 146, 158, 164, 165, 170, 171, 172, 178, 179, 180, 190,
+        195, 213, 222, 232, 241, 248, 256, 261, 261, 265, 278, 294, 301, 308, 313, 322, 328, 335, 340, 358, 374, 383,
+    ];
+    let rejected = found("reject", "crates/x/src/lib.rs");
+    assert_eq!(rejected.iter().map(|f| (f.rule, f.line)).collect::<Vec<_>>(), lines.map(|line| (LOGGED_CREDENTIAL, line)));
+    for (line, field, checks) in [
+        (34, "access_token", "`craft_http_log::records_bytes()` and `records_addresses()`"),
+        (97, "token", "`craft_http_log::records_addresses()`"),
+        (248, "access_token", "`craft_http_log::records_bytes()`"),
+    ] {
+        let query = rejected.iter().find(|f| f.line == line).unwrap();
+        assert_eq!(
+            query.message,
+            format!(
+                "the credential in the field `{field}` is sent without asking {checks} first; \
+                 at trace level the HTTP client writes the bytes of requests to the log"
+            )
+        );
+    }
+    assert!(found("accept", "crates/x/src/lib.rs").is_empty());
+    for path in ["crates/x/build.rs", "crates/x/examples/load.rs", "crates/x-testkit/src/lib.rs"] {
+        assert!(found("reject", path).is_empty(), "{path}");
+    }
+    assert_eq!(hits(&fixture("reject", "logged-credential.rs"), &[]), []);
+    let another_client = "// Not sent by ureq.\nfn f(request: Request) -> Request { request.header(\"Authorization\", TOKEN) }\n";
+    assert_eq!(hits_at("crates/x/src/lib.rs", another_client), []);
+}
+
+#[test]
+fn a_logged_credential_marker_needs_a_reason_and_a_finding() {
+    let function = |check: &str, marker: &str| {
+        format!(
+            "fn f(agent: &ureq::Agent) {{\n{check}\n// http/logged-credential: allow({marker})\nagent.get(URL).header(\"Cookie\", ID).call();\n}}\n"
+        )
+    };
+    let found = |check: &str, marker: &str| hits_at("crates/x/src/lib.rs", &function(check, marker));
+    assert_eq!(found("", "the server is on this computer"), []);
+    assert_eq!(found("", ""), [(TEST_MARKER, 3), (LOGGED_CREDENTIAL, 4)]);
+    assert_eq!(found("if craft_http_log::records_bytes() { return; }", "the server is on this computer"), [(TEST_MARKER, 3)]);
+}
+
+#[test]
+fn a_logged_credential_marker_above_a_function_covers_no_body() {
+    let src = r#"// http/logged-credential: allow(the server is on this computer)
+fn f(agent: &ureq::Agent, path: &std::path::Path) -> std::io::Result<()> {
+    agent.get(URL).header("Cookie", ID).call();
+    craft_atomic::atomic_write(path, b"")
+}
+"#;
+    assert_eq!(hits_at("crates/x/src/lib.rs", src), [(TEST_MARKER, 1), (LOGGED_CREDENTIAL, 3), (UNFLUSHED, 4)]);
+}
+
+/// Files that test support declares are left out of the `thread/spawn` and `http/logged-credential` rules. The rules for
+/// tests still check test functions declared by test support.
+#[test]
+fn a_file_of_test_support_may_start_threads_and_send_credentials() {
+    let src = "pub fn start(agent: &ureq::Agent) {
+    std::thread::spawn(read);
+    std::thread::sleep(WAIT);
+    agent.get(URL).header(\"Authorization\", TOKEN).call();
+}
+";
     let tree = Tree::new(
         "test-support",
         &[
@@ -445,9 +742,28 @@ fn a_file_of_test_support_may_start_threads() {
         [
             ("crates/a/src/kit/checks.rs".to_owned(), SLEEP, 3),
             ("crates/a/src/windows.rs".to_owned(), THREAD_SPAWN, 2),
+            ("crates/a/src/windows.rs".to_owned(), LOGGED_CREDENTIAL, 4),
             ("crates/a/src/worker.rs".to_owned(), THREAD_SPAWN, 2),
+            ("crates/a/src/worker.rs".to_owned(), LOGGED_CREDENTIAL, 4),
         ]
     );
+}
+
+#[test]
+fn a_file_of_test_support_may_drop_a_random_error() {
+    let src = "pub fn draw() -> u64 {\n    getrandom::u64().unwrap_or_default()\n}\n";
+    let tree = Tree::new(
+        "random-test-support",
+        &[
+            ("crates/a/src/lib.rs", "#[cfg(test)]\nmod kit;\nmod worker;\n"),
+            ("crates/a/src/kit.rs", "mod helper;\n"),
+            ("crates/a/src/kit/helper.rs", src),
+            ("crates/a/src/worker.rs", src),
+        ],
+    );
+    let report = check_tests(&tree.0).unwrap();
+    let found: Vec<_> = report.findings.iter().map(|f| (f.path.to_string_lossy().replace('\\', "/"), f.rule, f.line)).collect();
+    assert_eq!(found, [("crates/a/src/worker.rs".to_owned(), RANDOM_SOURCE, 2)]);
 }
 
 /// The paths and lines of the `thread/spawn` findings in a tree. Each file holds nothing else to find.
@@ -462,11 +778,14 @@ fn thread_spawns(tree: &Tree) -> Vec<(String, usize)> {
 
 #[test]
 fn a_file_that_ships_is_checked_when_a_test_declares_it_too() {
-    let plain = "pub fn start() {\n    std::thread::spawn(read);\n}\n";
-    let worker = "pub fn start() {
+    let plain = "pub fn start(agent: &ureq::Agent) {
     std::thread::spawn(read);
+    agent.get(URL).header(\"Authorization\", TOKEN).call();
 }
-// thread/spawn: allow(the caller catches the panic)
+";
+    let worker = [
+        plain,
+        "// thread/spawn: allow(the caller catches the panic)
 pub fn run() {
     std::thread::spawn(read);
     std::thread::spawn(read);
@@ -478,7 +797,9 @@ trait Runs {
         std::thread::spawn(read);
     }
 }
-";
+",
+    ]
+    .concat();
     let tree = Tree::new(
         "shared-file",
         &[
@@ -492,16 +813,19 @@ trait Runs {
                 "mod worker;\n#[cfg(test)]\n#[path = \"worker.rs\"]\nmod test_worker;\nmod shared;\n#[cfg(test)]\nmod helper;\n#[path = \"../tests/server.rs\"]\nmod server;\n",
             ),
             ("crates/a/tests/server.rs", plain),
-            ("crates/a/src/worker.rs", worker),
+            ("crates/a/src/worker.rs", &worker),
             ("crates/a/src/shared.rs", "mod inner;\n"),
-            ("crates/a/src/shared/inner.rs", worker),
+            ("crates/a/src/shared/inner.rs", &worker),
             ("crates/a/src/inner.rs", plain),
             ("crates/a/src/helper.rs", plain),
             ("crates/a/tests/it.rs", "#[path = \"../src/shared.rs\"]\nmod shared;\n#[path = \"../src/helper.rs\"]\nmod helper;\n"),
         ],
     );
     let found = ["crates/a/src/shared/inner.rs", "crates/a/src/worker.rs", "crates/a/tests/server.rs", "crates/a/tools/run.rs"];
-    assert_eq!(thread_spawns(&tree), found.map(|path| (path.to_owned(), 2)));
+    let report = check_tests(&tree.0).unwrap();
+    let actual: Vec<_> = report.findings.iter().map(|f| (f.path.to_string_lossy().replace('\\', "/"), f.rule, f.line)).collect();
+    let expected: Vec<_> = found.into_iter().flat_map(|path| [(path.to_owned(), THREAD_SPAWN, 2), (path.to_owned(), LOGGED_CREDENTIAL, 3)]).collect();
+    assert_eq!(actual, expected);
 }
 
 #[test]
@@ -965,6 +1289,28 @@ fn a_thread_spawn_marker_needs_a_reason_and_a_finding() {
     };
     assert_eq!(found("fn f() {\n    // thread/spawn: allow()\n    std::thread::spawn(read);\n}\n"), [(TEST_MARKER, 2), (THREAD_SPAWN, 3)]);
     assert_eq!(found("fn f() {\n    // thread/spawn: allow(nothing starts here)\n    read();\n}\n"), [(TEST_MARKER, 2)]);
+}
+
+#[test]
+fn a_waiting_places_marker_needs_a_reason_and_a_finding() {
+    let found = |src: &str| hits_at("crates/x/src/lib.rs", src);
+    let empty = concat!(
+        "fn f(listener: &TcpListener) {\n",
+        "    // server/waiting-places: allow()\n",
+        "    for stream in listener.incoming() { serve(stream); }\n",
+        "}\n",
+    );
+    assert_eq!(found(empty), [(TEST_MARKER, 2), (WAITING_PLACES, 3)]);
+    let unused = concat!(
+        "fn f(listener: &TcpListener, connections: &Connections) {\n",
+        "    // server/waiting-places: allow(one connection is served at a time)\n",
+        "    for stream in listener.incoming().flatten() {\n",
+        "        let Ok(seat) = connections.admit_tcp(&stream) else { continue };\n",
+        "        serve((stream, seat));\n",
+        "    }\n",
+        "}\n",
+    );
+    assert_eq!(found(unused), [(TEST_MARKER, 2)]);
 }
 
 #[test]
