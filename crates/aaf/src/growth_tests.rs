@@ -156,12 +156,14 @@ fn the_omf_writer_does_not_search_all_media_items_for_each_source() {
 /// Builds OMF files with structures the writer does not make.
 pub(crate) struct Omf {
     pub(crate) w: Writer,
+    /// The edit rate, over 1, that the slots made from now on say they have.
+    pub(crate) rate: Option<u32>,
     sound: u32,
 }
 
 impl Omf {
     pub(crate) fn new() -> Omf {
-        let mut omf = Omf { w: Writer::new(), sound: 0 };
+        let mut omf = Omf { w: Writer::new(), rate: None, sound: 0 };
         omf.sound = omf.obj(b"DDEF");
         omf.w.set(omf.sound, "OMFI:DDEF:DataKindID", "omfi:UniqueName", b"omfi:data:Sound\0");
         omf
@@ -181,21 +183,22 @@ impl Omf {
         id
     }
 
-    fn list(&mut self, obj: u32, property: &str, targets: &[u32]) {
+    /// Sets an object reference array property.
+    pub(crate) fn list(&mut self, obj: u32, property: &str, targets: &[u32]) {
         let mut v = (targets.len() as u16).to_be_bytes().to_vec();
         v.extend(targets.iter().flat_map(|t| t.to_be_bytes()));
-        self.w.set(obj, property, "omfi:ObjRefArray", &v);
-        self.w.set_references(obj, targets);
+        self.w.set_with_references(obj, property, "omfi:ObjRefArray", &v, targets);
     }
 
-    fn sequence(&mut self, components: &[u32]) -> u32 {
+    /// A sequence with the given components and a declared length of 100 units.
+    pub(crate) fn sequence(&mut self, components: &[u32]) -> u32 {
         let id = self.component(b"SEQU");
         self.list(id, "OMFI:SEQU:Components", components);
         id
     }
 
     /// A composition mob with one slot for each of `segments`, on tracks 1, 2 and so on.
-    fn composition(&mut self, id: u8, segments: &[u32]) -> u32 {
+    pub(crate) fn composition(&mut self, id: u8, segments: &[u32]) -> u32 {
         self.mob(b"CMOB", &[id; 12], segments)
     }
 
@@ -214,6 +217,9 @@ impl Omf {
                 self.w.set(slot, "OMFI:MSLT:Segment", "omfi:ObjRef", &segment.to_be_bytes());
                 self.w.set(slot, "OMFI:MSLT:TrackDesc", "omfi:ObjRef", &desc.to_be_bytes());
                 self.w.set(desc, "OMFI:TRKD:TrackID", "omfi:UInt32", &number.to_be_bytes());
+                if let Some(rate) = self.rate {
+                    self.w.set(slot, "OMFI:MSLT:EditRate", "omfi:Rational", &[rate.to_be_bytes(), 1u32.to_be_bytes()].concat());
+                }
                 if let Some(physical) = physical {
                     self.w.set(desc, "OMFI:TRKD:PhysicalTrack", "omfi:UInt32", &physical.to_be_bytes());
                 }
