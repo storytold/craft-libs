@@ -67,6 +67,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A document canvas leaves Alt with Home, End, Page Up, Page Down, a Ctrl or Cmd arrow or a Ctrl or Cmd Enter to the
   command bound to the key without Alt when that command has an Alt variant (`CommandDef::has_alt_variant`). Before, the
   canvas could take the press, and the variant did not run.
+- An enabled command of another panel that is bound to the Alt chord itself goes before the variant, so with nothing
+  focused a canvas that nudges on that chord keeps it, as it keeps any other arrow chord of another panel.
 - The other checks for a bound Alt chord count the variant too: its press types no text, and it comes before a menu
   title's access key. In a text field, Alt chords that the typing rule leaves to the text still type.
 
@@ -82,6 +84,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - `PreferencesState::focus_result` reveals and highlights a setting, as `pick_result` does, and gives the keyboard focus
   to the first control of its row that Tab reaches. `pick_result` still leaves the focus where it is.
+- `PreferencesLayout::Cards` and `PreferencesLayout::Tabs` only show the setting's page: they highlight no row and move
+  no focus.
 
 ### craft-ui-patterns: whole-number fields take `4.0`, and a refusal names the range
 
