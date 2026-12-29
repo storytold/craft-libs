@@ -1224,7 +1224,7 @@ fn flow_paras_at(doc: &Document, p: &Paragraph, opts: FlowOpts, at: &mut ItemTex
 fn flow_blocks(doc: &Document, bl: &Blocks, depth: usize, tracked: FlowOpts, links: &mut DrawingLinks) -> Vec<FBlock> {
     let mut out = Vec::new();
     // What a deleted paragraph mark joins to the next paragraph.
-    let mut joined: Vec<Inline> = Vec::new();
+    let mut joined = Paragraph::default();
     let mut skip = 0usize;
     let mut at: ItemText = [None; 9];
     for (i, b) in bl.iter().enumerate() {
@@ -1232,24 +1232,17 @@ fn flow_blocks(doc: &Document, bl: &Blocks, depth: usize, tracked: FlowOpts, lin
         // accepted: the paragraph goes on in the next one, whose formatting it takes.
         if let Block::Para(p) = &**b
             && !tracked.tracked
-            && (p.mark.del.is_some() || !joined.is_empty())
+            && (p.mark.del.is_some() || !joined.text.is_empty())
         {
-            let goes_on = p.mark.del.is_some() && bl.get(i + 1).is_some_and(|b| matches!(&**b, Block::Para(_)));
-            // One that isn't there ends no list before it.
-            let before = at;
-            let mut paras = flow_paras_at(doc, p, tracked, &mut at, links);
-            if goes_on {
-                at = before;
+            push_kept(&mut joined, p);
+            if p.mark.del.is_some() && bl.get(i + 1).is_some_and(|b| matches!(&**b, Block::Para(_))) {
+                continue;
             }
-            if let Some(first) = paras.first_mut() {
-                prepend(first, std::mem::take(&mut joined));
+            let whole = Paragraph { props: p.props.clone(), mark: p.mark.clone(), section: p.section.clone(), ..std::mem::take(&mut joined) };
+            // One with nothing left isn't there, and ends no list before it.
+            if p.mark.del.is_none() || !whole.text.is_empty() {
+                out.extend(flow_paras_at(doc, &whole, tracked, &mut at, links).into_iter().map(FBlock::Para));
             }
-            if p.mark.del.is_some()
-                && let Some(last) = paras.pop_if(|last| goes_on || last.inlines.is_empty())
-            {
-                joined = last.inlines;
-            }
-            out.extend(paras.into_iter().map(FBlock::Para));
             continue;
         }
         if skip > 0 {
@@ -1290,12 +1283,19 @@ fn flow_blocks(doc: &Document, bl: &Blocks, depth: usize, tracked: FlowOpts, lin
     out
 }
 
-/// Put `inlines` before those of `p`.
-fn prepend(p: &mut Para, inlines: Vec<Inline>) {
-    for i in std::mem::replace(&mut p.inlines, inlines) {
-        match i {
-            Inline::Text(t, f) => p.push_text(&t, &f),
-            other => p.inlines.push(other),
+/// Append to `out` what `p` has left once its tracked deletions are accepted.
+fn push_kept(out: &mut Paragraph, p: &Paragraph) {
+    let mut objects = p.objects.iter();
+    for (range, props) in p.run_ranges() {
+        for (k, text) in p.text.get(range).unwrap_or_default().split(OBJ).enumerate() {
+            let object = if k > 0 { objects.next() } else { None };
+            if props.del.is_some() {
+                continue;
+            }
+            if let Some(o) = object {
+                out.push_object(o.clone(), props);
+            }
+            out.push_text(text, props);
         }
     }
 }
