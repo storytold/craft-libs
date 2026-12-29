@@ -1,12 +1,23 @@
 //! Right-to-left paragraphs: a line that starts with a Latin word keeps the paragraph's direction, and wrapped lines
-//! share the right edge, where right-to-left reading starts.
+//! share the right edge, where right-to-left reading starts, with their first letters whole.
 
-use craft_ui::contract::Show as _;
-use craft_ui::display::Text;
+use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::display::{Elide, Text};
 use craft_ui::fonts::{FontRef, I18nScripts, SystemFonts, UiFonts, deflated_default_definitions};
+use craft_ui::form::{Field, FieldGroup};
+use craft_ui::primitives::{DocRun, Span};
 use craft_ui::runtime::env::Direction;
+use craft_ui::style::{DataColor, TypeRole};
 use craft_ui::testing::{Fixture, trial};
-use egui::Vec2;
+use craft_ui::text::NumberField;
+use egui::{Color32, Rangef, Rect, Ui, Vec2, pos2};
+
+/// An Arabic label that starts with an alef, a letter as narrow as the pixels a row can be drawn past its width.
+const LABEL: &str = "التقسيمات الفرعية";
+/// A Latin caption that an interface without its translation shows, wrapped, in a right-to-left paragraph.
+const CAPTION: &str = "A new size applies to every open document and to new ones.";
+/// A difference between two pixel edges too small to show.
+const PIXEL_SLACK: f32 = 0.2;
 
 /// The framework's Arabic test face, for the Arabic script these paragraphs are written in.
 const ARABIC: &[u8] = include_bytes!("../../../../ui-contract/tests/fonts/NotoSansArabic-test.ttf");
@@ -14,18 +25,44 @@ const ARABIC: &[u8] = include_bytes!("../../../../ui-contract/tests/fonts/NotoSa
 /// A right-to-left fixture showing `text` as a `Text` in a column `width` wide, set in the interface face and the
 /// Arabic test face.
 fn paragraph(text: &'static str, width: f32) -> Fixture {
-    let mut fixture = Fixture::new(move |ui| {
+    let mut fixture = right_to_left(move |ui| {
         let _ = Text::new(text).show(ui);
     });
+    fixture.room(Vec2::new(width, 300.0)).settle();
+    fixture
+}
+
+/// A right-to-left fixture showing `content`, set in the interface face and the Arabic test face.
+fn right_to_left(content: impl FnMut(&mut Ui) + 'static) -> Fixture {
+    let mut fixture = Fixture::new(content);
     let egui_face = |name: &str| (**deflated_default_definitions().font_data.get(name).expect("an egui default face")).clone();
     UiFonts::new(&I18nScripts)
         .app_face("ui", egui_face("Ubuntu-Light"), &[FontRef::proportional()])
         .app_face("arabic", egui::FontData::from_static(ARABIC), &[FontRef::proportional()])
         .system_fonts(SystemFonts::Off)
         .install(fixture.ctx());
-    fixture.direction(Direction::Rtl).room(Vec2::new(width, 300.0));
-    fixture.settle();
+    fixture.direction(Direction::Rtl);
     fixture
+}
+
+/// Each painted row of a text: its text, the pixels its glyphs cover from left to right, and the pixels its clip shows,
+/// whose edges the renderers round to the nearest pixel.
+fn painted_pixels(fixture: &mut Fixture) -> Vec<(String, Rangef, Rangef)> {
+    let scale = fixture.ctx().pixels_per_point();
+    let mut rows = Vec::new();
+    for (clip, shape) in fixture.frame_clipped_shapes() {
+        let egui::Shape::Text(shown) = shape else { continue };
+        for placed in &shown.galley.rows {
+            let bounds = placed.visuals.mesh_bounds;
+            if !bounds.is_finite() {
+                continue;
+            }
+            let left = (shown.pos.x * scale).round() + placed.pos.x * scale;
+            let glyphs = Rangef::new(left + bounds.left() * scale, left + bounds.right() * scale);
+            rows.push((placed.text(), glyphs, Rangef::new((clip.left() * scale).round(), (clip.right() * scale).round())));
+        }
+    }
+    rows
 }
 
 /// A painted row: its top, its text in reading order, and each glyph's character, screen left and advance.
@@ -52,6 +89,19 @@ fn painted_rows(fixture: &mut Fixture, part: &str) -> Vec<PaintedRow> {
             (shown.pos.y + placed.pos.y, glyphs.iter().map(|(chr, ..)| *chr).collect(), glyphs)
         })
         .collect()
+}
+
+/// The first letter of a painted row lies inside its clip, at the right for Arabic and at the left for Latin, and so
+/// does the row's other end when the clip has the pixels for both. The clip shows a part of a pixel at one of its edges
+/// at some places only, so that pixel does not count.
+fn assert_first_letter_whole((text, glyphs, clip): &(String, Rangef, Rangef), scale: f32) {
+    let (fits, arabic) = (glyphs.span() <= clip.span() - 1.0 + PIXEL_SLACK, text.chars().any(is_arabic));
+    if fits || arabic {
+        assert!(glyphs.max <= clip.max + PIXEL_SLACK, "{text:?} is cut at the right at {scale}: {glyphs:?} in {clip:?}");
+    }
+    if fits || !arabic {
+        assert!(glyphs.min >= clip.min - PIXEL_SLACK, "{text:?} is cut at the left at {scale}: {glyphs:?} in {clip:?}");
+    }
 }
 
 /// Whether `chr` is a letter of the Arabic block, which Arabic and Persian are written in.
@@ -100,4 +150,91 @@ fn wrapped_right_to_left_lines_align_to_the_right_edge() {
     assert!(right <= WIDTH + 0.5, "the lines stay inside the column: {right}");
     let top = rows.iter().min_by(|a, b| a.0.total_cmp(&b.0)).expect("a line");
     assert!(top.1.starts_with("این"), "the first words read on the top line: {:?}", top.1);
+}
+
+/// A label, a caption and styled document text that reach the right edge of their column show their first letters whole,
+/// at any fraction of a pixel the column ends on and at every scale.
+#[trial]
+fn the_first_letter_at_the_right_edge_is_whole() {
+    for scale in [1.0, 1.5, 2.0] {
+        let mut fixture = right_to_left(|ui| {
+            FieldGroup::new("Grid").show(ui, |ui, _| {
+                Field::new(LABEL).show(ui, |ui, _| NumberField::new(LABEL, Bind::given(Some(8.0))).show(ui));
+                Text::new(CAPTION).role(TypeRole::Caption).show(ui);
+                let run = DocRun::new(CAPTION, FontRef::proportional(), 11.0, DataColor::new(Color32::GRAY));
+                Text::spans(&[run]).show(ui);
+            });
+        });
+        fixture.pixels_per_point(scale);
+        for step in 0..8_u8 {
+            let width = 230.0 + 1.3 * f32::from(step);
+            fixture.room(Vec2::new(width, 300.0)).settle();
+            let rows = painted_pixels(&mut fixture);
+            assert!(rows.iter().any(|(text, ..)| text == LABEL), "the label shows whole: {rows:?}");
+            assert!(rows.iter().filter(|(text, ..)| CAPTION.contains(text.as_str())).count() >= 4, "both captions wrap: {rows:?}");
+            for row in &rows {
+                assert_first_letter_whole(row, scale);
+            }
+        }
+    }
+}
+
+/// A line that is only as wide as its text, cut with an ellipsis or not, shows its first letter whole too.
+#[trial]
+fn the_first_letter_of_a_line_as_wide_as_its_text_is_whole() {
+    for scale in [1.0, 1.5, 2.0] {
+        for text in [LABEL, "PDF درباره فایل است", CAPTION, "new ones.", "1,234.50"] {
+            let mut fixture = right_to_left(move |ui| {
+                Text::new(text).elide(Elide::End).show(ui);
+            });
+            fixture.pixels_per_point(scale);
+            for width in [90.3, 101.6, 600.3] {
+                fixture.room(Vec2::new(width, 100.0)).settle();
+                let rows = painted_pixels(&mut fixture);
+                let [row] = rows.as_slice() else { panic!("{text:?} is one line: {rows:?}") };
+                assert_first_letter_whole(row, scale);
+            }
+        }
+    }
+}
+
+/// A highlight reaches past the letters it covers, and turning it on leaves the letters in place.
+#[trial]
+fn a_highlight_does_not_move_the_text() {
+    let place = |highlight: bool| {
+        let mut fixture = right_to_left(move |ui| {
+            let label = Span::new(LABEL);
+            Text::styled(vec![if highlight { label.highlight() } else { label }]).show(ui);
+        });
+        fixture.pixels_per_point(2.0).room(Vec2::new(300.0, 100.0)).settle();
+        let mut starts = Vec::new();
+        for (_, shape) in fixture.frame_clipped_shapes() {
+            if let egui::Shape::Text(shown) = shape {
+                starts.extend(shown.galley.rows.iter().map(|placed| shown.pos.x + placed.pos.x));
+            }
+        }
+        assert_eq!(starts.len(), 1, "one line");
+        starts
+    };
+    assert_eq!(place(true), place(false));
+}
+
+/// A clip that cuts the text does not move it, so slices of one text painted under several clips line up.
+#[trial]
+fn a_clip_does_not_move_the_text() {
+    let place = |cut: f32| {
+        let mut fixture = right_to_left(move |ui| {
+            let clip = Rect::from_min_max(ui.min_rect().min, pos2(cut, 1000.0));
+            ui.set_clip_rect(clip);
+            Text::new(LABEL).show(ui);
+        });
+        fixture.room(Vec2::new(300.0, 100.0)).settle();
+        let rows = painted_pixels(&mut fixture);
+        let [(_, glyphs, clip)] = rows.as_slice() else { panic!("one line: {rows:?}") };
+        (*glyphs, *clip)
+    };
+    let (whole, _) = place(1000.0);
+    let (cut, clip) = place(whole.max - 20.0);
+    assert!(clip.max < whole.max, "the clip cuts the text: {clip:?} in {whole:?}");
+    assert_eq!(cut, whole, "the text stays in place under the clip");
 }

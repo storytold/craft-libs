@@ -278,28 +278,51 @@ fn call(header: &[u8], payload: &[u8], reply_limit: u64, doing: &str) -> Option<
     let received = std::thread::scope(|scope| {
         // Written beside the read: a worker that replies before it has read everything, or dies,
         // must block neither side. A failed write shows up as the reply going wrong.
-        scope.spawn(move || {
+        let writer = start_thread(scope, "dwg-worker-write", move || {
             let _ = to_child.write_all(header).and_then(|()| to_child.write_all(payload));
         });
         let (tx, rx) = channel();
-        scope.spawn(move || {
-            let mut reply = Vec::new();
-            let read = from_child.take(reply_limit).read_to_end(&mut reply);
-            let _ = tx.send(read.map(|_| reply));
+        let started = writer.and_then(|()| {
+            start_thread(scope, "dwg-worker-read", move || {
+                let mut reply = Vec::new();
+                let read = from_child.take(reply_limit).read_to_end(&mut reply);
+                let _ = tx.send(read.map(|_| reply));
+            })
         });
+        if let Err(e) = started {
+            // Stopped before the scope ends: the scope waits for the writer, which can be blocked
+            // on the pipe for as long as the worker runs.
+            let _ = child.kill();
+            return Err(e);
+        }
         let received = rx.recv_timeout(TIMEOUT);
         if matches!(received, Err(RecvTimeoutError::Timeout)) {
             let _ = child.kill();
         }
-        received
+        Ok(received)
     });
     let status = child.wait();
+    let received = match received {
+        Ok(received) => received,
+        Err(e) => {
+            log::warn!("DWG worker: can't start a thread for its pipes: {e}");
+            return Some(Err(format!("the DWG worker could not start ({e}); nothing else is affected")));
+        }
+    };
     let stopped = || format!("the DWG worker stopped while {doing}; nothing else is affected");
     Some(match (received, status) {
         (Err(RecvTimeoutError::Timeout), _) => Err(format!("{doing} took too long, so the DWG worker was stopped; nothing else is affected")),
         (Ok(Ok(reply)), Ok(status)) if status.success() => parse_reply(reply).ok_or_else(stopped),
         _ => Err(stopped()),
     })
+}
+
+/// Starts a thread of `scope` that runs `work`, or gives the error of a system that has no thread
+/// to spare, where `Scope::spawn` panics.
+fn start_thread<'scope>(scope: &'scope std::thread::Scope<'scope, '_>, name: &str, work: impl FnOnce() + Send + 'scope) -> std::io::Result<()> {
+    #[cfg(test)]
+    tests::thread_refusal::check()?;
+    std::thread::Builder::new().name(name.into()).spawn_scoped(scope, work).map(drop)
 }
 
 /// Take `n` bytes off the front of `b`.
@@ -432,6 +455,56 @@ fn serve(input: impl Read, mut output: impl Write) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Lets a test refuse the threads that [`start_thread`] starts for this thread after the first
+    /// few.
+    pub(super) mod thread_refusal {
+        use std::cell::Cell;
+
+        thread_local! {
+            /// How many more threads this thread may start; `None` refuses none.
+            static ALLOWED: Cell<Option<usize>> = const { Cell::new(None) };
+        }
+
+        pub(in super::super) fn check() -> std::io::Result<()> {
+            let Some(left) = ALLOWED.get() else { return Ok(()) };
+            if left == 0 {
+                return Err(std::io::Error::other("thread refused by the test"));
+            }
+            ALLOWED.set(Some(left - 1));
+            Ok(())
+        }
+
+        /// Refuses this thread's starts after the first `allowed`.
+        #[cfg(unix)]
+        pub(super) fn after(allowed: usize) {
+            ALLOWED.set(Some(allowed));
+        }
+    }
+
+    /// Held by a test that sets the worker of this process, or needs none to be set.
+    static WORKER_IN_USE: Mutex<()> = Mutex::new(());
+
+    /// Gives the process-wide worker to one test at a time. After it no worker is set and a
+    /// conversion in this process is not allowed.
+    struct OnlyWorker {
+        _turn: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl OnlyWorker {
+        fn new() -> Self {
+            Self { _turn: WORKER_IN_USE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) }
+        }
+    }
+
+    impl Drop for OnlyWorker {
+        fn drop(&mut self) {
+            if let Ok(mut worker) = WORKER.lock() {
+                *worker = None;
+            }
+            IN_PROCESS.store(false, Ordering::Relaxed);
+        }
+    }
 
     fn wire(reply: Reply) -> Vec<u8> {
         let mut out = Vec::new();
@@ -575,6 +648,7 @@ mod tests {
     /// neither case may turn into decoding a (possibly hostile) file in this process.
     #[test]
     fn a_conversion_is_refused_without_a_worker_and_never_falls_back_to_this_process() {
+        let _only = OnlyWorker::new();
         // No worker is configured and nothing opted in.
         assert_eq!(decode(b"AC1032", Limits::DEFAULT).unwrap_err(), NO_WORKER);
         assert_eq!(encode_as(b"not a dxf", "AC1032").unwrap_err(), NO_WORKER);
@@ -588,6 +662,29 @@ mod tests {
         use_worker(PathBuf::from("/nonexistent/craft-dwg-worker"), Vec::new());
         assert!(decode(b"AC1032", Limits::DEFAULT).unwrap_err().contains("could not start"));
         assert!(encode_as(b"not a dxf", "AC1032").unwrap_err().contains("could not start"));
+    }
+
+    /// A worker whose pipe threads can't start is stopped and reported, whether the system refuses
+    /// the writer or only the reader. The conversion never runs here instead.
+    #[cfg(unix)]
+    #[test]
+    fn a_worker_without_its_pipe_threads_is_stopped_and_reported() {
+        let _only = OnlyWorker::new();
+        allow_in_process();
+        // It reads nothing and runs for longer than the test waits.
+        use_worker(PathBuf::from("sleep"), vec!["120".into()]);
+        for allowed in [0, 1] {
+            let (tx, rx) = channel();
+            std::thread::spawn(move || {
+                thread_refusal::after(allowed);
+                // More than a pipe holds, so a writer that did start is still writing.
+                let _ = tx.send(decode(&vec![0; 1 << 20], Limits::DEFAULT));
+            });
+            // The deadline only keeps a worker that is never stopped from holding the test up.
+            let answer = rx.recv_timeout(Duration::from_secs(60)).expect("the worker was not stopped");
+            let error = answer.unwrap_err();
+            assert!(error.contains("could not start (thread refused by the test)"), "{allowed} threads allowed: {error}");
+        }
     }
 
     #[test]

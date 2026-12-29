@@ -11,29 +11,32 @@
 //!   DrawDriverString with character codes);
 //! - world and page transforms, save/restore and containers;
 //! - arcs and pies;
-//! - clipping to rectangles and convex clip paths and regions (others: their bounding rectangle);
+//! - clipping to rectangles, paths and regions in every combine mode (see `plusclip.rs`; merging the
+//!   outlines of overlapping areas needs the `clip-ops` feature);
 //! - nested metafile images, and glyph-index driver strings in the Windows core fonts;
 //! - cardinal splines (DrawCurve, DrawClosedCurve, FillClosedCurve), FillRegion, and Clear
 //!   (over the picture frame).
 //!
-//! Every drawing record of MS-EMFPLUS §2.3.4 is played. Not drawn: image attributes, glyph
-//! indices of other fonts, and region combinations other than intersect and union (XOR, exclude
-//! and complement keep the left area). Deliberately ignored: rendering hints (antialias, text
-//! hint, interpolation, pixel offset, compositing; the renderer has its own), SetRenderingOrigin
-//! (hatch phase), SerializableObject image effects, the terminal-server records SetTSGraphics and
+//! Every drawing record of MS-EMFPLUS §2.3.4 is played. Not drawn: image attributes and glyph
+//! indices of other fonts. Deliberately ignored: rendering hints (antialias, text hint,
+//! interpolation, pixel offset, compositing; the renderer has its own), SetRenderingOrigin (hatch
+//! phase), SerializableObject image effects, the terminal-server records SetTSGraphics and
 //! SetTSClip, and StrokeFillPath (0x4037), which the specification lists but gives no layout for
 //! and GDI+ doesn't write.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::budget;
 use crate::bytes::Bytes;
 use crate::canvas::{BS_NULL, BS_SOLID, Brush, Canvas, LogFont, PS_NULL, Pen, RawTile, Xform, emfplus_hatch_tile, mul};
-use crate::canvas::{Raw, RawClip};
-use crate::cliprect::{MAX_AREA_CLIP_WORK, clip_polygon_within, convex, flatten, ops_bbox, pts_bbox, rect_poly};
+use crate::canvas::{MAX_CLIP_PATHS, Raw, RawClip, RawClipPath};
+use crate::cliprect::{MAX_AREA_CLIP_WORK, clip_polygon_within, is_rect, ops_bbox, pts_bbox, rect_poly};
 use crate::dib::Rgba;
 use crate::geom::{Op, P};
+use crate::plusclip::{Area, Mode, STEPS_PER_POINT};
 use crate::text::{ETO_CLIPPED, Font};
-use crate::{Item, LineStyle, Picture, Seg};
+use crate::{ClipPath, Item, LineStyle, Picture, Seg, Tile};
 
 /// "EMF+" as the comment identifier of an EMR_COMMENT holding EMF+ records.
 pub(crate) const EMF_PLUS: u32 = 0x2B46_4D45;
@@ -64,10 +67,13 @@ const TA_BASELINE: u32 = 24;
 enum Fill {
     Solid([u8; 4]),
     Hatch { style: u32, fg: [u8; 4], bg: [u8; 4] },
-    Linear { rect: [f64; 4], stops: Vec<(f64, [u8; 4])>, wrap: u32, xf: Xform },
-    Radial { center: P, radius: P, stops: Vec<(f64, [u8; 4])>, xf: Xform },
+    Linear { rect: [f64; 4], stops: Stops, wrap: u32, xf: Xform },
+    Radial { center: P, radius: P, stops: Stops, xf: Xform },
     Texture { img: Arc<Rgba>, wrap: u32, xf: Xform },
 }
+
+/// A gradient's positions, in order, and the colour at each. Every fill with the brush shares them.
+type Stops = Arc<[(f64, [u8; 4])]>;
 
 impl Fill {
     /// One colour standing for the brush (pens and text draw solid).
@@ -130,20 +136,42 @@ fn wrap_t(t: f64, wrap: u32) -> f64 {
     }
 }
 
-/// The colour at `t` along sorted stops.
+/// The colour at `t` along sorted stops. It is worked out for every pixel of a gradient's tile, so the
+/// stops around `t` are found by halving the list.
 fn ramp(stops: &[(f64, [u8; 4])], t: f64) -> [u8; 4] {
     let (Some(first), Some(last)) = (stops.first(), stops.last()) else { return [0, 0, 0, 0] };
     if t <= first.0 {
         return first.1;
     }
-    for w in stops.windows(2) {
-        let ((a, ca), (b, cb)) = (w[0], w[1]);
-        if t <= b {
-            let k = if b > a { (t - a) / (b - a) } else { 0.0 };
-            return lerp(ca, cb, k);
-        }
+    let next = stops.partition_point(|s| {
+        #[cfg(test)]
+        counted::add(&counted::STOPS);
+        s.0 < t
+    });
+    let before = next.checked_sub(1).and_then(|i| stops.get(i));
+    let (Some(&(a, ca)), Some(&(b, cb))) = (before, stops.get(next)) else { return last.1 };
+    let k = if b > a { (t - a) / (b - a) } else { 0.0 };
+    lerp(ca, cb, k)
+}
+
+/// Work that takes no steps from the budget, counted for the tests.
+#[cfg(test)]
+mod counted {
+    use std::cell::Cell;
+    use std::thread::LocalKey;
+
+    thread_local! {
+        /// Gradient stops compared with a position.
+        pub static STOPS: Cell<usize> = const { Cell::new(0) };
+        /// Painters made for a record.
+        pub static PAINTERS: Cell<usize> = const { Cell::new(0) };
+        /// Drawings the painter began.
+        pub static DRAWS: Cell<usize> = const { Cell::new(0) };
     }
-    last.1
+
+    pub fn add(count: &'static LocalKey<Cell<usize>>) {
+        count.set(count.get() + 1);
+    }
 }
 
 fn lerp(a: [u8; 4], b: [u8; 4], k: f64) -> [u8; 4] {
@@ -168,9 +196,6 @@ struct Format {
     align: u32,
     line_align: u32,
 }
-
-/// A clip area: a convex polygon (empty clips everything), or None for infinite.
-type Area = Option<Vec<P>>;
 
 enum ImageData {
     Bitmap(Rgba),
@@ -199,8 +224,8 @@ enum Obj {
     LostBrush,
     Font(FontObj),
     Format(Format),
-    /// A region's bounding rectangle `[l, t, r, b]` in world units; None is infinite. The flag is set
-    /// when the area differs from the region the file describes (see [`region_node`]).
+    /// A region in world units. The flag is set when the area differs from the region the file
+    /// describes (see [`region_node`]).
     Region(Area, bool),
 }
 
@@ -227,7 +252,7 @@ pub(crate) struct Plus {
     dpi: f64,
     world: Xform,
     page: f64,
-    /// Convex device clip polygon; None is unclipped.
+    /// The clip in device units. The canvas has been charged for its paths.
     clip: Area,
     objects: Vec<Option<Obj>>,
     /// Whether the metafile image in each object slot has added its counts to the canvas.
@@ -251,7 +276,7 @@ impl Plus {
             dpi: 96.0,
             world: IDENTITY,
             page: 1.0,
-            clip: None,
+            clip: Area::everything(),
             objects: vec![None; MAX_OBJECTS],
             reported: vec![false; MAX_OBJECTS],
             lost_brushes: 0,
@@ -297,7 +322,10 @@ impl Plus {
         mul(self.world, [self.page, 0.0, 0.0, self.page, 0.0, 0.0])
     }
 
+    /// Draws under the current clip, whose polygon and paths it shares.
     fn painter(&self) -> Painter {
+        #[cfg(test)]
+        counted::add(&counted::PAINTERS);
         Painter { xf: self.xf(), clip: self.clip.clone() }
     }
 
@@ -332,10 +360,10 @@ impl Plus {
         done
     }
 
-    /// Bytes of the current clip and of every saved one.
+    /// Bytes of the polygons of the current clip and of every saved one. The clip paths are shared
+    /// with the items drawn under them, so the canvas is charged for those.
     fn clip_bytes(&self) -> usize {
-        let area = |a: &Area| a.as_ref().map_or(0, |v| v.len().saturating_mul(std::mem::size_of::<P>()));
-        self.stack.iter().map(|s| area(&s.clip)).fold(area(&self.clip), usize::saturating_add)
+        self.stack.iter().map(|s| s.clip.poly_bytes()).fold(self.clip.poly_bytes(), usize::saturating_add)
     }
 
     /// Rectangle, polygon, ellipse and path records.
@@ -345,8 +373,9 @@ impl Plus {
         match typ {
             0x400A => {
                 let fill = self.brush_of(flags, r.u32(0)?)?;
+                let list = rects(r, 8, r.u32(4)? as usize, compressed)?;
                 let p = self.painter();
-                for rc in rects(r, 8, r.u32(4)? as usize, compressed)? {
+                for rc in list {
                     if cv.full() {
                         break;
                     }
@@ -356,8 +385,9 @@ impl Plus {
             }
             0x400B => {
                 let pen = self.pen(id)?;
+                let list = rects(r, 4, r.u32(0)? as usize, compressed)?;
                 let p = self.painter();
-                for rc in rects(r, 4, r.u32(0)? as usize, compressed)? {
+                for rc in list {
                     if cv.full() {
                         break;
                     }
@@ -392,13 +422,17 @@ impl Plus {
             0x4014 => {
                 let fill = self.brush_of(flags, r.u32(0)?)?;
                 let ops = self.path(id)?;
-                self.painter().fill(cv, &ops, &fill);
+                if pays_for(cv, ops) {
+                    self.painter().fill(cv, ops, &fill);
+                }
                 Some(())
             }
             0x4015 => {
                 let ops = self.path(id)?;
                 let pen = self.pen(r.u32(0)? as usize)?;
-                self.painter().stroke(cv, &ops, pen);
+                if pays_for(cv, ops) {
+                    self.painter().stroke(cv, ops, pen);
+                }
                 Some(())
             }
             _ => None,
@@ -474,19 +508,18 @@ impl Plus {
                     return Some(());
                 }
                 let to_device = invert(mul(cv.world(), cv.device_affine()))?;
-                let p = Painter { xf: to_device, clip: None };
+                let p = Painter { xf: to_device, clip: Area::everything() };
                 p.fill(cv, &rect_ops([x, y, x + w, y + h]), &Fill::Solid(c));
                 Some(())
             }
             // FillRegion: the region's area (as the clip reads it).
             0x4013 => {
                 let fill = self.brush_of(flags, r.u32(0)?)?;
-                let Some(Some(Obj::Region(Some(area), _))) = self.objects.get(id).cloned() else { return None };
-                if area.len() < 3 {
-                    return None;
+                let Some(Some(Obj::Region(area, _))) = self.objects.get(id) else { return None };
+                if !cv.work(area.points().saturating_mul(STEPS_PER_POINT)) {
+                    return Some(());
                 }
-                self.painter().fill(cv, &poly_ops(&area, true), &fill);
-                Some(())
+                self.fill_region(cv, area.clone(), &fill)
             }
             0x401A => {
                 let dst = *rects(r, 24, 1, compressed)?.first()?;
@@ -506,6 +539,88 @@ impl Plus {
             0x4036 => self.draw_driver_string(cv, flags, r),
             _ => None,
         }
+    }
+
+    /// Fills a region (world units): its polygon, its one path, or the picture frame for any other
+    /// region, under a clip of the paths that are left. Without a frame, the smallest path that has
+    /// bounds stands in for it. The picture then takes its size from what is filled, so that ends at
+    /// the box the region's shapes have in common.
+    fn fill_region(&self, cv: &mut Canvas, mut area: Area, fill: &Fill) -> Option<()> {
+        let shared = area.shared_box();
+        if area.is_nothing() || shared.is_some_and(|[l, t, r, b]| l >= r || t >= b) {
+            // Shapes beside each other have nothing in common to fill.
+            return None;
+        }
+        let to_device = mul(self.xf(), cv.device_affine());
+        let bounded = area.paths.iter().enumerate().filter(|(_, p)| p.even_odd && !p.inverse);
+        let size = |[l, t, r, b]: [f64; 4]| (r - l) * (b - t);
+        let boxes = bounded.filter_map(|(i, p)| Some((i, ops_bbox(&p.ops)?)));
+        let smallest = boxes.min_by(|a, b| size(a.1).total_cmp(&size(b.1)));
+        // The shared box, for a shape that reaches past it in a file without a frame.
+        let cut = |b: [f64; 4]| shared.filter(|s| self.frame.is_none() && (b[0] < s[0] || b[1] < s[1] || b[2] > s[2] || b[3] > s[3])).map(rect_poly);
+        // The size of the box around a shape as it is drawn.
+        let drawn = |a: &Area| a.map(to_device).and_then(|a| a.shared_box()).map_or(f64::INFINITY, size);
+        let room = area.paths.len() + self.clip.paths.len() <= MAX_CLIP_PATHS;
+        let ops = match (area.poly.take(), smallest.filter(|_| self.frame.is_none() || area.paths.len() == 1)) {
+            (Some(pts), _) => {
+                let part = pts_bbox(&pts).and_then(cut).and_then(|to| {
+                    // Cutting would round a rectangle that reaches very far out to nothing.
+                    if is_rect(&pts) { Some(to) } else { budget::within(MAX_AREA_CLIP_WORK, |left| clip_polygon_within(&pts, &to, left)) }
+                });
+                poly_ops(part.as_deref().unwrap_or(&pts), true)
+            }
+            // The path is left among the clip paths, with its curves. It is filled whole when there is
+            // no room for one more there, or when the transform makes the turned box the larger one.
+            (None, Some((i, b)))
+                if room
+                    && let Some(to) = cut(b)
+                    && let Some(path) = area.paths.get(i)
+                    && drawn(&Area::polygon(to.clone())) < drawn(&Area { poly: None, paths: vec![path.clone()] }) =>
+            {
+                poly_ops(&to, true)
+            }
+            (None, Some((i, _))) => area.paths.swap_remove(i).ops.clone(),
+            (None, None) => {
+                let [x, y, w, h] = self.frame?;
+                let back = invert(to_device)?;
+                poly_ops(&rect_poly([x, y, x + w, y + h]).into_iter().map(|p| apply(back, p)).collect::<Vec<_>>(), true)
+            }
+        };
+        let mut painter = self.painter();
+        if !area.paths.is_empty() {
+            let Some(rest) = area.map(to_device) else {
+                cv.ignore_clip();
+                return Some(());
+            };
+            // The record is a few bytes, however many corners the clip has.
+            if !cv.work(painter.clip.corners()) {
+                return Some(());
+            }
+            let (clip, inexact) = Area::combine((painter.clip, false), (rest, false), Mode::Intersect);
+            if inexact {
+                // Without those paths the fill would cover what the region leaves out.
+                cv.ignore_clip();
+                return Some(());
+            }
+            painter.clip = self.keep(cv, clip)?;
+        }
+        // The region's outlines follow the even-odd rule, whatever fill mode the GDI records set.
+        cv.save_dc();
+        cv.set_polyfill(1);
+        painter.fill(cv, &ops, fill);
+        cv.restore_dc(-1);
+        Some(())
+    }
+
+    /// `clip` with the canvas charged for the paths that the current clip does not hold. None, with
+    /// the parse stopped, when that is past the byte limit.
+    fn keep(&self, cv: &mut Canvas, mut clip: Area) -> Option<Area> {
+        for p in &mut clip.paths {
+            if !self.clip.paths.iter().any(|held| Arc::ptr_eq(held, p)) {
+                *p = cv.keep_clip(p.clone())?;
+            }
+        }
+        Some(clip)
     }
 
     /// Save / restore, transform and clip records.
@@ -535,32 +650,39 @@ impl Plus {
                 Some(())
             }
             0x4031 => {
-                self.clip = None;
+                self.clip = Area::everything();
                 Some(())
             }
             0x4032 => {
                 let [x, y, w, h] = floats::<4>(r, 0)?;
-                let area = map_area(Some(rect_poly([x, y, x + w, y + h])), mul(self.xf(), cv.device_affine()));
-                self.combine(cv, flags, area, false)
+                self.combine(cv, flags, &Area::polygon(rect_poly([x, y, x + w, y + h])), false)
             }
             0x4033 => {
-                let (area, inexact) = area_of_ops(&self.path(id)?);
-                let area = map_area(Some(area), mul(self.xf(), cv.device_affine()));
-                self.combine(cv, flags, area, inexact)
+                // The record is a few bytes, however long the path it names: pay before copying it.
+                let Some(Some(Obj::Path(ops))) = self.objects.get(id) else { return None };
+                if !budget::spend(ops.len().saturating_mul(STEPS_PER_POINT)) {
+                    cv.ignore_clip();
+                    return Some(());
+                }
+                let area = Area::path(ops.clone());
+                self.combine(cv, flags, &area, false)
             }
             0x4034 => {
-                let Some(Some(Obj::Region(reg, inexact))) = self.objects.get(id).cloned() else { return None };
-                let area = map_area(reg, mul(self.xf(), cv.device_affine()));
-                self.combine(cv, flags, area, inexact)
+                let Some(Some(Obj::Region(area, inexact))) = self.objects.get(id) else { return None };
+                if !area.read() {
+                    cv.ignore_clip();
+                    return Some(());
+                }
+                let (area, inexact) = (area.clone(), *inexact);
+                self.combine(cv, flags, &area, inexact)
             }
             0x4035 => {
                 let [dx, dy] = floats::<2>(r, 0)?;
                 let a = mul(self.xf(), cv.device_affine());
                 let (ox, oy) = (dx * a[0] + dy * a[2], dx * a[1] + dy * a[3]);
-                if let Some(c) = self.clip.as_mut() {
-                    for p in c.iter_mut() {
-                        *p = (p.0 + ox, p.1 + oy);
-                    }
+                match self.clip.map([1.0, 0.0, 0.0, 1.0, ox, oy]) {
+                    Some(moved) => self.clip = self.keep(cv, moved)?,
+                    None => cv.ignore_clip(),
                 }
                 Some(())
             }
@@ -574,6 +696,7 @@ impl Plus {
         Some(())
     }
 
+    /// Saves the state. The saved clip shares the current one's polygon and paths.
     fn push(&mut self, id: u32) {
         if self.stack.len() < MAX_STACK {
             self.stack.push(Saved { id, world: self.world, page: self.page, clip: self.clip.clone() });
@@ -588,44 +711,22 @@ impl Plus {
         }
     }
 
-    /// Combines a new clip area with the current one under the record's combine mode: replace,
-    /// intersect and union (as the rectangle around both). XOR, exclude and complement leave the
-    /// clip as it was. `inexact` says the new area already differs from what the file asks (see
-    /// [`region_node`]). The change is counted in the canvas's `ignored_clips` when the clip it
-    /// leaves can differ from what the file asks: an inexact area that replaces, cuts or widens the
-    /// clip, an intersection that ran out of work, a union whose rectangle is larger than the
-    /// union, an XOR, exclude or complement with an area that encloses some, and a complement of a
-    /// clip that encloses some.
-    fn combine(&mut self, cv: &mut Canvas, flags: u16, new: Area, inexact: bool) -> Option<()> {
-        let (clip, ignored) = match (flags >> 8) & 0xF {
-            0 => (new, inexact),
-            1 => {
-                let stand_in = intersect_inexact(&self.clip, false, &new, inexact);
-                let (out, cut_short) = area_intersect(self.clip.take(), new);
-                (out, stand_in || cut_short)
-            }
-            2 => {
-                let ignored = union_inexact(&self.clip, false, &new, inexact) || union_grows(&self.clip, &new);
-                (area_union(self.clip.take(), new), ignored)
-            }
-            // XOR changes the clip unless the new area is empty, exclude unless either is empty;
-            // complement replaces the clip with the part of the new area outside it, which differs
-            // from the clip unless both are empty.
-            mode @ 3..=5 => {
-                let new_area = inexact || encloses(&new);
-                let changes = match mode {
-                    3 => new_area,
-                    4 => new_area && encloses(&self.clip),
-                    _ => new_area || encloses(&self.clip),
-                };
-                (self.clip.take(), changes)
-            }
-            _ => (self.clip.take(), false),
+    /// Combines a new clip area (world units) with the current clip under the record's combine mode.
+    /// `inexact` says the new area already differs from what the file asks (see [`region_node`]).
+    /// The change is counted in the canvas's `ignored_clips` when the clip it leaves can differ from
+    /// what the file asks. An unknown mode leaves the clip as it was.
+    fn combine(&mut self, cv: &mut Canvas, flags: u16, new: &Area, inexact: bool) -> Option<()> {
+        let mode = Mode::read(u32::from((flags >> 8) & 0xF))?;
+        let mapped = if self.clip.read() { new.map(mul(self.xf(), cv.device_affine())) } else { None };
+        let Some(new) = mapped else {
+            cv.ignore_clip();
+            return Some(());
         };
+        let (clip, ignored) = Area::combine((self.clip.clone(), false), (new, inexact), mode);
         if ignored {
             cv.ignore_clip();
         }
-        self.clip = clip;
+        self.clip = self.keep(cv, clip)?;
         Some(())
     }
 
@@ -704,13 +805,14 @@ impl Plus {
             },
             Obj::Brush(Fill::Texture { img, .. }) => img.px.len(),
             Obj::Path(ops) => ops.len().saturating_mul(std::mem::size_of::<Op>()),
+            Obj::Region(area, _) => area.bytes(),
             _ => 0,
         }
     }
 
-    fn path(&self, id: usize) -> Option<Vec<Op>> {
+    fn path(&self, id: usize) -> Option<&[Op]> {
         match self.objects.get(id)? {
-            Some(Obj::Path(ops)) => Some(ops.clone()),
+            Some(Obj::Path(ops)) => Some(ops),
             _ => None,
         }
     }
@@ -761,6 +863,10 @@ impl Plus {
     /// DrawImage and DrawImagePoints: the source rectangle (pixels) cut from the image, drawn
     /// into world rectangle `dst` = `[x, y, w, h]`.
     fn draw_image(&self, cv: &mut Canvas, img: &ImageData, r: Bytes, dst: [f64; 4]) -> Option<()> {
+        // One image can be drawn any number of times, and a draw outside the clip keeps no bytes.
+        if cv.hidden() {
+            return Some(());
+        }
         let img = match img {
             ImageData::Bitmap(b) => b,
             ImageData::Meta(pic) => {
@@ -772,7 +878,12 @@ impl Plus {
                 return Some(());
             }
         };
-        let (part, dst) = crate::dib::clip_blit(img, source_px(r)?, dst)?;
+        let src = source_px(r)?;
+        if !cv.work(crate::dib::src_pixels(img.w, img.h, src).saturating_mul(4) / BYTES_PER_STEP) {
+            cv.drop_image();
+            return Some(());
+        }
+        let (part, dst) = crate::dib::clip_blit(img, src, dst)?;
         self.painter().image(cv, dst, part);
         Some(())
     }
@@ -835,6 +946,9 @@ impl Plus {
         let clip = (w > 0.0 && h > 0.0 && fmt.flags & 0x4000 == 0).then_some([x, y, x + w, y + h]);
         let p = self.painter();
         for (i, line) in lines.iter().enumerate() {
+            if cv.full() {
+                break;
+            }
             if line.is_empty() {
                 continue;
             }
@@ -902,16 +1016,22 @@ struct Painter {
 }
 
 impl Painter {
+    /// Copies no corner of the clip: the canvas is charged for the corners as it holds items against
+    /// them.
     fn begin(&self, cv: &mut Canvas, pre: Xform) {
+        #[cfg(test)]
+        counted::add(&counted::DRAWS);
         let world = cv.world();
         cv.save_dc();
         cv.modify_world(mul(mul(pre, self.xf), world), 4);
-        cv.set_clip(self.clip.clone());
+        cv.set_clip(self.clip.poly.clone());
+        cv.set_plus_paths(self.clip.paths.clone());
     }
 
     fn end(&self, cv: &mut Canvas) {
         cv.restore_dc(-1);
         cv.set_clip(None);
+        cv.set_plus_paths(Vec::new());
     }
 
     fn no_pen(cv: &mut Canvas) {
@@ -927,7 +1047,7 @@ impl Painter {
                 cv.shape(ops.to_vec(), true, false);
             }
             Fill::Hatch { style, fg, bg } => match emfplus_hatch_tile(*style, *fg, Some(*bg)) {
-                Some(px) => cv.tile_shape(ops, Arc::new(RawTile { w: 8, h: 8, px, cell: cv.pattern_px })),
+                Some(px) => cv.tile_shape(ops, RawTile::new(8, 8, px, cv.pattern_px)),
                 // Percentage styles are tiled above. The remaining GDI+ hatch styles have no tile
                 // mapping yet, so keep the existing blended-colour fallback instead of inventing
                 // a pattern that could disagree with the file.
@@ -956,11 +1076,18 @@ impl Painter {
 
     fn image(&self, cv: &mut Canvas, dst: [f64; 4], img: Rgba) {
         self.begin(cv, IDENTITY);
-        cv.bitmap(dst, img);
+        if cv.full() {
+            // The canvas has no level left to save its state on.
+            cv.drop_image();
+        } else {
+            cv.bitmap(dst, img);
+        }
         self.end(cv);
     }
 
     /// A nested metafile's picture stretched into world rectangle `dst` = `[x, y, w, h]`.
+    /// A file can draw one picture any number of times with a few bytes each, so what a draw copies
+    /// is taken from the work budget before it is copied, kept or not.
     fn picture(&self, cv: &mut Canvas, [x, y, w, h]: [f64; 4], pic: &Picture) {
         self.begin(cv, IDENTITY);
         let (sx, sy) = (w / f64::from(pic.width), h / f64::from(pic.height));
@@ -977,12 +1104,60 @@ impl Painter {
                 })
                 .collect()
         };
-        // The nested picture's own clip regions are not carried over: each item takes the
-        // canvas's current clip.
+        // The nested picture's clips, in device units: each item shows inside its own clips as well
+        // as the canvas's. Items under the same clip share it.
+        let mut held: HashMap<*const ClipPath, Arc<RawClipPath>> = HashMap::new();
+        let mut last_region: Option<(&[[f32; 4]], Arc<RawClipPath>)> = None;
+        // Its tiles as well, one for each brush.
+        let mut tiles: HashMap<*const Tile, Arc<RawTile>> = HashMap::new();
         for item in &pic.items {
+            let (region, clips) = item.clip();
+            let own = 1 + clips.len() + region.map_or(0, <[_]>::len);
+            if cv.full() || !cv.work(copy_steps(item).saturating_add(own)) {
+                break;
+            }
+            let mut paths = Vec::with_capacity(clips.len() + 1);
+            if let Some(rects) = region {
+                let shared = last_region.as_ref().filter(|(r, _)| *r == rects).map(|(_, p)| p.clone());
+                let path = shared.or_else(|| {
+                    // Five operations a rectangle.
+                    if !cv.work(rects.len().saturating_mul(5 * STEPS_PER_POINT)) {
+                        return None;
+                    }
+                    let mut path = RawClipPath::rects(&rects.iter().map(|r| r.map(f64::from)).collect::<Vec<_>>());
+                    for op in &mut path.ops {
+                        *op = match *op {
+                            Op::M(p) => Op::M(apply(m, p)),
+                            Op::L(p) => Op::L(apply(m, p)),
+                            Op::C(a, b, c) => Op::C(apply(m, a), apply(m, b), apply(m, c)),
+                            Op::Z => Op::Z,
+                        };
+                    }
+                    cv.keep_clip(Arc::new(path))
+                });
+                let Some(path) = path else { break };
+                last_region = Some((rects, path.clone()));
+                paths.push(path);
+            }
+            for c in clips {
+                let path = match held.get(&Arc::as_ptr(c)) {
+                    Some(p) => p.clone(),
+                    None => {
+                        if !cv.work(c.segs.len().saturating_mul(STEPS_PER_POINT)) {
+                            break;
+                        }
+                        let shape = RawClipPath { ops: ops(&c.segs), even_odd: c.even_odd, inverse: false };
+                        let Some(p) = cv.keep_clip(Arc::new(shape)) else { break };
+                        held.insert(Arc::as_ptr(c), p.clone());
+                        p
+                    }
+                };
+                paths.push(path);
+            }
             if cv.full() {
                 break;
             }
+            let region = RawClip { rects: None, paths };
             let raw = match item {
                 Item::Path { segs, fill, stroke, line, even_odd, .. } => Raw::Path {
                     ops: ops(segs),
@@ -990,19 +1165,34 @@ impl Painter {
                     stroke: stroke.map(|(c, w)| (c, f64::from(w) * scale)),
                     line: LineStyle { dash: line.dash.iter().map(|d| (f64::from(*d) * scale) as f32).collect(), ..line.clone() },
                     even_odd: *even_odd,
-                    region: RawClip::default(),
+                    region,
                 },
-                Item::Pattern { segs, even_odd, tile, .. } => Raw::Pattern {
-                    ops: ops(segs),
-                    even_odd: *even_odd,
-                    tile: Arc::new(RawTile {
-                        w: tile.width as usize,
-                        h: tile.height as usize,
-                        px: tile.rgba.clone(),
-                        cell: f64::from(tile.cell[0]) * scale,
-                    }),
-                    region: RawClip::default(),
-                },
+                Item::Pattern { segs, even_odd, tile, .. } => {
+                    // Brush tiles stay upright on the device; gradients and textures turn with the
+                    // picture. A turned one, whose cells are square, gets at most about four times the
+                    // cells that its own tile would have with square cells of its shorter cell side,
+                    // so many thin shapes stay within the byte limit.
+                    let turned = m[1] != 0.0 || m[2] != 0.0;
+                    if turned && let Some(shade) = nested_shade(tile, m) {
+                        let [across, down] = tile.cell.map(f64::from);
+                        let most = tile.rgba.len() as f64 * (across.max(down) / across.min(down));
+                        cv.shade_device(ops(segs), *even_odd, region, most as usize, &shade);
+                        continue;
+                    }
+                    let shared = tiles.get(&Arc::as_ptr(tile)).cloned();
+                    let tile = match shared {
+                        Some(t) => t,
+                        None => {
+                            if !cv.work(tile.rgba.len() / BYTES_PER_STEP) || !cv.charge(tile.rgba.len()) {
+                                break;
+                            }
+                            let t = Arc::new(nested_tile(tile, m));
+                            tiles.insert(Arc::as_ptr(tile), t.clone());
+                            t
+                        }
+                    };
+                    Raw::Pattern { ops: ops(segs), even_odd: *even_odd, tile, region }
+                }
                 Item::Bitmap { rect, transform, width, height, rgba, .. } => {
                     let (a, b) = (pt(rect[0], rect[1]), pt(rect[0] + rect[2], rect[1] + rect[3]));
                     let mut img = Rgba { w: *width as usize, h: *height as usize, px: rgba.clone() };
@@ -1014,7 +1204,7 @@ impl Painter {
                     } else {
                         turned
                     };
-                    Raw::Bitmap { rect, xf, img, region: RawClip::default() }
+                    Raw::Bitmap { rect, xf, img, region }
                 }
                 Item::Text(t) => {
                     let mut t = t.clone();
@@ -1023,7 +1213,7 @@ impl Painter {
                         let (p, q) = (pt(x0, y0), pt(x1, y1));
                         t.clip = Some([p.0.min(q.0) as f32, p.1.min(q.1) as f32, p.0.max(q.0) as f32, p.1.max(q.1) as f32]);
                     }
-                    Raw::Text { text: t, region: RawClip::default() }
+                    Raw::Text { text: t, region }
                 }
             };
             cv.push_device(raw);
@@ -1041,6 +1231,65 @@ impl Painter {
         cv.text(at, text, dx, opts, rect);
         self.end(cv);
     }
+}
+
+/// Pixel bytes copied for one step of work: a block is copied far faster than pixels are worked out.
+const BYTES_PER_STEP: usize = 64;
+
+/// Whether to draw a stored path: something of it can be kept, and the work budget has the steps for
+/// it. The record that draws it is a few bytes, however long the path is.
+fn pays_for(cv: &mut Canvas, ops: &[Op]) -> bool {
+    !cv.hidden() && cv.work(ops.len().saturating_mul(STEPS_PER_POINT))
+}
+
+/// Steps of work to copy what an item of a nested picture draws: its pixels, or its points. Its clips
+/// and its tile are counted where they are copied, once for the items that share them.
+fn copy_steps(item: &Item) -> usize {
+    let points = match item {
+        Item::Path { segs, line, .. } => segs.len().saturating_add(line.dash.len()),
+        Item::Pattern { segs, .. } => segs.len(),
+        Item::Bitmap { rgba, .. } => return rgba.len() / BYTES_PER_STEP,
+        Item::Text(t) => t.text.len().saturating_add(t.dx.len()),
+    };
+    points.saturating_mul(STEPS_PER_POINT)
+}
+
+/// The color at a device position of a nested picture's gradient or texture `tile`, where `m` places
+/// the picture on the device. None for a brush tile.
+pub(crate) fn nested_shade(tile: &Tile, m: Xform) -> Option<impl Fn(P) -> [u8; 4] + '_> {
+    let inv = invert(m).filter(|_| tile.sampled)?;
+    // The box of a turned shape reaches past the shape, where the colors at the tile's edges go on.
+    let index = |v: f64, axis: usize, n: u32| {
+        let i = (v - f64::from(tile.origin[axis])) / f64::from(tile.cell[axis]);
+        (i as usize).min((n as usize).saturating_sub(1))
+    };
+    Some(move |at: P| {
+        let (x, y) = apply(inv, at);
+        let i = (index(y, 1, tile.height) * tile.width as usize + index(x, 0, tile.width)) * 4;
+        tile.rgba.get(i..i + 4).and_then(|c| c.try_into().ok()).unwrap_or([0; 4])
+    })
+}
+
+/// A nested picture's tile as `m` places the picture on the device: stretched and mirrored with it.
+/// A tile stays upright, so in a turned picture only its size and corner follow.
+pub(crate) fn nested_tile(tile: &Tile, m: Xform) -> RawTile {
+    let mut img = Rgba { w: tile.width as usize, h: tile.height as usize, px: tile.rgba.clone() };
+    let mut origin = apply(m, (f64::from(tile.origin[0]), f64::from(tile.origin[1])));
+    let (kx, ky) = if m[1] == 0.0 && m[2] == 0.0 {
+        (m[0], m[3])
+    } else {
+        let k = (m[0] * m[3] - m[1] * m[2]).abs().sqrt();
+        (k, k)
+    };
+    let cell = [f64::from(tile.cell[0]) * kx.abs(), f64::from(tile.cell[1]) * ky.abs()];
+    crate::dib::flip(&mut img, kx < 0.0, ky < 0.0);
+    if kx < 0.0 {
+        origin.0 -= cell[0] * img.w as f64;
+    }
+    if ky < 0.0 {
+        origin.1 -= cell[1] * img.h as f64;
+    }
+    RawTile { w: img.w, h: img.h, px: img.px, cell, origin, sampled: tile.sampled }
 }
 
 fn apply(m: Xform, p: P) -> P {
@@ -1132,7 +1381,7 @@ fn linear_gradient(d: Bytes) -> Option<Fill> {
     }
     stops.retain(|s| s.0.is_finite());
     stops.sort_by(|a, b| a.0.total_cmp(&b.0));
-    (!stops.is_empty()).then_some(Fill::Linear { rect, stops, wrap, xf })
+    (!stops.is_empty()).then(|| Fill::Linear { rect, stops: stops.into(), wrap, xf })
 }
 
 /// A path gradient: from the centre colour to the (first) surrounding colour at the boundary,
@@ -1157,7 +1406,7 @@ fn path_gradient(d: Bytes) -> Option<Fill> {
     };
     let xf = if bflags & 0x2 != 0 { matrix(d, off)? } else { IDENTITY };
     let radius = ((bbox[2] - bbox[0]) / 2.0, (bbox[3] - bbox[1]) / 2.0);
-    Some(Fill::Radial { center: (cx, cy), radius, stops: vec![(0.0, center_c), (1.0, surround)], xf })
+    Some(Fill::Radial { center: (cx, cy), radius, stops: [(0.0, center_c), (1.0, surround)].into(), xf })
 }
 
 /// A pen object: version, type, then pen data (flags, unit, width, optional fields), then a brush.
@@ -1224,16 +1473,14 @@ fn path(r: Bytes) -> Option<Vec<Op>> {
     Some(ops)
 }
 
-/// A region object as a convex area in world units (non-convex parts become their bounding
-/// rectangle).
+/// A region object as an area in world units.
 fn region(r: Bytes) -> Option<Obj> {
     let mut work = 0;
     region_node(r, 8, 0, &mut work).map(|(a, _, inexact)| Obj::Region(a, inexact))
 }
 
 /// One region node at `off`: its area, its length in bytes, and whether the area differs from the
-/// node's (a path that is not one convex figure, an intersection that ran out of work, a union
-/// drawn larger, or an XOR, exclude or complement node).
+/// node's (a combination that could not be worked out, see [`Area::combine`]).
 fn region_node(r: Bytes, off: usize, depth: usize, work: &mut usize) -> Option<(Area, usize, bool)> {
     *work = work.checked_add(1)?;
     if depth > MAX_REGION_DEPTH || *work > MAX_REGION_WORK {
@@ -1242,7 +1489,7 @@ fn region_node(r: Bytes, off: usize, depth: usize, work: &mut usize) -> Option<(
     match r.u32(off)? {
         0x1000_0000 => {
             let [x, y, w, h] = floats::<4>(r, off + 4)?;
-            Some((Some(rect_poly([x.min(x + w), y.min(y + h), x.max(x + w), y.max(y + h)])), 20, false))
+            Some((Area::polygon(rect_poly([x.min(x + w), y.min(y + h), x.max(x + w), y.max(y + h)])), 20, false))
         }
         0x1000_0001 => {
             let size = r.u32(off + 4)? as usize;
@@ -1255,140 +1502,18 @@ fn region_node(r: Bytes, off: usize, depth: usize, work: &mut usize) -> Option<(
             if *work > MAX_REGION_WORK {
                 return None;
             }
-            let (area, inexact) = area_of_ops(&path(data)?);
-            Some((Some(area), 8usize.checked_add(size)?, inexact))
+            Some((Area::path(path(data)?), 8usize.checked_add(size)?, false))
         }
-        0x1000_0002 => Some((Some(Vec::new()), 4, false)),
-        0x1000_0003 => Some((None, 4, false)),
-        mode @ 0..=5 => {
+        0x1000_0002 => Some((Area::nothing(), 4, false)),
+        0x1000_0003 => Some((Area::everything(), 4, false)),
+        node => {
+            let mode = Mode::read(node)?;
             let (a, la, ia) = region_node(r, off + 4, depth + 1, work)?;
             let (b, lb, ib) = region_node(r, off.checked_add(4 + la)?, depth + 1, work)?;
-            let (out, inexact) = match mode {
-                0 => (b, ib),
-                1 => {
-                    let stand_in = intersect_inexact(&a, ia, &b, ib);
-                    let (out, cut_short) = area_intersect(a, b);
-                    (out, stand_in || cut_short)
-                }
-                2 => {
-                    let inexact = union_inexact(&a, ia, &b, ib) || union_grows(&a, &b);
-                    (area_union(a, b), inexact)
-                }
-                // XOR, exclude, complement: the left area bounds the result closely enough. It is the
-                // result when the right area is empty under XOR, when either is empty under exclude,
-                // and when both are empty under complement (the right area outside the left).
-                _ => {
-                    let (ea, eb) = (!ia && !encloses(&a), !ib && !encloses(&b));
-                    let exact = match mode {
-                        3 => !ia && eb,
-                        4 => (!ia && eb) || ea,
-                        _ => ea && eb,
-                    };
-                    (a, !exact)
-                }
-            };
+            let (out, inexact) = Area::combine((a, ia), (b, ib), mode);
             Some((out, (4 + la).checked_add(lb)?, inexact))
         }
-        _ => None,
     }
-}
-
-/// The area a path encloses: its outline when that is one convex figure, none when its figures all
-/// lie on a line, else the rectangle around it. The flag is set when the rectangle stands in for
-/// the path.
-fn area_of_ops(ops: &[Op]) -> (Vec<P>, bool) {
-    if !crate::geom::encloses_area(ops) {
-        return (Vec::new(), false);
-    }
-    let subs = flatten(ops);
-    if let [(pts, _)] = subs.as_slice()
-        && let Some(c) = convex(pts)
-    {
-        return (c, false);
-    }
-    (ops_bbox(ops).map(rect_poly).unwrap_or_default(), true)
-}
-
-/// Two areas' intersection, and whether it ran out of work and kept the first area instead.
-fn area_intersect(a: Area, b: Area) -> (Area, bool) {
-    match (a, b) {
-        (None, x) | (x, None) => (x, false),
-        (Some(a), Some(b)) if a.len() >= 3 && b.len() >= 3 => {
-            // Out of work: keep the area so far rather than call the region empty.
-            match clip_polygon_within(&a, &b, &mut { MAX_AREA_CLIP_WORK }) {
-                Some(p) => (Some(convex(&p).unwrap_or_default()), false),
-                None => (Some(a), true),
-            }
-        }
-        _ => (Some(Vec::new()), false),
-    }
-}
-
-/// Whether an area encloses nothing.
-fn is_empty(pts: &[P]) -> bool {
-    pts.len() < 3 || poly_area(pts) <= 0.0
-}
-
-/// Whether an area (None: unlimited) encloses some.
-fn encloses(a: &Area) -> bool {
-    a.as_ref().is_none_or(|pts| !is_empty(pts))
-}
-
-/// Whether the intersection of two areas, each flagged when it stands in for the file's, can differ
-/// from the file's: a stand-in does not matter when the other area is exact and empty.
-fn intersect_inexact(a: &Area, ia: bool, b: &Area, ib: bool) -> bool {
-    (ia && (ib || encloses(b))) || (ib && (ia || encloses(a)))
-}
-
-/// Whether the union of two areas, each flagged when it stands in for the file's, can differ from
-/// the file's: a stand-in does not matter when the other area is exact and unlimited.
-fn union_inexact(a: &Area, ia: bool, b: &Area, ib: bool) -> bool {
-    (ia && (ib || b.is_some())) || (ib && (ia || a.is_some()))
-}
-
-/// Whether the rectangle [`area_union`] draws for two areas is larger than their union.
-fn union_grows(a: &Area, b: &Area) -> bool {
-    let (Some(a), Some(b)) = (a, b) else { return false };
-    if a.len() < 3 || b.len() < 3 {
-        return false;
-    }
-    let all: Vec<P> = a.iter().chain(b).copied().collect();
-    let Some([l, t, r, bottom]) = pts_bbox(&all) else { return false };
-    // Out of work: the overlap is unknown, so the rectangle may be larger.
-    let Some(overlap) = clip_polygon_within(a, b, &mut { MAX_AREA_CLIP_WORK }) else { return true };
-    let union = poly_area(a) + poly_area(b) - poly_area(&overlap);
-    let rect = (r - l) * (bottom - t);
-    rect > union + 1e-9 * rect
-}
-
-/// The area a polygon encloses, whatever its orientation.
-fn poly_area(pts: &[P]) -> f64 {
-    let twice: f64 = pts.iter().zip(pts.iter().cycle().skip(1)).map(|(a, b)| a.0 * b.1 - b.0 * a.1).sum();
-    (twice / 2.0).abs()
-}
-
-fn area_union(a: Area, b: Area) -> Area {
-    match (a, b) {
-        (Some(a), Some(b)) => {
-            if a.len() < 3 {
-                return Some(b);
-            }
-            if b.len() < 3 {
-                return Some(a);
-            }
-            let all: Vec<P> = a.into_iter().chain(b).collect();
-            Some(pts_bbox(&all).map(rect_poly).unwrap_or_default())
-        }
-        _ => None,
-    }
-}
-
-/// An area through an affine map (which keeps it convex; the orientation is put right again).
-fn map_area(a: Area, m: Xform) -> Area {
-    a.map(|pts| {
-        let mapped: Vec<P> = pts.iter().map(|p| apply(m, *p)).collect();
-        if mapped.len() < 3 { Vec::new() } else { convex(&mapped).unwrap_or_default() }
-    })
 }
 
 /// An elliptical arc in `rect` from `start` sweeping `sweep` degrees (clockwise on screen), as
@@ -1784,7 +1909,7 @@ mod cost_tests {
 
     #[test]
     fn a_shared_pattern_tile_and_clip_path_are_charged_once() {
-        let tile = Arc::new(Tile { width: 512, height: 512, rgba: vec![0; 1 << 20], cell: [1.0, 1.0], origin: [0.0, 0.0] });
+        let tile = Arc::new(Tile { width: 512, height: 512, rgba: vec![0; 1 << 20], cell: [1.0, 1.0], origin: [0.0, 0.0], sampled: false });
         let clip = Arc::new(ClipPath { segs: vec![Seg::Close; 1 << 16], even_odd: false });
         let item = || Item::Pattern {
             segs: vec![Seg::Move(0.0, 0.0), Seg::Line(1.0, 1.0)],
@@ -1797,6 +1922,156 @@ mod cost_tests {
         let shared = (1 << 20) + (1 << 16) * std::mem::size_of::<Seg>();
         let cost = picture_cost(&items);
         assert!(cost >= shared && cost < shared + (1 << 20), "{cost}");
+    }
+
+    #[test]
+    fn every_draw_of_a_nested_picture_is_taken_from_the_work_budget() {
+        let square = |region, clips| Item::Path {
+            segs: vec![Seg::Move(0.0, 0.0), Seg::Line(9.0, 0.0), Seg::Line(9.0, 9.0), Seg::Close],
+            fill: Some([0, 0, 0, 255]),
+            stroke: None,
+            line: LineStyle::default(),
+            even_odd: false,
+            region,
+            clips,
+        };
+        // A clip path of 1000 points, a clip region of 1000 rectangles in a column, and a bitmap.
+        let points = (0..1000).map(|i| Seg::Line(i as f32, (i % 7) as f32));
+        let path = Arc::new(ClipPath { segs: [Seg::Move(0.0, 0.0)].into_iter().chain(points).collect(), even_odd: false });
+        let column = (0..1000).map(|i| [0.0, i as f32 * 2.0, 9.0, i as f32 * 2.0 + 1.0]).collect();
+        let bitmap = Item::Bitmap {
+            rect: [0.0, 0.0, 9.0, 9.0],
+            transform: [9.0, 0.0, 0.0, 9.0, 0.0, 0.0],
+            width: 100,
+            height: 100,
+            rgba: vec![255; 40_000],
+            region: None,
+            clips: Vec::new(),
+        };
+        // A shape filled with a tile of 10,000 pixels.
+        let tile = Arc::new(Tile { width: 100, height: 100, rgba: vec![255; 40_000], cell: [1.0; 2], origin: [0.0; 2], sampled: false });
+        let pattern = || Item::Pattern {
+            segs: vec![Seg::Move(0.0, 0.0), Seg::Line(9.0, 0.0), Seg::Line(9.0, 9.0), Seg::Close],
+            even_odd: false,
+            tile: tile.clone(),
+            region: None,
+            clips: Vec::new(),
+        };
+        // Shapes that share the tile in one draw pay for one copy of it: room for one, and no more.
+        let pic = Picture { width: 10.0, height: 10.0, items: vec![pattern(); 10], ..Default::default() };
+        crate::budget::start(1300);
+        let mut cv = Canvas::new();
+        Painter { xf: IDENTITY, clip: Area::everything() }.picture(&mut cv, [0.0, 0.0, 10.0, 10.0], &pic);
+        assert_eq!((cv.items.len(), cv.full()), (10, false));
+        for (item, steps) in [(square(None, vec![path]), 40_000), (square(Some(column), Vec::new()), 200_000), (bitmap, 1600), (pattern(), 1600)] {
+            let pic = Picture { width: 10.0, height: 10.0, items: vec![item], ..Default::default() };
+            let draw = |cv: &mut Canvas, clip: Area| {
+                let painter = Painter { xf: IDENTITY, clip };
+                for _ in 0..10 {
+                    painter.picture(cv, [0.0, 0.0, 10.0, 10.0], &pic);
+                }
+            };
+            // Two draws fit, and the third stops the parse.
+            crate::budget::start(steps);
+            let mut cv = Canvas::new();
+            draw(&mut cv, Area::everything());
+            assert_eq!((cv.items.len(), cv.full()), (2, true));
+            // Draws that the EMF+ clip leaves nothing of cost the same.
+            crate::budget::start(steps);
+            let mut cv = Canvas::new();
+            draw(&mut cv, Area::polygon(rect_poly([500.0, 500.0, 510.0, 510.0])));
+            assert!(cv.full());
+        }
+    }
+
+    #[test]
+    fn every_draw_of_an_image_is_taken_from_the_work_budget() {
+        let img = ImageData::Bitmap(Rgba { w: 100, h: 100, px: vec![255; 40_000] });
+        // DrawImage data: image attributes, source unit (pixels), source rectangle, destination.
+        let floats = [0.0f32, 0.0, 100.0, 100.0, 0.0, 0.0, 9.0, 9.0].map(f32::to_le_bytes).concat();
+        let rec = [0u32.to_le_bytes().to_vec(), 2u32.to_le_bytes().to_vec(), floats].concat();
+        let mut plus = Plus::new(0);
+        plus.clip = Area::polygon(rect_poly([500.0, 500.0, 510.0, 510.0]));
+        // Two draws fit. The third stops at its pixels, or at the corners of the clip after them.
+        for steps in [1600, 2 * 629 + 625 + 3] {
+            crate::budget::start(steps);
+            let mut cv = Canvas::new();
+            for full in [false, false, true] {
+                plus.draw_image(&mut cv, &img, Bytes(&rec), [0.0, 0.0, 9.0, 9.0]);
+                assert_eq!((cv.full(), cv.dropped_images), (full, u32::from(full)), "{steps} steps");
+            }
+            assert!(cv.items.is_empty(), "the image is outside the clip");
+        }
+        // Under an empty clip region nothing is copied, so nothing is taken.
+        crate::budget::start(1600);
+        let mut cv = Canvas::new();
+        cv.intersect_clip_rect([0.0, 0.0, 1.0, 1.0]);
+        cv.exclude_clip_rect([0.0, 0.0, 1.0, 1.0]);
+        for _ in 0..10 {
+            plus.draw_image(&mut cv, &img, Bytes(&rec), [0.0, 0.0, 9.0, 9.0]);
+        }
+        assert!(cv.items.is_empty() && !cv.full());
+        // An image is counted as well when the canvas has no level left to save its state on.
+        crate::budget::start(1600);
+        let mut cv = Canvas::new();
+        for _ in 0..crate::MAX_STACK {
+            cv.save_dc();
+        }
+        assert!(!cv.full());
+        plus.draw_image(&mut cv, &img, Bytes(&rec), [0.0, 0.0, 9.0, 9.0]);
+        assert_eq!((cv.full(), cv.dropped_images), (true, 1));
+    }
+
+    #[test]
+    fn every_draw_of_a_stored_path_is_taken_from_the_work_budget() {
+        let mut plus = Plus::new(0);
+        let zigzag = (0..1000).map(|i| (f64::from(i % 100), f64::from(i % 7))).collect::<Vec<_>>();
+        plus.store(0, Some(Obj::Path(poly_ops(&zigzag, true))), 0);
+        plus.store(1, Some(Obj::Pen { color: [0, 0, 0, 255], width: 1.0 }), 0);
+        plus.clip = Area::polygon(rect_poly([500.0, 500.0, 510.0, 510.0]));
+        // FillPath with a color, and DrawPath with the pen in slot 1.
+        for (typ, flags, data) in [(0x4014, 0x8000, [0, 0, 0, 0xFF]), (0x4015, 0, [1, 0, 0, 0])] {
+            crate::budget::start(40_000);
+            let mut cv = Canvas::new();
+            for full in [false, false, true] {
+                plus.record(&mut cv, typ, flags, Bytes(&data));
+                assert_eq!(cv.full(), full, "{typ:#x}");
+            }
+            assert!(cv.items.is_empty(), "the path is outside the clip");
+        }
+    }
+
+    #[test]
+    fn cutting_items_to_the_clip_is_taken_from_the_work_budget() {
+        // A square over the edge of a triangle: the corners for the item, and more to cut it.
+        let clip = [(0.0, 0.0), (100.0, 0.0), (0.0, 100.0)];
+        let over = |cv: &mut Canvas| {
+            cv.set_clip(Some(clip.into()));
+            cv.push_device(Raw::Path {
+                ops: crate::geom::rect(40.0, 40.0, 60.0, 60.0),
+                fill: Some([0, 0, 0, 255]),
+                stroke: None,
+                line: LineStyle::default(),
+                even_odd: false,
+                region: RawClip::default(),
+            });
+        };
+        crate::budget::start(crate::budget::MAX_WORK);
+        let mut cv = Canvas::new();
+        over(&mut cv);
+        assert_eq!(cv.items.len(), 1);
+        // Steps for the three corners and one more do not cut it, which stops the parse.
+        crate::budget::start(4);
+        let mut cv = Canvas::new();
+        over(&mut cv);
+        assert!(cv.items.is_empty() && cv.full());
+        // A masked bitmap: 100 pixels against three corners, eight tests a step.
+        let triangle = [(0.0, 0.0), (10.0, 0.0), (0.0, 10.0)];
+        for (steps, kept) in [(37, false), (38, true)] {
+            crate::budget::start(steps);
+            let img = Rgba { w: 10, h: 10, px: vec![255; 400] };
+            assert_eq!(crate::cliprect::crop([0.0, 0.0, 10.0, 10.0], img, &triangle).is_some(), kept, "{steps} steps");
+        }
     }
 
     #[test]
@@ -1861,15 +2136,148 @@ mod cost_tests {
     fn current_and_saved_clips_count_against_the_shared_budget() {
         let (mut plus, mut cv) = (Plus::new(0), Canvas::new());
         let pts = vec![(0.0, 0.0); 1000];
-        plus.clip = Some(pts.clone());
-        plus.stack.push(Saved { id: 1, world: IDENTITY, page: 1.0, clip: Some(pts) });
+        plus.clip = Area::polygon(pts.clone());
+        plus.stack.push(Saved { id: 1, world: IDENTITY, page: 1.0, clip: Area::polygon(pts) });
         // Any record refreshes the held count (an unknown record draws nothing).
         plus.record(&mut cv, 0x40FF, 0, Bytes(&[]));
         assert_eq!(cv.held(), 2 * 1000 * std::mem::size_of::<P>());
         // Restoring the saved state releases the charge of what it dropped.
         plus.stack.clear();
-        plus.clip = None;
+        plus.clip = Area::everything();
         plus.record(&mut cv, 0x40FF, 0, Bytes(&[]));
         assert_eq!(cv.held(), 0);
+    }
+
+    /// The data of a record: `u32` fields, then `f32` fields.
+    fn data(ints: &[u32], floats: &[f32]) -> Vec<u8> {
+        ints.iter().map(|v| v.to_le_bytes()).chain(floats.iter().map(|v| v.to_le_bytes())).flatten().collect()
+    }
+
+    /// A player whose clip is a square of 100 units, with a font in slot 2 and a pen in slot 1.
+    fn clipped() -> Plus {
+        let mut plus = Plus::new(0);
+        plus.clip = Area::polygon(rect_poly([0.0, 0.0, 100.0, 100.0]));
+        plus.store(1, Some(Obj::Pen { color: [0, 0, 0, 255], width: 1.0 }), 0);
+        plus.store(2, Some(Obj::Font(FontObj { em: 12.0, unit: 0, style: 0, family: String::new() })), 0);
+        plus
+    }
+
+    #[test]
+    fn saves_and_drawings_share_the_corners_of_the_clip() {
+        // Nothing is taken from the budget, so nothing needs one.
+        crate::budget::start(0);
+        let (mut plus, mut cv) = (clipped(), Canvas::new());
+        let corners = plus.clip.poly.clone().expect("a polygon");
+        let holders = || Arc::strong_count(&corners);
+        assert_eq!(holders(), 2);
+        plus.record(&mut cv, 0x4025, 0, Bytes(&[0; 4]));
+        assert_eq!((plus.stack.len(), holders()), (1, 3), "a saved clip");
+        let painter = plus.painter();
+        assert_eq!(holders(), 4, "a painter");
+        painter.begin(&mut cv, IDENTITY);
+        assert_eq!(holders(), 5, "the canvas it draws on");
+        painter.end(&mut cv);
+        assert_eq!(holders(), 4);
+        // FillRects, DrawRects and DrawString with nothing to draw make a painter that begins no
+        // drawing. A list that is cut short is refused before there is a painter.
+        for (typ, flags, rec, painters) in [
+            (0x400A, 0x8000, data(&[0xFF00_0000, 0], &[]), 1),
+            (0x400A, 0x8000, data(&[0xFF00_0000, 5], &[]), 0),
+            (0x400B, 1, data(&[0], &[]), 1),
+            (0x400B, 1, data(&[5], &[]), 0),
+            (0x401C, 0x8002, data(&[0xFF00_0000, 9, 0], &[0.0; 4]), 1),
+        ] {
+            counted::PAINTERS.set(0);
+            counted::DRAWS.set(0);
+            plus.record(&mut cv, typ, flags, Bytes(&rec));
+            assert_eq!((counted::PAINTERS.get(), counted::DRAWS.get(), cv.full()), (painters, 0, false), "{typ:#x}");
+        }
+    }
+
+    #[test]
+    fn a_list_of_shapes_or_lines_ends_with_the_work_budget() {
+        let rects = data(&[10], &[10.0, 10.0, 50.0, 50.0].repeat(10));
+        let lines = [data(&[0xFF00_0000, 9, 20], &[0.0; 4]), "a\n".repeat(10).encode_utf16().flat_map(u16::to_le_bytes).collect()].concat();
+        for (typ, flags, rec) in [(0x400B, 1, rects), (0x401C, 0x8002, lines)] {
+            // Each one is held against the four corners of the clip. The third is not paid for.
+            crate::budget::start(11);
+            counted::DRAWS.set(0);
+            let (mut plus, mut cv) = (clipped(), Canvas::new());
+            plus.record(&mut cv, typ, flags, Bytes(&rec));
+            assert_eq!((cv.items.len(), counted::DRAWS.get(), cv.full()), (2, 3, true), "{typ:#x}");
+        }
+    }
+
+    #[test]
+    fn a_region_fill_pays_for_the_corners_of_the_clip_before_reading_them() {
+        let ell = |far: f64| {
+            let pts = [(0.0, 0.0), (far, 0.0), (far, 10.0), (10.0, 10.0), (10.0, far), (0.0, far)];
+            Area::path(poly_ops(&pts, true)).paths
+        };
+        let region = Area { poly: None, paths: [ell(20.0), ell(30.0)].concat() };
+        assert_eq!(region.points(), 14);
+        // The region is read twice; then come the corners of the clip, and those of the fill's cut.
+        let read = 2 * 14 * STEPS_PER_POINT as u64;
+        for (steps, drawn) in [(read + 3, 0), (read + 9, 1)] {
+            crate::budget::start(steps);
+            counted::DRAWS.set(0);
+            let (mut plus, mut cv) = (clipped(), Canvas::new());
+            plus.frame = Some([0.0, 0.0, 100.0, 100.0]);
+            plus.store(3, Some(Obj::Region(region.clone(), false)), 0);
+            plus.record(&mut cv, 0x4013, 0x8003, Bytes(&data(&[0xFF00_0000], &[])));
+            assert_eq!((counted::DRAWS.get(), cv.items.len(), cv.full()), (drawn, drawn, drawn == 0), "{steps} steps");
+        }
+    }
+
+    #[test]
+    fn a_gradient_reads_few_of_its_stops_for_a_pixel_and_none_beside_the_clip() {
+        let stops: Stops = (0..=255u8).map(|i| (f64::from(i) / 255.0, [i, i, i, 255])).collect();
+        let square = data(&[0, 1], &[0.0, 0.0, 100.0, 100.0]);
+        let fill = |clip: Area, steps: u64| {
+            crate::budget::start(steps);
+            counted::STOPS.set(0);
+            let (mut plus, mut cv) = (Plus::new(0), Canvas::new());
+            plus.clip = clip;
+            let brush = Fill::Linear { rect: [0.0, 0.0, 100.0, 100.0], stops: stops.clone(), wrap: 4, xf: IDENTITY };
+            plus.store(0, Some(Obj::Brush(brush)), 0);
+            plus.record(&mut cv, 0x400A, 0, Bytes(&square));
+            cv
+        };
+        let cv = fill(Area::everything(), crate::budget::MAX_WORK);
+        let [Raw::Pattern { tile, .. }] = &cv.items[..] else { panic!("expected one gradient") };
+        // Halving 256 stops takes about nine comparisons; a walk along them takes 128 on average.
+        let read = counted::STOPS.get();
+        assert!(read > 0 && read <= 16 * tile.w * tile.h, "{read} stops for {} by {} pixels", tile.w, tile.h);
+        // Beside the clip only its four corners are read, and nothing is sampled.
+        let cv = fill(Area::polygon(rect_poly([500.0, 500.0, 510.0, 510.0])), 4);
+        assert_eq!((cv.items.len(), cv.full(), counted::STOPS.get()), (0, false, 0));
+    }
+
+    #[test]
+    fn a_gradient_takes_the_colors_around_a_position() {
+        let stops = [(0.0, [0; 4]), (0.5, [100; 4]), (0.5, [200; 4]), (1.0, [250; 4])];
+        for (t, c) in [(-1.0, 0), (0.0, 0), (0.25, 50), (0.5, 100), (0.75, 225), (1.0, 250), (2.0, 250), (f64::NAN, 250)] {
+            assert_eq!(ramp(&stops, t), [c; 4], "at {t}");
+        }
+        assert_eq!(ramp(&[], 0.5), [0; 4]);
+    }
+
+    #[test]
+    fn a_clip_path_is_charged_once_however_often_it_is_set() {
+        crate::budget::start(crate::budget::MAX_WORK);
+        let (mut plus, mut cv) = (Plus::new(0), Canvas::new());
+        // An L is no convex polygon, so the clip holds its path.
+        let ell = [(0.0, 0.0), (20.0, 0.0), (20.0, 10.0), (10.0, 10.0), (10.0, 20.0), (0.0, 20.0)];
+        plus.store(0, Some(Obj::Path(poly_ops(&ell, true))), 0);
+        plus.record(&mut cv, 0x4033, 0, Bytes(&[]));
+        let once = cv.used();
+        assert!(once >= 7 * std::mem::size_of::<Op>() && plus.clip.paths.len() == 1);
+        for _ in 0..10 {
+            plus.record(&mut cv, 0x4033, 0, Bytes(&[]));
+        }
+        assert_eq!(cv.used(), once);
+        // A region object is charged for the paths it holds.
+        let region = Obj::Region(plus.clip.clone(), false);
+        assert!(Plus::obj_cost(&region) >= 7 * std::mem::size_of::<Op>());
     }
 }
