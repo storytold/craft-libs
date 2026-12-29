@@ -182,6 +182,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A second `Keymap::with_reserved` brings back the default shortcuts that only the first call's chords dropped. Before,
   they stayed dropped.
 
+### craft-pathops: small shapes far from the origin are kept
+
+- Boolean and Pathfinder operations, `regions`, `live_paint` and the Shape Builder no longer drop a small shape as debris
+  when it is far from the origin. A 5 by 5 square at (1e9, 1e9) measured as empty.
+- `area`, `adjacency`, `encloses_area`, `circle_of`, `bridge_many`, `interior_point` and `inspect` measure such shapes to
+  their own scale as well, and so does `stencil_bridges` within its coordinate limit of 1e7.
+
 ### craft-pathops: Pathfinder operations can report shapes they cannot combine
 
 - New `try_pathfinder_woven` and `try_regions_woven` return a `PathOpsError` when the edges of the shapes cross too often

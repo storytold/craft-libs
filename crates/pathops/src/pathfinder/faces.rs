@@ -268,7 +268,7 @@ impl Faces {
             let left = found.iter().zip(taken).map(|(&i, taken)| !(taken && goes(cover_of(i)))).collect();
             keep(&mut found, left);
         }
-        let area = found.iter().filter_map(|&i| self.faces.get(i)).map(|f| f.path.area().abs()).sum();
+        let area = found.iter().filter_map(|&i| self.faces.get(i)).map(|f| signed_area(&f.path).abs()).sum();
         (found, area)
     }
 

@@ -278,9 +278,11 @@ fn follow(bp: &BezPath, tolerance: f64, room: usize) -> Result<Vec<Point>, PathO
     Ok(points)
 }
 
+/// The signed area of the polygon `points`, measured from its first point so that a small area far
+/// from the origin is not rounded away.
 fn signed_area(points: &[Point]) -> f64 {
-    let n = points.len();
-    (0..n).map(|i| points[i].to_vec2().cross(points[(i + 1) % n].to_vec2())).sum::<f64>() / 2.0
+    let Some(&first) = points.first() else { return 0.0 };
+    points.windows(2).map(|w| (w[0] - first).cross(w[1] - first)).sum::<f64>() / 2.0
 }
 
 /// Whether `p` is inside contour `c` (even-odd).

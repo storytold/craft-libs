@@ -13,7 +13,7 @@ use linesweeper::topology::{ContourIdx, Contours, HalfOutputSegVec};
 use crate::PathOpsError;
 use crate::boolean::{
     Arrangement, DEFAULT_PRECISION, Multi, Seg, Tidy, all_contours_to_path, contours_to_path, eps_for, fill_bezpath, normalize_bez, segs_to_subpath,
-    swept_again_to_path, to_seg, try_unite_all_with, unite_all, unite_all_with,
+    signed_area, swept_again_to_path, to_seg, try_unite_all_with, unite_all, unite_all_with,
 };
 
 mod faces;
@@ -560,7 +560,7 @@ impl CoverIds {
 /// its flag ([`Contour::outer`](linesweeper::topology::Contour::outer)), and the pass is then
 /// grouped by where the contours lie instead ([`face_groups_by_winding`]).
 fn face_groups(c: &Contours, owner: &[usize]) -> Vec<(usize, Vec<ContourIdx>)> {
-    let areas: Vec<f64> = c.contours().map(|ct| ct.path.area()).collect();
+    let areas: Vec<f64> = c.contours().map(|ct| signed_area(&ct.path)).collect();
     if c.contours().zip(&areas).any(|(ct, &a)| ct.outer != (a > 0.0)) {
         return face_groups_by_winding(c, owner, &areas);
     }
@@ -2633,6 +2633,22 @@ mod tests {
         let known = merger.known.borrow_mut().find_all(&picked);
         let slivers = merger.exact(&picked, &known, None).expect("faces of the arrangement").1;
         assert!((slivers - 0.54).abs() < 1e-4, "{slivers}, not the first two parts");
+    }
+
+    /// The area of a sliver is not lost to rounding far from the origin.
+    #[test]
+    fn a_sliver_far_from_the_origin_keeps_its_area() {
+        for at in [0.0, 1e9] {
+            let block = |y0: f64, y1: f64| Shape::new(rect(at, at + y0, at + 10.0, at + y1), FillRule::NonZero, 0);
+            let shapes = [block(0.0, 10.0), block(-10.0, 0.009)];
+            let faces = regions(&shapes);
+            let picked: Vec<&Region> = faces.iter().collect();
+            assert_eq!(picked.len(), 2, "at {at}: {faces:?}");
+            let merger = FaceMerger::new(&shapes);
+            let known = merger.known.borrow_mut().find_all(&picked);
+            let slivers = merger.exact(&picked, &known, None).expect("faces of the arrangement").1;
+            assert!((slivers - 0.09).abs() < 1e-3, "at {at}: {slivers}");
+        }
     }
 
     /// One sweep gives the area that is compared with the faces' both with the slivers and without.

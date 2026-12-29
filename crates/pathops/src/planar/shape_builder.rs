@@ -396,7 +396,7 @@ pub fn encloses_area(sp: &SubPath) -> bool {
     let mut bp = BezPath::new();
     closed.to_bezpath_into(&mut bp);
     let size = bp.bounding_box().size();
-    bp.area().abs() > 1e-9 * (size.width * size.width + size.height * size.height)
+    signed_area(&bp).abs() > 1e-9 * (size.width * size.width + size.height * size.height)
 }
 
 /// `path` without `piece`, a run along one of its subpaths between two points (a Shape Builder

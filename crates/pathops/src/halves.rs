@@ -8,7 +8,7 @@
 use kurbo::{BezPath, PathEl, Rect, Shape as _};
 use linesweeper::topology::Contours;
 
-use crate::boolean::{snap_horizontals, sweep_path, winding_range};
+use crate::boolean::{signed_area, snap_horizontals, sweep_path, winding_range};
 use crate::budget::pairs_within;
 
 /// The overlapping pairs of segments, past four for each segment, that are always swept at once.
@@ -147,7 +147,7 @@ fn parts(bp: &BezPath) -> Option<Vec<BezPath>> {
     let mut way = 0.0;
     let mut parts: Vec<(BezPath, Rect)> = vec![];
     for contour in contours {
-        let (area, bounds) = (contour.area(), contour.bounding_box());
+        let (area, bounds) = (signed_area(&contour), contour.bounding_box());
         if way == 0.0 && area != 0.0 {
             way = area.signum();
         }
@@ -281,6 +281,15 @@ mod tests {
         assert!((area_of - area(&at_once(&bp))).abs() < 1e-3, "{area_of}");
         assert_eq!(contours, 4);
         assert!(most < bp.segments().count() / 2);
+    }
+
+    #[test]
+    fn a_small_hole_far_from_the_origin_stays_with_its_contour() {
+        for at in [0.0, 1e9] {
+            let mut bp = Rect::new(at, at, at + 10.0, at + 10.0).to_path(0.1);
+            bp.extend(Rect::new(at + 2.0, at + 2.0, at + 7.0, at + 7.0).to_path(0.1).reverse_subpaths().iter());
+            assert_eq!(parts(&bp).map(|p| p.len()), Some(1), "at {at}");
+        }
     }
 
     /// The contours that nothing overlaps stay as they are beside the copies, and are not swept

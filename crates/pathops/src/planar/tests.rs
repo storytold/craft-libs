@@ -341,6 +341,15 @@ fn thin_ring(size: f64, wall: f64) -> PathData {
     PathData::from_bezpath(&ring)
 }
 
+/// The larger of two squares too far apart for the lines across both has the point.
+#[test]
+fn the_interior_point_is_in_the_largest_of_small_pieces_far_apart() {
+    let mut path = shapes::rectangle(Rect::new(0.0, 0.0, 4.0, 4.0));
+    path.subpaths.extend(shapes::rectangle(Rect::new(1e9, 1e9, 1e9 + 5.0, 1e9 + 5.0)).subpaths);
+    let p = interior_point(&path).expect("a point in a square");
+    assert!((1e9..1e9 + 5.0).contains(&p.x) && (1e9..1e9 + 5.0).contains(&p.y), "{p:?}");
+}
+
 /// A curved wall much thinner than the shape is large has a point inside it.
 #[test]
 fn a_thin_curved_ring_has_an_interior_point() {

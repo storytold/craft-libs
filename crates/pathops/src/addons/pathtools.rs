@@ -54,6 +54,7 @@ pub use trim::{Span, slice, span_at, spans, without_spans};
 
 pub use tangent_circle::{SegmentCircle, circles_of_radius, circles_through};
 
+use crate::boolean::signed_area;
 use crate::fit::{end_tangent, start_tangent};
 
 /// The auto-smooth rule's handle length as a share of the nearer neighbour's distance: the share
@@ -426,7 +427,7 @@ pub fn inspect(path: &PathData, p: Point, tol: f64) -> Option<Inspection> {
         closed: sp.closed,
         anchors: sp.anchors.len(),
         length: (0..sp.segment_count()).map(|s| if s == seg { segment_length } else { sp.segment(s).arclen(ACCURACY) }).sum(),
-        area: sp.signed_area().abs(),
+        area: signed_area(&PathData::single(sp.clone()).to_bezpath()).abs(),
         segment: seg,
         t,
         point,
