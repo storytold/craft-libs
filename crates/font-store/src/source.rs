@@ -323,8 +323,8 @@ pub(crate) fn is_source_url(url: &str) -> bool {
     url.len() <= MAX_STR && https_host(url).is_some() && !url.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\\')
 }
 
-/// Whether the font store takes `url` as the address of a source the user adds: an https URL with a valid host, port
-/// and percent escapes, and no spaces around it.
+/// Whether the store accepts the already trimmed `url` as a source address. It must be an https URL with a valid
+/// host, port and percent escapes. The add and replace calls trim the new address before checking it.
 pub fn is_source_address(url: &str) -> bool {
     let escaped = |rest: &str| rest.as_bytes().get(..2).is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit));
     is_source_url(url) && https_host_port(url).is_some() && url.split('%').skip(1).all(escaped) && url.parse::<::http::Uri>().is_ok()

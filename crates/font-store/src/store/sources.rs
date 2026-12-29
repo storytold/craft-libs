@@ -195,9 +195,10 @@ impl FontStore {
     }
 
     /// Gives the source the user added at `url` the address `new_url`, from the user's own action.
-    /// It keeps its place in the list, and is otherwise a source just added: the next
-    /// [`FontStore::fetch_indexes`] downloads its index, and the cached index of the old address is
-    /// removed. The same address changes nothing. Families installed from it stay installed.
+    /// If the trimmed `new_url` exactly matches the listed address, nothing changes. A different
+    /// spelling of the same request, such as a different `#fragment`, is accepted. The source keeps
+    /// its place in the list and is otherwise treated as newly added. Its cached index and
+    /// `last_sha256` are dropped. Families installed from it stay installed.
     ///
     /// [`Error::NotAllowed`] for an agent, [`Error::BadUrl`] for an invalid new HTTPS address,
     /// [`Error::SourceListed`] for one that another source has ([`crate::same_source_address`]),

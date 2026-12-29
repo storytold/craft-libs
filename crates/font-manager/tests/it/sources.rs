@@ -281,6 +281,14 @@ fn fake_sources_trim_addresses_and_keep_an_unchanged_download() {
     let sources = store.user_sources();
     assert_eq!(sources.len(), 64);
     assert_eq!(sources[0].url, SECOND);
+
+    let listed_variant = format!("{}#top", sources[1].url);
+    assert!(store.replace_user_source(SECOND, &listed_variant).is_err());
+    assert_eq!(store.user_sources(), sources);
+
+    let own_variant = format!("{SECOND}#top");
+    store.replace_user_source(SECOND, &own_variant).unwrap();
+    assert_eq!(store.user_sources()[0].url, own_variant);
 }
 
 #[trial]
