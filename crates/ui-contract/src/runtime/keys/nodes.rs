@@ -84,6 +84,17 @@ pub(crate) fn register_keeps_focus(ctx: &Context, node: Id) {
     });
 }
 
+/// Marks the node registered by `register_node` as one whose Expand and Collapse are a click on its part
+/// (`SubNode::expands_by_click`); a part with a focus stop still takes them as its activation.
+pub(crate) fn register_expands_by_click(ctx: &Context, node: Id) {
+    crate::runtime::replay::journal(ctx, || node, |ctx, &node| register_expands_by_click(ctx, node));
+    current(ctx, |stage| {
+        if let Some(entry) = stage.nodes.get_mut(&node_key(node)) {
+            entry.expands_by_click = true;
+        }
+    });
+}
+
 /// Registers an AccessKit node so a request that targets it reaches `owner`.
 pub(crate) fn register_node(ctx: &Context, node: Id, owner: Id, part: Option<PartRef>, focusable: bool, numeric: bool) {
     crate::runtime::replay::journal(
@@ -104,6 +115,7 @@ pub(crate) fn register_node(ctx: &Context, node: Id, owner: Id, part: Option<Par
                 keeps_focus: false,
                 expanded: None,
                 submenu: false,
+                expands_by_click: false,
                 toggle: None,
                 item: None,
                 inert: false,

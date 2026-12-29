@@ -301,6 +301,13 @@ pub fn end_popups(ctx: &Context) {
     });
 }
 
+/// Whether a close of [`end_popups`] waits for the popup `index` of the name `name` of the component `opener`
+/// ([`PopupHandle::ended`]), for a component that shows under another id than it did when that popup opened.
+#[doc(hidden)]
+pub fn popup_ended(ctx: &Context, opener: Id, name: &'static str, index: usize) -> bool {
+    overlay::close_ends(ctx, PopupHandle::new(opener, name).at(index).id)
+}
+
 /// The seconds a press must be held for `Trigger::Hold`.
 pub const HOLD: f64 = 0.5;
 
@@ -352,7 +359,8 @@ impl PopupHandle {
             crate::runtime::egui::access::offer_context_menu(&ctx, core.id);
         }
         let toggled = match trigger {
-            Trigger::Click => core.activation.is_some(),
+            // A key held on the opener toggles the popup at its press; the repeats would open and close it by turns.
+            Trigger::Click => core.activation.is_some_and(|activation| !activation.repeat),
             Trigger::Press => {
                 matches!(core.press.phase, craft_behavior::PressPhase::Down { start, .. } if start.button == craft_behavior::PointerButton::Primary)
                     || (core.response.enabled() && secondary_release_in(&core.response))
@@ -373,10 +381,11 @@ impl PopupHandle {
             }
             Trigger::Manual => false,
         };
+        // A repeat is the opener's activation too, so it does not close the popups around the opener.
+        if trigger == Trigger::Click && core.activation.is_some() {
+            overlay::claim_activation(&ctx, core.id);
+        }
         if toggled {
-            if trigger == Trigger::Click {
-                overlay::claim_activation(&ctx, core.id);
-            }
             queue(&ctx, self.id, if matches!(trigger, Trigger::Click | Trigger::Press) { OpenOp::Toggle } else { OpenOp::Open });
         } else if trigger != Trigger::Manual && core.intents.take(Intent::Open) {
             queue(&ctx, self.id, OpenOp::Open);

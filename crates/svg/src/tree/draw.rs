@@ -876,3 +876,62 @@ mod filter_work_tests {
         assert!(check_filter_cost(&tree, ts, once, visits, depth).is_ok());
     }
 }
+
+#[cfg(all(test, feature = "draw"))]
+mod filter_region_tests {
+    use super::*;
+
+    /// An attribute of a primitive's subregion is read in the primitive units, and a missing one has the value of the
+    /// filter region.
+    #[test]
+    fn a_missing_part_of_a_subregion_comes_from_the_filter_region() {
+        // The object's box is 20, 40, 40, 20, and the filter region 10, 35, 60, 30.
+        for (units, attributes, expected) in [
+            ("objectBoundingBox", "", [10.0, 35.0, 60.0, 30.0]),
+            ("objectBoundingBox", r#"x="0" y="0" width="1" height="1""#, [20.0, 40.0, 40.0, 20.0]),
+            ("objectBoundingBox", r#"x="0.5""#, [40.0, 35.0, 60.0, 30.0]),
+            ("userSpaceOnUse", "", [10.0, 35.0, 60.0, 30.0]),
+            ("userSpaceOnUse", r#"y="45" width="5""#, [10.0, 45.0, 5.0, 30.0]),
+        ] {
+            for primitive in ["feFlood", "feGaussianBlur"] {
+                let svg = format!(
+                    r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+                      <filter id="f" primitiveUnits="{units}" x="-0.25" y="-0.25" width="1.5" height="1.5"><{primitive} {attributes}/></filter>
+                      <rect x="20" y="40" width="40" height="20" filter="url(#f)"/>
+                    </svg>"#
+                );
+                let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).unwrap();
+                let rect = tree.filters()[0].primitives()[0].rect();
+                assert_eq!([rect.x(), rect.y(), rect.width(), rect.height()], expected, "{primitive} {units} {attributes}");
+            }
+        }
+    }
+
+    /// A shadow in box units is cut at the object's box only when its `feFlood` asks for that, on each object that has
+    /// the filter.
+    #[test]
+    fn a_box_unit_shadow_is_drawn_outside_the_box_unless_its_flood_is_cut() {
+        for (flood, outside) in [("", 255), (r#"x="0" y="0" width="1" height="1""#, 0)] {
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="140" height="80">
+                  <filter id="shadow" primitiveUnits="objectBoundingBox">
+                    <feOffset in="SourceAlpha" dx="0.1" dy="0.1" result="offset"/>
+                    <feFlood flood-color="red" {flood}/>
+                    <feComposite in2="offset" operator="in" result="shadow"/>
+                    <feMerge><feMergeNode in="shadow"/><feMergeNode in="SourceGraphic"/></feMerge>
+                  </filter>
+                  <rect x="20" y="20" width="40" height="40" filter="url(#shadow)"/>
+                  <rect x="80" y="20" width="40" height="40" filter="url(#shadow)"/>
+                </svg>"#
+            );
+            let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).unwrap();
+            let drawn = render(&tree, Transform::default(), 140, 80, 0, 1 << 30).unwrap();
+            // The shadow is 4 to the right of and below the box, inside the filter region.
+            for right in [60, 120] {
+                let shadow = drawn.pixel(right + 2, 50).unwrap();
+                assert_eq!((shadow.red(), shadow.alpha()), (outside, outside), "{flood} at {right}");
+                assert_eq!(drawn.pixel(right - 20, 40).unwrap().alpha(), 255, "{flood} at {right}");
+            }
+        }
+    }
+}
