@@ -89,3 +89,34 @@ fn every_transition_and_animation_survives_writing_and_reading() {
         }
     }
 }
+
+/// The behaviours of a new animation, as PowerPoint writes them for the same effect.
+#[test]
+fn new_effects_do_what_they_say_in_powerpoint() {
+    use craft_pptx::anim::AnimClass::{self, Emphasis, Entrance, Exit};
+    let written = |class: AnimClass, effect: &str, option: &str| {
+        let mut p = deck();
+        p.slides.truncate(1);
+        let s = Arc::make_mut(&mut p.slides[0]);
+        let a = Animation { shape: s.shapes[0].id, class, effect: effect.into(), option: option.into(), ..Default::default() };
+        s.transition = None;
+        s.animations = vec![a];
+        crate::common::part(&crate::common::export(&p), "ppt/slides/slide1.xml")
+    };
+    // The side it starts from: subtype 4 is the bottom.
+    for (option, sub, filter) in [("b", 4, "down"), ("t", 1, "up"), ("l", 8, "left"), ("r", 2, "right")] {
+        for (class, effect) in [(Entrance, "wipe"), (Exit, "wipeOut")] {
+            let x = written(class, effect, option);
+            assert!(x.contains(&format!("presetSubtype=\"{sub}\"")) && x.contains(&format!("filter=\"wipe({filter})\"")), "{effect} {option}");
+        }
+    }
+    let zoom = written(Entrance, "zoom", "in");
+    assert!(zoom.contains("<p:fltVal val=\"0\"/>") && zoom.contains("<p:strVal val=\"#ppt_w\"/>") && !zoom.contains("additive"));
+    let zoom = written(Exit, "zoomOut", "out");
+    assert!(zoom.contains("<p:strVal val=\"ppt_w\"/>") && zoom.contains("<p:fltVal val=\"0\"/>"));
+    let fly = written(Exit, "flyOut", "b");
+    assert!(fly.contains("<p:strVal val=\"ppt_y\"/>") && fly.contains("<p:strVal val=\"1+ppt_h/2\"/>") && !fly.contains("#ppt"));
+    let pulse = written(Emphasis, "pulse", "");
+    assert!(pulse.contains("tmFilter=\"0, 0; .2, .5; .8, .5; 1, 0\"") && pulse.contains("<p:by x=\"105000\" y=\"105000\"/>"));
+    assert!(pulse.contains("dur=\"500\"") && pulse.contains("dur=\"250\" autoRev=\"1\""), "{pulse}");
+}
