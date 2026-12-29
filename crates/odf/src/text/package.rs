@@ -898,7 +898,7 @@ fn with_kept_files(
     // Styles' references are collected separately: a body that fills the shared reference cap
     // must not hide an image referenced only by a retained style or page layout.
     let mut styles_wanted = std::collections::BTreeSet::new();
-    super::kept::hrefs_with_limit(styles, &mut styles_wanted, k.files.len());
+    super::kept::hrefs_with_limit(styles, &mut styles_wanted, usize::MAX);
     let (changed, rewritten) = common_changes(doc, k);
     for (key, d) in &k.defs {
         // Page layouts and master pages are taken from the final styles (which may have been
