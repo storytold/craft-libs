@@ -719,11 +719,12 @@ impl Interp {
         Ok(())
     }
 
-    /// Copying the graphics state copies its path: work and memory in proportion.
+    /// Copying the graphics state copies its path and colour spaces: work and memory in proportion.
     pub fn charge_gstate(&mut self) -> R {
         let n = self.gs.path.len() + self.gs.dash.0.len() + self.gs.clip_saves.len() + self.gs.color.len();
-        self.charge(n as u64 / 4 + 1)?;
-        self.alloc(n.saturating_mul(SEG_BYTES).saturating_add(GSTATE_BYTES))
+        let spaces = self.gs.space.copied_bytes().saturating_add(self.gs.pattern_base.as_deref().map_or(0, |base| base.copied_bytes()));
+        self.charge(n as u64 / 4 + spaces as u64 / BYTES_PER_STEP + 1)?;
+        self.alloc(n.saturating_mul(SEG_BYTES).saturating_add(spaces).saturating_add(GSTATE_BYTES))
     }
 
     /// Charge work and memory for copying or walking `n` path segments.

@@ -372,7 +372,18 @@ fn cell(ip: &mut Interp, p: &PDict, color: Option<Vec<f64>>) -> R<usize> {
     let paint = p.get_name(b"PaintProc").ok_or(PsErr::Ps("undefined"))?;
     let under = ip.gs.pattern_base.as_deref().cloned();
     let cap = ip.out.begin_cell();
-    ip.gsave()?;
+    // Past `begin_cell`, an error must not skip `end_cell`, which puts the page's content back.
+    let r = ip.gsave().and_then(|()| {
+        let r = paint_cell(ip, p, paint, color, under);
+        ip.grestore();
+        r
+    });
+    let n = ip.out.end_cell(cap, bbox, step, m).map_err(PsErr::Fatal)?;
+    r.map(|()| n)
+}
+
+/// Run the PaintProc of a tiling pattern in the graphics state its cell starts from.
+fn paint_cell(ip: &mut Interp, p: &PDict, paint: Obj, color: Option<Vec<f64>>, under: Option<Space>) -> R {
     // The cell is drawn with the graphics state the pattern was made in, not the one it paints
     // with; overprinting is decided where it paints.
     if let Some(Obj::GState(n)) = p.get_name(b"CraftPsState")
@@ -398,8 +409,6 @@ fn cell(ip: &mut Interp, p: &PDict, color: Option<Vec<f64>>) -> R<usize> {
         ip.gs.pattern = None;
         ip.gs.color_locked = true;
     }
-    let r = ip.push(Obj::Dict(p.clone())).and_then(|()| ip.call(paint));
-    ip.grestore();
-    let n = ip.out.end_cell(cap, bbox, step, m).map_err(PsErr::Fatal)?;
-    r.map(|()| n)
+    ip.push(Obj::Dict(p.clone()))?;
+    ip.call(paint)
 }

@@ -226,6 +226,28 @@ fn a_pattern_cell_starts_from_the_graphics_state_of_makepattern() {
 }
 
 #[test]
+fn makepattern_charges_the_colour_space_it_keeps() {
+    let memory = |count: usize| {
+        let body = format!("[/Indexed /DeviceRGB 0 60000 string] setcolorspace {count} {{ << /PatternType 1 >> matrix makepattern pop }} repeat");
+        eps_to_pdf(&eps(&format!("0 0 5 5 rectfill {body}")), Limits::default()).unwrap().memory
+    };
+    assert!(memory(20) - memory(0) > 20 * 60_000);
+}
+
+#[test]
+fn a_pattern_cell_past_the_memory_limit_keeps_what_was_painted_before() {
+    let body = "20 30 5 5 rectfill gsave [/Indexed /DeviceRGB 0 60000 string] setcolorspace
+        << /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 4 4] /XStep 4 /YStep 4 /PaintProc { pop 0 0 4 4 rectfill } >>
+        matrix makepattern grestore";
+    let made = eps_to_pdf(&eps(&format!("{body} pop")), Limits::default()).unwrap();
+    // Room for the fill, but not for the pattern's graphics state a second time.
+    let limits = Limits { memory: made.memory + 30_000, ..Limits::default() };
+    let conv = eps_to_pdf(&eps(&format!("{body} setpattern 40 30 20 30 rectfill")), limits).unwrap();
+    assert!(conv.warnings.iter().any(|warning| warning == "out of memory"), "{:?}", conv.warnings);
+    assert!(content(&conv.pdf).contains("20 30 m"), "{}", content(&conv.pdf));
+}
+
+#[test]
 fn an_uncoloured_pattern_keeps_spot_bases_apart_after_the_earlier_one_is_released() {
     // Each spot space is released (by a device space) before the next is made, so the next
     // can reuse the earlier one's memory, which allocators hand back at different rates: many

@@ -173,6 +173,18 @@ pub enum Space {
 }
 
 impl Space {
+    /// The bytes a copy of the space makes beside itself.
+    pub fn copied_bytes(&self) -> usize {
+        let boxed = |space: &Space| std::mem::size_of::<Space>().saturating_add(space.copied_bytes());
+        match self {
+            Space::Tint { names, alt, .. } => {
+                names.iter().fold(boxed(alt), |sum, name| sum.saturating_add(std::mem::size_of::<Vec<u8>>()).saturating_add(name.len()))
+            }
+            Space::Indexed { base, lookup, .. } => boxed(base).saturating_add(lookup.len()),
+            _ => 0,
+        }
+    }
+
     pub fn comps(&self) -> usize {
         match self {
             Space::Gray | Space::Indexed { .. } | Space::Pattern => 1,
