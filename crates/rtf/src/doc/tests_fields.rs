@@ -69,6 +69,20 @@ fn a_phonetic_guide_field_keeps_its_base_text_and_reading() {
 }
 
 #[test]
+fn a_phonetic_guide_is_in_its_base_texts_formatting_and_the_fields_tracked_change() {
+    let rtf = br"{\rtf1\ansi\deff0{\fonttbl{\f0\fcharset0 Arial;}{\f1\fcharset128 MS Mincho;}}{\*\revtbl{Unknown;}{Ann;}}
+\pard A{\deleted\revauthdel1{\field{\*\fldinst EQ \\* HPS10 \\o(\\s\\up 9({\f1\'82\'a9\plain\'e9}),{\plain\b b})\plain  \\* MERGEFORMAT}{\fldrslt }}}B\par}";
+    let d = import(rtf).unwrap();
+    let p = d.body[0].as_para().unwrap();
+    let [InlineObject::Ruby { base, ruby, .. }] = p.objects.as_slice() else { panic!("{:?}", p.objects) };
+    // `\plain` goes back to the default font's code page.
+    assert_eq!((base.as_str(), ruby.as_str()), ("b", "\u{304b}\u{e9}"));
+    let props = p.props_of_char(1);
+    assert_eq!(props.bold, Some(true));
+    assert!(props.del.is_some());
+}
+
+#[test]
 fn page_fields_in_the_body_keep_their_code_result_and_lock() {
     let rtf = br#"{\rtf1\ansi
 \pard Page {\field{\*\fldinst PAGE \\* roman}{\fldrslt ii}} of {\field\fldlock{\*\fldinst NUMPAGES}{\fldrslt 4}}\par

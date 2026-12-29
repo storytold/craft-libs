@@ -40,8 +40,12 @@ pub(super) struct OpenField {
     hidden: bool,
     /// Opened in hidden text: a `\plain` inside the group cannot reveal it at the close.
     opened_hidden: bool,
-    /// The formatting of an `EQ` instruction's last text, a phonetic guide's base text.
+    /// The formatting of the last text in an `EQ` instruction's brackets, a phonetic guide's
+    /// base text.
     base_fmt: Option<Fmt>,
+    /// The formatting of the text since the last bracket closed: a later one makes it `base_fmt`,
+    /// and switches after the brackets are left out.
+    tail_fmt: Option<Fmt>,
 }
 
 impl Reader {
@@ -69,17 +73,26 @@ impl Reader {
             hidden: false,
             opened_hidden: self.st.hidden,
             base_fmt: None,
+            tail_fmt: None,
         });
     }
 
     /// `s` was added to the instruction of the field being read.
     pub(super) fn note_guide_format(&mut self, s: &str) {
-        let Some(index) = self.st.field.filter(|_| s.chars().any(|c| !c.is_whitespace() && c != ')')) else { return };
+        let Some(index) = self.st.field else { return };
+        let shows = |s: &str| s.chars().any(|c| !c.is_whitespace() && c != ')');
+        let (closed, tail) = s.rsplit_once(')').map_or((None, s), |(before, after)| (Some(before), after));
         let guide = |instr: &String| instr.trim_start().get(..2).is_some_and(|name| name.eq_ignore_ascii_case("eq"));
         if self.open_fields.last().is_some_and(|f| f.index == index) && self.fields.get(index).is_some_and(guide) {
             let fmt = self.text_fmt();
             if let Some(f) = self.open_fields.last_mut() {
-                f.base_fmt = Some(fmt);
+                if let Some(before) = closed {
+                    let last = f.tail_fmt.take();
+                    f.base_fmt = if shows(before) { Some(fmt.clone()) } else { last.or(f.base_fmt.take()) };
+                }
+                if shows(tail) {
+                    f.tail_fmt = Some(fmt);
+                }
             }
         }
     }
@@ -141,7 +154,11 @@ impl Reader {
         let group = self.text_fmt();
         let Some((result, fmt)) = result_text(&self.para.inlines, &f, &group) else { return };
         let field = match guide {
-            Some(g) if result.is_empty() => Inline::Ruby { base: g.base, ruby: g.ruby, fmt: f.base_fmt.unwrap_or(fmt) },
+            Some(g) if result.is_empty() => {
+                // A `\plain` in the instruction doesn't take the field out of a tracked change.
+                let fmt = f.base_fmt.map_or(fmt, |base| Fmt { ins: group.ins.or(base.ins), del: group.del.or(base.del), ..base });
+                Inline::Ruby { base: g.base, ruby: g.ruby, fmt }
+            }
             Some(_) => return,
             None => Inline::Field { instr, result, fmt, locked: f.locked },
         };

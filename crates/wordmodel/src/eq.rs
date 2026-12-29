@@ -109,9 +109,9 @@ pub fn parse_phonetic_guide(instr: &str) -> Option<PhoneticGuide> {
             None => r.find(|c: char| c.is_whitespace() || c == '\\')?,
         };
         let (word, after) = r.split_at_checked(end)?;
-        if let Some(n) = word.strip_prefix("hps") {
+        if let Some(n) = strip_name(word, "hps") {
             size = n.parse::<u16>().ok().filter(|n| *n > 0);
-        } else if let Some(n) = word.strip_prefix("jc") {
+        } else if let Some(n) = strip_name(word, "jc") {
             align = n.parse::<usize>().ok().and_then(|n| RubyAlign::ALL.get(n)).copied().unwrap_or_default();
         }
         rest = after.trim_start();
@@ -129,6 +129,12 @@ pub fn parse_phonetic_guide(instr: &str) -> Option<PhoneticGuide> {
     let raise = raised.split('(').next().and_then(|n| n.trim().parse::<u16>().ok()).map(f32::from);
     let (base, ruby) = (arg_text(base).trim().to_string(), arg_text(reading).trim().to_string());
     (!base.is_empty() && !ruby.is_empty()).then_some(PhoneticGuide { base, ruby, align, size: f32::from(size?) / 2.0, raise })
+}
+
+/// `word` after `name`, in any case.
+fn strip_name<'a>(word: &'a str, name: &str) -> Option<&'a str> {
+    let (head, rest) = word.split_at_checked(name.len())?;
+    head.eq_ignore_ascii_case(name).then_some(rest)
 }
 
 /// What stands before the `)` that closes an argument list.

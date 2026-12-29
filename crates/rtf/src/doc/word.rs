@@ -183,6 +183,10 @@ impl Reader {
             }
             "uc" => self.st.uc = pv.max(0) as usize,
             "plain" => {
+                // An instruction's text is read in the default font again, as `\f` would say.
+                if self.st.dest == Dest::FldInst {
+                    self.st.cp = self.font_cps.get(&self.deff).copied();
+                }
                 self.st.fmt = Fmt { link: self.st.fmt.link.clone(), ..Default::default() };
                 self.st.rev = RevSt::default();
                 self.st.chg_c = FmtRevSt::default();

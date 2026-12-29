@@ -911,7 +911,9 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
                     Some(f) => {
                         f.depth = f.depth.saturating_add(1);
                     }
-                    None => field = Some(FieldBuild { depth: 1, instr: String::new(), sep: None, anchor: anchor_props(ctx, cp) }),
+                    None => {
+                        field = Some(FieldBuild { depth: 1, instr: String::new(), sep: None, anchor: anchor_props(ctx, cp), shown: None, tail: None })
+                    }
                 }
                 cp = cp.saturating_add(1);
                 continue;
@@ -1018,6 +1020,10 @@ struct FieldBuild {
     sep: Option<FieldResult>,
     /// The begin character's revision marks, for the field object's anchor.
     anchor: CharProps,
+    /// The formatting of the last text in an EQ instruction's brackets, and of the text since the
+    /// last bracket closed: a later one makes that the first, and switches after them don't count.
+    shown: Option<CharProps>,
+    tail: Option<CharProps>,
 }
 
 /// A field's cached result: its text and, as runs, the formatting of that text. A run is added
@@ -1067,7 +1073,12 @@ fn anchor_props(ctx: &WalkCtx<'_>, cp: u32) -> CharProps {
 /// The target is copied once per run of equally formatted result text, not per character,
 /// and each copy is charged to `work` ([`MAX_WORK`]); once that is spent the rest of the
 /// result is kept as plain text (#3708).
-fn finish_field(pb: &mut ParaBuild, f: FieldBuild, work: &Work) {
+fn finish_field(pb: &mut ParaBuild, mut f: FieldBuild, work: &Work) {
+    // An EQ field shows what its instruction says, in that text's formatting.
+    if let Some(shown) = f.shown.take().or(f.tail.take()) {
+        let CharProps { ins, del, .. } = f.anchor;
+        f.anchor = CharProps { ins: ins.or(shown.ins), del: del.or(shown.del), ..shown };
+    }
     let Some(f) = phonetic_guide(pb, f) else { return };
     let instr = f.instr.trim().to_string();
     let result = f.sep.unwrap_or_default();
@@ -1225,9 +1236,10 @@ fn push_formatted<'a>(pb: &mut ParaBuild, cp: u32, c: char, ctx: &WalkCtx<'a>, f
             Some(result) => result.push(c, props),
             None => {
                 f.instr.push(c);
-                // An EQ field shows what its instruction says, in that text's formatting.
-                if !c.is_whitespace() && c != ')' && is_eq(&f.instr) {
-                    f.anchor = props;
+                if c == ')' {
+                    f.shown = f.tail.take().or(f.shown.take());
+                } else if !c.is_whitespace() && is_eq(&f.instr) {
+                    f.tail = Some(props);
                 }
             }
         },
