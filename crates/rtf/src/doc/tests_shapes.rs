@@ -300,6 +300,38 @@ fn text_boxes_and_shapes_are_saved() {
     assert_eq!(parse(saved.as_bytes()).unwrap().blocks.len(), parse(rtf.as_bytes()).unwrap().blocks.len());
 }
 
+/// A picture that doesn't show, as its run is deleted or hidden, isn't saved as one that does.
+#[test]
+fn a_deleted_or_hidden_picture_does_not_come_back() {
+    let picture = "{\\pict\\pngblip\\picwgoal1440\\pichgoal720 89504e470d0a1a0a0000000d4948445200000001000000010806000000}";
+    let format = |p: &mut craft_wordmodel::Paragraph, f: &dyn Fn(&mut craft_wordmodel::CharProps)| {
+        let at = p.object_offsets()[0];
+        p.format(at, at + craft_wordmodel::para::OBJ.len_utf8(), f).unwrap();
+    };
+    let mut d = import(format!(r"{{\rtf1\ansi Before {picture} after\par}}").as_bytes()).unwrap();
+    let craft_wordmodel::Block::Para(p) = std::sync::Arc::make_mut(&mut d.body[0]) else { panic!() };
+    let InlineObject::Image { float, .. } = p.objects.first_mut().unwrap() else { panic!() };
+    *float = craft_wordmodel::para::Float { wrap: Wrap::Square, h_rel: Anchor::Page, v_rel: Anchor::Page, ..Default::default() };
+    assert!(export(&d).contains("\\pict"));
+    let craft_wordmodel::Block::Para(p) = std::sync::Arc::make_mut(&mut d.body[0]) else { panic!() };
+    format(p, &|c| c.del = Some(0));
+    assert!(!export(&d).contains("\\pict"));
+
+    let mut d = import(TEXT_BOX.replace("Boxed note", &format!("Boxed note{picture}")).as_bytes()).unwrap();
+    assert!(export(&d).contains("\\pict"));
+    for part in d.parts.values_mut() {
+        for b in &mut part.blocks {
+            if let craft_wordmodel::Block::Para(p) = std::sync::Arc::make_mut(b)
+                && !p.objects.is_empty()
+            {
+                format(p, &|c| c.hidden = Some(true));
+            }
+        }
+    }
+    let saved = export(&d);
+    assert!(!saved.contains("\\pict") && saved.contains("Boxed note"), "{saved}");
+}
+
 /// A shape RTF has no type for is saved as a text box when it has text, and one placed by an area
 /// RTF has no name for goes in line.
 #[test]

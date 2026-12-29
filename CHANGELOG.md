@@ -5,7 +5,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ## Unreleased
 
 ### craft-rtf, craft-flow: text boxes and shapes are saved as RTF
-- RTF export writes text boxes and drawing shapes with their text, place, wrapping, fill and outline. They were left out, with the text in them. Lines, connectors, groups and drawings without text are still left out.
+- RTF export writes text boxes and drawing shapes with their text, place, wrapping, fill and outline. They were left out, with the text in them. Lines, connectors, groups, and drawings without text of a kind RTF has no shape for are still left out.
 - Stars, hearts and the flowchart "or" shape are read from RTF.
 - `FlowOpts::shapes` puts text boxes and shapes in the flow without the other objects that `boxes` adds.
 

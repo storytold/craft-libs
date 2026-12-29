@@ -214,10 +214,13 @@ impl Marker<'_> {
         // is dropped with its note, and so is a picture.
         let hidden_runs: Vec<std::ops::Range<usize>> =
             p.run_ranges().filter(|(_, props)| model::is_hidden(&self.doc.styles, props)).map(|(r, _)| r).collect();
+        // A marker says nothing of tracked changes, so a deleted picture is dropped, as one in line is.
+        let deleted_runs: Vec<std::ops::Range<usize>> = p.run_ranges().filter(|(_, props)| props.del.is_some()).map(|(r, _)| r).collect();
         for off in p.object_offsets().into_iter().rev() {
             let Some(obj) = q.object_at(off).cloned() else { continue };
             let tok = match obj {
                 InlineObject::NoteRef { .. } | InlineObject::Image { .. } if hidden_runs.iter().any(|r| r.contains(&off)) => Some(String::new()),
+                InlineObject::Image { .. } if deleted_runs.iter().any(|r| r.contains(&off)) => Some(String::new()),
                 InlineObject::NoteRef { id, .. } if note == Some(id) => Some(String::from("S")),
                 InlineObject::NoteRef { .. } if note.is_some() => Some(String::new()),
                 InlineObject::NoteRef { id, kind, .. } => self.doc.parts.get(&id).map(|part| {
@@ -1011,9 +1014,19 @@ pub fn export_with_generator(doc: &Document, generator: &str) -> String {
     let doc = marked.as_ref().unwrap_or(doc);
     // Hidden text is written with `\v`, but an object has no hidden state in the writer: the
     // objects of hidden runs stay out, as they did before the flow kept hidden text.
-    let shown = without_hidden_objects(doc, &doc.body, 0).map(|body| {
+    // The text of a text box is a part.
+    let body = without_hidden_objects(doc, &doc.body, 0);
+    let parts: Vec<(u32, Blocks)> = doc.parts.iter().filter_map(|(id, p)| Some((*id, without_hidden_objects(doc, &p.blocks, 0)?))).collect();
+    let shown = (body.is_some() || !parts.is_empty()).then(|| {
         let mut d = doc.clone();
-        d.body = body;
+        if let Some(body) = body {
+            d.body = body;
+        }
+        for (id, blocks) in parts {
+            if let Some(p) = d.parts.get_mut(&id) {
+                p.blocks = blocks;
+            }
+        }
         d
     });
     let doc = shown.as_ref().unwrap_or(doc);
