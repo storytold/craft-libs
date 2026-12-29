@@ -13,7 +13,7 @@ use craft_ui::form::{Field, FieldGroup};
 use craft_ui::popover::Popover;
 use craft_ui::runtime::env::{Env, Label, UnitKind};
 use craft_ui::runtime::requests::ColorRequest;
-use craft_ui::text::NumberField;
+use craft_ui::text::{NumberField, RangeAlert};
 use egui::{Response, Ui};
 
 craft_ui::words! {
@@ -29,6 +29,8 @@ craft_ui::words! {
         default_color: "pathOptions.defaultColor" = "Default";
         /// The rubber band checkbox.
         rubber_band: "pathOptions.rubberBand" = "Rubber Band";
+        /// The Curve Fit number field ([`PathOptionsPopover::curve_fit`]).
+        curve_fit: "pathOptions.curveFit" = "Curve Fit";
     }
 }
 
@@ -91,6 +93,12 @@ pub struct PathOptionsOutput {
     /// The colour swatch was activated: the host opens its colour picker keyed [`PATH_OPTIONS_COLOR_KEY`] and, on OK,
     /// stores the colour in [`PathOptionsSettings::color`] itself.
     pub pick_color: Option<ColorRequest>,
+    /// A Curve Fit typed outside [`PathOptionsPopover::CURVE_FIT_RANGE`] took the closest value, in the pass it
+    /// committed: the host words it with `Alert::range`.
+    pub curve_fit_out_of_range: Option<RangeAlert>,
+    /// Text that is no number was let go of in the Curve Fit field, which shows its last value again, in that pass: the
+    /// host words it with `Alert::restored`.
+    pub curve_fit_invalid_entry: Option<RangeAlert>,
 }
 
 impl Outcome for PathOptionsOutput {
@@ -103,11 +111,13 @@ impl Outcome for PathOptionsOutput {
 
 /// The Pen's gear button in the options bar and its Path Options popover (Photoshop's): a Thickness number field
 /// (pixels, [`THICKNESS_RANGE`](PathOptionsSettings::THICKNESS_RANGE), empty while the theme's line is used), a Color
-/// swatch with a Default button that clears it, and a Rubber Band checkbox.
+/// swatch with a Default button that clears it, and a Rubber Band checkbox. The Rubber Band is the Pen's: the gear of
+/// another path tool leaves it out with [`rubber_band`](Self::rubber_band), and a tool that fits a path to a freehand
+/// trace adds its Curve Fit with [`curve_fit`](Self::curve_fit).
 ///
 /// - The gear is an icon button named by [`PathOptionsWords::title`]; a click or Enter toggles the popover below it.
-///   Focus moves into the popover; Tab goes Thickness, Color, Default, Rubber Band; Escape closes it and returns
-///   focus to the gear; a press outside closes it.
+///   Focus moves into the popover; Tab goes Thickness, Color, Default, Curve Fit, Rubber Band (those shown);
+///   Escape closes it and returns focus to the gear; a press outside closes it.
 /// - The popover reports every change at once; there is no OK button.
 #[must_use = "show the popover with `show`"]
 #[derive(craft_ui::contract::Pattern)]
@@ -115,12 +125,32 @@ pub struct PathOptionsPopover<'a> {
     label: Label,
     settings: Bind<'a, PathOptionsSettings>,
     default_color: Option<Srgba>,
+    rubber_band: bool,
+    curve_fit: Option<Bind<'a, f32>>,
 }
 
 impl<'a> PathOptionsPopover<'a> {
+    /// The Curve Fit values the popover offers, in pixels.
+    pub const CURVE_FIT_RANGE: RangeInclusive<f32> = 0.5..=10.0;
+
     /// The gear and popover for the host's `settings`, named `label` for assistive technology.
     pub fn new(label: impl Into<Label>, settings: Bind<'a, PathOptionsSettings>) -> Self {
-        Self { label: label.into(), settings, default_color: None }
+        Self { label: label.into(), settings, default_color: None, rubber_band: true, curve_fit: None }
+    }
+
+    /// Whether the popover shows the Rubber Band checkbox; true by default. Without it the setting's `rubber_band` is
+    /// left as it is.
+    pub fn rubber_band(mut self, shown: bool) -> Self {
+        self.rubber_band = shown;
+        self
+    }
+
+    /// Adds a Curve Fit field after Thickness and Color: how far, in pixels, a path fitted to a freehand trace may
+    /// stray from it. The field keeps one decimal within [`CURVE_FIT_RANGE`](Self::CURVE_FIT_RANGE) and writes through
+    /// `value`.
+    pub fn curve_fit(mut self, value: Bind<'a, f32>) -> Self {
+        self.curve_fit = Some(value);
+        self
     }
 
     /// The colour the swatch shows while the settings hold none (the overlay line colour the pen draws in). Without
@@ -135,7 +165,9 @@ impl<'a> PathOptionsPopover<'a> {
         let words = Env::of(ui).words::<PathOptionsWords>();
         let gear = IconButton::new(IconId::new("settings")).label(words.title.clone()).show(ui).response;
         let (mut edit, mut pick_color) = (None, None);
-        let (settings, default_color) = (&mut self.settings, self.default_color);
+        let (mut curve_fit_out_of_range, mut curve_fit_invalid_entry) = (None, None);
+        let (settings, default_color, rubber_band) = (&mut self.settings, self.default_color, self.rubber_band);
+        let mut curve_fit = self.curve_fit.as_mut();
         let _shown = Popover::new(self.label.clone(), Bind::bound(open)).opened_by(&gear).show(ui, |ui, cx| {
             let before = match settings.reborrow().read(cx) {
                 Some(Mixed::Same(held)) => held,
@@ -164,9 +196,25 @@ impl<'a> PathOptionsPopover<'a> {
                         now.color = None;
                     }
                 });
-                let rubber = Checkbox::new(Bind::given(before.rubber_band)).label(words.rubber_band.clone()).show(ui);
-                if let Some(rubber_band) = rubber.value().copied() {
-                    now.rubber_band = rubber_band;
+                if let Some(value) = &mut curve_fit {
+                    Field::new(words.curve_fit.clone()).show(ui, |ui, _| {
+                        let range = f64::from(*Self::CURVE_FIT_RANGE.start())..=f64::from(*Self::CURVE_FIT_RANGE.end());
+                        let field = NumberField::named(words.curve_fit.clone(), value.reborrowed())
+                            .range(range)
+                            .commit_decimals(1)
+                            .max_decimals(1)
+                            .unit_kind(UnitKind::Pixels)
+                            .invalid_entries()
+                            .show(ui);
+                        curve_fit_out_of_range = field.out_of_range;
+                        curve_fit_invalid_entry = field.invalid_entry;
+                    });
+                }
+                if rubber_band {
+                    let rubber = Checkbox::new(Bind::given(before.rubber_band)).label(words.rubber_band.clone()).show(ui);
+                    if let Some(rubber_band) = rubber.value().copied() {
+                        now.rubber_band = rubber_band;
+                    }
                 }
             });
             if now != before {
@@ -175,6 +223,6 @@ impl<'a> PathOptionsPopover<'a> {
                 edit = Some(event);
             }
         });
-        PathOptionsOutput { response: gear, edit, pick_color }
+        PathOptionsOutput { response: gear, edit, pick_color, curve_fit_out_of_range, curve_fit_invalid_entry }
     }
 }

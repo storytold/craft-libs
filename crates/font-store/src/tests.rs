@@ -937,6 +937,32 @@ fn hostile_font_bytes_never_panic_verify_face() {
     }
 }
 
+#[test]
+fn two_source_addresses_are_the_same_when_the_request_is() {
+    let address = "https://example.com/index.json?v=1";
+    for same in [
+        "https://example.com/index.json?v=1#top",
+        "https://example.com/index.json?v=1#",
+        "https://EXAMPLE.com:443/index.json?v=1",
+        "https://example.com:/index.json?v=1",
+    ] {
+        assert!(is_source_address(same) && same_source_address(address, same) && same_source_address(same, address), "{same}");
+    }
+    for other in [
+        "https://example.com/index.json",
+        "https://example.com/index.json?v=2",
+        "https://example.com/Index.json?v=1",
+        "https://example.com:8443/index.json?v=1",
+        "https://example.org/index.json?v=1",
+    ] {
+        assert!(is_source_address(other) && !same_source_address(address, other), "{other}");
+    }
+    assert!(same_source_address("https://example.com#a/b", "https://example.com/"));
+    assert!(same_source_address("https://example.com?q", "https://example.com/?q"));
+    assert!(same_source_address("https://[::1]:443/x", "https://[::1]/x#y"));
+    assert!(same_source_address("not an address", "not an address") && !same_source_address("not an address", "nor this"));
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod store {
     use std::collections::HashMap;
@@ -1075,6 +1101,39 @@ mod store {
     }
 
     fn none(_: Progress) {}
+
+    #[test]
+    fn canceling_an_install_stops_waiting_for_the_store_lock() {
+        const HANG: Duration = Duration::from_secs(10);
+
+        let server = Server::start();
+        let fixture = fixture();
+        server.serve_fixture(&fixture);
+        let index = index_of(&fixture.index).unwrap();
+        let dir = temp("cancel-lock");
+        let mut store = user_store(&server, &dir).with_preview_env(None);
+        let holder = FontStore::new(dir.clone(), Caller::User);
+        let lock = holder.lock().unwrap();
+        let cancel = Cancel::new();
+        let flag = cancel.clone();
+        let (contended, waiting) = std::sync::mpsc::channel();
+        let (done, finished) = std::sync::mpsc::channel();
+        store.lock_contended = Some(contended);
+        let installer = std::thread::spawn(move || {
+            let family = index.family("Test Sans").unwrap();
+            let result = store.install_family(&index, family, &flag, &mut none);
+            done.send(result).unwrap();
+        });
+
+        waiting.recv_timeout(HANG).expect("the installer reached the held lock");
+        cancel.cancel();
+        let result = finished.recv_timeout(HANG).expect("the installer stopped while the lock was held");
+        assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
+        drop(lock);
+        installer.join().unwrap();
+        assert_no_family_files(&dir);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn preview_service_is_a_mirror_tried_first() {
@@ -1230,6 +1289,32 @@ mod store {
         assert!(client.service_is_down("https://fonts.example.com/a"));
     }
 
+    /// A request fails on the network after the user asked again: it started before that, so the service is not down.
+    /// Asking another service again has no part in it.
+    #[test]
+    fn a_request_from_before_a_retry_does_not_mark_the_service_down() {
+        for (retried, other) in [(false, false), (true, false), (false, true)] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/v1/x", listener.local_addr().unwrap());
+            let client = Client::default();
+            let (retry, service) = (client.clone(), url.clone());
+            let server = std::thread::spawn(move || {
+                let (request, _) = listener.accept().unwrap();
+                if retried {
+                    retry.clear_service_down(&service);
+                }
+                if other {
+                    retry.clear_service_down("https://other.example.com");
+                }
+                // Closes both without an answer.
+                drop((request, listener));
+            });
+            assert!(client.get_from_service(&url, 100, &Cancel::new(), &mut |_| {}).is_err_and(|e| e.is_network()));
+            server.join().unwrap();
+            assert_eq!(client.service_is_down(&url), !retried);
+        }
+    }
+
     #[test]
     fn loopback_http_is_refused_outside_the_preview_service() {
         let server = Server::start();
@@ -1314,6 +1399,215 @@ mod store {
         // A file from before the choice could be absent: its "off" is the user's.
         std::fs::write(dir.join("settings.json"), br#"{"network":"off","user_sources":[]}"#).unwrap();
         assert_eq!(host(Network::On).network(), Network::Off);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An index file of no families, as a user's source serves it.
+    fn studio_index() -> Vec<u8> {
+        let index = json!({
+            "schema": 1, "version": "1.3", "source": "studio/fonts", "commit": COMMIT,
+            "source_info": {"id": "studio/fonts", "name": "Studio", "file_urls": ["https://cdn.jsdelivr.net/gh/studio/fonts@{ref}/{path}"]},
+            "languages": [], "scripts": [], "families": []
+        });
+        index.to_string().into_bytes()
+    }
+
+    #[test]
+    fn canceling_a_source_download_stops_waiting_for_the_store_lock() {
+        const HANG: Duration = Duration::from_secs(10);
+
+        let (server, dir) = (Server::start(), temp("source-cancel-lock"));
+        server.serve("user", "a.json", Reply::Ok(studio_index()));
+        let mut store = user_store(&server, &dir);
+        store.add_user_source("https://fonts.example.org/a.json").unwrap();
+        let source = store.user_sources().remove(0);
+        let holder = FontStore::new(dir.clone(), Caller::User);
+        let lock = holder.lock().unwrap();
+        let cancel = Cancel::new();
+        let flag = cancel.clone();
+        let (contended, waiting) = std::sync::mpsc::channel();
+        let (done, finished) = std::sync::mpsc::channel();
+        store.lock_contended = Some(contended);
+        let download = std::thread::spawn(move || done.send(store.fetch_user(&source, &flag)).unwrap());
+
+        waiting.recv_timeout(HANG).expect("the download reached the held lock");
+        cancel.cancel();
+        let result = finished.recv_timeout(HANG).expect("the download stopped while the lock was held");
+        assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
+        drop(lock);
+        download.join().unwrap();
+        assert!(!dir.join(crate::store::INDEX_CACHE).exists(), "a canceled download saves no index");
+        assert_eq!(holder.user_sources().remove(0).last_sha256, None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The list is in `settings.json`: while it can't be read no change is made, so the sources in it are not lost.
+    #[test]
+    fn an_unreadable_source_list_refuses_every_change() {
+        let dir = temp("source-list-unreadable");
+        let store = FontStore::new(dir.clone(), Caller::User);
+        let (listed, new) = ("https://example.com/a.json", "https://example.com/b.json");
+        store.add_user_source(listed).unwrap();
+        let settings = dir.join("settings.json");
+        std::fs::write(&settings, b"{not json").unwrap();
+        for (change, result) in [
+            ("add", store.add_user_source(new)),
+            ("replace", store.replace_user_source(listed, new)),
+            ("replace with itself", store.replace_user_source(listed, listed)),
+            ("remove", store.remove_user_source(listed)),
+        ] {
+            assert!(matches!(&result, Err(Error::Io { what, .. }) if what == "reading settings.json"), "{change}: {result:?}");
+            assert_eq!(std::fs::read(&settings).unwrap(), b"{not json", "{change}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A download for an address that left the list returns and saves no index.
+    #[test]
+    fn a_download_of_a_changed_source_saves_nothing() {
+        use crate::store::INDEX_CACHE;
+        let (server, dir) = (Server::start(), temp("source-during-download"));
+        let store = user_store(&server, &dir);
+        std::fs::create_dir_all(dir.join(INDEX_CACHE)).unwrap();
+        server.serve("user", "a.json", Reply::Ok(studio_index()));
+        let url = "https://fonts.example.org/a.json";
+        let saved = || entries(&dir.join(INDEX_CACHE)).into_iter().filter(|name| name.starts_with("user-")).count();
+        store.add_user_source(url).unwrap();
+        let source = store.user_sources().remove(0);
+        let settings = dir.join("settings.json");
+        let contents = std::fs::read(&settings).unwrap();
+        std::fs::write(&settings, b"{not json").unwrap();
+        assert!(matches!(store.fetch_user(&source, &Cancel::new()), Err(Error::Io { what, .. }) if what == "reading settings.json"));
+        assert_eq!(saved(), 0);
+        std::fs::write(&settings, contents).unwrap();
+
+        store.replace_user_source(url, "https://fonts.example.org/b.json").unwrap();
+        assert!(store.fetch_user(&source, &Cancel::new()).unwrap().is_none());
+        assert_eq!(saved(), 0, "the old address keeps no index");
+        assert_eq!(store.user_sources().remove(0).last_sha256, None, "the new address is not marked as downloaded");
+
+        store.replace_user_source("https://fonts.example.org/b.json", url).unwrap();
+        assert!(store.fetch_user(&source, &Cancel::new()).unwrap().is_some());
+        assert_eq!(saved(), 1);
+        assert!(store.user_sources().remove(0).last_sha256.is_some());
+
+        let fragment = format!("{url}#top");
+        store.replace_user_source(url, &fragment).unwrap();
+        assert_eq!(saved(), 0);
+        let changed = store.user_sources().remove(0);
+        assert_eq!(changed.url, fragment);
+        assert_eq!(changed.last_sha256, None);
+
+        store.replace_user_source(&fragment, url).unwrap();
+        assert!(store.fetch_user(&source, &Cancel::new()).unwrap().is_some());
+        store.remove_user_source(url).unwrap();
+        assert!(store.fetch_user(&source, &Cancel::new()).unwrap().is_none());
+        assert_eq!(saved(), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_refused_source_address_leaves_the_list_as_it_was() {
+        use crate::store::INDEX_CACHE;
+        const MAX_USER_SOURCES: usize = 64;
+
+        let dir = temp("source-addresses");
+        let mut store = FontStore::new(dir.clone(), Caller::User);
+        let urls = |store: &FontStore| store.user_sources().into_iter().map(|source| source.url).collect::<Vec<_>>();
+        let address = |n: usize| format!("https://example.com/{n}.json");
+        for n in 0..3 {
+            store.add_user_source(&address(n)).unwrap();
+        }
+        store.replace_user_source(&address(1), " https://example.com/new.json ").unwrap();
+        let changed = [address(0), "https://example.com/new.json".to_owned(), address(2)];
+        assert_eq!(urls(&store), changed, "a changed source keeps its place");
+
+        let key: String = sha256_hex(address(0).as_bytes()).chars().take(16).collect();
+        let cache = dir.join(INDEX_CACHE).join(format!("user-{key}"));
+        std::fs::create_dir_all(dir.join(INDEX_CACHE)).unwrap();
+        std::fs::write(&cache, b"cached index").unwrap();
+        let listed = store.user_sources();
+        for bad in [
+            "https://:/index.json",
+            "https://example.com:99999/x.json",
+            "https://example.com:port/x.json",
+            "https://fonts[abc]/x.json",
+            "https://example.com/%zz",
+        ] {
+            assert!(matches!(store.add_user_source(bad), Err(Error::BadUrl(_))), "{bad}");
+            assert!(matches!(store.replace_user_source(&address(0), bad), Err(Error::BadUrl(_))), "{bad}");
+            assert_eq!(store.user_sources(), listed);
+            assert_eq!(std::fs::read(&cache).unwrap(), b"cached index");
+        }
+
+        assert!(matches!(store.replace_user_source(&address(0), "http://example.com/0.json"), Err(Error::BadUrl(_))));
+        assert!(matches!(store.replace_user_source(&address(0), &address(2)), Err(Error::SourceListed(_))));
+        assert!(matches!(store.replace_user_source(&address(1), &address(9)), Err(Error::SourceNotListed(_))));
+        assert!(matches!(store.replace_user_source(&address(1), &address(1)), Err(Error::SourceNotListed(_))));
+        assert!(matches!(store.add_user_source(&address(0)), Err(Error::SourceListed(_))));
+        let agent = FontStore::new(dir.clone(), Caller::Agent);
+        assert!(matches!(agent.replace_user_source(&address(0), &address(9)), Err(Error::NotAllowed)));
+        assert!(matches!(agent.remove_user_source(&address(0)), Err(Error::NotAllowed)));
+        let fragment = |n: usize| format!("{}#top", address(n));
+        assert!(matches!(store.add_user_source(&fragment(0)), Err(Error::SourceListed(_))));
+        assert!(matches!(store.replace_user_source(&address(0), &fragment(2)), Err(Error::SourceListed(_))));
+        store.replace_user_source(&address(0), &address(0)).unwrap();
+        assert_eq!(urls(&store), changed);
+        assert_eq!(std::fs::read(&cache).unwrap(), b"cached index");
+        store.replace_user_source(&address(2), &fragment(2)).unwrap();
+        assert_eq!(urls(&store).last(), Some(&fragment(2)), "a source's own address can take a fragment");
+        store.replace_user_source(&fragment(2), &address(2)).unwrap();
+        let listed = store.user_sources();
+
+        let settings = dir.join("settings.json");
+        let backup = settings.with_extension("backup");
+        store.before_write = Some(Box::new({
+            let backup = backup.clone();
+            move |path| {
+                if path.ends_with("settings.json") {
+                    std::fs::rename(path, &backup).unwrap();
+                    std::fs::create_dir(path).unwrap();
+                }
+            }
+        }));
+        let replaced = store.replace_user_source(&address(0), &address(1));
+        store.before_write = None;
+        std::fs::remove_dir(&settings).unwrap();
+        std::fs::rename(&backup, &settings).unwrap();
+        assert!(matches!(replaced, Err(Error::Io { what, .. }) if what == "saving settings.json"));
+        assert_eq!(store.user_sources(), listed);
+        assert_eq!(std::fs::read(&cache).unwrap(), b"cached index");
+
+        // The cached index can't be moved over a folder on its way out.
+        let aside = cache.with_extension("old");
+        std::fs::create_dir(&aside).unwrap();
+        for dropped in [store.replace_user_source(&address(0), &address(1)), store.remove_user_source(&address(0))] {
+            assert!(matches!(dropped, Err(Error::Io { .. })));
+            assert_eq!(store.user_sources(), listed);
+            assert_eq!(std::fs::read(&cache).unwrap(), b"cached index");
+        }
+        std::fs::remove_dir(&aside).unwrap();
+
+        for n in changed.len()..MAX_USER_SOURCES {
+            store.add_user_source(&address(n)).unwrap();
+        }
+        assert!(matches!(store.add_user_source(&address(MAX_USER_SOURCES)), Err(Error::TooManySources(MAX_USER_SOURCES))));
+        assert_eq!(urls(&store).len(), MAX_USER_SOURCES);
+        store.replace_user_source(&address(0), &address(1)).unwrap();
+        assert_eq!(urls(&store).first(), Some(&address(1)), "a full list still takes a changed address");
+        assert_eq!(entries(&dir.join(INDEX_CACHE)), [""; 0], "the old address's index is gone");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn source_addresses_accept_ports_and_ipv6() {
+        let dir = temp("source-hosts");
+        let store = FontStore::new(dir.clone(), Caller::User);
+        let addresses = ["https://sub.example.com:8443/index%2ejson?of[]=1", "https://[::1]/index.json", "https://[2001:db8::1]:8443/index.json"];
+        for address in addresses {
+            store.add_user_source(address).unwrap();
+        }
+        assert_eq!(store.user_sources().into_iter().map(|source| source.url).collect::<Vec<_>>(), addresses);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1763,16 +2057,181 @@ mod store {
         assert!(!shared.exists(), "nothing copied");
         assert!(!store.is_available(GOOGLE_FONTS, "Test Sans"));
 
-        // The same file is no conflict: the system has it, so it isn't copied or recorded.
+        // The ledger records a reference to the identical system file.
         std::fs::write(&other, std::fs::read(dir.join("testsans/TestSans-Bold.ttf")).unwrap()).unwrap();
         let copies = store.make_available(GOOGLE_FONTS, "Test Sans").unwrap();
         assert_eq!(copies, ["TestSans-Italic.ttf", "TestSans-Regular.ttf"].map(|n| shared.join("testsans").join(n)));
+
+        assert!(store.has_copies_for_removal(GOOGLE_FONTS, "Test Sans", None).unwrap());
+        assert!(!store.has_copies_for_removal(GOOGLE_FONTS, "Test Sans", Some(&["TestSans-Bold.ttf".into()])).unwrap());
+        assert!(store.has_copies_for_removal(GOOGLE_FONTS, "Test Sans", Some(&["TestSans-Italic.ttf".into()])).unwrap());
+
+        let pending_removal = copies[0].with_file_name(".craft-TestSans-Italic.ttf.removing");
+        std::fs::rename(&copies[0], &pending_removal).unwrap();
+        agent.remove_files(GOOGLE_FONTS, "Test Sans", &["TestSans-Bold.ttf".into()]).unwrap();
+        assert!(other.is_file());
+        assert!(pending_removal.is_file());
+        assert!(!copies[0].exists());
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn failed_agent_removal_keeps_references_to_system_fonts() {
+        let server = Server::start();
+        server.serve_fixture(&fixture());
+        let (store, dir, root, shared) = shared_store(&server, "os-fonts-failed-agent-removal");
+        let system = root.join("usr/share/fonts");
+        std::fs::create_dir_all(&system).unwrap();
+        let installed = store.installed_family(GOOGLE_FONTS, "Test Sans").unwrap();
+        let files: Vec<_> = installed.files.iter().map(|file| file.name.clone()).collect();
+        for file in &files {
+            std::fs::copy(dir.join(&installed.dir).join(file), system.join(file)).unwrap();
+        }
+        assert!(store.make_available(GOOGLE_FONTS, "Test Sans").unwrap().is_empty());
+        let before = ledger(&dir);
+        let family_folder = dir.join(&installed.dir);
+        let before_entries = entries(&family_folder);
+        let assert_unchanged = |store: &FontStore| {
+            assert!(store.is_available(GOOGLE_FONTS, "Test Sans"));
+            assert_eq!(ledger(&dir), before);
+            assert_eq!(store.installed_family(GOOGLE_FONTS, "Test Sans"), Some(installed.clone()));
+            assert_eq!(entries(&family_folder), before_entries);
+            assert!(store.verify().is_empty());
+        };
+
+        let staging = dir.join(".removing");
+        std::fs::write(&staging, b"blocks staging").unwrap();
+        let mut agent = FontStore::new(dir.clone(), Caller::Agent);
+        let mut with_os_fonts = FontStore::new(dir.clone(), Caller::Agent).with_os_fonts(OsFontFolder::at(&shared, OsFontLayout::Folders));
+        for store in [&agent, &with_os_fonts] {
+            assert!(matches!(store.remove_family(GOOGLE_FONTS, "Test Sans"), Err(Error::Io { .. })));
+            assert!(matches!(store.remove_files(GOOGLE_FONTS, "Test Sans", &files), Err(Error::Io { .. })));
+            assert_unchanged(store);
+        }
+        std::fs::remove_file(staging).unwrap();
+
+        for store in [&mut agent, &mut with_os_fonts] {
+            for name in ["os-fonts.json", "manifest.json"] {
+                let target = dir.join(name);
+                let backup = target.with_extension("backup");
+                store.before_write = Some(Box::new({
+                    let dir = dir.clone();
+                    let target = target.clone();
+                    let backup = backup.clone();
+                    let family_folder = family_folder.clone();
+                    let before_entries = before_entries.clone();
+                    move |path| {
+                        if path == target.as_path() {
+                            assert!(before_entries.iter().all(|file| !family_folder.join(file).exists()));
+                            if name == "manifest.json" {
+                                assert_eq!(ledger(&dir)["families"], json!([]), "ledger was written first");
+                            }
+                            // Keep the old contents while a directory blocks atomic replacement.
+                            std::fs::rename(path, &backup).unwrap();
+                            std::fs::create_dir(path).unwrap();
+                        }
+                    }
+                }));
+                for whole_family in [true, false] {
+                    let result = if whole_family {
+                        store.remove_family(GOOGLE_FONTS, "Test Sans")
+                    } else {
+                        store.remove_files(GOOGLE_FONTS, "Test Sans", &files)
+                    };
+                    assert!(matches!(result, Err(Error::Io { what, .. }) if what == format!("saving {name}")));
+                    std::fs::remove_dir(&target).unwrap();
+                    std::fs::rename(&backup, &target).unwrap();
+                    assert_unchanged(store);
+                }
+            }
+            store.before_write = None;
+        }
+
+        agent.remove_family(GOOGLE_FONTS, "Test Sans").unwrap();
+        assert!(!agent.is_available(GOOGLE_FONTS, "Test Sans"));
+        assert!(files.iter().all(|file| system.join(file).is_file()));
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_removal_that_cannot_start_keeps_the_copies_in_the_os_folder() {
+        let server = Server::start();
+        server.serve_fixture(&fixture());
+        let (store, dir, root, _) = shared_store(&server, "os-fonts-removal-without-stage");
+        let copies = store.make_available(GOOGLE_FONTS, "Test Sans").unwrap();
+        let files: Vec<_> = store.installed_family(GOOGLE_FONTS, "Test Sans").unwrap().files.into_iter().map(|file| file.name).collect();
+        let before = ledger(&dir);
+        std::fs::write(dir.join(".removing"), b"blocks staging").unwrap();
+        assert!(matches!(store.remove_family(GOOGLE_FONTS, "Test Sans"), Err(Error::Io { .. })));
+        assert!(matches!(store.remove_files(GOOGLE_FONTS, "Test Sans", &files), Err(Error::Io { .. })));
+        assert!(!copies.is_empty() && copies.iter().all(|copy| copy.is_file()));
+        assert_eq!(ledger(&dir), before);
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_failed_removal_rollback_keeps_the_font_for_recovery() {
+        let server = Server::start();
+        server.serve_fixture(&fixture());
+        let (mut store, dir, root, _) = shared_store(&server, "font-removal-rollback");
+        let installed = store.installed_family(GOOGLE_FONTS, "Test Sans").unwrap();
+        let file = &installed.files[0].name;
+        let original = dir.join(&installed.dir).join(file);
+        let bytes = std::fs::read(&original).unwrap();
+        let manifest = dir.join("manifest.json");
+        store.before_write = Some(Box::new({
+            let original = original.clone();
+            move |path| {
+                if path == manifest.as_path() {
+                    // Directories block both file renames on Unix and Windows.
+                    std::fs::create_dir(&original).unwrap();
+                    std::fs::rename(path, path.with_extension("backup")).unwrap();
+                    std::fs::create_dir(path).unwrap();
+                }
+            }
+        }));
+
+        let error = store.remove_files(GOOGLE_FONTS, "Test Sans", std::slice::from_ref(file)).unwrap_err().to_string();
+        let recovery = dir.join(".removing");
+        let stages = entries(&recovery);
+        assert_eq!(stages.len(), 1);
+        let stage = recovery.join(&stages[0]);
+        assert!(error.contains("saving manifest.json"), "{error}");
+        assert!(error.contains(&stage.display().to_string()), "{error}");
+        #[cfg(unix)]
+        {
+            let old = std::time::SystemTime::now() - Duration::from_secs(7200);
+            std::fs::File::open(&stage).unwrap().set_times(std::fs::FileTimes::new().set_modified(old)).unwrap();
+        }
+        store.sweep_staging();
+        assert_eq!(std::fs::read(stage.join(file)).unwrap(), bytes);
+        assert!(original.is_dir());
+        let catalog = catalog_of(&dir, &root);
+        catalog.rescan();
+        assert!(!catalog.scanned_faces().iter().any(|face| face.path.as_ref().is_some_and(|path| path.starts_with(&stage))));
+
+        // The next change of the store leaves a kept backup alone, also when it could go back.
+        std::fs::remove_dir(dir.join("manifest.json")).unwrap();
+        std::fs::rename(dir.join("manifest.backup"), dir.join("manifest.json")).unwrap();
+        std::fs::remove_dir(&original).unwrap();
+        drop(store.lock().unwrap());
+        assert_eq!(entries(&stage), [file.as_str()]);
+        assert!(!original.exists());
+
+        // The same files in the folder of interrupted installs and removals that were saved.
+        let staging = dir.join(".staging");
+        let _ = std::fs::remove_dir_all(&staging);
+        std::fs::rename(&recovery, &staging).unwrap();
+        catalog.rescan();
+        assert!(!catalog.scanned_faces().iter().any(|face| face.path.as_ref().is_some_and(|path| path.starts_with(&staging))));
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_dir_all(root);
     }
 
     /// A catalog of the same system as [`shared_store`]'s, to look at what a scan sees.
-    #[cfg(unix)]
     fn catalog_of(dir: &Path, root: &Path) -> Catalog {
         let env = FontEnv {
             os: Os::Unix,
@@ -1892,6 +2351,31 @@ mod store {
     }
 
     #[test]
+    fn reinstalling_an_available_family_checks_cancellation_before_restoring_a_copy() {
+        let server = Server::start();
+        server.serve_fixture(&fixture());
+        let index = index_of(&fixture().index).unwrap();
+        let family = index.family("Test Sans").unwrap();
+        let (mut store, dir, root, _) = shared_store(&server, "os-fonts-reinstall");
+        let copies = store.make_available(GOOGLE_FONTS, "Test Sans").unwrap();
+        std::fs::remove_file(&copies[0]).unwrap();
+
+        let canceled = Cancel::new();
+        canceled.cancel();
+        assert!(matches!(store.install_family(&index, family, &canceled, &mut none), Err(Error::Cancelled)));
+        assert!(!copies[0].exists());
+
+        store.after_share = Some(Cancel::cancel);
+        let cancel = Cancel::new();
+        store.install_family(&index, family, &cancel, &mut none).unwrap();
+        assert!(cancel.is_cancelled());
+        assert!(copies[0].is_file());
+        assert!(store.pending_files(GOOGLE_FONTS, "Test Sans").is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn an_agent_never_changes_the_os_font_folder() {
         let server = Server::start();
         server.serve_fixture(&fixture());
@@ -1906,7 +2390,9 @@ mod store {
         // An agent's install stays in the store, listed as not yet available.
         let agent =
             FontStore::new(dir.clone(), Caller::Agent).with_client(server.client()).with_os_fonts(OsFontFolder::at(&shared, OsFontLayout::Folders));
-        agent.install_face(&index, index.find_face("Test Sans", "Italic").unwrap(), &Cancel::new(), &mut none).unwrap();
+        let italic = index.find_face("Test Sans", "Italic").unwrap();
+        let installed = agent.install_face(&index, italic, &Cancel::new(), &mut none).unwrap();
+        assert_eq!(installed.available_to_all, None);
         assert_eq!(entries(&family), before);
         assert_eq!(store.pending_files(GOOGLE_FONTS, "Test Sans"), ["TestSans-Italic.ttf"]);
 
@@ -1917,10 +2403,40 @@ mod store {
         assert_eq!(entries(&family), before);
         agent.remove_files(GOOGLE_FONTS, "Test Sans", &["TestSans-Italic.ttf".into()]).unwrap();
 
-        store.install_face(&index, index.find_face("Test Sans", "Italic").unwrap(), &Cancel::new(), &mut none).unwrap();
+        store.install_face(&index, italic, &Cancel::new(), &mut none).unwrap();
         assert_eq!(entries(&family), ["TestSans-Bold.ttf", "TestSans-Italic.ttf", "TestSans-Regular.ttf"], "the user's install copies it");
         assert!(store.pending_files(GOOGLE_FONTS, "Test Sans").is_empty());
         store.remove_family(GOOGLE_FONTS, "Test Sans").unwrap();
+        assert!(!family.exists());
+
+        let choice = || store.installed_family(GOOGLE_FONTS, "Test Sans").unwrap().available_to_all;
+        let regular = index.find_face("Test Sans", "Regular").unwrap();
+        let bold = index.find_face("Test Sans", "Bold").unwrap();
+        agent.install_face(&index, regular, &Cancel::new(), &mut none).unwrap();
+        assert_eq!(choice(), Some(false));
+        store.install_face(&index, bold, &Cancel::new(), &mut none).unwrap();
+        assert_eq!(choice(), Some(false));
+        agent.install_face(&index, italic, &Cancel::new(), &mut none).unwrap();
+        assert_eq!(choice(), Some(false));
+        assert!(!family.exists());
+        assert!(!store.is_available(GOOGLE_FONTS, "Test Sans"));
+        agent.remove_files(GOOGLE_FONTS, "Test Sans", &["TestSans-Italic.ttf".into()]).unwrap();
+
+        store.set_available_to_all_choice(GOOGLE_FONTS, "Test Sans", true).unwrap();
+        store.make_available(GOOGLE_FONTS, "Test Sans").unwrap();
+        let before = ledger(&dir);
+        agent.install_face(&index, italic, &Cancel::new(), &mut none).unwrap();
+        assert_eq!(choice(), Some(true));
+        assert_eq!(entries(&family), ["TestSans-Bold.ttf", "TestSans-Regular.ttf"]);
+        assert_eq!(ledger(&dir), before);
+        assert_eq!(store.pending_files(GOOGLE_FONTS, "Test Sans"), ["TestSans-Italic.ttf"]);
+
+        store.set_available_to_all_choice(GOOGLE_FONTS, "Test Sans", false).unwrap();
+        store.withdraw(GOOGLE_FONTS, "Test Sans").unwrap();
+        assert!(!family.exists());
+        assert!(!store.is_available(GOOGLE_FONTS, "Test Sans"));
+        agent.remove_family(GOOGLE_FONTS, "Test Sans").unwrap();
+        assert!(store.installed_family(GOOGLE_FONTS, "Test Sans").is_none());
         assert!(!family.exists());
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_dir_all(root);
