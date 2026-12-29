@@ -188,7 +188,9 @@ impl Encoder {
 
     /// `mel`: (1, n_mels, 3000) → (1, 1500, d).
     pub fn forward(&mut self, mel: &Tensor) -> Result<Tensor> {
-        let x = self.conv1.forward(mel)?.gelu_erf()?;
+        let dtype = self.pos.dtype();
+        let mel = if mel.dtype() == dtype { mel.clone() } else { mel.to_dtype(dtype)? };
+        let x = self.conv1.forward(&mel)?.gelu_erf()?;
         let x = self.conv2.forward(&x)?.gelu_erf()?;
         let x = x.transpose(1, 2)?;
         let t = x.dim(1)?;
@@ -235,20 +237,22 @@ impl Decoder {
         }
     }
 
-    fn mask(t: usize, offset: usize, dev: &Device) -> Result<Tensor> {
+    fn mask(t: usize, offset: usize, dev: &Device, dtype: DType) -> Result<Tensor> {
         let m: Vec<f32> = (0..t).flat_map(|i| (0..offset + t).map(move |j| if j > offset + i { f32::NEG_INFINITY } else { 0.0 })).collect();
-        Tensor::from_vec(m, (t, offset + t), dev)
+        let tensor = Tensor::from_vec(m, (t, offset + t), dev)?;
+        if dtype == DType::F32 { Ok(tensor) } else { tensor.to_dtype(dtype) }
     }
 
     /// Logits (1, t, vocab) for `tokens` appended to the cache. With `qk_heads`, also returns the
     /// cross-attention logits of those (layer, head) pairs: (heads, t, audio frames).
     pub fn forward(&mut self, tokens: &[u32], xa: &Tensor, cached: bool, qk_heads: Option<&[(usize, usize)]>) -> Result<(Tensor, Option<Tensor>)> {
         let dev = xa.device();
+        let dtype = xa.dtype();
         let t = tokens.len();
         let offset = if cached { self.offset } else { 0 };
         let ids = Tensor::new(tokens, dev)?.unsqueeze(0)?;
         let mut x = self.tok.forward(&ids)?.broadcast_add(&self.pos.narrow(0, offset, t)?)?;
-        let mask = if t > 1 { Some(Self::mask(t, offset, dev)?) } else { None };
+        let mask = if t > 1 { Some(Self::mask(t, offset, dev, dtype)?) } else { None };
         let mut picked = Vec::new();
         for (li, b) in self.blocks.iter_mut().enumerate() {
             let (y, qk) = b.forward(&x, Some(xa), mask.as_ref(), cached)?;
@@ -280,8 +284,11 @@ pub struct Model {
 
 impl Model {
     pub fn load(cfg: Config, weights: Vec<u8>) -> Result<Self> {
-        let device = Device::Cpu;
-        let vb = VarBuilder::from_buffered_safetensors(weights, DType::F32, &device)?;
+        Self::load_on_device(cfg, weights, Device::Cpu, DType::F32)
+    }
+
+    pub fn load_on_device(cfg: Config, weights: Vec<u8>, device: Device, dtype: DType) -> Result<Self> {
+        let vb = VarBuilder::from_buffered_safetensors(weights, dtype, &device)?;
         let vb = vb.pp("model");
         Ok(Self { encoder: Encoder::new(&cfg, vb.pp("encoder"))?, decoder: Decoder::new(&cfg, vb.pp("decoder"))?, cfg, device })
     }

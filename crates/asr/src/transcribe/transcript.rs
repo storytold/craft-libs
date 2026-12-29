@@ -52,10 +52,22 @@ pub fn normalize_word(s: &str) -> String {
     s.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase()
 }
 
-/// A speaker label.
+/// Maximum length of a stored speaker voice embedding (hostile input cap).
+pub const MAX_EMBEDDING_DIMS: usize = 512;
+
+/// A speaker label, optionally carrying a normalised neural voice embedding for cross-clip
+/// matching across a sequence.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Speaker {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding: Option<Vec<f32>>,
+}
+
+impl Speaker {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self { name: name.into(), embedding: None }
+    }
 }
 
 /// Distinct speakers one transcript can label; [`Transcript::normalize`] drops larger indices.
@@ -117,7 +129,12 @@ impl Transcript {
         if let Some(m) = max {
             while self.speakers.len() <= m as usize {
                 let n = self.speakers.len() + 1;
-                self.speakers.push(Speaker { name: format!("Speaker {n}") });
+                self.speakers.push(Speaker::new(format!("Speaker {n}")));
+            }
+        }
+        for sp in &mut self.speakers {
+            if sp.embedding.as_ref().is_some_and(|e| e.is_empty() || e.len() > MAX_EMBEDDING_DIMS || e.iter().any(|v| !v.is_finite())) {
+                sp.embedding = None;
             }
         }
     }

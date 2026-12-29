@@ -28,9 +28,10 @@ pub const SIDECAR: &str = "manifest.json";
 pub const WHISPER_TINY_ID: &str = "whisper-tiny";
 /// The `openai/whisper-tiny` revision the sizes and hashes below belong to.
 pub const WHISPER_TINY_REVISION: &str = "169d4a4341b33bc18d8881c4b69c2e104e1cc0af";
-/// The largest file a manifest entry may claim (1 GiB): a hand-edited manifest must not ask for
-/// an allocation or a download the disk cannot hold.
-pub const MAX_FILE_BYTES: u64 = 1 << 30;
+/// The largest file a manifest entry may claim (8 GiB): large enough for Whisper Large v3 Turbo,
+/// Distil-Whisper, forced aligners, and quantized 8B local models, while still refusing hostile
+/// unbounded manifests.
+pub const MAX_FILE_BYTES: u64 = 8 << 30;
 /// The most files one model may list: enough for weights, config and tokenizer, far short of a
 /// directory listing.
 pub const MAX_FILES: usize = 64;

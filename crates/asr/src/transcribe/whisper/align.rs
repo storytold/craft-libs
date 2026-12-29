@@ -24,7 +24,7 @@ pub fn align(
     let Some(qk) = qk else { return Ok(vec![(0, 0); text.len()]) };
     let (h, t, f_all) = qk.dims3()?;
     let f = (seg_frames / 2).clamp(1, f_all);
-    let qk = qk.narrow(2, 0, f)?.contiguous()?;
+    let qk = qk.narrow(2, 0, f)?.contiguous()?.to_dtype(candle_core::DType::F32)?;
     let w = candle_nn::ops::softmax_last_dim(&qk)?;
     let w: Vec<Vec<Vec<f32>>> = w.to_vec3()?;
     let rows = text.len() + 1;
