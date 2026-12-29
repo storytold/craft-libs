@@ -131,3 +131,38 @@ fn only_the_unknown_vendor(path: &Path) -> io::Result<()> {
 fn compares_an_unrelated_mode(options: &Options) -> bool {
     Options::mode(options) & 0o077 == 0
 }
+
+#[cfg(unix)]
+fn compares_all_permissions_without_a_list(path: &Path) -> io::Result<bool> {
+    #[cfg(target_os = "macos")]
+    owner_only::remove_access_list(path)?;
+    let meta = fs::symlink_metadata(path)?;
+    Ok(meta.mode() & 0o777 == 0o600 || meta.mode() & 0o7777 == 0o700)
+}
+
+#[cfg(unix)]
+fn compares_with_a_mode_that_is_open_to_others(old: &Metadata, new: &Metadata) -> bool {
+    new.mode() & 0o777 == 0o644 || new.mode() & 0o7777 == old.mode() & 0o7777
+}
+
+#[cfg(target_os = "macos")]
+fn is_called_at_once(meta: Metadata) -> bool {
+    meta.mode() & 0o077 == 0
+}
+
+#[cfg(target_os = "macos")]
+fn removes_the_list_and_calls_the_check_at_once(path: &Path) -> io::Result<bool> {
+    owner_only::remove_access_list(path)?;
+    Ok(fs::metadata(path).is_ok_and(is_called_at_once))
+}
+
+#[cfg(target_os = "macos")]
+fn is_called_for_the_other_case(refused: Refused) -> bool {
+    refused.meta().mode() & 0o077 == 0
+}
+
+#[cfg(target_os = "macos")]
+fn removes_the_list_and_calls_one_of_two(path: &Path) -> io::Result<bool> {
+    owner_only::remove_access_list(path)?;
+    Ok(opened(path).map_or_else(is_called_for_the_other_case, |file| file.is_ours()))
+}

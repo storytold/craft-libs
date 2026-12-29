@@ -125,6 +125,47 @@ fn installed_exceptions_match_capitals_with_a_special_lowercase() {
     }
 }
 
+/// A Turkish I that forms one letter with a mark finds the same exception word as the I and the mark written apart, and
+/// the break stays at its own character: with a dot below, an ogonek or a tilde below, with and without the dot above.
+#[test]
+fn installed_exceptions_match_a_turkish_capital_i_composed_with_a_mark() {
+    let _lock = crate::packs_lock();
+    let root = std::env::temp_dir().join(format!("craft-composed-i-exception-packs-{}", std::process::id()));
+    let _packs = Packs(root.clone());
+    let entries = "i\u{0323}s-tan i\u{0328}s-tan i\u{0330}s-tan i\u{0323}\u{0F73}s-tan ı\u{0323}rm-ak ı\u{0302}\u{0307}z-mir";
+    pack(&root.join("tr"), "tr", &format!("1i \\hyphenation{{{entries}}}"));
+    pack(&root.join("el"), "el", "1λ \\hyphenation{îο-ς}");
+    craft_proof::packs::set_packs_dir(Some(root));
+
+    // A word with a final sigma keeps the ordinary lowercase of an I with a mark.
+    let greek = ProofLang::from_tag(Some("el"));
+    assert_eq!(installed_run_breaks("ÎΟΣ", greek), Some(vec![2]));
+    assert_eq!(word_breaks_in("ÎΟΣ", greek), (vec![2], Source::Dictionary));
+
+    let cases = [
+        ("I\u{0323}\u{0307}stan", 4),
+        ("\u{1ECA}\u{0307}stan", 3),
+        ("İ\u{0323}stan", 3),
+        ("I\u{0328}\u{0307}stan", 4),
+        ("\u{012E}\u{0307}stan", 3),
+        ("I\u{0330}\u{0307}stan", 4),
+        ("\u{1E2C}\u{0307}stan", 3),
+        // Marks below that are one character or two.
+        ("\u{1ECA}\u{0F73}\u{0307}stan", 4),
+        ("\u{1ECA}\u{0F71}\u{0F72}\u{0307}stan", 5),
+        ("I\u{0323}rmak", 4),
+        ("\u{1ECA}rmak", 3),
+        // A mark above the letter comes between the I and the dot, so the I has no dot of its own.
+        ("I\u{0302}\u{0307}zmir", 4),
+        ("\u{00CE}\u{0307}zmir", 3),
+    ];
+    for (word, after) in cases {
+        let shown = word.escape_unicode();
+        assert_eq!(installed_run_breaks(word, ProofLang::Tr), Some(vec![after]), "{shown}");
+        assert_eq!(word_breaks_in(word, ProofLang::Tr), (vec![after], Source::Dictionary), "{shown}");
+    }
+}
+
 #[test]
 fn installed_patterns_preserve_non_nfc_matches() {
     let _lock = crate::packs_lock();
