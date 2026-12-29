@@ -17,6 +17,7 @@ use craft_ui::runtime::env::{Env, Label};
 use craft_ui::tile_grid::{GridEvent, GridZoom, ThumbnailSlider, TileGrid, TileZoom};
 use egui::Ui;
 
+use super::commands::RawDevelopCommands;
 use super::filmstrip::{Order, RawFilmItem, keep_current, tile_of};
 use super::words::RawDevelopWords;
 
@@ -431,18 +432,31 @@ fn each(items: &mut [RawFilmItem], targets: &[usize], mut f: impl FnMut(&mut Raw
     }
 }
 
-/// The star bar centred under the preview: the shown photo's stars and its Mark for Deletion button. What it set.
+/// The star bar centred under the preview: the shown photo's stars, its Set as Reject and Mark for Deletion buttons and
+/// a toggle per colour label. What the stars, the trash button and the labels set; Set as Reject runs its command, as
+/// its key does. The row wraps where the preview is narrow.
 pub(crate) fn star_bar(ui: &mut Ui, words: &RawDevelopWords, item: &RawFilmItem) -> Option<Mark> {
     let mut mark = None;
-    Row::new().show(ui, |ui, _| {
+    Row::new().wrap(true).show(ui, |ui, _| {
         let rated = Rating::new(Bind::given(item.rating), 5).label(words.star_rating.clone()).show(ui);
         if let Some(stars) = rated.value() {
             mark = Some(Mark::Rating(*stars));
         }
+        ToggleButton::command(RawDevelopCommands::Reject).icon(IconSpec::svg(IconId::new("ban"))).icon_only().show(ui);
         let trash =
             ToggleButton::new(words.mark_delete.clone(), Bind::given(item.delete)).icon(IconSpec::svg(IconId::new("trash"))).icon_only().show(ui);
         if trash.value().is_some() {
             mark = Some(Mark::Delete);
+        }
+        for label in RawLabel::ALL {
+            let toggle = ToggleButton::new(label.word(words), Bind::given(item.label == Some(label)))
+                .id_salt(label.xmp_name())
+                .icon(IconSpec::swatch(label.swatch()))
+                .icon_only()
+                .show(ui);
+            if toggle.value().is_some() {
+                mark = Some(Mark::Label(label));
+            }
         }
     });
     mark
