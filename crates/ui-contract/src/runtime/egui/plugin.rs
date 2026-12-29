@@ -37,7 +37,9 @@ impl Plugin for RuntimePlugin {
 
     fn output_hook(&mut self, ctx: &Context, output: &mut FullOutput) {
         crate::runtime::egui::sizing::note_foreign_output(ctx, output);
-        if crate::runtime::windows::closes_after_last_document(ctx, super::sizing::output_discarded(ctx, output)) {
+        let discarded = super::sizing::output_discarded(ctx, output);
+        crate::runtime::windows::take_back_left_out(ctx, discarded);
+        if crate::runtime::windows::closes_after_last_document(ctx, discarded) {
             super::viewports::close_root_in(ctx, output);
         }
         crate::runtime::windows::note_commands(ctx, super::viewports::commanded(output));

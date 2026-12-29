@@ -611,7 +611,7 @@ struct ItemsInputs {
 /// scrolling collection becomes the new owner for its descendants.
 fn row_scroll_owner(props: &CollectionProps, env: &Env, id: Id) -> Option<ScrollOwner> {
     if super::hooks::scrolls_rows(props, env) && !super::hooks::shares_view(props, env) {
-        Some(ScrollOwner { id, view: false })
+        Some(ScrollOwner { id, view: false, covered: 0.0 })
     } else {
         env.scroll_owner
     }

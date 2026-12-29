@@ -192,6 +192,9 @@ pub(crate) struct Shared {
     kept: (Vec<ViewportId>, Vec<(ViewportId, ViewportId)>),
     /// The windows of `kept` that the last root pass did not show, when egui discarded that pass.
     left_out: Vec<ViewportId>,
+    /// What the end of a root pass that left windows out takes for closed with them, until the pass's output tells whether
+    /// egui discards the pass ([`take_back_left_out`]).
+    before_end: Option<BeforeEnd>,
     /// The open tool windows and their owners, in mount order.
     tool_windows: Vec<(ViewportId, ViewportId)>,
     /// Whether a document window showed in the last root frame: it is how a windowless root knows its last one went.
@@ -251,7 +254,11 @@ pub(crate) struct Shared {
     had_focus: Vec<(ViewportId, u64)>,
     /// The windows that receive a press, with its button, root frame and root pass, in this root frame and the last. A
     /// primary press that a menu of the window absorbed is one of them.
-    presses: Vec<(ViewportId, egui::PointerButton, (u64, u64))>,
+    presses: Vec<Press>,
+    /// The presses of this root frame and the last in windows that a modal in another window blocks. They reach no window
+    /// and bring none forward; they close the menus inside the modal ([`note_blocked_presses`]). None is left once another
+    /// modal is on top.
+    blocked_presses: Vec<Press>,
     /// The pass time until which a closed popup window's focus is on its way to the window it was opened from
     /// ([`FOCUS_HANDOFF_WAIT`]), with that window when its report of the focus ends the wait. It does not when the popup
     /// window had not reported the focus itself: the opener's report can be older than the loss to the popup window.
@@ -295,8 +302,31 @@ impl Shared {
     }
 }
 
+/// A press: the window it came in, its button, and the root frame and root pass it came in.
+type Press = (ViewportId, egui::PointerButton, (u64, u64));
+
+/// The state of [`Shared`] before the end of a root pass that left windows out, each value the one in the field of its
+/// name ([`take_back_left_out`]).
+struct BeforeEnd {
+    /// The windows of `kept` that the pass did not show.
+    left_out: (Vec<ViewportId>, Vec<(ViewportId, ViewportId)>),
+    app: AppState,
+    app_focused: bool,
+    stacking: Vec<ViewportId>,
+    raised: Vec<Raised>,
+    sunk: Vec<(ViewportId, SentAt)>,
+    had_focus: Vec<(ViewportId, u64)>,
+    focus_opening: Vec<(ViewportId, f64, bool)>,
+    popup_stack: Vec<(ViewportId, u64)>,
+    raise: Raise,
+    lowered_anew: bool,
+    modal_focus: Option<f64>,
+    modal_restore: Option<(ViewportId, u64)>,
+    modal_opened: Option<u64>,
+}
+
 /// A window raised without the focus.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Raised {
     window: ViewportId,
     /// The level it was raised at: once it takes another, the raise no longer tells its place.
@@ -305,7 +335,7 @@ struct Raised {
 }
 
 /// When a window was raised or sent back.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct SentAt {
     /// In the root frame that runs, so after the focus that the frame's input reports.
     fresh: bool,
@@ -1704,11 +1734,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, physical_press: bo
         .chain(absorbed.then_some(egui::PointerButton::Primary))
         .collect();
     if !buttons.is_empty() {
-        let at = (pass::root_frame_nr(ctx), pass::pass_nr(ctx, ViewportId::ROOT));
-        shared(ctx, |shared| {
-            shared.presses.retain(|(_, _, (frame, _))| frame + 1 >= at.0);
-            shared.presses.extend(buttons.into_iter().map(|button| (viewport, button, at)));
-        });
+        note_presses(ctx, viewport, &buttons, |shared| &mut shared.presses);
         if viewport != ViewportId::ROOT {
             crate::runtime::inputs::bump_in(ctx, ViewportId::ROOT, crate::runtime::inputs::Input::Press);
             repaint::request_of(ctx, ViewportId::ROOT);
@@ -1722,6 +1748,28 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, physical_press: bo
         }
     }
     (released || located, caption.pointed)
+}
+
+/// Adds presses of `buttons` in `viewport` to `list`, which keeps the ones of this root frame and the last.
+fn note_presses(ctx: &Context, viewport: ViewportId, buttons: &[egui::PointerButton], list: impl FnOnce(&mut Shared) -> &mut Vec<Press>) {
+    let at = (pass::root_frame_nr(ctx), pass::pass_nr(ctx, ViewportId::ROOT));
+    shared(ctx, |shared| {
+        let presses = list(shared);
+        presses.retain(|(_, _, (frame, _))| frame + 1 >= at.0);
+        presses.extend(buttons.iter().map(|button| (viewport, *button, at)));
+    });
+}
+
+/// Records the presses of `buttons` that the input hook dropped in `viewport`, for the menus inside the modal of another
+/// window that blocks it. A native dialog that blocks every window closes no menu this way.
+pub(crate) fn note_blocked_presses(ctx: &Context, viewport: ViewportId, buttons: &[egui::PointerButton]) {
+    if buttons.is_empty() || crate::runtime::frame::external_modal_open(ctx) {
+        return;
+    }
+    let Some(modal) = overlay::modal_viewport(ctx, viewport) else { return };
+    note_presses(ctx, viewport, buttons, |shared| &mut shared.blocked_presses);
+    crate::runtime::inputs::bump_in(ctx, modal, crate::runtime::inputs::Input::Press);
+    repaint::request_of(ctx, modal);
 }
 
 /// The buttons whose releases the input hook added to the running viewport's events in this pass.
@@ -2028,11 +2076,16 @@ fn end_raises_under(ctx: &Context, viewport: ViewportId) {
     let takes = crate::runtime::frame::runs_outside_root(ctx) && PerViewport::<Record>::with_existing(ctx, viewport, own_focus) == Some(true);
     // One move or gain of the focus counts once: another window can be raised before the root's next pass.
     let (took, before) = shared(ctx, |shared| {
-        let held = shared.had_focus.iter_mut().find(|(held, _)| *held == viewport);
-        let before = held.map(|(_, held)| std::mem::replace(held, moves));
+        let held = shared.had_focus.iter().position(|(held, _)| *held == viewport);
+        let before = held.map(|at| std::mem::replace(&mut shared.had_focus[at].1, moves));
         let took = before.is_none() && takes;
         if took {
             shared.had_focus.push((viewport, moves));
+        }
+        // The window that took the focus last stands last, also one that had it before: [`follow_activity`] tells by the
+        // order whether another window has taken it since.
+        if let Some(at) = held.filter(|_| takes && before != Some(moves)) {
+            shared.had_focus[at..].rotate_left(1);
         }
         (took, before)
     });
@@ -2340,13 +2393,15 @@ pub(crate) fn popup_room(ctx: &Context) -> Option<PopupRoom> {
 /// Whether a primary press landed, in this root frame (or in the last one, unless the popup window `appeared` in
 /// this one), in a window of the app other than the running viewport (the popup's opener, whose own presses its layer
 /// stack judges), the windows in `family` (the popup window and the windows of the layers in its family) and the popup
-/// windows opened from any of them.
-pub(crate) fn pressed_elsewhere(ctx: &Context, family: &[ViewportId], appeared: bool) -> bool {
+/// windows opened from any of them. With `blocked`, a press that a modal blocked in such a window counts too.
+pub(crate) fn pressed_elsewhere(ctx: &Context, family: &[ViewportId], appeared: bool, blocked: bool) -> bool {
     let opener = pass::current_viewport(ctx);
     let frame = pass::root_frame_nr(ctx);
-    let presses = shared(ctx, |shared| shared.presses.clone());
+    let (presses, dropped) = shared(ctx, |shared| (shared.presses.clone(), shared.blocked_presses.clone()));
+    let dropped = dropped.into_iter().filter(|_| blocked);
     presses
         .into_iter()
+        .chain(dropped)
         .filter(|(_, button, (at, _))| *button == egui::PointerButton::Primary && (*at == frame || (!appeared && at + 1 == frame)))
         .any(|(viewport, _, _)| {
             if viewport == opener {
@@ -2361,10 +2416,19 @@ pub(crate) fn pressed_elsewhere(ctx: &Context, family: &[ViewportId], appeared: 
 /// Whether a press after the layer `id` of `window` opens lands outside that window and its popup windows.
 /// `any_button` includes secondary and middle presses.
 pub(crate) fn pressed_outside_window(ctx: &Context, id: Id, window: ViewportId, any_button: bool) -> bool {
+    pressed_outside(ctx, id, (window, any_button), |shared| &shared.presses)
+}
+
+/// [`pressed_outside_window`] for the presses that a modal blocked ([`note_blocked_presses`]).
+pub(crate) fn blocked_press_outside_window(ctx: &Context, id: Id, window: ViewportId, any_button: bool) -> bool {
+    pressed_outside(ctx, id, (window, any_button), |shared| &shared.blocked_presses)
+}
+
+fn pressed_outside(ctx: &Context, id: Id, (window, any_button): (ViewportId, bool), list: impl FnOnce(&Shared) -> &Vec<Press>) -> bool {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Press);
     let Some(opened) = overlay::appeared_at(ctx, id) else { return false };
     let frame = pass::root_frame_nr(ctx);
-    let presses = shared(ctx, |shared| shared.presses.clone());
+    let presses = shared(ctx, |shared| list(shared).clone());
     // A press carries the root's pass, the layer the pass of its own window: in the root the two order within a
     // frame, in another window only the root frames do. There a press counts from the frame after the layer
     // appeared, so the press that opened it (or any earlier one) never closes it.
@@ -2579,25 +2643,83 @@ pub(crate) fn end(ctx: &Context) {
 /// Counts the windows that a root pass left out as still open while egui discards that pass: the pass that runs in its
 /// place can show them again. A window left out of that one too has closed, and so has the window of a layer that closed
 /// ([`viewport::close_popup`]). A window opened in a discarded pass counts at once. Runs at the end of the root pass,
-/// before [`follow_activity`] reads the app's state from its windows.
+/// before [`follow_activity`] reads the app's state from its windows. A discard can still be asked for after it, so it
+/// notes what the windows left out of any other pass take with them ([`take_back_left_out`]).
 fn keep_left_out(ctx: &Context) {
     let discarded = ctx.will_discard();
     shared(ctx, |shared| {
+        let shown: Vec<ViewportId> = shared.kept.0.iter().copied().filter(|window| !shared.shown.contains(window)).collect();
+        let immediate = shared.kept.1.iter().copied().filter(|(window, _)| !shared.immediate.iter().any(|(id, _)| id == window));
+        let immediate: Vec<(ViewportId, ViewportId)> = immediate.collect();
         shared.left_out.clear();
+        shared.before_end = None;
         if discarded {
-            let (shown, immediate) = &shared.kept;
-            for window in shown.iter().filter(|window| !shared.shown.contains(window)) {
-                shared.left_out.push(*window);
-            }
-            shared.shown.extend(&shared.left_out);
-            for (window, opener) in immediate {
-                if !shared.immediate.iter().any(|(id, _)| id == window) {
-                    shared.immediate.push((*window, *opener));
-                    shared.left_out.push(*window);
-                }
-            }
+            shared.left_out.extend(shown.iter().copied().chain(immediate.iter().map(|(window, _)| *window)));
+            shared.shown.extend(shown);
+            shared.immediate.extend(immediate);
+        } else if !(shown.is_empty() && immediate.is_empty()) {
+            shared.before_end = Some(BeforeEnd {
+                left_out: (shown, immediate),
+                app: shared.app,
+                app_focused: shared.app_focused,
+                stacking: shared.stacking.clone(),
+                raised: shared.raised.clone(),
+                sunk: shared.sunk.clone(),
+                had_focus: shared.had_focus.clone(),
+                focus_opening: shared.focus_opening.clone(),
+                popup_stack: shared.popup_stack.clone(),
+                raise: shared.raise,
+                lowered_anew: shared.lowered_anew,
+                modal_focus: shared.modal_focus,
+                modal_restore: shared.modal_restore,
+                modal_opened: shared.modal_opened,
+            });
         }
         shared.kept = (shared.shown.clone(), shared.immediate.clone());
+    });
+}
+
+/// The output hook: counts the windows that the root pass left out as still open when egui discards the pass
+/// (`discarded`) and its end hook could not tell, since what asked for the discard ran after it. The end took them for
+/// closed, and egui dropped the commands it sent them: their focus, their raise and their place among the windows are
+/// as before it, for the pass that runs in its place. What the end sent the windows that did show stays sent.
+pub(crate) fn take_back_left_out(ctx: &Context, discarded: bool) {
+    shared(ctx, |shared| {
+        let Some(before) = shared.before_end.take().filter(|_| discarded) else { return };
+        let (shown, immediate) = before.left_out;
+        let left_out = |window: ViewportId| shown.contains(&window) || immediate.iter().any(|(id, _)| *id == window);
+        if before.app.modal.is_some_and(left_out) {
+            shared.raise = before.raise;
+            shared.lowered_anew |= before.lowered_anew;
+            shared.modal_focus = before.modal_focus;
+            shared.modal_restore = before.modal_restore;
+            shared.modal_opened = before.modal_opened;
+        }
+        shared.app = before.app;
+        // A focus the app gained in a window that did show has activated the system reader.
+        shared.app_focused |= before.app_focused;
+        let raised_since: Vec<Raised> = shared.raised.iter().copied().filter(|raised| !before.raised.contains(raised)).collect();
+        shared.raised = before.raised;
+        shared.raised.retain(|raised| raised_since.iter().all(|since| since.window != raised.window));
+        shared.raised.extend(raised_since);
+        shared.stacking = before.stacking;
+        shared.sunk = before.sunk;
+        shared.had_focus = before.had_focus;
+        shared.focus_opening.extend(before.focus_opening.into_iter().filter(|(popup, _, _)| left_out(*popup)));
+        // Each popup window left out goes back over the one it stood on.
+        let mut place = 0;
+        for held in before.popup_stack {
+            match shared.popup_stack.iter().position(|(popup, _)| *popup == held.0) {
+                Some(at) => place = at + 1,
+                None if left_out(held.0) => {
+                    shared.popup_stack.insert(place, held);
+                    place += 1;
+                }
+                None => {}
+            }
+        }
+        shared.kept.0.extend(shown);
+        shared.kept.1.extend(immediate);
     });
 }
 
@@ -3179,6 +3301,8 @@ fn follow_activity(ctx: &Context) -> bool {
         }
         // A restore asked for in this frame is for the new modal, not the one that was on top before.
         if modal_changed || opened != previous_opened {
+            // A popup that stayed open under the closed modal takes none of the presses it blocked.
+            shared.blocked_presses.clear();
             shared.modal_restore = shared.modal_restore.filter(|(owed, asked)| Some(*owed) == app.modal && *asked == frame);
         }
         let (step, raise) = match shared.raise {

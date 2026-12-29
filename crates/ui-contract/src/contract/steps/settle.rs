@@ -51,7 +51,7 @@ fn settle_in(v: &mut dyn ValueSteps<'_>, in_flow: bool, overlays: bool) -> Value
     if let Some(((rect, layer), asked)) = reveal
         && let Some(owner) = core.env.scroll_owner()
     {
-        push_reveal(&core.ctx, Reveal::rect(&core.ctx, owner, rect, Some(layer), asked));
+        push_reveal(&core.ctx, Reveal::rect(&core.ctx, owner, rect, Some(layer), asked).below(core.env.scroll_covered()));
         repaint::request(&core.ctx);
     }
     edit
