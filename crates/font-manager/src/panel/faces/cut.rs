@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 
+use craft_font_catalog::composition_characters;
 use craft_font_subset::closure::closure;
 use craft_font_subset::codepoints::of_text;
 use craft_ui::fonts::FaceBytes;
@@ -12,8 +13,8 @@ use crate::{Catalog, FaceInfo};
 /// The ellipsis a sample's layout ends with where the sample does not fit its room.
 const ELLIPSIS: u32 = 0x2026;
 
-/// The cut of a face for a sample: the sample's characters and the ellipsis, their decompositions and the characters
-/// every subset carries.
+/// The cut of a face for a sample: the sample's characters and the ellipsis, the letters that compose with their marks,
+/// the decompositions of all these and the characters every subset carries.
 #[derive(Clone)]
 pub(super) struct Cut {
     codepoints: BTreeSet<u32>,
@@ -25,7 +26,8 @@ impl Cut {
 
     /// The cut for `text`.
     pub(super) fn of(text: &str) -> Option<Cut> {
-        let chars: Vec<u32> = of_text(text).into_iter().chain([ELLIPSIS]).collect();
+        let composed = composition_characters(text).into_iter().map(u32::from);
+        let chars: Vec<u32> = of_text(text).into_iter().chain(composed).chain([ELLIPSIS]).collect();
         Some(Cut { codepoints: closure(&chars) })
     }
 

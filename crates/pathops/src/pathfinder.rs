@@ -10,16 +10,17 @@ use craft_geom::{FillRule, PathData};
 use kurbo::{BezPath, CubicBez, Line, ParamCurve, ParamCurveNearest, PathSeg, Point, Shape as _};
 use linesweeper::topology::{ContourIdx, Contours, HalfOutputSegVec};
 
+use crate::PathOpsError;
 use crate::boolean::{
     Arrangement, DEFAULT_PRECISION, Multi, Seg, Tidy, all_contours_to_path, contours_to_path, eps_for, fill_bezpath, normalize_bez, segs_to_subpath,
-    swept_again_to_path, to_seg, unite_all, unite_all_with,
+    swept_again_to_path, to_seg, try_unite_all_with, unite_all, unite_all_with,
 };
 
 mod faces;
 mod woven;
 
 use faces::{Faces, Known, Rest};
-pub use woven::{Raised, Weave, WovenSplit, pathfinder_woven, regions_woven};
+pub use woven::{Raised, Weave, WovenSplit, pathfinder_woven, regions_woven, try_pathfinder_woven, try_regions_woven};
 
 #[cfg(test)]
 thread_local! {
@@ -109,7 +110,7 @@ impl Region {
 
 /// The arrangement of `shapes`, its faces refit to `precision` and its slivers thinner than it dropped.
 fn arrangement(shapes: &[Shape], precision: f64) -> Option<Arrangement> {
-    arrangement_of(outlines(shapes), precision)
+    arrangement_of(outlines(shapes), precision).ok()
 }
 
 /// The closed outlines of `shapes`, each with its fill rule.
@@ -117,11 +118,11 @@ fn outlines(shapes: &[Shape]) -> Vec<(BezPath, FillRule)> {
     shapes.iter().map(|s| (fill_bezpath(&s.path), s.rule)).collect()
 }
 
-/// [`arrangement`] of closed outlines.
-fn arrangement_of(outlines: Vec<(BezPath, FillRule)>, precision: f64) -> Option<Arrangement> {
-    let mut arr = Arrangement::new(outlines).ok()?;
+/// [`arrangement`] of closed outlines, or why the sweep refuses them.
+fn arrangement_of(outlines: Vec<(BezPath, FillRule)>, precision: f64) -> Result<Arrangement, PathOpsError> {
+    let mut arr = Arrangement::new(outlines)?;
     arr.refit_to(precision);
-    Some(arr)
+    Ok(arr)
 }
 
 /// [`arrangement_of`], or [`TooManyPieces`](crate::TooManyPieces) when the sweep cuts the outlines
@@ -157,16 +158,15 @@ pub fn pathfinder(op: PathfinderOp, shapes: &[Shape]) -> Vec<Shape> {
 pub fn try_pathfinder_with(op: PathfinderOp, shapes: &[Shape], precision: f64) -> Result<Vec<Shape>, crate::TooManyPieces> {
     if op == PathfinderOp::Divide && crate::has_open_path(shapes) {
         let precision = if precision.is_finite() && precision > 0.0 { precision } else { DEFAULT_PRECISION };
-        let (faces, capped) = divide_with_open_paths(shapes, precision, false);
-        return if capped { Err(crate::TooManyPieces) } else { Ok(faces) };
+        let (faces, outcome) = divide_with_open_paths(shapes, precision, false);
+        return if outcome == Err(PathOpsError::TooComplex) { Err(crate::TooManyPieces) } else { Ok(faces) };
     }
     Ok(pathfinder_with(op, shapes, precision))
 }
 
-/// Divide with open paths as cutting edges, through the Shape Builder's bounded planar map (and,
-/// with `fallback`, its filled-area fallback), and whether that map was skipped for its size.
-fn divide_with_open_paths(shapes: &[Shape], precision: f64, fallback: bool) -> (Vec<Shape>, bool) {
-    let (arrangement, capped) = crate::planar::builder_capped(shapes, false, 0.0, precision, fallback);
+/// Divide with open cutting edges and report the outcome of the full map.
+fn divide_with_open_paths(shapes: &[Shape], precision: f64, fallback: bool) -> (Vec<Shape>, Result<(), PathOpsError>) {
+    let (arrangement, outcome) = crate::planar::builder_capped(shapes, false, 0.0, precision, fallback);
     let faces = arrangement
         .regions
         .into_iter()
@@ -175,7 +175,7 @@ fn divide_with_open_paths(shapes: &[Shape], precision: f64, fallback: bool) -> (
             Some(Shape::new(r.path, FillRule::NonZero, key))
         })
         .collect();
-    (faces, capped)
+    (faces, outcome)
 }
 
 /// [`pathfinder`] at Pathfinder Options › Precision: results are refit to within `precision`
@@ -183,14 +183,35 @@ fn divide_with_open_paths(shapes: &[Shape], precision: f64, fallback: bool) -> (
 /// closely. A value that isn't positive and finite is [`DEFAULT_PRECISION`].
 pub fn pathfinder_with(op: PathfinderOp, shapes: &[Shape], precision: f64) -> Vec<Shape> {
     let precision = if precision.is_finite() && precision > 0.0 { precision } else { DEFAULT_PRECISION };
-    let n = shapes.len();
-    if n == 0 {
-        return Vec::new();
+    let Some(front) = shapes.last() else { return Vec::new() };
+    if op == PathfinderOp::Unite {
+        let v: Vec<(&PathData, FillRule)> = shapes.iter().map(|s| (&s.path, s.rule)).collect();
+        return one(unite_all_with(&v, precision), front.key);
     }
-    let front_key = shapes[n - 1].key;
+    if op == PathfinderOp::Divide && crate::has_open_path(shapes) {
+        return divide_with_open_paths(shapes, precision, true).0;
+    }
+    pathfinder_checked(op, shapes, precision).unwrap_or_default()
+}
+
+/// `faces`, which Divide with open paths gives of `shapes`, or the error of its map. When the paths are
+/// only too many to map, the faces of the filled areas stand, unless there are none.
+fn found_faces(faces: Vec<Shape>, outcome: Result<(), PathOpsError>, shapes: &[Shape]) -> Result<Vec<Shape>, PathOpsError> {
+    match outcome {
+        // The coordinates of paths past the size limit are not checked before.
+        Err(PathOpsError::TooComplex) if !faces.is_empty() => eps_for(outlines(shapes).iter().map(|(path, _)| path)).map(|_| faces),
+        _ => outcome.map(|()| faces),
+    }
+}
+
+/// [`pathfinder_with`] at a positive and finite `precision`, or why the shapes cannot be combined. Unite
+/// fails when one of the shapes is refused.
+fn pathfinder_checked(op: PathfinderOp, shapes: &[Shape], precision: f64) -> Result<Vec<Shape>, PathOpsError> {
+    let n = shapes.len();
+    let Some(front_key) = shapes.last().map(|s| s.key) else { return Ok(Vec::new()) };
     let unite = || {
         let v: Vec<(&PathData, FillRule)> = shapes.iter().map(|s| (&s.path, s.rule)).collect();
-        one(unite_all_with(&v, precision), front_key)
+        try_unite_all_with(&v, precision).map(|path| one(path, front_key))
     };
     // Unite doesn't need the arrangement.
     if op == PathfinderOp::Unite {
@@ -199,12 +220,13 @@ pub fn pathfinder_with(op: PathfinderOp, shapes: &[Shape], precision: f64) -> Ve
     // Open paths are cutting edges for Divide; the filled-only operations keep their
     // implicit closure. Reuse Shape Builder's bounded planar map and its fallback.
     if op == PathfinderOp::Divide && crate::has_open_path(shapes) {
-        return divide_with_open_paths(shapes, precision, true).0;
+        let (faces, outcome) = divide_with_open_paths(shapes, precision, true);
+        return found_faces(faces, outcome, shapes);
     }
-    let Some(arr) = arrangement(shapes, precision) else { return Vec::new() };
+    let arr = arrangement_of(outlines(shapes), precision)?;
     let p = &arr.tidy;
-    match op {
-        PathfinderOp::Unite => unite(),
+    Ok(match op {
+        PathfinderOp::Unite => unite()?,
         // The tests read the covering inputs straight off the windings ([`Arrangement::covered`]);
         // each is the coverage-mask test in its comment.
         // m[0] && !m[1..].any()
@@ -264,7 +286,7 @@ pub fn pathfinder_with(op: PathfinderOp, shapes: &[Shape], precision: f64) -> Ve
         }
         PathfinderOp::Crop => {
             if n < 2 {
-                return Vec::new();
+                return Ok(Vec::new());
             }
             let mut subpaths = vec![Vec::new(); n - 1];
             each_classified_face(
@@ -291,7 +313,7 @@ pub fn pathfinder_with(op: PathfinderOp, shapes: &[Shape], precision: f64) -> Ve
                 Some(Shape::new(r.path, FillRule::NonZero, key))
             })
             .collect(),
-    }
+    })
 }
 
 /// The faces of `arr`, each distinct coverage mask's in turn (sorted), each face an outer contour
@@ -2119,6 +2141,44 @@ mod tests {
         };
         assert_eq!(ends(&picked, Some(&rest)), [60.0, 100.0], "the parts that share an edge with a kept face");
         assert_eq!(ends(rest.picked.as_ref().unwrap(), None), [50.0], "the part between the merged faces");
+    }
+
+    /// A face merged on its own ends just short of a sliver, nearer than two copies of one edge can
+    /// lie, but has no edge with it. Its merge leaves the sliver out, so the rest takes it.
+    #[test]
+    fn the_rest_takes_a_sliver_that_a_face_merged_on_its_own_only_comes_near() {
+        let squares = [rect(200.0, 0.0, 210.0, 10.0), rect(300.0, 0.0, 310.0, 10.0)];
+        let join =
+            |first: PathData, more: &[PathData]| PathData::new([first].into_iter().chain(more.iter().cloned()).flat_map(|p| p.subpaths).collect());
+        let shapes = [
+            join(rect(0.0, -10.0, 100.0, 0.009), &squares),
+            join(rect(0.0, 0.0, 100.0, 0.009), &squares),
+            join(rect(0.0, 0.009_012, 100.0, 10.0), &squares[1..]),
+        ]
+        .map(|p| Shape::new(p, FillRule::NonZero, 1));
+        for with_open in [false, true] {
+            let mut shapes = shapes.to_vec();
+            if with_open {
+                shapes.push(Shape::new(line(400.0, false), FillRule::NonZero, 1));
+            }
+            let faces = if with_open { crate::shape_builder(&shapes, true).regions } else { regions(&shapes) };
+            let at = |x: f64, y: f64| faces.iter().find(|r| r.contains(Point::new(x, y))).expect("a face");
+            let (kept, merged) = ([at(50.0, -5.0), at(205.0, 5.0)], [at(50.0, 5.0), at(305.0, 5.0)]);
+            let merger = FaceMerger::new(&shapes);
+            if !with_open {
+                let slivers = |faces: &[&Region], rest: Option<(usize, &[&Region])>| {
+                    let known = merger.known.borrow_mut().find_all(faces);
+                    merger.exact(faces, &known, rest).expect("faces of the arrangement").1
+                };
+                assert_eq!(slivers(&merged, None), 0.0, "the merge of the faces on their own");
+                assert!((slivers(&kept, Some((0, &merged))) - 0.9).abs() < 1e-3, "the rest");
+            }
+            let area = |path: &PathData| crate::area(path, FillRule::NonZero);
+            let before: f64 = kept.iter().chain(&merged).map(|r| area(&r.path)).sum();
+            let after = area(&merger.merge(&merged)) + area(&merger.merge_rest(0, &kept, &merged));
+            // The planar sweep can join the edges across the 0.000012-point gap.
+            assert!((after - before - 0.9).abs() < 2e-3, "open path {with_open}: added area {}", after - before);
+        }
     }
 
     /// The merger forgets the regions of earlier merges once it holds more than the limit.

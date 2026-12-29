@@ -204,9 +204,13 @@ impl Faces {
     ///
     /// [`is_sliver`]: crate::boolean::is_sliver
     pub(super) fn slivers(&self, arr: &Arrangement, picked: &Picked, rest: Option<&Rest>) -> (Vec<usize>, f64) {
-        let is_picked = |c: usize| picked.covers.get(c) == Some(&true);
-        let mut next_to: Vec<(usize, usize)> =
-            self.thin.iter().filter_map(|t| t.beside.iter().find(|(_, other)| is_picked(*other)).map(|(at, _)| (*at, t.cover))).collect();
+        // The coverages with slivers that have an edge with one of the coverages of `by` across it,
+        // each with the place of that edge.
+        let thin_beside = |by: &Picked| -> Vec<(usize, usize)> {
+            let is_picked = |c: usize| by.covers.get(c) == Some(&true);
+            self.thin.iter().filter_map(|t| t.beside.iter().find(|(_, other)| is_picked(*other)).map(|(at, _)| (*at, t.cover))).collect()
+        };
+        let mut next_to = thin_beside(picked);
         if next_to.is_empty() {
             return (Vec::new(), 0.0);
         }
@@ -258,8 +262,10 @@ impl Faces {
         if let Some((merged, theirs)) = rest.and_then(|r| Some((&r.merged, r.picked.as_ref()?))) {
             let by = cover(merged, arr.rules.len());
             let cover_of = |i: usize| self.of_cover.partition_point(|range| range.end <= i);
+            let edged: HashSet<usize> = thin_beside(theirs).into_iter().map(|(_, c)| c).collect();
             let taken = touch(&found, &theirs.faces);
-            let left = found.iter().zip(taken).map(|(&i, taken)| !(taken && within(cover_of(i), &by))).collect();
+            let goes = |c: usize| edged.contains(&c) && within(c, &by);
+            let left = found.iter().zip(taken).map(|(&i, taken)| !(taken && goes(cover_of(i)))).collect();
             keep(&mut found, left);
         }
         let area = found.iter().filter_map(|&i| self.faces.get(i)).map(|f| f.path.area().abs()).sum();
