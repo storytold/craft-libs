@@ -32,3 +32,15 @@ fn a_saved_doc_file_keeps_how_paragraph_spaces_join() {
         assert_eq!(read(&write(&d).expect("saves")).expect("opens").settings.sum_paragraph_spacing, sum);
     }
 }
+
+/// A reader takes the document properties for those of the version the FIB names ([MS-DOC] §2.7.1):
+/// only from Word 2000's (0x00D9) on do they have the option.
+#[test]
+fn a_saved_doc_file_says_it_has_the_option() {
+    let file = write(&Document::from_text("A")).expect("saves");
+    let cfb = craft_cfb::CompoundFile::open(&file).expect("a compound file");
+    let word = cfb.read_path("WordDocument").expect("the text stream");
+    let u16_at = |at: usize| usize::from(u16::from_le_bytes([word[at], word[at + 1]]));
+    let csw_new = 0x9A + u16_at(0x98) * 8;
+    assert_eq!((u16_at(0x98), u16_at(csw_new), u16_at(csw_new + 2)), (0x6C, 2, 0xD9));
+}
