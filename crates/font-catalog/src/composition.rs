@@ -4,11 +4,13 @@
 
 use std::collections::BTreeMap;
 
-use icu_normalizer::properties::{CanonicalCombiningClassMap, CanonicalComposition, CanonicalDecomposition, Decomposed};
+use icu_normalizer::properties::{CanonicalDecomposition, Decomposed};
 use icu_properties::CodePointMapData;
 use icu_properties::props::{GeneralCategory, GeneralCategoryGroup};
 
-/// The most marks after one letter that the shaper puts in canonical order.
+use crate::shaper_rules::{ShaperRules, mark_class, move_meteg};
+
+/// The most marks after one letter that the shaper puts in its order.
 const MAX_ORDERED_MARKS: usize = 32;
 
 /// Is `c`, with `next` after it, a jamo vowel or trailing consonant that composes with the jamo or
@@ -22,15 +24,11 @@ fn is_mark(c: char) -> bool {
     GeneralCategoryGroup::Mark.contains(CodePointMapData::<GeneralCategory>::new().get(c))
 }
 
-fn combining_class(c: char) -> u8 {
-    CanonicalCombiningClassMap::new().get_u8(c)
-}
-
 /// Appends the parts of `c`'s canonical decomposition that the font can draw, splitting the first
 /// part further where the font has those parts too. Returns false and appends nothing when the font
-/// cannot draw `c` in parts, and for the Indic letters that the shaper does not split.
-fn decompose_in_font(c: char, has: &impl Fn(char) -> bool, parts: &mut Vec<char>) -> bool {
-    if matches!(c, '\u{0931}' | '\u{09DC}' | '\u{09DD}' | '\u{0B94}') {
+/// cannot draw `c` in parts, and for the Indic letters that the font's `rules` keep whole.
+fn decompose_in_font(c: char, rules: ShaperRules, has: &impl Fn(char) -> bool, parts: &mut Vec<char>) -> bool {
+    if !rules.splits_indic && matches!(c, '\u{0931}' | '\u{09DC}' | '\u{09DD}' | '\u{0B94}') {
         return false;
     }
     let (first, last) = match CanonicalDecomposition::new().decompose(c) {
@@ -41,7 +39,7 @@ fn decompose_in_font(c: char, has: &impl Fn(char) -> bool, parts: &mut Vec<char>
     if last.is_some_and(|last| !has(last)) {
         return false;
     }
-    if !decompose_in_font(first, has, parts) {
+    if !decompose_in_font(first, rules, has, parts) {
         if !has(first) {
             return false;
         }
@@ -51,10 +49,10 @@ fn decompose_in_font(c: char, has: &impl Fn(char) -> bool, parts: &mut Vec<char>
     true
 }
 
-/// The characters of `cluster`, each taken apart where a font with the characters `has` can draw the
-/// parts, with the marks in canonical order. A run of more than `MAX_ORDERED_MARKS` marks stays in
-/// typed order, and a single character stays whole.
-fn ordered_parts(cluster: &str, has: &impl Fn(char) -> bool) -> Vec<char> {
+/// The characters of `cluster`, each taken apart where a font with the characters `has` and `rules`
+/// can draw the parts, with the marks in the shaper's order. A run of more than `MAX_ORDERED_MARKS`
+/// marks stays in typed order, and a single character stays whole.
+fn ordered_parts(cluster: &str, rules: ShaperRules, has: &impl Fn(char) -> bool) -> Vec<char> {
     let characters: Vec<char> = cluster.chars().collect();
     if characters.len() < 2 {
         return characters;
@@ -64,14 +62,15 @@ fn ordered_parts(cluster: &str, has: &impl Fn(char) -> bool) -> Vec<char> {
     for letter in characters.chunk_by(|_, &next| is_mark(next)) {
         let has_selector = letter.iter().any(|c| matches!(c, '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}'));
         for &c in letter {
-            if has_selector || !decompose_in_font(c, has, &mut parts) {
+            if has_selector || !decompose_in_font(c, rules, has, &mut parts) {
                 parts.push(c);
             }
         }
     }
-    for marks in parts.split_mut(|&c| combining_class(c) == 0) {
+    for marks in parts.split_mut(|&c| mark_class(c) == 0) {
         if marks.len() <= MAX_ORDERED_MARKS {
-            marks.sort_by_key(|&c| combining_class(c));
+            marks.sort_by_key(|&c| mark_class(c));
+            move_meteg(marks);
         }
     }
     parts
@@ -85,8 +84,8 @@ pub(crate) fn compositions(cluster: &str) -> Vec<char> {
     // The letters the next mark could compose with. Each has the class of the last mark left out
     // after it, the lowest one where there are several ways to the letter.
     let mut letters: BTreeMap<char, Option<u8>> = BTreeMap::new();
-    for c in ordered_parts(cluster, &|_| true) {
-        let class = combining_class(c);
+    for c in ordered_parts(cluster, ShaperRules::ANY_FONT, &|_| true) {
+        let class = mark_class(c);
         let mut next: BTreeMap<char, Option<u8>> = BTreeMap::new();
         let mut keep = |letter: char, left_out: Option<u8>| {
             next.entry(letter).and_modify(|lowest| *lowest = left_out.min(*lowest)).or_insert(left_out);
@@ -96,7 +95,7 @@ pub(crate) fn compositions(cluster: &str) -> Vec<char> {
             if left_out < Some(class)
                 && is_mark(c)
                 && !is_mark(letter)
-                && let Some(whole) = CanonicalComposition::new().compose(letter, c)
+                && let Some(whole) = ShaperRules::ANY_FONT.compose(letter, c)
             {
                 keep(whole, left_out);
                 if !found.contains(&whole) {
@@ -116,23 +115,23 @@ pub(crate) fn compositions(cluster: &str) -> Vec<char> {
     found
 }
 
-/// Return the characters a font with the characters `has` uses to draw the grapheme cluster `cluster`.
+/// Return the characters a font with the characters `has` and `rules` uses to draw the grapheme cluster `cluster`.
 /// Compose letters with their marks one mark at a time when the font has the composed letter.
-/// Process marks in canonical order. A run of more than `MAX_ORDERED_MARKS` marks stays in typed order.
+/// Process marks in the shaper's order. A run of more than `MAX_ORDERED_MARKS` marks stays in typed order.
 /// The result may contain characters the font lacks. A caller can check for missing characters to
 /// tell whether the font can draw the cluster. Return a single character unchanged.
-pub(crate) fn composed(cluster: &str, has: impl Fn(char) -> bool) -> Vec<char> {
+pub(crate) fn composed(cluster: &str, rules: ShaperRules, has: impl Fn(char) -> bool) -> Vec<char> {
     let mut drawn: Vec<char> = vec![];
     // The place in `drawn` of the character the next marks compose with.
     let mut base = 0;
-    let mut parts = ordered_parts(cluster, &has).into_iter().peekable();
+    let mut parts = ordered_parts(cluster, rules, &has).into_iter().peekable();
     while let Some(c) = parts.next() {
-        let class = combining_class(c);
+        let class = mark_class(c);
         // A mark that stays between the two, of the same class or a higher one, keeps them apart.
-        let adjacent = drawn.len() == base + 1 || drawn.last().is_some_and(|&last| combining_class(last) < class);
+        let adjacent = drawn.len() == base + 1 || drawn.last().is_some_and(|&last| mark_class(last) < class);
         if adjacent
             && let Some(letter) = drawn.get_mut(base)
-            && let Some(whole) = CanonicalComposition::new().compose(*letter, c)
+            && let Some(whole) = rules.compose(*letter, c)
             // Jamo compose into the whole syllable, also when the font lacks it.
             && (is_joining_jamo(c, parts.peek().copied()) || (is_mark(c) && !is_mark(*letter) && has(whole)))
         {
@@ -150,10 +149,11 @@ pub(crate) fn composed(cluster: &str, has: impl Fn(char) -> bool) -> Vec<char> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fallback::cluster_characters;
     use harfrust::{FontRef, ShapeOptions, ShaperData, UnicodeBuffer};
 
-    /// A font whose glyphs 1, 2 and so on are the characters `characters`.
-    fn font(characters: &str) -> Vec<u8> {
+    /// A font whose glyphs 1, 2 and so on are the characters `characters`, with the tables `tables`.
+    fn font_with(characters: &str, tables: Vec<(&[u8; 4], Vec<u8>)>) -> Vec<u8> {
         let mut characters: Vec<u32> = characters.chars().map(u32::from).collect();
         characters.sort_unstable();
         let count = characters.len() as u32;
@@ -170,8 +170,9 @@ mod tests {
         let mut hmtx = vec![0, 100, 0, 0];
         hmtx.resize(4 + 2 * count as usize, 0);
         let mut builder = write_fonts::FontBuilder::new();
-        for (tag, bytes) in [(b"cmap", cmap), (b"head", head), (b"hhea", hhea), (b"hmtx", hmtx), (b"maxp", vec![0, 0, 0x50, 0, glyphs[0], glyphs[1]])]
-        {
+        let maxp = vec![0, 0, 0x50, 0, glyphs[0], glyphs[1]];
+        let required: [(&[u8; 4], Vec<u8>); 5] = [(b"cmap", cmap), (b"head", head), (b"hhea", hhea), (b"hmtx", hmtx), (b"maxp", maxp)];
+        for (tag, bytes) in required.into_iter().chain(tables) {
             builder.add_raw(write_fonts::types::Tag::new(tag), bytes);
         }
         builder.build()
@@ -179,8 +180,12 @@ mod tests {
 
     /// Does the shaper draw `cluster` in a font with the characters `characters` without a missing glyph?
     fn shapes(characters: &str, cluster: &str) -> bool {
-        let bytes = font(characters);
-        let font = FontRef::from_index(&bytes, 0).unwrap();
+        draws(&font_with(characters, vec![]), cluster)
+    }
+
+    /// Does the shaper draw `cluster` in the font `bytes` without a missing glyph?
+    fn draws(bytes: &[u8], cluster: &str) -> bool {
+        let font = FontRef::from_index(bytes, 0).unwrap();
         let data = ShaperData::new(&font);
         let mut buffer = UnicodeBuffer::new();
         buffer.push_str(cluster);
@@ -223,8 +228,120 @@ mod tests {
         ] {
             let has = |c| characters.contains(c);
             assert_eq!(shapes(characters, cluster), drawable, "the shaper, {cluster:?} in a font with {characters:?}");
-            assert_eq!(composed(cluster, has).into_iter().all(has), drawable, "{cluster:?} in a font with {characters:?}");
+            assert_eq!(composed(cluster, ShaperRules::default(), has).into_iter().all(has), drawable, "{cluster:?} in a font with {characters:?}");
         }
+    }
+
+    /// The shaper hides a character that shows nothing in a font with a space, but not U+180F and U+1BCA0.
+    #[test]
+    fn a_font_draws_the_clusters_with_hidden_characters_that_the_shaper_draws_in_it() {
+        for (cluster, drawable) in [
+            ("a\u{AD}", true),
+            ("a\u{34F}", true),
+            ("a\u{61C}", true),
+            ("a\u{17B4}", true),
+            ("a\u{180B}", true),
+            ("a\u{180E}", true),
+            ("a\u{180F}", false),
+            ("a\u{200B}", true),
+            ("a\u{200E}", true),
+            ("a\u{202A}", true),
+            ("a\u{2060}", true),
+            ("a\u{FE0F}", true),
+            ("a\u{FEFF}", true),
+            ("a\u{FFF0}", true),
+            ("a\u{1BCA0}", false),
+            ("a\u{1D173}", true),
+            ("a\u{E0001}", true),
+            ("a\u{E0100}", true),
+            ("a\u{3164}", false),
+            ("\u{200B}", true),
+        ] {
+            assert_eq!(shapes("a ", cluster), drawable, "the shaper, {cluster:?}");
+            assert_eq!(cluster_characters(cluster, ShaperRules::default(), |c| "a ".contains(c)).is_some(), drawable, "{cluster:?}");
+        }
+    }
+
+    /// A GSUB or GPOS table whose only script is `script`, with the feature `feature` or none, and no
+    /// lookups.
+    fn layout_table(script: &[u8; 4], feature: Option<&[u8; 4]>) -> Vec<u8> {
+        let count = u8::from(feature.is_some());
+        let features = 28 + 2 * count;
+        let mut table = vec![0, 1, 0, 0, 0, 10, 0, features, 0, features + 2 + 10 * count];
+        // The script list with one record, and the script with its default language.
+        table.extend([0, 1]);
+        table.extend(script);
+        table.extend([0, 8, 0, 4, 0, 0]);
+        table.extend([0, 0, 0xFF, 0xFF, 0, count]);
+        table.extend(feature.iter().flat_map(|_| [0, 0]));
+        // The feature list, and the feature without lookups.
+        table.extend([0, count]);
+        table.extend(feature.iter().flat_map(|tag| [tag[0], tag[1], tag[2], tag[3], 0, 8, 0, 0, 0, 0]));
+        table.extend([0, 0]);
+        table
+    }
+
+    /// The scripts and features in a font's tables decide how the shaper composes some letters.
+    #[test]
+    fn a_font_composes_letters_as_its_tables_select() {
+        type Tables = Vec<(&'static [u8; 4], Vec<u8>)>;
+        let gsub = |script| -> Tables { vec![(b"GSUB", layout_table(script, None))] };
+        let gpos = |feature| -> Tables { vec![(b"GPOS", layout_table(b"hebr", feature))] };
+        let morx = || -> Tables { vec![(b"morx", vec![0, 2, 0, 0, 0, 0, 0, 0])] };
+        let (rra, rra_parts) = ("\u{931}\u{93F}", "\u{930}\u{93C}\u{93F}");
+        let (yya, yya_parts) = ("\u{9DF}\u{9BF}", "\u{9AF}\u{9BC}\u{9BF}");
+        let (bengali_rra, bengali_rra_parts) = ("\u{9DC}\u{9BF}", "\u{9A1}\u{9BC}\u{9BF}");
+        let (tamil_au, tamil_au_parts) = ("\u{B94}\u{B82}", "\u{B92}\u{BD7}\u{B82}");
+        // The shin dot composes before the dagesh.
+        let (shin, shin_parts) = ("\u{FB2A}\u{FB2C}", "\u{5E9}\u{5BC}\u{5C1}");
+        let cases: [(Tables, &str, &str, bool); 23] = [
+            (vec![], rra_parts, rra, false),
+            (gsub(b"dev2"), rra_parts, rra, false),
+            (gsub(b"DFLT"), rra_parts, rra, true),
+            (gsub(b"latn"), rra_parts, rra, true),
+            (gsub(b"dev3"), rra_parts, rra, true),
+            (morx(), rra_parts, rra, true),
+            (vec![(b"morx", vec![0])], rra_parts, rra, false),
+            (vec![], yya, yya_parts, true),
+            (gsub(b"beng"), yya, yya_parts, true),
+            (gsub(b"DFLT"), yya, yya_parts, false),
+            (morx(), yya, yya_parts, false),
+            (vec![], bengali_rra_parts, bengali_rra, false),
+            (gsub(b"DFLT"), bengali_rra_parts, bengali_rra, true),
+            (vec![], tamil_au_parts, tamil_au, false),
+            (gsub(b"DFLT"), tamil_au_parts, tamil_au, true),
+            (vec![], shin, shin_parts, true),
+            (vec![], "\u{FB49}\u{FB2C}", shin_parts, false),
+            // Yod with hiriq has a form, but not with a meteg between them.
+            (vec![], "\u{5B7}\u{FB1D}", "\u{5D9}\u{5B7}\u{5B4}", true),
+            (vec![], "\u{5B7}\u{5BD}\u{FB1D}", "\u{5D9}\u{5B7}\u{5B4}\u{5BD}", false),
+            (gpos(None), shin, shin_parts, true),
+            (vec![(b"GPOS", vec![0, 1, 0, 0, 0, 20, 0, 20, 0, 20])], shin, shin_parts, true),
+            (gpos(Some(b"mark")), shin, shin_parts, false),
+            (vec![(b"GSUB", layout_table(b"hebr", Some(b"mark")))], shin, shin_parts, false),
+        ];
+        for (tables, characters, cluster, drawable) in cases {
+            let names: Vec<_> = tables.iter().map(|(tag, _)| String::from_utf8_lossy(*tag).into_owned()).collect();
+            let bytes = font_with(characters, tables);
+            let rules = ShaperRules::in_face(&bytes, 0, cluster);
+            assert_eq!(draws(&bytes, cluster), drawable, "the shaper, {cluster:?} in {characters:?} with {names:?}");
+            let drawn = cluster_characters(cluster, rules, |c| characters.contains(c));
+            assert_eq!(drawn.is_some(), drawable, "{cluster:?} in {characters:?} with {names:?}");
+        }
+        assert_eq!(ShaperRules::in_face(b"not a font", 0, rra), ShaperRules::default());
+        let bytes = font_with(rra_parts, gsub(b"DFLT"));
+        assert_eq!(ShaperRules::in_face(&bytes, 1, rra), ShaperRules::default());
+    }
+
+    /// A Telugu length mark stays in place, a shadda goes before a vowel sign, a Thai sara u goes
+    /// before a phinthu, and a Tibetan vowel sign u goes before a vowel sign i.
+    #[test]
+    fn marks_are_ordered_by_the_classes_of_the_shaper() {
+        let ordered = |cluster: &str| ordered_parts(cluster, ShaperRules::default(), &|_| false).into_iter().collect::<String>();
+        assert_eq!(ordered("\u{C46}\u{C56}\u{C4D}"), "\u{C46}\u{C56}\u{C4D}");
+        assert_eq!(ordered("\u{628}\u{64E}\u{651}"), "\u{628}\u{651}\u{64E}");
+        assert_eq!(ordered("\u{E01}\u{E3A}\u{E38}"), "\u{E01}\u{E38}\u{E3A}");
+        assert_eq!(ordered("\u{F40}\u{F72}\u{F74}"), "\u{F40}\u{F74}\u{F72}");
     }
 
     #[test]
@@ -242,7 +359,8 @@ mod tests {
 
     #[test]
     fn joiners_and_variation_selectors_stay_in_the_cluster() {
-        let drawn = |characters: &str, cluster: &str| composed(cluster, |c| characters.contains(c)).into_iter().collect::<String>();
+        let drawn =
+            |characters: &str, cluster: &str| composed(cluster, ShaperRules::default(), |c| characters.contains(c)).into_iter().collect::<String>();
         assert_eq!(drawn("eé", "e\u{200D}\u{301}"), "e\u{200D}\u{301}", "a joiner keeps the letter and the mark apart");
         assert_eq!(drawn("eé", "e\u{301}\u{200D}"), "é\u{200D}");
         assert_eq!(drawn("eêẹệ\u{302}", "ê\u{323}\u{FE0F}"), "ê\u{323}\u{FE0F}", "a letter before a selector is not taken apart");
