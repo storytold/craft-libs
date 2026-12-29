@@ -1,12 +1,12 @@
 //! The tile grid's own keys and gestures: Bridge's rating and zoom keys, and the slow click that renames.
 
 use craft_behavior::{EditEvent, Selection, keyed};
-use craft_ui::contract::{Bind, CollectionEvent, ShowCollection as _};
+use craft_ui::contract::{Bind, CollectionEvent, Props as _, ShowCollection as _};
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, pointer, trial};
 use craft_ui::tile_grid::{CaptionPlace, GridEvent, GridZoom, RatingKeys, Tile, TileGrid, TileGroup, TileZoom};
 use egui::{Key, Modifiers, Vec2};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 const NAMES: [&str; 4] = ["Tile 1", "Tile 2", "Tile 3", "Tile 4"];
@@ -436,5 +436,36 @@ fn assistive_technology_rates_a_tile() {
             .filter_map(|event| if let GridEvent::Rate { keys, rating, .. } = event { Some((keys.clone(), *rating)) } else { None })
             .collect();
         assert_eq!(rated, expected.map(|rating| (vec![0], rating)).into_iter().collect::<Vec<_>>(), "{expected:?}");
+    }
+}
+
+#[trial]
+fn assistive_technology_cannot_rate_a_tile_whose_rating_became_uneditable() {
+    let editable = (true, true, false);
+    let state = Rc::new(Cell::new(editable));
+    let shown = Rc::clone(&state);
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let held = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key);
+        let (has_rating, enabled, read_only) = shown.get();
+        let out = TileGrid::new("Library").show_items(ui, &source, &mut |_, _| {
+            let tile = Tile::new(NAMES[0]).enabled(enabled).read_only(read_only);
+            if has_rating { tile.rating(2) } else { tile }
+        });
+        held.borrow_mut().extend(out.events);
+    });
+    fixture.room(Vec2::new(600.0, 400.0));
+    for (reason, uneditable) in [("rating removed", (false, true, false)), ("disabled", (true, false, false)), ("read-only", (true, true, true))] {
+        for request in [AccessActionKind::Increment, AccessActionKind::Decrement, AccessActionKind::SetValue(4.0)] {
+            state.set(editable);
+            fixture.settle();
+            let stars = fixture.by_label("Rating of Tile 1").expect("the editable tile shows its stars");
+            seen.borrow_mut().clear();
+            state.set(uneditable);
+            fixture.access(request, &stars);
+            assert!(!seen.borrow().iter().any(|event| matches!(event, GridEvent::Rate { .. })), "{reason}: {request:?}");
+        }
     }
 }

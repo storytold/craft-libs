@@ -1,5 +1,6 @@
 //! Assistive technology sets a rating to a number.
 
+use craft_behavior::Mixed;
 use craft_ui::choice::Rating;
 use craft_ui::contract::{Bind, Props as _, Role, Show as _};
 use craft_ui::testing::focus::AccessActionKind;
@@ -28,4 +29,19 @@ fn a_set_value_request_sets_the_rating() {
     let before = edits.get();
     fixture.access(AccessActionKind::SetValue(0.0), &row).settle();
     assert_eq!(edits.get(), before, "the rating it has is no edit");
+}
+
+#[trial]
+fn a_set_value_request_clears_a_mixed_rating() {
+    let rating = Rc::new(Cell::new(Mixed::Mixed));
+    let bound = Rc::clone(&rating);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut value = bound.get();
+        let _ = Rating::new(Bind::bound_mixed(&mut value), 5).label("Rating").show(ui);
+        bound.set(value);
+    });
+    fixture.settle();
+    let row = *fixture.by_role(Role::RADIO_GROUP).first().expect("the rating's node");
+    fixture.access(AccessActionKind::SetValue(0.0), &row).settle();
+    assert_eq!(rating.get(), Mixed::Same(0));
 }

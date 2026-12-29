@@ -157,7 +157,7 @@ impl Component for Rating<'_> {
         }
         if let Some(value) = cx.intents().take_set_value() {
             let next = value.round().clamp(0.0, f64::from(self.max)) as u8;
-            if next != current {
+            if cx.value() != Some(&next) {
                 cx.set(next);
             }
         }

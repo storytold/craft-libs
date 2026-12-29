@@ -40,7 +40,8 @@ const DIM_VEIL: f32 = 0.45;
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum TilePartEvent {
-    /// A click on the stars: the rating to set, 0 clears (a click on the star of the current rating).
+    /// A click on the stars or an assistive technology `Increment`, `Decrement`, or `SetValue` request on them.
+    /// Reports the rating to set. A rating of 0 clears it, as does clicking the star of the current rating.
     Rate(u8),
     /// A click on the check box, with the modifier keys held.
     #[non_exhaustive]
@@ -1467,11 +1468,11 @@ impl Component for Tile<'_> {
                 self.event = Some(TilePartEvent::Action(at));
             }
         }
-        let current = self.rating.unwrap_or(0);
+        let rating = self.rating.filter(|_| cx.resolved.enabled && !cx.resolved.read_only);
         while let Some(request) = cx.intents().take_access() {
-            if request.target != Some(RATING.into()) {
+            let Some(current) = rating.filter(|_| request.target == Some(RATING.into())) else {
                 continue;
-            }
+            };
             let rated = match request.action {
                 AccessAction::Increment => current.saturating_add(1),
                 AccessAction::Decrement => current.saturating_sub(1),
@@ -1479,7 +1480,9 @@ impl Component for Tile<'_> {
             };
             self.event = Some(TilePartEvent::Rate(rated.min(STARS)));
         }
-        if let Some(value) = cx.intents().take_set_value_at(RATING) {
+        if let Some(value) = cx.intents().take_set_value_at(RATING)
+            && rating.is_some()
+        {
             self.event = Some(TilePartEvent::Rate(value.round().clamp(0.0, f64::from(STARS)) as u8));
         }
     }
