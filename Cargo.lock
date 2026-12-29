@@ -3251,6 +3251,7 @@ dependencies = [
  "craft-win32",
  "craft-zip",
  "flate2",
+ "http",
  "log",
  "pkcs8",
  "rustix 1.1.6",

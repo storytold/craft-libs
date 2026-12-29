@@ -812,10 +812,7 @@ fn import_element<'a, 'input, K: Kind>(
     }
     if tag == "use" {
         if !state.display_none {
-            let href = node
-                .attribute("href")
-                .or_else(|| node.attribute(("http://www.w3.org/1999/xlink", "href")))
-                .ok_or_else(|| svg_error(context.path_name, "<use> has no href reference"))?;
+            let href = crate::href::href(node).ok_or_else(|| svg_error(context.path_name, "<use> has no href reference"))?;
             let id = href
                 .strip_prefix('#')
                 .filter(|id| !id.is_empty())
@@ -2537,6 +2534,25 @@ mod tests {
         assert!(near(second.x0, 32.0) && near(second.y0, 9.0), "{second:?}");
         let badge = bounds(&got, 2);
         assert!(near(badge.x0, 50.0) && near(badge.y0, 20.0) && near(badge.width(), 40.0) && near(badge.height(), 20.0), "{badge:?}");
+    }
+
+    #[test]
+    fn a_use_with_two_references_copies_the_shape_its_plain_href_names() {
+        for both in [r##"href="#wide" x:href="#narrow""##, r##"x:href="#narrow" href="#wide""##] {
+            let got = read(&format!(
+                r##"<svg viewBox="0 0 20 20" xmlns:x="http://www.w3.org/1999/xlink"><defs><rect id="wide" width="9" height="2"/><rect id="narrow" width="3" height="2"/></defs><use {both}/></svg>"##
+            ));
+            assert_eq!(got.shapes.len(), 1, "{both}");
+            assert!(near(bounds(&got, 0).width(), 9.0), "{both}");
+        }
+        for (links, message) in
+            [(r##"x:href="#wide" href="""##, "<use> supports only local fragment references"), (r##"f:href="#wide""##, "<use> has no href reference")]
+        {
+            let svg = format!(
+                r##"<svg viewBox="0 0 20 20" xmlns:x="http://www.w3.org/1999/xlink" xmlns:f="urn:foreign"><defs><rect id="wide" width="9" height="2"/></defs><use {links}/></svg>"##
+            );
+            fails(&svg, message);
+        }
     }
 
     #[test]
