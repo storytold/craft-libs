@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-image-codecs: the rows of a PNG can be read from a saved place
+
+- New: `PngDecodeRows::seek_rows` gives a `PngSeekRows`, which reads rows one at a time from the last saved place at or
+  above a row. It saves places in a `PngRestarts` as it reads, spread evenly over the image and within the bytes the
+  caller sets, so a later read of rows far down a large image does not decompress the file from the top. The rows have
+  the samples that `PngDecodeRows::step_stream` gives. Interlaced and animated files are refused.
+- A palette PNG whose palette is cut inside a color or has more than 256 colors is an error. It made the decoder panic.
+
 ### craft-ui-contract, craft-ui-canvas, craft-timeline, craft-draw, craft-pages, craft-imaging, craft-audio: `SetValue` reaches every control that offers it
 
 - An AccessKit `SetValue` request now edits these controls, which offered it and ignored it. The value is kept inside
