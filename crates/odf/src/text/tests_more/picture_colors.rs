@@ -11,13 +11,29 @@ const NS_D: &str = r#"xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:
 
 /// The effects of a picture whose graphic style has `properties`, and its document.
 fn open(properties: &str) -> (PicFx, Document) {
+    open_with(properties, "", "")
+}
+
+/// [`open`] with `default`, properties of the default graphic style, and `inner` in the frame
+/// before the picture.
+fn open_with(properties: &str, default: &str, inner: &str) -> (PicFx, Document) {
+    let styles = format!(
+        r#"<office:document-styles {NS_T} {NS_D}><office:styles><style:default-style style:family="graphic"><style:graphic-properties {default}/></style:default-style></office:styles></office:document-styles>"#
+    );
     let content = format!(
-        r#"<office:document-content {NS_T} {NS_D}><office:automatic-styles><style:style style:name="p" style:family="graphic"><style:graphic-properties {properties}/></style:style></office:automatic-styles><office:body><office:text><text:p><draw:frame draw:style-name="p" text:anchor-type="as-char" svg:width="1in" svg:height="1in"><draw:image xlink:href="Pictures/a.png"/></draw:frame></text:p></office:text></office:body></office:document-content>"#
+        r#"<office:document-content {NS_T} {NS_D}><office:automatic-styles><style:style style:name="p" style:family="graphic"><style:graphic-properties {properties}/></style:style></office:automatic-styles><office:body><office:text><text:p><draw:frame draw:style-name="p" text:anchor-type="as-char" svg:width="1in" svg:height="1in">{inner}<draw:image xlink:href="Pictures/a.png"/></draw:frame></text:p></office:text></office:body></office:document-content>"#
     );
     let mut png = std::io::Cursor::new(Vec::new());
     image::RgbImage::new(2, 2).write_to(&mut png, image::ImageFormat::Png).unwrap();
     let mime = b"application/vnd.oasis.opendocument.text";
-    let d = import(&zip_of(&[("mimetype", mime), ("content.xml", content.as_bytes()), ("Pictures/a.png", png.get_ref())])).unwrap();
+    let d = import(&zip_of(&[
+        ("mimetype", mime),
+        ("content.xml", content.as_bytes()),
+        ("styles.xml", styles.as_bytes()),
+        ("Pictures/a.png", png.get_ref()),
+        ("Object 1", b"object"),
+    ]))
+    .unwrap();
     (effects(&d), d)
 }
 
@@ -49,9 +65,32 @@ fn a_pictures_colours_look_as_in_libreoffice_and_are_written() {
             assert!((grey(fx, x) - want).abs() < 4.0, "{properties}: {x} is {}, not {want}", grey(fx, x));
         }
         let back = effects(&import(&export_model(&d).unwrap()).unwrap());
-        assert!((grey(back, 128.0) - grey(fx, 128.0)).abs() < 3.0, "{properties}: {fx:?} became {back:?}");
+        for x in [100.0, 128.0, 150.0] {
+            assert!((grey(back, x) - grey(fx, x)).abs() < 1.0, "{properties}: {fx:?} became {back:?}");
+        }
     }
     let (fx, d) = open(r#"draw:image-opacity="40%""#);
+    assert!((fx.opacity() - 0.4).abs() < 0.001);
+    assert_eq!(effects(&import(&export_model(&d).unwrap()).unwrap()), fx);
+}
+
+#[test]
+fn a_steep_contrast_is_written_as_steep() {
+    // Near full contrast, half a percent makes a much steeper line.
+    let (fx, d) = open(r#"draw:contrast="99.4%""#);
+    assert_eq!(effects(&import(&export_model(&d).unwrap()).unwrap()), fx);
+}
+
+#[test]
+fn a_picture_takes_the_default_graphic_styles_colours() {
+    let (fx, _) = open_with(r#"draw:contrast="10%""#, r#"draw:contrast="20%" draw:image-opacity="40%""#, "");
+    assert_eq!(fx, open(r#"draw:contrast="10%" draw:image-opacity="40%""#).0);
+}
+
+#[test]
+fn the_picture_shown_for_an_object_keeps_its_effects() {
+    let (fx, d) = open_with(r#"draw:image-opacity="40%""#, "", r#"<draw:object-ole xlink:href="Object 1"/>"#);
+    assert!(d.body[0].as_para().unwrap().objects.iter().any(|o| matches!(o, InlineObject::Image { ole: Some(_), .. })));
     assert!((fx.opacity() - 0.4).abs() < 0.001);
     assert_eq!(effects(&import(&export_model(&d).unwrap()).unwrap()), fx);
 }

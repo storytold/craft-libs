@@ -1646,6 +1646,11 @@ impl Styles {
         name.map(|n| self.graphic(n)).unwrap_or_default().or(&self.default_graphic)
     }
 
+    /// What the default graphic style says about a picture's colours.
+    pub(super) fn default_picture_colors(&self) -> super::image_colors::PicColors {
+        self.default_graphic.colors
+    }
+
     /// The Word date-time picture of date or time style `name`.
     pub(super) fn date_picture(&self, name: &str) -> Option<&str> {
         self.data_styles.get(name).map(String::as_str).filter(|p| !p.is_empty())

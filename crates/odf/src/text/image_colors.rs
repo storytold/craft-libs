@@ -58,7 +58,8 @@ impl PicColors {
 /// The graphic properties for a picture with corrections `fx`; empty when it has none.
 pub(super) fn attrs(fx: PicFx) -> String {
     let fx = fx.clamped();
-    let percent = |v: f64| (v / f64::from(FX_MAX) * 100.0).round();
+    // To a thousandth, the unit of the effects.
+    let percent = |v: f64| (v / f64::from(FX_MAX) * 100_000.0).round() / 1000.0;
     let mut a = String::new();
     if fx.changes_pixels() {
         let luminance = percent(f64::from(fx.bright) * (1.0 + fx.to_vml().0) / 2.0).clamp(-100.0, 100.0);

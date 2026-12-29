@@ -160,6 +160,7 @@ impl Body<'_> {
                     shown.map(|mut img| {
                         fit_to(&mut img, fit);
                         img.float = float.map(Box::new);
+                        img.fx = std::mem::take(&mut self.frame_fx);
                         img.object = Some(std::sync::Arc::new(o));
                         Inline::Image(img)
                     })
