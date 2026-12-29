@@ -285,6 +285,9 @@ const ROW_AT: Pos2 = Pos2::new(150.0, 10.0);
 /// A desktop point over the middle of the main window's group.
 const OVER_GROUP: Pos2 = Pos2::new(550.0, 400.0);
 
+/// How far from the pressed point the trials' drags on Windows are when the app hands the move to the OS.
+const HANDED_AFTER: Vec2 = Vec2::new(30.0, 20.0);
+
 /// The grid of the stepped palette's content, as a toolbar's.
 fn tools_grid() -> DockGrid {
     DockGrid::new(40.0, 32.0, 6)
@@ -539,7 +542,7 @@ fn dragging_a_native_palette_by_its_title_row_docks_it_where_the_app_moves_windo
 /// moves the window on X11, and the system on Windows.
 fn drag_over_group(dock: &mut NativeDock, system: &FakeSystem, os: Os, pixels_per_point: f32) {
     if os == Os::Windows {
-        hand_windows_move_to_os(dock, system, Vec2::new(30.0, 20.0));
+        hand_windows_move_to_os(dock, system, HANDED_AFTER);
         drag_on(dock, system, os, Vec2::ZERO, pixels_per_point);
         return;
     }
@@ -1890,31 +1893,49 @@ fn a_windows_palette_move_uses_the_final_os_rect_after_the_cursor_moves_on() {
     assert_eq!(ended_at(Vec2::ZERO), ended_at(Vec2::new(100.0, 0.0)), "unpressed cursor motion does not move the completed window");
 }
 
-/// On Windows a palette the OS moves docks on the spot under its release, though the cursor moved on before the app read the
+/// On Windows a palette the OS moves docks on the spot under the pointer at its release, wherever over the main window that
+/// is. The release event repeats the last pointer move before the OS took the move, the pointer can have gone on before the
+/// OS did, which leaves the window beside it for the whole move, and the cursor can move on before the app reads the
 /// release.
 #[trial]
-fn a_windows_palette_docks_where_it_was_let_go_after_the_cursor_moves_on() {
-    let docks_after = |past: Vec2| {
+fn a_windows_palette_docks_where_it_was_let_go() {
+    // What the drop at `on` does, with the window `beside` its place under the pointer, a release event at `event` and the
+    // cursor `past` the drop as the app reads it.
+    let drops = |on: Pos2, beside: Vec2, event: Pos2, past: Vec2| {
         let system = Arc::new(FakeSystem::new());
         let mut dock = NativeDock::on(Os::Windows, system.clone());
-        drag_over_group(&mut dock, &system, Os::Windows, 1.0);
+        hand_windows_move_to_os(&mut dock, &system, HANDED_AFTER);
+        dock.windows.child_info(info(true, Rect::from_min_size(on - ROW_AT.to_vec2() + beside, FLOAT_AT.size())));
+        system.set_pointer(Some([on.x, on.y]));
         for _ in 0..3 {
             dock.frame(vec![]);
         }
-        let on = OVER_GROUP + past;
-        system.set_pointer(Some([on.x, on.y]));
+        let read = on + past;
+        system.set_pointer(Some([read.x, read.y]));
         system.set_buttons_held(Some(HeldButtons::NONE));
         let mut docked = Vec::new();
-        for events in [vec![release(ROW_AT)], vec![], vec![], vec![], vec![]] {
+        for events in [vec![release(event)], vec![], vec![], vec![], vec![]] {
             docked.extend(dock.frame(events).0.into_iter().filter(|action| matches!(action, Action::MoveWindow { .. })));
         }
         docked
     };
-    let still = docks_after(Vec2::ZERO);
-    assert_eq!(still.len(), 1, "the palette docks once");
-    for past in [Vec2::new(100.0, 0.0), Vec2::new(0.0, 700.0)] {
-        assert_eq!(docks_after(past), still, "the cursor moved on by {past:?}");
+    let mut spots = Vec::new();
+    for x in (0..=12).map(|step| MAIN_AT.left() + 10.0 + step as f32 * (MAIN_AT.width() - 20.0) / 12.0) {
+        let on = Pos2::new(x, OVER_GROUP.y);
+        let expected = drops(on, Vec2::ZERO, ROW_AT, Vec2::ZERO);
+        for (beside, past) in [
+            (Vec2::ZERO, Vec2::ZERO),
+            (Vec2::new(-24.0, 9.0), Vec2::ZERO),
+            (Vec2::new(24.0, -9.0), Vec2::new(100.0, 0.0)),
+            (Vec2::ZERO, Vec2::new(0.0, 700.0)),
+        ] {
+            assert_eq!(drops(on, beside, ROW_AT + HANDED_AFTER, past), expected, "at {on:?}, the window {beside:?} off, the cursor {past:?} on");
+        }
+        if !spots.contains(&expected) {
+            spots.push(expected);
+        }
     }
+    assert!(spots.len() > 1, "the points reach more than one spot: {spots:?}");
 }
 
 /// Escape ends the Windows move loop without the button's release, and the OS then sends the app a release while the
