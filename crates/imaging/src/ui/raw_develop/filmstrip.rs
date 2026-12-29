@@ -207,6 +207,7 @@ pub struct RawFilmstrip<'a> {
     show_names: bool,
     show_marks: bool,
     save_rows: bool,
+    select_all: bool,
 }
 
 /// The filmstrip's memory: whether the right-click menu is open.
@@ -225,6 +226,7 @@ impl<'a> RawFilmstrip<'a> {
             show_names: true,
             show_marks: true,
             save_rows: false,
+            select_all: true,
         }
     }
 
@@ -259,9 +261,16 @@ impl<'a> RawFilmstrip<'a> {
         self
     }
 
+    /// Whether Select All with a tile focused selects the tiles shown (the default). The workspace runs its own Select
+    /// All, which keeps the photos the filter hides selected.
+    pub(crate) fn select_all(mut self, on: bool) -> Self {
+        self.select_all = on;
+        self
+    }
+
     /// Draws the tiles.
     pub fn show(self, ui: &mut Ui) -> RawFilmstripOutput {
-        let Self { items, mut current, mut selected, order, orientation, show_names, show_marks, save_rows } = self;
+        let Self { items, mut current, mut selected, order, orientation, show_names, show_marks, save_rows, select_all } = self;
         let all: Vec<usize> = (0..items.len()).collect();
         let order = order.unwrap_or(&all);
         let words = Env::of(ui).words::<RawDevelopWords>();
@@ -319,6 +328,7 @@ impl<'a> RawFilmstrip<'a> {
                 .sizing(Sizing::Content)
                 .caption(if show_names { CaptionPlace::Below } else { CaptionPlace::None })
                 .select(if multi { SelectMode::Multi } else { SelectMode::Single })
+                .select_all(select_all)
                 .picks_beside_current(multi)
                 .current(Some(at))
                 .activate(ActivateOn::Click)
