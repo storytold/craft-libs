@@ -34,7 +34,9 @@
 //!    clears what the positions typed.
 //! 6. **Labels** show letters and digits by name, and a punctuation key as the character the
 //!    layout types at its position when that character has no key of its own: Ctrl+[ is `Ctrl+Ü`
-//!    on German and `Ctrl+Х` on Russian.
+//!    on German and `Ctrl+Х` on Russian. The characters come from the platform's [`KeyTable`]
+//!    when there is one, else from typing. The table changes labels only, never which chord a
+//!    press means.
 //! 7. **Symbol table and bracket fallback** ([`Layout::adjust`]): German Ö and # stand for `[` and
 //!    `]`, and the keys at the US bracket positions are `[` and `]` on other layouts until a real
 //!    bracket or a table symbol shows otherwise. Cmd chords on Period and Comma follow the key's
@@ -45,6 +47,7 @@
 //! the platform or learned from what plain typing produces ([`Layout::observe`]).
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use crate::chord::{Chord, Key, Mods, Platform};
 
@@ -112,11 +115,25 @@ impl KeyInput {
     }
 }
 
+/// What each key position types without modifiers on the active layout, as the platform reports it:
+/// for a dead key, its accent. Cloning is cheap.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct KeyTable(Arc<BTreeMap<Key, char>>);
+
+impl FromIterator<(Key, char)> for KeyTable {
+    /// From each position, named by its key on a US keyboard, and the character it types.
+    fn from_iter<T: IntoIterator<Item = (Key, char)>>(keys: T) -> KeyTable {
+        KeyTable(Arc::new(keys.into_iter().collect()))
+    }
+}
+
 /// The active keyboard layout, as far as the platform reports it or typing has shown it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Layout {
     reported_latin: Option<bool>,
     seen_latin: Option<bool>,
+    /// What the platform says the positions type, for labels only.
+    table: Option<KeyTable>,
     /// The character typed without modifiers at each punctuation position.
     chars: BTreeMap<Key, char>,
     /// The character, lower case, typed without Cmd, Ctrl or Alt at each letter position.
@@ -135,6 +152,7 @@ impl Default for Layout {
         Layout {
             reported_latin: None,
             seen_latin: None,
+            table: None,
             chars: BTreeMap::new(),
             letters: BTreeMap::new(),
             position_fallback: true,
@@ -193,6 +211,11 @@ fn is_latin_letter(c: char) -> bool {
     c.is_alphabetic() && matches!(c, 'A'..='Z' | 'a'..='z' | '\u{00C0}'..='\u{024F}' | '\u{1E00}'..='\u{1EFF}')
 }
 
+/// Joiners, direction marks and other format characters a layout may have a key for.
+const fn is_invisible(c: char) -> bool {
+    matches!(c, '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{180B}'..='\u{180F}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}')
+}
+
 impl Layout {
     /// Nothing known yet: the layout counts as Latin until the platform or typing says otherwise.
     pub fn new() -> Layout {
@@ -229,6 +252,29 @@ impl Layout {
         self.reported_latin.or(self.seen_latin).unwrap_or(true)
     }
 
+    /// What the positions type, as the platform reports it; `None` when it cannot tell, so that
+    /// labels show what typing has taught ([`observe`](Self::observe)). Call again when the user
+    /// switches layouts.
+    pub fn set_table(&mut self, table: Option<KeyTable>) {
+        self.table = table;
+    }
+
+    /// See [`set_table`](Self::set_table).
+    pub fn with_table(mut self, table: KeyTable) -> Layout {
+        self.table = Some(table);
+        self
+    }
+
+    /// The characters labels are made of.
+    fn label_chars(&self) -> &BTreeMap<Key, char> {
+        self.table.as_ref().map_or(&self.chars, |table| &table.0)
+    }
+
+    /// Whether labels are the same as with `other` ([`Chord::display_for`]).
+    pub fn labels_like(&self, other: &Layout) -> bool {
+        self.label_chars() == other.label_chars()
+    }
+
     /// The character the layout types without modifiers at the punctuation position `physical`.
     pub fn with_char(mut self, physical: Key, typed: char) -> Layout {
         self.set_char(physical, typed);
@@ -242,9 +288,10 @@ impl Layout {
         }
     }
 
-    /// The character known to be typed without modifiers at the punctuation position `physical`.
+    /// The character known to be typed without modifiers at the punctuation position `physical`:
+    /// the platform's when it reports a table ([`set_table`](Self::set_table)), else the one seen.
     pub fn char_at(&self, physical: Key) -> Option<char> {
-        self.chars.get(&physical).copied()
+        self.label_chars().get(&physical).copied().filter(|_| physical.is_symbol())
     }
 
     /// Learns from a press at `physical` with `mods` held that typed `text`: a letter typed at a
@@ -423,13 +470,14 @@ impl Layout {
     /// means `key` and the layout types `key`'s own character nowhere else that is known.
     pub(crate) fn key_label(&self, key: Key) -> Option<String> {
         let typed = self.char_at(key)?;
-        if Key::from_char(typed).is_some() {
+        // A character that draws nothing (the joiners some Indic layouts have keys for) names no key.
+        if Key::from_char(typed).is_some() || typed.is_control() || typed.is_whitespace() || is_invisible(typed) {
             return None;
         }
         // `IntlBackslash` types no character of its own, so only a one-character name is checked.
         let mut name = key.name().chars();
         if let (Some(own), None) = (name.next(), name.next())
-            && self.chars.values().any(|&c| c == own)
+            && self.label_chars().values().any(|&c| c == own)
         {
             return None;
         }

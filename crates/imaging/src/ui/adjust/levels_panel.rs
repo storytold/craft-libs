@@ -279,7 +279,8 @@ impl<'a> LevelsPanel<'a> {
             framed,
         } = self;
         let words = Env::of(ui).words::<AdjustWords>();
-        let (os, key_words) = (Env::of(ui).view().os(), Env::of(ui).words::<DisplayWords>());
+        let env = Env::of(ui);
+        let (os, layout, key_words) = (env.view().os(), env.view().keyboard_layout(), env.words::<DisplayWords>());
         let (mut edit, mut picker, mut clipping, mut options) = (EditEvents::new(), None, None, false);
         let mut shown = 0;
         let stack = Stack::new().label(label).enabled(enabled);
@@ -340,7 +341,7 @@ impl<'a> LevelsPanel<'a> {
                 let keys = |at: usize| {
                     let command = channels.command_of(at).filter(|_| context.is_dialog())?;
                     let chord = cx.resolve_command(command)?.chord?;
-                    Some((Kbd::text(&Trigger::from(chord), os, &key_words, ChordWrite::default()), chord.spoken(os)))
+                    Some((Kbd::text_for(&Trigger::from(chord), os, layout, &key_words, ChordWrite::default()), chord.spoken_for(os, layout)))
                 };
                 let entries: Vec<Entry<usize>> = (channels.as_slice().iter().enumerate())
                     .map(|(at, channel)| {

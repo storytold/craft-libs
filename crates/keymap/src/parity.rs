@@ -35,7 +35,12 @@ impl Chord {
     /// [`Chord::display`] with `glyph` for Return on macOS; the same as `display` elsewhere.
     // new: gap 43; crate::chord.rs:265 `mac_symbol` maps `Key::Enter` to ⏎.
     pub fn display_with_return(&self, platform: Platform, glyph: ReturnGlyph) -> String {
-        self.display_key_with(platform, None, glyph)
+        self.display_with_return_for(platform, &Layout::new(), glyph)
+    }
+
+    /// [`Chord::display_for`] with `glyph` for Return on macOS; the same as `display_for` elsewhere.
+    pub fn display_with_return_for(&self, platform: Platform, layout: &Layout, glyph: ReturnGlyph) -> String {
+        self.display_key_with(platform, layout.key_label(self.key).as_deref(), glyph)
     }
 }
 

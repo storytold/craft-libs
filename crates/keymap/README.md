@@ -120,13 +120,16 @@ macOS it folds into `cmd` (`Chord::effective`).
    `Layout::forget_letters`.
 6. Labels show letters and digits by name, and a punctuation key as the character the layout
    types at its position when that character has no key of its own (`Ctrl+Ü` for Ctrl+[ on
-   German).
+   German). The characters come from the platform's table of the layout (`KeyTable`) when it
+   reports one, else from typing. The table changes labels only, never which chord a press means.
 
 A `KeyInput` holds what the toolkit reports for one press: modifiers, the key typed, the
 physical key, and, when the platform reports them, the layout's Latin letter (Windows
 virtual-key code, macOS ⌘ table, Linux Latin layout group) and whether Shift was needed. A
 `Layout` holds whether the layout is Latin, as the platform reports it or as plain typing shows
-it (`Layout::observe`), and the characters it types at punctuation positions.
+it (`Layout::observe`), and the characters it types at punctuation positions. `Layout::set_table`
+gives it the platform's table, which labels read in place of the characters typing has shown; with
+the `egui` feature, `KeyTable::from_egui` makes one from `egui::Context::keyboard_layout`.
 
 ## Storing overrides
 

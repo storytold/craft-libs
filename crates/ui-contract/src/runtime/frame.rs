@@ -1226,6 +1226,7 @@ pub(crate) fn begin_pass(ui: &mut Ui) {
     Env::set_root(&ctx, viewport, env.clone());
     if viewport == ViewportId::ROOT {
         windows::follow_app_icon(&ctx, env.view().app_icon());
+        commands::name_keys(&ctx, env.view().keyboard_layout());
     }
     drop(Env::install_for(ui, env));
     // H7: focus moves and the press classification, then the pass's intents, then the wheel split.

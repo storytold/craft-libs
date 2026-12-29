@@ -6,7 +6,7 @@ use crate::runtime::commands::{ClipContent, FirePhase};
 use crate::runtime::egui::input::Action;
 use crate::runtime::frame::PerViewport;
 use craft_behavior::EditCommand;
-use craft_keymap::{Chord, Key, KeyInput, Layout, Mods};
+use craft_keymap::{Chord, Key, KeyInput, KeyTable, Layout, Mods};
 use egui::{Context, Event, Id, IdMap, Vec2, ViewportId};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -73,8 +73,8 @@ pub(crate) use nodes::{
     mark_inert, mark_inert_in, redirect_node, register_disabled, register_expanded, register_expands_by_click, register_keeps_focus, register_node,
 };
 pub(crate) use route::{
-    activated_member, begin, claim_dropdown_keys, focus_in_modal_dialog, layout_of, member_repeats, note_fired, owner_at, pasted, pasted_text,
-    queue_edit, routed_to, take_shortcuts,
+    activated_member, begin, claim_dropdown_keys, focus_in_modal_dialog, layout_of, member_repeats, named_layout, note_fired, owner_at, pasted,
+    pasted_text, queue_edit, routed_to, take_shortcuts,
 };
 pub use route::{escape_mods, focus_holds, leftover_events, unclaimed_events};
 
@@ -545,6 +545,8 @@ pub(crate) struct Stage {
     captures: Vec<(Id, Chord)>,
     menu: Vec<MenuKey>,
     layout: Layout,
+    /// egui's table of the active layout and the same for `named_layout`, converted when egui has another one.
+    key_table: Option<(Arc<egui::KeyboardLayout>, KeyTable)>,
     nodes: HashMap<u64, Node>,
     last_nodes: HashMap<u64, Node>,
     /// Opt-in real rows declared this pass; taken at the next begin, so unmounted rows cannot accumulate.

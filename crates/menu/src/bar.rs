@@ -318,6 +318,7 @@ fn show_bar(props: &mut BarProps<'_>, ui: &mut Ui) -> MenuBarOutput {
         .state(props.state)
         .documents(&props.bar.documents);
     let os = env.view().shell().os;
+    let layout = env.view().keyboard_layout();
     // The text of every menu is worked out once for these inputs and kept: a pass that shows an open menu again writes none of it.
     let key = LabelKey {
         bar: props.bar,
@@ -327,10 +328,11 @@ fn show_bar(props: &mut BarProps<'_>, ui: &mut Ui) -> MenuBarOutput {
         fixed: props.fixed,
         cjk,
         words: &env.words,
+        layout,
         keymap: craft_ui::runtime::commands::keymap_generation(ui.ctx()),
     };
     let labels = craft_ui::runtime::derived::derived(ui.ctx(), ui.scope_id().with("menu-labels"), &key, || {
-        rows.bar_labels(&props.bar.menus, keymap_platform(props.target, os))
+        rows.bar_labels(&props.bar.menus, keymap_platform(props.target, os), layout)
     });
     let (shared, labels) = (&rows, &*labels);
     let titles: Vec<MenuTitle<'_>> = props
@@ -374,7 +376,7 @@ fn show_bar(props: &mut BarProps<'_>, ui: &mut Ui) -> MenuBarOutput {
 }
 
 /// What the kept text of a bar is made of: the model, the platform that names its shortcuts, the preferred mnemonics,
-/// the language (its words, and whether it is CJK) and the keymap. The English names are part of the model.
+/// the language (its words, and whether it is CJK), the keyboard layout that names the keys and the keymap. The English names are part of the model.
 #[derive(MemoProps)]
 struct LabelKey<'a> {
     bar: &'a Tracked<MenuBar>,
@@ -384,5 +386,7 @@ struct LabelKey<'a> {
     fixed: &'a [(&'a str, Option<char>)],
     cjk: bool,
     words: &'a Words,
+    #[memo_props(hash = "a keyboard layout is plain data")]
+    layout: &'a craft_keymap::Layout,
     keymap: u64,
 }

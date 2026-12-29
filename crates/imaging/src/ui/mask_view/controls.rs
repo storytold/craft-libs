@@ -43,13 +43,19 @@ impl<'a> MaskViewControls<'a> {
         let Self { state } = self;
         let env = Env::of(ui);
         let words = env.words::<MaskViewWords>();
-        let os = env.view().shell().os;
+        let (os, layout) = (env.view().shell().os, env.view().keyboard_layout());
         let mut changed = None;
         Stack::new().show(ui, |ui, cx| {
             let keys: Vec<(MaskViewMode, String)> = MaskViewMode::ALL
                 .into_iter()
                 .map(|mode| {
-                    (mode, cx.resolve_command(mode.command()).and_then(|resolved| resolved.chord).map(|chord| chord.display(os)).unwrap_or_default())
+                    (
+                        mode,
+                        cx.resolve_command(mode.command())
+                            .and_then(|resolved| resolved.chord)
+                            .map(|chord| chord.display_for(os, layout))
+                            .unwrap_or_default(),
+                    )
                 })
                 .collect();
             let entries: Vec<Entry<MaskViewMode>> =

@@ -131,7 +131,9 @@ pub use page::{BindingEdit, ShortcutEdit, ShortcutsPage, ShortcutsPageOutput};
 pub use pages::{DialogSnapshot, DialogTab, ReviewCode, ReviewEntry, ReviewSnapshot};
 pub use recorder::{ChordRecorder, RecorderOutput};
 pub use state::DialogState;
-pub use words::{ShortcutWords, kys_error_text, trigger_text};
+#[expect(deprecated, reason = "kept for the apps that call it")]
+pub use words::trigger_text;
+pub use words::{ShortcutWords, kys_error_text, trigger_text_for};
 
 use state::Env;
 use words::Say;

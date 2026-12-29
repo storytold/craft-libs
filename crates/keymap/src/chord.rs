@@ -671,8 +671,14 @@ impl Chord {
     /// The chord as names for a screen reader and AccessKit's `keyboard_shortcut`, in the platform's order
     /// whatever its symbols: `Ctrl+Option+Shift+Cmd+K` on macOS, `Ctrl+Alt+Shift+K` elsewhere.
     pub fn spoken(&self, platform: Platform) -> String {
+        self.spoken_for(platform, &Layout::new())
+    }
+
+    /// [`spoken`](Self::spoken) with the key as `layout` labels it ([`display_for`](Self::display_for)).
+    pub fn spoken_for(&self, platform: Platform, layout: &Layout) -> String {
+        let label = layout.key_label(self.key);
         let mut names: Vec<&str> = self.mods.spoken(platform);
-        names.push(self.key.text_name());
+        names.push(label.as_deref().unwrap_or_else(|| self.key.text_name()));
         names.join("+")
     }
 

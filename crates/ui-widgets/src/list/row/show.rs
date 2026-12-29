@@ -1351,7 +1351,8 @@ impl ListRow<'_> {
                         Some(tip) => cx.env.resolve(tip).as_str().to_owned(),
                         None => named(toggle.name_pattern(&cx.words::<ListWords>()), cx.resolved.label),
                     };
-                    Label::from(crate::contract::tooltip::with_chord(&base, &chord, crate::runtime::windows::os_of(cx.ui.ctx())))
+                    let os = crate::runtime::windows::os_of(cx.ui.ctx());
+                    Label::from(crate::contract::tooltip::with_chord_for(&base, &chord, os, cx.env.keyboard_layout()))
                 }
                 // Without the host's words the cell says what it switches, its name (L-196: every cell is hinted).
                 (None, None) => Label::from(named(toggle.name_pattern(&cx.words::<ListWords>()), cx.resolved.label)),

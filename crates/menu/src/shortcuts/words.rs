@@ -267,7 +267,7 @@ use std::sync::Arc;
 use craft_host::Host;
 use craft_i18n::Folder;
 use craft_keymap::import::kys::KysError;
-use craft_keymap::{CommandDef, Key, Platform, Trigger};
+use craft_keymap::{CommandDef, Key, Layout, Platform, Trigger};
 use craft_ui::display::{ChordWrite, DisplayWords, Kbd};
 use craft_ui::runtime::env::Env;
 
@@ -278,6 +278,8 @@ pub(crate) struct Say {
     words: Arc<ShortcutWords>,
     keys: Arc<DisplayWords>,
     host: Option<Arc<Host>>,
+    /// The keyboard layout that names the keys.
+    layout: Layout,
     rtl: bool,
     language: String,
     folder: Folder,
@@ -299,16 +301,25 @@ impl Say {
         let view = env.view();
         let host = view.host().cloned();
         let language = host.as_deref().map_or("en", Host::language_code).to_owned();
-        Say { words: view.words(), keys: view.words(), host, rtl: view.direction().is_rtl(), language, folder: env.folder() }
+        let layout = view.keyboard_layout().clone();
+        Say { words: view.words(), keys: view.words(), host, layout, rtl: view.direction().is_rtl(), language, folder: env.folder() }
     }
 
     /// The words of `host`'s interface language, for code without a `Ui`: what [`Say::of`] reads in a scope under
-    /// `host`, with the direction of the language.
+    /// `host`, with the direction of the language. Keys are named as on a US keyboard.
     pub(crate) fn of_host(host: &Arc<Host>) -> Say {
         let words = host.words();
         let rtl = host.i18n().is_some_and(|i18n| i18n.rtl(host.lang()));
         let language = host.language_code().to_owned();
-        Say { words: words.set(), keys: words.set(), host: Some(Arc::clone(host)), rtl, folder: Folder::new(&language), language }
+        Say {
+            words: words.set(),
+            keys: words.set(),
+            host: Some(Arc::clone(host)),
+            layout: Layout::new(),
+            rtl,
+            folder: Folder::new(&language),
+            language,
+        }
     }
 
     /// The code of the interface language the words and labels are in.
@@ -355,9 +366,19 @@ impl Say {
         self.host.as_ref()?.commands().hint(&b.command.id)
     }
 
-    /// A trigger as the platform shows it, with this language's key names.
+    /// The keyboard layout that names the keys.
+    pub(crate) fn layout(&self) -> &Layout {
+        &self.layout
+    }
+
+    /// A trigger as the platform shows it, with this language's key names on the user's keyboard layout.
     pub(crate) fn trigger(&self, trigger: &Trigger, platform: Platform) -> String {
-        trigger_text(&self.keys, trigger, platform)
+        trigger_text_for(&self.keys, trigger, platform, &self.layout)
+    }
+
+    /// A trigger in the on-screen keyboard's pane, which draws a US keyboard: its keys named as that one's.
+    pub(crate) fn drawn_trigger(&self, trigger: &Trigger, platform: Platform) -> String {
+        trigger_text_for(&self.keys, trigger, platform, &Layout::new())
     }
 
     /// A key's name for `platform`, in this language.
@@ -371,10 +392,16 @@ impl Say {
     }
 }
 
-/// A trigger as `platform` shows it, with key names from `words`. Modifiers come in the order of
-/// `Chord::display`; a double press is written twice.
+/// [`trigger_text_for`] with the keys named as on a US keyboard.
+#[deprecated(note = "use `trigger_text_for`, which names the key as the user's keyboard layout does")]
 pub fn trigger_text(words: &DisplayWords, trigger: &Trigger, platform: Platform) -> String {
-    Kbd::text(trigger, platform, words, ChordWrite::default())
+    trigger_text_for(words, trigger, platform, &Layout::new())
+}
+
+/// A trigger as `platform` shows it, with key names from `words`, else as `layout` labels the key. Modifiers come in
+/// the order of `Chord::display`; a double press is written twice.
+pub fn trigger_text_for(words: &DisplayWords, trigger: &Trigger, platform: Platform, layout: &Layout) -> String {
+    Kbd::text_for(trigger, platform, layout, words, ChordWrite::default())
 }
 
 /// `s` with `chord`, text inside it, left as it is. Right to left, the parts before and after the chord

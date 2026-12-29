@@ -2,10 +2,10 @@
 //! [`platform`] gives the platform to build a keymap for, the browser's operating system included
 //! on the web.
 
-use ::egui::{Context, Event, Key as EguiKey, KeyboardShortcut, Modifiers};
+use ::egui::{Context, Event, Key as EguiKey, KeyboardLayout, KeyboardShortcut, Modifiers};
 
 use crate::chord::{Chord, Key, Mods, Platform};
-use crate::layout::{KeyInput, Layout};
+use crate::layout::{KeyInput, KeyTable, Layout};
 
 /// The platform to build a keymap for in this context. Unlike [`Platform::current`], a web build
 /// gets the browser's operating system, which eframe reads from the user agent, so a Mac browser
@@ -106,6 +106,13 @@ impl KeyInput {
         input.typed = Key::from_egui(*key);
         input.physical = physical_key.and_then(Key::from_egui);
         Some(input)
+    }
+}
+
+impl KeyTable {
+    /// The table egui has of the active layout ([`Context::keyboard_layout`]).
+    pub fn from_egui(layout: &KeyboardLayout) -> KeyTable {
+        layout.keys().filter_map(|(key, plain, _)| Some((Key::from_egui(key)?, plain?))).collect()
     }
 }
 

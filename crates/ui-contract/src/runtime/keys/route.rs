@@ -14,7 +14,7 @@ use craft_behavior::focus::{EscapeRouting, key_owner};
 use craft_behavior::keys;
 use craft_behavior::{EditCommand, Intent, KeyOwner, MoveMods, NavMove, OwnerClass};
 use craft_host::target::Os;
-use craft_keymap::{Chord, Key, KeyInput, Layout, Mods};
+use craft_keymap::{Chord, Key, KeyInput, KeyTable, Layout, Mods};
 use egui::{Context, Event, Id, IdMap, Vec2};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -903,6 +903,20 @@ fn withdraw_taken(ctx: &Context, host: bool, batch: &Batch, held: &[bool], texts
 /// The keyboard layout of the running viewport.
 pub(crate) fn layout_of(ctx: &Context) -> Layout {
     current(ctx, |stage| stage.layout.clone())
+}
+
+/// The keyboard layout of the running viewport as text names its keys: with the platform's key table, which all
+/// viewports share. The key stage matches presses without the table ([`layout_of`]).
+pub(crate) fn named_layout(ctx: &Context) -> Layout {
+    let reported = ctx.keyboard_layout();
+    current(ctx, |stage| {
+        if stage.key_table.as_ref().map(|(from, _)| Arc::as_ptr(from)) != reported.as_ref().map(Arc::as_ptr) {
+            stage.key_table = reported.map(|from| (Arc::clone(&from), KeyTable::from_egui(&from)));
+        }
+        let mut layout = stage.layout.clone();
+        layout.set_table(stage.key_table.as_ref().map(|(_, table)| table.clone()));
+        layout
+    })
 }
 
 /// Takes the shortcut events the key stage left to the app this pass, for the dispatcher at H7.

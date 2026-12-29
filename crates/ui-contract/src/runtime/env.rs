@@ -482,7 +482,7 @@ pub struct Inherited {
     pub active: bool,
     /// The platform and the running viewport's window facts.
     pub(crate) shell: Arc<ShellInfo>,
-    /// The keyboard layout as the platform reports it and typing has shown it.
+    /// The keyboard layout as the platform reports it and typing has shown it, for text that names a key.
     pub(crate) keyboard: Arc<craft_keymap::Layout>,
     /// The built-in text of the scope.
     #[doc(hidden)]
@@ -1112,7 +1112,7 @@ impl Env {
         let viewport = pass::current_viewport(ctx);
         let shell = Arc::new(windows::shell_of(ctx, viewport));
         let active = shell.window.active;
-        let keyboard = Arc::new(crate::runtime::keys::layout_of(ctx));
+        let keyboard = Arc::new(crate::runtime::keys::named_layout(ctx));
         // The window facts, the focus of the input (`WindowHost::focused`), the safe rect, the layout and the caret blink
         // are tracked inputs: a view that read them runs when they change.
         let safe = crate::runtime::egui::areas::safe_rect_raw(ctx);

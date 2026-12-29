@@ -244,6 +244,8 @@ struct Key {
     /// The language and direction of the labels and shortcut texts.
     language: String,
     rtl: bool,
+    /// The keyboard layout the shortcut texts name keys of.
+    names: craft_keymap::Layout,
     area: AreaId,
     /// The answers of the app's rules, not the rules' addresses: a rule that reads the app's state answers
     /// differently from the same address.
@@ -308,6 +310,7 @@ impl RowCache {
                 && k.match_case == view.match_case
                 && k.language == text.language()
                 && k.rtl == text.rtl()
+                && k.names.labels_like(text.layout())
                 && k.area == *view.area
                 && k.placed == placed
                 && k.filter == view.filter
@@ -332,6 +335,7 @@ impl RowCache {
                 match_case: view.match_case,
                 language: text.language().to_owned(),
                 rtl: text.rtl(),
+                names: text.layout().clone(),
                 area: view.area.clone(),
                 placed,
                 filter: view.filter,

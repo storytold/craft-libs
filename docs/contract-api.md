@@ -3480,7 +3480,8 @@ The toast host (15.5): one layer per window root (its id derives from the scope 
   - `pub fn paint(&self, ui: &mut super::PaintUi<'_>, text: &str, at: egui::Pos2)`. Paints `text` on a tooltip card below the pointer at `at`: a tip that follows a gesture (a drag's offset or level), which shows at once and through the press, where a hover tooltip would wait and hide.
 - `craft_ui::contract::tooltip::at_pointer`: `pub fn at_pointer(ui: &Ui, owner: egui::Id, tip: Option<&Tooltip>, at: Option<egui::Pos2>, pressed: bool)`. Shows `tip` at the pointer for a surface whose tips have no part of their own (a canvas tool's hover tip): the same delay, grace, look and hiding as a component's tooltip, placed at the pointer whatever the tip's `at` says.
 - `craft_ui::contract::tooltip::attach`: `pub fn attach(response: &egui::Response, tooltip: &Tooltip)`. Shows `tooltip` for a raw egui response during the app migration: the same delay, grace and placement as a component's tooltip, none of its pipeline.
-- `craft_ui::contract::tooltip::with_chord`: `pub fn with_chord(base: &str, chord: &craft_keymap::Chord, os: craft_keymap::Platform) -> String`. A tooltip's text followed by the chord that does the same, as every tooltip shows a key: "Hide Layers (⌘,)".
+- `craft_ui::contract::tooltip::with_chord`: `pub fn with_chord(base: &str, chord: &craft_keymap::Chord, os: craft_keymap::Platform) -> String`. A tooltip's text followed by the chord that does the same, its key named as on a US keyboard.
+- `craft_ui::contract::tooltip::with_chord_for`: `pub fn with_chord_for(base: &str, chord: &craft_keymap::Chord, os: craft_keymap::Platform, layout: &craft_keymap::Layout) -> String`. A tooltip's text followed by the chord that does the same, as every tooltip shows a key: "Hide Layers (⌘,)".
 
 ## `craft_ui::layout`
 

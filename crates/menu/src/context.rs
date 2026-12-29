@@ -46,7 +46,7 @@ pub fn rows_with_icons(ui: &mut Ui, nodes: &[Node], icon: fn(&Item) -> Option<Ic
     let env = Env::of(ui);
     let mut rows = Rows::new(Target::of_shell(env.view().shell())).cjk(cjk(&env));
     rows.item_icon = Some(icon);
-    let labels = rows.level_labels(nodes, rows.platform(ui));
+    let labels = rows.level_labels(nodes, rows.platform(ui), env.view().keyboard_layout());
     rows.show(ui, nodes, &labels);
 }
 
@@ -66,7 +66,7 @@ pub fn rows_with_icons(ui: &mut Ui, nodes: &[Node], icon: fn(&Item) -> Option<Ic
 pub fn rows_with_state(ui: &mut Ui, nodes: &[Node], state: &dyn Fn(&CommandRef) -> ItemState) {
     let env = Env::of(ui);
     let rows = Rows::new(Target::of_shell(env.view().shell())).cjk(cjk(&env)).state(Some(state));
-    let labels = rows.level_labels(nodes, rows.platform(ui));
+    let labels = rows.level_labels(nodes, rows.platform(ui), env.view().keyboard_layout());
     rows.show(ui, nodes, &labels);
 }
 
@@ -285,17 +285,20 @@ impl<'a> Rows<'a> {
             .collect()
     }
 
-    /// The text of `nodes` and of every submenu below them, with shortcuts written for `platform`.
-    pub(crate) fn level_labels(&self, nodes: &[Node], platform: Platform) -> LevelLabels {
+    /// The text of `nodes` and of every submenu below them, with shortcuts written for `platform` and
+    /// their keys named as `layout` labels them.
+    pub(crate) fn level_labels(&self, nodes: &[Node], platform: Platform, layout: &craft_keymap::Layout) -> LevelLabels {
         let labels = self.node_labels(nodes);
         let rows = nodes
             .iter()
             .zip(labels)
             .map(|(node, label)| match node {
-                Node::Item(item) => {
-                    RowLabels { label, shortcut: item.shortcut.as_ref().map(|chord| chord.display(platform)), children: LevelLabels::default() }
-                }
-                Node::Submenu { children, .. } => RowLabels { label, shortcut: None, children: self.level_labels(children, platform) },
+                Node::Item(item) => RowLabels {
+                    label,
+                    shortcut: item.shortcut.as_ref().map(|chord| chord.display_for(platform, layout)),
+                    children: LevelLabels::default(),
+                },
+                Node::Submenu { children, .. } => RowLabels { label, shortcut: None, children: self.level_labels(children, platform, layout) },
                 Node::Separator | Node::Heading(_) | Node::Standard { .. } => RowLabels::default(),
             })
             .collect();
@@ -303,9 +306,9 @@ impl<'a> Rows<'a> {
     }
 
     /// The text of a whole bar: the titles and each menu's rows.
-    pub(crate) fn bar_labels(&self, menus: &[crate::model::Menu], platform: Platform) -> BarLabels {
+    pub(crate) fn bar_labels(&self, menus: &[crate::model::Menu], platform: Platform, layout: &craft_keymap::Layout) -> BarLabels {
         let titles = self.labels(menus, |menu| menu.title.as_str(), |menu| menu.title.as_str(), |menu| menu.english.clone());
-        BarLabels { titles, menus: menus.iter().map(|menu| self.level_labels(&menu.children, platform)).collect() }
+        BarLabels { titles, menus: menus.iter().map(|menu| self.level_labels(&menu.children, platform, layout)).collect() }
     }
 
     /// Shows `nodes` as the rows of the menu body `ui` is in, with their `labels`.

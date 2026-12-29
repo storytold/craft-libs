@@ -111,7 +111,8 @@ struct KeymapCache {
     edit_chords: Arc<[(EditCommand, Chord)]>,
     /// The chords bound to the window's keys, which the input hook takes before any component.
     window_shortcuts: Arc<[(WindowShortcut, Chord)]>,
-    /// `BuiltKeymap::shown_text`.
+    /// The text of every chord the keymap shows, written when the keymap is built and when the names of the keys
+    /// change (`name_keys`).
     shown_text: Arc<HashMap<Chord, Arc<str>>>,
 }
 
@@ -193,8 +194,11 @@ pub(crate) struct Board {
     /// The commands the app defines at run time, from this frame's input.
     app: Option<AppCatalog>,
     keymap: Option<KeymapCache>,
-    /// How many keymaps the board built: the keymap's generation (`runtime::inputs::Input::Keymap`).
+    /// How many keymaps the board built or named the keys of anew: the keymap's generation
+    /// (`runtime::inputs::Input::Keymap`).
     keymaps: u64,
+    /// The keyboard layout the shown chords are written for (`name_keys`).
+    names: craft_keymap::Layout,
     gate: Option<CommandGate>,
     /// The gate's answers under its current key, by command key (`CommandRef::key`). The gate is a `fn` of its props,
     /// so the board asks it once per command until the key moves, whichever readers, passes and frames resolve it.
@@ -1208,7 +1212,7 @@ pub(crate) struct BuiltKeymap {
     keymap: Arc<Keymap>,
     edit_chords: Arc<[(EditCommand, Chord)]>,
     window_shortcuts: Arc<[(WindowShortcut, Chord)]>,
-    /// The text of every chord the keymap shows, written once when the keymap is built.
+    /// The text of every chord the keymap shows, on a US keyboard, written once when the keymap is built.
     shown_text: Arc<HashMap<Chord, Arc<str>>>,
 }
 
@@ -1377,17 +1381,39 @@ fn build_keymap(
                 .map(move |chord| (edit, chord))
         })
         .collect();
-    let mut shown_text = HashMap::new();
+    let shown_text = shown_texts(&keymap, &craft_keymap::Layout::new());
+    BuiltKeymap { keymap: Arc::new(keymap), edit_chords, window_shortcuts, shown_text }
+}
+
+/// The text of every chord `keymap` shows, its keys named as `layout` labels them.
+fn shown_texts(keymap: &Keymap, layout: &craft_keymap::Layout) -> Arc<HashMap<Chord, Arc<str>>> {
+    let mut texts = HashMap::new();
     for def in keymap.catalog() {
         if let Some(chord) = keymap.shown_chord(&def.command) {
-            shown_text.entry(chord).or_insert_with(|| {
+            texts.entry(chord).or_insert_with(|| {
                 #[cfg(feature = "testing")]
                 CHORD_TEXT_BUILDS.with(|builds| builds.set(builds.get() + 1));
-                Arc::from(chord.display(platform))
+                Arc::from(chord.display_for(keymap.platform(), layout))
             });
         }
     }
-    BuiltKeymap { keymap: Arc::new(keymap), edit_chords, window_shortcuts, shown_text: Arc::new(shown_text) }
+    Arc::new(texts)
+}
+
+/// Before the root pass resolves a command: writes the shown chords again when `layout` labels keys otherwise than the
+/// layout they were written for. The views that show a chord run, as they do for a new keymap.
+pub(crate) fn name_keys(ctx: &Context, layout: &craft_keymap::Layout) {
+    with(ctx, |board| {
+        if board.names.labels_like(layout) {
+            return;
+        }
+        board.names = layout.clone();
+        if let Some(cache) = &mut board.keymap {
+            cache.shown_text = shown_texts(&cache.keymap, layout);
+            board.gens.shared += 1;
+            board.keymaps += 1;
+        }
+    });
 }
 
 /// Builds or reuses a keymap owned by this exact command registry: one with no catalog, no overrides and holds off is
@@ -1488,8 +1514,11 @@ pub(crate) fn set_input(ctx: &Context, input: &CommandInput) {
         });
         let mut shadowed = Vec::new();
         if stale {
-            let BuiltKeymap { keymap, edit_chords, window_shortcuts, shown_text } =
+            let BuiltKeymap { keymap, edit_chords, window_shortcuts, mut shown_text } =
                 keymap_for(&board.registry, input.catalog.as_ref(), platform, input.overrides.as_ref(), holds);
+            if !board.names.labels_like(&craft_keymap::Layout::new()) {
+                shown_text = shown_texts(&keymap, &board.names);
+            }
             board.keymap = Some(KeymapCache {
                 keymap,
                 platform,

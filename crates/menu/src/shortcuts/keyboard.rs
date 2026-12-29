@@ -595,7 +595,7 @@ fn cap_legend(say: &Say, key: Key, platform: Platform) -> String {
         (Key::Delete, false) => "Del",
         (Key::Space, true) => "",
         (k, _) => {
-            return say.trigger(
+            return say.drawn_trigger(
                 &Trigger::single(Chord::plain(k)),
                 if matches!(k, Key::Up | Key::Down | Key::Left | Key::Right) { Platform::Mac } else { platform },
             );
@@ -656,7 +656,7 @@ fn cap_views(env: &Env<'_>, state: &KeyboardState, index: &Index, mods: Mods) ->
                     view.title = first.map(|h| say.label_of(env.keymap, &h.holder.command));
                     view.legend = cap_legend(say, key, platform);
                     let spoken =
-                        if mods.is_none() { say.key_word(key, platform) } else { say.trigger(&Trigger::single(Chord { mods, key }), platform) };
+                        if mods.is_none() { say.key_word(key, platform) } else { say.drawn_trigger(&Trigger::single(Chord { mods, key }), platform) };
                     let mut names: Vec<String> = Vec::new();
                     for h in holders {
                         let t = holder_text(say, env.keymap, h);
@@ -784,7 +784,7 @@ fn key_list(ui: &mut Ui, env: &Env<'_>, state: &DialogState, index: &Index, mods
     };
     Text::new(words.key_key.fill(&[("key", say.key_word(key, platform).as_str())])).show(ui);
     if env.options.editable {
-        let chord = say.trigger(&Trigger::single(Chord { mods, key }), platform);
+        let chord = say.drawn_trigger(&Trigger::single(Chord { mods, key }), platform);
         let selected = state.selected.clone().filter(|c| env.keymap.bindable(c).is_some());
         let tip = match &selected {
             Some(c) => super::words::around_chord(
@@ -809,7 +809,7 @@ fn key_list(ui: &mut Ui, env: &Env<'_>, state: &DialogState, index: &Index, mods
     let current = Chord { mods, key }.effective(platform);
     for (at, (chord, holder)) in entries.iter().enumerate() {
         Row::new().show(ui, |ui, _| {
-            let text = say.trigger(&holder.holder.binding.trigger, platform);
+            let text = say.drawn_trigger(&holder.holder.binding.trigger, platform);
             let shade = if *chord == current { craft_ui::display::Shade::Normal } else { craft_ui::display::Shade::Muted };
             Text::new(text).shade(shade).id_salt(("shortcuts.keyChord", at)).show(ui);
             if clicked(&craft_ui::buttons::Link::new(holder_text(say, env.keymap, holder)).id_salt(("shortcuts.keyHolder", at)).show(ui)) {

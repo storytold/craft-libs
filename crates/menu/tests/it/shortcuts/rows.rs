@@ -7,7 +7,7 @@ use craft_keymap::{Binding, CommandDef, CommandRef, Keymap, KeymapCommands, Plat
 use craft_menu::shortcuts::{Area, HoldSetting, Outcome};
 use craft_ui::contract::Role;
 use craft_ui::testing::trial;
-use egui::{Key, Modifiers};
+use egui::{Key, KeyboardLayout, Modifiers};
 
 use super::fixture::{self, Rig};
 
@@ -829,4 +829,26 @@ fn going_to_a_conflict_picks_an_area_that_lists_the_holder() {
     rig.click("Accept and Go to Conflict");
     assert_eq!(area(&rig), "menu", "Export… is listed under Menu Commands");
     assert!(rig.has("Export…"), "the holder's row shows");
+}
+
+/// The table names a key as the active layout does, also after a switch while the dialog is open, and Search finds the
+/// shortcut by that name.
+#[trial]
+fn a_shortcut_is_listed_and_found_by_the_layouts_name_of_its_key() {
+    let mut keymap = fixture::keymap(Platform::Linux);
+    keymap.assign(&CommandRef::from("object.front"), Binding::parse("Cmd+]").expect("a chord"), Policy::Keep).expect("assigns");
+    let mut rig = Rig::new(keymap, fixture::options(), None);
+    assert!(rig.has("Bring to Front: Ctrl+]"), "no layout is known: the US name");
+
+    for (typed, name) in [('ç', "Ctrl+Ç"), ('ğ', "Ctrl+Ğ")] {
+        rig.fixture.ctx().set_keyboard_layout(Some(KeyboardLayout::new([(Key::CloseBracket, Some(typed), None)])));
+        rig.pass();
+        assert!(rig.has(&format!("Bring to Front: {name}")), "the open table names the key by {typed:?}");
+    }
+
+    let search = rig.control("Search:", Role::TEXT_INPUT);
+    rig.fixture.click(&search);
+    rig.fixture.frame(vec![egui::Event::Text("Ğ".to_owned())]);
+    rig.fixture.settle();
+    assert!(rig.has("Bring to Front: Ctrl+Ğ") && !rig.has("Save: Ctrl+S"), "Search finds the shortcut by the name shown");
 }

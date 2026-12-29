@@ -1,6 +1,6 @@
 //! Integration tests of craft-keymap: layout.
 
-use craft_keymap::{Chord, Key, KeyInput, Layout, Mods, Platform};
+use craft_keymap::{Chord, Key, KeyInput, KeyTable, Layout, Mods, Platform};
 
 fn chord(text: &str) -> Chord {
     Chord::parse(text).unwrap_or_else(|e| panic!("{text}: {e}"))
@@ -49,4 +49,98 @@ fn reported_cases_match_only_the_chord_the_press_means() {
     // Zoom keys: + also runs =, and Shift+= runs +.
     assert_eq!(texts(&Layout::new().candidates(&at("Cmd+Shift++", Key::Equals))), ["Cmd++", "Cmd+Shift+=", "Cmd+="]);
     assert_eq!(texts(&Layout::new().candidates(&KeyInput::new(Mods::SHIFT).with_typed(Key::Equals))), ["Shift+=", "+"]);
+}
+
+/// What the keys of a layout type without modifiers, as the platform reports it, by their US names.
+fn table(keys: &[(Key, char)]) -> KeyTable {
+    keys.iter().copied().collect()
+}
+
+fn german() -> KeyTable {
+    let keys = [
+        (Key::Minus, 'ß'),
+        (Key::Equals, '´'),
+        (Key::OpenBracket, 'ü'),
+        (Key::CloseBracket, '+'),
+        (Key::Semicolon, 'ö'),
+        (Key::Quote, 'ä'),
+        (Key::Backslash, '#'),
+        (Key::Slash, '-'),
+        (Key::Y, 'z'),
+        (Key::Z, 'y'),
+    ];
+    table(&keys)
+}
+
+fn russian() -> KeyTable {
+    table(&[(Key::Q, 'й'), (Key::OpenBracket, 'х'), (Key::Semicolon, 'ж'), (Key::Slash, '.'), (Key::Period, 'ю'), (Key::Comma, 'б')])
+}
+
+/// AZERTY: the digit row types punctuation and accented letters.
+fn french() -> KeyTable {
+    table(&[(Key::Num2, 'é'), (Key::Num6, '-'), (Key::Minus, ')'), (Key::OpenBracket, '^'), (Key::Quote, 'ù'), (Key::Q, 'a'), (Key::Semicolon, 'm')])
+}
+
+#[test]
+fn a_shortcut_names_the_key_of_the_reported_layout_before_anything_is_typed() {
+    let shown = |layout: &Layout, text: &str| chord(text).display_for(Platform::Linux, layout);
+    let mut layout = Layout::new().with_table(german());
+    assert_eq!(shown(&layout, "Ctrl+["), "Ctrl+Ü");
+    assert_eq!(shown(&layout, "Ctrl+="), "Ctrl+´", "a dead key is named by its accent");
+    assert_eq!(chord("Ctrl+[").spoken_for(Platform::Linux, &layout), "Ctrl+Ü", "a screen reader hears the same key");
+    assert_eq!(shown(&layout, "Ctrl+/"), "Ctrl+/", "the key types `-`, which has a key of its own");
+    assert_eq!(shown(&layout, "Ctrl+Z"), "Ctrl+Z", "letters keep their names");
+
+    // Typing on the layout before taught other characters: the platform's table wins.
+    layout.observe(Key::OpenBracket, Mods::NONE, "ü");
+    layout.set_table(Some(russian()));
+    assert_eq!(shown(&layout, "Ctrl+["), "Ctrl+Х");
+    assert_eq!(shown(&layout, "Ctrl+Q"), "Ctrl+Q", "also on a layout that is not Latin");
+    assert_eq!(shown(&layout, "Ctrl+="), "Ctrl+=", "a key the table leaves out keeps its US name");
+
+    let azerty = Layout::new().with_table(french());
+    assert_eq!(shown(&azerty, "Ctrl+2"), "Ctrl+2", "digits keep their names");
+    assert_eq!(shown(&azerty, "Ctrl+-"), "Ctrl+-", "the 6 key types `-`");
+
+    // Without a table, the names come from typing again.
+    layout.set_table(None);
+    assert_eq!(shown(&layout, "Ctrl+["), "Ctrl+Ü");
+}
+
+/// Some Indic layouts have a key for a joiner, which draws nothing.
+#[test]
+fn a_key_that_types_an_invisible_character_keeps_its_us_name() {
+    for typed in ['\u{200D}', '\u{200C}', '\u{00A0}', '\u{200F}'] {
+        let layout = Layout::new().with_table(table(&[(Key::Equals, typed)]));
+        assert_eq!(chord("Ctrl+=").display_for(Platform::Linux, &layout), "Ctrl+=", "{typed:?}");
+    }
+}
+
+/// The table names keys and no more: every press means the same chords with it as without, on each layout and after
+/// typing on it.
+#[test]
+fn the_reported_table_never_changes_what_a_press_runs() {
+    let keys: Vec<Key> = ["Q", "W", "Z", "Y", "2", "6", "0", "[", "]", "-", "=", ";", "'", "\\", "/", ",", ".", "+", "?"]
+        .into_iter()
+        .map(|name| Key::parse(name).unwrap())
+        .collect();
+    let mods = ["Q", "Shift+Q", "Cmd+Q", "Cmd+Shift+Q", "Alt+Q"].map(|text| chord(text).mods);
+    for table in [german(), russian(), french()] {
+        for typed_before in [None, Some((Key::OpenBracket, "ü")), Some((Key::Q, "a")), Some((Key::Q, "й")), Some((Key::OpenBracket, "["))] {
+            let mut learned = Layout::new();
+            if let Some((key, text)) = typed_before {
+                learned.observe(key, Mods::NONE, text);
+            }
+            let mut named = learned.clone().with_table(table.clone());
+            for &physical in &keys {
+                for &typed in &keys {
+                    for &mods in &mods {
+                        let press = KeyInput::new(mods).with_typed(typed).with_physical(physical);
+                        assert_eq!(named.candidates(&press), learned.candidates(&press), "{press:?}");
+                        assert_eq!(named.adjust(press, "x"), learned.adjust(press, "x"), "{press:?}");
+                    }
+                }
+            }
+        }
+    }
 }

@@ -131,16 +131,22 @@ impl Kbd {
         Kbd { shown: Some(chord), ..Kbd::new(Label::Empty) }
     }
 
-    /// `trigger` as one text, the way `Kbd` shows a chord: the platform's modifier notation and the key named from
-    /// `words`; a double press is written twice and a hold with the word of `DisplayWords::kbd_hold`. Menus and dialogs
-    /// that need the chord as a string build on it.
+    /// [`Kbd::text_for`] with the keys named as on a US keyboard.
+    #[deprecated(note = "use `Kbd::text_for`, which names the key as the user's keyboard layout does")]
     pub fn text(trigger: &Trigger, os: Os, words: &DisplayWords, write: ChordWrite) -> String {
+        Kbd::text_for(trigger, os, &Layout::new(), words, write)
+    }
+
+    /// `trigger` as one text, the way `Kbd` shows a chord: the platform's modifier notation and the key named from
+    /// `words`, else as `layout` labels it (`EnvView::keyboard_layout`); a double press is written twice and a hold with
+    /// the word of `DisplayWords::kbd_hold`. Menus and dialogs that need the chord as a string build on it.
+    pub fn text_for(trigger: &Trigger, os: Os, layout: &Layout, words: &DisplayWords, write: ChordWrite) -> String {
         let (chord, press) = match *trigger {
             Trigger::Keys { chord, press } => (chord, press),
-            Trigger::Click(click) => return click.display(os),
+            Trigger::Click(click) => return click.display_for(os, layout),
         };
         let key = chord.key;
-        let one = chord.display_with_return(os, write.return_glyph);
+        let one = chord.display_with_return_for(os, layout, write.return_glyph);
         let one = match words.key_name(key, os) {
             Some(name) => {
                 let base = Chord::plain(key).display_with_return(os, write.return_glyph);
@@ -201,10 +207,10 @@ impl Kbd {
     }
 
     /// The name for a screen reader: a command's chord spoken, else the text given.
-    fn spoken(&self, command: Option<&ResolvedCommand>, os: Os) -> String {
+    fn spoken(&self, command: Option<&ResolvedCommand>, os: Os, layout: &Layout) -> String {
         match (command, self.shown.as_ref()) {
-            (Some(command), _) => command.chord.as_ref().map_or_else(String::new, |chord| chord.spoken(os)),
-            (None, Some(chord)) => chord.spoken(os),
+            (Some(command), _) => command.chord.as_ref().map_or_else(String::new, |chord| chord.spoken_for(os, layout)),
+            (None, Some(chord)) => chord.spoken_for(os, layout),
             (None, None) => self.chord.as_str().to_owned(),
         }
     }
@@ -257,7 +263,7 @@ impl Component for Kbd {
         if self.single {
             access.role(Role::None);
         } else if cx.command.is_some() || self.shown.is_some() {
-            access.name(Name::Text(self.spoken(cx.command.as_deref(), cx.env.os())));
+            access.name(Name::Text(self.spoken(cx.command.as_deref(), cx.env.os(), cx.env.keyboard_layout())));
         }
     }
 

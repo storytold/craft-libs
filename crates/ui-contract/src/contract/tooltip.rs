@@ -180,7 +180,7 @@ fn text_of(
     let command = core.command.as_deref();
     let platform = crate::runtime::windows::os_of(&core.ctx);
     let chorded = |text: &str| match command.and_then(|command| command.chord.as_ref()) {
-        Some(chord) => with_chord(text, chord, platform),
+        Some(chord) => with_chord_for(text, chord, platform, core.env.keyboard_layout()),
         None => text.to_owned(),
     };
     match (base, hint) {
@@ -191,9 +191,16 @@ fn text_of(
     }
 }
 
-/// A tooltip's text followed by the chord that does the same, as every tooltip shows a key: "Hide Layers (⌘,)".
+/// A tooltip's text followed by the chord that does the same, its key named as on a US keyboard.
+#[deprecated(note = "use `with_chord_for`, which names the key as the user's keyboard layout does")]
 pub fn with_chord(base: &str, chord: &craft_keymap::Chord, os: craft_keymap::Platform) -> String {
-    format!("{base} ({})", chord.display(os))
+    with_chord_for(base, chord, os, &craft_keymap::Layout::new())
+}
+
+/// A tooltip's text followed by the chord that does the same, as every tooltip shows a key: "Hide Layers (⌘,)". The key
+/// is named as `layout` labels it (`EnvView::keyboard_layout`).
+pub fn with_chord_for(base: &str, chord: &craft_keymap::Chord, os: craft_keymap::Platform, layout: &craft_keymap::Layout) -> String {
+    format!("{base} ({})", chord.display_for(os, layout))
 }
 
 /// The tooltip of a member of a collection's run (`Collection::MEMBERS`) the pointer rests on: shown by the

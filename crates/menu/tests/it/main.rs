@@ -11,6 +11,7 @@ mod driver;
 pub(crate) mod from_items;
 pub(crate) mod heading;
 pub(crate) mod help;
+mod key_names;
 pub(crate) mod keytips;
 pub(crate) mod language;
 pub(crate) mod layout;

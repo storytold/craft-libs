@@ -4,6 +4,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-keymap, `craft_ui`, craft-menu: a shortcut names its key as the active keyboard layout does
+
+- Where the platform reports what the keys type (`egui::Context::keyboard_layout`), a shortcut shows the active layout's
+  character from the first frame and follows a layout switch at once: Ctrl+[ is `Ctrl+Ü` on a German keyboard. Before,
+  a label showed the US character until the key had been typed, and the old character after a switch. Where the
+  platform reports nothing, labels still learn from typing. Which key runs which command does not change.
+- Menus, context menus, tooltips, buttons with a chord, the Keyboard Shortcuts dialog and its search, the shortcut
+  names given to assistive technology, and the texts of `craft-imaging` name keys this way too. Before, they always
+  showed the US character. The keyboard drawn in the dialog stays a US keyboard.
+- New in craft-keymap: `KeyTable`, `KeyTable::from_egui`, `Layout::set_table`, `Layout::with_table`,
+  `Layout::labels_like`, `Chord::spoken_for` and `Chord::display_with_return_for`. `Layout::char_at` gives the
+  reported character when there is a table.
+- `craft_ui::contract::tooltip::with_chord`, `Kbd::text` and `craft_menu::shortcuts::trigger_text` are deprecated: they
+  know no layout and show the US character. Use `with_chord_for`, `Kbd::text_for` and `trigger_text_for` with the
+  layout from `EnvView::keyboard_layout`.
+
 ### craft-metafile: turned EMF+ images at a clip edge and more hatch styles are drawn
 
 - A turned or skewed EMF+ image that crosses a convex clip keeps its pixels and gets the clip as a path in `clips`.
