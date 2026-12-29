@@ -8,7 +8,7 @@ use crate::style::{StyleColor, StyleCx, SurfaceEdge, SurfaceKind, SurfaceStyle, 
 use crate::text::number::{grid_tolerance, round_to};
 use craft_behavior::intent::{MoveMods, NavMove};
 use craft_behavior::nav::{LARGE_STEPS, STEP_SHARE, StepResult, ValueAxes, ValueSteps, snap_to_step, step_value};
-use craft_behavior::{Axis, Flow, PartKey, PartRef, PressPhase, PressState, ValueDrag, Wheel, wheel_step};
+use craft_behavior::{Axis, Flow, Mixed, PartKey, PartRef, PressPhase, PressState, ValueDrag, Wheel, same_in_f32, wheel_step};
 use craft_theme::{Contrast, KnobShape, Rgba, Stateful, States};
 use egui::{CornerRadius, Pos2, Rangef, Rect, Stroke, Vec2};
 use std::ops::{Range, RangeInclusive};
@@ -744,6 +744,14 @@ fn table_map(table: &[(f64, f64)], x: f64, inverse: bool) -> f64 {
 /// `value` as a number a track can show: `None` while it is mixed, and when it is NaN or infinite.
 pub fn finite(value: Option<&f64>) -> Option<f64> {
     value.copied().filter(|value| value.is_finite())
+}
+
+/// Whether two values are both mixed or hold the same number at `f32` precision.
+pub(super) fn same_mixed_in_f32(proposed: &Mixed<f64>, host: &Mixed<f64>) -> bool {
+    match (proposed, host) {
+        (Mixed::Same(proposed), Mixed::Same(host)) => same_in_f32(*proposed, *host),
+        _ => proposed == host,
+    }
 }
 
 /// One Page key's change along a log track: a tenth of the track.

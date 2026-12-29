@@ -1,12 +1,16 @@
 //! A value control bound to NaN or infinity has no number to show: it looks, reads and steps as a mixed one does.
 
 use super::FIELD;
-use craft_behavior::{EditEvent, Mixed, MotionMode};
+use craft_behavior::{EditEvent, EditEvents, EditPolicy, Mixed, MotionMode, Value};
 use craft_ui::contract::{Bind, Props as _, Role, Show as _};
 use craft_ui::form::SliderField;
+use craft_ui::testing::access::Declared;
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, Target, pointer, trial};
-use craft_ui::value_drag::{AngleDial, PointPicker, RangeSlider, ScalarKeyPolicy, Slider, SliderFill};
-use egui::{Event, Id, Key, Modifiers, Pos2, Rect, Vec2};
+use craft_ui::value_drag::{
+    AngleDial, DialDrag, DialFill, PointPicker, RangeSlider, ScalarKeyPolicy, Slider, SliderFill, Thumb, ThumbRow, TrackPress,
+};
+use egui::{Event, Id, Key, Modifiers, Pos2, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -58,6 +62,30 @@ fn a_slider_bound_to_no_finite_number_shows_no_thumb_no_fill_and_no_value() {
         fixture.settle();
         assert_eq!(read(&fixture, &only_slider(&fixture)), Some(40.0));
         assert!(fixture.part_rect(id, Slider::THUMB).is_some(), "a number has a thumb");
+    }
+}
+
+#[trial]
+fn a_press_at_the_start_of_a_non_finite_slider_sets_the_value_on_down() {
+    for start in [f64::NAN, f64::INFINITY] {
+        let value = shared(Mixed::Same(start));
+        let (mut fixture, _) = slider(&value, |slider| slider.track_press(TrackPress::OnPress));
+        let at = Pos2::new(FIELD.left() + 8.0, FIELD.center().y);
+        fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::press(at)]);
+        let set = value.borrow().same().copied().expect("the press gives the track a value");
+        assert!((0.0..10.0).contains(&set), "{start}: the press sets a value near the start, got {set}");
+        fixture.release_at(at).settle();
+    }
+}
+
+#[trial]
+fn a_non_finite_slider_with_a_custom_stepper_declares_both_step_actions() {
+    for start in NOT_NUMBERS {
+        let value = shared(Mixed::Same(start));
+        let (fixture, _) = slider(&value, |slider| slider.stepper(|from, direction, steps| from + f64::from(direction) * steps * 5.0));
+        let node = only_slider(&fixture).node;
+        assert!(fixture.tree().declares_key(node, Declared::Increment), "{start}: Increment");
+        assert!(fixture.tree().declares_key(node, Declared::Decrement), "{start}: Decrement");
     }
 }
 
@@ -153,6 +181,37 @@ fn range(ends: &Shared<Ends>, least: Option<f64>) -> (Fixture, Shared<Vec<EditEv
     (fixture, events)
 }
 
+#[trial]
+fn a_range_body_drag_leaves_a_pair_with_a_missing_end_unchanged() {
+    for least in [None, Some(5.0)] {
+        for lower in [Mixed::Mixed, Mixed::Same(f64::NAN)] {
+            let ends = shared((lower, Mixed::Same(60.0)));
+            let (mut fixture, events) = range(&ends, least);
+            let at = Pos2::new(FIELD.left() + FIELD.width() * 0.3, FIELD.center().y);
+            fixture.drag_at(at, Vec2::new(30.0, 0.0)).settle();
+            assert_eq!(ends.borrow().0.same().map(|n| n.to_bits()), lower.same().map(|n| n.to_bits()), "{least:?}, {lower:?}");
+            assert_eq!(ends.borrow().1, Mixed::Same(60.0));
+            assert!(!events.borrow().iter().any(|event| matches!(event, EditEvent::Commit { .. })), "{least:?}, {lower:?}");
+        }
+    }
+}
+
+#[trial]
+fn a_range_with_a_non_finite_end_paints_like_a_mixed_end_and_has_no_value_text() {
+    let ends = shared((Mixed::Same(40.0), Mixed::Mixed));
+    let (mut fixture, _) = range(&ends, None);
+    let mixed = fixture.shape_bounds().len();
+    for start in NOT_NUMBERS {
+        ends.borrow_mut().1 = Mixed::Same(start);
+        fixture.settle();
+        let range = fixture.by_label("Hue").expect("the range");
+        let upper = fixture.by_role(Role::SLIDER)[1];
+        assert_eq!(fixture.shape_bounds().len(), mixed, "{start}: paints like a mixed end");
+        assert_eq!(fixture.tree().value_of(range.node), None, "{start}: no range text");
+        assert_eq!(fixture.tree().value_of(upper.node), None, "{start}: no upper end text");
+    }
+}
+
 /// The end with no number reads no value, and a drag of the other end is one edit that leaves it as the app gave it.
 #[trial]
 fn a_range_slider_end_bound_to_no_finite_number_reads_none_and_stays_as_it_is() {
@@ -244,7 +303,13 @@ fn a_dial_bound_to_no_finite_number_reads_none_and_steps_as_a_mixed_one() {
         let bound = Rc::clone(&value);
         let mut fixture = Fixture::new(move |ui| {
             let mut value = bound.borrow_mut();
-            AngleDial::new(Bind::bound_mixed(&mut *value)).range(0.0..=90.0).value_text("Still").label("Angle").show(ui);
+            AngleDial::new(Bind::bound_mixed(&mut *value))
+                .range(0.0..=90.0)
+                .sweep(135.0)
+                .fill(DialFill::FromStart)
+                .value_text("Still")
+                .label("Angle")
+                .show(ui);
         });
         fixture.motion(MotionMode::Off).settle();
         let dial = fixture.by_label("Angle").expect("the dial");
@@ -256,6 +321,7 @@ fn a_dial_bound_to_no_finite_number_reads_none_and_steps_as_a_mixed_one() {
     let mixed = stepped(Mixed::Mixed);
     assert_eq!((mixed.0.0, mixed.0.1.as_deref()), (None, None));
     assert_eq!(mixed.1, 1.0, "one step from the start of the range");
+    assert!(mixed.0.2 < stepped(Mixed::Same(45.0)).0.2, "an angle paints a needle and fill");
     for start in NOT_NUMBERS {
         assert_eq!(stepped(Mixed::Same(start)), mixed, "{start}: no angle, no words, no needle, and the same step");
     }
@@ -274,6 +340,10 @@ fn a_point_picker_axis_bound_to_no_finite_number_reads_none_and_steps_as_a_mixed
         fixture.motion(MotionMode::Off).settle();
         let axes = fixture.by_role(Role::SLIDER);
         let shown = [read(&fixture, &axes[0]), read(&fixture, &axes[1])];
+        let picker = fixture.by_label("Point").expect("the picker");
+        assert_eq!(fixture.tree().value_of(picker.node), None);
+        assert_eq!(fixture.tree().value_of(axes[0].node), None);
+        assert_eq!(fixture.tree().value_of(axes[1].node), Some("25"));
         fixture.key(Key::Tab, Modifiers::NONE).key(Key::ArrowRight, Modifiers::NONE).settle();
         let point = *point.borrow();
         (shown, point)
@@ -282,5 +352,133 @@ fn a_point_picker_axis_bound_to_no_finite_number_reads_none_and_steps_as_a_mixed
     assert_eq!(mixed, ([None, Some(25.0)], [Mixed::Same(51.0), Mixed::Same(25.0)]));
     for start in NOT_NUMBERS {
         assert_eq!(stepped(Mixed::Same(start)), mixed, "{start}");
+    }
+}
+
+/// Drag a control whose binding holds NaN until the gesture commits.
+fn commit_nan_drag<T: Value + std::fmt::Debug>(
+    start: T,
+    show: impl Fn(&mut Ui, Bind<'_, T>) -> EditEvents<T> + 'static,
+    target: impl FnOnce(&Fixture) -> Pos2,
+    has_nan: impl Fn(&T) -> bool,
+) -> T {
+    let value = shared(start);
+    let events = shared(Vec::new());
+    let (bound, reported) = (Rc::clone(&value), Rc::clone(&events));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut bound = bound.borrow_mut();
+        let bind = Bind::bound(&mut *bound);
+        reported.borrow_mut().extend(show(ui, bind.policy(EditPolicy::OnCommit)));
+    });
+    fixture.motion(MotionMode::Off).settle();
+    let at = target(&fixture);
+    let by = Vec2::new(25.0, -12.0);
+    fixture.drag_hold_at(at, by);
+    assert!(has_nan(&value.borrow()), "the binding keeps NaN during the drag");
+    fixture.release_at(at + by).settle();
+    let events = events.borrow();
+    assert!(!events.iter().any(|event| matches!(event, EditEvent::Cancel { .. })), "{events:?}");
+    assert_eq!(events.iter().filter(|event| matches!(event, EditEvent::Commit { .. })).count(), 1, "{events:?}");
+    let landed = value.borrow().clone();
+    landed
+}
+
+#[trial]
+fn a_slider_drag_from_nan_commits_on_release() {
+    let value =
+        commit_nan_drag(f64::NAN, |ui, bind| Slider::new(bind, 0.0..=100.0).show_at(ui, FIELD).events, |_| FIELD.center(), |value| value.is_nan());
+    assert!(value.is_finite());
+}
+
+#[trial]
+fn a_slider_field_drag_from_nan_commits_on_release() {
+    for round_trip in [false, true] {
+        let value = commit_nan_drag(
+            f64::NAN,
+            move |ui, bind| {
+                let row = Rect::from_min_size(FIELD.min, Vec2::new(300.0, 70.0));
+                SliderField::new("Opacity", bind, 0.0..=100.0).round_trip_f32(round_trip).show_at(ui, row).edit.events
+            },
+            |fixture| only_slider(fixture).center(),
+            |value| value.is_nan(),
+        );
+        assert!(value.is_finite(), "round_trip_f32: {round_trip}");
+    }
+}
+
+#[trial]
+fn a_relative_dial_drag_from_nan_commits_on_release() {
+    let value = commit_nan_drag(
+        f64::NAN,
+        |ui, bind| AngleDial::new(bind).label("Angle").range(0.0..=90.0).drag(DialDrag::Relative).show(ui).events,
+        |fixture| fixture.by_label("Angle").expect("the dial").center(),
+        |value| value.is_nan(),
+    );
+    assert!(value.is_finite());
+}
+
+#[trial]
+fn a_point_picker_drag_from_nan_commits_on_release() {
+    let value = commit_nan_drag(
+        [Mixed::Same(f64::NAN), Mixed::Same(25.0)],
+        |ui, bind| PointPicker::new(bind, 0.0..=100.0, 0.0..=100.0).label("Point").show(ui).events,
+        |fixture| fixture.by_label("Point").expect("the picker").center(),
+        |value| value[0].same().is_some_and(|value| value.is_nan()),
+    );
+    assert!(value.iter().all(|axis| axis.same().is_some_and(|value| value.is_finite())));
+}
+
+#[trial]
+fn a_slider_ignores_non_finite_set_value_requests() {
+    let value = shared(40.0);
+    let events = shared(Vec::new());
+    let (bound, reported) = (Rc::clone(&value), Rc::clone(&events));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut bound = bound.borrow_mut();
+        let slider = Slider::new(Bind::bound(&mut *bound), 0.0..=100.0).label("Opacity");
+        reported.borrow_mut().extend(slider.show_at(ui, FIELD).events);
+    });
+    fixture.motion(MotionMode::Off).settle();
+    let node = only_slider(&fixture);
+    for next in NOT_NUMBERS {
+        fixture.access(AccessActionKind::SetValue(next), &node).settle();
+        assert_eq!(*value.borrow(), 40.0, "{next}");
+        assert!(events.borrow().is_empty(), "{next}: no edit");
+    }
+}
+
+#[trial]
+fn a_range_slider_ignores_non_finite_set_value_requests() {
+    let initial = (Mixed::Same(20.0), Mixed::Same(80.0));
+    let value = shared(initial);
+    let (mut fixture, events) = range(&value, None);
+    for thumb in fixture.by_role(Role::SLIDER) {
+        for next in NOT_NUMBERS {
+            fixture.access(AccessActionKind::SetValue(next), &thumb).settle();
+            assert_eq!(*value.borrow(), initial, "{next}");
+            assert!(events.borrow().is_empty(), "{next}: no edit");
+        }
+    }
+}
+
+#[trial]
+fn a_thumb_row_ignores_non_finite_set_value_requests() {
+    let initial = Mixed::each([20.0, 80.0]);
+    let value = shared(initial);
+    let events = shared(Vec::new());
+    let (bound, reported) = (Rc::clone(&value), Rc::clone(&events));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut bound = bound.borrow_mut();
+        let row = ThumbRow::new(Bind::bound(&mut *bound), 0.0..=100.0).thumbs([Thumb::new("Low"), Thumb::new("High")]);
+        reported.borrow_mut().extend(row.show_at(ui, FIELD).edit.events);
+    });
+    fixture.motion(MotionMode::Off).settle();
+    for label in ["Low", "High"] {
+        let thumb = fixture.by_label(label).expect("the thumb");
+        for next in NOT_NUMBERS {
+            fixture.access(AccessActionKind::SetValue(next), &thumb).settle();
+            assert_eq!(*value.borrow(), initial, "{label}, {next}");
+            assert!(events.borrow().is_empty(), "{label}, {next}: no edit");
+        }
     }
 }

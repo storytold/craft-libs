@@ -149,7 +149,8 @@ pub struct RangeSlider<'a> {
 impl<'a> RangeSlider<'a> {
     /// A range slider of `value`, lower end first, over `range`. An end that is mixed shows a blank thumb at its end of
     /// the range; a key, the wheel or a drag on one thumb gives that end a number and leaves the other as it was. An end
-    /// bound to NaN or infinity has no number to show and is treated as a mixed one.
+    /// bound to NaN or infinity has no number to show and is treated as a mixed one. Dragging the body requires two
+    /// finite ends.
     pub fn new(value: Bind<'a, (Mixed<f64>, Mixed<f64>)>, range: RangeInclusive<f64>) -> Self {
         RangeSlider {
             common: Common::new(),
@@ -226,8 +227,8 @@ impl<'a> RangeSlider<'a> {
     }
 
     /// A feasible interval for one end. The stationary end must itself be in range: editing one end cannot repair
-    /// the other. A stationary end with no number leaves the whole range free. Without a requested minimum, mixed and
-    /// unordered values keep the two-thumb placement policy.
+    /// the other. A stationary end with no number counts from its end of the range, and the minimum span still applies.
+    /// Without a requested minimum, mixed and unordered values keep the two-thumb placement policy.
     fn bounds(&self, scale: &Scale, pair: &Pair, upper: bool) -> Option<(f64, f64)> {
         let Some(minimum) = self.min_span else {
             let pair = placed(scale, pair);
@@ -253,14 +254,10 @@ impl<'a> RangeSlider<'a> {
         }
     }
 
-    /// Whether a body may translate this pair without repairing it. End edits can still repair a short span.
+    /// Whether a body may translate two finite ends without repairing the span. End edits can still repair a short span.
     fn movable_span(&self, scale: &Scale, pair: &Pair) -> bool {
-        let (lower, upper) = if self.min_span.is_some() {
-            let (Some(lower), Some(upper)) = (number(&pair.0), number(&pair.1)) else { return false };
-            (lower, upper)
-        } else {
-            placed(scale, pair)
-        };
+        let (Some(lower), Some(upper)) = (number(&pair.0), number(&pair.1)) else { return false };
+        let (lower, upper) = if self.min_span.is_some() { (lower, upper) } else { placed(scale, pair) };
         self.bounds(scale, pair, true).is_some_and(|(low, high)| upper >= low && upper <= high)
             && self.bounds(scale, pair, false).is_some_and(|(low, high)| lower >= low && lower <= high)
     }
@@ -347,14 +344,9 @@ impl Component for RangeSlider<'_> {
         Some(self.value.reborrow())
     }
 
-    /// A host that keeps the ends in `f32` writes the proposal back rounded to it: that is the gesture's own value. So is
-    /// a NaN end that the gesture left as it was, although it does not compare equal to itself.
+    /// A host that keeps the ends in `f32` writes the proposal back rounded to it: that is the gesture's own value.
     fn same_value(&self, proposed: &Pair, host: &Pair) -> bool {
-        let same = |proposed: &Mixed<f64>, host: &Mixed<f64>| match (proposed, host) {
-            (Mixed::Same(proposed), Mixed::Same(host)) => craft_behavior::same_in_f32(*proposed, *host) || (proposed.is_nan() && host.is_nan()),
-            _ => proposed == host,
-        };
-        same(&proposed.0, &host.0) && same(&proposed.1, &host.1)
+        track::same_mixed_in_f32(&proposed.0, &host.0) && track::same_mixed_in_f32(&proposed.1, &host.1)
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
@@ -515,7 +507,7 @@ impl Component for RangeSlider<'_> {
         }
         for upper in [false, true] {
             let key = if self.form == RangeSliderForm::Span && !upper { TRACK } else { key_of(upper) };
-            if let Some(next) = cx.intents().take_set_value_at(key).filter(|_| !running) {
+            if let Some(next) = cx.intents().take_set_value_at(key).filter(|next| next.is_finite() && !running) {
                 let pair = Self::current(cx);
                 if let Some((low, high)) = self.bounds(&scale, &pair, upper) {
                     cx.set(with(pair, upper, scale.snap(next).clamp(low, high)));

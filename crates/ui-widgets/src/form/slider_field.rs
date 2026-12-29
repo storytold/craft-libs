@@ -369,6 +369,7 @@ impl Outcome for SliderFieldOutput {
 
 impl<'a> SliderField<'a> {
     /// A slider and number field named `label` over `value` in `range`.
+    /// For NaN or infinity, the slider shows no thumb and the number field still receives the bound value.
     pub fn new(label: impl Into<Label>, value: Bind<'a, f64>, range: RangeInclusive<f64>) -> Self {
         SliderField {
             common: Common::new(),
@@ -923,7 +924,9 @@ impl Component for SliderField<'_> {
 
     /// A host that keeps the value in `f32` writes the proposal back rounded to it: that is the gesture's own value.
     fn same_value(&self, proposed: &f64, host: &f64) -> bool {
-        let same = |a: f64, b: f64| if self.round_trip_f32 { (a as f32) == (b as f32) } else { craft_behavior::same_in_f32(a, b) };
+        let same = |a: f64, b: f64| {
+            if self.round_trip_f32 { (a as f32) == (b as f32) || (a.is_nan() && b.is_nan()) } else { craft_behavior::same_in_f32(a, b) }
+        };
         same(*proposed, *host) || (self.wraps && same(*proposed, *self.range.end()) && same(*host, *self.range.start()))
     }
 

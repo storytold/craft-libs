@@ -12,17 +12,20 @@ impl<T: Clone + PartialEq + Send + Sync + 'static> Value for T {}
 
 /// Whether `host`, a number an app wrote back, is the proposal `proposed` as a host that keeps it in `f32` stores it:
 /// within `f32` precision of it. Such a write-back is the gesture's own value, not a change of the document under it.
-/// Infinity is the same only as itself.
+/// Two NaNs are the same. Infinity is the same only as itself.
 pub fn same_in_f32(proposed: f64, host: f64) -> bool {
     same_in_f32_at(proposed, host, 0.0)
 }
 
 /// [`same_in_f32`] for a number the host computes in `f32` from terms as large as `magnitude`: a corner of a box it
 /// transforms lies near zero while the terms it sums do not, and holds their precision, not its own.
+/// Two NaNs are the same. Infinity is the same only as itself.
 pub fn same_in_f32_at(proposed: f64, host: f64, magnitude: f64) -> bool {
     // With an infinite side both the distance and the tolerance are infinite, so the distance has to be a finite one.
     let apart = (proposed - host).abs();
-    proposed == host || (apart.is_finite() && apart <= 4.0 * f64::from(f32::EPSILON) * magnitude.max(proposed.abs()).max(host.abs()).max(1.0))
+    proposed == host
+        || (proposed.is_nan() && host.is_nan())
+        || (apart.is_finite() && apart <= 4.0 * f64::from(f32::EPSILON) * magnitude.max(proposed.abs()).max(host.abs()).max(1.0))
 }
 
 /// A value that may differ across a multi-selection.
@@ -682,7 +685,7 @@ mod tests {
     }
 
     #[test]
-    fn a_number_is_the_same_as_its_f32_rounding_and_infinity_only_as_itself() {
+    fn f32_comparison_accepts_rounding_and_matching_non_finite_values() {
         assert!(same_in_f32(0.1, f64::from(0.1_f32)));
         assert!(!same_in_f32(0.1, 0.2));
         for infinity in [f64::INFINITY, f64::NEG_INFINITY] {
@@ -691,7 +694,9 @@ mod tests {
                 assert!(!same_in_f32(infinity, other) && !same_in_f32(other, infinity), "{infinity} and {other}");
             }
         }
-        assert!(!same_in_f32(f64::NAN, f64::NAN), "a caller that keeps NaN compares it itself");
+        assert!(same_in_f32(f64::NAN, f64::NAN));
+        assert!(!same_in_f32(f64::NAN, 40.0));
+        assert!(!same_in_f32(40.0, f64::NAN));
     }
 
     #[test]
