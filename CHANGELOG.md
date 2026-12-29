@@ -4,6 +4,41 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-font-catalog, craft-font-manager: hidden characters and combining marks do not decide the font
+
+- `cluster_face` keeps a font that lacks a character the shaper hides, such as a zero-width space, a word joiner, a
+  direction mark, a combining grapheme joiner or a Mongolian variation selector. Before, such a character moved its whole
+  cluster to a fallback font. A cluster of hidden characters alone needs glyphs for those characters or a font with a
+  space. A cluster made only of controls, joiners, or the variation selectors skipped by `drawable_characters` needs
+  no glyph.
+- New: `cluster_face_with_rules` is `cluster_face` with the `ShaperRules` of each face, which decide the few Bengali,
+  Devanagari, Hebrew and Tamil letters that compose only in some fonts. `ShaperRules::in_face` reads them from the
+  face's file data. `cluster_face` uses the default rules. In both functions, Hebrew, Arabic, Telugu, Thai and Tibetan
+  marks are now ordered as the shaper orders them.
+- New: `is_hidden`, `cluster_characters`, which gives the characters a font draws a cluster with, and
+  `composition_characters`, which gives the letters and parts a font cut to a text needs and can include characters
+  already in the text.
+- The font picker shows a sample typed with combining marks, such as `e` followed by U+0301, in a family that has the
+  letter and the composed letter and no glyph for the mark. Hidden characters in the sample no longer replace it with the
+  family's name. A sample cut from a large font file has the composed letters too.
+- On-demand font preview requests include composed letters when they fit within the request limit. A loaded preview also
+  shows selected document text whose marks it draws with composed letters.
+
+### craft-dialogs, craft-host: a file that appears after a Save panel closes is asked about
+
+- `FilePanels` looks whether a file is at the answered name as the Save panel closes. When none was there and another
+  program creates one before the answer is settled, the Replace question asks about that file. Before, it counted as one
+  the panel had asked about, and a save replaced it. `ReplaceGuard::Never` still never asks. There, when
+  `Files::save` finds no file as it settles the answer and another program creates one before the write, the save fails
+  instead of replacing it.
+- The Replace question also asks about a symbolic link that leads to no file, whether the link was there as the panel
+  closed or appeared after that. `Files::save` followed such a link without a question.
+- `Files::take_answer_unasked` takes an answer and tells whether nobody was asked about the path of a `Picked::Saved`
+  one. An app that writes the file itself creates it without replacing one, and asks when that fails with
+  `AlreadyExists`. The default answers `false`, so other implementations of `Files` compile unchanged.
+- `SaveFlow::write_unasked` tells the same about the write that a `SaveFlow` asked for.
+- `ScriptedFiles::saving_unasked` makes the scripted Save answers count as such.
+
 ### craft-ui-widgets: a text that wraps takes more lines before the button beside it is cut
 
 - In a row too short for its children that does not wrap, a text that wraps narrows to its widest word before a button
@@ -1267,6 +1302,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
   unions with each other, when many segments overlap, no contour cancels another, and that saves at least half of the
   overlapping pairs. Before, one sweep found every crossing of all the contours, and the time grew with the square of
   the number of copies. The limit on overlapping segments (`TooComplex`) is the same.
+
+### craft-pages: a double-click on a name in `PageList` renames every picked row
+
+- A double-click on a name in the list opens the name field; before, only F2 and the app's Rename opened it. A
+  double-click beside the name still reports `PageListEvent::Activate`.
+- With several rows picked, the first click of a double-click picks the clicked row alone. When the second click opens
+  the name field, the list picks the earlier rows again and reports it as `PageListEvent::Selection`, so the field
+  opens empty and the name goes to all of them. A single click still picks the row alone.
+- `PageListEvent::Rename` has a new field, `rows`: the rows that were picked when the name field opened. An app names
+  these rows, also when a click elsewhere ended the rename and changed the pick. `PageListEvent::rename_several` builds
+  the event for several rows.
 
 ### craft-design-lint: `root/unchecked` reports commands that run as root without a reason
 
@@ -4592,6 +4638,14 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   counted the wrong number of columns and a collapsed window had the wrong height. `StyleCx::with_scoped` gives the style
   context of a scope inside the one a `Ui` is in, and `IconicSizes::of_scope` a collapsed column's sizes there.
 
+### craft-ui-panels: a right click on a tool of a rail can offer its settings
+
+- `RailTool::settings(label)` names a row for the tool's settings. A right click, or the Menu key, on the button that
+  shows the tool opens the flyout with that row under the tools and a rule, and a tool alone in its slot opens a menu of
+  the row alone. `ToolRailOutput::settings` is the tool whose row ran. A hold, a drag off the button and a double-click
+  open the flyout without the row, and a tool with no name set works as before.
+- `FlyoutButton` reports the row in `FlyoutOutput::settings_ran`.
+
 ### craft-ui-panels: a right click on a tool slot selects its tool
 
 - A right click, or the Menu key, on a `ToolRail` slot with a flyout selects the tool the slot shows as well as opening
@@ -7113,6 +7167,19 @@ Breaking (migrate as shown):
 - `BoxReadout`, set once at the app's root, picks how a `TransformBox` writes the readout beside the pointer. `Compact`
   shows whole pixels in pixel rulers, a move as an arrow and a distance along each axis, and a turn as the angle alone.
   The default, `Labelled`, reads as before.
+
+### Image readers: an OpenEXR display window counts at its image's size, and AVIF skips an impossible crop
+
+- `craft-image-codecs`: `Limits::max_alloc` counts an OpenEXR image that opens on its display window at its own channels
+  and sample size. Before, every pixel of the window counted as 16 bytes, so a gray half-float image was refused at an
+  eighth of the limit. `exr_stream` counts the two or four F32 channels of its bands. `exr_info`, `decode_exr_channels`
+  and `decode_cryptomatte` do not use the display window's size and no longer refuse a file because of it.
+- `probe_size` and the decoder skip the clean aperture (`clap`) of an AVIF file when it is smaller than one pixel on a
+  side or ends half a pixel or more outside the image. The file opens uncropped, and its rotation and mirroring still
+  apply. Before, an aperture outside the image was moved or cut to fit.
+- `craft-design-lint`: `test-lint` has the new rule `image/copied-samples`. It reports `Image::from_u16`, `from_f16` and
+  `from_f32` outside test code in `craft-image-codecs` and `craft-raster-codecs`, because they copy the samples that a
+  decoder just filled. A `// image/copied-samples: allow(<reason>)` marker exempts a call.
 
 ## v0.1.0 — 2026-10-12
 

@@ -183,6 +183,11 @@
 //!   It checks files declared by such items separately. The rule reads only the first argument of a `cfg_attr`.
 //!   Conditions in a `Cargo.toml` are not read, and neither is the code that `thread/spawn` leaves out for tests, build scripts
 //!   and examples. A root without the workflow has no finding. No marker covers this rule.
+//! - `image/copied-samples`: `Image::from_u16`, `Image::from_f16` or `Image::from_f32` in `craft-image-codecs` and
+//!   `craft-raster-codecs` outside test code, called or passed on as a value. They copy the slice that they get, so a
+//!   decoder that fills a buffer of samples for them holds the picture twice, and `Limits::max_alloc` counts it once.
+//!   The rule goes by these names, so it does not follow a renamed import of `Image` or `Self::from_u16`.
+//!   It skips macros whose arguments it cannot read as expressions.
 //!
 //! The five rules from `test/save-key` to `test/wheel-focus` go by names, so a helper, a closure or a rect can hide a
 //! finding on another one of the same name.
@@ -196,6 +201,7 @@
 //! function in test code, or above one with an `atomic/unflushed` finding, cover the whole function. `test/marker`
 //! reports a marker that has no reason or covers nothing.
 
+mod copied_samples;
 mod freebsd_lint;
 mod held_folder;
 mod logged_credential;
@@ -284,13 +290,15 @@ pub const WAITING_PLACES: &str = "server/waiting-places";
 /// Rule id of a crate whose FreeBSD code the workflow `freebsd.yml` does not lint, and of a crate that only one of the
 /// workflow's two lists has.
 pub const FREEBSD_LINT: &str = "ci/freebsd-lint";
+/// Rule id of an image made with a copy of the samples that a decoder or a conversion just filled.
+pub const COPIED_SAMPLES: &str = "image/copied-samples";
 /// Rule id of a `// <rule>: allow(<reason>)` marker that has no reason, is malformed, or covers nothing.
 pub const TEST_MARKER: &str = "test/marker";
 
 /// The baseline `craft-design-lint test-lint` reads by default, relative to the root.
 pub const TEST_LINT_BASELINE: &str = "design/test-lint.toml";
 
-const FORMS: [MarkerForm; 21] = [
+const FORMS: [MarkerForm; 22] = [
     MarkerForm { prefix: "test/temp-path-text: allow", rule: TEST_MARKER, covers: "test/temp-path-text finding" },
     MarkerForm { prefix: "test/committed-text: allow", rule: TEST_MARKER, covers: "test/committed-text finding" },
     MarkerForm { prefix: "test/thread-jobs: allow", rule: TEST_MARKER, covers: "test/thread-jobs finding" },
@@ -312,9 +320,10 @@ const FORMS: [MarkerForm; 21] = [
     MarkerForm { prefix: "http/logged-credential: allow", rule: TEST_MARKER, covers: "http/logged-credential finding" },
     MarkerForm { prefix: "random/source: allow", rule: TEST_MARKER, covers: "random/source finding" },
     MarkerForm { prefix: "server/waiting-places: allow", rule: TEST_MARKER, covers: "server/waiting-places finding" },
+    MarkerForm { prefix: "image/copied-samples: allow", rule: TEST_MARKER, covers: "image/copied-samples finding" },
 ];
 /// The rule that each entry of [`FORMS`] exempts.
-const RULES: [&str; 21] = [
+const RULES: [&str; 22] = [
     TEMP_PATH_TEXT,
     COMMITTED_TEXT,
     THREAD_JOBS,
@@ -336,6 +345,7 @@ const RULES: [&str; 21] = [
     LOGGED_CREDENTIAL,
     RANDOM_SOURCE,
     WAITING_PLACES,
+    COPIED_SAMPLES,
 ];
 
 const USAGE: &str = "usage:
@@ -345,8 +355,9 @@ const USAGE: &str = "usage:
       for their user alone by mode but exposed on Windows or macOS, checks of existing files that go by mode alone
       on macOS, credentials sent without asking whether the log records them, random values made from the time or
       the process id, servers that do not count connections that have not signed in apart, font store files used by
-      path in a folder that is held open, commands that run as root and do not say in a marker why they are safe, and
-      crates whose FreeBSD code <root>/.github/workflows/freebsd.yml does not lint.
+      path in a folder that is held open, images made with a copy of the decoded samples, commands that run as
+      root and do not say in a marker why they are safe, and crates whose FreeBSD code
+      <root>/.github/workflows/freebsd.yml does not lint.
       Fails when a file has more findings of a rule than its entry in the baseline (default
       <root>/design/test-lint.toml; none when that file is missing). --write-baseline records the current counts;
       --all lists every site and does not fail.";
@@ -605,6 +616,9 @@ impl FileScan {
         }
         let names_a_target = src.contains("target_os") || src.contains("target_env");
         let freebsd = (file.ships && !is_kit(path) && names_a_target).then(|| freebsd_lint::difference(tree)).flatten();
+        if file.ships && copied_samples::applies(path) {
+            outside_tests.extend(copied_samples::check(tree));
+        }
         let cx = Cx { path, converts };
         let mut walk = Walk {
             cx: &cx,
