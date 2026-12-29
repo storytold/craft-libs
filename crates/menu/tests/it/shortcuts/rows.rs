@@ -418,6 +418,25 @@ fn a_shortcut_two_commands_of_one_name_hold_names_both() {
     assert!(said.iter().any(|text| text.contains(&format!("is used by {names}"))), "{said:?}");
 }
 
+/// An explicit home scope still names the selected command as the only holder.
+#[trial]
+fn the_detail_pane_names_the_selected_command_as_plain_text_when_it_alone_holds_the_shortcut() {
+    let save = CommandDef::new("file.save", "Save", Scope::app()).with_default(Binding::parse("Cmd+J").expect("a chord"));
+    let mut options = fixture::options();
+    options.stored_key = Some(Box::new(|command, binding| Binding::in_scope(binding.trigger, command.scope.clone())));
+    let mut rig = Rig::new(Keymap::new(vec![save], Scopes::new(), Platform::Mac), options, None);
+    rig.shared.borrow_mut().state.select(&CommandRef::from("file.save"));
+    rig.pass();
+    rig.click("New shortcut: None");
+    rig.press(Modifiers::COMMAND, Key::J);
+
+    let heading = rig.named("Currently assigned to:", Role::LABEL).rect;
+    let tree = rig.fixture.tree();
+    assert!(rig.fixture.by_role(Role::LABEL).iter().any(|node| tree.name_of(node.node) == Some("Save") && node.rect.top() >= heading.bottom()));
+    assert!(!rig.has_role(Role::LINK, "Save"));
+    assert!(!rig.has_role(Role::LABEL, "Not assigned"));
+}
+
 /// The detail pane names same-label holders with their folders in the links.
 #[trial]
 fn the_detail_pane_names_same_label_holders_with_their_folders() {
@@ -436,6 +455,118 @@ fn the_detail_pane_names_same_label_holders_with_their_folders() {
     for name in ["File › Scripts › Print › Run", "File › Scripts › Web › Run"] {
         assert!(links.iter().any(|link| link == name), "{name} in {links:?}");
     }
+}
+
+/// The detail pane names both Run commands with their menus and marks the one in another scope.
+#[trial]
+fn the_detail_pane_marks_only_the_holder_in_another_scope_as_both_working() {
+    let run = |id: &str, folder: &str| CommandDef::new(id, "Run", Scope::app()).with_path(["File", folder, "Run"].map(str::to_owned).to_vec());
+    let chord = Binding::parse("Cmd+J").expect("a chord");
+    let catalog = vec![
+        run("script.print", "Print"),
+        run("script.web", "Web").with_default(Binding::parse("Text: Cmd+J").expect("a chord")),
+        CommandDef::new("file.place", "Place", Scope::app()).with_default(chord.clone()),
+        CommandDef::new("file.save", "Save", Scope::app()).with_default(chord.clone()),
+    ];
+    let mut keymap = Keymap::new(catalog, Scopes::new().with_context("Text"), Platform::Mac);
+    keymap.assign(&CommandRef::from("script.print"), chord, Policy::Keep).expect("assigns");
+    let mut rig = Rig::new(keymap, fixture::options(), None);
+    rig.shared.borrow_mut().state.select(&CommandRef::from("file.save"));
+    rig.pass();
+    rig.click("New shortcut: None");
+    rig.press(Modifiers::COMMAND, Key::J);
+    assert_eq!(rig.names_with(Role::LINK, "File ›"), ["File › Print › Run", "File › Web › Run (Text, both work)"]);
+    assert_eq!(rig.names_with(Role::LINK, "Place"), ["Place"]);
+}
+
+/// "Both work" compares a holder's scope with the chosen Context, not with the selected command's own scope.
+#[trial]
+fn the_detail_pane_names_a_shared_default_in_the_chosen_context_by_its_label() {
+    let command =
+        |id: &str, label: &str| CommandDef::new(id, label, Scope::app()).with_default(Binding::parse("Text: Cmd+J").expect("a scoped chord"));
+    let catalog = vec![command("file.place", "Place"), command("file.save", "Save")];
+    let mut rig = Rig::new(Keymap::new(catalog, Scopes::new().with_context("Text"), Platform::Mac), fixture::options(), None);
+    rig.shared.borrow_mut().state.select(&CommandRef::from("file.save"));
+    rig.pass();
+    rig.choose("Context:", "Text");
+    rig.click("New shortcut: None");
+    rig.press(Modifiers::COMMAND, Key::J);
+
+    assert!(rig.has("New shortcut: ⌘J (Text)"));
+    assert_eq!(rig.names_with(Role::LINK, "Place"), ["Place"]);
+}
+
+/// Long menu paths wrap in the detail pane, in the link of a command that conflicts and in one where both work.
+#[trial]
+fn long_holder_links_wrap_in_the_detail_pane() {
+    let long_warn = ["File", "Scripts", "Document Preparation", "Production Workflows", "Export Presets", "Print", "Run"];
+    let long_plain = ["File", "Scripts", "Document Preparation", "Production Workflows", "Export Presets", "Publish", "Run"];
+    let short_warn = ["File", "Web", "Run"];
+    let short_plain = ["File", "Text", "Run"];
+    let run = |id: &str, path: &[&str], key: &str| {
+        CommandDef::new(id, "Run", Scope::app())
+            .with_path(path.iter().map(|part| (*part).to_owned()).collect())
+            .with_default(Binding::parse(key).expect("a chord"))
+    };
+    let catalog = vec![
+        run("script.print", &long_warn, "Cmd+J"),
+        run("script.web", &short_warn, "Cmd+J"),
+        run("script.publish", &long_plain, "Text: Cmd+J"),
+        run("script.text", &short_plain, "Text: Cmd+J"),
+        CommandDef::new("file.save", "Save", Scope::app()),
+    ];
+    let mut options = fixture::options();
+    options.size = Some(egui::vec2(900.0, 650.0));
+    let mut rig = Rig::new(Keymap::new(catalog, Scopes::new().with_context("Text"), Platform::Mac), options, None);
+    rig.shared.borrow_mut().state.select(&CommandRef::from("file.save"));
+    rig.pass();
+    rig.click("New shortcut: None");
+    rig.press(Modifiers::COMMAND, Key::J);
+
+    let dialog = rig.fixture.by_role(Role::DIALOG).first().expect("the dialog").rect;
+    let table = rig.named("Commands", Role::TABLE).rect;
+    for (long, short) in [
+        (long_warn.join(" › "), short_warn.join(" › ")),
+        (format!("{} (Text, both work)", long_plain.join(" › ")), format!("{} (Text, both work)", short_plain.join(" › "))),
+    ] {
+        let long_link = rig.named(&long, Role::LINK).rect;
+        let short_link = rig.named(&short, Role::LINK).rect;
+        assert!(long_link.height() > short_link.height(), "the long link wraps: {long_link:?} against {short_link:?}");
+        for (name, bounds) in [(&long, long_link), (&short, short_link)] {
+            assert!(dialog.contains_rect(bounds) && bounds.left() >= table.right(), "{name} fits beside the table: {bounds:?} beside {table:?}");
+            let text =
+                rig.fixture.texts().iter().find(|text| &text.text == name && bounds.contains(text.rect.center())).expect("the link is painted");
+            assert!(!text.elided && text.clip.contains_rect(text.rect), "{name} is fully visible: {text:?}");
+        }
+    }
+}
+
+/// A row's description says what its name leaves out: the submenus painted before the label, that the shortcut is
+/// shared, and how to record one.
+#[trial]
+fn a_rows_description_has_its_submenus() {
+    let command =
+        |id: &str, folder: &str| CommandDef::new(id, "Run", Scope::app()).with_path(["File", "Scripts", folder, "Run"].map(str::to_owned).to_vec());
+    let save = CommandDef::new("file.save", "Save", Scope::app()).with_path(["File", "Save"].map(str::to_owned).to_vec());
+    let chord = Binding::parse("Cmd+J").expect("a chord");
+    let catalog = vec![command("script.print", "Print"), command("script.web", "Web"), save.with_default(chord.clone())];
+    let hint = "Click, then press the new keys. Esc cancels, Delete clears";
+    let clash = "Shares a shortcut with another command";
+    let shown = |editable: bool| {
+        let mut options = fixture::options();
+        options.editable = editable;
+        let mut keymap = Keymap::new(catalog.clone(), Scopes::new(), Platform::Mac);
+        keymap.assign(&CommandRef::from("script.web"), chord.clone(), Policy::Keep).expect("assigns");
+        Rig::new(keymap, options, None)
+    };
+    let rig = shown(true);
+    assert_eq!(rig.descriptions(Role::ROW, "Run"), [format!("Scripts › Print. {hint}")]);
+    assert_eq!(rig.descriptions(Role::ROW, "Run (Changed)"), [format!("Scripts › Web. {clash}. {hint}")]);
+    assert_eq!(rig.descriptions(Role::ROW, "Save"), [format!("{clash}. {hint}")]);
+
+    let rig = shown(false);
+    assert_eq!(rig.descriptions(Role::ROW, "Run"), ["Scripts › Print"]);
+    assert_eq!(rig.descriptions(Role::ROW, "Run (Changed)"), [format!("Scripts › Web. {clash}")]);
 }
 
 /// On Windows, equivalent defaults from one command produce one bare holder name.
