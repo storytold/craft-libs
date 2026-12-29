@@ -4,6 +4,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui: a value control keeps the app's change, and one with no value says so
+
+- When the app changes a value during a drag, or undoes something, and the button is released in the same frame, the
+  release no longer writes the dragged value over the app's. A new press changes the value at once, also in the next
+  frame.
+- When the app changes a value while the wheel steps a control, the rest of that wheel gesture changes nothing. The next
+  one starts from the app's value. This also holds after an undo, and for a control that was hidden for a frame. A
+  bound value that the app limits or rounds to a number that the control does not take for its own counts as such a
+  change.
+- A drag that scrubs a number field from NaN or infinity counts from 0, as in a blank field. Before, NaN stayed NaN and
+  infinity went to an end of the range. A binding that still holds NaN no longer cancels the drag.
+- In a browser, a slider with no value reads as the control's text for it or as a dash, and not as the middle of its
+  range. The arrow keys step it as they do in the app.
+- When a child of a composite control sends a one-shot change during its gesture and then proposes on, the composite
+  opens a new gesture for it. The proposals had the id of the gesture that the change ended.
+
 ### craft-ui: value controls end steps, drags and wheel gestures where they should
 
 - A wheel gesture that begins in the frame in which another one ends is an edit of its own, also when it begins with
