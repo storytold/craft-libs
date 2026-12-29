@@ -1606,7 +1606,8 @@ impl Pending {
         }
         state.offset = offset;
         state.follows = false;
-        mem.start = mem.start.filter(|&(_, x)| count > 0 && x == offset.0);
+        // A go-to takes the view over, also one that leaves the horizontal offset alone.
+        mem.start = mem.start.filter(|&(_, x)| !went && count > 0 && x == offset.0);
         if state.continuous && count > 0 && !went && mem.offset.is_some_and(|last| last != offset) {
             state.current = shown_most(&geo.layout, state.current, offset.1, vh);
         }

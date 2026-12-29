@@ -2482,6 +2482,25 @@ fn a_right_to_left_view_scrolled_before_its_pages_join_stays_put() {
     assert!((state.borrow().offset.0 - scrolled).abs() < 1.0, "the scrolled view stays: {scrolled} and {:?}", state.borrow().offset);
 }
 
+#[trial]
+fn a_right_to_left_view_gone_to_a_page_stays_there_as_pages_join() {
+    let count = Rc::new(Cell::new(1));
+    let start = state_with(|s| {
+        s.display = PageDisplay::TwoUp;
+        s.rtl = true;
+        s.fit = Fit::None;
+        s.zoom = 2.0;
+    });
+    let Rig { mut fixture, state, out, .. } = rig_over(LaterPages(Rc::clone(&count), DemoPages::new(6)), start, NavigationOptions::default(), true);
+    count.set(6);
+    state.borrow_mut().go_to(1);
+    fixture.settle();
+    fixture.settle();
+    let shown = out.borrow();
+    let (second, x) = (shown.rects[1], state.borrow().offset.0);
+    assert!(second.x1 > x && second.x0 < x + f64::from(shown.view.width()), "the page gone to shows: {second:?} at {x}");
+}
+
 /// In a continuous view the current page is the one that shows the most of itself, the topmost of a tie; the page
 /// gone to stays current while it shows wholly or as much as any other, as the reader scrolls (production's rule,
 /// not the page under the view's middle).

@@ -153,9 +153,11 @@ fn a_follower_keeps_the_leaders_place_when_the_reading_order_turns_with_a_go_to(
         *seen.borrow_mut() = [left.offset, right.offset];
     });
     fixture.room(vec2(900.0, 600.0)).settle();
+    let top = offsets.borrow()[1].1;
     turn.set(true);
     fixture.settle();
     let [follower, leader] = *offsets.borrow();
+    assert!(leader.1 > top + 1.0, "precondition: the go-to moved the leader down its page: {top} to {leader:?}");
     assert!((follower.1 - leader.1).abs() < 1.0, "the follower shows what the leader shows: {follower:?} and {leader:?}");
 }
 
