@@ -259,7 +259,26 @@ fn a_level_is_linked_to_the_style_the_file_gives_it() {
     // Where Heading 1 is used at the level too, the level stays its own.
     let (link, _) = linked(&format!("{chapter}{}", heading(1)));
     assert_eq!(link.as_deref(), Some("Heading1"));
-    // Also when it is used only through a style based on it.
+    // Also when it is used only in a text box or a page header.
+    let styles = styles.replace(r#"level="2"/>"#, r#"level="1"/>"#);
+    let heading_1 = |body: &str, master: &str| {
+        let styles = format!(
+            r#"<office:document-styles {NS_T}><office:styles><style:style style:name="Standard" style:family="paragraph"/>{styles}</office:styles><office:automatic-styles><style:page-layout style:name="L"/></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="L">{master}</style:master-page></office:master-styles></office:document-styles>"#
+        );
+        let content =
+            format!(r#"<office:document-content {NS_T}><office:body><office:text>{body}</office:text></office:body></office:document-content>"#);
+        let d = import(&package(&content, Some(&styles))).unwrap();
+        let number = d.styles.resolve_para(&d.body[0].as_para().unwrap().props).numbering.unwrap();
+        d.numbering.level(number.num, number.level).unwrap().style.as_deref() == Some("Heading1")
+    };
+    let boxed = format!(
+        r#"{chapter}<text:p><draw:frame text:anchor-type="paragraph" svg:width="4cm" svg:height="2cm"><draw:text-box>{}</draw:text-box></draw:frame></text:p>"#,
+        heading(1)
+    );
+    assert!(!heading_1(chapter, ""));
+    assert!(heading_1(&boxed, ""));
+    assert!(heading_1(chapter, &format!("<style:header>{}</style:header>", heading(1))));
+    // And when it is used only through a style based on it.
     let styles = format!(
         r#"{HEAD}<style:style style:name="Heading_20_1" style:display-name="Heading 1" style:family="paragraph" style:default-outline-level="1"/><style:style style:name="Term" style:family="paragraph" style:parent-style-name="Heading_20_1"/>{NUMBERED}"#
     );

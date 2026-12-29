@@ -367,12 +367,13 @@ fn apply_look(doc: &mut Document, kind: model::Kind, look: &super::styles::ParaL
 /// Number the headings as the outline style `levels` does (ODF 1.3 §16.34): one list whose
 /// levels carry the outline's formats, each linked to its heading style, which numbers its
 /// paragraphs through it, as Word's numbered headings do. Levels without a number are left so.
-fn number_headings(doc: &mut Document, levels: &[super::styles::ListLevel]) {
+/// Returns the list's id, when a level is numbered.
+fn number_headings(doc: &mut Document, levels: &[super::styles::ListLevel]) -> Option<u32> {
     use craft_wordmodel::numbering::{AbstractNum, ListKind, Num, levels_for};
     use craft_wordmodel::props::NumRef;
     let numbered: Vec<bool> = (0..9).map(|i| levels.get(i).is_some_and(|l| l.ordered)).collect();
     if !numbered.contains(&true) {
-        return;
+        return None;
     }
     let mut out = levels_for(ListKind::Numbered);
     for (i, level) in out.iter_mut().enumerate() {
@@ -444,16 +445,16 @@ fn number_headings(doc: &mut Document, levels: &[super::styles::ListLevel]) {
             p.props.numbering = Some(own.unwrap_or(NumRef { num: 0, level: 0 }));
         }
     });
-    link_levels(doc, aid);
+    Some(aid)
 }
 
-/// Link each level of the headings' list `list` to the style that gives it to the text's
-/// paragraphs: a custom one (`style:default-outline-level`), when no paragraph takes the level
+/// Link each level of the headings' list `list` to the style that gives it to the paragraphs of
+/// the text, its headers, footers, notes and text boxes: a custom one (`style:default-outline-level`), when no paragraph takes the level
 /// from its heading style. A Word file has room for one style a level, and readers number the
 /// paragraphs of that one.
 fn link_levels(doc: &mut Document, list: u32) {
     let mut used: [Vec<String>; 9] = Default::default();
-    each_body_para(&mut doc.body, 0, &mut |p| {
+    let mut note = |p: &craft_wordmodel::Paragraph| {
         let Some(id) = p.props.style.as_ref().filter(|_| p.props.numbering.is_none()) else { return };
         // The style that states the number: the paragraph's own, or one that it is based on.
         let chain = doc.styles.chain(id);
@@ -463,7 +464,10 @@ fn link_levels(doc: &mut Document, list: u32) {
         {
             styles.push(st.id.clone());
         }
-    });
+    };
+    for b in doc.body.iter().chain(doc.parts.values().flat_map(|part| &part.blocks)) {
+        craft_wordmodel::walk::each_para(b, 0, &mut note);
+    }
     let Some(list) = Arc::make_mut(&mut doc.numbering).abstracts.iter_mut().find(|a| a.id == list) else { return };
     for (level, styles) in list.levels.iter_mut().zip(used) {
         if let Some(first) = styles.first()
@@ -1188,11 +1192,12 @@ pub fn import_on(bytes: &[u8], page: &SectionProps) -> Result<Document, String> 
     }
     add_custom_styles(&mut doc, &named, &named_odt, tabs_from_indent);
     add_char_styles(&mut doc, &char_styles, &char_defs);
-    if let Some(levels) = &outline {
-        number_headings(&mut doc, levels);
-    }
+    let headings = outline.as_ref().and_then(|levels| number_headings(&mut doc, levels));
     doc.last_section = last;
     page_parts::add(&mut doc, parts);
+    if let Some(list) = headings {
+        link_levels(&mut doc, list);
+    }
     one_size_for_all_scripts(&mut doc);
     if let Some(t) = track {
         doc.settings.track_changes = t;
