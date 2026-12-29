@@ -269,6 +269,12 @@ fn tiff_keeps_credits_and_reports_texts_it_has_no_field_for() {
         img.meta.text = lost;
         assert!(fidelity_warnings(&img, Format::Tiff).contains(&FidelityWarning::TextDropped), "{:?}", img.meta.text);
     }
+
+    // A text with a NUL doesn't fit a field, and doesn't take the place of one that does.
+    img.meta.text = text(&[("Description", "kept"), ("Description", "\0")]);
+    assert!(fidelity_warnings(&img, Format::Tiff).contains(&FidelityWarning::TextDropped));
+    let back = decode(&encode(&img, Format::Tiff, &EncodeOptions::default()).unwrap()).unwrap().meta.text;
+    assert!(back.contains(&("Description".into(), "kept".into())), "{back:?}");
 }
 
 #[test]

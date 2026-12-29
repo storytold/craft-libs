@@ -104,11 +104,12 @@ fn text_tag(key: &str) -> Option<Tag> {
     TEXT_TAGS.iter().find(|(_, name)| name.eq_ignore_ascii_case(key)).map(|(tag, _)| *tag)
 }
 
-/// The texts a TIFF is written with. A field holds one value: the last one for it is kept.
+/// The texts a TIFF is written with. A field holds one value: the last one for it is kept. A NUL
+/// ends the text of a field, so a value with one inside is left out.
 pub(super) fn text_fields(text: &[(String, String)]) -> Vec<(Tag, &str)> {
     let mut fields: Vec<(Tag, &str)> = Vec::new();
     for (key, value) in text {
-        let Some(tag) = text_tag(key) else { continue };
+        let Some(tag) = text_tag(key).filter(|_| !value.contains('\0')) else { continue };
         fields.retain(|(t, _)| *t != tag);
         fields.push((tag, value));
     }
