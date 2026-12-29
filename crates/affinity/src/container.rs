@@ -433,6 +433,9 @@ impl<'a> Archive<'a> {
     }
 }
 
+/// Decodes a compressed entry that declares the given size in bytes.
+type Decode = fn(Src<'_>, &mut dyn BufRead, usize) -> Result<Vec<u8>, Error>;
+
 /// Decompress entry `e` of `src` (declared `size` bytes), undo its predictor and check its CRC.
 /// Compressed data is read as it is decoded, so its length takes no memory.
 fn extract(src: Src<'_>, e: &Entry, size: usize) -> Result<Vec<u8>, Error> {
@@ -440,7 +443,7 @@ fn extract(src: Src<'_>, e: &Entry, size: usize) -> Result<Vec<u8>, Error> {
         return Err(Error::Malformed("archive entry has no data block"));
     }
     let data = e.offset.checked_add(4).ok_or(Error::Malformed("length overflow"))?;
-    let decoded = |decode: fn(Src<'_>, &mut dyn BufRead, usize) -> Result<Vec<u8>, Error>| {
+    let decoded = |decode: Decode| {
         let mut reader = BufReader::new(src.reader(data, e.compressed)?);
         let out = decode(src, &mut reader, size);
         reader.get_ref().failed.map_or(out, |kind| Err(Error::Io(kind)))
