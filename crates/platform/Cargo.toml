@@ -66,8 +66,10 @@ sha2 = { version = "0.10", default-features = false, features = ["std"] }
 # Wayland display handle passed to `SystemClipboard::wayland_display`, and the window a drag starts from (`drag_out`).
 raw-window-handle = { version = "0.6", optional = true }
 
-# Version eframe already pulls in; image data only (no default features beyond it).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Files and folders for the user only on Windows and macOS (`owner_only`).
+craft-owner-only = { workspace = true }
+# Version eframe already pulls in; image data only (no default features beyond it).
 arboard = { version = "3.7", default-features = false, features = ["image-data", "wayland-data-control"], optional = true }
 # The version arboard already pulls in: Windows clipboard bitmaps (`CF_DIB`, `CF_DIBV5`, PNG) and the opaque BMP beside a copy.
 image = { version = "0.25", default-features = false, features = ["bmp", "png"], optional = true }
@@ -78,7 +80,7 @@ notify = { version = "9", optional = true }
 trash = { version = "5.4", optional = true }
 
 [target.'cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))'.dependencies]
-zbus = { version = "5", default-features = false, features = ["async-io"], optional = true }
+zbus = { version = "5.19.1", default-features = false, features = ["async-io"], optional = true }
 futures-lite = { version = "2", optional = true }
 async-channel = { version = "2", optional = true }
 async-io = { version = "2", optional = true }
@@ -95,9 +97,8 @@ libc = { version = "0.2", optional = true }
 wl-clipboard-rs = { version = "0.9", optional = true }
 # The PNG a Wayland offer holds beside SVG and PDF when a copy gives its bitmap as pixels only.
 craft-png = { workspace = true, optional = true }
-
-# Native Wayland `wl_data_device` clipboard fallback when `data-control` is unavailable.
-[target.'cfg(target_os = "linux")'.dependencies]
+# The copy through data control, the bounded read of a data-control owner's pipe and, on Linux, the native
+# `wl_data_device` clipboard for a compositor without `data-control`.
 craft-wayland = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -126,8 +127,7 @@ sysinfo = { version = "=0.39.6", default-features = false, features = ["system"]
 
 [target.'cfg(windows)'.dependencies]
 clipboard-win = { version = "5.3.1", features = ["std"], optional = true }
-# The owner and access list of a file (`owner_only`), the clipboard's enhanced metafile records (`GetEnhMetaFileBits`),
-# and the caret's blink time.
+# The clipboard's enhanced metafile records (`GetEnhMetaFileBits`), and the caret's blink time.
 craft-win32 = { workspace = true }
 # The system's mode, reduced-motion, contrast and text size settings (`UISettings`, `AccessibilitySettings`).
 windows = { version = "0.62", features = ["UI_ViewManagement"], optional = true }
@@ -144,9 +144,13 @@ rfd = { version = "0.17.2", default-features = false, features = ["file-handle-i
 wasm-bindgen-futures = { version = "0.4", optional = true }
 
 [dev-dependencies]
-craft-testkit = { workspace = true }
+craft-testkit = { workspace = true, features = ["log"] }
 # Reads back the TIFF a macOS copy puts on the pasteboard, in the tests of every platform.
 craft-tiff = { workspace = true }
+
+# The flag of an open that does not wait, for the test of a FIFO among the recovery copies.
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs"] }
 
 # The clipboard offer tests run an in-process compositor.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
@@ -155,7 +159,7 @@ wayland-protocols = { version = "0.32.7", features = ["server", "staging"] }
 
 # A settings portal at the other end of a socket, for the tests of `appearance`: no session bus is needed.
 [target.'cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))'.dev-dependencies]
-zbus = { version = "5", default-features = false, features = ["async-io", "p2p"] }
+zbus = { version = "5.19.1", default-features = false, features = ["async-io", "p2p"] }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test = "0.3"

@@ -41,6 +41,8 @@ notify = { version = "9", optional = true }
 [target.'cfg(target_os = "macos")'.dependencies]
 # CoreText's list of available fonts and its notice that the registered fonts changed (system.rs, watch.rs).
 craft-appkit = { workspace = true, optional = true }
+# The folder of the saved font list, without an inherited access control list (saved.rs).
+craft-owner-only = { workspace = true }
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
 # The files of all installed fonts in one pass, which fontique gives one family at a time (system.rs).
@@ -55,6 +57,8 @@ rustix = { version = "1.1.6", default-features = false, features = ["std", "fs"]
 # The files of the fonts GDI has loaded, which DirectWrite's collection doesn't always hold (system.rs), and the notices
 # that the session's fonts changed (watch.rs).
 craft-font-os-windows = { workspace = true, optional = true }
+# The folder of the saved font list, for the user only (saved.rs).
+craft-owner-only = { workspace = true }
 windows-registry = "0.6"
 # The real path of an open font file (`GetFinalPathNameByHandleW`, confined.rs).
 winx = "0.36.4"

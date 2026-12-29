@@ -281,6 +281,8 @@ enum Row {
 /// A document that had to be reconstructed (no usable cross-reference chain) cannot be updated
 /// incrementally — other readers would follow the broken chain — so it is rewritten in full,
 /// which also repairs the file (what users expect after "the file was damaged and repaired").
+/// The signatures in the file do not hold after that: [`Document::reconstructed`] tells of it before
+/// the save, and [`Document::rebuilt_at_limit`] whether higher limits can avoid it.
 pub fn write_incremental(doc: &Document, opts: &SaveOptions) -> Result<Vec<u8>, CosError> {
     if doc.stream_limited() {
         return Err(CosError::ReadOnlyLimit);

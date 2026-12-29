@@ -22,7 +22,7 @@ use crate::contract::{
 
 use crate::dialog::{
     Alert, ButtonPlace, Dialog, DialogId, DialogResult, DialogStack, DrawnColors, FieldRefusal, FooterHooks, HeldAnswer, HeldOk, HoldsOk,
-    StackDialog, dialog_id,
+    StackDialog, dialog_id, whole_number,
 };
 
 use crate::display::{Shade, Text};
@@ -2579,7 +2579,8 @@ impl HostedParamDialog {
 /// ([`Param::companions`]); a Files row takes a `{files, folder, useFolder}` object and sets its two companion keys with
 /// it. A custom row with a set-time rule ([`Param::on_set`]) writes its key and companions through that rule instead.
 /// A range number is stored at the decimals an edit stores, except on a row whose readout is truncated, which keeps
-/// recorded exact values. Every dialog built on `Param`s sets its fields through this one rule.
+/// recorded exact values. A whole-number row takes a number written with a zero fraction (`4.0`), and the refusal of a
+/// number row names the numbers it takes. Every dialog built on `Param`s sets its fields through this one rule.
 pub fn set_param_field(params: &[Param], fields: &mut DialogFields, field: &str, value: Value) -> Result<(), String> {
     let companion = |param: &Param| matches!(&param.kind, ParamKind::Custom(row) if row.has_companion(field));
     let Some(param) = params.iter().find(|param| param.owns_field(field)) else {
@@ -2619,7 +2620,11 @@ fn write_param_field(param: &Param, fields: &mut DialogFields, field: &str, valu
     // `Param::accepts` checks every key a value sets, the Files row's companions included; `None` clears a key.
     let writes = writes.filter(|writes| writes.iter().all(|(key, read)| read.as_ref().is_none_or(|read| param.accepts(key, read))));
     let Some(writes) = writes else {
-        return Err(FieldRefusal::Rejects(&value).message(field));
+        let refusal = FieldRefusal::Rejects(&value).message(field);
+        return Err(match param.numbers_taken().filter(|_| param.key == field) {
+            Some(numbers) => format!("{refusal}: it takes {numbers}"),
+            None => refusal,
+        });
     };
     for (key, read) in writes {
         match read {
@@ -2650,13 +2655,13 @@ fn read_value(kind: &ParamKind, value: Value) -> Option<FieldValue> {
         ParamKind::Range { .. } | ParamKind::Angle { .. } | ParamKind::Number { .. } | ParamKind::OptionalNumber { .. } => {
             FieldValue::Number(value.as_f64()?)
         }
-        ParamKind::Int { .. } | ParamKind::Channel { .. } => FieldValue::Int(value.as_i64()?),
+        ParamKind::Int { .. } | ParamKind::Channel { .. } => FieldValue::Int(whole_number(&value)?),
         ParamKind::Bool { .. } => FieldValue::Bool(value.as_bool()?),
         ParamKind::Choice { .. } | ParamKind::Radio { .. } | ParamKind::Text { .. } => FieldValue::Text(value.as_str()?.to_owned()),
         ParamKind::Color { alpha: None, .. } => FieldValue::Color(serde_json::from_value(value).ok()?),
         ParamKind::Color { alpha: Some(_), .. } => FieldValue::Rgba(serde_json::from_value(value).ok()?),
         ParamKind::Point { .. } => FieldValue::Point(serde_json::from_value(value).ok()?),
-        ParamKind::Grid { .. } => FieldValue::Grid(serde_json::from_value(value).ok()?),
+        ParamKind::Grid { .. } => FieldValue::Grid(value.as_array()?.iter().map(whole_number).collect::<Option<_>>()?),
         ParamKind::Blend { .. } | ParamKind::Pattern { .. } => FieldValue::Text(value.as_str()?.to_owned()),
         ParamKind::Files { .. } => {
             let files = value.get("files")?.as_array()?;

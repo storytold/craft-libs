@@ -7,7 +7,7 @@ use std::sync::{Arc, OnceLock};
 use crate::clip::Rects;
 use crate::combine::{self, Combine, MAX_REGION_RECTS};
 use crate::dib::Rgba;
-use crate::geom::{Op, P};
+use crate::geom::{Op, P, lead_cubic};
 use crate::plusclip::STEPS_PER_POINT;
 use crate::text::{ETO_CLIPPED, ETO_OPAQUE, Font, TA_UPDATECP, Text, align};
 use crate::{Cap, Join, LineStyle, MAX_BYTES, MAX_ITEMS, MAX_OBJECTS, MAX_PATH_OPS, MAX_STACK, budget, clip, frame, limits, rop};
@@ -406,12 +406,25 @@ pub(crate) enum Raw {
     /// `xf` maps the unit square onto the bitmap's place: `[a, b, c, d, e, f]` with
     /// `x' = a·x + c·y + e`, `y' = b·x + d·y + f`. `rect` is `[x, y, w, h]` of the same place when
     /// the mapping neither turns nor skews it, and the box around it when it does.
-    Bitmap { rect: [f64; 4], xf: [f64; 6], img: Rgba, region: RawClip },
+    Bitmap {
+        rect: [f64; 4],
+        xf: [f64; 6],
+        /// Bounds `[l, t, r, b]` from the original mapped corners, when available.
+        mapped_bounds: Option<[f64; 4]>,
+        img: Rgba,
+        region: RawClip,
+    },
     /// Text whose transform and clip are in device units.
     Text { text: Box<Text>, region: RawClip },
 }
 
 impl Raw {
+    pub(crate) fn lead_cubic(&mut self) {
+        if let Raw::Path { ops, .. } | Raw::Pattern { ops, .. } = self {
+            lead_cubic(ops);
+        }
+    }
+
     pub(crate) fn set_region(&mut self, region: RawClip) {
         match self {
             Raw::Path { region: slot, .. }
@@ -587,10 +600,18 @@ impl Canvas {
 
     /// Stops the parse when the caller has no room for what the canvas and the player beside it hold.
     fn ask_room(&mut self) {
-        let items = self.items.len().saturating_mul(std::mem::size_of::<Raw>());
-        let path = self.path.capacity().saturating_mul(std::mem::size_of::<Op>());
+        self.ask_room_for(0);
+    }
+
+    /// [`Canvas::ask_room`] with `bytes` more, which a list is about to grow by. False when there is no
+    /// room.
+    fn ask_room_for(&mut self, bytes: usize) -> bool {
+        let items = limits::bytes_of::<Raw>(self.items.capacity());
+        let path = limits::bytes_of::<Op>(self.path.capacity());
         let held = self.used.saturating_add(self.held).saturating_add(items).saturating_add(path);
-        self.full |= !limits::may_hold(held);
+        let fits = limits::may_hold(held.saturating_add(bytes));
+        self.full |= !fits;
+        fits
     }
 
     /// Bytes retained outside the canvas that share its budget (see [`Canvas::hold`]).
@@ -650,7 +671,8 @@ impl Canvas {
         self.set_regions(clip, self.region.meta.clone());
     }
 
-    fn push(&mut self, raw: Raw) {
+    fn push(&mut self, mut raw: Raw) {
+        raw.lead_cubic();
         match self.plus_clip.take() {
             None => self.push_raw(raw),
             Some(c) => {
@@ -698,8 +720,9 @@ impl Canvas {
             self.full = true;
         } else {
             self.used += cost;
-            self.items.push(raw);
-            self.ask_room();
+            if self.ask_room_for(limits::growth(&self.items, 1)) {
+                self.items.push(raw);
+            }
         }
     }
 
@@ -838,7 +861,8 @@ impl Canvas {
 
     /// Fills logical `ops` with a ready-made tile, laid from the device origin.
     pub fn tile_shape(&mut self, ops: &[Op], tile: RawTile) {
-        let dev: Vec<Op> = ops.iter().map(|o| self.map_op(*o)).collect();
+        let mut dev: Vec<Op> = ops.iter().map(|o| self.map_op(*o)).collect();
+        lead_cubic(&mut dev);
         if dev.len() < 2 || self.hidden() || !self.work(tile.w * tile.h) {
             return;
         }
@@ -872,7 +896,8 @@ impl Canvas {
 
     /// [`Canvas::shade_shape`] for device ops inside `region`, with about `most` cells or fewer over
     /// the shape's box.
-    pub fn shade_device(&mut self, dev: Vec<Op>, even_odd: bool, region: RawClip, most: usize, shade: &dyn Fn(P) -> [u8; 4]) {
+    pub fn shade_device(&mut self, mut dev: Vec<Op>, even_odd: bool, region: RawClip, most: usize, shade: &dyn Fn(P) -> [u8; 4]) {
+        lead_cubic(&mut dev);
         let Some(area) = self.shaded_box(&dev) else { return };
         let (width, height) = (area[2] - area[0], area[3] - area[1]);
         let side = width.max(height);
@@ -1543,9 +1568,12 @@ impl Canvas {
                 self.truncated_inside = true;
                 break;
             }
+            let growth = limits::growth(&self.path, 1);
+            if growth > 0 && !self.ask_room_for(growth) {
+                break;
+            }
             self.path.push(op);
         }
-        self.ask_room();
     }
 
     /// Draws logical-space ops with the current pen (`stroke`) and brush (`fill`), or appends them to
@@ -1558,6 +1586,7 @@ impl Canvas {
         if self.in_path {
             return self.push_path_ops(dev);
         }
+        lead_cubic(&mut dev);
         if self.mix_skips(fill) || dev.len() < 2 {
             return;
         }
@@ -1647,6 +1676,7 @@ impl Canvas {
     /// way round what is filled.
     pub fn paint_path(&mut self, fill: bool, stroke: bool) {
         let mut ops = std::mem::take(&mut self.path);
+        lead_cubic(&mut ops);
         if fill && stroke {
             ops = close_figures(ops);
         }
@@ -1908,7 +1938,7 @@ impl Canvas {
         let (y0, y1) = (ys.iter().copied().fold(f64::INFINITY, f64::min), ys.iter().copied().fold(f64::NEG_INFINITY, f64::max));
         let dev = if xf[1] == 0.0 && xf[2] == 0.0 { dev } else { [x0, y0, x1 - x0, y1 - y0] };
         let was_full = self.full;
-        self.push(Raw::Bitmap { rect: dev, xf, img, region: RawClip::default() });
+        self.push(Raw::Bitmap { rect: dev, xf, mapped_bounds: Some([x0, y0, x1, y1]), img, region: RawClip::default() });
         // A bitmap the item or byte limit refuses is counted once, however many pieces a clip cuts it into.
         if self.full && !was_full {
             self.drop_image();
@@ -2164,6 +2194,51 @@ mod shared_clip_tests {
             draw(&mut cv);
             assert_eq!(cv.items.len(), 1, "drawn with the steps, and not without");
         }
+    }
+}
+
+#[cfg(test)]
+mod room_tests {
+    use super::*;
+    use crate::{Limits, LineStyle};
+
+    /// Whether `read` is refused memory when a picture has room for `room` bytes and the caller gives
+    /// no more.
+    fn refused(room: usize, read: impl Fn(&mut Canvas)) -> bool {
+        let limits = Limits::for_chunks(2.try_into().unwrap()).with_room(|_| false);
+        let out = limits.run(|| {
+            let mut cv = Canvas::new();
+            cv.hold(MAX_BYTES - room);
+            read(&mut cv);
+        });
+        out.is_err_and(|e| e.kind() == std::io::ErrorKind::OutOfMemory)
+    }
+
+    #[test]
+    fn an_item_asks_for_room_before_its_list_grows() {
+        let push = |cv: &mut Canvas| {
+            cv.items.reserve_exact(1);
+            for _ in 0..2 {
+                let (line, region) = (LineStyle::default(), RawClip::default());
+                cv.push_raw(Raw::Path { ops: Vec::new(), fill: None, stroke: None, line, even_odd: false, region });
+            }
+            assert_eq!(cv.items.len(), if limits::refused() { 1 } else { 2 });
+        };
+        // The list of one item grows to four.
+        let grown = limits::bytes_of::<Raw>(4);
+        assert!(!refused(grown, push));
+        assert!(refused(grown - 1, push));
+    }
+
+    #[test]
+    fn a_path_asks_for_room_before_its_list_grows() {
+        let push = |cv: &mut Canvas| {
+            cv.push_path_ops([Op::Z; 5]);
+            assert_eq!(cv.path.len(), if limits::refused() { 4 } else { 5 });
+        };
+        let grown = limits::bytes_of::<Op>(8);
+        assert!(!refused(grown, push));
+        assert!(refused(grown - 1, push));
     }
 }
 

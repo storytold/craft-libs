@@ -2601,6 +2601,10 @@ pub(crate) mod guard {
             "flow starts: opened by each sweep of the body and closed by its first child in flow; a child reads its body's at its own start, and its measure key holds what it read",
         ),
         ("layout::body::Brackets", "bracket reports: opened by each sweep of the bracketed row and taken after its body"),
+        (
+            "layout::body::AskedWidths",
+            "asked widths: emptied by each sweep of the body and taken after it; what the container asks for goes through emit_record",
+        ),
         ("layout::body::Cursors", "grid and spread cursors: opened and closed by the body's own run"),
         ("layout::body::ShrinkReports", "shrink reports: opened and closed by the row's own first sweep; the widths go through emit_record"),
         ("layout::body::LeastReports", "least reports: opened and closed by the row's own least sweep; the widths go through emit_record"),

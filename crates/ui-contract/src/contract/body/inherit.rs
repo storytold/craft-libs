@@ -222,7 +222,7 @@ impl BodyHooks<'_> {
         };
         scoped.shown_least = ((content_column || sized_grid) && shown_least > 0.0).then(|| (shown_least - beside - label_width).max(0.0));
         if scroll.is_some() || props.scroll_owner {
-            scoped.scroll_owner = Some(ScrollOwner { id, view: scroll.is_none() });
+            scoped.scroll_owner = Some(ScrollOwner { id, view: scroll.is_none(), covered: 0.0 });
         }
         // The regions' env bounds the axes the container sized itself (`scope_regions`); the body is unbounded along the
         // axes it scrolls.
