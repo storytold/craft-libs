@@ -37,6 +37,11 @@ pub trait Provider: Send {
     /// trait is deliberately text-in/text-out so every consumer (translate,
     /// summarize, custom prompt) shares one path.
     fn complete(&mut self, prompt: &str, opts: &GenOpts) -> Result<String, AiError>;
+    /// One completion with an explicit system instruction (used by structured JSON tasks).
+    fn complete_with_system(&mut self, system: &str, prompt: &str, opts: &GenOpts) -> Result<String, AiError> {
+        let combined = if system.trim().is_empty() { prompt.to_string() } else { format!("{system}\n\n{prompt}") };
+        self.complete(&combined, opts)
+    }
     /// Can we reach it? Never sends document text — just a handshake.
     fn test(&mut self) -> Result<ProviderInfo, AiError>;
     /// True when document text stays on this machine.
@@ -127,36 +132,19 @@ impl Provider for OpenAiCompat {
     }
 
     fn complete(&mut self, prompt: &str, opts: &GenOpts) -> Result<String, AiError> {
-        if self.endpoint.trim().is_empty() {
-            return Err(AiError::NotConfigured);
-        }
-        self.log_is_safe()?;
-        let body = serde_json::json!({
-            "model": self.model,
-            "messages": [{"role": "user", "content": prompt}],
-            "temperature": opts.temperature,
-            "max_tokens": opts.max_tokens,
-        });
-        let mut resp =
-            self.auth(Self::agent().post(self.url("chat/completions"))).header("Content-Type", "application/json").send_json(body).map_err(|e| {
-                match e {
-                    ureq::Error::StatusCode(401 | 403) => AiError::Rejected("authentication failed — check the API token".into()),
-                    ureq::Error::StatusCode(404) => AiError::Rejected("model or endpoint not found — check both fields".into()),
-                    ureq::Error::StatusCode(c) => AiError::Rejected(format!("HTTP {c}")),
-                    other => AiError::Http(other.to_string()),
-                }
-            })?;
-        let v: serde_json::Value = resp.body_mut().read_json().map_err(|e| AiError::BadResponse(e.to_string()))?;
-        // A completion cut off at max_tokens ("length") or aborted is not
-        // a translation — returning it would silently truncate the doc.
-        match v.pointer("/choices/0/finish_reason").and_then(serde_json::Value::as_str) {
-            Some("stop") | Some("tool_calls") | None => {}
-            Some(reason) => return Err(AiError::BadResponse(format!("incomplete completion (finish_reason={reason})"))),
-        }
-        v.pointer("/choices/0/message/content")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_string)
-            .ok_or_else(|| AiError::BadResponse("no choices[0].message.content in response".into()))
+        self.complete_messages(serde_json::json!([{"role": "user", "content": prompt}]), opts)
+    }
+
+    fn complete_with_system(&mut self, system: &str, prompt: &str, opts: &GenOpts) -> Result<String, AiError> {
+        let messages = if system.trim().is_empty() {
+            serde_json::json!([{"role": "user", "content": prompt}])
+        } else {
+            serde_json::json!([
+                {"role": "system", "content": system},
+                {"role": "user", "content": prompt},
+            ])
+        };
+        self.complete_messages(messages, opts)
     }
 
     fn test(&mut self) -> Result<ProviderInfo, AiError> {
@@ -186,18 +174,111 @@ impl Provider for OpenAiCompat {
     }
 
     fn is_local(&self) -> bool {
-        // Local endpoints keep text on the machine; we can't verify a
-        // remote URL's forwarding, so honesty means: loopback → local.
-        // Parse the authority properly — a prefix match would call
-        // `localhost.example.com` or `127.0.0.1.example.com` "local"
-        // while document text leaves the machine.
-        let host_port = self.authority().rsplit('@').next().unwrap_or(""); // strip userinfo
-        let host = if let Some(rest) = host_port.strip_prefix('[') {
-            rest.split(']').next().unwrap_or("")
-        } else {
-            host_port.split(':').next().unwrap_or("")
-        };
-        host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+        is_loopback_url(&self.endpoint)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl OpenAiCompat {
+    fn complete_messages(&mut self, messages: serde_json::Value, opts: &GenOpts) -> Result<String, AiError> {
+        if self.endpoint.trim().is_empty() {
+            return Err(AiError::NotConfigured);
+        }
+        self.log_is_safe()?;
+        let body = serde_json::json!({
+            "model": self.model,
+            "messages": messages,
+            "temperature": opts.temperature,
+            "max_tokens": opts.max_tokens,
+        });
+        let mut resp =
+            self.auth(Self::agent().post(self.url("chat/completions"))).header("Content-Type", "application/json").send_json(body).map_err(|e| {
+                match e {
+                    ureq::Error::StatusCode(401 | 403) => AiError::Rejected("authentication failed — check the API token".into()),
+                    ureq::Error::StatusCode(404) => AiError::Rejected("model or endpoint not found — check both fields".into()),
+                    ureq::Error::StatusCode(c) => AiError::Rejected(format!("HTTP {c}")),
+                    other => AiError::Http(other.to_string()),
+                }
+            })?;
+        let v: serde_json::Value = resp.body_mut().read_json().map_err(|e| AiError::BadResponse(e.to_string()))?;
+        match v.pointer("/choices/0/finish_reason").and_then(serde_json::Value::as_str) {
+            Some("stop") | Some("tool_calls") | None => {}
+            Some(reason) => return Err(AiError::BadResponse(format!("incomplete completion (finish_reason={reason})"))),
+        }
+        v.pointer("/choices/0/message/content")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| AiError::BadResponse("no choices[0].message.content in response".into()))
+    }
+}
+
+/// True strictly when `endpoint` targets a loopback host (`127.0.0.1`, `::1`, or `localhost`).
+/// Rejects lookalike hosts like `localhost.example.com` or `127.0.0.1.evil.test`.
+pub fn is_loopback_url(endpoint: &str) -> bool {
+    let e = endpoint.trim();
+    let after_scheme = match e.split_once("://") {
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") => rest,
+        Some(_) => return false,
+        None => e,
+    };
+    let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit('@').next().unwrap_or("");
+    let host = if let Some(rest) = host_port.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Strictly loopback-only OpenAI-compatible provider (e.g. local Ollama or `llama.cpp` server on
+/// `127.0.0.1` / `::1` / `localhost`). Any non-loopback endpoint is refused unconditionally so no
+/// user transcript or media metadata can ever leave the machine.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct LocalhostOpenAiCompat {
+    inner: OpenAiCompat,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl LocalhostOpenAiCompat {
+    pub fn new(endpoint: impl Into<String>, model: impl Into<String>) -> Result<Self, AiError> {
+        let endpoint = endpoint.into();
+        if !is_loopback_url(&endpoint) {
+            return Err(AiError::Rejected("only loopback endpoints (127.0.0.1, ::1, or localhost) are permitted".into()));
+        }
+        Ok(Self { inner: OpenAiCompat::new(endpoint, None, model) })
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Provider for LocalhostOpenAiCompat {
+    fn name(&self) -> String {
+        format!("localhost: {}", self.inner.model)
+    }
+
+    fn complete(&mut self, prompt: &str, opts: &GenOpts) -> Result<String, AiError> {
+        if !is_loopback_url(&self.inner.endpoint) {
+            return Err(AiError::Rejected("endpoint is not loopback".into()));
+        }
+        self.inner.complete(prompt, opts)
+    }
+
+    fn complete_with_system(&mut self, system: &str, prompt: &str, opts: &GenOpts) -> Result<String, AiError> {
+        if !is_loopback_url(&self.inner.endpoint) {
+            return Err(AiError::Rejected("endpoint is not loopback".into()));
+        }
+        self.inner.complete_with_system(system, prompt, opts)
+    }
+
+    fn test(&mut self) -> Result<ProviderInfo, AiError> {
+        if !is_loopback_url(&self.inner.endpoint) {
+            return Err(AiError::Rejected("endpoint is not loopback".into()));
+        }
+        self.inner.test()
+    }
+
+    fn is_local(&self) -> bool {
+        true
     }
 }
 
@@ -280,5 +361,15 @@ mod tests {
         assert!(!local("https://localhost.evil.io/v1"));
         assert!(!local("https://api.openai.com/v1"));
         assert!(!local("https://example.com/localhost/v1"));
+    }
+
+    #[test]
+    fn localhost_provider_rejects_external_hosts() {
+        assert!(LocalhostOpenAiCompat::new("http://127.0.0.1:11434/v1", "qwen3:4b").is_ok());
+        assert!(LocalhostOpenAiCompat::new("http://localhost:8080/v1", "qwen3:4b").is_ok());
+        assert!(LocalhostOpenAiCompat::new("http://[::1]:11434/v1", "qwen3:4b").is_ok());
+        assert!(matches!(LocalhostOpenAiCompat::new("https://api.openai.com/v1", "gpt-4"), Err(AiError::Rejected(_))));
+        assert!(matches!(LocalhostOpenAiCompat::new("http://localhost.evil.test/v1", "m"), Err(AiError::Rejected(_))));
+        assert!(matches!(LocalhostOpenAiCompat::new("file:///etc/passwd", "m"), Err(AiError::Rejected(_))));
     }
 }

@@ -30,6 +30,8 @@ tokenizers = { version = "0.23", optional = true, default-features = false, feat
 [features]
 # Local GGUF inference on candle. Heavy dependency tree; apps opt in.
 local = ["dep:candle-core", "dep:candle-nn", "dep:candle-transformers", "dep:tokenizers"]
+cuda = ["local", "candle-core/cuda", "candle-nn/cuda", "candle-transformers/cuda"]
+metal = ["local", "candle-core/metal", "candle-nn/metal", "candle-transformers/metal"]
 
 [dev-dependencies]
 craft-testkit = { workspace = true, features = ["log"] }
