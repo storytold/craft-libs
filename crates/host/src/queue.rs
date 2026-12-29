@@ -412,7 +412,9 @@ impl<K: Clone + Eq + Send + 'static, R: Send + 'static> Shared<K, R> {
 ///   crashes there: storytold/lightcraft#620). Dropping the queue drops and cancels the same way without
 ///   waiting.
 /// - **Destructors.** The queue drops a job that never runs, and a result it does not deliver,
-///   outside its lock, so their destructors may call the queue.
+///   outside its lock, so their destructors may call the queue. The queue catches a panic in the
+///   destructor of a discarded result. A panic in the destructor of a job that never ran escapes
+///   the call that dropped it.
 ///
 /// `JobQueue<K, R>` is `Send + Sync` when `K` and `R` are `Send`, so it can live in egui memory or
 /// an `Arc` shared by several widgets.

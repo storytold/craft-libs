@@ -320,6 +320,30 @@ fn a_panic_while_reprioritizing_keeps_the_other_waiting_jobs() {
     assert_eq!(run_one_by_one(&queue), ["raised", "panics", "not asked"]);
 }
 
+#[test]
+fn a_panic_while_reprioritizing_a_running_job_drops_the_rejected_job_outside_the_lock() {
+    let queue = Arc::new(inline_queue(QueueOrder::default()));
+    let (seen, unlocked) = mpsc::channel();
+    let held = OnDrop { look: queue.unlocked(), seen };
+    queue.submit("rejected", Priority::BACKGROUND, move |_| {
+        drop(held);
+        "rejected"
+    });
+    let inner = Arc::clone(&queue);
+    queue.submit("running", Priority::VISIBLE, move |_| {
+        let ranked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            inner.reprioritize(|key, _| match *key {
+                "running" => panic!("the ranking panics on the running job"),
+                _ => None,
+            })
+        }));
+        assert!(ranked.is_err());
+        "running"
+    });
+    assert_eq!(run_one_by_one(&queue), ["running"]);
+    assert_eq!(unlocked.try_iter().collect::<Vec<_>>(), [true], "the rejected job is dropped with the lock free");
+}
+
 /// A key equal to every other one, which says on its channel that it was compared.
 #[derive(Clone)]
 struct Compared(mpsc::Sender<()>);

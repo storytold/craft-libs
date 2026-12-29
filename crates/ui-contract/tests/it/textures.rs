@@ -7,7 +7,7 @@ use craft_ui::primitives::textures::{TextureLedger, ThumbRender, ThumbRequest, T
 use craft_ui::primitives::{
     LoadFailure, LoadResult, LoadedPicture, LoaderOptions, Priority, Revision, TextureBudget, TextureLoader, TextureState, TextureStoreOptions,
 };
-use craft_ui::testing::{Frames, trial};
+use craft_ui::testing::{Frames, hold_job_wakes, trial};
 use egui::{Color32, ColorImage, Context};
 use std::any::Any;
 use std::cell::Cell;
@@ -551,6 +551,22 @@ fn each_loader_job_that_ends_asks_for_a_pass() {
     assert!(!frames.repaint_requested(), "after the pass that takes its answer and egui's own follow-up, nothing asks for more");
     assert!(jobs.run_next(), "the second job runs");
     assert!(frames.repaint_requested(), "the job that ends after that pass asks for one too");
+}
+
+#[trial]
+fn retaining_a_finished_loader_result_asks_for_a_pass() {
+    let mut frames = Frames::new();
+    let ctx = frames.ctx.clone();
+    let (loader, jobs) = loader_with(&ctx, 1, 16);
+    frames.idle(3, |_| {
+        loader.request(&ctx, &1, Revision::new(1), Priority::VISIBLE, || blank);
+    });
+    let (ran, wakes) = hold_job_wakes(|| jobs.run_next());
+    assert!(ran, "the job finishes");
+    assert!(!frames.repaint_requested(), "the held wake has yet to ask for a pass");
+    loader.retain(&ctx, |_| true);
+    assert!(frames.repaint_requested(), "retaining the finished result asks for a pass");
+    wakes.release();
 }
 
 #[trial]
