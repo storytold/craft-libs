@@ -281,6 +281,28 @@ fn a_turned_shape_with_one_flip_turns_the_other_way() {
     assert_eq!(angles, [30.0, 330.0, 330.0, 30.0, 330.0]);
 }
 
+/// Whether a shape is anchored by its turned bounds goes by the angle in the file, so a flip
+/// doesn't change its frame, also at the ends of the range.
+#[test]
+fn a_flip_leaves_a_turned_shapes_frame() {
+    let frame = |degrees: u32, flips: u32| {
+        let art = art_content(&[], &[sp(&[fsp(1, 1026, 0xA00 | flips), fopt(&[(0x0004, degrees << 16)], &[])])]);
+        let text = "A\u{8}B\r";
+        let ccp = text.chars().count() as u32;
+        let spas = spa(1026, [0, 0, 1440, 720], spa_flags(0, 0, 3, false));
+        let spec = StructSpec { text, extra_pairs: vec![(40, plc(&[1, 3], &spas)), (50, art)], ..structured_spec(text, ccp) };
+        let doc = read(&struct_doc(&spec)).expect("opens");
+        match doc.body.first().and_then(|b| b.as_para()).and_then(|p| p.objects.first()) {
+            Some(InlineObject::Shape { w, h, float, .. }) => (float.x, float.y, *w, *h),
+            other => panic!("{other:?}"),
+        }
+    };
+    for degrees in [45, 135, 225, 315] {
+        assert_eq!(frame(degrees, 0x40), frame(degrees, 0), "{degrees}");
+    }
+    assert_ne!(frame(45, 0), frame(135, 0));
+}
+
 #[test]
 fn text_boxes_pointing_at_the_same_story_text_read_it_once() {
     // Two text boxes whose PlcftxbxTxt stories are both [0, 7) (the table steps back to CP 0
