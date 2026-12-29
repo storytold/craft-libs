@@ -145,4 +145,7 @@ fn a_comment_without_a_range_is_at_its_reference() {
     assert_eq!(marks(&commented(&[run("a"), reference(5), reference(6), run("b")].concat())), "a(AA)B)b");
     // A range that starts and isn't ended ends at the reference, as before.
     assert_eq!(marks(&commented(&[run("a"), start.into(), run("b"), reference(5)].concat())), "a(AbA)");
+    // A reference before the range has given the comment its place already: it is there once.
+    let end = r#"<w:commentRangeEnd w:id="5"/>"#;
+    assert_eq!(marks(&commented(&[run("a"), reference(5), start.into(), run("b"), end.into()].concat())), "a(AA)b");
 }
