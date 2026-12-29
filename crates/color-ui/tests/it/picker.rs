@@ -1036,10 +1036,10 @@ fn automation_picks_a_color_picker_swatch_and_a_refused_batch_restores_the_pick(
     let answer = swatch_answer;
     let (dialogs, fixture) = open();
     let ctx = fixture.ctx().clone();
-    for bad in [serde_json::json!([1, 3]), serde_json::json!([2, 0]), serde_json::json!([1]), serde_json::json!("1,1")] {
+    for bad in [serde_json::json!([1, 3]), serde_json::json!([2, 0]), serde_json::json!([1]), serde_json::json!([1, 0.5]), serde_json::json!("1,1")] {
         assert!(dialogs.borrow_mut().set_json_field(&ctx, id, "swatch", bad.clone()).is_err(), "{bad} is refused");
     }
-    assert_eq!(dialogs.borrow_mut().set_json_field(&ctx, id, "swatch", serde_json::json!([1, 1])), Ok(()));
+    assert_eq!(dialogs.borrow_mut().set_json_field(&ctx, id, "swatch", serde_json::json!([1.0, 1.0])), Ok(()), "a zero fraction is a whole number");
     let fields = dialogs.borrow().get::<ColorPickerDialog>().and_then(StackDialog::json_fields);
     assert_eq!(fields.as_ref().map(|f| f["swatch"].clone()), Some(serde_json::json!([1, 1])), "the fields report the picked swatch");
     assert_eq!(answer(&dialogs, &fixture), Some((blue.to_hex(), Some(PickedSwatch::new(1, 1)))), "a swatch picked by automation");

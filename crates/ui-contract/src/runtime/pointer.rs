@@ -510,8 +510,7 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
             memory.press_targets = PressTargets { click: hits.0, drag: hits.1 };
         }
         for released in &read.releases {
-            // A release the input hook added carries no modifiers of its own: it ends the press with the held ones.
-            memory.release_mods.keep(released.button, if released.synthesized { mods } else { released.mods });
+            memory.release_mods.keep(released.button, released.mods);
         }
         (events, memory.press_targets, memory.taps.feed(&read.touches, read.time), moved, memory.release_mods.clone())
     });

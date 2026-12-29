@@ -20,6 +20,10 @@ wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 # The pen reader's bounded wait on the connection's socket, the shared memory of its fallback cursor, and the clipboard's non-blocking pipes.
 rustix = { version = "1", features = ["event", "fs", "net", "pipe"] }
 
+# The bounded read of a clipboard owner's pipe, which the BSDs use too.
+[target.'cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_os = "emscripten"))))'.dependencies]
+rustix = { version = "1", features = ["event", "fs"] }
+
 # The pen reader's tests run an in-process compositor.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 wayland-server = "0.31"
