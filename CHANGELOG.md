@@ -571,6 +571,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The rows under the histogram take the small control size: 48 points for each slider instead of 56 in the Compact size,
   with the text as large as before. More sections fit without scrolling.
 
+### craft-imaging: Cancel of RAW Develop can ask before it drops changes
+
+- With the new `RawDevelopOpen::ask_before_cancel(true)`, Cancel, Escape and the window's close button ask first when a
+  photo has other settings, stars, labels, marks or another demosaic than it opened with. No returns to the window as it
+  was. Without a change nothing is asked. It is off by default, and the filter never asks.
+- The question has a "Don't show again" box. The app remembers it when the new
+  `RawDevelopEvent::StopAskingBeforeCancel` comes, and passes `false` the next time.
+- New `WorkspacePass::withdraw_ok`: a workspace the user cancelled that closes only in a later pass takes back the OK its
+  app still holds, so a late answer does not turn the Cancel into an OK.
+
 ### craft-font-store: no font is deleted without proof after an install or a removal that was cut short
 
 - The fonts of a removal that was cut short are deleted only when the removal was saved. Before, a `manifest.json` that

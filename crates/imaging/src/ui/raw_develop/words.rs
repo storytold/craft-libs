@@ -18,6 +18,14 @@ craft_ui::words! {
         open_count: count "rawDevelop.openCount" = "Open {n} Image" | "Open {n} Images";
         /// The footer's Done button.
         done: "rawDevelop.done" = "Done";
+        /// The title of the question Cancel asks before it drops changes.
+        cancel_title: "rawDevelop.cancelTitle" = "Cancel Changes";
+        /// The question Cancel asks before it drops changes.
+        cancel_question: "rawDevelop.cancelQuestion" = "Do you want to cancel all changes to the photos and close the window?";
+        /// The answer that cancels the changes and closes the window.
+        cancel_yes: "rawDevelop.cancelYes" = "Yes";
+        /// The answer that returns to the window with every change.
+        cancel_no: "rawDevelop.cancelNo" = "No";
         /// The Before view's name and its history step's name.
         before: "rawDevelop.before" = "Before";
         /// The accessible name of the side column.
