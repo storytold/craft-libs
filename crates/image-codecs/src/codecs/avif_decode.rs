@@ -41,7 +41,7 @@ use crate::Format;
 use crate::cicp::Cicp;
 use crate::error::CodecError;
 use crate::image::{ChannelLayout, Image, Metadata, SampleType};
-use crate::options::Limits;
+use crate::options::{Limits, alloc_empty, alloc_zeroed};
 
 const F: Format = Format::Avif;
 /// Deepest box nesting followed (meta → iprp → ipco → property is 4).
@@ -790,12 +790,13 @@ fn to_u16(v: f32) -> u16 {
     (v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16
 }
 
-/// Where a decoded picture goes: an interleaved 16-bit canvas of `ch` channels.
+/// Where a decoded picture goes: an interleaved 16-bit canvas of `ch` channels, each sample as the
+/// two native-order bytes that an [`Image`] holds.
 struct Canvas {
     w: usize,
     h: usize,
     ch: usize,
-    data: Vec<u16>,
+    data: Vec<[u8; 2]>,
 }
 
 impl Canvas {
@@ -803,7 +804,13 @@ impl Canvas {
         limits.check(w, h, layout, SampleType::U16)?;
         let (w, h, ch) = (w as usize, h as usize, layout.channels());
         let len = w.checked_mul(h).and_then(|n| n.checked_mul(ch)).ok_or_else(|| bad("image too large"))?;
-        Ok(Canvas { w, h, ch, data: vec![0; len] })
+        Ok(Canvas { w, h, ch, data: alloc_zeroed(len)? })
+    }
+
+    /// The canvas as an image. The image takes the canvas's buffer when `bits` is above 8.
+    fn into_image(self, layout: ChannelLayout, bits: u8) -> Result<Image> {
+        let image = Image::from_raw(self.w as u32, self.h as u32, layout, SampleType::U16, self.data.into_flattened())?;
+        if bits > 8 { Ok(image) } else { image.try_convert(layout, SampleType::U8) }
     }
 
     /// The picture's YCbCr as non-linear R'G'B' into channels 0..3, its top-left at (x0, y0).
@@ -831,7 +838,7 @@ impl Canvas {
                 };
                 let o = ((y0 + y) * self.w + x0 + x) * self.ch;
                 for (d, v) in self.data[o..o + 3].iter_mut().zip(rgb) {
-                    *d = to_u16(v);
+                    *d = to_u16(v).to_ne_bytes();
                 }
             }
         }
@@ -844,7 +851,7 @@ impl Canvas {
         for y in 0..p.h.min(self.h.saturating_sub(y0)) {
             for x in 0..p.w.min(self.w.saturating_sub(x0)) {
                 let a = (f32::from(p.planes[0][y * p.w + x]) - lv.yoff) / lv.yrange;
-                self.data[((y0 + y) * self.w + x0 + x) * self.ch + 3] = to_u16(a);
+                self.data[((y0 + y) * self.w + x0 + x) * self.ch + 3] = to_u16(a).to_ne_bytes();
             }
         }
     }
@@ -988,20 +995,20 @@ fn render(
 }
 
 /// Applies the container's transforms in order to an interleaved canvas.
-fn apply_transforms(mut cv: Canvas, ts: &[Transform]) -> Canvas {
+fn apply_transforms(mut cv: Canvas, ts: &[Transform]) -> Result<Canvas> {
     for t in ts {
         cv = match *t {
-            Transform::Clap { w, h, dx, dy } => clap(cv, w, h, dx, dy),
-            Transform::Rot(n) => (0..n).fold(cv, |cv, _| rotate(cv)),
+            Transform::Clap { w, h, dx, dy } => clap(cv, w, h, dx, dy)?,
+            Transform::Rot(n) => (0..n).try_fold(cv, |cv, _| rotate(cv))?,
             Transform::Mir(axis) => mirror(cv, axis),
         };
     }
-    cv
+    Ok(cv)
 }
 
-fn clap(cv: Canvas, cw: f64, chh: f64, dx: f64, dy: f64) -> Canvas {
+fn clap(cv: Canvas, cw: f64, chh: f64, dx: f64, dy: f64) -> Result<Canvas> {
     if !(cw >= 1.0 && chh >= 1.0 && cw.is_finite() && chh.is_finite() && dx.is_finite() && dy.is_finite()) {
-        return cv;
+        return Ok(cv);
     }
     let (w, h, ch) = (cv.w, cv.h, cv.ch);
     let nw = (cw.round() as usize).clamp(1, w);
@@ -1009,17 +1016,17 @@ fn clap(cv: Canvas, cw: f64, chh: f64, dx: f64, dy: f64) -> Canvas {
     // The centre of the aperture is the image centre plus the offset.
     let x0 = ((w as f64 - 1.0) / 2.0 + dx - (nw as f64 - 1.0) / 2.0).round().clamp(0.0, (w - nw) as f64) as usize;
     let y0 = ((h as f64 - 1.0) / 2.0 + dy - (nh as f64 - 1.0) / 2.0).round().clamp(0.0, (h - nh) as f64) as usize;
-    let mut data = Vec::with_capacity(nw * nh * ch);
+    let mut data = alloc_empty(nw * nh * ch)?;
     for y in y0..y0 + nh {
         data.extend_from_slice(&cv.data[(y * w + x0) * ch..(y * w + x0 + nw) * ch]);
     }
-    Canvas { w: nw, h: nh, ch, data }
+    Ok(Canvas { w: nw, h: nh, ch, data })
 }
 
 /// 90° anticlockwise: (x, y) → (y, w - 1 - x), the new size h × w.
-fn rotate(cv: Canvas) -> Canvas {
+fn rotate(cv: Canvas) -> Result<Canvas> {
     let (w, h, ch) = (cv.w, cv.h, cv.ch);
-    let mut data = vec![0u16; cv.data.len()];
+    let mut data = alloc_zeroed::<[u8; 2]>(cv.data.len())?;
     for y in 0..h {
         for x in 0..w {
             let d = ((w - 1 - x) * h + y) * ch;
@@ -1027,7 +1034,7 @@ fn rotate(cv: Canvas) -> Canvas {
             data[d..d + ch].copy_from_slice(&cv.data[s..s + ch]);
         }
     }
-    Canvas { w: h, h: w, ch, data }
+    Ok(Canvas { w: h, h: w, ch, data })
 }
 
 fn mirror(mut cv: Canvas, axis: u8) -> Canvas {
@@ -1052,12 +1059,12 @@ fn mirror(mut cv: Canvas, axis: u8) -> Canvas {
 /// Straight colour from colour premultiplied by alpha.
 fn unpremultiply(cv: &mut Canvas) {
     for px in cv.data.as_chunks_mut::<4>().0 {
-        let a = u32::from(px[3]);
+        let a = u32::from(u16::from_ne_bytes(px[3]));
         if a == 0 {
             continue;
         }
         for v in &mut px[..3] {
-            *v = (u32::from(*v) * 65535 / a).min(65535) as u16;
+            *v = ((u32::from(u16::from_ne_bytes(*v)) * 65535 / a).min(65535) as u16).to_ne_bytes();
         }
     }
 }
@@ -1116,12 +1123,10 @@ pub(crate) fn decode_with_depth(bytes: &[u8], limits: &Limits, keep_orientation:
     // The decoder's frames aren't needed any more.
     drop(stills);
     if !keep_orientation {
-        canvas = apply_transforms(canvas, &transforms);
+        canvas = apply_transforms(canvas, &transforms)?;
     }
-    let (w, h) = (canvas.w as u32, canvas.h as u32);
-    let image = Image::from_u16(w, h, layout, &canvas.data)?;
-    drop(canvas);
-    let mut img = if bits > 8 { image } else { image.convert(layout, SampleType::U8) };
+    let mut img = canvas.into_image(layout, bits)?;
+    let (w, h) = img.dimensions();
     let cicp = file_cicp.unwrap_or(stream_cicp);
     img.icc = c.icc(id);
     img.cicp = Some(cicp);
@@ -1416,7 +1421,7 @@ mod tests {
             for y in 0..30 {
                 for x in 0..80 {
                     let s = ((y % 17) * 33 + x % 33) * 3;
-                    let got: Vec<u8> = canvas.data[(y * 80 + x) * 3..][..3].iter().map(|&v| (v >> 8) as u8).collect();
+                    let got: Vec<u8> = canvas.data[(y * 80 + x) * 3..][..3].iter().map(|&v| (u16::from_ne_bytes(v) >> 8) as u8).collect();
                     assert_eq!(got, &QUAD_SOURCE[s..s + 3], "({x}, {y})");
                 }
             }
@@ -1661,19 +1666,58 @@ mod tests {
     #[test]
     fn feature_config_transforms_rotate_mirror_and_crop() {
         // 3 × 2, one channel, value = index
-        let cv = || Canvas { w: 3, h: 2, ch: 1, data: (0..6).collect() };
-        let r = apply_transforms(cv(), &[Transform::Rot(1)]);
+        let apply = |t: Transform| {
+            let cv = Canvas { w: 3, h: 2, ch: 1, data: (0..6u16).map(u16::to_ne_bytes).collect() };
+            let r = apply_transforms(cv, &[t]).unwrap();
+            (r.w, r.h, r.data.into_iter().map(u16::from_ne_bytes).collect::<Vec<_>>())
+        };
         // anticlockwise: the right column becomes the top row
-        assert_eq!((r.w, r.h, r.data), (2, 3, vec![2, 5, 1, 4, 0, 3]));
+        assert_eq!(apply(Transform::Rot(1)), (2, 3, vec![2, 5, 1, 4, 0, 3]));
         // axis 0 exchanges top and bottom, axis 1 left and right (libheif's and libavif's reading)
-        assert_eq!(apply_transforms(cv(), &[Transform::Mir(0)]).data, vec![3, 4, 5, 0, 1, 2]);
-        assert_eq!(apply_transforms(cv(), &[Transform::Mir(1)]).data, vec![2, 1, 0, 5, 4, 3]);
-        let c = apply_transforms(cv(), &[Transform::Clap { w: 1.0, h: 1.0, dx: 1.0, dy: 0.0 }]);
-        assert_eq!((c.w, c.h), (1, 1));
-        assert!(c.data == [2] || c.data == [5]);
+        assert_eq!(apply(Transform::Mir(0)).2, [3, 4, 5, 0, 1, 2]);
+        assert_eq!(apply(Transform::Mir(1)).2, [2, 1, 0, 5, 4, 3]);
+        let (w, h, data) = apply(Transform::Clap { w: 1.0, h: 1.0, dx: 1.0, dy: 0.0 });
+        assert_eq!((w, h), (1, 1));
+        assert!(data == [2] || data == [5]);
         assert_eq!(displayed(3, 2, &[Transform::Rot(3)]), (2, 3));
         // A non-finite or empty aperture is ignored.
-        assert_eq!(apply_transforms(cv(), &[Transform::Clap { w: f64::NAN, h: 1.0, dx: 0.0, dy: 0.0 }]).data.len(), 6);
+        assert_eq!(apply(Transform::Clap { w: f64::NAN, h: 1.0, dx: 0.0, dy: 0.0 }).2.len(), 6);
+    }
+
+    #[test]
+    fn feature_config_a_deep_canvas_becomes_the_image_without_a_copy() {
+        let canvas = || {
+            let mut canvas = Canvas::new(2, 1, ChannelLayout::Rgb, &Limits::default()).unwrap();
+            canvas.data = [0, 257, 65535, 128 * 257, 300, 1].map(u16::to_ne_bytes).to_vec();
+            canvas
+        };
+        let deep = canvas();
+        let buffer = deep.data.as_ptr().cast::<u8>();
+        let image = deep.into_image(ChannelLayout::Rgb, 10).unwrap();
+        assert_eq!(image.data().as_ptr(), buffer);
+        assert_eq!(image.to_u16_samples().unwrap(), [0, 257, 65535, 128 * 257, 300, 1]);
+        assert_eq!(canvas().into_image(ChannelLayout::Rgb, 8).unwrap().as_u8().unwrap(), [0, 1, 255, 128, 1, 0]);
+    }
+
+    /// Premultiplied color is divided by its alpha. A pixel with no alpha keeps its samples.
+    #[test]
+    fn feature_config_premultiplied_samples_become_straight() {
+        let mut canvas = Canvas::new(2, 1, ChannelLayout::Rgba, &Limits::default()).unwrap();
+        canvas.data = [0x1234, 0x0001, 0x9000, 0x8000, 0x1234, 1, 2, 0].map(u16::to_ne_bytes).to_vec();
+        unpremultiply(&mut canvas);
+        let samples: Vec<u16> = canvas.data.iter().map(|b| u16::from_ne_bytes(*b)).collect();
+        assert_eq!(samples, [0x2467, 1, 0xFFFF, 0x8000, 0x1234, 1, 2, 0]);
+    }
+
+    /// A refused canvas, turned canvas, cropped canvas or 8-bit copy is an error, and does not abort.
+    #[test]
+    fn feature_config_a_refused_allocation_is_an_error() {
+        let decoded = || {
+            let canvas = Canvas::new(4, 2, ChannelLayout::Rgb, &Limits::default())?;
+            let canvas = apply_transforms(canvas, &[Transform::Clap { w: 2.0, h: 2.0, dx: 0.0, dy: 0.0 }, Transform::Rot(1)])?;
+            canvas.into_image(ChannelLayout::Rgb, 8)
+        };
+        assert_eq!(crate::options::refusal::count(decoded), 4);
     }
 
     #[test]
