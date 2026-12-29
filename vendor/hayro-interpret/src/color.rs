@@ -1021,6 +1021,8 @@ impl ToRgb for ColorSpace {
             ColorSpaceType::Separation(s) => s.is_none(),
             ColorSpaceType::DeviceN(d) => d.is_none(),
             ColorSpaceType::Plate(p) => p.inner.is_none(),
+            // Craft patch (text operators): the entries of a palette are colors of its base.
+            ColorSpaceType::Indexed(i) => i.base.is_none(),
             _ => false,
         }
     }

@@ -690,7 +690,8 @@ two itself. A fill and a stroke of which one paints nothing (`paints_nothing` in
 `interpret/path.rs`: the `None` colorant, or overprinting on a plate it has no ink for) have no group
 for paths or with text knockout off. With text knockout on, all glyphs of the operator share a group
 for the passes that mark the page. A pass that paints nothing runs outside the group, and there is
-no group when neither pass marks the page.
+no group when neither pass marks the page. A color of an `Indexed` space over the `None` colorant
+paints nothing either (`ColorSpace::is_none`).
 Tests: `text_operator_tests`, `crates/pdf/tests/text_fill_stroke.rs`, `crates/pdf/tests/plates.rs`
 and `crates/prepress/tests/flatten_pdf.rs`.
 

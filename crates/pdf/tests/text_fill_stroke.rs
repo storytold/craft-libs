@@ -17,7 +17,7 @@ fn colors(state: &str, show: &str) -> Vec<[u8; 3]> {
     let none = "[/Separation /None /DeviceGray << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >>]";
     let resources = format!(
         "/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> /ExtGState << /G << {state} >> >> \
-         /ColorSpace << /No {none} /NoCells [/Pattern {none}] >> /Pattern << /Cells 5 0 R >>"
+         /ColorSpace << /No {none} /NoCells [/Pattern {none}] /NoTable [/Indexed {none} 1 <00FF>] >> /Pattern << /Cells 5 0 R >>"
     );
     let cells = "/PatternType 1 /PaintType 2 /TilingType 1 /BBox [0 0 80 80] /XStep 80 /YStep 80 /Resources << >>";
     let pdf = Pdf::new()
@@ -74,16 +74,17 @@ fn a_see_through_stroke_of_text_replaces_the_fill_below_it() {
     assert_eq!(wrong, Vec::<String>::new());
 }
 
-/// A stroke in the `None` colorant, or in an uncolored pattern in it, paints nothing, so it
-/// takes away none of the fill below it.
+/// A stroke in the `None` colorant, in an uncolored pattern in it or in a palette of it paints nothing,
+/// so it takes away none of the fill below it.
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 fn a_stroke_without_a_colorant_keeps_the_fill_below_it() {
     let state = "/ca 0.5 /CA 0.5";
     let filled = colors(state, "0 Tr (I) Tj");
     assert_eq!(filled.len(), 3, "the page, the stem and the page: {filled:?}");
-    for stroke in ["/No CS 1 SCN", "/NoCells CS 1 /Cells SCN"] {
-        for show in ["2 Tr (I) Tj", "2 Tr [(I) 278 (I)] TJ", "2 Tr (I) Tj 1 Tr (I) Tj"] {
+    for stroke in ["/No CS 1 SCN", "/NoCells CS 1 /Cells SCN", "/NoTable CS 1 SCN"] {
+        // The last one strokes a second letter, in an operator of its own, on the first one.
+        for show in ["2 Tr (I) Tj", "2 Tr [(I) 278 (I)] TJ", "2 Tr [(I) 278] TJ 1 Tr (I) Tj"] {
             let got = colors(state, &format!("{stroke} {show}"));
             assert_eq!(got.len(), filled.len(), "{stroke} {show}: {got:?}");
             assert!(got.iter().zip(&filled).all(|(a, b)| near(a, b)), "{stroke} {show}: {got:?}, expected {filled:?}");

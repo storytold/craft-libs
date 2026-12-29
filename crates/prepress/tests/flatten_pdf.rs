@@ -218,12 +218,12 @@ fn a_tiling_stroke_has_the_opacity_of_the_stroke_and_a_mesh_stroke_overprints() 
     assert_eq!(report.rasterized_tilings, 1);
     assert_eq!(report.rasterized_shadings, 1);
     let painted = leaves(&list.items);
-    let [_, (tiling_groups, Item::Image(_)), _, (mesh_groups, Item::Image(mesh))] = painted.as_slice() else {
+    let [_, (tiling_groups, Item::Image(_)), _, (mesh_groups, Item::Image(mesh_image))] = painted.as_slice() else {
         panic!("expected a solid fill before each rasterized stroke")
     };
     let look = |groups: &[&GroupItem]| (groups.iter().any(|g| g.knockout), groups.iter().map(|g| g.opacity).product::<f32>());
     assert_eq!(look(tiling_groups), (true, 0.5));
-    assert!(mesh.smask.is_some());
+    assert!(mesh_image.smask.is_some());
     assert_eq!(look(mesh_groups), (false, 1.0));
 
     let cells =
@@ -233,6 +233,30 @@ fn a_tiling_stroke_has_the_opacity_of_the_stroke_and_a_mesh_stroke_overprints() 
     let painted = leaves(&list.items);
     assert!(matches!(painted[1].1, Item::Fill(_)), "{:?}", painted[1].1);
     assert_eq!(look(&painted[1].0), (true, 0.5));
+}
+
+/// A glyph of a Type 3 font that takes the color of the text has the opacity of the graphics state once,
+/// in a tiling pattern and in a gradient that is clipped, as in a color.
+#[test]
+fn a_type3_glyph_in_a_pattern_has_the_opacity_of_the_text() {
+    let font = b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] \
+        /CharProcs << /a 6 0 R >> /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 \
+        /Widths [1000] /Resources << >> >>"
+        .to_vec();
+    let glyph = stream("", b"1000 0 0 0 1000 1000 d1 100 100 700 700 re f");
+    let cells =
+        stream("/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 40 40] /XStep 40 /YStep 40 /Resources << >>", b"1 0 0 0 k 0 0 40 40 re f");
+    let resources = "/Font << /T 5 0 R >> /ExtGState << /Half << /ca 0.5 >> >> \
+        /Pattern << /Cells 7 0 R /Clipped << /PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceCMYK \
+        /Coords [0 0 40 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0 0] /C1 [0.5 0 0 0] /N 1 >> \
+        /Extend [true true] /BBox [0 0 20 20] >> >> >>";
+    let objects = [font, glyph, cells];
+    for color in ["1 0 0 0 k", "/Pattern cs /Cells scn", "/Pattern cs /Clipped scn"] {
+        let content = format!("/Half gs {color} BT /T 20 Tf 5 5 Td (a) Tj ET");
+        let (list, _) = read(&page_pdf(&content, resources, "", &objects));
+        let opacities: Vec<f32> = leaves(&list.items).iter().map(|(groups, _)| groups.iter().map(|g| g.opacity).product()).collect();
+        assert_eq!(opacities, [0.5], "{color}");
+    }
 }
 
 /// A page draws one image three times, and then one that differs in one sample. The first three

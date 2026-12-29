@@ -1014,7 +1014,17 @@ impl<'s, 'a> Reader<'s, 'a> {
     fn type3_glyph(&mut self, glyph: &craft_pdf::interpret::font::Type3Glyph<'a>, transform: Affine, glyph_transform: Affine, paint: &PdfPaint<'a>) {
         let (run_paint, look, overprint) = match self.paint(paint, false) {
             Some(Painted::Flat(paint, look, overprint)) => (Some(paint), look, overprint),
-            Some(Painted::Area) => (None, self.look(1.0), Overprint::default()),
+            // What is read in the glyph has no opacity of its own, so its group has that of the pattern.
+            Some(Painted::Area) => {
+                let opacity = match paint {
+                    PdfPaint::Color(color) => color.opacity(),
+                    PdfPaint::Pattern(pattern) => match pattern.as_ref() {
+                        Pattern::Shading(s) => s.opacity,
+                        Pattern::Tiling(t) => t.opacity,
+                    },
+                };
+                (None, self.look(opacity), Overprint::default())
+            }
             None => return,
         };
         let mut reader = Reader::new(&mut *self.shared, true, self.bounds);
