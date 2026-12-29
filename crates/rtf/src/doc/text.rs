@@ -9,10 +9,11 @@ fn multibyte_encoding(code_page: u16) -> Option<&'static encoding_rs::Encoding> 
     encoding_rs::Encoding::for_label(label.as_bytes())
 }
 
-/// Adds the characters of `s` to `to` while it is shorter than `max` bytes.
+/// Adds the characters of `s` to `to` while they fit in `max` bytes, a line break or tab as a space.
 fn push_within(to: &mut String, s: &str, max: usize) {
     for c in s.chars() {
-        if to.len() >= max {
+        let c = if c.is_control() { ' ' } else { c };
+        if to.len() + c.len_utf8() > max {
             break;
         }
         to.push(c);

@@ -121,6 +121,7 @@ impl Reader {
                     self.pict_nat = (0, 0);
                     self.pict_mm = 0;
                     self.pict_alt.clear();
+                    self.pict_prop.clear();
                 }
                 Dest::FldInst if self.st.field.is_none() => self.start_field(),
                 // Old character formatting holds the properties that changed (Word) or, after a
@@ -551,7 +552,7 @@ impl Reader {
                 self.picture_word(word, value);
                 true
             }
-            // `picture_prop_word` leaves only `\u` and `\uc`.
+            // `picture_prop_word` leaves only the words of text.
             Dest::PicProp | Dest::PicSn | Dest::PicSv => false,
             Dest::Atn(kind) => {
                 if kind == 5 {
@@ -643,7 +644,7 @@ impl Reader {
     }
 
     /// A word of a picture's properties, read here when it is one: true then. The characters of a
-    /// name or value (`\u`) are left to be read as text.
+    /// name or value (`\u`, `\emdash`…) are left to be read as text.
     fn picture_prop_word(&mut self, word: &str, first_in_group: bool) -> bool {
         let next = match (self.st.dest, word) {
             (Dest::Pict, "picprop") => Dest::PicProp,
@@ -652,8 +653,13 @@ impl Reader {
                 Dest::PicSn
             }
             (Dest::PicProp, "sv") => Dest::PicSv,
-            (Dest::PicProp, "sp" | "defshp") => Dest::PicProp,
-            (Dest::PicSn | Dest::PicSv, "u" | "uc") => return false,
+            (Dest::PicProp, "sp") => {
+                // A value belongs to the name in its own property.
+                self.pict_prop.clear();
+                Dest::PicProp
+            }
+            (Dest::PicProp, "defshp") => Dest::PicProp,
+            (Dest::PicSn | Dest::PicSv, w) if metadata_text_word(w) => return false,
             (Dest::PicProp | Dest::PicSn | Dest::PicSv, _) if first_in_group => Dest::Skip,
             (Dest::PicProp | Dest::PicSn | Dest::PicSv, _) => return true,
             _ => return false,

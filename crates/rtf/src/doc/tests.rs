@@ -62,7 +62,14 @@ fn a_picture_keeps_its_alternative_text() {
     let (alt, saved) = read(&pict(""));
     assert_eq!(alt, "");
     assert!(!saved.contains("picprop"), "{saved}");
-    assert!(read(&pict(&format!(r"{{\sp{{\sn wzDescription}}{{\sv {}}}}}", "x".repeat(1 << 20)))).0.len() < 1 << 16);
+    // The words of text, one of them the fallback of a character.
+    let described = |text: &str| read(&pict(&format!(r"{{\sp{{\sn wzDescription}}{{\sv {text}}}}}"))).0;
+    assert_eq!(described(r"a\emdash b\line c \u9731\emdash d"), "a\u{2014}b c \u{2603}d");
+    // A value with no name isn't the description, whatever the last property's name was.
+    assert_eq!(read(&pict(r"{\sp{\sn wzDescription}}{\sp{\sv orphan}}")).0, "");
+    let max = super::state::MAX_PICT_ALT;
+    assert_eq!(described(&"x".repeat(1 << 20)).len(), max);
+    assert!(described(&format!(r"{}\u-10179?\u-8704?", "x".repeat(max - 1))).len() <= max, "a wide character that doesn't fit");
 }
 
 #[test]
