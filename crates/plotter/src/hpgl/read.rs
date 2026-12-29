@@ -2,7 +2,7 @@
 //! plays a plot file into the [`Shape`]s it paints, in plotter units (40 to the millimetre, y up),
 //! turned by RO. Mapping them into a document is the caller's.
 
-use super::lex::{ETX, Lexer};
+use super::lex::{ETX, Lexer, Step};
 use super::plot::{Plot, Shape};
 use super::{FIRST, IGNORED, PLAYED};
 
@@ -59,8 +59,13 @@ fn holds_instructions(bytes: &[u8], strict: bool) -> bool {
     let mut truncated = false;
     let mut any_known = false;
     for n in 0..8 {
-        let Some(op) = lex.op(true) else {
-            return n > 0 && any_known && (lex.done() || (truncated && lex.incomplete_probe_mnemonic()));
+        let op = loop {
+            match lex.step(true, !truncated) {
+                Step::Op(op) => break op,
+                Step::Skipped => {}
+                Step::More => return n > 0 && any_known,
+                Step::End => return n > 0 && any_known && lex.done(),
+            }
         };
         if n == 0 {
             let end = lex.pos().saturating_sub(2).saturating_add(4096);
@@ -113,4 +118,36 @@ fn holds_instructions(bytes: &[u8], strict: bool) -> bool {
         }
     }
     any_known
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_control_escape_can_cross_the_probe_boundary() {
+        let tail = b"\x1b.r12:SP;";
+        for cut in 1..tail.len() {
+            let mut bytes = b"IN;".to_vec();
+            bytes.resize(4096 - cut, b' ');
+            bytes.extend_from_slice(tail);
+            assert!(is_hpgl(&bytes), "probe ends {cut} bytes into the tail");
+            assert!(read(&bytes).is_ok(), "probe ends {cut} bytes into the tail");
+        }
+
+        let escape = b"\x1b.r12";
+        let mut incomplete = b"IN;".to_vec();
+        incomplete.resize(4096 - escape.len(), b' ');
+        incomplete.extend_from_slice(escape);
+        assert!(!is_hpgl(&incomplete));
+        assert_eq!(read(&incomplete).err(), Some(ReadError::NotHpgl));
+    }
+
+    #[test]
+    fn probe_requires_a_known_instruction_before_the_boundary() {
+        let mut bytes = b"ZZ;".to_vec();
+        bytes.resize(4096 - b"\x1b.r1".len(), b' ');
+        bytes.extend_from_slice(b"\x1b.r12:SP;");
+        assert_eq!(read(&bytes).err(), Some(ReadError::NotHpgl));
+    }
 }

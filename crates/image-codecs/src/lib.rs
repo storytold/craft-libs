@@ -54,9 +54,9 @@ pub use crate::codecs::exr_cryptomatte::{cryptomatte_id, cryptomatte_key, crypto
 pub use crate::codecs::gif_frames::{AnimationFrame, MAX_GIF_FRAMES};
 pub use crate::codecs::jpeg::{jpeg_photoshop_resources, validate_jpeg_rgba8};
 pub use crate::codecs::png::{
-    PngDecodeRows, PngExtras, PngHeader, PngPalette, PngRowSink, PngRows, SharedBytes, encode_indexed as encode_png_indexed,
-    encode_indexed_with_icc as encode_png_indexed_with_icc, encode_pq as encode_png_pq, encode_rgba8 as encode_png_rgba8, palette as png_palette,
-    stereo as png_stereo,
+    PngDecodeRows, PngExtras, PngHeader, PngPalette, PngRestarts, PngRowSink, PngRows, PngSeekRows, SharedBytes,
+    encode_indexed as encode_png_indexed, encode_indexed_with_icc as encode_png_indexed_with_icc, encode_pq as encode_png_pq,
+    encode_rgba8 as encode_png_rgba8, palette as png_palette, stereo as png_stereo,
 };
 pub use crate::codecs::tiff::{
     PhotoshopTags as TiffPhotoshopTags, TiffBands, encode_plain_rgba16 as encode_tiff_plain_rgba16, photoshop_tags as tiff_photoshop_tags,

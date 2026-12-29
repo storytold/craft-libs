@@ -632,13 +632,21 @@ pub fn probe(bytes: &[u8], limits: &Limits) -> Result<Info> {
     Ok(p.info)
 }
 
+/// `len` zero codes, or an error when there is no memory for them.
+fn zeroed_codes(len: usize) -> Result<Vec<u16>> {
+    let mut codes = Vec::new();
+    codes.try_reserve_exact(len).map_err(|_| Error::LimitExceeded("not enough memory for the image"))?;
+    codes.resize(len, 0);
+    Ok(codes)
+}
+
 /// Decodes the first image element to code values.
 pub fn decode(bytes: &[u8], limits: &Limits) -> Result<Frame> {
     let p = parse(bytes)?;
     let lines = locate(bytes, &p, limits)?;
     // `locate` proved the file holds at least a byte per sample, so this is bounded by its size.
     let total = lines.per_line.checked_mul(p.info.height as usize).ok_or(Error::LimitExceeded("image size"))?;
-    let mut codes = vec![0u16; total];
+    let mut codes = zeroed_codes(total)?;
     for (y, row) in codes.chunks_exact_mut(lines.per_line).enumerate() {
         let line = y.checked_mul(lines.stride).and_then(|start| lines.data.get(start..)).ok_or_else(|| malformed("truncated image data"))?;
         p.packing.unpack(line, p.info.big_endian, row)?;

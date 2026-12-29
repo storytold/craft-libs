@@ -2,7 +2,7 @@
 //! beside the clicked key's shortcuts, filled keys and a legend in the same fills, framed set buttons, and the add button right
 //! after the chips of every row.
 
-use craft_keymap::{Platform, Profiles};
+use craft_keymap::{Binding, Platform, Profiles};
 use craft_ui::contract::Role;
 use craft_ui::testing::{Target, trial};
 use egui::Shape;
@@ -95,6 +95,20 @@ fn m_key_texts(rig: &Rig) -> (egui::Rect, egui::Rect, egui::Rect, String) {
     let legend = inside.iter().find(|text| text.text == "M").expect("the key's letter").rect;
     let name = inside.iter().find(|text| text.text != "M").expect("the command's name on the key");
     (m, legend, name.rect, name.text.clone())
+}
+
+/// A keymap the app replaces while the dialog is open can bind a key by default that was free: the key shows its
+/// command although the user's own shortcuts are the same.
+#[trial]
+fn a_new_default_shortcut_shows_on_its_key_at_once() {
+    let mut rig = Rig::tuned(Platform::Windows, pane_like_an_app);
+    let q = |rig: &Rig| rig.names_with(Role::BUTTON, "Q:");
+    assert!(rig.has_role(Role::BUTTON, "Q") && q(&rig).is_empty(), "the key is free: {:?}", q(&rig));
+    rig.replace_commands(|catalog| {
+        let front = catalog.iter_mut().find(|def| def.command.id == "object.front").expect("Bring to Front");
+        front.defaults = vec![Binding::parse("Q").expect("a key")];
+    });
+    assert!(q(&rig).iter().any(|name| name.contains("Bring to Front")), "the key names its command: {:?}", q(&rig));
 }
 
 /// By default a key's command name takes one line on the cap's upper half, cut short with an ellipsis, over the key's

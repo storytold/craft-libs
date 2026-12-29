@@ -19,6 +19,9 @@ use crate::weld::Welds;
 thread_local! {
     /// The contour passes made over an arrangement on this thread, each of which walks all of it.
     pub(crate) static CONTOUR_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many of the next passes of [`Arrangement::contours_by_side`] on this thread give no
+    /// contours, as a pass that fails does.
+    pub(crate) static FAILING_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The times [`Arrangement::covered`] listed the inputs over a face on this thread.
     pub(crate) static COVERS_LISTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The paths [`normalize_bez`] was given on this thread.
@@ -487,7 +490,13 @@ impl Arrangement {
     /// clockwise side, for a test whose answers [`Topology::map_sides`] found before.
     pub(crate) fn contours_by_side(&self, pred: impl Fn(HalfOutputSegIdx) -> bool) -> Contours {
         #[cfg(test)]
-        CONTOUR_PASSES.with(|n| n.set(n.get() + 1));
+        {
+            CONTOUR_PASSES.with(|n| n.set(n.get() + 1));
+            if let Some(left) = FAILING_PASSES.with(std::cell::Cell::get).checked_sub(1) {
+                FAILING_PASSES.with(|n| n.set(left));
+                return Contours::default();
+            }
+        }
         self.top.contours_by_side(pred)
     }
 
