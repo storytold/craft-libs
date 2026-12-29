@@ -50,6 +50,44 @@ fn list_open(fixture: &mut Fixture) -> bool {
 }
 
 #[trial]
+fn clicking_a_select_picture_picks_its_option_but_a_disabled_picture_does_not() {
+    use std::cell::RefCell;
+    let selected = Rc::new(RefCell::new(1u8));
+    let picked_picture = Rc::new(Cell::new(egui::Rect::NOTHING));
+    let blocked_picture = Rc::new(Cell::new(egui::Rect::NOTHING));
+    let (held, picked, blocked) = (selected.clone(), picked_picture.clone(), blocked_picture.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let entries = [Entry::new(1u8, "One"), Entry::new(2u8, "Two"), Entry::new(3u8, "Blocked").enabled(false)];
+        let (picked, blocked) = (picked.clone(), blocked.clone());
+        Select::new("Pick", Bind::bound(&mut *held.borrow_mut()), &entries)
+            .picture(move |value, _, rect| match *value {
+                2 => picked.set(rect),
+                3 => blocked.set(rect),
+                _ => {}
+            })
+            .show(ui);
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.key(Key::ArrowDown, Modifiers::ALT);
+    fixture.settle();
+    assert!(list_open(&mut fixture), "Alt+Down opens the list");
+    let blocked = fixture.by_label("Blocked").expect("the disabled option").rect;
+    let picture = blocked_picture.get();
+    assert!(picture.is_positive() && blocked.contains_rect(picture), "the disabled picture is inside its row");
+    fixture.click_at(picture.center()).settle();
+    assert_eq!(*selected.borrow(), 1, "the disabled picture cannot be picked");
+    assert!(list_open(&mut fixture), "the disabled picture leaves the menu open");
+
+    let row = fixture.by_label("Two").expect("the enabled option").rect;
+    let picture = picked_picture.get();
+    assert!(picture.is_positive() && row.contains_rect(picture), "the pictured option is inside its row");
+    fixture.click_at(picture.center()).settle();
+    assert_eq!(*selected.borrow(), 2, "the picture picks its row");
+    assert!(!list_open(&mut fixture), "the pick closes the list");
+}
+
+#[trial]
 fn keys_in_the_open_list_move_the_value_and_escape_puts_it_back() {
     let mut fixture = focused();
     fixture.key(Key::ArrowDown, Modifiers::ALT);
@@ -79,6 +117,46 @@ fn enter_on_the_field_right_after_escape_opens_the_list_again_during_its_exit_fa
     fixture.settle();
     assert!(list_open(&mut fixture), "Enter on the focused field opens the list again before the old one has faded out");
     assert_eq!(value(&mut fixture), 1, "and picks no row of the list that was leaving");
+}
+
+/// A select over two short options in a field as wide as the room, its list `width` wide.
+fn wide_select(ui: &mut Ui, data: &mut StoryData, width: craft_ui::pickers::PickListWidth) -> StoryOutput {
+    use craft_ui::contract::Props as _;
+    let entries = [Entry::new(1u8, "One"), Entry::new(2u8, "Two")];
+    let mut output = StoryOutput::default();
+    craft_ui::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(width);
+        },
+        |ui| {
+            output = Select::new("Pick", data.bind("value", 1u8), &entries).sizing(craft_ui::contract::Sizing::FillWidth).show(ui).into();
+        },
+    );
+    output
+}
+
+/// The open list's width beside its field's, for the field of `story`.
+fn list_and_field_widths(story: Story) -> (f32, f32) {
+    let mut fixture = Fixture::story(&story);
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.key(Key::ArrowDown, Modifiers::ALT);
+    fixture.settle();
+    let field = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the select's field");
+    let list = fixture.by_role(Role::LIST_BOX).first().copied().expect("Alt+Down opens the list");
+    (list.rect.width(), field.rect.width())
+}
+
+/// A list of short options under a wide field is as wide as its rows under `PickListWidth::Content`, and at least as
+/// wide as its field under the default.
+#[trial]
+fn a_content_wide_pick_list_is_narrower_than_its_wide_field() {
+    use craft_ui::pickers::PickListWidth;
+    let (content, field) = list_and_field_widths(Story::new("select_content_wide", |ui, data| wide_select(ui, data, PickListWidth::Content)));
+    assert!(content < field / 2.0, "the list ({content}) is far narrower than its field ({field})");
+    let (default, _) = list_and_field_widths(Story::new("select_field_wide", |ui, data| wide_select(ui, data, PickListWidth::Field)));
+    assert!(default > field / 2.0, "by default the list ({default}) spans its field ({field})");
 }
 
 #[trial]
@@ -126,6 +204,36 @@ fn tab_in_the_open_list_chooses_the_row_the_keys_reached_and_moves_on() {
     assert!(!list_open(&mut fixture), "Tab closes the list");
     assert_eq!(value(&mut fixture), 2, "and keeps the row the keys reached");
     assert_ne!(fixture.focused_stop(), on_select, "and the focus moved on");
+}
+
+/// Regression (L-208): a click on a row of the list closed it with nothing focused, so Enter after the pick never
+/// reached the dialog's footer. The pick gives the focus back to the field, by the pointer and by the accessibility
+/// action alike.
+#[trial]
+fn a_click_on_a_row_of_the_list_gives_the_focus_back_to_the_field() {
+    let pick = |by_access: bool| {
+        let mut fixture = Fixture::story(&Story::new("select", select));
+        fixture.settle();
+        let field = fixture.by_label("Pick").expect("the select");
+        if by_access {
+            fixture.access(craft_ui::testing::focus::AccessActionKind::Click, &field).settle();
+        } else {
+            fixture.click(&field).settle();
+        }
+        let on_select = fixture.focused_stop();
+        assert!(on_select.is_some() && list_open(&mut fixture), "the click focuses the field and opens its list");
+        let two = fixture.by_label("Two").expect("the Two row");
+        if by_access {
+            fixture.access(craft_ui::testing::focus::AccessActionKind::Click, &two).settle();
+        } else {
+            fixture.click(&two).settle();
+        }
+        assert!(!list_open(&mut fixture), "the pick closes the list");
+        assert_eq!(value(&mut fixture), 2, "and keeps the row clicked");
+        fixture.focused_stop() == on_select
+    };
+    assert!(pick(false), "a pointer pick gives the focus back to the field");
+    assert!(pick(true), "an accessibility pick gives the focus back to the field");
 }
 
 /// A select over a Latin entry, the two Turkic capital i's and a Greek one.
@@ -813,4 +921,144 @@ fn select_enter_policy_preserves_moves_popup_pick_and_cancel() {
     fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
     fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
     assert_eq!(value(&mut fixture), 1, "closed navigation still skips the disabled first row");
+}
+
+/// The entries of a rack-long select: None, then 1 004 channels, one named far wider than any window.
+const RACK: u16 = 1005;
+/// The channel whose name is wider than the window.
+const WIDE: u16 = 1003;
+
+/// The name of rack entry `at`.
+fn rack_name(at: u16) -> String {
+    match at {
+        0 => "None".to_owned(),
+        WIDE => format!("{at} {}", "Very long channel name ".repeat(40).trim_end()),
+        _ => format!("{at} Channel"),
+    }
+}
+
+/// A select over a rack of [`RACK`] entries with None first, holding None.
+fn rack(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let entries: Vec<Entry<u16>> = (0..RACK).map(|at| Entry::new(at, rack_name(at))).collect();
+    Select::new("Channel", data.bind("value", 0u16), &entries).show(ui).into()
+}
+
+/// A single-choice list as long as a big rack lays out only the rows in view, and its keys reach every entry: End the
+/// last far out of sight, Up the one wider than the window, Page Up a list's height back, Home None at the top, and
+/// Enter picks (LoopCraft #115: the Envelope Controller's channel picker over 1 005 channels).
+#[trial]
+fn a_rack_long_list_lays_out_the_rows_in_view_and_its_keys_reach_every_entry() {
+    let mut fixture = Fixture::story(&Story::new("select_rack", rack));
+    fixture.room(Vec2::new(480.0, 400.0)).settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.key(Key::ArrowDown, Modifiers::ALT).settle();
+    let laid_out = fixture.by_role(Role::LIST_BOX_OPTION).len();
+    assert!(laid_out > 0 && laid_out < usize::from(RACK), "only the rows in view are laid out: {laid_out} of {RACK}");
+    let value = |fixture: &mut Fixture| *fixture.data().value("value", 0u16);
+
+    fixture.key(Key::End, Modifiers::NONE).settle();
+    assert_eq!(value(&mut fixture), RACK - 1, "End reaches the last entry");
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    assert_eq!(value(&mut fixture), WIDE, "Up reaches the entry wider than the window");
+    let window = fixture.ctx().content_rect();
+    let wide = fixture.by_label(&rack_name(WIDE)).expect("the wide row the keys reached is laid out").rect;
+    assert!(window.intersects(wide), "the wide row is in view: {wide:?} in {window:?}");
+    fixture.key(Key::PageUp, Modifiers::NONE).settle();
+    let paged = value(&mut fixture);
+    assert!(paged < WIDE - 1 && paged > 0, "Page Up goes back a list's height: {paged}");
+    fixture.key(Key::Home, Modifiers::NONE).settle();
+    assert_eq!(value(&mut fixture), 0, "Home reaches None at the top");
+    fixture.key(Key::End, Modifiers::NONE).key(Key::Enter, Modifiers::NONE).settle();
+    assert!(!list_open(&mut fixture), "Enter picks and closes the list");
+    assert_eq!(value(&mut fixture), RACK - 1, "the entry Enter picked is the value");
+}
+
+/// Folders three levels deep: each name with its depth.
+const FOLDERS: [(&str, usize); 3] = [("Clients", 0), ("Northern Lakes and Rivers", 1), ("Sketches of the Shore", 2)];
+
+/// The optional text at the end of every option of a nesting trial.
+const NOTE: &str = "Shared";
+
+/// The picker whose open list a nesting trial reads.
+#[derive(Clone, Copy, Debug)]
+enum Picker {
+    Select,
+    ComboBox,
+}
+
+/// The open list of `picker` over "All" and `folders`, each at its depth, in a window `width` wide.
+fn nested_list(picker: Picker, folders: &'static [(&'static str, usize)], width: f32, direction: craft_i18n::Direction) -> Fixture {
+    use craft_ui::contract::{Props as _, Sizing};
+    use craft_ui::pickers::ComboBox;
+    let depth = |name: &str| folders.iter().find(|(folder, _)| *folder == name).map_or(0, |(_, depth)| *depth);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut held = "All".to_owned();
+        let names = std::iter::once("All").chain(folders.iter().map(|(name, _)| *name));
+        let entries: Vec<Entry<String>> = names.map(|name| Entry::new(name.to_owned(), name)).collect();
+        match picker {
+            Picker::Select => {
+                let select = Select::new("Show", Bind::given(held), &entries).sizing(Sizing::FillWidth);
+                let _ = select.decorate(|name, row| row.depth(depth(name)).optional(NOTE)).show(ui);
+            }
+            Picker::ComboBox => {
+                let combo = ComboBox::new("Show", Bind::bound(&mut held), &entries).sizing(Sizing::FillWidth);
+                let _ = combo.decorate(|name, row| row.depth(depth(name)).optional(NOTE)).show(ui);
+            }
+        }
+    });
+    fixture.direction(direction).window(Vec2::new(width, 480.0)).settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.key(Key::ArrowDown, Modifiers::ALT).settle();
+    assert!(list_open(&mut fixture), "Alt+Down opens the list of the {picker:?}");
+    fixture
+}
+
+/// How far each folder of [`FOLDERS`] starts past the one above it in the open list, in reading order, and whether a
+/// name is cut.
+fn level_steps(picker: Picker, width: f32, direction: craft_i18n::Direction) -> ([f32; 2], bool) {
+    let fixture = nested_list(picker, &FOLDERS, width, direction);
+    let label = |name: &str| fixture.texts().iter().find(|text| text.text == name).expect("the row paints its name");
+    let start = |name: &str| if direction.is_rtl() { -label(name).rect.right() } else { label(name).rect.left() };
+    let [top, middle, deep] = FOLDERS.map(|(name, _)| start(name));
+    ([middle - top, deep - middle], FOLDERS.iter().any(|(name, _)| label(name).elided))
+}
+
+/// Nested options step in by the same amount at every level, in a list with room for every name and in one that cuts
+/// the names, in both reading directions.
+#[trial]
+fn nested_options_step_in_evenly_in_a_wide_and_a_narrow_list() {
+    use craft_i18n::Direction;
+    for picker in [Picker::Select, Picker::ComboBox] {
+        for direction in [Direction::Ltr, Direction::Rtl] {
+            let (wide, cut) = level_steps(picker, 900.0, direction);
+            assert!(!cut, "{picker:?} {direction:?}: the wide list has room for every name");
+            assert!(wide[0] > 0.0 && (wide[0] - wide[1]).abs() < 0.5, "{picker:?} {direction:?}: uneven steps in a wide list: {wide:?}");
+            let (narrow, cut) = level_steps(picker, 260.0, direction);
+            assert!(cut, "{picker:?} {direction:?}: the narrow list cuts a name");
+            assert!((narrow[0] - narrow[1]).abs() < 0.5, "{picker:?} {direction:?}: uneven steps in a narrow list: {narrow:?}");
+            assert!((narrow[0] - wide[0]).abs() < 0.5, "{picker:?} {direction:?}: a narrow list keeps the step: {narrow:?}, {wide:?}");
+        }
+    }
+}
+
+/// The indent a nested option keeps comes off its name alone: the optional text at its end still drops out where the
+/// name would get narrower than its least width, as it does on the options that are not nested.
+#[trial]
+fn a_nested_option_drops_its_optional_text_before_its_name_is_cut_short() {
+    let notes = |width: f32| {
+        let fixture = nested_list(Picker::Select, &FOLDERS, width, craft_i18n::Direction::Ltr);
+        fixture.texts().iter().filter(|text| text.text == NOTE).count()
+    };
+    assert_eq!(notes(900.0), FOLDERS.len() + 1, "a wide list shows the text of every option");
+    assert_eq!(notes(260.0), 0, "a narrow list keeps the room for the names");
+}
+
+/// An option nested deeper than the list has room for keeps the start of its name inside its row.
+#[trial]
+fn an_option_nested_past_the_lists_width_stays_in_its_row() {
+    const DEEP: [(&str, usize); 2] = [("Clients", 0), ("Shore", 40)];
+    let fixture = nested_list(Picker::Select, &DEEP, 260.0, craft_i18n::Direction::Ltr);
+    let row = fixture.by_label("Shore").expect("the deep row").rect;
+    let label = fixture.texts().iter().find(|text| text.text == "Shore").expect("the deep row paints its name").rect;
+    assert!(label.width() > 0.0 && row.expand(0.5).contains_rect(label), "the name {label:?} is inside its row {row:?}");
 }

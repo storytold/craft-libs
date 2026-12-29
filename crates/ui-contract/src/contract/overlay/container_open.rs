@@ -63,9 +63,10 @@ fn mark_shown(slot: &mut OpenerOpen, frame: u64) {
     slot.seen = Some(frame);
 }
 
-/// The open state of a container with no binding: the slot of its first opener, with the triggers of every opener
-/// applied once for the frame. A container with no opener keeps its own slot.
-pub(crate) fn opener_open(stage: &mut MemoryStage, first: &Opener) -> bool {
+/// The open state of the container `container` with no binding: the slot of its first opener, with the triggers of
+/// every opener applied once for the frame. A container with no opener keeps its own slot. A trigger that opens it
+/// drops the closes queued for it in earlier frames, which were for a showing that has ended.
+pub(crate) fn opener_open(stage: &mut MemoryStage, container: Id, first: &Opener) -> bool {
     let ctx = stage.ctx().clone();
     let frame = crate::runtime::egui::pass::root_frame_nr(&ctx);
     let held = first.all().find(|opener| opener.trigger == Trigger::Hold).map(|opener| {
@@ -93,8 +94,13 @@ pub(crate) fn opener_open(stage: &mut MemoryStage, first: &Opener) -> bool {
         if slot.applied != frame {
             // A context request opens, also over the open layer: a new right-click moves it to the pointer.
             slot.open = opener.trigger == Trigger::Context || !slot.open;
-            slot.by = Some((opener.id, opener.trigger, opener.opening));
+            if slot.open {
+                slot.by = Some((opener.id, opener.trigger, opener.opening));
+            }
             slot.written = Some(frame);
+            if slot.open && real {
+                overlay::forget_closes_before(&ctx, container, frame);
+            }
         }
         slot.applied = frame;
         overlay::claim_activation(&ctx, opener.id);
@@ -104,17 +110,21 @@ pub(crate) fn opener_open(stage: &mut MemoryStage, first: &Opener) -> bool {
         slot.open = true;
         slot.by = Some((opener.id, opener.trigger, Opening::Plain));
         slot.written = Some(frame);
+        if real {
+            overlay::forget_closes_before(&ctx, container, frame);
+        }
     }
-    for opener in first.all().filter(|opener| opener.clicked) {
+    for opener in first.all().filter(|opener| opener.clicked || opener.repeated) {
         overlay::claim_activation(&ctx, opener.id);
     }
     let (open, by) = (slot.open, slot.by);
     // A peek stage reads the slot the real stage of the pass holds, so it sees none of what that stage decided:
-    // the opener the layer opened by stays as the real stage recorded it.
+    // the opener the layer opened by stays as the real stage recorded it. A closed layer keeps its record: one that
+    // fades out stays at the anchor it had, as wide as it was.
     if !stage.is_peek() {
         with_popups(&ctx, |popups| match by {
-            Some(by) if open => popups.opened_by.insert(first.id, by),
-            _ => popups.opened_by.remove(&first.id),
+            Some(by) => popups.opened_by.insert(first.id, by),
+            None => popups.opened_by.remove(&first.id),
         });
     }
     open
@@ -167,7 +177,9 @@ impl Popup {
         let frame = crate::runtime::egui::pass::root_frame_nr(&cx.core.ctx);
         let slot = cx.core.memory.session::<OpenerOpen>(sub(opener, "opens"));
         slot.open = to.unwrap_or(!slot.open);
-        slot.by = None;
+        if slot.open {
+            slot.by = None;
+        }
         slot.written = Some(frame);
         overlay::claim_activation(&cx.core.ctx, opener);
         frame::request_repaint(&cx.core.ctx);

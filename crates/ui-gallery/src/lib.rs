@@ -25,6 +25,8 @@ type Registered = fn(&mut craft_ui::testing::Registry);
 #[allow(unused_mut, clippy::vec_init_then_push)]
 fn crates() -> Vec<(&'static str, Registered)> {
     let mut crates: Vec<(&'static str, Registered)> = Vec::new();
+    #[cfg(feature = "artcraft-ui")]
+    crates.push(("craft-artcraft-ui", craft_artcraft_ui::testing::register));
     #[cfg(feature = "automation")]
     crates.push(("craft-automation", craft_automation::testing::register));
     #[cfg(feature = "browse")]

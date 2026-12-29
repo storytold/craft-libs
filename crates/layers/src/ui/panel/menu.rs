@@ -113,8 +113,9 @@ impl LayersPanelCommands {
         }
     }
 
-    /// The event a stacking command makes over `tree`'s selection; `None` when there is nothing to do. `label` names
-    /// the undo step of a move.
+    /// The event a stacking command makes over `tree`'s selection; `None` when there is nothing to do, or when the
+    /// tree refuses the place through [`LayerTree::accepts_layer_move`]. `label` names the undo step of a move. The move names its place as a drag does in the list with no filter on: the command
+    /// knows the tree, not the panel's filter.
     pub fn event<T: LayerTree>(self, tree: &T, label: impl Into<Arc<str>>) -> Option<LayersEvent<T::Id>> {
         match self {
             LayersPanelCommands::MoveUp | LayersPanelCommands::MoveDown | LayersPanelCommands::MoveToTop | LayersPanelCommands::MoveToBottom => {

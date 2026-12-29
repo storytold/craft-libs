@@ -21,8 +21,9 @@ pub use detail_text::{DetailText, DetailTextStyle};
 pub use hex::{HexCodec, HexField, HexPrefix, HexShorthand};
 pub use linked::{LinkMode, LinkedFields, LinkedFieldsStyle, LinkedLayout, LinkedOutput, LinkedWords, follow_equal, follow_ratio, link_toggle};
 pub use number::{
-    NamedOr, NumberEnter, NumberField, NumberFit, NumberKeys, NumberLook, NumberName, NumberOutput, NumberPick, NumberPrecision, NumberStepper,
-    NumberStyle, NumberValue, NumberWheelSteps, PopupSliderEscape, PopupSliderPlace, PresetClick, RangeAlert, StepArrows, UnitPlacement,
+    NamedOr, NumberEnter, NumberFace, NumberField, NumberFit, NumberFormat, NumberKeys, NumberLook, NumberName, NumberOutput, NumberPick,
+    NumberPrecision, NumberStepper, NumberStyle, NumberValue, NumberWheelSteps, PopupSliderEscape, PopupSliderPlace, PresetClick, RangeAlert,
+    StepArrows, UnitPlacement,
 };
 pub use selectable_text::{SelectableStyle, SelectableText};
 pub use text_field::TextField;
@@ -91,12 +92,14 @@ impl FieldStyle {
     /// The style for `look`: `Inline` takes [`StyleCx::inline_field`]'s surface (its hover by the app's
     /// [`InlineHover`](crate::style::InlineHover)), and in a rack of dense rows ([`ControlPlace::Rack`]) it stands as
     /// its text does, a body line and `space.gap.tight` high and its text half that gap in from each side, as a rack's
-    /// buttons stand a caption line high. The other looks return `self`.
+    /// buttons stand a caption line high. `Quiet` uses the bar background and a quieter edge until focus.
     ///
     /// [`ControlPlace::Rack`]: crate::buttons::ControlPlace::Rack
     #[must_use]
     pub fn look(mut self, cx: &StyleCx<'_>, look: FieldLook) -> FieldStyle {
-        if look == FieldLook::Inline {
+        if look == FieldLook::Quiet {
+            self.surface = cx.quiet_field();
+        } else if look == FieldLook::Inline {
             self.surface = cx.inline_field();
             if cx.env::<crate::buttons::ControlPlace>() == crate::buttons::ControlPlace::Rack {
                 let tight = cx.tokens.space.gap.tight;
@@ -176,4 +179,16 @@ fn text_part<V>() -> TextKey<V> {
 /// and edits all of it.
 pub fn rename_field<'a>(draft: Bind<'a, String>, name: &str) -> TextField<'a> {
     TextField::new(name.to_owned(), draft).select_on_focus().limit(None::<usize>)
+}
+
+/// The [`rename_field`] of a collection's `rename_editor`, with what its `items` set for the rename: the part of the name
+/// it selects, the length the text may grow to and whether text of several lines enters only its first.
+pub(crate) fn collection_rename_field<'a>(draft: Bind<'a, String>, name: &str, items: &crate::contract::CollectionProps) -> TextField<'a> {
+    let field = rename_field(draft, name);
+    let field = if items.rename_selects_name { field.select_name_on_focus() } else { field };
+    let field = if items.rename_first_line { field.line_breaks(crate::primitives::LineBreaks::FirstLine) } else { field };
+    match items.rename_max_utf16_units {
+        Some(units) => field.max_utf16_units(units),
+        None => field,
+    }
 }

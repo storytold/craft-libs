@@ -2,11 +2,13 @@
 
 use super::measure::MeasureCx;
 use super::scroll::{ScrollDecl, THUMB, THUMB_END, THUMB_START, thumb_covers_centre};
-use crate::contract::{Component, Tooltip};
+use crate::contract::{Component, Tooltip, ValueOf};
 use crate::primitives::sensing::PartDecl;
 use crate::runtime::focus::{ActivateKeys, FocusShape};
 use crate::runtime::memory::{MemoryStage, Slot};
-use craft_behavior::{Axis, Cursor, CursorIcon, Flow, HitLevel, HitPriority, HitShape, KeyRole, PartKey, PartRef, Roving, ScrollSpan, Sense};
+use craft_behavior::{
+    Axis, Cursor, CursorIcon, Flow, Gesture, HitLevel, HitPriority, HitShape, KeyRole, PartKey, PartRef, Roving, ScrollSpan, Sense,
+};
 use craft_keymap::Mods;
 use craft_theme::Flags;
 use egui::{Id, Rect};
@@ -55,6 +57,13 @@ impl Decls {
 
     pub(crate) fn iter(&self) -> std::iter::Zip<std::slice::Iter<'_, PartDecl>, std::slice::Iter<'_, PartExtras>> {
         self.parts.iter().zip(&self.extras)
+    }
+
+    /// A press on any part leaves key focus where it is, as a press on the component itself does (`own_sense`).
+    pub(crate) fn keep_focus(&mut self) {
+        for part in &mut self.parts {
+            part.sense = part.sense.difference(Sense::TAKE_FOCUS).union(Sense::KEEP_FOCUS);
+        }
     }
 }
 
@@ -323,13 +332,13 @@ impl PartBuilder<'_> {
         self
     }
 
-    /// The part opens and closes the component's popup `popup` (the name given to `cx.popup`): a press on it toggles
-    /// the popup, so press, drag and release over a row picks it, and a click leaves it open (`on_click` acts on the
-    /// release instead), AccessKit Expand and Collapse on its sub-node open and close it, Alt+Down from the part (or from
-    /// the component when no toggling part is focused) opens the first toggled popup that is closed and Alt+Up closes
-    /// the open ones, and the sub-node reports `expanded`. The component declares the sub-node with `Access::node`; a
-    /// component's one toggling part with no sub-node (a corner mark) leaves `expanded`, Expand and Collapse to the
-    /// component's own node.
+    /// The part opens and closes the component's popup `popup` (the name given to `cx.popup`): a press of the primary
+    /// button on it toggles the popup, so press, drag and release over a row picks it, and a click leaves it open
+    /// (`on_click` acts on the release instead), AccessKit Expand and Collapse on its sub-node open and close it,
+    /// Alt+Down from the part (or from the component when no toggling part is focused) opens the first toggled popup
+    /// that is closed and Alt+Up closes the open ones, and the sub-node reports `expanded`. The component declares the
+    /// sub-node with `Access::node`; a component's one toggling part with no sub-node (a corner mark) leaves `expanded`,
+    /// Expand and Collapse to the component's own node.
     pub fn toggles(self, popup: &'static str) -> Self {
         self.toggles_at(popup, 0)
     }
@@ -356,12 +365,11 @@ pub struct PartsCx<'a, C: Component> {
     pub(crate) scrolls: &'a mut Vec<ScrollDecl>,
     pub(crate) text: &'a mut crate::contract::text::TextStep,
     pub(crate) last_state: (bool, bool),
-    pub(crate) gesture_running: bool,
     pub(crate) measure: MeasureCx<'a, C>,
     /// What the shape laid out before `parts`: a collection's rows as the item step places them this pass, a
     /// container's part slots.
     pub(crate) items: Option<std::rc::Rc<dyn std::any::Any>>,
-    /// The component's memory and id, for `press_slot`; none for a collection's member.
+    /// The component's memory and id for `press_slot`, `gesture_running` and `recall`. None for a collection's member.
     pub(crate) stage: Option<(&'a MemoryStage, Id)>,
 }
 
@@ -444,10 +452,24 @@ impl<C: Component> PartsCx<'_, C> {
         self.last_state.1
     }
 
+    /// Whether the component holds key focus now (not last pass's state), so `parts` can declare a part that exists
+    /// only while focused. False for a collection's member.
+    pub fn is_focused(&self) -> bool {
+        self.stage.is_some_and(|(_, id)| crate::runtime::focus::is_focused(self.measure.ui.ctx(), id))
+    }
+
+    /// The part that holds key focus now, when the component holds it on a part, so a component that declares only
+    /// the parts in view keeps the focused one (and the parts its keys move to) declared out of view too. `None`
+    /// for a collection's member.
+    pub fn active_part(&self) -> Option<PartRef> {
+        self.stage.and_then(|(_, id)| crate::runtime::focus::active_part(self.measure.ui.ctx(), id))
+    }
+
     /// The component's value gesture runs: begun in an earlier pass and not yet committed or cancelled. A part that
     /// only a gesture keeps declared reads it.
     pub fn gesture_running(&self) -> bool {
-        self.gesture_running
+        // Most components declare parts without consulting a gesture. Only read the typed slot on demand.
+        self.stage.is_some_and(|(stage, id)| stage.recall::<Gesture<ValueOf<C>>>(super::gesture_key(id)).is_running())
     }
 
     /// A copy of the component's press slot as `update` left it (`Remember::press_slot`), so the parts can follow
@@ -503,9 +525,11 @@ impl<C: Component> PartsCx<'_, C> {
 
     /// Declares one axis's scroll bar: the track as part `key` and the thumb as part `key.at(THUMB)`, inside
     /// `rect`. The pipeline runs thumb drag, end drag when the span resizes its ends, and page press on the
-    /// track; `Pointer::scroll_moved(key)` reads the range the part moved to. All parts take a secondary press
-    /// (`Sense::CONTEXT_CLICK`), which pages nothing: a right-click on a bar is its component's, not the content's
-    /// beneath it.
+    /// track; `Pointer::scroll_moved(key)` reads the range the part moved to. With `span.resize_ends` the thumb's
+    /// ends are the parts `key.at(THUMB_START)` and `key.at(THUMB_END)`. A component reads the press on the track,
+    /// the thumb or an end through `Pointer::part_if_declared` with these refs, as for any part it declares. All
+    /// parts take a secondary press (`Sense::CONTEXT_CLICK`), which pages nothing: a right-click on a bar is its
+    /// component's, not the content's beneath it.
     pub fn scroll(&mut self, key: PartKey, rect: Rect, axis: Axis, span: ScrollSpan) {
         self.scroll_with(key, rect, axis, span, crate::style::min_thumb(self.measure.tokens));
     }
