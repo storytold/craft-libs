@@ -35,8 +35,12 @@ pub enum ChatEvent {
     Error(String),
     /// The program's conversation could not be saved, so the chat may go on without all of it once it
     /// is opened again. `left`: it belongs to the chat that [`Worker::set_history`](crate::Worker::set_history)
-    /// moved away from; otherwise to the turn whose [`Done`](Self::Done) follows.
+    /// moved away from or whose unread conversation [`Worker::clear`](crate::Worker::clear) could not
+    /// rename. Otherwise it belongs to the turn whose [`Done`](Self::Done) follows.
     Unsaved { error: String, left: bool },
+    /// The program's conversation saved at `path` could not be read back, so the agent does not remember
+    /// the chat that [`Worker::set_history`](crate::Worker::set_history) moved to. The file is kept.
+    Unread { path: PathBuf, error: String },
     /// The request is over. `stopped`: the person pressed Stop.
     Done { stopped: bool },
 }
@@ -68,6 +72,8 @@ pub struct Agent {
     cli_session: Option<(CliKind, String)>,
     /// Last known mode of the program's conversation. An interrupted switch can leave it unknown.
     cli_read_only: Option<bool>,
+    /// The files whose conversation could not be read back: the next save there sets them aside first.
+    unread: std::sync::Mutex<std::collections::HashSet<PathBuf>>,
     /// The app's tools served to the program, started on its first turn.
     #[cfg(not(target_arch = "wasm32"))]
     endpoint: Option<crate::mcp_http::Endpoint>,
@@ -94,6 +100,7 @@ impl Agent {
             workdir: None,
             cli_session: None,
             cli_read_only: None,
+            unread: std::sync::Mutex::default(),
             #[cfg(not(target_arch = "wasm32"))]
             endpoint: None,
             edited: Arc::new(AtomicBool::new(false)),
@@ -334,10 +341,38 @@ impl Agent {
         image
     }
 
-    /// Save the conversation's state (the program's session to resume, the tokens used) to `path`.
+    /// Save the conversation's state (the program's session to resume, the tokens used) to `path`. A file
+    /// there that [`load_history`](Self::load_history), given the same path, could not read is first renamed to a free name
+    /// beside it, such as `session.unread-1.json`; when that fails, nothing is written. A state over
+    /// 64 MiB, which could not be read back, is an error too.
     pub fn save_history(&self, path: &Path) -> Result<(), String> {
         let bytes = serde_json::to_vec(&self.history()).map_err(|e| format!("can't encode the conversation: {e}"))?;
+        crate::check_size(&bytes)?;
+        if self.left_unread(path) {
+            crate::set_aside(path)?;
+            self.set_unread(path, false);
+        }
         crate::write_private(path, &bytes)
+    }
+
+    /// Whether the file at `path` could not be read back and is still there.
+    pub(crate) fn left_unread(&self, path: &Path) -> bool {
+        self.unread.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(path)
+    }
+
+    /// Remember whether the file at `path` is one that was not read back, so a save there sets it aside.
+    pub(crate) fn set_unread(&self, path: &Path, unread: bool) {
+        let mut files = self.unread.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if unread {
+            files.insert(path.to_path_buf());
+        } else {
+            files.remove(path);
+        }
+    }
+
+    /// Whether there is nothing to save: no program's conversation and no tokens counted.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.cli_session.is_none() && self.usage == Usage::default()
     }
 
     /// Whether the file at `path` already holds the conversation as it is now.
@@ -355,13 +390,14 @@ impl Agent {
     }
 
     /// Read back a conversation saved by [`save_history`](Self::save_history). On macOS the file loses
-    /// its access control list, unless its mode lets others use it or the list can't be removed.
+    /// its access control list, unless its mode lets others use it or the list can't be removed. On an
+    /// error the conversation stays as it was, and the next [`save_history`](Self::save_history) to
+    /// `path` keeps the file under another name. A file over 64 MiB is an error.
     pub fn load_history(&mut self, path: &Path) -> Result<(), String> {
-        let (saved, bytes) = crate::open_and_read(path).map_err(|e| format!("can't read the conversation: {}", e.kind()))?;
-        let file: HistoryFile = serde_json::from_slice(&bytes).map_err(|e| format!("the conversation file is damaged: {e}"))?;
-        if file.version != 1 {
-            return Err("the conversation file was saved by another version".to_string());
-        }
+        self.set_unread(path, true);
+        let (saved, bytes) = crate::open_and_read(path).map_err(|e| format!("can't read the conversation: {}", crate::private_error(&e)))?;
+        let file: HistoryFile = crate::parse_saved(&bytes)?;
+        self.set_unread(path, false);
         crate::drop_access_list(path, &saved);
         self.usage = file.usage;
         self.cli_session = file.cli_kind.zip(file.cli_session);
@@ -664,6 +700,104 @@ mod tests {
         turn();
         assert_eq!(seen(2), [Some(false), None, Some(true), None], "the turn's before its end, then the left chat's");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_conversation_that_cant_be_read_is_renamed_by_the_next_save() {
+        let dir = craft_testkit::temp::TempDir::new("agent-unread-history").expect("dir");
+        let path = dir.path().join("session.json");
+        let read = |name: &str| std::fs::read(dir.path().join(name)).ok();
+        let mut a = agent(CliKind::ClaudeCode);
+        a.cli_session = Some((CliKind::ClaudeCode, "s-2".into()));
+        for (n, text) in [(1, &b"{"[..]), (2, br#"{"version":9}"#)] {
+            std::fs::write(&path, text).expect("write");
+            assert!(a.load_history(&path).is_err());
+            assert!(a.left_unread(&path));
+            a.save_history(&path).expect("saved");
+            a.save_history(&path).expect("saved again");
+            assert_eq!(read(&format!("session.unread-{n}.json")).as_deref(), Some(text));
+        }
+        assert_eq!(read("session.unread-3.json"), None, "only the files that could not be read are kept");
+        assert!(a.is_saved_in(&path));
+
+        // Another file read in between changes nothing about it.
+        let other = dir.path().join("other.json");
+        a.save_history(&other).expect("saved");
+        std::fs::write(&path, b"{").expect("write");
+        assert!(a.load_history(&path).is_err());
+        a.load_history(&other).expect("read back");
+        a.save_history(&path).expect("saved");
+        assert_eq!(read("session.unread-3.json").as_deref(), Some(&b"{"[..]));
+
+        // A folder in the file's place can't be renamed: nothing is written or removed.
+        std::fs::remove_file(&path).expect("remove");
+        std::fs::create_dir(&path).expect("dir");
+        assert!(a.load_history(&path).is_err());
+        assert!(crate::save(&a, Some(&path)).is_err());
+        a.clear();
+        assert!(crate::save(&a, Some(&path)).is_err(), "it may be resumed once it can be read");
+        assert!(path.is_dir());
+    }
+
+    #[test]
+    fn a_conversation_too_large_to_be_read_back_is_not_saved() {
+        let dir = craft_testkit::temp::TempDir::new("agent-large-history").expect("dir");
+        let path = dir.path().join("session.json");
+        let mut a = agent(CliKind::ClaudeCode);
+        a.save_history(&path).expect("saved");
+        a.cli_session = Some((CliKind::ClaudeCode, "s".repeat(crate::MAX_READ_FILE_BYTES as usize)));
+        assert!(a.save_history(&path).is_err());
+        a.load_history(&path).expect("the earlier file is still there");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_worker_says_which_conversation_it_cant_read_and_keeps_its_file() {
+        let dir = craft_testkit::temp::TempDir::new("agent-worker-unread").expect("dir");
+        let path = dir.path().join("session.json");
+        std::fs::write(&path, b"{").expect("write");
+        let (_bridge, remote) = crate::bridge::pair(Arc::new(|| {}));
+        let worker = crate::Worker::spawn(Connection::new(CliKind::ClaudeCode, ""), Arc::new(App), remote, Arc::new(|| {}));
+        // Stopped before it begins, so no program starts. What was reported up to its end.
+        let turn = || {
+            let cancel = Arc::new(AtomicBool::new(true));
+            let turn = crate::Command::Turn { text: "hi".into(), context: None, images: Vec::new(), read_only: false, cancel };
+            assert!(worker.commands.send(turn).is_ok());
+            let mut unread = Vec::new();
+            loop {
+                match worker.events.recv().expect("the worker runs") {
+                    ChatEvent::Unread { path, .. } => unread.push(path),
+                    ChatEvent::Unsaved { error, .. } => panic!("{error}"),
+                    ChatEvent::Done { .. } => return unread,
+                    _ => {}
+                }
+            }
+        };
+        worker.set_history(Some(path.clone())).expect("sent");
+        worker.set_history(None).expect("sent");
+        assert_eq!(turn(), std::slice::from_ref(&path));
+        assert_eq!(std::fs::read(&path).expect("kept"), b"{", "nothing came after it");
+        worker.set_history(Some(path.clone())).expect("sent");
+        assert_eq!(turn(), std::slice::from_ref(&path));
+        assert_eq!(std::fs::read(dir.path().join("session.unread-1.json")).expect("renamed"), b"{");
+        assert!(history_in(&path).is_some(), "the new conversation is saved in its place");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_worker_says_when_clearing_cant_rename_an_unread_conversation() {
+        let dir = craft_testkit::temp::TempDir::new("agent-worker-clear-unread").expect("dir");
+        let path = dir.path().join("session.json");
+        std::fs::create_dir_all(path.join("full")).expect("dir");
+        let (_bridge, remote) = crate::bridge::pair(Arc::new(|| {}));
+        let worker = crate::Worker::spawn(Connection::new(CliKind::ClaudeCode, ""), Arc::new(App), remote, Arc::new(|| {}));
+        worker.set_history(Some(path.clone())).expect("sent");
+        worker.clear().expect("sent");
+        // End the worker after the clear so a missing event fails the test instead of waiting.
+        worker.commands.send(crate::Command::Shutdown).expect("sent");
+        assert!(matches!(worker.events.recv().expect("unread"), ChatEvent::Unread { path: unread, .. } if unread == path));
+        assert!(matches!(worker.events.recv().expect("unsaved"), ChatEvent::Unsaved { left: true, .. }));
+        assert!(path.join("full").is_dir(), "the unread directory stays");
     }
 
     #[cfg(unix)]

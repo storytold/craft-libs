@@ -61,7 +61,10 @@ blocks, errors with Try again and approval cards with Allow and Deny, Working…
 and the composer with Send or Stop. Its words are `panel::AgentWords` (`agent.*`). The end of a
 turn, an error and an approval request are announced through the live region. When a chat or the
 program's conversation can't be saved at the end of a turn or when the app moves to another folder,
-a line under the conversation says so and is announced too.
+a line under the conversation says so and is announced too. The same goes for a saved chat or
+conversation that can't be read back (damaged, over 64 MiB, written by another version, or refused
+by the system): its file stays as it is until there is something to save, and is then renamed, for
+example to `transcript.unread-1.json`. The crate never deletes the renamed files.
 
 ## Not here yet
 

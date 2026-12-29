@@ -280,23 +280,83 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Err("can't write the file: no free temporary name".to_string())
 }
 
+/// The greatest size of a chat's file that is read back.
+pub(crate) const MAX_READ_FILE_BYTES: u64 = 64 * 1024 * 1024;
+
 /// The open file at `path` and its bytes, for [`drop_access_list`] once the bytes are known to be the
-/// person's chat.
+/// person's chat. Anything but a regular file of at most [`MAX_READ_FILE_BYTES`] is an error, and the
+/// size is checked before the file is read.
 pub(crate) fn open_and_read(path: &Path) -> std::io::Result<(std::fs::File, Vec<u8>)> {
     use std::io::Read as _;
+    // Before it is opened: opening a named pipe waits for its other end.
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(std::io::Error::other("not a regular file"));
+    }
     let mut file = std::fs::File::open(path)?;
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
-    Ok((file, bytes))
+    if file.metadata()?.len() <= MAX_READ_FILE_BYTES {
+        // One byte more than the limit, to notice a file that grows while it is read.
+        file.by_ref().take(MAX_READ_FILE_BYTES + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 <= MAX_READ_FILE_BYTES {
+            return Ok((file, bytes));
+        }
+    }
+    Err(std::io::ErrorKind::FileTooLarge.into())
 }
 
-const MAX_READ_FILE_BYTES: u64 = 64 * 1024 * 1024;
+/// An error for a chat's file of `bytes` that [`open_and_read`] would not read back.
+pub(crate) fn check_size(bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() as u64 > MAX_READ_FILE_BYTES { Err("the chat is too large".to_string()) } else { Ok(()) }
+}
 
-/// Read a regular file at `path` up to 64 MiB. Metadata is checked before reading.
-/// Non-regular files, oversized files and errors count as none.
+/// The bytes of the file at `path`, as [`open_and_read`] reads it; an error counts as none.
 pub(crate) fn read_file(path: &Path) -> Option<Vec<u8>> {
-    std::fs::metadata(path).ok().filter(|meta| meta.is_file() && meta.len() <= MAX_READ_FILE_BYTES)?;
-    std::fs::read(path).ok()
+    open_and_read(path).ok().map(|(_, bytes)| bytes)
+}
+
+/// The chat's file in `bytes`, when it has version 1. The version is read first, as a file of another
+/// version may have another form.
+pub(crate) fn parse_saved<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
+    #[derive(Deserialize)]
+    struct Version {
+        version: u32,
+    }
+    let damaged = |e: serde_json::Error| format!("the file is damaged ({e})");
+    if serde_json::from_slice::<Version>(bytes).map_err(damaged)?.version != 1 {
+        return Err("the file was saved by another version".to_string());
+    }
+    serde_json::from_slice(bytes).map_err(damaged)
+}
+
+/// Rename the file at `path`, which could not be read back, to a free name beside it
+/// (`transcript.unread-1.json`), so a new file can be written at `path`. The new name is returned, or
+/// none when there is no file; on an error the file stays where it is.
+pub(crate) fn set_aside(path: &Path) -> Result<Option<PathBuf>, String> {
+    let failed = |e: std::io::Error| format!("can't keep the file that could not be read: {}", private_error(&e));
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => return Err(failed(std::io::Error::other("not a regular file"))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(failed(e)),
+    }
+    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let extension = path.extension().map(|s| format!(".{}", s.to_string_lossy())).unwrap_or_default();
+    for n in 1..=1000 {
+        let aside = path.with_file_name(format!("{stem}.unread-{n}{extension}"));
+        // An empty file takes the name first: a rename alone would replace a file already kept there.
+        match create_private(&aside, b"") {
+            Ok(()) => {
+                let renamed = std::fs::rename(path, &aside);
+                if renamed.is_err() {
+                    let _ = std::fs::remove_file(&aside);
+                }
+                return renamed.map(|()| Some(aside)).map_err(failed);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(failed(e)),
+        }
+    }
+    Err("can't keep the file that could not be read: no free name".to_string())
 }
 
 /// Remove the access control list that an earlier version could leave on the private `file`, opened at
@@ -338,6 +398,20 @@ impl Run {
 /// The run going on now.
 pub type TurnFlag = Arc<std::sync::RwLock<Arc<Run>>>;
 
+/// How the worker starts on the file of a chat it moves to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Start {
+    /// Go on with the conversation in the file, if it exists.
+    Resume,
+    /// The chat is empty: start a new conversation and clear the file.
+    #[cfg(feature = "ui")]
+    Empty,
+    /// The chat could not be read: start a new conversation, and keep the file, which belongs to that
+    /// chat, until a turn or a new chat sets it aside.
+    #[cfg(feature = "ui")]
+    KeepFile,
+}
+
 /// What the panel tells the worker to do.
 enum Command {
     Turn {
@@ -353,8 +427,8 @@ enum Command {
     /// Switch the program or the model; another program starts a new conversation.
     SetConnection(Connection),
     /// Move the conversation to another file (the next document's chat): the current one is saved
-    /// first, then the new one is read if it exists.
-    SetHistory(Option<PathBuf>),
+    /// first, then the new one is opened as the [`Start`] says.
+    SetHistory(Option<PathBuf>, Start),
     Clear,
     Shutdown,
 }
@@ -437,13 +511,20 @@ impl Worker {
                     }
                     Command::Clear => {
                         agent.clear();
-                        // Only logged: there is no conversation to lose, and the panel resumes none for
-                        // a chat it reads back empty.
-                        let _ = save(&agent, history.as_deref());
+                        // Report an unread conversation that could not be renamed. Other failures
+                        // are only logged because the panel resumes none for a chat it reads back empty.
+                        if let Some(path) = history.as_deref()
+                            && let Err(error) = save(&agent, Some(path))
+                            && agent.left_unread(path)
+                        {
+                            sink(ChatEvent::Unsaved { error, left: true });
+                        }
                     }
                     Command::SetConnection(c) => agent.set_connection(c),
-                    Command::SetHistory(path) => {
-                        if let Err(error) = save(&agent, history.as_deref()) {
+                    Command::SetHistory(path, start) => {
+                        // A file that could not be read stays as it is when nothing came after it.
+                        let untouched = history.as_deref().is_some_and(|p| agent.left_unread(p)) && agent.is_empty();
+                        if !untouched && let Err(error) = save(&agent, history.as_deref()) {
                             sink(ChatEvent::Unsaved { error, left: true });
                         }
                         history = path;
@@ -452,10 +533,28 @@ impl Worker {
                         // The program runs beside the saved chats, never in a project; without a folder
                         // it runs in the temporary one, not in the last document's.
                         agent.workdir = history.as_deref().and_then(Path::parent).map(|dir| dir.join("cli"));
-                        if let Some(path) = history.as_deref().filter(|p| present(p))
-                            && let Err(e) = agent.load_history(path)
-                        {
-                            log::warn!("{e}");
+                        match (history.as_deref(), start) {
+                            (None, _) => {}
+                            (Some(path), Start::Resume) => {
+                                if present(path)
+                                    && let Err(error) = agent.load_history(path)
+                                {
+                                    log::warn!("{error}");
+                                    sink(ChatEvent::Unread { path: path.to_path_buf(), error });
+                                }
+                            }
+                            #[cfg(feature = "ui")]
+                            (Some(path), Start::Empty) => {
+                                // Read only to keep a file that can't be.
+                                if present(path) {
+                                    let _ = agent.load_history(path);
+                                    agent.clear();
+                                }
+                                // Only logged when it fails.
+                                let _ = save(&agent, Some(path));
+                            }
+                            #[cfg(feature = "ui")]
+                            (Some(path), Start::KeepFile) => agent.set_unread(path, true),
                         }
                     }
                     Command::Shutdown => break,
@@ -501,9 +600,16 @@ impl Worker {
     }
 
     /// Move the conversation to another file (the next document's chat). When the current one can't be
-    /// saved first, [`ChatEvent::Unsaved`] says so.
+    /// saved first, [`ChatEvent::Unsaved`] says so. When the conversation in the next file can't be read
+    /// back, [`ChatEvent::Unread`] says so and a new one starts; the file is renamed, not replaced, once
+    /// there is something to save.
     pub fn set_history(&self, path: Option<PathBuf>) -> Result<(), String> {
-        self.commands.send(Command::SetHistory(path)).map_err(|_| STOPPED.to_string())
+        self.start_history(path, Start::Resume)
+    }
+
+    /// [`set_history`](Self::set_history), opening the next file as `start` says.
+    pub(crate) fn start_history(&self, path: Option<PathBuf>, start: Start) -> Result<(), String> {
+        self.commands.send(Command::SetHistory(path, start)).map_err(|_| STOPPED.to_string())
     }
 
     /// Ask the running turn, and those sent after it, to stop: the program is ended; the changes
@@ -555,6 +661,10 @@ fn save(agent: &Agent, path: Option<&Path>) -> Result<(), String> {
     if agent.is_saved_in(path) {
         return Ok(());
     }
+    // A file that could not be read is never removed, and the chat may resume it once it can be.
+    if agent.left_unread(path) {
+        return Err(error);
+    }
     // The file left would resume an older conversation than the transcript shows: without it,
     // the chat goes on in a new one.
     if let Err(e) = std::fs::remove_file(path)
@@ -569,17 +679,10 @@ fn save(agent: &Agent, path: Option<&Path>) -> Result<(), String> {
     Err(error)
 }
 
-/// Whether a saved conversation exists at `path`. A missing file is the normal first-chat case and
-/// stays silent; any other failure to look is logged by kind only, as the path is private.
+/// Whether something is saved at `path`. A missing file is the normal first-chat case; any other
+/// failure to look counts as present, so that reading it names the error.
 fn present(path: &Path) -> bool {
-    match std::fs::metadata(path) {
-        Ok(_) => true,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-        Err(e) => {
-            log::warn!("can't check the saved conversation: {}", e.kind());
-            false
-        }
-    }
+    !std::fs::metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
 #[cfg(test)]
