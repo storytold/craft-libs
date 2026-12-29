@@ -115,7 +115,8 @@ impl Lexer<'_> {
             b'x' => (16, 2),
             b'0'..=b'7' => (8, 3),
             _ => {
-                self.pos += 1;
+                // A backslash that ends the input leaves the position there for the error's line.
+                self.pos = (self.pos + 1).min(self.s.len());
                 return match c {
                     b'a' => 0x07,
                     b'b' => 0x08,

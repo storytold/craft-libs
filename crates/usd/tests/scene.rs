@@ -292,7 +292,16 @@ fn usda_strings_take_escapes_and_quotes() {
         assert_eq!(value("s"), Some(Val::Tok(vec![want.into()])), "{text}");
         assert_eq!(value("after"), Some(Val::Num(vec![1.0])), "{text}");
     }
-    for bad in ["\"a", "\"a\n\"", "\"\"\"a\\\"\"\"", "\"a\\", "\"\\x"] {
-        assert!(read_layer(format!("#usda 1.0\ndef \"A\" {{ string s = {bad}").as_bytes()).is_err(), "{bad}");
+    // The string is the only thing wrong in each layer. The last two end the file with it.
+    let layer = |s: &str| format!("#usda 1.0\ndef \"A\" {{ string s = {s}");
+    for (bad, want) in [
+        (layer("\"a }"), "line 2: unterminated string"),
+        (layer("\"a\n\" }"), "line 2: newline in a string"),
+        (layer("\"\"\"a\\\"\"\" }"), "line 2: unterminated string"),
+        (layer("\"a\\"), "line 2: unterminated string"),
+        (layer("\"\\x"), "line 2: unterminated string"),
+    ] {
+        let error = read_layer(bad.as_bytes()).unwrap_err().to_string();
+        assert!(error.contains(want), "{bad}: {error}");
     }
 }
