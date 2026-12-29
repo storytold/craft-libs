@@ -120,7 +120,29 @@ fn turned_text_in_drawing_shapes_opens_and_saves_turned() {
     let d = open(&styles, &format!("<text:p>{shapes}</text:p>"));
     let want = [TextVert::Vert, TextVert::Vert270, TextVert::Horz, TextVert::Vert, TextVert::VertLeftToRight];
     assert_eq!(box_directions(&d), want);
-    assert_eq!(box_directions(&import(&export_model(&d).unwrap()).unwrap()), want);
+    let saved = export_model(&d).unwrap();
+    assert_eq!(box_directions(&import(&saved).unwrap()), want);
+    // Text turned down: LibreOffice needs its own value besides the standard's.
+    let xml = content_of(&saved);
+    assert!(xml.contains(r#"style:writing-mode="tb-rl" loext:writing-mode="tb-rl90""#), "{xml}");
+}
+
+/// A shape whose text runs across in a file whose shapes run up by default.
+#[test]
+fn a_shape_across_stays_so_over_an_upright_default() {
+    let styles = format!(
+        r#"<office:document-styles {NS_T} {NS_D}><office:styles><style:default-style style:family="graphic"><style:graphic-properties loext:writing-mode="bt-lr"/></style:default-style></office:styles></office:document-styles>"#
+    );
+    let content = format!(
+        r#"<office:document-content {NS_T} {NS_D}><office:automatic-styles><style:style style:name="a" style:family="graphic"><style:graphic-properties style:writing-mode="lr-tb"/></style:style></office:automatic-styles><office:body><office:text><text:p><draw:custom-shape draw:style-name="a" text:anchor-type="paragraph" svg:width="1in" svg:height="2in"><text:p>a</text:p><draw:enhanced-geometry draw:type="diamond"/></draw:custom-shape>Text</text:p></office:text></office:body></office:document-content>"#
+    );
+    let mut d = import(&package(&content, Some(&styles))).unwrap();
+    assert_eq!(box_directions(&d), [TextVert::Horz]);
+    // Edited, so its paragraph is written anew.
+    let craft_wordmodel::Block::Para(p) = std::sync::Arc::make_mut(&mut d.body[0]) else { panic!("a paragraph") };
+    p.text.push('!');
+    p.runs.last_mut().unwrap().len += 1;
+    assert_eq!(box_directions(&import(&export(&d).unwrap()).unwrap()), [TextVert::Horz]);
 }
 
 #[test]
