@@ -198,10 +198,14 @@ pub enum InterpreterWarning {
     /// Currently, only CID fonts with non-identity encoding are unsupported.
     UnsupportedFont,
     /// An image failed to decode.
+    /// Craft patch (skipped images): or the renderer left a decoded image out because it is past
+    /// one of the renderer's own limits or its buffers could not be allocated.
     ImageDecodeFailure,
     /// PdfCraft patch (18): a page content stream was skipped after exhausting its safety budget.
     /// Patch (73): or an image was left out for the page's JBIG2 allowance, or because its JBIG2
     /// mask is past the allowance or one of the decoder's limits.
+    /// Craft patch (cut images): or an image or mask lacks samples its stream holds, because a
+    /// filter stopped at one of the document's decode limits. What was decoded is drawn.
     ContentTruncated,
 }
 
@@ -604,6 +608,11 @@ fn interpret_window<'a>(
     context: &mut Context<'a>,
     device: &mut impl Device<'a>,
 ) {
+    // Craft patch: page, form, pattern and glyph content all come through here, so their inline
+    // images have the document's decode limits. Limits that a caller of `interpret` set are kept.
+    if ops.decode_limits().is_none() {
+        ops.set_decode_limits(context.xref.decode_limits());
+    }
     // PdfCraft patch (38): the resources' DefaultGray, DefaultRGB and DefaultCMYK replace the
     // device spaces that colour operators and images select (ISO 32000-2 §8.6.5.6).
     let defaults = DefaultColorSpaces::new(
@@ -946,6 +955,11 @@ fn interpret_window<'a>(
                 }
             }
             TypedInstruction::MarkedContentPointWithProperties(_) => {}
+            // Craft patch (stream state): as with `Q`, an `EMC` without a sequence that this content
+            // began cannot end one of its caller.
+            TypedInstruction::EndMarkedContent(_) if context.marked_content_floor_reached() => {
+                warn!("ignored an `EMC` with no matching `BMC` or `BDC` in its content stream");
+            }
             TypedInstruction::EndMarkedContent(_) => {
                 context.ocg_state.end_marked_content();
                 device.end_marked_content();
@@ -1224,7 +1238,19 @@ fn end_text_object<'a>(context: &mut Context<'a>, device: &mut impl Device<'a>) 
     }
 }
 
+/// Craft patch (stream state): ends the marked-content sequences that the current content leaves
+/// open, so none of them hides or tags what its caller draws next.
+fn end_open_marked_content<'a>(context: &mut Context<'a>, device: &mut impl Device<'a>) {
+    while !context.marked_content_floor_reached() {
+        context.ocg_state.end_marked_content();
+        device.end_marked_content();
+    }
+}
+
 /// Interpret the instructions from `ops` and render them into the device.
+///
+/// Craft patch: the inline images in `ops` have the decode limits set on it
+/// ([`TypedIter::set_decode_limits`]), or those of the context's document when none were set.
 pub fn interpret<'a>(
     mut ops: TypedIter<'_>,
     resources: &Resources<'a>,
@@ -1240,6 +1266,7 @@ pub fn interpret<'a>(
 
     // Craft patch (text operators)
     end_text_object(context, device);
+    end_open_marked_content(context, device);
     while context.num_states() > num_states {
         context.restore_state(device);
     }
@@ -1307,6 +1334,7 @@ fn interpret_content<'a>(
 
     // Craft patch (text operators)
     end_text_object(context, device);
+    end_open_marked_content(context, device);
     while context.num_states() > num_states {
         context.restore_state(device);
     }

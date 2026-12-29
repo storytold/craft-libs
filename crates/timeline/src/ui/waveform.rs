@@ -703,11 +703,21 @@ impl<'a> WaveformStrip<'a> {
         let mut values = self.grip_values();
         let drag = ValueDrag::absolute(self.grip_track(axis, cx.rect), 0.0..=1.0);
         let mut events = Vec::new();
+        let dragging = cx.press_slot::<GripDrag>().is_some();
         for (n, grip) in grips.iter().enumerate() {
-            let Some(&value) = values.get(n) else { continue };
+            let Some(mut value) = values.get(n).copied() else { continue };
             let label: Arc<str> = Arc::from(cx.env.resolve(&grip.label).as_str());
             let part = GRIP.at(n as u64);
             let Some(press) = cx.part_if_declared(part).map(|result| result.press) else { continue };
+            // An assistive technology `SetValue` request sets its grip's value. One during a drag is dropped.
+            if let Some(asked) =
+                cx.intents().take_set_value_at(part).map(|asked| asked.clamp(0.0, 1.0)).filter(|asked| *asked != value.clamp(0.0, 1.0))
+                && editable(cx)
+                && !dragging
+            {
+                events.push((n, EditEvent::set(Mixed::Same(value), asked, label.clone(), None)));
+                value = asked;
+            }
             let held = GripPress { n, value, reset: grip.reset, label, drag: &drag };
             if cx.active_part() == Some(part) {
                 self.events.grip_focused = true;
@@ -1124,7 +1134,7 @@ impl Component for WaveformStrip<'_> {
         if self.tool == WaveTool::Envelope
             && let Some(info) = &self.envelope
         {
-            ValueLine::new(LineOwner::Strip, info.clone(), cx.rect).access(access, &axis, &cx.style.lines);
+            ValueLine::new(LineOwner::Strip, info.clone(), cx.rect).read_only(cx.resolved.read_only).access(access, &axis, &cx.style.lines);
         }
         let values = self.grip_values();
         for (n, grip) in self.grips.iter().enumerate() {

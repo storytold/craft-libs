@@ -382,12 +382,14 @@ impl Intents {
         std::mem::take(&mut self.chords)
     }
 
-    /// Takes the AccessKit `SetValue` request aimed at the component's own node.
+    /// Takes the AccessKit `SetValue` request aimed at the component's own node. The value is finite: a request with NaN
+    /// or infinity is dropped before it reaches a component.
     pub fn take_set_value(&mut self) -> Option<f64> {
         self.take_set_value_of(None)
     }
 
-    /// Takes the AccessKit `SetValue` request aimed at the sub-node of `part`.
+    /// Takes the AccessKit `SetValue` request aimed at the sub-node of `part`. The value is finite, as in
+    /// [`take_set_value`](Self::take_set_value).
     pub fn take_set_value_at(&mut self, part: impl Into<PartRef>) -> Option<f64> {
         self.take_set_value_of(Some(part.into()))
     }
@@ -604,6 +606,38 @@ fn offer_window_intents(ctx: &Context, rtl: bool, take: impl FnOnce(&mut Intents
 /// Whether an intent of the kind of `intent` is routed to `id` and not taken this pass.
 fn holds(ctx: &Context, id: Option<Id>, intent: &Intent) -> bool {
     current(ctx, |stage| stage.routed.get(&id).is_some_and(|routed| routed.items.iter().any(|item| item.intent.same_kind(intent))))
+}
+
+/// Hands the key activations routed to one of the components `from` over to `to` when they came after the press at
+/// place `after` among the frame's events, so a key pressed after a letter that moved the selection (a menu's mnemonic)
+/// reaches the component the letter moved to, not the one that held the focus when the frame began. An activation
+/// before the press, or of no key press (an AccessKit Click names its own component), stays where it is. Returns
+/// whether any moved. For a component that runs before `to` reads its intents; a measuring run moves nothing.
+#[doc(hidden)]
+pub fn hand_over_activation(ctx: &Context, from: &[Id], to: Id, after: usize) -> bool {
+    if crate::runtime::measure::active(ctx) {
+        return false;
+    }
+    current(ctx, |stage| {
+        let mut moved = Vec::new();
+        let keys = &stage.key_plain;
+        let later_key = |place: usize| place > after && keys.iter().any(|(at, _)| *at == place);
+        for id in from.iter().copied().filter(|id| *id != to) {
+            let Some(routed) = stage.routed.get_mut(&Some(id)) else { continue };
+            routed.items.retain(|item| {
+                let later = item.intent == Intent::Activate && item.source.is_some_and(|source| later_key(source.place));
+                if later {
+                    moved.push(item.clone());
+                }
+                !later
+            });
+        }
+        let handed = !moved.is_empty();
+        if handed {
+            stage.routed.entry(Some(to)).or_default().items.extend(moved);
+        }
+        handed
+    })
 }
 
 /// Removes one intent of the kind of `intent` routed to `id`; whether there was one.

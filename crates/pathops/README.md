@@ -60,9 +60,13 @@ pub struct Raised { pub part: usize, pub area: PathData, pub rule: FillRule }
 pub enum WovenSplit { Front, Order }
 pub fn pathfinder_woven(op: PathfinderOp, shapes: &[Shape], weaves: &[Weave], precision: f64) -> Vec<Shape>;
 pub fn regions_woven(shapes: &[Shape], weaves: &[Weave], precision: f64, split: WovenSplit) -> Vec<Region>;
+pub fn try_pathfinder_woven(op: PathfinderOp, shapes: &[Shape], weaves: &[Weave], precision: f64) -> Result<Vec<Shape>, PathOpsError>;
+pub fn try_regions_woven(shapes: &[Shape], weaves: &[Weave], precision: f64, split: WovenSplit) -> Result<Vec<Region>, PathOpsError>;
 ```
 
 `pathfinder_woven` takes a stack in which shapes pass over and under each other. A `Weave` names a run of the stack, its parts, and the areas in which a part is raised above the others; a later area is above an earlier one. A weave inside a part of another one comes before it in the list, and a later weave of the same shapes is above an earlier one. Divide, Trim, Merge, Crop, Hard Mix and Soft Mix use the shape that is in front in each place. The edge of an area splits a shape only where it changes which shape is in front. Crop crops to the last shape of the stack. The other operations use the order of the stack. `regions_woven` gives the faces with their shapes in that order; unite them with `merge_regions`, since `FaceMerger` does not know the edges that raised areas make.
+
+`pathfinder_woven` and `regions_woven` give no shapes when the edges cross too often for the sweep or a coordinate is not finite. `try_pathfinder_woven` and `try_regions_woven` return a `PathOpsError` then, so that a caller can tell this from an operation that leaves nothing. `try_pathfinder_woven` also fails for Unite when one shape is refused, which `pathfinder_woven` leaves out of the union.
 
 ## Live Paint
 
@@ -113,7 +117,7 @@ pub fn split_into_grid(rect: Rect, rows: usize, cols: usize, gutter: f64) -> Vec
 
 ## Limits
 
-Every boolean, Pathfinder operation, region map and normalization goes through one sweep. The `try_` functions
+Every boolean, Pathfinder operation, region map and normalization goes through the same sweep. The `try_` functions
 (`try_boolean`, `try_normalize`, `try_unite_all`, …) refuse input it can't sweep with a [`PathOpsError`](src/lib.rs)
 rather than answering with part of the art missing. The others have no error to return: `boolean`, `normalize` and
 `area` answer an empty path or 0, and `unite_all` leaves a refused input out of the union, or answers an empty path
@@ -121,12 +125,21 @@ when the inputs together are refused.
 
 - `NonFinite`: a coordinate is NaN or infinite.
 - `Degenerate`: the coordinates are so large that the sweep's tolerance would pass one unit (`MAX_SWEEP_EPS`), so
-  features thinner than it would collapse. A panic inside the sweep on rare near-degenerate input is caught and
-  reported as `Degenerate` too (on native builds; on the web a panic aborts).
+  features thinner than it would collapse. On rare near-degenerate input the sweep can give the areas around a point
+  winding numbers that contradict each other, which is `Degenerate` too. So is a panic inside the sweep (on native
+  builds; on the web a panic aborts).
 - `OpenPath`: the sweep could not form closed contours from what it was given (open subpaths are closed before it).
 - `TooComplex`: more than [`MAX_SEGMENT_PAIRS`](src/budget.rs) pairs of segments have overlapping bounds. They
   are counted exactly before the sweep, in O(n log n). This bounds what the sweep is given, not how many times the
   segments cross: a compact path that crosses itself many times can stay under it and still take seconds.
+  When many segments of a non-zero path overlap and no contour cancels another, neighboring contours are united
+  first and then those unions with each other, so no sweep finds the crossings of all of them. Where that saves less
+  than half of the overlapping pairs, as with bars that cross, or a hole is not found with the contour around it, the
+  path is swept at once.
+  `try_normalize_in_parts` also unites a non-zero path past the limit that way. It refuses the path when contours cancel
+  each other, when there are fewer than four, when the sweeps of the parts together pass the limit, or when more pairs
+  of a curve of the result and a curve of the path than the limit have overlapping bounds. Small shapes inside many
+  copies of a ring can do that.
 
 Results are refitted within the precision (`DEFAULT_PRECISION`, unless `try_boolean`, `unite_all_with`,
 `try_unite_all_with` or `pathfinder_with` is given one) and contours thinner than it on average are dropped as slivers

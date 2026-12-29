@@ -100,6 +100,9 @@ fn save_as_jpeg_saves_at_once_and_the_window_is_the_users_own_after_an_edit() {
     assert_eq!(harness.fields()["saveImages"]["options"]["preset"], "saveAsJpeg");
     harness.set("saveOptions", json!({"quality": 3})).expect("an edit");
     assert_eq!(harness.fields()["saveImages"]["options"]["preset"], "custom", "an edit makes the options Custom");
+    harness.set("saveOptions", json!({"quality": 5.0})).expect("a whole number written with a zero fraction");
+    assert_eq!(harness.fields()["saveImages"]["options"]["quality"], 5);
+    assert!(harness.set("saveOptions", json!({"quality": 5.5})).is_err(), "a fraction is refused");
 }
 
 #[trial]

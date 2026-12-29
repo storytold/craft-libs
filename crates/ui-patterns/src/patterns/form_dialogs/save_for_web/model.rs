@@ -202,6 +202,14 @@ pub enum ColorTableEdit {
     Sort(TableOrder),
     /// Restores the generated table.
     Restore,
+    /// The preset's name at the time of the pick. The host replaces the current table with the preset's table,
+    /// or restores the generated table if the preset has none. This event follows any [`ColorTableEdit::Restore`]
+    /// from the same pick. In every pass, the host takes and applies table events before applying preset events
+    /// so the name still resolves.
+    ///
+    /// The dialog requests the wanted variants with a new revision even if the settings stay equal. The host
+    /// applies the event before encoding those variants.
+    Preset(String),
     /// Save Color Table…: the host asks for a path and writes the shown table to a color table file.
     Save,
     /// Load Color Table…: the host asks for a color table file and makes its colors the table.
@@ -230,7 +238,8 @@ pub struct ColorTableEvent {
     /// The edit.
     pub edit: ColorTableEdit,
     /// The selected colors, so the host skips those the shown table no longer has.
-    /// Empty for [`ColorTableEdit::Save`] and [`ColorTableEdit::Load`], which apply to the whole table.
+    /// Empty for [`ColorTableEdit::Preset`], [`ColorTableEdit::Save`] and [`ColorTableEdit::Load`], which apply to the
+    /// whole table.
     pub colors: Vec<[u8; 3]>,
 }
 
@@ -737,6 +746,9 @@ pub struct SaveForWebResult {
     pub width: u32,
     /// The output height in pixels.
     pub height: u32,
+    /// The color table events still pending from [`HostedSaveForWeb`](super::HostedSaveForWeb) at confirmation,
+    /// in order. The host applies them before it uses `options`.
+    pub table_events: Vec<ColorTableEvent>,
     pub(super) remember: Option<(SaveKey, Last)>,
 }
 

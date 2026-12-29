@@ -1,14 +1,15 @@
 //! Local socket accept loop, auth, and the per-connection threads.
 //!
-//! The 17th connection receives one refusal line and does not take a slot.
+//! A connection past the 16th authenticated one receives one refusal line and does not take a slot.
 //! Bulk connections count toward the same cap.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use craft_control_protocol::connections::{Refused, Seat, discard_received};
 use interprocess::TryClone;
 #[cfg(unix)]
 use interprocess::local_socket::GenericFilePath;
@@ -180,72 +181,56 @@ fn reap(hub: &Hub) {
     }
 }
 
-/// One connection slot. A connection that has to authenticate also holds a share of the small
-/// unauthenticated pool until it does. The slots outside that pool are only for peers that proved
-/// the token, so silent peers cannot fill the server.
+/// One connection slot: a share of the small unauthenticated pool until the peer sends the right
+/// token, then one of the slots for authenticated peers. When the pool is full, a new connection
+/// closes the one that has waited longest, so silent peers cannot keep a peer with the token out.
 struct Slot {
-    hub: Arc<Hub>,
-    pending: bool,
+    seat: Seat,
+    /// Set when the connection was closed for a newer one. Its reads then fail ([`Closable`]).
+    closed: Arc<AtomicBool>,
 }
 
-/// Why [`Slot::admit`] said no.
-enum Refusal {
-    Full,
-    Unauthenticated,
-}
-
-impl Refusal {
-    fn text(&self) -> &'static str {
-        match self {
-            Self::Full => "too many control connections",
-            Self::Unauthenticated => "too many unauthenticated connections",
-        }
-    }
-}
-
-/// Add one to `counter` unless it is at `cap`.
-fn take_one(counter: &AtomicUsize, cap: usize) -> bool {
-    loop {
-        let cur = counter.load(Ordering::SeqCst);
-        if cur >= cap {
-            return false;
-        }
-        if counter.compare_exchange(cur, cur + 1, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
-            return true;
-        }
+/// What a peer that gets no slot is told.
+fn refusal_text(refused: Refused) -> &'static str {
+    match refused {
+        Refused::Full => wire::TOO_MANY_CONNECTIONS,
+        _ => wire::TOO_MANY_UNAUTHENTICATED,
     }
 }
 
 impl Slot {
-    fn admit(hub: &Arc<Hub>, needs_auth: bool) -> Result<Self, Refusal> {
-        if !take_one(&hub.open, wire::MAX_CONNECTIONS) {
-            return Err(Refusal::Full);
-        }
-        if needs_auth && !take_one(&hub.pending, hub.limits.max_unauthenticated.min(wire::MAX_CONNECTIONS)) {
-            hub.open.fetch_sub(1, Ordering::SeqCst);
-            return Err(Refusal::Unauthenticated);
-        }
-        Ok(Slot { hub: Arc::clone(hub), pending: needs_auth })
+    fn admit(hub: &Hub) -> Result<Self, Refused> {
+        let closed = Arc::new(AtomicBool::new(false));
+        let close = Arc::clone(&closed);
+        let seat = hub.connections.admit(move || close.store(true, Ordering::SeqCst))?;
+        Ok(Slot { seat, closed })
     }
 
-    /// The peer sent the right token. It leaves the unauthenticated pool and keeps its slot.
-    fn authenticated(&mut self) {
-        if self.pending {
-            self.pending = false;
-            self.hub.pending.fetch_sub(1, Ordering::SeqCst);
-        }
-    }
-}
-
-impl Drop for Slot {
-    fn drop(&mut self) {
-        self.authenticated();
-        self.hub.open.fetch_sub(1, Ordering::SeqCst);
+    /// What a peer that did not authenticate is told: that it made place for a newer one, or that
+    /// authentication is required.
+    fn not_authenticated(&self) -> Value {
+        if self.closed.load(Ordering::SeqCst) { refusal_line(Refused::Closed) } else { wire::auth_failure() }
     }
 }
 
 /// The read half of a connection.
 type Reader = Box<dyn Read + Send>;
+
+/// The read half of a connection whose reads fail once `closed` is set. A read that is waiting then
+/// ends at its read poll.
+struct Closable {
+    inner: Reader,
+    closed: Arc<AtomicBool>,
+}
+
+impl Read for Closable {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(std::io::ErrorKind::ConnectionAborted.into());
+        }
+        self.inner.read(out)
+    }
+}
 
 /// Admit and serve one local connection. `wrap` gets the read half before the connection thread does.
 fn accept_local(stream: Stream, hub: &Arc<Hub>, wrap: impl FnOnce(Reader) -> Reader) {
@@ -253,7 +238,14 @@ fn accept_local(stream: Stream, hub: &Arc<Hub>, wrap: impl FnOnce(Reader) -> Rea
     let mut stream = stream;
     #[cfg(unix)]
     let _ = stream.set_send_timeout(Some(REFUSE_WRITE));
-    let slot = match Slot::admit(hub, true) {
+    // Checked before admission, so another user's connection closes none.
+    // Windows uses the owner/SYSTEM pipe ACL and the same token handshake.
+    #[cfg(unix)]
+    if crate::ensure_peer_user(&stream).is_err() {
+        let _ = wire::write_line(&mut stream, &wire::auth_failure());
+        return;
+    }
+    let slot = match Slot::admit(hub) {
         Ok(slot) => slot,
         Err(refusal) => {
             // Raw pipe flush waits for the peer. Keep refusal writes bounded
@@ -262,17 +254,10 @@ fn accept_local(stream: Stream, hub: &Arc<Hub>, wrap: impl FnOnce(Reader) -> Rea
             let Ok(mut stream) = crate::client::PipeTransport::new(stream) else { return };
             #[cfg(windows)]
             stream.set_timeouts(READ_POLL, REFUSE_WRITE);
-            refuse(&mut stream, &refusal);
+            refuse(&mut stream, refusal);
             return;
         }
     };
-    // Windows uses the owner/SYSTEM pipe ACL and the same token handshake.
-    #[cfg(unix)]
-    if crate::ensure_peer_user(&stream).is_err() {
-        let _ = wire::write_line(&mut stream, &wire::auth_failure());
-        drop(slot);
-        return;
-    }
     #[cfg(unix)]
     let _ = stream.set_recv_timeout(Some(READ_POLL));
     let Ok(writer_stream) = stream.try_clone() else {
@@ -290,43 +275,76 @@ fn accept_local(stream: Stream, hub: &Arc<Hub>, wrap: impl FnOnce(Reader) -> Rea
     #[cfg(not(windows))]
     let (reader, writer): (Box<dyn Read + Send>, Box<dyn Write + Send>) =
         (Box::new(stream), Box::new(Stoppable { inner: writer_stream, stop: HubStop(Arc::clone(hub)) }));
-    spawn(slot, Arc::clone(hub), BufReader::new(wrap(reader)), Arc::new(std::sync::Mutex::new(writer)), true);
+    spawn(slot, Arc::clone(hub), wrap(reader), Arc::new(std::sync::Mutex::new(writer)), || {});
 }
 
 /// Admit and serve one TCP connection, like [`accept_local`].
 fn accept_tcp(mut stream: std::net::TcpStream, hub: &Arc<Hub>, wrap: impl FnOnce(Reader) -> Reader) {
     let _ = stream.set_write_timeout(Some(REFUSE_WRITE));
-    let slot = match Slot::admit(hub, true) {
-        Ok(slot) => slot,
-        Err(refusal) => {
-            refuse(&mut stream, &refusal);
-            return;
-        }
-    };
     // The listener is bound to 127.0.0.1. Refuse anything else anyway.
     if !stream.peer_addr().is_ok_and(|addr| addr.ip().is_loopback()) {
         let _ = wire::write_line(&mut stream, &wire::auth_failure());
+        discard_received(&stream);
         return;
     }
-    let _ = stream.set_read_timeout(Some(READ_POLL));
-    let Ok(writer_stream) = stream.try_clone() else {
-        return;
+    let slot = match Slot::admit(hub) {
+        Ok(slot) => slot,
+        Err(refusal) => {
+            refuse(&mut stream, refusal);
+            discard_received(&stream);
+            return;
+        }
     };
-    let reader: Box<dyn Read + Send> = Box::new(stream);
-    let writer: Box<dyn Write + Send> = Box::new(Stoppable { inner: writer_stream, stop: HubStop(Arc::clone(hub)) });
-    spawn(slot, Arc::clone(hub), BufReader::new(wrap(reader)), Arc::new(std::sync::Mutex::new(writer)), true);
+    let _ = stream.set_read_timeout(Some(READ_POLL));
+    // The reader and the writer share the accepted socket. A `try_clone` would be a second handle,
+    // inheritable on Windows (rust-lang/rust#70719): every child process the app started while the
+    // connection was open would hold it open after the server closed it.
+    let socket = Arc::new(stream);
+    let reader: Box<dyn Read + Send> = Box::new(SharedTcp(Arc::clone(&socket)));
+    let writer: Box<dyn Write + Send> = Box::new(Stoppable { inner: SharedTcp(Arc::clone(&socket)), stop: HubStop(Arc::clone(hub)) });
+    // Runs after the last reply, so input left unread does not reset the connection before the peer reads it.
+    spawn(slot, Arc::clone(hub), wrap(reader), Arc::new(std::sync::Mutex::new(writer)), move || {
+        discard_received(&socket);
+        let _ = socket.shutdown(std::net::Shutdown::Both);
+    });
 }
 
-fn refuse(stream: &mut impl Write, refusal: &Refusal) {
-    let line = serde_json::json!({"ok": false, "error": refusal.text()});
-    let _ = wire::write_line(stream, &line);
+fn refusal_line(refused: Refused) -> Value {
+    serde_json::json!({"ok": false, "error": refusal_text(refused)})
 }
 
-fn spawn(slot: Slot, hub: Arc<Hub>, reader: BufReader<Box<dyn Read + Send>>, writer: Arc<std::sync::Mutex<Box<dyn Write + Send>>>, auth: bool) {
+/// An accepted TCP socket, read by its connection's thread and written under the writer's lock,
+/// both through `&TcpStream`.
+struct SharedTcp(Arc<std::net::TcpStream>);
+
+impl Read for SharedTcp {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        (&*self.0).read(buf)
+    }
+}
+
+impl Write for SharedTcp {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        (&*self.0).write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        (&*self.0).flush()
+    }
+}
+
+fn refuse(stream: &mut impl Write, refused: Refused) {
+    let _ = wire::write_line(stream, &refusal_line(refused));
+}
+
+/// Serve a connection on a thread of its own, and run `ended` there before the connection closes.
+fn spawn(slot: Slot, hub: Arc<Hub>, reader: Reader, writer: Arc<std::sync::Mutex<Box<dyn Write + Send>>>, ended: impl FnOnce() + Send + 'static) {
     let thread_hub = Arc::clone(&hub);
+    let reader: Reader = Box::new(Closable { inner: reader, closed: Arc::clone(&slot.closed) });
     let started = std::thread::Builder::new().name("craft-ipc-conn".into()).spawn(move || {
         let mut slot = slot;
-        connection(thread_hub, reader, writer, auth, &mut slot);
+        connection(thread_hub, BufReader::new(reader), writer, &mut slot);
+        ended();
     });
     if let Ok(handle) = started {
         lock(&hub.threads).push(handle);
@@ -351,19 +369,11 @@ impl Drop for Cleanup {
     }
 }
 
-fn connection(
-    hub: Arc<Hub>,
-    mut reader: BufReader<Box<dyn Read + Send>>,
-    writer: Arc<std::sync::Mutex<Box<dyn Write + Send>>>,
-    auth: bool,
-    slot: &mut Slot,
-) {
-    let first_patience = if auth { hub.limits.partial_line.min(hub.limits.auth_deadline) } else { hub.limits.partial_line };
-    let mut lines = LineReader::new(MAX_LINE).with_patience(first_patience);
-    if auth && authenticate(&hub, &mut reader, &mut lines, &writer, Instant::now).is_err() {
+fn connection(hub: Arc<Hub>, mut reader: BufReader<Reader>, writer: Arc<std::sync::Mutex<Box<dyn Write + Send>>>, slot: &mut Slot) {
+    let mut lines = LineReader::new(MAX_LINE).with_patience(hub.limits.partial_line.min(hub.limits.auth_deadline));
+    if authenticate(&hub, &mut reader, &mut lines, &writer, slot, Instant::now).is_err() {
         return;
     }
-    slot.authenticated();
     lines.set_patience(hub.limits.partial_line);
     let conn_id = hub.next_id.fetch_add(1, Ordering::SeqCst);
     let sub = Subscription::new(conn_id);
@@ -443,12 +453,14 @@ fn connection(
     drop(cleanup);
 }
 
-/// Read lines until one authenticates the peer. `now` is the clock of the auth deadline.
+/// Read lines until one authenticates the peer, which moves `slot` out of the unauthenticated pool.
+/// `now` is the clock of the auth deadline.
 fn authenticate(
     hub: &Hub,
-    reader: &mut BufReader<Box<dyn Read + Send>>,
+    reader: &mut BufReader<Reader>,
     lines: &mut LineReader,
     writer: &Arc<std::sync::Mutex<Box<dyn Write + Send>>>,
+    slot: &mut Slot,
     now: impl Fn() -> Instant,
 ) -> Result<(), ()> {
     let deadline = now() + hub.limits.auth_deadline;
@@ -458,17 +470,17 @@ fn authenticate(
         }
         let line = match next_line(hub, reader, lines) {
             Incoming::Again if now() >= deadline || lines.partial_age().is_some_and(|age| age >= hub.limits.partial_line) => {
-                let _ = write_value(writer, &wire::auth_failure());
+                let _ = write_value(writer, &slot.not_authenticated());
                 return Err(());
             }
             Incoming::Again => continue,
             Incoming::Stop | Incoming::TooLarge => {
-                let _ = write_value(writer, &wire::auth_failure());
+                let _ = write_value(writer, &slot.not_authenticated());
                 return Err(());
             }
             // A line that completes after the deadline is too late, even when the read poll has not run since.
             Incoming::Line(_) if now() >= deadline => {
-                let _ = write_value(writer, &wire::auth_failure());
+                let _ = write_value(writer, &slot.not_authenticated());
                 return Err(());
             }
             Incoming::Line(bytes) => bytes,
@@ -476,14 +488,19 @@ fn authenticate(
         match wire::parse_request(&line) {
             Ok(None) if now() < deadline => continue,
             Ok(None) => {
-                let _ = write_value(writer, &wire::auth_failure());
+                let _ = write_value(writer, &slot.not_authenticated());
                 return Err(());
             }
             Ok(Some(req)) if req.method == "auth" && token_ok(&req.params, &hub.record.token) => {
+                // Taken before the reply, so a peer that reads it holds its slot.
+                if let Err(refused) = slot.seat.sign_in() {
+                    let _ = write_value(writer, &refusal_line(refused));
+                    return Err(());
+                }
                 return write_value(writer, &wire::auth_success(&req.id)).map_err(|_| ());
             }
             Ok(Some(_)) | Err(_) => {
-                let _ = write_value(writer, &wire::auth_failure());
+                let _ = write_value(writer, &slot.not_authenticated());
                 return Err(());
             }
         }
@@ -1046,11 +1063,96 @@ mod tests {
             let read = SlowRead { text: std::io::Cursor::new(host.auth_line()), takes, clock: Arc::clone(&clock) };
             let line: Box<dyn Read + Send> = Box::new(read);
             let now = || *clock.lock().unwrap();
-            let result = authenticate(host.hub(), &mut BufReader::new(line), &mut LineReader::new(MAX_LINE), &writer, now);
+            let mut slot = Slot::admit(host.hub()).ok().unwrap();
+            let result = authenticate(host.hub(), &mut BufReader::new(line), &mut LineReader::new(MAX_LINE), &writer, &mut slot, now);
             assert_eq!(result.is_ok(), in_time, "a line that takes {takes:?}");
             let answer = if in_time { wire::auth_success(&json!(0)) } else { wire::auth_failure() };
             assert_eq!(String::from_utf8(seen.lock().unwrap().clone()).unwrap(), format!("{answer}\n"));
         }
+    }
+
+    #[test]
+    fn a_peer_closed_during_a_read_is_told_why_when_the_auth_deadline_expires() {
+        struct EvictingRead {
+            hub: Arc<Hub>,
+            clock: Arc<Mutex<Instant>>,
+        }
+
+        impl Read for EvictingRead {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                let _newer: Vec<Slot> = (0..wire::MAX_UNAUTHENTICATED).map(|_| Slot::admit(&self.hub).unwrap()).collect();
+                *self.clock.lock().unwrap() += self.hub.limits.auth_deadline;
+                Err(std::io::ErrorKind::TimedOut.into())
+            }
+        }
+
+        let host = Host::start("pollf");
+        let hub = host.hub();
+        let mut slot = Slot::admit(hub).unwrap();
+        let clock = Arc::new(Mutex::new(Instant::now()));
+        let read: Reader = Box::new(Closable {
+            inner: Box::new(EvictingRead { hub: Arc::clone(hub), clock: Arc::clone(&clock) }),
+            closed: Arc::clone(&slot.closed),
+        });
+        let (writer, seen) = rig(usize::MAX);
+        let result = authenticate(hub, &mut BufReader::new(read), &mut LineReader::new(MAX_LINE), &writer, &mut slot, || *clock.lock().unwrap());
+        assert!(result.is_err());
+        assert_eq!(*seen.lock().unwrap(), format!("{}\n", refusal_line(Refused::Closed)).into_bytes());
+    }
+
+    /// A connection closed for a newer one ends at its next read, also when it keeps sending. It and
+    /// a peer that sends the token when every slot for one is taken are told why.
+    #[test]
+    fn a_peer_that_gets_no_slot_is_told_why() {
+        let host = Host::start("noslot");
+        let answer = |slot: &mut Slot, text: String| {
+            let (writer, seen) = rig(usize::MAX);
+            let line: Reader = Box::new(Closable { inner: Box::new(std::io::Cursor::new(text)), closed: Arc::clone(&slot.closed) });
+            let result = authenticate(host.hub(), &mut BufReader::new(line), &mut LineReader::new(MAX_LINE), &writer, slot, Instant::now);
+            assert!(result.is_err());
+            String::from_utf8(seen.lock().unwrap().clone()).unwrap()
+        };
+        let mut oldest = Slot::admit(host.hub()).ok().unwrap();
+        let _newer: Vec<Slot> = (0..wire::MAX_UNAUTHENTICATED).map(|_| Slot::admit(host.hub()).ok().unwrap()).collect();
+        assert_eq!(answer(&mut oldest, host.auth_line()), format!("{}\n", refusal_line(Refused::Closed)));
+
+        let mut late = Slot::admit(host.hub()).ok().unwrap();
+        let _signed_in: Vec<Slot> = (0..wire::MAX_CONNECTIONS)
+            .map(|_| {
+                let mut slot = Slot::admit(host.hub()).ok().unwrap();
+                slot.seat.sign_in().unwrap();
+                slot
+            })
+            .collect();
+        assert_eq!(answer(&mut late, host.auth_line()), format!("{}\n", refusal_line(Refused::Full)));
+    }
+
+    #[test]
+    fn a_tcp_peer_that_sends_auth_to_a_full_hub_reads_the_refusal_and_eof() {
+        let host = Host::start("tcpfull");
+        let hub = host.hub();
+        let _signed_in: Vec<Slot> = (0..wire::MAX_CONNECTIONS)
+            .map(|_| {
+                let mut slot = Slot::admit(hub).unwrap();
+                slot.seat.sign_in().unwrap();
+                slot
+            })
+            .collect();
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        client.set_read_timeout(Some(HANG_GUARD)).unwrap();
+        let (accepted, _) = listener.accept().unwrap();
+        accepted.set_read_timeout(Some(HANG_GUARD)).unwrap();
+        client.write_all(host.auth_line().as_bytes()).unwrap();
+        assert_eq!(accepted.peek(&mut [0; 1]).unwrap(), 1);
+        accept_tcp(accepted, hub, |reader| reader);
+
+        let mut reader = BufReader::new(client);
+        let mut reply = String::new();
+        reader.read_line(&mut reply).unwrap();
+        assert_eq!(reply, format!("{}\n", refusal_line(Refused::Full)));
+        assert_eq!(reader.read_line(&mut String::new()).unwrap(), 0);
     }
 
     /// Far more than a socket buffer holds, so one write has to wait for the peer to read.

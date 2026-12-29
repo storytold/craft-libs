@@ -9,12 +9,13 @@
 use std::path::{Path, PathBuf};
 
 use craft_design_lint::{
-    COMMITTED_TEXT, CONTROL_CLICK, HELD_FOLDER, NAME_COUNT, NO_ASSERTION, SAVE_KEY, SLEEP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER,
-    THREAD_JOBS, UNFLUSHED, VISIBLE_CENTER, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
+    COMMITTED_TEXT, CONTROL_CLICK, COPIED_SAMPLES, Error, FREEBSD_LINT, HELD_FOLDER, LOGGED_CREDENTIAL, NAME_COUNT, NO_ASSERTION, PRIVATE_MODE,
+    RANDOM_SEED, RANDOM_SOURCE, ROOT_UNCHECKED, SAVE_KEY, SLEEP, SYSTEM_UNWRAP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS,
+    THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER, WAITING_PLACES, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
 };
 
 /// Each rule, its fixture's name, and the lines it reports in the reject fixture.
-const RULES: [(&str, &str, &[usize]); 11] = [
+const RULES: [(&str, &str, &[usize]); 12] = [
     (TEMP_PATH_TEXT, "temp-path-text.rs", &[15, 16, 26, 35]),
     (COMMITTED_TEXT, "committed-text.rs", &[14, 19, 25, 31, 37, 38, 43]),
     (THREAD_JOBS, "thread-jobs.rs", &[4, 42, 50, 64, 72]),
@@ -30,9 +31,11 @@ const RULES: [(&str, &str, &[usize]); 11] = [
         "wheel-focus.rs",
         &[
             10, 22, 32, 40, 50, 82, 106, 119, 122, 137, 142, 153, 191, 201, 216, 227, 237, 251, 261, 270, 273, 294, 297, 301, 324, 328, 332, 346,
-            351, 356, 372, 383, 393, 396, 417, 436, 441,
+            351, 356, 372, 383, 393, 396, 417, 436, 441, 457, 461, 466, 478, 481, 484, 488, 514, 523, 527, 543, 547, 560, 563, 566, 603, 606, 624,
+            627, 630, 652, 667, 670, 683, 696,
         ],
     ),
+    (RANDOM_SEED, "random-seed.rs", &[7, 8, 9, 10, 11, 11, 18, 19, 20, 21, 27, 33, 35, 42, 43, 51, 62, 62, 63, 69, 79, 87, 96, 106, 118, 131, 140]),
 ];
 
 fn fixture(dir: &str, name: &str) -> String {
@@ -129,6 +132,25 @@ fn a_save_key_outside_tests_is_checked() {
 /// The rule and line of every finding in the file at `path`, which is not test code.
 fn hits_at(path: &str, src: &str) -> Vec<(&'static str, usize)> {
     analyze_tests(src, Path::new(path), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect()
+}
+
+/// The functions in a `proptest!` are tests, also where nothing around it says so.
+#[test]
+fn a_property_outside_test_code_is_checked() {
+    let src = "pub fn key() -> u8 {\n    rand::random()\n}\n\nproptest! {\n    #[test]\n    fn t(v in 0..9) {\n        prop_assert!(accepts(v, rand::random()));\n    }\n}\n";
+    assert_eq!(hits_at("crates/x/src/lib.rs", src), [(RANDOM_SEED, 8)]);
+    assert_eq!(hits_at("crates/x/src/lib.rs", &src.replace("proptest!", "keys!")), []);
+}
+
+/// Clippy sees a `#[cfg(test)]` and not the `test` in `#[cfg(all(test, unix))]`, which only a run on Unix shows.
+#[test]
+fn an_unwrap_that_clippy_refuses_on_one_system_is_found() {
+    let expected = [5, 6, 12, 15, 28, 34, 43, 49, 56, 63, 68, 68, 74, 79, 84, 87, 90, 98].map(|line| (SYSTEM_UNWRAP, line));
+    let rejected = fixture("reject", "system-unwrap.rs");
+    assert_eq!(hits_at("crates/x/src/lib.rs", &rejected), expected);
+    assert_eq!(hits_at("crates/x/src/lib.rs", &fixture("accept", "system-unwrap.rs")), []);
+    // A `#[cfg(test)]` in another file declares this one.
+    assert_eq!(hits(&rejected, &[]), []);
 }
 
 const OWN: &str = "crates/font-store/src/store/own.rs";
@@ -361,6 +383,17 @@ fn a_held_folder_marker_needs_a_reason() {
     assert_eq!(hits_at(OWN, &src("// test/held-folder: allow()")), [(TEST_MARKER, 2), (HELD_FOLDER, 3)]);
 }
 
+#[test]
+fn a_thread_spawn_does_not_extend_a_held_folder_marker() {
+    let src = r#"// test/held-folder: allow(the system reads fonts by path)
+fn f(held: &Dir) {
+    std::thread::spawn(read);
+    std::fs::read(held.path().join("a"));
+}
+"#;
+    assert_eq!(hits_at(OWN, src), [(TEST_MARKER, 1), (THREAD_SPAWN, 3), (HELD_FOLDER, 4)]);
+}
+
 /// The rule reads code outside tests, except that of `craft_atomic` itself.
 #[test]
 fn an_atomic_write_whose_flush_is_not_considered_is_checked() {
@@ -371,6 +404,1014 @@ fn an_atomic_write_whose_flush_is_not_considered_is_checked() {
     assert_eq!(found("accept", "crates/x/src/lib.rs"), []);
     assert_eq!(found("reject", "crates/atomic/src/lib.rs"), []);
     assert_eq!(hits(&fixture("reject", "unflushed.rs"), &[]), []);
+}
+
+/// The rule reads code outside tests, except build scripts, examples and test kits.
+#[test]
+fn a_file_that_is_private_on_unix_alone_is_checked() {
+    let found =
+        |src: &str, path: &str| -> Vec<_> { analyze_tests(src, Path::new(path), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect() };
+    let reject = fixture("reject", "private-mode.rs");
+    let lines = [
+        10, 17, 25, 26, 33, 43, 51, 67, 82, 96, 109, 116, 136, 141, 148, 153, 163, 172, 186, 193, 201, 213, 222, 231, 240, 258, 265, 278, 286, 295,
+        309, 316, 323, 329, 350, 369, 385, 400, 411, 428, 452, 459, 466, 473, 482, 506, 525, 531, 548, 555, 584, 603, 611, 640, 647, 666, 674,
+    ];
+    // Keep `cfg(unix)` mode settings out of the macOS walk.
+    let without_macos = |src: &str| src.replace("cfg(unix)", "cfg(all(unix, not(target_os = \"macos\")))");
+    let findings = analyze_tests(&without_macos(&reject), Path::new("crates/x/src/lib.rs"), false, &|_| true);
+    assert_eq!(findings.iter().map(|f| (f.rule, f.line)).collect::<Vec<_>>(), lines.map(|line| (PRIVATE_MODE, line)));
+    assert_eq!(found(&without_macos(&fixture("accept", "private-mode.rs")), "crates/x/src/lib.rs"), []);
+    assert!(findings.iter().all(|f| f.message.contains("on Windows")), "{findings:?}");
+    for path in ["crates/x/build.rs", "crates/x/examples/load.rs", "crates/x-testkit/src/lib.rs"] {
+        assert_eq!(found(&reject, path), [], "{path}");
+    }
+    assert_eq!(hits(&reject, &[]), []);
+    // A file alone does not tell that its module is declared under a `cfg(unix)`.
+    let unix = "fn f(p: &Path) {\n    OpenOptions::new().mode(0o600).open(p);\n}\n";
+    assert_eq!(found(unix, "crates/x/src/unix.rs"), []);
+    let marked = "fn f(p: &Path) {\n    #[cfg(unix)]\n    // file/private-mode: allow(the file is empty)\n    options.mode(0o600);\n}\n";
+    assert_eq!(found(marked, "crates/x/src/lib.rs"), []);
+    assert_eq!(found(&marked.replace("the file is empty", ""), "crates/x/src/lib.rs"), [(TEST_MARKER, 3), (PRIVATE_MODE, 4)]);
+    // A marker above the function covers it, whatever else the function does.
+    for write in ["", "    craft_atomic::atomic_write(p, b\"\")?;\n"] {
+        let body = format!("fn f(p: &Path) -> io::Result<()> {{\n    #[cfg(unix)]\n    options.mode(0o600);\n{write}    Ok(())\n}}\n");
+        assert_eq!(found(&body, "crates/x/src/lib.rs").iter().filter(|(rule, _)| *rule == PRIVATE_MODE).count(), 1, "{body}");
+        let marked = format!("// file/private-mode: allow(the file is empty)\n{body}");
+        let left: Vec<_> = found(&marked, "crates/x/src/lib.rs").into_iter().filter(|(rule, _)| [PRIVATE_MODE, TEST_MARKER].contains(rule)).collect();
+        assert_eq!(left, [], "{marked}");
+    }
+}
+
+/// On macOS a file can also get an access control list from its folder, which counts besides its mode.
+#[test]
+fn a_private_file_that_keeps_an_access_control_list_on_macos_is_checked() {
+    let found = |src: &str| analyze_tests(src, Path::new("crates/x/src/lib.rs"), false, &|_| true);
+    let lines = |src: &str| -> Vec<_> { found(src).into_iter().map(|f| (f.rule, f.line)).collect() };
+    let expected = [9, 16, 24, 32, 38, 44, 54, 62, 70, 88, 93, 98, 114, 122, 138, 144, 163, 179, 196, 201, 206, 217, 230, 241, 246]
+        .map(|line| (PRIVATE_MODE, line));
+    let reject = fixture("reject", "private-mode-macos.rs");
+    assert_eq!(lines(&reject), expected);
+    assert!(found(&reject).iter().all(|f| f.message.contains("macOS") && !f.message.contains("Windows")));
+    assert_eq!(lines(&fixture("accept", "private-mode-macos.rs")), []);
+    // One finding names both systems.
+    let both = found("fn f(p: &Path) {\n    #[cfg(unix)]\n    OpenOptions::new().mode(0o600).open(p);\n}\n");
+    assert_eq!(both.len(), 1, "{both:?}");
+    assert!(both[0].message.contains("on Windows") && both[0].message.contains("on macOS"), "{both:?}");
+    let marked =
+        "#[cfg(unix)]\nfn f(m: &Metadata) -> bool {\n    // file/private-mode: allow(the caller has the path)\n    m.mode() & 0o077 == 0\n}\n";
+    assert_eq!(lines(marked), []);
+}
+
+/// The `cfg` attributes of the declarations that lead to a file count as if they were around its code.
+#[test]
+fn a_private_file_in_a_module_for_one_system_is_checked() {
+    let private = "pub fn f(p: &Path) {\n    OpenOptions::new().mode(0o600).open(p);\n}\n";
+    let guarded =
+        "pub fn g(p: &Path) {\n    let file = OpenOptions::new().mode(0o600).open(p);\n    craft_owner_only::replace_if_listed(CWD, p, file);\n}\n";
+    let tree = Tree::new(
+        "module-cfg",
+        &[
+            (
+                "crates/a/src/lib.rs",
+                "#[cfg(unix)]\nmod unix;\n#[cfg(target_os = \"macos\")]\nmod storage;\n#[cfg(target_os = \"linux\")]\nmod linux;\n\
+                 #[cfg(windows)]\nmod windows;\nmod plain;\nmod inner;\n#[cfg(unix)]\nmod inline {\n    mod deep;\n    #[cfg_attr(target_os = \"macos\", path = \"on_macos.rs\")]\n    mod child;\n}\n\
+                 #[cfg(windows)]\n#[path = \"both.rs\"]\nmod one;\n#[cfg(unix)]\n#[path = \"both.rs\"]\nmod other;\n\
+                 #[cfg(unix)]\n#[path = \"bin/tool.rs\"]\nmod tool;\n\
+                 #[cfg(unix)]\n#[cfg_attr(target_os = \"macos\", path = \"on_macos.rs\")]\nmod by_path;\n\
+                 #[cfg(unix)]\n#[cfg_attr(target_os = \"macos\", path = \"first.rs\")]\n#[path = \"second.rs\"]\nmod by_order;\n\
+                 #[cfg(unix)]\n#[cfg_attr(windows, path = \"windows_default.rs\")]\nmod default_path;\n\
+                 #[cfg(unix)]\n#[cfg_attr(windows, path = \"windows_override.rs\")]\n#[path = \"plain_path.rs\"]\nmod by_plain_path;\n",
+            ),
+            ("crates/a/src/first.rs", private),
+            ("crates/a/src/second.rs", private),
+            ("crates/a/src/on_macos.rs", private),
+            ("crates/a/src/by_path.rs", private),
+            ("crates/a/src/default_path.rs", private),
+            ("crates/a/src/plain_path.rs", private),
+            ("crates/a/src/unix.rs", &format!("mod child;\n{private}")),
+            ("crates/a/src/unix/child.rs", private),
+            ("crates/a/src/storage.rs", &format!("{private}{guarded}")),
+            ("crates/a/src/linux.rs", private),
+            ("crates/a/src/windows.rs", private),
+            ("crates/a/src/plain.rs", private),
+            ("crates/a/src/inner.rs", "#![cfg(unix)]\nmod child;\n"),
+            ("crates/a/src/inner/child.rs", private),
+            ("crates/a/src/inline/deep.rs", private),
+            ("crates/a/src/inline/on_macos.rs", private),
+            // Two declarations load this file, and together they are for every system.
+            ("crates/a/src/both.rs", &format!("mod nested;\n{private}")),
+            ("crates/a/src/nested.rs", private),
+            // A program of its own besides the module.
+            ("crates/a/src/bin/tool.rs", private),
+            // This crate has the functions that the rule asks for.
+            ("crates/owner-only/src/lib.rs", "#[cfg(target_os = \"macos\")]\nmod macos;\n"),
+            ("crates/owner-only/src/macos.rs", private),
+        ],
+    );
+    let findings = check_tests(&tree.0).unwrap().findings;
+    let mut found: Vec<_> = findings.iter().map(|f| (f.path.to_string_lossy().replace('\\', "/"), f.rule, f.line)).collect();
+    found.sort();
+    let expected = [
+        ("default_path", 2),
+        ("first", 2),
+        ("inline/deep", 2),
+        ("inline/on_macos", 2),
+        ("inner/child", 2),
+        ("on_macos", 2),
+        ("plain_path", 2),
+        ("storage", 2),
+        ("unix", 3),
+        ("unix/child", 2),
+    ]
+    .map(|(name, line)| (format!("crates/a/src/{name}.rs"), PRIVATE_MODE, line));
+    assert_eq!(found, expected);
+    assert!(findings.iter().all(|f| f.message.contains("on macOS") && !f.message.contains("on Windows")), "{findings:?}");
+}
+
+/// A function that `Option`, `Result` or `Iterator` calls before it returns has the helper of its caller, in every form of
+/// the call. One that other code gets as a value can be called without it.
+#[test]
+fn a_check_that_is_called_at_once_has_the_helper_of_its_caller() {
+    let found = |declared: &str, called: &str| -> Vec<_> {
+        let src = format!(
+            "{declared}\n#[cfg(target_os = \"macos\")]\nfn check(meta: Metadata) -> bool {{\n    meta.mode() & 0o077 == 0\n}}\n\
+             #[cfg(target_os = \"macos\")]\nfn f(path: &Path) -> io::Result<bool> {{\n    craft_owner_only::remove_access_list(path)?;\n    Ok({called})\n}}\n"
+        );
+        analyze_tests(&src, Path::new("crates/x/src/lib.rs"), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect()
+    };
+    let at_once: &[(&str, &str)] = &[
+        ("", "fs::metadata(path).is_ok_and(check)"),
+        ("", "fs::metadata(path).is_ok_and(&check)"),
+        ("", "fs::metadata(path).is_ok_and((check))"),
+        ("", "opened(path).map_or_else((check), &kept)"),
+        ("", "(check)(fs::metadata(path)?)"),
+        ("", "(&check)(fs::metadata(path)?)"),
+        ("", "Result::is_ok_and(fs::metadata(path), check)"),
+        ("", "Result::<Metadata, io::Error>::is_ok_and(fs::metadata(path), &check)"),
+        ("", "(Result::is_ok_and)(fs::metadata(path), (check))"),
+        ("", "Result::map_or_else(opened(path), check, kept)"),
+        ("", "io::Result::is_ok_and(fs::metadata(path), check)"),
+        ("", "std::option::Option::is_none_or(found(path), check)"),
+        ("", "core::option::Option::map_or(found(path), false, check)"),
+        ("", "Iterator::any(&mut all_in(path), check)"),
+        ("", "<Found as Iterator>::all(&mut all_in(path), check)"),
+        ("use std::io::Result;", "Result::is_ok_and(fs::metadata(path), check)"),
+        ("type Result<T> = std::result::Result<T, Error>;", "Result::is_ok_and(fs::metadata(path), check)"),
+    ];
+    for (declared, called) in at_once {
+        assert_eq!(found(declared, called), [], "{declared} {called}");
+    }
+    let as_a_value: &[(&str, &str)] = &[
+        ("", "keeps(&check)"),
+        ("", "keeps((check))"),
+        ("", "is_ok_and(fs::metadata(path), check)"),
+        ("", "Option::insert(slot, check)"),
+        ("", "Option::is_some_and(check, kept)"),
+        ("", "Option::map_or(found(path), check, kept)"),
+        ("", "Store::is_some_and(store, check)"),
+        ("", "store::Option::is_some_and(store, check)"),
+        ("use crate::store::Option;", "Option::is_some_and(store, check)"),
+        ("use crate::store::Store as Option;", "Option::is_some_and(store, check)"),
+        ("use crate::io;", "io::Result::is_ok_and(store, check)"),
+        ("use io::Result; use crate::store as io;", "Result::is_ok_and(store, check)"),
+        ("mod io;", "io::Result::is_ok_and(store, check)"),
+        ("struct Option(Store);", "Option::is_some_and(store, check)"),
+        ("enum Option { Store }", "Option::is_some_and(store, check)"),
+        ("union Option { store: u32 }", "Option::is_some_and(store, check)"),
+        ("trait Iterator {}", "Iterator::any(store, check)"),
+        ("type Option = Store;", "Option::is_some_and(store, check)"),
+    ];
+    for (declared, called) in as_a_value {
+        assert_eq!(found(declared, called), [(PRIVATE_MODE, 4)], "{declared} {called}");
+    }
+}
+
+/// The module that gives an access list counts by its whole path, in a call and in an import.
+#[test]
+fn the_guards_of_a_private_file_are_those_of_craft_platform() {
+    let found = |import: &str, call: &str| -> Vec<_> {
+        let src = format!(
+            "{import}\nfn f(p: &Path) {{\n    #[cfg(windows)]\n    {call}(p);\n    #[cfg(target_os = \"linux\")]\n    OpenOptions::new().mode(0o600).open(p);\n}}\n"
+        );
+        analyze_tests(&src, Path::new("crates/x/src/lib.rs"), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect()
+    };
+    let ours = [
+        ("use craft_platform::owner_only;", "owner_only::open_new_private_file"),
+        ("use craft_platform::{owner_only};", "owner_only::open_new_private_file"),
+        ("use craft_platform::owner_only::{self};", "owner_only::open_new_private_file"),
+        ("use craft_owner_only as owner_only;", "owner_only::open_new_private_file"),
+        ("use craft_owner_only::{self as files};", "files::open_new_private_file"),
+        ("use crate::owner_only as files;", "files::open_new_private_file"),
+        ("use craft_platform as platform;", "platform::owner_only::open_new_private_file"),
+        ("use platform::owner_only as files; use craft_platform as platform;", "files::open_new_private_file"),
+        ("mod owner_only; mod m { use other::owner_only; }", "owner_only::open_new_private_file"),
+        ("use craft_platform::owner_only::open_new_private_file as open;", "open"),
+        ("use super::owner_only::*;", "open_new_private_file"),
+        ("", "craft_owner_only::open_new_private_file"),
+    ];
+    for (import, call) in ours {
+        assert_eq!(found(import, call), [], "{import} {call}");
+    }
+    let of_others = [
+        ("use other::owner_only;", "owner_only::open_new_private_file"),
+        ("use other::files as owner_only;", "owner_only::open_new_private_file"),
+        ("use other::owner_only::{self};", "owner_only::open_new_private_file"),
+        ("use other::owner_only::{self as files};", "files::open_new_private_file"),
+        ("use other as platform;", "platform::owner_only::open_new_private_file"),
+        ("use other::owner_only::open_new_private_file as open;", "open"),
+        ("use other::owner_only::*;", "open_new_private_file"),
+        (
+            "use crate::owner_only as files; mod m { use other::files; pub use self::files as others; } use m::others;",
+            "others::open_new_private_file",
+        ),
+        ("", "crate::other::owner_only::open_new_private_file"),
+    ];
+    for (import, call) in of_others {
+        assert_eq!(found(import, call), [(PRIVATE_MODE, 6)], "{import} {call}");
+    }
+}
+
+const UPDATER: &str = "crates/update/src/install/linux.rs";
+
+#[test]
+fn a_root_command_needs_a_marker() {
+    let expected = [5, 8, 12, 13, 14, 18, 22, 26, 27, 28, 33, 38, 39, 48, 55, 59, 67, 68, 76, 87, 88, 93].map(|line| (ROOT_UNCHECKED, line));
+    let rejected = fixture("reject", "root-command.rs");
+    assert_eq!(hits_at(UPDATER, &rejected), expected);
+    // Another crate can have a field `run` that starts something else.
+    let elsewhere: Vec<_> = expected.into_iter().filter(|(_, line)| !(26..=28).contains(line)).collect();
+    assert_eq!(hits_at("crates/x/src/lib.rs", &rejected), elsewhere);
+    assert_eq!(hits_at(UPDATER, &fixture("accept", "root-command.rs")), []);
+    assert_eq!(hits(&rejected, &[]), []);
+    let unused = "// root/unchecked: allow(it takes no file)\nfn f() {}\n";
+    assert_eq!(hits_at(UPDATER, unused), [(TEST_MARKER, 1)]);
+    let both = r#"// root/unchecked: allow(it takes no file)
+fn f(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    run_as_root(&[]);
+    craft_atomic::atomic_write(path, bytes).map_err(|e| e.to_string())
+}
+"#;
+    assert_eq!(hits_at(UPDATER, both), [(TEST_MARKER, 1), (ROOT_UNCHECKED, 3), (UNFLUSHED, 4)]);
+}
+
+/// The two functions that find and start `pkexec` are the ones the rule sends other code to.
+#[test]
+fn only_the_updaters_installer_may_start_pkexec() {
+    let src =
+        "fn pkexec() -> Option<PathBuf> {\n    find(\"pkexec\")\n}\nfn run_as_root(args: &[&OsStr]) {\n    start(pkexec().unwrap(), args);\n}\n";
+    assert_eq!(hits_at("crates/update/src/install.rs", src), []);
+    for path in [UPDATER, "crates/x/src/install.rs"] {
+        assert_eq!(hits_at(path, src), [(ROOT_UNCHECKED, 2), (ROOT_UNCHECKED, 5)], "{path}");
+    }
+    assert_eq!(hits_at("crates/update/src/install.rs", &format!("{src}fn f() {{\n    run_as_root(&[]);\n}}\n")), [(ROOT_UNCHECKED, 8)]);
+}
+
+/// The rule reads code outside tests, except build scripts and examples.
+#[test]
+fn a_thread_whose_start_can_panic_is_checked() {
+    let found = |dir: &str, path: &str| -> Vec<_> {
+        analyze_tests(&fixture(dir, "thread-spawn.rs"), Path::new(path), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect()
+    };
+    let lines = [7, 8, 9, 13, 19, 21, 22, 26, 28, 32, 38, 39, 40, 43, 49, 55, 69, 74, 82, 95, 105, 106, 117, 122, 126, 131, 137, 144];
+    assert_eq!(found("reject", "crates/x/src/lib.rs"), lines.map(|line| (THREAD_SPAWN, line)));
+    assert_eq!(found("reject", "crates/x/src/affix/build.rs"), lines.map(|line| (THREAD_SPAWN, line)));
+    assert_eq!(found("accept", "crates/x/src/lib.rs"), []);
+    for path in ["crates/x/build.rs", "crates/x/examples/load.rs", "crates/x-testkit/src/lib.rs"] {
+        assert_eq!(found("reject", path), [], "{path}");
+    }
+    assert_eq!(hits(&fixture("reject", "thread-spawn.rs"), &[]), []);
+}
+
+/// The rule reads code outside tests, except build scripts, examples and test kits.
+#[test]
+fn a_random_value_that_can_repeat_is_checked() {
+    let found = |dir: &str, path: &str| -> Vec<_> {
+        analyze_tests(&fixture(dir, "random-source.rs"), Path::new(path), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect()
+    };
+    let lines = [
+        8, 11, 15, 21, 27, 33, 35, 40, 41, 42, 43, 49, 50, 51, 56, 57, 58, 59, 60, 61, 62, 71, 73, 80, 88, 89, 105, 106, 107, 112, 118, 122, 127,
+        138, 146, 147, 151, 153, 158, 159, 160, 169, 178, 184, 189, 198, 203, 208, 214, 215,
+    ];
+    assert_eq!(found("reject", "crates/x/src/lib.rs"), lines.map(|line| (RANDOM_SOURCE, line)));
+    assert_eq!(found("accept", "crates/x/src/lib.rs"), []);
+    for path in ["crates/x/build.rs", "crates/x/examples/load.rs", "crates/x-testkit/src/lib.rs"] {
+        assert_eq!(found("reject", path), [], "{path}");
+    }
+    assert_eq!(hits(&fixture("reject", "random-source.rs"), &[]), []);
+}
+
+/// The rule reads the same code as `thread/spawn`.
+#[test]
+fn a_server_without_places_for_waiting_connections_is_found() {
+    let found = |dir: &str, path: &str| -> Vec<_> {
+        analyze_tests(&fixture(dir, "waiting-places.rs"), Path::new(path), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect()
+    };
+    let lines = [
+        6, 13, 23, 31, 40, 46, 58, 62, 66, 70, 74, 78, 82, 86, 90, 94, 98, 102, 108, 118, 122, 128, 132, 139, 147, 151, 158, 162, 169, 176, 183, 190,
+        197, 207, 214, 220, 227, 234, 245, 251, 260, 267, 277, 283, 288, 294, 301, 311, 320, 332, 344, 353, 362, 371, 387, 396, 408, 417, 426, 436,
+        445, 452, 463,
+    ];
+    assert_eq!(found("reject", "crates/x/src/lib.rs"), lines.map(|line| (WAITING_PLACES, line)));
+    assert_eq!(found("accept", "crates/x/src/lib.rs"), []);
+    assert_eq!(hits_at("crates/x/src/lib.rs", "fn f(service: &Service) { for r in service.incoming() { answer(r); } }"), []);
+    for path in ["crates/x/build.rs", "crates/x/examples/load.rs", "crates/x-testkit/src/lib.rs"] {
+        assert_eq!(found("reject", path), [], "{path}");
+    }
+    assert_eq!(hits(&fixture("reject", "waiting-places.rs"), &[]), []);
+}
+
+/// The rule reads the code of the image readers outside tests.
+#[test]
+fn an_image_made_with_a_copy_of_its_samples_is_found() {
+    let found = |dir: &str, path: &str| hits_at(path, &fixture(dir, "copied-samples.rs"));
+    let lines = [6, 10, 14, 18, 24, 29, 33, 37, 39, 42, 46, 47].map(|line| (COPIED_SAMPLES, line));
+    assert_eq!(found("reject", "crates/image-codecs/src/codecs/x.rs"), lines);
+    assert_eq!(found("reject", "crates/raster-codecs/src/x.rs"), lines);
+    assert_eq!(found("accept", "crates/image-codecs/src/codecs/x.rs"), []);
+    for path in ["crates/x/src/lib.rs", "crates/image-codecs/build.rs", "crates/image-codecs/examples/x.rs"] {
+        assert_eq!(found("reject", path), [], "{path}");
+    }
+    let test_file = Path::new("crates/image-codecs/tests/it/x.rs");
+    assert_eq!(analyze_tests(&fixture("reject", "copied-samples.rs"), test_file, true, &|_| true), []);
+    let test_src = format!("#![cfg(test)]\n{}", fixture("reject", "copied-samples.rs"));
+    assert_eq!(hits_at("crates/image-codecs/src/x.rs", &test_src), []);
+
+    let marked = |reason: &str| {
+        let src =
+            format!("fn f(line: &[u16]) -> Image {{\n    // image/copied-samples: allow({reason})\n    Image::from_u16(4, 1, GRAY, line)\n}}\n");
+        hits_at("crates/image-codecs/src/x.rs", &src)
+    };
+    assert_eq!(marked("one line"), []);
+    assert_eq!(marked(""), [(TEST_MARKER, 2), (COPIED_SAMPLES, 3)]);
+}
+
+/// The rule reads the same code as `thread/spawn`, in files that name the HTTP client.
+#[test]
+fn a_credential_sent_without_a_question_about_the_log_is_found() {
+    let found = |dir: &str, path: &str| analyze_tests(&fixture(dir, "logged-credential.rs"), Path::new(path), false, &|_| true);
+    let lines = [
+        8, 12, 13, 13, 19, 25, 30, 34, 43, 59, 70, 83, 89, 97, 103, 112, 118, 124, 138, 143, 146, 158, 164, 165, 170, 171, 172, 178, 179, 180, 190,
+        195, 213, 222, 232, 241, 248, 256, 261, 261, 265, 278, 294, 301, 308, 313, 322, 328, 335, 340, 358, 374, 383,
+    ];
+    let rejected = found("reject", "crates/x/src/lib.rs");
+    assert_eq!(rejected.iter().map(|f| (f.rule, f.line)).collect::<Vec<_>>(), lines.map(|line| (LOGGED_CREDENTIAL, line)));
+    for (line, field, checks) in [
+        (34, "access_token", "`craft_http_log::records_bytes()` and `records_addresses()`"),
+        (97, "token", "`craft_http_log::records_addresses()`"),
+        (248, "access_token", "`craft_http_log::records_bytes()`"),
+    ] {
+        let query = rejected.iter().find(|f| f.line == line).unwrap();
+        assert_eq!(
+            query.message,
+            format!(
+                "the credential in the field `{field}` is sent without asking {checks} first; \
+                 at trace level the HTTP client writes the bytes of requests to the log"
+            )
+        );
+    }
+    assert!(found("accept", "crates/x/src/lib.rs").is_empty());
+    for path in ["crates/x/build.rs", "crates/x/examples/load.rs", "crates/x-testkit/src/lib.rs"] {
+        assert!(found("reject", path).is_empty(), "{path}");
+    }
+    assert_eq!(hits(&fixture("reject", "logged-credential.rs"), &[]), []);
+    let another_client = "// Not sent by ureq.\nfn f(request: Request) -> Request { request.header(\"Authorization\", TOKEN) }\n";
+    assert_eq!(hits_at("crates/x/src/lib.rs", another_client), []);
+}
+
+#[test]
+fn a_logged_credential_marker_needs_a_reason_and_a_finding() {
+    let function = |check: &str, marker: &str| {
+        format!(
+            "fn f(agent: &ureq::Agent) {{\n{check}\n// http/logged-credential: allow({marker})\nagent.get(URL).header(\"Cookie\", ID).call();\n}}\n"
+        )
+    };
+    let found = |check: &str, marker: &str| hits_at("crates/x/src/lib.rs", &function(check, marker));
+    assert_eq!(found("", "the server is on this computer"), []);
+    assert_eq!(found("", ""), [(TEST_MARKER, 3), (LOGGED_CREDENTIAL, 4)]);
+    assert_eq!(found("if craft_http_log::records_bytes() { return; }", "the server is on this computer"), [(TEST_MARKER, 3)]);
+}
+
+#[test]
+fn a_logged_credential_marker_above_a_function_covers_no_body() {
+    let src = r#"// http/logged-credential: allow(the server is on this computer)
+fn f(agent: &ureq::Agent, path: &std::path::Path) -> std::io::Result<()> {
+    agent.get(URL).header("Cookie", ID).call();
+    craft_atomic::atomic_write(path, b"")
+}
+"#;
+    assert_eq!(hits_at("crates/x/src/lib.rs", src), [(TEST_MARKER, 1), (LOGGED_CREDENTIAL, 3), (UNFLUSHED, 4)]);
+}
+
+/// Files that test support declares are left out of the `thread/spawn` and `http/logged-credential` rules. The rules for
+/// tests still check test functions declared by test support.
+#[test]
+fn a_file_of_test_support_may_start_threads_and_send_credentials() {
+    let src = "pub fn start(agent: &ureq::Agent) {
+    std::thread::spawn(read);
+    std::thread::sleep(WAIT);
+    agent.get(URL).header(\"Authorization\", TOKEN).call();
+}
+";
+    let tree = Tree::new(
+        "test-support",
+        &[
+            (
+                "crates/a/src/lib.rs",
+                "#[cfg(any(test, feature = \"testing\"))]\npub mod kit;\n#[cfg(any(test, windows))]\nmod windows;\nmod worker;\n",
+            ),
+            ("crates/a/src/kit.rs", &format!("mod deep;\n#[cfg(test)]\nmod checks;\n{src}")),
+            ("crates/a/src/kit/deep.rs", src),
+            ("crates/a/src/kit/checks.rs", "#[test]\nfn t() {\n    std::thread::sleep(WAIT);\n    assert!(done());\n}\n"),
+            ("crates/a/src/windows.rs", src),
+            ("crates/a/src/worker.rs", src),
+        ],
+    );
+    let report = check_tests(&tree.0).unwrap();
+    let found: Vec<_> = report.findings.iter().map(|f| (f.path.to_string_lossy().replace('\\', "/"), f.rule, f.line)).collect();
+    assert_eq!(
+        found,
+        [
+            ("crates/a/src/kit/checks.rs".to_owned(), SLEEP, 3),
+            ("crates/a/src/windows.rs".to_owned(), THREAD_SPAWN, 2),
+            ("crates/a/src/windows.rs".to_owned(), LOGGED_CREDENTIAL, 4),
+            ("crates/a/src/worker.rs".to_owned(), THREAD_SPAWN, 2),
+            ("crates/a/src/worker.rs".to_owned(), LOGGED_CREDENTIAL, 4),
+        ]
+    );
+}
+
+#[test]
+fn a_file_of_test_support_may_drop_a_random_error() {
+    let src = "pub fn draw() -> u64 {\n    getrandom::u64().unwrap_or_default()\n}\n";
+    let tree = Tree::new(
+        "random-test-support",
+        &[
+            ("crates/a/src/lib.rs", "#[cfg(test)]\nmod kit;\nmod worker;\n"),
+            ("crates/a/src/kit.rs", "mod helper;\n"),
+            ("crates/a/src/kit/helper.rs", src),
+            ("crates/a/src/worker.rs", src),
+        ],
+    );
+    let report = check_tests(&tree.0).unwrap();
+    let found: Vec<_> = report.findings.iter().map(|f| (f.path.to_string_lossy().replace('\\', "/"), f.rule, f.line)).collect();
+    assert_eq!(found, [("crates/a/src/worker.rs".to_owned(), RANDOM_SOURCE, 2)]);
+}
+
+/// The paths and lines of the `thread/spawn` findings in a tree. Each file holds nothing else to find.
+fn thread_spawns(tree: &Tree) -> Vec<(String, usize)> {
+    let report = check_tests(&tree.0).unwrap();
+    let found = report.findings.iter().map(|f| {
+        assert_eq!(f.rule, THREAD_SPAWN, "{f}");
+        (f.path.to_string_lossy().replace('\\', "/"), f.line)
+    });
+    found.collect()
+}
+
+#[test]
+fn a_file_that_ships_is_checked_when_a_test_declares_it_too() {
+    let plain = "pub fn start(agent: &ureq::Agent) {
+    std::thread::spawn(read);
+    agent.get(URL).header(\"Authorization\", TOKEN).call();
+}
+";
+    let worker = [
+        plain,
+        "// thread/spawn: allow(the caller catches the panic)
+pub fn run() {
+    std::thread::spawn(read);
+    std::thread::spawn(read);
+}
+trait Runs {
+    // thread/spawn: allow(the caller catches the panic)
+    fn run(&self) {
+        std::thread::spawn(read);
+        std::thread::spawn(read);
+    }
+}
+",
+    ]
+    .concat();
+    let tree = Tree::new(
+        "shared-file",
+        &[
+            (
+                "crates/a/Cargo.toml",
+                "[package]\nname = 'a'\n[[bin]]\nname = 'run'\npath = 'tools/run.rs'\n[[test]]\nname = 'run'\npath = 'tools/run.rs'\n",
+            ),
+            ("crates/a/tools/run.rs", plain),
+            (
+                "crates/a/src/lib.rs",
+                "mod worker;\n#[cfg(test)]\n#[path = \"worker.rs\"]\nmod test_worker;\nmod shared;\n#[cfg(test)]\nmod helper;\n#[path = \"../tests/server.rs\"]\nmod server;\n",
+            ),
+            ("crates/a/tests/server.rs", plain),
+            ("crates/a/src/worker.rs", &worker),
+            ("crates/a/src/shared.rs", "mod inner;\n"),
+            ("crates/a/src/shared/inner.rs", &worker),
+            ("crates/a/src/inner.rs", plain),
+            ("crates/a/src/helper.rs", plain),
+            ("crates/a/tests/it.rs", "#[path = \"../src/shared.rs\"]\nmod shared;\n#[path = \"../src/helper.rs\"]\nmod helper;\n"),
+        ],
+    );
+    let found = ["crates/a/src/shared/inner.rs", "crates/a/src/worker.rs", "crates/a/tests/server.rs", "crates/a/tools/run.rs"];
+    let report = check_tests(&tree.0).unwrap();
+    let actual: Vec<_> = report.findings.iter().map(|f| (f.path.to_string_lossy().replace('\\', "/"), f.rule, f.line)).collect();
+    let expected: Vec<_> = found.into_iter().flat_map(|path| [(path.to_owned(), THREAD_SPAWN, 2), (path.to_owned(), LOGGED_CREDENTIAL, 3)]).collect();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn a_target_that_cargo_finds_itself_ships_when_a_test_names_its_file() {
+    let src = "pub fn start() {\n    std::thread::spawn(read);\n}\n";
+    let helper = "#[path = \"../src/lib.rs\"]\nmod helper;\n#[path = \"../src/main.rs\"]\nmod program;\n#[path = \"../src/bin/run.rs\"]\nmod run;\n";
+    let tests = "[[test]]\nname = 'lib'\npath = 'src/lib.rs'\n[[test]]\nname = 'main'\npath = 'src/main.rs'\n[[test]]\nname = 'run'\npath = 'src/bin/run.rs'\n";
+    let tree = Tree::new(
+        "found-targets",
+        &[
+            ("crates/a/Cargo.toml", &format!("[package]\nname = 'a'\n{tests}")),
+            ("crates/a/src/lib.rs", src),
+            ("crates/a/src/main.rs", src),
+            ("crates/a/src/bin/run.rs", src),
+            // Only a test uses the files at the usual places.
+            ("crates/b/Cargo.toml", "[package]\nname = 'b'\nautobins = false\n[lib]\npath = 'code/lib.rs'\n"),
+            ("crates/b/code/lib.rs", src),
+            ("crates/b/src/lib.rs", src),
+            ("crates/b/src/main.rs", src),
+            ("crates/b/src/bin/run.rs", src),
+            ("crates/b/tests/it.rs", helper),
+            // The manifest names them without a path.
+            (
+                "crates/c/Cargo.toml",
+                "[package]\nname = 'c'\nautolib = false\nautobins = false\n[lib]\nname = 'c'\n[[bin]]\nname = 'c'\n[[bin]]\nname = 'run'\n",
+            ),
+            ("crates/c/src/lib.rs", src),
+            ("crates/c/src/main.rs", src),
+            ("crates/c/src/bin/run.rs", src),
+            ("crates/c/tests/it.rs", helper),
+            ("crates/d/Cargo.toml", "[package]\nname = 'd'\nautolib = false\n"),
+            ("crates/d/src/lib.rs", src),
+            ("crates/d/src/main.rs", src),
+            ("crates/d/tests/it.rs", helper),
+        ],
+    );
+    let found = [
+        "crates/a/src/bin/run.rs",
+        "crates/a/src/lib.rs",
+        "crates/a/src/main.rs",
+        "crates/b/code/lib.rs",
+        "crates/c/src/bin/run.rs",
+        "crates/c/src/lib.rs",
+        "crates/c/src/main.rs",
+        "crates/d/src/main.rs",
+    ];
+    assert_eq!(thread_spawns(&tree), found.map(|path| (path.to_owned(), 2)));
+}
+
+#[test]
+fn build_scripts_and_examples_may_start_threads_with_the_files_they_declare() {
+    let src = "pub fn start() {\n    std::thread::spawn(read);\n}\n";
+    let with = |modules: &str| format!("{src}{modules}");
+    let tree = Tree::new(
+        "developer-files",
+        &[
+            (
+                "crates/a/Cargo.toml",
+                "[package]\nname = 'a'\nbuild = 'tools/codegen.rs'\n[[bin]]\nname = 'tool'\npath = 'examples/tool.rs'\n[[example]]\nname = 'demo'\npath = 'src/demo.rs'\n",
+            ),
+            ("crates/a/tools/codegen.rs", &with("mod tables;\n#[path = \"../src/both.rs\"]\nmod both;\n")),
+            ("crates/a/tools/tables.rs", src),
+            ("crates/a/examples/tool.rs", src),
+            ("crates/a/examples/load/src/main.rs", src),
+            ("crates/a/src/lib.rs", "mod both;\nmod examples;\n"),
+            ("crates/a/src/both.rs", src),
+            ("crates/a/src/demo.rs", src),
+            ("crates/a/src/examples/mod.rs", src),
+            ("crates/a/examples/package/Cargo.toml", "[package]\nname = 'b'\n[[bin]]\nname = 'run'\npath = 'run.rs'\n"),
+            ("crates/a/examples/package/run.rs", src),
+            // The example is the library's file.
+            ("crates/c/Cargo.toml", "[package]\nname = 'c'\n[[example]]\nname = 'whole'\npath = 'src/lib.rs'\n"),
+            ("crates/c/src/lib.rs", src),
+            ("crates/c/build.rs", &with("mod tables;\n")),
+            ("crates/c/tables.rs", src),
+        ],
+    );
+    let found = ["crates/a/examples/tool.rs", "crates/a/src/both.rs", "crates/a/src/examples/mod.rs", "crates/c/src/lib.rs"];
+    assert_eq!(thread_spawns(&tree), found.map(|path| (path.to_owned(), 2)));
+}
+
+const NO_LINES: [usize; 0] = [];
+
+/// Which lines of a crate's `lib.rs` hold a `thread/spawn` finding.
+fn spawn_lines(src: &str) -> Vec<usize> {
+    let found = hits_at("crates/x/src/lib.rs", src);
+    assert!(found.iter().all(|(rule, _)| *rule == THREAD_SPAWN), "{found:?}\n{src}");
+    found.into_iter().map(|(_, line)| line).collect()
+}
+
+#[test]
+fn a_negated_condition_of_a_thread_spawn_is_read() {
+    let lines = |condition: &str| spawn_lines(&format!("#[cfg({condition})]\nfn f() {{\n    std::thread::spawn(read);\n}}\n"));
+    for tests_only in ["not(not(test))", "not(any(not(test), windows))", "all(unix, not(not(feature = \"testing\")))"] {
+        assert_eq!(lines(tests_only), NO_LINES, "{tests_only}");
+    }
+    for ships in ["not(test)", "any(test, windows)", "not(all(not(test), windows))", "not(any(test, windows))", "not(not(windows))"] {
+        assert_eq!(lines(ships), [3], "{ships}");
+    }
+}
+
+#[test]
+fn a_thread_spawn_is_followed_through_the_modules_of_the_file() {
+    let cases: &[(&str, &[usize])] = &[
+        // More renames than a person would write.
+        ("use std::thread as a;\nuse a as b;\nuse b as c;\nuse c as d;\nuse d as e;\nuse e as g;\nfn f() {\n    g::spawn(read);\n}\n", &[8]),
+        // Imports that name each other lead nowhere.
+        ("use self::b as a;\nuse self::a as b;\nfn f() {\n    a::spawn(read);\n}\n", &[]),
+        ("use std::thread;\nmod child {\n    use super::thread;\n    fn f() {\n        thread::spawn(read);\n    }\n}\n", &[5]),
+        (
+            "use std::thread;\nmod child {\n    fn f() {\n        super::thread::spawn(read);\n        crate::thread::spawn(read);\n        thread::spawn(read);\n    }\n}\n",
+            &[4, 5],
+        ),
+        (
+            "use std::thread;\nmod child {\n    use super::*;\n    mod inner {\n        use super::super::*;\n        fn f() {\n            thread::spawn(read);\n        }\n    }\n    fn f() {\n        thread::spawn(read);\n    }\n}\n",
+            &[7, 11],
+        ),
+        (
+            "mod pool {\n    pub use std::thread::spawn;\n}\nuse pool::*;\nfn f() {\n    pool::spawn(read);\n    spawn(read);\n    self::spawn(read);\n}\n",
+            &[6, 7, 8],
+        ),
+        ("use std::*;\nfn f() {\n    thread::spawn(read);\n}\n", &[3]),
+        ("extern crate std as base;\nuse base::thread;\nfn f() {\n    thread::spawn(read);\n}\n", &[4]),
+        ("#[cfg(windows)]\nuse pool::start;\n#[cfg(unix)]\nuse thread::spawn as start;\nuse std::thread;\nfn f() {\n    start(read);\n}\n", &[7]),
+        // The second glob starts from a name that the first one brings.
+        ("mod exports {\n    pub use std::thread;\n}\nuse exports::*;\nuse thread::*;\nfn f() {\n    spawn(read);\n}\n", &[7]),
+        // On other systems the name is the one of the glob.
+        ("use std::thread::*;\n#[cfg(windows)]\nconst spawn: fn(fn()) = |work| work();\nfn f() {\n    spawn(read);\n}\n", &[5]),
+        (
+            "struct std;\nuse ::std::thread;\nfn f() {\n    ::std::thread::spawn(read);\n    thread::spawn(read);\n    std::thread::spawn(read);\n}\n",
+            &[4, 5],
+        ),
+        (
+            "use std::thread::spawn;\nmod pool {\n    pub fn spawn(work: fn()) {}\n}\nfn f() {\n    #[cfg(windows)]\n    use pool::*;\n    spawn(read);\n}\n",
+            &[8],
+        ),
+        // The glob leaves the private function out.
+        ("use std::thread::spawn;\nmod pool {\n    fn spawn(work: fn()) {}\n}\nfn f() {\n    use pool::*;\n    spawn(read);\n}\n", &[7]),
+        ("mod pool {\n    pub use crate::pool as alias;\n    pub use std::thread::spawn;\n}\nfn f() {\n    pool::alias::spawn(read);\n}\n", &[6]),
+        // A module does not see the imports of the one around it.
+        (
+            "use std::thread::spawn;\nmod pool {\n    pub fn spawn(work: fn()) {}\n}\nmod child {\n    use crate::pool::*;\n    fn f() {\n        spawn(read);\n    }\n}\n",
+            &[],
+        ),
+    ];
+    for (src, lines) in cases {
+        assert_eq!(spawn_lines(src), *lines, "{src}");
+    }
+    // Each name has two meanings, so the ways to the last one double with each.
+    let steps = (0..40).map(|i| format!("#[cfg(windows)]\nuse t{i} as t{};\n#[cfg(not(windows))]\nuse t{i} as t{0};\n", i + 1));
+    let chain: String = steps.collect();
+    assert_eq!(spawn_lines(&format!("fn f() {{ t40::spawn(read); }}\nuse std::thread as t0;\n{chain}")), [1]);
+    // A chain too long to follow is reported.
+    let chain: String = (0..5000).map(|i| format!("use t{i} as t{};\n", i + 1)).collect();
+    assert_eq!(spawn_lines(&format!("fn f() {{ t5000::spawn(read); }}\nuse std::thread as t0;\n{chain}")), [1]);
+    // `crate` names another file there.
+    let module = "use std::thread;\nfn f() {\n    crate::thread::spawn(read);\n    self::thread::spawn(read);\n    super::thread::spawn(read);\n}\n";
+    assert_eq!(hits_at("crates/x/src/worker.rs", module), [(THREAD_SPAWN, 4)]);
+}
+
+#[test]
+fn a_name_of_the_file_hides_one_of_std_thread() {
+    for item in [
+        "const spawn: fn(fn()) = |work| work();",
+        "static spawn: fn(fn()) = |work| work();",
+        "struct spawn(fn());",
+        "extern \"C\" { fn spawn(work: fn()); }",
+    ] {
+        assert_eq!(spawn_lines(&format!("use std::thread::spawn;\nfn f() {{\n    {item}\n    spawn(read);\n}}\n")), NO_LINES, "{item}");
+    }
+    // A type and a function can share a name, and a test's constant is not there in a program.
+    for item in [
+        "struct spawn {}",
+        "#[cfg(test)] const spawn: fn(fn()) = |work| work();",
+        "#[cfg(test)] use pool::spawn;",
+        "extern \"C\" { #[cfg(test)] fn spawn(work: fn()); }",
+    ] {
+        assert_eq!(spawn_lines(&format!("use std::thread::spawn;\nfn f() {{\n    {item}\n    spawn(read);\n}}\n")), [4], "{item}");
+    }
+    let hidden = [
+        "fn f<Scope: Pool>(s: &Scope) { s.spawn(read); }",
+        "impl<Scope: Pool> Jobs<Scope> { fn f(s: &Scope) { s.spawn(read); } }",
+        "trait Jobs<Scope: Pool> { fn f(s: &Scope) { Scope::spawn(s, read); } }",
+        "mod own { struct Scope; fn f(s: &Scope) { s.spawn(read); } }",
+        "fn f() { enum Scope {} let g = |s: &Scope| s.spawn(read); }",
+    ];
+    for code in hidden {
+        assert_eq!(spawn_lines(&format!("use std::thread::Scope;\n{code}\n")), NO_LINES, "{code}");
+    }
+    assert_eq!(spawn_lines("use std::thread::Scope;\nfn f<T: Pool>(s: &Scope, t: &T) { t.spawn(read); s.spawn(read); }\n"), [2]);
+}
+
+#[test]
+fn a_local_under_a_cfg_does_not_hide_a_thread_spawn() {
+    let lines = |params: &str, body: &str| spawn_lines(&format!("use std::thread::spawn;\nfn f({params}) {{\n    {body}\n}}\n"));
+    for (params, body) in [
+        ("", "#[cfg(windows)] let spawn = |work: fn()| work(); spawn(read);"),
+        ("#[cfg(windows)] spawn: fn(fn())", "spawn(read);"),
+        ("#[cfg(test)] spawn: fn(fn())", "spawn(read);"),
+        ("jobs: Jobs", "let Jobs { #[cfg(windows)] spawn, .. } = jobs; spawn(read);"),
+        ("jobs: Jobs", "let Jobs { #[cfg(test)] spawn, .. } = jobs; spawn(read);"),
+        ("", "let run = |#[cfg(windows)] spawn: fn(fn())| spawn(read);"),
+        ("s: &std::thread::Scope", "#[cfg(windows)] let s = pool(); s.spawn(read);"),
+    ] {
+        assert_eq!(lines(params, body), [3], "{params} {body}");
+    }
+    for (params, body) in [
+        ("", "let spawn = |work: fn()| work(); spawn(read);"),
+        ("spawn: fn(fn())", "#[cfg(windows)] let spawn = |work: fn()| work(); spawn(read);"),
+        ("", "#[cfg(windows)] let spawn = |work: fn()| work(); let spawn = |work: fn()| work(); spawn(read);"),
+        ("jobs: Jobs", "let Jobs { spawn, #[cfg(windows)] other, .. } = jobs; spawn(read);"),
+        ("s: &std::thread::Scope", "let s = pool(); #[cfg(windows)] let s = pool(); s.spawn(read);"),
+    ] {
+        assert_eq!(lines(params, body), NO_LINES, "{params} {body}");
+    }
+    assert_eq!(spawn_lines("use std::thread::Scope;\nfn f<#[cfg(windows)] Scope: Pool>(s: &Scope) { s.spawn(read); }\n"), [2]);
+}
+
+#[test]
+fn an_import_hides_only_a_name_of_the_kind_it_brings() {
+    let lines = |pool: &str, import: &str| {
+        spawn_lines(&format!("use std::thread::spawn;\nmod pool {{\n    {pool}\n}}\nfn f() {{\n    {import}\n    spawn(read);\n}}\n"))
+    };
+    for pool in ["pub struct spawn {}", "pub mod spawn {}", "pub mod inner { pub enum spawn {} } pub use inner::spawn;"] {
+        assert_eq!(lines(pool, "use pool::spawn;"), [7], "{pool}");
+        assert_eq!(lines(pool, "use pool::*;"), [7], "{pool}");
+    }
+    for pool in [
+        "pub fn spawn(work: fn()) {}",
+        "pub struct spawn(pub fn());",
+        "pub struct spawn {} pub fn spawn(work: fn()) {}",
+        "#[cfg(windows)] pub fn spawn(work: fn()) {} #[cfg(unix)] pub fn spawn(work: fn()) {}",
+        "pub use other::spawn;",
+        // What the macro declares is unknown.
+        "declare!(spawn);",
+    ] {
+        assert_eq!(lines(pool, "use pool::spawn;"), NO_LINES, "{pool}");
+    }
+}
+
+#[test]
+fn a_module_imported_under_the_name_of_a_function_does_not_hide_it() {
+    let lines = |outer: &str| spawn_lines(&format!("use std::thread::spawn;\n{outer}\nfn f() {{\n    use pool as spawn;\n    spawn(read);\n}}\n"));
+    for outer in [
+        "mod pool {}",
+        "mod pool;",
+        "enum pool {}",
+        "mod other { pub mod pool {} } use other::pool;",
+        "use std::thread as pool;",
+        "#[cfg(windows)] mod pool {}",
+    ] {
+        assert_eq!(lines(outer), [5], "{outer}");
+    }
+    // The last two names can be functions.
+    for outer in ["fn pool(work: fn()) {}", "mod pool {} fn pool(work: fn()) {}", "use other::pool;", ""] {
+        assert_eq!(lines(outer), NO_LINES, "{outer}");
+    }
+}
+
+#[test]
+fn the_innermost_of_a_local_and_an_item_is_the_one_a_thread_spawn_names() {
+    let lines = |params: &str, body: &str| spawn_lines(&format!("use std::thread::Scope;\nfn f({params}) {{\n    {body}\n}}\n"));
+    let own = "spawn: fn(fn())";
+    for (params, body) in [
+        (own, "{ use std::thread::spawn; spawn(read); }"),
+        (own, "{ use std::thread::*; spawn(read); }"),
+        (own, "{ #[cfg(windows)] use std::thread::spawn; spawn(read); }"),
+        ("", "let spawn = pool(); { use std::thread::spawn; spawn(read); }"),
+        ("", "let run = |spawn: fn(fn())| { use std::thread::spawn; spawn(read); };"),
+        // Items do not see the locals of the function around them.
+        (own, "use std::thread::spawn; const START: fn() = || { spawn(read); };"),
+        ("s: &Scope", "{ struct s {} s.spawn(read); }"),
+        ("s: &Scope", "{ #[cfg(windows)] static s: Pool = Pool; s.spawn(read); }"),
+    ] {
+        assert_eq!(lines(params, body), [3], "{params} {body}");
+    }
+    for (params, body) in [
+        (own, "{ use std::thread::spawn; } spawn(read);"),
+        (own, "{ use std::thread::spawn; let spawn = pool(); spawn(read); }"),
+        (own, "use std::thread::spawn; { let spawn = pool(); { spawn(read); } }"),
+        (own, "use std::thread::spawn; { let spawn = pool(); { #[cfg(windows)] fn spawn(work: fn()) {} spawn(read); } }"),
+        ("s: &Scope", "{ static s: Pool = Pool; s.spawn(read); }"),
+        ("s: &Scope", "{ use pool::s; s.spawn(read); }"),
+        ("s: &Scope", "static START: fn() = || { s.spawn(read); };"),
+    ] {
+        assert_eq!(lines(params, body), NO_LINES, "{params} {body}");
+    }
+}
+
+#[test]
+fn a_raw_identifier_names_the_same_thread_spawn() {
+    for code in [
+        "fn f() { std::thread::r#spawn(read); }",
+        "fn f() { r#std::r#thread::spawn(read); }",
+        "use std::r#thread; fn f() { thread::spawn(read); }",
+        "use std::thread::spawn as r#start; fn f() { start(read); }",
+        "extern crate r#std as base; fn f() { base::thread::spawn(read); }",
+        "mod r#pool { pub use std::thread::spawn; } fn f() { pool::spawn(read); }",
+        "fn f(r#s: &std::thread::Scope) { s.spawn(read); }",
+        "fn f(s: &std::thread::Scope) { r#s.r#spawn(read); }",
+        "fn f(s: &std::thread::Scope) { std::thread::r#Scope::r#spawn(s, read); }",
+        "fn f(s: &std::thread::Scope) { <std::thread::Scope<'_, '_>>::r#spawn(s, read); }",
+    ] {
+        assert_eq!(spawn_lines(code), [1], "{code}");
+    }
+    for code in [
+        "fn f() { fn r#spawn(work: fn()) {} spawn(read); }",
+        "fn f() { let r#spawn = pool(); spawn(read); }",
+        "fn f(jobs: Jobs) { let Jobs { r#spawn, .. } = jobs; spawn(read); }",
+        "fn f() { use pool::r#spawn; spawn(read); }",
+        "fn f() { r#stringify!(std::thread::spawn(read)); }",
+    ] {
+        assert_eq!(spawn_lines(&format!("use std::thread::spawn; {code}")), NO_LINES, "{code}");
+    }
+}
+
+#[test]
+fn a_macro_named_like_one_that_quotes_can_start_a_thread() {
+    let lines = |outer: &str, call: &str| spawn_lines(&format!("{outer}\nfn f() {{\n    {call}(std::thread::spawn(read));\n}}\n"));
+    let own = "macro_rules! stringify { ($($t:tt)*) => { $($t)* } }";
+    for (outer, call) in [
+        (own, "stringify!"),
+        ("macro_rules! r#quote { ($($t:tt)*) => { $($t)* } }", "quote!"),
+        ("use pool::run as quote_spanned;", "quote_spanned!"),
+        ("use pool::quote;", "quote!"),
+        ("", "pool::stringify!"),
+        ("", "crate::quote!"),
+        ("use pool as quote;", "quote::quote!"),
+        ("mod quote { pub use pool::quote; }", "quote::quote!"),
+    ] {
+        assert_eq!(lines(outer, call), [3], "{outer} {call}");
+    }
+    for (outer, call) in [
+        ("", "stringify!"),
+        (own, "std::stringify!"),
+        ("", "::core::stringify!"),
+        ("use quote::{quote, quote_spanned as stringify};", "quote!"),
+        ("use quote::{quote, quote_spanned as stringify};", "stringify!"),
+        ("use quote;", "quote::quote_spanned!"),
+        ("use quote::quote;", "quote::quote!"),
+        ("use std as base;", "base::stringify!"),
+        ("use quote::{self};", "quote!"),
+        ("use proc_macro::quote;", "quote!"),
+        ("#[cfg(test)] use pool::quote;", "quote!"),
+        ("#[cfg(test)] macro_rules! stringify { ($($t:tt)*) => { $($t)* } }", "stringify!"),
+    ] {
+        assert_eq!(lines(outer, call), NO_LINES, "{outer} {call}");
+    }
+}
+
+#[test]
+fn a_macro_in_test_code_leaves_the_quoting_ones_as_they_are() {
+    let own = "macro_rules! stringify { ($($t:tt)*) => { $($t)* } }";
+    let lines = |outer: &str| spawn_lines(&format!("{outer}\nfn f() {{\n    stringify!(std::thread::spawn(read));\n}}\n"));
+    for (before, after) in [
+        ("fn g() {", "{ OWN } }"),
+        ("fn g() {", "let v = { OWN 1 }; }"),
+        ("struct S; impl S {", "fn g() { OWN } }"),
+        ("struct S; impl S {", "const C: u8 = { OWN 1 }; }"),
+        ("trait T {", "fn g() { OWN } }"),
+        ("trait T {", "const C: u8 = { OWN 1 }; }"),
+        ("fn g(v: u8) { match v {", "1 => { OWN } _ => {} } }"),
+        ("fn g() -> S { S {", "v: { OWN 1 } } }"),
+    ] {
+        let after = after.replace("OWN", own);
+        let (test, product) = (format!("{before} #[cfg(test)] {after}"), format!("{before} {after}"));
+        assert_eq!(lines(&test), NO_LINES, "{test}");
+        assert_eq!(lines(&product), [3], "{product}");
+    }
+}
+
+#[test]
+fn a_renamed_macro_of_the_file_can_start_a_thread() {
+    let run = "#[macro_export] macro_rules! run { ($($t:tt)*) => { $($t)* } }";
+    let lines = |outer: &str, call: &str| spawn_lines(&format!("{outer}\nfn f() {{\n    {call}(std::thread::spawn(read));\n}}\n"));
+    for (outer, call) in [
+        (format!("{run} use run as stringify;"), "stringify!"),
+        (format!("use run as stringify; {run}"), "stringify!"),
+        (format!("{run} use walk as quote; use r#run as walk;"), "quote!"),
+        ("use pool::run; use run as stringify;".to_owned(), "stringify!"),
+    ] {
+        assert_eq!(lines(&outer, call), [3], "{outer} {call}");
+    }
+    for (outer, call) in [
+        (format!("{run} use run as walk;"), "stringify!"),
+        (format!("#[cfg(test)] {run} use run as stringify;"), "stringify!"),
+        (format!("{run} #[cfg(test)] use run as stringify;"), "stringify!"),
+        ("use quote::quote as run; use run as stringify;".to_owned(), "stringify!"),
+        ("use quote as stringify;".to_owned(), "stringify!"),
+        ("use ::quote; use proc_macro::quote;".to_owned(), "quote!"),
+    ] {
+        assert_eq!(lines(&outer, call), NO_LINES, "{outer} {call}");
+    }
+}
+
+#[test]
+fn a_glob_import_brings_and_hides_only_the_names_it_reaches() {
+    let own = "fn spawn(work: fn()) {}";
+    let std = "use std::thread::spawn;";
+    let lines =
+        |outer: &str, pool: &str| spawn_lines(&format!("{outer}\nmod pool {{ {pool} }}\nfn f() {{\n    use pool::*;\n    spawn(read);\n}}\n"));
+    // The function outside is called.
+    for pool in [
+        "use std::thread::spawn;",
+        "pub(self) use std::thread::spawn;",
+        "use std::thread::*;",
+        "pub use std::thread::*; fn spawn(work: fn()) {}",
+        "pub mod inner { pub(super) use std::thread::spawn; } pub use inner::*;",
+        "pub mod inner { pub(in crate::pool) use std::thread::spawn; } pub use inner::*;",
+    ] {
+        assert_eq!(lines(own, pool), NO_LINES, "{pool}");
+    }
+    for pool in [
+        "pub(crate) use std::thread::spawn;",
+        "pub(super) use std::thread::spawn;",
+        "pub(in crate) use std::thread::spawn;",
+        "pub use std::thread::*;",
+        "mod inner { pub use std::thread::spawn; } pub use inner::*;",
+    ] {
+        assert_eq!(lines(own, pool), [5], "{pool}");
+    }
+    // The function of the module is called.
+    for pool in ["pub fn spawn(work: fn()) {}", "pub struct spawn(pub fn());", "mod inner { pub fn spawn(work: fn()) {} } pub use inner::*;"] {
+        assert_eq!(lines(std, pool), NO_LINES, "{pool}");
+    }
+    for pool in [
+        "pub struct spawn(fn());",
+        "#[cfg(windows)] pub fn spawn(work: fn()) {}",
+        "mod inner { pub fn spawn(work: fn()) {} } use inner::*;",
+        "mod inner { pub fn spawn(work: fn()) {} } #[cfg(windows)] pub use inner::*;",
+    ] {
+        assert_eq!(lines(std, pool), [5], "{pool}");
+    }
+    // On other systems the glob starts from an enum, whose names are not read.
+    let either = "use std::thread::spawn;\nmod pool { pub fn spawn(work: fn()) {} }\nenum Pool {}\nfn f() {\n    #[cfg(windows)]\n    use pool as Pool;\n    use Pool::*;\n    spawn(read);\n}\n";
+    assert_eq!(spawn_lines(either), [8]);
+    // A module sees the private names of those around it, also by a path from the start of the file.
+    let child = "mod pool {\n    use std::thread::spawn;\n    mod child {\n        use crate::pool::*;\n        fn f() {\n            spawn(read);\n        }\n    }\n}\n";
+    assert_eq!(spawn_lines(child), [6]);
+}
+
+#[test]
+fn the_guard_of_a_matches_macro_can_start_a_thread() {
+    let lines = |code: &str| spawn_lines(&format!("use std::thread::spawn;\nfn f(v: Option<fn(fn())>) {{\n    {code};\n}}\n"));
+    for code in [
+        "matches!(v, Some(_) if { spawn(read); true })",
+        "matches!(spawn(read).join(), Ok(_) | Err(_))",
+        "assert_matches!(v, Some(_) if ready(), \"{:?}\", spawn(read))",
+    ] {
+        assert_eq!(lines(code), [3], "{code}");
+    }
+    for code in ["matches!(v, Some(spawn) if { spawn(read); true })", "matches!(v, Some(_) if quoted(stringify!(spawn(read))))"] {
+        assert_eq!(lines(code), NO_LINES, "{code}");
+    }
+}
+
+#[test]
+fn a_thread_spawn_marker_needs_a_reason_and_a_finding() {
+    let found = |src: &str| -> Vec<_> {
+        analyze_tests(src, Path::new("crates/x/src/lib.rs"), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect()
+    };
+    assert_eq!(found("fn f() {\n    // thread/spawn: allow()\n    std::thread::spawn(read);\n}\n"), [(TEST_MARKER, 2), (THREAD_SPAWN, 3)]);
+    assert_eq!(found("fn f() {\n    // thread/spawn: allow(nothing starts here)\n    read();\n}\n"), [(TEST_MARKER, 2)]);
+}
+
+#[test]
+fn a_waiting_places_marker_needs_a_reason_and_a_finding() {
+    let found = |src: &str| hits_at("crates/x/src/lib.rs", src);
+    let empty = concat!(
+        "fn f(listener: &TcpListener) {\n",
+        "    // server/waiting-places: allow()\n",
+        "    for stream in listener.incoming() { serve(stream); }\n",
+        "}\n",
+    );
+    assert_eq!(found(empty), [(TEST_MARKER, 2), (WAITING_PLACES, 3)]);
+    let unused = concat!(
+        "fn f(listener: &TcpListener, connections: &Connections) {\n",
+        "    // server/waiting-places: allow(one connection is served at a time)\n",
+        "    for stream in listener.incoming().flatten() {\n",
+        "        let Ok(seat) = connections.admit_tcp(&stream) else { continue };\n",
+        "        serve((stream, seat));\n",
+        "    }\n",
+        "}\n",
+    );
+    assert_eq!(found(unused), [(TEST_MARKER, 2)]);
+}
+
+#[test]
+fn a_glob_import_names_the_items_of_std_thread() {
+    let src = "use std::thread::*;\nfn f() {\n    spawn(read);\n    scope(|s| {\n        s.spawn(read);\n    });\n}\nfn g(s: &Scope) {\n    s.spawn(read);\n}\n";
+    let found = |src: &str| -> Vec<_> {
+        analyze_tests(src, Path::new("crates/x/src/lib.rs"), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect()
+    };
+    assert_eq!(found(src), [3, 5, 9].map(|line| (THREAD_SPAWN, line)));
+    assert_eq!(found(&src.replace("std::thread", "pool")), []);
 }
 
 #[test]
@@ -488,6 +1529,203 @@ fn helpers_of_the_crates_tests_and_of_test_kits_count_as_assertions() {
     let silent = ["a/tests/it/own", "b/tests/it/far", "b/tests/it/free", "b/tests/it/other_type", "b/tests/it/product"]
         .map(|name| (format!("crates/{name}.rs"), NO_ASSERTION));
     assert_eq!(found, silent);
+}
+
+/// A workflow that lints `crates/{folder}` in `paths` and `{package}` in the clippy command, beside a command for one
+/// package.
+fn freebsd_workflow(folder: &str, package: &str) -> String {
+    format!(
+        "on:
+  push:
+    paths: &paths
+      # - 'crates/commented/**'
+      - 'crates/{folder}/**'
+      - 'Cargo.toml'
+jobs:
+  lint:
+    with:
+      command: |
+        cargo clippy -p craft-single --locked --target x86_64-unknown-freebsd -- -D warnings
+        cargo clippy --all-targets --all-features --locked --target x86_64-unknown-freebsd \\
+          -p {package} -- -D warnings
+"
+    )
+}
+
+/// The path, line and message of each `ci/freebsd-lint` finding in a tree with `workflow` and `files`. The files hold
+/// nothing else to find. `crates/b` is the package `other-b`, and each other crate has the usual name.
+fn freebsd_findings(name: &str, workflow: &str, files: &[(&str, &str)]) -> Vec<(String, usize, String)> {
+    let manifests = [("a", "craft-a"), ("b", "other-b"), ("craft", "craft"), ("pkcs7", "craft-pkcs7"), ("testkit", "craft-testkit")]
+        .map(|(folder, package)| (format!("crates/{folder}/Cargo.toml"), format!("[package]\nname = \"{package}\"\n")));
+    let mut files = files.to_vec();
+    files.extend(manifests.iter().map(|(path, text)| (path.as_str(), text.as_str())));
+    files.push((".github/workflows/freebsd.yml", workflow));
+    let tree = Tree::new(name, &files);
+    let report = check_tests(&tree.0).unwrap();
+    let found = report.findings.into_iter().map(|f| {
+        assert_eq!(f.rule, FREEBSD_LINT, "{f}");
+        (f.path.to_string_lossy().replace('\\', "/"), f.line, f.message)
+    });
+    found.collect()
+}
+
+#[test]
+fn code_that_differs_on_freebsd_needs_the_freebsd_lint() {
+    let differ = [
+        "#[cfg(target_os = \"linux\")]\nfn f() {}\n",
+        "#[cfg(not(any(windows, target_os = \"macos\", target_os = \"linux\")))]\nmod other;\n",
+        "#[cfg(any(test, all(target_os = \"freebsd\", feature = \"a\")))]\nfn f() {}\n",
+        "#![cfg_attr(target_os = \"linux\", allow(dead_code))]\n",
+        "fn f() -> bool { cfg!(target_env = \"gnu\") }\n",
+        "cfg_if! { if #[cfg(target_os = \"linux\")] { fn f() {} } }\n",
+        "struct S { #[cfg(target_os = \"linux\")] fd: i32 }\n",
+    ];
+    let agree = [
+        "#[cfg(any(target_os = \"linux\", target_os = \"freebsd\"))]\nfn f() {}\n",
+        "#[cfg(any(all(target_os = \"linux\", feature = \"a\"), all(target_os = \"freebsd\", feature = \"a\")))]\nfn f() {}\n",
+        "#[cfg(any(all(target_os = \"linux\", feature = \"a\"), all(target_os = \"freebsd\", feature = r\"a\")))]\nfn f() {}\n",
+        "#[cfg(all(unix, not(target_os = \"macos\"), target_arch = \"x86_64\"))]\nfn f() {}\n",
+        "#[cfg(all(test, target_os = \"linux\"))]\nfn f() {}\n",
+        "#[cfg(test)]\nmod tests {\n    #[cfg(target_os = \"linux\")]\n    fn f() {}\n}\n",
+        "impl S {\n    #[cfg(test)]\n    fn f() -> bool { cfg!(target_os = \"linux\") }\n}\n",
+        "cfg_if! { if #[cfg(test)] { fn f() -> bool { cfg!(target_os = \"linux\") } } }\n",
+        "const TEXT: &str = stringify!(cfg!(target_os = \"linux\"));\n",
+        "#![cfg(test)]\n#[cfg(target_os = \"linux\")]\nfn f() {}\n",
+        r#"
+trait T {
+    #[cfg(windows)]
+    fn f() -> bool { cfg!(target_os = "linux") }
+    #[cfg(windows)]
+    const FLAG: bool = cfg!(target_os = "linux");
+}
+impl S {
+    #[cfg(test)]
+    const FLAG: bool = cfg!(target_os = "linux");
+}
+enum E {
+    #[cfg(windows)]
+    V = cfg!(target_os = "linux") as isize,
+}
+fn f() {
+    match true {
+        #[cfg(windows)]
+        true => cfg!(target_os = "linux"),
+        _ => false,
+    };
+    S {
+        #[cfg(windows)]
+        flag: cfg!(target_os = "linux"),
+    };
+}
+"#,
+        "// target_os\n#[cfg(all(feature = \"a\", feature = \"b\", feature = \"c\", feature = \"d\", feature = \"e\", feature = \"f\", \
+         feature = \"g\", feature = \"h\", feature = \"i\", feature = \"j\", feature = \"k\", feature = \"l\", feature = \"m\"))]\nfn f() {}\n",
+        "#[cfg(windows)]\nmod windows {\n    #[cfg(target_os = \"linux\")]\n    fn f() {}\n}\n",
+        "/// `#[cfg(target_os = \"linux\")]`\nfn f() -> &'static str { \"cfg(target_os = \\\"linux\\\")\" }\n",
+    ];
+    let workflow = freebsd_workflow("a", "craft-a");
+    let found = |src: &str| freebsd_findings("freebsd-code", &workflow, &[("crates/a/src/lib.rs", ""), ("crates/b/src/lib.rs", src)]);
+    for src in differ {
+        let found = found(src);
+        assert!(matches!(found.as_slice(), [(path, 1, _)] if path == "crates/b/src/lib.rs"), "{src}: {found:?}");
+    }
+    for src in agree {
+        assert_eq!(found(src), [], "{src}");
+    }
+}
+
+#[test]
+fn a_crate_without_the_freebsd_lint_gets_one_finding_in_its_first_file() {
+    let src = "#[cfg(target_os = \"linux\")]\nfn f() {}\n";
+    let names: Vec<String> = (0..40).map(|n| format!("crates/b/src/m{n:02}.rs")).collect();
+    let mut files: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), src)).collect();
+    files.push(("crates/a/src/lib.rs", ""));
+    let found = freebsd_findings("freebsd-first", &freebsd_workflow("a", "craft-a"), &files);
+    assert!(matches!(found.as_slice(), [(path, 1, _)] if path == "crates/b/src/m00.rs"), "{found:?}");
+}
+
+#[test]
+fn the_freebsd_lint_leaves_out_tests_and_the_crates_it_cannot_compile() {
+    let src = "#[cfg(target_os = \"linux\")]\nfn f() {}\n";
+    let files = [
+        ("crates/a/src/lib.rs", src),
+        ("crates/b/src/lib.rs", "#[cfg(test)]\nmod tests;\n"),
+        ("crates/b/src/tests.rs", src),
+        ("crates/b/tests/it/main.rs", src),
+        ("crates/b/build.rs", src),
+        ("crates/b/examples/show.rs", src),
+        ("crates/testkit/src/lib.rs", src),
+        ("crates/pkcs7/src/lib.rs", src),
+        ("crates/no-package/src/lib.rs", src),
+        ("crates/craft/src/lib.rs", src),
+    ];
+    assert_eq!(freebsd_findings("freebsd-left-out", &freebsd_workflow("a", "craft-a"), &files), []);
+}
+
+#[test]
+fn a_root_without_the_freebsd_workflow_has_no_finding() {
+    let tree = Tree::new(
+        "freebsd-no-workflow",
+        &[("crates/a/Cargo.toml", "[package]\nname = \"craft-a\"\n"), ("crates/a/src/lib.rs", "#[cfg(target_os = \"linux\")]\nfn f() {}\n")],
+    );
+    assert!(check_tests(&tree.0).unwrap().findings.is_empty());
+}
+
+#[test]
+fn the_freebsd_workflow_must_fit_the_source_limit() {
+    let workflow = ".github/workflows/freebsd.yml";
+    let tree = Tree::new("freebsd-oversized", &[("crates/a/src/lib.rs", ""), (workflow, "")]);
+    std::fs::File::create(tree.0.join(workflow)).unwrap().set_len(16 * 1024 * 1024 + 1).unwrap();
+    let report = check_tests(&tree.0).unwrap();
+    let found: Vec<_> = report.findings.iter().map(|f| (f.path.as_path(), f.rule)).collect();
+    assert_eq!(found, [(Path::new(workflow), "parse")]);
+    assert!(report.findings[0].message.contains("16 MiB limit"));
+}
+
+#[test]
+fn the_two_lists_of_the_freebsd_lint_name_the_same_crates() {
+    let files = [("crates/a/src/lib.rs", ""), ("crates/b/src/lib.rs", ""), ("crates/c/Cargo.toml", "[package]\nname = \"craft-c\"\n")];
+    let found = |workflow: &str| freebsd_findings("freebsd-lists", workflow, &files);
+    assert_eq!(found(&freebsd_workflow("b", "other-b")), [], "the package has the name of its manifest");
+    assert_eq!(found(&freebsd_workflow("c", "craft-c")), []);
+    let commented = freebsd_workflow("a", "craft-a").replace("'crates/a/**'", "'crates/a/**' # filesystem checks");
+    assert_eq!(found(&commented), []);
+
+    let both = found(&freebsd_workflow("a", "other-b"));
+    let [(_, path, no_package), (_, command, no_path)] = both.as_slice() else { panic!("{both:?}") };
+    assert!(path < command && no_package.contains("`-p craft-a`") && no_path.contains("'crates/b/**'"), "{both:?}");
+
+    let equals = freebsd_workflow("a", "craft-a").replace("--target ", "--target=").replace("-p craft-a", "--package=craft-a");
+    assert_eq!(found(&equals), []);
+
+    let gone = found(&freebsd_workflow("gone", "craft-gone"));
+    let [(_, _, no_folder), (_, _, no_name)] = gone.as_slice() else { panic!("{gone:?}") };
+    assert!(no_folder.contains("'crates/gone/**'") && no_name.contains("`-p craft-gone`"), "{gone:?}");
+
+    let own_list =
+        |key: &str| freebsd_workflow("a", "craft-a").replace("jobs:", &format!("  pull_request:\n    {key}\n      - 'crates/b/**'\njobs:"));
+    let missing = found(&own_list("paths:"));
+    let [(_, _, no_package), (_, _, no_path)] = missing.as_slice() else { panic!("{missing:?}") };
+    assert!(no_package.contains("`-p other-b`") && no_path.contains("'crates/a/**'"), "{missing:?}");
+    assert_eq!(found(&own_list("branches:")), []);
+
+    for (part, other) in [("--all-features ", ""), ("--locked --target", "# --target")] {
+        let no_command = found(&freebsd_workflow("a", "craft-a").replace(part, other));
+        assert!(matches!(no_command.as_slice(), [(path, 1, _)] if path == ".github/workflows/freebsd.yml"), "{no_command:?}");
+    }
+}
+
+#[test]
+fn the_freebsd_workflow_must_be_utf8() {
+    let workflow = ".github/workflows/freebsd.yml";
+    let tree = Tree::new("freebsd-encoding", &[("crates/a/src/lib.rs", ""), (workflow, "")]);
+    let path = tree.0.join(workflow);
+    std::fs::write(&path, [0xff]).unwrap();
+    let error = check_tests(&tree.0).unwrap_err();
+    assert!(
+        matches!(error, Error::Io { path: ref found, ref source } if *found == path && source.kind() == std::io::ErrorKind::InvalidData),
+        "{error:?}"
+    );
 }
 
 /// The repository's own test code stays within `design/test-lint.toml`. CI runs the same check on every pull request

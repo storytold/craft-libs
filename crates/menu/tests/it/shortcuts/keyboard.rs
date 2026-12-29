@@ -2,12 +2,12 @@
 //! beside the clicked key's shortcuts, filled keys and a legend in the same fills, framed set buttons, and the add button right
 //! after the chips of every row.
 
-use craft_keymap::{Platform, Profiles};
+use craft_keymap::{Binding, CommandDef, Keymap, Platform, Profiles, Scope, Scopes};
 use craft_ui::contract::Role;
 use craft_ui::testing::{Target, trial};
 use egui::Shape;
 
-use super::fixture::Rig;
+use super::fixture::{self, Rig};
 
 /// The pane as an app opens it: a size of its own in the rig's 1000 by 700 point window. The pane takes the height its
 /// width gives the keys.
@@ -70,6 +70,80 @@ fn a_wider_pane_is_taller_and_its_keys_stand_above_a_control() {
     assert!(wide.height() > control, "the keys stand above one control's height: {:?} against {control}", wide);
 }
 
+/// A key names each command that holds it, and so do the links beside the keys: two commands of one label with their
+/// menus if they have any, and one whose label no other holder has by the label alone.
+#[trial]
+fn a_key_two_commands_of_one_name_hold_names_both() {
+    let command = |id: &str, label: &str, key: &str| CommandDef::new(id, label, Scope::app()).with_default(Binding::parse(key).expect("a key"));
+    let run = |id: &str, folder: &str| command(id, "Run", "J").with_path(["File", folder, "Run"].map(str::to_owned).to_vec());
+    let catalog = vec![
+        run("script.print", "Print"),
+        run("script.web", "Web"),
+        command("page.reload", "Reload", "J"),
+        command("window.reload", "Reload", "J"),
+        command("file.place", "Place", "J").with_path(["File", "Place"].map(str::to_owned).to_vec()),
+    ];
+    let mut options = fixture::options();
+    pane_like_an_app(&mut options);
+    let mut rig = Rig::new(Keymap::new(catalog, Scopes::new(), Platform::Windows), options, None);
+    let keys = rig.names_with(Role::BUTTON, "J: ");
+    let name = "J: File › Print › Run, File › Web › Run, Reload, Reload, Place";
+    assert!(keys.iter().any(|key| key == name), "{keys:?}");
+
+    rig.click(name);
+    let mut links = rig.names_with(Role::LINK, "");
+    links.retain(|link| ["Run", "Reload", "Place"].iter().any(|label| link.ends_with(label)));
+    links.sort();
+    assert_eq!(links, ["File › Print › Run", "File › Web › Run", "Place", "Reload", "Reload"]);
+}
+
+/// A cap names a command once per scope even if it holds two equivalent bindings there.
+#[trial]
+fn a_key_names_a_command_with_equivalent_bindings_once_per_scope() {
+    let run = CommandDef::new("script.run", "Run", Scope::app())
+        .with_path(["File", "Scripts", "Run"].map(str::to_owned).to_vec())
+        .with_default(Binding::parse("Cmd+J").expect("a chord"))
+        .with_default(Binding::parse("Ctrl+J").expect("a chord"))
+        .with_default(Binding::parse("Text: Cmd+J").expect("a chord"));
+    let mut options = fixture::options();
+    pane_like_an_app(&mut options);
+    let mut rig = Rig::new(Keymap::new(vec![run], Scopes::new().with_context("Text"), Platform::Windows), options, None);
+    rig.click("Ctrl");
+    assert_eq!(rig.names_with(Role::BUTTON, "Ctrl+J:"), ["Ctrl+J: Run, Run (Text)"]);
+}
+
+/// A long menu path wraps beside the keys, with its last menu and command still visible.
+#[trial]
+fn holder_links_wrap_beside_the_keys() {
+    let long_path = ["File", "Scripts", "Document Preparation", "Production Workflows", "Export Presets", "Print", "Run"];
+    let short_path = ["File", "Web", "Run"];
+    let long = long_path.join(" › ");
+    let short = short_path.join(" › ");
+    let run = |id: &str, path: &[&str]| {
+        CommandDef::new(id, "Run", Scope::app())
+            .with_default(Binding::parse("J").expect("a key"))
+            .with_path(path.iter().map(|part| (*part).to_owned()).collect())
+    };
+    let catalog = vec![run("script.print", &long_path), run("script.web", &short_path)];
+    let mut options = fixture::options();
+    pane_like_an_app(&mut options);
+    let mut rig = Rig::new(Keymap::new(catalog, Scopes::new(), Platform::Windows), options, None);
+    rig.click(&format!("J: {long}, {short}"));
+
+    let dialog = rig.fixture.by_role(Role::DIALOG).first().expect("the dialog").rect;
+    let page_up = cap(&rig, "Page Up").rect;
+    let link = rig.named(&long, Role::LINK).rect;
+    let short_link = rig.named(&short, Role::LINK).rect;
+    assert!(link.height() > short_link.height(), "the long link wraps: {link:?} against {short_link:?}");
+    for (name, bounds) in [(&long, link), (&short, short_link)] {
+        assert!(dialog.contains_rect(bounds), "{name} stays inside the dialog: {bounds:?} in {dialog:?}");
+        assert!(bounds.left() >= page_up.right(), "{name} stays beside the keys: {bounds:?} beside {page_up:?}");
+        let text =
+            rig.fixture.texts().iter().find(|text| &text.text == name && bounds.contains(text.rect.center())).expect("the link text is painted");
+        assert!(!text.elided && text.clip.contains_rect(text.rect), "{name} is fully visible: {text:?}");
+    }
+}
+
 /// Keys are painted with a fill of their own, and the legend words stand on fills too.
 #[trial]
 fn keys_and_the_legend_are_filled() {
@@ -95,6 +169,20 @@ fn m_key_texts(rig: &Rig) -> (egui::Rect, egui::Rect, egui::Rect, String) {
     let legend = inside.iter().find(|text| text.text == "M").expect("the key's letter").rect;
     let name = inside.iter().find(|text| text.text != "M").expect("the command's name on the key");
     (m, legend, name.rect, name.text.clone())
+}
+
+/// A keymap the app replaces while the dialog is open can bind a key by default that was free: the key shows its
+/// command although the user's own shortcuts are the same.
+#[trial]
+fn a_new_default_shortcut_shows_on_its_key_at_once() {
+    let mut rig = Rig::tuned(Platform::Windows, pane_like_an_app);
+    let q = |rig: &Rig| rig.names_with(Role::BUTTON, "Q:");
+    assert!(rig.has_role(Role::BUTTON, "Q") && q(&rig).is_empty(), "the key is free: {:?}", q(&rig));
+    rig.replace_commands(|catalog| {
+        let front = catalog.iter_mut().find(|def| def.command.id == "object.front").expect("Bring to Front");
+        front.defaults = vec![Binding::parse("Q").expect("a key")];
+    });
+    assert!(q(&rig).iter().any(|name| name.contains("Bring to Front")), "the key names its command: {:?}", q(&rig));
 }
 
 /// By default a key's command name takes one line on the cap's upper half, cut short with an ellipsis, over the key's

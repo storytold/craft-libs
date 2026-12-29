@@ -7,7 +7,7 @@
 
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -15,6 +15,7 @@ use cap_primitives::fs::Metadata;
 
 mod dir;
 pub(crate) use dir::Dir;
+use dir::or_here;
 
 /// The names a temporary folder is under in the store: `.staging/<id>` or `.removing/<id>`.
 pub(super) const STAGE_NAMES: usize = 2;
@@ -155,6 +156,42 @@ impl Folder {
         file_id(a).is_some_and(|there| Some(there) == file_id(b))
     }
 
+    /// [`make_again`] for this folder, which is then there.
+    pub(super) fn make_again(&mut self, stage: &Dir) -> io::Result<()> {
+        match self {
+            Self::ByPath(path) => make_again(path, stage),
+            Self::Held(dir) => check_outside(dir.path(), stage),
+            Self::Missing(path) => {
+                make_again(split(path)?.0, stage)?;
+                self.create().map(drop)
+            }
+        }
+    }
+
+    /// Whether the file or link at `staged`, in the temporary folder open as `stage`, has the folder's
+    /// file `to` as a second name, or for a link another link there with its target, so that nothing is
+    /// lost when the staged name goes. A link at `to` isn't followed. Only Unix makes a second name on
+    /// the way back ([`Folder::put_in`]). [`Folder::make_again`] comes first: in a folder that leads to
+    /// the temporary one, both paths are one name.
+    pub(super) fn has_second_name(&self, stage: &Dir, staged: &Path, to: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            use cap_primitives::fs::MetadataExt;
+            let (Ok(file), Ok(there)) = (find_staged(stage, staged), self.find(to)) else { return false };
+            if file.is_symlink() {
+                // [`Dir::rename_new`] makes a new link where links can't have two names.
+                return std::fs::read_link(staged).is_ok_and(|target| std::fs::read_link(to).is_ok_and(|there| there == target));
+            }
+            // The last name of a file never goes.
+            file.nlink() > 1 && (file.dev(), file.ino()) == (there.dev(), there.ino())
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (stage, staged, to);
+            false
+        }
+    }
+
     /// Whether a folder, or a link to one, is at `path`, one of the folder's files.
     pub(super) fn has_folder(&self, path: &Path) -> bool {
         match self {
@@ -284,10 +321,45 @@ pub(super) fn move_between(stage: &Dir, path: &Path, to: &Dir) -> io::Result<()>
     stage.rename(name, to, name)
 }
 
+/// [`move_between`], but an error when something has the name in `to`. A file can have both names afterwards
+/// ([`Dir::rename_new`]).
+pub(super) fn move_new_between(stage: &Dir, path: &Path, to: &Dir) -> io::Result<()> {
+    let name = split(path)?.1;
+    stage.rename_new(name, to, name)
+}
+
+/// Gives `name`, in the temporary folder open as `stage`, the name `new` there. An error when something has it.
+pub(super) fn rename_staged(stage: &Dir, name: &str, new: &str) -> io::Result<()> {
+    stage.rename_new(Path::new(name), stage, Path::new(new))
+}
+
 /// Makes the file at `path` in the temporary folder open as `stage`, for writing. An error when
 /// something is there.
 pub(super) fn create_staged(stage: &Dir, path: &Path) -> io::Result<File> {
     stage.create_file(split(path)?.1)
+}
+
+/// Empties the regular file at `path` in the temporary folder open as `stage`. That needs no right to
+/// change the folder, which deleting the file does.
+pub(super) fn empty_staged(stage: &Dir, path: &Path) -> io::Result<()> {
+    let name = split(path)?.1;
+    if !stage.find(name)?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    stage.open_file_to_write(name)?.set_len(0)
+}
+
+/// Adds `bytes` at the end of the regular file at `path` in the temporary folder open as `stage`. Like
+/// [`empty_staged`], that needs no right to change the folder.
+pub(super) fn append_staged(stage: &Dir, path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let name = split(path)?.1;
+    if !stage.find(name)?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut file = stage.open_file_to_write(name)?;
+    file.seek(io::SeekFrom::End(0))?;
+    file.write_all(bytes)?;
+    file.sync_all()
 }
 
 /// Deletes the file or the link at `path` in the temporary folder open as `stage`.
@@ -297,11 +369,24 @@ pub(super) fn remove_staged(stage: &Dir, path: &Path) -> io::Result<()> {
     stage.remove_file(name).or_else(|_| stage.remove_dir(name))
 }
 
-/// Moves `from` to `to`, each with the count of the store's own names its folder has at its end
-/// ([`open_folder`]).
-pub(super) fn move_staged((from, from_names): (&Path, usize), (to, to_names): (&Path, usize)) -> io::Result<()> {
-    let ((old, old_name), (new, new_name)) = (split(from)?, split(to)?);
-    open_folder(old, from_names)?.rename(old_name, &open_folder(new, to_names)?, new_name)
+/// Makes the folder at `path` again if it is gone, with those above it, so that something can go back
+/// there from the temporary folder open as `stage`. Nothing is made in that folder.
+pub(super) fn make_again(path: &Path, stage: &Dir) -> io::Result<()> {
+    let path = or_here(path);
+    check_outside(path.ancestors().map(or_here).find(|above| above.exists()).unwrap_or(path), stage)?;
+    std::fs::create_dir_all(path)
+}
+
+/// An error when the folder at `path` leads into the temporary folder open as `stage`, as a link can:
+/// what would go back there from the temporary folder is there already, under the same name.
+fn check_outside(path: &Path, stage: &Dir) -> io::Result<()> {
+    if stage.holds(path)? { Err(io::Error::other("the folder leads into the temporary folder")) } else { Ok(()) }
+}
+
+/// Deletes the temporary folder at `path` if nothing is in it.
+pub(super) fn remove_empty_stage(path: &Path) -> io::Result<()> {
+    let (parent, name) = split(path)?;
+    open_folder(parent, STAGE_NAMES - 1)?.remove_dir(name)
 }
 
 /// Deletes the temporary folder at `path` with what is in it.
@@ -311,12 +396,12 @@ pub(super) fn remove_stage(path: &Path) -> io::Result<()> {
 }
 
 /// Deletes the folders in the folder of temporary folders at `path` that `old` is true for, and
-/// nothing when a link is in its place.
-pub(super) fn sweep_stages(path: &Path, old: impl Fn(&Metadata) -> bool) {
+/// nothing when a link is in its place. `old` gets that folder, the name in it and what is there.
+pub(super) fn sweep_stages(path: &Path, old: impl Fn(&Dir, &Path, &Metadata) -> bool) {
     let Ok(staging) = open_folder(path, STAGE_NAMES - 1) else { return };
     for name in staging.names().unwrap_or_default() {
         let name = Path::new(&name);
-        if staging.find(name).is_ok_and(|there| old(&there)) {
+        if staging.find(name).is_ok_and(|there| old(&staging, name, &there)) {
             let _ = staging.remove_dir_all(name);
         }
     }
