@@ -46,6 +46,8 @@ impl StateSet {
         self.ring = ring;
         if self.focus_mix.is_some() {
             self.focus_visible = visible;
+        }
+        if ring > 0.0 {
             self.fading_part = part;
         }
         self

@@ -152,11 +152,16 @@ pub(crate) fn state(p: &mut dyn ErasedPass<'_>, style: &dyn StyleView, open: boo
     let pointer_focus = focused && !visible;
     let ring = p.core().driver().ring_mix(&mut tween, focused && visible, immediate || face || pointer_focus);
     p.shown_state().ring = tween;
-    if paint_focused || (focus == 0.0 && ring == 0.0) {
-        let part = p.core().active;
-        p.shown_state().focus_paint = (flags.contains(Flags::FOCUS_VISIBLE), part);
+    if paint_focused || focus == 0.0 {
+        p.shown_state().focus_visible = flags.contains(Flags::FOCUS_VISIBLE);
     }
-    let paint = p.shown_state().focus_paint;
+    if focused && visible {
+        p.shown_state().ring_part = p.core().active;
+    } else if ring == 0.0 {
+        p.shown_state().ring_part = None;
+    }
+    let shown = p.shown_state();
+    let paint = (shown.focus_visible, shown.ring_part);
     let core = p.core();
     core.state = StateSet::new(state, flags, t).focus_paint(focus, ring, paint);
     core.ink = surface_ink(style.surface(), &core.state, inherited);
