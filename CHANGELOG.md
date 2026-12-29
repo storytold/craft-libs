@@ -505,6 +505,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Page Down in such a table goes to the last shown row. Before, it could stay where it was.
 - `ItemLayout::item_count` is how many of the source's entries a layout keeps as items. By default it is all of them.
 
+### craft-pathops: an open path whose lobes cancel encloses an area
+
+- `encloses_area` is true for an open path that crosses itself so that the signed areas of its lobes add up to zero,
+  such as a bow tie or an S curve. Before, it was false. A path too complex to measure and a path that only
+  retraces itself still enclose nothing.
+- `cut_out` with `fill_closes` cuts a piece that runs over the edge that closes such a path.
+
 ### craft-pathops: a Shape Builder map of many areas that share edges takes less time
 
 - A Shape Builder map of 510 strips in two crossing stacks, 20,325 areas in all, takes about 8 s instead of about 18 s.

@@ -2069,6 +2069,102 @@ fn cut_out_splits_open_paths_and_keeps_closing_edges_invisible() {
     assert!((cut.length() - 160.0).abs() < 1e-6, "{}", cut.length());
 }
 
+/// Fill closing leaves a straight open path open, even if its closing curve would overshoot.
+#[test]
+fn cut_out_keeps_open_paths_without_area_open() {
+    use craft_geom::Anchor;
+
+    let open = PathData::single(poly(&[(0.0, 0.0), (100.0, 0.0)], false));
+    let middle = poly(&[(30.0, 0.0), (60.0, 0.0)], false);
+    let cut = cut_out(&open, &middle, true, 1e-3).unwrap();
+    assert_eq!(cut.subpaths.len(), 2);
+    assert!(cut.subpaths.iter().all(|sp| !sp.closed));
+    assert_eq!(Some(cut), cut_out(&open, &middle, false, 1e-3));
+
+    let [from, to, beyond] = [(0.0, 0.0), (100.0, 0.0), (200.0, 0.0)].map(Point::from);
+    let open = PathData::single(SubPath::new(vec![Anchor::with_handles(from, beyond, from), Anchor::with_handles(to, to, beyond)], false));
+    let cut = cut_out(&open, &middle, true, 1e-3).unwrap();
+    assert_eq!(Some(cut), cut_out(&open, &middle, false, 1e-3));
+    let overshoot = poly(&[(120.0, 0.0), (140.0, 0.0)], false);
+    assert_eq!(cut_out(&open, &overshoot, true, 1e-3), None);
+}
+
+/// A path whose lobes have signed areas that cancel encloses them all the same. A path that retraces
+/// itself encloses nothing.
+#[test]
+fn lobes_that_cancel_are_an_enclosed_area() {
+    use craft_geom::Anchor;
+    let bow_tie = poly(&[(0.0, 0.0), (100.0, 100.0), (100.0, 0.0), (0.0, 100.0)], false);
+    // An S: one curve that crosses the straight line between its ends in the middle.
+    let [from, to, down, up] = [(0.0, 0.0), (90.0, 0.0), (30.0, 60.0), (60.0, -60.0)].map(Point::from);
+    let s_curve = SubPath::new(vec![Anchor::with_handles(from, from, down), Anchor::with_handles(to, up, to)], false);
+    // The curve of an arch, there and back.
+    let (left, right) = (Point::new(20.0, 50.0), Point::new(70.0, 50.0));
+    let arch = SubPath::new(
+        vec![Anchor::with_handles(from, from, left), Anchor::with_handles(to, right, right), Anchor::with_handles(from, left, from)],
+        false,
+    );
+    let level = poly(&[(0.0, 5.0), (40.0, 5.0), (90.0, 5.0)], false);
+    let slanted = poly(&[(0.0, 0.0), (90.0, 30.0)], false);
+    // Enough passes along one line that a sweep of them would be refused.
+    let hatched = poly(&(0..3001).map(|i| [(0.0, 0.0), (100.0, 100.0)][i % 2]).collect::<Vec<_>>(), false);
+    let folded = poly(&[(0.0, 0.0), (90.0, 30.0), (60.0, 90.0), (90.0, 30.0)], false);
+    for (what, sp, encloses) in [
+        ("a bow tie", &bow_tie, true),
+        ("an S curve", &s_curve, true),
+        ("an arch there and back", &arch, false),
+        ("a level line", &level, false),
+        ("a slanted line", &slanted, false),
+        ("a line retraced many times", &hatched, false),
+        ("a fold", &folded, false),
+        ("a point", &poly(&[(0.0, 0.0)], false), false),
+        ("an empty subpath", &SubPath::new(vec![], false), false),
+        ("a coordinate that is not a number", &poly(&[(0.0, 0.0), (100.0, 100.0), (100.0, f64::NAN), (0.0, 100.0)], false), false),
+    ] {
+        assert_eq!(encloses_area(sp), encloses, "{what}");
+    }
+
+    let tangle = open_tangle();
+    let mut closed = BezPath::new();
+    SubPath { closed: true, ..tangle.clone() }.to_bezpath_into(&mut closed);
+    assert!(closed.area().abs() < 1e-3, "{}", closed.area());
+    assert_eq!(crate::try_area(&PathData::single(tangle.clone()), FillRule::NonZero), Err(crate::PathOpsError::TooComplex));
+    assert!(!encloses_area(&tangle), "a path too complex to measure");
+}
+
+#[test]
+fn shape_builder_keeps_a_rectangle_beside_an_open_tangle() {
+    let rectangle = rect(1000.0, 0.0, 1010.0, 10.0, 0);
+    let bounds = rectangle.path.bounds();
+    let mut tangle = open_tangle();
+    tangle.closed = encloses_area(&tangle);
+    let shapes = [rectangle, Shape::new(PathData::single(tangle), FillRule::NonZero, 1)];
+    let regions = shape_builder(&shapes, false).regions;
+    assert_eq!(regions.len(), 1);
+    assert_eq!(regions[0].sources, vec![0]);
+    assert_eq!(regions[0].path.bounds(), bounds);
+}
+
+fn open_tangle() -> SubPath {
+    // 2,200 lines across and 2,200 down in one path from (0, 0): 4,840,000 pairs of them can cross. The mirror image
+    // that follows, also from (0, 0), has the opposite signed area.
+    let (step, side) = (|i: u32| f64::from(i) * 0.25, |i: u32| 550.0 * f64::from(i % 2));
+    let half = (0..=2200).map(|i| (side(i), step(i))).chain((0..=2200).map(|i| (step(i), side(i))));
+    poly(&half.clone().chain(half.map(|(x, y)| (-x, y))).collect::<Vec<_>>(), false)
+}
+
+/// The edge that closes a filled bow tie is one that a piece can run over, and stays invisible.
+#[test]
+fn cut_out_runs_over_the_edge_that_closes_a_filled_bow_tie() {
+    let bow_tie = PathData::single(poly(&[(0.0, 0.0), (100.0, 100.0), (100.0, 0.0), (0.0, 100.0)], false));
+    let piece = poly(&[(25.0, 75.0), (0.0, 100.0), (0.0, 40.0)], false);
+    assert_eq!(cut_out(&bow_tie, &piece, false, 1e-3), None, "without the fill it isn't on the path");
+    let cut = cut_out(&bow_tie, &piece, true, 1e-3).expect("on the closing edge");
+    let left: Vec<Vec<Point>> = cut.subpaths.iter().map(|sp| sp.anchors.iter().map(|a| a.p).collect()).collect();
+    assert_eq!(left, [[(0.0, 0.0), (100.0, 100.0), (100.0, 0.0), (25.0, 75.0)].map(Point::from).to_vec()]);
+    assert!(cut.subpaths.iter().all(|sp| !sp.closed));
+}
+
 /// Cutting a long run out of an outline with many segments looks along the outline a fixed number of
 /// times, however many segments the run has.
 #[test]
