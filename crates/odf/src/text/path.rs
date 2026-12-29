@@ -366,7 +366,8 @@ pub(super) fn is_mixed(f: &Freeform) -> bool {
 }
 
 /// `freeform`'s paths as a custom shape's path (§19.145 `draw:enhanced-path`) in a view box
-/// `vw` × `vh`: each path ended (`N`), open ones unfilled (`F`).
+/// `vw` × `vh`. With closed and open ones, each path is ended (`N`), open ones unfilled (`F`);
+/// else they are drawn together, as in [`path_data`], so one inside another is a hole.
 pub(super) fn enhanced_path_data(f: &Freeform, vw: u32, vh: u32) -> String {
     path_text(f, vw, vh, true)
 }
@@ -379,6 +380,7 @@ fn path_text(f: &Freeform, vw: u32, vh: u32, enhanced: bool) -> String {
         format!("{}", v.round() as i64)
     };
     let mut d = String::new();
+    let apart = enhanced && is_mixed(f);
     for p in f.paths.iter().take(MAX_PATHS) {
         for (i, [x, y]) in p.pts.iter().take(MAX_POINTS).enumerate() {
             d.push_str(if i == 0 { "M" } else { " L" });
@@ -390,10 +392,13 @@ fn path_text(f: &Freeform, vw: u32, vh: u32, enhanced: bool) -> String {
         if p.closed {
             d.push_str(" Z");
         }
-        if enhanced {
+        if apart {
             d.push_str(if p.closed { " N" } else { " F N" });
         }
         d.push(' ');
+    }
+    if enhanced && !apart {
+        d.push_str(if f.paths.iter().any(|p| p.closed) { "N" } else { "F N" });
     }
     d.trim_end().to_string()
 }

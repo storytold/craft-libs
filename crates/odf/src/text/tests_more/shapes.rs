@@ -228,6 +228,37 @@ fn a_shape_with_only_an_empty_paragraph_has_no_text() {
     assert_eq!(stories, [false, false, true, false, false, false]);
 }
 
+/// A shape `element` (with its geometry `attrs`) of one text, saved from the model: its content.xml
+/// and the paths it reads back with.
+fn freeform_with_text(element: &str, attrs: &str) -> (String, Vec<craft_wordmodel::freeform::FreePath>) {
+    let content = format!(
+        r#"<office:document-content {NS_T} {NS_D}><office:body><office:text><text:p><draw:{element} text:anchor-type="paragraph" svg:width="1200pt" svg:height="1200pt" {attrs}><text:p>Some text</text:p></draw:{element}></text:p></office:text></office:body></office:document-content>"#
+    );
+    let bytes = export_model(&import(&package(&content, None)).unwrap()).unwrap();
+    let back = import(&bytes).unwrap();
+    let Some(InlineObject::Shape { freeform: Some(f), .. }) = back.body[0].as_para().and_then(|p| p.objects.first()) else { panic!("a freeform") };
+    (content_of(&bytes), f.paths.clone())
+}
+
+#[test]
+fn a_long_path_with_text_reads_back_whole() {
+    let most = craft_wordmodel::freeform::MAX_POINTS;
+    let point = |i: usize| (i as f32 / most as f32 * std::f32::consts::TAU).sin_cos();
+    let points: Vec<String> = (0..most).map(point).map(|(s, c)| format!("{:.0},{:.0}", 60000.0 * (1.0 + s), 60000.0 * (1.0 + c))).collect();
+    let (_, paths) = freeform_with_text("polygon", &format!(r#"svg:viewBox="0 0 120000 120000" draw:points="{}""#, points.join(" ")));
+    assert_eq!(paths.iter().map(|p| (p.pts.len(), p.closed)).collect::<Vec<_>>(), [(most, true)]);
+}
+
+/// Each path ended on its own (`N`) is filled on its own, and the hole with it.
+#[test]
+fn a_hole_stays_one_in_a_shape_with_text() {
+    let ring = r#"svg:viewBox="0 0 100 100" svg:d="M0 0 L100 0 L100 100 L0 100 Z M20 20 L80 20 L80 80 L20 80 Z""#;
+    let (content, paths) = freeform_with_text("path", ring);
+    let path = content.split("draw:enhanced-path=\"").nth(1).unwrap().split('"').next().unwrap();
+    assert!(path.matches('N').count() == 1 && path.ends_with('N'), "{path}");
+    assert_eq!(paths.len(), 2);
+}
+
 /// A frame shape (a letterhead's page border, from DOCX `frame`), which ODT has no shape for,
 /// is written as the outline it draws: its outer edge and its hole, so LibreOffice doesn't fill
 /// the whole box; read back, it is that freeform, hole and all.

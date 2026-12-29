@@ -16,15 +16,17 @@ use craft_wordmodel::para::ShapeKind;
 /// Most equations read, most levels one may refer down through, most path tokens and points.
 const MAX_EQUATIONS: usize = 512;
 const MAX_DEPTH: usize = 64;
-const MAX_TOKENS: usize = 20_000;
+const MAX_TOKENS: usize = 3 * MAX_POINTS;
 const MAX_POINTS: usize = 20_000;
 /// Farthest a point goes from the view box's origin, either way.
 const MAX_COORD: f64 = 1e7;
 /// Straight steps an arc of a full turn is followed in.
 const ARC_STEPS: f64 = 64.0;
 
-/// Longest path or formula kept, in bytes.
+/// Longest formula kept, in bytes.
 const MAX_TEXT: usize = 64 * 1024;
+/// Longest path kept, in bytes: as many points as are read, each a line to six digits either way.
+const MAX_PATH: usize = 16 * MAX_POINTS;
 
 /// A custom shape's geometry being read: its path, view box and adjustment values, then its
 /// equations, from the `draw:equation` children.
@@ -35,9 +37,9 @@ pub(super) struct Pending {
     equations: Vec<(String, String)>,
 }
 
-/// `s` cut to at most `MAX_TEXT` bytes, at a character boundary.
-fn capped(s: &str) -> String {
-    let mut end = s.len().min(MAX_TEXT);
+/// `s` cut to at most `most` bytes, at a character boundary.
+fn capped(s: &str, most: usize) -> String {
+    let mut end = s.len().min(most);
     while !s.is_char_boundary(end) {
         end -= 1;
     }
@@ -55,9 +57,9 @@ impl Pending {
         }
         let path = get(a, "draw:enhanced-path")?;
         Some(Box::new(Pending {
-            path: capped(path),
+            path: capped(path, MAX_PATH),
             vb: super::path::view_box(get(a, "svg:viewBox")),
-            modifiers: capped(get(a, "draw:modifiers").unwrap_or_default()),
+            modifiers: capped(get(a, "draw:modifiers").unwrap_or_default(), MAX_TEXT),
             equations: Vec::new(),
         }))
     }
@@ -68,7 +70,7 @@ impl Pending {
             return;
         }
         if let (Some(n), Some(f)) = (get(a, "draw:name"), get(a, "draw:formula")) {
-            self.equations.push((capped(n.trim()), capped(f)));
+            self.equations.push((capped(n.trim(), MAX_TEXT), capped(f, MAX_TEXT)));
         }
     }
 
