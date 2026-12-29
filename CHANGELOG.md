@@ -15,6 +15,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The line under the New Shortcut field in `Layout::CommandLists` also names the commands that keep the shortcut after
   Assign, such as one that has it in another scope. Before, it said "Not used by any command" when there were only such
   commands. The line also names the selected command when it alone holds the recorded shortcut.
+- The detail pane names the selected command under "Currently assigned to" when it alone has the recorded shortcut.
+  Before, it said "Not assigned".
 - There and in the detail pane, "both work" stands only after a command that has the shortcut in another scope. Before,
   the detail pane also wrote it after a command that has the shortcut in the same scope.
 

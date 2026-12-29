@@ -62,6 +62,22 @@ fn the_line_under_the_field_names_the_selected_command_when_it_already_holds_the
     assert_eq!(line(&rig, "Now used by"), "Now used by Save");
 }
 
+/// On Windows a recorded Ctrl shortcut is the one a default writes as `Ctrl+J`, so Assign does not add it again.
+#[trial]
+fn a_recorded_windows_ctrl_shortcut_matches_the_selected_commands_ctrl_default() {
+    let save = CommandDef::new("file.save", "Save", Scope::app()).with_default(Binding::parse("Ctrl+J").expect("a chord"));
+    let mut options = options();
+    options.layout = Layout::CommandLists;
+    let mut rig = Rig::new(Keymap::new(vec![save], Scopes::new(), Platform::Windows), options, None);
+    rig.click("Save");
+    rig.click("New shortcut: None");
+    rig.press(Modifiers::CTRL | Modifiers::COMMAND, Key::J);
+
+    assert_eq!(line(&rig, "Now used by"), "Now used by Save");
+    let assign = rig.named("Assign", Role::BUTTON);
+    assert!(rig.fixture.tree().is_disabled_key(assign.node));
+}
+
 /// Two commands that share a default in one scope do not both answer it: the line names the other one without saying
 /// that both work.
 #[trial]

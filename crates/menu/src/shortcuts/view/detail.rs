@@ -278,7 +278,12 @@ fn holders(ui: &mut Ui, env: &Env<'_>, state: &mut DialogState) {
     let words = env.text.words();
     let Some(field) = state.field.clone() else { return };
     if field.holders.is_empty() && field.shadows.is_empty() {
-        Text::new(words.not_assigned.clone()).shade(Shade::Muted).show(ui);
+        if env.field_already_assigned(&field) {
+            Text::new(words.currently_assigned_to.clone()).show(ui);
+            Text::new(env.text.label_of(env.keymap, &field.command)).show(ui);
+        } else {
+            Text::new(words.not_assigned.clone()).shade(Shade::Muted).show(ui);
+        }
         return;
     }
     Text::new(words.currently_assigned_to.clone()).show(ui);

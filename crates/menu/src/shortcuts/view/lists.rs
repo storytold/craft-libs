@@ -181,12 +181,13 @@ fn detail(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogState) {
     }
 
     new_shortcut(ui, now, env, state, &command, &home);
+    let already_assigned = state.field.as_ref().is_some_and(|field| env.field_already_assigned(field));
     if let Some(field) = &state.field {
         let (held, shadowed) = env.field_names(field);
         let names = join_names(field.commands().zip(held.into_iter().chain(shadowed)));
         let line = if !names.is_empty() {
             words.now_used_by_command.fill(&[("command", &names)])
-        } else if env.keymap.bindings(&command).contains(&field.binding) {
+        } else if already_assigned {
             words.now_used_by_command.fill(&[("command", &env.text.label_of(env.keymap, &command))])
         } else {
             words.not_used_by_any_command.as_str().to_owned()
@@ -194,7 +195,7 @@ fn detail(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogState) {
         Text::new(line).shade(Shade::Muted).show(ui);
     }
     // A chord the command already holds is not assigned twice.
-    let assignable = state.field.as_ref().is_some_and(|field| !env.keymap.bindings(&command).contains(&field.binding));
+    let assignable = state.field.is_some() && !already_assigned;
     Row::new().show(ui, |ui, _| {
         if clicked(&Button::new(words.assign.clone()).id_salt("assign").enabled(assignable).show(ui)) {
             state.assign_field(env);

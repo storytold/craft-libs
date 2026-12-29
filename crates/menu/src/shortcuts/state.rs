@@ -116,6 +116,18 @@ impl Env<'_> {
             .collect()
     }
 
+    /// Whether the field's command already has its effective trigger in the same scope.
+    pub(crate) fn field_already_assigned(&self, field: &FieldChord) -> bool {
+        let Some(command) = self.keymap.bindable(&field.command) else { return false };
+        let platform = self.keymap.platform();
+        let trigger = field.binding.trigger.effective(platform);
+        let scope = field.binding.scope_or(&command.scope);
+        self.keymap
+            .bindings(&field.command)
+            .iter()
+            .any(|binding| binding.trigger.effective(platform) == trigger && binding.scope_or(&command.scope) == scope)
+    }
+
     /// The names of the field's holders, and those of its shadows. A shadow in another scope than the field's shortcut
     /// has that scope after its name, and that both work; one in the same scope shares the shortcut and has its name
     /// alone.
