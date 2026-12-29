@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-font-catalog, craft-ui-contract: a Linux or FreeBSD system without installed fonts causes no panic
+
+- When fontconfig has no font, `system::collection()` holds the font store's fonts, and the catalog lists the store's
+  files with it. Before, fontique panicked and the collection was empty. A panic hook reported that as an internal
+  error at startup.
+- When fontique can't read the system's fonts for another reason, the collection still holds the font store's fonts, on
+  every platform.
+- With the `system_fonts` feature, the index of the installed fonts in `craft-ui-contract` is empty on such a system.
+  Before, building it panicked.
+- New `has_fonts` in `craft-font-os-fontconfig` tells whether fontconfig has any font.
+
 ### craft-geom: the compiler warns when the answer of a smoothing call is dropped
 
 - `SubPath::smooth_anchor` and `Anchor::smooth_between` are `#[must_use]`. They return `false` and change nothing when
