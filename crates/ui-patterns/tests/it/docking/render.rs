@@ -276,3 +276,32 @@ fn a_divider_drag_beside_a_minimized_row_keeps_the_sizes_under_another_canvas() 
     assert!(edits.iter().any(|(path, _)| path == &[false]), "the divider above the strip moves: {edits:?}");
     assert!(edits.iter().all(|(path, _)| path.first() != Some(&true)), "the other canvas's rows do not: {edits:?}");
 }
+
+/// A fixed size that is held at a limit on screen is larger than the one drawn. With the row `B` minimized, a drag of the
+/// divider under the canvas makes the split of `B` and the rows below it higher; the room goes to `C` beyond the strip,
+/// and `B` opens as high as it was, not higher.
+#[trial]
+fn a_divider_drag_grows_the_row_beyond_the_strip_not_a_held_fixed_size() {
+    let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(WIDTH, 512.0));
+    let sizes = super::sizes(4.0, 0.0, HEADER);
+    let limits = |panel: &usize| SizeLimits::at_least(Vec2::new(LEAST_WIDTH, if [C, D].contains(panel) { 100.0 } else { 0.0 }));
+    let canvas = |panel: &usize| *panel == A;
+    let rules = FrameRules::new(&limits).stripless(&canvas);
+    let heights =
+        |root: &Node<usize>| tree::frames(root, rect, &sizes, &rules, false).groups.iter().map(|group| group.rect.height()).collect::<Vec<_>>();
+    let leaf = |panel| Node::tabs(vec![panel], 0);
+    let lower = Node::split(Axis::Y, SplitSize::Ratio(0.5), leaf(C), leaf(D));
+    let rows = Node::split(Axis::Y, SplitSize::FixedFirst(200.0), leaf(B), lower);
+    let open = Node::split(Axis::Y, SplitSize::Ratio(0.25), leaf(A), rows);
+    let near = |a: f32, b: f32| (a - b).abs() < 0.1;
+    let before = heights(&open);
+    assert!(before[1] < 199.0, "the stored size of the row is held at a limit: {before:?}");
+    let mut root = set_minimized(open, &[B], &[A], true);
+    let edits = tree::drag_sizes(&root, rect, &sizes, &rules, &[], -30.0);
+    tree::apply_sizes(&mut root, &edits);
+    let shown = heights(&root);
+    assert!(near(shown[1], HEADER), "the row stays at its strip: {shown:?}");
+    let after = heights(&set_minimized(root, &[B], &[A], false));
+    assert!(near(after[1], before[1]), "the row opens as high as it was: {before:?} to {after:?}");
+    assert!(after[2] > before[2] + 29.0 || after[3] > before[3] + 29.0, "the rows beyond the strip grow by the drag: {before:?} to {after:?}");
+}

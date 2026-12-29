@@ -20,7 +20,27 @@ type RowHeight<'a> = dyn Fn(&[bool], f32) -> f32 + 'a;
 #[derive(Default)]
 struct Settled {
     sizes: Vec<(Vec<bool>, SplitSize)>,
+    /// The height each split in `sizes` shares between its two children, by its path.
+    available: HashMap<Vec<bool>, f32>,
     rows: Vec<(Vec<bool>, f32)>,
+}
+
+impl Settled {
+    /// Notes the size of the split at `path` whose first child is `first` of `available` points.
+    fn push(&mut self, path: &[bool], size: SplitSize, first: f32, available: f32) {
+        let before = self.sizes.len();
+        push_size(path, size, first, available, &mut self.sizes);
+        if self.sizes.len() > before {
+            self.available.insert(path.to_vec(), available);
+        }
+    }
+
+    /// Whether the split at `path` has the size of `other` here and shares out the same height.
+    fn same_as(&self, other: &Settled, path: &[bool], size: SplitSize) -> bool {
+        let height = |settled: &Settled| settled.available.get(path).copied();
+        self.sizes.iter().any(|(own, before)| own == path && same_size(*before, size))
+            && matches!((height(self), height(other)), (Some(a), Some(b)) if (a - b).abs() < 1e-2)
+    }
 }
 
 /// A docked tree with minimized rows, as it shows.
@@ -63,7 +83,7 @@ impl<P: Clone> Shown<P> {
         }
         let minimized = |path: &[bool]| node_at(root, path).is_some_and(is_minimized);
         let strip = |path: &[bool], height: f32| if minimized(path) { height.min(sizes.strip) } else { height };
-        let Settled { sizes: edits, rows } = Sizer { rules, sizes, strips: false }.settled((root, rect), &strip);
+        let Settled { sizes: edits, rows, .. } = Sizer { rules, sizes, strips: false }.settled((root, rect), &strip);
         let open: HashMap<_, _> = rows.into_iter().filter(|(path, _)| minimized(path)).collect();
         let mut shown = root.clone();
         open_others(&mut shown, &mut Vec::new(), &open);
@@ -72,8 +92,9 @@ impl<P: Clone> Shown<P> {
     }
 
     /// `edits`, sizes for the splits of the tree as it shows, as sizes for the layout: the minimized rows keep their
-    /// open heights, less what would leave the canvas under its least height once they open. A split the edits leave as
-    /// it was keeps the size the layout has, also where that size is held at a limit on screen.
+    /// open heights, less what would leave the canvas under its least height once they open. A split the edits leave
+    /// wholly as it was, in its size and in the height it shares out, keeps the size the layout has, also where that
+    /// size is held at a limit on screen; one the drag makes higher or lower gets the size it shows.
     pub(super) fn reopened(
         &self,
         edits: Vec<(Vec<bool>, SplitSize)>,
@@ -86,16 +107,16 @@ impl<P: Clone> Shown<P> {
         }
         let mut dragged = self.root.clone();
         apply_sizes(&mut dragged, &edits);
-        let mut reopened = self.open_sizes(&dragged, rect, sizes, rules);
+        let reopened = self.open_sizes(&dragged, rect, sizes, rules);
         let unmoved = self.open_sizes(&self.root, rect, sizes, rules);
-        let others: Vec<_> = edits.into_iter().filter(|(path, _)| reopened.iter().all(|(own, _)| own != path)).collect();
-        reopened.retain(|(path, size)| !unmoved.iter().any(|(own, before)| own == path && same_size(*before, *size)));
-        reopened.extend(others);
-        reopened
+        let others: Vec<_> = edits.into_iter().filter(|(path, _)| reopened.sizes.iter().all(|(own, _)| own != path)).collect();
+        let mut kept: Vec<_> = reopened.sizes.iter().filter(|(path, size)| !unmoved.same_as(&reopened, path, *size)).cloned().collect();
+        kept.extend(others);
+        kept
     }
 
     /// The sizes that give the layout `shown`, a tree as it shows in `rect`, with every minimized row open.
-    fn open_sizes(&self, shown: &Node<P>, rect: Rect, sizes: &DockSizes, rules: &FrameRules<'_, P>) -> Vec<(Vec<bool>, SplitSize)> {
+    fn open_sizes(&self, shown: &Node<P>, rect: Rect, sizes: &DockSizes, rules: &FrameRules<'_, P>) -> Settled {
         let sizer = Sizer { rules, sizes, strips: true };
         let mut frames = Frames::default();
         sizer.collect(shown, rect, &mut Vec::new(), &mut frames);
@@ -127,7 +148,7 @@ impl<P: Clone> Shown<P> {
             budgets.map(|&(room, growth)| if growth > room { room / growth } else { 1.0 }).fold(1.0, f32::min)
         };
         let open = |path: &[bool], height: f32| self.open.get(path).map_or(height, |open| sizes.strip + (open - sizes.strip).max(0.0) * share(path));
-        sizer.settled((shown, rect), &open).sizes
+        sizer.settled((shown, rect), &open)
     }
 }
 
@@ -191,7 +212,7 @@ impl<P> Sizer<'_, '_, P> {
             } else {
                 extent(a.1, Axis::Y)
             };
-            push_size(path, *size, first, room, &mut out.sizes);
+            out.push(path, *size, first, room);
             [first, (room - first).max(0.0)]
         } else {
             [total; 2]
@@ -216,7 +237,7 @@ impl<P> Sizer<'_, '_, P> {
                 path.push(true);
                 let second = self.rows(b, height, path, out);
                 path.pop();
-                push_size(path, *size, first, first + second, &mut out.sizes);
+                out.push(path, *size, first, first + second);
                 first + self.sizes.gap + second
             }
             (Node::Tabs { .. }, _) => {
