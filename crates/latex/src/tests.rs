@@ -675,6 +675,8 @@ fn a_rule_past_the_last_column_keeps_the_grid() {
     let grid = exported_tabular("\\begin{tabular}{|l|l|}\n\\hline\nOne & Two \\\\\n\\hline\nThree & Four \\\\\n\\hline\n\\end{tabular}\n");
     assert_eq!(exported_tabular(&table("l|l", "\\cline{3-3}")), grid);
     assert_eq!(exported_tabular(&table("l|l", "\\cmidrule{2-3}")), grid);
+    // A column the spec names and no row fills is not the table's either.
+    assert_eq!(exported_tabular(&table("l|l|l", "\\cline{3-3}")), grid);
     // One inside the table is placed.
     let (spec, body) = exported_tabular(&table("l|l", "\\cline{2-2}"));
     assert_eq!(spec.matches('|').count(), 1, "{spec}");
@@ -698,8 +700,13 @@ fn a_grid_of_cmidrules_and_cell_bars_stays_a_grid() {
 fn a_bar_inside_an_insertion_is_not_a_rule() {
     let (spec, body) = exported_tabular("\\begin{tabular}{ll}\nOne & \\multicolumn{1}{@{|}l}{Two} \\\\\nThree & Four \\\\\n\\end{tabular}\n");
     assert!(!spec.contains('|') && !body.contains('|'), "{spec} {body}");
+    // Nor is one after an escaped brace there, which opens no group.
+    let (spec, body) = exported_tabular("\\begin{tabular}{ll}\nOne & \\multicolumn{1}{@{\\{|}l}{Two} \\\\\nThree & Four \\\\\n\\end{tabular}\n");
+    assert!(!spec.contains('|') && !body.contains('|'), "{spec} {body}");
     // A bar outside it still is.
     let (_, body) = exported_tabular("\\begin{tabular}{ll}\nOne & \\multicolumn{1}{@{ }l|}{Two} \\\\\nThree & Four \\\\\n\\end{tabular}\n");
+    assert_eq!(body.matches('|').count(), 1, "{body}");
+    let (_, body) = exported_tabular("\\begin{tabular}{ll}\nOne & \\multicolumn{1}{@{\\{}l|}{Two} \\\\\nThree & Four \\\\\n\\end{tabular}\n");
     assert_eq!(body.matches('|').count(), 1, "{body}");
 }
 

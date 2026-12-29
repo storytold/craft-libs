@@ -111,7 +111,7 @@ pub(super) fn rule_cells(t: &mut FTable, bars: &[bool], above: &[RowRules]) {
     let rule_at = |b: usize| above.get(b).copied().unwrap_or_default();
     let side = |on: bool| Some(if on { RULE } else { Border::default() });
     let (mut any, mut all) = (false, true);
-    let inside = col_bits(0, t.cols().max(bars.len().saturating_sub(1)));
+    let inside = col_bits(0, t.cols());
     let stray = above.iter().any(|r| r.cols & !inside != 0);
     for (ri, row) in t.rows.iter_mut().enumerate() {
         // Each cell's columns and the bars it asks for: a `\multicolumn` its own, any other its

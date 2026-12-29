@@ -193,7 +193,17 @@ pub(super) fn spec_bars(spec: &str) -> Vec<bool> {
 
 fn spec_bars_at(spec: &str, depth: usize) -> Vec<bool> {
     let max_cols = craft_wordmodel::table::MAX_COLS;
-    let chars: Vec<char> = spec.chars().collect();
+    let mut chars: Vec<char> = spec.chars().collect();
+    // An escaped character (`\{`, `\|`) is text, not a group's brace or a bar.
+    let mut k = 0;
+    while k + 1 < chars.len() {
+        if chars[k] == '\\' {
+            chars[k + 1] = ' ';
+            k += 2;
+        } else {
+            k += 1;
+        }
+    }
     let braces = closers(&chars, '{', '}');
     let mut bars = vec![false];
     let column = |bars: &mut Vec<bool>| {
