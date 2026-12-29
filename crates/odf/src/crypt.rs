@@ -263,6 +263,12 @@ fn plain_manifest(xml: &str) -> String {
         rest = end.and_then(|e| after.get(e..)).unwrap_or("");
     }
     out.push_str(rest);
+    // Under another namespace prefix it is still there: written anew without it.
+    let mut left = Manifest::parse(out.as_bytes());
+    if left.is_encrypted() {
+        left.entries.iter_mut().for_each(|e| e.encryption = None);
+        out = left.to_xml();
+    }
     out
 }
 

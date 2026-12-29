@@ -46,6 +46,28 @@ fn an_encrypted_package_opens_with_its_password_only() {
 }
 
 #[test]
+fn a_decrypted_package_opens_whatever_prefix_its_manifest_uses() {
+    let enc = encrypt(&secret_doc(), "x").unwrap();
+    let manifest = crate::text::tests::entry(&enc, "META-INF/manifest.xml")
+        .replace("xmlns:manifest=", "xmlns:m=")
+        .replace("<manifest:", "<m:")
+        .replace("</manifest:", "</m:")
+        .replace(" manifest:", " m:");
+    let mut z = crate::Package::open(&enc, &crate::Limits::DEFAULT).unwrap();
+    let names: Vec<String> = z.names().map(str::to_string).collect();
+    let files: Vec<(String, Vec<u8>)> = names
+        .into_iter()
+        .map(|n| {
+            let data = if n == "META-INF/manifest.xml" { manifest.clone().into_bytes() } else { z.read(&n).unwrap().unwrap() };
+            (n, data)
+        })
+        .collect();
+    let enc = zip_of(&files.iter().map(|(n, d)| (n.as_str(), d.as_slice())).collect::<Vec<_>>());
+    assert!(import(&enc).is_err());
+    assert_eq!(text(&import(&decrypt(&enc, "x").unwrap()).unwrap()), "Top secret words.");
+}
+
+#[test]
 fn unsupported_and_hostile_encryption_is_refused() {
     let manifest = |alg: &str, extra: &str| {
         format!(
