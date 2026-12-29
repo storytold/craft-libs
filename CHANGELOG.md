@@ -23,8 +23,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
   back. Before, it was read and dropped. A title that holds `"`, `'` and a parenthesis together is not written.
 - HTML reads and writes the `title` of `<a href>`.
 - A title is kept up to the new `craft_flow::MAX_LINK_TITLE` (4 KiB) and cut at a character past it, by the new
-  `craft_flow::kept_link_title`, which the Markdown and HTML readers and `to_doc` and `from_doc` use. Markdown reads a
-  title's entity references as it reads them in text, and writes a `|` in a title escaped, so it stays in its table cell.
+  `craft_flow::kept_link_title`, which the Markdown and HTML readers and `to_doc` and `from_doc` use. A cut is reported
+  as the new variant `craft_flow::Dropped::LinkTitle`: code that matches on `Dropped` without a wildcard has to add it;
+  no crate here does outside `craft-flow`. Markdown reads a title's entity references as it reads them in text, and
+  writes a `|` in a title escaped, so it stays in its table cell.
 
 ### craft-gpu-wgpu: one rule for pending reads on a lost device
 

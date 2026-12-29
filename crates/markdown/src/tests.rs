@@ -257,7 +257,7 @@ fn a_pipe_in_a_link_title_does_not_split_a_table_cell() {
     let md = out.join("\n");
     let back = parse(&md);
     let FBlock::Table(t) = &back.blocks[0] else { panic!("{md}") };
-    assert_eq!(t.rows.iter().map(Vec::len).collect::<Vec<_>>(), [2, 2], "{md}");
+    assert_eq!(t.rows[1][1].text(), "y", "{md}");
     assert_eq!(linked(&back.blocks), [("x".to_string(), Some("/u".to_string()), Some("p|q".to_string()))], "{md}");
 }
 
@@ -267,6 +267,8 @@ fn a_pipe_in_a_link_title_does_not_split_a_table_cell() {
 fn a_long_link_title_is_cut_short_and_its_links_stay() {
     // Two-byte letters after one byte, so the limit does not fall between characters.
     let title = format!("a{}", "é".repeat(32 << 10));
+    craft_flow::begin_import();
+    assert!(linked(&parse("[a](/u \"short\")\n").blocks).len() == 1 && !craft_flow::Dropped::LinkTitle.reported(), "nothing was cut");
     let found = linked(&parse(&format!("[a][r] [b][r] [c][r]\n\n[r]: /u \"{title}\"\n")).blocks);
     assert_eq!(found.len(), 3, "{:?}", found.iter().map(|f| &f.0).collect::<Vec<_>>());
     for (text, link, tip) in &found {
@@ -274,6 +276,7 @@ fn a_long_link_title_is_cut_short_and_its_links_stay() {
         let tip = tip.as_deref().unwrap_or_else(|| panic!("{text} has no title"));
         assert!(!tip.is_empty() && tip.len() <= model::MAX_LINK_TITLE && title.starts_with(tip), "{text}: {} bytes", tip.len());
     }
+    assert!(craft_flow::Dropped::LinkTitle.reported(), "the cut is logged");
 }
 
 /// A title's entity references were left as written, unlike the text beside the link.

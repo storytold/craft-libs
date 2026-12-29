@@ -26,7 +26,7 @@ pub const MAX_FONT_NAME: usize = 256;
 pub const MAX_LINK: usize = 8 << 10;
 
 /// Longest link title (tooltip) the importers keep, in bytes; a longer one is cut short at a
-/// character.
+/// character, and reported.
 pub const MAX_LINK_TITLE: usize = 4 << 10;
 
 /// Link and font bytes the document's runs may carry between them. A flow's spans share one
@@ -55,8 +55,8 @@ pub fn kept_link(target: &str) -> Option<Arc<str>> {
 }
 
 /// `title` as a span's link title: `None` when it is blank, and cut at a character to
-/// [`MAX_LINK_TITLE`] when it is longer. A title that fits is not copied when it is shared
-/// already.
+/// [`MAX_LINK_TITLE`] when it is longer (then reported, see [`dropped`]). A title that fits is
+/// not copied when it is shared already.
 pub fn kept_link_title<T: AsRef<str> + Into<Arc<str>>>(title: T) -> Option<Arc<str>> {
     let s = title.as_ref();
     if s.trim().is_empty() {
@@ -65,6 +65,7 @@ pub fn kept_link_title<T: AsRef<str> + Into<Arc<str>>>(title: T) -> Option<Arc<s
     if s.len() <= MAX_LINK_TITLE {
         return Some(title.into());
     }
+    dropped(Dropped::LinkTitle);
     let mut end = MAX_LINK_TITLE;
     while !s.is_char_boundary(end) {
         end -= 1;
@@ -88,6 +89,8 @@ pub enum Dropped {
     Spaces,
     /// Markdown table rows and columns past the table limits or the document's cell budget.
     TableCells,
+    /// A link title cut to [`MAX_LINK_TITLE`].
+    LinkTitle,
 }
 
 impl Dropped {
@@ -108,6 +111,7 @@ impl Dropped {
                 craft_wordmodel::table::MAX_ROWS,
                 MAX_TABLE_CELLS
             ),
+            Dropped::LinkTitle => format!("import: link titles longer than {MAX_LINK_TITLE} bytes are cut short"),
         }
     }
 
