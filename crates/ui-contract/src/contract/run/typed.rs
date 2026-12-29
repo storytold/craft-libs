@@ -236,8 +236,13 @@ impl<C: Component> Erased for Typed<'_, '_, C> {
     }
 
     #[inline(never)]
-    fn senses_click(&self) -> bool {
-        self.comp.get_ref().sense().contains(Sense::CLICK)
+    fn wraps_whole(&self) -> bool {
+        self.comp.get_ref().wraps_whole()
+    }
+
+    #[inline(never)]
+    fn takes_input(&self) -> bool {
+        self.comp.get_ref().sense().intersects(Sense::CLICK | Sense::FOCUS)
     }
 
     #[inline(never)]
