@@ -14,6 +14,7 @@ pub(crate) mod stories;
 use craft_host::target::Os;
 use craft_i18n::Words;
 use craft_keymap::Platform;
+use craft_keymap::mnemonic::Own;
 use craft_ui::contract::{MemoProps, MemoView, Show as _, Tracked};
 use craft_ui::menu::{MenuBar as Bar, MenuHelp, MenuTitle};
 use craft_ui::runtime::env::{Env, Label};
@@ -93,6 +94,7 @@ pub struct MenuBarUi<'a> {
     /// The platform set with [`target`](Self::target); the shell's when none is.
     target: Option<Target>,
     preferred: &'a [(&'a str, char)],
+    fixed: &'a [(&'a str, Option<char>)],
     keyboard: Option<bool>,
     alt_keys: bool,
     help_search: bool,
@@ -101,6 +103,7 @@ pub struct MenuBarUi<'a> {
     custom: Option<Drawer<'a>>,
     state: Option<StateFn<'a>>,
     open_menu: Option<usize>,
+    right_aligned: bool,
 }
 
 /// Every input of the bar's view.
@@ -109,6 +112,7 @@ struct BarProps<'a> {
     bar: &'a Tracked<MenuBar>,
     target: Target,
     preferred: &'a [(&'a str, char)],
+    fixed: &'a [(&'a str, Option<char>)],
     keyboard: bool,
     alt_keys: bool,
     help: Option<usize>,
@@ -117,6 +121,7 @@ struct BarProps<'a> {
     compact: bool,
     /// The menu that opens in this pass.
     open_menu: Option<usize>,
+    right_aligned: bool,
     /// Runs only inside an open submenu, which asks for a repaint in every pass it draws it (`Rows::show`), so the view
     /// runs again in the next pass and the content keeps up with what the drawer reads.
     #[memo_props(covered_by = "bar", reason = "the drawer runs only inside an open submenu, which runs the view in every pass it is open")]
@@ -141,6 +146,7 @@ impl<'a> MenuBarUi<'a> {
             bar,
             target: None,
             preferred: &[],
+            fixed: &[],
             keyboard: None,
             alt_keys: true,
             help_search: false,
@@ -149,6 +155,7 @@ impl<'a> MenuBarUi<'a> {
             custom: None,
             state: None,
             open_menu: None,
+            right_aligned: false,
         }
     }
 }
@@ -183,6 +190,15 @@ impl<'a> MenuBarUi<'a> {
     /// takes the first unused letter of its label, word starts first.
     pub fn mnemonics(mut self, preferred: &'a [(&'a str, char)]) -> MenuBarUi<'a> {
         self.preferred = preferred;
+        self
+    }
+
+    /// The exact mnemonics of rows of the menus, each for a submenu by its label as shown or for an item by its command
+    /// id; they come before [`mnemonics`](Self::mnemonics) and before the level's own picks. `Some(letter)` is held
+    /// when the label has the letter, also by several rows of one menu: typing it then moves to the next of them and
+    /// runs none, and Enter runs the one it is on. `None` is a row with no letter. The titles of the bar take none.
+    pub fn fixed_mnemonics(mut self, fixed: &'a [(&'a str, Option<char>)]) -> MenuBarUi<'a> {
+        self.fixed = fixed;
         self
     }
 
@@ -246,6 +262,13 @@ impl<'a> MenuBarUi<'a> {
         self
     }
 
+    /// Whether each menu opens with its right edge at its title's right edge (off by default), for an app that follows a
+    /// system set to right-handed menus ([`craft_ui::menu::MenuBar::right_aligned`]).
+    pub fn right_aligned(mut self, on: bool) -> MenuBarUi<'a> {
+        self.right_aligned = on;
+        self
+    }
+
     /// Draws the bar and its open menu. Disabled rows never run. A chosen item is a fired command in the frame's
     /// output; [`Builtin::Quit`] and [`Builtin::Minimize`] act on
     /// the root window instead.
@@ -257,6 +280,7 @@ impl<'a> MenuBarUi<'a> {
             bar: self.bar,
             target,
             preferred: self.preferred,
+            fixed: self.fixed,
             keyboard: self.keyboard.unwrap_or(target != Target::Mac),
             alt_keys: self.alt_keys,
             help,
@@ -267,6 +291,7 @@ impl<'a> MenuBarUi<'a> {
             state: self.state,
             live: self.state.filter(|_| is_open(ui.ctx())).map(|_| EveryPass),
             open_menu: self.open_menu,
+            right_aligned: self.right_aligned,
         };
         MemoView::new("menu-bar", props, show_bar).show(ui).unwrap_or(MenuBarOutput {
             titles: Rect::NOTHING,
@@ -286,6 +311,7 @@ fn show_bar(props: &mut BarProps<'_>, ui: &mut Ui) -> MenuBarOutput {
     let rows = Rows::new(props.target)
         .cjk(cjk)
         .preferred(props.preferred)
+        .fixed(props.fixed)
         .icons(props.icons)
         .compact(props.compact)
         .custom(props.custom)
@@ -298,6 +324,7 @@ fn show_bar(props: &mut BarProps<'_>, ui: &mut Ui) -> MenuBarOutput {
         target: props.target,
         os,
         preferred: props.preferred,
+        fixed: props.fixed,
         cjk,
         words: &env.words,
         keymap: craft_ui::runtime::commands::keymap_generation(ui.ctx()),
@@ -320,15 +347,15 @@ fn show_bar(props: &mut BarProps<'_>, ui: &mut Ui) -> MenuBarOutput {
                 row = row.automation_key(key.as_str());
             }
             match title.hidden {
-                Some(letter) => row.mnemonic(letter),
-                None => row,
+                Some(Own::Letter(letter)) => row.mnemonic(letter),
+                _ => row,
             }
         })
         .collect();
     // Collecting the search's commands walks every row of every menu: the bar does it only while Help is open.
     let bar_model: &MenuBar = props.bar;
     let entries = move || entries_of(bar_model);
-    let mut bar = Bar::new(props.label.clone(), titles).keyboard(props.keyboard).alt_keys(props.alt_keys);
+    let mut bar = Bar::new(props.label.clone(), titles).keyboard(props.keyboard).alt_keys(props.alt_keys).right_aligned(props.right_aligned);
     if let Some(menu) = props.open_menu {
         bar = bar.open_menu(menu);
     }
@@ -354,6 +381,7 @@ struct LabelKey<'a> {
     target: Target,
     os: Os,
     preferred: &'a [(&'a str, char)],
+    fixed: &'a [(&'a str, Option<char>)],
     cjk: bool,
     words: &'a Words,
     keymap: u64,

@@ -110,6 +110,31 @@ pub(crate) fn probe(bytes: &[u8], limits: &Limits) -> Result<(u32, u32, Option<V
     Ok((w, h, dec.exif_metadata().ok().flatten()))
 }
 
+/// The stored size and channel layout from the bounded decoder's header reads.
+pub(crate) fn probe_layout(bytes: &[u8], limits: &Limits) -> Result<(u32, u32, ChannelLayout), CodecError> {
+    // The allocation probe validates the RIFF extent and nested frame headers.
+    // The decoder supplies the canvas dimensions, rather than the largest frame extent.
+    let (bytes, (max_width, max_height)) = crate::allocation::webp_picture_container(bytes)?;
+    let decoder = image_webp::WebPDecoder::new(Cursor::new(bytes)).map_err(err)?;
+    let (mut width, mut height) = decoder.dimensions();
+    if bytes.get(12..16) == Some(b"VP8L") && (width == 0 || height == 0) {
+        // Some decoder versions mask the dimension after adding one. Recover the valid
+        // 16,384 endpoint directly from the stored fields of a simple lossless header.
+        let Some([a, b, c, d]) = bytes.get(21..25) else { return Err(err("short VP8L header")) };
+        let header = u32::from_le_bytes([*a, *b, *c, *d]);
+        width = (header & 0x3fff) + 1;
+        height = ((header >> 14) & 0x3fff) + 1;
+    }
+    if max_width > width || max_height > height {
+        return Err(err("image data extends past the WebP canvas"));
+    }
+    // Inspection never allocates a canvas. A sparse animation need not meet the decode
+    // ratio limit based on its full canvas size.
+    limits.check_size(width, height)?;
+    let layout = if decoder.has_alpha() { ChannelLayout::Rgba } else { ChannelLayout::Rgb };
+    Ok((width, height, layout))
+}
+
 /// Whether `bytes` is an animated WebP of more than one frame.
 pub(crate) fn is_animated(bytes: &[u8]) -> bool {
     image_webp::WebPDecoder::new(Cursor::new(bytes)).is_ok_and(|d| d.is_animated() && d.num_frames() > 1)

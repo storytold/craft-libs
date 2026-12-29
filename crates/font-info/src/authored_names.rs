@@ -121,6 +121,18 @@ pub fn canonical_language(tag: &str) -> Result<String, NameError> {
     Ok(locale.to_string())
 }
 
+/// The numeric Windows ID under which a naming table stores names in the language of `tag`, or
+/// `None` for a language that has only a tag there and for an invalid tag.
+pub fn windows_language_id(tag: &str) -> Option<u16> {
+    windows_id(&canonical_language(tag).ok()?)
+}
+
+/// The canonical tag of the language with this numeric Windows ID, or `None` for an ID without a
+/// published tag. [`windows_language_id`] gives the ID back.
+pub fn windows_language(id: u16) -> Option<&'static str> {
+    WINDOWS_LCID.iter().find_map(|&(known, tag)| (known == id).then_some(tag))
+}
+
 /// Encode the complete Windows Unicode naming table. Keep the supplied English
 /// names, with full Unicode records for names containing supplementary characters.
 /// English translations may be supplied in the default list; conflicting records return an error.
@@ -345,6 +357,21 @@ mod tests {
         assert_eq!(windows_id(&canonical_language("ff-Latn-NG")?), Some(0x0467));
         assert_eq!(write_name_table(&english(), &[translation("ff-NG"), translation("ff-Latn-NG")]), Err(NameError::DuplicateName));
         Ok(())
+    }
+
+    #[test]
+    fn windows_ids_and_tags_name_the_same_languages() {
+        for (id, tag) in [(0x0455, "my-MM"), (0x0804, "zh-CN"), (0x040d, "he-IL")] {
+            assert_eq!(windows_language(id), Some(tag));
+            assert_eq!(windows_language_id(tag), Some(id));
+        }
+        for &(id, _) in WINDOWS_LCID {
+            assert_eq!(windows_language(id).and_then(windows_language_id), Some(id), "{id:#06x}");
+        }
+        assert_eq!(windows_language_id("FR-fr"), Some(0x040c));
+        assert_eq!(windows_language(0x8000), None);
+        assert_eq!(windows_language_id("eo"), None);
+        assert_eq!(windows_language_id("not a language"), None);
     }
 
     #[test]

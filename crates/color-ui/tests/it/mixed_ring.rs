@@ -48,6 +48,11 @@ fn hole(shapes: &[Shape], control: Rect) -> Option<Rect> {
 
 /// The bounds and color of each mixed mark drawn over the center of `well`: a level line, or the ink of a question mark.
 fn marks(shapes: &[Shape], well: Rect) -> Vec<(Rect, Color32)> {
+    all_marks(shapes).into_iter().filter(|(bounds, _)| bounds.center().distance(well.center()) < 1.5).collect()
+}
+
+/// The bounds and color of every mixed mark in `shapes`, in the order they are drawn.
+pub(crate) fn all_marks(shapes: &[Shape]) -> Vec<(Rect, Color32)> {
     let marks = shapes.iter().filter_map(|shape| match shape {
         Shape::Text(text) if text.galley.text() == "?" => {
             // The glyph's own vertices: a fade changes them and not the layout's color.
@@ -60,7 +65,7 @@ fn marks(shapes: &[Shape], well: Rect) -> Vec<(Rect, Color32)> {
         }
         _ => None,
     });
-    marks.filter(|(bounds, _)| bounds.center().distance(well.center()) < 1.5).collect()
+    marks.collect()
 }
 
 /// With every well mixed, only the ring wells have an open middle, and each one's mark lies inside it, for the dash and

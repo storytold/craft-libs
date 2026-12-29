@@ -670,9 +670,11 @@ pub mod device_n {
     /// colorant contributes its tint times its CMYK alternate, and the contributions
     /// combine as `1 - (1 - a)(1 - b)…`. Process colorants contribute only to their own
     /// component, so a space of process colorants alone maps tints directly.
+    /// [`Self::with_registration`] maps the tint that every colorant shares apart.
     #[derive(Debug, Eq, PartialEq, Hash, Clone)]
     pub struct DeviceNSpace {
         pub(crate) colorants: Arc<[Colorant]>,
+        pub(crate) registration: bool,
     }
 
     impl DeviceNSpace {
@@ -702,7 +704,36 @@ pub mod device_n {
                     return None;
                 }
             }
-            Some(Self { colorants })
+            Some(Self {
+                colorants,
+                registration: false,
+            })
+        }
+
+        /// The same colorants for colors that hold registration: one tint on every plate.
+        ///
+        /// The least tint of a color's colorants shows in the alternate CMYK space as that
+        /// tint of the process colorants alone, and each spot colorant contributes only the
+        /// rest of its tint, so 50% of every colorant is 50% of each CMYK component. The tints
+        /// on the plates don't change. The space is written without the `NChannel` attributes,
+        /// whose readers may mix the colorants themselves instead of using the tint transform.
+        ///
+        /// A color without registration that has some of every colorant shows less of its
+        /// spots than it has in a space without this.
+        ///
+        /// A gradient keeps registration only when all of its stops share one space.
+        /// Stops in different spaces are rewritten into a space without registration.
+        ///
+        /// Returns `None` unless the space has all four process colorants.
+        pub fn with_registration(self) -> Option<Self> {
+            let has = |p: Process| self.colorants.contains(&Colorant::Process(p));
+            if !Process::ALL.into_iter().all(has) {
+                return None;
+            }
+            Some(Self {
+                registration: true,
+                ..self
+            })
         }
 
         /// The colorants in color component order.
@@ -726,13 +757,22 @@ pub mod device_n {
         /// The alternate CMYK components (0–1) for tints (0–1), as the tint transform
         /// computes them.
         pub(crate) fn alternate(&self, tints: &[f32]) -> [f32; 4] {
+            let shared = if self.registration {
+                tints.iter().copied().fold(1.0, f32::min)
+            } else {
+                0.0
+            };
+            let shown = |c: &Colorant, t: f32| match c {
+                Colorant::Process(_) => t,
+                Colorant::Spot { .. } => t - shared,
+            };
             let mut out = [0.0; 4];
             for (component, value) in out.iter_mut().enumerate() {
                 let blank: f32 = self
                     .colorants
                     .iter()
                     .zip(tints)
-                    .map(|(c, t)| 1.0 - t * c.alternate()[component])
+                    .map(|(c, t)| 1.0 - shown(c, *t) * c.alternate()[component])
                     .product();
                 *value = 1.0 - blank;
             }
