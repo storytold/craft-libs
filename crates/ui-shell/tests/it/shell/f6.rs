@@ -213,3 +213,75 @@ fn f6_uses_a_local_arrival_when_a_roving_group_spans_ranked_panes() {
     assert_eq!(f6(&mut frames, &mut show, &seen, Modifiers::NONE), Some("Second"));
     assert_eq!(f6(&mut frames, &mut show, &seen, Modifiers::SHIFT), Some("First"));
 }
+
+#[trial]
+fn f6_reverse_visits_an_unranked_child_only_once() {
+    use craft_ui::runtime::focus::order_pane;
+
+    let seen = Rc::new(RefCell::new(Seen::default()));
+    let mut show = |ui: &mut Ui| {
+        let button = |ui: &mut Ui, name| {
+            let id = Button::new(name).show(ui).response.id;
+            let mut seen = seen.borrow_mut();
+            seen.buttons.retain(|(previous, _)| *previous != name);
+            seen.buttons.push((name, id));
+        };
+        AppShell::new(WindowKey::main())
+            .body(|ui, _, _: &mut ()| {
+                let room = ui.max_rect();
+                let left = egui::Rect::from_min_size(room.min, egui::vec2(200.0, 100.0));
+                let right = left.translate(egui::vec2(220.0, 0.0));
+                ShellRegion::pane(ShellPane::new("parent").at(left)).show(ui, |ui, _| {
+                    ShellRegion::pane(ShellPane::new("child").at(left)).show(ui, |ui, _| button(ui, "Child"));
+                });
+                ShellRegion::pane(ShellPane::new("ranked").at(right)).show(ui, |ui, _| {
+                    order_pane(ui, 10);
+                    button(ui, "Ranked");
+                });
+            })
+            .show(ui, &mut ());
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    assert_eq!(f6(&mut frames, &mut show, &seen, Modifiers::NONE), Some("Ranked"));
+    assert_eq!(f6(&mut frames, &mut show, &seen, Modifiers::NONE), Some("Child"));
+    assert_eq!(f6(&mut frames, &mut show, &seen, Modifiers::SHIFT), Some("Ranked"));
+}
+
+#[trial]
+fn f6_visits_a_standalone_floating_group_after_ranked_panes() {
+    use craft_ui::docking::FloatingGroup;
+    use craft_ui::runtime::focus::order_pane;
+
+    let seen = Rc::new(RefCell::new(Seen::default()));
+    let mut show = |ui: &mut Ui| {
+        let button = |ui: &mut Ui, name| {
+            let id = Button::new(name).show(ui).response.id;
+            let mut seen = seen.borrow_mut();
+            seen.buttons.retain(|(previous, _)| *previous != name);
+            seen.buttons.push((name, id));
+        };
+        AppShell::new(WindowKey::main())
+            .top(
+                Slot::new("toolbar"),
+                |_| None,
+                |ui, _, _: &mut ()| {
+                    order_pane(ui, 20);
+                    button(ui, "Toolbar");
+                },
+            )
+            .body(|ui, _, _| {
+                order_pane(ui, 10);
+                button(ui, BODY);
+                let rect = egui::Rect::from_min_size(egui::pos2(250.0, 150.0), egui::vec2(200.0, 140.0));
+                FloatingGroup::new("Floating Tools", rect).actions([]).show_group(ui, |ui, _| button(ui, "Floating"));
+            })
+            .show(ui, &mut ());
+    };
+    let mut frames = Frames::new();
+    frames.idle(4, &mut show);
+    assert_eq!(f6(&mut frames, &mut show, &seen, Modifiers::NONE), Some(BODY));
+    assert_eq!(f6(&mut frames, &mut show, &seen, Modifiers::NONE), Some("Toolbar"));
+    assert_eq!(f6(&mut frames, &mut show, &seen, Modifiers::NONE), Some("Floating"));
+    assert_eq!(f6(&mut frames, &mut show, &seen, Modifiers::SHIFT), Some("Toolbar"));
+}

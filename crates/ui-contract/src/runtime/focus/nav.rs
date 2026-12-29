@@ -775,7 +775,7 @@ impl State {
                 None => vec![(id, None)],
             })
             .collect();
-        let here = current.as_ref().and_then(|rec| ordered.then(|| self.ordered_pane_of(rec)).flatten().or_else(|| self.pane_of(rec)));
+        let here = current.as_ref().and_then(|rec| if ordered { self.ordered_pane_of(rec) } else { self.pane_of(rec) });
         let at = here.and_then(|pane| {
             let shown = held(&pane).map(|held| held.shown);
             places
@@ -832,22 +832,26 @@ impl State {
         entries.first().map(|entry| entry.arrival().clone())
     }
 
-    /// The closest explicitly ranked pane or dock group owns this stop for ordered F6 traversal.
+    /// The closest ordered pane boundary owns this stop. With no explicit boundary, use its nearest pane.
     fn ordered_pane_of(&self, rec: &StopRec) -> Option<Id> {
         let mut at = rec.scope;
+        let mut nearest = None;
         while let Some(id) = at {
             let scope = self.last_scopes.get(&id)?;
-            if scope.policy.kind == ScopeKind::Pane && (scope.pane_order.is_some() || scope.pane_boundary || scope.windows.is_some()) {
-                return self.reaches(rec.scope, Some(id)).then_some(id);
+            if scope.policy.kind == ScopeKind::Pane {
+                if scope.pane_order.is_some() || scope.pane_boundary || scope.windows.is_some() {
+                    return if self.reaches(rec.scope, Some(id)) { Some(id) } else { nearest };
+                }
+                nearest = nearest.or(Some(id));
             }
             at = scope.parent;
         }
-        None
+        nearest
     }
 
     fn ordered_pane_entry(&self, pane: Id, all_controls: bool) -> Option<StopRec> {
         let lists = self.last();
-        let keep = |rec: &StopRec| self.reaches(rec.scope, Some(pane)) && self.ordered_pane_of(rec).is_none_or(|owner| owner == pane);
+        let keep = |rec: &StopRec| self.reaches(rec.scope, Some(pane)) && self.ordered_pane_of(rec) == Some(pane);
         lists.entries(keep, all_controls).into_iter().find_map(|entry| {
             if keep(entry.arrival()) {
                 return Some(entry.arrival().clone());

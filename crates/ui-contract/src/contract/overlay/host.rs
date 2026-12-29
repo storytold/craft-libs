@@ -343,6 +343,9 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
         if real {
             let entering = !std::mem::replace(&mut memory.scope_entered, true);
             focus::push_scope_from(ctx, layer.id, scope_focus(overlay.focus, memory.pointed), None, opener, layer.exiting, Some(entering));
+            if overlay.rank == Rank::Window {
+                focus::mark_pane_boundary(ctx, layer.id);
+            }
             if let Some(adopted) = adopted {
                 focus::nest_scope(ctx, layer.id, adopted);
             }
