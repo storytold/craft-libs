@@ -964,9 +964,125 @@ fn the_tests_of_targets_with_the_standard_harness_pass() {
             // Cargo still finds the library and its harness when a test without one names the same file.
             ("crates/b/Cargo.toml", "[package]\nname = 'b'\n[[test]]\nname = 'own'\npath = 'src/lib.rs'\nharness = false\n"),
             ("crates/b/src/lib.rs", ONE_TEST),
+            // The same for a program that names the file of the library, and a library that names the file of the program.
+            ("crates/c/Cargo.toml", "[package]\nname = 'c'\n[[bin]]\nname = 'other'\npath = 'src/lib.rs'\nharness = false\n"),
+            ("crates/c/src/lib.rs", ONE_TEST),
+            ("crates/d/Cargo.toml", "[package]\nname = 'd'\n[lib]\npath = 'src/main.rs'\ntest = false\n"),
+            ("crates/d/src/main.rs", ONE_TEST),
         ],
     );
     assert_eq!(findings_of(HARNESS, &tree), []);
+}
+
+/// The path, line and message of each `test/harness` finding in a tree. Each file holds nothing else to find.
+fn harness_messages(tree: &Tree) -> Vec<(String, usize, String)> {
+    let messages = check_tests(&tree.0).unwrap().findings.into_iter().map(|f| f.message);
+    findings_of(HARNESS, tree).into_iter().zip(messages).map(|((path, line), message)| (path, line, message)).collect()
+}
+
+/// Checks the paths and lines of `found`, and that each message holds the text beside them.
+fn assert_harness(tree: &Tree, expected: &[(&str, usize, &str)]) {
+    let found = harness_messages(tree);
+    let places: Vec<_> = found.iter().map(|(path, line, _)| (path.as_str(), *line)).collect();
+    assert_eq!(places, expected.iter().map(|&(path, line, _)| (path, line)).collect::<Vec<_>>());
+    for ((path, _, message), (_, _, part)) in found.iter().zip(expected) {
+        assert!(message.contains(part), "{path}: {message}");
+    }
+}
+
+#[test]
+fn a_test_of_a_library_that_cargo_test_skips_never_runs() {
+    let trial = ONE_TEST.replace("#[test]", "#[trial]");
+    let tree = Tree::new(
+        "harness-skipped-lib",
+        &[
+            (
+                "crates/a/Cargo.toml",
+                "[package]\nname = 'a'\n[lib]\ntest = false\n[[test]]\nname = 'it'\npath = 'tests/it/main.rs'\nharness = false\n",
+            ),
+            (
+                "crates/a/src/lib.rs",
+                "mod inner;\nmod both;\nmod cases;\n#[cfg(feature = \"suite\")]\nmod suite;\n#[cfg(test)]\nmod checks;\n#[path = \"../tests/it/shared.rs\"]\nmod shared;\n",
+            ),
+            // The trials of the library run in `tests/it`, but `cfg(test)` is off for the library there.
+            ("crates/a/src/inner.rs", &format!("{trial}#[cfg(test)]\nmod tests {{\n{trial}}}\n#[cfg(test)]\nmod more {{\n{ONE_TEST}}}\n")),
+            ("crates/a/src/both.rs", ONE_TEST),
+            ("crates/a/src/suite.rs", &trial),
+            ("crates/a/src/checks.rs", "mod deep;\n"),
+            ("crates/a/src/checks/deep.rs", &trial),
+            // In the tokens of a macro, a `cfg` counts for its own item only.
+            (
+                "crates/a/src/cases.rs",
+                &format!("cases! {{\n#[cfg(test)]\n{trial}{trial}#[cfg(test)]\nmod m {{\n{trial}}}\n#[cfg(test)]\nuse x::y;\n{trial}}}\n"),
+            ),
+            // The program is a target with the standard harness, and compiles one file of the library.
+            ("crates/a/src/main.rs", &format!("mod both;\n{ONE_TEST}")),
+            ("crates/a/tests/it/main.rs", "mod shared;\n"),
+            ("crates/a/tests/it/shared.rs", &format!("#[cfg(test)]\n{trial}")),
+            // `harness = false` changes nothing in a library that `cargo test` skips.
+            ("crates/b/Cargo.toml", "[package]\nname = 'b'\n[lib]\nharness = false\ntest = false\n"),
+            ("crates/b/src/lib.rs", ONE_TEST),
+            // A library that `cargo test` runs.
+            ("crates/c/Cargo.toml", "[package]\nname = 'c'\n[lib]\ntest = true\n"),
+            ("crates/c/src/lib.rs", ONE_TEST),
+        ],
+    );
+    let (as_trial, for_suite) = ("mark it `#[trial]` (`craft_ui::testing::trial`) under `#[cfg(feature = \"suite\")]`", "`cfg(test)` is never on");
+    let expected = [
+        ("crates/a/src/cases.rs", 4, for_suite),
+        ("crates/a/src/cases.rs", 14, for_suite),
+        ("crates/a/src/checks/deep.rs", 2, for_suite),
+        ("crates/a/src/inner.rs", 8, for_suite),
+        ("crates/a/src/inner.rs", 15, as_trial),
+        ("crates/b/src/lib.rs", 2, as_trial),
+    ];
+    assert_harness(&tree, &expected);
+}
+
+#[test]
+fn a_test_of_an_example_or_a_benchmark_never_runs() {
+    let trial = ONE_TEST.replace("#[test]", "#[trial]");
+    let tree = Tree::new(
+        "harness-example",
+        &[
+            (
+                "crates/a/Cargo.toml",
+                "[package]\nname = 'a'\n[[example]]\nname = 'tested'\ntest = true\n[[bin]]\nname = 'child'\npath = 'child.rs'\ntest = false\n",
+            ),
+            // Another file of the example is compiled by the library's tests too.
+            ("crates/a/src/lib.rs", "#[cfg(test)]\n#[path = \"../examples/show/loaded.rs\"]\nmod loaded;\n"),
+            ("crates/a/child.rs", ONE_TEST),
+            ("crates/a/benches/speed.rs", ONE_TEST),
+            ("crates/a/examples/folder/main.rs", "mod part;\n"),
+            ("crates/a/examples/folder/part.rs", &trial),
+            ("crates/a/examples/show.rs", "#[path = \"show/loaded.rs\"]\nmod loaded;\n#[path = \"show/probe.rs\"]\nmod probe;\n"),
+            ("crates/a/examples/show/loaded.rs", ONE_TEST),
+            ("crates/a/examples/show/probe.rs", ONE_TEST),
+            ("crates/a/examples/tested.rs", ONE_TEST),
+            // No target starts at a file of this folder.
+            ("crates/b/Cargo.toml", "[package]\nname = 'b'\nautoexamples = false\n"),
+            ("crates/b/src/lib.rs", ""),
+            ("crates/b/examples/unused.rs", ONE_TEST),
+            // The manifest gives the names of these two to other files, so Cargo finds no target there.
+            (
+                "crates/c/Cargo.toml",
+                "[package]\nname = 'c'\n[[example]]\nname = 'show'\npath = 'code/show.rs'\n[[bench]]\nname = 'speed'\npath = 'code/speed.rs'\n",
+            ),
+            ("crates/c/src/lib.rs", ""),
+            ("crates/c/code/show.rs", ONE_TEST),
+            ("crates/c/code/speed.rs", ""),
+            ("crates/c/benches/speed.rs", ONE_TEST),
+            ("crates/c/examples/show/main.rs", ONE_TEST),
+        ],
+    );
+    let expected = [
+        ("crates/a/benches/speed.rs", 2, "`#[test]` fn `t` never runs"),
+        ("crates/a/child.rs", 2, "`#[test]` fn `t` never runs"),
+        ("crates/a/examples/folder/part.rs", 2, "move it to a file of a target whose `main` runs trials"),
+        ("crates/a/examples/show/probe.rs", 2, "move it to a file of a test target"),
+        ("crates/c/code/show.rs", 2, "`#[test]` fn `t` never runs"),
+    ];
+    assert_harness(&tree, &expected);
 }
 
 #[test]
@@ -1000,8 +1116,24 @@ fn every_form_of_a_test_needs_the_harness() {
     assert_eq!(checked("harness-forms", taken), []);
     let quoted = "const SRC: &str = stringify!(#[test] fn t() {});\nfn made() -> TokenStream {\n    quote::quote! { #[test] fn t() {} }\n}\n";
     assert_eq!(checked("harness-forms", quoted), []);
-    let marked = format!("// test/harness: allow(the target's `main` calls it)\n{ONE_TEST}");
-    assert_eq!(checked("harness-forms", &marked), []);
+    let quoted_by_a_macro = "macro_rules! source {\n    () => {\n        stringify!(#[test] fn t() {})\n    };\n}\n";
+    assert_eq!(checked("harness-forms", quoted_by_a_macro), []);
+    let conditional = ONE_TEST.replace("#[test]", "#[cfg_attr(not(target_arch = \"wasm32\"), test)]");
+    for test in [ONE_TEST, conditional.as_str()] {
+        let marked = format!("// test/harness: allow(the target's `main` calls it)\n{test}");
+        assert_eq!(checked("harness-forms", &marked), [], "{marked}");
+    }
+}
+
+#[test]
+fn the_message_says_that_no_trial_of_a_macro_is_registered() {
+    let source = format!("{ONE_TEST}cases! {{\n{ONE_TEST}}}\n");
+    let tree = Tree::new(
+        "harness-macro-advice",
+        &[("crates/a/Cargo.toml", "[package]\nname = 'a'\n[lib]\nharness = false\n"), ("crates/a/src/lib.rs", &source)],
+    );
+    let found: Vec<_> = harness_messages(&tree).into_iter().map(|(_, line, message)| (line, message.contains("outside the macro"))).collect();
+    assert_eq!(found, [(2, false), (7, true)]);
 }
 
 #[test]

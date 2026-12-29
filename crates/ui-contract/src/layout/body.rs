@@ -361,16 +361,18 @@ fn counting_row<R>(ctx: &egui::Context, id: Id, sweep: impl FnOnce() -> R) -> (R
     (inner, no_room)
 }
 
-#[cfg(test)]
-#[test]
+#[cfg(feature = "suite")]
+#[crate::testing::trial]
 fn counting_row_unwind_leaves_the_context_ready_for_another_row() {
+    use crate::runtime::memory;
+
     let ctx = egui::Context::default();
     let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        counting_row(&ctx, Id::unique("interrupted row"), || panic!("row measurement interrupted"));
+        counting_row(&ctx, memory::unique("interrupted row"), || std::panic::resume_unwind(Box::new("row measurement interrupted")));
     }));
     assert!(failed.is_err());
 
-    let (_, no_room) = counting_row(&ctx, Id::unique("next row"), || {
+    let (_, no_room) = counting_row(&ctx, memory::unique("next row"), || {
         layout_memory::Contribution::apply(&ColumnInNoRoom, &ctx);
     });
     assert!(no_room);

@@ -191,12 +191,13 @@
 //!   decoder that fills a buffer of samples for them holds the picture twice, and `Limits::max_alloc` counts it once.
 //!   The rule goes by these names, so it does not follow a renamed import of `Image` or `Self::from_u16`.
 //!   It skips macros whose arguments it cannot read as expressions.
-//! - `test/harness`: a `#[test]`, `#[tokio::test]`, `#[rstest]` or `#[test_case(..)]` that never runs, because a target
-//!   with `harness = false` compiles its file and no target that the standard harness runs does. The targets come from
-//!   the manifests, and their module declarations tell which files they compile, `#[path]` included. A test inside a
-//!   macro's tokens counts too. The `cfg` of a module declaration is not read. A file that only targets with the
-//!   standard harness compile is not reported, also when `cargo test` skips them: a library with `test = false`, an
-//!   example or a benchmark.
+//! - `test/harness`: a `#[test]`, `#[tokio::test]`, `#[rstest]` or `#[test_case(..)]` that never runs, because no target
+//!   that the standard harness runs compiles its file: a target with `harness = false` does, or only targets that
+//!   `cargo test` skips do. It skips targets with `test = false`, and examples and benchmarks without `test = true`.
+//!   Where only skipped targets compile the file, the rule also reports a `#[trial]`. A library's trials can run in the
+//!   crates that use it, so there it reports only a trial under `#[cfg(test)]`, which is off for them. The targets come
+//!   from the manifests, and their module declarations tell which files they compile, `#[path]` included. A test inside
+//!   a macro's tokens counts too. The `cfg` of a module declaration is read only for the trials of a library.
 //!
 //! The five rules from `test/save-key` to `test/wheel-focus` go by names, so a helper, a closure or a rect can hide a
 //! finding on another one of the same name.
@@ -245,7 +246,7 @@ use syn::{Attribute, BinOp, Block, Expr, ExprCall, ExprMethodCall, Item, Lit, Ma
 use self::freebsd_lint::Difference;
 use self::unflushed::AtomicWrites;
 use self::wheel_focus::WheelFocus;
-use crate::harness::{self, HARNESS};
+use crate::harness::{self, Gap, HARNESS};
 use crate::report::{Finding, Report};
 use crate::rules::{PARSE, is_test_attr, is_test_support_attr};
 use crate::systems::Systems;
@@ -370,7 +371,7 @@ const USAGE: &str = "usage:
       the process id, servers that do not count connections that have not signed in apart, font store files used by
       path in a folder that is held open, images made with a copy of the decoded samples, commands that run as
       root and do not say in a marker why they are safe, tests that never run because their target has no test
-      harness, and crates whose FreeBSD code <root>/.github/workflows/freebsd.yml does not lint.
+      harness or cargo test skips it, and crates whose FreeBSD code <root>/.github/workflows/freebsd.yml does not lint.
       Fails when a file has more findings of a rule than its entry in the baseline (default
       <root>/design/test-lint.toml; none when that file is missing). --write-baseline records the current counts;
       --all lists every site and does not fail.";
@@ -549,7 +550,7 @@ pub fn analyze_tests(src: &str, path: &Path, test_file: bool, converts: &dyn Fn(
         Ok(tree) => {
             let crate_root = is_crate_root(path, &Targets::default());
             let ships = !test_file && !is_developer_source(path);
-            let file = FileUse { test: test_file, ships, crate_root, systems: Systems::ALL, unharnessed: false };
+            let file = FileUse { test: test_file, ships, crate_root, systems: Systems::ALL, gap: Gap::None };
             let mut scan = FileScan::of(src, &tree, file, path, converts);
             let asserting = Asserting::of(std::iter::once((path, std::mem::take(&mut scan.bodies))));
             scan.finish(&asserting)
@@ -601,9 +602,8 @@ impl FileScan {
         let own = crate_of(path) == Path::new("crates/atomic");
         facts.atomic_writes = (!own && src.contains("craft_atomic")).then(|| AtomicWrites::of(src, tree));
         let mut outside_tests = if src.contains("SaveKey") { ui_rules::save_keys(tree) } else { Vec::new() };
-        if file.unharnessed {
-            outside_tests.extend(harness::check(tree));
-        }
+        let (unrun, unrun_functions) = harness::check(tree, file.gap);
+        outside_tests.extend(unrun);
         if test == 0 && held_folder::applies(path) {
             outside_tests.extend(held_folder::check(tree));
         }
@@ -664,6 +664,8 @@ impl FileScan {
         let (random, properties) = random_seed::check(src, tree, test > 0);
         findings.extend(random);
         functions.extend(properties);
+        // The walk takes no function for a test that only a `cfg_attr` makes one.
+        functions.extend(unrun_functions);
         let markers = FORMS.each_ref().map(|form| markers(form, src, &lines));
         Self { path: path.to_owned(), findings, silent, markers, functions, shipped, bodies, freebsd }
     }

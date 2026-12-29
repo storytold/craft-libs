@@ -1,22 +1,25 @@
-//! `test/harness`: a `#[test]` that never runs, because every target that compiles its file has `harness = false`.
+//! `test/harness`: a `#[test]` or a `#[trial]` that never runs, because of the targets that compile its file.
 //!
-//! The standard harness collects the `#[test]` functions of a target. A target without it runs only what its own `main`
-//! runs, such as the `#[trial]` functions of `craft_ui::testing::run`, and the compiler says nothing about the others.
-//! The rule reads the targets from the manifests and follows their module declarations, so it covers a library whose
-//! test target has no harness, and files outside its folder that `#[path]` pulls in.
+//! The standard harness collects the `#[test]` functions of a target. A target without it (`harness = false`) runs only
+//! what its own `main` runs, such as the `#[trial]` functions of `craft_ui::testing::run`, and the compiler says nothing
+//! about the others. `cargo test` also skips whole targets: those with `test = false`, and examples and benchmarks
+//! without `test = true`. The rule reads the targets from the manifests and follows their module declarations, so it
+//! covers a library whose test target has no harness, and files outside its folder that `#[path]` pulls in.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use proc_macro2::{Delimiter, Ident, TokenStream, TokenTree};
 use syn::punctuated::Punctuated;
+use syn::spanned::Spanned as _;
 use syn::visit::{self, Visit};
-use syn::{Attribute, ItemFn, Macro, Meta, Token};
+use syn::{Item, ItemFn, Macro, Meta, Token, parse_quote};
 
 use crate::report::Finding;
-use crate::time_bounds::{FileModules, Targets, is_default_target, normalize};
+use crate::rules::is_test_attr;
+use crate::time_bounds::{FileModules, FunctionLines, Purpose, Targets, function_lines, is_default_target, item_attrs, normalize};
 
-/// Rule id of a `#[test]` that no standard test harness runs.
+/// Rule id of a `#[test]` or a `#[trial]` that `cargo test` never runs.
 pub const HARNESS: &str = "test/harness";
 
 /// The tables of a manifest that name targets, the folder of the targets without a path, and whether `cargo test` runs
@@ -24,17 +27,44 @@ pub const HARNESS: &str = "test/harness";
 const KINDS: [(&str, &str, bool); 5] =
     [("lib", "src", true), ("bin", "src/bin", true), ("test", "tests", true), ("bench", "benches", false), ("example", "examples", false)];
 
+/// The folders where Cargo finds targets without an entry in the manifest, and the `package` keys that turn this off.
+/// [`is_default_target`] covers the library and the programs.
+const FOUND: [(&str, &str); 3] = [("tests", "autotests"), ("benches", "autobenches"), ("examples", "autoexamples")];
+
+/// Why tests of a file never run.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum Gap {
+    /// The standard harness runs them, or no target compiles the file.
+    #[default]
+    None,
+    /// Of the targets that `cargo test` runs, only those with `harness = false` compile the file. They run its trials.
+    Harness,
+    /// `cargo test` skips every target that compiles the file, and one of them is a library. The crates that use the
+    /// library can run its trials, but not those under `#[cfg(test)]`, which is off there. `all_trials`: the library
+    /// declares the whole file under `#[cfg(test)]`.
+    Library { all_trials: bool },
+    /// `cargo test` skips every target that compiles the file, and none of them is a library.
+    Program,
+}
+
 /// Who runs the tests of the targets that start at a file.
 #[derive(Clone, Copy, Debug, Default)]
 struct Runners {
     /// The standard harness, in a target that `cargo test` runs.
     standard: bool,
-    /// The target's own `main`: `harness = false`.
+    /// The own `main` of a target that `cargo test` runs: `harness = false`.
     own: bool,
-    /// The manifest names a library or a program, or a test, that starts at the file or has the name of the target that
-    /// Cargo would find there. Cargo then finds no other target of that kind there itself.
-    ships: bool,
-    test: bool,
+    /// Nobody, for a library that `cargo test` skips.
+    skipped_library: bool,
+    /// Nobody, for another target that `cargo test` skips.
+    skipped_program: bool,
+    /// The manifest names a library that starts at the file or has the name of the target that Cargo would find there.
+    /// Cargo then finds no other target of that kind there itself.
+    library: bool,
+    /// The same for a program.
+    program: bool,
+    /// The same for a target of each folder of [`FOUND`].
+    found_kind: [bool; FOUND.len()],
 }
 
 /// What the `Cargo.toml` files say about the harness of each target.
@@ -43,8 +73,8 @@ pub(crate) struct TestTargets {
     /// The files that the targets named in a manifest start at, and the usual files for their names. A target without a path
     /// can start at each of its usual files.
     named: HashMap<PathBuf, Runners>,
-    /// The folders of the packages whose `tests` folder Cargo looks through: `autotests` is not off.
-    finds_tests: HashSet<PathBuf>,
+    /// The folders of [`FOUND`] that Cargo looks through.
+    searched: HashSet<PathBuf>,
 }
 
 impl TestTargets {
@@ -53,8 +83,9 @@ impl TestTargets {
         let text = |table: &toml::Value, key: &str| table.get(key).and_then(toml::Value::as_str).map(str::to_owned);
         let flag = |table: &toml::Value, key: &str| table.get(key).and_then(toml::Value::as_bool);
         let package = manifest.get("package");
-        if package.is_some_and(|package| flag(package, "autotests") != Some(false)) {
-            self.finds_tests.insert(folder.to_owned());
+        if let Some(package) = package {
+            let searched = FOUND.into_iter().filter(|(_, key)| flag(package, key) != Some(false));
+            self.searched.extend(searched.map(|(sources, _)| normalize(&folder.join(sources))));
         }
         let package_name = package.and_then(|package| text(package, "name"));
         for (kind, sources, tested) in KINDS {
@@ -72,29 +103,39 @@ impl TestTargets {
                 let paths = text(target, "path").map_or_else(|| usual.clone(), |path| vec![path]);
                 for path in usual.iter().chain(&paths) {
                     let runners = self.named.entry(normalize(&folder.join(path))).or_default();
-                    runners.ships |= matches!(kind, "lib" | "bin");
-                    runners.test |= kind == "test";
+                    runners.library |= kind == "lib";
+                    runners.program |= kind == "bin";
+                    for (named, (folder, _)) in runners.found_kind.iter_mut().zip(FOUND) {
+                        *named |= folder == sources;
+                    }
                 }
                 let standard = flag(target, "harness") != Some(false);
+                let tested = flag(target, "test").unwrap_or(tested);
                 for path in &paths {
                     let runners = self.named.entry(normalize(&folder.join(path))).or_default();
-                    runners.standard |= standard && flag(target, "test").unwrap_or(tested);
-                    runners.own |= !standard;
+                    runners.standard |= tested && standard;
+                    runners.own |= tested && !standard;
+                    runners.skipped_library |= !tested && kind == "lib";
+                    runners.skipped_program |= !tested && kind != "lib";
                 }
             }
         }
     }
 
-    /// Whether Cargo takes the file at `path` as a test target without an entry in the manifest.
-    fn is_found_test(&self, path: &Path) -> bool {
-        let folder = path.parent();
-        let tests = folder.filter(|folder| folder.ends_with("tests") || !path.ends_with("main.rs")).or_else(|| folder.and_then(Path::parent));
-        tests.filter(|tests| tests.ends_with("tests")).and_then(Path::parent).is_some_and(|package| self.finds_tests.contains(package))
+    /// Whether Cargo takes the file at `path` as a target of each folder of [`FOUND`] without an entry in the manifest.
+    fn found(&self, path: &Path) -> [bool; FOUND.len()] {
+        let named = self.named.get(path).map_or([false; FOUND.len()], |runners| runners.found_kind);
+        let parent = path.parent();
+        std::array::from_fn(|kind| {
+            let (sources, _) = FOUND[kind];
+            let folder = parent.filter(|parent| parent.ends_with(sources) || !path.ends_with("main.rs")).or_else(|| parent.and_then(Path::parent));
+            !named[kind] && folder.is_some_and(|folder| folder.ends_with(sources) && self.searched.contains(folder))
+        })
     }
 }
 
-/// Which of `files` are compiled into a target with `harness = false` and into none that the standard harness runs.
-pub(crate) fn unharnessed(files: &[&FileModules], targets: &Targets) -> Vec<bool> {
+/// Why tests of each of `files` never run.
+pub(crate) fn gaps(files: &[&FileModules], targets: &Targets) -> Vec<Gap> {
     let index: HashMap<&Path, usize> = files.iter().enumerate().map(|(i, file)| (file.relative.as_path(), i)).collect();
     let starts = files.iter().map(|file| {
         let path = &file.relative;
@@ -103,84 +144,185 @@ pub(crate) fn unharnessed(files: &[&FileModules], targets: &Targets) -> Vec<bool
         // A `src/lib.rs` in a folder without a package is a module like any other.
         let package = path.ancestors().find(|folder| folder.ends_with("src")).and_then(Path::parent);
         let ships = package.is_some_and(|package| targets.packages.contains_key(package)) && is_default_target(path, targets);
-        runners.standard |= !runners.ships && ships || !runners.test && targets.tests.is_found_test(path);
+        let named = if path.ends_with("src/lib.rs") { runners.library } else { runners.program };
+        let [test, bench, example] = targets.tests.found(path);
+        runners.standard |= !named && ships || test;
+        runners.skipped_program |= bench || example;
         runners
     });
     let starts: Vec<Runners> = starts.collect();
+    // Whether the targets that `starts_here` picks compile each file: `[without cfg(test), under cfg(test)]`.
     let reached = |starts_here: fn(&Runners) -> bool| {
         // A file loaded by `#[path]`, as the root of a target is, looks for its modules in another folder than one
         // loaded by a plain declaration.
-        let mut visited = vec![[false; 2]; files.len()];
-        let mut pending: Vec<(usize, bool)> = (0..files.len()).filter(|&i| starts_here(&starts[i])).map(|i| (i, true)).collect();
-        while let Some((i, path_override)) = pending.pop() {
+        let mut visited = vec![[[false; 2]; 2]; files.len()];
+        let mut pending: Vec<(usize, bool, bool)> = (0..files.len()).filter(|&i| starts_here(&starts[i])).map(|i| (i, true, false)).collect();
+        while let Some((i, path_override, under_test)) = pending.pop() {
             let layout = usize::from(path_override);
-            if std::mem::replace(&mut visited[i][layout], true) {
+            let under_test = under_test || files[i].purpose == Purpose::Test;
+            if std::mem::replace(&mut visited[i][layout][usize::from(under_test)], true) {
                 continue;
             }
             for decl in &files[i].declared[layout] {
                 let children = decl.candidates.iter().filter_map(|candidate| index.get(candidate.as_path()));
-                pending.extend(children.map(|&child| (child, decl.path_override)));
+                pending.extend(children.map(|&child| (child, decl.path_override, under_test || decl.purpose == Purpose::Test)));
             }
         }
-        visited
+        let ways = visited.into_iter().map(|[plain, by_path]| [plain[0] || by_path[0], plain[1] || by_path[1]]);
+        ways.collect::<Vec<_>>()
     };
-    let (own, standard) = (reached(|runners| runners.own), reached(|runners| runners.standard));
-    own.into_iter().zip(standard).map(|(own, standard)| own.contains(&true) && !standard.contains(&true)).collect()
+    let (standard, own) = (reached(|runners| runners.standard), reached(|runners| runners.own));
+    let (library, program) = (reached(|runners| runners.skipped_library), reached(|runners| runners.skipped_program));
+    let gap = |i: usize| match [&standard, &own, &library, &program].map(|reached| reached[i].contains(&true)) {
+        [true, ..] | [false, false, false, false] => Gap::None,
+        [_, true, ..] => Gap::Harness,
+        [_, _, true, _] => Gap::Library { all_trials: !library[i][0] },
+        [.., true] => Gap::Program,
+    };
+    (0..files.len()).map(gap).collect()
 }
 
-/// The findings of a file that [`unharnessed`] names, also in the macros it calls or defines.
-pub(crate) fn check(tree: &syn::File) -> Vec<Finding> {
-    let mut tests = Tests { findings: Vec::new() };
-    tests.visit_file(tree);
-    tests.findings
+/// The findings of a file with the gap `gap`, also in the macros it calls or defines, and the lines of the functions with
+/// a finding outside macros.
+pub(crate) fn check(tree: &syn::File, gap: Gap) -> (Vec<Finding>, Vec<FunctionLines>) {
+    let mut tests = Tests { gap, under_test: false, in_macro: false, findings: Vec::new(), functions: Vec::new() };
+    if gap != Gap::None {
+        tests.visit_file(tree);
+    }
+    (tests.findings, tests.functions)
+}
+
+/// What an attribute makes of its function.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Kind {
+    /// `#[test]` or another attribute for the standard harness.
+    Test,
+    /// `#[trial]`, which a target's own `main` runs.
+    Trial,
 }
 
 struct Tests {
+    gap: Gap,
+    /// Whether an item around the visited one has a `#[cfg(test)]`.
+    under_test: bool,
+    /// Whether the function is in the tokens of a macro, where `craft_ui::registry!` finds no trial.
+    in_macro: bool,
     findings: Vec<Finding>,
+    functions: Vec<FunctionLines>,
 }
 
 impl Tests {
-    fn flag(&mut self, name: &Ident) {
+    /// Reports the function `name` of the kind `kind` when it never runs.
+    fn flag(&mut self, kind: Kind, name: &Ident) {
+        let mut message = match (kind, self.gap) {
+            (_, Gap::None) | (Kind::Trial, Gap::Harness) => return,
+            (Kind::Trial, Gap::Library { all_trials }) if !all_trials && !self.under_test => return,
+            (Kind::Test, Gap::Harness) => format!(
+                "`#[test]` fn `{name}` never runs: only targets with `harness = false` compile this file; mark it `#[trial]` \
+                 (`craft_ui::testing::trial`), or call it from the target's own `main`"
+            ),
+            (Kind::Test, Gap::Library { .. }) => format!(
+                "`#[test]` fn `{name}` never runs: only a library with `test = false` compiles this file; mark it `#[trial]` \
+                 (`craft_ui::testing::trial`) under `#[cfg(feature = \"suite\")]` when the crate's test target registers the library's \
+                 trials, or move it to a file of the test target"
+            ),
+            (Kind::Trial, Gap::Library { .. }) => format!(
+                "`#[trial]` fn `{name}` never runs: only a library with `test = false` compiles this file, so `cfg(test)` is never on \
+                 here; put it under `#[cfg(feature = \"suite\")]` instead, or move it to a file of the test target"
+            ),
+            (Kind::Test, Gap::Program) => format!(
+                "`#[test]` fn `{name}` never runs: `cargo test` skips examples, benchmarks and targets with `test = false`, and no other \
+                 target compiles this file; move it to a file of a test target, which can load the code it checks with `#[path]`, or set \
+                 `test = true` for the target of this file when it has the standard harness"
+            ),
+            (Kind::Trial, Gap::Program) => format!(
+                "`#[trial]` fn `{name}` never runs: `cargo test` skips examples, benchmarks and targets with `test = false`, and no other \
+                 target compiles this file; move it to a file of a target whose `main` runs trials, which can load the code it checks \
+                 with `#[path]`"
+            ),
+        };
+        if self.in_macro {
+            message.push_str("; `craft_ui::registry!` finds no trial that a macro writes, so write a trial outside the macro");
+        }
         let (start, end) = (name.span().start(), name.span().end());
-        let message = format!(
-            "`#[test]` fn `{name}` never runs: only targets with `harness = false` compile this file; mark it `#[trial]` \
-             (`craft_ui::testing::trial`), or call it from the target's own `main`"
-        );
         self.findings.push(Finding::new(HARNESS, start.line, start.column + 1, end.line, message));
     }
 
     /// Reads the tokens of a macro, which can be a pattern such as `#[test] fn $name() {}`.
     fn tokens(&mut self, tokens: TokenStream) {
-        // `test`: an attribute before the next `fn` makes it a test. `named`: the next identifier is the name of a test.
-        let (mut after_hash, mut test, mut named) = (false, false, false);
+        // `kind`: an attribute before the next `fn` makes it a test. `named`: the next identifier is the name of a test.
+        let (mut after_hash, mut kind, mut named) = (false, None, None);
+        // A `#[cfg(test)]` counts up to the end of its item: the braces, or a semicolon.
+        let outer = self.under_test;
+        // Whether the next group is what a quoting macro gets.
+        let mut quotes = false;
         for token in tokens {
             let hash = std::mem::replace(&mut after_hash, matches!(&token, TokenTree::Punct(p) if p.as_char() == '#'));
+            let quoted = quotes && matches!(token, TokenTree::Group(_));
+            quotes = match &token {
+                TokenTree::Ident(name) => is_quoting(name),
+                TokenTree::Punct(p) => quotes && p.as_char() == '!',
+                _ => false,
+            };
             match &token {
+                _ if quoted => {}
                 TokenTree::Group(group) if hash && group.delimiter() == Delimiter::Bracket => {
-                    test |= syn::parse2::<Meta>(group.stream()).is_ok_and(|meta| is_test(&meta));
+                    if let Ok(meta) = syn::parse2::<Meta>(group.stream()) {
+                        kind = kind.or_else(|| kind_of(&meta));
+                        self.under_test |= is_test_attr(&parse_quote!(#[#meta]));
+                    }
                 }
-                TokenTree::Group(group) => self.tokens(group.stream()),
-                TokenTree::Ident(word) if *word == "fn" => named = std::mem::take(&mut test),
-                TokenTree::Ident(name) if std::mem::take(&mut named) => self.flag(name),
+                TokenTree::Group(group) => {
+                    self.tokens(group.stream());
+                    if group.delimiter() == Delimiter::Brace {
+                        self.under_test = outer;
+                    }
+                }
+                TokenTree::Punct(p) if p.as_char() == ';' => self.under_test = outer,
+                TokenTree::Ident(word) if *word == "fn" => named = kind.take(),
+                TokenTree::Ident(name) => {
+                    if let Some(kind) = named.take() {
+                        self.flag(kind, name);
+                    }
+                }
                 _ => {}
             }
         }
+        self.under_test = outer;
     }
 }
 
 impl<'ast> Visit<'ast> for Tests {
+    fn visit_item(&mut self, item: &'ast Item) {
+        let outer = self.under_test;
+        self.under_test |= item_attrs(item).iter().any(is_test_attr);
+        visit::visit_item(self, item);
+        self.under_test = outer;
+    }
+
     fn visit_item_fn(&mut self, f: &'ast ItemFn) {
-        if f.attrs.iter().any(|attr: &Attribute| is_test(&attr.meta)) {
-            self.flag(&f.sig.ident);
+        if let Some(kind) = f.attrs.iter().find_map(|attr| kind_of(&attr.meta)) {
+            let found = self.findings.len();
+            self.flag(kind, &f.sig.ident);
+            if self.findings.len() > found {
+                self.functions.push(function_lines(&f.attrs, &f.vis, &f.sig, f.span()));
+            }
         }
         visit::visit_item_fn(self, f);
     }
 
     fn visit_macro(&mut self, mac: &'ast Macro) {
-        // These make text or tokens of what they get, not a test.
-        if mac.path.segments.last().is_some_and(|name| ["stringify", "quote", "quote_spanned"].iter().any(|quotes| name.ident == quotes)) {
+        if mac.path.segments.last().is_some_and(|name| is_quoting(&name.ident)) {
             return;
         }
+        self.in_macro = true;
+        self.macro_tokens(mac);
+        self.in_macro = false;
+    }
+}
+
+impl Tests {
+    fn macro_tokens(&mut self, mac: &Macro) {
         if !mac.path.is_ident("macro_rules") {
             self.tokens(mac.tokens.clone());
             return;
@@ -197,14 +339,24 @@ impl<'ast> Visit<'ast> for Tests {
     }
 }
 
-/// Whether an attribute hands its function to the standard harness: `#[test]`, `#[tokio::test]`, `#[rstest]`,
-/// `#[test_case(..)]`, or a `cfg_attr` with one of them. `#[wasm_bindgen_test]` has a runner of its own.
-fn is_test(meta: &Meta) -> bool {
+/// Whether the macro `name` makes text or tokens of what it gets, not a test.
+fn is_quoting(name: &Ident) -> bool {
+    ["stringify", "quote", "quote_spanned"].iter().any(|quoting| name == quoting)
+}
+
+/// Who gets the function of an attribute. The standard harness: `#[test]`, `#[tokio::test]`, `#[rstest]`,
+/// `#[test_case(..)]`. The target's own `main`: `#[trial]`. A `cfg_attr` with one of them counts as that one.
+/// `#[wasm_bindgen_test]` has a runner of its own.
+fn kind_of(meta: &Meta) -> Option<Kind> {
     if let Meta::List(list) = meta
         && list.path.is_ident("cfg_attr")
     {
-        let metas = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated);
-        return metas.is_ok_and(|metas| metas.iter().skip(1).any(is_test));
+        let metas = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated).ok()?;
+        return metas.iter().skip(1).find_map(kind_of);
     }
-    meta.path().segments.last().is_some_and(|segment| ["test", "rstest", "test_case"].iter().any(|name| segment.ident == name))
+    let name = &meta.path().segments.last()?.ident;
+    if name == "trial" {
+        return Some(Kind::Trial);
+    }
+    ["test", "rstest", "test_case"].iter().any(|test| name == test).then_some(Kind::Test)
 }
