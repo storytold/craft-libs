@@ -147,6 +147,20 @@ fn a_list_continuing_a_restarted_one_goes_on_from_its_new_numbers() {
 }
 
 #[test]
+fn a_restart_after_a_notes_list_leaves_that_list_alone() {
+    let note = format!(
+        r#"<text:note text:note-class="footnote"><text:note-citation>1</text:note-citation><text:note-body>{}</text:note-body></text:note>"#,
+        list("L", &["z"], r#"xml:id="b""#)
+    );
+    let around = format!(
+        r#"<text:list text:style-name="L"><text:list-item><text:p>{note}</text:p></text:list-item><text:list-item text:start-value="5"><text:p>x</text:p></text:list-item></text:list>"#
+    );
+    let got = labelled(&[around, "<text:p>Between</text:p>".to_string(), list("L", &["y"], r#"text:continue-list="b""#)].concat());
+    // The note's list goes on from its own numbers (its first item is in the note, not listed here).
+    assert_eq!(got.last().unwrap(), "1. y", "{got:?}");
+}
+
+#[test]
 fn a_restarted_sublist_leaves_the_numbers_around_it() {
     let sub = |start: &str| {
         format!(

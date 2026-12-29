@@ -88,6 +88,7 @@ pub(in crate::text) struct OpenNote {
     pub(in crate::text) lists: Vec<(Option<String>, bool)>,
     pub(in crate::text) item_used: Vec<bool>,
     pub(in crate::text) list_id: u32,
+    pub(in crate::text) list_first: u32,
     /// Stack heights when the note began: what the note opens and leaves open goes with it.
     pub(in crate::text) containers: usize,
     pub(in crate::text) tables: usize,
@@ -229,6 +230,7 @@ impl Body<'_> {
             lists: std::mem::take(&mut self.lists),
             item_used: std::mem::take(&mut self.item_used),
             list_id: self.list_id,
+            list_first: self.list_first,
             containers: self.containers.len(),
             tables: self.tables.len(),
             cells: self.cells.len(),
@@ -265,6 +267,7 @@ impl Body<'_> {
         self.lists = n.lists;
         self.item_used = n.item_used;
         self.list_id = n.list_id;
+        self.list_first = n.list_first;
         if let Some((frame, float, look)) = n.text_box {
             // Back in the frame, which holds the box's content until it ends.
             (self.frame, self.frame_float, self.frame_look) = (frame, float, look);
