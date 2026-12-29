@@ -905,7 +905,7 @@ pub fn crate_scene() -> Result<Mesh> {
     if let Some(s) = handle.submeshes.first_mut() {
         s.name = "Handle".into();
     }
-    handle.compute_tangents();
+    handle.try_compute_tangents()?;
     m.append(&handle)?;
     Ok(m)
 }

@@ -12,7 +12,7 @@ use super::{
     WebView, ZOOM_RANGE, hex, parse_hex, result_of, save_request,
 };
 use crate::contract::Bind;
-use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldOk, StackDialog, dialog_id, serde_fields, set_serde_field};
+use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldOk, StackDialog, dialog_id, serde_fields, set_serde_field, whole_number};
 use crate::patterns::form_dialogs::LinkedSize;
 use crate::patterns::form_dialogs::host_requests::HostRequests;
 use crate::runtime::env::{Env, Label};
@@ -475,7 +475,7 @@ impl StackDialog for HostedSaveForWeb {
             }
             // The panes show the frame from the next pass; one past the last frame is the last, as Play keeps it.
             "frame" => {
-                let frame = value.as_u64().ok_or_else(rejected)?;
+                let frame = whole_number::<u64>(&value).ok_or_else(rejected)?;
                 let last = self.animation.map_or(0, |animation| animation.frames.saturating_sub(1));
                 self.frame = u32::try_from(frame).unwrap_or(u32::MAX).min(last);
                 Ok(())
