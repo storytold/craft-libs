@@ -7168,6 +7168,19 @@ Breaking (migrate as shown):
   shows whole pixels in pixel rulers, a move as an arrow and a distance along each axis, and a turn as the angle alone.
   The default, `Labelled`, reads as before.
 
+### Image readers: an OpenEXR display window counts at its image's size, and AVIF skips an impossible crop
+
+- `craft-image-codecs`: `Limits::max_alloc` counts an OpenEXR image that opens on its display window at its own channels
+  and sample size. Before, every pixel of the window counted as 16 bytes, so a gray half-float image was refused at an
+  eighth of the limit. `exr_stream` counts the two or four F32 channels of its bands. `exr_info`, `decode_exr_channels`
+  and `decode_cryptomatte` do not use the display window's size and no longer refuse a file because of it.
+- `probe_size` and the decoder skip the clean aperture (`clap`) of an AVIF file when it is smaller than one pixel on a
+  side or ends half a pixel or more outside the image. The file opens uncropped, and its rotation and mirroring still
+  apply. Before, an aperture outside the image was moved or cut to fit.
+- `craft-design-lint`: `test-lint` has the new rule `image/copied-samples`. It reports `Image::from_u16`, `from_f16` and
+  `from_f32` outside test code in `craft-image-codecs` and `craft-raster-codecs`, because they copy the samples that a
+  decoder just filled. A `// image/copied-samples: allow(<reason>)` marker exempts a call.
+
 ## v0.1.0 — 2026-10-12
 
 First coordinated Git release of craft-libs. Applications can pin a named baseline instead of
