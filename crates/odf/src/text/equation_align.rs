@@ -42,7 +42,13 @@ fn wanted(doc: &Document, p: &Paragraph) -> Option<Align> {
         MathJc::Right => Align::Right,
         MathJc::Center | MathJc::CenterGroup => Align::Center,
     };
-    (side(doc.styles.resolve_para(&p.props).align) != want).then_some(want)
+    // What the file will say of the paragraph. Normal's own alignment is not written (the default
+    // paragraph style states none), so an alignment that is only Normal's reads back as the start
+    // edge.
+    let normal = side(doc.styles.resolve_para(&Default::default()).align);
+    let resolved = side(doc.styles.resolve_para(&p.props).align);
+    let written = if p.props.align.is_none() && resolved == normal { Align::Left } else { resolved };
+    (written != want).then_some(want)
 }
 
 /// `doc` with every paragraph of display equations aligned as they are justified, for the

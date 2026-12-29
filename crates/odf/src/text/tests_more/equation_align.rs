@@ -53,6 +53,25 @@ fn a_display_equation_keeps_its_justification() {
     );
 }
 
+/// Normal's alignment does not reach the file, so it cannot be what places the equation there:
+/// the paragraph says where its equation is.
+#[test]
+fn a_display_equation_placed_by_normals_alignment_keeps_its_justification() {
+    for align in [Align::Center, Align::Right] {
+        let mut d = Document::new();
+        std::sync::Arc::make_mut(&mut d.styles).get_mut("Normal").unwrap().para.align = Some(align);
+        d.body = vec![
+            eq_para("", true, MathJc::Center, None),
+            eq_para("", true, MathJc::CenterGroup, None),
+            eq_para("", true, MathJc::Right, None),
+            eq_para("", true, MathJc::Left, None),
+        ];
+        let back = import(&export(&d).unwrap()).unwrap();
+        let jc: Vec<MathJc> = placed(&back).into_iter().map(|(jc, _)| jc).collect();
+        assert_eq!(jc, [MathJc::Center, MathJc::Center, MathJc::Right, MathJc::Left], "{align:?}");
+    }
+}
+
 #[test]
 fn an_equation_in_a_sentence_leaves_its_paragraph_alone() {
     let mut d = Document::new();
