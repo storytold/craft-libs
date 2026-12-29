@@ -92,6 +92,9 @@ impl Reader {
         if self.st.dest == Dest::Skip {
             return;
         }
+        if self.math_word(w, p, starred, first_in_group) {
+            return;
+        }
         if self.shape_word(w, p, first_in_group) {
             return;
         }
@@ -384,7 +387,7 @@ impl Reader {
         }
     }
 
-    fn destination_for_word(&mut self, w: &str) -> Option<Dest> {
+    pub(super) fn destination_for_word(&mut self, w: &str) -> Option<Dest> {
         match w {
             "fonttbl" => Some(Dest::FontTbl),
             "colortbl" => Some(Dest::ColorTbl),
@@ -576,7 +579,7 @@ impl Reader {
                 }
                 false
             }
-            Dest::OldProps(true) | Dest::Body => false,
+            Dest::OldProps(true) | Dest::Body | Dest::Math => false,
         }
     }
 

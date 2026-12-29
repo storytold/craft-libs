@@ -137,6 +137,10 @@ pub(super) struct Reader {
     /// The depth of the open `\*\shppict` group: a picture in it stands where the group does.
     pub(super) shppict_at: Option<usize>,
     pub(super) pict_defshp: bool,
+    /// The open groups of the equation being read, outermost first, and the size of its markup
+    /// so far.
+    pub(super) math: Vec<super::math::MathEl>,
+    pub(super) math_bytes: usize,
 }
 
 impl Reader {
@@ -390,6 +394,9 @@ impl Reader {
         if self.overflow > 0 {
             self.overflow -= 1;
             return;
+        }
+        if !self.math.is_empty() {
+            self.close_math(self.depth());
         }
         if self.sub.as_ref().is_some_and(|s| s.depth == self.depth()) {
             self.end_sub();

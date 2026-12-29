@@ -4884,6 +4884,7 @@ version = "0.1.0"
 dependencies = [
  "craft-codepage",
  "craft-flow",
+ "craft-math",
  "craft-metafile",
  "craft-mime",
  "craft-wordmodel",
