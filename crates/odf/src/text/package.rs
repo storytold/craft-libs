@@ -1075,7 +1075,13 @@ fn with_file_faces(xml: &mut String, faces: &[&str]) {
         let same = name.as_deref().and_then(|n| named.get(n)).map(|face| face.to_string());
         let family = || name.as_deref().and_then(|n| of_family.get(n).and_then(|face| face_named(face, n)));
         let empty = tag.find('>').is_some_and(|end| end + 1 == tag.len());
-        out.push_str(same.or_else(family).filter(|_| empty).as_deref().unwrap_or(tag));
+        let mut face = same.or_else(family).filter(|_| empty).unwrap_or_else(|| tag.to_string());
+        // A symbol font stays one where the file doesn't say so.
+        let charset = |tag: &str| raw_attr(tag.split('>').next()?, "style:font-charset").map(str::to_string);
+        if let (Some(set), None) = (charset(tag), charset(&face)) {
+            face = face.replacen("<style:font-face", &format!("<style:font-face style:font-charset=\"{set}\""), 1);
+        }
+        out.push_str(&face);
         done = to;
     }
     out.push_str(xml.get(done..).unwrap_or(""));
