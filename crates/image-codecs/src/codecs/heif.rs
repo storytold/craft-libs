@@ -68,7 +68,13 @@ pub(crate) fn decode(bytes: &[u8], limits: &Limits, keep_orientation: bool) -> R
     let layout = if decoded.has_alpha { ChannelLayout::Rgba } else { ChannelLayout::Rgb };
     let sample = if decoded.bit_depth > 8 { SampleType::U16 } else { SampleType::U8 };
     let image = Image::from_raw(decoded.width, decoded.height, layout, SampleType::U16, decoded.data)?;
-    let mut img = if sample == SampleType::U16 { image } else { image.try_convert(layout, SampleType::U8)? };
+    let mut img = if sample == SampleType::U16 {
+        image
+    } else {
+        let narrow = image.try_convert(layout, SampleType::U8)?;
+        drop(image);
+        narrow
+    };
     img.icc = decoded.icc;
     let colour = decoded.colour;
     img.cicp = Some(Cicp { primaries: colour.primaries, transfer: colour.transfer, matrix: colour.matrix, full_range: colour.full_range });

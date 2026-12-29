@@ -48,6 +48,8 @@ fn change_window(bytes: &mut [u8], width: i32, height: i32) {
     bytes[at + 12..at + 16].copy_from_slice(&(height - 1).to_le_bytes());
 }
 
+/// A 2 x 2 half-float picture at `origin` in a square display window of side `display_size`, with
+/// an alpha channel when `alpha` is set.
 pub(crate) fn cropped_exr(display_size: usize, origin: (i32, i32), alpha: bool) -> Vec<u8> {
     use exr::prelude::{
         AnyChannel, AnyChannels, Blocks, Compression, Encoding, FlatSamples, ImageAttributes, IntegerBounds, Layer, LayerAttributes, LineOrder,

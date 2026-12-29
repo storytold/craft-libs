@@ -232,8 +232,8 @@ impl<'a> BitReader<'a> {
 fn decode_scan(data: &[u8], w: usize, h: usize, p: &Params, mut put: impl FnMut(usize, &[i32])) -> Result<(), CodecError> {
     let mut r = BitReader::new(data);
     let mut st = State::new(p);
-    let mut prev = vec![0i32; w + 2];
-    let mut cur = vec![0i32; w + 2];
+    let mut prev = alloc_zeroed::<i32>(w + 2)?;
+    let mut cur = alloc_zeroed::<i32>(w + 2)?;
     for y in 0..h {
         // Ra at the first sample is Rb; the slot at index 0 is Rc there, left over from the line above.
         cur[0] = prev[1];
@@ -824,7 +824,8 @@ mod tests {
         let bytes = encode(&img, plan(&img)).unwrap();
         assert!(matches!(decode(&bytes, &Limits::new(8, 8, 64, 63)), Err(CodecError::LimitExceeded(_))));
         assert_eq!(decode(&bytes, &Limits::new(8, 8, 64, 64)).unwrap().data(), img.data());
-        assert_eq!(crate::options::refusal::count(|| decode(&bytes, &Limits::default())), 1);
+        // The image and the two lines that the decoder predicts from.
+        assert_eq!(crate::options::refusal::count(|| decode(&bytes, &Limits::default())), 3);
     }
 
     /// The scans of a color image each fill their own component, whichever comes first.

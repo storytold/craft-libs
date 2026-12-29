@@ -1,5 +1,6 @@
-//! `Limits::max_alloc` counts the decoded pixels once, so a decoder must not hold them a second time
-//! in a wider type or in a buffer that the image copies.
+//! `Limits::max_alloc` counts the decoded pixels once, so a decoder must not hold the finished
+//! picture a second time in a buffer that the image copies. OpenEXR channels and the 16-bit picture
+//! that an 8-bit HEIF image is made from are allowed for in the bounds of their tests.
 
 use craft_image_codecs::*;
 use craft_testkit::peak_memory;

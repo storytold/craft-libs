@@ -615,7 +615,7 @@ pub(crate) fn flatten(deep: &DeepImage, limits: &Limits) -> Result<Image, CodecE
 
     // Open on the full display-window stage when the file declares one: the renderer's data
     // window is its crop, and the composition lives on the whole stage. The pixels are written
-    // at the crop's offset, and the rest stays transparent.
+    // at the crop's offset, and the rest stays zero: transparent, or black without an alpha channel.
     let (sw, sh) = deep.stage.unwrap_or((deep.width, deep.height));
     let offset = |origin: i32, size: u32, stage: u32| {
         let at = u32::try_from(origin).ok().filter(|at| at.checked_add(size).is_some_and(|end| end <= stage));
@@ -760,6 +760,9 @@ mod tests {
             assert!(matches!(flatten(&deep(origin), &limits), Err(CodecError::Malformed { .. })), "{origin:?}");
         }
         assert_eq!(crate::options::refusal::count(|| flatten(&deep((1, 1)), &limits)), 1);
+        // The limit counts the 3 x 2 stage, four bytes a sample, and not the 2 x 1 crop.
+        assert!(flatten(&deep((1, 1)), &Limits::new(3, 2, 6, 24)).is_ok());
+        assert!(matches!(flatten(&deep((1, 1)), &Limits::new(3, 2, 6, 23)), Err(CodecError::LimitExceeded(_))));
     }
 
     /// What the writer stores before compressing: the byte split, then the +128 predictor.

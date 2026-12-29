@@ -1699,6 +1699,16 @@ mod tests {
         assert_eq!(canvas().into_image(ChannelLayout::Rgb, 8).unwrap().as_u8().unwrap(), [0, 1, 255, 128, 1, 0]);
     }
 
+    /// Premultiplied color is divided by its alpha. A pixel with no alpha keeps its samples.
+    #[test]
+    fn feature_config_premultiplied_samples_become_straight() {
+        let mut canvas = Canvas::new(2, 1, ChannelLayout::Rgba, &Limits::default()).unwrap();
+        canvas.data = [0x1234, 0x0001, 0x9000, 0x8000, 0x1234, 1, 2, 0].map(u16::to_ne_bytes).to_vec();
+        unpremultiply(&mut canvas);
+        let samples: Vec<u16> = canvas.data.iter().map(|b| u16::from_ne_bytes(*b)).collect();
+        assert_eq!(samples, [0x2467, 1, 0xFFFF, 0x8000, 0x1234, 1, 2, 0]);
+    }
+
     /// A refused canvas, turned canvas, cropped canvas or 8-bit copy is an error, and does not abort.
     #[test]
     fn feature_config_a_refused_allocation_is_an_error() {
