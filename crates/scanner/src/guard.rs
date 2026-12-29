@@ -298,7 +298,7 @@ fn backoff_with(attempt: u32, base: Duration, cap: Duration, draw: impl FnOnce()
         0
     } else {
         match draw() {
-            Ok(random) => random % (spread + 1),
+            Ok(random) => spread.checked_add(1).map_or(random, |modulus| random % modulus),
             Err(_) => spread / 2,
         }
     };
