@@ -157,15 +157,12 @@ impl FilterIndex {
         self.filter(key).map_or_else(|| Label::from(key.to_owned()), |filter| filter.label.clone())
     }
 
-    /// Every filter as a select entry, a separator between the folders.
+    /// All filters in one list ordered by their displayed labels, independent of the thumbnail folders.
     pub fn entries(&self) -> Vec<Entry<String>> {
-        let mut entries = Vec::new();
-        for category in &self.categories {
-            if !entries.is_empty() {
-                entries.push(Entry::separator());
-            }
-            entries.extend(category.filters.iter().map(|key| Entry::new(key.clone(), self.label(key))));
-        }
+        static ORDER: std::sync::LazyLock<craft_i18n::Collator> = std::sync::LazyLock::new(|| craft_i18n::Collator::new("und"));
+        let mut entries: Vec<_> =
+            self.categories.iter().flat_map(|category| &category.filters).map(|key| Entry::new(key.clone(), self.label(key))).collect();
+        ORDER.sort_by_key(&mut entries, |entry| entry.label().as_str());
         entries
     }
 }
