@@ -503,3 +503,33 @@ fn insert_at_impl(sp: &SubPath, places: &[(usize, f64)], moved: Option<&mut Vec<
     }
     (out, marks)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{CubicBez, loop_ends, self_crossing};
+
+    /// A loop with parameters less than 1e-6 apart is still a loop, though the crossing tools
+    /// treat it as a cusp. A cusp is neither a loop nor a crossing.
+    #[test]
+    fn narrow_loop_and_cusp() {
+        let cubic = |q: f64| {
+            CubicBez::new(
+                (-3.0 + 12.0 * q, 3.0 - 12.0 * q),
+                (3.0 + 4.0 * q, -1.0 - 12.0 * q),
+                (-3.0 - 4.0 * q, -1.0 - 12.0 * q),
+                (3.0 - 12.0 * q, 3.0 - 12.0 * q),
+            )
+        };
+        let r = 2.0_f64.powi(-22);
+        let narrow_loop = cubic(r * r);
+        let (s, t) = loop_ends(&narrow_loop).expect("the narrow loop has two parameters");
+        assert!(s < t);
+        let expected_gap = 2.0 * r;
+        assert!((t - s - expected_gap).abs() <= 0.01 * expected_gap);
+        assert!(self_crossing(&narrow_loop).is_none());
+
+        let cusp = cubic(0.0);
+        assert!(loop_ends(&cusp).is_none());
+        assert!(self_crossing(&cusp).is_none());
+    }
+}
