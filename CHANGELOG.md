@@ -4,6 +4,113 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-svg, `vendor/usvg`: a filter primitive covers its inputs by default, and one without an area stays alone
+
+- In an SVG filter, a primitive that reads only the results of other primitives takes the `x`, `y`, `width` and `height`
+  it lacks from the union of their subregions. Before, it took them from the filter region. A blur of a small `feFlood`
+  is now cut at the edges of the flood, and a drawing with such a filter can look different. A primitive that reads
+  `SourceGraphic` or another standard input still covers the filter region, and so do `feFlood`, `feImage`,
+  `feTurbulence` and `feTile`.
+- A primitive with a zero or negative width or height gives a transparent result, and the primitives after it are drawn.
+  Before, the filter ended there. An `feTile` of a result outside the filter region is transparent too, and before it
+  cleared the whole filter. The parsed tree has such a primitive as a transparent `feFlood`.
+- An `feConvolveMatrix` with an `order` such as 65536 gives a transparent result. Before, reading it panicked in a debug
+  build, and a release build kept a matrix without values.
+- Drawing refuses a filter whose region, or the subregion of a primitive in it, reaches more than 2^29 pixels from the
+  origin. Before, a subregion that did not fit in 32 bits panicked in `resvg`.
+- `usvg::Tree::to_string` writes `x`, `y`, `width` and `height` for every primitive.
+- An app that takes `vendor/usvg` through its own `[patch.crates-io]` entry moves that entry to get the change.
+
+### craft-svg: the checks and the path reader use a plain `href` before `xlink:href`
+
+- Of two references on one element the plain `href` counts, in either order, as in usvg 0.48. The depth check of
+  `craft_svg::tree` followed both, so it could refuse a drawing with `Error::TooDeep` over a reference that isn't used.
+  `ImageResolver::check_document` counted a damaged image in the reference that isn't used and missed one in the
+  reference that is.
+- `craft_svg::paths` took the first of the two on a `<use>`, so it could read another shape than the one that is drawn. An
+  `href` in a namespace other than that of XLink is no longer read as a reference.
+- An app that checks a drawing with `craft_svg::tree` and converts it with a usvg of its own needs usvg 0.48 or later:
+  0.47 takes `xlink:href` first, and the depth check no longer follows that one.
+
+### craft-ui-contract, craft-ui-widgets, craft-ui-panels, craft-ui-canvas: `SetValue` for ratings and dividers
+
+- An AccessKit `SetValue` request with NaN or infinity does not reach a component and does not move the focus, so
+  `Intents::take_set_value` and `take_set_value_at` return only finite numbers. A component of your own needs no check
+  for them. Before, NaN and negative infinity picked the first entry of a `Select`, and positive infinity picked
+  its last. A plain egui widget, such as `egui::DragValue`, still gets the request.
+- `Rating`, and the stars of a tile in a `TileGrid`: an AccessKit `SetValue` request sets the rating. Before, only
+  Increment and Decrement worked. The browser's accessibility mirror offers no field that sends this request for them.
+- An AccessKit `SetValue` request moves a divider in `DockColumn`, `IconicColumn`, `SplitArea`, `StackSections`, and
+  `SplitViews`. Before, only Increment and Decrement worked.
+- Clicking the stars of a read-only tile in a `TileGrid` leaves its rating unchanged.
+
+### craft-pdf: an app sets how much of a PDF's structure opening it reads
+
+- `syntax::DecodeLimits`, which `OpenOptions` holds, has three more limits: `with_max_xref_entries` (the objects the
+  cross-reference data locates), `with_max_xref_sections` (its sections) and `with_max_page_tree_entries`. The defaults
+  are the numbers that were fixed before: 8,388,607, 256 and 100,000. An app that opens larger files raises them after
+  it has checked the size of the file and the free memory.
+- New `syntax::Pdf::objects_left_out_at_limit`: the file was read from its object headers and has more objects than the
+  limit, so some of them read as missing. An app can warn, or open the file again with a higher limit.
+- In such a file, an object stream past the limit no longer changes which object stream other objects are read from, and
+  a later copy of an object in an object stream still replaces the earlier one. An encrypted file whose encryption
+  dictionary is past the limit does not open; it is not read as an unencrypted one.
+- When a file read from its object headers has two copies of an object stream, an object that is only in the earlier copy
+  reads as missing. Before, it could read as another object of the later copy.
+- An encrypted file that is read from its object headers gives `LoadPdfError::Decryption` for a wrong password or an
+  unsupported encryption. Before, it gave `Invalid`, so an app could not ask for the password.
+- A file whose last update is cut off does not open when the page tree of that update is past the limit. Before, the
+  pages from before the update were shown.
+- A file with many cross-reference sections takes no more of the stack than one with a single section, and only one
+  section is held in memory beside the table it is added to.
+
+### craft-font-store: only the user removes a source, and one address is one source
+
+- `FontStore::remove_user_source` returns `Error::NotAllowed` for an agent, as `add_user_source` and
+  `replace_user_source` do.
+- `fetch_indexes`, `update_indexes` and `refresh_indexes` leave out a source that another app removed while a later
+  source was downloading.
+- After checking the caller and any new address, `add_user_source`, `replace_user_source` and `remove_user_source`
+  return `Error::Io` if `settings.json` can't be read and leave the file as it is. Adding a source used to write a new
+  file without the sources it had, and changing one returned `Error::SourceNotListed`.
+- An address that sends the same request as a listed one, such as one with another `#fragment`, is already listed.
+- New `is_source_address` tells whether an address can be added, and `same_source_address` whether two are one source.
+  `craft-font-manager`'s `FakeStore` uses both, so it refuses a bad port or percent escape too.
+
+### craft-menu: the shortcut summary names a command's submenus
+
+- `summary::text`, `summary::text_for` and `summary::html` write the submenus of a command before its label, as the
+  Keyboard Shortcuts table shows them: `Scripts › Print › Run` under File. Before, they wrote the label alone, so two
+  scripts of the same name in two folders had the same name in the summary.
+- The message about a shortcut in use dropped a holder whose shown name matched another's. The message and the detail
+  pane now name holders of the same label with their menus when they have any.
+- In `Layout::CommandLists` the line under the New Shortcut field names every command that the shortcut conflicts
+  with. Before, it named the first one.
+- Empty parts of a menu path are left out of the names in the table and the summary.
+- Where the summary writes the scope of a shortcut that has another scope than its command, it names a panel by the
+  label from `Scopes::with_labelled_panel`. Before, it used the panel's id.
+- The table and the message about a shortcut in use name the application scope with the dialog's own word for it
+  (`keyboardShortcuts.application`). Before, they looked for a row `Application` in the app's catalog.
+
+### craft-pdf: SVG in a PDF is read with the usvg of craft-svg
+
+- `craft_pdf::write::svg` parses with usvg 0.48.1, the version craft-svg uses, where it had usvg 0.47.0 from crates.io.
+  The fixes in `vendor/usvg` now reach drawings in a PDF too, with the same `usvg` and `simplecss` entries in your
+  `[patch.crates-io]` as for craft-svg. `write::svg::usvg` is `craft_svg::tree::usvg`, so the options and the font
+  database are the types that craft-svg takes.
+- `vendor/krilla-svg` is a copy of krilla-svg 0.8.1 that draws from this usvg. It needs no entry in your
+  `[patch.crates-io]`. `write::svg::SvgSettings` is the type of this copy. An app that names usvg 0.47, fontdb 0.23 or
+  krilla-svg for this module takes the types from `write::svg` and `write::svg::usvg` instead. Fonts the database names
+  by file (`Source::File`) are read into memory and share a 512 MiB read limit per drawing. `Document::draw` returns
+  `Error::Draw` if a file that `Document::parse` could read can't be read within the limit any more or contains invalid
+  font data by then. Already mapped fonts (`Source::SharedFile`) and in-memory fonts (`Source::Binary`) are used as is.
+- With usvg 0.48, a drawing with a `viewBox` and only a width or only a height keeps the proportions of the `viewBox`,
+  and a plain `href` goes before `xlink:href`. Text of weight 400 in a variable font is drawn at 400, also when the
+  font's own default is another weight, and the underline and the baseline follow the axes that the drawing sets.
+- `max_style_parts` of the options also counts for the SVGs embedded in the drawing, and one past it is left out and
+  counted in `Document::omitted_svgs`. The new `craft_svg::tree::EmbeddedAllowance::check_text_for` takes the limit and
+  the style sheet from the options of the conversion.
+
 ### craft-geom: the compiler warns when the answer of a smoothing call is dropped
 
 - `SubPath::smooth_anchor` and `Anchor::smooth_between` are `#[must_use]`. They return `false` and change nothing when
@@ -47,8 +154,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   Before, an arrow key on a slider bound to NaN went to the start of its range. `ThumbRow` already did this.
 - A `Fader` bound to infinity shows no cap, and its value does not read `floor_text`; the marks on its scale stay. Bind a
   silent fader to the start of its range.
-- Assistive technology gets no number for a `Numeric` whose value is NaN or infinite. `Slider`, `RangeSlider`,
-  `ThumbRow` and `NumberField` ignore NaN or infinity in a `SetValue` request.
+- Assistive technology gets no number for a `Numeric` whose value is NaN or infinite.
 - A drag that starts at NaN can commit even when the app keeps NaN until release.
 - A drag of one end of a `RangeSlider` goes on when the other end is NaN, and when the app stores the ends in `f32`.
   Dragging the body requires two finite ends.
@@ -62,12 +168,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-svg, `vendor/usvg`: a filter primitive in box units covers the filter region by default
 
-- In an SVG filter with `primitiveUnits="objectBoundingBox"`, a primitive without `x`, `y`, `width` and `height` covers
-  the filter region. Before, `feFlood` and `feImage` covered only the object's box, which cut a drop shadow made with
+- In an SVG filter with `primitiveUnits="objectBoundingBox"`, an `feFlood` or `feImage` without `x`, `y`, `width` and
+  `height` covers the filter region. Before, it covered only the object's box, which cut a drop shadow made with
   `feFlood` at the edges of the object.
-- An attribute that is present is a part of the object's box for every primitive, and only a missing one comes from the
-  filter region. Before, primitives other than `feFlood` and `feImage` took parts of the filter region, so a drawing
-  that sets these attributes can look different. `resvg` still draws `feOffset` without a cut at its own attributes.
+- An attribute that is present is a part of the object's box for every primitive. Before, primitives other than
+  `feFlood` and `feImage` took parts of the filter region, so a drawing that sets these attributes can look different.
+  `resvg` still draws `feOffset` without a cut at its own attributes.
 - The SVG writer of `craft-pdf` reads drawings with usvg 0.47 and does not have this change.
 - An app that takes `vendor/usvg` through its own `[patch.crates-io]` entry moves that entry to get the change.
 
@@ -113,6 +219,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A link that wraps, document text (`Text::spans`), `SelectableText` with `multiline` and `DetailText` with `wraps`
   report their widest word as their least width, and document text that elides its readable least. Before, they
   reported their whole line, so a short row cut the button beside them.
+- A `StatusCard` reports the widest word of its text and of the texts it reserves room for as its least width, so in a
+  short row it takes more lines before the button beside it is cut. In a bar nothing changes.
+- A text that wraps and fills the height of a column (`Sizing::Fill`) uses the column's width for its least height,
+  including `WordRun` and a button's wrapped detail. Before, wrapping at the least width could push later items out
+  of the column, and a wrapping text with a sample kept only one line. `MeasureCx::least_band` gives the wrapping width.
 - An elided text in a `RowAlign::SpaceBetween` row narrows before a button inside a `Row` or a `Stack` in that row. Before,
   the button could be cut in a row a few points too narrow.
 - A container inside a short row is measured again when the row gives it more room and a text or a label in it was cut.

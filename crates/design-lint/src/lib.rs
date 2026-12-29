@@ -24,6 +24,7 @@ mod contract;
 mod markers;
 mod report;
 mod rules;
+mod systems;
 mod test_lint;
 mod time_bounds;
 
@@ -58,7 +59,7 @@ pub use report::{Finding, Report, Severity};
 use resolve::Parsed;
 pub use rules::{Analysis, RULES, analyze_source};
 pub use test_lint::{
-    COMMITTED_TEXT, CONTROL_CLICK, COPIED_SAMPLES, HELD_FOLDER, LOGGED_CREDENTIAL, NAME_COUNT, NO_ASSERTION, PRIVATE_MODE, RANDOM_SEED,
+    COMMITTED_TEXT, CONTROL_CLICK, COPIED_SAMPLES, FREEBSD_LINT, HELD_FOLDER, LOGGED_CREDENTIAL, NAME_COUNT, NO_ASSERTION, PRIVATE_MODE, RANDOM_SEED,
     RANDOM_SOURCE, ROOT_UNCHECKED, SAVE_KEY, SLEEP, SYSTEM_UNWRAP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS, THREAD_SPAWN,
     UNFLUSHED, VISIBLE_CENTER, WAITING_PLACES, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests, run_test_lint,
 };

@@ -265,11 +265,11 @@ impl<'a> RangeSlider<'a> {
         }
     }
 
-    /// Applies the `SetValue` requests on both ends. One with NaN or infinity, or during a drag, is dropped.
+    /// Applies the `SetValue` requests on both ends. One during a drag is dropped.
     fn take_set_values(&self, cx: &mut Cx<'_, Self>, scale: &Scale, running: bool) {
         for upper in [false, true] {
             let key = if self.form == RangeSliderForm::Span && !upper { TRACK } else { key_of(upper) };
-            if let Some(next) = cx.intents().take_set_value_at(key).filter(|next| next.is_finite() && !running) {
+            if let Some(next) = cx.intents().take_set_value_at(key).filter(|_| !running) {
                 let pair = Self::current(cx);
                 if let Some((low, high)) = self.bounds(scale, &pair, upper) {
                     cx.set(with(pair, upper, scale.snap(next).clamp(low, high)));
