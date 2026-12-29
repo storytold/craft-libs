@@ -328,8 +328,9 @@ impl RateControl {
         let c = bits as f64 * q / cplx;
         let n = self.coef_n[ti];
         // The first measurement on a far busier picture replaces the coefficient: averaged with the one from the
-        // empty picture it would predict a fraction of the next frame's size. Only the VBV step reads it that way:
-        // a first pass has no buffer and keeps the averaging.
+        // empty picture it would predict a fraction of the next frame's size. This holds only with a VBV buffer
+        // (the first of two passes has none and keeps the averaging), but the rate model reads the coefficient
+        // too, so a cut from a still or dark shot to a busy one changes its QPs as well, not only the VBV step's.
         let w = if n == 0 || (self.vbv_size > 0.0 && self.stale(ti, cplx)) { 1.0 } else { 0.35f64.max(1.0 / (n + 1) as f64) };
         self.coef_cplx[ti] = cplx;
         self.coef[ti] = self.coef[ti] * (1.0 - w) + c * w;
