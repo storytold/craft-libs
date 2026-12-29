@@ -134,7 +134,8 @@ fn path_is_finite(path: &PathData) -> bool {
 }
 
 /// Fallible [`offset_path`] that returns an error when the input is non-finite or exceeds
-/// the complexity bound ([`MAX_OFFSET_SEGMENT_PAIRS`]), or when planar arrangement fails.
+/// the complexity bound ([`MAX_OFFSET_SEGMENT_PAIRS`]), or when planar arrangement fails or gives
+/// winding numbers that contradict each other around a point.
 pub fn try_offset_path(path: &PathData, delta: f64, join: Join, miter_limit: f64) -> Result<PathData, PathOpsError> {
     offset_with_check(path, delta, join, miter_limit, |part| {
         let bp = part.to_bezpath();
@@ -210,7 +211,7 @@ fn offset_region(
 fn offset_faces(parts: Vec<BezPath>, delta: f64, covered: impl Fn(kurbo::Point, f64) -> bool) -> Result<PathData, PathOpsError> {
     let d = delta.abs();
     let arr = Arrangement::new_budgeted(parts.into_iter().map(|p| (p, FillRule::NonZero)).collect(), MAX_OFFSET_SEGMENT_PAIRS)?;
-    let c = if delta >= 0.0 { arr.contours_covering(|c| !c.is_empty()) } else { arr.contours_covering(|c| c.contains(&0) && !c.contains(&1)) };
+    let c = if delta >= 0.0 { arr.contours_covering(|c| !c.is_empty()) } else { arr.contours_covering(|c| c.contains(&0) && !c.contains(&1)) }?;
     // When `d` exceeds a curvature radius the stroker's inner offset inverts and its loops cancel
     // winding, leaving faces uncovered that the stroke of each segment and join does cover. Every
     // face of the true offset is bounded by arrangement edges, so a contour is spurious iff a point
@@ -946,6 +947,18 @@ mod tests {
         assert_eq!(try_offset_path(&path, 5.0, Join::Round, 4.0), Err(PathOpsError::TooComplex));
         let res = offset_path(&path, 5.0, Join::Round, 4.0);
         assert_eq!(res, path);
+    }
+
+    /// A sweep whose windings contradict each other gives an error and not an empty offset, and
+    /// [`offset_path`] keeps the path then.
+    #[test]
+    fn contradicting_windings_do_not_empty_an_offset() {
+        use crate::boolean::with_failing_passes;
+        let path = PathData::from_bezpath(&kurbo::Rect::new(0.0, 0.0, 100.0, 100.0).to_path(0.1));
+        for delta in [5.0, -5.0] {
+            assert_eq!(with_failing_passes(0..1, || try_offset_path(&path, delta, Join::Miter, 4.0)), Err(PathOpsError::Degenerate), "{delta}");
+            assert_eq!(with_failing_passes(0..1, || offset_path(&path, delta, Join::Miter, 4.0)), path, "{delta}");
+        }
     }
 
     #[test]

@@ -125,8 +125,9 @@ when the inputs together are refused.
 
 - `NonFinite`: a coordinate is NaN or infinite.
 - `Degenerate`: the coordinates are so large that the sweep's tolerance would pass one unit (`MAX_SWEEP_EPS`), so
-  features thinner than it would collapse. A panic inside the sweep on rare near-degenerate input is caught and
-  reported as `Degenerate` too (on native builds; on the web a panic aborts).
+  features thinner than it would collapse. On rare near-degenerate input the sweep can give the areas around a point
+  winding numbers that contradict each other, which is `Degenerate` too. So is a panic inside the sweep (on native
+  builds; on the web a panic aborts).
 - `OpenPath`: the sweep could not form closed contours from what it was given (open subpaths are closed before it).
 - `TooComplex`: more than [`MAX_SEGMENT_PAIRS`](src/budget.rs) pairs of segments have overlapping bounds. They
   are counted exactly before the sweep, in O(n log n). This bounds what the sweep is given, not how many times the

@@ -13,6 +13,187 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Text that a program lists only as `text/plain`, `text/plain;charset=utf-8` or `STRING` is read from those programs
   too, and HTML that any X11 program lists only as `text/html;charset=utf-8` is read.
 
+### craft-design-lint: `contract/dialog-id` finds a dialog whose automatic id depends on another dialog
+
+- The lint reports a `Dialog` with an automatic id that is shown after another one in the same scope, when the first one
+  is not shown in every pass, such as behind an `if`. The second dialog's id changes when the first one opens or closes,
+  and it loses its place, size and kept state.
+- To fix a finding, give the reported dialog an `.id_salt(..)` or an `.id(..)`, or show the first one in every pass with
+  `.opened(..)`.
+
+### craft-pdf, craft-prepress: the see-through stroke of text replaces the fill below it
+
+- Text that is filled and stroked by one operator (text rendering modes 2 and 6) is drawn as a knockout group, as a path
+  is, when it has an opacity, a soft mask, a blend mode or a pattern. Before, the fill showed through the stroke. Page
+  renders and the plates of `craft-prepress` change for such text.
+- With text knockout off (`/TK false`), such glyphs of one operator that overlap composite one after the other, each with
+  its own fill and stroke.
+- Where the alpha is shape (`/AIS true`), `craft-prepress` keeps the part of the fill that a see-through stroke of the
+  same operator leaves, for text and for paths. Before, the stroke of a path removed all of the fill below it.
+- Outside the knockout groups of the file, a see-through stroke in the `None` colorant no longer removes the fill of the
+  same operator below it, for text and for paths. On a plate it has no ink for, neither does an overprinting stroke with
+  the opacity of the fill, in renders with `InterpreterSettings::plate` and in `craft-prepress`.
+- A color of an `Indexed` space over the `None` colorant paints nothing. Before, it was drawn in the alternate color.
+- `craft-prepress` paints a tiling pattern at the opacity of the graphics state (`/ca`, `/CA`), which it left out before,
+  and a glyph of a Type 3 font in any pattern. It no longer applies the nonzero overprint mode (`/OPM 1`) to gradients.
+- New in `hayro-interpret`: `Device::groups_text_fill_and_stroke`. A device that returns `true` gets the group. The
+  default is `false`, and such a device gets the same calls as before.
+
+### craft-metafile: TIFF images with fax or JPEG compression are read
+
+- EMF+ and QuickDraw pictures show TIFF images with fax compression (modified Huffman, Group 3 and Group 4) and JPEG
+  compression (7), in strips or tiles. Before, these images were left out.
+- The cost of such an image is known before a pixel is decoded, and counts in the decode budget of the file. A JPEG strip
+  is charged for the size in its own header. The limits are in the README of the crate.
+- The crate now depends on `craft-tiff`, `craft-stream-codecs` and `craft-jpeg`. The API does not change.
+
+### craft-svg: the depth check follows inherited paint and loops of references
+
+- `tree::height`, and with it `tree::parse` and `tree::preflight`, counts a pattern or marker that a shape in a pattern,
+  marker or mask inherits from an element around the definition. Before, a chain of thousands of such patterns
+  passed the check, and the conversion went as deep as the chain.
+- An element of a loop of references counts with everything the loop leads to. Before, the depth depended on where the
+  check entered the loop, and could be less than what is converted.
+- `clip-path`, `mask` and `filter` with the value `inherit` count with what the parent names. The paint of a shape counts
+  in its markers when the drawing uses `context-fill` or `context-stroke`, and the paint and markers of a `<use>` count
+  in what it copies, in its mask and in its filters.
+- The check reads styles as the conversion does: the first of two `!important` values holds, and an `inherit` holds
+  against a later value when the parent's value is `!important`. A rule whose selector the conversion does not read, such
+  as `:last-child`, takes the place of nothing. Before, the check could follow a value that the conversion does not use.
+- A property that names an id several elements have counts with the deepest of them, because the conversion follows the
+  last one. An attribute in another namespace, such as `x:fill`, no longer hides the one that is converted, and one in
+  the SVG namespace under a prefix, such as `s:fill`, counts as the attribute without a prefix does.
+- An id in `url()` or `href` is read as the conversion reads it, also with a space after the quote or a `)` in the quotes.
+- The style sheets are read and matched by the parser that the conversion uses. A drawing now opens when its style
+  sheets name elements and have a selector that is not supported, an `@media` block, another medium, more than 10,000
+  rules or a rule that the end of the sheet cuts short. Before, these were refused with `Error::Stylesheet`.
+- The steps that a selector makes back to a farther ancestor take nothing from the 5,000,000 selector tests of a drawing,
+  and neither does a selector that the conversion does not read.
+- A drawing whose references form a long loop can now be refused with `Error::TooDeep`: its depth is an upper limit.
+  In a loop, what a marker or context paint can bring back counts each time.
+
+### craft-svg: a selector with several steps finds every element it matches
+
+- In the style sheets that `paths::import` reads, a descendant step or a `~` step tries the farther elements when the
+  nearest one does not lead to a match. Before, `.a > .b .c` missed a `.c` whose nearest `.b` has another parent, so a
+  shape could lose its style.
+- An attribute selector keeps a quote inside its value, as in `[id="a'"]`.
+
+### craft-menu: the rows and the keyboard of the Keyboard Shortcuts dialog tell commands of the same name apart
+
+- The accessible description of a table row has the submenus that the row shows before its label. The row's name
+  still leaves the menus out. A row with a description now also keeps the hint about recording a shortcut.
+  Previously, a row that shares a shortcut lost the hint.
+- With `Options::keyboard`, the accessible name of a key and the links beside the keys name commands of the same label
+  with their menus. Before, a key named two commands of one label as one.
+- In `Layout::CommandLists`, rows of the Commands list that have the same label show their menus under it.
+- The line under the New Shortcut field in `Layout::CommandLists` also names the commands that keep the shortcut after
+  Assign, such as one that has it in another scope. Before, it said "Not used by any command" when there were only such
+  commands. The line also names the selected command when it alone holds the recorded shortcut.
+- The detail pane names the selected command under "Currently assigned to" when it alone has the recorded shortcut.
+  Before, it said "Not assigned".
+- In both places, "both work" stands only after a command that has the shortcut in another scope. Before,
+  the detail pane also wrote it after a command that has the shortcut in the same scope.
+
+### craft-metafile: turned EMF+ images at a clip edge and more hatch styles are drawn
+
+- A turned or skewed EMF+ image that crosses a convex clip keeps its pixels and gets the clip as a path in `clips`.
+  Before, it was left out and not counted. A picture without a frame takes its size from the part of a clipped image
+  that shows, also when the image is in a nested picture.
+- EMF+ hatch styles 18 to 29 (light, dark, wide and narrow lines) and 48 to 51 (the small grid, both checkerboards and
+  the outlined diamond) are pattern tiles. Before, they filled with a blend of their two colors.
+- Up to 1,024 nested EMF+ `Save` and container records are kept, as for `SAVEDC`, and one more stops the parse and sets
+  `Picture::truncated`. Before, a save past the 64th was ignored without a count, and the drawing after its `Restore`
+  kept the wrong transform and clip.
+
+### craft-ui-patterns: Save for Web tells the app which preset was picked
+
+- Picking a preset in Save for Web files a `ColorTableEdit::Preset(name)` event after any `Restore` from the pick's
+  settings. An app that keeps color table edits with its presets replaces its table with the preset's table, or
+  restores the generated table when the preset has none. Other apps can ignore the event.
+- A preset pick requests fresh encodes with a new revision even when the settings stay the same.
+- `SaveForWebResult::table_events` contains the table events still pending when a hosted dialog confirms the settings.
+  Apply them before using the result's options.
+
+### craft-font-catalog, craft-ui-contract: a Linux or FreeBSD system without installed fonts causes no panic
+
+- When fontconfig has no font, `system::collection()` holds the font store's fonts, and the catalog lists the store's
+  files with it. Before, fontique panicked and the collection was empty. A panic hook reported that as an internal
+  error at startup.
+- When fontique can't read the system's fonts for another reason, the collection still holds the font store's fonts, on
+  every platform.
+- With the `system_fonts` feature, the index of the installed fonts in `craft-ui-contract` is empty on such a system.
+  Before, building it panicked.
+- New `has_fonts` in `craft-font-os-fontconfig` tells whether fontconfig has any font.
+
+### craft-image-codecs: the rows of a PNG can be read from a saved place
+
+- New: `PngDecodeRows::seek_rows` gives a `PngSeekRows`, which reads rows one at a time from the last saved place at or
+  above a row. It saves places in a `PngRestarts` as it reads, spread evenly over the image and within the bytes the
+  caller sets, so a later read of rows far down a large image does not decompress the file from the top. The rows have
+  the samples that `PngDecodeRows::step_stream` gives. Interlaced and animated files are refused.
+- A palette PNG whose palette is cut inside a color or has more than 256 colors is an error. It made the decoder panic.
+
+### craft-ui-contract, craft-ui-canvas, craft-timeline, craft-draw, craft-pages, craft-imaging, craft-audio: `SetValue` reaches every control that offers it
+
+- An AccessKit `SetValue` request now edits these controls, which offered it and ignored it. The value is kept inside
+  the control's range, and a request during a drag of the control does nothing.
+  - `CanvasScrollbars`, the bar of a `TimelineView`, the take bar of a `LinedScript`, and `TimelineOverview` scroll.
+  - `Guides` moves a guide.
+  - `TimelineRuler` moves the playhead, the work area, the In/Out range and their ends, each to a frame or to
+    a limit of its range, which can be off the frame grid.
+  - `MarkerStrip` sets where a marker ends, and `WaveformStrip` sets a grip.
+  - A clip's gain and fade handles, the level of a flat value line and the bends of a value line report one `Set`.
+  - `SymmetryHandles` turns the axes, `OffsetHandles` sets a handle's value, `VerticalRuler` moves a row border, and
+    `BlurPinsOverlay` sets a pin's amount and selects the pin.
+- `Numeric::settable(false)` marks a number that is only shown: its node offers no `SetValue`. `Progress`, a `Text` with a
+  number, the audio `LevelMeter`, `LoadHistory`, the hue control of `ColorHud`, the pins of the warp overlays and
+  `StepLane` bars without `bar_controls` use it. Those step lane bars and the hue ring of `ColorHud` also offer no
+  Increment or Decrement. A read-only control's numeric parts offer none of `SetValue`, Increment or Decrement.
+  Code that builds a `Numeric` with a struct literal has to give the new field `settable`.
+- In a browser, the accessibility mirror shows an enabled slider that offers no `SetValue` as an element with the
+  role `slider` in place of a range input, which the browser moved without the app. A disabled slider stays a disabled
+  range input.
+- `VerticalRuler`: the lowest value of a row border's node is the border before it.
+- `TimelineRuler`: a drag of one end of a work area or an In/Out range that is off the frame grid leaves a frame at
+  least. Before, the end could snap closer to the other end.
+- `Guides`: a guide outside its movement range stays where it is when it takes the keyboard focus. Before, the focus
+  moved it to the nearest end of the range.
+- `Cx::take_scroll_value` reads the request on a scroll bar that a component declares with `PartsCx::scroll` and
+  publishes as a numeric accessibility node offering `SetValue` for the same part.
+- `ValueLine::read_only` marks a line whose host takes no edits: its nodes offer no numeric action.
+
+### craft-affinity, craft-media: an app can end a read when memory runs out
+
+- New `craft_media::ByteSource::check_memory`. `craft_affinity::read_from`, `preview_from` and `Archive::open_from` ask
+  it before they allocate memory for a range of the file, the tables of the archive, an unpacked entry, the objects of a
+  stream, or the pixels of a layer or an embedded image. An error from it ends the read with `Error::Io` and the kind
+  of that error. By default every allocation may go ahead, so other implementations of `ByteSource` compile unchanged.
+- When one of these allocations fails, the read ends with `Error::Io(ErrorKind::OutOfMemory)`. Before, most of them ended
+  the process, and a list of values gave `Error::Limit("not enough memory for the document stream")`.
+- `craft-affinity` has a text of its own for each pixel limit. `Error::Limit("embedded image pixels")` is now "embedded
+  images beyond the pixels one document may hold" when `max_pixel_bytes` runs out, and "an embedded image of more than 64
+  megapixels" for one image. A layer that is too large even at the lowest resolution has the warning "pixel layers too
+  large to read at any resolution (left out)". The warning "pixel layers too large to read (left out)" stays for a layer
+  whose stored tiles don't fit in what is left of `max_total`.
+
+### craft-svg, `vendor/usvg`: a filter primitive covers its inputs by default, and one without an area stays alone
+
+- In an SVG filter, a primitive that reads only the results of other primitives takes the `x`, `y`, `width` and `height`
+  it lacks from the union of their subregions. Before, it took them from the filter region. A blur of a small `feFlood`
+  is now cut at the edges of the flood, and a drawing with such a filter can look different. A primitive that reads
+  `SourceGraphic` or another standard input still covers the filter region, and so do `feFlood`, `feImage`,
+  `feTurbulence` and `feTile`.
+- A primitive with a zero or negative width or height gives a transparent result, and the primitives after it are drawn.
+  Before, the filter ended there. An `feTile` of a result outside the filter region is transparent too, and before it
+  cleared the whole filter. The parsed tree has such a primitive as a transparent `feFlood`.
+- An `feConvolveMatrix` with an `order` such as 65536 gives a transparent result. Before, reading it panicked in a debug
+  build, and a release build kept a matrix without values.
+- Drawing refuses a filter whose region, or the subregion of a primitive in it, reaches more than 2^29 pixels from the
+  origin. Before, a subregion that did not fit in 32 bits panicked in `resvg`.
+- `usvg::Tree::to_string` writes `x`, `y`, `width` and `height` for every primitive.
+- An app that takes `vendor/usvg` through its own `[patch.crates-io]` entry moves that entry to get the change.
+
 ### craft-svg: the checks and the path reader use a plain `href` before `xlink:href`
 
 - Of two references on one element the plain `href` counts, in either order, as in usvg 0.48. The depth check of
@@ -151,12 +332,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-svg, `vendor/usvg`: a filter primitive in box units covers the filter region by default
 
-- In an SVG filter with `primitiveUnits="objectBoundingBox"`, a primitive without `x`, `y`, `width` and `height` covers
-  the filter region. Before, `feFlood` and `feImage` covered only the object's box, which cut a drop shadow made with
+- In an SVG filter with `primitiveUnits="objectBoundingBox"`, an `feFlood` or `feImage` without `x`, `y`, `width` and
+  `height` covers the filter region. Before, it covered only the object's box, which cut a drop shadow made with
   `feFlood` at the edges of the object.
-- An attribute that is present is a part of the object's box for every primitive, and only a missing one comes from the
-  filter region. Before, primitives other than `feFlood` and `feImage` took parts of the filter region, so a drawing
-  that sets these attributes can look different. `resvg` still draws `feOffset` without a cut at its own attributes.
+- An attribute that is present is a part of the object's box for every primitive. Before, primitives other than
+  `feFlood` and `feImage` took parts of the filter region, so a drawing that sets these attributes can look different.
+  `resvg` still draws `feOffset` without a cut at its own attributes.
 - The SVG writer of `craft-pdf` reads drawings with usvg 0.47 and does not have this change.
 - An app that takes `vendor/usvg` through its own `[patch.crates-io]` entry moves that entry to get the change.
 
@@ -202,6 +383,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A link that wraps, document text (`Text::spans`), `SelectableText` with `multiline` and `DetailText` with `wraps`
   report their widest word as their least width, and document text that elides its readable least. Before, they
   reported their whole line, so a short row cut the button beside them.
+- A `StatusCard` reports the widest word of its text and of the texts it reserves room for as its least width, so in a
+  short row it takes more lines before the button beside it is cut. In a bar nothing changes.
+- A text that wraps and fills the height of a column (`Sizing::Fill`) uses the column's width for its least height,
+  including `WordRun` and a button's wrapped detail. Before, wrapping at the least width could push later items out
+  of the column, and a wrapping text with a sample kept only one line. `MeasureCx::least_band` gives the wrapping width.
 - An elided text in a `RowAlign::SpaceBetween` row narrows before a button inside a `Row` or a `Stack` in that row. Before,
   the button could be cut in a row a few points too narrow.
 - A container inside a short row is measured again when the row gives it more room and a text or a label in it was cut.

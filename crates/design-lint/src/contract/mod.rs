@@ -6,6 +6,7 @@
 mod access;
 mod allocate;
 mod containers;
+mod dialog_id;
 mod egui_import;
 mod egui_widget;
 mod entry;
@@ -44,7 +45,7 @@ use crate::report::Finding;
 use sites::Site;
 
 /// Every rule id of this module, for the marker and exemption validation in [`crate::RULES`].
-pub(crate) const IDS: [&str; 43] = [
+pub(crate) const IDS: [&str; 44] = [
     egui_import::ID,
     runtime_egui::ID,
     text_edit::ID,
@@ -88,12 +89,13 @@ pub(crate) const IDS: [&str; 43] = [
     registry_expansion::ID,
     global_state::ID,
     radio_row::ID,
+    dialog_id::ID,
 ];
 
 type Check = fn(&Cx<'_>, &mut Vec<Finding>);
 
 /// REGISTRY: add a rule by adding its `check` here and its ids to [`IDS`].
-const REGISTRY: [Check; 25] = [
+const REGISTRY: [Check; 26] = [
     egui_import::check,
     runtime_egui::check,
     text_edit::check,
@@ -119,6 +121,7 @@ const REGISTRY: [Check; 25] = [
     registry_expansion::check,
     global_state::check,
     radio_row::check,
+    dialog_id::check,
 ];
 
 /// One file as the rules see it.

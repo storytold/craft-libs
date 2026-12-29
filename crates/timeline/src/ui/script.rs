@@ -1451,6 +1451,9 @@ impl<'a> LinedScript<'a> {
         if let Some(range) = cx.scroll_moved(TAKE_SCROLL) {
             takes_x = range.start as f32;
         }
+        if let Some(range) = cx.take_scroll_value(TAKE_SCROLL, &take_span(geometry)) {
+            takes_x = range.start as f32;
+        }
         if let Some((top, bottom)) = self.reveal.and_then(|row| geometry.row_span(row)) {
             rows_y = geometry.content_y((top + bottom) / 2.0) - geometry.body.height() / 2.0;
         }
@@ -1957,6 +1960,9 @@ impl Component for LinedScript<'_> {
             let node = access.node(TAKE_SCROLL, Role::SCROLL_BAR);
             node.name = Name::Text(words.take_scroll.as_str().to_owned());
             node.automation_key("takeScroll");
+            if cx.resolved.read_only {
+                node.flags |= Flags::READ_ONLY;
+            }
             node.numeric = Some(Numeric::new(f64::from(geometry.take_scroll), 0.0..=f64::from(geometry.take_most)));
             let node = access.node(TAKE_SCROLL.at(THUMB), Role::GROUP);
             node.name = Name::Text(words.take_scroll_thumb.as_str().to_owned());
