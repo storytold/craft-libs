@@ -292,6 +292,17 @@ fn a_macro_button_shows_its_text() {
     let q = r.body[0].as_para().unwrap();
     assert_eq!(q.objects, vec![button("[Your name]")]);
     assert_eq!(q.plain_text(), "Dear [Your name],");
+
+    // In more fields than Word nests, it is ordinary text.
+    let mut p = para("Dear ,");
+    p.insert_object(5, button(""), &CharProps::default()).unwrap();
+    for _ in 0..30 {
+        let start = InlineObject::FieldStart { instr: "QUOTE".into(), locked: false, dirty: false, form: String::new() };
+        p.insert_object(0, start, &CharProps::default()).unwrap();
+        p.insert_object(p.text.len(), InlineObject::FieldEnd, &CharProps::default()).unwrap();
+    }
+    let shown = texts(&round(&doc_of(vec![p])));
+    assert!(shown.concat().contains("Dear [Your name],"), "{shown:?}");
 }
 
 #[test]
