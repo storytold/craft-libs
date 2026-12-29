@@ -160,6 +160,8 @@ struct Binding {
     name: String,
     id: usize,
     dialog: Option<Built>,
+    /// The text and root binding of the field this local refers to.
+    field: Option<(String, usize)>,
     /// Bound by a `for`, with another value in each round.
     in_rounds: bool,
 }
@@ -217,7 +219,7 @@ impl Reader {
 
     fn bind(&mut self, name: String, dialog: Option<Built>) {
         self.bound += 1;
-        self.names.push(Binding { name, id: self.bound, dialog, in_rounds: false });
+        self.names.push(Binding { name, id: self.bound, dialog, field: None, in_rounds: false });
     }
 
     /// The local that `path` names.
@@ -286,8 +288,15 @@ impl Reader {
         let Expr::Path(path) = root else { return None };
         path.path.get_ident()?;
         // A reborrow of a `Ui` may have another name, so a local is told by its binding alone.
-        let binding = self.named(path).map_or(0, |binding| binding.id);
-        let ui = if binding != 0 && matches!(ui, Expr::Path(_)) { String::new() } else { text(ui) };
+        let named = self.named(path);
+        let binding = named.map_or(0, |binding| binding.id);
+        let written = text(ui);
+        if let Some((field, binding)) = named.and_then(|binding| binding.field.as_ref())
+            && let Some(suffix) = written.strip_prefix(text(path).as_str())
+        {
+            return Some(Place { ui: format!("{field}{suffix}"), binding: *binding, source });
+        }
+        let ui = if binding != 0 && matches!(ui, Expr::Path(_)) { String::new() } else { written };
         Some(Place { ui, binding, source })
     }
 }
@@ -374,13 +383,15 @@ impl<'ast> Visit<'ast> for Reader {
         match pat {
             Pat::Ident(name) if name.subpat.is_none() => {
                 let dialog = self.built(&init.expr);
-                let reborrowed = match plain(&init.expr) {
-                    Expr::Path(path) => self.named(path).map(|binding| binding.id),
-                    _ => None,
+                let (reborrowed, field) = match plain(&init.expr) {
+                    Expr::Path(path) => self.named(path).map_or((None, None), |binding| (Some(binding.id), binding.field.clone())),
+                    expr @ Expr::Field(_) => (None, self.place(expr, String::new()).map(|place| (place.ui, place.binding))),
+                    _ => (None, None),
                 };
                 self.bind(name.ident.to_string(), dialog);
-                if let (Some(id), Some(binding)) = (reborrowed, self.names.last_mut()) {
-                    binding.id = id;
+                if let Some(binding) = self.names.last_mut() {
+                    binding.id = reborrowed.unwrap_or(binding.id);
+                    binding.field = field;
                 }
             }
             pat => self.visit_pat(pat),
@@ -427,16 +438,16 @@ impl<'ast> Visit<'ast> for Reader {
 
     fn visit_expr_if(&mut self, branch: &'ast ExprIf) {
         let (holds, fails) = both_ways(&branch.cond, &self.names);
-        self.scoped(|reader| {
+        let then = self.scoped(|reader| {
             reader.visit_expr(&branch.cond);
-            let then = reader.gather(|reader| reader.visit_block(&branch.then_branch));
-            let other = reader.gather(|reader| {
-                if let Some((_, other)) = &branch.else_branch {
-                    reader.visit_expr(other);
-                }
-            });
-            reader.branch(vec![Way { facts: holds, body: then }, Way { facts: fails, body: other }]);
+            reader.gather(|reader| reader.visit_block(&branch.then_branch))
         });
+        let other = self.gather(|reader| {
+            if let Some((_, other)) = &branch.else_branch {
+                reader.visit_expr(other);
+            }
+        });
+        self.branch(vec![Way { facts: holds, body: then }, Way { facts: fails, body: other }]);
     }
 
     fn visit_expr_match(&mut self, matched: &'ast ExprMatch) {
@@ -516,6 +527,13 @@ fn automatic_source(call: &ExprMethodCall) -> Option<String> {
     let ends_in = |expr: &Expr, name: &str| matches!(expr, Expr::Path(path) if path.path.segments.last().is_some_and(|last| last.ident == name));
     match call.args.first()? {
         Expr::Call(source) if ends_in(&source.func, "AutoFor") => Some(source.args.to_token_stream().to_string()),
+        Expr::Call(source)
+            if source.args.is_empty()
+                && ends_in(&source.func, "default")
+                && matches!(&*source.func, Expr::Path(path) if path.path.segments.iter().rev().nth(1).is_some_and(|ty| ty.ident == "IdSource")) =>
+        {
+            Some(String::new())
+        }
         source if ends_in(source, "Auto") => Some(String::new()),
         _ => None,
     }

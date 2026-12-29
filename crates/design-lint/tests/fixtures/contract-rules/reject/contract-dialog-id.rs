@@ -20,6 +20,33 @@ fn behind_a_pattern(ui: &mut Ui, state: &State) {
     }
 }
 
+fn in_the_else_branch(ui: &mut Ui, other: Option<&mut Ui>, first: bool) {
+    if first {
+        Dialog::new("One").show(ui, body);
+    }
+    if let Some(ui) = other {
+        Dialog::new("Other").show(ui, body);
+    } else {
+        Dialog::new("Two").show(ui, body); // reported
+    }
+}
+
+fn through_a_field_local(state: &mut State, first: bool) {
+    if first {
+        Dialog::new("One").show(&mut state.panel.ui, body);
+    }
+    let panel = &mut state.panel;
+    let ui = &mut panel.ui;
+    Dialog::new("Two").show(ui, body); // reported
+}
+
+fn with_the_default_source(ui: &mut Ui, first: bool) {
+    if first {
+        Dialog::new("One").show(ui, body);
+    }
+    Dialog::new("Two").id_source(crate::dialog::IdSource::default()).show(ui, body); // reported
+}
+
 fn after_uneven_arms(ui: &mut Ui, page: Page) {
     match page {
         Page::One => {

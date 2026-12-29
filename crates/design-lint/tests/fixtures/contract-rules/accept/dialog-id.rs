@@ -35,6 +35,13 @@ fn one_automatic(ui: &mut Ui, first: bool) {
     Dialog::new("Two").show(ui, body);
 }
 
+fn other_default(ui: &mut Ui, first: bool) {
+    if first {
+        Dialog::new("One").id_source(OtherSource::default()).show(ui, body);
+    }
+    Dialog::new("Two").show(ui, body);
+}
+
 fn one_of_them(ui: &mut Ui, state: &mut State) {
     if state.renames {
         Dialog::new("Rename").show(ui, body);
