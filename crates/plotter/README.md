@@ -114,22 +114,30 @@ observed device behaviour, never GPL driver source.
 `hpgl::lex` also exposes a borrowing HP-GL/2 lexer with PCL/PJL framing,
 label/comment skipping and encoded polyline values. It does not interpret drawing
 commands or replace the existing cutter encoder. The caller supplies numeric
-storage and controls document/geometry budgets; scanning time is proportional to
-input consumed, not capped by this API. PJL language detection copies at most 256
+storage and controls document/geometry budgets. For a file in memory, scanning
+time is proportional to input consumed. PJL language detection copies at most 256
 bytes of a line. Malformed-input recovery retains the original VectorCraft behavior,
 except that only `@PJL ENTER LANGUAGE` selects a language: COMMENT/ECHO/SET text
 mentioning LANGUAGE no longer hides subsequent HP-GL commands. This is not a full
 PJL validator; the remaining permissive language-value handling is unchanged.
 
 `Lexer::op` reads a file that is in memory. For a file read in pieces, `Lexer::step`
-reads what comes before an instruction one part at a time and returns `Step::More` when
-the piece ends inside a part. `Lexer::state` and `Lexer::resume` carry the printer
-language and an unfinished escape sequence, raster block or PJL line to the next piece:
+reads what comes before an instruction one part at a time. On `Step::More`, the caller
+keeps the unread bytes starting at `pos()` and appends more input. `Lexer::state`
+and `Lexer::resume` carry the printer language and an unfinished escape sequence,
+raster block or PJL line to the next piece. Only `step()` can be resumed. The readers
+for parameters, labels, comments and encoded data take the end of the slice as the
+end of the instruction, so the caller must give them the whole instruction.
+
+In the example, `read_more` is the caller's function that doubles the buffer for each
+`Step::More` without progress, keeping scanning time proportional to the input. It
+appends input and returns whether it read any bytes.
 
 ```rust
 use craft_plotter::hpgl::lex::{Lexer, State, Step};
 
 let (mut piece, mut at, mut state) = (Vec::new(), 0, State::default());
+let mut file_ended = false;
 let op = loop {
     let mut lexer = Lexer::resume(&piece[at..], state);
     let step = lexer.step(true, file_ended);
