@@ -3,9 +3,14 @@
 
 pub(crate) mod drawer;
 pub(crate) mod extras;
+pub(crate) mod flyout_click_closes;
 pub(crate) mod flyout_hold_threshold;
+pub(crate) mod flyout_marks;
+pub(crate) mod hover_open;
 pub(crate) mod locate;
 pub(crate) mod work;
+
+pub(crate) mod flyout_context_selects;
 
 use craft_behavior::{GesturePhase, Mixed, PartKey};
 use craft_ui::contract::overlay::{PlacementChange, PlacementKind};
@@ -93,6 +98,25 @@ fn fired(rig: &Rig) -> usize {
 
 fn button(rig: &Rig) -> craft_ui::testing::Target {
     rig.fixture.by_role(Role::BUTTON).into_iter().next().expect("the flyout button shows")
+}
+
+/// Opting in to double-clicks must not give a single tool the drag gesture of a group.
+#[trial]
+fn a_first_drag_off_an_opted_in_one_tool_slot_keeps_the_flyout_closed() {
+    use craft_ui::contract::Tracked;
+    use craft_ui::rails::{LastUsed, ToolRail, ToolSlot};
+    let slots = Tracked::new(vec![ToolSlot::new(0, tools(&[CUT]))]);
+    let last = Tracked::new(LastUsed::default());
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = ToolRail::new("Tools", &slots, &CUT, &last).double_click_flyouts().show_rail(ui, |_, _| {});
+    });
+    fixture.room(Vec2::new(500.0, 600.0)).settle();
+    let slot = fixture.by_label("Cut").expect("the one-tool slot");
+    let away = Vec2::new(slot.rect.width() * 1.5, 0.0);
+    fixture.drag_hold_at(slot.center(), away).idle(2);
+    assert!(fixture.by_role(Role::MENU).is_empty(), "the first drag cannot open the single row");
+    fixture.release_at(slot.center() + away).idle(2);
+    assert!(fixture.by_role(Role::MENU).is_empty());
 }
 
 /// A double-click opens a slot's flyout only when the rail opts in, also when its first click selected the tool, and a
@@ -906,6 +930,22 @@ fn a_deferred_second_click_release_activates_once_without_becoming_a_hold() {
         assert_eq!(rig.selected.borrow().len(), if command.is_some() { 0 } else { 2 });
         rig.fixture.idle(3);
         assert_eq!(fired(&rig), 0, "no repeated activation after the owed release");
+    }
+}
+
+/// An owed release seen while a newer press holds the button belongs to the ended press, not to that newer one.
+#[trial]
+fn a_deferred_second_click_release_is_not_a_hold_when_a_newer_press_is_down() {
+    for command in [None, Some(EditCommands::Paste)] {
+        let mut rig = build_double(false, command, true);
+        let target = button(&rig);
+        rig.fixture.click(&target).idle(2);
+        assert_eq!(fired(&rig), 1);
+        let at = target.center();
+        rig.fixture.frame(vec![press(at), craft_ui::testing::pointer::release(at)]);
+        rig.fixture.advance(HELD).frame(vec![press(at)]);
+        assert_eq!(fired(&rig), 1, "the owed click activates once although a newer press is down");
+        assert_eq!(rig.selected.borrow().len(), if command.is_some() { 0 } else { 2 });
     }
 }
 

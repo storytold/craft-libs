@@ -139,6 +139,14 @@ macro_rules! layout_component {
                 self
             }
 
+            /// One drag sets every check box under the container it crosses, across the nested stacks and columns too
+            /// ([`ContainerProps::toggle_sweep`]). A nested container with its own `toggle_sweep`, a container with a header,
+            /// a collection's row and a popup, dialog or window opened inside keep their own check boxes apart.
+            pub fn toggle_sweep(mut self) -> Self {
+                self.props = self.props.toggle_sweep(true);
+                self
+            }
+
             /// The container, everything it shows and every layer opened from inside it resolve their tokens through
             /// `theme`.
             pub fn theme(mut self, theme: ThemeScope) -> Self {
@@ -372,8 +380,8 @@ impl Row {
     }
 
     /// Centre the line vertically when the row is given a height, including when it fills the
-    /// height of a taller sibling. The line keeps its inline padding. Wrapping rows and rows
-    /// that scroll vertically keep their usual placement.
+    /// height of a taller sibling, and in its [`least_height`](Row::least_height). The line keeps its inline padding.
+    /// Wrapping rows and rows that scroll vertically keep their usual placement.
     #[must_use]
     pub fn center_line(mut self) -> Self {
         self.props.center_line = true;

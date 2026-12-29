@@ -983,6 +983,32 @@ fn a_labelled_container_narrower_than_its_padding_places_its_footer() {
     }
 }
 
+/// Measured in a width without a bound, a Row in a Row is offered a width without a bound as well, in either
+/// direction, so the two together measure as the inner one's block does alone in a Row.
+#[trial]
+fn a_row_in_a_row_measures_in_an_unbounded_width() {
+    let row = || Panel::new().layout(BodyLayout::row()).sizing(Sizing::Content);
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let sizes = Cell::new((Vec2::ZERO, Vec2::ZERO));
+        lay_out(Some(direction), |ui| {
+            let unbounded = Proposal::Width(f32::INFINITY);
+            let alone = row().id_salt("alone").measure_in(ui, unbounded, |ui, _| {
+                Block::new(ITEM).show(ui);
+            });
+            let nested = row().id_salt("outer").measure_in(ui, unbounded, |ui, _| {
+                row().id_salt("inner").show(ui, |ui, _| {
+                    Block::new(ITEM).show(ui);
+                });
+            });
+            sizes.set((alone, nested));
+            Vec::new()
+        });
+        let (alone, nested) = sizes.get();
+        assert!((alone - ITEM).abs().max_elem() < SLACK, "{direction:?}: the row is as large as its block: {alone:?}");
+        assert!((nested - alone).abs().max_elem() < SLACK, "{direction:?}: the row around it adds nothing: {nested:?} against {alone:?}");
+    }
+}
+
 /// A content-sized Row holding a leaf 8 wide and 0 tall after a 40-wide one is as wide as the same Row with that leaf
 /// 1 tall, and a content-sized Stack holding a leaf 0 wide and 8 tall below a 10-tall one is as tall as the same Stack
 /// with that leaf 1 wide: the leaf's other side and the gap before it both count.

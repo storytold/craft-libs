@@ -41,7 +41,8 @@ pub struct ToggleButtonStyle {
 /// A secondary-looking button that stays pressed while on: it takes the accent fill and edge, and its raised surface
 /// draws pressed in. A click flips the value; AccessKit reports the button toggled. An `icon_only` button looks like an
 /// `IconButton`: its icon on a ghost square, the accent plate while on, and the label as its accessible name.
-/// `Variant::GHOST` draws flat: a labelled toggle has no edge at rest, and an icon-only one's on plate has no edge.
+/// `Variant::GHOST` draws flat: a labelled toggle has no edge at rest, and an icon-only one's on plate has an edge
+/// at high contrast alone.
 #[derive(crate::contract::Component, crate::contract::Props)]
 pub struct ToggleButton<'a> {
     #[common]
@@ -229,7 +230,8 @@ impl Component for ToggleButton<'_> {
             };
             icon = face.glyph;
             let mut surface = face.surface;
-            if ghost {
+            // At high contrast the on plate keeps the edge of its look, which shows its bounds.
+            if ghost && (cx.contrast() == craft_theme::Contrast::Standard || on.edge.is_none()) {
                 surface.border = None;
             }
             (surface, face.metrics)
@@ -245,7 +247,10 @@ impl Component for ToggleButton<'_> {
         };
         // A mixed value shows the off look, as Photoshop's style toggles do; the access state tells it from off.
         surface.fill = surface.fill.when(Flags::MIXED, off.fill.off.rest);
-        surface.border = surface.border.zip(off.edge.as_ref()).map(|(border, edge)| border.when(Flags::MIXED, edge.off.rest));
+        surface.border = surface.border.map(|border| {
+            let rest = border.off.rest;
+            border.when(Flags::MIXED, rest)
+        });
         let label_on = if lit_glyph.is_some() { off.text.off } else { on.text.off };
         text.color = text.color.on(label_on).when(Flags::MIXED, off.text.off.rest);
         icon.color = icon.color.when(Flags::MIXED, off.text.off.rest);
@@ -253,7 +258,7 @@ impl Component for ToggleButton<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        face::measure(cx, &self.spec(cx.resolved.label, true), cx.style.icon.side)
+        face::measure_spaced(cx, &self.spec(cx.resolved.label, true), cx.style.icon.side, cx.style.face.gap)
     }
 
     fn sense(&self) -> Sense {
@@ -273,6 +278,11 @@ impl Component for ToggleButton<'_> {
         if let Some(spoken) = &self.spoken {
             access.name(Name::Text(cx.env.resolve(spoken).as_str().to_owned()));
         }
+    }
+
+    /// A toggle that binds no value flips what its host keeps.
+    fn flips_on_activation(&self, _: &Cx<'_, Self>, _: Option<craft_behavior::PartRef>) -> bool {
+        true
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {

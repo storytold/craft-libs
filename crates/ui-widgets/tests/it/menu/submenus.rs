@@ -43,6 +43,60 @@ fn a_submenu_opens_as_soon_as_the_pointer_is_on_its_row() {
     assert!(fixture.by_label("Report.txt").is_some(), "the submenu opens without the pointer resting on its row");
 }
 
+/// One press on the opener, dragged with the button held, reaches every level (storytold/photocraft#27029): a submenu
+/// row opens its submenu and lights, the next row closes it, a greyed one opens nothing, and only a release over an
+/// item runs one.
+#[trial]
+fn a_held_press_opens_submenus_and_runs_the_item_it_is_released_on() {
+    let ran = Rc::new(Cell::new(0));
+    let runs = ran.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let opener = Button::new("Open").show(ui);
+        Menu::new("Main").opened_by(&opener, Trigger::Press).show(ui, |ui, _| {
+            MenuItem::new("New").show(ui);
+            Menu::submenu_row(ui, "Recent", |ui, _| {
+                MenuItem::new("Report.txt").show(ui);
+                Menu::submenu_row(ui, "Older", |ui, _| {
+                    if MenuItem::new("Notes.txt").show(ui).ran {
+                        runs.set(runs.get() + 1);
+                    }
+                });
+            });
+            Menu::submenu_row_enabled(ui, "Greyed", false, |ui, _| {
+                MenuItem::new("Never").show(ui);
+            });
+        });
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Open").expect("the opener");
+    fixture.press(&opener).idle(2);
+    let drag = |fixture: &mut Fixture, label: &str| {
+        let to = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is shown")).center();
+        fixture.frame(vec![pointer::moved(to)]).idle(30);
+        to
+    };
+    drag(&mut fixture, "Recent");
+    assert!(fixture.by_label("Report.txt").is_some(), "the held press opens the submenu");
+    for other in ["Greyed", "New"] {
+        drag(&mut fixture, "Recent");
+        drag(&mut fixture, other);
+        assert!(fixture.by_label("Report.txt").is_none(), "{other} closes the submenu");
+        assert!(fixture.by_label("Never").is_none(), "a greyed row opens nothing");
+    }
+    drag(&mut fixture, "Recent");
+    drag(&mut fixture, "Older");
+    let notes = drag(&mut fixture, "Notes.txt");
+    fixture.release_at(notes).settle();
+    assert_eq!(ran.get(), 1, "the release runs the item once");
+    assert!(fixture.by_label("Recent").is_none(), "and closes every menu");
+
+    fixture.press(&opener).idle(2);
+    let recent = drag(&mut fixture, "Recent");
+    fixture.release_at(recent).settle();
+    assert!(fixture.by_label("Report.txt").is_some(), "a release on a submenu row leaves its submenu open");
+    assert_eq!(ran.get(), 1);
+}
+
 /// The two disclosure actions are distinct from clicking a row, which always opens it.
 #[trial]
 fn access_can_open_a_submenu_and_close_it_from_one_of_its_commands() {
@@ -177,6 +231,48 @@ fn a_submenu_remains_clickable_when_its_parent_fills_the_window_width() {
     assert!(report.rect.width() > report.rect.height() && viewport.contains_rect(report.rect), "the item fits inside the window: {report:?}");
     fixture.click(&report).settle();
     assert!(picked.get(), "the submenu's visible item can be selected");
+}
+
+/// In a narrow window a submenu covers rows of its parent menu, below its own row or above it. A held press released
+/// there runs the submenu's item alone, and the covered row does not close the submenu under the drag
+/// (storytold/photocraft#27029).
+#[trial]
+fn a_held_press_over_a_submenu_does_not_reach_the_parent_row_it_covers() {
+    let names = ["Report.txt", "Notes.txt", "Plan.txt", "Budget.txt"];
+    for (opener_top, covered_row) in [(0.0, "After"), (215.0, "Before")] {
+        let ran = Rc::new(Cell::new((0, 0)));
+        let runs = ran.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            ui.add_space(opener_top);
+            let opener = Button::new("Open").show(ui);
+            let (mut inner, mut covered) = runs.get();
+            Menu::new("Parent menu").opened_by(&opener, Trigger::Press).show(ui, |ui, _| {
+                MenuItem::new("A command label long enough to fill the window before the submenu opens").show(ui);
+                covered += i32::from(MenuItem::new("Before").show(ui).ran);
+                Menu::submenu_row(ui, "Recent", |ui, _| {
+                    for name in names {
+                        inner += i32::from(MenuItem::new(name).show(ui).ran);
+                    }
+                });
+                covered += i32::from(MenuItem::new("After").show(ui).ran);
+            });
+            runs.set((inner, covered));
+        });
+        fixture.window(egui::vec2(190.0, 260.0)).settle();
+        let opener = fixture.by_label("Open").expect("the opener");
+        fixture.press(&opener).idle(2);
+        let row = fixture.by_label(covered_row).expect("the menu is open").rect;
+        let recent = fixture.by_label("Recent").expect("the menu is open").center();
+        fixture.frame(vec![pointer::moved(recent)]).idle(2);
+        let items = names.map(|name| fixture.by_label(name).expect("the held press opens the submenu").center());
+        let Some(over) = items.into_iter().find(|item| row.contains(*item)) else {
+            panic!("the submenu covers {covered_row}: {items:?}, {row:?}");
+        };
+        fixture.frame(vec![pointer::moved(over)]).idle(30);
+        assert!(fixture.by_label("Report.txt").is_some(), "{covered_row} leaves the submenu over it open");
+        fixture.release_at(over).settle();
+        assert_eq!(ran.get(), (1, 0), "only the submenu's item runs, not {covered_row}");
+    }
 }
 
 #[trial]
