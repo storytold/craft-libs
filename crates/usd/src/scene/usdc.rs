@@ -817,7 +817,7 @@ mod tests {
 
     #[test]
     fn asset_path_arrays_time_codes_and_inlined_halves() {
-        // After the magic: three asset paths, a time code and an array of two time codes.
+        // After the magic: three asset paths, a time code and arrays of two time codes and two half2.
         let mut b = codec::MAGIC.to_vec();
         let assets_at = b.len() as u64;
         b.extend_from_slice(&3u64.to_le_bytes());
@@ -831,6 +831,12 @@ mod tests {
         for v in [3.0f64, -1.5] {
             b.extend_from_slice(&v.to_le_bytes());
         }
+        let half = |v: f32| u64::from(half::f16::from_f32(v).to_bits());
+        let halves_at = b.len() as u64;
+        b.extend_from_slice(&2u64.to_le_bytes());
+        for v in [1.0, -2.0, 0.25, 3.0] {
+            b.extend_from_slice(&(half(v) as u16).to_le_bytes());
+        }
         let mut c = crate_over(&b, (0, 9, 0));
         c.tokens = ["xform", "a.png", "b.png"].map(String::from).to_vec();
         c.strings = vec![2, 1];
@@ -842,9 +848,10 @@ mod tests {
         assert_eq!(c.value(rep(ty::ASSET_PATH, codec::IS_ARRAY, assets_at), &mut budget).unwrap(), tok(&["a.png", "b.png", "a.png"]));
         assert_eq!(c.value(rep(ty::TIME_CODE, 0, time_at), &mut budget).unwrap(), Some(Val::Num(vec![7.5])));
         assert_eq!(c.value(rep(ty::TIME_CODE, codec::IS_ARRAY, times_at), &mut budget).unwrap(), Some(Val::Num(vec![3.0, -1.5])));
-        let half = |v: f32| u64::from(half::f16::from_f32(v).to_bits());
         let halves = rep(ty::VEC2H, codec::IS_INLINED, half(0.5) | (half(-200.0) << 16));
         assert_eq!(c.value(halves, &mut budget).unwrap(), Some(Val::Num(vec![0.5, -200.0])));
+        let halves = rep(ty::VEC2H, codec::IS_ARRAY, halves_at);
+        assert_eq!(c.value(halves, &mut budget).unwrap(), Some(Val::Num(vec![1.0, -2.0, 0.25, 3.0])));
     }
 
     #[test]
