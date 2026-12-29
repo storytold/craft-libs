@@ -31,7 +31,7 @@ pub use emit::sub_node_id;
 pub(crate) use emit::{FaceFacts, Own, PopupShown, hide_exiting_content, report, report_layer, report_modal};
 pub use live::announce;
 pub use live::announce_focus_entry;
-pub(crate) use live::{begin_pass as begin_live_pass, end_pass as end_live_pass};
+pub(crate) use live::{begin_pass as begin_live_pass, end_focus as end_live_focus, end_pass as end_live_pass};
 pub use scope::{FieldLabel, FieldLabelRole};
 
 /// Makes `parent` the node `id` attaches to. Call it before the node of `id` is created.
@@ -191,16 +191,38 @@ impl Numeric {
     }
 }
 
+/// The level of a heading, a list item or a tree item. AccessKit counts levels from zero and a screen reader says them
+/// from one, so a level is made by the constructor that names the count its number is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct OutlineLevel(usize);
+
+impl OutlineLevel {
+    /// The level a screen reader calls `level`: the top one is 1, and 0 is read as 1.
+    pub const fn from_one(level: usize) -> Self {
+        OutlineLevel(level.saturating_sub(1))
+    }
+
+    /// The level `depth` steps below the top one, which is 0: the depth of a tree's row.
+    pub const fn from_zero(depth: usize) -> Self {
+        OutlineLevel(depth)
+    }
+
+    /// The steps below the top level, as AccessKit counts: 0 for the top one.
+    pub const fn depth(self) -> usize {
+        self.0
+    }
+}
+
 /// A node's place in its set, on the closed list of items it belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SetPosition {
     /// The zero-based index.
     pub index: usize,
-    /// The number of items, when known.
+    /// The number of items, when known. The finished tree has it on the node that holds the items.
     pub size: Option<usize>,
     /// The depth in a tree.
-    pub level: Option<usize>,
+    pub level: Option<OutlineLevel>,
     /// The number of columns, when the item is a row of a grid.
     pub columns: Option<usize>,
 }
@@ -227,7 +249,7 @@ impl SetPosition {
 
     /// At depth `level`.
     #[must_use]
-    pub const fn level(mut self, level: usize) -> Self {
+    pub const fn level(mut self, level: OutlineLevel) -> Self {
         self.level = Some(level);
         self
     }
@@ -320,7 +342,7 @@ pub struct Access {
     pub(crate) variable_steps: Option<(bool, bool)>,
     pub(crate) expanded: Option<bool>,
     pub(crate) has_popup: Option<PopupKind>,
-    pub(crate) level: Option<usize>,
+    pub(crate) level: Option<OutlineLevel>,
     pub(crate) position: Option<SetPosition>,
     pub(crate) grid: GridPlace,
     pub(crate) required: bool,
@@ -447,7 +469,7 @@ impl Access {
     }
 
     /// The heading level or tree depth.
-    pub fn level(&mut self, level: usize) -> &mut Self {
+    pub fn level(&mut self, level: OutlineLevel) -> &mut Self {
         self.level = Some(level);
         self
     }
@@ -649,7 +671,7 @@ pub struct SubNode {
     /// The indexes of a cell.
     pub grid: GridPlace,
     /// The heading level or tree depth.
-    pub level: Option<usize>,
+    pub level: Option<OutlineLevel>,
     pub(crate) sort: Option<bool>,
     /// The column header sorts when activated: the node declares a sort direction even while the column is unsorted.
     pub(crate) sortable: bool,
@@ -669,6 +691,11 @@ pub struct SubNode {
     pub(crate) steps: bool,
     /// The node declares `Click` though its part senses none.
     pub(crate) click: bool,
+    /// Expand and Collapse on the node of a part with no focus stop are a click on the part.
+    pub(crate) expands_by_click: bool,
+    /// The component is read-only and refuses the activation or click that Expand and Collapse on this node become,
+    /// so the node offers neither. The report step fills it.
+    pub(crate) refuses_expand: bool,
     pub(crate) bounds: Option<egui::Rect>,
     pub(crate) run: Option<RunFacts>,
     /// The part name `automation_key` recorded, composed with the owner's key at report time.
@@ -717,6 +744,8 @@ impl SubNode {
             custom_actions: Vec::new(),
             steps: false,
             click: false,
+            expands_by_click: false,
+            refuses_expand: false,
             bounds: None,
             run: None,
             key_part: None,
@@ -780,7 +809,7 @@ impl SubNode {
     }
 
     /// The heading level or tree depth.
-    pub fn level(&mut self, level: usize) -> &mut Self {
+    pub fn level(&mut self, level: OutlineLevel) -> &mut Self {
         self.level = Some(level);
         self
     }
@@ -828,6 +857,17 @@ impl SubNode {
     /// Whether the sub-node's popup or region is open.
     pub fn expanded(&mut self, on: bool) -> &mut Self {
         self.expanded = Some(on);
+        self
+    }
+
+    /// Makes Expand and Collapse on the node of a part with no focus stop a click on the part, for a part whose click
+    /// opens and closes what [`expanded`](Self::expanded) reports: a later row of a link that wraps. The component
+    /// reads it as it reads AccessKit's Click on the part, and a read-only component offers neither action there.
+    /// Where the app opens and closes it, `Component::part_expanded` says which it is when the request arrives.
+    /// Without this the part gets the request itself (`Intents::take_access_where`). A part with a focus stop takes
+    /// both as its activation, with or without this.
+    pub fn expands_by_click(&mut self) -> &mut Self {
+        self.expands_by_click = true;
         self
     }
 
