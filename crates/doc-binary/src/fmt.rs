@@ -211,6 +211,15 @@ fn set(props: &mut Option<bool>, t: Toggle, base: bool) {
     });
 }
 
+/// Set a paragraph flag, which is on or off: an off one turns off what the paragraph's style has.
+fn set_flag(prop: &mut Option<bool>, t: Toggle) {
+    match t {
+        Toggle::On => *prop = Some(true),
+        Toggle::Off => *prop = Some(false),
+        Toggle::Keep | Toggle::Invert => {}
+    }
+}
+
 /// Apply a character-property sprm. `base` carries the style-inherited values so toggle
 /// operands can invert them; `fonts` maps sprmCRgFtc0 indices to names.
 pub(crate) fn apply_char(p: &mut CharProps, prl: &Prl, base: &CharProps, fonts: &[String]) {
@@ -487,21 +496,9 @@ pub(crate) fn apply_para(p: &mut ParaProps, prl: &Prl) {
                 });
             }
         }
-        P_KEEP => {
-            if matches!(sprm::toggle(prl), Toggle::On) {
-                p.keep_lines = Some(true);
-            }
-        }
-        P_KEEP_FOLLOW => {
-            if matches!(sprm::toggle(prl), Toggle::On) {
-                p.keep_next = Some(true);
-            }
-        }
-        P_PAGE_BREAK_BEFORE => {
-            if matches!(sprm::toggle(prl), Toggle::On) {
-                p.page_break_before = Some(true);
-            }
-        }
+        P_KEEP => set_flag(&mut p.keep_lines, sprm::toggle(prl)),
+        P_KEEP_FOLLOW => set_flag(&mut p.keep_next, sprm::toggle(prl)),
+        P_PAGE_BREAK_BEFORE => set_flag(&mut p.page_break_before, sprm::toggle(prl)),
         P_OUTLVL => {
             if let Some(&l) = prl.operand.first() {
                 p.outline_level = Some(l.min(8));

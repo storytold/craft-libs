@@ -640,6 +640,21 @@ fn styles_carry_their_formatting_and_base() {
 }
 
 #[test]
+fn a_style_turns_off_the_page_flags_of_its_base() {
+    let styles: &[Option<Std>] = &[
+        Some(Std { sti: 0, sgc: 1, base: 0x0FFF, name: "Standard", papx: &[0x07, 0x01, 0x08, 0x01, 0x09, 0x01], chpx: &[] }),
+        Some(Std { sti: 0x0FFE, sgc: 1, base: 0, name: "Mine", papx: &[0x07, 0x00, 0x08, 0x00, 0x09, 0x00], chpx: &[] }),
+    ];
+    let doc = read(&word6_file(&Doc6 { text: b"A\r", styles, ..Default::default() })).expect("opens");
+    let flags = |name| {
+        let s = doc.styles.styles.iter().find(|s| s.name == name).expect(name);
+        let p = doc.styles.resolve_para(&craft_wordmodel::props::ParaProps { style: Some(s.id.clone()), ..Default::default() });
+        [p.keep_lines, p.keep_next, p.page_break_before]
+    };
+    assert_eq!((flags("Normal"), flags("Mine")), ([true; 3], [false; 3]));
+}
+
+#[test]
 fn bulleted_styles_frame_past_their_numbering() {
     // 0x0D (1 byte) and 0x0C (a count byte and its bytes) before the indents, as in the corpus.
     let mut papx = vec![0x05, 0x03, 0x0D, 0x0B, 0x11, 0x1C, 0x01, 0x13, 0xE4, 0xFE, 0x0C, 4, 0xFF, 0x01, 0x00, 0x08];
