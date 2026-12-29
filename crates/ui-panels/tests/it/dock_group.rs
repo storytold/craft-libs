@@ -218,7 +218,7 @@ fn a_titled_close_dismisses_the_pane_when_the_shown_document_cannot_close() {
 }
 
 #[trial]
-fn tab_reaches_an_ordinary_titles_close_before_the_grip_and_menu() {
+fn tab_reaches_an_ordinary_titles_close_before_the_menu() {
     let key = PanelKey::new(1);
     let mut fixture = Fixture::new(move |ui| {
         let panels = Titles::from_content(vec![PanelTitle::new(key, "Pages").closable(true)]);
@@ -232,9 +232,15 @@ fn tab_reaches_an_ordinary_titles_close_before_the_grip_and_menu() {
             .show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(400.0, 240.0)), |_, _| ());
     });
     fixture.settle();
-    for name in ["Filter", "Close Pages", "Move tab group", "Panel Menu"] {
+    // The shown title is the pane's first stop; the titled grip is reached through the panel menu, not as its own stop.
+    let order = ["Pages", "Filter", "Close Pages", "Panel Menu"];
+    let stops = order.map(|name| {
+        let found = if name == "Pages" { title_tab(&fixture, name) } else { fixture.by_label(name) };
+        found.unwrap_or_else(|| panic!("missing focus stop {name}"))
+    });
+    for (name, stop) in order.iter().zip(&stops) {
         fixture.key(egui::Key::Tab, egui::Modifiers::NONE).idle(1);
-        assert_eq!(fixture.tree().focused_key(), fixture.by_label(name).expect(name).node, "Tab should reach {name}");
+        assert_eq!(fixture.tree().focused_key(), stop.node, "Tab should reach {name}");
     }
 }
 
