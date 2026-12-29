@@ -17,6 +17,9 @@ pub(super) enum IoFailure {
     RecordWrite,
     Cleanup,
     OpenStage,
+    FolderFlush,
+    /// The folder flush of a file system that has none.
+    FolderFlushUnsupported,
 }
 
 thread_local! {
@@ -44,7 +47,8 @@ impl Drop for InjectFailure {
 
 pub(super) fn fail_io(failure: IoFailure) -> std::io::Result<()> {
     if IO_FAILURE.get() == Some(failure) {
-        Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, format!("injected {failure:?} failure")))
+        let kind = if failure == IoFailure::FolderFlushUnsupported { std::io::ErrorKind::Unsupported } else { std::io::ErrorKind::PermissionDenied };
+        Err(std::io::Error::new(kind, format!("injected {failure:?} failure")))
     } else {
         Ok(())
     }
@@ -327,6 +331,59 @@ fn committed_removal_cleanup_survives_interruption_and_does_not_reuse_a_recorded
     assert!(store.installed_language_packs().is_empty());
     drop(_lock);
     std::fs::remove_dir_all(store.dir()).unwrap();
+}
+
+/// A removal whose record was written but not flushed keeps its backup until a later operation has flushed the record.
+#[test]
+fn a_committed_backup_is_kept_until_the_record_is_flushed() {
+    for (failure, kept) in [(IoFailure::FolderFlush, true), (IoFailure::FolderFlushUnsupported, false)] {
+        let (store, _server, pin, _) = setup(&format!("remove-unflushed-record-{failure:?}"));
+        let index = store.fetch_pack_index_from(&IndexSource::Pinned(pin), &Cancel::new()).unwrap();
+        store.install_pack_from(false, &index, index.pack("nl").unwrap(), &Cancel::new(), &mut |_| {}).unwrap();
+        let mut installed = store.read_installed().unwrap();
+        let stage = store.language_pack_removal_stage(&installed.committed_removals).unwrap();
+        let id = stage.dir.file_name().unwrap().to_str().unwrap().to_string();
+        let backup = stage.dir.join("nl");
+        std::fs::rename(store.language_packs_dir().join("nl"), &backup).unwrap();
+        installed.packs.clear();
+        installed.committed_removals.push(id);
+        store.write_installed(&installed).unwrap();
+        stage.keep_for_recovery();
+        let dictionary = std::fs::read(backup.join("spelling.dic")).unwrap();
+        take_cleanup_attempts();
+        {
+            let _injected = InjectFailure::new(failure);
+            let _lock = store.lock().unwrap();
+        }
+        assert_eq!(std::fs::read(backup.join("spelling.dic")).ok(), kept.then_some(dictionary), "{failure:?}");
+        assert_eq!(take_cleanup_attempts().len(), usize::from(!kept), "{failure:?}");
+        drop(store.lock().unwrap());
+        assert!(!backup.exists(), "{failure:?}: a lock that can flush the record deletes the backup");
+        std::fs::remove_dir_all(store.dir()).unwrap();
+    }
+}
+
+/// An atomic write goes through a link in the record's place and flushes the folder of the file it names.
+#[test]
+fn the_record_s_folder_is_the_one_its_write_flushes() {
+    let dir = temp("record-folder");
+    let (store, elsewhere) = (dir.join("store"), dir.join("elsewhere"));
+    std::fs::create_dir_all(&store).unwrap();
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let record = store.join(INSTALLED);
+    assert_eq!(removal::record_folder(&record).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    #[cfg(unix)]
+    {
+        std::fs::write(elsewhere.join("packs.json"), b"{}").unwrap();
+        std::os::unix::fs::symlink("../elsewhere/packs.json", &record).unwrap();
+        assert_eq!(removal::record_folder(&record).unwrap(), std::fs::canonicalize(&elsewhere).unwrap());
+        std::fs::remove_file(&record).unwrap();
+    }
+    std::fs::write(&record, b"{}").unwrap();
+    assert_eq!(removal::record_folder(&record).unwrap(), store);
+    // A store opened with an empty path is the current folder, here the crate's own.
+    assert_eq!(removal::record_folder(Path::new("Cargo.toml")).unwrap(), Path::new("."));
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -700,7 +757,8 @@ fn canceling_a_pack_install_stops_waiting_for_the_store_lock() {
     let (mut store, _server, pin, _) = setup("cancel-lock");
     let index = store.fetch_pack_index_from(&IndexSource::Pinned(pin), &Cancel::new()).unwrap();
     let dir = store.dir().to_path_buf();
-    let lock = store.lock().unwrap();
+    let holder = FontStore::new(dir.clone(), Caller::User);
+    let lock = holder.lock().unwrap();
     let cancel = Cancel::new();
     let flag = cancel.clone();
     let (contended, waiting) = std::sync::mpsc::channel();

@@ -1003,8 +1003,12 @@ impl DialogHost {
     /// Closes hidden dialogs with their accepted answers. [`run`](DialogHost::run) shows only the first dialog of an
     /// id. A hidden dialog waits for an ancestor that can finish its accepted answer to close and cancel it.
     /// Confirmation inherits the same keyed values as showing the dialog. If a dialog returns no answer, the host
-    /// leaves it open and tries the other openings.
+    /// leaves it open and tries the other openings. A measuring run finishes none: it drops what a dialog posts or
+    /// announces as it finishes, so the real run closes them.
     fn finish_hidden_accepted(&mut self, ui: &mut Ui) {
+        if crate::runtime::measure::active(ui.ctx()) {
+            return;
+        }
         let mut unfinished = Vec::new();
         while let Some(at) = (0..self.open.len()).find(|&at| {
             let dialog = &self.open[at];
