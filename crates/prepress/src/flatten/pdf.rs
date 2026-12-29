@@ -357,6 +357,8 @@ struct Reader<'s, 'a> {
     frames: Vec<Frame>,
     soft_mask: Option<SoftMask<'a>>,
     blend: BlendMode,
+    /// `AIS`.
+    alpha_is_shape: bool,
     /// `op`, `OP` and `OPM`.
     overprint: (bool, bool, u8),
     run: Option<Run<'a>>,
@@ -381,6 +383,26 @@ fn clip_group((clip, rule): (BezPath, FillRule)) -> GroupItem {
     GroupItem { clip_rule: rule, ..plain_group(Some(clip)) }
 }
 
+/// The shared opacity of opaque items and groups that fade or clip opaque children.
+/// `None` when the opacities differ, the list is empty, or a group has other effects.
+fn shared_opacity(items: &[Item]) -> Option<f32> {
+    let mut opacities = items.iter().map(|item| match item {
+        Item::Group(g) => {
+            // Shading opacity wraps the clip and its paints, which are already opaque.
+            let fades_or_clips = g.blend == BlendMode::Normal
+                && !g.isolated
+                && !g.knockout
+                && g.mask.is_none()
+                && g.actual_text.is_none()
+                && shared_opacity(&g.children) == Some(1.0);
+            fades_or_clips.then_some(g.opacity)
+        }
+        _ => Some(1.0),
+    });
+    let first = opacities.next()??;
+    opacities.all(|opacity| opacity == Some(first)).then_some(first)
+}
+
 impl<'s, 'a> Reader<'s, 'a> {
     fn nonzero(&self, path: &BezPath, rule: FillRule) -> (BezPath, FillRule) {
         let limits = self.shared.sweep_limits;
@@ -395,6 +417,7 @@ impl<'s, 'a> Reader<'s, 'a> {
             frames: vec![Frame { kind: FrameKind::Root, group: plain_group(None) }],
             soft_mask: None,
             blend: BlendMode::Normal,
+            alpha_is_shape: false,
             overprint: (false, false, 0),
             run: None,
         }
@@ -605,7 +628,6 @@ impl<'s, 'a> Reader<'s, 'a> {
                         && s.shading.background.is_none()
                         && matches!(s.shading.shading_type.as_ref(), ShadingType::RadialAxial { extend: [true, true], .. }) =>
                 {
-                    overprint.nonzero = mode == 1 && s.shading.color_space.is_device_cmyk();
                     let (gradient, _) = self.gradient(s)?;
                     Some(Painted::Flat(gradient, self.look(s.opacity), overprint))
                 }
@@ -769,7 +791,7 @@ impl<'s, 'a> Reader<'s, 'a> {
         if cell.is_empty() {
             return;
         }
-        let look = self.look(1.0);
+        let look = self.look(t.opacity);
         let offset = |i: i64, j: i64| m * Point::new(i as f64 * xs, j as f64 * ys) - m * Point::ORIGIN;
         let items = count.saturating_mul(item_count(&cell) as u128);
         let child = if count <= MAX_TILING_CELLS as u128 && items <= MAX_TILING_ITEMS as u128 {
@@ -992,7 +1014,17 @@ impl<'s, 'a> Reader<'s, 'a> {
     fn type3_glyph(&mut self, glyph: &craft_pdf::interpret::font::Type3Glyph<'a>, transform: Affine, glyph_transform: Affine, paint: &PdfPaint<'a>) {
         let (run_paint, look, overprint) = match self.paint(paint, false) {
             Some(Painted::Flat(paint, look, overprint)) => (Some(paint), look, overprint),
-            Some(Painted::Area) => (None, self.look(1.0), Overprint::default()),
+            // What is read in the glyph has no opacity of its own, so its group has that of the pattern.
+            Some(Painted::Area) => {
+                let opacity = match paint {
+                    PdfPaint::Color(color) => color.opacity(),
+                    PdfPaint::Pattern(pattern) => match pattern.as_ref() {
+                        Pattern::Shading(s) => s.opacity,
+                        Pattern::Tiling(t) => t.opacity,
+                    },
+                };
+                (None, self.look(opacity), Overprint::default())
+            }
             None => return,
         };
         let mut reader = Reader::new(&mut *self.shared, true, self.bounds);
@@ -1033,6 +1065,10 @@ impl<'a> Device<'a> for Reader<'_, 'a> {
         self.glyph
     }
 
+    fn groups_text_fill_and_stroke(&self) -> bool {
+        true
+    }
+
     fn set_soft_mask(&mut self, mask: Option<SoftMask<'a>>) {
         self.soft_mask = mask;
     }
@@ -1064,6 +1100,42 @@ impl<'a> Device<'a> for Reader<'_, 'a> {
         let (opacity, blend_mode) = if self.glyph { (1.0, BlendMode::Normal) } else { (opacity, blend(blend_mode)) };
         let group = GroupItem { opacity, blend: blend_mode, mask: mask.map(Box::new), ..plain_group(None) };
         self.frames.push(Frame { kind: FrameKind::Group, group });
+    }
+
+    /// Where the alpha is shape (`AIS`), a see-through stroke replaces a part of the fill below it, as
+    /// large as its alpha (ISO 32000-2 §11.4.6): painted over the fill it leaves the same colors. A
+    /// [`GroupItem`] has no shape apart from its opacity, so such a group is not a knockout group.
+    fn push_fill_stroke_group(&mut self, mask: Option<SoftMask<'a>>, blend_mode: PdfBlend) {
+        self.push_transparency_group(1.0, mask, blend_mode);
+        if !self.alpha_is_shape {
+            self.set_knockout();
+        }
+    }
+
+    /// Where the stroke overprints and has the opacity of the fill, the group has that opacity and holds
+    /// the two opaque, so that the stroke leaves the fill on the plates it has no ink for (ISO 32000-2
+    /// §11.7.4.4).
+    fn pop_fill_stroke_group(&mut self) {
+        self.flush();
+        if self.overprint.1
+            && let Some(frame) = self.frames.last_mut().filter(|f| f.kind == FrameKind::Group && f.group.knockout)
+            && let Some(opacity) = shared_opacity(&frame.group.children)
+        {
+            frame.group.knockout = false;
+            if opacity < 1.0 {
+                frame.group.opacity = opacity;
+                for item in &mut frame.group.children {
+                    if let Item::Group(group) = item {
+                        group.opacity = 1.0;
+                    }
+                }
+            }
+        }
+        self.pop_transparency_group();
+    }
+
+    fn set_alpha_is_shape(&mut self, alpha_is_shape: bool) {
+        self.alpha_is_shape = alpha_is_shape;
     }
 
     fn set_knockout(&mut self) {

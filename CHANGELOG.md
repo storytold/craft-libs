@@ -21,9 +21,132 @@ All crates share the workspace version. See [the versioning policy](docs/version
   Before, the child was as wide as the column, so its end was outside the grid. A child whose content is wider than that
   part keeps its width. `GridCursor::fill_room`, `cell` and `next_cell` give these widths.
 - A footer below or beside a container's body gives a collection in it, such as a `TileGrid`, the height the collection
-  measures, also outside a grid. Before, the collection got no height there and showed no items.
+  measures, also outside a grid, and so does the end region of a container sized from its content. Before, the
+  collection got no height there and showed no items.
 - `GridCursor::in_fill_column` tells whether the next child goes in a `Fill` column, and `GridCursor::widths` gives the
   width of each column.
+
+### craft-platform: a picture copied by a program that offers only the picture pastes on X11
+
+- Some X11 programs, such as `xclip`, answer a request for a format they don't have with the content they do have. A
+  read of text or HTML from such a picture failed with `ClipboardError::Other`, and so did a read of a bitmap from such
+  a text. The read now gives `None`, so a paste goes on to the next format. A read of text or HTML from an owner that
+  doesn't answer still fails with `ClipboardError::TimedOut`.
+- Text that a program lists only as `text/plain`, `text/plain;charset=utf-8` or `STRING` is read from those programs
+  too, and HTML that any X11 program lists only as `text/html;charset=utf-8` is read.
+
+### craft-design-lint: `contract/dialog-id` finds a dialog whose automatic id depends on another dialog
+
+- The lint reports a `Dialog` with an automatic id that is shown after another one in the same scope, when the first one
+  is not shown in every pass, such as behind an `if`. The second dialog's id changes when the first one opens or closes,
+  and it loses its place, size and kept state.
+- To fix a finding, give the reported dialog an `.id_salt(..)` or an `.id(..)`, or show the first one in every pass with
+  `.opened(..)`.
+
+### craft-pdf, craft-prepress: the see-through stroke of text replaces the fill below it
+
+- Text that is filled and stroked by one operator (text rendering modes 2 and 6) is drawn as a knockout group, as a path
+  is, when it has an opacity, a soft mask, a blend mode or a pattern. Before, the fill showed through the stroke. Page
+  renders and the plates of `craft-prepress` change for such text.
+- With text knockout off (`/TK false`), such glyphs of one operator that overlap composite one after the other, each with
+  its own fill and stroke.
+- Where the alpha is shape (`/AIS true`), `craft-prepress` keeps the part of the fill that a see-through stroke of the
+  same operator leaves, for text and for paths. Before, the stroke of a path removed all of the fill below it.
+- Outside the knockout groups of the file, a see-through stroke in the `None` colorant no longer removes the fill of the
+  same operator below it, for text and for paths. On a plate it has no ink for, neither does an overprinting stroke with
+  the opacity of the fill, in renders with `InterpreterSettings::plate` and in `craft-prepress`.
+- A color of an `Indexed` space over the `None` colorant paints nothing. Before, it was drawn in the alternate color.
+- `craft-prepress` paints a tiling pattern at the opacity of the graphics state (`/ca`, `/CA`), which it left out before,
+  and a glyph of a Type 3 font in any pattern. It no longer applies the nonzero overprint mode (`/OPM 1`) to gradients.
+- New in `hayro-interpret`: `Device::groups_text_fill_and_stroke`. A device that returns `true` gets the group. The
+  default is `false`, and such a device gets the same calls as before.
+
+### craft-metafile: TIFF images with fax or JPEG compression are read
+
+- EMF+ and QuickDraw pictures show TIFF images with fax compression (modified Huffman, Group 3 and Group 4) and JPEG
+  compression (7), in strips or tiles. Before, these images were left out.
+- The cost of such an image is known before a pixel is decoded, and counts in the decode budget of the file. A JPEG strip
+  is charged for the size in its own header. The limits are in the README of the crate.
+- The crate now depends on `craft-tiff`, `craft-stream-codecs` and `craft-jpeg`. The API does not change.
+
+### craft-svg: the depth check follows inherited paint and loops of references
+
+- `tree::height`, and with it `tree::parse` and `tree::preflight`, counts a pattern or marker that a shape in a pattern,
+  marker or mask inherits from an element around the definition. Before, a chain of thousands of such patterns
+  passed the check, and the conversion went as deep as the chain.
+- An element of a loop of references counts with everything the loop leads to. Before, the depth depended on where the
+  check entered the loop, and could be less than what is converted.
+- `clip-path`, `mask` and `filter` with the value `inherit` count with what the parent names. The paint of a shape counts
+  in its markers when the drawing uses `context-fill` or `context-stroke`, and the paint and markers of a `<use>` count
+  in what it copies, in its mask and in its filters.
+- The check reads styles as the conversion does: the first of two `!important` values holds, and an `inherit` holds
+  against a later value when the parent's value is `!important`. A rule whose selector the conversion does not read, such
+  as `:last-child`, takes the place of nothing. Before, the check could follow a value that the conversion does not use.
+- A property that names an id several elements have counts with the deepest of them, because the conversion follows the
+  last one. An attribute in another namespace, such as `x:fill`, no longer hides the one that is converted, and one in
+  the SVG namespace under a prefix, such as `s:fill`, counts as the attribute without a prefix does.
+- An id in `url()` or `href` is read as the conversion reads it, also with a space after the quote or a `)` in the quotes.
+- The style sheets are read and matched by the parser that the conversion uses. A drawing now opens when its style
+  sheets name elements and have a selector that is not supported, an `@media` block, another medium, more than 10,000
+  rules or a rule that the end of the sheet cuts short. Before, these were refused with `Error::Stylesheet`.
+- The steps that a selector makes back to a farther ancestor take nothing from the 5,000,000 selector tests of a drawing,
+  and neither does a selector that the conversion does not read.
+- A drawing whose references form a long loop can now be refused with `Error::TooDeep`: its depth is an upper limit.
+  In a loop, what a marker or context paint can bring back counts each time.
+
+### craft-svg: a selector with several steps finds every element it matches
+
+- In the style sheets that `paths::import` reads, a descendant step or a `~` step tries the farther elements when the
+  nearest one does not lead to a match. Before, `.a > .b .c` missed a `.c` whose nearest `.b` has another parent, so a
+  shape could lose its style.
+- An attribute selector keeps a quote inside its value, as in `[id="a'"]`.
+
+### craft-menu: the rows and the keyboard of the Keyboard Shortcuts dialog tell commands of the same name apart
+
+- The accessible description of a table row has the submenus that the row shows before its label. The row's name
+  still leaves the menus out. A row with a description now also keeps the hint about recording a shortcut.
+  Previously, a row that shares a shortcut lost the hint.
+- With `Options::keyboard`, the accessible name of a key and the links beside the keys name commands of the same label
+  with their menus. Before, a key named two commands of one label as one.
+- In `Layout::CommandLists`, rows of the Commands list that have the same label show their menus under it.
+- The line under the New Shortcut field in `Layout::CommandLists` also names the commands that keep the shortcut after
+  Assign, such as one that has it in another scope. Before, it said "Not used by any command" when there were only such
+  commands. The line also names the selected command when it alone holds the recorded shortcut.
+- The detail pane names the selected command under "Currently assigned to" when it alone has the recorded shortcut.
+  Before, it said "Not assigned".
+- In both places, "both work" stands only after a command that has the shortcut in another scope. Before,
+  the detail pane also wrote it after a command that has the shortcut in the same scope.
+
+### craft-metafile: turned EMF+ images at a clip edge and more hatch styles are drawn
+
+- A turned or skewed EMF+ image that crosses a convex clip keeps its pixels and gets the clip as a path in `clips`.
+  Before, it was left out and not counted. A picture without a frame takes its size from the part of a clipped image
+  that shows, also when the image is in a nested picture.
+- EMF+ hatch styles 18 to 29 (light, dark, wide and narrow lines) and 48 to 51 (the small grid, both checkerboards and
+  the outlined diamond) are pattern tiles. Before, they filled with a blend of their two colors.
+- Up to 1,024 nested EMF+ `Save` and container records are kept, as for `SAVEDC`, and one more stops the parse and sets
+  `Picture::truncated`. Before, a save past the 64th was ignored without a count, and the drawing after its `Restore`
+  kept the wrong transform and clip.
+
+### craft-ui-patterns: Save for Web tells the app which preset was picked
+
+- Picking a preset in Save for Web files a `ColorTableEdit::Preset(name)` event after any `Restore` from the pick's
+  settings. An app that keeps color table edits with its presets replaces its table with the preset's table, or
+  restores the generated table when the preset has none. Other apps can ignore the event.
+- A preset pick requests fresh encodes with a new revision even when the settings stay the same.
+- `SaveForWebResult::table_events` contains the table events still pending when a hosted dialog confirms the settings.
+  Apply them before using the result's options.
+
+### craft-font-catalog, craft-ui-contract: a Linux or FreeBSD system without installed fonts causes no panic
+
+- When fontconfig has no font, `system::collection()` holds the font store's fonts, and the catalog lists the store's
+  files with it. Before, fontique panicked and the collection was empty. A panic hook reported that as an internal
+  error at startup.
+- When fontique can't read the system's fonts for another reason, the collection still holds the font store's fonts, on
+  every platform.
+- With the `system_fonts` feature, the index of the installed fonts in `craft-ui-contract` is empty on such a system.
+  Before, building it panicked.
+- New `has_fonts` in `craft-font-os-fontconfig` tells whether fontconfig has any font.
 
 ### craft-image-codecs: the rows of a PNG can be read from a saved place
 

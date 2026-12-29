@@ -21,6 +21,10 @@ clip-ops = ["dep:craft-geom", "dep:craft-pathops"]
 [dependencies]
 craft-geom = { workspace = true, optional = true }
 craft-pathops = { workspace = true, optional = true }
+# The directory, the fax strips and the JPEG strips of a TIFF image.
+craft-jpeg = { workspace = true }
+craft-stream-codecs = { workspace = true }
+craft-tiff = { workspace = true }
 kurbo = { workspace = true }
 thiserror = { workspace = true }
 # The Windows code pages of 8-bit text.

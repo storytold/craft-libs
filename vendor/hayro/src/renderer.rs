@@ -3062,6 +3062,10 @@ impl<'a> Device<'a> for Renderer {
         self.knockout.push(None);
     }
 
+    fn groups_text_fill_and_stroke(&self) -> bool {
+        true
+    }
+
     fn push_fill_stroke_group(&mut self, mask: Option<SoftMask<'a>>, blend_mode: BlendMode) {
         // The layer's composition blend can differ from the active raster paint blend
         // when a Type 3 glyph procedure runs with its own graphics state.
