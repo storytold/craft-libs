@@ -3,7 +3,7 @@
 
 use crate::buttons::IconButton;
 use crate::buttons::icon_button::IconButtonStyleKey;
-use crate::contract::overlay::Trigger;
+use crate::contract::overlay::{Anchor, Trigger};
 use crate::contract::{Access, MemoProps, MemoView, Name, Outbox, PaintUi, Props as _, Role, Show as _, ShowContainer as _};
 use crate::docking::commands::DockCommands;
 use crate::docking::group::{GroupGrip, SHOW_HIDDEN, ShowHidden};
@@ -16,7 +16,7 @@ use craft_behavior::PartKey;
 use craft_behavior::dock::{Column, DockEdge};
 use craft_theme::variant::Tone;
 use craft_theme::{ControlSize, CustomVariant, Emphasis, States, Tokens, Variant, VariantLook};
-use egui::{Rect, Ui, UiBuilder, Vec2};
+use egui::{Id, Pos2, Rect, Ui, UiBuilder, Vec2};
 use std::hash::Hash;
 
 /// The chevron of a column's bar: a click collapses an expanded column to icons and expands an iconic one.
@@ -35,6 +35,10 @@ pub(in crate::docking) struct HostRows<'a> {
     pub(in crate::docking) states: Option<ColumnStatesFn<'a>>,
 }
 
+/// A context request made outside a column's bar that opens the bar's menu: the point the menu hangs from, and the frame
+/// of the request, so a second request at the same point runs the bar's view again.
+pub(in crate::docking) type MenuAsk = (Pos2, u64);
+
 /// What the user did on a column bar this pass, for the container to read when it finishes.
 #[derive(Default)]
 pub(in crate::docking) struct BarRecord {
@@ -46,6 +50,9 @@ pub(in crate::docking) struct BarRecord {
     pub(in crate::docking) after_picked: Option<GroupItem>,
     /// The dock commands run from the host's rows of the column menu.
     pub(in crate::docking) after_commands: Vec<DockCommands>,
+    /// The opener of the column menu, in a pass that ran the bar's view: the container opens the menu from elsewhere in
+    /// the column through it (`overlay::Popup`).
+    pub(in crate::docking) menu: Option<Id>,
 }
 
 /// What the user did on a column bar, as its view sends it.
@@ -60,6 +67,8 @@ enum BarEvent {
     AfterCommand(DockCommands),
     /// A drag of the column started on the band.
     DragStarted,
+    /// The opener of the column menu.
+    Menu(Id),
 }
 
 /// The grip of a column bar's band: what a drag on it moves and shows.
@@ -126,6 +135,7 @@ pub(in crate::docking) fn bar_band(ui: &Ui, bar: Rect, edge: DockEdge) -> Rect {
 /// collapses it, and there ends with the host's rows (`after`). With those rows the menu is an instance of the dock
 /// commands' scope, so a dock command among them is reported here and not run by the group that has the focus. The
 /// chevron at the bar's outer end is the column's own part. `icons` is a collapsed column's bar.
+/// The menu hangs from `asked` where the container opened it for a request elsewhere in the column.
 /// Returns what the user did.
 #[allow(clippy::too_many_arguments, reason = "one argument per input of the bar's view")]
 pub(in crate::docking) fn show_bar<P: Clone + Hash + Send + Sync + 'static>(
@@ -136,13 +146,14 @@ pub(in crate::docking) fn show_bar<P: Clone + Hash + Send + Sync + 'static>(
     arrow: ColumnArrow,
     icons: bool,
     after: Option<HostRows<'_>>,
+    asked: Option<MenuAsk>,
     grip: Option<ColumnGrip<P>>,
 ) -> BarRecord {
     let mut record = BarRecord::default();
     let Some(ColumnGrip { unit, active, ghost, name }) = grip.filter(|_| band.is_positive()) else { return record };
     let mut sent = Vec::new();
     ui.scope_builder(UiBuilder::new().max_rect(band), |ui| {
-        let props = BarProps { expanded, auto_collapse, arrow, after, unit, active, ghost: ghost.1, name, sent: Outbox::new(&mut sent) };
+        let props = BarProps { expanded, auto_collapse, arrow, after, asked, unit, active, ghost: ghost.1, name, sent: Outbox::new(&mut sent) };
         // Keyed by its column's scope id: unique among the bars of a scroll area's columns. As for the tab row, the env
         // around it holds only values its key follows, so it replays at rest.
         let _ = MemoView::new(ui.scope_id(), props, column_bar::<P>).show(ui);
@@ -153,6 +164,7 @@ pub(in crate::docking) fn show_bar<P: Clone + Hash + Send + Sync + 'static>(
             BarEvent::Picked(item) => record.picked = Some(item),
             BarEvent::AfterPicked(item) => record.after_picked = Some(item),
             BarEvent::AfterCommand(command) => record.after_commands.push(command),
+            BarEvent::Menu(opener) => record.menu = Some(opener),
             // The column's extent goes on the drag here, outside the view, whose measuring runs see no extent: a
             // collapsed column's drag floats it collapsed with its icons under the pointer.
             BarEvent::DragStarted => {
@@ -183,8 +195,13 @@ struct BarProps<'a, P> {
     auto_collapse: bool,
     arrow: ColumnArrow,
     /// The host's rows and their commands' states, built only while the column menu is open.
-    #[memo_props(covered_by = "unit", reason = "the rows show only in the open column menu, and the context request that opens it runs the view")]
+    #[memo_props(
+        covered_by = "unit",
+        reason = "the rows show only in the open column menu, and what opens it runs the view: a context request on the bar, or `asked`"
+    )]
     after: Option<HostRows<'a>>,
+    /// Where the menu hangs when the container opened it.
+    asked: Option<MenuAsk>,
     #[memo_props(hash = "a dock's panels are plain values it keys by their hash")]
     unit: DragUnit<P>,
     active: PanelKey,
@@ -222,7 +239,13 @@ fn column_bar<P: Clone + Hash + Send + Sync + 'static>(props: &mut BarProps<'_, 
     let (ctx, owner) = (ui.ctx().clone(), held.response.id);
     let hidden_id = sub(owner, SHOW_HIDDEN);
     let show_hidden = with_shown(&ctx, owner, hidden_id, |shown: &mut ShowHidden| shown.0);
-    let mut menu = Menu::new(Label::from(words.panels.as_str().to_owned())).opened_by(&held.response, Trigger::Context);
+    props.sent.send(BarEvent::Menu(owner));
+    // The container opens the menu for a right click on a grip of the column; the menu then hangs from that grip.
+    let mut menu = Menu::new(Label::from(words.panels.as_str().to_owned())).opened_by(&held.response, Trigger::Manual);
+    if let Some((at, _)) = props.asked {
+        menu = menu.anchor(Anchor::Point(at));
+    }
+    let mut menu = menu.opened_by(&held.response, Trigger::Context);
     // A dock command of the host's resolves in the menu, not in the group that has the focus.
     if after.is_some() {
         menu = menu.command_scope(DockCommands::SCOPE);

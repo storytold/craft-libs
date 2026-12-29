@@ -197,9 +197,10 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         owner: builder_owner,
         modal: open.app_modal,
     });
+    let now = crate::runtime::egui::pass::now(ctx);
     let (window_state, recreated) = PerViewport::<Record>::with(ctx, viewport, |record| {
         let owner_recreated = os == Os::Windows && record.owner_recreations.is_some_and(|previous| previous != owner_recreations);
-        let recreated = record.patch_builder(&builder, os, owner_recreated);
+        let recreated = record.patch_builder(&builder, os, owner_recreated, now);
         record.owner_recreations = owned.then_some(owner_recreations);
         if recreated {
             record.recreations += 1;
@@ -425,7 +426,7 @@ pub(super) fn raise_appeared(ctx: &Context, windows: &[ViewportId], open: &[View
         return;
     }
     // An earlier pass of this frame may have raised an opener.
-    let raised: Vec<ViewportId> = shared(ctx, |shared| shared.raised.iter().filter(|raised| raised.fresh).map(|raised| raised.window).collect());
+    let raised: Vec<ViewportId> = shared(ctx, |shared| shared.raised.iter().filter(|raised| raised.at.fresh).map(|raised| raised.window).collect());
     let opener_first = |window: &ViewportId| {
         let openers = owner_chain(ctx, *window, |record| record.owner);
         openers.iter().any(|opener| due.contains(opener) || raised.contains(opener))

@@ -13,16 +13,20 @@ use crate::geometry;
 use crate::inline;
 use crate::layout::{self, Profile};
 use crate::limits::Budget;
-use crate::linked::{Bounds, Linked, unstretch};
+use crate::linked::{Bounds, Linked, settle_paths, unstretch};
+use crate::links::Links;
 use crate::model::{
-    Align, Arrowhead, Arrowheads, Blend, Color, Drawing, Flags, FountainKind, Geometry, Guideline, Image, Layer, LayerKind, LeftOut, Matrix, Mono,
-    Object, OpacityMask, Outline, Page, Paragraph, Path, Pixels, Pt, Raster, Run, Segment, Shape, Text, TextPath, Tiles, VectorTiles,
+    Align, Arrowhead, Arrowheads, Blend, BlendChain, BlendLayer, BlendPath, BlendSteps, Blended, Color, Drawing, DropShadow, Flags, FountainKind,
+    Geometry, Guideline, Image, Layer, LayerKind, LeftOut, Matrix, Mono, Object, OpacityMask, OpacityPicture, Outline, Page, Paragraph, Path, Pixels,
+    Pt, Raster, Run, Segment, Shape, Text, TextPath, Tiles, VectorTiles,
 };
+use crate::package::Reads;
 use crate::records::{self, Fill, Loda, TileFill, TileSize, TileSource, VectorFill};
 use crate::riff::{Chunk, Index, push};
-use crate::styles::{FontEntry, Styles};
+use crate::script::{self, Script};
+use crate::styles::{ScriptFonts, Styles};
 use crate::{Error, Warning};
-use crate::{cmx, crop, text, text16, tiles};
+use crate::{blends, cmx, crop, links, shadows, text, text16, tiles};
 
 /// Object types (R6).
 const RECTANGLE: u32 = 1;
@@ -44,7 +48,14 @@ const ARG_FILL: u32 = 20;
 const ARG_COORDS: u32 = 30;
 const ARG_TRANSFORMS: u32 = 100;
 const ARG_STYLE: u32 = 200;
+/// From version 6 the same number as a version 3 object's transforms: an object's running number
+/// in the drawing (R113).
+const ARG_NUMBER: u32 = 100;
+/// The style string (R113).
+const ARG_STYLE_TEXT: u32 = 201;
 const ARG_NAME: u32 = 1000;
+/// The settings of an effect, here of a blend (R113).
+const ARG_EFFECT: u32 = 3000;
 const ARG_LENS: u32 = 8000;
 const ARG_CONTAINER: u32 = 8005;
 const ARG_POLYGON: u32 = 11000;
@@ -101,7 +112,7 @@ struct Ctx<'a, 'b> {
     pattern_chunks: HashMap<u32, &'b [u8]>,
     patterns: HashMap<u32, Result<Arc<Raster>, Fault>>,
     vectors: Vectors<'b>,
-    text_paths: TextPaths<'b>,
+    links: LinkTable<'b>,
     /// The styles objects name in argument 200 (R45): `Err` when the file's style table doesn't
     /// parse.
     styles: Result<Styles, ()>,
@@ -126,8 +137,8 @@ struct Ctx<'a, 'b> {
     texts: HashMap<*const Chunk, Result<Rc<text::Txsm>, text::Refused>>,
     /// What the read left out, counted.
     left_out: LeftOut,
-    /// The objects the read has not mapped so far, of every kind and for every reason; a
-    /// guideline is not one.
+    /// Objects left out of the object lists, including linked effects that have no stored
+    /// objects to measure. Guidelines do not count.
     dropped: usize,
     /// The shapes the read has mapped with points missing, and the matrices and boxes that place
     /// objects it could not read. Those of what a container clips are not counted.
@@ -147,6 +158,62 @@ struct Ctx<'a, 'b> {
     json_fonts: HashMap<String, Arc<str>>,
     /// Whether two text outlines are equal, found once for each pair a read compares.
     outline_eq: OutlineEq,
+    blends: BlendRead,
+}
+
+/// What a read gives beside the drawing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Extent {
+    Drawing,
+    Blends,
+    /// Blends, live drop shadows (R116) and transparency that a picture grades (R117).
+    Effects,
+}
+
+struct BlendRead {
+    enabled: bool,
+    effects: bool,
+    /// The paths that blends follow, by the number of their object.
+    paths: HashMap<u32, Option<Arc<BlendPath>>>,
+    numbers: HashMap<*const Chunk, Option<u32>>,
+    /// The decoded settings, by linked group.
+    settings: HashMap<*const Chunk, Option<LinkedSettings>>,
+    /// The matrices of shadow casters, by object chunk.
+    caster_matrices: HashMap<*const Chunk, Option<Matrix>>,
+    /// Path points and blend metadata lookups in clips, counted apart from the drawing.
+    path_budget: Budget,
+    /// Shadow lookups in clips after reading the settings, and the numbers they found: a blend looks
+    /// up its own, so that it costs the same in a read without the shadows.
+    shadow_budget: Budget,
+    shadow_numbers: HashMap<*const Chunk, Option<u32>>,
+}
+
+#[derive(Clone)]
+enum LinkedSettings {
+    Blend { steps: BlendSteps, whole: bool },
+    Shadow(shadows::Settings),
+}
+
+impl BlendRead {
+    fn new(limits: crate::Limits, enabled: bool) -> Self {
+        Self {
+            enabled,
+            effects: false,
+            paths: HashMap::new(),
+            numbers: HashMap::new(),
+            settings: HashMap::new(),
+            caster_matrices: HashMap::new(),
+            path_budget: Budget::new(limits),
+            shadow_budget: Budget::new(limits),
+            shadow_numbers: HashMap::new(),
+        }
+    }
+
+    /// Makes the lookups that follow count for the shadows, or for the blends again.
+    fn swap_shadow_lookups(&mut self) {
+        std::mem::swap(&mut self.path_budget, &mut self.shadow_budget);
+        std::mem::swap(&mut self.numbers, &mut self.shadow_numbers);
+    }
 }
 
 /// The drawings of vector patterns (R107).
@@ -171,20 +238,53 @@ struct VectorDrawing {
     counted: bool,
 }
 
-/// The paths text is set along (R115), looked for the first time a text object is on one.
-#[derive(Default)]
-struct TextPaths<'b> {
-    /// The drawing's link table, until it is read.
-    table: Option<&'b Chunk>,
-    /// The path of each text, by their `spnd` ids.
-    links: HashMap<u32, u32>,
-    /// The object lists of those texts and paths by `spnd` id, each with the innermost linked or
-    /// clipped group it is in.
-    lists: HashMap<u32, (&'b Chunk, Option<*const Chunk>)>,
-    /// Linked text lists by chunk identity, using the first list with each id.
+/// The link table (R113, R115), and the objects it names by their `spnd` numbers.
+struct LinkTable<'b> {
+    /// The table, if the drawing has one.
+    chunk: Option<&'b Chunk>,
+    /// Its links, once a text on a path or a blend has read them, for each of [`Reads`]: `None`
+    /// inside when it has more than the chunk limit left at that time. A blend that read them
+    /// earlier does not give a text links that a read without blends would refuse.
+    links: [Option<Option<Links>>; 2],
+    /// Whether the links fit in the chunk limit left when a blend first asked for them, which is
+    /// checked apart from an earlier read for a shadow. `None` before that.
+    fit_blends: Option<bool>,
+    /// The texts and paths of the links, by number, the first object with each, as the drawing and
+    /// as the blends find them ([`Reads`]): each may read numbers that the other has no bytes for.
+    /// They are looked for the first time a path is read.
+    objects: [Option<HashMap<u32, LinkedObject<'b>>>; 2],
+    /// The numbers of the texts among `objects`, by their lists.
     texts: HashMap<*const Chunk, u32>,
-    /// The paths read, by `spnd` id; `None` for one that can't be read.
-    read: HashMap<u32, Option<TextLine>>,
+    /// The paths read for text, by number; `None` for one that can't be read.
+    text_lines: HashMap<u32, Option<TextLine>>,
+    /// For each of those paths, the matrix of its object and whether text can lie along it there.
+    own_places: HashMap<*const Geometry, (Matrix, bool)>,
+}
+
+impl<'b> LinkTable<'b> {
+    fn new(chunk: Option<&'b Chunk>) -> Self {
+        // A drawing without a table has no links that were not read.
+        let links = [(); 2].map(|()| chunk.is_none().then(|| Some(Links { whole: true, ..Links::default() })));
+        LinkTable {
+            chunk,
+            links,
+            fit_blends: None,
+            objects: [None, None],
+            texts: HashMap::new(),
+            text_lines: HashMap::new(),
+            own_places: HashMap::new(),
+        }
+    }
+}
+
+/// An object that the link table names.
+#[derive(Clone, Copy)]
+struct LinkedObject<'b> {
+    list: &'b Chunk,
+    /// The innermost linked or clipped group it is in.
+    group: Option<*const Chunk>,
+    /// The first object with its number that no linked group is around, which a blend can follow.
+    outside: Option<&'b Chunk>,
 }
 
 /// A path that text is set along, as its object gives it.
@@ -195,6 +295,8 @@ struct TextLine {
     closed: bool,
     /// Whether it is of a kind whose start the sample files show: one subpath, or a whole ellipse.
     known: bool,
+    /// Whether text can run along it where its own matrix places it ([`tiles::carries_text`]).
+    carries: bool,
 }
 
 /// Text outlines by value: each outline a read compares gets the number of the first equal
@@ -289,7 +391,7 @@ impl Own {
 /// The most clipped groups read one inside another: VectorCraft's own limit.
 const MAX_CLIP_DEPTH: usize = 64;
 
-pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>) -> Result<Drawing, Error> {
+pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>, extent: Extent) -> Result<Blended, Error> {
     let root = ix.root().ok_or(Error::NotCdr)?;
     let version = ix.version();
     // A template whose `vrsn` chunk doesn't name a version read (R28).
@@ -313,6 +415,7 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>) 
     let mut cx = Ctx {
         ix,
         p,
+        blends: BlendRead { effects: extent == Extent::Effects, ..BlendRead::new(budget.limits, extent != Extent::Drawing) },
         budget,
         warn,
         fill_chunks: HashMap::new(),
@@ -329,7 +432,7 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>) 
         pattern_chunks: HashMap::new(),
         patterns: HashMap::new(),
         vectors: Vectors { list: std::mem::take(&mut found.vectors).into_iter(), ..Vectors::default() },
-        text_paths: TextPaths { table: found.links, ..TextPaths::default() },
+        links: LinkTable::new(found.links),
         styles,
         clips: HashMap::new(),
         clip_holds: HashMap::new(),
@@ -355,7 +458,7 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>) 
         cx.font_chunks = std::mem::take(&mut found.fonts);
     }
     for g in found.clpt.iter().flat_map(|c| ix.children(c)).filter(|g| g.is_list(b"grp ")) {
-        if let Some(id) = spnd(ix, &p, g)
+        if let Some(id) = spnd(ix, &p, g, Reads::Drawing)
             && let std::collections::hash_map::Entry::Vacant(e) = cx.clips.entry(id)
         {
             e.insert(g);
@@ -374,25 +477,66 @@ pub(crate) fn drawing(ix: &Index, budget: &mut Budget, warn: &mut Vec<Warning>) 
     let mut guides = found.guid.map(|c| guid_chunk(ix.data(c), &cx.p, cx.budget, cx.warn)).unwrap_or_default();
     let mut pages = Vec::new();
     let mut master = Vec::new();
+    let mut blends = Vec::new();
+    let mut paths = Vec::new();
+    let mut shadows: Vec<DropShadow> = Vec::new();
     for page in &found.pages {
-        let (is_master, read) = cx.page(page);
-        if is_master {
-            // Guidelines on any of the master page's layers show on every page.
-            for mut layer in read.layers {
+        let is_master = flags(ix, page).is_some_and(|f| f[2] != 0);
+        let size = cx.page_size(page);
+        let mut layers = Vec::new();
+        for list in page_layers(ix, page) {
+            let (mut layer, chains) = cx.layer(list);
+            let location = if is_master {
                 guides.append(&mut layer.guides);
-                if !layer.objects.is_empty() && layer.kind != LayerKind::Grid {
-                    master.push(layer);
+                if layer.objects.is_empty() || layer.kind == LayerKind::Grid {
+                    // The blends and drop shadows go with the layer.
+                    for _ in 0..chains.iter().map(|chain| chain.steps.len() + usize::from(chain.shadow.is_some())).sum::<usize>() {
+                        cx.leave_out_linked();
+                    }
+                    continue;
                 }
+                let location = BlendLayer::Master(master.len());
+                master.push(layer);
+                location
+            } else {
+                if layer.objects.is_empty() && layer.guides.is_empty() && layer.kind != LayerKind::Drawing {
+                    continue;
+                }
+                let location = BlendLayer::Page { page: pages.len(), layer: layers.len() };
+                layers.push(layer);
+                location
+            };
+            for chain in chains {
+                if let Some(s) = chain.shadow {
+                    shadows.push(DropShadow { layer: location, parents: chain.parents, object: chain.first, ..*s });
+                    continue;
+                }
+                blends.push(BlendChain { layer: location, parents: chain.parents, first: chain.first, steps: chain.steps });
+                paths.push(chain.paths);
             }
-        } else {
-            pages.push(read);
+        }
+        if !is_master {
+            pages.push(Page { size, layers });
+        }
+    }
+    // The search for a path reads objects of every page, so it comes after what they take of the
+    // limits.
+    for (chain, paths) in blends.iter_mut().zip(paths) {
+        for (steps, path) in chain.steps.iter_mut().zip(paths) {
+            steps.path = path.and_then(|n| cx.blend_path(n));
         }
     }
     // A file of only a master page keeps it as its page.
     if pages.is_empty() && !master.is_empty() {
         pages.push(Page { size: None, layers: std::mem::take(&mut master) });
+        for place in blends.iter_mut().map(|b| &mut b.layer).chain(shadows.iter_mut().map(|s| &mut s.layer)) {
+            if let BlendLayer::Master(layer) = *place {
+                *place = BlendLayer::Page { page: 0, layer };
+            }
+        }
     }
-    Ok(Drawing { version, page_size, pages, master, guides, warnings: std::mem::take(cx.warn), left_out: cx.left_out })
+    let drawing = Drawing { version, page_size, pages, master, guides, warnings: std::mem::take(cx.warn), left_out: cx.left_out };
+    Ok(Blended { drawing, blends, shadows })
 }
 
 #[derive(Default)]
@@ -412,9 +556,14 @@ struct Found<'i> {
     links: Option<&'i Chunk>,
 }
 
-/// The id in the `spnd` chunk of an object or group list: a u16 in files of 16-bit fields (R46).
-fn spnd(ix: &Index, p: &Profile, list: &Chunk) -> Option<u32> {
-    let mut r = Rd::new(ix.data(ix.children(list).iter().find(|c| &c.id == b"spnd")?));
+/// The id in the `spnd` chunk of an object or group list (R46).
+fn spnd(ix: &Index, p: &Profile, list: &Chunk, reads: Reads) -> Option<u32> {
+    spnd_id(ix.data_for(reads, ix.children(list).iter().find(|c| &c.id == b"spnd")?), p)
+}
+
+/// The id a `spnd` chunk holds: a u16 in files of 16-bit fields (R46).
+fn spnd_id(b: &[u8], p: &Profile) -> Option<u32> {
+    let mut r = Rd::new(b);
     if p.short { r.u16().map(u32::from) } else { r.u32() }
 }
 
@@ -433,8 +582,8 @@ fn collect<'i>(ix: &'i Index, root: &'i Chunk, found: &mut Found<'i>) {
             b"vpat" => found.vectors.push(c),
             b"mcfg" => found.mcfg = found.mcfg.or(Some(c)),
             b"guid" => found.guid = found.guid.or(Some(c)),
-            b"font" => found.fonts.push(c),
             b"lnkt" => found.links = found.links.or(Some(c)),
+            b"font" => found.fonts.push(c),
             // Before version 7 the list holds chunks, which are looked through.
             _ if c.is_list(b"stlt") => {
                 found.stlt = found.stlt.or(Some(c));
@@ -670,8 +819,48 @@ struct Around {
     /// Whether there are any.
     linked: bool,
     matrix: Matrix,
+    /// Whether any of those groups has a matrix other than the identity.
+    has_matrix: bool,
     /// Whether the matrix of each of those groups was read.
     read: bool,
+}
+
+/// A chain identified relative to the object list that holds it.
+struct LocalChain {
+    parents: Vec<usize>,
+    first: usize,
+    steps: Vec<BlendSteps>,
+    /// The number of the object whose path each of `steps` follows. The paths are read after the
+    /// pages.
+    paths: Vec<Option<u32>>,
+    /// The drop shadow of the object at `first`, which has no steps. Its place in the drawing is
+    /// filled in once it is in its layer.
+    shadow: Option<Box<DropShadow>>,
+}
+
+impl LocalChain {
+    /// Moves the chain into a containing group or clip at `index`.
+    fn nest(&mut self, index: usize) {
+        self.parents.insert(0, index);
+    }
+
+    /// Moves the chain into a list with `offset` objects already in it.
+    fn shift(&mut self, offset: usize) {
+        match self.parents.first_mut() {
+            Some(parent) => *parent += offset,
+            None => self.first += offset,
+        }
+    }
+
+    /// Adds the flags of a group whose objects are added directly to another list.
+    fn inherit(&mut self, flags: Flags) {
+        if self.parents.is_empty() {
+            for own in self.steps.iter_mut().map(|s| &mut s.flags).chain(self.shadow.iter_mut().map(|s| &mut s.flags)) {
+                own.hidden |= flags.hidden;
+                own.locked |= flags.locked;
+            }
+        }
+    }
 }
 
 /// One frame of the object walk: a list's chunks, the next one to look at, and the objects so far.
@@ -697,27 +886,62 @@ struct Frame<'i> {
     /// puts it, points of it missing or a matrix that places it unread. What a container clips
     /// does not count, nor does damage elsewhere in the file.
     partial: bool,
+    /// The list that the last of `objects` was read from, when it is one object.
+    last: Option<&'i Chunk>,
+    /// Whether something after `last` breaks adjacency for a blend.
+    skipped: bool,
+    /// Whether the list lost chunks that may have been objects while the file was indexed. Where
+    /// they lay among the others is not known, so none of its objects are known to be adjacent.
+    gaps: bool,
+    /// Whether the list, or a list in it, lost such chunks. One without objects may have had some.
+    lost: bool,
+    /// The blend that runs from `last` to the next object, once that one is read (R113).
+    blend: Option<OpenBlend>,
+    chains: Vec<LocalChain>,
+    /// The last chain between objects directly in this frame, by index in `chains`.
+    last_chain: Option<usize>,
+}
+
+impl<'i> Frame<'i> {
+    /// A frame of the objects of `chunks`, whose list forms no group.
+    fn new(chunks: &'i [Chunk], guides_from: usize, outer: Matrix, around: Around) -> Self {
+        Frame {
+            chunks,
+            next: 0,
+            objects: Vec::new(),
+            group: false,
+            linked: None,
+            flags: Flags::default(),
+            guides_from,
+            outer,
+            around,
+            partial: false,
+            last: None,
+            skipped: false,
+            gaps: false,
+            lost: false,
+            blend: None,
+            chains: Vec::new(),
+            last_chain: None,
+        }
+    }
+}
+
+/// A blend whose first object is read and whose second one is not yet.
+struct OpenBlend {
+    steps: BlendSteps,
+    /// The number of its second object, when the link table names it. Otherwise that is the next
+    /// object of the list.
+    second: Option<u32>,
+    /// The number of the object whose path it follows.
+    path: Option<u32>,
 }
 
 impl<'a, 'b> Ctx<'a, 'b> {
-    /// A page: whether it is the master page, and its layers.
-    fn page(&mut self, page: &Chunk) -> (bool, Page) {
-        let ix = self.ix;
-        let is_master = flags(ix, page).is_some_and(|f| f[2] != 0);
-        let size = own_loda(ix, page)
-            .and_then(|c| records::loda(ix.data(c), &self.p, &self.budget.limits, self.warn))
-            .and_then(|l| l.arg(ARG_PAGE_SIZE).and_then(|b| self.size_arg(b)));
-        let mut layers = Vec::new();
-        for l in page_layers(ix, page) {
-            let layer = self.layer(l);
-            let empty = layer.objects.is_empty() && layer.guides.is_empty();
-            // The entries that stand for the master page's layers hold nothing of the page's own.
-            if empty && (is_master || layer.kind != LayerKind::Drawing) {
-                continue;
-            }
-            layers.push(layer);
-        }
-        (is_master, Page { size, layers })
+    fn page_size(&mut self, page: &Chunk) -> Option<(f64, f64)> {
+        own_loda(self.ix, page)
+            .and_then(|c| records::loda(self.ix.data(c), &self.p, &self.budget.limits, self.warn))
+            .and_then(|l| l.arg(ARG_PAGE_SIZE).and_then(|b| self.size_arg(b)))
     }
 
     fn size_arg(&self, b: &[u8]) -> Option<(f64, f64)> {
@@ -725,7 +949,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
         sane_size(records::coord(&mut r, &self.p)?, records::coord(&mut r, &self.p)?)
     }
 
-    fn layer(&mut self, list: &Chunk) -> Layer {
+    fn layer(&mut self, list: &Chunk) -> (Layer, Vec<LocalChain>) {
         let ix = self.ix;
         let loda = own_loda(ix, list).and_then(|c| records::loda(ix.data(c), &self.p, &self.budget.limits, self.warn));
         // The layer's own object type says what it is; its flags, only when it has none (R19).
@@ -735,81 +959,38 @@ impl<'a, 'b> Ctx<'a, 'b> {
         };
         let name = loda.and_then(|l| l.arg(ARG_NAME).map(|b| records::name(b, &self.p, self.warn))).unwrap_or_default();
         let mut guides = Vec::new();
-        let objects = self.objects(ix.children(list), &mut guides, Around { linked: false, matrix: Matrix::IDENTITY, read: true });
+        let around = Around { linked: false, matrix: Matrix::IDENTITY, has_matrix: false, read: true };
+        let (objects, chains) = self.objects(list, &mut guides, around);
         let flags = state(ix, list);
         hide_guides(&mut guides, 0, flags);
-        Layer { name, kind, flags, objects, guides }
+        (Layer { name, kind, flags, objects, guides }, chains)
     }
 
-    /// The objects of the chunks of a layer or a clipped group, groups nested, front to back;
-    /// guidelines go to `guides`. `around` is what the linked groups around a clipped group's
-    /// container place its objects with later (R95).
-    fn objects(&mut self, chunks: &'b [Chunk], guides: &mut Vec<Guideline>, around: Around) -> Vec<Object> {
+    /// The objects of `list`, a layer or a clipped group, groups nested, front to back; guidelines
+    /// go to `guides`. `around` is what the linked groups around a clipped group's container place
+    /// its objects with later (R95).
+    fn objects(&mut self, list: &Chunk, guides: &mut Vec<Guideline>, around: Around) -> (Vec<Object>, Vec<LocalChain>) {
         let ix = self.ix;
-        let mut stack = vec![Frame {
-            chunks,
-            next: 0,
-            objects: Vec::new(),
-            group: false,
-            linked: None,
-            flags: Flags::default(),
-            guides_from: guides.len(),
-            outer: Matrix::IDENTITY,
-            around,
-            partial: false,
-        }];
+        let base = Frame::new(ix.children(list), guides.len(), Matrix::IDENTITY, around);
+        let mut stack = vec![Frame { gaps: ix.lost_objects(list), ..base }];
         // Whether a list walked lost objects while the file was indexed. They count as objects not
         // mapped once the walk ends, so that a linked group they left empty still counts by kind.
         let mut lost = false;
         loop {
-            let Some(top) = stack.last_mut() else { return Vec::new() };
+            let Some(top) = stack.last_mut() else { return (Vec::new(), Vec::new()) };
             let (here, outer, around) = (top.chunks, top.outer, top.around);
             let Some(c) = here.get(top.next) else {
-                let Some(mut done) = stack.pop() else { return Vec::new() };
+                let Some(mut done) = stack.pop() else { return (Vec::new(), Vec::new()) };
                 // A hidden group hides the guidelines inside it.
                 hide_guides(guides, done.guides_from, done.flags);
-                if let Some(linked) = &done.linked {
-                    if done.objects.is_empty() && self.dropped == linked.dropped && guides.len() == done.guides_from {
-                        // A blend or an effect, whose settings the file keeps without the objects
-                        // it draws, is an object not read.
-                        push(self.warn, Warning::UnsupportedObjects);
-                        self.left_out.linked_groups += 1;
-                        self.dropped += 1;
-                        done.partial = true;
-                    } else {
-                        let guides = guides.get_mut(done.guides_from..).unwrap_or_default();
-                        linked.place(&mut done.objects, guides, !done.partial, self.budget, self.warn);
-                    }
-                    // The outermost linked group has given its shapes their last place.
-                    if stack.last().is_some_and(|parent| !parent.around.linked) {
-                        tiles::settle(&mut done.objects, self.warn);
-                    }
+                if done.group || stack.is_empty() {
+                    self.drop_blend(&mut done);
                 }
-                if let Some(parent) = stack.last_mut() {
-                    parent.partial |= done.partial;
-                }
-                match stack.last_mut() {
-                    // A group counts toward the objects a read maps; past them its objects stay,
-                    // ungrouped, with the group's flags.
-                    Some(parent) if done.group && !done.objects.is_empty() => {
-                        if self.budget.take_object() {
-                            parent.objects.push(Object::Group { objects: done.objects, flags: done.flags });
-                        } else {
-                            push(self.warn, Warning::TooDeep);
-                            let mut objects = done.objects;
-                            for o in &mut objects {
-                                inherit(o, done.flags);
-                            }
-                            parent.objects.extend(objects);
-                        }
-                    }
-                    Some(parent) if !done.group => parent.objects.extend(done.objects),
-                    Some(_) => {}
-                    None => {
-                        self.dropped += usize::from(lost);
-                        return done.objects;
-                    }
-                }
+                let Some(parent) = stack.last_mut() else {
+                    self.dropped += usize::from(lost);
+                    return (done.objects, done.chains);
+                };
+                self.close(done, parent, guides);
                 continue;
             };
             top.next += 1;
@@ -818,21 +999,25 @@ impl<'a, 'b> Ctx<'a, 'b> {
             if !self.open_clips.is_empty() && !self.budget.take_clipped_chunk() {
                 push(self.warn, Warning::TooDeep);
                 self.clip_cut = true;
-                return Vec::new();
+                return (Vec::new(), Vec::new());
             }
             lost |= c.id == crate::riff::LIST && !c.is_list(b"obj ") && !c.is_list(b"lgob") && ix.lost_objects(c);
             if c.is_list(b"obj ") {
                 let (dropped, misplaced) = (self.dropped, self.misplaced);
-                match self.object(c, guides, &outer, around) {
+                let mut chains = Vec::new();
+                match self.object(c, guides, &outer, around, &mut chains) {
                     Some(o) => {
                         top.partial |= ix.is_lossy(c) || self.misplaced > misplaced;
-                        top.objects.push(o);
+                        self.add(top, o, chains);
                     }
-                    None => top.partial |= self.dropped > dropped,
+                    None => {
+                        top.partial |= self.dropped > dropped;
+                        top.skipped |= self.dropped > dropped;
+                    }
                 }
                 // Past the limit while looking for what the object keeps for itself.
                 if self.clip_cut {
-                    return Vec::new();
+                    return (Vec::new(), Vec::new());
                 }
             } else if c.is_list(b"grp ") {
                 // A group past the depth limit leaves out what it holds.
@@ -842,18 +1027,8 @@ impl<'a, 'b> Ctx<'a, 'b> {
                 let own = self.group_placement(c);
                 let flags = state(ix, c);
                 let guides_from = guides.len();
-                stack.push(Frame {
-                    chunks: ix.children(c),
-                    next: 0,
-                    objects: Vec::new(),
-                    group: true,
-                    linked: None,
-                    flags,
-                    guides_from,
-                    outer: outer.after(&own),
-                    around,
-                    partial: ix.is_lossy(c),
-                });
+                let frame = Frame::new(ix.children(c), guides_from, outer.after(&own), around);
+                stack.push(Frame { group: true, flags, partial: ix.is_lossy(c), gaps: ix.lost_objects(c), lost: ix.lost_objects(c), ..frame });
             } else if c.is_list(b"lnkg") {
                 // A linked group, such as the steps of a contour or the strokes of a brush (R95).
                 let (dropped, misplaced) = (self.dropped, self.misplaced);
@@ -861,48 +1036,492 @@ impl<'a, 'b> Ctx<'a, 'b> {
                     self.dropped += 1;
                 }
                 // `None` past the limit while looking for what the group keeps for itself.
-                let Some(linked) = self.linked(c, around.matrix, dropped) else { return Vec::new() };
+                let Some(linked) = self.linked(c, around.matrix, dropped) else { return (Vec::new(), Vec::new()) };
                 // Its box is one on the page, so a matrix not read around it counts too. With no
                 // matrix of its own, the group's box is not read: what was misplaced is its matrix.
                 let astray = self.misplaced > misplaced;
                 let partial = ix.is_lossy(c) || astray || !around.read;
-                let read = around.read && (linked.matrix != Matrix::IDENTITY || !(ix.lost_own(c) || astray));
-                let around = Around { linked: true, matrix: around.matrix.after(&linked.matrix), read };
+                let has_matrix = linked.matrix != Matrix::IDENTITY;
+                let read = around.read && (has_matrix || !(ix.lost_own(c) || astray));
+                let around = Around { linked: true, matrix: around.matrix.after(&linked.matrix), has_matrix: around.has_matrix || has_matrix, read };
                 let own = self.group_placement(c);
                 let flags = state(ix, c);
                 let guides_from = guides.len();
-                stack.push(Frame {
-                    chunks: ix.children(c),
-                    next: 0,
-                    objects: Vec::new(),
-                    group: true,
-                    linked: Some(linked),
-                    flags,
-                    guides_from,
-                    outer: outer.after(&own),
-                    around,
-                    partial,
-                });
+                let frame = Frame::new(ix.children(c), guides_from, outer.after(&own), around);
+                stack.push(Frame { group: true, linked: Some(linked), flags, partial, gaps: ix.lost_objects(c), lost: ix.lost_objects(c), ..frame });
             } else if c.id == crate::riff::LIST && !c.is_list(b"lgob") {
                 // Other lists under a layer are looked through (R22).
-                if ix.is_cut(c) {
+                let cut = ix.is_cut(c);
+                if cut {
                     self.dropped += 1;
                 }
-                let guides_from = guides.len();
-                stack.push(Frame {
-                    chunks: ix.children(c),
-                    next: 0,
-                    objects: Vec::new(),
-                    group: false,
-                    linked: None,
-                    flags: Flags::default(),
-                    guides_from,
-                    outer,
-                    around,
+                // This list adds to its parent's objects and chains, using the same indices.
+                let frame = Frame {
+                    objects: std::mem::take(&mut top.objects),
+                    chains: std::mem::take(&mut top.chains),
+                    last: top.last,
+                    skipped: top.skipped || top.gaps || cut || ix.lost_objects(c),
+                    gaps: ix.lost_objects(c),
+                    lost: ix.lost_objects(c),
+                    blend: top.blend.take(),
+                    last_chain: top.last_chain,
                     partial: ix.is_lossy(c),
-                });
+                    ..Frame::new(ix.children(c), guides.len(), outer, around)
+                };
+                stack.push(frame);
             }
         }
+    }
+
+    /// Hands the objects and chains of `done` to the frame of the list around it.
+    fn close(&mut self, mut done: Frame<'b>, parent: &mut Frame<'b>, guides: &mut [Guideline]) {
+        parent.lost |= done.lost;
+        if !done.group {
+            let lost = parent.next.checked_sub(1).and_then(|i| parent.chunks.get(i)).is_some_and(|c| self.ix.lost_objects(c));
+            parent.objects = done.objects;
+            parent.chains = done.chains;
+            parent.last = done.last;
+            parent.skipped = done.skipped || lost || parent.gaps;
+            parent.blend = done.blend;
+            parent.last_chain = done.last_chain;
+            parent.partial |= done.partial;
+            return;
+        }
+        // Whether the list is a blend or a shadow, which hides no object from the ones around it.
+        let mut known = false;
+        if let Some(linked) = &done.linked {
+            if done.objects.is_empty() && self.dropped == linked.dropped && guides.len() == done.guides_from {
+                let whole = self.blends.enabled && !done.lost;
+                known = whole && self.blends.effects && self.shadow(parent, done.flags, linked.matrix).is_some();
+                known = known || whole && self.open_blend(parent, done.flags).is_some();
+                if !known {
+                    self.leave_out_linked();
+                    // A shadow that is left out held no object, so the blends beside it join the
+                    // same objects in every read.
+                    known = whole && self.is_shadow(parent);
+                }
+                // The steps and other linked effects have no objects the placement can measure.
+                done.partial = true;
+            } else {
+                let guides = guides.get_mut(done.guides_from..).unwrap_or_default();
+                linked.place(&mut done.objects, guides, !done.partial, self.budget, self.warn);
+            }
+            // The outermost linked group has given its shapes their last place.
+            if !parent.around.linked {
+                tiles::settle(&mut done.objects, self.warn);
+                settle_paths(&mut done.objects, &self.links.own_places, self.budget, self.warn);
+            }
+        }
+        parent.partial |= done.partial;
+        if done.objects.is_empty() {
+            // An open blend can still join the next object in this list.
+            parent.skipped |= (done.partial && !known) || done.linked.is_none();
+            return;
+        }
+        // A group counts toward the objects a read maps. At the limit its objects stay in the
+        // parent's list with the group's flags.
+        if self.budget.take_object() {
+            self.add(parent, Object::Group { objects: done.objects, flags: done.flags }, done.chains);
+            return;
+        }
+        push(self.warn, Warning::TooDeep);
+        for o in &mut done.objects {
+            inherit(o, done.flags);
+        }
+        for chain in &mut done.chains {
+            chain.inherit(done.flags);
+        }
+        self.drop_blend(parent);
+        let offset = parent.objects.len();
+        for chain in &mut done.chains {
+            chain.shift(offset);
+        }
+        parent.objects.extend(done.objects);
+        parent.chains.extend(done.chains);
+        parent.last = None;
+    }
+
+    /// Counts a linked effect that is left out.
+    fn leave_out_linked(&mut self) {
+        push(self.warn, Warning::UnsupportedObjects);
+        self.left_out.linked_groups += 1;
+        self.dropped += 1;
+    }
+
+    /// Leaves out the blend that is waiting for its second object, if there is one.
+    fn drop_blend(&mut self, frame: &mut Frame) {
+        if frame.blend.take().is_some() {
+            self.leave_out_linked();
+        }
+    }
+
+    /// Adds the drop shadow that the linked group just read describes to the last object in `frame`
+    /// (R116). `None` for another group, for a shadow whose settings are not read, and for one of an
+    /// object that is not the last one or that linked groups with a matrix place.
+    fn shadow(&mut self, frame: &mut Frame<'b>, flags: Flags, group_matrix: Matrix) -> Option<()> {
+        let list = frame.chunks.get(frame.next.checked_sub(1)?)?;
+        let caster = frame.last?;
+        let object = frame.objects.len().checked_sub(1)?;
+        let s = self.shadow_settings(list)?;
+        if frame.around.has_matrix || !frame.around.read {
+            return None;
+        }
+        self.blends.swap_shadow_lookups();
+        let matrix = self.shadow_matrix(frame, list, caster, s.perspective.is_some());
+        self.blends.swap_shadow_lookups();
+        let matrix = matrix?;
+        // Whether a linked group's matrix has placed its objects already is not known here (R95).
+        if caster.is_list(b"lnkg") && matrix != Matrix::IDENTITY {
+            return None;
+        }
+        let [a, b, c, d, _, _] = matrix.0;
+        let offset = Matrix([a, b, c, d, 0.0, 0.0]).apply(s.offset);
+        if !(offset.x.is_finite() && offset.y.is_finite()) {
+            return None;
+        }
+        let [a, b, c, d, _, _] = group_matrix.0;
+        // The reader leaves out the perspective fade and changes to a flat shadow's shape.
+        if s.perspective.is_some() || [a, b, c, d] != [1.0, 0.0, 0.0, 1.0] {
+            push(self.warn, Warning::UnsupportedObjects);
+        }
+        let shadow = DropShadow {
+            layer: BlendLayer::Master(0),
+            parents: Vec::new(),
+            object: 0,
+            offset,
+            opacity: s.opacity,
+            feather: s.feather,
+            color: s.color,
+            blend: s.blend.unwrap_or_default(),
+            perspective: s.perspective,
+            flags,
+        };
+        frame.chains.push(LocalChain { parents: Vec::new(), first: object, steps: Vec::new(), paths: Vec::new(), shadow: Some(Box::new(shadow)) });
+        Some(())
+    }
+
+    /// The matrix `caster` keeps for itself, once it is known to cast the shadow of linked group
+    /// `list`. `falls_away` is a shadow with a perspective.
+    fn shadow_matrix(&mut self, frame: &Frame<'b>, list: &'b Chunk, caster: &'b Chunk, falls_away: bool) -> Option<Matrix> {
+        let number = self.number(list)?;
+        let links = self.links(Reads::Blends)?;
+        let whole = links.whole;
+        match number.and_then(|n| links.shadows.get(&n).copied()) {
+            Some(Some(n)) if self.number(caster)? == Some(n) => {}
+            Some(_) => return None,
+            // The part of the table that was not read, or an object that was lost, may be the one
+            // that casts it. A shadow that falls away needs the link, which tells it from an inner
+            // shadow, listed before its object.
+            None if frame.skipped || frame.gaps || !whole || frame.blend.is_some() || falls_away => return None,
+            // Without a link, the shadow's object is the one just before it.
+            None => {}
+        }
+        let key = std::ptr::from_ref(caster);
+        if let Some(&matrix) = self.blends.caster_matrices.get(&key) {
+            return matrix;
+        }
+        let matrix = self.blend_chunk(caster, Own::Trfd.ids(), true).and_then(|c| match c {
+            Some(c) => records::trfd(self.ix.data_for(Reads::Blends, c), &self.p),
+            // It may have been among the chunks lost.
+            None if self.ix.lost_own(caster) => None,
+            None => Some(Matrix::IDENTITY),
+        });
+        self.blends.caster_matrices.insert(key, matrix);
+        matrix
+    }
+
+    /// Whether the linked group just read in `frame` is a drop shadow after an object, whatever casts
+    /// it. Before the first object there is no blend to keep, and its settings are not looked up.
+    fn is_shadow(&mut self, frame: &Frame<'b>) -> bool {
+        let list = frame.last.and(frame.next.checked_sub(1)).and_then(|i| frame.chunks.get(i));
+        list.is_some_and(|list| self.shadow_settings(list).is_some())
+    }
+
+    fn shadow_settings(&mut self, list: &'b Chunk) -> Option<shadows::Settings> {
+        match self.linked_settings(list)? {
+            LinkedSettings::Shadow(settings) => Some(settings),
+            LinkedSettings::Blend { .. } => None,
+        }
+    }
+
+    /// Starts a blend at the last object in `frame` if the linked group just read describes one
+    /// (R113). The blend waits for its second object.
+    fn open_blend(&mut self, frame: &mut Frame<'b>, flags: Flags) -> Option<()> {
+        let list = frame.chunks.get(frame.next.checked_sub(1)?)?;
+        let first = frame.last?;
+        let (mut steps, whole) = self.blend_settings(list)?;
+        self.drop_blend(frame);
+        steps.flags = flags;
+        let links = self.blend_links()?;
+        let (table_whole, empty) = (links.whole, links.blends.is_empty());
+        // A number that is there and can't be read leaves the blend out, whatever the table holds.
+        let number = self.number(list)?;
+        let link = if empty { None } else { number.and_then(|n| self.links(Reads::Blends)?.blends.get(&n).copied()) };
+        let second = match link {
+            Some(link) => {
+                let [a, b] = link.ends;
+                match self.number(first)? {
+                    Some(n) if n == a => Some(b),
+                    Some(n) if n == b => Some(a),
+                    _ => return None,
+                }
+            }
+            // The part of the table that was not read, or an object that was lost, may be one of its
+            // two.
+            None if frame.skipped || frame.gaps || !table_whole => return None,
+            // Without an entry in the link table, its objects are the ones just before and after it.
+            None => None,
+        };
+        let path = link.and_then(|l| l.path);
+        // How the steps are spread along a path, and whether they turn with it, is not read.
+        if !whole || link.is_some_and(|l| l.along) {
+            push(self.warn, Warning::UnsupportedObjects);
+        }
+        frame.skipped = false;
+        frame.blend = Some(OpenBlend { steps, second, path });
+        Some(())
+    }
+
+    fn blend_settings(&mut self, list: &'b Chunk) -> Option<(BlendSteps, bool)> {
+        match self.linked_settings(list)? {
+            LinkedSettings::Blend { steps, whole } => Some((steps, whole)),
+            LinkedSettings::Shadow(_) => None,
+        }
+    }
+
+    /// Reads the settings once per linked group.
+    fn linked_settings(&mut self, list: &'b Chunk) -> Option<LinkedSettings> {
+        let key = std::ptr::from_ref(list);
+        if let Some(settings) = self.blends.settings.get(&key) {
+            return settings.clone();
+        }
+        let settings = self.decode_linked_settings(list);
+        self.blends.settings.insert(key, settings.clone());
+        settings
+    }
+
+    /// The settings of a blend (R113) or drop shadow (R116).
+    fn decode_linked_settings(&mut self, list: &'b Chunk) -> Option<LinkedSettings> {
+        let (ix, version) = (self.ix, self.ix.version());
+        if version < blends::FIRST && !self.blends.effects {
+            return None;
+        }
+        let c = self.blend_chunk(list, Own::Loda.ids(), true)??;
+        let loda = records::loda(ix.data_for(Reads::Blends, c), &self.p, &self.budget.limits, self.warn)?;
+        match loda.kind {
+            blends::KIND if version >= blends::FIRST => {
+                // A record with both an object number and a nonempty style describes an ordinary object.
+                let styled = loda.arg(ARG_STYLE_TEXT).is_some_and(|b| !blends::style_is_empty(b));
+                if styled && loda.arg(ARG_NUMBER).is_some() {
+                    return None;
+                }
+                let (steps, whole) = blends::settings(loda.arg(ARG_EFFECT)?, version)?;
+                Some(LinkedSettings::Blend { steps, whole })
+            }
+            shadows::KIND => {
+                // What a shadow says of its color concerns only a read that returns it.
+                let mut unused = Vec::new();
+                let warn = if self.blends.effects { &mut *self.warn } else { &mut unused };
+                shadows::settings(loda.arg(ARG_EFFECT)?, &self.p, warn).map(LinkedSettings::Shadow)
+            }
+            _ => None,
+        }
+    }
+
+    /// The `spnd` number the link table uses (R113), if present. The outer `None` means the
+    /// metadata lookup reached a limit, or the chunk is too short or is in a data stream
+    /// that can't be read.
+    fn number(&mut self, list: &'b Chunk) -> Option<Option<u32>> {
+        let key = std::ptr::from_ref(list);
+        if let Some(&number) = self.blends.numbers.get(&key) {
+            return Some(number);
+        }
+        let number = match self.blend_chunk(list, &[b"spnd"], false)? {
+            Some(c) => Some(spnd_id(self.ix.data_for(Reads::Blends, c), &self.p)?),
+            None => None,
+        };
+        self.blends.numbers.insert(key, number);
+        Some(number)
+    }
+
+    /// Looks up blend metadata without taking from the drawing's clipped chunk limit.
+    fn blend_chunk(&mut self, list: &'b Chunk, ids: &[&[u8; 4]], nested: bool) -> Option<Option<&'b Chunk>> {
+        let clipped = !self.open_clips.is_empty();
+        let chunk = find_own(self.ix, list, ids, nested, || !clipped || self.blends.path_budget.take_clipped_chunk());
+        if chunk.is_none() {
+            push(self.warn, Warning::TooDeep);
+        }
+        chunk
+    }
+
+    /// The links of the link table, read the first time `reads` asks for them. They are checked against
+    /// what is left of the chunk limit without taking from it. `None`, with a warning, when the
+    /// table has more, or is in a data stream that can't be read or that `reads` has no bytes for.
+    fn links(&mut self, reads: Reads) -> Option<&Links> {
+        let mut slot = reads as usize;
+        if let Some(chunk) = self.links.chunk {
+            let data = self.ix.data_for(reads, chunk);
+            if data.is_empty() && !chunk.is_empty() {
+                return None;
+            }
+            // The blends take the links that the drawing has read already.
+            if let [Some(Some(_)), _] = &self.links.links {
+                slot = Reads::Drawing as usize;
+            }
+            if self.links.links[slot].is_none() {
+                let links = links::read(data, &mut self.budget.clone()).ok();
+                if links.is_none() {
+                    push(self.warn, Warning::TooDeep);
+                }
+                self.links.links[slot] = Some(links);
+            }
+        }
+        self.links.links[slot].as_ref()?.as_ref()
+    }
+
+    /// The links for a blend. Those that only a shadow has read are checked again the first time,
+    /// against what is left of the chunk limit then, so that the blend is read as without shadows.
+    /// The shadows keep the links when the blend can't have them.
+    fn blend_links(&mut self) -> Option<&Links> {
+        if self.links.fit_blends.is_none() {
+            let fit = match (self.links.chunk, &self.links.links) {
+                (Some(chunk), [None | Some(None), Some(Some(_))]) => {
+                    links::read(self.ix.data_for(Reads::Blends, chunk), &mut self.budget.clone()).is_ok()
+                }
+                _ => true,
+            };
+            if !fit {
+                push(self.warn, Warning::TooDeep);
+            }
+            self.links.fit_blends = Some(fit);
+        }
+        if self.links.fit_blends == Some(false) {
+            return None;
+        }
+        self.links(Reads::Blends)
+    }
+
+    /// The first object with `number`, for the texts and paths that the link table names.
+    fn linked_object(&mut self, number: u32, reads: Reads) -> Option<LinkedObject<'b>> {
+        self.find_linked_objects(reads);
+        self.links.objects[reads as usize].as_ref()?.get(&number).copied()
+    }
+
+    /// Looks for the texts and paths that the link table names, the first time one is needed and
+    /// the table can be read.
+    fn find_linked_objects(&mut self, reads: Reads) {
+        if self.links.objects[reads as usize].is_none() {
+            self.links.objects[reads as usize] = self.linked_objects(reads);
+        }
+    }
+
+    /// The first object with each of the numbers of the texts and paths that the link table names,
+    /// or `None` without its links. The lists of the texts among them go to [`LinkTable::texts`].
+    fn linked_objects(&mut self, reads: Reads) -> Option<HashMap<u32, LinkedObject<'b>>> {
+        let ix = self.ix;
+        let mut out = HashMap::new();
+        let links = self.links(reads)?;
+        let texts: HashSet<u32> = links.text_paths.keys().copied().collect();
+        let paths = links.text_paths.values().copied().chain(links.blends.values().filter_map(|b| b.path));
+        let wanted: HashSet<u32> = texts.iter().copied().chain(paths).collect();
+        if wanted.is_empty() {
+            return Some(out);
+        }
+        let mut stack: Vec<(&'b Chunk, Option<*const Chunk>, bool)> = ix.root().map(|c| (c, None, false)).into_iter().collect();
+        while let Some((list, group, linked)) = stack.pop() {
+            if list.is_list(b"obj ") {
+                let Some(id) = spnd(ix, &self.p, list, reads).filter(|id| wanted.contains(id)) else { continue };
+                let object = out.entry(id).or_insert_with(|| {
+                    if texts.contains(&id) {
+                        self.links.texts.insert(std::ptr::from_ref(list), id);
+                    }
+                    LinkedObject { list, group, outside: None }
+                });
+                if !linked {
+                    object.outside.get_or_insert(list);
+                }
+                continue;
+            }
+            let clips = list.is_list(b"clpt");
+            let (group, linked) = if list.is_list(b"lnkg") { (Some(std::ptr::from_ref(list)), true) } else { (group, linked) };
+            stack.extend(ix.children(list).iter().rev().map(|k| (k, if clips { Some(std::ptr::from_ref(k)) } else { group }, linked)));
+        }
+        Some(out)
+    }
+
+    /// Whether objects of type `kind` are shapes, which blends and text can follow.
+    fn is_shape(&self, kind: u32) -> bool {
+        matches!(kind, RECTANGLE | ELLIPSE | CURVE | POLYGON) || (kind == PATH && self.p.paths)
+    }
+
+    /// The path of the object with `number`, read once however many blends follow it. `None` for
+    /// one the file does not hold, one in a linked group and one whose shape or place is not read.
+    fn blend_path(&mut self, number: u32) -> Option<Arc<BlendPath>> {
+        if let Some(path) = self.blends.paths.get(&number) {
+            return path.clone();
+        }
+        let list = self.linked_object(number, Reads::Blends).and_then(|o| o.outside);
+        let path = list.and_then(|list| self.path_of(list)).map(Arc::new);
+        self.blends.paths.insert(number, path.clone());
+        path
+    }
+
+    /// The shape and the matrix of object `list`, without the counts of an object read.
+    fn path_of(&mut self, list: &'b Chunk) -> Option<BlendPath> {
+        let ix = self.ix;
+        let data = |c| ix.data_for(Reads::Blends, c);
+        let loda = records::loda(data(own_loda(ix, list)?), &self.p, &self.budget.limits, self.warn)?;
+        // Another kind would count as an object left out here and again when it is read for itself.
+        if !self.is_shape(loda.kind) {
+            return None;
+        }
+        // Before the points, so that a path without a place takes none of their budget.
+        let matrix = match own_chunk(ix, list, Own::Trfd.ids()) {
+            Some(c) => records::trfd(data(c), &self.p)?,
+            // It may have been among the chunks lost.
+            None if ix.lost_own(list) => return None,
+            None => Matrix::IDENTITY,
+        };
+        std::mem::swap(self.budget, &mut self.blends.path_budget);
+        let geometry = self.shape_of(&loda);
+        std::mem::swap(self.budget, &mut self.blends.path_budget);
+        Some(BlendPath { geometry: geometry?, matrix })
+    }
+
+    /// Adds an object and its nested chains. Completes a blend waiting for this object.
+    fn add(&mut self, frame: &mut Frame<'b>, o: Object, mut chains: Vec<LocalChain>) {
+        if self.blends.enabled {
+            let list = frame.next.checked_sub(1).and_then(|i| frame.chunks.get(i));
+            let joins = match (&frame.blend, list) {
+                (Some(OpenBlend { second: Some(n), .. }), Some(list)) => self.number(list) == Some(Some(*n)),
+                (Some(OpenBlend { second: None, .. }), _) => !frame.skipped,
+                _ => false,
+            };
+            if !joins {
+                self.drop_blend(frame);
+            }
+            let index = frame.objects.len();
+            if let Some(OpenBlend { steps, path, .. }) = frame.blend.take() {
+                // A path is on the page as it is. Linked groups around the blend would move it.
+                let path = path.filter(|_| !frame.around.linked);
+                if let Some(chain) =
+                    frame.last_chain.and_then(|i| frame.chains.get_mut(i)).filter(|chain| chain.first + chain.steps.len() + 1 == index)
+                {
+                    chain.steps.push(steps);
+                    chain.paths.push(path);
+                } else {
+                    frame.last_chain = Some(frame.chains.len());
+                    frame.chains.push(LocalChain { parents: Vec::new(), first: index - 1, steps: vec![steps], paths: vec![path], shadow: None });
+                }
+            }
+            for chain in &mut chains {
+                chain.nest(index);
+            }
+            frame.chains.extend(chains);
+            frame.last = list;
+            frame.skipped = false;
+        }
+        frame.objects.push(o);
     }
 
     /// The `which` chunk object list `list` keeps for itself. In a clipped group it is looked for
@@ -997,7 +1616,14 @@ impl<'a, 'b> Ctx<'a, 'b> {
     /// One `LIST obj `: a shape placed by its own transform and then by `outer`, or `None` (a
     /// guideline goes to `guides`). `around` says whether linked groups place it later, and is passed
     /// on to the objects it clips.
-    fn object(&mut self, list: &'b Chunk, guides: &mut Vec<Guideline>, outer: &Matrix, around: Around) -> Option<Object> {
+    fn object(
+        &mut self,
+        list: &'b Chunk,
+        guides: &mut Vec<Guideline>,
+        outer: &Matrix,
+        around: Around,
+        chains: &mut Vec<LocalChain>,
+    ) -> Option<Object> {
         let ix = self.ix;
         let Some(loda) = self.own(list, Own::Loda)?.and_then(|c| records::loda(ix.data(c), &self.p, &self.budget.limits, self.warn)) else {
             push(self.warn, Warning::Damaged);
@@ -1028,7 +1654,11 @@ impl<'a, 'b> Ctx<'a, 'b> {
         }
         let is_text = matches!(loda.kind, text::ARTISTIC | text::PARAGRAPH) && ix.version() >= text::FIRST;
         let geometry = if is_text { None } else { Some(self.geometry(&loda)?) };
-        let (opacity, blend, opacity_mask) = self.see_through(&loda, !is_text);
+        let picture = if is_text { None } else { self.picture_transparency(&loda) };
+        let (opacity, mut blend, opacity_mask) = match &picture {
+            Some(t) => (1.0, t.blend, None),
+            None => self.see_through(&loda, !is_text),
+        };
         let nonzero = self.nonzero(&loda);
         let Some(matrix) = self.own_matrix(list) else {
             if is_text {
@@ -1044,7 +1674,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
             let placed = Text { frame: None, matrix, on_path: None, paragraphs: Vec::new(), opacity, blend, flags };
             // Text does not clip: a group its argument 8005 names is left out as objects not read,
             // whether the text is read or not.
-            let text = self.text(list, &loda, placed, fill.as_ref(), outline.as_ref());
+            let text = self.text(list, &loda, placed, fill.as_ref(), outline.as_ref(), around.linked);
             if text.is_some() {
                 self.left_out_group(&loda);
             }
@@ -1058,6 +1688,14 @@ impl<'a, 'b> Ctx<'a, 'b> {
             Some(Fill::Tiles(t)) => tiles = self.tiles(t, &geometry, &matrix, around.linked),
             Some(Fill::VectorTiles(t)) => vector_tiles = self.vector_tiles(t, list, &geometry, &matrix, around.linked),
             Some(Fill::None) | None => {}
+        }
+        let mut opacity_picture = None;
+        if let Some(t) = picture {
+            opacity_picture = self.opacity_picture(t, &geometry).map(Box::new);
+            if opacity_picture.is_none() {
+                push(self.warn, Warning::Lenses);
+                blend = Blend::Normal;
+            }
         }
         // Past the limit while looking for the fill's matrix, the group around this shape is left
         // out. A group this shape clips would take the cut for its own.
@@ -1080,6 +1718,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
             fountain,
             fountain_ends,
             opacity_mask,
+            opacity_picture,
             tiles,
             vector_tiles,
             outline,
@@ -1095,7 +1734,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
         Some(match loda.arg(ARG_CONTAINER) {
             None => Object::Shape(shape),
             Some(b) => match self.id(b) {
-                Some(id) => self.clip(shape, id, guides, around),
+                Some(id) => self.clip(shape, id, guides, around, chains),
                 None => {
                     self.left_out.emptied_clips += 1;
                     Object::Shape(shape)
@@ -1304,6 +1943,10 @@ impl<'a, 'b> Ctx<'a, 'b> {
     /// opaque.
     fn see_through(&mut self, loda: &Loda, shape: bool) -> (f32, Blend, Option<Arc<OpacityMask>>) {
         let Some(b) = loda.arg(ARG_LENS) else { return (1.0, Blend::Normal, None) };
+        if records::picture_transparency_body(b, &self.p).is_some() {
+            push(self.warn, Warning::Lenses);
+            return (1.0, Blend::Normal, None);
+        }
         let read = records::transparency(b, &self.p);
         if let Some(t) = read
             && let Some(ends) = t.mask_ends
@@ -1335,6 +1978,29 @@ impl<'a, 'b> Ctx<'a, 'b> {
                 (1.0, Blend::Normal, None)
             }
         }
+    }
+
+    /// The transparency of an object that a picture grades (R117), in a read that gives effects.
+    /// `None` for another transparency.
+    fn picture_transparency(&self, loda: &Loda) -> Option<records::PictureTransparency> {
+        loda.arg(ARG_LENS).filter(|_| self.blends.effects).and_then(|b| records::picture_transparency(b, &self.p))
+    }
+
+    /// The picture of transparency `t` on a shape of `geometry` (R117). `None` for a fill without a
+    /// picture in grays that the file holds.
+    fn opacity_picture(&mut self, t: records::PictureTransparency, geometry: &Geometry) -> Option<OpacityPicture> {
+        if self.fill_kind(t.fill)?.kind != Some(records::COLOR_BITMAP) {
+            return None;
+        }
+        let Fill::Tiles(fill) = self.fill_record(t.fill) else { return None };
+        let TileSource::Bitmap(id) = fill.source else { return None };
+        // Checked before the picture takes from the read's tile bytes.
+        if !bitmap::is_gray(self.bitmap_chunk(id)?, self.p.bmp_head?) {
+            return None;
+        }
+        // The picture lies on the shape's own box, and the shape's matrix places both.
+        let Tiles { raster, matrix, .. } = self.tiles(TileFill { transforms: false, ..fill }, geometry, &Matrix::IDENTITY, false)?;
+        Some(OpacityPicture { raster, matrix, black: t.black, white: t.white })
     }
 
     /// What fill record `id` is to a transparency, found the first time one names it; `None` for a
@@ -1486,8 +2152,8 @@ impl<'a, 'b> Ctx<'a, 'b> {
         None
     }
 
-    /// Whether `objects` draw nothing: none at all, or only text without characters, 1-bit bitmaps
-    /// whose pixels are all clear, and groups of these.
+    /// Whether `objects` draw nothing: none at all, or only text without characters, bitmaps that
+    /// show none of their pixels ([`Ctx::all_clear`]), and groups of these.
     fn draw_nothing(&mut self, objects: &[Object]) -> bool {
         let mut stack = vec![objects];
         while let Some(objects) = stack.pop() {
@@ -1503,9 +2169,12 @@ impl<'a, 'b> Ctx<'a, 'b> {
         true
     }
 
-    /// Whether `image` is a 1-bit bitmap whose pixels are all clear: each is of a color the object
-    /// has none of, or its mask leaves it clear.
+    /// Whether `image` is a bitmap whose crop shows none of it, or a 1-bit bitmap whose pixels are
+    /// all clear: each is of a color the object has none of, or its mask leaves it clear.
     fn all_clear(&mut self, image: &Image) -> bool {
+        if image.clip.as_ref().is_some_and(|clip| clip.subpaths.is_empty()) {
+            return true;
+        }
         let Some(mono) = &image.mono else { return false };
         // These need no look at the pixels.
         match (&mono.foreground, &mono.background) {
@@ -1526,7 +2195,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
     /// lost while the file was indexed. A container left with only objects that draw nothing
     /// ([`Ctx::draw_nothing`]) counts too when others were left out, and keeps them. The objects of a
     /// group left out at a limit count only with that container.
-    fn clip(&mut self, container: Box<Shape>, id: u32, guides: &mut Vec<Guideline>, around: Around) -> Object {
+    fn clip(&mut self, container: Box<Shape>, id: u32, guides: &mut Vec<Guideline>, around: Around, chains: &mut Vec<LocalChain>) -> Object {
         let Some(&group) = self.clips.get(&id) else {
             push(self.warn, Warning::Damaged);
             self.left_out.emptied_clips += 1;
@@ -1540,7 +2209,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
         self.open_clips.push(id);
         let (ix, mark, counted, dropped, misplaced) = (self.ix, guides.len(), self.left_out, self.dropped, self.misplaced);
         let patterns = self.vectors.counted.len();
-        let objects = self.objects(ix.children(group), guides, around);
+        let (objects, mut clipped_chains) = self.objects(group, guides, around);
         self.misplaced = misplaced;
         self.open_clips.pop();
         if std::mem::take(&mut self.clip_cut) {
@@ -1573,6 +2242,10 @@ impl<'a, 'b> Ctx<'a, 'b> {
         for o in &mut objects {
             inherit(o, flags);
         }
+        for chain in &mut clipped_chains {
+            chain.inherit(flags);
+        }
+        chains.extend(clipped_chains);
         Object::Clip { container, objects }
     }
 
@@ -1584,9 +2257,17 @@ impl<'a, 'b> Ctx<'a, 'b> {
     /// styles a read takes, counted before they are read, the text is left out. Text set along a
     /// path names it ([`Ctx::text_path`]); where the path isn't found or read it is straight text,
     /// with the unsupported-objects warning. Characters that a style turns or shifts are read in
-    /// place, with that warning too.
-    fn text(&mut self, list: &'b Chunk, loda: &Loda, placed: Text, fill: Option<&Color>, outline: Option<&Rc<Outline>>) -> Option<Object> {
-        let text = self.read_text(list, loda, placed, fill, outline);
+    /// place, with that warning too. `linked` says whether linked groups place the text later.
+    fn text(
+        &mut self,
+        list: &'b Chunk,
+        loda: &Loda,
+        placed: Text,
+        fill: Option<&Color>,
+        outline: Option<&Rc<Outline>>,
+        linked: bool,
+    ) -> Option<Object> {
+        let text = self.read_text(list, loda, placed, fill, outline, linked);
         if text.is_none() {
             self.left_out_text(loda);
         }
@@ -1605,7 +2286,15 @@ impl<'a, 'b> Ctx<'a, 'b> {
 
     /// [`Ctx::text`] without the counts of the object left out, which `text` makes for every
     /// `None`.
-    fn read_text(&mut self, list: &'b Chunk, loda: &Loda, placed: Text, fill: Option<&Color>, outline: Option<&Rc<Outline>>) -> Option<Object> {
+    fn read_text(
+        &mut self,
+        list: &'b Chunk,
+        loda: &Loda,
+        placed: Text,
+        fill: Option<&Color>,
+        outline: Option<&Rc<Outline>>,
+        linked: bool,
+    ) -> Option<Object> {
         let Some(c) = self.own(list, Own::Txsm)? else {
             push(self.warn, Warning::UnsupportedObjects);
             return None;
@@ -1641,9 +2330,12 @@ impl<'a, 'b> Ctx<'a, 'b> {
             push(self.warn, Warning::TooDeep);
             return None;
         }
+        if t.frame_unread {
+            push(self.warn, Warning::UnsupportedObjects);
+        }
         let mut paragraphs: Vec<Paragraph> = t.paras.iter().map(|p| self.paragraph(p, fill, outline)).collect();
         paragraphs.extend(t.styled.iter().map(|p| self.styled_paragraph(p, fill, outline)));
-        let on_path = if t.on_path { self.text_path(list, t.along, &paragraphs) } else { None };
+        let on_path = if t.on_path { self.text_path(list, t.along, &paragraphs, linked) } else { None };
         let mut text = Text { frame, on_path, paragraphs, ..placed };
         unstretch(&mut text);
         Some(Object::Text(Box::new(text)))
@@ -1652,11 +2344,13 @@ impl<'a, 'b> Ctx<'a, 'b> {
     /// The path that text object `list` is set along, `along` being what its `txsm` chunk says of
     /// its place there (R114). `None`, with the unsupported-objects warning, when the chunk doesn't
     /// say, no path is linked to it (R115), the path can't be read, or a linked or clipped group
-    /// holds only one of the two. The warning alone is given for what no sample file shows: fields
-    /// of unknown meaning with other values, a path of a kind whose start is not known, and
-    /// paragraphs centered, aligned right or justified.
-    fn text_path(&mut self, list: &'b Chunk, along: Option<text::Along>, paragraphs: &[Paragraph]) -> Option<TextPath> {
-        let found = along.and_then(|along| self.linked_line(list).map(|line| (along, line)));
+    /// holds only one of the two, and when no text can run along the path. With `linked`, linked
+    /// groups place the path later, and [`settle_paths`] checks the last of these then. The warning
+    /// alone is given for what no sample file shows: fields of unknown meaning with other values, a
+    /// path of a kind whose start is not known, and paragraphs centered, aligned right or justified.
+    fn text_path(&mut self, list: &'b Chunk, along: Option<text::Along>, paragraphs: &[Paragraph], linked: bool) -> Option<TextPath> {
+        let line = along.and_then(|along| Some((along, self.linked_line(list)?)));
+        let found = line.filter(|(_, line)| linked || line.carries);
         let known = |(along, line): &(text::Along, TextLine)| {
             along.plain && line.known && paragraphs.iter().all(|p| matches!(p.align, Align::None | Align::Left))
         };
@@ -1669,63 +2363,36 @@ impl<'a, 'b> Ctx<'a, 'b> {
 
     /// The path the link table pairs with text object `list` (R115). Each path is read once.
     fn linked_line(&mut self, list: &'b Chunk) -> Option<TextLine> {
-        self.find_text_paths();
-        let text = *self.text_paths.texts.get(&std::ptr::from_ref(list))?;
-        let path = *self.text_paths.links.get(&text)?;
-        let &(_, text_group) = self.text_paths.lists.get(&text)?;
-        let &(path_list, path_group) = self.text_paths.lists.get(&path)?;
-        if text_group != path_group {
+        self.find_linked_objects(Reads::Drawing);
+        let text = *self.links.texts.get(&std::ptr::from_ref(list))?;
+        let path = *self.links(Reads::Drawing)?.text_paths.get(&text)?;
+        let (text, line) = (self.linked_object(text, Reads::Drawing)?, self.linked_object(path, Reads::Drawing)?);
+        if text.group != line.group {
             return None;
         }
-        if let Some(line) = self.text_paths.read.get(&path) {
+        if let Some(line) = self.links.text_lines.get(&path) {
             return line.clone();
         }
-        let line = self.text_line(path_list);
-        self.text_paths.read.insert(path, line.clone());
+        let line = self.text_line(line.list);
+        if let Some(line) = &line {
+            self.links.own_places.insert(Arc::as_ptr(&line.geometry), (line.matrix, line.carries));
+        }
+        self.links.text_lines.insert(path, line.clone());
         line
     }
 
-    /// Reads the link table, the first time it is asked for, and finds the object lists it pairs.
-    /// The first list with an id is the one taken.
-    fn find_text_paths(&mut self) {
-        let ix = self.ix;
-        let Some(table) = self.text_paths.table.take() else { return };
-        let links = text::path_links(ix.data(table), self.budget.limits.chunks);
-        let wanted: HashSet<u32> = links.iter().flat_map(|(text, path)| [*text, *path]).collect();
-        self.text_paths.links = links;
-        if wanted.is_empty() {
-            return;
-        }
-        let mut stack: Vec<(&'b Chunk, Option<*const Chunk>)> = ix.root().map(|c| (c, None)).into_iter().collect();
-        while let Some((c, around)) = stack.pop() {
-            if c.is_list(b"obj ") {
-                if let Some(id) = spnd(ix, &self.p, c).filter(|id| wanted.contains(id))
-                    && let std::collections::hash_map::Entry::Vacant(slot) = self.text_paths.lists.entry(id)
-                {
-                    slot.insert((c, around));
-                    if self.text_paths.links.contains_key(&id) {
-                        self.text_paths.texts.insert(std::ptr::from_ref(c), id);
-                    }
-                }
-                continue;
-            }
-            let clips = c.is_list(b"clpt");
-            let around = if c.is_list(b"lnkg") { Some(std::ptr::from_ref(c)) } else { around };
-            stack.extend(ix.children(c).iter().rev().map(|k| (k, if clips { Some(std::ptr::from_ref(k)) } else { around })));
-        }
-    }
-
     /// The shape of object `list` as a path for text, or `None` for an object that is not a shape,
-    /// can't be read, or is placed as one point or past what an f64 holds.
+    /// can't be read, or has a matrix that places everything at one point or is not finite.
     fn text_line(&mut self, list: &'b Chunk) -> Option<TextLine> {
         let ix = self.ix;
         let loda = own_loda(ix, list).and_then(|c| records::loda(ix.data(c), &self.p, &self.budget.limits, self.warn))?;
-        let is_shape = matches!(loda.kind, RECTANGLE | ELLIPSE | CURVE | POLYGON) || (loda.kind == PATH && self.p.paths);
-        if !is_shape {
+        if !self.is_shape(loda.kind) {
             return None;
         }
         let matrix = match own_chunk(ix, list, Own::Trfd.ids()) {
             Some(c) => records::trfd(ix.data(c), &self.p)?,
+            // It may have been among the chunks lost.
+            None if ix.lost_own(list) => return None,
             None => Matrix::IDENTITY,
         };
         let [a, b, c, d, ..] = matrix.0;
@@ -1753,10 +2420,8 @@ impl<'a, 'b> Ctx<'a, 'b> {
             }
             rect @ Geometry::Rect { .. } => (rect, true, false),
         };
-        if !tiles::carries_text(&geometry, &matrix) {
-            return None;
-        }
-        Some(TextLine { geometry: Arc::new(geometry), matrix, closed, known })
+        let carries = tiles::carries_text(&geometry, &matrix);
+        Some(TextLine { geometry: Arc::new(geometry), matrix, closed, known, carries })
     }
 
     /// The `font` records of the drawing (R85), read the first time a text object is: a record
@@ -1842,8 +2507,8 @@ impl<'a, 'b> Ctx<'a, 'b> {
         (w > 0.0 && h > 0.0).then_some((w, h))
     }
 
-    /// A paragraph's runs: each character takes the look its paragraph's style gives (R84) with
-    /// what its character style sets over it (R82). Characters that look the same, side by side,
+    /// A paragraph's runs: each character takes the look its paragraph's style gives its script (R84)
+    /// with what its character style sets over it (R82). Characters that look the same, side by side,
     /// form one run; a carriage return becomes a line break. A character that names a character
     /// style the paragraph doesn't have takes the first entry of the list, the paragraph's own
     /// (R82), and is damage.
@@ -1869,7 +2534,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
                 if s.indented(p.style) || s.decorated(p.style) {
                     push(self.warn, Warning::UnsupportedObjects);
                 }
-                (s.font(p.style), s.align(p.style))
+                (s.fonts(p.style), s.align(p.style))
             }
             Err(()) => {
                 push(self.warn, Warning::Damaged);
@@ -1884,12 +2549,28 @@ impl<'a, 'b> Ctx<'a, 'b> {
             Some(5) => Align::ForceJustify,
             _ => Align::None,
         };
-        let runs = self.runs(&p.chars, p.styles.len(), &mut equal, |cx, at| cx.look(p.styles.get(at), base, fill, outline));
+        // Most text needs no second list of its characters.
+        if script::all_latin(&p.chars) {
+            let runs = self.runs(&p.chars, p.styles.len(), &mut equal, |cx, at| cx.look(p.styles.get(at), base, Script::Latin, fill, outline));
+            return Paragraph { align, line_spacing: None, runs };
+        }
+        if p.chars.iter().any(|&(at, _)| at >= p.styles.len()) {
+            push(self.warn, Warning::Damaged);
+        }
+        // Each character style gives a look for each script, and a paragraph without any its own.
+        let faces = Script::ALL.len();
+        let charset = |at: usize| byte_set(p.styles.get(at), base);
+        let in_set = |at: usize, script: Script| base.is_none_or(|b| b[script as usize].charset == charset(at));
+        let chars = script::by_face(&p.chars, p.styles.len(), charset, in_set);
+        let runs = self.runs(&chars, p.styles.len().max(1).saturating_mul(faces), &mut equal, |cx, at| {
+            cx.look(p.styles.get(at / faces), base, Script::ALL[at % faces], fill, outline)
+        });
         Paragraph { align, line_spacing: None, runs }
     }
 
-    /// A paragraph of version 16 or later text (R108 to R112): each character takes the look of its
-    /// style entry. What a style asks for and is not read gives the unsupported-objects warning.
+    /// Reads a paragraph of version 16 or later text (R108 to R112). Each character uses its script's
+    /// face from its style entry. An invalid entry uses entry 0 and gives a damage warning.
+    /// Unsupported style settings give the unsupported-objects warning.
     fn styled_paragraph(&mut self, p: &text16::Para, fill: Option<&Color>, outline: Option<&Rc<Outline>>) -> Paragraph {
         let mut eq = std::mem::take(&mut self.outline_eq);
         if p.unread {
@@ -1903,9 +2584,15 @@ impl<'a, 'b> Ctx<'a, 'b> {
             Some(5) => Align::ForceJustify,
             _ => Align::None,
         };
-        let runs = self.runs(&p.chars, p.looks.len(), &mut |a: &Look, b: &Look| same_look(a, b, &mut eq), |cx, at| match p.looks.get(at) {
-            Some(l) => cx.styled_look(l, fill, outline),
-            None => (cx.styled_look(&p.looks[0], fill, outline).0, 0),
+        if p.chars.iter().any(|&(at, _)| at >= p.looks.len()) {
+            push(self.warn, Warning::Damaged);
+        }
+        // Each entry gives a look for each script.
+        let faces = Script::ALL.len();
+        let chars = script::by_face(&p.chars, p.looks.len(), |at| p.looks.get(at).map_or(0, |l| l.charset), |_, _| true);
+        let runs = self.runs(&chars, p.looks.len().saturating_mul(faces), &mut |a: &Look, b: &Look| same_look(a, b, &mut eq), |cx, at| {
+            let look = &p.looks[at / faces];
+            cx.styled_look(look, &look.faces[at % faces], fill, outline)
         });
         self.outline_eq = eq;
         if p.chars.iter().any(|(_, u)| matches!(u, text::Unit::Byte(b'\t') | text::Unit::Wide(9))) {
@@ -1914,16 +2601,16 @@ impl<'a, 'b> Ctx<'a, 'b> {
         Paragraph { align, line_spacing: p.line_spacing, runs }
     }
 
-    /// The look a style entry of version 16 or later text gives (R110, R111).
-    fn styled_look(&mut self, l: &text16::Look, fill: Option<&Color>, outline: Option<&Rc<Outline>>) -> (Look, u16) {
+    /// The look for one script in a style entry of version 16 or later (R110, R111).
+    fn styled_look(&mut self, l: &text16::Look, face: &text16::Face, fill: Option<&Color>, outline: Option<&Rc<Outline>>) -> (Look, u16) {
         use text16::Paint;
-        if l.moved || l.decorated || l.inexact_color {
+        if l.moved || l.dashed || l.inexact_color || face.decorated || face.unsure {
             push(self.warn, Warning::UnsupportedObjects);
         }
         if l.unknown_color {
             push(self.warn, Warning::UnknownColors);
         }
-        let font = l.font.as_ref().map(|name| match self.json_fonts.get(name.as_str()) {
+        let font = face.font.as_ref().map(|name| match self.json_fonts.get(name.as_str()) {
             Some(shared) => shared.clone(),
             None => {
                 let shared: Arc<str> = name.as_str().into();
@@ -1945,7 +2632,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
             Paint::Clear | Paint::Unread => None,
             Paint::Set(o) => Some(Rc::new(o.clone())),
         };
-        (Look { font, size: l.size, weight: l.weight, italic: l.italic, fill, outline }, l.charset)
+        (Look { font, size: face.size, weight: face.weight, italic: face.italic, fill, outline }, l.charset)
     }
 
     /// The runs of `chars`, each with the number of its style among `count` styles: `resolve` gives
@@ -2026,23 +2713,38 @@ impl<'a, 'b> Ctx<'a, 'b> {
         runs
     }
 
-    /// The appearance of characters and their character set: the font entry `base`
-    /// that the paragraph's style gives, with what `own` sets over it. Fills and outlines that
+    /// The name of font record `font` (R85). The record in character set `charset` names it, else
+    /// any record of the font: files list a font once for each character set its text uses.
+    fn font_name(&self, font: u16, charset: u16) -> Option<Arc<str>> {
+        self.font_names.get(&(font, charset)).or_else(|| self.font_ids.get(&font)).cloned()
+    }
+
+    /// The appearance of characters of `script` and the character set that reads their bytes: the
+    /// font that `base`, the fonts of the paragraph's style, gives the script, with what `own` sets
+    /// over it. A script whose font has no record takes the Latin one. Fills and outlines that
     /// `own` names come from their records, others are the object's. Underline, overline,
     /// strikethrough and script position in the chosen flags, and a turn or shift of the
     /// character (R82, R84, R85), are not read and give the unsupported-objects warning; the case
     /// bits above them are not read either, and give none. A size that is not above 0 is damage:
-    /// a character style's is taken as not set, and a paragraph style's gives no size.
-    fn look(&mut self, own: Option<&text::CharStyle>, base: Option<FontEntry>, fill: Option<&Color>, outline: Option<&Rc<Outline>>) -> (Look, u16) {
+    /// a character style's is taken as not set, and a paragraph style's gives the Latin size, or
+    /// none when that is not above 0 either.
+    fn look(
+        &mut self,
+        own: Option<&text::CharStyle>,
+        base: Option<ScriptFonts>,
+        script: Script,
+        fill: Option<&Color>,
+        outline: Option<&Rc<Outline>>,
+    ) -> (Look, u16) {
+        let read_in = byte_set(own, base);
         let own = own.copied().unwrap_or_default();
+        let latin = base.map(|b| b[Script::Latin as usize]);
+        let base = base.map(|b| b[script as usize]).filter(|b| self.font_name(b.font, b.charset).is_some()).or(latin);
         // A character style that turns or shifts the character is not read (R82).
         if own.moved {
             push(self.warn, Warning::UnsupportedObjects);
         }
-        let (font, charset) = match own.font {
-            Some(f) => (Some(f.0), f.1),
-            None => (base.map(|b| b.font), base.map_or(0, |b| b.charset)),
-        };
+        let font = own.font.or(base.map(|b| (b.font, b.charset)));
         let flags = own.style.or(base.map(|b| b.style)).unwrap_or(0);
         // After the 18 style bits come underline, overline and strikethrough (3 bits each), then
         // script position (2 bits); the 3 bits above them, which hold the case, do not count
@@ -2052,17 +2754,15 @@ impl<'a, 'b> Ctx<'a, 'b> {
         }
         let (weight, italic) = text::weight(flags);
         // A size that is not above 0 is damage: the character style's is taken as not set, and the
-        // paragraph style's gives no size.
+        // paragraph style's gives the Latin size when that is above 0.
         let own_size = own.size.filter(|s| *s > 0.0);
         let base_size = base.map(|b| b.size);
         if own.size.is_some_and(|s| s <= 0.0) || (own_size.is_none() && base_size.is_some_and(|s| s <= 0.0)) {
             push(self.warn, Warning::Damaged);
         }
-        let size = own_size.or(base_size.filter(|s| *s > 0.0));
+        let size = own_size.or(base_size.filter(|s| *s > 0.0)).or(latin.map(|l| l.size).filter(|s| *s > 0.0));
         let look = Look {
-            // The record of the font in the run's character set names it, else any record of the
-            // font: files list a font once for each character set its text uses.
-            font: font.and_then(|f| self.font_names.get(&(f, charset)).or_else(|| self.font_ids.get(&f)).cloned()),
+            font: font.and_then(|(font, charset)| self.font_name(font, charset)),
             size,
             weight,
             italic,
@@ -2075,7 +2775,7 @@ impl<'a, 'b> Ctx<'a, 'b> {
                 None => outline.cloned(),
             },
         };
-        (look, charset)
+        (look, read_in)
     }
 
     /// Whether the clipped group `id` holds objects, and guidelines, as [`holds_objects`] says,
@@ -2390,8 +3090,10 @@ fn recorded_ends(bytes: &[u8], p: &Profile) -> Option<[Pt; 2]> {
 
 /// The outline that the coordinates of a bitmap object crop its bitmap to (R100), in the space of its
 /// `w` by `h` pixels, which the object lays from (`x1`, `y1`) to (`x2`, `y2`), without the parts that
-/// cancel each other by the even-odd rule. `None` without one, for one around the whole bitmap, and,
-/// with a warning, for one that can't be read, is open or encloses no area.
+/// cancel each other by the even-odd rule. A path without subpaths, which shows none of the bitmap,
+/// for one whose outlines all cancel. `None` without one, for one around the whole bitmap, and, with
+/// a warning, for one that can't be read, is past the limit of points, is open or whose outlines
+/// enclose no area. Only the points of one that is kept count toward those of the drawing's curves.
 fn bitmap_clip(
     coords: &[u8],
     [x1, y1, x2, y2]: [f64; 4],
@@ -2412,16 +3114,32 @@ fn bitmap_clip(
         push(warn, Warning::Damaged);
         return None;
     }
+    // An outline that crops nothing leaves the limit to those that do. A box has a point for each
+    // corner, and may have one more back at the first.
+    let whole = |path: &Path| path.subpaths.iter().all(|s| s.closed) && is_box(path, [x1, y1, x2, y2]);
+    if geometry::short_point_list(bytes, p, 5).is_some_and(|path| whole(&path)) {
+        return None;
+    }
+    budget.swap_crops();
     let clip = geometry::point_list(bytes, p, budget, warn);
     // Points refused here are not those of the next shape.
     budget.coordinates_refused();
+    budget.swap_crops();
     let clip = clip?;
     let closed = clip.subpaths.iter().all(|s| s.closed);
     let Some(mut clip) = closed.then_some(clip).and_then(|clip| crop::boundary(clip, p.unit())) else {
         push(warn, Warning::Damaged);
         return None;
     };
+    if clip.subpaths.is_empty() {
+        return Some(clip);
+    }
     if is_box(&clip, [x1, y1, x2, y2]) {
+        return None;
+    }
+    if !budget.take_coordinates(count as usize) {
+        budget.coordinates_refused();
+        push(warn, Warning::TooDeep);
         return None;
     }
     let pixel = |at: Pt| Pt { x: (at.x - x1) * w / (x2 - x1), y: (at.y - y1) * h / (y2 - y1) };
@@ -2487,6 +3205,15 @@ fn flush(
                 outline,
             });
         }
+    }
+}
+
+/// The character set that reads the bytes of a character style of versions 7 to 15: the one it sets
+/// (R82), else that of the Latin font of its paragraph's style (R84).
+fn byte_set(own: Option<&text::CharStyle>, base: Option<ScriptFonts>) -> u16 {
+    match own.and_then(|s| s.font) {
+        Some((_, charset)) => charset,
+        None => base.map_or(0, |b| b[Script::Latin as usize].charset),
     }
 }
 
@@ -2560,6 +3287,7 @@ mod tests {
         let mut cx = Ctx {
             ix: &ix,
             p: layout::for_version(1200).unwrap(),
+            blends: BlendRead::new(budget.limits, false),
             budget: &mut budget,
             warn: &mut warn,
             fill_chunks: HashMap::new(),
@@ -2576,7 +3304,7 @@ mod tests {
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
             vectors: Vectors::default(),
-            text_paths: TextPaths::default(),
+            links: LinkTable::new(None),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),
@@ -2635,6 +3363,7 @@ mod tests {
         let mut cx = Ctx {
             ix: &ix,
             p: layout::for_version(1200).unwrap(),
+            blends: BlendRead::new(budget.limits, false),
             budget: &mut budget,
             warn: &mut warn,
             fill_chunks: HashMap::new(),
@@ -2651,7 +3380,7 @@ mod tests {
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
             vectors: Vectors::default(),
-            text_paths: TextPaths::default(),
+            links: LinkTable::new(None),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),
@@ -2708,6 +3437,7 @@ mod tests {
         let mut cx = Ctx {
             ix: &ix,
             p: layout::for_version(1200).unwrap(),
+            blends: BlendRead::new(budget.limits, false),
             budget: &mut budget,
             warn: &mut warn,
             fill_chunks: HashMap::new(),
@@ -2724,7 +3454,7 @@ mod tests {
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
             vectors: Vectors::default(),
-            text_paths: TextPaths::default(),
+            links: LinkTable::new(None),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),
@@ -2777,6 +3507,7 @@ mod tests {
         let mut cx = Ctx {
             ix: &ix,
             p: layout::for_version(1200).unwrap(),
+            blends: BlendRead::new(budget.limits, false),
             budget: &mut budget,
             warn: &mut warn,
             fill_chunks: HashMap::new(),
@@ -2793,7 +3524,7 @@ mod tests {
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
             vectors: Vectors::default(),
-            text_paths: TextPaths::default(),
+            links: LinkTable::new(None),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),
@@ -2880,6 +3611,7 @@ mod tests {
         let mut cx = Ctx {
             ix: &ix,
             p: layout::for_version(1100).unwrap(),
+            blends: BlendRead::new(budget.limits, false),
             budget: &mut budget,
             warn: &mut warn,
             fill_chunks: HashMap::new(),
@@ -2896,7 +3628,7 @@ mod tests {
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
             vectors: Vectors::default(),
-            text_paths: TextPaths::default(),
+            links: LinkTable::new(None),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),
@@ -2948,6 +3680,7 @@ mod tests {
         let mut cx = Ctx {
             ix: &ix,
             p: layout::for_version(version).unwrap(),
+            blends: BlendRead::new(budget.limits, false),
             budget: &mut budget,
             warn: &mut warn,
             fill_chunks: HashMap::new(),
@@ -2964,7 +3697,7 @@ mod tests {
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
             vectors: Vectors::default(),
-            text_paths: TextPaths::default(),
+            links: LinkTable::new(None),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),
@@ -3019,6 +3752,7 @@ mod tests {
         let mut cx = Ctx {
             ix: &ix,
             p: layout::for_version(1100).unwrap(),
+            blends: BlendRead::new(budget.limits, false),
             budget: &mut budget,
             warn: &mut warn,
             fill_chunks: HashMap::new(),
@@ -3035,7 +3769,7 @@ mod tests {
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
             vectors: Vectors::default(),
-            text_paths: TextPaths::default(),
+            links: LinkTable::new(None),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),
@@ -3076,6 +3810,7 @@ mod tests {
         let mut cx = Ctx {
             ix: &ix,
             p: layout::for_version(1100).unwrap(),
+            blends: BlendRead::new(budget.limits, false),
             budget: &mut budget,
             warn: &mut warn,
             fill_chunks: HashMap::new(),
@@ -3092,7 +3827,7 @@ mod tests {
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
             vectors: Vectors::default(),
-            text_paths: TextPaths::default(),
+            links: LinkTable::new(None),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),
@@ -3149,6 +3884,7 @@ mod tests {
         let mut cx = Ctx {
             ix: &ix,
             p: layout::for_version(1100).unwrap(),
+            blends: BlendRead::new(budget.limits, false),
             budget: &mut budget,
             warn: &mut warn,
             fill_chunks: HashMap::new(),
@@ -3165,7 +3901,7 @@ mod tests {
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
             vectors: Vectors::default(),
-            text_paths: TextPaths::default(),
+            links: LinkTable::new(None),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),
@@ -3214,6 +3950,7 @@ mod tests {
         let mut cx = Ctx {
             ix: &ix,
             p: layout::for_version(1200).unwrap(),
+            blends: BlendRead::new(budget.limits, false),
             budget: &mut budget,
             warn: &mut warn,
             fill_chunks: HashMap::new(),
@@ -3231,7 +3968,7 @@ mod tests {
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
             vectors: Vectors::default(),
-            text_paths: TextPaths::default(),
+            links: LinkTable::new(None),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),
@@ -3282,6 +4019,7 @@ mod tests {
         let mut cx = Ctx {
             ix: &ix,
             p: layout::for_version(1200).unwrap(),
+            blends: BlendRead::new(budget.limits, false),
             budget: &mut budget,
             warn: &mut warn,
             fill_chunks: HashMap::new(),
@@ -3298,7 +4036,7 @@ mod tests {
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
             vectors: Vectors::default(),
-            text_paths: TextPaths::default(),
+            links: LinkTable::new(None),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),
@@ -3433,6 +4171,7 @@ mod tests {
         let mut cx = Ctx {
             ix: &ix,
             p: layout::for_version(1100).unwrap(),
+            blends: BlendRead::new(budget.limits, false),
             budget: &mut budget,
             warn: &mut warn,
             fill_chunks: HashMap::new(),
@@ -3449,7 +4188,7 @@ mod tests {
             pattern_chunks: HashMap::new(),
             patterns: HashMap::new(),
             vectors: Vectors::default(),
-            text_paths: TextPaths::default(),
+            links: LinkTable::new(None),
             styles: Ok(Styles::default()),
             clips: HashMap::new(),
             clip_holds: HashMap::new(),

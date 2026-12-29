@@ -38,6 +38,7 @@ The transform and layout files added for the flip, scale, skew, padding and gap 
 - `flip-horizontal`, `flip-vertical`, `skew-horizontal`, `skew-vertical`, `padding-top`, `padding-right`, `padding-bottom`, `padding-left`, `gap-horizontal`, `gap-vertical` (the transform and layout panels' glyphs, drawn after the marks those panels make: a dashed axis between two triangles for a flip, a slanted rectangle for the skew along x and the same rectangle transposed for the skew along y, a frame with the space drawn solid on one side for a padding, and two items with a double arrow in the space between them for a gap)
 - `crop-overlay-*` (the crop overlay menu's glyphs), `text-align-top`, `text-align-middle`, `text-align-bottom` (the vertical type options), `dash-align-exact`, `dash-align-corners` (the dash alignment options)
 - `curve-smooth` (the Curves panel's Smooth button: a jagged line easing into a wave; own work)
+- `font-format-opentype`, `font-format-variable` (the font type marks of a font list: a T in a circle, a T over a slider; first drawn by aiongg for storytold/craft-libs#10131, own work)
 - `eye-outline` (Phosphor's `eye` without the pupil: the Outline view), `layer-template` (a dashed layer: the Template view)
 - `text-smaller`, `text-larger` (a capital A beside an arrow down or up: smaller or larger letters; own work)
 - `angle` (two rays from a vertex and the arc between them: an angle setting; 2.0.8 has no `angle`)

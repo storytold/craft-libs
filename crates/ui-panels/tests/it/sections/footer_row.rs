@@ -2,10 +2,13 @@
 //! actions; a footer bar with a start group shows it at the start edge and the rest from the end edge.
 
 use craft_behavior::IconId;
+use craft_theme::variant::Tone;
 use craft_ui::buttons::{Button, IconButton};
 use craft_ui::choice::Segmented;
 use craft_ui::contract::{Bind, Entry, ListDrag, Props as _, RowAlign, Show as _, ShowContainer as _};
+use craft_ui::dialog::Dialog;
 use craft_ui::layout_components::{Row, Stack};
+use craft_ui::notices::{Notice, NoticeLayout};
 use craft_ui::sections::{
     DialogRole, DropAction, FooterAction, FooterBar, FooterButton, ReorderableSections, SectionKey, SectionLayout, SectionSpec,
 };
@@ -771,6 +774,44 @@ fn a_footer_bar_too_narrow_for_its_dialog_buttons_keeps_them_inside_it() {
         let end = buttons.iter().map(|rect| rect.max.x).fold(f32::NEG_INFINITY, f32::max);
         assert!(end > bar.max.x - 1.0, "leading {leading}: the buttons end at {end}, short of the bar's end {}", bar.max.x);
     }
+}
+
+/// A message leading a bar of actions, on one line or wrapped onto more, leaves the actions whole, in a bar given its
+/// width and in one that a dialog sizes from its content.
+#[trial]
+fn a_message_leading_a_bar_of_actions_leaves_them_whole() {
+    let long = "This shortcut is already the shortcut of Zoom at the pointer. ".repeat(5);
+    let mut heights = Vec::new();
+    for (in_dialog, message) in [(false, "Not saved."), (false, &long), (true, "Not saved."), (true, &long)] {
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let (out, words) = (Rc::clone(&seen), message.to_owned());
+        let mut fixture = Fixture::new(move |ui| {
+            let bar = |ui: &mut Ui| {
+                let actions = ["new_folder", "trash", "more"].map(|icon| FooterAction::new(IconId::new(icon), icon));
+                let (output, _) = FooterBar::actions(actions).show_footer_leading(ui, |ui, _| {
+                    Notice::new(Tone::Bad, words.clone()).layout(NoticeLayout::Inline).show(ui);
+                });
+                *out.borrow_mut() = output.responses.iter().map(|response| (response.rect, response.interact_rect)).collect::<Vec<_>>();
+            };
+            if in_dialog {
+                let mut open = true;
+                Dialog::new("Bins").opened(Bind::bound(&mut open)).show(ui, |ui, _| bar(ui));
+            } else {
+                bar(ui);
+            }
+        });
+        fixture.room(Vec2::new(900.0, 400.0)).settle();
+        let text = fixture.texts().iter().find(|run| run.text == message).expect("the message is painted");
+        assert!(text.clip.expand(0.5).contains_rect(text.rect), "in a dialog {in_dialog}, {message}: the message is cut");
+        heights.push(text.rect.height());
+        let actions = seen.borrow().clone();
+        assert_eq!(actions.len(), 3);
+        for (rect, shown) in actions {
+            assert!(rect.is_positive() && shown.expand(0.5).contains_rect(rect), "in a dialog {in_dialog}, {message}: {rect:?} is cut to {shown:?}");
+        }
+    }
+    let wraps = heights.chunks(2).all(|pair| pair[1] > 1.5 * pair[0]);
+    assert!(wraps, "the long message takes more lines than the short one: {heights:?}");
 }
 
 /// Under `RowUnitCount::Asked`, a media bin's footer, three view modes and a bare thumbnail slider leading six actions,

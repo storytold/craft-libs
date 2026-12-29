@@ -3016,6 +3016,23 @@ fn whole_popup_wheel_uses_whole_steps_unless_preserving_decimals() {
     }
 }
 
+/// A whole-only popup steps by a whole step of its own, so a fractional field step must not scale the arrow step.
+#[trial]
+fn a_whole_popup_adds_the_arrow_step_over_a_fractional_field_step() {
+    let model = std::rc::Rc::new(RefCell::new(Some(10.0)));
+    let host = model.clone();
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let mut held = host.borrow_mut();
+        let field = NumberField::new("Depth", Bind::bound(&mut *held)).range(0.0..=20.0).popup_slider(0.0..=20.0);
+        field.step(0.5).arrow_step(2.0).whole_only(true).show(ui);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Depth").expect("the field");
+    fixture.click(&field).settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    assert_eq!(*model.borrow(), Some(12.0));
+}
+
 #[trial]
 fn a_custom_stepper_keeps_fractional_wheel_steps_in_a_whole_popup() {
     use craft_ui::testing::pointer::{moved, wheel_lines};
