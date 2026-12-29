@@ -6,11 +6,12 @@ This is the crates.io usvg 0.48.1 package (Apache-2.0 OR MIT) with the local pat
 [linebender/resvg](https://github.com/linebender/resvg/tree/68b14c4c3bccdb60344c777406486b54c36ec1a4/crates/usvg).
 
 The patched files are `src/lib.rs`, `src/main.rs`, `src/parser/converter.rs`, `src/parser/mod.rs`,
-`src/parser/options.rs`, `src/parser/style.rs`, `src/parser/svgtree/mod.rs`,
-`src/parser/svgtree/names.rs`, `src/parser/svgtree/parse.rs`, `src/parser/svgtree/text.rs`,
-`src/tree/mod.rs`, `Cargo.toml` and `Cargo.lock`. `src/tree/unique.rs`,
-`src/parser/svgtree/loops.rs`, `src/parser/svgtree/styles.rs` and `src/craft_tests.rs` are new. The
-last holds the tests of the patches, except those in `loops.rs` and `styles.rs`.
+`src/parser/filter.rs`, `src/parser/options.rs`, `src/parser/style.rs`,
+`src/parser/svgtree/mod.rs`, `src/parser/svgtree/names.rs`, `src/parser/svgtree/parse.rs`,
+`src/parser/svgtree/text.rs`, `src/tree/mod.rs`, `Cargo.toml` and `Cargo.lock`.
+`src/tree/unique.rs`, `src/parser/svgtree/loops.rs`, `src/parser/svgtree/styles.rs` and
+`src/craft_tests.rs` are new. The last holds the tests of the patches, except those in `loops.rs`
+and `styles.rs`.
 
 Every file here except this one, `SOURCE.json`, the patched files and the new ones is byte for byte
 the file in the `.crate` archive. `SOURCE.json` records the hash of the `.crate` download
@@ -27,6 +28,7 @@ of the package is left out.
 | `src/parser/options.rs`, `src/parser/mod.rs`, `src/parser/converter.rs`, `src/parser/svgtree/mod.rs`, `src/parser/svgtree/parse.rs`, `src/tree/mod.rs`, `Cargo.toml`, `Cargo.lock` | The new field `Options::max_style_parts` sets the most rules and declarations the style sheets of a drawing keep together, each declaration counted once for every selector of its rule. Its default is the 4,000,000 that `vendor/simplecss` keeps. An SVG image in the drawing gets the same number. The new method `Tree::styles_truncated` tells whether rules are missing. simplecss is taken from `../simplecss`, because the crates.io package has no such limit. Code comments label the change `Craft patch (limit of a drawing)`. |
 | `src/parser/svgtree/styles.rs`, `src/parser/svgtree/mod.rs`, `src/parser/svgtree/parse.rs`, `src/parser/svgtree/text.rs` | An element is matched only with the style sheet rules that `StyleSheet::index` of `vendor/simplecss` finds for it, where it was matched with every rule. The rules of an element are found once, also when `use` elements copy it many times, as long as no more than 4,000,000 are kept for this over the drawing. When several rules have the same selector, the declarations that others of them override are left out before. The styles are the same. Code comments label the change `Craft patch (work on styles)`. |
 | `src/parser/svgtree/loops.rs`, `src/parser/mod.rs`, `src/parser/svgtree/mod.rs`, `src/parser/svgtree/names.rs`, `src/parser/svgtree/parse.rs`, `src/parser/style.rs` | A chain of `href` links ends where it repeats an element, where a chain that led into a loop never ended. A loop of clip paths, masks, patterns, filters, markers and `feImage` elements of any length and mix is cut at the reference that closes it, where only a loop of one or two of the same kind was cut and others overflowed the stack. An inherited paint or marker is cut only at the element in the loop. This is what upstream does since [#1218](https://github.com/linebender/resvg/pull/1218), [#1225](https://github.com/linebender/resvg/pull/1225) and [#1271](https://github.com/linebender/resvg/pull/1271), except where the search there differs from the conversion. Here a reference counts only at an element that is converted and reads it: an element with failed conditions, the other children of a `switch`, the paint of a group and the marker of a hidden shape do not count. The content of a `tspan`, a `textPath` or a `symbol` that a `use` draws counts also when that element has `display="none"`, because it is still converted. Code comments label the change `Craft patch (loops of references)`. |
+| `src/parser/filter.rs` | With `primitiveUnits="objectBoundingBox"`, each of `x`, `y`, `width` and `height` that a filter primitive has is a part of the object's bounding box, and each that it lacks has the value of the filter region. Before, `feFlood` and `feImage` took a missing one from the object's box, and the other primitives took parts of the filter region. Code comments label the change `Craft patch (default subregion)`. |
 | `src/main.rs` | The command line fails when `--stylesheet` or `--resources-dir` has no value, where it went on without the option. Code comments label the change `Craft patch (options without a value)`. |
 
 `Options::max_elements`, `Options::max_style_parts` and `Tree::styles_truncated` are not in the
