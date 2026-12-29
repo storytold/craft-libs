@@ -2485,7 +2485,8 @@ impl BodyHooks<'_> {
             plan.gate.as_mut(),
             Some(share),
             plan.id,
-        );
+        )
+        .with_exiting(self.exiting);
         let mut bars = Vec2::ZERO;
         let mut end = |ui: &mut Ui, bcx: &mut BodyCx<'_>| comp.fill_body_end(ui, bcx);
         self.body_size = match props.transform {

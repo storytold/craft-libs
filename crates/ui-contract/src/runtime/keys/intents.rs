@@ -494,6 +494,11 @@ pub fn intents_of(ctx: &Context, id: Option<Id>, rtl: bool) -> Intents {
         stage.routed.get(&id).cloned()
     })
     .unwrap_or_default();
+    // A closed layer still builds its controls during the exit transition.
+    // A delayed access action can target a row that the user already dismissed.
+    if !routed.items.is_empty() && crate::runtime::overlay::drawing_exiting(ctx) {
+        return Intents::default();
+    }
     let flip = |mv| match (rtl, mv) {
         (true, NavMove::Back) => NavMove::Forward,
         (true, NavMove::Forward) => NavMove::Back,

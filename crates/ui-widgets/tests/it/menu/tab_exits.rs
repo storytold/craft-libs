@@ -284,3 +284,46 @@ fn shift_tab_in_a_fields_only_dialog_leaves_the_menu_for_the_field_before_its_op
     assert!(fixture.by_label("Smooth").is_none(), "Shift+Tab closes the menu");
     assert_eq!(fixture.focused_stop().map(|(id, _)| id), before.get(), "Shift+Tab lands on the field before the non-field opener");
 }
+
+/// A screen reader can send a click for a row from the previous frame after
+/// Escape. The fading copy must not act on it or reclaim the opener's focus.
+#[trial]
+fn a_dismissed_menu_ignores_an_access_click_while_painting_its_exit() {
+    use craft_behavior::MotionMode;
+    use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+    use craft_ui::testing::input::key_press;
+    let mut rig = rig(false);
+    let f = &mut rig.fixture;
+    f.motion(MotionMode::Full).settle();
+    let row = f.by_label("Linear").expect("the open menu's first entry");
+    f.frame(vec![key_press(Key::Escape, Modifiers::NONE)]);
+    f.frame(vec![]);
+    f.frame(vec![access_request_on(AccessActionKind::Click, &row)]);
+    f.settle();
+    assert_eq!(rig.ran.get(), 0, "a click after dismissal cannot run a menu command");
+    assert!(!rig.menu_open());
+    assert_eq!(rig.focused(), rig.opener.get());
+}
+
+/// The body author needs to know which passes are only for painting the closing menu.
+#[trial]
+fn the_menu_body_reports_the_exit_while_its_rows_are_fading() {
+    use craft_behavior::MotionMode;
+    use craft_ui::testing::input::key_press;
+    let exiting = Rc::new(Cell::new(false));
+    let observed = exiting.clone();
+    let mut f = Fixture::new(move |ui| {
+        let opener = Button::new("Presets").show(ui);
+        Menu::new("Interpolation").opened_by(&opener, Trigger::Press).show(ui, |ui, cx| {
+            observed.set(observed.get() || cx.is_exiting());
+            let _ = MenuItem::new("Linear").show(ui);
+        });
+    });
+    f.motion(MotionMode::Full).settle();
+    let opener = f.by_label("Presets").expect("opener");
+    f.click(&opener).settle();
+    assert!(f.by_label("Linear").is_some());
+    assert!(!exiting.get());
+    f.frame(vec![key_press(Key::Escape, Modifiers::NONE)]).settle();
+    assert!(exiting.get(), "closing passes must identify themselves to the body");
+}
