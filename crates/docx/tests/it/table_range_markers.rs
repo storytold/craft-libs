@@ -364,6 +364,78 @@ fn range_markers_between_table_rows_and_cells_change_no_rows_cells_or_controls()
     }
 }
 
+/// A run-level revision between rows or cells can hold either boundary (ECMA-376-1:2016 §A.1,
+/// `EG_RunLevelElts`, `CT_RunTrackChange`). Put the reference after another word: it must not
+/// take the place of a missed comment end.
+#[test]
+fn revisions_in_a_table_or_row_keep_both_ranges_around_the_cell() {
+    let ends = r#"<w:permEnd w:id="2"/><w:commentRangeEnd w:id="1"/>"#;
+    let revision = |kind: &str, content: &str| format!(r#"<w:{kind} w:id="9" w:author="A">{content}</w:{kind}>"#);
+    let mut problems = Vec::new();
+    for (level, item, cols) in [("w:tr", cell("a"), None), ("w:tr", cell("a"), Some([0, 0])), ("w:tbl", row(&cell("a")), Some([0, 0]))] {
+        let attrs = if cols.is_some() { r#" w:colFirst="0" w:colLast="0""# } else { "" };
+        let starts = format!(r#"<w:commentRangeStart w:id="1"/><w:permStart w:id="2" w:edGrp="everyone"{attrs}/>"#);
+        let read = |before: &str, after: &str| {
+            let content = format!("{before}{item}{after}");
+            let rows = if level == "w:tr" { row(&content) } else { content };
+            let body = format!(
+                r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="1440"/></w:tblGrid>{rows}</w:tbl><w:p><w:r><w:t>later</w:t></w:r><w:r><w:commentReference w:id="1"/></w:r></w:p>"#
+            );
+            craft_docx::read(&package(&body)).unwrap()
+        };
+        let direct = read(&starts, ends);
+        let expected = layout(&direct.body);
+        // Only the chosen branch counts. Even a misplaced row or cell in run content must not
+        // become part of the table or take a content control with it.
+        let nested = sdt(&alternate(&format!("{starts}{item}"), &starts));
+        for (case, mut d) in [
+            ("direct", direct),
+            ("ins", read(&starts, &revision("ins", ends))),
+            ("del", read(&revision("del", &starts), ends)),
+            ("moveFrom", read(&starts, &revision("moveFrom", ends))),
+            ("moveTo", read(&revision("moveTo", &starts), ends)),
+            ("nested", read(&revision("ins", &nested), ends)),
+        ] {
+            for round in 0..=2 {
+                let label = format!("{level}, {case}, columns {cols:?}, after {round} saves");
+                assert_eq!(layout(&d.body), expected, "{label}");
+                let mut tokens = Vec::new();
+                read_tokens(&d, &d.body, &mut BTreeMap::new(), &mut tokens);
+                let comment = covered(&tokens, COMMENT, ENDS);
+                let ranges = d.perm_ranges();
+                if comment != ["a"] || !matches!(ranges.as_slice(), [r] if r.everyone() && r.cols == cols && range_words(&d, r) == ["a"]) {
+                    problems.push(format!("{label}: comment covers {comment:?}, permissions {ranges:?}"));
+                }
+                if round == 2 {
+                    break;
+                }
+                let saved = craft_docx::write(&d).unwrap();
+                let xml = craft_xml::parse(document_xml(&saved).as_bytes()).unwrap();
+                let tc = xml.path(&["w:body", "w:tbl", "w:tr", "w:tc"]).unwrap();
+                let id = |name: &'static str| {
+                    let mut elements = tc.find_all(name);
+                    let id = elements.next()?.attr("w:id")?;
+                    elements.next().is_none().then_some(id)
+                };
+                let comment = id("w:commentRangeStart");
+                let perm = id("w:permStart");
+                let saved_cols = ["w:colFirst", "w:colLast"].map(|a| tc.find("w:permStart").and_then(|e| e.attr_u32(a)));
+                if comment.is_none()
+                    || comment != id("w:commentRangeEnd")
+                    || comment != id("w:commentReference")
+                    || perm.is_none()
+                    || perm != id("w:permEnd")
+                    || saved_cols != [cols.map(|c| c[0]), cols.map(|c| c[1])]
+                {
+                    problems.push(format!("{label}: wrong markers on the next save: {}", tc.to_xml()));
+                }
+                d = craft_docx::read(&saved).unwrap();
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
 /// The editor the column cases' permission range names.
 const COLUMNS: &str = "columns";
 

@@ -247,8 +247,10 @@ fn collect<'a>(e: &'a El, name: &str, out: &mut Vec<(&'a El, ControlWrap)>, pend
     for k in e.els() {
         if k.name == name {
             out.push((k, ControlWrap { open: std::mem::take(pending), close: 0 }));
-        } else if matches!(k.name.as_str(), "w:commentRangeStart" | "w:commentRangeEnd" | "w:permStart" | "w:permEnd") {
+        } else if is_table_marker(k) {
             out.push((k, ControlWrap::default()));
+        } else if is_run_revision(k) {
+            collect_run_markers(k, out, 0);
         } else if k.name == "w:sdt" {
             if let Some(c) = k.child("w:sdtContent") {
                 let mut ctl = super::sdt::sdt_pr(k.child("w:sdtPr"), true);
@@ -271,6 +273,38 @@ fn collect<'a>(e: &'a El, name: &str, out: &mut Vec<(&'a El, ControlWrap)>, pend
             && let Some(branch) = children_of_choice(k)
         {
             collect(branch, name, out, pending, depth + 1);
+        }
+    }
+}
+
+fn is_table_marker(e: &El) -> bool {
+    matches!(e.name.as_str(), "w:commentRangeStart" | "w:commentRangeEnd" | "w:permStart" | "w:permEnd")
+}
+
+fn is_run_revision(e: &El) -> bool {
+    matches!(e.name.as_str(), "w:ins" | "w:del" | "w:moveFrom" | "w:moveTo")
+}
+
+/// A revision between rows or cells holds run content (ECMA-376-1:2016 §A.1, `CT_RunTrackChange`).
+/// Follow the inline wrappers for markers only: neither rows, cells nor their controls belong here.
+fn collect_run_markers<'a>(e: &'a El, out: &mut Vec<(&'a El, ControlWrap)>, depth: usize) {
+    if depth > crate::xml::MAX_DEPTH {
+        return;
+    }
+    for k in e.els() {
+        if is_table_marker(k) {
+            out.push((k, ControlWrap::default()));
+            continue;
+        }
+        let content = match k.name.as_str() {
+            "w:sdt" => k.child("w:sdtContent"),
+            "mc:AlternateContent" => children_of_choice(k),
+            "w:hyperlink" | "w:fldSimple" | "w:smartTag" | "w:customXml" | "w:dir" | "w:bdo" => Some(k),
+            _ if is_run_revision(k) => Some(k),
+            _ => None,
+        };
+        if let Some(c) = content {
+            collect_run_markers(c, out, depth + 1);
         }
     }
 }
