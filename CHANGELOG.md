@@ -4,6 +4,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### Image readers: DDS, DPX, Cineon, FITS and SGI decode without a second full-size buffer
+
+- `craft-image-codecs`: the decoders of DDS with more than 8 bits a channel, DPX, Cineon, 16-bit and float FITS, and SGI
+  write the image's bytes directly. Before, they filled a full-size buffer of samples and copied it, which
+  `Limits::max_alloc` did not count. `craft-raster-codecs` gets the same change for the formats it shares, and for each
+  level in `dds::decode_levels`. DPX, Cineon and SGI still use a one-row buffer, and an image still needs a second
+  buffer while it is turned upright according to its orientation.
+- `craft-dds`: `Texture::decode16_ne_bytes_with_limit` returns 16-bit samples as bytes in native order. A 16-bit decode
+  of BC1 to BC3 no longer holds an 8-bit decode beside its result.
+- A FITS image of 8- or 16-bit integers opens as F32 when a value other than a blank pixel is negative or above 65535
+  after `BZERO` is added. When the F32 samples exceed `Limits::max_alloc`, the image is now refused before they are
+  allocated. Before, it was refused afterward.
+
 ### craft-font-store: no font is deleted without proof after an install or a removal that was cut short
 
 - The fonts of a removal that was cut short are deleted only when the removal was saved. Before, a `manifest.json` that
@@ -387,7 +400,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### Image readers: decode memory, damaged XMP, lone real masks and unsupported depths
 
 - `craft-raster-codecs`: the format modules' `decode` functions no longer copy the decoded samples, so one copy is held, as
-  `Limits::max_alloc` counts. A DDS image with more than 8 bits a channel is still copied once while it is decoded.
+  `Limits::max_alloc` counts.
 - `craft-metadata`, `craft-jxl` and `craft-heif` prefer valid UTF-8 XMP. When no valid block fits, `craft-metadata` and
   `craft-heif::items::read` use replacement characters, `craft-jxl` returns the first damaged box's bytes, and the HEIF
   decoder leaves XMP absent. Before, the first block was taken even when a later one was valid.
