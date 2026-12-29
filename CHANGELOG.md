@@ -200,6 +200,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `signed_area` of craft-stencilcraft-document measures from the first point.
 - craft-libs' own `clippy.toml` disallows `kurbo::Shape::area`. An app can add the same entry.
 
+### craft-draw, craft-behavior, craft-svg, craft-material-graph: small outlines far from the origin keep their area and direction
+
+- craft-draw: `OffsetHandles` places a handle with a positive offset outside a small outline far from the origin,
+  whichever way the outline runs. `is_valid` accepts a small perspective crop quad there, so it can be applied.
+- craft-behavior: `outside_pieces` gives the pieces of a small canvas far from the origin. Before, it gave none.
+- craft-svg: `recognize` and `Path::primitive` recognize a small rectangle or ellipse far from the origin.
+- craft-material-graph: `stroke` turns every piece of a thin stroke the same way. In a large image, pieces of a stroke
+  thinner than a pixel could turn the other way and leave gaps, so an SVG node with such strokes can look different.
+
 ### craft-pathops: Pathfinder operations can report shapes they cannot combine
 
 - New `try_pathfinder_woven` and `try_regions_woven` return a `PathOpsError` when the edges of the shapes cross too often

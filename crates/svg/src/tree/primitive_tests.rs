@@ -87,6 +87,16 @@ fn degenerate_and_oversized_input_is_refused() {
 }
 
 #[test]
+fn a_small_rectangle_far_from_the_origin_is_a_rectangle() {
+    let (x, y) = (1e9, 1e9);
+    let corners = [[x, y], [x + 5.0, y], [x + 5.0, y + 5.0], [x, y + 5.0]];
+    let mut segments = vec![Segment::MoveTo(corners[0])];
+    segments.extend(corners[1..].iter().map(|&p| Segment::LineTo(p)));
+    segments.push(Segment::Close);
+    assert_eq!(recognize(&segments), Some(Primitive::Rect { x, y, width: 5.0, height: 5.0, rx: 0.0, ry: 0.0 }));
+}
+
+#[test]
 fn hand_written_segments_are_recognised_too() {
     // Square corners written clockwise from the bottom left, closed by returning to the start.
     let square = [

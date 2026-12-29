@@ -838,7 +838,8 @@ fn wound_clockwise(q: &[Point; 4]) -> bool {
         if cross.is_nan() || cross <= 1e-3 * e1.hypot() * e2.hypot() {
             return false;
         }
-        area2 += a.x * b.y - b.x * a.y;
+        // Measured from the first corner, so a small quad far from the origin keeps its area.
+        area2 += (a - q[0]).cross(b - q[0]);
     }
     area2.is_finite() && area2 >= 2.0
 }

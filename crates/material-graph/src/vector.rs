@@ -277,9 +277,12 @@ pub fn stroke(polys: &[Poly], width: f32) -> Vec<Poly> {
     }
     // normalise winding so overlapping pieces add up instead of cancelling
     for q in out.iter_mut() {
+        // Measured from the first point: in a large image the rounding of the products of whole coordinates is more
+        // than the area of a piece of a thin stroke.
+        let Some(&[x, y]) = q.pts.first() else { continue };
         let mut area = 0.0;
-        for (a, b) in q.pts.iter().zip(q.pts.iter().cycle().skip(1)) {
-            area += a[0] * b[1] - b[0] * a[1];
+        for (a, b) in q.pts.iter().zip(q.pts.iter().skip(1)) {
+            area += (a[0] - x) * (b[1] - y) - (b[0] - x) * (a[1] - y);
         }
         if area < 0.0 {
             q.pts.reverse();
