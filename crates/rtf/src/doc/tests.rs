@@ -79,6 +79,36 @@ fn a_tables_style_is_kept_and_only_repeating_rows_repeat() {
     }
 }
 
+/// A saved table's style shows in what a tracked formatting change goes back to, and hides
+/// pictures with the text.
+#[test]
+fn a_tables_style_reaches_tracked_changes_and_pictures() {
+    use craft_wordmodel::styles::{Style, StyleKind};
+    let png = "89504e470d0a1a0a0000000d4948445200000001000000010806000000";
+    let saved = |chr: craft_wordmodel::CharProps| {
+        let rtf = format!(
+            r"{{\rtf1\ansi{{\*\revtbl{{Unknown;}}{{Ann;}}}}\trowd\cellx2000\pard\intbl{{\*\oldpprops\pard}}\prauth1\prdate0\sb200 {{\i{{\*\oldcprops\plain\crauth1\crdate0}} A}}{{\pict\pngblip\picwgoal200\pichgoal200 {png}}}\cell\row\pard x\par}}"
+        );
+        let mut d = import(rtf.as_bytes()).unwrap();
+        let para = craft_wordmodel::ParaProps { align: Some(craft_wordmodel::Align::Center), ..Default::default() };
+        let style = Style { id: "T".into(), name: "T".into(), kind: StyleKind::Table, chr, para, ..Default::default() };
+        Arc::make_mut(&mut d.styles).styles.push(style);
+        if let Block::Table(t) = Arc::make_mut(&mut d.body[0]) {
+            t.props.style = Some("T".into());
+        }
+        let d = import(export(&d).as_bytes()).unwrap();
+        d.body[0].as_table().unwrap().rows[0].cells[0].blocks[0].as_para().unwrap().clone()
+    };
+    let p = saved(craft_wordmodel::CharProps { bold: Some(true), ..Default::default() });
+    let run = p.props_at(1);
+    let old = &run.fmt_change.as_ref().unwrap().old;
+    assert_eq!([(run.bold, run.italic.unwrap_or(false)), (old.bold, old.italic.unwrap_or(false))], [(Some(true), true), (Some(true), false)]);
+    assert!(p.props.align.is_some());
+    assert_eq!(p.props.fmt_change.as_ref().unwrap().old.align, p.props.align);
+    assert_eq!(p.objects.len(), 1);
+    assert_eq!(saved(craft_wordmodel::CharProps { hidden: Some(true), ..Default::default() }).objects.len(), 0);
+}
+
 #[test]
 fn note_export_declares_mixed_mode_only_when_both_types_are_written() {
     use craft_wordmodel::para::NoteKind;

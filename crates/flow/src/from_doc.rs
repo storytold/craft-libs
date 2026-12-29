@@ -744,7 +744,7 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
         let hidden = props.hidden.unwrap_or(false) || props.del.is_some();
         // Formats that keep hidden text get it, marked hidden.
         let hidden_text = (props.hidden.unwrap_or(false) && !opts.chars) || (props.del.is_some() && !tracked);
-        let hidden_obj = (props.hidden.unwrap_or(false) && !opts.chars) || props.del.is_some();
+        let hidden_obj = (props.hidden.unwrap_or(false) && (!opts.chars || opts.table_styles)) || props.del.is_some();
         let mut f = run_fmt(doc, p.props.style.as_deref(), props, in_code, opts);
         if tracked {
             (f.ins, f.del) = rev_marks(doc, props);
@@ -1363,10 +1363,17 @@ fn with_cell_text(doc: &Document, blocks: &Blocks, styled: &StyledCell, margins:
                 let mut p = p.clone();
                 let pstyle = p.props.style.clone();
                 if !chr.is_empty() {
+                    let stated = |own: &CharProps| {
+                        let mut props = doc.styles.table_char_patch(pstyle.as_deref(), own.style.as_deref(), chr);
+                        props.overlay(own);
+                        props
+                    };
                     for r in &mut p.runs {
-                        let mut props = doc.styles.table_char_patch(pstyle.as_deref(), r.props.style.as_deref(), chr);
-                        props.overlay(&r.props);
-                        r.props = props;
+                        r.props = stated(&r.props);
+                        // The formatting before a tracked change was in the same table.
+                        if let Some(c) = r.props.fmt_change.as_deref_mut() {
+                            c.old = stated(&c.old);
+                        }
                     }
                     let mut mark = doc.styles.table_char_patch(pstyle.as_deref(), p.mark.style.as_deref(), chr);
                     mark.overlay(&p.mark);
@@ -1375,11 +1382,19 @@ fn with_cell_text(doc: &Document, blocks: &Blocks, styled: &StyledCell, margins:
                 // A part's alignment is table style paragraph formatting too, under the paragraph's styles.
                 let table = ParaProps { align: align.or(para.align), ..para.clone() };
                 if !table.is_empty() {
-                    let mut props = doc.styles.table_para_patch(&p.props, &table);
-                    props.overlay(&p.props);
-                    // Direct only, so no overlay carries it: a list item's further paragraph stays one.
-                    props.list_item = p.props.list_item;
-                    p.props = props;
+                    let stated = |own: &ParaProps| {
+                        let mut props = doc.styles.table_para_patch(own, &table);
+                        props.overlay(own);
+                        // Direct only, so no overlay carries them: a list item's further paragraph
+                        // stays one, and a tracked change stays tracked.
+                        props.list_item = own.list_item;
+                        props.fmt_change.clone_from(&own.fmt_change);
+                        props
+                    };
+                    p.props = stated(&p.props);
+                    if let Some(c) = p.props.fmt_change.as_deref_mut() {
+                        c.old = stated(&c.old);
+                    }
                 }
                 if margins {
                     let resolved = doc.styles.resolve_para(&p.props);
