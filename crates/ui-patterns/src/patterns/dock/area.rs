@@ -24,7 +24,7 @@ use crate::docking::{
     actions, column_scrolls, dock_states, fit_widths, frame, group_rects, move_actions, stacked_height, stacked_saved_height,
 };
 use crate::layout_components::{Row, Stack};
-use crate::menu::{GroupItem, MenuWords, PanelMenu, PanelRow};
+use crate::menu::{GroupItem, HiddenRows, MenuWords, PanelMenu, PanelRow};
 use crate::primitives::HostStyle;
 use crate::runtime::Shift;
 use crate::runtime::commands::{CommandRef, CommandSet as _, CommandState, Commands as _, focus_within};
@@ -5094,10 +5094,15 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 Some(window_spec) => group.native(window_spec),
                 None => group.bounds(scene.bounds),
             };
+            // The rows of the title row's menu run only while it is open.
+            let hidden = HiddenRows::of(ui, group_id);
+            let menu = Cell::new(None);
             if !rows.is_empty() {
-                let picked = &picked;
+                let (picked, menu, show_hidden) = (&picked, &menu, hidden.shown());
                 group = group.menu(move |ui, _| {
-                    if let Some(item) = PanelMenu::new(Vec::new(), rows.clone()).show(ui).picked {
+                    let shown = PanelMenu::new(Vec::new(), rows.clone()).show_hidden(show_hidden).show(ui);
+                    menu.set(Some(shown));
+                    if let Some(item) = shown.picked {
                         picked.set(Some(item));
                     }
                 });
@@ -5122,6 +5127,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             });
             self.dock = area_dock;
             let output = shown.output;
+            hidden.keep(menu.get().filter(|_| !output.menu_requested));
             crate::contract::overlay::note_floating_group(&ctx, DockArea::<P>::floating_window(&active), output.response.id, raised);
             native::waited(&ctx, &opening, &output);
             // The window's grips, then everything it drew, in the OS window it shows in, if it has one.

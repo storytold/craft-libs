@@ -10,12 +10,17 @@ use crate::display::Divider;
 use crate::runtime::access::part_key;
 use crate::runtime::commands::CommandRef;
 use crate::runtime::env::{Env, Label};
+use crate::runtime::measure;
+use crate::runtime::memory::with_shown;
 use craft_theme::Rgba;
-use egui::Ui;
+use egui::{Context, Id, Ui};
 use std::sync::Arc;
 
 /// The key part of a level's Show All Menu Items row, under the level's menu key.
 const SHOW_ALL_PART: &str = "showAllMenuItems";
+
+/// The slot, under a menu's opener, that [`HiddenRows`] keeps.
+const HIDDEN_ROWS: &str = "menu_hidden_rows";
 
 /// A dock row of a panel or column menu that a command cannot name: it goes back to the dock as the pick. The panel
 /// commands themselves are `PanelRow::Command` rows.
@@ -70,7 +75,7 @@ pub enum PanelRow {
     Tinted(Rgba, Box<PanelRow>),
     /// A row the user hid. The menu leaves it out, with the separators that would then stand at an end or twice in a
     /// row, and ends that level with a separator and Show All Menu Items, which shows every hidden row of the menu
-    /// ([`PanelMenu::show_hidden`]; the dock's group menu and icon menu do so until the menu closes).
+    /// ([`PanelMenu::show_hidden`]). The dock's, the drawer's and the task bar's menus do so until the menu closes.
     Hidden(Box<PanelRow>),
 }
 
@@ -149,6 +154,45 @@ pub struct PanelMenuOutput {
     /// Show All Menu Items ran in this pass: the caller shows the menu's hidden rows from the next pass
     /// ([`PanelMenu::show_hidden`]). The menu stays open.
     pub show_all: bool,
+}
+
+/// Whether the open menu of an opener shows its hidden rows: kept from its Show All Menu Items until it closes, for a
+/// caller that shows a [`PanelMenu`] in a menu of its own.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct HiddenRows {
+    ctx: Context,
+    owner: Id,
+    shown: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+struct KeptShown(bool);
+
+impl HiddenRows {
+    /// The state of the menu that the component `owner` opens.
+    pub fn of(ui: &Ui, owner: Id) -> Self {
+        let ctx = ui.ctx().clone();
+        let shown = with_shown(&ctx, owner, owner.with(HIDDEN_ROWS), |kept: &mut KeptShown| kept.0);
+        HiddenRows { ctx, owner, shown }
+    }
+
+    /// Whether the menu shows its hidden rows in this pass ([`PanelMenu::show_hidden`]).
+    pub fn shown(&self) -> bool {
+        self.shown
+    }
+
+    /// Keeps the state for the next pass, after the menu was shown: `menu` is what its rows reported, `None` when the
+    /// menu is closed or closes in this pass, which hides the rows again. A measuring run shows no menu and keeps the
+    /// state as it is.
+    pub fn keep(self, menu: Option<PanelMenuOutput>) {
+        let shown = menu.is_some_and(|menu| self.shown || menu.show_all);
+        if shown == self.shown || measure::active(&self.ctx) {
+            return;
+        }
+        with_shown(&self.ctx, self.owner, self.owner.with(HIDDEN_ROWS), |kept: &mut KeptShown| kept.0 = shown);
+        self.ctx.request_repaint();
+    }
 }
 
 /// What a level's rows report while they are shown.

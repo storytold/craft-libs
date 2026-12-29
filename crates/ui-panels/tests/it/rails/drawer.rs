@@ -6,7 +6,7 @@ use craft_ui::rails::{DropAt, RailTool, ToolSlot, ToolbarEdit, apply_toolbar_edi
 use craft_ui::runtime::commands::EditCommands;
 use craft_ui::runtime::drag;
 use craft_ui::testing::{Fixture, Registry, trial};
-use egui::Vec2;
+use egui::{Key, Modifiers, Vec2};
 
 const UNDO: u8 = 1;
 const REDO: u8 = 2;
@@ -533,7 +533,8 @@ fn drawer_fixture(more: u8) -> Fixture {
         let groups = [DrawerGroup::new("Edit", tools)];
         let toolbar = [slot(0, &[UNDO])];
         let rail = Rect::from_min_size(Pos2::ZERO, Vec2::new(48.0, 400.0));
-        let menu = vec![PanelRow::Command(CommandRef::from(EditCommands::Copy))];
+        let hidden = PanelRow::hidden(PanelRow::Labelled("Secret Row".into(), CommandRef::from(EditCommands::Cut)));
+        let menu = vec![PanelRow::Labelled("Plain Row".into(), CommandRef::from(EditCommands::Copy)), hidden];
         ToolbarDrawer::new(rail, &groups, &toolbar, None).menu(menu).show_with(ui, |ui| {
             Text::new("Below").show(ui);
         });
@@ -673,5 +674,24 @@ fn a_grouped_tool_on_the_toolbar_says_to_pick_it_before_dragging() {
     for name in ["Redo", "Cut"] {
         let note = described(name);
         assert!(note.contains(grouped) && !note.contains(alone), "{name} is grouped in a slot: {note:?}");
+    }
+}
+
+/// Show All Menu Items in the drawer's menu shows the hidden row until the menu closes (storytold/craft-libs#12093).
+#[trial]
+fn show_all_menu_items_in_the_drawers_menu_shows_the_hidden_row() {
+    let mut fixture = drawer_fixture(0);
+    fixture.room(Vec2::new(480.0, 400.0)).settle();
+    for opening in ["first", "next"] {
+        let more = fixture.by_label("Drawer Menu").expect("the drawer's menu button");
+        fixture.click(&more).idle(2);
+        assert!(fixture.by_label("Plain Row").is_some(), "the {opening} click opens the menu");
+        assert!(fixture.by_label("Secret Row").is_none(), "the {opening} opening leaves the hidden row out");
+        let show_all = fixture.by_label("Show All Menu Items").expect("the menu offers the hidden row");
+        fixture.click(&show_all).idle(3);
+        assert!(fixture.by_label("Secret Row").is_some(), "the {opening} opening shows the hidden row and keeps showing it");
+        assert!(fixture.by_label("Show All Menu Items").is_none(), "with every row shown, Show All Menu Items goes");
+        fixture.key(Key::Escape, Modifiers::NONE).idle(2);
+        assert!(fixture.by_label("Plain Row").is_none(), "Escape closed the menu");
     }
 }

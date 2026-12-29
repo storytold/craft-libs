@@ -25,6 +25,8 @@ pub use item::{
     MenuShortcut, MenuShortcutType,
 };
 pub use level::ValueMark;
+#[doc(hidden)]
+pub use panel::HiddenRows;
 pub use panel::{GroupItem, PanelMenu, PanelMenuOutput, PanelRow};
 #[doc(hidden)]
 pub use popup::entry_rows;

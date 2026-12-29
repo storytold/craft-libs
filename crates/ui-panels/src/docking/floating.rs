@@ -12,7 +12,7 @@ use super::drop::start_window_drag;
 use super::{DockDropTarget, DockDropped, DockSizes, DockWords, GroupDrag, PanelDrag, PanelKey, native};
 use crate::contract::BodyCx;
 use crate::contract::SizeLimits;
-use crate::contract::overlay::{PlacementChange, PlacementKind, Popup, ResizeEdges};
+use crate::contract::overlay::{Opener, PlacementChange, PlacementKind, Popup, ResizeEdges};
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Container, ContainerProps, Cx, DragBand, HeaderEdge, HeaderParts, HeaderRegion, Inner, MeasureCx,
     Mount, NoValue, OsFiles, Outcome, Overlay, Pad, PaintUi, PartsCx, Pointer as _, Props as _, Role, Show as _, ShowContainer as _, Sizing,
@@ -206,6 +206,9 @@ pub struct FloatingGroupOutput {
     /// The title band itself was double-clicked. A host can distinguish this from a click on
     /// the arrow when a window column reports [`Self::iconic`].
     pub title_double_pressed: bool,
+    /// A context request on the title row (a right click, the Menu key or Shift+F10) opened the `menu` rows this pass, also
+    /// over the menu while it is open: the menu starts anew.
+    pub menu_requested: bool,
     /// The user asked to collapse the window's column to icons (`true`) or expand it (`false`): a click on the double
     /// arrow, or a double click on the title band. Only a group with a [`WindowColumn`] reports it.
     pub iconic: Option<bool>,
@@ -350,6 +353,7 @@ pub struct FloatingGroup<'a> {
     open: Bind<'a, bool>,
     taken: Option<HeaderAction>,
     menu_opener: Option<Id>,
+    menu_requested: bool,
     toggled: bool,
     /// The double arrow was declared this pass, and whether it was clicked.
     chevron_declared: bool,
@@ -438,6 +442,7 @@ impl<'a> FloatingGroup<'a> {
             open: Bind::given(true),
             taken: None,
             menu_opener: None,
+            menu_requested: false,
             toggled: false,
             chevron_declared: false,
             chevron: false,
@@ -745,6 +750,7 @@ impl Component for FloatingGroup<'_> {
             action: self.taken,
             minimized_toggled: self.toggled && self.column.is_none(),
             title_double_pressed: self.toggled,
+            menu_requested: self.menu_requested,
             iconic,
             collapsed_width: self.collapsed_width,
             files: self.files,
@@ -806,6 +812,8 @@ impl Container for FloatingGroup<'_> {
         }
         self.taken = shown.action.or(self.taken);
         if let Some(rows) = self.menu.as_mut() {
+            let opener = &shown.edit.response;
+            self.menu_requested |= Opener::context_release_at(opener).is_some() || Opener::context_key_at(opener).is_some();
             let rows_key = self.menu_rows_key.clone().or_else(|| self.menu_key.clone());
             self.menu_opener = rows.hang(ui, &shown, cx.words::<DockWords>().panel_menu.clone(), rows_key);
         }

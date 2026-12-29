@@ -14,7 +14,7 @@ use craft_ui::runtime::commands::{CommandRef, EditCommands};
 use craft_ui::testing::canvas_story::{StoryDocument, on_canvas, on_canvas_view};
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Fixture, trial};
-use egui::{Rect, Vec2};
+use egui::{Key, Modifiers, Rect, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -800,4 +800,27 @@ fn a_task_bar_a_little_too_wide_narrows_its_select_and_keeps_more_on_its_line() 
     }
     assert!(narrowed.width() + SLACK < select.width(), "the select narrows: {narrowed:?} against {select:?}");
     assert!(more.max.x <= bar.max.x + SLACK, "More {more:?} lies inside the bar {bar:?}");
+}
+
+/// Show All Menu Items in the More menu shows the host's hidden row until the menu closes (storytold/craft-libs#12093).
+#[trial]
+fn show_all_menu_items_in_the_more_menu_shows_the_hidden_row() {
+    let scene = scene();
+    let mut fixture = fixture_with(&scene, |bar| {
+        let hidden = PanelRow::hidden(PanelRow::Command(CommandRef::from(EditCommands::Cut)));
+        bar.more_rows(vec![PanelRow::Command(CommandRef::from(EditCommands::Undo)), hidden])
+    });
+    fixture.settle();
+    for opening in ["first", "next"] {
+        let more = fixture.by_label("More options").expect("the bar has its More button");
+        fixture.click(&more).idle(2);
+        assert!(fixture.by_label("Undo").is_some(), "the {opening} click opens the menu");
+        assert!(fixture.by_label("Cut").is_none(), "the {opening} opening leaves the hidden row out");
+        let show_all = fixture.by_label("Show All Menu Items").expect("the menu offers the hidden row");
+        fixture.click(&show_all).idle(3);
+        assert!(fixture.by_label("Cut").is_some(), "the {opening} opening shows the hidden row and keeps showing it");
+        assert!(fixture.by_label("Show All Menu Items").is_none(), "with every row shown, Show All Menu Items goes");
+        fixture.key(Key::Escape, Modifiers::NONE).idle(2);
+        assert!(fixture.by_label("Undo").is_none(), "Escape closed the menu");
+    }
 }
