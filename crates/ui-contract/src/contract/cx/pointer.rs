@@ -256,13 +256,13 @@ impl Pointer for CxCore<'_> {
         if target.requires_pointer() && !covered && self.dragging::<P>().is_none() {
             return None;
         }
-        // A target under the pointer in another window takes the drop of a drag that left this one.
+        // A target under the pointer in another window has the drop of a drag that left this one.
         let payload = drag::active::<P>(&self.ctx)
-            .filter(|_| !drag::moves_viewport(&self.ctx) && !drag::held_elsewhere(&self.ctx) && drag::reaches_window(&self.ctx))?;
+            .filter(|_| !drag::moves_viewport(&self.ctx) && drag::held_elsewhere(&self.ctx).is_none() && drag::reaches_window(&self.ctx))?;
         let op = drag::current_operation(&self.ctx, craft_behavior::CopyKeys::Alt);
         let drop = target.accept(&payload, op)?;
-        let reach = drag::TargetReach { window: true, under_modal: target.under_modal(), covered };
-        let shown = drag::Marked { mark: target.mark(&drop), beside: None };
+        let reach = drag::TargetReach { window: true, under_modal: target.under_modal(), covered, refuses: false };
+        let shown = drag::Marked { mark: target.mark(&drop), beside: None, place: None };
         drag::register(&self.ctx, (self.id, ordinal), self.response.layer_id, shown, op, self.env.shared_tokens(), reach);
         (!covered && drag::take_drop(&self.ctx, self.id, ordinal, op, TypeId::of::<P>())).then_some(drop)
     }
