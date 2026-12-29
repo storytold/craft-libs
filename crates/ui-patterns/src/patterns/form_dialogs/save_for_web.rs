@@ -325,7 +325,7 @@ enum WebInput {
     OptimizeStart(OptimizeStart),
     OptimizeUse(OptimizeScope),
     OptimizeGo,
-    /// The preset with this name was picked. `None`: a change of the settings dropped the table of the picked one.
+    /// Picks a preset by name. `None` clears the pick when a settings change restores the generated table.
     Preset(Option<String>),
 }
 
@@ -458,9 +458,11 @@ impl Live {
         }
     }
 
-    /// Notes the picked preset, or that its table was dropped. A variant clicked before is not adopted, as it has the
-    /// settings and the table from before.
+    /// Tracks the pick and clears any pending variant selection. A pick requests new encodes for its table.
     fn pick_preset(&mut self, name: Option<String>) {
+        if name.is_some() {
+            self.revision += 1;
+        }
         self.picked_preset = name;
         self.pending_variant = None;
     }
@@ -576,8 +578,8 @@ impl WebPictures {
 /// - Color Table: an indexed format whose shown pane carries a palette lists it in a multi-select table with the
 ///   host's [`TableMarks`]; the icon buttons, the table menu and the Delete key file [`ColorTableEvent`]s on the
 ///   selected colours, and opening an entry files a colour request keyed [`PALETTE_COLOR_KEY`], whose answer becomes a
-///   `Shift` event. A change of format, colour count, palette method or preset, or adoption of a variant, files a `Restore` event. A
-///   preset pick then files a `Preset` event, for the table that the host keeps with the preset. A host answer
+///   `Shift` event. A change of format, colour count or palette method, or adoption of a variant, files a `Restore`
+///   event. A preset pick files a `Preset` event after any `Restore` from the pick's settings. A host answer
 ///   applies in the pass that takes it; a second pass of the same frame sees none.
 /// - Encoding is the app's: [`SaveForWebOutput::wanted_variants`] lists the panes to encode; the app answers with
 ///   [`WebVariant`]s in `pictures`, and the dialog drops none: the owner of the pictures drops stale ones

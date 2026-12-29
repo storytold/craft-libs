@@ -6,11 +6,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-ui-patterns: Save for Web tells the app which preset was picked
 
-- Picking a preset in Save for Web files the new `ColorTableEdit::Preset(name)` table event, after the `Restore` event
-  that a change of the palette settings files. An app that keeps color table edits with its presets replaces its table
-  with that preset's, or restores the generated table when the preset has none. Other apps can ignore the event.
-- `SaveForWebResult::table_events` has the table events that the app did not take before a hosted dialog closed. Apply
-  them before using the result's options.
+- Picking a preset in Save for Web files a `ColorTableEdit::Preset(name)` event after any `Restore` from the pick's
+  settings. An app that keeps color table edits with its presets replaces its table with the preset's table, or
+  restores the generated table when the preset has none. Other apps can ignore the event.
+- A preset pick requests fresh encodes with a new revision even when the settings stay the same.
+- `SaveForWebResult::table_events` contains the table events still pending when a hosted dialog confirms the settings.
+  Apply them before using the result's options.
 
 ### craft-geom: the compiler warns when the answer of a smoothing call is dropped
 

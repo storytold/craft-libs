@@ -132,7 +132,7 @@ pub(super) struct Asked {
     /// The matte or palette colour request.
     pub(super) color: Option<ColorRequest>,
     pub(super) presets: Vec<WebPresetEvent>,
-    /// The preset that was picked: its table event follows those the pick's new settings file.
+    /// The picked preset's name. Its table event follows any restore from the pick's settings.
     pub(super) picked_preset: Option<String>,
     pub(super) table: Vec<ColorTableEvent>,
     /// The Optimize rows opened: the host answers the opening size.

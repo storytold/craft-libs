@@ -368,7 +368,7 @@ impl HostedSaveForWeb {
         self.requests.cancel();
     }
 
-    /// Drops the edits of the generated table when the field's change moved the palette's reduction.
+    /// Drops the edits of the generated table when the field changes the palette's reduction.
     fn restore_if_reduced(&mut self, before: (WebFormat, ColorTable, u16)) {
         if self.options.reduction() != before {
             self.inputs.push(WebInput::Preset(None));
@@ -405,7 +405,7 @@ impl HostedSaveForWeb {
         Some(result_of(self.options.clone(), path, self.options.output_size(self.size), self.view, self.remember.clone()))
     }
 
-    /// `result` with the table events that the host has not taken. Events filed after it belong to later settings.
+    /// Adds the pending table events to `result`. Later events belong to later settings.
     fn closing(&mut self, mut result: SaveForWebResult) -> SaveForWebResult {
         result.table_events = self.take_table_events();
         result
