@@ -45,6 +45,16 @@ fn with_the_default_source(ui: &mut Ui, first: bool) {
         Dialog::new("One").show(ui, body);
     }
     Dialog::new("Two").id_source(crate::dialog::IdSource::default()).show(ui, body); // reported
+    Dialog::new("Three").id_source(Default::default()).show(ui, body); // reported
+}
+
+fn built_after_its_declaration(ui: &mut Ui, first: bool) {
+    let dialog;
+    dialog = Dialog::new("One");
+    if first {
+        dialog.show(ui, body);
+    }
+    Dialog::new("Two").show(ui, body); // reported
 }
 
 fn after_uneven_arms(ui: &mut Ui, page: Page) {

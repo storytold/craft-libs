@@ -225,6 +225,16 @@ fn by_build(first: &mut Ui, second: &mut Ui) {
     Dialog::new("Two").show(third, body);
 }
 
+/// Where the second dialog is shown, the build decides whether the first one is.
+fn by_build_and_state(ui: &mut Ui, state: &State) {
+    if cfg!(windows) && state.open {
+        Dialog::new("One").show(ui, body);
+    }
+    if state.open {
+        Dialog::new("Two").show(ui, body);
+    }
+}
+
 /// The build decides whether the first dialog is shown.
 fn guarded_by_build(ui: &mut Ui) {
     match () {

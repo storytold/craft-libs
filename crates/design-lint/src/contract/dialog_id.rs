@@ -404,9 +404,7 @@ impl<'ast> Visit<'ast> for Reader {
         let Expr::Path(path) = &*assign.left else { return };
         let Some(name) = path.path.get_ident() else { return };
         let dialog = self.built(&assign.right);
-        if let Some(binding) = self.names.iter_mut().rev().find(|binding| name == &binding.name)
-            && binding.dialog.is_some()
-        {
+        if let Some(binding) = self.names.iter_mut().rev().find(|binding| name == &binding.name) {
             binding.dialog = dialog;
         }
     }
@@ -429,8 +427,14 @@ impl<'ast> Visit<'ast> for Reader {
         self.visit_expr(&binary.left);
         let body = self.gather(|reader| reader.visit_expr(&binary.right));
         if let Some((then, other)) = left {
-            let (runs, skips) = if matches!(binary.op, BinOp::And(_)) { (then, other) } else { (other, then) };
-            self.branch(vec![Way { facts: runs, body }, Way { facts: skips, body: Vec::new() }]);
+            let (runs, mut ways) = if matches!(binary.op, BinOp::And(_)) {
+                let skips = misses(&then);
+                (then, skips)
+            } else {
+                (other, vec![Way { facts: then, body: Vec::new() }])
+            };
+            ways.push(Way { facts: runs, body });
+            self.branch(ways);
         } else {
             self.nodes.extend(body);
         }
@@ -447,7 +451,9 @@ impl<'ast> Visit<'ast> for Reader {
                 reader.visit_expr(other);
             }
         });
-        self.branch(vec![Way { facts: holds, body: then }, Way { facts: fails, body: other }]);
+        let mut ways = if other.is_empty() { misses(&holds) } else { vec![Way { facts: fails, body: other }] };
+        ways.insert(0, Way { facts: holds, body: then });
+        self.branch(ways);
     }
 
     fn visit_expr_match(&mut self, matched: &'ast ExprMatch) {
@@ -527,12 +533,10 @@ fn automatic_source(call: &ExprMethodCall) -> Option<String> {
     let ends_in = |expr: &Expr, name: &str| matches!(expr, Expr::Path(path) if path.path.segments.last().is_some_and(|last| last.ident == name));
     match call.args.first()? {
         Expr::Call(source) if ends_in(&source.func, "AutoFor") => Some(source.args.to_token_stream().to_string()),
-        Expr::Call(source)
-            if source.args.is_empty()
-                && ends_in(&source.func, "default")
-                && matches!(&*source.func, Expr::Path(path) if path.path.segments.iter().rev().nth(1).is_some_and(|ty| ty.ident == "IdSource")) =>
-        {
-            Some(String::new())
+        Expr::Call(source) if source.args.is_empty() && ends_in(&source.func, "default") => {
+            let Expr::Path(path) = &*source.func else { return None };
+            let owner = path.path.segments.iter().rev().nth(1)?;
+            (owner.ident == "IdSource" || owner.ident == "Default").then(String::new)
         }
         source if ends_in(source, "Auto") => Some(String::new()),
         _ => None,
@@ -813,6 +817,20 @@ fn both_ways(cond: &Expr, names: &[Binding]) -> (Vec<Fact>, Vec<Fact>) {
         }
     };
     (facts, vec![whole.not()])
+}
+
+/// The ways on which nothing runs because a condition is false. `holds` is what [`both_ways`] gives where it is true: a
+/// way for each part of an `a && b` that is the first false one, so that the parts before it are known too.
+fn misses(holds: &[Fact]) -> Vec<Way> {
+    let Some((whole, parts)) = holds.split_last() else { return Vec::new() };
+    if parts.is_empty() {
+        return vec![Way { facts: vec![whole.not()], body: Vec::new() }];
+    }
+    let first_false = |(at, part): (usize, &Fact)| {
+        let facts = parts.iter().take(at).cloned().chain([part.not(), whole.not()]).collect();
+        Way { facts, body: Vec::new() }
+    };
+    parts.iter().enumerate().map(first_false).collect()
 }
 
 /// Adds what holds where `cond` is true.
