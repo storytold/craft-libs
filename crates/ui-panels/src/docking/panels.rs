@@ -188,10 +188,10 @@ pub trait DockPanels<P> {
     /// right click opens on `panel`'s tab in a docked or floating group, or behind the shown tab of a flyout, with
     /// [`DockConfig::tab_context_menu`](super::DockConfig::tab_context_menu) on, and the rows a collapsed column's icon
     /// menu ends with. The menu of a collapsible docked column's bar ends with those of the column's first panel. Command
-    /// rows run by themselves, except a dock command ([`DockCommands`](super::DockCommands)) in the bar's menu, which
-    /// reads the first panel's state and runs on it, whichever group has the focus; on a tab behind the shown one of a
-    /// docked or floating group or a flyout they run with the shown panel in front, so a command there that acts on
-    /// `panel` names it itself.
+    /// rows run by themselves, except a dock command ([`DockCommands`](super::DockCommands)) in an icon's menu or the
+    /// bar's, which reads the state of the icon's panel or of the column's first one and runs on it, whichever group has
+    /// the focus; on a tab behind the shown one of a docked or floating group or a flyout they run with the shown panel in
+    /// front, so a command there that acts on `panel` names it itself.
     fn tab_rows(&mut self, _panel: &P) -> Vec<PanelRow> {
         Vec::new()
     }

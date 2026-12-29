@@ -1623,6 +1623,8 @@ struct ColumnWork<P> {
     after_commands: Vec<DockCommands>,
     /// The row picked in an icon's menu of an iconic column, with that icon's panel.
     icon_picked: Option<(P, GroupItem)>,
+    /// The dock commands run from the host's rows of an icon's menu, each with that icon's panel.
+    icon_commands: Vec<(P, DockCommands)>,
     resized: Vec<(P, f32)>,
     /// The expanded width the user gave an expanded column, or the iconic width of an iconic one.
     width: Option<f32>,
@@ -4513,12 +4515,12 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         let column_after = || column.panels().next().map_or_else(Vec::new, |first| panels.borrow_mut().tab_rows(first));
         // The dock commands among them read the first panel's states, as in its group's scope.
         let (names, command_words) = (Env::of(ui).get::<DockCommandNames>(), Env::of(ui).words::<DockCommandWords>());
-        let column_states = || {
-            let Some(first) = column.panels().next() else { return Vec::new() };
-            let mut states = menu_states(scene, &**panels.borrow(), first);
+        let icon_states = |panel: &P| {
+            let mut states = menu_states(scene, &**panels.borrow(), panel);
             names.retitle(&mut states, &command_words);
             states
         };
+        let column_states = || column.panels().next().map_or_else(Vec::new, icon_states);
         let mut icons = |cell: Rect, open: Option<P>, card: Option<CardInset>| {
             let footer = scene.rail_footer.filter(|panel| mode == IconicMode::Rail && column.panels().any(|item| item == *panel));
             let pass = RefCell::new(&mut *self);
@@ -4545,7 +4547,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     .icon_menu(&icon_rows)
                     .icon_command_enabled(&icon_runs)
                     .collapse_pressed(&collapsed);
-                let shown = if scene.config.tab_context_menu { shown.icon_menu_after(&icon_after) } else { shown };
+                let shown =
+                    if scene.config.tab_context_menu { shown.icon_menu_after(&icon_after).icon_menu_command_states(&icon_states) } else { shown };
                 let shown = if scene.config.tab_context_menu && !in_window {
                     shown.column_menu_after(&column_after).column_menu_command_states(&column_states)
                 } else {
@@ -4613,6 +4616,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 after_picked: output.after_picked,
                 after_commands: output.after_commands,
                 icon_picked: output.icon_picked,
+                icon_commands: output.icon_commands,
                 resized: Vec::new(),
                 width,
                 flyout: output.flyout,
@@ -4640,6 +4644,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     after_picked: output.after_picked,
                     after_commands: output.after_commands,
                     icon_picked: output.icon_picked,
+                    icon_commands: output.icon_commands,
                     resized: Vec::new(),
                     width: None,
                     flyout: None,
@@ -4841,6 +4846,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 after_picked: output.after_picked,
                 after_commands: output.after_commands,
                 icon_picked: None,
+                icon_commands: Vec::new(),
                 resized: output.resized,
                 width,
                 flyout: None,
@@ -4877,6 +4883,11 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         }
         if let Some((panel, item)) = work.icon_picked {
             self.pick(&panel, item);
+        }
+        for (panel, command) in work.icon_commands {
+            // A dock command of the host's there is that panel's, run as one from the column menu is.
+            let space = self.scene.space.clone();
+            self.run_shown(&panel, vec![command], None, &space);
         }
         for (anchor, height) in work.resized {
             self.report.resizes.push(Action::resize_group(anchor, Some(height)));

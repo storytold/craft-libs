@@ -4,6 +4,7 @@
 
 use craft_behavior::Axis;
 use craft_behavior::Mixed;
+use craft_behavior::PartKey;
 use craft_behavior::dock::{Column, DockEdge, Floating, Group, Layout, Node, Permissions, SplitSize, StackEntry, Workspace};
 use craft_ui::contract::{Bind, BodyCx, Entry, PlainData, Role, Tracked};
 use craft_ui::docking::{DockCommands, DockConfig, DockEvent, DockPanels, PanelSpec, PanelSpecs};
@@ -880,5 +881,82 @@ fn a_column_bar_s_dock_command_rows_act_on_the_first_panel() {
         pick(&mut fixture, "Host More");
         pick(&mut fixture, "Host Float");
         assert!(floats(1) && !floats(2), "the submenu's row floats the column's first panel");
+    }
+}
+
+/// A dock command among the host's rows of an icon's menu reads and runs on that icon's panel, though the focus is in
+/// another group and the panel is not its column's first: under the host's hold on that panel, not on the focused one
+/// (storytold/craft-libs#12154).
+#[trial]
+fn an_icon_menu_s_dock_command_rows_act_on_the_icon_s_panel() {
+    for floating in [false, true] {
+        let mut column = Column::new(vec![Group::new(vec![0, 1, 4], 0)]);
+        column.iconic = true;
+        let others = Node::tabs(vec![2, 3], 0);
+        let layout = if floating {
+            let mut window = Floating::single(1, vec![0], 0, Rect::from_min_size(Pos2::new(700.0, 100.0), Vec2::new(320.0, 300.0)));
+            window.column = column;
+            Layout::new(Some(others), vec![window])
+        } else {
+            let dock = Node::dock(DockEdge::Start, vec![column]);
+            Layout::new(Some(Node::split(Axis::X, SplitSize::FixedFirst(ICONIC_COLUMN), dock, others)), Vec::new())
+        };
+        let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(layout))));
+        let held = Rc::new(RefCell::new(Vec::new()));
+        let (shared, specs, asked) = (Rc::clone(&workspace), Tracked::new(Specs::default()), Rc::clone(&held));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut shown = shared.borrow().clone();
+            DockArea::new("Dock", Bind::bound(&mut shown), &specs, &mut Commands { held: Rc::clone(&asked) }, option_on()).show(ui);
+            *shared.borrow_mut() = shown;
+        });
+        fixture.room(Vec2::new(1200.0, 600.0)).settle();
+        let has = |panel: usize| workspace.borrow().layout().panels().contains(&&panel);
+        let alone = |panel: usize| workspace.borrow().layout().floating.iter().any(|window| window.panels().eq([&panel]));
+        let other = fixture.by_label("Panel 2").expect("the other group's tab");
+        fixture.click(&other).idle(3);
+        let open_menu = |fixture: &mut Fixture, icon: &str| {
+            let icon = fixture.by_label(icon).expect(icon).center();
+            right_click(fixture, icon);
+        };
+        let pick = |fixture: &mut Fixture, name: &str| {
+            let row = fixture.by_label(name).expect(name);
+            fixture.click(&row).idle(3);
+        };
+
+        // The icon's panel is held, the focused one is not: the row is greyed and does nothing.
+        held.borrow_mut().push(1);
+        open_menu(&mut fixture, "Panel 1");
+        let greyed = |fixture: &Fixture| fixture.tree().is_disabled_key(fixture.by_label("Host Shut").expect("the host's row").node);
+        assert!(greyed(&fixture), "floating={floating}: the row follows the hold on the icon's panel");
+        pick(&mut fixture, "Host Shut");
+        assert!((0..5).all(has), "floating={floating}: a held panel stays, and so does the focused one");
+        fixture.key(Key::Escape, Modifiers::NONE).idle(2);
+
+        // The focused panel is held, the icon's is not: the row closes the icon's.
+        *held.borrow_mut() = vec![2];
+        open_menu(&mut fixture, "Panel 1");
+        assert!(!greyed(&fixture), "floating={floating}: the hold on the focused panel does not grey it");
+        pick(&mut fixture, "Host Shut");
+        assert!(!has(1), "floating={floating}: the row closes the icon's panel");
+        assert!([0, 2, 3, 4].into_iter().all(has), "floating={floating}: and no other");
+
+        // From the keyboard, on the focused icon.
+        let on_icon = |fixture: &Fixture| fixture.focused_stop().and_then(|(_, part)| part).is_some_and(|part| part.key == PartKey::new("cell"));
+        for _ in 0..12 {
+            if !on_icon(&fixture) {
+                fixture.key(Key::Tab, Modifiers::NONE).idle(1);
+            }
+        }
+        assert!(on_icon(&fixture), "floating={floating}: Tab reaches the column's first icon");
+        fixture.key(Key::F10, Modifiers::SHIFT).idle(2);
+        fixture.key(Key::End, Modifiers::NONE).idle(1).key(Key::ArrowUp, Modifiers::NONE).idle(1);
+        fixture.key(Key::Enter, Modifiers::NONE).idle(3);
+        assert!(!has(0) && [2, 3, 4].into_iter().all(has), "floating={floating}: Enter closes the focused icon's panel only");
+
+        // A command in a submenu, from another icon.
+        open_menu(&mut fixture, "Panel 4");
+        pick(&mut fixture, "Host More");
+        pick(&mut fixture, "Host Float");
+        assert!(alone(4) && !alone(2), "floating={floating}: the submenu's row floats the icon's panel: {:?}", workspace.borrow().layout());
     }
 }
