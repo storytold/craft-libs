@@ -1810,6 +1810,15 @@ pub(crate) fn computed_style(node: roxmltree::Node<'_, '_>, inherited: &StyleMap
             result.insert(property, value);
         }
     }
+    // `inherit` is the parent's paint, which may be none.
+    for paint in ["fill", "stroke"] {
+        if result.get(paint).is_some_and(|value| value.eq_ignore_ascii_case("inherit")) {
+            match inherited.get(paint) {
+                Some(value) => result.insert(paint.to_string(), value.clone()),
+                None => result.remove(paint),
+            };
+        }
+    }
     result
 }
 
@@ -2333,6 +2342,7 @@ mod tests {
         let got = read(
             r##"<svg xmlns="http://www.w3.org/2000/svg"><g stroke="none" fill="none">
                  <path id="stroked" stroke="green" d="M0 0L1 1"/><path id="unpainted" d="M0 0L1 1"/>
+                 <path id="inherits" fill="inherit" style="stroke: inherit" d="M0 0L1 1"/>
                  <a><rect id="filled" fill="red" width="1" height="1"/></a>
                </g>
                <defs><g id="art"><path id="reused" stroke="red" d="M0 0L1 1"/></g></defs>
