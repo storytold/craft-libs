@@ -22,6 +22,7 @@ mod print_color;
 mod settings;
 mod structure_types;
 mod testing_pdf;
+mod text_fill_stroke;
 mod unicode_writing;
 mod upstream_compatibility;
 mod upstream_raster;
