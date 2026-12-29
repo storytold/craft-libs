@@ -719,6 +719,18 @@ impl<K: TextureKey> TextureStore<K> {
         Ok((texture, Picture::Packed { page, origin, size }))
     }
 
+    /// Keeps `key`'s own texture alive as long as the paint being recorded: a settled memoized view replays shapes that
+    /// hold the texture's id without asking the store again, so the entry can be evicted meanwhile. Call it where the
+    /// texture is painted, after `put`, `get_or_put` or `state`. Does nothing outside a recorded run, for a key with
+    /// no texture, and for a picture on a packed page: it does not hold the page.
+    pub fn keep_for_replay(&self, ctx: &Context, key: &K) {
+        if crate::runtime::replay::recording(ctx)
+            && let Some(handle) = self.with(ctx, |inner| inner.handle_of(key))
+        {
+            super::texture_id(ctx, Arc::new(handle));
+        }
+    }
+
     /// Updates part of `key`'s picture in place and moves the entry to `revision`: `image` goes at `origin`, both
     /// in the pixels of the image last put (the navigator's damage updates). The id stays. Returns `None` and
     /// changes nothing when the key has no picture, or when the region does not fit the stored image.

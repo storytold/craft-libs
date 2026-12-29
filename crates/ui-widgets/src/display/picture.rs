@@ -197,7 +197,10 @@ impl<'a> Picture<'a> {
     fn paint_source(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, rect: Rect) {
         match &self.source {
             Source::Image { key, image } => {
-                let texture = store(&cx.ctx).get_or_put(&cx.ctx, (cx.resolved.id, *key), self.revision, &**image);
+                let store = store(&cx.ctx);
+                let key = (cx.resolved.id, *key);
+                let texture = store.get_or_put(&cx.ctx, key, self.revision, &**image);
+                store.keep_for_replay(&cx.ctx, &key);
                 let target = fit_rect(rect, texture.size_vec2());
                 // The store packs, so the texture is the picture's part of a shared page.
                 ui.content_painter(cx).picture(texture.id, target, texture.uv(), 0.0);
@@ -209,7 +212,10 @@ impl<'a> Picture<'a> {
                 }
                 // The saturating cast keeps an absurd side finite; the image closure decides what it makes for it.
                 let side = side as usize;
-                let texture = store(&cx.ctx).get_or_put(&cx.ctx, (cx.resolved.id, sized_key(*key, side)), self.revision, || image(side));
+                let store = store(&cx.ctx);
+                let key = (cx.resolved.id, sized_key(*key, side));
+                let texture = store.get_or_put(&cx.ctx, key, self.revision, || image(side));
+                store.keep_for_replay(&cx.ctx, &key);
                 let target = fit_rect(rect, texture.size_vec2());
                 // The store packs, so the texture is the picture's part of a shared page.
                 ui.content_painter(cx).picture(texture.id, target, texture.uv(), 0.0);
@@ -241,6 +247,7 @@ impl<'a> Picture<'a> {
                         }
                     },
                 };
+                store.keep_for_replay(&cx.ctx, &key);
                 let target = fit_rect(rect, texture.size_vec2());
                 // The store packs, so the texture is the picture's part of a shared page.
                 ui.content_painter(cx).picture(texture.id, target, texture.uv(), 0.0);
