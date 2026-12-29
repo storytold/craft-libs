@@ -13,7 +13,7 @@ mod step;
 pub(crate) use column::{CaptionWidth, caption_column, caption_width};
 #[doc(hidden)]
 pub use leaf::colon_of;
-pub(crate) use place::{control_after, label_gap};
+pub(crate) use place::{control_after, control_ahead, label_gap, with_tolerance};
 pub(crate) use props::inside;
 pub use props::{
     AfterInk, CaptionAlign, CaptionColon, CaptionColumn, CaptionInk, CellWidth, FieldLayout, FormControls, FormLabelColumn, GlyphColon, GlyphLabel,

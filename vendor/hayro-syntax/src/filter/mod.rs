@@ -93,11 +93,34 @@ impl Filter {
         }
     }
 
-    /// PdfCraft patch: `limit` is the most bytes the filter may produce (see `decode_limit`), and
+    /// Craft patch: the output limit for this filter of a stream decoded with `params`; `last` says
+    /// whether it is the last filter, not counting `/Crypt`. It is [`decode_limit`], unless the last
+    /// filter decodes a JPEG 2000 image of known size. The dictionary of one needs no `/BitsPerComponent` or
+    /// `/ColorSpace` (ISO 32000-2 7.4.9), and without either the limit is the document's for an
+    /// image: the decoder checks the size in the codestream against it before allocating. When both
+    /// entries are present, a depth below 8 counts as 8 because the decoder writes 8-bit samples
+    /// before repacking them.
+    ///
+    /// With 32-bit pointers it is always [`decode_limit`]: the decoder also holds 4 bytes for each
+    /// full-resolution sample of a tile in one infallible allocation, which a higher limit could
+    /// take past `isize::MAX` bytes.
+    pub(crate) fn output_limit(self, params: &ImageDecodeParams, last: bool, limits: crate::DecodeLimits) -> usize {
+        if usize::BITS < 64 || self != Self::JpxDecode || !last || params.width == 0 || params.height == 0 {
+            return decode_limit(params, last, limits);
+        }
+        match (params.bpc, params.num_components) {
+            (Some(bpc), Some(_)) => decode_limit(&ImageDecodeParams { bpc: Some(bpc.max(8)), ..params.clone() }, last, limits),
+            _ => usize::try_from(limits.max_decoded_image()).unwrap_or(MAX_DECODED_STREAM),
+        }
+    }
+
+    /// PdfCraft patch: `limit` is the most bytes the filter may produce (see `output_limit`), and
     /// `max_pixels` the most pixels a CCITT, JBIG2 or JPEG 2000 image may decode to (the document's
     /// [`DecodeLimits::max_image_pixels`](crate::DecodeLimits::max_image_pixels)), and
     /// `rows` the `/Height` of the image whose samples it produces, when it is an image's last
-    /// filter.
+    /// filter. Craft patch (cut images): `cut` carries a cut in the input through to the output
+    /// unless the filter succeeds and reaches its explicit end. It also records cuts made by this
+    /// filter's limits, including JBIG2 globals, even if the filter fails.
     pub(crate) fn apply(
         &self,
         data: &[u8],
@@ -107,34 +130,34 @@ impl Filter {
         #[cfg_attr(not(feature = "images"), allow(unused))] max_pixels: u64,
         control: Option<&crate::cancel::Control>,
         rows: Option<usize>,
+        cut: &mut bool,
     ) -> Result<FilterResult<'static>, DecodeFailure> {
         crate::cancel::check(control).ok_or(DecodeFailure::StreamDecode)?;
+        let input_cut = *cut;
+        #[cfg(feature = "images")]
+        let mut codec_cut = false;
         let res = match self {
-            Self::AsciiHexDecode => (if control.is_some() { ascii_hex::decode_into_controlled(data, control) } else { ascii_hex::decode(data) })
+            Self::AsciiHexDecode => ascii_hex::decode_into_noting_cut(data, control, cut)
                 .map(FilterResult::from_data)
                 .ok_or(DecodeFailure::StreamDecode),
-            Self::Ascii85Decode => (if control.is_some() { ascii_85::decode_controlled(data, limit, control) } else { ascii_85::decode(data, limit) })
+            Self::Ascii85Decode => ascii_85::decode_controlled(data, limit, control, cut)
                 .map(FilterResult::from_data)
                 .ok_or(DecodeFailure::StreamDecode),
-            Self::RunLengthDecode => (if control.is_some() { run_length::decode_controlled(data, limit, control) } else { run_length::decode(data, limit) })
+            Self::RunLengthDecode => run_length::decode_controlled(data, limit, control, cut)
                 .map(FilterResult::from_data)
                 .ok_or(DecodeFailure::StreamDecode),
-            Self::LzwDecode => (if control.is_some() { lzw_flate::lzw::decode_controlled(data, params, limit, control) } else { lzw_flate::lzw::decode(data, params, limit) })
+            Self::LzwDecode => lzw_flate::lzw::decode_controlled(data, params, limit, control, cut)
                 .map(FilterResult::from_data)
                 .ok_or(DecodeFailure::StreamDecode),
-            Self::FlateDecode => (if control.is_some() {
-                lzw_flate::flate::decode_controlled(data, params, limit, control, rows)
-            } else {
-                lzw_flate::flate::decode(data, params, limit, rows)
-            })
+            Self::FlateDecode => lzw_flate::flate::decode_controlled(data, params, limit, control, rows, cut)
                 .map(FilterResult::from_data)
                 .ok_or(DecodeFailure::StreamDecode),
             #[cfg(feature = "images")]
             Self::DctDecode => dct::decode(data, params, image_params).ok_or(DecodeFailure::ImageDecode),
             #[cfg(feature = "images")]
-            Self::CcittFaxDecode => ccitt::decode(data, params, image_params, limit, max_pixels).ok_or(DecodeFailure::ImageDecode),
+            Self::CcittFaxDecode => ccitt::decode(data, params, image_params, limit, max_pixels, &mut codec_cut).ok_or(DecodeFailure::ImageDecode),
             #[cfg(feature = "images")]
-            Self::Jbig2Decode => jbig2::decode(data, params, image_params, limit, max_pixels).ok_or(DecodeFailure::ImageDecode),
+            Self::Jbig2Decode => jbig2::decode_noting_cut(data, params, image_params, limit, max_pixels, &mut codec_cut).ok_or(DecodeFailure::ImageDecode),
             #[cfg(feature = "images")]
             Self::JpxDecode => jpx::decode(data, image_params, limit, max_pixels).ok_or(DecodeFailure::ImageDecode),
             #[cfg(not(feature = "images"))]
@@ -146,7 +169,16 @@ impl Filter {
             Self::Crypt => Ok(FilterResult::from_data(data.to_vec())),
         };
 
-        crate::cancel::check(control).ok_or(DecodeFailure::StreamDecode)?;
+        #[cfg(feature = "images")]
+        {
+            *cut |= codec_cut;
+        }
+        let canceled = crate::cancel::check(control).is_none();
+        // Craft patch (cut images): a failed filter cannot clear a cut in its input.
+        *cut |= input_cut && (canceled || res.is_err());
+        if canceled {
+            return Err(DecodeFailure::StreamDecode);
+        }
         if res.is_err() {
             warn!("failed to apply filter {}", self.debug_name());
         }
@@ -212,6 +244,55 @@ pub(crate) fn ccitt_max_rows(columns: u32, row_bytes: u32, limit: usize, max_pix
     let by_pixels = max_pixels / u64::from(columns.max(1));
     let by_bytes = u64::try_from(limit).unwrap_or(u64::MAX) / u64::from(row_bytes.max(1));
     u32::try_from(by_pixels.min(by_bytes)).unwrap_or(u32::MAX)
+}
+
+#[cfg(test)]
+mod output_limit_tests {
+    #[cfg(target_pointer_width = "64")]
+    use super::MAX_DECODED_STREAM;
+    use super::{Filter, ImageDecodeParams};
+    use crate::DecodeLimits;
+
+    /// A 10000 x 10000 image, whose 8-bit RGB samples take 300 MB.
+    fn params(bpc: Option<u8>, num_components: Option<u8>) -> ImageDecodeParams {
+        ImageDecodeParams { width: 10_000, height: 10_000, bpc, num_components, ..ImageDecodeParams::default() }
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn a_jpeg_2000_image_without_a_depth_or_color_space_has_the_image_limit() {
+        let limits = DecodeLimits::default().with_max_decoded_image(400_000_000);
+        for params in [params(None, None), params(None, Some(3)), params(Some(8), None)] {
+            assert_eq!(Filter::JpxDecode.output_limit(&params, true, limits), 400_000_000);
+            assert_eq!(Filter::JpxDecode.output_limit(&params, false, limits), MAX_DECODED_STREAM, "not the last filter");
+            assert_eq!(Filter::FlateDecode.output_limit(&params, true, limits), MAX_DECODED_STREAM, "the size is not known");
+            for no_size in [ImageDecodeParams { width: 0, ..params.clone() }, ImageDecodeParams { height: 0, ..params }] {
+                assert_eq!(Filter::JpxDecode.output_limit(&no_size, true, limits), MAX_DECODED_STREAM);
+            }
+        }
+    }
+
+    /// With 32-bit pointers a JPEG 2000 image has the limit of any other filter.
+    #[cfg(not(target_pointer_width = "64"))]
+    #[test]
+    fn narrow_pointers_keep_the_ordinary_limits() {
+        let limits = DecodeLimits::default();
+        for params in [params(None, None), params(Some(1), Some(1))] {
+            assert_eq!(Filter::JpxDecode.output_limit(&params, true, limits), super::decode_limit(&params, true, limits));
+        }
+    }
+
+    /// The decoder writes 8-bit samples first, so a `/BitsPerComponent` of 1 leaves room for them.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn a_small_depth_does_not_lower_the_limit_of_a_jpeg_2000_image() {
+        let limits = DecodeLimits::default();
+        let at = |filter: Filter, bpc| filter.output_limit(&params(Some(bpc), Some(1)), true, limits);
+        assert_eq!(at(Filter::JpxDecode, 1), at(Filter::JpxDecode, 8));
+        assert!(at(Filter::JpxDecode, 1) >= 10_000 * 10_000);
+        assert!(at(Filter::JpxDecode, 16) > at(Filter::JpxDecode, 8));
+        assert!(at(Filter::FlateDecode, 1) < at(Filter::FlateDecode, 8), "other filters produce the declared depth");
+    }
 }
 
 #[cfg(all(test, feature = "images"))]

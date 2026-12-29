@@ -16,9 +16,16 @@ pub(crate) struct Script {
     pub(crate) is_letter: fn(char) -> bool,
     /// Is `c` one of the script's digits? (ASCII digits always are digits.)
     pub(crate) is_digit: fn(char) -> bool,
-    /// Another spelling of a word the dictionary may list instead (Devanagari's nukta letters,
-    /// [`crate::devanagari::nukta_variant`]).
-    pub(crate) variant: Option<fn(&str) -> Option<String>>,
+    /// Other spellings of a word the dictionary may list instead (Devanagari's nukta letters,
+    /// [`crate::devanagari::nukta_spellings`]), none when it has no other.
+    pub(crate) variants: fn(&str) -> Vec<String>,
+    /// The same spelling of a word in other characters (Devanagari's precomposed nukta letters,
+    /// [`crate::devanagari::nukta_forms`]): a dictionary that forbids one forbids the word.
+    pub(crate) same_spelling: fn(&str) -> Vec<String>,
+    /// Is a word, as the dictionary reads it, a slip that must not be matched through the variants
+    /// of the word as typed (a Devanagari loan letter with two nuktas,
+    /// [`crate::devanagari::doubled_loan_nukta`])?
+    pub(crate) is_slip: fn(&str) -> bool,
 }
 
 /// Is `word` spelled correctly against `d`, the dictionary of a language written in `script`?
@@ -40,7 +47,7 @@ pub(crate) fn is_correct(script: &Script, d: &AffixDict, word: &str, opts: &crat
     if w.contains('-') {
         // The whole word first, as Hunspell does: a hyphenated entry or user word. Its parts may
         // be spelled as the script's variant only when the dictionary does not forbid the whole.
-        let variants = !forbidden(d, w);
+        let variants = !forbids_spelling(script, d, w);
         return known(script, d, w, true)
             || w.split('-').all(|p| p.chars().count() <= 1 || !p.chars().any(script.in_words) || known(script, d, p, variants));
     }
@@ -68,7 +75,7 @@ pub(crate) fn is_correct_in_parts(
         return true;
     }
     let w = trimmed(script, word);
-    let whole_forbidden = forbidden(d, w) || fixed.as_deref().is_some_and(|f| forbidden(d, trimmed(script, f)));
+    let whole_forbidden = forbids_spelling(script, d, w) || fixed.as_deref().is_some_and(|f| forbids_spelling(script, d, trimmed(script, f)));
     // The rule [`is_correct`] has for a part of a hyphenated word.
     let part_correct = |p: &str| p.chars().count() <= 1 || !p.chars().any(script.in_words) || known(script, d, p, true);
     fixed.is_some()
@@ -89,15 +96,43 @@ pub(crate) fn forbidden(d: &AffixDict, w: &str) -> bool {
     d.forbids(w) || (w.contains(crate::indic::is_joiner) && d.forbids(&w.replace(crate::indic::is_joiner, "")))
 }
 
-/// Is one word (no hyphens) in the dictionary or the user dictionary, spelled as it is or, when
-/// `variants` allows and the dictionary forbids neither spelling of the word ([`forbidden`]), as
-/// the script's [`Script::variant`]? A word with a zero-width joiner or non-joiner (`પુસ્` U+200D
-/// `તક`) is tried as typed, then without its joiners, as a dictionary that ignores them
-/// (Hunspell's `IGNORE`) would: they choose how a conjunct is drawn, not how the word is spelled.
+/// Does the dictionary forbid the spelling of `w` in other characters ([`Script::same_spelling`])?
+/// Then `w` is wrong too, even listed. The other characters are those of the word as the dictionary
+/// reads it, after its `ICONV` and `IGNORE`, and those of the word as typed, which the dictionary
+/// converts itself.
+pub(crate) fn forbids_other_form(script: &Script, d: &AffixDict, w: &str) -> bool {
+    (script.same_spelling)(&d.normalize(w)).iter().any(|s| d.is_forbidden(s)) || (script.same_spelling)(w).iter().any(|s| d.forbids(s))
+}
+
+/// Does the dictionary forbid `w` ([`forbidden`]) or the same spelling in other characters
+/// ([`forbids_other_form`]), as typed or without its joiners?
+fn forbids_spelling(script: &Script, d: &AffixDict, w: &str) -> bool {
+    let same = |x: &str| forbids_other_form(script, d, x);
+    forbidden(d, w) || same(w) || (w.contains(crate::indic::is_joiner) && same(&w.replace(crate::indic::is_joiner, "")))
+}
+
+/// Is one word (no hyphens) in the dictionary or the user dictionary, spelled as it is (and, in the
+/// dictionary, not forbidden in other characters, [`forbids_other_form`]) or, when
+/// `variants` allows and the dictionary forbids the word in none of its characters
+/// ([`forbids_spelling`]), as one of the script's [`Script::variants`]? A word with a zero-width
+/// joiner or non-joiner (`પુસ્` U+200D `તક`) is tried as typed, then without its joiners, as a
+/// dictionary that ignores them (Hunspell's `IGNORE`) would: they choose how a conjunct is drawn,
+/// not how the word is spelled. The dictionary is asked for the variants of the word as it reads
+/// it, after its `ICONV` and `IGNORE`, and for those of the word as typed, which it converts
+/// itself, unless what it reads is a slip ([`Script::is_slip`]); the user dictionary, which has
+/// neither, for those of the word as typed.
 fn known(script: &Script, d: &AffixDict, w: &str, variants: bool) -> bool {
-    let listed = |w: &str| d.check(w) || crate::in_user_dictionary(&w.to_lowercase());
-    let variants = variants && !forbidden(d, w);
-    let spelled = |x: &str| listed(x) || (variants && script.variant.and_then(|v| v(x)).is_some_and(|v| listed(&v)));
+    let in_user = |w: &str| crate::in_user_dictionary(&w.to_lowercase());
+    let variants = variants && !forbids_spelling(script, d, w);
+    let by_variant = |x: &str| {
+        let read = d.normalize(x);
+        let slip = (script.is_slip)(&read);
+        // A listed variant whose same spelling in other characters is forbidden is no word.
+        let listed_read = |v: &str| d.check_read(v) && !(script.same_spelling)(v).iter().any(|s| d.is_forbidden(s));
+        let listed = |v: &str| d.check(v) && !forbids_spelling(script, d, v);
+        (script.variants)(&read).iter().any(|v| listed_read(v)) || (script.variants)(x).iter().any(|v| in_user(v) || (!slip && listed(v)))
+    };
+    let spelled = |x: &str| (d.check(x) && !forbids_other_form(script, d, x)) || in_user(x) || (variants && by_variant(x));
     spelled(w) || (w.contains(crate::indic::is_joiner) && spelled(&w.replace(crate::indic::is_joiner, "")))
 }
 

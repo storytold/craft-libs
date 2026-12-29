@@ -13,7 +13,7 @@ workspace = true
 [features]
 default = []
 # One-at-a-time (or N-at-a-time) gate runs per machine, through file locks in a caller-chosen folder.
-lock = ["dep:libc"]
+lock = ["dep:craft-atomic", "dep:libc"]
 # The per-step JSON report, replaced atomically.
 report = ["dep:serde_json", "dep:craft-atomic"]
 # Pinned dependencies and forbidden packages, checked in `cargo metadata` (`cargo xtask pdf-deps`).

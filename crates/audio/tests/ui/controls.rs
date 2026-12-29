@@ -55,7 +55,11 @@ fn a_fader_unit_caption_keeps_the_scale_whole() {
 
 /// The painted glyphs of the scale labels of a fader `height` tall: where their ink stands, not their lines.
 fn label_glyphs(height: f32) -> Vec<Rect> {
-    let mut fixture = Fixture::story(&Story::new("fader", fader));
+    glyphs_of(Story::new("fader", fader), height)
+}
+
+fn glyphs_of(story: Story, height: f32) -> Vec<Rect> {
+    let mut fixture = Fixture::story(&story);
     fixture.room(Vec2::new(300.0, height)).settle();
     fixture
         .frame_shapes()
@@ -96,6 +100,23 @@ fn a_fader_scale_keeps_its_labels_clear_at_every_height() {
             for other in &labels[index + 1..] {
                 assert!(!rect.intersects(*other), "at {height} two scale labels touch: {rect:?} and {other:?}");
             }
+        }
+    }
+}
+
+/// A fader given no thin list still drops the labels that would overlap one kept before it, as production's scale
+/// did (K04: the master strip's -12 to -36 stood over each other).
+#[trial]
+fn a_short_fader_without_a_thin_list_drops_the_labels_that_would_overlap() {
+    fn plain(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+        Fader::new("Volume", data.bind("volume", 0.0), -96.0..=15.0).marks(MARKS.to_vec()).show(ui).into()
+    }
+    let tall = glyphs_of(Story::new("plain fader", plain), 900.0);
+    let short = glyphs_of(Story::new("plain fader", plain), 180.0);
+    assert!(short.len() < tall.len() && !short.is_empty(), "the shorter track keeps fewer labels: {} of {}", short.len(), tall.len());
+    for (index, rect) in short.iter().enumerate() {
+        for other in &short[index + 1..] {
+            assert!(!rect.intersects(*other), "scale labels overlap: {rect:?} and {other:?}");
         }
     }
 }
@@ -168,6 +189,76 @@ fn surround_fields_write_their_bindings_and_report_commits() {
     let target = fixture.by_label("Center").expect("the field");
     fixture.click(&target).settle().key(Key::A, Modifiers::COMMAND).type_text("99").key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!(*center.borrow(), before, "the binding's check still refuses the edit");
+}
+
+/// A keyed parameter cell names its control with the key: a script finds the dial of a dial cell and the button of a
+/// choice cell by key, each once, named by the cell's caption and hinted by its tooltip, and a click at the keyed
+/// button steps the choice.
+#[trial]
+fn a_keyed_param_cell_is_found_and_driven_by_its_key() {
+    use craft_audio::ui::controls::{ParamCell, ParamControl};
+    use craft_ui::contract::Bind;
+    use craft_ui::runtime::env::Label;
+    use std::{cell::Cell, rc::Rc};
+    let shape = Rc::new(Cell::new(0_usize));
+    let bound = shape.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let shapes: [Label; 3] = ["Sine".into(), "Square".into(), "Saw".into()];
+        let mut drive = 0.3_f64;
+        ParamCell::new("Drive", ParamControl::Dial(Bind::bound(&mut drive), 0.0..=1.0))
+            .automation_key("plugin.drive")
+            .tooltip("Drag to set the drive")
+            .show(ui);
+        let mut at = bound.get();
+        ParamCell::new("Shape", ParamControl::Steps(Bind::bound(&mut at), &shapes))
+            .automation_key("plugin.shape")
+            .tooltip("Click for the next shape")
+            .show(ui);
+        bound.set(at);
+    });
+    fixture.settle();
+    let tree = fixture.tree();
+    for (key, label) in [("plugin.drive", "Drive"), ("plugin.shape", "Shape")] {
+        let found = tree.find_key(key);
+        assert_eq!(found.len(), 1, "one node carries {key}");
+        let name = tree.name_of(found[0]).unwrap_or_default();
+        assert!(name.starts_with(label), "{key} names the {label} cell's control: {name:?}");
+        assert!(tree.hinted(found[0]), "the {label} cell's control carries the cell's tooltip");
+    }
+    let button = tree.find_key("plugin.shape").first().and_then(|node| tree.bounds_of(*node)).expect("the keyed button has bounds");
+    fixture.click_at(button.center()).settle();
+    assert_ne!(shape.get(), 0, "a click at the keyed button steps the choice");
+}
+
+/// The bounds of a dial cell's dial (keyed `key`) and of its caption (the other node named `caption`), the cell in
+/// `layout`.
+fn param_cell_parts(layout: craft_audio::ui::controls::ParamLayout, caption: &'static str) -> (egui::Rect, egui::Rect) {
+    use craft_audio::ui::controls::{ParamCell, ParamControl};
+    use craft_ui::contract::Bind;
+    let mut fixture = Fixture::new(move |ui| {
+        let mut attack = 0.3_f64;
+        ParamCell::new(caption, ParamControl::Dial(Bind::bound(&mut attack), 0.0..=1.0))
+            .automation_key("plugin.attack")
+            .value_text("120 ms")
+            .layout(layout)
+            .show(ui);
+    });
+    fixture.settle();
+    let tree = fixture.tree();
+    let dial = tree.find_key("plugin.attack").first().copied().expect("the keyed dial");
+    let label = tree.keys().into_iter().find(|node| *node != dial && tree.name_of(*node) == Some(caption)).expect("the caption's node");
+    (tree.bounds_of(dial).expect("the dial's bounds"), tree.bounds_of(label).expect("the caption's bounds"))
+}
+
+/// An instrument's knob panel names each knob under it, as production's did: under `ParamLayout::CaptionBelow` the
+/// caption stands below the dial, and by default above it.
+#[trial]
+fn a_caption_below_param_cell_names_its_dial_under_it() {
+    use craft_audio::ui::controls::ParamLayout;
+    let (dial, caption) = param_cell_parts(ParamLayout::CaptionAbove, "Attack");
+    assert!(caption.bottom() <= dial.top() + 0.5, "by default the caption stands over the dial: {caption:?} over {dial:?}");
+    let (dial, caption) = param_cell_parts(ParamLayout::CaptionBelow, "Attack");
+    assert!(caption.top() >= dial.bottom() - 0.5, "the caption stands under the dial: {caption:?} under {dial:?}");
 }
 
 /// In a strip's width both fields stand beside the square, each a text line high rather than a control high, so the
@@ -245,8 +336,79 @@ fn surround_speakers_are_dim_dots() {
     assert!(dots >= 5, "the five speakers are dots in the names' dim ink {name_ink:?}: {dots} found");
 }
 
-/// A script drags a fader from the middle of its keyed node, as production keyed the cap: the node is the part a press
-/// grabs, not the slider with its scale labels beside the track.
+/// A console can protect its levels from stray clicks while letting a drag begin anywhere on the rail.
+#[trial]
+fn drag_only_faders_ignore_single_track_clicks_and_still_follow_drags() {
+    use craft_ui::contract::Bind;
+    use craft_ui::value_drag::TrackPress;
+    use std::{cell::RefCell, rc::Rc};
+
+    for drag_only in [false, true] {
+        let volume = Rc::new(RefCell::new(0.0));
+        let bound = Rc::clone(&volume);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut value = bound.borrow_mut();
+            let fader = Fader::new("Volume", Bind::bound(&mut *value), -96.0..=15.0).automation_key("volume");
+            let fader = if drag_only { fader.track_press(TrackPress::DragOnly) } else { fader };
+            fader.show(ui);
+        });
+        fixture.room(Vec2::new(300.0, 400.0)).settle();
+        let node = *fixture.tree().find_key("volume.track").first().expect("the keyed track");
+        let middle = fixture.target(node).expect("the track's bounds").center();
+        let before = *volume.borrow();
+        fixture.click_at(middle).settle();
+        let clicked = *volume.borrow();
+        if drag_only {
+            assert_eq!(clicked, before, "a bare click must leave the level alone");
+        } else {
+            assert!(clicked < before, "the default fader still jumps to a track click");
+        }
+        fixture.drag_at(middle + Vec2::new(0.0, 42.0), Vec2::new(0.0, 24.0)).settle();
+        assert!(*volume.borrow() < clicked, "a drag can start below the cap");
+    }
+}
+
+/// A light click can drift on the rail or on the cap. Waiting before a fine drag still moves the cap.
+#[trial]
+fn desktop_fader_clicks_tolerate_drift_and_held_drags_keep_their_travel() {
+    use craft_ui::contract::Bind;
+    use craft_ui::testing::pointer;
+    use craft_ui::value_drag::TrackPress;
+    use std::{cell::RefCell, rc::Rc};
+
+    let pull = |policy, key: &str, distance, held| {
+        let value = Rc::new(RefCell::new(0.0));
+        let bound = Rc::clone(&value);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut level = bound.borrow_mut();
+            Fader::new("Volume", Bind::bound(&mut *level), -96.0..=15.0).track_press(policy).automation_key("volume").show(ui);
+        });
+        fixture.room(Vec2::new(300.0, 400.0)).settle();
+        let node = *fixture.tree().find_key(key).first().expect("the keyed part");
+        let target = fixture.target(node).expect("the part's bounds");
+        let end = target.center() + Vec2::new(0.0, distance);
+        fixture.press(&target);
+        if held {
+            fixture.advance(1.0).idle(1);
+        }
+        fixture.frame(vec![pointer::moved(end)]).release_at(end).settle();
+        *value.borrow()
+    };
+    for key in ["volume.thumb", "volume.track"] {
+        let desktop = TrackPress::DesktopDragOnly;
+        let ordinary = TrackPress::DragOnly;
+        assert_eq!(pull(desktop, key, 6.0, false), 0.0, "{key}: a brief drift must not set the level");
+        let dragged = pull(ordinary, key, 8.0, false);
+        assert!(dragged < 0.0, "{key}: an intentional drag lowers the level");
+        assert_eq!(pull(desktop, key, 8.0, false), dragged, "{key}: count travel from the press");
+    }
+    let fine = pull(TrackPress::DragOnly, "volume.thumb", 5.0, false);
+    assert!(fine < 0.0);
+    assert_eq!(pull(TrackPress::DesktopDragOnly, "volume.thumb", 5.0, true), fine);
+}
+
+/// A script drags a fader from the middle of its keyed cap (`<key>.thumb`, L-222): the node is the part a press grabs,
+/// not the slider with its scale labels beside the track, and it reads the fader's value.
 #[trial]
 fn a_drag_from_the_keyed_fader_node_moves_the_fader() {
     use craft_ui::contract::Bind;
@@ -263,10 +425,43 @@ fn a_drag_from_the_keyed_fader_node_moves_the_fader() {
             .show(ui);
     });
     fixture.room(Vec2::new(300.0, 400.0)).settle();
-    let node = *fixture.tree().find_key("volume").first().expect("the keyed fader");
-    let target = fixture.target(node).expect("the keyed fader's bounds");
+    let node = *fixture.tree().find_key("volume.thumb").first().expect("the keyed cap");
+    let before = fixture.tree().value_of(node).map(str::to_owned);
+    assert!(before.is_some(), "the keyed node reads the fader's value");
+    let target = fixture.target(node).expect("the keyed cap's bounds");
     fixture.drag(&target, Vec2::new(0.0, 60.0)).settle();
     assert!(*volume.borrow() < 0.0, "a drag down from the keyed node lowers the fader");
+    let node = *fixture.tree().find_key("volume.thumb").first().expect("the keyed cap");
+    assert_ne!(fixture.tree().value_of(node).map(str::to_owned), before, "the keyed node reads the lowered value");
+}
+
+/// A script's double click on the keyed fader's cap (`<key>.thumb`) resets it, also for a host that gives the value and
+/// applies the fader's edits. The injected double click sends the first release and the second press in one frame, as
+/// a host's paced click does (`HostWindow::inject_click` with a count of two).
+#[trial]
+fn a_double_click_on_the_keyed_fader_resets_it_when_the_second_press_shares_a_frame() {
+    use craft_ui::contract::Bind;
+    use craft_ui::testing::pointer;
+    use std::{cell::RefCell, rc::Rc};
+    let volume = Rc::new(RefCell::new(-12.0));
+    let bound = Rc::clone(&volume);
+    let mut fixture = Fixture::new(move |ui| {
+        let given = *bound.borrow();
+        let out = Fader::new("Volume", Bind::given(given), -96.0..=15.0).reset(0.0).automation_key("volume").show(ui);
+        if let Some(value) = out.events.iter().find_map(|event| match event {
+            craft_behavior::EditEvent::Set { after, .. } | craft_behavior::EditEvent::Commit { after, .. } => Some(*after),
+            _ => None,
+        }) {
+            *bound.borrow_mut() = value;
+        }
+    });
+    fixture.room(Vec2::new(300.0, 400.0)).settle();
+    let node = *fixture.tree().find_key("volume.thumb").first().expect("the keyed fader's cap");
+    let at = fixture.target(node).expect("the cap's bounds").center();
+    // A paced client's steps, a quarter second apart, the presses within the double-click time.
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::press(at)]).advance(0.25);
+    fixture.frame(vec![pointer::release(at), pointer::press(at)]).advance(0.25).frame(vec![pointer::release(at)]).settle();
+    assert_eq!(*volume.borrow(), 0.0, "the double click sets the fader's reset value");
 }
 
 /// The pan readout opens for typing with its value selected, by a click or a script's activation, so what is typed
@@ -301,6 +496,82 @@ fn enter_applies_a_typed_pan_that_replaced_the_selected_value() {
     }
 }
 
+/// A choice cell's button steps forward on a click and back on a secondary click, wrapping at both ends: every choice
+/// comes round once before the start does, a secondary click on the first choice reaches the last, and a keyboard
+/// activation steps forward as a click does. Each frame runs a second pass, which steps nothing of its own.
+#[trial]
+fn a_steps_cell_cycles_both_ways_and_wraps() {
+    use craft_audio::ui::controls::{ParamCell, ParamControl};
+    use craft_ui::contract::Bind;
+    use craft_ui::runtime::env::Label;
+    use craft_ui::testing::pointer;
+    use egui::{Key, Modifiers};
+    use std::{cell::RefCell, rc::Rc};
+    // Four choices, so a pass that stepped again (two steps a click) would come back to the start after two clicks.
+    let choices: [Label; 4] = ["Sine".into(), "Square".into(), "Saw".into(), "Noise".into()];
+    let count = choices.len();
+    let start = 0usize;
+    let index = Rc::new(RefCell::new(start));
+    let bound = Rc::clone(&index);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut index = bound.borrow_mut();
+        ParamCell::new("Shape", ParamControl::Steps(Bind::bound(&mut *index), &choices)).show(ui);
+        drop(index);
+        if ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("the trial runs every frame's pass again");
+        }
+    });
+    fixture.idle(2);
+    let button = fixture.by_label("Shape").expect("the cell's button");
+    // Clicks stand apart by more than the double-click time, so each is a click of its own.
+    let click = |fixture: &mut Fixture| {
+        fixture.click(&button).idle(30);
+        *index.borrow()
+    };
+
+    let at = button.center();
+    let secondary_click = |fixture: &mut Fixture| {
+        fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::secondary(at, true)]).frame(vec![pointer::secondary(at, false)]).idle(30);
+        *index.borrow()
+    };
+
+    // The keyboard goes first, while no click has moved focus: Tab reaches the cell's one stop.
+    fixture.key(Key::Tab, Modifiers::NONE).key(Key::Space, Modifiers::NONE).idle(2);
+    let by_key = *index.borrow();
+    assert_ne!(by_key, start, "a keyboard activation steps off the start");
+    assert_eq!(secondary_click(&mut fixture), start, "a secondary click steps back to where the activation left");
+
+    let last = secondary_click(&mut fixture);
+    assert_ne!(last, start, "a secondary click on the first choice moves off it");
+    assert_eq!(click(&mut fixture), start, "a click from the choice a secondary click reached comes back to the start");
+
+    let mut seen = vec![start];
+    for _ in 1..count {
+        let next = click(&mut fixture);
+        assert!(!seen.contains(&next), "each click reaches a choice not yet seen: {next} after {seen:?}");
+        seen.push(next);
+    }
+    assert_eq!(seen[1], by_key, "a keyboard activation steps forward as a click does");
+    assert_eq!(seen.last(), Some(&last), "the secondary click from the first choice reached the last one clicks come to");
+    assert_eq!(click(&mut fixture), start, "the click after the last choice wraps to the start");
+}
+
+/// Tab onto a keyed fader focuses the node its key names, so a script that reads the focused node's key finds the
+/// fader. Guards against a key that named only the cap, which never takes focus, so the focused node read unkeyed
+/// (L-222).
+#[trial]
+fn tab_onto_a_keyed_fader_focuses_the_node_its_key_names() {
+    use craft_ui::contract::Bind;
+    use egui::{Key, Modifiers};
+    let mut fixture = Fixture::new(|ui| {
+        Fader::new("Volume", Bind::given(0.0), -96.0..=15.0).automation_key("volume").show(ui);
+    });
+    fixture.room(Vec2::new(300.0, 400.0)).settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    let tree = fixture.tree();
+    assert_eq!(tree.key_of(tree.focused_key()), Some("volume"), "the focused node is the one the fader's key names");
+}
+
 #[trial]
 fn audio_controls_expose_their_own_automation_nodes() {
     use craft_audio::ui::{controls::PanKnob, panner::SurroundPanner};
@@ -316,7 +587,26 @@ fn audio_controls_expose_their_own_automation_nodes() {
             .show(ui);
     });
     fixture.settle();
-    for key in ["volume", "pan", "surround", "surround.center", "surround.lfe"] {
+    for key in ["volume", "volume.thumb", "pan", "surround", "surround.center", "surround.lfe"] {
         assert_eq!(fixture.tree().find_key(key).len(), 1, "{key}");
     }
+}
+
+/// A stepped choice must resolve its requested face. An unregistered variant
+/// silently falls back to an outlined secondary button.
+#[trial]
+fn filled_parameter_choices_show_a_readout_without_a_resting_outline() {
+    use craft_audio::ui::controls::{ParamCell, ParamControl};
+    use craft_ui::buttons::{Button, PushButtonLook};
+    use craft_ui::contract::Bind;
+
+    let mut fixture = Fixture::new(|ui| {
+        let choices = ["Sine".into(), "Square".into()];
+        ParamCell::new("Shape", ParamControl::Steps(Bind::given(0), &choices)).show(ui);
+    });
+    fixture.root_value(PushButtonLook::Filled).settle();
+    let style = fixture.styles_of(std::any::type_name::<Button<'static>>()).into_iter().next().expect("a choice button");
+    let face = style.looks.surface.as_ref().expect("a button face");
+    assert!(face.fill.off.rest.egui().a() > 0, "retain a well behind the value");
+    assert!(face.border.as_ref().is_none_or(|edge| edge.off.rest.egui().a() == 0), "no edge until hover or focus");
 }
