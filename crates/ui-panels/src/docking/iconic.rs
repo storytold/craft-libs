@@ -162,6 +162,13 @@ pub fn forget_column_flyouts(ctx: &egui::Context, column: Id) {
     FlyoutRecords::with(ctx, |records| records.0.remove(&column));
 }
 
+/// The panel whose icon has its menu open in the [`IconicColumn`] with the id `column`. The menu's rows read that panel,
+/// so a memoized view over the column keys on its version too. `None` where no such menu is open.
+#[doc(hidden)]
+pub fn icon_menu_panel(ctx: &egui::Context, column: Id) -> Option<PanelKey> {
+    crate::runtime::memory::with_shown(ctx, column, sub(column, ICON_MENU_AT), |at: &mut IconMenuAt| at.0.map(|(panel, _)| panel))
+}
+
 /// Moves flyout records in `docks` to the dock and column returned by `place`, or drops them if it returns `None`.
 /// The closed panel takes precedence over the open panel. `bound` is the panel the columns' one value names: no other
 /// panel counts as closed. Call before the columns show to capture closes at their former ids.
