@@ -4,6 +4,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-dialogs, craft-host: a file that appears after a Save panel closes is asked about
+
+- `FilePanels` looks whether a file is at the answered name as the Save panel closes. When none was there and another
+  program creates one before the answer is settled, the Replace question asks about that file. Before, it counted as one
+  the panel had asked about, and a save replaced it. `ReplaceGuard::Never` still never asks. There, when
+  `Files::save` finds no file as it settles the answer and another program creates one before the write, the save fails
+  instead of replacing it.
+- The Replace question also asks about a symbolic link that leads to no file, whether the link was there as the panel
+  closed or appeared after that. `Files::save` followed such a link without a question.
+- `Files::take_answer_unasked` takes an answer and tells whether nobody was asked about the path of a `Picked::Saved`
+  one. An app that writes the file itself creates it without replacing one, and asks when that fails with
+  `AlreadyExists`. The default answers `false`, so other implementations of `Files` compile unchanged.
+- `SaveFlow::write_unasked` tells the same about the write that a `SaveFlow` asked for.
+- `ScriptedFiles::saving_unasked` makes the scripted Save answers count as such.
+
 ### craft-ui-widgets: a text that wraps takes more lines before the button beside it is cut
 
 - In a row too short for its children that does not wrap, a text that wraps narrows to its widest word before a button
