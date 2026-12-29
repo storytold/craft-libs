@@ -14,6 +14,11 @@ match craft_affinity::read(bytes, craft_affinity::Limits::default()) {
 }
 ```
 
+`read_from`, `preview_from` and `container::Archive::open_from` take a `craft_media::ByteSource`
+(exported as `craft_affinity::ByteSource`), such as a file on disk, in place of the bytes of the whole
+file. The source must be `Sync`. They read the header, the tables and the entries the document uses, or only the preview. A
+source that can't be read gives `Error::Io`.
+
 `is_affinity` recognises the container by its signature. `Document::warnings` lists what was
 left out or approximated, one line per kind with a count.
 
@@ -157,22 +162,42 @@ Affinity has never opened their output, so they are test fixtures, not an export
 
 ## Safety limits
 
-Every size is checked before it is allocated: 256 MiB per archive entry and 1 GiB per import by
-default (`Limits`), a 64 MiB zstd window, 4096 saved revisions, array lengths no longer than the
-bytes left, 16 777 216 decoded values per document stream (fields and array elements together, counted before
-anything is allocated: a value takes about 40 bytes in memory however few it took in the file; the largest of
-those 189 public documents uses 3.3 million), 384 levels of object nesting, 128 levels of layers, 500 000 layers, four million curve
-nodes per curve; compound outlines also cap recursion at 128 levels, operand visits at 100 000
-and cumulative geometry work at four million, rejecting cycles and partial results on limits.
+A caller passes `Limits` to `read`, `read_from`, `Archive::open` and `stream::parse_within`, and raises
+its fields for a large file. These are the defaults:
+
+| Field | Default | Holds for |
+|---|---|---|
+| `max_entry` | 256 MiB | one archive entry |
+| `max_total` | 1 GiB | all bytes extracted in one import |
+| `max_pixel_bytes` | 2 GiB (512 megapixels as RGBA) | all pixel layers |
+| `max_records` | 4 194 304 | the allocation records of one archive |
+| `max_record_name_bytes` | 16 MiB | the entry names of one archive |
+| `max_objects` | 8 000 000 | the objects of one stream |
+| `max_values` | 16 777 216 | the fields and array elements of one stream |
+| `max_layers` | 500 000 | layer visits, counting a shared layer once per link and excluding pixel mask layers |
+| `max_outline_nodes` | 4 000 000 | the nodes of one curve, and the geometry work of one outline |
+| `max_chars` | 16 777 216 | the characters of all stories |
+| `max_cells` | 262 144 | the cells of all tables |
+| `max_pressure_points` | 1 048 576 | the points of all pressure curves |
+| `max_work` | 16 777 216 | slots of object lists, page rectangles, and outline segments of shapes, plus one unit per spread (including master spreads). Excludes the document's own lists of spreads and master spreads and the rectangles of fill layers. |
+| `max_layer_name_chars` | 16 777 216 | the characters of all layer names |
+
+Declared entry sizes, array lengths and value counts are checked before memory for them is
+allocated. A parametric outline is made first and then counted. A value takes about 40 bytes in
+memory however few it took in the file. The largest of those 189 public documents uses 3.3 million.
+These limits are fixed: a 64 MiB zstd window, 4096 saved revisions,
+array lengths no longer than the bytes left, 384 levels of object nesting and 128 levels of layers;
+compound outlines also cap recursion at 128 levels and operand visits at 100 000,
+rejecting cycles and partial results on limits.
 Pie sweeps normalize finite angles in constant time. Pixel layers are decoded at no more than 64
 megapixels each (cropped to their content first; larger ones are read at a half, a quarter… of
-their resolution) and `Limits::max_pixel_bytes` for the whole document (2 GiB as RGBA, 512
-megapixels, by default); pixel masks are read only over what
-they mask (all of it under artistic text, whose glyphs only the layout places). One budget covers
-the whole read: layers, pixels, 16 million characters of stories and 262 144 table cells, so
-content that many layers link, or a document embedded many times, can't multiply them. Embedded
-documents nest four deep at most; both of their readings are charged to that budget and to the
-importing document's archive limits, also when they fail part of the way. Tables have at most
+their resolution); pixel masks are read only over what
+they mask (all of it under artistic text, whose glyphs only the layout places). Only `max_total`
+and the document-wide limits for layers, pixel bytes, characters, table cells, pressure points,
+work and layer names add up across embedded documents. The other limits start afresh for each
+entry (`max_entry`), archive (`max_records` and `max_record_name_bytes`), stream (`max_objects`
+and `max_values`) or outline (`max_outline_nodes`). Embedded documents nest four deep at most.
+Both readings count against the shared limits, even when they fail part of the way. Tables have at most
 4096 rows and columns and 65 536 cells, and 64 layer effects per node are read. Gradients are
 limited to 1024 stops. Text collection is bounded to a million characters per node before
 allocation, with a cumulative 16 MiB budget for owned font names (256 bytes at most each),

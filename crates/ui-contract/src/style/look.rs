@@ -164,7 +164,7 @@ pub enum DisabledSolidLook {
 }
 
 /// The surface a container or part sits on, which picks fill, edge, shadow and ink.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub enum SurfaceKind {
     /// The window behind everything.
@@ -440,6 +440,26 @@ impl SurfaceLook {
             _ => self.border_width,
         };
         (style, ring, border_width)
+    }
+
+    /// Whether this look shows an edge in the disabled `state`: the kind's line or bevel, the border, the ring, or the
+    /// inner line, which a disabled look draws a hairline wide at high contrast whatever its border's width is.
+    pub(crate) fn shows_edge(&self, tokens: &super::UiTokens, state: &super::StateSet, pixels_per_point: f32) -> bool {
+        let (style, ring, border_width) = self.edges(tokens, state, pixels_per_point);
+        let kind = match style.map(|style| style.edge) {
+            Some(super::surface::SurfaceEdge::Border(line)) => !line.is_empty(),
+            Some(super::surface::SurfaceEdge::Bevel { .. }) => true,
+            _ => false,
+        };
+        let line = |line: &Option<Stateful<StyleColor>>| line.as_ref().is_some_and(|line| state.resolve(line).egui().a() > 0);
+        kind || ring.is_some() || self.disabled_inner(state).is_some() || (border_width > 0.0 && line(&self.border))
+    }
+
+    /// The inner line a disabled look shows in `state`, its own line for a control that is on. A mixed value is not on,
+    /// and the disabled value of a `Stateful` does not read the flags.
+    pub(crate) fn disabled_inner(&self, state: &super::StateSet) -> Option<StyleColor> {
+        let inner = self.inner.as_ref().filter(|_| !state.flags.contains(craft_theme::Flags::MIXED))?;
+        Some(state.resolve(inner)).filter(|inner| inner.egui().a() > 0)
     }
 
     /// What the surface kind `kind` draws under this look in `tokens`: the kind's surface with this look's radius when

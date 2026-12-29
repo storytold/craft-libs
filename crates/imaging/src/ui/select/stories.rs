@@ -2,7 +2,8 @@
 //! as an app runs them. The events each tool reports are applied to the story selection: the shapes the tools
 //! committed, combined in order by their operations (so Shift adds and Alt subtracts) and moved by the selection
 //! drags, which the selection overlay shows. It starts as a rectangle round the picture's house, so the first press
-//! inside it drags it. The Magnetic Lasso's tracer follows the house's outline where its contrast is strong enough.
+//! inside it drags it; the Magnetic Lasso's starts with no selection, so its Play traces and closes an outline (the
+//! selection that makes can then be dragged or clicked). The Magnetic Lasso's tracer follows the house's outline where its contrast is strong enough.
 //! Each story's Play sends the gesture of the old gallery's story: a marquee drawn, dragged or clicked, and outlines
 //! round the house.
 
@@ -118,6 +119,11 @@ impl Selection {
         }
     }
 
+    /// No selection on the picture.
+    fn none(image: &MockImage) -> Self {
+        Selection { parts: Vec::new(), ..Selection::house(image) }
+    }
+
     /// Applies what a tool reported, as an app does; returns the kind of the last event.
     fn apply(&mut self, events: Vec<SelectEvent>) -> Option<Last> {
         let mut last = None;
@@ -132,6 +138,12 @@ impl Selection {
                     last = Some(Last::Selected);
                 }
                 SelectEvent::Deselect => {
+                    self.parts.clear();
+                    self.offset = Vec2::ZERO;
+                    last = Some(Last::Deselected);
+                }
+                // A click inside the selection is the zero move: the app deselects.
+                SelectEvent::DragSelection(EditEvent::Commit { after, .. }) if after.delta == [0, 0] => {
                     self.parts.clear();
                     self.offset = Vec2::ZERO;
                     last = Some(Last::Deselected);
@@ -359,10 +371,12 @@ fn seconds(data: &mut StoryData) -> f64 {
 }
 
 /// Runs the tool `init` makes, set up each pass by `options`, live over the mock picture, with the story selection
-/// drawn by the overlay under it; Play sends the gesture `play` makes from the picture.
+/// (which begins as `start` makes it) drawn by the overlay under it; Play sends the gesture `play` makes from the
+/// picture.
 fn on_canvas<T: Shown>(
     ui: &mut Ui,
     data: &mut StoryData,
+    start: impl FnOnce(&MockImage) -> Selection,
     init: impl FnOnce() -> T,
     options: impl Fn(&mut T),
     play: impl FnOnce(&MockImage) -> ToolScript,
@@ -381,7 +395,7 @@ fn on_canvas<T: Shown>(
         data,
         story,
         || Kept { tool: init(), last: None },
-        Selection::house(&image),
+        start(&image),
         body,
         |run| {
             if let Some(last) = run.document.apply(run.tool.tool.take()) {
@@ -411,6 +425,7 @@ fn marquee(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     on_canvas(
         ui,
         data,
+        Selection::house,
         || MarqueeTool::new(kind),
         |tool| {
             tool.kind(kind).constraint(style);
@@ -443,6 +458,7 @@ fn lasso(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     on_canvas(
         ui,
         data,
+        Selection::house,
         LassoTool::new,
         |_| {},
         |image| {
@@ -472,6 +488,7 @@ fn polygonal_lasso(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     on_canvas(
         ui,
         data,
+        Selection::house,
         PolygonLassoTool::new,
         |_| {},
         |image| {
@@ -491,6 +508,9 @@ fn magnetic_lasso(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     on_canvas(
         ui,
         data,
+        // No selection to start with: the scripted press beside the edge may fall inside a house-sized one at a small
+        // Width, and would drag it instead of starting the outline Play traces.
+        Selection::none,
         || MagneticLassoTool::new(PictureEdges { image: MockImage::default() }),
         |tool| {
             let settings = tool.settings_mut();
