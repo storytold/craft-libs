@@ -224,6 +224,69 @@ fn the_wheel_over_a_focused_list_wins_over_a_resize_of_the_body_around() {
     }
 }
 
+/// The view around a capped list keeps the offset the wheel gives it when a scrolling body in a row, which holds the
+/// focus, gets shorter in the same pass, as when that body keeps its height.
+#[trial]
+fn the_wheel_around_a_capped_list_wins_over_a_resize_of_a_body_in_its_row() {
+    use craft_behavior::{ColumnKey, ColumnWidth};
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::{ColumnSpec, Scroll, Show as _, ShowContainer as _, scroll_position};
+    use craft_ui::layout_components::Stack;
+    use craft_ui::runtime::focus::{FocusTarget, request};
+    use craft_ui::testing::layout::Block;
+    use craft_ui::testing::pointer;
+    use egui::Rect;
+    use std::cell::Cell;
+    const CONTROLS: ColumnKey = ColumnKey::new("controls");
+
+    let offset_with = |body_height: f32| {
+        let (owner, list) = (Id::unique("scrolling body"), Id::unique("capped list"));
+        let (body, control) = (Id::unique("body in a row"), Id::unique("control in the body"));
+        let height = Rc::new(Cell::new(180.0));
+        let shown = height.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            Stack::new().id(owner).fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
+                Block::new(Vec2::new(100.0, 60.0)).show(ui);
+                let source = keyed(&[0_usize], |key| *key);
+                let columns = vec![ColumnSpec::new(CONTROLS, "Controls", ColumnWidth::fill(1.0))];
+                List::new("Layers").id(list).columns(columns).max_rows(1).show_items(ui, &source, &mut |_, icx| {
+                    let height = shown.clone();
+                    ListRow::new("Layer").cells(icx.cells()).cell_body(
+                        CONTROLS,
+                        Stack::new(),
+                        move |ui, _| {
+                            let view = Rect::from_min_size(ui.available_rect_before_wrap().min, Vec2::new(200.0, height.get()));
+                            Stack::new().id(body).fill().scroll(Scroll::vertical()).show_at_taking_room(ui, view, |ui, _| {
+                                Block::new(Vec2::new(100.0, 120.0)).show(ui);
+                                Button::new("Bake").id(control).show(ui);
+                                Block::new(Vec2::new(100.0, 800.0)).show(ui);
+                            });
+                        },
+                        |_| {},
+                    )
+                });
+                Block::new(Vec2::new(100.0, 1200.0)).show(ui);
+            });
+        });
+        fixture.room(Vec2::new(400.0, 400.0)).settle();
+        request(fixture.ctx(), FocusTarget::Id(control));
+        fixture.settle();
+        assert!(craft_ui::testing::focus::is_focused(fixture.ctx(), control), "the control in the row takes the focus");
+        assert_eq!(scroll_position(fixture.ctx(), owner).y, 0.0);
+        assert_eq!(scroll_position(fixture.ctx(), body).y, 0.0);
+        // Above the list, so the view around it takes the wheel.
+        let around = fixture.node_of(list).expect("the list").rect;
+        fixture.frame(vec![pointer::moved(around.center_top() - Vec2::new(0.0, 30.0))]).settle();
+        height.set(body_height);
+        fixture.frame(vec![pointer::wheel(-300.0)]).settle();
+        scroll_position(fixture.ctx(), owner).y
+    };
+    let kept = offset_with(180.0);
+    assert!(kept > 240.0, "the wheel scrolls the body in the row out of view: {kept}");
+    let resized = offset_with(100.0);
+    assert!((resized - kept).abs() <= 0.5, "the view around the list keeps its offset: {resized} against {kept}");
+}
+
 /// The leading icon adds no node of its own: the row's name says what it shows, and a screen reader meets that name
 /// once, on the row. The icon stays a pointer part of the row, at the icon's place.
 #[trial]

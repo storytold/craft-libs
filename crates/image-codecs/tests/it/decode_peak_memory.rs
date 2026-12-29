@@ -1,6 +1,6 @@
 //! `Limits::max_alloc` counts the decoded pixels once, so a decoder must not hold the finished
-//! picture a second time in a buffer that the image copies. OpenEXR channels and the 16-bit picture
-//! that an 8-bit HEIF image is made from are allowed for in the bounds of their tests.
+//! picture a second time in a buffer that the image copies. The 16-bit picture that an 8-bit HEIF
+//! image is made from is allowed for in the bound of its test.
 
 use craft_image_codecs::*;
 use craft_testkit::peak_memory;
@@ -61,15 +61,21 @@ fn a_jpeg_ls_decode_holds_its_samples_once() {
 
 #[cfg(feature = "exr")]
 #[test]
-fn an_exr_decode_holds_one_copy_beside_its_channels() {
-    peak_memory::isolated("decode_peak_memory::an_exr_decode_holds_one_copy_beside_its_channels", || {
-        // The `exr` crate returns each channel in a buffer of its own, which the image interleaves.
+fn an_exr_decode_holds_its_samples_once() {
+    peak_memory::isolated("decode_peak_memory::an_exr_decode_holds_its_samples_once", || {
         let options = EncodeOptions { exr_compression: ExrCompression::None, ..Default::default() };
-        let file = encode(&gray(SampleType::F32), Format::OpenExr, &options).unwrap();
-        let (image, grown) = peak_memory::growth(|| decode_as(Format::OpenExr, &file).unwrap());
-        stays_below("EXR", image.data().len() as u64, grown, 5);
+        let mut file = encode(&gray(SampleType::F32), Format::OpenExr, &options).unwrap();
+        holds_its_samples_once("EXR", Format::OpenExr, SampleType::F32, &file);
         let (image, grown) = peak_memory::growth(|| decode_exr_channels(&file, 0, &["Y"], &DecodeOptions::default()).unwrap());
-        stays_below("EXR channel", image.data().len() as u64, grown, 5);
+        stays_below("EXR channel", image.data().len() as u64, grown, 3);
+        drop(image);
+        // A display window one column wider than the data: no image of the data window beside it.
+        let tag = b"displayWindow\0box2i\0";
+        let x_max = file.windows(tag.len()).position(|w| w == tag).unwrap() + tag.len() + 4 + 8;
+        file[x_max..x_max + 4].copy_from_slice(&SIDE.to_le_bytes());
+        let (image, grown) = peak_memory::growth(|| decode_as(Format::OpenExr, &file).unwrap());
+        assert_eq!(image.dimensions(), (SIDE + 1, SIDE));
+        stays_below("EXR on a wider stage", image.data().len() as u64, grown, 3);
         drop((image, file));
         // A display window much larger than the data in it: only the image has that size.
         holds_its_samples_once("EXR stage", Format::OpenExr, SampleType::F16, &crate::exr_stream::cropped_exr(SIDE as usize, (1, 1), true));

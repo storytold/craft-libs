@@ -406,9 +406,9 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     input_at: crate::runtime::moment::Moment,
     /// What this pass scrolls into view, placed before the rows are built (`place_reveal`).
     revealing: Option<Revealing>,
-    /// The row an AccessKit Scroll Into View brings into the collection's own view this pass: once placed, its visible
-    /// piece goes to the scroll owner around the collection (`content`), as a scroll body passes a reveal on.
-    reveal_around: Option<usize>,
+    /// The row brought into the collection's own view this pass, and when that was asked: once placed, its visible piece
+    /// goes to the scroll owner around the collection (`content`), as a scroll body passes a reveal on.
+    reveal_around: Option<(usize, crate::runtime::moment::Moment)>,
     /// The row the collection's own press is held on this pass, and where on it.
     pressed: Option<(usize, crate::contract::collection::RowPressed)>,
     /// The rows above and below the edge-press band declared this pass.
