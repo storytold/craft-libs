@@ -716,6 +716,11 @@ impl WindowHost {
         self.stacked_at(point).into_iter().take_while(|window| *window != viewport).filter(counts).collect()
     }
 
+    /// Whether `viewport`'s window shows at `point`, title bar and frame included, or would with no window over it.
+    pub(crate) fn lies_at(&self, viewport: ViewportId, point: DesktopPoint) -> bool {
+        self.stacked_at(point).contains(&viewport)
+    }
+
     /// Whether `viewport`'s window is minimized, or a window it is kept above, which it is minimized with.
     fn is_minimized_with_owner(&self, viewport: ViewportId) -> bool {
         let minimized = |window: ViewportId| self.facts(window).is_some_and(|facts| facts.state == WindowState::Minimized);

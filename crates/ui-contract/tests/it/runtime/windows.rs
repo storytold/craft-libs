@@ -14928,6 +14928,261 @@ fn only_a_window_that_lay_over_the_place_at_the_release_and_still_does_keeps_a_d
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// What a drag that leaves a covering window drags, and where its pointer rests before.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum LeavesFrom {
+    /// An item in the source palette's body; the pointer rests over that palette.
+    Body,
+    /// An item, with the pointer resting over a palette without a target.
+    BodyOverThird,
+    /// The source palette by its title row, with the pointer resting over a palette without a target.
+    TitleRow,
+}
+
+/// A memoized view of the main window with a target over most of it.
+#[derive(craft_ui::contract::MemoProps)]
+struct TargetView {}
+
+const TARGET_VIEW: Rect = Rect { min: Pos2::ZERO, max: Pos2::new(600.0, 600.0) };
+
+thread_local! {
+    static TAKEN_IN_VIEW: Cell<Option<Pos2>> = const { Cell::new(None) };
+}
+
+fn target_view(_: &mut TargetView, ui: &mut egui::Ui) {
+    let zone = craft_ui::contract::DropZone::new(ui.layer_id(), TARGET_VIEW);
+    if let Some(at) = craft_ui::runtime::drag::zone_target(ui, egui::Id::unique("in the view"), zone, &TakesNumber(TARGET_VIEW)) {
+        TAKEN_IN_VIEW.set(Some(at));
+    }
+    ui.allocate_exact_size(TARGET_VIEW.size(), egui::Sense::hover());
+}
+
+/// Takes every number let go for its window.
+struct TakesAnyNumber;
+
+impl craft_ui::contract::WindowDropTarget<u32> for TakesAnyNumber {
+    type Drop = ();
+
+    fn accept(&self, _: &u32, _: craft_behavior::DropOperation) -> Option<()> {
+        Some(())
+    }
+
+    fn mark(&self, _: &()) -> craft_ui::contract::DropMark {
+        craft_ui::contract::DropMark::Into(Rect::ZERO)
+    }
+}
+
+/// A component whose target is its whole window.
+#[derive(craft_ui::contract::Component)]
+struct CatchesNumbers<'a> {
+    #[common]
+    common: Common,
+    caught: &'a Cell<u32>,
+}
+
+impl Component for CatchesNumbers<'_> {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: CatchesNumbersStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, _: &craft_ui::contract::MeasureCx<'_, Self>) -> Vec2 {
+        Vec2::splat(10.0)
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        use craft_ui::contract::Pointer as _;
+        if cx.window_drop_target(&TakesAnyNumber).is_some() {
+            self.caught.set(self.caught.get() + 1);
+        }
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+/// A drag that rests over a window that covers the target and is let go on that target in the frame in which it leaves the
+/// covering window lands there, also when the target's window runs its pass after the drag's own or shows the target in a
+/// settled memoized view. One that is let go over the covering window reaches nothing under it, neither a component's
+/// target nor the window-wide one, and ends when it would without a cover. A window-wide target still takes a release in
+/// the open part of its window and one beside every window.
+#[trial]
+fn a_drop_lands_on_the_target_the_pointer_reached_as_it_left_a_window_over_it() {
+    use crate::collection::kit::{List, Row, Words};
+    use craft_ui::contract::{CollectionEvent, DropAt, DropKind, DropPlace, SelectMode, ShowCollection as _};
+    use craft_ui::runtime::drag;
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum In {
+        Main,
+        View,
+        /// The gaps between the rows of a list in the main window.
+        List,
+        /// The main window, under another target in the drag's own window.
+        UnderOwn,
+        /// The target's palette, which runs after the drag's own window.
+        Palette,
+        /// The main window's window-wide target, beside a component's target in the upper part of the window.
+        Whole,
+    }
+    use LeavesFrom::{Body, BodyOverThird, TitleRow};
+    let place = |x: f32, y: f32, size: f32| Rect::from_min_size(Pos2::new(x, y), Vec2::splat(size));
+    let (in_source, in_third) = (Pos2::new(120.0, 120.0), Pos2::new(380.0, 120.0));
+    let (open, over_palette) = (Pos2::new(100.0, 450.0), Pos2::new(390.0, 390.0));
+    let beside = Pos2::new(1250.0, 700.0);
+    // The system, the drag, the target, where the pointer rests, where the button goes up, and whether that lands.
+    let cases = [
+        (Os::Linux, Body, In::Main, in_source, open, true),
+        (Os::Linux, BodyOverThird, In::Main, in_third, open, true),
+        (Os::Linux, TitleRow, In::Main, in_third, open, true),
+        (Os::Linux, Body, In::View, in_source, open, true),
+        (Os::Windows, BodyOverThird, In::Palette, over_palette, Pos2::new(520.0, 520.0), true),
+        (Os::Mac, BodyOverThird, In::Palette, over_palette, Pos2::new(520.0, 520.0), true),
+        (Os::Linux, Body, In::List, in_source, open, true),
+        (Os::Linux, BodyOverThird, In::List, in_third, in_third + Vec2::splat(20.0), false),
+        (Os::Linux, Body, In::UnderOwn, in_source, open, true),
+        (Os::Linux, Body, In::UnderOwn, in_source, in_source + Vec2::splat(20.0), true),
+        (Os::Linux, BodyOverThird, In::Whole, in_third, open, true),
+        (Os::Linux, Body, In::Whole, in_source, beside, true),
+        (Os::Linux, BodyOverThird, In::Main, in_third, in_third + Vec2::splat(20.0), false),
+        (Os::Linux, TitleRow, In::Main, in_third, in_third + Vec2::splat(20.0), false),
+        (Os::Windows, BodyOverThird, In::Palette, over_palette, over_palette + Vec2::splat(15.0), false),
+        (Os::Linux, BodyOverThird, In::Whole, in_third, in_third + Vec2::splat(20.0), false),
+        (Os::Linux, Body, In::Whole, in_source, in_source + Vec2::splat(20.0), false),
+    ];
+    let mut wrong = Vec::new();
+    for (os, from, target, rests, released, lands) in cases {
+        let system = Arc::new(FakeSystem::new());
+        let shell = ShellInfo::default().os(os).backend(Backend::X11).caps(Caps::native(os));
+        let windows = Windows::with(InstallSpec::new(shell, Arc::clone(&system) as _));
+        let away = place(1500.0, 1500.0, 100.0);
+        windows.root_info(at_rect(place(0.0, 0.0, 1000.0), true));
+        windows.child_info(at_rect(away, false));
+        let own = if from == Body { place(50.0, 50.0, 200.0) } else { place(1300.0, 0.0, 200.0) };
+        let rects = [own, if target == In::Palette { place(300.0, 300.0, 250.0) } else { away }, Rect::from_center_size(rests, Vec2::splat(100.0))];
+        let third = if from == Body { away } else { rects[2] };
+        let ids = Cell::new(None::<[ViewportId; 3]>);
+        let (start, frames, caught) = (Cell::new(false), Cell::new(0), Cell::new(0));
+        let (taken, ends) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+        TAKEN_IN_VIEW.set(None);
+        let take = |ui: &egui::Ui, rect: Rect| {
+            let zone = craft_ui::contract::DropZone::new(ui.layer_id(), rect);
+            taken.borrow_mut().extend(drag::zone_target(ui, egui::Id::unique("takes a number"), zone, &TakesNumber(rect)));
+        };
+        let frame = || {
+            if let Some(ids) = ids.get() {
+                for (window, rect) in ids.into_iter().zip([rects[0], rects[1], third]) {
+                    windows.own_info(window, at_rect(rect, false));
+                }
+            }
+            let out = windows.frame(vec![], vec![], |ui| {
+                let drag_from = |ui: &egui::Ui, id| {
+                    let env = craft_ui::runtime::env::Env::of(ui);
+                    drag::start(ui.ctx(), id, &env.view(), Arc::new(7_u32), Vec::new(), drag::DragPreview::None);
+                };
+                let window = Palette::moved_by_title_row("source").show(ui, |ui, _| {
+                    if from != TitleRow && start.take() {
+                        drag_from(ui, egui::Id::unique("an item"));
+                    }
+                    if target == In::UnderOwn {
+                        take(ui, TARGET_VIEW);
+                    }
+                    ends.borrow_mut().extend(drag::ended_with::<u32>(ui.ctx(), ui.layer_id()).map(|end| (frames.get(), end.op.is_some())));
+                });
+                if start.take() {
+                    drag_from(ui, window.id);
+                }
+                Palette::new("target", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                    if target == In::Palette {
+                        take(ui, TARGET_VIEW);
+                    }
+                });
+                // It opens once the other palettes show, so it lies in front of them.
+                if frames.get() > 2 {
+                    Palette::new("third", Some(WindowSpec::tool())).show(ui, |_, _| {});
+                }
+                match target {
+                    In::Main | In::UnderOwn => take(ui, TARGET_VIEW),
+                    In::View => {
+                        let _ = MemoView::new("target view", TargetView {}, target_view).show(ui);
+                    }
+                    In::List => craft_ui::testing::layout::in_region(ui, TARGET_VIEW, |ui| {
+                        let between = DropKind::new(DropPlace::Between, |_: &u32, _: &DropAt<usize>| true);
+                        let list = List::new(SelectMode::Single).takes_drop(between).id_salt("list");
+                        let out = list.show_items(ui, &Words::flat(&["row"; 60]), &mut |_, _| Row::new());
+                        let dropped = out.events.iter().filter(|event| matches!(event, CollectionEvent::Dropped { .. }));
+                        taken.borrow_mut().extend(dropped.map(|_| released));
+                    }),
+                    In::Whole => {
+                        take(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 250.0)));
+                        CatchesNumbers { common: Common::new(), caught: &caught }.id_salt("whole").show(ui);
+                    }
+                    In::Palette => {}
+                }
+            });
+            if frames.replace(frames.get() + 1) > 2 {
+                ids.set(Some(["source", "target", "third"].map(|title| builder_titled(&out, title).0)));
+            }
+        };
+        let tell_system = |at: Pos2| {
+            if os != Os::Linux {
+                system.set_pointer(Some([at.x, at.y]));
+            }
+        };
+        let send = |events: Vec<Event>| {
+            windows.send(ids.get().expect("the windows opened")[0], events);
+            frame();
+        };
+        for _ in 0..6 {
+            frame();
+        }
+        let local = |at: Pos2| at - own.min.to_vec2();
+        let pressed = Pos2::new(100.0, if from == TitleRow { 12.0 } else { 100.0 });
+        tell_system(own.min + pressed.to_vec2());
+        send(vec![moved(pressed)]);
+        send(vec![press(pressed)]);
+        start.set(true);
+        tell_system(rests);
+        send(vec![moved(local(rests))]);
+        for _ in 0..4 {
+            frame();
+        }
+        assert!(drag::active::<u32>(&windows.ctx).is_some(), "the drag runs");
+        tell_system(released);
+        let last = frames.get();
+        send(vec![moved(local(released)), release(local(released))]);
+        for _ in 0..6 {
+            frame();
+        }
+        taken.borrow_mut().extend(TAKEN_IN_VIEW.take());
+        let corner = match target {
+            In::Palette => rects[1].min,
+            In::UnderOwn if own.contains(released) => own.min,
+            _ => Pos2::ZERO,
+        };
+        let (expected, catches) = match (lands, target) {
+            (true, In::Whole) => (vec![], 1),
+            (true, _) => (vec![Pos2::ZERO + (released - corner)], 0),
+            (false, _) => (vec![], 0),
+        };
+        let ends = ends.borrow();
+        // A release that no target takes is read at the latest one frame after the two the source waits.
+        let ended = matches!(ends[..], [(at, took)] if took == lands && at <= last + 4);
+        if *taken.borrow() != expected || caught.get() != catches || !ended {
+            wrong.push(format!(
+                "{os:?}, {from:?}, a target in {target:?}, let go at {released:?}: taken {:?}, not {expected:?}; caught {}, not {catches}; released in frame {last}, ends {ends:?}",
+                taken.borrow(),
+                caught.get()
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// A window that reports its whole place, `rect`.
 fn at_rect(rect: Rect, focused: bool) -> ViewportInfo {
     ViewportInfo {

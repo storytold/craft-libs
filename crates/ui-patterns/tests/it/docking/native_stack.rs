@@ -521,6 +521,36 @@ fn a_collapsed_palette_opens_at_its_saved_place_and_stays_there_at_every_scale()
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// A palette's tab let go on a spot of the main window in the frame in which the pointer leaves that palette docks there: the
+/// palette covered the main window until then. One let go beside every window floats there, as before.
+#[trial]
+fn a_tab_that_leaves_its_palette_as_it_is_let_go_docks_on_the_main_windows_spot() {
+    let mut wrong = Vec::new();
+    for os in SYSTEMS {
+        // Desktop points: at the bottom of the main window's area, below both palettes, and right of the main window.
+        for (released, docks) in [(Pos2::new(500.0, 680.0), true), (Pos2::new(1400.0, 600.0), false)] {
+            let mut desk = Desk::on(os, info(RIGHT_AT));
+            let from = desk.tab_of(desk.left).center();
+            let inside = LEFT_AT.size().to_pos2() - Vec2::splat(40.0);
+            for events in [vec![moved(from)], vec![press(from)], vec![moved(from.lerp(inside, 0.5))], vec![moved(inside)], vec![], vec![]] {
+                desk.frame(events);
+            }
+            let to = released - LEFT_AT.min.to_vec2();
+            desk.frame(vec![moved(to), release(to)]);
+            for _ in 0..5 {
+                desk.frame(vec![]);
+            }
+            let layout = desk.workspace.layout();
+            let docked = layout.contains(&LEFT) && layout.floating.iter().all(|window| !window.contains(&LEFT));
+            let there = docks || desk.left_floating().native.as_ref().and_then(|native| native.position()).is_some_and(|at| at[0] > MAIN_AT.max.x);
+            if docked != docks || !there {
+                wrong.push(format!("{os:?}, let go at {released:?}: {layout:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// A lone panel let go over another palette's title row floats where the button went up, though that palette's window moves
 /// before the drop is delivered.
 #[trial]

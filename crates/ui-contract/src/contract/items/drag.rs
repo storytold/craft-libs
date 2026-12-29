@@ -927,7 +927,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             if own && !matches!(kind.place(), DropPlace::Onto) {
                 continue;
             }
-            let Some((payload, at)) = cx.core.dragging_of(kind.payload()) else { continue };
+            let dragged = cx.core.dragging_of(kind.payload());
+            let covered = dragged.is_none();
+            let Some((payload, at)) = dragged.or_else(|| cx.core.covered_drag_of(kind.payload())) else { continue };
             let point = xf.map_or(at, |map| map.to_layer(at));
             let placement = match (phase, previous) {
                 (Some((session, true)), Some(shown))
@@ -953,6 +955,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             else {
                 continue;
             };
+            if covered {
+                // The source learns that it may have to wait for this target; the rows show and scroll nothing.
+                cx.core.drop_target_of(kind.payload(), &KindDrop { mark });
+                return;
+            }
             if !own {
                 let y = Self::logical(layout, rect, rtl, point).y;
                 if phase.is_some_and(|(_, dropped)| dropped) {
