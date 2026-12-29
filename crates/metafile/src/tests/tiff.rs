@@ -307,6 +307,12 @@ fn the_memory_of_a_strip_counts_the_copy_that_its_decoder_reads() {
     // The end marker of the tables is left out.
     let copy = 2 * (tables.len() - 2) + strip.len();
     assert_eq!(memory(&file(&[(347, Value::Undefined(tables))])), Some(decoder + copy));
+    // A frame of 40,000,000 pixels would take 560 MB. Its decoder gets the most that one strip may take.
+    let mut large = jpeg(8, 8, &[200], ChromaSubsampling::S444);
+    let header = large.windows(4).position(|b| b == [0xFF, 0xC0, 0, 11]).unwrap();
+    large[header + 5..header + 9].copy_from_slice(&[5000u16.to_be_bytes(), 8000u16.to_be_bytes()].concat());
+    let file = tiff(ByteOrder::Little, [8000, 5000], &jpeg_fields(&[1], 1), &[], one_strip(5000, &large));
+    assert_eq!(memory(&file), Some(512 << 20));
 }
 
 #[test]
