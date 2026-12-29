@@ -397,6 +397,211 @@ fn a_presentation_attribute_can_inherit_an_important_paint() {
     assert!(deep(&svg(&(0..DEPTH).map(link).collect::<String>())));
 }
 
+/// Whether a chain of resources is too deep, each in a group with `outer`, which names the next one as `url(#next)`,
+/// and each with one element that has `own`.
+fn chain_is_deep(resource: &str, outer: &str, own: &str) -> bool {
+    let link = |i: usize| {
+        let (open, inner) = match resource {
+            // These take the value of the group themselves.
+            "clipPath" | "mask" | "filter" => (own, ""),
+            _ => ("", own),
+        };
+        let shapes = format!("<path d='M0 0L1 1' {inner}/><text {inner}><tspan {inner}>a</tspan></text>");
+        format!("<g {}><{resource} id='p{i}' {open}>{shapes}</{resource}></g>", outer.replace("next", &format!("p{}", i + 1)))
+    };
+    deep(&svg(&(0..DEPTH).map(link).collect::<String>()))
+}
+
+#[test]
+fn an_inherited_important_value_holds_against_a_later_one() {
+    for (property, resource) in [
+        ("fill", "pattern"),
+        ("stroke", "pattern"),
+        ("marker-start", "marker"),
+        ("marker-mid", "marker"),
+        ("marker-end", "marker"),
+        ("clip-path", "clipPath"),
+        ("mask", "mask"),
+        ("filter", "filter"),
+    ] {
+        let important = format!("style='{property}:url(#next) !important'");
+        let normal = format!("style='{property}:url(#next)'");
+        let own = format!("style='{property}:inherit;{property}:none'");
+        assert!(chain_is_deep(resource, &important, &own), "{property}");
+        assert!(!chain_is_deep(resource, &normal, &own), "{property}");
+        assert!(!chain_is_deep(resource, &important, &format!("style='{property}:none'")), "{property}");
+    }
+    // `marker` stands for the three marker properties.
+    assert!(chain_is_deep("marker", "style='marker:url(#next) !important'", "style='marker-mid:inherit;marker:none'"));
+}
+
+#[test]
+fn an_inherit_in_a_rule_holds_against_a_later_value() {
+    let link = |i: usize, own: &str| {
+        format!("<g class='o' style='fill:url(#p{}) !important'><pattern id='p{i}' width='1' height='1'><rect {own}/></pattern></g>", i + 1)
+    };
+    let drawing = |css: &str, own: &str| svg(&format!("<style>{css}</style>{}", (0..DEPTH).map(|i| link(i, own)).collect::<String>()));
+    for (css, own) in [
+        (".a{fill:inherit;fill:red}", "class='a'"),
+        (".a{fill:inherit}", "class='a' style='fill:red'"),
+        (".a{fill:inherit}.a{fill:red}", "class='a'"),
+        ("#none,.a{fill:inherit}.a.b{fill:red}", "class='a b'"),
+        (".a{fill:red}", "class='a' fill='inherit'"),
+    ] {
+        assert!(deep(&drawing(css, own)), "{css} {own}");
+    }
+    assert!(!deep(&drawing(".a{fill:red}", "class='a'")));
+}
+
+#[test]
+fn the_first_important_value_of_an_element_holds() {
+    for (css, own, expected) in [
+        ("", "style='fill:url(#next) !important;fill:red !important'", true),
+        ("", "style='fill:red !important;fill:url(#next) !important'", false),
+        ("", "style='fill:url(#next) ! important;fill:red'", true),
+        ("", "style='fill:url(#next);FILL:red'", true),
+        (".a{fill:url(#next) !important;fill:red}", "class='a'", true),
+        (".a{fill:url(#next) !important}.a{fill:red !important}", "class='a'", true),
+        (".a{fill:url(#next) !important}", "class='a' style='fill:red !important'", true),
+        (".a{fill:url(#next)}", "class='a' style='fill:red'", false),
+    ] {
+        let css: String = (0..DEPTH).map(|i| css.replace(".a", &format!(".a{i}")).replace("next", &format!("p{}", i + 1))).collect();
+        let link = |i: usize| {
+            let own = own.replace("'a'", &format!("'a{i}'")).replace("next", &format!("p{}", i + 1));
+            format!("<pattern id='p{i}' width='1' height='1'><rect width='1' height='1' {own}/></pattern>")
+        };
+        let drawing = svg(&format!("<style>{css}</style>{}", (0..DEPTH).map(link).collect::<String>()));
+        assert_eq!(deep(&drawing), expected, "{own}");
+    }
+}
+
+#[test]
+fn a_rule_that_the_conversion_can_leave_out_replaces_nothing() {
+    let link = |i: usize| format!("<pattern id='p{i}' width='1' height='1'><rect class='a' fill='url(#p{})'/></pattern>", i + 1);
+    let drawing = |css: &str| svg(&format!("<style>{css}{{fill:red}}</style>{}", (0..DEPTH).map(link).collect::<String>()));
+    for selector in ["rect:last-child", "rect:not(.b)", "rect:last-child,.a"] {
+        assert!(deep(&drawing(selector)), "{selector}");
+    }
+    for selector in ["rect:first-child", "rect,.a"] {
+        assert!(!deep(&drawing(selector)), "{selector}");
+    }
+}
+
+#[test]
+fn a_use_passes_its_paint_into_its_mask_and_filters() {
+    let half = DEPTH / 2;
+    let drawing = |used: &str, paint: &str, copy: &str| {
+        svg(&format!(
+            "<defs><pattern id='p' width='1' height='1'>{0}</pattern><g id='i' fill='{paint}'>{0}</g>
+            <mask id='m'><g fill='{paint}'>{0}</g></mask><filter id='f'><feImage href='#i'/></filter>
+            <clipPath id='c'><g fill='{paint}'>{0}</g></clipPath><rect id='r' width='1' height='1'/>{copy}</defs>
+            <use href='#r' {used}/>",
+            groups(half)
+        ))
+    };
+    for (paint, property) in [("context-fill", "fill"), ("context-stroke", "stroke")] {
+        for (resource, used) in [("mask", "url(#m)"), ("filter", "url(#f)")] {
+            let used = format!("{property}='url(#p)' {resource}='{used}'");
+            assert!(deep(&drawing(&used, paint, "")), "{used}");
+            assert!(!deep(&drawing(&used, "red", "")), "{used}");
+        }
+    }
+    // A `<use>` in the copy takes the mask and passes its own paint into it. A shape passes none.
+    let copied = |used: &str, copy: &str| drawing(used, "context-fill", copy).replace("<use href='#r' ", "<use href='#u' ");
+    let mask = "mask='url(#m)'";
+    assert!(deep(&copied(mask, "<use id='u' href='#r' mask='inherit' fill='url(#p)'/>")));
+    assert!(!deep(&copied(mask, "<use id='u' href='#r' mask='none' fill='url(#p)'/>")));
+    assert!(!deep(&copied(mask, "<path id='u' d='M0 0L1 1' mask='inherit' fill='url(#p)'/>")));
+    // It keeps an important one, whatever the element around the definition has.
+    let inherit = "<use id='u' href='#r' style='mask:inherit;mask:none' fill='url(#p)'/>";
+    assert!(deep(&copied("style='mask:url(#m) !important'", inherit)));
+    // All shapes in a clip path are black.
+    assert!(!deep(&drawing("fill='url(#p)' clip-path='url(#c)'", "context-fill", "")));
+}
+
+/// How deep the groups, shapes and resources of a converted drawing nest.
+fn converted_depth(group: &usvg::Group) -> usize {
+    let painted = |paint: &usvg::Paint| if let usvg::Paint::Pattern(pattern) = paint { 1 + converted_depth(pattern.root()) } else { 0 };
+    let child = |node: &usvg::Node| match node {
+        usvg::Node::Group(group) => 1 + converted_depth(group),
+        usvg::Node::Path(path) => {
+            let fill = path.fill().map_or(0, |fill| painted(fill.paint()));
+            1 + fill.max(path.stroke().map_or(0, |stroke| painted(stroke.paint())))
+        }
+        _ => 1,
+    };
+    let filtered = |filter: &Arc<usvg::filter::Filter>| {
+        let images = filter.primitives().iter().filter_map(|primitive| match primitive.kind() {
+            usvg::filter::Kind::Image(image) => Some(converted_depth(image.root())),
+            _ => None,
+        });
+        1 + images.max().unwrap_or(0)
+    };
+    let children = group.children().iter().map(child).max().unwrap_or(0);
+    let mask = group.mask().map_or(0, |mask| 1 + converted_depth(mask.root()));
+    children.max(mask).max(group.filters().iter().map(filtered).max().unwrap_or(0))
+}
+
+#[test]
+fn the_measured_depth_covers_what_is_converted() {
+    let nested = |attributes: &str, shape: &str| format!("<g {attributes}>{}{shape}{}</g>", "<g>".repeat(5), "</g>".repeat(5));
+    let rect = |attributes: &str| format!("<rect width='1' height='1' {attributes}/>");
+    // Context paint is dropped when its units are those of a box that the `<use>` does not have.
+    let pattern = |i: usize, content: &str| format!("<pattern id='p{i}' patternUnits='userSpaceOnUse' width='1' height='1'>{content}</pattern>");
+    let chain = |content: &dyn Fn(usize) -> String| (0..4).map(|i| pattern(i, &content(i + 1))).collect::<String>() + &pattern(4, &rect(""));
+    let path = |marks: &str| format!("<path d='M0 0L1 1' {marks}/>");
+
+    let important = chain(&|next| nested(&format!("style='fill:url(#p{next}) !important'"), &rect("style='fill:inherit;fill:red'")));
+    let left_out = "<style>rect:last-child{fill:red}</style>".to_string() + &chain(&|next| nested("", &rect(&format!("fill='url(#p{next})'"))));
+    let masked = |paint: &str| {
+        let held = format!("<mask id='m'>{}</mask>", nested(&format!("fill='context-{paint}'"), &rect("")));
+        held + &rect("id='r'") + &chain(&|next| format!("<use href='#r' {paint}='url(#p{next})' mask='url(#m)'/>"))
+    };
+    let filtered = nested("id='i' fill='context-fill'", &rect(""))
+        + "<filter id='f'><feImage href='#i'/></filter>"
+        + &rect("id='r'")
+        + &chain(&|next| format!("<use href='#r' fill='url(#p{next})' filter='url(#f)'/>"));
+    let asked = format!("<mask id='m'>{}</mask>", nested("fill='context-fill'", &rect("")))
+        + &rect("id='r' mask='inherit'")
+        + &chain(&|next| format!("<use href='#r' fill='url(#p{next})' mask='url(#m)'/>"));
+    // usvg cuts the loop of each pattern and the one before it. The mask is outside the loop, or leads into it.
+    let looped = |leads: &str| {
+        let content = |next: usize| {
+            let back = if next > 1 { rect(&format!("fill='url(#p{})'", next - 2)) } else { String::new() };
+            format!("<use href='#r' fill='url(#p{next})' mask='url(#m)'/>{back}")
+        };
+        let last = pattern(4, &rect("fill='url(#p3)'"));
+        let patterns: String = (0..4).map(|i| pattern(i, &content(i + 1))).collect();
+        format!("<mask id='m'>{}{leads}</mask>{}{patterns}{last}", nested("fill='context-fill'", &rect("")), rect("id='r'"))
+    };
+    // A marker is left out inside itself, and the pattern in it is not.
+    let marks: String = (0..3).map(|i| path(&format!("marker-end='url(#k{i})'"))).collect();
+    let marked: String = (0..3).map(|i| format!("<marker id='k{i}'>{}</marker>", rect("fill='url(#p0)'"))).collect();
+    let marked = marked + &pattern(0, &nested("", &marks));
+
+    let mut wrong = Vec::new();
+    for (name, held) in [
+        ("important", important),
+        ("rule left out", left_out),
+        ("mask with context-fill", masked("fill")),
+        ("mask with context-stroke", masked("stroke")),
+        ("filter", filtered),
+        ("mask of the copy", asked),
+        ("loop beside a mask", looped("")),
+        ("loop through a mask", looped(&rect("fill='url(#p4)'"))),
+        ("marker in a pattern in a marker", marked),
+    ] {
+        let text = svg(&format!("<defs>{held}</defs>{}", rect("fill='url(#p0)'")));
+        let measured = height(&roxmltree::Document::parse(&text).unwrap(), usize::MAX).unwrap().unwrap();
+        let converted = 1 + converted_depth(try_parse(&text, &Limits::default()).unwrap().root());
+        assert!(converted > 25, "{name}: only {converted} levels are converted");
+        if !(converted..=DEPTH).contains(&measured) {
+            wrong.push((name, measured, converted));
+        }
+    }
+    assert_eq!(wrong, [], "the levels measured and converted");
+}
+
 #[test]
 fn marker_inherit_can_restore_an_inherited_marker_start() {
     let chain = |style| {

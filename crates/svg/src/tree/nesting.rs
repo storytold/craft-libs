@@ -2,6 +2,8 @@
 
 use std::collections::HashMap;
 
+use crate::cascade::Inherits;
+
 /// No node, no edge or no row.
 const NONE: u32 = u32::MAX;
 
@@ -66,17 +68,27 @@ impl Inherited {
     }
 }
 
+/// What an element is for the elements that name it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Pattern,
+    Marker,
+    ClipPath,
+    Other,
+}
+
 /// An element, or the list of what the value of a property names, which has no depth of its own.
 #[derive(Clone, Copy)]
 struct Node {
     element: bool,
+    kind: Kind,
     /// Something refers to it other than a `<use>`.
     resource: bool,
     /// It is a `<use>` that copies an element.
     copies: bool,
     /// usvg reads its paint and markers.
     painted: bool,
-    /// Which properties of [`OWN`] it takes from its parent, a bit for each.
+    /// Which properties of [`OWN`] it can take from a `<use>` that copies it, a bit for each.
     asks: u8,
     /// The last edge added. Each edge names the one before it.
     edges: u32,
@@ -85,17 +97,27 @@ struct Node {
     own: u32,
 }
 
-const EMPTY: Node = Node { element: false, resource: false, copies: false, painted: false, asks: 0, edges: NONE, inherited: NONE, own: NONE };
+const EMPTY: Node =
+    Node { element: false, kind: Kind::Other, resource: false, copies: false, painted: false, asks: 0, edges: NONE, inherited: NONE, own: NONE };
 
 /// What one property names.
 #[derive(Clone, Default)]
 struct Named {
     /// The elements, each by the index of its node.
     targets: Vec<u32>,
-    /// What the parent names for the property holds no longer.
+    /// The element has a value of its own.
     replaces: bool,
+    /// What the parent names for the property can hold all the same.
+    inherits: bool,
     /// The value is `context-fill` or `context-stroke`.
     context: bool,
+}
+
+impl Named {
+    /// Whether an inherited property has what the parent names.
+    fn is_inherited(&self) -> bool {
+        self.inherits || !self.replaces
+    }
 }
 
 /// What the attributes and the style of one element name.
@@ -103,9 +125,6 @@ struct Named {
 pub(super) struct References {
     links: Vec<u32>,
     inherited: [Named; INHERITED.len()],
-    /// By `marker`, which stands for the three marker properties.
-    markers: Vec<u32>,
-    inherits_markers: bool,
     own: [Named; OWN.len()],
     asks: u8,
 }
@@ -114,11 +133,10 @@ impl References {
     /// Forgets the previous element and keeps the memory allocated for the lists.
     pub(super) fn clear(&mut self) {
         self.links.clear();
-        self.markers.clear();
-        self.inherits_markers = false;
         for named in self.inherited.iter_mut().chain(&mut self.own) {
             named.targets.clear();
             named.replaces = false;
+            named.inherits = false;
             named.context = false;
         }
         self.asks = 0;
@@ -129,36 +147,19 @@ impl References {
         self.links.push(target);
     }
 
-    /// Whether the graph tracks a property.
-    pub(super) fn takes(name: &str) -> bool {
-        INHERITED.contains(&name) || OWN.contains(&name) || name == "marker"
-    }
-
-    /// Adds a property whose value names `targets`. An `additive` one replaces nothing that is inherited.
-    pub(super) fn property(&mut self, name: &str, value: &str, targets: impl Iterator<Item = u32>, additive: bool) {
-        let value = value.trim();
-        if let Some(at) = OWN.iter().position(|own| *own == name) {
-            if additive || value == "inherit" {
-                self.asks |= 1 << at;
-            }
-            if let Some(named) = self.own.get_mut(at) {
-                named.targets.extend(targets);
-            }
-        } else if name == "marker" {
-            // It counts beside the values it stands for and replaces none: usvg reads it in styles and not as an
-            // attribute, and which of it and `marker-start` comes last is not known here.
-            self.markers.extend(targets);
-            if value == "inherit" {
-                self.inherits_markers = true;
-                for named in self.inherited.iter_mut().skip(PAINTS) {
-                    named.replaces = false;
-                }
-            }
-        } else if let Some(at) = INHERITED.iter().position(|inherited| *inherited == name)
-            && let Some(named) = self.inherited.get_mut(at)
-        {
+    /// Adds a property whose value names `targets`. One that is not `sure` may not be what usvg reads, and replaces nothing
+    /// that is inherited. The properties that the graph does not track change nothing.
+    pub(super) fn property(&mut self, name: &str, value: &str, targets: impl Iterator<Item = u32>, inherits: Inherits, sure: bool) {
+        let slot = if let Some(at) = OWN.iter().position(|own| *own == name) {
+            self.asks |= u8::from(inherits != Inherits::Never) << at;
+            self.own.get_mut(at)
+        } else {
+            INHERITED.iter().position(|inherited| *inherited == name).and_then(|at| self.inherited.get_mut(at))
+        };
+        if let Some(named) = slot {
             named.targets.extend(targets);
-            named.replaces = !additive && !value.is_empty() && value != "inherit" && (at < PAINTS || !self.inherits_markers);
+            named.inherits |= inherits == Inherits::Here;
+            named.replaces |= sure && !value.trim().is_empty();
             named.context |= value.contains("context-");
         }
     }
@@ -188,6 +189,15 @@ pub(super) fn index(id: roxmltree::NodeId) -> u32 {
 /// inherit. An `<a>` in a text is a part of the text.
 fn is_painted(name: &str) -> bool {
     matches!(name, "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" | "text" | "tspan" | "tref" | "textPath" | "a" | "use")
+}
+
+fn kind_of(name: &str) -> Kind {
+    match name {
+        "pattern" => Kind::Pattern,
+        "marker" => Kind::Marker,
+        "clipPath" => Kind::ClipPath,
+        _ => Kind::Other,
+    }
 }
 
 impl Nesting {
@@ -243,7 +253,7 @@ impl Nesting {
         let painted = is_painted(name);
         let copies = name == "use" && !references.links.is_empty();
         if let Some(node) = self.nodes.get_mut(at as usize) {
-            *node = Node { element: true, painted, copies, asks: references.asks, inherited, own, ..*node };
+            *node = Node { element: true, kind: kind_of(name), painted, copies, asks: references.asks, inherited, own, ..*node };
         }
         if let Some(parent) = parent {
             self.lead(parent, at, Way::Part);
@@ -267,34 +277,30 @@ impl Nesting {
 
     /// The row of an element with `references` in a parent with the row `outer`.
     fn inherit(&mut self, outer: u32, references: &References) -> u32 {
-        if references.markers.is_empty() && references.inherited.iter().all(|named| named.targets.is_empty() && !named.replaces && !named.context) {
+        if references.inherited.iter().all(|named| named.targets.is_empty() && named.is_inherited() && !named.context) {
             return outer;
         }
         let mut row = self.inherited_by(outer);
         for (slot, (list, named)) in row.lists.iter_mut().zip(&references.inherited).enumerate() {
-            let kept = if named.replaces { NONE } else { *list };
+            let kept = if named.is_inherited() { *list } else { NONE };
             let way = way_of(slot);
             let added = self.list(&named.targets, way);
             *list = self.join(kept, added, way);
-            if way == Way::Mark {
-                let added = self.list(&references.markers, way);
-                *list = self.join(*list, added, way);
-            }
         }
         for (context, named) in row.context.iter_mut().zip(&references.inherited) {
-            *context = named.context || (!named.replaces && *context);
+            *context = named.context || (named.is_inherited() && *context);
         }
         self.inherited.push(row);
         size(&self.inherited).saturating_sub(1)
     }
 
     fn take_own(&mut self, outer: u32, references: &References) -> u32 {
-        if references.asks == 0 && references.own.iter().all(|named| named.targets.is_empty()) {
+        if references.own.iter().all(|named| named.targets.is_empty() && !named.inherits) {
             return NONE;
         }
         let mut row = self.own_lists(outer);
-        for (slot, (list, named)) in row.iter_mut().zip(&references.own).enumerate() {
-            let kept = if references.asks & (1 << slot) == 0 { NONE } else { *list };
+        for (list, named) in row.iter_mut().zip(&references.own) {
+            let kept = if named.inherits { *list } else { NONE };
             let added = self.list(&named.targets, Way::Other);
             *list = self.join(kept, added, Way::Other);
         }
@@ -377,7 +383,8 @@ impl Nesting {
     ///
     /// No element of a loop is worked out alone: what it leads to depends on where the loop was entered. All of them
     /// get one limit. Once the loops are cut, no resource (a clip path, a pattern, a marker) is inside itself, so a path
-    /// through the elements passes each resource of a loop once, and then leaves the loop.
+    /// through the elements passes each resource of a loop once, and then leaves the loop. [`Nesting::repeats`] adds the
+    /// two cases in which it passes one again.
     pub(super) fn depth(&self, root: roxmltree::NodeId) -> usize {
         let root = index(root);
         let parts = self.parts(root);
@@ -391,11 +398,14 @@ impl Nesting {
             &parts.order,
             |component| {
                 let members = component.members;
-                let has_context = members.iter().any(|&at| self.has_context(at)) || self.deepest(members, &context, |_| true) != 0;
+                // All shapes in a clip path are black, so no context paint is used there.
+                let is_clip = !component.is_loop && self.only(members).kind == Kind::ClipPath;
+                let has_context = !is_clip && (members.iter().any(|&at| self.has_context(at)) || self.deepest(members, &context, |_| true) != 0);
                 let depths = Depths { full: &all, marked: &marked, context: &context };
                 let exit = self.deepest(members, &all, |_| true);
                 let depth = if component.is_loop {
-                    self.around(&component, &parts, &marked, &depths, &mut work).saturating_add(exit)
+                    let around = self.around(&component, &parts, &marked, &depths, &mut work);
+                    around.saturating_add(self.repeats(members, &work.inside, has_context)).saturating_add(exit)
                 } else {
                     self.own_depth(members).saturating_add(exit.max(self.passed_on(members, &depths)))
                 };
@@ -448,7 +458,8 @@ impl Nesting {
         node.painted && self.inherited_by(node.inherited).context.contains(&true)
     }
 
-    /// The depth from using paint in a marker or applying the properties of a `<use>` in its copy.
+    /// The depth from using the paint of a shape in its markers, that of a `<use>` in its mask and filters, or the
+    /// properties of a `<use>` in its copy.
     fn passed_on(&self, members: &[u32], depths: &Depths<'_>) -> u32 {
         let node = self.only(members);
         if !node.painted {
@@ -456,61 +467,117 @@ impl Nesting {
         }
         let inherited = self.inherited_by(node.inherited);
         let paint = deepest_list(inherited.paints(), depths.full);
-        let marks = deepest_list(inherited.markers(), depths.full);
-        let marks_use_context = deepest_list(inherited.markers(), depths.context) != 0;
-        let marked_paint = if marks_use_context { marks.saturating_add(paint) } else { marks.max(paint) };
         if !node.copies {
-            return marked_paint;
+            return paint.max(depths.with_paint(inherited.markers(), paint));
         }
+        let own = depths.with_paint(&self.own_lists(node.own), paint);
         let copies = members.iter().flat_map(|&at| self.edges(at)).filter(|edge| edge.way == Way::Copy);
-        copies.map(|edge| self.passed_to_copy(node, edge.to, depths, marked_paint, marks_use_context)).max().unwrap_or(0)
+        copies.map(|edge| self.passed_to_copy(node, edge.to, depths, paint)).max().unwrap_or(0).max(own)
     }
 
-    /// A copy can use properties from the `<use>` at its deepest shape.
-    fn passed_to_copy(&self, node: Node, target: u32, depths: &Depths<'_>, marked_paint: u32, marks_use_context: bool) -> u32 {
-        let asks = self.node(target).asks;
-        let own = self.own_lists(node.own).into_iter().enumerate().filter(|(slot, _)| asks & (1 << slot) != 0);
-        let own = own.map(|(_, list)| get(depths.full, list)).max().unwrap_or(0);
-        let mut depth = get(depths.marked, target).saturating_add(own.max(marked_paint));
-        let copy = get(depths.full, target);
+    /// A copy can use properties from the `<use>` at its deepest shape. A marker there uses the paint of that shape, and a
+    /// mask or filter that of the copy if it is a `<use>` too. This can be the `paint` of the first `<use>` again.
+    fn passed_to_copy(&self, node: Node, target: u32, depths: &Depths<'_>, paint: u32) -> u32 {
+        let copy = self.node(target);
+        let mut own = self.own_lists(node.own);
+        for (slot, list) in own.iter_mut().enumerate() {
+            if copy.asks & (1 << slot) == 0 {
+                *list = NONE;
+            }
+        }
         let inherited = self.inherited_by(node.inherited);
-        if marks_use_context {
-            depth = depth.max(copy.saturating_add(deepest_list(inherited.markers(), depths.full)));
-        }
-        if get(depths.context, target) != 0 {
-            depth = depth.max(copy.saturating_add(deepest_list(inherited.paints(), depths.full)));
-        }
-        depth
+        let taken = [inherited.markers(), &own];
+        let below = taken.iter().map(|lists| depths.with_paint(lists, paint)).max().unwrap_or(0).max(paint);
+        let masked = if copy.copies { depths.using_context(&own) } else { 0 };
+        let using = depths.using_context(inherited.markers()).max(masked);
+        let painted = if get(depths.context, target) != 0 { paint } else { 0 };
+        let full = get(depths.full, target).saturating_add(using).saturating_add(painted);
+        full.max(get(depths.marked, target).saturating_add(below))
     }
 
     /// Counts the deepest entry and each resource once before the loop's exit.
     fn around(&self, component: &Component<'_>, parts: &Parts, fallback: &[u32], depths: &Depths<'_>, work: &mut LoopWork) -> u32 {
+        self.find_list_exits(component, depths, work);
         if component.members.iter().any(|&at| get(&parts.loops, at) != 0) {
-            return self.sum_resources(component.members, fallback);
+            let away = self.context_exit_of_any(component, depths, work);
+            for &at in component.members {
+                set(&mut work.inside, &[at], get(fallback, at).saturating_add(away));
+            }
+            return self.sum_resources(component.members, &work.inside);
         }
-        self.find_marker_exits(component, depths, work);
         for &at in component.members {
             let held = self.edges(at).filter(|edge| edge.way.is_part() && component.contains(edge.to));
             let held = held.map(|edge| get(&work.inside, edge.to)).max().unwrap_or(0);
             let node = self.node(at);
             let (copy, marks) = self.outside_parts(at, node, component, depths, work);
-            let depth = u32::from(node.element).saturating_add(held.max(copy)).saturating_add(marks);
+            let [part, _, other] = self.context_exits(at, component, depths, work);
+            let depth = u32::from(node.element).saturating_add(held.max(copy).max(part)).saturating_add(marks).saturating_add(other);
             set(&mut work.inside, &[at], depth);
         }
         self.sum_resources(component.members, &work.inside)
     }
 
-    /// A marker list in the loop can also contain markers outside it.
-    fn find_marker_exits(&self, component: &Component<'_>, depths: &Depths<'_>, work: &mut LoopWork) {
+    /// How deep a path can go outside the loop from an element in it, before context paint takes it back into the loop: in
+    /// children and copies, in markers, and in the other resources, of which it can pass several.
+    fn context_exits(&self, at: u32, component: &Component<'_>, depths: &Depths<'_>, work: &LoopWork) -> [u32; 3] {
+        let [mut part, mut mark, mut other] = [0u32; 3];
+        if self.node(at).element {
+            for edge in self.edges(at) {
+                let [_, exit] = work.exits(edge.to, component, depths);
+                match edge.way {
+                    Way::Part | Way::Copy => part = part.max(exit),
+                    Way::Mark => mark = mark.max(exit),
+                    Way::Other => other = other.saturating_add(exit),
+                }
+            }
+        }
+        [part, mark, other]
+    }
+
+    /// The most of [`Nesting::context_exits`] on a path that can pass any elements of the loop.
+    fn context_exit_of_any(&self, component: &Component<'_>, depths: &Depths<'_>, work: &LoopWork) -> u32 {
+        let mut most = [0u32; 3];
+        for &at in component.members {
+            for (most, exit) in most.iter_mut().zip(self.context_exits(at, component, depths, work)) {
+                *most = (*most).max(exit);
+            }
+        }
+        // A `<use>` can give its mask to the copy, and the shape in the mask can have its own pattern.
+        let [part, mark, other] = most;
+        part.saturating_add(mark).saturating_add(other.saturating_mul(2))
+    }
+
+    /// What a loop adds to one pass through each of its resources, with the depth `inside` each member:
+    ///
+    /// - usvg leaves out a marker inside itself and converts everything else in it, also a pattern that the marker is
+    ///   in. So the other resources can come again after each marker.
+    /// - Context paint is converted before the resource that uses it. That resource can come again in the paint, so a path
+    ///   can pass all of them on its way to each pattern.
+    fn repeats(&self, members: &[u32], inside: &[u32], has_context: bool) -> u32 {
+        let of = |kind: Kind| members.iter().filter(move |&&at| self.node(at).resource && self.node(at).kind == kind);
+        let sum = |kind: Kind| of(kind).fold(0u32, |sum, &at| sum.saturating_add(get(inside, at)));
+        let others = sum(Kind::ClipPath).saturating_add(sum(Kind::Other));
+        let markers = u32::try_from(of(Kind::Marker).count()).unwrap_or(NONE);
+        let again = markers.saturating_mul(others.saturating_add(sum(Kind::Pattern)));
+        if !has_context {
+            return again;
+        }
+        let times = markers.saturating_add(1);
+        let patterns = u32::try_from(of(Kind::Pattern).count()).unwrap_or(NONE).saturating_mul(times);
+        again.saturating_add(patterns.saturating_mul(sum(Kind::Marker).saturating_add(others.saturating_mul(times))))
+    }
+
+    /// A list in the loop can also contain elements outside it.
+    fn find_list_exits(&self, component: &Component<'_>, depths: &Depths<'_>, work: &mut LoopWork) {
         for &at in component.members.iter().filter(|&&at| !self.node(at).element) {
             let mut exits = [0u32; 2];
-            for edge in self.edges(at).filter(|edge| edge.way == Way::Mark) {
-                let next = work.marker_exits(edge.to, component, depths);
+            for edge in self.edges(at) {
+                let next = work.exits(edge.to, component, depths);
                 for (exit, depth) in exits.iter_mut().zip(next) {
                     *exit = (*exit).max(depth);
                 }
             }
-            if let Some(slot) = work.marker_exits.get_mut(at as usize) {
+            if let Some(slot) = work.exits.get_mut(at as usize) {
                 *slot = exits;
             }
         }
@@ -533,7 +600,7 @@ impl Nesting {
             copy = copy.max(depth);
         }
         let inherited = self.inherited_by(node.inherited);
-        let exits = inherited.markers().iter().map(|&list| work.marker_exits(list, component, depths));
+        let exits = inherited.markers().iter().map(|&list| work.exits(list, component, depths));
         let marks = exits.map(|[any, context]| if has_copy { any } else { context }).max().unwrap_or(0);
         (copy, marks)
     }
@@ -642,23 +709,37 @@ struct Parts {
 struct Depths<'a> {
     full: &'a [u32],
     marked: &'a [u32],
+    /// Not 0 where context paint is used.
     context: &'a [u32],
+}
+
+impl Depths<'_> {
+    /// The most that `lists` lead to, with `paint` below those that use context paint.
+    fn with_paint(&self, lists: &[u32], paint: u32) -> u32 {
+        let using = self.using_context(lists);
+        deepest_list(lists, self.full).max(if using == 0 { 0 } else { using.saturating_add(paint) })
+    }
+
+    /// The most that those of `lists` lead to that use context paint.
+    fn using_context(&self, lists: &[u32]) -> u32 {
+        lists.iter().filter(|&&list| get(self.context, list) != 0).map(|&list| get(self.full, list)).max().unwrap_or(0)
+    }
 }
 
 struct LoopWork {
     inside: Vec<u32>,
-    /// The deepest marker exit, and the deepest one that uses context paint.
-    marker_exits: Vec<[u32; 2]>,
+    /// For each list in the loop, the deepest exit, and the deepest one that uses context paint.
+    exits: Vec<[u32; 2]>,
 }
 
 impl LoopWork {
     fn new(nodes: usize) -> Self {
-        Self { inside: vec![0; nodes], marker_exits: vec![[0; 2]; nodes] }
+        Self { inside: vec![0; nodes], exits: vec![[0; 2]; nodes] }
     }
 
-    fn marker_exits(&self, at: u32, component: &Component<'_>, depths: &Depths<'_>) -> [u32; 2] {
+    fn exits(&self, at: u32, component: &Component<'_>, depths: &Depths<'_>) -> [u32; 2] {
         if component.contains(at) {
-            return self.marker_exits.get(at as usize).copied().unwrap_or_default();
+            return self.exits.get(at as usize).copied().unwrap_or_default();
         }
         let full = get(depths.full, at);
         [full, if get(depths.context, at) != 0 { full } else { 0 }]

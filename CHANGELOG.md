@@ -13,10 +13,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   check entered the loop, and could be less than what is converted.
 - `clip-path`, `mask` and `filter` with the value `inherit` count with what the parent names. The paint of a shape counts
   in its markers when the drawing uses `context-fill` or `context-stroke`, and the paint and markers of a `<use>` count
-  in what it copies.
+  in what it copies, in its mask and in its filters.
+- The check reads styles as the conversion does: the first of two `!important` values holds, and an `inherit` holds
+  against a later value when the parent's value is `!important`. A rule whose selector the conversion does not read, such
+  as `:last-child`, takes the place of nothing. Before, the check could follow a value that the conversion does not use.
 - A property that names an id several elements have counts with the deepest of them, because the conversion follows the
   last one. An attribute in another namespace, such as `x:fill`, no longer hides the one that is converted.
 - A drawing whose references form a long loop can now be refused with `Error::TooDeep`: its depth is an upper limit.
+  In a loop, what a marker or context paint can bring back counts each time.
 
 ### craft-font-catalog, craft-font-manager: hidden characters and combining marks do not decide the font
 

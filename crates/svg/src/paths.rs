@@ -12,6 +12,8 @@
 
 use kurbo::{BezPath, PathEl, Point, Shape as _};
 
+#[cfg(feature = "tree-core")]
+use crate::cascade::{Cascade, Inherits, Slots};
 use crate::selector_index::{Key, SelectorIndex};
 
 /// Why an SVG could not be read; the message starts with the name given to [`import`].
@@ -1334,6 +1336,22 @@ pub(crate) struct CssRule {
     declarations: StyleMap,
     important: std::collections::HashSet<String>,
     order: usize,
+    /// What it declares as usvg reads it.
+    #[cfg(feature = "tree-core")]
+    cascade: std::sync::Arc<Cascade<String>>,
+    /// The specificity that usvg gives the selector. None when usvg does not read the selector, or one beside it, and
+    /// then may leave the rule out.
+    #[cfg(feature = "tree-core")]
+    rank: Option<[u8; 3]>,
+}
+
+/// What the rules that match an element declare.
+#[cfg(feature = "tree-core")]
+pub(crate) struct Matching<'a> {
+    /// Those that usvg applies, in its order.
+    pub(crate) applied: Vec<&'a Cascade<String>>,
+    /// Those that usvg may leave out.
+    pub(crate) unsure: Vec<&'a Cascade<String>>,
 }
 
 #[cfg(feature = "tree-core")]
@@ -1343,9 +1361,9 @@ impl CssRule {
         self.selectors.iter().any(|selector| !selector.combinators.is_empty())
     }
 
-    /// The properties it sets, with their values.
-    pub(crate) fn declarations(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.declarations.iter().map(|(property, value)| (property.as_str(), value.as_str()))
+    /// The properties that name elements and that it sets, with their values.
+    pub(crate) fn naming_declarations(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        self.cascade.values(0).map(|(property, value, _)| (property, value))
     }
 }
 
@@ -1371,6 +1389,61 @@ impl<'a> IndexedRules<'a> {
             rule.declarations.keys().filter(|property| set.insert((property, rule.important.contains(*property)))).count() > 0
         });
         selectors.reverse();
+        Self::with_index(selectors)
+    }
+
+    /// The rules for [`IndexedRules::matching`].
+    #[cfg(feature = "tree-core")]
+    pub(crate) fn for_cascade(rules: &'a [CssRule]) -> Self {
+        // Of the rules with the same selector, these change something for a property: the first important one, the first
+        // one with an `inherit`, which can be as important, and the last of the others. Those with a combinator stay,
+        // because the steps of each count. So does each value of a rule that usvg may leave out.
+        let mut first = std::collections::HashSet::<(&SimpleSelector, usize, bool)>::new();
+        let mut last = std::collections::HashSet::<(&SimpleSelector, usize)>::new();
+        let mut unsure = std::collections::HashSet::<(&SimpleSelector, &str, &str, Inherits, Slots)>::new();
+        let selectors: Vec<_> = rules.iter().flat_map(|rule| rule.selectors.iter().map(move |selector| (rule, selector))).collect();
+        let mut kept = Vec::with_capacity(selectors.len());
+        for (rule, selector) in &selectors {
+            let mut keep = !selector.combinators.is_empty();
+            if rule.rank.is_none() {
+                for (property, value, inherits) in rule.cascade.values(0) {
+                    keep |= unsure.insert((selector, property, value, inherits, rule.cascade.important(0)));
+                }
+                kept.push(keep);
+                continue;
+            }
+            for (slot, important, inherits) in rule.cascade.effects() {
+                keep |= important && first.insert((selector, slot, true));
+                keep |= inherits && first.insert((selector, slot, false));
+            }
+            kept.push(keep);
+        }
+        for ((rule, selector), keep) in selectors.iter().zip(&mut kept).rev().filter(|((rule, _), _)| rule.rank.is_some()) {
+            for (slot, _, _) in rule.cascade.effects().filter(|(_, important, _)| !important) {
+                *keep |= last.insert((selector, slot));
+            }
+        }
+        Self::with_index(selectors.into_iter().zip(kept).filter_map(|(selector, keep)| keep.then_some(selector)).collect())
+    }
+
+    /// What the rules that match `node` declare. Adds the steps of their combinators to `checks`.
+    #[cfg(feature = "tree-core")]
+    pub(crate) fn matching(&self, node: roxmltree::Node<'_, '_>, checks: &mut usize) -> Matching<'a> {
+        let mut applied = Vec::new();
+        let mut unsure = Vec::new();
+        for (rule, selector) in self.candidates(node) {
+            if selector.matches(node, checks) {
+                match rule.rank {
+                    Some(rank) => applied.push((rank, &*rule.cascade)),
+                    None => unsure.push(&*rule.cascade),
+                }
+            }
+        }
+        applied.sort_by_key(|(rank, _)| *rank);
+        Matching { applied: applied.into_iter().map(|(_, cascade)| cascade).collect(), unsure }
+    }
+
+    fn with_index(selectors: Vec<(&'a CssRule, &'a SimpleSelector)>) -> Self {
         let mut index = SelectorIndex::default();
         for (number, (_, selector)) in selectors.iter().enumerate() {
             index.add(selector.compounds.last().map(CompoundSelector::keys).unwrap_or_default(), number);
@@ -1582,12 +1655,26 @@ pub(crate) fn parse_stylesheets<'a>(
                 continue;
             }
             let (declarations, important) = parse_declarations(raw_declarations, extra, path_name)?;
+            #[cfg(feature = "tree-core")]
+            let cascade = std::sync::Arc::new(Cascade::of(raw_declarations).into_owned());
+            // usvg can stop reading the selectors of a rule at one that it does not know.
+            #[cfg(feature = "tree-core")]
+            let is_sure = split_selector_list(selector_text).iter().all(|selector| simplecss::Selector::parse(selector).is_some());
             for selector in split_selector_list(selector_text) {
                 let Some(parsed) = parse_selector(selector.trim()) else {
                     warn(format!("unsupported CSS selector {:?}; its rule is not applied", selector.chars().take(64).collect::<String>()));
                     continue;
                 };
-                rules.push(CssRule { selectors: vec![parsed], declarations: declarations.clone(), important: important.clone(), order: rules.len() });
+                rules.push(CssRule {
+                    selectors: vec![parsed],
+                    declarations: declarations.clone(),
+                    important: important.clone(),
+                    order: rules.len(),
+                    #[cfg(feature = "tree-core")]
+                    cascade: cascade.clone(),
+                    #[cfg(feature = "tree-core")]
+                    rank: simplecss::Selector::parse(selector.trim()).filter(|_| is_sure).map(|read| read.specificity()),
+                });
                 if rules.len() > MAX_CSS_RULES {
                     return Err(svg_error(path_name, "CSS exceeds the 10,000-rule limit"));
                 }

@@ -33,7 +33,8 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 pub use usvg;
 
-use crate::paths::{CssRule, IndexedRules, MAX_CSS_SELECTOR_CHECKS, StyleMap, computed_style, is_for_screen, parse_stylesheets};
+use crate::cascade::{Cascade, Inherits, Slots};
+use crate::paths::{CssRule, IndexedRules, MAX_CSS_SELECTOR_CHECKS, is_for_screen, parse_stylesheets};
 use crate::preflight::{Allowance, Refusal};
 use crate::selector_index::{Key, SelectorIndex};
 use crate::{guard, svgz};
@@ -888,9 +889,6 @@ pub fn rewrite_root_viewport(svg: &str, target: Viewport, limits: &Limits, outpu
     Ok(output)
 }
 
-/// Properties that name other elements and that the cascade does not track by itself.
-const MARKERS: [&str; 4] = ["marker", "marker-start", "marker-mid", "marker-end"];
-
 /// The ids of the `url(#id)` references in a property value.
 fn urls(value: &str) -> impl Iterator<Item = &str> {
     value.split("url(").skip(1).filter_map(|rest| {
@@ -913,7 +911,7 @@ type XNode<'a, 'i> = roxmltree::Node<'a, 'i>;
 /// marker or mask being converted. Inherited paint and markers also count inside a clip path.
 /// This can make the measured depth larger than what usvg converts, since it paints clip path
 /// shapes black and leaves out their markers. Context paint counts through all references below
-/// a marker or a copy.
+/// a marker or a copy, and in the mask and the filters of a `<use>`, but not in a clip path.
 ///
 /// usvg cuts reference loops. Each loop gets one limit that includes its longest exit. A drawing
 /// with a long loop can be refused even when usvg would cut it short.
@@ -941,24 +939,25 @@ fn drop_idle_rules(xml: &roxmltree::Document<'_>, rules: &mut Vec<CssRule>) {
     let names = |value: &str| value.contains("url(") || value.contains("context-");
     let mut naming: HashSet<String> = HashSet::new();
     for rule in rules.iter() {
-        naming.extend(rule.declarations().filter(|(_, value)| names(value)).map(|(property, _)| property.to_string()));
+        naming.extend(rule.naming_declarations().filter(|(_, value)| names(value)).map(|(property, _)| property.to_string()));
     }
     for attribute in xml.descendants().flat_map(|n| n.attributes()).filter(|a| names(a.value())) {
         if attribute.name() == "style" {
+            naming.extend(Cascade::of(attribute.value()).values(0).filter(|(_, value, _)| names(value)).map(|(property, _, _)| property.to_string()));
             let inline = attribute.value().split(';').filter(|declaration| names(declaration));
             naming.extend(inline.filter_map(|declaration| declaration.split_once(':')).map(|(property, _)| property.trim().to_ascii_lowercase()));
         } else if !naming.contains(attribute.name()) {
             naming.insert(attribute.name().to_string());
         }
     }
-    rules.retain(|rule| rule.has_combinator() || rule.declarations().any(|(property, _)| naming.contains(property)));
+    rules.retain(|rule| rule.has_combinator() || rule.naming_declarations().any(|(property, _)| naming.contains(property)));
 }
 
 /// The rules of the style sheets of `xml` that can make its elements nest deeper.
 fn height_rules(xml: &roxmltree::Document<'_>) -> Result<Vec<CssRule>, Error> {
     let mut warnings = Vec::new();
     let sheets = style_elements(xml).filter(is_for_screen).filter_map(|n| n.text());
-    let rules = parse_stylesheets(sheets, &MARKERS, "", &mut warnings).map_err(|e| Error::Stylesheet(e.0.trim_start_matches(": ").to_string()));
+    let rules = parse_stylesheets(sheets, &[], "", &mut warnings).map_err(|e| Error::Stylesheet(e.0.trim_start_matches(": ").to_string()));
     let names_elements = style_texts(xml).any(|t| t.contains("url("));
     let rules = match rules {
         Ok(rules) => rules,
@@ -981,7 +980,8 @@ fn height_rules(xml: &roxmltree::Document<'_>) -> Result<Vec<CssRule>, Error> {
 /// [`MAX_CSS_SELECTOR_CHECKS`].
 fn measure_height(xml: &roxmltree::Document<'_>, most: usize, rules: &[CssRule], checks: &mut usize) -> Result<Option<usize>, Error> {
     let elements = || xml.descendants().filter(|n| n.is_element());
-    let mut nesting = Nesting::new(elements().next_back().unwrap_or_else(|| xml.root_element()).id());
+    let last = elements().next_back().unwrap_or_else(|| xml.root_element()).id();
+    let mut nesting = Nesting::new(last);
     // The first element of an id, which usvg copies for a `<use>`.
     let mut first: HashMap<&str, u32> = HashMap::new();
     // All elements of an id. Every other reference follows the last one that usvg reads.
@@ -997,31 +997,46 @@ fn measure_height(xml: &roxmltree::Document<'_>, most: usize, rules: &[CssRule],
             }
         }
     }
-    let nothing = StyleMap::new();
-    let rules = IndexedRules::new(rules);
+    let rules = IndexedRules::for_cascade(rules);
     let mut references = References::default();
-    // The cascade here can mistake a namespaced attribute for one usvg reads. An attribute set to `inherit` can also
-    // take the parent's importance in usvg and win over a normal style value. Count all values for these properties
-    // and keep their inherited values.
-    let mut ambiguous = HashSet::new();
+    // The properties of each element whose value can be important, which an `inherit` takes with the value.
+    let mut important: Vec<Slots> = vec![0; last.get_usize().saturating_add(1)];
     for n in elements() {
         references.clear();
-        ambiguous.clear();
-        ambiguous.extend(
-            n.attributes().filter(|a| (a.namespace().is_some() || a.value().trim() == "inherit") && References::takes(a.name())).map(|a| a.name()),
-        );
         let targets = if n.tag_name().name() == "use" { &first } else { &ids };
         for a in n.attributes().filter(|a| a.name() == "href") {
             if let Some(target) = a.value().trim().strip_prefix('#').and_then(|id| targets.get(id)) {
                 references.link(*target);
             }
         }
-        for (name, value) in computed_style(n, &nothing, &rules, &MARKERS, checks) {
-            references.property(&name, &value, urls(&value).filter_map(|id| ids.get(id)).copied(), ambiguous.contains(name.as_str()));
+        let mut style = Cascade::default();
+        for a in n.attributes().filter(|a| a.namespace().is_none()) {
+            style.attribute(a.name(), a.value());
         }
-        for a in n.attributes().filter(|a| ambiguous.contains(a.name())) {
-            let value = a.value().trim();
-            references.property(a.name(), value, urls(value).filter_map(|id| ids.get(id)).copied(), true);
+        let matching = rules.matching(n, checks);
+        for rule in matching.applied {
+            style.apply(rule);
+        }
+        if let Some(inline) = n.attribute("style") {
+            style.read(inline);
+        }
+        let outer = n.parent_element().and_then(|parent| important.get(parent.id().get_usize())).copied().unwrap_or(0);
+        if let Some(own) = important.get_mut(n.id().get_usize()) {
+            *own = matching.unsure.iter().fold(style.important(outer), |slots, rule| slots | rule.important(outer));
+        }
+        let mut add = |name: &str, value: &str, inherits: Inherits, sure: bool| {
+            references.property(name, value, urls(value).filter_map(|id| ids.get(id)).copied(), inherits, sure);
+        };
+        for (name, value, inherits) in style.values(outer) {
+            add(name, value, inherits, true);
+        }
+        // usvg may leave these rules out, and it reads the attributes of some namespaces only. Their values count beside
+        // the others.
+        for (name, value, inherits) in matching.unsure.iter().flat_map(|rule| rule.values(outer)) {
+            add(name, value, inherits, false);
+        }
+        for a in n.attributes().filter(|a| a.namespace().is_some()) {
+            add(a.name(), a.value(), Inherits::of(a.value()), false);
         }
         if *checks > MAX_CSS_SELECTOR_CHECKS {
             return Err(too_large_for_elements());
