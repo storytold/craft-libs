@@ -431,8 +431,11 @@ pub struct RawDevelopWorkspace {
     /// The filmstrip raws selected beside the current one, which stays among them unless `apart` is set.
     selected: Selection<usize>,
     /// The selection leaves the raw shown out: a raw was picked and the app has not shown it yet. The marks then act
-    /// on the raw picked, not on the one still on screen.
+    /// on the raw picked, not on the one still on screen. Or a drag in Grid View swept other tiles (`swept`).
     apart: bool,
+    /// `apart` is a drag's in Grid View, which swept tiles without the shown raw's. It holds while Grid View is on:
+    /// the preview shows the raw, so outside Grid View the raw is selected with the tiles swept.
+    swept: bool,
     /// The other filmstrip raws' settings, which an edit changes on the selected ones; the current raw's slot is unused.
     items: Arc<Vec<Option<RawDevelopSettings>>>,
     /// How many raws were selected when the count was last announced.
@@ -553,6 +556,7 @@ impl RawDevelopWorkspace {
             browse: None,
             browse_written: None,
             apart: false,
+            swept: false,
         }
     }
 
@@ -582,7 +586,14 @@ impl RawDevelopWorkspace {
     /// The photo whose marks the bar and the menus show: the shown one, or the first the marks act on while the
     /// selection leaves the shown one out.
     fn lead(&self) -> Option<usize> {
-        if self.apart { self.targets().first().copied() } else { Some(self.current) }
+        if self.left_out() { self.targets().first().copied() } else { Some(self.current) }
+    }
+
+    /// Whether the selection leaves the shown raw out: a pick the app has not answered, or tiles a drag swept in Grid
+    /// View while Grid View is on. With the preview on screen the raw it shows is never left out by a drag.
+    fn left_out(&self) -> bool {
+        let grid = self.filmstrip.len() > 1 && self.browse.as_ref().is_some_and(|browse| browse.grid);
+        self.apart && (grid || !self.swept)
     }
 
     /// Sets `mark` on `targets`; only raws being opened have marks.
@@ -627,7 +638,7 @@ impl RawDevelopWorkspace {
 
     /// Runs a browse command: the grid view, the filmstrip's orientation and what its tiles show.
     fn run_browse(&mut self, command: RawDevelopCommands) {
-        let browse = self.browse.get_or_insert_with(RawBrowse::default);
+        let mut browse = self.browse.clone().unwrap_or_default();
         match command {
             RawDevelopCommands::GridView => browse.grid = !browse.grid,
             RawDevelopCommands::FilmstripHorizontal => browse.orientation = StripOrientation::Horizontal,
@@ -641,6 +652,19 @@ impl RawDevelopWorkspace {
             RawDevelopCommands::ShowFilenames => browse.show_names = !browse.show_names,
             RawDevelopCommands::ShowRatings => browse.show_marks = !browse.show_marks,
             _ => {}
+        }
+        self.set_browse(browse);
+    }
+
+    /// Takes the browse state `next`. Leaving Grid View selects the shown raw again that a drag left out, also when no
+    /// pass draws the preview before Grid View is back.
+    fn set_browse(&mut self, next: RawBrowse) {
+        let was_out = self.left_out();
+        self.browse = Some(next);
+        if was_out && !self.left_out() {
+            self.apart = false;
+            self.swept = false;
+            filmstrip::keep_shown(&mut self.selected, self.current, &mut self.apart);
         }
     }
 
@@ -723,6 +747,7 @@ impl RawDevelopWorkspace {
         self.current = current;
         self.selected = Selection::single(current);
         self.apart = false;
+        self.swept = false;
         self.diagnostic = None;
     }
 
@@ -745,10 +770,11 @@ impl RawDevelopWorkspace {
     /// filmstrip.
     ///
     /// From a pick in the filmstrip or the grid until [`show_item`](Self::show_item) answers it, the raw picked is
-    /// selected alone and the raw still shown is not among them.
+    /// selected alone and the raw still shown is not among them. In Grid View, a drag that sweeps tiles without the
+    /// shown raw's leaves it out too, until Grid View is left.
     pub fn selected(&self) -> Vec<usize> {
         let len = self.filmstrip.len();
-        let shown = (!self.apart).then_some(self.current);
+        let shown = (!self.left_out()).then_some(self.current);
         let mut selected: Vec<usize> = self.selected.items.iter().copied().chain(shown).filter(|index| *index < len).collect();
         selected.sort_unstable();
         selected.dedup();
@@ -765,6 +791,7 @@ impl RawDevelopWorkspace {
         items.extend(indices.iter().copied().filter(|index| *index != self.current));
         self.selected = Selection::new(items, Some(self.current), Some(self.current));
         self.apart = false;
+        self.swept = false;
         Ok(())
     }
 
@@ -1115,6 +1142,7 @@ struct Checkpoint {
     history: EditHistory<Develop>,
     selected: Selection<usize>,
     apart: bool,
+    swept: bool,
     demosaic: Option<Demosaic>,
     demosaics: Vec<Option<Demosaic>>,
     /// Each tile's stars, label, reject and delete marks.
@@ -1140,6 +1168,7 @@ impl Checkpoint {
             history: w.history.clone(),
             selected: w.selected.clone(),
             apart: w.apart,
+            swept: w.swept,
             demosaic: w.demosaic,
             demosaics: w.filmstrip.iter().map(|item| item.demosaic).collect(),
             marks: w.filmstrip.iter().map(|item| (item.rating, item.label, item.rejected, item.delete)).collect(),
@@ -1163,6 +1192,7 @@ impl Checkpoint {
         w.history = self.history;
         w.selected = self.selected;
         w.apart = self.apart;
+        w.swept = self.swept;
         w.demosaic = self.demosaic;
         for (item, demosaic) in w.filmstrip.iter_mut().zip(self.demosaics) {
             item.demosaic = demosaic;
@@ -1436,7 +1466,10 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 let current = w.current;
                 let picked = Cell::new(None::<usize>);
                 let selected = RefCell::new(w.selected.clone());
-                let apart = Cell::new(w.apart);
+                // Outside Grid View the preview shows the raw, so a drag's selection there takes it in again: the
+                // strip puts it back among the tiles selected.
+                let apart = Cell::new(w.left_out());
+                let swept = Cell::new(w.swept && apart.get());
                 // The photo the bar's stars show and set.
                 let lead = w.lead();
                 let rated = RefCell::new(None::<(Vec<usize>, u8)>);
@@ -1553,9 +1586,13 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                             };
                             if grid_on {
                                 let mut left_out = apart.get();
-                                let picks = grid::GridPicks { current, selection: &mut selected.borrow_mut(), apart: &mut left_out };
+                                let picks =
+                                    grid::GridPicks { current, selection: &mut selected.borrow_mut(), apart: &mut left_out, swept: swept.get() };
                                 let out = grid::grid_view(ui, &items, &order, picks, &mut browse.borrow_mut());
                                 apart.set(left_out);
+                                if let Some(by_drag) = out.swept {
+                                    swept.set(by_drag);
+                                }
                                 if out.picked.is_some() {
                                     picked.set(out.picked);
                                 }
@@ -1588,7 +1625,10 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 w.browse = Some(browse.into_inner());
                 w.selected = selected.into_inner();
                 w.apart = apart.get();
-                if let Some(picked) = picked.get().filter(|index| *index != current && *index < w.filmstrip.len()) {
+                let picked = picked.get().filter(|index| *index != current && *index < w.filmstrip.len());
+                // A pick leaves the shown raw out until the app answers, in Grid View or not: it is no drag's.
+                w.swept = w.apart && swept.get() && picked.is_none();
+                if let Some(picked) = picked {
                     actions.borrow_mut().push(Action::Show(picked));
                 }
                 if let Some(mark) = star_mark.get() {
@@ -1910,7 +1950,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                     next.filter.stars = next.filter.stars.min(5);
                 }
                 next.filter_bar = next.filter_bar || next.filter.is_set();
-                self.browse = Some(next);
+                self.set_browse(next);
                 self.save_browse(ctx);
                 Ok(())
             }
