@@ -216,6 +216,21 @@ fn a_paragraphs_margin_adds_to_a_list_placed_by_its_labels() {
 }
 
 #[test]
+fn the_default_styles_first_line_indent_adds_to_a_list_placed_by_its_labels() {
+    let first = |own: &str| {
+        let content = format!(
+            r#"<office:document-content {NS_T} {NS_X}><office:automatic-styles><style:style style:name="P" style:family="paragraph"><style:paragraph-properties fo:margin-left="12pt" {own}/></style:style><text:list-style style:name="W"><text:list-level-style-number text:level="1" style:num-format="1"><style:list-level-properties text:min-label-width="18pt"/></text:list-level-style-number></text:list-style></office:automatic-styles><office:body><office:text><text:list text:style-name="W"><text:list-item><text:p text:style-name="P">one</text:p></text:list-item></text:list></office:text></office:body></office:document-content>"#
+        );
+        let styles = format!(
+            r#"<office:document-styles {NS_T}><office:styles><style:default-style style:family="paragraph"><style:paragraph-properties fo:text-indent="9pt"/></style:default-style></office:styles></office:document-styles>"#
+        );
+        import(&package(&content, Some(&styles))).unwrap().body[0].as_para().unwrap().props.indent_first
+    };
+    assert_eq!(first(""), Some(-9.0));
+    assert_eq!(first(r#"fo:text-indent="0pt""#), Some(-18.0), "its own indent of nothing goes before the default");
+}
+
+#[test]
 fn a_list_items_further_paragraphs_are_paragraphs_with_no_number() {
     // LibreOffice writes an unnumbered entry as an item's second paragraph. It was joined to the
     // first by a line break, losing its paragraph, and so the first's markup too.
