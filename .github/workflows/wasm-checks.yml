@@ -52,6 +52,14 @@ on:
 permissions:
   contents: read
 
+env:
+  # A stalled git download is dropped and tried again (scripts/test-git-downloads.py).
+  CARGO_NET_GIT_FETCH_WITH_CLI: "false"
+  CARGO_NET_RETRY: "5"
+  GIT_HTTP_LOW_SPEED_LIMIT: "10000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+  HTTP_TIMEOUT: "30"
+
 concurrency:
   group: wasm-checks-${{ github.ref }}
   cancel-in-progress: true
@@ -121,6 +129,8 @@ jobs:
     runs-on: ubuntu-latest
     env:
       CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
+      # The same property test cases on every run (docs/development.md, "Property tests").
+      PROPTEST_RNG_SEED: "1592629887"
     steps:
       - name: Harden runner
         uses: step-security/harden-runner@v2.24.0

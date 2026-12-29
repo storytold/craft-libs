@@ -168,6 +168,10 @@ fn in_the_grid_a_photo_the_filter_hides_takes_no_marks() {
     let ctx = fixture.ctx().clone();
     let refused = host.borrow_mut().set_json_field(&ctx, dialog_id(RawDevelopWorkspace::KEY), "rating", json!(4));
     assert!(refused.is_err(), "the automation field is refused too");
+    set(&host, &mut fixture, "browse", json!({"filter": {"stars": 0}}));
+    assert_eq!(order(&host).as_array().map(Vec::len), Some(3), "no filter shows every photo");
+    set(&host, &mut fixture, "browse", json!({"filter": {"stars": 3.0}}));
+    assert_eq!(order(&host), json!([1]), "stars written with a zero fraction filter as well");
 }
 
 #[trial]

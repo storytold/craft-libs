@@ -675,11 +675,18 @@ mod tests {
         let mut i = Insert::new("clap:x");
         i.set_state_bytes(b"captured");
         assert!(!serde_json::to_string(&i).unwrap().contains("own_params"), "an insert nothing drives saves as before");
+        let old: Insert = serde_json::from_str(r#"{"plugin":"clap:x"}"#).unwrap();
+        assert!(old.own_params.is_empty(), "an older insert without the field has no own values");
+        let big: Insert = serde_json::from_str(r#"{"plugin":"clap:x","own_params":{"gain":1e39,"cutoff":0.5}}"#).unwrap();
+        assert_eq!(big.own_params, BTreeMap::from([("cutoff".to_string(), 0.5)]));
         i.own_params.extend([("cutoff".to_string(), 0.7), ("gain".to_string(), f32::NAN)]);
         let mut back: Insert = serde_json::from_str(&serde_json::to_string(&i).unwrap()).unwrap();
         assert_eq!(back.own_params, BTreeMap::from([("cutoff".to_string(), 0.7)]), "a value that is no number is left out");
         back.set_state_bytes(b"a preset");
         assert!(back.own_params.is_empty(), "another state replaces them");
+        back.own_params.insert("cutoff".into(), 0.25);
+        back.set_state_bytes(&[]);
+        assert!(back.own_params.is_empty(), "clearing the state also clears its own values");
     }
 
     #[test]

@@ -6,7 +6,7 @@ use crate::display::Shade;
 use crate::primitives::{Span, TextLayout, TextRun, Wrap};
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, FocusLook, Stateful, StyleCx, TextLook, TypeRole};
-use craft_behavior::{CursorIcon, Flow, Metrics, PartKey, PointerButton, PressPhase, Proposal, Sense};
+use craft_behavior::{CursorIcon, Flow, Metrics, PartKey, PartRef, PointerButton, PressPhase, Proposal, Sense};
 use craft_theme::States;
 use craft_theme::variant::Tone;
 use egui::{Pos2, Rect, Vec2};
@@ -107,6 +107,10 @@ pub struct Link {
     /// a line still breaks.
     #[prop(flag)]
     keep_together: bool,
+    /// The accessible name in place of the link's text, for a link whose text is the value it edits (an address): the
+    /// name says what the link does. A link in a sentence keeps its own text.
+    #[prop(into)]
+    spoken: Option<Label>,
     /// The text before and after the link when it sits in a sentence.
     sentence: Option<(Label, Label)>,
     laid: Laid,
@@ -128,6 +132,7 @@ impl Link {
             expanded: None,
             muted_sentence: false,
             keep_together: false,
+            spoken: None,
             sentence: None,
             laid: Laid::default(),
         }
@@ -250,7 +255,7 @@ impl Component for Link {
         let origin = origin(cx.content_rect, &cx.flow, &layout).to_vec2();
         let mut lines = Vec::new();
         let mut first = 0;
-        for (text, row, runs) in layout.row_lines() {
+        for (text, row, runs) in cx.painted_lines(&layout) {
             let count = text.chars().count();
             let positions: Vec<f32> = runs.iter().flat_map(|run| run.positions.iter().copied()).collect();
             let widths: Vec<f32> = runs.iter().flat_map(|run| run.widths.iter().copied()).collect();
@@ -299,11 +304,18 @@ impl Component for Link {
         }
     }
 
-    fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
+    fn part_expanded(&self, _: PartRef, _: bool) -> Option<bool> {
+        self.expanded
+    }
+
+    fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         if self.sentence.is_some() {
             // The paragraph is named by its text, so the link's name is its own `Link` node's alone.
             access.role(Role::PARAGRAPH).name(Name::Text(self.laid.lines.iter().map(|line| line.text.as_str()).collect()));
         } else {
+            if let Some(spoken) = &self.spoken {
+                access.name(Name::Text(cx.env.resolve(spoken).as_str().to_owned()));
+            }
             if let Some(url) = &self.url {
                 access.url(url);
             }
@@ -332,10 +344,9 @@ impl Component for Link {
             if let Some(kind) = self.popup {
                 node.has_popup(kind);
             }
-            // Expand and Collapse act only on the row that holds the link's Tab stop, so only that row reports the
-            // open state; a click on any row opens the popup.
-            if let Some(open) = self.expanded.filter(|_| piece == 0) {
-                node.expanded(open);
+            // A click on any row opens and closes the popup, and so do Expand and Collapse there.
+            if let Some(open) = self.expanded {
+                node.expanded(open).expands_by_click();
             }
             piece += 1;
         }

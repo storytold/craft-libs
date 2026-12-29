@@ -186,9 +186,11 @@ pub trait StackDialog: Any + Send {
         let _ = (key, color);
     }
 
-    /// Sets every field of `fields` or none, as [`set_json_field`](StackDialog::set_json_field) sets one: the
-    /// default snapshots [`json_fields`](StackDialog::json_fields), sets each field in turn and, on the first
-    /// refusal, restores the snapshot and returns the refusal.
+    /// Sets every field of `fields` or none, as [`set_json_field`](StackDialog::set_json_field) sets one. The default
+    /// sets each field in turn and, on the first refusal, sets the fields [`json_fields`](StackDialog::json_fields)
+    /// listed before again, one at a time in key order, and returns the refusal. That is best effort: a field that was
+    /// not listed, or whose old value the dialog refuses now (its row is disabled), keeps the batch's value. A dialog
+    /// with such fields overrides this and puts its own values back.
     fn set_json_fields(&mut self, ctx: &Context, fields: &[(String, Value)]) -> Result<(), String> {
         let snapshot = self.json_fields();
         for (field, value) in fields {
@@ -604,7 +606,19 @@ pub(super) fn show_in_window(ui: &mut Ui) {
     // The window opened from the host's is the dialog's own; one opened from inside the dialog is not.
     let Some(mut over) = OverSlot::with(&ctx, |slot| slot.take_if(|over| window != over.host && opener == over.host)) else { return };
     over.shown = true;
-    show_over(ui, &over.stack, &mut over.dialogs);
+    // A hosted question belongs to this window even when the app prefers separate windows.
+    // A child that explicitly requests a viewport still opens its own.
+    if crate::runtime::env::Env::of(ui).get::<super::DialogPlacement>() == super::DialogPlacement::Viewport {
+        crate::runtime::env::with_values(
+            ui,
+            |values| {
+                values.set(super::DialogPlacement::Layer);
+            },
+            |ui| show_over(ui, &over.stack, &mut over.dialogs),
+        );
+    } else {
+        show_over(ui, &over.stack, &mut over.dialogs);
+    }
     OverSlot::with(&ctx, |slot| *slot = Some(over));
 }
 
@@ -813,7 +827,7 @@ impl DialogHost {
 
     /// Opens `dialog` as a child of `parent`: shown over it, disabled with it, closed when the
     /// parent closes (a contour editor from Layer Style). Over a [`Dialog`](super::Dialog) in an OS window of its own
-    /// it shows in that window, which would cover it in the host's.
+    /// it shows in that window unless it explicitly requests a viewport of its own.
     pub fn open_child<D: StackDialog>(&mut self, dialog: D, parent: DialogId) -> DialogId {
         self.open_with_parent(Box::new(dialog), Some(parent))
     }
@@ -850,6 +864,11 @@ impl DialogHost {
         let mut pending: VecDeque<DialogId> = ids.iter().copied().collect();
         let mut shown_ids: Vec<DialogId> = Vec::with_capacity(ids.len());
         while let Some(id) = pending.pop_front() {
+            // A child requested earlier in this run can replace a dialog whose id is still pending.
+            // Retire the old opening before its successor uses the same drawing ids.
+            if !self.replaced.is_empty() {
+                self.release_replaced(&ctx);
+            }
             let place = shown_ids.len();
             shown_ids.push(id);
             let Some(at) = self.position_by_id(id) else { continue };
@@ -984,8 +1003,12 @@ impl DialogHost {
     /// Closes hidden dialogs with their accepted answers. [`run`](DialogHost::run) shows only the first dialog of an
     /// id. A hidden dialog waits for an ancestor that can finish its accepted answer to close and cancel it.
     /// Confirmation inherits the same keyed values as showing the dialog. If a dialog returns no answer, the host
-    /// leaves it open and tries the other openings.
+    /// leaves it open and tries the other openings. A measuring run finishes none: it drops what a dialog posts or
+    /// announces as it finishes, so the real run closes them.
     fn finish_hidden_accepted(&mut self, ui: &mut Ui) {
+        if crate::runtime::measure::active(ui.ctx()) {
+            return;
+        }
         let mut unfinished = Vec::new();
         while let Some(at) = (0..self.open.len()).find(|&at| {
             let dialog = &self.open[at];

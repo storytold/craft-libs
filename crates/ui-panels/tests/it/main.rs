@@ -18,6 +18,7 @@ pub(crate) mod edit;
 // end of outer edit
 pub(crate) mod focus;
 pub(crate) mod internals;
+pub(crate) mod json_numbers;
 pub(crate) mod list;
 pub(crate) mod popup_surface;
 pub(crate) mod prompts_keys;
