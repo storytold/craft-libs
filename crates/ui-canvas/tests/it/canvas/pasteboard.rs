@@ -8,10 +8,12 @@ use craft_behavior::{CanvasView, EditEvent, PixelSize};
 use craft_theme::{Contrast, Mode, ModeChoice, Rgba, contrast_ratio, format, text_contrast_min};
 use craft_ui::buttons::Button;
 use craft_ui::canvas::{AppPaint, Canvas, NavigatorZoomRow, PageBorder, PageFrame, Pasteboard, PasteboardColor, RasterDisplay};
+use craft_ui::contract::overlay::end_popups;
 use craft_ui::contract::{Bind, Rename, Show as _, ShowContainer as _};
 use craft_ui::primitives::Checker;
 use craft_ui::runtime::access::Role;
 use craft_ui::runtime::env::RootEnv;
+use craft_ui::runtime::overlay::close_popups;
 use craft_ui::style::DataColor;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Color32, Key, Mesh, Modifiers, Pos2, Shape, TextureId, pos2, vec2};
@@ -312,6 +314,31 @@ fn a_double_press_on_a_renaming_name_begins_a_rename_that_commits_once_or_cancel
 
     let (locked, _) = rename_events("Artboard 2", |_| {});
     assert!(locked.is_empty(), "a frame that does not rename begins nothing: {locked:?}");
+}
+
+/// A rename whose field the host closes ends with one cancel and commits nothing, and the name can be renamed again.
+#[trial]
+fn a_rename_whose_field_the_host_closes_cancels_and_the_name_renames_again() {
+    for close in [end_popups, close_popups] {
+        let (events, _) = rename_events("Artboard 1", |fixture| {
+            type_over(fixture, "Renamed");
+            close(fixture.ctx());
+            // Longer than a run of clicks lasts, so the next two presses are a double press of their own.
+            fixture.idle(60).settle();
+            let name = fixture.by_label("Artboard 1").expect("the page's name");
+            fixture.click(&name).click(&name).settle();
+        });
+        let steps: Vec<&str> = events
+            .iter()
+            .filter_map(|event| match event {
+                EditEvent::Begin { .. } => Some("begin"),
+                EditEvent::Commit { .. } => Some("commit"),
+                EditEvent::Cancel { .. } => Some("cancel"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(steps, ["begin", "cancel", "begin"], "the close cancels the first rename and the second begins: {events:?}");
+    }
 }
 
 #[trial]

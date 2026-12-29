@@ -82,7 +82,9 @@ impl<C: Component> MeasureCx<'_, C> {
             // The column is an input of this measure call besides its room (step 5 opens the call), and of the calls
             // around it that measure it.
             let ctx = self.ui.ctx();
-            let width = crate::layout::row_alone_room(self.scope).unwrap_or_else(|| crate::layout::flow_room(self.ui, self.scope).x);
+            let width = crate::layout::row_alone_room(self.scope)
+                .or_else(|| crate::layout::spread_alone_room(ctx, self.scope))
+                .unwrap_or_else(|| crate::layout::flow_room(self.ui, self.scope).x);
             let width = layout_memory::read_input(ctx, layout_memory::calls_from(ctx), self.id.with("column_room"), width);
             Some(width).filter(|width| width.is_finite())
         });
@@ -178,6 +180,27 @@ impl<C: Component> MeasureCx<'_, C> {
         run.least(self.ui.ctx(), &self.text_env())
     }
 
+    /// The width of the widest word of `run`, up to the reading-width cap ([`wrap_limit`](Self::wrap_limit)): a line
+    /// breaks between words, so a run that wraps is no narrower. A no-break space ends no word.
+    pub fn widest_word(&self, run: &TextRun<'_>) -> f32 {
+        let widest = run.words().iter().map(|word| self.layout_at(word, f32::INFINITY).size().x).fold(0.0, f32::max);
+        widest.min(self.wrap_limit().unwrap_or(f32::INFINITY))
+    }
+
+    /// The size of `run`, a run that wraps, at the width of its widest word: what a wrapping text reports at
+    /// `Proposal::Min`. The reading-width cap limits it as in [`widest_word`](Self::widest_word).
+    pub fn least_wrapped(&self, run: &TextRun<'_>) -> Vec2 {
+        let width = self.widest_word(run);
+        Vec2::new(width, self.layout_at(run, width).size().y)
+    }
+
+    /// The size document `text` takes at its least: a text that wraps is as wide as its widest word, and one that elides
+    /// is at its readable least. Neither reads the text's own `wrap`. The reading-width cap limits the first as in
+    /// [`widest_word`](Self::widest_word).
+    pub fn least_doc(&self, text: &crate::primitives::DocText<'_>) -> Vec2 {
+        text.least(self.ui.ctx(), self.tokens, self.env.text_direction(), self.wrap_limit())
+    }
+
     fn text_env(&self) -> TextEnv<'_> {
         TextEnv {
             tokens: self.tokens,
@@ -239,8 +262,12 @@ impl<C: Component> MeasureCx<'_, C> {
         crate::contract::label::caption_column(self.ui, self.scope, key, label, side, &self.under(), (lead, 0.0)).width
     }
 
+    /// What the component hands the children, faces and labels it measures, which are as `paint` shows them. The `Ui`
+    /// it measures in holds the env of the component being shown, so a component measured inside a kept axis hands
+    /// that order on to what it measures.
     fn under(&self) -> crate::contract::cx::Under {
-        crate::contract::cx::Under::new(self.enabled_size.0, self.enabled_size.1)
+        let ltr_axis = self.resolved.ltr_axis || !self.scope.direction.is_rtl();
+        crate::contract::cx::Under { ltr_axis, ..crate::contract::cx::Under::new(self.enabled_size.0, self.enabled_size.1) }
     }
 
     /// The size `face` has when `PaintUi::face` shows it as the look of a part: steps 1, 2 and 4 of the face run
@@ -262,12 +289,12 @@ impl<C: Component> MeasureCx<'_, C> {
     /// The size `measure` gives, kept across passes: a later call of the same component with an equal `key` takes the
     /// kept size and does not run `measure`. `key` holds what `measure` reads besides what the call keys on itself:
     /// whether the proposal is `Min` (what [`face`](Self::face) reads of it), the resolved `enabled`, `size` and
-    /// sizing, the ink, the scope's style and inherited values, and egui's fonts. A `measure` that reads the room, or
-    /// more of the proposal than whether it is `Min`, feeds what it reads into `key`. A scope whose key cannot follow
-    /// its inputs (an item's facts, an inside label) keeps nothing, and `measure` runs on every call. Each component
-    /// keeps the sizes of its last two keys, so a component asked at its least and its ideal in turn keeps both. A
-    /// `measure` that reads the width of the column around it (`column_room`, `picture_size`) is not kept: a kept size
-    /// reads nothing.
+    /// sizing, the order of its axis (`Props::ltr_axis`), the ink, the scope's style and inherited values, and egui's
+    /// fonts. A `measure` that reads the room, or more of the proposal than whether it is `Min`, feeds what it reads
+    /// into `key`. A scope whose key cannot follow its inputs (an item's facts, an inside label) keeps nothing, and
+    /// `measure` runs on every call. Each component keeps the sizes of its last two keys, so a component asked at its
+    /// least and its ideal in turn keeps both. A `measure` that reads the width of the column around it (`column_room`,
+    /// `picture_size`) is not kept: a kept size reads nothing.
     pub fn kept(&self, key: impl Hash, measure: impl FnOnce() -> Vec2) -> Vec2 {
         let (scope, follows) = self.scope.scope_key(self.ui.ctx());
         if !follows {
@@ -276,7 +303,8 @@ impl<C: Component> MeasureCx<'_, C> {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         key.hash(&mut hasher);
         (scope, self.scope.key, self.ink, self.enabled_size, self.resolved.sizing.as_ref().map(std::mem::discriminant)).hash(&mut hasher);
-        (self.proposal == Proposal::Min).hash(&mut hasher);
+        // What it measures inside itself takes the order of its axis (`under`).
+        (self.proposal == Proposal::Min, self.resolved.ltr_axis).hash(&mut hasher);
         let key = std::hash::Hasher::finish(&hasher);
         let ctx = self.ui.ctx();
         let fonts = ctx.fonts_mut(|fonts| fonts.cache_revision_and_mark_used());

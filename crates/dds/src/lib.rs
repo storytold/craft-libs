@@ -558,7 +558,7 @@ impl<'a> Texture<'a> {
                 unorm16_row(data.get(y * row_pitch..).unwrap_or_default(), stored, dst, to8);
             }),
             Encoding::Bc1 | Encoding::Bc2 | Encoding::Bc3 | Encoding::Bc4 | Encoding::Bc5 => {
-                decode_blocks(encoding, data, (w, channels), &mut pixels)
+                decode_blocks(encoding, data, (w, channels), &mut pixels, |v| v)
             }
         }
         Ok(pixels)
@@ -575,6 +575,16 @@ impl<'a> Texture<'a> {
 
     /// [`Texture::decode16`] with an explicit per-buffer output byte budget (two bytes a sample).
     pub fn decode16_with_limit(&self, max_bytes: u64) -> Result<Vec<u16>, DdsError> {
+        self.decode_wide(max_bytes)
+    }
+
+    /// [`Texture::decode16_with_limit`] as the bytes of the samples in native byte order, two a
+    /// sample, for an image that stores bytes: it takes this buffer without a copy.
+    pub fn decode16_ne_bytes_with_limit(&self, max_bytes: u64) -> Result<Vec<u8>, DdsError> {
+        Ok(self.decode_wide::<[u8; 2]>(max_bytes)?.into_flattened())
+    }
+
+    fn decode_wide<T: Wide>(&self, max_bytes: u64) -> Result<Vec<T>, DdsError> {
         let encoding = self.encoding;
         let (data, row_pitch, total) = self.top_level(2, max_bytes)?;
         let (w, channels) = (self.width as usize, encoding.layout().channels());
@@ -583,15 +593,11 @@ impl<'a> Texture<'a> {
         match encoding {
             Encoding::Masks { bytes, gray, fields } => decode_masks16(Masks { bytes, gray, fields }, data, row_pitch, &mut pixels, row_size),
             Encoding::Unorm16 { channels: stored } => rows(&mut pixels, row_size, |y, dst| {
-                unorm16_row(data.get(y * row_pitch..).unwrap_or_default(), stored, dst, |v| v);
+                unorm16_row(data.get(y * row_pitch..).unwrap_or_default(), stored, dst, T::from_u16);
             }),
             Encoding::Bc4 | Encoding::Bc5 => decode_value_blocks16(encoding, data, (w, channels), &mut pixels),
             Encoding::Bc1 | Encoding::Bc2 | Encoding::Bc3 => {
-                // The limit was checked above for the 16-bit buffer, which is twice this one.
-                let narrow = self.decode_with_limit(u64::MAX)?;
-                for (d, v) in pixels.iter_mut().zip(narrow) {
-                    *d = u16::from(v) * 257;
-                }
+                decode_blocks(encoding, data, (w, channels), &mut pixels, |v| T::from_u16(u16::from(v) * 257))
             }
         }
         Ok(pixels)
@@ -698,15 +704,15 @@ fn decode_masks(m: Masks, data: &[u8], row_pitch: usize, pixels: &mut [u8], row_
 
 /// [`decode_masks`] at 16 bits: every field scaled to 0..=65535, so fields wider than 8 bits
 /// (luminance or red and green of 16 bits) keep their precision.
-fn decode_masks16(m: Masks, data: &[u8], row_pitch: usize, pixels: &mut [u16], row_size: usize) {
+fn decode_masks16<T: Wide>(m: Masks, data: &[u8], row_pitch: usize, pixels: &mut [T], row_size: usize) {
     let Masks { bytes, gray, fields } = m;
     let channels = if gray { 1 + usize::from(fields[3].is_some()) } else { 3 + usize::from(fields[3].is_some()) };
     rows(pixels, row_size, |y, dst_row| {
         let src_row = data.get(y * row_pitch..).unwrap_or_default();
         for (src, dst) in src_row.chunks_exact(bytes).zip(dst_row.chunks_exact_mut(channels)) {
             let pixel = src.iter().rev().fold(0u32, |v, &byte| v << 8 | u32::from(byte));
-            let channel = |i: usize| fields[i].map_or(0, |f| f.get16(pixel));
-            let values = if gray { [channel(0), channel(3), 0, 0] } else { [channel(0), channel(1), channel(2), channel(3)] };
+            let channel = |i: usize| fields[i].map_or(T::default(), |f| T::from_u16(f.get16(pixel)));
+            let values = if gray { [channel(0), channel(3), T::default(), T::default()] } else { [channel(0), channel(1), channel(2), channel(3)] };
             dst.copy_from_slice(&values[..channels]);
         }
     });
@@ -714,7 +720,7 @@ fn decode_masks16(m: Masks, data: &[u8], row_pitch: usize, pixels: &mut [u16], r
 
 /// BC4 or BC5 blocks into 16-bit `pixels` of `width` × `channels` samples a row: gray, or red and
 /// green with blue 0, interpolated at 16 bits.
-fn decode_value_blocks16(encoding: Encoding, data: &[u8], (width, channels): (usize, usize), pixels: &mut [u16]) {
+fn decode_value_blocks16<T: Wide>(encoding: Encoding, data: &[u8], (width, channels): (usize, usize), pixels: &mut [T]) {
     let block_size = encoding.block_size().max(1);
     let blocks_x = width.div_ceil(4);
     let row_size = width * channels;
@@ -729,11 +735,11 @@ fn decode_value_blocks16(encoding: Encoding, data: &[u8], (width, channels): (us
                 for (tx, d) in dst.chunks_exact_mut(channels).take(4).enumerate() {
                     let t = ty * 4 + tx;
                     for (c, v) in d.iter_mut().enumerate() {
-                        *v = match c {
+                        *v = T::from_u16(match c {
                             0 => red[t],
                             1 => green[t],
                             _ => 0,
-                        };
+                        });
                     }
                 }
             }
@@ -741,10 +747,16 @@ fn decode_value_blocks16(encoding: Encoding, data: &[u8], (width, channels): (us
     });
 }
 
-/// Block-compressed data into `pixels` of `width` × `channels` bytes a row, one row of blocks
-/// per task. Blocks wholly inside the image copy whole rows of texels; only those on the right
+/// Block-compressed data into `pixels` of `width` × `channels` samples a row, each 8-bit value
+/// through `convert`, one row of blocks per task. Blocks wholly inside the image copy whole rows of texels; only those on the right
 /// edge check each texel.
-fn decode_blocks(encoding: Encoding, data: &[u8], (width, channels): (usize, usize), pixels: &mut [u8]) {
+fn decode_blocks<T: Copy + Send>(
+    encoding: Encoding,
+    data: &[u8],
+    (width, channels): (usize, usize),
+    pixels: &mut [T],
+    convert: impl Fn(u8) -> T + Send + Sync,
+) {
     let block_size = encoding.block_size().max(1);
     let blocks_x = width.div_ceil(4);
     let row_size = width * channels;
@@ -764,13 +776,17 @@ fn decode_blocks(encoding: Encoding, data: &[u8], (width, channels): (usize, usi
             // last band of a height that isn't a multiple of four).
             for (line, row) in band.chunks_exact_mut(row_size).zip(texels.as_chunks::<4>().0) {
                 if x0 + 4 <= width && channels == 4 {
-                    if let Some(dst) = line.get_mut(x0 * 4..x0 * 4 + 16) {
-                        dst.copy_from_slice(row.as_flattened());
+                    if let Some(dst) = line.get_mut(x0 * 4..).and_then(|l| l.first_chunk_mut::<16>()) {
+                        for (d, &v) in dst.iter_mut().zip(row.as_flattened()) {
+                            *d = convert(v);
+                        }
                     }
                 } else {
                     let dst = line.get_mut(x0 * channels..).unwrap_or_default();
                     for (d, texel) in dst.chunks_exact_mut(channels).zip(row) {
-                        d.copy_from_slice(texel.get(..channels).unwrap_or_default());
+                        for (d, &v) in d.iter_mut().zip(texel) {
+                            *d = convert(v);
+                        }
                     }
                 }
             }
@@ -812,11 +828,28 @@ fn encode_err(reason: impl fmt::Display) -> DdsError {
 }
 
 /// A zeroed buffer of `len` samples, or [`DdsError::Alloc`] (in bytes) when it can't be reserved.
-fn alloc_zeroed<T: Sample>(len: usize) -> Result<Vec<T>, DdsError> {
+fn alloc_zeroed<T: Copy + Default + Send>(len: usize) -> Result<Vec<T>, DdsError> {
     let mut v = Vec::new();
     v.try_reserve_exact(len).map_err(|_| DdsError::Alloc(len.saturating_mul(size_of::<T>())))?;
     v.resize(len, T::default());
     Ok(v)
+}
+
+/// How a 16-bit decode stores a sample: as a number, or as its two bytes in native order.
+trait Wide: Copy + Default + Send {
+    fn from_u16(v: u16) -> Self;
+}
+
+impl Wide for u16 {
+    fn from_u16(v: u16) -> u16 {
+        v
+    }
+}
+
+impl Wide for [u8; 2] {
+    fn from_u16(v: u16) -> [u8; 2] {
+        v.to_ne_bytes()
+    }
 }
 
 /// A sample of 8 or 16 bits: what the mip chain averages and the buffers hold.
@@ -1509,6 +1542,8 @@ mod tests {
             for texture in [&from16, &from8] {
                 let (narrow, wide) = (texture.decode().unwrap(), texture.decode16().unwrap());
                 assert!(narrow.iter().zip(&wide).all(|(&a, &b)| a.abs_diff(to8(b)) <= 1));
+                let native: Vec<u8> = wide.iter().flat_map(|v| v.to_ne_bytes()).collect();
+                assert_eq!(texture.decode16_ne_bytes_with_limit(native.len() as u64).unwrap(), native);
             }
         }
     }
@@ -1539,10 +1574,18 @@ mod tests {
         let bc1 = DdsOptions { compression: DdsCompression::Bc1, mipmaps: false };
         assert_eq!(encode16(1, 1, Layout::Rgba, &[0; 3], bc1), Err(DdsError::Encode("3 16-bit samples of pixels for a 1x1 Rgba texture".into())));
         // Reading BC1 to BC3 at 16 bits: their 8-bit values times 257.
-        let file = encode16(6, 5, Layout::Rgba, &pixels, bc1).unwrap();
-        let texture = Texture::parse(&file).unwrap();
-        let narrow = texture.decode().unwrap();
-        assert_eq!(texture.decode16().unwrap(), narrow.iter().map(|&v| u16::from(v) * 257).collect::<Vec<_>>());
+        for compression in [DdsCompression::Bc1, DdsCompression::Bc2, DdsCompression::Bc3] {
+            let options = DdsOptions { compression, mipmaps: false };
+            let file = encode16(6, 5, Layout::Rgba, &pixels, options).unwrap();
+            let texture = Texture::parse(&file).unwrap();
+            let narrow = texture.decode().unwrap();
+            assert_eq!(texture.decode16().unwrap(), narrow.iter().map(|&v| u16::from(v) * 257).collect::<Vec<_>>(), "{compression:?}");
+            assert_eq!(
+                texture.decode16_ne_bytes_with_limit(240).unwrap(),
+                narrow.iter().flat_map(|&v| [v, v]).collect::<Vec<_>>(),
+                "{compression:?}"
+            );
+        }
         assert!(matches!(encode16(0, 2, Layout::Rgb, &[], DdsOptions::default()), Err(DdsError::Encode(_))));
     }
 
