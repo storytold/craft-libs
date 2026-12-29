@@ -2,10 +2,10 @@
 
 use super::ListRowStyleKey;
 use super::output::{RowEvent, RowOutput};
-use super::paint::draw_clip_arrow;
+use super::paint::{draw_clip_arrow, part_face};
 use super::placement::{Placed, Sizes, StatusMeasure, action_link, lead_run};
-use super::style::{FillKey, ListRowStyle, RowForm, fill_of, hued_ink, quiet_row_ink, row_ink_of, selected_outline};
-use super::thumb::{RowThumb, target_at};
+use super::style::{FillKey, ListRowStyle, RowForm, disabled_ink_on, fill_ink_of, fill_of, hued_ink, quiet_row_ink, row_ink_of, selected_outline};
+use super::thumb::{RowThumb, ThumbTarget, target_at};
 use super::trailing::{HostedSize, TrailingFace, TrailingItem, TrailingPart, below_key, cell_key, field_key, label_key, lead_key, progress_key};
 use super::{HueTarget, LeadAlign, LeadLine, ListRow, ProgressLayout, RowDragSpot, RowInk};
 use crate::buttons::ControlPlace;
@@ -17,7 +17,7 @@ use crate::controls::disclosure::Disclosure;
 use crate::display::Progress;
 use crate::list::toggle::{ToggleCell, ToggleFace, ToggleState};
 use crate::list::words::ListWords;
-use crate::primitives::{DocRun, DocText, PaintShape, RectSide, RuleKind, StrokeWidth, TextRun, Wrap, glyph};
+use crate::primitives::{DocRun, DocText, HAlign, PaintShape, RectSide, RuleKind, StrokeWidth, TextRun, Wrap, glyph};
 use crate::runtime::commands::FireSource;
 use crate::runtime::env::{Label, WordTemplate};
 use crate::style::{DataColor, Flags, IconLook, StyleColor, StyleCx, SurfaceLook, TextLook, UiTokens};
@@ -52,6 +52,8 @@ const STATUS: PartKey = PartKey::new("status");
 pub(super) const STATUS_ACTION: PartKey = PartKey::new("status-action");
 /// The tooltip over a text cell, by its column's position.
 const CELL_TIP: PartKey = PartKey::new("cell-tip");
+/// The tooltip over the empty room after the label (`ListRow::room_tip`).
+const ROOM_TIP: PartKey = PartKey::new("room-tip");
 /// The status badge on the first thumbnail (`ListRow::thumb_status`): its tip's part and its node.
 const THUMB_STATUS: PartKey = PartKey::new("thumb-status");
 
@@ -77,6 +79,7 @@ impl Component for ListRow<'_> {
         // A card is lifted off the list as a striped row is, with the stripe's tint at rest.
         let card = key.progress_layout == ProgressLayout::Card;
         let fill = fill_of(cx, FillKey { striped: key.striped || card, surface: key.row_surface, layer: key.layer, form });
+        let part_on_fill = disabled_ink_on(cx, &fill);
         // An option sits inset in its popup with rounded corners, and a card is rounded; every other row is square.
         let radius = if key.option || card { UiTokens::corner(tokens.shape.radius.control) } else { CornerRadius::ZERO };
         // A card paints its own fill under the gap it keeps above itself (`paint_card`); its row has no surface.
@@ -147,6 +150,8 @@ impl Component for ListRow<'_> {
                 },
             ),
             part_text: Stateful::new(None).off(States::new(None, None, None, Some(cx.color(text.disabled)))),
+            part_on_fill,
+            fill_ink: fill_ink_of(cx, form),
             // A dimmed row's toggles dim with its name: the children of a hidden group read hidden all along the row.
             toggle: IconLook::new(sizes.icon, quiet_row_ink(cx, form, muted)),
             toggle_off: IconLook::new(sizes.icon, quiet_row_ink(cx, form, text.faint)),
@@ -341,6 +346,7 @@ impl Component for ListRow<'_> {
                 cx.part(CELL_TIP.at(*position as u64), Rect::from_x_y_ranges(cell.x_range(), rect.y_range())).tooltip(tip.clone());
             }
         }
+        self.room_tip_part(&placed, rect, cx);
         // The thumbnails come first among the focusable parts, as they come first on the row.
         let mut focusable = self.thumb_parts(&placed, cx);
         // Declared after the thumbnails, so its tip shows over the first one's corner; it senses nothing, so a press
@@ -407,6 +413,14 @@ impl Component for ListRow<'_> {
 
     fn flags(&self) -> Flags {
         if self.highlight { Flags::EMPHASIZED } else { Flags::empty() }
+    }
+
+    /// The link between two thumbnails, and a thumbnail that shows and hides what it opens; the row's other flips take
+    /// the pointer only.
+    fn flips_on_activation(&self, _: &Cx<'_, Self>, part: Option<PartRef>) -> bool {
+        part.is_some_and(|part| {
+            part.key == LINK || super::ThumbTarget::of_part(part).and_then(|target| self.thumb_button_of(target)).is_some_and(|opens| opens.is_some())
+        })
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
@@ -649,7 +663,7 @@ impl Component for ListRow<'_> {
             let node = access.node(target.part(), if button.is_some() { Role::BUTTON } else { Role::IMAGE });
             node.bounds(rect);
             node.name = Name::Text(named(name, label));
-            node.description = description.as_ref().map(|text| text.as_str().to_owned());
+            node.description = description.as_ref().or_else(|| self.thumb_tip_of(*target)).map(|text| cx.env.resolve(text).as_str().to_owned());
             if let Some(Some(open)) = button {
                 node.expanded(open);
             }
@@ -676,7 +690,7 @@ impl Component for ListRow<'_> {
         }
         let style = cx.style;
         let sizes = &style.sizes;
-        let rtl = cx.env.direction().is_rtl();
+        let rtl = cx.flow.is_rtl();
         let rect = cx.rect;
         self.paint_status_tone(ui, cx);
         if self.rule_head {
@@ -727,15 +741,16 @@ impl Component for ListRow<'_> {
             && placed.disclosure.is_some()
             && !self.disclosure_by_host
         {
-            ui.face(
-                DISCLOSURE,
-                Disclosure::new(Bind::given(open)).node(false).label(self.accessible_name.clone().unwrap_or_else(|| cx.resolved.label.to_owned())),
-            );
+            let name = self.accessible_name.clone().unwrap_or_else(|| cx.resolved.label.to_owned());
+            let face = Disclosure::new(Bind::given(open)).node(false).label(name);
+            part_face(ui, DISCLOSURE.into(), face, self.on_fill_ink(cx).as_ref());
         }
         {
             let draw = ui.draw();
             if let Some(slot) = placed.marker {
-                draw_clip_arrow(&draw, slot, rtl, ink);
+                // `leading_first` puts the thumbnail or icon before the mark, so its arm turns round to reach it.
+                let leading_before = self.leading_first && (placed.first.is_some() || placed.icon.is_some());
+                draw_clip_arrow(&draw, slot, rtl != leading_before, ink);
             }
             if let (Some(slot), Some(on)) = (placed.check, self.check) {
                 let square = Rect::from_center_size(slot.center(), Vec2::splat(sizes.icon));
@@ -817,6 +832,11 @@ fn part_mods(cx: &Cx<'_, ListRow<'_>>, part: PartRef, source: FireSource) -> Mod
 }
 
 impl ListRow<'_> {
+    /// The tooltip over the thumbnail `target` (`thumb_tip`).
+    fn thumb_tip_of(&self, target: ThumbTarget) -> Option<&Label> {
+        self.thumb_tips.iter().find(|(held, _)| *held == target).map(|(_, tip)| tip)
+    }
+
     /// Declares a part per thumbnail, in the row's order; whether one of them is a focus stop.
     fn thumb_parts(&self, placed: &Placed, cx: &mut PartsCx<'_, Self>) -> bool {
         let mut focusable = false;
@@ -832,6 +852,10 @@ impl ListRow<'_> {
                 part.sense(pick | Sense::DRAG)
             } else {
                 part.sense(pick | Sense::PASSES_DRAG).drag_to_root()
+            };
+            let part = match self.thumb_tip_of(target) {
+                Some(tip) => part.tooltip(tip.clone()),
+                None => part,
             };
             if let Some((_, cursor)) = self.cursors.iter().find(|(held, _)| *held == target) {
                 part.cursor(cursor.clone());
@@ -883,6 +907,57 @@ impl ListRow<'_> {
         focusable
     }
 
+    /// Declares the part of `room_tip`: what the label's band leaves past the row's text, on the side its paragraph
+    /// runs to, over the row's height. It senses nothing, so a press there stays the row's, and its hit area is that
+    /// room alone. None while the row is renamed or its label is a component, or with a progress line, which crosses
+    /// the whole band.
+    fn room_tip_part(&self, placed: &Placed, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        let taken = self.renaming || self.label_field.is_some() || self.label_has_field() || self.progress.is_some();
+        let Some(tip) = self.room_tip.as_ref().filter(|_| !taken) else {
+            return;
+        };
+        let sizes = &cx.style.sizes;
+        let gap = sizes.gap;
+        let width = |run: &TextRun<'_>, room: f32| cx.layout_at(run, room).size().x;
+        let detail = self.detail.as_ref().map(|detail| width(&self.detail_run(detail).role(cx.style.detail.role), f32::INFINITY));
+        // A heading's detail sits at the end of the label's line and leaves the title the rest of it.
+        let beside = detail.filter(|_| self.heading).map_or(0.0, |detail| detail.min(placed.label.width()) + gap);
+        let title = (placed.label.width() - beside).max(0.0);
+        let x = if cx.flow.is_rtl() { placed.label.right() - title } else { placed.label.left() };
+        // How far the name reaches from where its line starts: a document label may be centred or end-aligned.
+        let label = match (self.document_run(cx.resolved.label, egui::Color32::PLACEHOLDER), &self.document) {
+            (Some(run), Some(rows)) => {
+                let runs = [run];
+                let shown = DocText::new(&runs).layout(cx.ui.ctx(), cx.tokens, cx.env.text_direction()).size().x.min(title);
+                let before = match rows.align {
+                    HAlign::Start => 0.0,
+                    HAlign::Center => 0.5,
+                    HAlign::End => 1.0,
+                };
+                shown + (title - shown) * before
+            }
+            _ => width(&self.label_run(cx.resolved.label).role(cx.style.text.role), f32::INFINITY),
+        };
+        let line = match detail.filter(|_| !self.heading) {
+            Some(detail) if self.detail_line() => label.max(detail),
+            Some(detail) if detail > 0.0 => label + gap + detail,
+            _ => label,
+        };
+        // The wrapped lines and the components under the text.
+        let wrapped =
+            self.lines.as_ref().map_or(0.0, |lines| width(&lines.run().role(cx.style.detail.role).wrap(self.lines_wrap()), placed.label.width()));
+        let under = wrapped.max(self.below_width(sizes));
+        let (from, to) = if cx.env.text_direction().is_rtl() {
+            (x, (x + title - line).min(placed.label.right() - under) - gap)
+        } else {
+            ((x + line).max(placed.label.left() + under) + gap, x + title)
+        };
+        if to <= from {
+            return;
+        }
+        cx.part(ROOM_TIP, Rect::from_x_y_ranges(from..=to, rect.y_range())).exact_hit().tooltip(tip.clone());
+    }
+
     /// The access nodes of the toggle cells and of the toggles in them, `selected` as the row is.
     fn toggle_nodes(&self, access: &mut Access, words: &ListWords, label: &str, selected: bool) {
         let column_of = |key: &ColumnKey| self.cells.iter().position(|(column, _)| column == key);
@@ -912,7 +987,7 @@ impl ListRow<'_> {
 
     /// Paints the lead column in its slot: its lines placed as its `LeadAlign` says, or the lead picture.
     fn paint_lead(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed) {
-        let rtl = cx.env.direction().is_rtl();
+        let rtl = cx.flow.is_rtl();
         let rect = cx.rect;
         let body = self.lead_body(rect, &cx.style.sizes);
         let gap_row = cx.style.sizes.gap_row;
@@ -1102,6 +1177,7 @@ impl ListRow<'_> {
             if cx.part_if_declared(part).is_some() {
                 let node = access.node(part, Role::IMAGE);
                 node.name = Name::Text(label.to_owned());
+                node.description = self.thumb_tip_of(target).map(|tip| cx.env.resolve(tip).as_str().to_owned());
                 node.full_key(key.clone());
             }
         }

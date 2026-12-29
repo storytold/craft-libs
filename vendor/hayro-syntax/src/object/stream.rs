@@ -189,9 +189,23 @@ impl<'a> Stream<'a> {
         &self.dict
     }
 
-    /// The immutable ordinary-stream decode policy of this stream's document.
+    /// The immutable decode limits of this stream's document, for ordinary streams and images.
+    /// [`Stream::image_limits`] also applies the raise for an image's own data.
+    ///
+    /// For an inline image, these are the limits set on the content iterator that returned it
+    /// ([`UntypedIter::set_decode_limits`](crate::content::UntypedIter::set_decode_limits)), or the
+    /// default limits if none were set.
     pub fn decode_limits(&self) -> crate::DecodeLimits {
         self.dict.ctx().decode_limits()
+    }
+
+    /// Craft patch: the limits of this stream decoded as an image: its decode limits, raised by the
+    /// length of the stream's own data as stored in the file, before any filter
+    /// ([`DecodeLimits::for_image_data`](crate::DecodeLimits::for_image_data)). JBIG2 globals are a
+    /// stream of their own and do not count. Data without an `endstream` right after its `/Length`
+    /// bytes (whitespace apart) raises nothing: a search for its end can take in later objects.
+    pub fn image_limits(&self) -> crate::DecodeLimits {
+        self.decode_limits().for_image_data(if self.verified_endstream { self.data.len() } else { 0 })
     }
 
     /// Return the object identifier of the stream.
@@ -237,7 +251,18 @@ impl<'a> Stream<'a> {
         &self,
         image_params: &ImageDecodeParams,
     ) -> Result<FilterResult<'a>, DecodeFailure> {
-        self.decode_within(image_params, usize::MAX)
+        self.decoded_image_and_cut(image_params).0
+    }
+
+    /// Craft patch (cut images): [`Self::decoded_image`], and what a decode limit left out of the
+    /// data. A failed filter preserves any cut in its input.
+    pub fn decoded_image_and_cut(
+        &self,
+        image_params: &ImageDecodeParams,
+    ) -> (Result<FilterResult<'a>, DecodeFailure>, DecodeCut) {
+        let mut cut = DecodeCut::None;
+        let decoded = self.decode_within(image_params, usize::MAX, &mut cut);
+        (decoded, cut)
     }
 
     /// PdfCraft patch: the decoded data of the stream, for callers that budget what a page
@@ -246,7 +271,7 @@ impl<'a> Stream<'a> {
     /// is refused. A stream without filters is returned as it is; ASCIIHex and ASCII85 barely
     /// expand, and the other image codecs stop at their own pixel limits.
     pub fn decoded_within(&self, max: usize) -> Result<Cow<'a, [u8]>, DecodeFailure> {
-        self.decode_within(&ImageDecodeParams::default(), max)
+        self.decode_within(&ImageDecodeParams::default(), max, &mut DecodeCut::None)
             .map(|r| r.data)
     }
 
@@ -254,9 +279,10 @@ impl<'a> Stream<'a> {
         &self,
         image_params: &ImageDecodeParams,
         max: usize,
+        cut: &mut DecodeCut,
     ) -> Result<FilterResult<'a>, DecodeFailure> {
         crate::cancel::check(self.dict.ctx().control()).ok_or(DecodeFailure::StreamDecode)?;
-        self.decode_raw_within(self.raw_data(), image_params, max)
+        self.decode_raw_within(self.raw_data(), image_params, max, cut)
     }
 
     /// PdfCraft patch: decode caller-supplied raw/decrypted bytes with the same filters and limits.
@@ -265,21 +291,28 @@ impl<'a> Stream<'a> {
         data: Cow<'a, [u8]>,
         max: usize,
     ) -> Result<Cow<'a, [u8]>, DecodeFailure> {
-        self.decode_raw_within(data, &ImageDecodeParams::default(), max)
+        self.decode_raw_within(data, &ImageDecodeParams::default(), max, &mut DecodeCut::None)
             .map(|r| r.data)
     }
 
+    /// Craft patch (cut images): `cut`, [`DecodeCut::None`] at first, is set to what a limit left
+    /// out.
     fn decode_raw_within(
         &self,
         data: Cow<'a, [u8]>,
         image_params: &ImageDecodeParams,
         max: usize,
+        cut: &mut DecodeCut,
     ) -> Result<FilterResult<'a>, DecodeFailure> {
         let control = self.dict.ctx().control();
         crate::cancel::check(control).ok_or(DecodeFailure::StreamDecode)?;
         let filters_and_params = self.filters_and_params();
         crate::cancel::check(control).ok_or(DecodeFailure::StreamDecode)?;
-        let count = filters_and_params.filters.len();
+        // Craft patch: the filters up to the last one that changes the data. `/Crypt` is skipped below,
+        // so one at the end of the chain does not take the image limits from the filter before it.
+        let count = filters_and_params.filters.iter().rposition(|f| !matches!(f, Filter::Crypt)).map_or(0, |i| i + 1);
+        // Craft patch: only an image of known size is read past the document's own image limits.
+        let limits = if image_params.width > 0 && image_params.height > 0 { self.image_limits() } else { self.decode_limits() };
 
         let mut current: Option<FilterResult<'a>> = None;
 
@@ -294,13 +327,13 @@ impl<'a> Stream<'a> {
             if matches!(filter, Filter::Crypt) {
                 continue;
             }
-            // PdfCraft patch: see `filter::decode_limit`.
-            let limits = self.dict.ctx().decode_limits();
-            let limit = crate::filter::decode_limit(image_params, i + 1 == count, limits).min(max);
+            // PdfCraft patch: see `Filter::output_limit`.
+            let limit = filter.output_limit(image_params, i + 1 == count, limits).min(max);
             // PdfCraft patch: the last filter of an image produces its rows.
             let rows = (i + 1 == count && image_params.height > 0)
                 .then(|| usize::try_from(image_params.height).ok())
                 .flatten();
+            let mut stopped = *cut != DecodeCut::None;
             let new = filter.apply(
                 current.as_ref().map(|c| c.data.as_ref()).unwrap_or(&data),
                 params,
@@ -309,8 +342,16 @@ impl<'a> Stream<'a> {
                 limits.max_image_pixels(),
                 self.dict.ctx().control(),
                 rows,
-            )?;
-            current = Some(new);
+                &mut stopped,
+            );
+            // Craft patch (cut images): a complete byte stream can clear a cut in its input.
+            *cut = match (*cut, filter) {
+                (_, _) if !stopped => DecodeCut::None,
+                (_, Filter::DctDecode | Filter::JpxDecode | Filter::Jbig2Decode) => DecodeCut::CodecInput,
+                (DecodeCut::None, _) => DecodeCut::End,
+                (before, _) => before,
+            };
+            current = Some(new?);
         }
 
         crate::cancel::check(control).ok_or(DecodeFailure::StreamDecode)?;
@@ -396,7 +437,8 @@ pub enum ImageColorSpace {
 
 /// Additional data that is extracted from some image streams.
 pub struct ImageData {
-    /// An optional alpha channel of the image.
+    /// An optional alpha channel of the image, with one 8-bit sample for each pixel whatever
+    /// `bits_per_component` is.
     pub alpha: Option<Vec<u8>>,
     /// The color space of the image.
     pub color_space: Option<ImageColorSpace>,
@@ -414,6 +456,22 @@ pub struct FilterResult<'a> {
     pub data: Cow<'a, [u8]>,
     /// Additional data that is extracted from JPX image streams.
     pub image_data: Option<ImageData>,
+}
+
+/// Craft patch (cut images): what a decode limit left out of a stream's decoded data.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DecodeCut {
+    /// Nothing: the limits left the decoded data intact. Any cut was past the end of a later
+    /// filter's stream.
+    None,
+    /// The end: a filter stopped at its limit with more to give. An image lost nothing when the
+    /// data still holds all of its samples.
+    End,
+    /// An unknown part: a limit cut the input to a JPEG, JPEG 2000 or JBIG2 decoder, or cut a JBIG2
+    /// image's globals. Those decoders fill in what they cannot read, so the data's length does
+    /// not show a loss.
+    CodecInput,
 }
 
 impl FilterResult<'_> {

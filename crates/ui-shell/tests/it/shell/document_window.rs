@@ -7,7 +7,7 @@ use craft_behavior::canvas::zoom::wrapped_canvas;
 use craft_behavior::kurbo::{Point, Size};
 use craft_behavior::placement::capped;
 use craft_behavior::{Monitor, MonitorKey};
-use craft_host::target::{Caps, ShellInfo};
+use craft_host::target::{Caps, Os, ShellInfo};
 use craft_ui::contract::MAX_EXTENT;
 use craft_ui::contract::{Props as _, ShowContainer as _, SizeLimits};
 use craft_ui::runtime::InstallSpec;
@@ -184,29 +184,63 @@ fn a_document_window_body_fills_the_windows_room_and_does_not_scroll() {
     }
 }
 
+/// A document window tells its focus and becomes the list's active window as it gains it, also where the window system
+/// tells no window position, as on Wayland.
+#[trial]
+fn a_document_window_without_a_position_becomes_active_with_the_focus() {
+    let windows = Windows::new();
+    let mut list = craft_window::WindowList::new();
+    let (first, second) = (list.open(()), list.open(()));
+    let mut frame = |on: bool| {
+        windows.child_info(ViewportInfo { focused: Some(on), ..ViewportInfo::default() });
+        let mut seen = (false, false);
+        windows.frame(vec![], vec![], |ui| {
+            let shown = DocumentWindow::new("Landscape.psd").id_salt("landscape").in_list(&mut list, first).show(ui, |_, _| {});
+            seen = (shown.output.focused, shown.output.focus_gained);
+        });
+        (seen, list.active())
+    };
+    for _ in 0..2 {
+        assert_eq!(frame(false), ((false, false), Some(second)), "a window without the focus leaves the active one");
+    }
+    assert_eq!(frame(true), ((true, true), Some(first)), "the window gains the focus and is the active one");
+    assert_eq!(frame(true), ((true, false), Some(first)), "it gains the focus once");
+}
+
 /// A document window at the palette level stands above the app's main window while the app is active (photocraft
-/// floating documents, as the references keep them); without a level it is an ordinary window.
+/// floating documents, as the references keep them); without a level it is an ordinary window. On Windows it is an
+/// ordinary window that the main window owns, which Windows keeps above its owner. Elsewhere it is topmost.
 #[trial]
 fn a_document_window_at_the_palette_level_stands_above_the_main_window() {
-    let level = |palette: bool| {
-        let windows = Windows::new();
-        windows.root_info(ViewportInfo { focused: Some(true), ..ViewportInfo::default() });
-        let mut seen = None;
-        for _ in 0..3 {
-            let out = windows.frame(vec![], vec![], |ui| {
-                windows.child_info(ViewportInfo { focused: Some(false), ..ViewportInfo::default() });
-                let window = DocumentWindow::new("Landscape.psd");
-                let window = if palette { window.level(craft_ui::runtime::windows::WindowLevel::Palette) } else { window };
-                window.show(ui, |_, _| {});
-            });
-            if let Some((_, builder)) = out.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("Landscape.psd")) {
-                seen = builder.window_level.or(seen);
+    for os in [Os::Windows, Os::Linux, Os::Mac] {
+        let stands = |palette: bool| {
+            let shell = ShellInfo::default().os(os).caps(Caps::native(os));
+            let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+            windows.root_info(ViewportInfo { focused: Some(true), ..ViewportInfo::default() });
+            let mut seen = None;
+            for _ in 0..3 {
+                let out = windows.frame(vec![], vec![], |ui| {
+                    windows.child_info(ViewportInfo { focused: Some(false), ..ViewportInfo::default() });
+                    let window = DocumentWindow::new("Landscape.psd");
+                    let window = if palette { window.level(craft_ui::runtime::windows::WindowLevel::Palette) } else { window };
+                    window.show(ui, |_, _| {});
+                });
+                if let Some((_, builder)) = out.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("Landscape.psd")) {
+                    seen = Some((builder.window_level, builder.owner == Some(ViewportId::ROOT)));
+                }
             }
+            seen.expect("the document window asked to open")
+        };
+        let (level, owned) = stands(true);
+        if os == Os::Windows {
+            assert_eq!((level, owned), (Some(egui::WindowLevel::Normal), true), "the main window owns a palette-level document window");
+        } else {
+            assert_eq!(level, Some(egui::WindowLevel::AlwaysOnTop), "{os:?}: a palette-level document window stands above the main window");
         }
-        seen
-    };
-    assert_eq!(level(true), Some(egui::WindowLevel::AlwaysOnTop), "a palette-level document window stands above the main window");
-    assert_ne!(level(false), Some(egui::WindowLevel::AlwaysOnTop), "an ordinary document window does not");
+        let (level, owned) = stands(false);
+        assert_ne!(level, Some(egui::WindowLevel::AlwaysOnTop), "{os:?}: an ordinary document window does not");
+        assert!(!owned, "{os:?}: and the main window does not own it");
+    }
 }
 
 /// On the fallback layer, a document window dragged by its title row reports where it went, and a host that places it

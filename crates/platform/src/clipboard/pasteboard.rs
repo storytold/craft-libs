@@ -3,8 +3,14 @@
 
 use std::borrow::Cow;
 
-use super::{Content, Part, Picture, Plan};
-use crate::clipboard::types::{ClipFormat, ClipboardImage, EPS, HTML, MATHML, PDF, PNG, RTF, SVG, TEXT, URI_LIST, app_type_name};
+#[cfg(feature = "clipboard-system")]
+use super::plan::Plan;
+use super::plan::{Content, Part, Picture};
+#[cfg(feature = "drag-out-system")]
+use super::types::RGBA8;
+#[cfg(feature = "clipboard-system")]
+use super::types::{ClipFormat, URI_LIST};
+use super::types::{ClipboardImage, EPS, HTML, MATHML, PDF, PNG, RTF, SVG, TEXT, app_type_name};
 
 /// RTF's pasteboard type (`NSPasteboardTypeRTF`, whose extern static needs `unsafe` to read,
 /// which this crate forbids). The other standard types are named the same way.
@@ -14,6 +20,7 @@ pub(super) const SVG_TYPE: &str = "public.svg-image";
 /// PDF's pasteboard type (`NSPasteboardTypePDF`).
 pub(super) const PDF_TYPE: &str = "com.adobe.pdf";
 /// The type some PDF-writing apps (Preview among them) put a PDF under. Read only.
+#[cfg(feature = "clipboard-system")]
 pub(super) const APPLE_PDF_TYPE: &str = "Apple PDF pasteboard type";
 /// PNG's pasteboard type (`NSPasteboardTypePNG`).
 pub(super) const PNG_TYPE: &str = "public.png";
@@ -30,8 +37,8 @@ pub(super) const EPS_TYPE: &str = "com.adobe.encapsulated-postscript";
 pub(super) const MATHML_TYPES: [&str; 2] = ["public.mathml.presentation", "public.mathml"];
 
 /// The pasteboard type the bytes of `mime` ([`SVG`], [`PDF`], [`PNG`], [`EPS`] or an app type) go under. An app type
-/// goes under its registered [`ClipFormat`]'s `macos` type.
-pub(super) fn pasteboard_type(mime: &str) -> Option<&str> {
+/// goes under its registered [`ClipFormat`](super::types::ClipFormat)'s `macos` type.
+pub(super) fn pasteboard_type(mime: &str) -> Option<&'static str> {
     match mime {
         SVG => Some(SVG_TYPE),
         PDF => Some(PDF_TYPE),
@@ -42,6 +49,7 @@ pub(super) fn pasteboard_type(mime: &str) -> Option<&str> {
 }
 
 /// The pasteboard types a read of `mime` takes its bytes from, the first one held first.
+#[cfg(feature = "clipboard-system")]
 pub(super) fn read_types(mime: &str) -> Vec<&str> {
     match mime {
         PDF => vec![PDF_TYPE, APPLE_PDF_TYPE],
@@ -51,6 +59,7 @@ pub(super) fn read_types(mime: &str) -> Vec<&str> {
 
 /// The MIME type a pasteboard type is read as, for `formats`; `None` for types nothing reads. A registered app type's
 /// pasteboard type is read as its MIME type.
+#[cfg(feature = "clipboard-system")]
 pub(super) fn mime(name: &str) -> Option<&'static str> {
     match name {
         TEXT_TYPE => Some(TEXT),
@@ -67,6 +76,7 @@ pub(super) fn mime(name: &str) -> Option<&'static str> {
 }
 
 /// Whether one of the pasteboard types `names` is read as the MIME type `wanted`, however long the list is.
+#[cfg(feature = "clipboard-system")]
 pub(super) fn any_read_as(mut names: impl Iterator<Item = String>, wanted: &str) -> bool {
     names.any(|name| mime(&name) == Some(wanted))
 }
@@ -82,6 +92,7 @@ pub(super) enum Item<'a> {
 
 /// The types of every part of a write, in the caller's order of the flavours they come from: a bitmap's PNG and TIFF
 /// can come from different flavours, and an app that takes the first type it knows must find the preferred one first.
+#[cfg(feature = "clipboard-system")]
 pub(super) fn plan_items<'a>(plan: &'a Plan<'_>) -> Vec<(usize, &'a str, Item<'a>)> {
     let mut all: Vec<_> = plan.parts.iter().flat_map(items).collect();
     all.sort_by_key(|&(index, ..)| index);
@@ -91,35 +102,66 @@ pub(super) fn plan_items<'a>(plan: &'a Plan<'_>) -> Vec<(usize, &'a str, Item<'a
 /// The pasteboard types one part of a write goes under, in the order they are set, each with its data and the index
 /// of the flavour it comes from. A bitmap goes as the caller's PNG and as a TIFF of its pixels; copied files go as
 /// file URL items of their own, so they give none.
+#[cfg(feature = "clipboard-system")]
 pub(super) fn items<'a>(part: &'a Part<'_>) -> Vec<(usize, &'a str, Item<'a>)> {
-    let index = part.index;
+    let names = match &part.content {
+        Content::Bytes { mime, .. } => byte_type_names(mime),
+        Content::Picture(_) => vec![PNG_TYPE, TIFF_TYPE],
+        Content::Files(_) => Vec::new(),
+    };
+    names.into_iter().filter_map(|name| item(part, name).map(|(index, item)| (index, name, item))).collect()
+}
+
+/// The pasteboard types a write puts the caller's bytes of `mime` under, in the order they are set. None for a bitmap,
+/// for copied files and for a type a write does not offer.
+fn byte_type_names(mime: &str) -> Vec<&'static str> {
+    match mime {
+        TEXT => vec![TEXT_TYPE],
+        HTML => vec![HTML_TYPE],
+        MATHML => MATHML_TYPES.to_vec(),
+        RTF => vec![RTF_TYPE],
+        PNG | EPS => Vec::new(),
+        mime => pasteboard_type(mime).into_iter().collect(),
+    }
+}
+
+/// The pasteboard types a flavor of `mime` can be offered under before its bytes are made, in the order a write sets
+/// them. A PNG gives a TIFF too when the app has a decoder for it (`decodes`).
+#[cfg(feature = "drag-out-system")]
+pub(super) fn type_names(mime: &str, decodes: bool) -> Vec<&'static str> {
+    match mime {
+        PNG if decodes => vec![PNG_TYPE, TIFF_TYPE],
+        PNG => vec![PNG_TYPE],
+        RGBA8 => vec![TIFF_TYPE],
+        mime => byte_type_names(mime),
+    }
+}
+
+/// What the pasteboard type `name` is set to by `part`, and the index of the flavor it comes from. `None` when the
+/// part does not go under that type. Only that type's data is made.
+pub(super) fn item<'a>(part: &'a Part<'_>, name: &str) -> Option<(usize, Item<'a>)> {
     match &part.content {
         Content::Bytes { mime, data } => {
-            let string = || Item::String(String::from_utf8_lossy(data));
-            match *mime {
-                TEXT => vec![(index, TEXT_TYPE, string())],
-                // Some readers take `public.html` as Latin-1 unless the document declares its charset.
-                HTML => vec![(
-                    index,
-                    HTML_TYPE,
-                    Item::String(Cow::Owned(format!(
-                        r#"<html><head><meta http-equiv="content-type" content="text/html; charset=utf-8"></head><body>{}</body></html>"#,
-                        String::from_utf8_lossy(data)
-                    ))),
-                )],
-                MATHML => MATHML_TYPES.into_iter().map(|name| (index, name, string())).collect(),
-                RTF => vec![(index, RTF_TYPE, Item::Data(Cow::Borrowed(*data)))],
-                mime => pasteboard_type(mime).map(|name| (index, name, Item::Data(Cow::Borrowed(*data)))).into_iter().collect(),
+            if !byte_type_names(mime).contains(&name) {
+                return None;
             }
+            let item = match *mime {
+                TEXT | MATHML => Item::String(String::from_utf8_lossy(data)),
+                // Some readers take `public.html` as Latin-1 unless the document declares its charset.
+                HTML => Item::String(Cow::Owned(format!(
+                    r#"<html><head><meta http-equiv="content-type" content="text/html; charset=utf-8"></head><body>{}</body></html>"#,
+                    String::from_utf8_lossy(data)
+                ))),
+                _ => Item::Data(Cow::Borrowed(*data)),
+            };
+            Some((part.index, item))
         }
-        Content::Picture(Picture { pixels, png }) => [
-            png.map(|(index, png)| (index, PNG_TYPE, Item::Data(Cow::Borrowed(png)))),
-            pixels.as_ref().and_then(|(index, pixels)| Some((*index, TIFF_TYPE, Item::Data(Cow::Owned(tiff(pixels)?))))),
-        ]
-        .into_iter()
-        .flatten()
-        .collect(),
-        Content::Files(_) => Vec::new(),
+        Content::Picture(Picture { pixels, png }) => match name {
+            PNG_TYPE => png.map(|(index, png)| (index, Item::Data(Cow::Borrowed(png)))),
+            TIFF_TYPE => pixels.as_ref().and_then(|(index, pixels)| Some((*index, Item::Data(Cow::Owned(tiff(pixels)?))))),
+            _ => None,
+        },
+        Content::Files(_) => None,
     }
 }
 
