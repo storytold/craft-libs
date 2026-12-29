@@ -4,6 +4,31 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: a button keeps its label in a short `SpaceBetween` row
+
+- In a `RowAlign::SpaceBetween` row that does not wrap and is too short for its children, a text that elides or wraps,
+  or a link that elides, narrows before a button beside it, and a field gives its blank length first. Before, the first
+  child kept its width and the button after it showed a cut label while the text still had room.
+
+### craft-mesh-ops: normals and tangents can return an out-of-memory error
+
+- New `Mesh::try_compute_normals`, `Mesh::try_compute_tangents` and `Mesh::try_compute_tangents_split` return
+  `GeomError::OutOfMemory` and leave the mesh unchanged when memory cannot be reserved. `compute_normals`,
+  `compute_tangents` and `compute_tangents_split` still end the process. MikkTSpace allocates its own working buffers,
+  and a failed allocation there ends the process in both forms.
+- `unwrap::auto_unwrap`, `Mesh::try_flat_normals`, `Mesh::append`, `Mesh::append_all`, `Mesh::from_parts` and their
+  `_with_limit(s)` forms return the same error when memory for the normals or tangents they compute cannot be reserved.
+
+### craft-color-ui: a swatch picked in the color picker keeps its CMYK or Lab values
+
+- `ColorPickerDialog::swatch_values` takes the model values of each swatch in the Color Swatches view. After a pick, the
+  CMYK or Lab fields show those values, an edit of one field leaves the others as they are, and `ColorPickerResult::picked`
+  has them. Without it, a swatch is picked as its sRGB color alone, as before. With Only Web Colors on, an edit that
+  snaps the color to a web color drops the values.
+- The values given with `kept` and `set_color` stay in the fields also when the dialog's own converter gives them another
+  sRGB color, as it does when the app converted them through another profile. Before, the fields showed values converted
+  from the sRGB color, and an edit of one field changed the others.
+
 ### craft-ui-widgets, craft-behavior: a `SwatchTable` with a row cap counts only the cells it shows
 
 - Each cell of a `SwatchTable` with `max_rows` tells assistive technology its place among the cells the table shows.
@@ -79,7 +104,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `unwrap::auto_unwrap` returns `GeomError::OutOfMemory` and leaves the mesh unchanged when the memory for the layout
   cannot be reserved. It already returned this error when it could not reserve memory for welding or additional UV
   layouts. Before this change, the process ended if it could not allocate the rest of the layout's memory.
-  Allocating the new tangents still ends the process if it fails.
 
 ### craft-pathops: merges of a drawing with many areas take less time
 
@@ -100,6 +124,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A FITS image of 8- or 16-bit integers opens as F32 when a value other than a blank pixel is negative or above 65535
   after `BZERO` is added. When the F32 samples exceed `Limits::max_alloc`, the image is now refused before they are
   allocated. Before, it was refused afterward.
+
+### Image readers: JPEG-LS, AVIF, HEIF, OpenEXR and Radiance HDR decode without a second full-size buffer
+
+- `craft-image-codecs`: the JPEG-LS, AVIF, HEIF, OpenEXR, deep OpenEXR and Radiance HDR decoders no longer copy the
+  finished 16-bit or float picture into the image. JPEG-LS writes each decoded line into the image instead of keeping
+  whole planes, so an 8-bit JPEG-LS image is limited by its own size: `Limits::max_alloc` no longer has to allow two
+  bytes a pixel. A flat OpenEXR file writes each decompressed block into the image, at its place in the display window
+  when the image opens on one. It no longer holds whole channels, or an image of the data window's size, beside it. The
+  same goes for `decode_exr_part` and `decode_exr_channels`. `cicp::linearize`, which turns PQ and HLG pictures into
+  linear light, writes the new image directly.
+- These buffers still exist beside the image: the blocks of an OpenEXR file that are being decompressed, the samples of
+  a deep OpenEXR file, the coded pictures of AVIF and HEIF, and the 16-bit picture that an 8-bit or linear-light AVIF or
+  HEIF image is made from.
+- `craft-heif`: `decode_ne_bytes` returns the picture as bytes, two for each 16-bit sample, in native order. The decoder
+  returns `Error::Limit` when there is no memory for the RGB picture or for a crop, rotation or mirror of it. Before, the
+  process ended.
+- `craft-dpx`: `decode` returns `Error::LimitExceeded` when there is no memory for the picture. Before, the process ended.
 
 ### craft-font-store: no font is deleted without proof after an install or a removal that was cut short
 
@@ -345,6 +386,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A tool that runs when the person leaves the chat or closes the window is saved as failed. Before, it was still shown as
   running when the chat was opened again. One that an earlier version saved as running is shown as failed too.
 - New words: `agent.lastSaveFailed`, `agent.memorySaveFailed` and `agent.earlierMemorySaveFailed`.
+
+### craft-agent: a saved chat that can't be read back is named and kept
+
+- When the saved chat is damaged, written by another version or refused by the system, the panel says why under the
+  conversation. Before, the chat was shown as empty and the empty chat was saved over the file.
+- The file stays as it is until a new request is saved or New chat is pressed. It is then renamed to a free name
+  beside it, such as `transcript.unread-1.json`, together with the program's conversation (`session.unread-1.json`).
+  When New chat can't rename one of the two, both stay and the panel says so.
+- `transcript.json` and `session.json` carry the same new `chat` id. A conversation that could not be renamed at the end
+  of a turn has another one, so it is kept and not resumed when the chat is opened again. Files without an id are read
+  as before.
+- `Agent::save_history` keeps a file that `Agent::load_history` could not read in the same way. `Worker` reports such a
+  conversation with the new `ChatEvent::Unread`, and the panel says that the agent does not remember the chat.
+- A saved chat over 64 MiB is not read, and a chat that would be larger is not saved; the panel says so.
+- New words: `agent.readFailed` and `agent.memoryReadFailed`.
 
 ### craft-aaf: OMF files are written in the layout of the Bento specification, and clips in nested scopes are read
 
