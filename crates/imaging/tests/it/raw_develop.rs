@@ -28,7 +28,7 @@ use craft_ui::testing::windows::{FakeSystem, NoWindows};
 use craft_ui::testing::{Fixture, Target, pointer, trial};
 use craft_ui_test_kit::windows::Windows;
 use craft_window::restore::Store;
-use egui::{Color32, ColorImage, Event, Key, Modifiers, Rect, Vec2, ViewportId, ViewportInfo, pos2};
+use egui::{Color32, ColorImage, Event, Key, Modifiers, Rect, Vec2, ViewportCommand, ViewportId, ViewportInfo, pos2};
 
 const IMAGE: [u32; 2] = [400, 200];
 
@@ -270,6 +270,47 @@ fn raw_develop_window_saved_while_shrinking_opens_at_its_minimum() {
     let (_, builder) = output.builders.iter().find(|(id, _)| *id != ViewportId::ROOT).expect("Raw Develop opens a child window");
     assert_eq!(builder.inner_size, Some(Vec2::new(OWN_WINDOW_MIN_SIZE.x, 500.0)), "the saved width is raised to the minimum");
     assert_eq!(builder.min_inner_size, Some(OWN_WINDOW_MIN_SIZE), "the OS keeps the window at least that big");
+}
+
+#[trial]
+fn f_puts_the_window_in_full_screen_and_cancel_takes_it_out() {
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), Arc::new(NoWindows)));
+    let mut host = DialogHost::new();
+    host.open(HostedWorkspace::new(RawDevelopWorkspace::new(open(RawTarget::Filter)), Source::new()));
+    let mut frame = |events: Vec<Event>| {
+        windows.frame(vec![], events, |ui| {
+            host.run(ui);
+        })
+    };
+    for _ in 0..8 {
+        frame(vec![]);
+    }
+    // The workspace's keys reach it with the focus inside, so click the picture first.
+    let shown = frame(vec![]);
+    let canvas = shown
+        .trees
+        .iter()
+        .find_map(|(_, tree)| tree.keys().into_iter().find(|key| tree.role_of(*key) == Some(Role::CANVAS)).and_then(|key| tree.bounds_of(key)))
+        .expect("the workspace shows a canvas");
+    for event in [pointer::moved(canvas.center()), pointer::press(canvas.center()), pointer::release(canvas.center())] {
+        frame(vec![event]);
+    }
+    let mut sent = |first: Event, on: bool| {
+        // The key of the press before is let go first.
+        frame(vec![key_event(Key::F, false)]);
+        let mut commands = frame(vec![first]).commands;
+        for _ in 0..3 {
+            commands.extend(frame(vec![]).commands);
+        }
+        commands.iter().any(|(_, command)| *command == ViewportCommand::Fullscreen(on))
+    };
+    assert!(sent(key_event(Key::F, true), true), "F asks for full screen");
+    // The window system puts the window in full screen and says so.
+    windows.child_info(egui::ViewportInfo { fullscreen: Some(true), focused: Some(true), ..Default::default() });
+    assert!(sent(key_event(Key::F, true), false), "F again, in a window that is full screen, asks to leave it");
+    windows.child_info(egui::ViewportInfo { fullscreen: Some(false), focused: Some(true), ..Default::default() });
+    assert!(sent(key_event(Key::F, true), true), "and F once more asks for it again");
+    assert!(sent(key_event(Key::Escape, true), false), "Cancel takes the window out of full screen");
 }
 
 #[trial]
