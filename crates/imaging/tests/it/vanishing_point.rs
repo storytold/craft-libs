@@ -410,6 +410,7 @@ fn a_refused_ok_says_why_until_the_next_ok() {
     draw_plane(&mut fixture);
     let ok = fixture.by_label("OK").expect("the OK button");
     fixture.click(&ok).idle(4);
+    let focused = fixture.tree().focused_key();
     if let Some(hosted) = app.borrow_mut().host.get_mut::<Hosted>() {
         hosted.answer_ok(Err(REASON.into()));
     }
@@ -419,6 +420,9 @@ fn a_refused_ok_says_why_until_the_next_ok() {
     let first_alerts = fixture.by_role(Role::ALERT);
     assert_eq!(first_alerts.len(), 1, "and is announced as an alert");
     let first_alert = first_alerts[0].node;
+    let live = fixture.tree().update().nodes.iter().find(|(id, _)| *id == first_alert.into()).and_then(|(_, node)| node.live());
+    assert_eq!(live, Some(egui::accesskit::Live::Assertive), "the alert interrupts what a screen reader says");
+    assert_eq!(fixture.tree().focused_key(), focused, "the refusal leaves the keyboard focus where it was");
 
     // A second OK refused immediately with the same reason replaces the alert node so screen readers announce it again.
     let ok = fixture.by_label("OK").expect("the OK button");
@@ -438,6 +442,16 @@ fn a_refused_ok_says_why_until_the_next_ok() {
     let ok = fixture.by_label("OK").expect("the OK button");
     fixture.click(&ok).idle(4);
     assert!(fixture.by_label(REASON).is_none(), "a new OK drops the old reason");
+
+    if let Some(hosted) = app.borrow_mut().host.get_mut::<Hosted>() {
+        hosted.answer_ok(Err(REASON.into()));
+    }
+    fixture.idle(4);
+    assert!(fixture.by_label(REASON).is_some(), "a third refusal shows the reason again");
+    let ctx = fixture.ctx().clone();
+    let _ = app.borrow_mut().host.confirm::<Hosted>(&ctx);
+    fixture.idle(4);
+    assert!(fixture.by_label(REASON).is_none(), "a confirm from automation is a new OK and drops the reason too");
 }
 
 /// The first four corners of the planes the command trial writes: a drawn plane, and a plane torn off its bottom edge.
