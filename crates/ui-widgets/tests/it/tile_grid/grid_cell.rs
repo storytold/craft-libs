@@ -440,10 +440,32 @@ fn a_region_ends_at_the_tiles_it_shows() {
             let after = if region == Region::Header { body.top() } else { around.bottom() };
             assert!((0.0..MOST_GAP).contains(&(after - last.bottom())), "{what}: {last:?} ends a gap before {after}, in {around:?}");
             assert!((0.0..MOST_GAP).contains(&(next.top() - around.bottom())), "{what}: the next row follows: {around:?} {next:?}");
+            if matches!(region, Region::Header | Region::Footer) {
+                let first = fixture.by_label("Tile 0").unwrap_or_else(|| panic!("{what}: the tile shows")).rect;
+                let start = if direction == Direction::Rtl { around.right() - first.right() } else { first.left() - around.left() };
+                assert!((0.0..MOST_GAP).contains(&start), "{what}: the tiles start at the start edge: {first:?} {around:?}");
+            }
         }
     }
 }
 
+/// An end region is as high as the tiles in it, in a container in no grid too.
+#[trial]
+fn an_end_region_is_as_high_as_its_tiles() {
+    for sizing in [Sizing::Content, Sizing::FillWidth] {
+        let ([around, next], fixture) = settled("tiles in an end region", ROOM, move |ui| {
+            let props = ContainerProps::new().sizing(sizing).end(EndRegion::new());
+            let around = TilesAtEnd { common: Common::new(), props, memo: false };
+            let around = around.show(ui, |ui, _| _ = Button::new("Body").show(ui)).output.rect;
+            Some([around, Button::new("After").show(ui).rect])
+        });
+        let last = fixture.by_label("Tile 1").unwrap_or_else(|| panic!("{sizing:?}: the tile shows")).rect;
+        assert!((0.0..MOST_GAP).contains(&(around.bottom() - last.bottom())), "{sizing:?}: it ends at its tiles: {around:?} {last:?}");
+        assert!(around.bottom() <= next.top(), "{sizing:?}: the next child starts below it: {around:?} {next:?}");
+    }
+}
+
+/// The header of an indented stack wraps its tiles at the width it measured them at.
 #[trial]
 fn an_indented_header_ends_at_the_tiles_it_shows() {
     let ([body], fixture) = settled("tiles in an indented header", ROOM, |ui| {

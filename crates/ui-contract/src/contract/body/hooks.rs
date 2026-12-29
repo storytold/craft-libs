@@ -2342,8 +2342,12 @@ impl BodyHooks<'_> {
         // column takes the room a wider footer leaves beside it and never sets the region's width.
         let in_end = footer_in_end(props);
         let fitted = self.end_fit.filter(|_| !plan.real);
-        let end_env = (fitted.is_some() || in_end).then(|| {
+        // Where the container takes its height from its content, the measuring run has no height to give the region: a
+        // tile grid in it takes the height of its lines, as in a header.
+        let unbounded = !plan.real && !self.given.1;
+        let end_env = (fitted.is_some() || in_end || unbounded).then(|| {
             plan.line_env.derive_local(|scoped| {
+                scoped.unbounded.1 |= unbounded;
                 if let Some(short) = fitted {
                     scoped.rank_short = Some(short);
                 }

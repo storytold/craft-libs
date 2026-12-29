@@ -338,7 +338,8 @@ impl GridCursor {
         if self.flow.is_rtl() { self.flow.start_x() - rect.left() } else { rect.right() - self.flow.start_x() }
     }
 
-    /// The cell of the next child, whose measured size is `size`.
+    /// The cell of the next child, whose measured size is `size`. In a column sized from its cells it is at least `size`
+    /// wide, so in an `Even` column that reaches past the grid's room it can be wider than `fill_room`.
     pub fn cell(&mut self, size: Vec2) -> Rect {
         let count = self.columns.len().max(1);
         let place @ (column, row, start, _) = self.next_place();
