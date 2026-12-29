@@ -31,7 +31,7 @@ fn rules_at(src: &str, path: &str, scope: &StaticScope) -> Vec<&'static str> {
 }
 
 /// Reject fixtures: file and the rules it must trigger (all of them, nothing else).
-const REJECT: [(&str, &[&str]); 22] = [
+const REJECT: [(&str, &[&str]); 23] = [
     ("behavior-pipeline-only.rs", &["behavior/pipeline-only"]),
     ("props-reserved-setter.rs", &["props/reserved-setter"]),
     ("props-hand-setter.rs", &["props/hand-setter"]),
@@ -54,6 +54,7 @@ const REJECT: [(&str, &[&str]); 22] = [
     ("contract-global-state.rs", &["contract/no-global-state"]),
     ("contract-json-integers.rs", &["contract/json-integers"]),
     ("layout-radio-row.rs", &["layout/radio-row"]),
+    ("contract-dialog-id.rs", &["contract/dialog-id"]),
 ];
 
 #[test]
@@ -84,6 +85,7 @@ fn accept_fixtures_pass() {
         "json-integers.rs",
         "json-integers-no-dialog.rs",
         "radio-row.rs",
+        "dialog-id.rs",
     ] {
         let findings = analyze_contract(&fixture("accept", file), Path::new(FAMILY), &scope(), false);
         assert!(findings.is_empty(), "{file}: {findings:?}");
@@ -96,6 +98,31 @@ fn json_integers_flags_the_method_and_the_path_form_outside_tests() {
     let found = analyze_contract(&src, Path::new(FAMILY), &scope(), false);
     assert_eq!(found.iter().map(|f| f.line).collect::<Vec<_>>(), [9, 10, 11], "{found:?}");
     assert!(rules_at(&src, "crates/x/tests/it/chips.rs", &scope()).is_empty(), "a test reads the numbers a dialog reports");
+}
+
+/// The lines of the reject fixture that say `// reported` are the ones reported.
+#[test]
+fn a_dialog_whose_place_depends_on_another_is_flagged() {
+    let src = fixture("reject", "contract-dialog-id.rs");
+    let marked: Vec<_> = (1_usize..).zip(src.lines()).filter(|(_, line)| line.ends_with("// reported")).map(|(at, _)| at).collect();
+    let found = analyze_contract(&src, Path::new(FAMILY), &scope(), false);
+    assert_eq!(marked.len(), 9);
+    assert_eq!(found.iter().map(|f| f.line).collect::<Vec<_>>(), marked, "{found:?}");
+    assert!(rules_at(&src, "crates/unmapped/src/lib.rs", &scope()).is_empty(), "a module without a layer is not checked");
+
+    let shown = "fn f(ui: &mut Ui, a: bool) { if a { Dialog::new(1).show(ui, body); } Dialog::new(2).show(ui, body); }";
+    for test in [
+        format!("#[cfg(test)] mod tests {{ {shown} }}"),
+        format!("#![cfg(test)] {shown}"),
+        format!("impl A {{ #[test] {shown} }}"),
+        format!("trait A {{ #[cfg(test)] {shown} }}"),
+    ] {
+        let hits = |include_tests| {
+            let found = analyze_contract(&test, Path::new(FAMILY), &scope(), include_tests);
+            found.iter().filter(|f| f.rule == "contract/dialog-id").count()
+        };
+        assert_eq!((hits(false), hits(true)), (0, 1), "test code is checked where the config includes it: {test}");
+    }
 }
 
 #[test]
