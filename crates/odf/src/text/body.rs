@@ -1281,6 +1281,8 @@ impl Body<'_> {
             && self.item_used.last() == Some(&false);
         if on && let Some(used) = self.item_used.last_mut() {
             *used = true;
+            // The heading's own start value, not that of a list within the item.
+            self.item_start = None;
         }
         on
     }

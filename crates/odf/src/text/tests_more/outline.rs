@@ -343,6 +343,21 @@ fn headings_in_lists_of_the_outline_style_are_numbered_by_it() {
     assert_eq!(labels, ["1.", "1.1.", "•", "1.2."]);
 }
 
+/// The start value of an outline heading's item is not that of a list within the item.
+#[test]
+fn a_list_in_an_outline_headings_item_starts_at_its_own_number() {
+    let styles = format!(
+        r#"<office:document-styles {NS_T}><office:styles><style:style style:name="Heading_20_1" style:display-name="Heading 1" style:family="paragraph" style:default-outline-level="1"/><text:list-style style:name="N"><text:list-level-style-number text:level="1" style:num-format="1"/><text:list-level-style-number text:level="2" style:num-format="1"/></text:list-style>{NUMBERED}</office:styles></office:document-styles>"#
+    );
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:body><office:text><text:list text:style-name="Outline"><text:list-item text:start-value="7"><text:h text:style-name="Heading_20_1" text:outline-level="1">One</text:h><text:list text:style-name="N"><text:list-item><text:p>step</text:p></text:list-item></text:list></text:list-item></text:list></office:text></office:body></office:document-content>"#
+    );
+    let d = import(&package(&content, Some(&styles))).unwrap();
+    let n = d.body[1].as_para().unwrap().props.numbering.expect("the step's number");
+    let (label, _) = craft_wordmodel::numbering::Counters::default().next_label(&d.numbering, n.num, n.level).unwrap();
+    assert!(label.contains('1') && !label.contains('7'), "{label}");
+}
+
 /// A style based on Title with an outline level is a heading at that level, in its own name.
 #[test]
 fn a_title_based_style_with_an_outline_level_stays_a_heading() {
