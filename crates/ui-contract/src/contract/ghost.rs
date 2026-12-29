@@ -617,7 +617,7 @@ struct Slant {
 
 impl Slant {
     /// The line as one rect for each row of physical pixels it crosses, for a window that shows rects only.
-    fn rows(self, ppp: f32) -> impl Iterator<Item = (Rect, Color32)> {
+    fn rows(self, ppp: f32) -> impl Iterator<Item = (Rect, Color32)> + Clone {
         let Slant { ends: [a, b], width, color } = self;
         let (from, to) = if a.y <= b.y { (a, b) } else { (b, a) };
         let (first, last) = ((from.y * ppp).round() as i32, (to.y * ppp).round() as i32);
@@ -750,7 +750,9 @@ fn paint_mark(painter: &egui::Painter, tokens: &UiTokens, mark: DropMark, custom
     let all = zones.line_rects(ppp).filter(move |_| !custom_outline).chain(lines.clone());
     // A slot without a line has nothing to leave.
     let taken = all.clone().next().is_some() && windows::takes_lines(ctx, all);
-    let fill = |(rect, color): (Rect, Color32)| painter.rect_filled(rect, CornerRadius::ZERO, color);
+    let fill = |(rect, color): (Rect, Color32)| {
+        painter.rect_filled(rect, CornerRadius::ZERO, color);
+    };
     wash.into_iter().for_each(fill);
     zones.paint(painter, !taken && !custom_outline);
     lines.filter(|_| !taken).for_each(fill);
