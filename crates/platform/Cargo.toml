@@ -97,8 +97,8 @@ libc = { version = "0.2", optional = true }
 wl-clipboard-rs = { version = "0.9", optional = true }
 # The PNG a Wayland offer holds beside SVG and PDF when a copy gives its bitmap as pixels only.
 craft-png = { workspace = true, optional = true }
-# The bounded read of a data-control owner's pipe and, on Linux, the native `wl_data_device` clipboard for a compositor
-# without `data-control`.
+# The copy through data control, the bounded read of a data-control owner's pipe and, on Linux, the native
+# `wl_data_device` clipboard for a compositor without `data-control`.
 craft-wayland = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]

@@ -426,8 +426,9 @@ fn new_owner_token() -> [u8; 16] {
 /// [`ClipboardError::TimedOut`] instead.
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 const TEXT_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
-/// As [`TEXT_WAIT`], for a bitmap, which decodes and copies the whole image. A deferred read has no such limit; on
-/// Wayland's data control it doesn't use arboard ([`offer::read_deferred_image`]).
+/// As [`TEXT_WAIT`], for a bitmap, which decodes and copies the whole image. A deferred read has its own, longer limit
+/// instead ([`offer::Offer::deferred_end`]); on Wayland's data control it doesn't use arboard
+/// ([`offer::read_deferred_image`]).
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 const IMAGE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -576,8 +577,8 @@ impl SystemClipboard {
         }
     }
 
-    /// Opens the clipboard a deferred read uses, on the thread that runs it: no time limit on arboard's bitmap read (the
-    /// thread is not the UI's), longer waits for an owner that sends in pieces, and this clipboard's Wayland client and
+    /// Opens the clipboard a deferred read uses, on the thread that runs it, which is not the UI's: longer waits for an
+    /// owner that sends in pieces and for arboard's bitmap read, and this clipboard's Wayland client and
     /// `deferred_bounded`.
     fn deferred(&mut self) -> impl FnOnce() -> Self + Send + use<> {
         let wayland_client = self.offer.wayland_client();
@@ -603,30 +604,35 @@ impl SystemClipboard {
         self.handle.failed()
     }
 
-    /// One arboard read. On Linux and the BSDs a read with a time limit `wait` runs on a worker
-    /// ([`Bounded`](super::bounded::Bounded)), so a clipboard owner that never answers can't freeze the caller; any
-    /// other read runs here.
+    /// One arboard read. On Linux and the BSDs it runs on a worker ([`Bounded`](super::bounded::Bounded)) for up to
+    /// `wait`, or in a deferred read with an `end` until then, so a clipboard owner that never answers can't freeze the
+    /// caller. Elsewhere it runs here.
     fn read_arboard<T: Send + 'static>(
         &mut self,
-        wait: Option<std::time::Duration>,
+        wait: std::time::Duration,
+        end: Option<Instant>,
         unconvertible: bool,
         read: impl FnOnce(&mut arboard::Clipboard) -> Result<T, arboard::Error> + Send + 'static,
     ) -> Result<Option<T>, ClipboardError> {
         #[cfg(all(unix, not(target_os = "macos")))]
-        if let Some(wait) = wait {
-            self.open()?;
-            return self.bounded.run(wait, move || {
+        {
+            self.open_by(end)?;
+            let wait = end.map_or(wait, |end| end.saturating_duration_since(Instant::now()));
+            self.bounded.run(wait, move || {
                 let mut clipboard = arboard::Clipboard::new().map_err(system_error)?;
                 present(read(&mut clipboard), unconvertible)
-            });
+            })
         }
-        let _ = wait;
-        // arboard opens and closes the clipboard itself, which would end a session's opening.
-        #[cfg(windows)]
-        if offer::in_session() {
-            return Err(ClipboardError::Busy);
+        #[cfg(not(all(unix, not(target_os = "macos"))))]
+        {
+            let _ = wait;
+            // arboard opens and closes the clipboard itself, which would end a session's opening.
+            #[cfg(windows)]
+            if offer::in_session() {
+                return Err(ClipboardError::Busy);
+            }
+            present(read(self.open_by(end)?), unconvertible)
         }
-        present(read(self.open()?), unconvertible)
     }
 
     /// Replaces the clipboard's contents with `flavors` ([`ClipboardBackend::write`]), while the caller holds
@@ -661,11 +667,20 @@ impl SystemClipboard {
     /// The open handle, for a call that can ask the compositor. [`ClipboardError::Unavailable`] when none opens, or while
     /// a Wayland compositor still owes the answer to an earlier question: the call could wait for good.
     fn open(&mut self) -> Result<&mut arboard::Clipboard, ClipboardError> {
-        if self.handle.opened().is_some() && offer::compositor_silent(&self.offer) {
+        self.open_by(None)
+    }
+
+    /// [`Self::open`] in a deferred read that ends at `end` ([`offer::Offer::deferred_end`]): the compositor is asked no
+    /// longer than that, and nothing is asked once it has passed, which is [`ClipboardError::TimedOut`].
+    fn open_by(&mut self, end: Option<Instant>) -> Result<&mut arboard::Clipboard, ClipboardError> {
+        if end.is_some_and(|end| Instant::now() >= end) {
+            return Err(ClipboardError::TimedOut);
+        }
+        if self.handle.opened().is_some() && offer::compositor_silent(&self.offer, end) {
             return Err(ClipboardError::Unavailable);
         }
         let Self { handle, offer, .. } = self;
-        handle.get(Asker::User, Instant::now, || offer::open_arboard(offer), |_| "arboard").ok_or(ClipboardError::Unavailable)
+        handle.get(Asker::User, Instant::now, || offer::open_arboard(offer, end), |_| "arboard").ok_or(ClipboardError::Unavailable)
     }
 
     /// Sets how long a question to the Wayland compositor waits for its answer.
@@ -717,8 +732,13 @@ impl SystemClipboard {
             if files.is_some() {
                 return Ok(files);
             }
-            if !offer::uses_wayland_data_device(&mut self.offer) {
-                self.open()?;
+            // A deferred read that is over asks nothing more and finds no list.
+            let end = self.offer.deferred_end();
+            if !offer::uses_wayland_data_device(&mut self.offer)
+                && let Err(error) = self.open_by(end)
+                && error != ClipboardError::TimedOut
+            {
+                return Err(error);
             }
             Ok(None)
         }
@@ -847,7 +867,7 @@ impl ClipboardBackend for SystemClipboard {
                             // On Windows read with its size checked first; elsewhere through arboard.
                             match offer::read_text(&mut self.offer, limit) {
                                 Some(text) => text?,
-                                None => self.read_arboard(Some(TEXT_WAIT), true, |clipboard| clipboard.get().text())?,
+                                None => self.read_arboard(TEXT_WAIT, None, true, |clipboard| clipboard.get().text())?,
                             }
                         }
                     };
@@ -856,7 +876,7 @@ impl ClipboardBackend for SystemClipboard {
                 HTML => {
                     let html = match offer::read_wayland_html(&mut self.offer, limit) {
                         Some(html) => html?,
-                        None => self.read_arboard(Some(TEXT_WAIT), true, |clipboard| clipboard.get().html())?,
+                        None => self.read_arboard(TEXT_WAIT, None, true, |clipboard| clipboard.get().html())?,
                     };
                     html.map(|html| Flavor::new(HTML, html.into_bytes()))
                 }
@@ -896,19 +916,19 @@ impl ClipboardBackend for SystemClipboard {
         if let Some(read) = offer::read_wayland_image(&mut self.offer, limit) {
             return read;
         }
-        // Before arboard opens, which asks the compositor on its own time.
+        let end = self.offer.deferred_end();
+        // Before arboard opens, as its data-control read would leave the owner's pipe open.
         if self.deferred
             && let Some(read) = offer::read_deferred_image(&mut self.offer, limit)
         {
             return read;
         }
         // On Windows the bitmap is decoded here (`CF_DIB` too, and an untrusted header refused), not by arboard.
-        self.open()?;
+        self.open_by(end)?;
         if let Some(read) = offer::read_image(&mut self.offer, limit) {
             return read;
         }
-        let wait = (!self.deferred).then_some(IMAGE_WAIT);
-        let Some(image) = self.read_arboard(wait, false, |clipboard| clipboard.get_image())? else { return Ok(None) };
+        let Some(image) = self.read_arboard(IMAGE_WAIT, end, false, |clipboard| clipboard.get_image())? else { return Ok(None) };
         if image.bytes.len() as u64 > limit {
             return Err(ClipboardError::TooLarge { limit });
         }
