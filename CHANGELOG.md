@@ -6,7 +6,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-captions: italics and underline from CEA-608 captions
 
-- SCC import, and MCC import of its CEA-608 data: text that a preamble or mid-row code sets in italics or underlines becomes `<i>` or `<u>`. Before, such text was plain. A `<` in a caption is kept as text.
+- SCC import, and MCC import of its CEA-608 data: text that a preamble or mid-row code sets in italics or underlines becomes `<i>` or `<u>`. Before, such text was plain. A `<`, and a `&` that would read as an entity, is kept as text.
 
 ### craft-pathops: a point inside a thin curved wall
 

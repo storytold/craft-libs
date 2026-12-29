@@ -125,7 +125,8 @@ fn memory_text(m: &Memory) -> String {
     text_rows(m).map(|r| r.iter().map(|c| c.map_or(' ', |c| c.ch)).collect::<String>()).collect::<Vec<_>>().join("\n")
 }
 
-/// The text a memory shows as cue text: italic and underlined runs in tags, a `<` as an entity.
+/// The text a memory shows as cue text: italic and underlined runs in tags, and a `<` or a `&` that
+/// would read as an entity as one.
 fn memory_markup(m: &Memory) -> String {
     let mut out = String::new();
     let mut pen = Pen::default();
@@ -136,7 +137,7 @@ fn memory_markup(m: &Memory) -> String {
     for (n, row) in text_rows(m).enumerate() {
         // Spaces between two runs, and a line break, go outside the tags unless both have them.
         let mut gap = String::from(if n > 0 { "\n" } else { "" });
-        for cell in row {
+        for (at, cell) in row.iter().enumerate() {
             let Some(cell) = cell.filter(|c| !c.ch.is_whitespace()) else {
                 gap.push(cell.map_or(' ', |c| c.ch));
                 continue;
@@ -153,6 +154,7 @@ fn memory_markup(m: &Memory) -> String {
             }
             match cell.ch {
                 '<' => out.push_str("&lt;"),
+                '&' if crate::entity_at(&row.iter().skip(at).map_while(|c| c.map(|c| c.ch)).collect::<String>()).is_some() => out.push_str("&amp;"),
                 c => out.push(c),
             }
         }
@@ -206,7 +208,8 @@ impl Decoder {
 
     /// Give the cue being shown the text of the displayed memory, whose characters are `plain`.
     fn show(&mut self, plain: String) {
-        if let Some(open) = self.open.as_mut().filter(|open| open.plain != plain) {
+        // The same characters can be painted again in another style.
+        if let Some(open) = self.open.as_mut() {
             open.text = memory_markup(&self.displayed);
             open.plain = plain;
         }
@@ -793,6 +796,10 @@ mod tests {
             ("9420 9420 94ae 94ae 9470 9470 d04c c149 ce80 942f 942f", "PLAIN"),
             // Painted on: RDC, PAC italic, "AB", "CD"
             ("9429 9429 946e 946e c1c2 43c4", "<i>ABCD</i>"),
+            // Painted on: RDC, PAC, "AB", and the same again after an italic PAC
+            ("9429 9429 9460 9460 c1c2 946e 946e c1c2", "<i>AB</i>"),
+            // PAC with an indent, "&lt;" as text
+            ("9420 9420 94ae 94ae 9470 9470 26ec f43b 942f 942f", "&amp;lt;"),
         ];
         for (words, want) in rows {
             let d = parse(&format!("Scenarist_SCC V1.0\n\n00:00:00:00\t{words}\n\n00:00:02:00\t942c 942c\n")).unwrap();
