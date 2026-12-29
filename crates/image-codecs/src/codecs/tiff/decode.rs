@@ -211,9 +211,7 @@ impl<'a> TiffBands<'a> {
         let workers = rayon::current_num_threads() as u64;
         #[cfg(target_arch = "wasm32")]
         let workers = 1;
-        // A Zstandard strip or tile is unpacked whole, once in the decoder's history (which grows by
-        // doubling) and once out of it.
-        let unpacked = self.p.unpacked.as_ref().map_or(0, |u| (u.size() as u64).saturating_mul(3));
+        let unpacked = self.p.unpacked.as_ref().map_or(0, Unpacked::working_bytes);
         scratch_bound(self.p.lay.direct(), self.p.scratch_bytes as u64, self.p.band_rows, self.p.h, workers).saturating_add(scratch_bound(
             false,
             unpacked,

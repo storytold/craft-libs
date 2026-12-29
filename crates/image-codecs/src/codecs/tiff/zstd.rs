@@ -5,8 +5,10 @@
 //! file, and reads their bytes from [`Unpacked`]. So it applies the byte order and the predictors as
 //! it does to any other image.
 
+use std::error::Error;
 use std::io::{self, ErrorKind};
 
+use ruzstd::decoding::errors::FrameDecoderError;
 use ruzstd::decoding::{BlockDecodingStrategy, FrameDecoder};
 
 use super::{CodecError, File, Ifd, err, ifd};
@@ -17,6 +19,11 @@ pub(super) const ZSTD: u64 = 50000;
 /// The largest history a frame may ask for: what the strongest level of `zstd` uses, and the most
 /// that `libzstd` takes unasked. A strip or tile is unpacked whole, so its own size is the bound.
 const MAX_WINDOW: u64 = 128 << 20;
+
+/// More than the decoder holds beside the history: its tables, and the literals, the sequences and the
+/// stored bytes of a block, which the format bounds; and the block of up to 128 KiB that runs past the
+/// size of a strip or tile before it is refused.
+const WORKING_BYTES: u64 = 4 << 20;
 
 const LONG8: u16 = 16;
 
@@ -68,6 +75,12 @@ impl Unpacked {
         self.size
     }
 
+    /// A bound on the memory that unpacking one strip or tile takes: its bytes, once in the decoder's
+    /// history (which grows by doubling) and once out of it, and the decoder's own buffers.
+    pub(super) fn working_bytes(&self) -> u64 {
+        (self.size as u64).saturating_mul(3).saturating_add(WORKING_BYTES)
+    }
+
     /// Bytes of one of the two tables.
     fn table_len(&self) -> u64 {
         (self.chunks.len() as u64).saturating_mul(8)
@@ -85,6 +98,9 @@ impl Unpacked {
     /// The directory's Compression as "none", and its offsets and byte counts as the tables here.
     fn point(&self, f: &File<'_>, dir: &Ifd, (offsets_tag, counts_tag): (u16, u16)) -> Option<Vec<(u64, Vec<u8>)>> {
         let file_len = f.b.len() as u64;
+        // Every offset past the file, up to the end of the last strip or tile, can be told apart.
+        let data = (self.chunks.len() as u64).checked_mul(self.size as u64)?;
+        file_len.checked_add(self.table_len().checked_mul(2)?)?.checked_add(data)?;
         let bytes = |v: u64| if self.little_endian { v.to_le_bytes() } else { v.to_be_bytes() };
         let short = |v: u16| if self.little_endian { v.to_le_bytes() } else { v.to_be_bytes() }.to_vec();
         let (first, entry, field) = if f.big { (8, 20, 12) } else { (2, 12, 8) };
@@ -145,12 +161,24 @@ impl Unpacked {
         let end = at.checked_add(len).and_then(|end| usize::try_from(end).ok());
         let mut stored = usize::try_from(at).ok().zip(end).and_then(|(at, end)| b.get(at..end)).ok_or(ErrorKind::UnexpectedEof)?;
         let damaged = |e: &dyn std::fmt::Display| io::Error::new(ErrorKind::InvalidData, format!("Zstandard data: {e}"));
+        // Data that ends too early is reported as such, so that the other strips and tiles are kept.
+        let failed = |e: FrameDecoderError| {
+            let mut cause: Option<&(dyn Error + 'static)> = Some(&e);
+            while let Some(c) = cause {
+                if c.downcast_ref::<io::Error>().is_some_and(|c| c.kind() == ErrorKind::UnexpectedEof) {
+                    return ErrorKind::UnexpectedEof.into();
+                }
+                cause = c.source();
+            }
+            damaged(&e)
+        };
         let mut frame = FrameDecoder::new();
         frame.set_max_window_size(MAX_WINDOW);
-        frame.reset(&mut stored).map_err(|e| damaged(&e))?;
+        frame.reset(&mut stored).map_err(failed)?;
         // Past the size by one: a frame that ends there may close with an empty block.
         let enough = BlockDecodingStrategy::UptoBytes(self.size.saturating_add(1));
-        if !frame.decode_blocks(&mut stored, enough).map_err(|e| damaged(&e))? {
+        // The last block of a frame is not held to that size.
+        if !frame.decode_blocks(&mut stored, enough).map_err(failed)? || frame.can_collect() > self.size {
             return Err(damaged(&"longer than its strip or tile"));
         }
         Ok(frame.collect().unwrap_or_default())

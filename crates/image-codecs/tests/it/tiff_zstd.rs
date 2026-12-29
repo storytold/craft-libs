@@ -67,6 +67,15 @@ fn a_damaged_zstandard_file_keeps_what_it_has() {
     let kept = W * 6 * 24;
     assert_eq!(image.data()[..kept], decode(&whole.bytes).unwrap().data()[..kept]);
 
+    // The same for a last strip that starts inside the file and is cut off, in its first bytes or later.
+    for len in [3, 12, 60] {
+        let mut cut = file((false, false, 8), true, false);
+        patch_value(&mut cut, true, false, 0, 279, 3, len);
+        let image = decode(&cut.bytes).unwrap_or_else(|e| panic!("{len} bytes: {e}"));
+        assert!(image.warnings.contains(&DecodeWarning::Truncated { format: craft_image_codecs::Format::Tiff }), "{len} bytes");
+        assert_eq!(image.data()[..kept], decode(&whole.bytes).unwrap().data()[..kept], "{len} bytes");
+    }
+
     // Any broken byte is an error or other pixels.
     for at in whole.chunk_at[0].iter().flat_map(|&at| at..at + 24) {
         for flip in [0x01, 0x80, 0xff] {
@@ -77,8 +86,12 @@ fn a_damaged_zstandard_file_keeps_what_it_has() {
     }
     // A strip that unpacks to far more than the picture has is refused.
     let bomb = compress_to_vec(&vec![0u8; 64 << 20][..], CompressionLevel::Fastest);
-    let mut dir = strips(8, 8, 8, 1, 1, 8, &[0; 64]);
-    dir.entries.retain(|e| e.0 != 259);
-    dir.chunks = vec![bomb];
-    assert!(decode(&build(true, false, &[dir.tag(259, SHORT, &[50000])], &[0]).bytes).is_err());
+    // So is one that does it in the only block of its frame: 128 KiB of zeros.
+    let one_block = vec![0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x38, 0x03, 0x00, 0x10, 0x00];
+    for strip in [bomb, one_block] {
+        let mut dir = strips(8, 8, 8, 1, 1, 8, &[0; 64]);
+        dir.entries.retain(|e| e.0 != 259);
+        dir.chunks = vec![strip];
+        assert!(decode(&build(true, false, &[dir.tag(259, SHORT, &[50000])], &[0]).bytes).is_err());
+    }
 }
