@@ -6,12 +6,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-ui-contract: a `Grid` row of tiles ends at the tiles it shows
 
-- A `TileGrid` or another collection that fills a `Content` or `Even` column of a `Grid` gives its row the height it has
-  across the column. Before, the row was as high as the collection is at the width it asks for: a grid of two tiles in a
-  column wide enough for both stood in the middle of a row two lines high. This also applies to a collection in a
-  memoized view in such a cell, to a grid with `GridFit::Fixed` and to a grid in a horizontal scroller.
-- In a grid sized from its content, such a collection shows across its own column. Before, it also took the width of a
-  `Fill` column beside it, and the cells of that column could end past the room.
+- In a `Grid` sized from its content or in an unbounded room, a collection such as `TileGrid` that fills a `Content`
+  or `Even` column sets its row height from the items that fit across that column. This also applies to collections in
+  memoized views and to grids with `GridFit::Fixed`.
+- In a grid sized from its content, the collection keeps to its column beside a `Fill` column.
 
 ### craft-ui-contract: a button keeps its label in a short `SpaceBetween` row
 

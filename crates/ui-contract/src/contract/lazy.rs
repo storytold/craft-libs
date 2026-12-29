@@ -476,6 +476,7 @@ fn place_skipped(ui: &mut Ui, env: &Env, (id, memo): (egui::Id, bool), rect: Rec
     // The remembered minimum stands for the requested width, and for the content of a view that fills its column.
     content_facts.asked_width = lazy::AskedWidth::default();
     content_facts.fills_cell = content_facts.fills_cell.map(|_| rect.width());
+    content_facts.held_widths = None;
     let took = place_view(ui, env, rect, (own, content_facts));
     if let Some(Shrink::Count(row)) = env.shrink {
         let width = rect.width();
@@ -743,14 +744,12 @@ fn place_unit(
 /// `Grid` or spread `Row` body that encloses `ui` directly the view takes the next cell at its extent, as its content
 /// starts a layout room of its own and takes none; elsewhere the flow moves past `rect`, and in a wrapping `Row` the view
 /// counts on its line (`layout::take_view_in_flow`), where a memoized view whose content holds it counts it `own` tall.
-/// Once placed, it forwards the width its direct children asked for to the body or the view that holds it, and before
-/// that the narrowest width a collection among them laid its rows out at (`layout::report_view_held_cell`). A view whose
-/// direct children all fill a content column fills its cell, as such a child shown there directly does: in a real run what
-/// its content needs past the settled column runs past the cell and does not widen the column.
+/// The view reports its children's requested widths and the widths their collections measure at. A view whose
+/// children all fill a content column fills its cell. Overflow leaves the column width alone.
 fn place_view(ui: &mut Ui, env: &Env, rect: Rect, (own, content): (f32, lazy::ContentFacts)) -> Rect {
     let mut cell = rect.size();
-    if let Some(width) = content.held_width {
-        crate::layout::report_view_held_cell(ui.ctx(), env, width);
+    if let Some(widths) = content.held_widths {
+        crate::layout::report_view_held_cell(ui.ctx(), env, widths);
     }
     if let Some(width) = content.fills_cell {
         crate::layout::fills_next_cell(ui.ctx(), env, width);

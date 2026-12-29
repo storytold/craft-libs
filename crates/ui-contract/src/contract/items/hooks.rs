@@ -2103,7 +2103,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         // An unbounded body gives a filling collection no width in a content cell.
         let gives_width = env.gives_width() && (!fills_cell || room.x.is_finite());
         let in_cell = fills_cell && !gives_width;
-        if in_cell && let Some(width) = crate::layout::held_cell_width(ui, env, id) {
+        let settled = in_cell.then(|| crate::layout::settled_cell_width(ui, env)).flatten();
+        if in_cell && let Some(width) = settled.or_else(|| crate::layout::held_cell_width(ui, env, id)) {
             room.x = room.x.min(width);
         }
         // The layout reads the component's own motion memory (`StyleCx::exiting`): an item leaving its source keeps
@@ -2119,16 +2120,18 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         self.from_content = (!gives_width && (crate::runtime::measure::active(ui.ctx()) || !held), env.content.1);
         self.header.measure(scx, comp.column_lead(scx));
         self.header.read_content(ui.ctx(), id);
-        let settled = in_cell.then(|| crate::layout::settled_cell_width(ui, env)).flatten();
         let item = comp.measures_items().then(|| self.largest(ui.ctx(), id)).flatten();
         // Under a body that does not give the width, the measuring run lays the rows out at the width the collection
         // asks for, so the height it reports is the one it has at that width (a grid's rows at its columns).
         let from_content = self.from_content.0 && !self.content_sized(comp);
-        let mut asked = from_content.then(|| self.width_from_content(comp, rows_in, id, room, item, scx));
+        let mut asked = match (from_content, settled) {
+            (true, Some(_)) => Some(room.x),
+            (true, None) => Some(self.width_from_content(comp, rows_in, id, room, item, scx)),
+            (false, _) => None,
+        };
         // A collection that fills a content-sized column shows across the width the column settles on. The column's
         // first sweep learns the width the collection asks for, and the second lays the rows out across the column:
-        // tiles take fewer lines there than at the width they ask for. The sweeps of a `Grid` do the same for a
-        // collection in a cell of a content column.
+        // tiles take fewer lines there than at the width they ask for.
         let pad = 2.0 * Self::props_pad(comp, scx.tokens);
         let across = |asked: f32, width: f32| asked.max(Self::inner_room(comp, scx.tokens, Vec2::new(width, 0.0)).x).min(room.x);
         if let Some(asked) = asked.as_mut()
@@ -2143,10 +2146,6 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 Some(ColumnSweep::Column(_, width)) => *asked = across(*asked, width),
                 None => {}
             }
-        } else if let (Some(asked), Some(width)) = (asked.as_mut(), settled)
-            && width.is_finite()
-        {
-            *asked = across(*asked, width);
         }
         let bounded_room = room.x.is_finite().then_some(room.x);
         let row_room = asked.filter(|_| bounded_room.is_some() || in_cell).or(bounded_room);
