@@ -4,6 +4,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract, craft-ui-widgets, craft-ui-panels, craft-ui-canvas: `SetValue` for ratings and dividers
+
+- An AccessKit `SetValue` request with NaN or infinity does not reach a component and does not move the focus, so
+  `Intents::take_set_value` and `take_set_value_at` return only finite numbers. A component of your own needs no check
+  for them. Before, NaN and negative infinity picked the first entry of a `Select`, and positive infinity picked
+  its last. A plain egui widget, such as `egui::DragValue`, still gets the request.
+- `Rating`, and the stars of a tile in a `TileGrid`: an AccessKit `SetValue` request sets the rating. Before, only
+  Increment and Decrement worked. The browser's accessibility mirror offers no field that sends this request for them.
+- An AccessKit `SetValue` request moves a divider in `DockColumn`, `IconicColumn`, `SplitArea`, `StackSections`, and
+  `SplitViews`. Before, only Increment and Decrement worked.
+- Clicking the stars of a read-only tile in a `TileGrid` leaves its rating unchanged.
+
 ### craft-pdf: an app sets how much of a PDF's structure opening it reads
 
 - `syntax::DecodeLimits`, which `OpenOptions` holds, has three more limits: `with_max_xref_entries` (the objects the
@@ -105,8 +117,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   Before, an arrow key on a slider bound to NaN went to the start of its range. `ThumbRow` already did this.
 - A `Fader` bound to infinity shows no cap, and its value does not read `floor_text`; the marks on its scale stay. Bind a
   silent fader to the start of its range.
-- Assistive technology gets no number for a `Numeric` whose value is NaN or infinite. `Slider`, `RangeSlider`,
-  `ThumbRow` and `NumberField` ignore NaN or infinity in a `SetValue` request.
+- Assistive technology gets no number for a `Numeric` whose value is NaN or infinite.
 - A drag that starts at NaN can commit even when the app keeps NaN until release.
 - A drag of one end of a `RangeSlider` goes on when the other end is NaN, and when the app stores the ends in `f32`.
   Dragging the body requires two finite ends.
