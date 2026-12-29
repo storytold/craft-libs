@@ -166,6 +166,18 @@ impl TableB {
             || extra.width_pct.is_some()
             || extra.heights.iter().any(Option::is_some)
             || extra.keep_rows.contains(&true);
-        FTable { rows, widths, borderless, extra: kept.then(|| Box::new(extra)), kept: None, wrap: None }
+        let own_width = extra.width.filter(|w| w.is_finite() && *w > 0.0);
+        let mut table = FTable { rows, widths, borderless, extra: kept.then(|| Box::new(extra)), kept: None, wrap: None };
+        // A table keeping the width it states has columns that fill it.
+        if let Some(width) = own_width {
+            if table.widths.is_empty() {
+                table.widths = vec![1.0; table.cols()];
+            }
+            let total: f32 = table.widths.iter().sum();
+            if total > 0.0 && (total - width).abs() > 0.5 {
+                table.widths.iter_mut().for_each(|w| *w = (*w / total * width).max(MIN_COLUMN));
+            }
+        }
+        table
     }
 }
