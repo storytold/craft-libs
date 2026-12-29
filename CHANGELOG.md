@@ -25,6 +25,148 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - When `set_param_field` refuses a value for a row that holds one number, the message ends with the numbers the row
   takes, such as `it takes a whole number from 0 to 50`.
 
+### craft-metafile: bitmaps and lines on a very long diagonal clip edge are kept
+
+- A turned or skewed bitmap with a corner on a very long diagonal edge of the clip is kept, and one with a corner just
+  past the edge is dropped. Before, rounding could decide either way.
+- A line along such an edge is kept too.
+
+### craft-proof: capitals with a special lowercase letter find their hyphenation exceptions
+
+- A Language pack's exception word applies to a word that begins with `İ` or `I`, or is written in capitals, when the
+  pack lists it with the Turkish `i` or `ı`: `İstanbul` finds `istanbul`, and `Irmak` finds `ırmak`. A Greek word in
+  capitals finds an entry that ends in `ς`. An entry written with the capital still comes first.
+
+### craft-platform, craft-wayland: every clipboard transfer on Wayland and the BSDs ends in time
+
+- On the BSDs a read of the data-control clipboard ends at the read's deadline, or once the owner has sent nothing for
+  2 s, and counts as nothing on offer, as on Linux. Before, an owner that never closed its pipe blocked a Paste for good.
+- On Linux and the BSDs, once the display server is asked to take a Copy or a clear, it has 2 s, and after that the
+  write fails with `ClipboardError::Other`. Before, a compositor that stopped after it had answered the question about
+  data control blocked the calling thread. That question, and the opening of the clipboard for a clear, come first and
+  wait up to 2 s each. A clear whose clipboard does not open fails with `ClipboardError::Unavailable`, as before. The
+  copy can still reach the clipboard later, so further writes fail at once until it has ended, on X11 too, and
+  `holds_write` no longer answers for the copy before it.
+- A deferred bitmap read of a data-control owner ends after 30 s, the limit of the other deferred reads, with
+  `ClipboardError::TimedOut`, and closes the owner's pipe. It had no time limit. It takes at most 128 MiB of PNG, as a read
+  through an attached Wayland display does. When the compositor has no seat, the bitmap still comes from X11.
+- The questions to the compositor in a read of a type's data from the data-control clipboard count toward the read's
+  deadline. Each one could add up to 2 s before. Text, HTML and bitmaps outside a deferred read keep their own limits.
+  The question to an attached display for its formats, which could add 3 s, counts too. A deferred bitmap read that is
+  over then gives `ClipboardError::TimedOut`. `craft_wayland::clipboard::WaylandClipboard::formats_until` is new.
+- `craft_wayland::pipe` holds `read_pipe`, `ReadError` and `READ_STALL_TIMEOUT`, and builds on the BSDs too.
+  `craft_wayland::clipboard` still exports them.
+- A read through an attached Wayland display whose owner does not send everything in time fails with
+  `ClipboardError::TimedOut` instead of `ClipboardError::Other`, for a bitmap, text, HTML and every other type. So does
+  a deferred read that is over before the display lists its formats, which counted as nothing on offer.
+  `craft_wayland::pipe::ReadError` has a new variant for it, `TimedOut`, so a `match` on it needs one more arm.
+
+### craft-ui-contract, craft-ui-widgets, craft-ui-patterns: content stays whole and in reach in a narrow window
+
+- A `Stack` or `Row` that fills its width passes on what the containers in it ask for past their room, so a `Grid`
+  around it stacks its cells for a container nested at any depth. Before, only the container directly in the cell
+  counted. A horizontally scrolling body still asks for no more than its view.
+- A `Content` column of a `Grid` whose cells all fill it is as wide as the widest content of theirs. Before, it had no
+  width and the next column covered it. A column with another cell keeps that cell's width.
+  `craft_behavior::grid::GridCursor::fills_next` reports the content width of such a cell.
+- A control that fills its width, such as a `Select` with `Sizing::FillWidth`, counts at its least width when a `Grid`
+  asks what its cells need. Before, a select with a long text stacked the grid where the select could narrow.
+- When a scroll body changes its size, it scrolls the control with the keyboard focus back into view if the control was
+  in view before. A control the user scrolled away from stays where it is. In a list this follows the lead row, and in a
+  table's header the focused cell, also when only a part of the list or table was in view.
+- `Field::trailing` under a label above the control is centered on the control. Before, it was centered on the label and
+  the control together.
+- `SwatchTable::per_row` wraps the cells in a room too narrow for that many, unless they `span` it. In Save for Web the
+  last colors of the Color Table were cut off in a narrow window. The keys reach only the cells that
+  `SwatchTable::max_rows` shows.
+- `List::lead_to` moves the keyboard lead to a row without scrolling. A `SectionList` in a scrolling body uses it, so the
+  arrow keys start from the section the app shows.
+- The print dialog with sections and the preferences window show their list as a select above the page where the list
+  would leave the page less than a dock column. A dialog as wide as its content is at least as wide as the list and a dock
+  column beside each other, where the window has that room.
+- The `Content`, `Even` and `Fill` columns of a table count at the width of their cells when a grid or a row asks what
+  the table needs.
+- The radio buttons of New Guide, Color Range, Selective Color, Color Balance, the layer styles and Page Setup wrap
+  instead of squeezing the last label.
+
+### craft-design-lint: `layout/radio-row` finds a row of radio buttons that does not wrap
+
+- A `Row` shown where it is built, with two or more `Radio::new` in its body, needs `.wrap(..)`. The last call decides.
+  The lint reports `.wrap(false)` and accepts `.wrap(true)` or an argument such as `.wrap(narrow)`.
+
+### Windows: closes, presses, raises and places follow what the windows did last
+
+- A windowless root is no longer asked to close when an egui plugin registered after the runtime discards the pass that
+  left out the last document window. The close now goes by the output of the pass.
+- A press that a menu of one window absorbs also closes the menus that are open in the app's other windows.
+- A window that a deferred window raises in the pass in which it takes the focus stays in front while the main window's
+  input still lists the deferred window without the focus.
+- `DocumentWindow::cascaded` takes the scale of the window whose corner is the previous rect's. Before, it took the scale
+  of a palette on top of that window.
+- An app move of a native dock window that the OS holds minimized, maximized or in full screen lands on the pixel the app
+  gave (the point on macOS) when the window comes back on a display of another scale.
+- The strip of a collapsed native dock window that keeps to the end edge no longer moves sideways for a pass when the OS
+  resizes it as the app edits its place.
+
+### craft-ui-patterns: a floating window's keys add up when the binding takes only commits
+
+- With `EditPolicy::OnCommit`, each arrow key of a floating window's move or resize in a `DockArea` starts from where the
+  one before left the window, and Enter commits them all. Before, each one started from the window's first place, and
+  Enter gave the window that place back. The window also shows at the size it is given while the keys or the pointer
+  resize it, as with `EditPolicy::WriteThrough`. An edit that the host makes meanwhile keeps that size, unless it sizes
+  or moves the window itself.
+- The Move command during a resize by keys commits the resize, and the Size command during a move commits the move.
+  Before, `DockAreaOutput::edit` told no end of the first one, so an undo history missed it.
+- A dock action during such a resize or move no longer takes back the place that the host gave the window since the last
+  key.
+- A tab or a group dropped on the dock while a floating window is resized by keys follows the commit of that resize, as
+  every other dock action does. Before, the drop's `Set` came first.
+
+### craft-aaf: OMF files are written in the layout of the Bento specification, and clips in nested scopes are read
+
+- `omf::write` writes Bento version 2: the label, the table of contents, a reference list for each value with
+  references, and the header on object 1, as in OMF 2.0 files of other programs. Embedded audio has the property
+  `OMFI:WAVE:AudioData`. Before, the files had a layout of their own that no other program knows. `omf::read` still
+  reads those files, but earlier versions of `omf::read` may not read the new ones.
+- `omf::write` gives an error when the file would have more than 4 GiB, or when a list (the items of a track, the gain
+  points of a clip, the media) would have more than 65,535 entries. It wrote a damaged file before.
+- `omf::read` follows nested scopes and the scope references in them. Clips there were imported as gaps, so files of some
+  audio programs had no audio at all. This includes the scopes in master mobs. A reference that starts later than the
+  slot it names is still a gap.
+- `omf::read` reports a warning, not a note, when it imports a component as a gap because it does not know its class. An
+  effect without an input, a changing gain around several clips, a gain without a readable level and components that are
+  nested too deeply now give a warning too.
+- `omf::read` makes the content of an effect as long as the effect, and multiplies gains inside each other. The inner
+  gain was lost before. When both gains change over time, only the inner one is kept, with a warning. An effect in a
+  master mob is left out with a warning, and its source clip is used.
+- `omf::read` takes the part of a sequence in a master mob that a clip starts in, and makes several items of a clip that
+  goes through more than one part. It always took the first source clip of the sequence before. A sequence inside another
+  component is as long as it says, and a part of a master mob that ends early has a gap after it. A transition in a
+  master mob is a cut, with a warning when a clip plays there.
+- `aaf::read` and `omf::read` keep a constant gain around several clips on each of them.
+- `omf::bento::Writer::finish` panics when the container would have more than 4 GiB, and the new `try_finish` returns
+  `None`. `finish` returned damaged bytes before.
+- `aaf::read` and `omf::read` leave no transition at the start or the end of content that they cut, and the clip after a
+  transition that `aaf::read` cuts off starts at the right time. A gain on a clip with a gap after it is kept.
+- `omf::bento::Writer::set_with_references` sets a value together with the objects that the value refers to.
+  `Writer::set_references` is deprecated, because other programs do not read the list it writes.
+
+### craft-ui: a value control keeps the app's change, and one with no value says so
+
+- When the app changes a value during a drag, or undoes something, and the button is released in the same frame, the
+  release no longer writes the dragged value over the app's. A new press changes the value at once, also in the next
+  frame.
+- When the app changes a value while the wheel steps a control, the rest of that wheel gesture changes nothing. The next
+  one starts from the app's value. This also holds after an undo, and for a control that was hidden for a frame. A
+  bound value that the app limits or rounds to a number that the control does not take for its own counts as such a
+  change.
+- A drag that scrubs a number field from NaN or infinity counts from 0, as in a blank field. Before, NaN stayed NaN and
+  infinity went to an end of the range. A binding that still holds NaN no longer cancels the drag.
+- In a browser, a slider with no value reads as the control's text for it or as a dash, and not as the middle of its
+  range. The arrow keys step it as they do in the app.
+- When a child of a composite control sends a one-shot change during its gesture and then proposes on, the composite
+  opens a new gesture for it. The proposals had the id of the gesture that the change ended.
+
 ### craft-ui: value controls end steps, drags and wheel gestures where they should
 
 - A wheel gesture that begins in the frame in which another one ends is an edit of its own, also when it begins with
@@ -39,6 +181,32 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A refused field of a dialog with stacked sliders shows its reason under the slider.
 - A tooltip whose body needs more height than there is under the pointer gets the whole room at its control. Before, it
   covered the pointer and still had only the smaller room.
+
+### craft-pdf: knockout groups keep shape and opacity apart
+
+- An element of a transparency group with `/K true` that covers a pixel in part replaces that part of what is under it.
+  Nested groups, faded shadings and the smoothed edges of a faded color key used to take away too much.
+- The alpha source parameter (`AIS`) counts for paths, shadings, groups, stencils and images with an `/SMask`. When it is
+  false, the default, a soft mask or an opacity no longer holds back the replacement. When it is true, they bound it, and
+  the opacity of a nested group counts also when its content sets another one.
+- In a group that is not isolated, elements of several blend modes blend with what is under the group alone, also where
+  they cover a pixel in part. This holds for a group drawn at full opacity, without a soft mask and in Normal mode that
+  is not an element of a knockout group itself. Any other group still starts transparent, so its elements don't blend
+  with what is under it.
+- The gaps in the cell of a tiling pattern no longer replace what is under them.
+- An image with JPEG 2000 data, `/SMaskInData` and a color key `/Mask` keeps what is under the part its key leaves out
+  when the data has no opacity.
+- A render that ends at `Options::max_coverage` no longer shows a hole where an element was to be drawn.
+- A path, a pending clip (`W`) and marked content that a form leaves open end with the form. The path and the clip no
+  longer change what the page draws next, and hidden content no longer hides the rest of the page. An `EMC` in a form no
+  longer ends marked content of the page.
+- For an app with its own `hayro_interpret::Device`: `end_marked_content` is also called for a sequence that its content
+  stream leaves open, and no longer for an `EMC` without a sequence in the same stream.
+- For an app with its own `hayro_interpret::Device`: `set_alpha_is_shape`, `push_knockout_over_backdrop` and
+  `RasterImage::with_rgba_and_shape` are new. The methods for the clears and passes are gone: `knockout_shape`,
+  `begin_knockout_erase`, `end_knockout_erase`, `begin_knockout_pass`, `end_knockout_pass`, `begin_nested_content` and
+  `end_nested_content`. `knockout_erase_wanted` is still asked before each transparency group, and `true` now only gives
+  the group a layer of its own.
 
 ### craft-owner-only, craft-win32, craft-ipc: private files on Windows are handled through the handle that is held
 
@@ -82,6 +250,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The new `CgmNotes::bundled_attributes` is set when the first picture or the metafile's defaults have ASPECT SOURCE
   FLAGS, a bundle index or a bundle's representation. WebCGM prohibits them and `parse_cgm` does not apply them. The
   picture is drawn in the individual attributes, as before.
+
+### craft-native-crash: new crate that writes crashes without a panic to the crash log
+
+- `craft_native_crash::install(app, version, dir)` (in the facade, `craft::native_crash` with the feature
+  `native-crash`) adds an entry to `crash-<day>.log` when a fatal signal (Linux, FreeBSD, macOS) or an unhandled
+  exception (Windows) ends the process, for example a fault in a graphics driver. The first line has the form of the
+  panic entries of `craft_platform::logs::crash`, so code that reads those finds it.
+- The entry names the signal or exception and the thread. It gives the address and the program or library the crashed
+  code is in when the system provides them. The crash then goes to the earlier handler or to the system and its crash report.
+- An abort that a panic causes adds no entry. On Windows, `abort` and a corrupted heap leave none.
 
 ### Image readers: decode memory, damaged XMP, lone real masks and unsupported depths
 
@@ -286,9 +464,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `iter()` stays the same. Code that sets them needs `.into()` on a `Vec`, and `Arc::default()` for no markers.
   `Arc::make_mut` gives a marker list to change, and `to_vec()` a copy of the audio.
 - Two new limits apply only to unusual files, which still open. `omf::read` reads up to the length of the file plus
-  16 MiB of embedded audio, so only audio that overlaps in part can be left out, with a warning. When the event slots of
-  an AAF master mob have no edit rate, the markers are read again for each edit rate of its other slots. These further
-  lists may take 16 MiB, and sources past that have no markers, with a warning.
+  16 MiB of embedded audio, so this limit leaves out only audio that overlaps in part, with a warning. A single piece of
+  embedded audio over 16 MiB is still left out, with a warning, also when it overlaps nothing. When the event slots of an
+  AAF master mob have no edit rate, the markers are read again for each edit rate of its other slots. These further lists
+  may take 16 MiB, and sources past that have no markers, with a warning.
 
 ### craft-aaf: OMF sound imports with its own channels, and files with many sources are written with less work
 
@@ -332,8 +511,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A container asking for more than its column's room now makes the `Grid` measure the least width of each column. By
   default, the cells stack when those widths do not fit. Before, the grid counted the width the container was cut to, so
   two fill columns stayed beside each other and squeezed their containers. What a container scrolls horizontally does
-  not count, nor does a container in a fixed column, one that fills both axes of a grid given its height, or one that
-  fills its width inside another container that fills its width.
+  not count, nor does a container in a fixed column or one that fills both axes of a grid given its height.
 - `craft_behavior::grid::GridCursor::asks` reports the full width a cell's content asked for. A memoized view keeps
   that request with its measured extent and reports it when it takes the cell.
 - A container with a band behind its header (`Panel::band`) no longer adds its side padding to the width of the band,
@@ -424,7 +602,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   reads the file there only when another process created it first.
 - An app's agent link does not remove a token file that another process made while its own create failed, also when that
   file is still empty or can't be read yet. The link then tries again a minute later. A change of the settings ends that
-  wait, also one made while a start is under way: if that start fails, the next one follows at once.
+  wait, also one made while a start is under way: if that start fails, the next one follows at once. So does a file that
+  is gone and can't be made, also when it goes while the link reads it.
 - New `craft_atomic::WriteOptions::write_new_no_follow` is `write_new` for a name where a symbolic link counts as an
   existing file.
 - New `craft_owner_only::remove_access_list_of` on macOS removes the list of an open file or folder.
@@ -464,6 +643,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   with another extension, which would hide it. It moves no copies while it can't list one of the two folders.
 - A recovery copy that a cut-short move left aside in the new folder is put back by a later launch, also when the
   earlier folder is gone by then. It gets a free key when a copy with another extension has its key.
+- A recovery copy that has moved, but whose name in the move could not be removed, is not offered a second time. Neither
+  is one that was copied to another volume by a move that was cut short, and its sidecar follows it. The name stays when
+  the store would not offer the copy under its new one.
+- The sidecar of a copy that was set aside gets its name back before the copy does, so the copy keeps its key beside one
+  with another extension. A sidecar without its copy waits in the earlier folder while the new one has only another copy
+  or an empty file of the same key.
+- When the earlier folder was set aside with such a copy in it and another program made the folder again, the next launch
+  offers the copy. It waits while a file in the new folder has its key.
 - `RecoveryStore::leftovers` does not list an empty file without a readable sidecar.
 - New in `craft_owner_only` on macOS: `has_access_list`, `remove_access_list`, `restrict_to_owner_where_kept`,
   `open_new_file_without_list`, `replace_if_listed`, `create_private_dir_where_kept` and
@@ -510,6 +697,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - New `craft_platform::owner_only::open_new_private_file` and `sddl_of_file`, and
   `craft_win32::security::create_shared_file` and `delete_shared_file`.
 
+### craft-design-lint: `file/private-mode` also checks macOS
+
+- `test-lint` reports owner-only modes on macOS when neither the function nor any function it calls in the same
+  file uses the right `craft_owner_only` helper. `open_new_file_without_list` and `replace_if_listed` cover new files.
+  `create_private_dir*_where_kept` covers new folders. `remove_access_list*` and
+  `restrict_to_owner_where_kept` cover new folders and existing files or folders.
+- A comparison such as `meta.mode() & 0o077 == 0` also needs an existing-file helper on macOS. `has_access_list`
+  counts too. All callers in the file can supply the check for a function with no `pub`, other than a method or one
+  that an import gives another name.
+  The marker `// file/private-mode: allow(<reason>)` covers these findings.
+
 ### craft-design-lint: `file/private-mode` reports files that are private on Unix only
 
 - `test-lint` reports `.mode(..)` with a mode for the owner alone, outside test code, when the function has no code for
@@ -518,6 +716,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - It also reads the values of associated constants. A module `owner_only` counts only as the one of `craft_platform`, or
   as one named from `crate`, `self` or `super`. An app that exports it from a module of its own imports it from
   `craft_platform` in the files that use it, or marks the finding.
+- When a call can also mean a method that is there for some arguments of its type only, that method has to give an
+  access list too.
 
 ### craft-pdf: a damaged encrypted PDF opens when its catalog is in an object stream
 

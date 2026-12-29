@@ -92,6 +92,67 @@ fn honeycomb_cells_touch_without_overlap_and_arrows_follow_neighbours() {
     assert_eq!(after(&mut fixture, &picked, Key::ArrowDown), Some(3), "Down from the first cell lands on the first cell of the next row");
 }
 
+/// A table of a set number of cells to a row keeps that number in a room that holds it, and wraps the cells of a
+/// narrower room inside it, also under a row cap. Cells that span the width narrow with it instead.
+#[trial]
+fn a_set_number_of_cells_to_a_row_wraps_in_a_narrower_room() {
+    let entries: Vec<(Label, Srgba)> = (0_u8..32).map(|i| (Label::from(format!("Cell {i}")), Srgba::rgb(f32::from(i) / 32.0, 0.4, 0.6))).collect();
+    let shown = |width: f32, span: bool| {
+        let entries = entries.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = SwatchTable::new("Colors", &entries).per_row(16).span(span).show_all(ui);
+        });
+        fixture.room(vec2(width, 600.0)).settle();
+        let cells: Vec<Rect> = (0..32).map(|i| fixture.by_label(&format!("Cell {i}")).expect("every entry shows").rect).collect();
+        let on_first = cells.iter().filter(|cell| (cell.top() - cells[0].top()).abs() < 0.5).count();
+        (on_first, cells)
+    };
+    let (on_first, wide) = shown(800.0, false);
+    assert_eq!(on_first, 16, "a wide room does not put more cells on a row");
+    let narrow = (wide[15].right() - wide[0].left()) * 0.6;
+    let (on_first, cells) = shown(narrow, false);
+    assert!((2..16).contains(&on_first), "the narrow room takes fewer cells on a row: {on_first}");
+    assert!(cells.iter().all(|cell| cell.right() <= narrow + 0.5), "no cell is past the room: {cells:?}");
+    assert!((cells[0].size() - wide[0].size()).length() < 0.5, "the cells keep their size");
+    assert_eq!(shown(narrow, true).0, 16, "spanning cells divide the narrow room");
+
+    let mut capped = Fixture::new(move |ui| {
+        let _ = SwatchTable::new("Colors", &entries).per_row(16).max_rows(2).show_all(ui);
+    });
+    capped.room(vec2(narrow, 600.0)).settle();
+    for i in 0..32 {
+        assert_eq!(capped.by_label(&format!("Cell {i}")).is_some(), i < on_first * 2, "cell {i} under the two-row cap");
+    }
+}
+
+/// The arrows and End reach only the cells a row cap shows, however many the room fits on a row.
+/// Regression: in a narrow room Down from the last shown row went to a cell that is not shown.
+#[trial]
+fn the_keys_reach_only_the_cells_under_a_row_cap() {
+    let entries: Vec<(Label, Srgba)> = (0_u8..32).map(|i| (Label::from(format!("Cell {i}")), Srgba::rgb(f32::from(i) / 32.0, 0.4, 0.6))).collect();
+    for (width, wraps) in [(800.0, false), (120.0, true)] {
+        let picked = Rc::new(Cell::new(None));
+        let (entries, out) = (entries.clone(), Rc::clone(&picked));
+        let mut fixture = Fixture::new(move |ui| {
+            if let Some(at) = SwatchTable::new("Colors", &entries).per_row(16).max_rows(2).show_all(ui).selected {
+                out.set(Some(at));
+            }
+        });
+        fixture.room(vec2(width, 600.0)).settle();
+        let shown: Vec<Rect> = (0..32).map_while(|i| fixture.by_label(&format!("Cell {i}"))).map(|cell| cell.rect).collect();
+        let columns = shown.iter().filter(|cell| (cell.top() - shown[0].top()).abs() < 0.5).count();
+        assert_eq!((columns < 16, shown.len()), (wraps, columns * 2), "two rows of what a room {width} wide fits");
+
+        let first = fixture.by_label("Cell 0").expect("the first cell");
+        fixture.click(&first);
+        assert_eq!(picked.get(), Some(0));
+        assert_eq!(after(&mut fixture, &picked, Key::ArrowDown), Some(columns), "Down goes to the second row");
+        assert_eq!(after(&mut fixture, &picked, Key::ArrowDown), Some(columns), "Down stays on the last shown row");
+        assert_eq!(after(&mut fixture, &picked, Key::End), Some(columns * 2 - 1), "End goes to the last shown cell");
+        assert_eq!(after(&mut fixture, &picked, Key::ArrowRight), Some(columns * 2 - 1), "Right stays on the last shown cell");
+    }
+}
+
 /// The previews every pass reported since the log was last emptied, the passes that changed nothing left out.
 fn reported(log: &RefCell<Vec<Preview<usize>>>) -> Vec<Preview<usize>> {
     log.borrow_mut().drain(..).filter(|preview| *preview != Preview::Unchanged).collect()
