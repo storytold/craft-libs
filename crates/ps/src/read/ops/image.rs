@@ -116,10 +116,11 @@ fn samples(ip: &mut Interp, p: &Params, comps: usize) -> R<(Vec<u8>, bool)> {
     let plane = p.w * p.h;
     let mut planes: Vec<Vec<u8>> = vec![Vec::new(); comps];
     let sources: Vec<Obj> = p.sources.iter().take(comps).cloned().collect();
+    let mut ended = vec![false; comps];
     let mut stalled = 0;
     while planes.iter().any(|pl| pl.len() < plane) && stalled < 2 {
         let mut progress = false;
-        for (pl, src) in planes.iter_mut().zip(&sources) {
+        for ((pl, src), ended) in planes.iter_mut().zip(&sources).zip(&mut ended) {
             if pl.len() >= plane {
                 continue;
             }
@@ -138,7 +139,11 @@ fn samples(ip: &mut Interp, p: &Params, comps: usize) -> R<(Vec<u8>, bool)> {
                             None => break,
                         }
                     }
-                    ip.srcs.settle(*id);
+                    // Once at its end, a file has nothing new to settle on each later row.
+                    if !(v.is_empty() && *ended) {
+                        ip.srcs.settle(*id);
+                    }
+                    *ended = v.is_empty();
                     v
                 }
                 _ => return err("typecheck"),

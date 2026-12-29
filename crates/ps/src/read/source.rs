@@ -12,6 +12,11 @@ use std::rc::Rc;
 const MAX_DECODED: usize = 256 << 20;
 /// How deep files may sit on one another.
 const MAX_CHAIN: usize = 16;
+/// The most bytes `settle` looks through for a written end marker; one further on stays unread.
+const MAX_MARKER_GAP: usize = 1024;
+/// How much must still be allowed to be read for `settle` to look ahead: well over what usual
+/// filter chains take to refill (a decompressor takes up to 4096 bytes at a time).
+const SETTLE_RESERVE: u64 = 64 << 10;
 
 pub enum Dec {
     Hex {
@@ -699,22 +704,26 @@ impl Sources {
     /// After the last byte wanted from a filter: when its end marker is what comes next, read the
     /// marker, and those of the filters beneath, so the program carries on after the data. An image
     /// whose procedures read exactly its samples leaves the markers in the file. Data that goes on
-    /// (another image, or text with no marker) stays unread.
+    /// (another image, or text with no marker) stays unread. Nobody asked for these reads, so near
+    /// the read limit there are none: they must not be what ends the program.
     pub fn settle(&mut self, mut id: usize) {
         enum Marker {
             Byte(u8),
-            Text(u8),
+            Text(&'static [u8]),
             InStream,
         }
         for _ in 0..=MAX_CHAIN {
+            if self.max_read.saturating_sub(self.read) < SETTLE_RESERVE {
+                return;
+            }
             let Some(Source { kind: Kind::Filter { up, dec, out, done, .. }, back, closed: false, .. }) = self.list.get(id) else { return };
             if !out.is_empty() || !back.is_empty() {
                 return;
             }
             let (up, done) = (*up, *done);
             let marker = match dec {
-                Dec::Hex { hi: None } => Marker::Text(b'>'),
-                Dec::A85 { n: 0, .. } => Marker::Text(b'~'),
+                Dec::Hex { hi: None } => Marker::Text(b">"),
+                Dec::A85 { n: 0, .. } => Marker::Text(b"~>"),
                 Dec::RunLength => Marker::Byte(128),
                 // Their end is a code inside the data.
                 Dec::Flate { .. } | Dec::Lzw { .. } => Marker::InStream,
@@ -731,10 +740,6 @@ impl Sources {
                         if !self.skip_past(up, end) {
                             return;
                         }
-                        if end == b'~' {
-                            // The `>` may be on the next line.
-                            self.skip_past(up, b'>');
-                        }
                     }
                     Marker::InStream => {
                         if self.read(id).is_some() {
@@ -750,17 +755,25 @@ impl Sources {
         }
     }
 
-    /// Read through `end` when only whitespace comes before it; otherwise read nothing.
-    fn skip_past(&mut self, id: usize, end: u8) -> bool {
+    /// Read through `marker` when only whitespace comes before it or, as a line may end there,
+    /// between its bytes; otherwise read nothing.
+    fn skip_past(&mut self, id: usize, marker: &[u8]) -> bool {
         let mut read = Vec::new();
-        while let Some(c) = self.read(id) {
-            if c == end {
-                return true;
-            }
-            read.push(c);
-            if !is_ws(c) {
+        let mut left = marker;
+        while let Some((&next, rest)) = left.split_first() {
+            if read.len() == MAX_MARKER_GAP {
                 break;
             }
+            let Some(c) = self.read(id) else { break };
+            read.push(c);
+            if c == next {
+                left = rest;
+            } else if !is_ws(c) {
+                break;
+            }
+        }
+        if left.is_empty() {
+            return true;
         }
         self.unread_many(id, &read);
         false

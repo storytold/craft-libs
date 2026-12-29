@@ -1041,3 +1041,59 @@ fn a_filled_string_leaves_what_is_not_an_end_marker() {
     assert!(converted.warnings.is_empty(), "{:?}", converted.warnings);
     assert_eq!(c.lines().filter(|l| *l == "f").count(), 1, "{c}");
 }
+
+/// A `~` with no `>` after it is the program's.
+#[test]
+fn a_filled_string_leaves_a_name_that_starts_with_a_tilde() {
+    let (c, converted) = run("/~paint { 0 0 10 10 rectfill } def \
+                              { currentfile /ASCII85Decode filter 4 string readstring pop pop } exec\n!!!!!~paint");
+    assert!(converted.warnings.is_empty(), "{:?}", converted.warnings);
+    assert_eq!(c.lines().filter(|l| *l == "f").count(), 1, "{c}");
+}
+
+/// Looking for an end marker reads a limited way ahead, however long the whitespace is.
+#[test]
+fn the_look_ahead_for_an_end_marker_is_limited() {
+    use super::source::{FilterParams, Source, Sources};
+    let data = [b"41".to_vec(), vec![b' '; 1 << 20], b"Y".to_vec()].concat();
+    let mut srcs = Sources::default();
+    let file = srcs.add(Source::bytes(data.clone()));
+    let (filter, _) = srcs.filter(file, b"ASCIIHexDecode", &FilterParams::default(), usize::MAX).unwrap();
+    let filter = srcs.add(filter);
+    assert_eq!(srcs.read(filter), Some(b'A'));
+    srcs.settle(filter);
+    assert!(srcs.read < data.len() as u64 / 16, "{}", srcs.read);
+    assert_eq!(srcs.position(file), Some(2));
+}
+
+/// Looking for an end marker does not use up what may still be read.
+#[test]
+fn looking_for_an_end_marker_does_not_exhaust_the_reads() {
+    use super::source::{FilterParams, Source, Sources};
+    let mut srcs = Sources::default();
+    let file = srcs.add(Source::bytes(b"41    Y".to_vec()));
+    let (filter, _) = srcs.filter(file, b"ASCIIHexDecode", &FilterParams::default(), usize::MAX).unwrap();
+    let filter = srcs.add(filter);
+    assert_eq!(srcs.read(filter), Some(b'A'));
+    srcs.max_read = srcs.read + 2;
+    srcs.settle(filter);
+    assert!(!srcs.exhausted);
+    assert_eq!(srcs.position(file), Some(2));
+}
+
+/// A component whose data ended early is padded, without looking for its end marker again on
+/// every row that the other components still give.
+#[test]
+fn a_component_that_ended_costs_little_on_later_rows() {
+    let steps = |gap: usize| {
+        let (c, converted) = run(&format!(
+            "/a (80{}Y) /ASCIIHexDecode filter /RunLengthDecode filter def /b {{ 2000 string 0 () /SubFileDecode filter }} def \
+             gsave 20 20 scale 1 2000 8 [1 0 0 -2000 0 2000] a b b true 3 colorimage grestore 0 0 10 10 rectfill",
+            " ".repeat(gap)
+        ));
+        assert!(converted.warnings.is_empty(), "{:?}", converted.warnings);
+        assert_eq!(c.lines().filter(|l| *l == "f").count(), 1, "{c}");
+        converted.steps
+    };
+    assert!(steps(1000) < 2 * steps(0), "{} {}", steps(1000), steps(0));
+}
