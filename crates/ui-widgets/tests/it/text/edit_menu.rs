@@ -2,7 +2,7 @@
 //! the open menu takes Escape and gives the field back its typing run; a picked row and an Edit command fired from
 //! elsewhere (a menu bar, the palette) both reach the focused field through the same command route.
 
-use craft_behavior::EditPolicy;
+use craft_behavior::{EditPolicy, PartKey};
 use craft_ui::contract::{Bind, MemoProps, MemoView, Show as _};
 use craft_ui::runtime::commands::{EditCommands, FireSource, fire};
 use craft_ui::runtime::focus::{FocusTarget, request};
@@ -14,7 +14,7 @@ use egui::{Event, Id, Key, Modifiers, Rect, ViewportCommand, ViewportEvent, View
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-/// A text field holding "hello" with the focus and a typing run.
+/// A text field with the focus and a typing run.
 struct Rig {
     fixture: Fixture,
     text: Rc<RefCell<String>>,
@@ -22,11 +22,15 @@ struct Rig {
 }
 
 fn rig() -> Rig {
-    let text = Rc::new(RefCell::new("hello".to_owned()));
+    field_rig("hello", |value| TextField::new("Name", value))
+}
+
+fn field_rig(initial: &str, build: impl for<'a> Fn(Bind<'a, String>) -> TextField<'a> + 'static) -> Rig {
+    let text = Rc::new(RefCell::new(initial.to_owned()));
     let field = Rc::new(Cell::new(Id::NULL));
     let (held, id) = (text.clone(), field.clone());
     let mut fixture = Fixture::new(move |ui| {
-        id.set(TextField::new("Name", Bind::bound(&mut *held.borrow_mut())).show(ui).response.id);
+        id.set(build(Bind::bound(&mut *held.borrow_mut())).show(ui).response.id);
     });
     fixture.settle();
     let name = fixture.by_label("Name").expect("the text field");
@@ -165,6 +169,42 @@ fn a_click_in_the_room_around_the_text_places_the_caret() {
     rig.click_at(at);
     rig.type_text("X");
     assert_eq!(*rig.text.borrow(), "Xhello", "the click put the caret before the first character");
+}
+
+#[trial]
+fn a_click_in_the_trailing_padding_places_the_caret_after_the_text() {
+    let mut rig = rig();
+    rig.fixture.key(Key::A, Modifiers::COMMAND).settle();
+    let field = rig.fixture.by_label("Name").unwrap().rect;
+    rig.click_at(egui::pos2(field.right() - 2.0, field.center().y));
+    rig.type_text("X");
+    assert_eq!(*rig.text.borrow(), "helloX");
+}
+
+#[trial]
+fn a_multiline_fields_vertical_padding_uses_the_nearest_line() {
+    let mut rig = field_rig("one\ntwo\nthree", |value| TextField::new("Name", value).lines(3));
+    let field = rig.fixture.by_label("Name").unwrap().rect;
+    rig.click_at(egui::pos2(field.center().x, field.top() + 1.0));
+    rig.type_text("X");
+    assert_eq!(*rig.text.borrow(), "oneX\ntwo\nthree");
+    rig.click_at(egui::pos2(field.center().x, field.bottom() - 1.0));
+    rig.type_text("Y");
+    assert_eq!(*rig.text.borrow(), "oneX\ntwo\nthreeY");
+}
+
+#[trial]
+fn pressing_clear_and_releasing_outside_keeps_the_text_selection() {
+    let mut rig = field_rig("hello", |value| TextField::search("Name", value));
+    rig.fixture.key(Key::A, Modifiers::COMMAND).settle();
+    rig.fixture.advance(1.0);
+    let clear = rig.fixture.part(rig.field.get(), PartKey::new("clear")).expect("the clear button");
+    rig.fixture.press(&clear).settle();
+    let away = rig.fixture.by_label("Name").unwrap().rect.right_bottom() + egui::vec2(10.0, 10.0);
+    rig.fixture.frame(vec![pointer::moved(away)]).frame(vec![pointer::release(away)]).settle();
+    assert_eq!(*rig.text.borrow(), "hello", "the release outside cancelled the clear");
+    rig.type_text("X");
+    assert_eq!(*rig.text.borrow(), "X", "the press on the button left the selection alone");
 }
 
 /// A click outside the edit menu closes it and goes no further, so the field keeps the selection it had; the next
