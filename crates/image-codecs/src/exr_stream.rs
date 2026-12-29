@@ -186,7 +186,8 @@ impl<R: Read + Seek> Decoder<R> {
             .filter(|n| *n <= BLOCK_BYTES)
             .ok_or_else(|| limit("EXR compression block exceeds 64 MiB"))?;
         if staged {
-            crate::Limits::default().check_bytes(w as u32, h as u32, 16)?;
+            // The bands together hold one F32 for each of `selected`.
+            crate::Limits::default().check_bytes(w as u32, h as u32, selected.len() as u64 * 4)?;
         }
         let band_rows = rows.min(source_h);
         let source_output = (source_w as u64).saturating_mul(band_rows as u64).saturating_mul(selected.len() as u64 * 4);
