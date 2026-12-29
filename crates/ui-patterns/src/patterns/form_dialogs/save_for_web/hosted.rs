@@ -198,8 +198,12 @@ impl HostedSaveForWeb {
     }
 
     /// The colour table edits since the last call. The result has those that are left when the dialog closes
-    /// ([`SaveForWebResult::table_events`]).
+    /// ([`SaveForWebResult::table_events`]). While an accepted result waits to be collected there are none, as later
+    /// edits are not part of it.
     pub fn take_table_events(&mut self) -> Vec<ColorTableEvent> {
+        if self.accepted_after_variant.is_some() {
+            return Vec::new();
+        }
         std::mem::take(&mut self.table_events)
     }
 
@@ -367,6 +371,7 @@ impl HostedSaveForWeb {
     /// Drops the edits of the generated table when the field's change moved the palette's reduction.
     fn restore_if_reduced(&mut self, before: (WebFormat, ColorTable, u16)) {
         if self.options.reduction() != before {
+            self.inputs.push(WebInput::Preset(None));
             self.table_events.push(ColorTableEvent { edit: ColorTableEdit::Restore, colors: Vec::new() });
         }
     }
@@ -528,6 +533,7 @@ impl StackDialog for HostedSaveForWeb {
                 let preset = self.presets.iter().find(|preset| preset.name == name).ok_or_else(rejected)?;
                 apply_preset(&mut self.options, preset);
                 self.restore_if_reduced(before);
+                self.inputs.push(WebInput::Preset(Some(name.to_owned())));
                 self.table_events.push(ColorTableEvent { edit: ColorTableEdit::Preset(name.to_owned()), colors: Vec::new() });
                 Ok(())
             }

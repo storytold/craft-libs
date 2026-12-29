@@ -567,6 +567,72 @@ fn a_preset_set_by_automation_is_named_in_the_table_events() {
     assert_eq!(table_events(&host), [], "each event is given once");
 }
 
+/// Of two presets with the same settings, the Preset row names the one that was picked, by hand and by automation.
+#[trial]
+fn the_preset_row_names_the_picked_preset_of_two_with_the_same_settings() {
+    let presets = vec![WebPreset::new("Warm", gif(8)), WebPreset::new("Cool", gif(8))];
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)).presets(presets.clone()));
+    let shown = |fixture: &Fixture| ["Warm", "Cool"].map(|name| fixture.texts().iter().any(|run| run.text == name));
+    assert_eq!(shown(&fixture), [true, false], "no pick: the first preset with the settings");
+    let select = fixture.by_label("Preset").expect("the Preset list");
+    fixture.click(&select).settle();
+    let entry = fixture.by_label("Cool").expect("the preset entry");
+    fixture.click(&entry).advance(1.0).settle();
+    assert_eq!(shown(&fixture), [false, true], "the picked preset");
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "preset", "Warm".into()).unwrap();
+    fixture.settle();
+    assert_eq!(shown(&fixture), [true, false], "the preset set by automation");
+    for (field, value) in [("preset", serde_json::Value::from("Cool")), ("colors", 9.into()), ("colors", 8.into())] {
+        host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), field, value).unwrap();
+    }
+    fixture.settle();
+    assert_eq!(shown(&fixture), [true, false], "a change of the color count drops the table of the picked preset, and its name");
+
+    let pick_cool = |fixture: &mut Fixture| {
+        host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "preset", "Cool".into()).unwrap();
+        fixture.settle();
+        assert_eq!(shown(fixture), [false, true], "Cool is the picked preset");
+    };
+    pick_cool(&mut fixture);
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_presets(vec![WebPreset::new("Warm", gif(8))]);
+    fixture.settle();
+    assert_eq!(shown(&fixture), [true, false], "the picked preset is absent");
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_presets(presets);
+    fixture.settle();
+    assert_eq!(shown(&fixture), [true, false], "a preset with the same name does not inherit the pick");
+
+    select_optimized_pane(&mut fixture);
+    pick_cool(&mut fixture);
+    {
+        let mut host = host.borrow_mut();
+        let web = host.get_mut::<HostedSaveForWeb>().expect("open");
+        let wanted = web.wanted_variants();
+        let revision = wanted.first().map_or(1, |want| want.request.revision);
+        web.set_variant(WebVariant::failed(0, revision, "Encoding failed"));
+    }
+    fixture.settle();
+    let restore = fixture.by_label("Restore Generated Table").expect("the failure offers recovery");
+    fixture.click(&restore).settle();
+    assert_eq!(shown(&fixture), [true, false], "restoring the generated table clears the pick");
+}
+
+/// A preset with the settings that the dialog has already drops a variant clicked before, whose adoption would restore the
+/// generated table over the preset's.
+#[trial]
+fn a_preset_with_the_same_settings_drops_the_pending_variant() {
+    let (host, mut fixture) = ready_four_up(WebFormat::Png24);
+    let options = current(&host);
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_presets(vec![WebPreset::new("Same", options)]);
+    fixture.settle();
+    table_events(&host);
+    let pane = variant_target(&fixture, "Optimized 3: ");
+    fixture.click(&pane);
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "preset", "Same".into()).unwrap();
+    fixture.advance(1.0).settle();
+    assert_eq!(current(&host).format, WebFormat::Png24, "the variant is not adopted");
+    assert_eq!(table_events(&host), [(ColorTableEdit::Preset("Same".into()), Vec::new())]);
+}
+
 /// GIF and PNG-8 with Transparency show the Transparency Dither list, and its amount only for Diffusion; settings saved
 /// before the list existed read as no transparency dither at 100 %.
 #[trial]

@@ -325,6 +325,8 @@ enum WebInput {
     OptimizeStart(OptimizeStart),
     OptimizeUse(OptimizeScope),
     OptimizeGo,
+    /// The preset with this name was picked. `None`: a change of the settings dropped the table of the picked one.
+    Preset(Option<String>),
 }
 
 /// What the dialog keeps in its root container's slot besides the settings.
@@ -354,6 +356,9 @@ struct Live {
     speed: f64,
     /// The Preset row's picker.
     preset: PresetState<String>,
+    /// The preset picked last, which the Preset row names while the settings are its own: another preset can have the
+    /// same settings and another color table. `None` once a `Restore` event drops its table.
+    picked_preset: Option<String>,
     optimize: OptimizeRows,
 }
 
@@ -392,6 +397,7 @@ impl Default for Live {
             editing: None,
             speed: OPENING_SPEED,
             preset: PresetState::new(),
+            picked_preset: None,
             optimize: OptimizeRows::default(),
         }
     }
@@ -447,8 +453,16 @@ impl Live {
                 WebInput::OptimizeStart(start) => self.optimize.start = *start,
                 WebInput::OptimizeUse(scope) => self.optimize.scope = *scope,
                 WebInput::OptimizeGo => asked.optimize_request = Some(self.optimize.request(options)),
+                WebInput::Preset(name) => self.pick_preset(name.clone()),
             }
         }
+    }
+
+    /// Notes the picked preset, or that its table was dropped. A variant clicked before is not adopted, as it has the
+    /// settings and the table from before.
+    fn pick_preset(&mut self, name: Option<String>) {
+        self.picked_preset = name;
+        self.pending_variant = None;
     }
 
     /// The colours of the selected cells of the shown table.
@@ -934,7 +948,11 @@ impl<'a> SaveForWebDialog<'a> {
             if adopted_variant || reduction != before.0.reduction() || bound_reduction_changed {
                 asked.table.push(ColorTableEvent { edit: ColorTableEdit::Restore, colors: Vec::new() });
             }
+            if asked.table.iter().any(|event| matches!(event.edit, ColorTableEdit::Restore)) {
+                live.picked_preset = None;
+            }
             if let Some(name) = asked.picked_preset.take() {
+                live.pick_preset(Some(name.clone()));
                 asked.table.push(ColorTableEvent { edit: ColorTableEdit::Preset(name), colors: Vec::new() });
             }
             if bound_changed || (options.clone(), live.link.pixels(), live.view, live.frame) != before {
