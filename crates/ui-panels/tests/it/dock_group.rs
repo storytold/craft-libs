@@ -150,6 +150,9 @@ fn a_titled_group_shows_the_panel_title_and_a_close_button_instead_of_tabs() {
     let other = fixture.by_label("Pages").expect("the other panel's title shows");
     assert!(other.rect.left() >= title.rect.right(), "the other panel's title follows the shown panel's whole title");
     let Some(close) = fixture.by_label("Close Accessibility Checker") else { panic!("a close button shows") };
+    // The close button sits at the end edge, inset as the title is at the start.
+    let (start, end) = (title.rect.left() - 10.0, 310.0 - close.rect.right());
+    assert!((end - start).abs() <= 6.0, "the close button's inset {end} matches the title's {start}");
     fixture.click(&close).settle();
     assert!(closed.get(), "it closes the shown panel");
 }
@@ -177,6 +180,68 @@ fn a_centered_group_that_takes_focus_puts_it_on_its_title() {
     fixture.settle();
     let title = title_tab(&fixture, "Pages").expect("the heading's title is a tab");
     assert_eq!(fixture.tree().focused_key(), title.node, "the group's focus lands on its title");
+}
+
+#[trial]
+fn a_titled_close_dismisses_the_pane_when_the_shown_document_cannot_close() {
+    use craft_ui::docking::PanelDocument;
+
+    let key = PanelKey::new(1);
+    for closable in [false, true] {
+        let closed = Rc::new(Cell::new(false));
+        let seen = Rc::clone(&closed);
+        let mut fixture = Fixture::new(move |ui| {
+            let documents =
+                vec![PanelDocument::new(1, "First.pdf").closable(!closable), PanelDocument::new(2, "Review.pdf").closable(closable).shown(true)];
+            let panels = Titles::from_content(vec![PanelTitle::new(key, "Pages").closable(true).documents(documents)]);
+            let out = DockGroup::new(1usize, panels, key).titled().closable().show_at(
+                ui,
+                Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(400.0, 240.0)),
+                |_, _| (),
+            );
+            if !out.output.closed.is_empty() || !out.output.closed_documents.is_empty() {
+                if closable {
+                    assert!(out.output.closed.is_empty());
+                    assert_eq!(out.output.closed_documents, [(key, 2)]);
+                } else {
+                    assert_eq!(out.output.closed, [key]);
+                    assert!(out.output.closed_documents.is_empty());
+                }
+                seen.set(true);
+            }
+        });
+        fixture.settle();
+        let close = fixture.by_label("Close Pages").expect("the title has a close button");
+        fixture.click(&close).settle();
+        assert!(closed.get());
+    }
+}
+
+#[trial]
+fn tab_reaches_an_ordinary_titles_close_before_the_menu() {
+    let key = PanelKey::new(1);
+    let mut fixture = Fixture::new(move |ui| {
+        let panels = Titles::from_content(vec![PanelTitle::new(key, "Pages").closable(true)]);
+        DockGroup::new(1usize, panels, key)
+            .titled()
+            .closable()
+            .menu(panel_rows)
+            .extra(|ui, _| {
+                Button::new("Filter").show(ui);
+            })
+            .show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(400.0, 240.0)), |_, _| ());
+    });
+    fixture.settle();
+    // The shown title is the pane's first stop; the titled grip is reached through the panel menu, not as its own stop.
+    let order = ["Pages", "Filter", "Close Pages", "Panel Menu"];
+    let stops = order.map(|name| {
+        let found = if name == "Pages" { title_tab(&fixture, name) } else { fixture.by_label(name) };
+        found.unwrap_or_else(|| panic!("missing focus stop {name}"))
+    });
+    for (name, stop) in order.iter().zip(&stops) {
+        fixture.key(egui::Key::Tab, egui::Modifiers::NONE).idle(1);
+        assert_eq!(fixture.tree().focused_key(), stop.node, "Tab should reach {name}");
+    }
 }
 
 #[trial]
