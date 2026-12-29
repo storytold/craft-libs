@@ -61,6 +61,7 @@ reason = "document-space drawing"
 | `contract/access` | `widget_info`, `labelled_by`, `accesskit_*`, `accessibility_*`, live settings |
 | `contract/layers` | `Area`, `Popup`, `Modal` calls, `Order`, `move_to_top`, `set_sublayer`, `set_transform_layer`, `on_hover_text`, `menu_button`, `context_menu`; `swallow_outside_press` in every file |
 | `contract/memory` | `get_temp`, `insert_temp`, `remove_temp*`, `data_mut`, `data`/`scope` closures, `make_persistent_id`, `next_auto_id`, `push_id`, `Id::unique`, `UiBuilder::id_salt`, `scope_builder` with an id salt |
+| `contract/json-integers` | `as_u64` and `as_i64`, called or named by path (`Value::as_u64`), in a file that names `FieldRefusal` and is not a test or bench file. Both return `None` for a whole number written `4.0`. Use `craft_ui::dialog::whole_number`, or `read_json` for a whole value |
 | `contract/keys` | `key_pressed`, `key_down`, `key_released`, `consume_key`, `consume_shortcut`, egui `Event::Key`, `Event::Text`, `Event::Ime` |
 | `contract/pointer` | drag and click queries, `interact_pointer_pos`, `press_origin`, `dragged_id` |
 | `contract/motion` | `animate_*`, `request_repaint_after`, `animation_time`, reduced-motion reads; `Instant::now` and `SystemTime::now` (`contract/motion:clock`) |

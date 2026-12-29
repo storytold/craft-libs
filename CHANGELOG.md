@@ -4,6 +4,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-panels: every hosted dialog takes a whole number written `4.0`
+
+- `set_serde_field` takes a whole number with a zero fraction for an integer, also inside a nested value. So do the
+  counts and indices of the print, adjustment, RAW Develop, Wide Angle, Vanishing Point, Filter Gallery and color picker
+  dialogs. Before, they refused `4.0`.
+- `craft_ui::dialog::whole_number` reads such a number, and `read_json` reads a whole value whose integers can be
+  written that way. An app's own `set_json_field` can use both.
+- A Vanishing Point `select` that names no plane is refused. Before, it cleared the selection and reported success.
+- A Filter Gallery `effects` value with a grid cell that is not a whole number is refused.
+- craft-design-lint has the new rule `contract/json-integers`. It reports `as_u64` and `as_i64` in a file that names
+  `FieldRefusal`.
+
 ### craft-ui-contract: a document canvas leaves Alt presses to the Alt variant of a command
 
 - A document canvas leaves Alt with Home, End, Page Up, Page Down, a Ctrl or Cmd arrow or a Ctrl or Cmd Enter to the

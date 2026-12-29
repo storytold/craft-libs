@@ -31,7 +31,7 @@ fn rules_at(src: &str, path: &str, scope: &StaticScope) -> Vec<&'static str> {
 }
 
 /// Reject fixtures: file and the rules it must trigger (all of them, nothing else).
-const REJECT: [(&str, &[&str]); 21] = [
+const REJECT: [(&str, &[&str]); 22] = [
     ("behavior-pipeline-only.rs", &["behavior/pipeline-only"]),
     ("props-reserved-setter.rs", &["props/reserved-setter"]),
     ("props-hand-setter.rs", &["props/hand-setter"]),
@@ -52,6 +52,7 @@ const REJECT: [(&str, &[&str]); 21] = [
     ("contract-unsafe-allow.rs", &["contract/unsafe-allow"]),
     ("contract-registration.rs", &["contract/registration"]),
     ("contract-global-state.rs", &["contract/no-global-state"]),
+    ("contract-json-integers.rs", &["contract/json-integers"]),
     ("layout-radio-row.rs", &["layout/radio-row"]),
 ];
 
@@ -74,10 +75,27 @@ fn unsafe_allow_is_accepted_only_in_the_ffi_crates() {
 
 #[test]
 fn accept_fixtures_pass() {
-    for file in ["behavior-pipeline-only.rs", "props.rs", "style.rs", "entry.rs", "global-state.rs", "radio-row.rs"] {
+    for file in [
+        "behavior-pipeline-only.rs",
+        "props.rs",
+        "style.rs",
+        "entry.rs",
+        "global-state.rs",
+        "json-integers.rs",
+        "json-integers-no-dialog.rs",
+        "radio-row.rs",
+    ] {
         let findings = analyze_contract(&fixture("accept", file), Path::new(FAMILY), &scope(), false);
         assert!(findings.is_empty(), "{file}: {findings:?}");
     }
+}
+
+#[test]
+fn json_integers_flags_the_method_and_the_path_form_outside_tests() {
+    let src = fixture("reject", "contract-json-integers.rs");
+    let found = analyze_contract(&src, Path::new(FAMILY), &scope(), false);
+    assert_eq!(found.iter().map(|f| f.line).collect::<Vec<_>>(), [9, 10, 11], "{found:?}");
+    assert!(rules_at(&src, "crates/x/tests/it/chips.rs", &scope()).is_empty(), "a test reads the numbers a dialog reports");
 }
 
 #[test]
