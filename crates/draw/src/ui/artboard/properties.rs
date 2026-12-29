@@ -2,13 +2,13 @@
 
 use super::background::background_cells;
 use super::bar::SIDE;
+use super::size_pick::size_select;
 use super::{ArtboardBackground, ArtboardItem, ArtboardPreset, ArtboardWords};
 use craft_behavior::EditEvents;
 use craft_behavior::kurbo::Rect;
-use craft_ui::contract::{Bind, Entry, GlyphLabel, LabelKind, LabelScheme, NoValue, Outcome, Show as _, ShowContainer as _, SideLabel};
+use craft_ui::contract::{Bind, GlyphLabel, LabelKind, LabelScheme, NoValue, Outcome, Show as _, ShowContainer as _, SideLabel};
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::layout_components::Row;
-use craft_ui::pickers::Select;
 use craft_ui::runtime::env::{Env, Label, UnitKind};
 use craft_ui::runtime::requests::ColorRequest;
 use craft_ui::sections::Section;
@@ -25,7 +25,8 @@ const OFFSET: RangeInclusive<f64> = -300_000.0..=300_000.0;
 pub struct ArtboardPropertiesOutput {
     /// The section's response.
     pub response: Response,
-    /// The board's new rects, in order, from the preset, W, H, X or Y (a `Set`, or a caption scrub's gesture).
+    /// The board's new rects, in order, from the preset, W, H, X or Y (a `Set`, or the gesture of a caption scrub or
+    /// of a preset previewed with the keys or the wheel, whose `Cancel` gives back the rect it began with).
     pub rect: EditEvents<Rect>,
     /// A background picked from the select (White, Black or Transparent).
     pub background: Option<ArtboardBackground>,
@@ -70,21 +71,11 @@ impl<'a> ArtboardProperties<'a> {
         let mut picked = None;
         let mut pick_color = None;
         let mut preset_picked = None;
-        let mut presets = vec![Entry::new(None, words.custom.clone())];
-        presets.extend(self.presets.iter().enumerate().map(|(i, preset)| Entry::new(Some(i), preset.name.clone())));
         let section = Section::new(words.artboard.clone()).show(ui, |ui, _| {
             FieldGroup::new(words.artboard.clone()).labels(LabelScheme::Inspector).show(ui, |ui, _| {
-                let current = self.presets.iter().position(|preset| preset.size.width == width && preset.size.height == height);
-                Field::new(words.size.clone()).show(ui, |ui, _| {
-                    let pick = Select::new(words.size.clone(), Bind::given(current), &presets).show(ui);
-                    if let Some(Some(i)) = pick.value().copied()
-                        && let Some(preset) = self.presets.get(i)
-                    {
-                        let moved = Rect::new(rect.x0, rect.y0, rect.x0 + preset.size.width, rect.y0 + preset.size.height);
-                        rect_events.extend(pick.events.map(|_| moved));
-                        preset_picked = Some(i);
-                    }
-                });
+                let size = size_select(ui, &words, Some(self.board), self.presets, rect.size());
+                rect_events.extend(size.sizes.map(|size| Rect::from_origin_size(rect.origin(), size)));
+                preset_picked = size.preset;
                 // A glyph-labelled number field; the pairs share a row, as W and H in the shape panel.
                 let field = |ui: &mut Ui, glyph: &Label, name: &Label, value: f64, range: &RangeInclusive<f64>| {
                     let side = SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::caption(glyph.clone()))).scrub(true);

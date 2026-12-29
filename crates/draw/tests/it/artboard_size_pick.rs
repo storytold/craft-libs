@@ -1,0 +1,228 @@
+//! The Size presets of the Artboard bar and the Properties section over an app that resizes on every event, previews
+//! included: a cancelled pick gives the old size back, and every event tells the size the pick began with.
+
+use craft_behavior::kurbo::{Rect, Size};
+use craft_behavior::{CancelReason, EditEvent, GESTURE_GAP, Mixed};
+use craft_draw::ui::{ArtboardBar, ArtboardBarTarget, ArtboardItem, ArtboardPreset, ArtboardProperties};
+use craft_ui::bars::{Bar, BarKind};
+use craft_ui::contract::{Role, ShowContainer as _};
+use craft_ui::runtime::env::{WheelScope, with_env};
+use craft_ui::testing::pointer::{moved, wheel_lines};
+use craft_ui::testing::{Fixture, trial};
+use egui::{Event, Key, Modifiers, vec2};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+const PHONE: Size = Size::new(300.0, 500.0);
+const SQUARE: Size = Size::new(100.0, 100.0);
+/// A size no preset has: Size shows Custom.
+const ODD: Size = Size::new(70.0, 90.0);
+
+fn presets() -> [ArtboardPreset; 3] {
+    [ArtboardPreset::new("Phone", PHONE), ArtboardPreset::new("Square", SQUARE), ArtboardPreset::new("Phone Pro", PHONE)]
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Widget {
+    Bar,
+    Section,
+}
+
+/// The app: it gives the shown board every size the widget reports, and keeps the events.
+struct App {
+    board: &'static str,
+    size: Size,
+    events: Vec<EditEvent<Size>>,
+}
+
+/// `widget` over a board of `size` whose corner is not at the origin.
+fn shown(widget: Widget, size: Size) -> (Fixture, Rc<RefCell<App>>) {
+    let app = Rc::new(RefCell::new(App { board: "Board", size, events: Vec::new() }));
+    let held = Rc::clone(&app);
+    let presets = presets();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut app = held.borrow_mut();
+        let mut events = Vec::new();
+        let corner = (1000.1, 60.0);
+        let board = ArtboardItem::new(app.board, Rect::from_origin_size(corner, app.size));
+        // A free wheel scope, so a notch over the closed Size field steps it.
+        with_env(
+            ui,
+            |set| set.wheel = Some(WheelScope::Free),
+            |ui| match widget {
+                Widget::Bar => {
+                    Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
+                        events.extend(ArtboardBar::new(ArtboardBarTarget::Board(&board), &presets).show(ui).size);
+                    });
+                }
+                Widget::Section => {
+                    let rects = ArtboardProperties::new(&board, &presets).show(ui).rect;
+                    events.extend(rects.map(|rect| {
+                        assert_eq!(rect.origin(), corner.into(), "a preset leaves the corner where it is");
+                        rect.size()
+                    }));
+                }
+            },
+        );
+        for event in events {
+            if let Some(size) = event.landed() {
+                app.size = size.round();
+            }
+            app.events.push(event.map(Size::round));
+        }
+    });
+    fixture.room(vec2(1600.0, 700.0)).settle();
+    (fixture, app)
+}
+
+/// Opens Size and presses `key`, which previews another row.
+fn preview(fixture: &mut Fixture, key: Key) {
+    let size = fixture.by_role(Role::COMBO_BOX).first().expect("the Size select").rect.center();
+    fixture.click_at(size).settle();
+    fixture.key(key, Modifiers::NONE).settle();
+}
+
+/// The one gesture of `events`: the size its `Begin` tells and its last event.
+fn gesture(events: &[EditEvent<Size>]) -> (Size, EditEvent<Size>) {
+    let Some(EditEvent::Begin { before: Mixed::Same(before), .. }) = events.first() else { panic!("a gesture begins: {events:?}") };
+    assert_eq!(events.iter().filter(|event| matches!(event, EditEvent::Begin { .. })).count(), 1, "one gesture: {events:?}");
+    (*before, events.last().expect("an event").clone())
+}
+
+const WIDGETS: [Widget; 2] = [Widget::Bar, Widget::Section];
+
+#[trial]
+fn escape_on_a_previewed_preset_gives_the_old_size_back() {
+    for widget in WIDGETS {
+        for (start, key, previewed) in [(ODD, Key::ArrowDown, PHONE), (PHONE, Key::ArrowDown, SQUARE), (SQUARE, Key::ArrowUp, PHONE)] {
+            let (mut fixture, app) = shown(widget, start);
+            preview(&mut fixture, key);
+            assert_eq!(app.borrow().size, previewed, "{widget:?} from {start:?}: the app shows the preview");
+            fixture.key(Key::Escape, Modifiers::NONE).settle();
+            let app = app.borrow();
+            assert_eq!(app.size, start, "{widget:?} from {start:?}");
+            let (before, last) = gesture(&app.events);
+            assert_eq!(before, start);
+            assert!(matches!(last, EditEvent::Cancel { reason: CancelReason::Escape, .. }), "{last:?}");
+        }
+    }
+}
+
+#[trial]
+fn a_committed_preset_tells_the_size_the_pick_began_with() {
+    for widget in WIDGETS {
+        // Enter on the second row the keys reached.
+        let (mut fixture, app) = shown(widget, ODD);
+        preview(&mut fixture, Key::ArrowDown);
+        fixture.key(Key::ArrowDown, Modifiers::NONE).key(Key::Enter, Modifiers::NONE).settle();
+        let (before, last) = gesture(&app.borrow().events);
+        assert_eq!((app.borrow().size, before), (SQUARE, ODD), "{widget:?}");
+        assert!(matches!(last, EditEvent::Commit { before: Mixed::Same(ODD), after: SQUARE, .. }), "{widget:?}: {last:?}");
+
+        // A click on a row is one step.
+        let (mut fixture, app) = shown(widget, ODD);
+        let size = fixture.by_role(Role::COMBO_BOX).first().expect("the Size select").rect.center();
+        fixture.click_at(size).settle();
+        let row = fixture.by_label("Square").expect("the open list's row");
+        fixture.click(&row).settle();
+        let events = &app.borrow().events;
+        assert!(matches!(events[..], [EditEvent::Set { before: Mixed::Same(ODD), after: SQUARE, .. }]), "{widget:?}: {events:?}");
+    }
+}
+
+#[trial]
+fn a_wheel_run_over_the_closed_field_tells_the_size_it_began_with() {
+    for widget in WIDGETS {
+        let (mut fixture, app) = shown(widget, PHONE);
+        let face = fixture.by_role(Role::COMBO_BOX).first().expect("the Size select").rect.center();
+        fixture.frame(vec![moved(face)]).frame(vec![wheel_lines(-1.0)]);
+        fixture.advance(GESTURE_GAP * 2.0).idle(3);
+        let app = app.borrow();
+        let (before, last) = gesture(&app.events);
+        assert_eq!((app.size, before), (SQUARE, PHONE), "{widget:?}");
+        assert!(matches!(last, EditEvent::Commit { before: Mixed::Same(PHONE), after: SQUARE, .. }), "{widget:?}: {last:?}");
+    }
+}
+
+/// Custom has no size of its own: previewing it shows the old size, and ending on it changes nothing.
+#[trial]
+fn a_pick_that_ends_on_custom_leaves_the_old_size() {
+    for widget in WIDGETS {
+        for (start, there, back) in [(ODD, Key::ArrowDown, Key::ArrowUp), (SQUARE, Key::ArrowUp, Key::ArrowUp)] {
+            let (mut fixture, app) = shown(widget, start);
+            preview(&mut fixture, there);
+            assert_eq!(app.borrow().size, PHONE);
+            fixture.key(back, Modifiers::NONE).settle();
+            assert_eq!(app.borrow().size, start, "{widget:?}: Custom previews the old size");
+            fixture.key(Key::Enter, Modifiers::NONE).settle();
+            let app = app.borrow();
+            let (_, last) = gesture(&app.events);
+            assert_eq!(app.size, start, "{widget:?}");
+            assert!(matches!(last, EditEvent::Cancel { reason: CancelReason::Unchanged, .. }), "{widget:?} from {start:?}: {last:?}");
+        }
+    }
+}
+
+/// The app resizes the board while a pick previews, as an undo does: the pick ends and the app's size stays.
+#[trial]
+fn a_size_the_app_sets_during_a_preview_stays() {
+    for widget in WIDGETS {
+        let (mut fixture, app) = shown(widget, PHONE);
+        preview(&mut fixture, Key::ArrowDown);
+        app.borrow_mut().size = ODD;
+        fixture.settle();
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(app.borrow().size, ODD, "{widget:?}: {:?}", app.borrow().events);
+    }
+}
+
+/// Two presets of one size: the app shows the size, and the list keeps the row the keys reached.
+#[trial]
+fn escape_after_a_second_preset_of_the_same_size_gives_the_old_size_back() {
+    for widget in WIDGETS {
+        let (mut fixture, app) = shown(widget, ODD);
+        preview(&mut fixture, Key::ArrowDown);
+        fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        assert_eq!(app.borrow().size, PHONE, "{widget:?}: Phone Pro previews");
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        let app = app.borrow();
+        assert_eq!(app.size, ODD, "{widget:?}");
+        assert_eq!(gesture(&app.events).0, ODD, "{widget:?}");
+    }
+}
+
+/// The app selects another board during a preview, also one of the previewed size: the new board keeps its size.
+#[trial]
+fn a_pick_begun_on_one_board_does_not_resize_the_next() {
+    for widget in WIDGETS {
+        for size in [SQUARE, PHONE] {
+            let (mut fixture, app) = shown(widget, ODD);
+            preview(&mut fixture, Key::ArrowDown);
+            (app.borrow_mut().board, app.borrow_mut().size) = ("Other board", size);
+            fixture.settle();
+            fixture.key(Key::Escape, Modifiers::NONE).settle();
+            assert_eq!(app.borrow().size, size, "{widget:?}: {:?}", app.borrow().events);
+        }
+    }
+}
+
+#[trial]
+fn two_steps_in_one_frame_each_tell_the_size_before_them() {
+    for widget in WIDGETS {
+        let (mut fixture, app) = shown(widget, ODD);
+        let down = |pressed| Event::Key { key: Key::ArrowDown, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+        // The section's header is the first Tab stop, before its Size field.
+        for _ in 0..if matches!(widget, Widget::Section) { 2 } else { 1 } {
+            fixture.key(Key::Tab, Modifiers::NONE).settle();
+        }
+        fixture.frame(vec![down(true), down(false), down(true), down(false)]).settle();
+        let events = &app.borrow().events;
+        let steps = [(ODD, PHONE), (PHONE, SQUARE)];
+        let told = events.iter().map(|event| match event {
+            EditEvent::Set { before: Mixed::Same(before), after, .. } => (*before, *after),
+            _ => panic!("{widget:?}: a step is one edit: {event:?}"),
+        });
+        assert_eq!(told.collect::<Vec<_>>(), steps, "{widget:?}");
+    }
+}

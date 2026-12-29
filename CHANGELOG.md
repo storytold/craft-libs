@@ -4303,6 +4303,15 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `ArtboardTool`: while a board is drawn, Shift makes it a square of the drag's shorter side. Under rules with
   `multi_select`, where a Shift press draws a marquee, drawing is unchanged.
 
+### craft-draw: Escape on a previewed artboard Size preset gives the old size back
+
+- `ArtboardBarOutput::size` and `ArtboardPropertiesOutput::rect` now report the end of a pick that previewed a preset with
+  the keys or the wheel and was cancelled, with the size or rect it began with. An app that resizes on the preview kept
+  the previewed size. A pick that ends on Custom is cancelled too, as `CancelReason::Unchanged`.
+- The `before` of a preset pick is the size before it. It was the size of the picked preset.
+- While a pick previews a preset, Size shows that preset, also when an earlier one has the same size.
+- Selecting a board of another name ends a pick that still previews a preset, and the new board keeps its size.
+
 ### craft-draw: Alt draws an artboard from its centre
 
 - `ArtboardTool`: while a board is drawn, Alt makes the press point the board's centre. With Shift as well, the board is

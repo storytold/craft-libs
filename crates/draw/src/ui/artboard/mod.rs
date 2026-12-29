@@ -23,6 +23,7 @@ pub(crate) mod label_hit_area_tests;
 pub(crate) mod label_selected_width_tests;
 pub(crate) mod overlay;
 pub(crate) mod properties;
+mod size_pick;
 #[cfg(test)]
 pub(crate) mod smart_guides_tests;
 #[cfg(feature = "suite")]
