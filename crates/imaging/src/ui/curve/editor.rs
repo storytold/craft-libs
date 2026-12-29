@@ -509,8 +509,9 @@ fn lift(
             let after = event.value().and_then(|value| make(&base, i, (*value)?)).unwrap_or_else(|| base.clone());
             Some(EditEvent::commit(*id, Mixed::Same(base), after))
         }
-        EditEvent::Cancel { id, reason, .. } => {
-            let began = memory.field.take().map(|(base, _)| Mixed::Same(base));
+        // A cancel that restores nothing, after an undo or a change by the host, keeps the host's curve.
+        EditEvent::Cancel { id, reason, before, .. } => {
+            let began = memory.field.take().filter(|_| before.is_some()).map(|(base, _)| Mixed::Same(base));
             Some(EditEvent::cancel(*id, *reason, began))
         }
         EditEvent::Set { label, doc_key, .. } => {

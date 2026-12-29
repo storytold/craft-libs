@@ -6,7 +6,7 @@ use craft_imaging::ui::curve::Curve;
 use craft_theme::{Contrast, Mode};
 use craft_ui::contract::{Bind, Role};
 use craft_ui::testing::access::name;
-use craft_ui::testing::pointer::{moved, press, release};
+use craft_ui::testing::pointer::{moved, press, release, wheel_lines};
 use craft_ui::testing::{Fixture, style, trial};
 use egui::{Key, Modifiers, Pos2, Vec2, pos2, vec2};
 use std::cell::{Cell, RefCell};
@@ -207,4 +207,22 @@ fn the_readout_reads_in_the_field_levels() {
         let (level, shown) = (eight.reading(label), deep.reading(label));
         assert!((shown - level * PER_LEVEL).abs() <= 0.5, "{label}: level {level} reads {shown} in 16-bit values");
     }
+}
+
+/// The host changes the curves while the wheel turns a point's Output, as an undo does: the edit ends and the host's
+/// curves stay.
+#[trial]
+fn a_host_change_during_a_wheel_edit_is_not_taken_back() {
+    let mut rig = Rig::new(None);
+    rig.select_middle();
+    let field = rig.fixture.by_label("Output").expect("the Output field");
+    rig.fixture.click(&field).settle();
+    rig.fixture.frame(vec![wheel_lines(1.0)]);
+    assert_eq!(rig.middle(), [128.0, 65.0], "the wheel edit runs");
+
+    let mut undone = rig.value.borrow().clone();
+    undone.curves[0] = Curve::smooth(vec![POINTS[0], [128.0, 200.0], POINTS[2]]);
+    *rig.value.borrow_mut() = undone.clone();
+    rig.fixture.idle(2);
+    assert_eq!(*rig.value.borrow(), undone);
 }

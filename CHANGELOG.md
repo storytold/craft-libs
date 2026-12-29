@@ -4861,6 +4861,15 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   drag moves it as a corner. An app that maps `PathEdit::MoveCurvature` to a command of its own must read its new
   `corner` field, or the anchor stays smooth on release. `PathEdit::move_curvature_corner` makes one.
 
+### craft-imaging: an undo during a drag in an adjustment editor stays
+
+- In the adjustment editors with sliders, a value that the host changes while a slider is dragged, as an undo does, stays
+  when the drag ends. The editor put the value from before the drag back. The Input and Output fields of the curve
+  editor keep it too.
+- A wheel step or an arrow key in the pass that commits a typed number starts from that number, so undoing the step
+  returns to it. It started from the value before the typing.
+- In the Posterize dialog, a wheel step in the pass where Enter commits unreadable text as 2 leaves the 2 in place.
+
 ### craft-imaging: the Magnetic Lasso drags the selection it is pressed in
 
 - With no outline open, a plain New press inside the selection drags it as the Lasso's does, and a click there is a zero
