@@ -113,6 +113,8 @@ A crate without its own workflow (craft-behavior, craft-host, the domain crates 
 
 Pushes to `main` and every push to a contributor's pull request start the workflows whose paths changed. Scheduled runs and runs started by hand on the Actions page do not depend on the labels in this section.
 
+`sonarcloud.yml` analyzes `main` once a day, at 21:41 UTC, and does not run for a push or a pull request. To analyze `main` earlier, start it by hand on the Actions page with the branch `main` selected. When a push to `main` starts `workspace.yml`, it cancels the unfinished run of an earlier push. The four scheduled `workspace.yml` runs of a day test every crate, and a push does not cancel them.
+
 On a pull request from the maintainers' fork, a push starts only the job `Push lint` of `workspace.yml` (`cargo fmt --check`, clippy with and without `--all-features`, and the scripts that check the workflows) and the short checks: `lockfile.yml`, and `advisories.yml` and `house-rules.yml` when their paths changed. The jobs of the other workflows are skipped. They start when a person with triage access to the repository adds a label:
 
 | Label | What it starts |

@@ -1,24 +1,17 @@
 name: SonarCloud
 
+# Main is analyzed once a day, and by hand from the Actions page. Pushes and pull requests are not
+# analyzed. There is no concurrency group, so no run cancels or replaces another.
 on:
-  push:
-    branches: [main]
-  pull_request:
-    types: [opened, synchronize, reopened]
-  # Called by run-ci.yml.
-  workflow_call:
+  schedule:
+    - cron: "41 21 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
-concurrency:
-  group: ${{ github.ref == 'refs/heads/main' && format('sonarcloud-main-{0}', github.sha) || format('sonarcloud-{0}', github.ref) }}
-  # A push to main is the run that publishes coverage; superseded runs there would never finish.
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
-
 jobs:
   sonarcloud:
-    if: github.workflow == 'Run CI' || github.event.pull_request.head.repo.owner.login != 'dotCooCoo'
     # property-seed: allow(the shared workflow has no input for variables; the seed has to be set there)
     # Track shared CI improvements on main.
     uses: storytold/craft-common-actions/.github/workflows/sonarcloud.yml@main

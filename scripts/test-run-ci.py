@@ -154,14 +154,25 @@ class WorkflowTests(unittest.TestCase):
         self.assertIs(concurrency["cancel-in-progress"], True)
 
     def test_every_path_filter_is_supported(self):
-        # `selected` reads every filter, also when no file changed. The two without one always run.
-        self.assertEqual(run_ci.selected(WORKFLOWS, []), ["sonarcloud.yml", "workspace.yml"])
+        # `selected` reads every filter, also when no file changed. The one without a filter always runs.
+        self.assertEqual(run_ci.selected(WORKFLOWS, []), ["workspace.yml"])
 
     def test_the_changed_files_choose_the_workflows(self):
         chosen = run_ci.selected(WORKFLOWS, ["crates/cms/src/lib.rs"])
-        self.assertLessEqual({"cms.yml", "sonarcloud.yml", "workspace.yml"}, set(chosen))
-        self.assertTrue({"audio.yml", "full-validation.yml", "nightly.yml", CALLER, *SHORT}.isdisjoint(chosen))
-        self.assertEqual(run_ci.selected(WORKFLOWS, ["README.md"]), ["sonarcloud.yml", "workspace.yml"])
+        self.assertLessEqual({"cms.yml", "workspace.yml"}, set(chosen))
+        self.assertTrue({"audio.yml", "full-validation.yml", "nightly.yml", "sonarcloud.yml", CALLER, *SHORT}.isdisjoint(chosen))
+        self.assertEqual(run_ci.selected(WORKFLOWS, ["README.md"]), ["workspace.yml"])
+
+    def test_sonarcloud_runs_once_a_day_and_finishes(self):
+        workflow = WORKFLOWS["sonarcloud.yml"]
+        events = run_ci.triggers(workflow)
+        self.assertEqual(set(events), {"schedule", "workflow_dispatch"})
+        crons = [entry["cron"] for entry in events["schedule"]]
+        self.assertEqual(len(crons), 1, crons)
+        self.assertRegex(crons[0], r"\A[0-5]?[0-9] (?:[01]?[0-9]|2[0-3]) \* \* \*\Z")
+        # Without a group no run cancels a started run or replaces a waiting one.
+        self.assertNotIn("concurrency", workflow)
+        self.assertNotIn("concurrency", workflow["jobs"]["sonarcloud"])
 
     def test_the_skipped_run_of_a_label_does_not_cancel_the_called_one(self):
         # The label starts full-validation.yml itself, with its jobs skipped, beside the call from run-ci.yml.
