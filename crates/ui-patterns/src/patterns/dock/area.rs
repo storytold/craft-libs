@@ -1756,7 +1756,7 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
                 let prune = hide::Prune::floating(hide, body.shell().as_ref(), config.overlay_edge_reveals);
                 let protected = |panel: &P| policy(panel).is_protected();
                 let shown = |panel: &P| prune.shows(panel, &protected);
-                let applied = apply_actions(body, &mut workspace, before, (specs, &sizes, &shown), locked, (&label, id, &ctx), proposed);
+                let applied = apply_actions(body, &mut workspace, before, (specs, &sizes, &shown), locked, (&label, id, &ctx, &config), proposed);
                 // Repaint when the measured window holds its proposed rect after the binding's checks and the pass's other actions.
                 if applied.installed.as_ref().is_some_and(|installed| {
                     result
@@ -1872,7 +1872,7 @@ fn apply_actions<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     before: Arc<Workspace<P>>,
     (specs, sizes, shown): PanelSizing<'_, P>,
     locked: bool,
-    (label, dock, ctx): (&Label, Id, &Context),
+    (label, dock, ctx, config): (&Label, Id, &Context, &DockConfig),
     proposed: Vec<Proposed<P>>,
 ) -> Applied<P> {
     let permissions = |panel: &P| specs.permissions(panel);
@@ -1886,10 +1886,20 @@ fn apply_actions<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
             continue;
         }
         let steps = moved_panel(&action).and_then(|panel| sizes.missing_steps(&held, next.layout(), panel, &|panel| specs.spec(panel), shown));
-        // A drop that moves a native window records the marked position and keeps the window's reported size.
+        // A drop that moves a native window records the marked position and keeps the window's reported size. The rect of
+        // one that shows in the app window is in the main window's points, so its place is recorded at that scale.
         let placed = match &action {
             Action::MoveFloating { panel, rect, .. } if dropped => {
-                next.layout().floating.iter().find(|window| window.contains(panel)).and_then(|window| native::dropped(ctx, window, *rect))
+                next.layout().floating.iter().find(|window| window.contains(panel)).and_then(|window| {
+                    let shows: Vec<PanelSpec> = window.panels().filter(|panel| shown(panel)).map(|panel| specs.spec(panel)).collect();
+                    let mut window = window.clone();
+                    if let Some(native) = window.native.as_mut()
+                        && !native::allowed(ctx, config, &shows)
+                    {
+                        native.scale = WindowHost::of(ctx).facts(ViewportId::ROOT).and_then(|main| main.scale).unwrap_or(native.scale);
+                    }
+                    native::dropped(ctx, &window, *rect)
+                })
             }
             _ => None,
         };
