@@ -145,6 +145,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
   after `BZERO` is added. When the F32 samples exceed `Limits::max_alloc`, the image is now refused before they are
   allocated. Before, it was refused afterward.
 
+### Image readers: JPEG-LS, AVIF, HEIF, OpenEXR and Radiance HDR decode without a second full-size buffer
+
+- `craft-image-codecs`: the JPEG-LS, AVIF, HEIF, OpenEXR, deep OpenEXR and Radiance HDR decoders no longer copy the
+  finished 16-bit or float picture into the image. JPEG-LS writes each decoded line into the image instead of keeping
+  whole planes, so an 8-bit JPEG-LS image is limited by its own size: `Limits::max_alloc` no longer has to allow two
+  bytes a pixel. A flat OpenEXR file writes each decompressed block into the image, at its place in the display window
+  when the image opens on one. It no longer holds whole channels, or an image of the data window's size, beside it. The
+  same goes for `decode_exr_part` and `decode_exr_channels`. `cicp::linearize`, which turns PQ and HLG pictures into
+  linear light, writes the new image directly.
+- These buffers still exist beside the image: the blocks of an OpenEXR file that are being decompressed, the samples of
+  a deep OpenEXR file, the coded pictures of AVIF and HEIF, and the 16-bit picture that an 8-bit or linear-light AVIF or
+  HEIF image is made from.
+- `craft-heif`: `decode_ne_bytes` returns the picture as bytes, two for each 16-bit sample, in native order. The decoder
+  returns `Error::Limit` when there is no memory for the RGB picture or for a crop, rotation or mirror of it. Before, the
+  process ended.
+- `craft-dpx`: `decode` returns `Error::LimitExceeded` when there is no memory for the picture. Before, the process ended.
+
 ### craft-font-store: no font is deleted without proof after an install or a removal that was cut short
 
 - The fonts of a removal that was cut short are deleted only when the removal was saved. Before, a `manifest.json` that
