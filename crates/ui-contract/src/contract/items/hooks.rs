@@ -749,7 +749,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 lead_child = lead_child.or(child);
                 flags.set(crate::style::Flags::DRAGGING, state.dragging);
                 flags.set(crate::style::Flags::DROP_TARGET, state.drop_target);
-                let position = self.row_position(at, columns.len(), tree);
+                let position = self.row_position(Some(&layout), at, columns.len(), tree);
                 let mut cells = Vec::new();
                 layout.cells(at, offset, &mut cells);
                 for (_, cell) in &mut cells {
