@@ -3856,8 +3856,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     }
                 }
                 // An app may mark its canvas by its permissions alone (`Permissions::PROTECTED`).
-                let rights = scene.permissions(&anchor);
-                if stripless(&anchor) || !(rights.movable || rights.accepts_tabs) {
+                if stripless(&anchor) || scene.permissions(&anchor).is_protected() {
                     DockTargets::<P>::register_ground(&ctx, scene.dock, Ground::Open, rect);
                 }
                 self.leaf(ui, split, node, rect);

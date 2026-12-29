@@ -678,7 +678,6 @@ fn a_drop_mark_under_a_dragged_palette_shows_in_a_still_window_of_rects() {
     }
 }
 
-/// Where the other palette of [`dock_with_another`] is.
 /// The zones of a frame show in the window of rects as well: their slanted edges as rects of a pixel row each, so the main
 /// window paints no line of them, only the fill.
 #[trial]
@@ -719,6 +718,7 @@ fn the_zones_of_a_frame_under_a_dragged_palette_show_in_the_window_of_rects() {
     }
 }
 
+/// Where the other palette of [`dock_with_another`] is.
 const OTHER_AT: Rect = Rect { min: Pos2::new(1500.0, 500.0), max: Pos2::new(1800.0, 740.0) };
 
 fn single_float(id: u64, panel: u32) -> Floating<u32> {

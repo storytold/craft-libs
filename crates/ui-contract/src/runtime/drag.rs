@@ -496,8 +496,8 @@ pub trait DropTarget<P: ?Sized> {
     /// What this target found under `at` that made [`accept`](Self::accept) refuse `payload` (a port whose direction
     /// does not pair). A target that names a value keeps the drop from every target over a whole window
     /// ([`WindowDropTarget`]), in its own window and in the others, but not from another component's target that accepts.
-    /// The source reads the value of the topmost such target under a release no target takes as `DragEnd::refused`. It is
-    /// asked in every pass in which `accept` refuses, so it only answers. By default a target names nothing.
+    /// When the topmost target under a release no target takes refuses, the source reads this value as `DragEnd::refused`.
+    /// It is asked in every pass in which `accept` refuses, so it only answers. By default a target names nothing.
     fn refusal(&self, _payload: &P, _at: Pos2) -> Option<Arc<dyn Any + Send + Sync>> {
         None
     }
@@ -617,7 +617,7 @@ struct Session {
     /// Where the source window lay on the desktop when it saw `last_pointer`, so another window places the release
     /// even when the source window moves before the session ends.
     last_origin: Option<WindowPlace>,
-    /// What the topmost target that named a refusal under the release refused, which a release no target took reports.
+    /// What the topmost target under the release refused, which a release no target took reports.
     refused: Option<Arc<dyn Any + Send + Sync>>,
     /// Whether only the frontmost window under the pointer takes the drop ([`front_window_only`]).
     front_window: bool,
@@ -709,7 +709,7 @@ struct Ended {
     /// source's own window or after the source's window closed, at the delivery for another drop taken in another window.
     /// Another window places `at` with it even after the source moved.
     origin: Option<WindowPlace>,
-    /// What the topmost target that named a refusal under a release no target took refused.
+    /// What the topmost target under a release no target took refused.
     refused: Option<Arc<dyn Any + Send + Sync>>,
     /// The root frame before the one the end is read in ([`Board::record_end`]).
     frame: u64,
@@ -843,9 +843,9 @@ pub(crate) struct Targets {
     /// What every target was asked for in the pass that found the winner. `None` when that changed within the pass: the
     /// source window's release came between two targets.
     won_at: Option<Aim>,
-    /// The targets of this pass that named a refusal at the release, in order, with their layer position, the overlay
-    /// scope they draw in and what they refused: the end hook keeps the topmost one a modal does not hold, and a later
-    /// target on the same layer lies over an earlier one.
+    /// The targets of this pass that refused at the release, in order, with their layer position, the overlay scope they
+    /// draw in and what they refused: the end hook keeps the topmost one a modal does not hold, and a later target on the
+    /// same layer lies over an earlier one.
     refused: Vec<Refused>,
 }
 
@@ -876,7 +876,7 @@ impl Targets {
 
 /// A target that refused at the release: its layer position, the overlay scope it draws in (`None` for one a modal
 /// never holds) and what it refused.
-type Refused = (usize, Option<Option<Id>>, Arc<dyn Any + Send + Sync>);
+type Refused = (usize, Option<Option<Id>>, Option<Arc<dyn Any + Send + Sync>>);
 
 /// The pointer and the modifiers a target is asked with: those of the release once the source window saw it.
 #[derive(Clone, Copy)]
@@ -2004,9 +2004,11 @@ pub(crate) fn target_of<T: DropTarget<dyn Any + Send + Sync>>(
     let op = current_operation(ctx, target.copy_keys());
     let reach = TargetReach { window: false, under_modal: target.under_modal(), covered, refuses: false };
     let Some(drop) = target.accept(&*payload, at, op) else {
-        let refused = target.refusal(&*payload, at)?;
-        let shown = Marked { mark: DropMark::None, beside: None, place: None };
-        register(ctx, (owner, ordinal), zone.layer, shown, op, tokens, TargetReach { refuses: true, ..reach });
+        let refused = target.refusal(&*payload, at);
+        if refused.is_some() {
+            let shown = Marked { mark: DropMark::None, beside: None, place: None };
+            register(ctx, (owner, ordinal), zone.layer, shown, op, tokens, TargetReach { refuses: true, ..reach });
+        }
         if !covered && released(ctx) {
             let position = areas::layer_position(ctx, zone.layer);
             // Like a registration, a refusal under a modal counts only for OS files on a target that takes them there.
@@ -2186,7 +2188,7 @@ pub struct DragEnd<P> {
     pub at: Pos2,
     /// The payload the drag carried.
     pub payload: P,
-    /// What the topmost target that named a refusal under a release with no taker refused (`DropTarget::refusal`).
+    /// What the topmost target under a release with no taker refused, as its `DropTarget::refusal` named it.
     pub refused: Option<Arc<dyn Any + Send + Sync>>,
 }
 
@@ -2266,7 +2268,7 @@ pub(crate) fn end_pass(ctx: &Context) {
         .collect();
     let aim = Aim::foreign(ctx);
     let refusals = PerViewport::<Targets>::with(ctx, viewport, |targets| std::mem::take(&mut targets.refused));
-    // The topmost refusal a modal this pass showed does not hold; on one layer, the one shown last.
+    // The topmost refusing target a modal this pass showed does not hold; on one layer, the one shown last.
     let refused = refusals
         .into_iter()
         .enumerate()
@@ -2347,7 +2349,7 @@ pub(crate) fn end_pass(ctx: &Context) {
                 // A queued drag's button went up in an earlier pass: its point lies where the window lay then.
                 session.last_origin = let_go.filter(|up| up.at.is_some()).map_or(origin, |up| up.origin);
             }
-            if refused.is_some() {
+            if let Some(refused) = refused {
                 session.refused = refused;
             }
             // A drop a target took ends the session at the source's end hook in the frame it was taken, so a drag started
