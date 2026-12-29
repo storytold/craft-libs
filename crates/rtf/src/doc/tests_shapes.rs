@@ -176,6 +176,12 @@ fn a_picture_shape_keeps_one_picture() {
     // The copy is the only picture when the frame's own can't be read.
     let d = import(rtf.replacen("\\pngblip", "\\macpict", 1).as_bytes()).unwrap();
     assert_eq!(images(&d), 1);
+    // A copy that can be read goes in the frame when its own picture is damaged.
+    let copy = format!("{png}1f15c4890000000d49444154789c6360000000020001e221bc330000000049454e44ae426082");
+    let d = import(format!("{}{copy}{}", &rtf[..rtf.rfind(png).unwrap()], &rtf[rtf.rfind(png).unwrap() + png.len()..]).as_bytes()).unwrap();
+    assert_eq!(images(&d), 1);
+    assert!(d.media.values().all(|data| craft_flow::image_px(data).is_some()));
+    assert_eq!(placed(&d).2.wrap, Wrap::Square);
 }
 
 /// LibreOffice writes a floating picture as a picture frame without a `\shprslt` copy.
