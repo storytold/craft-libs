@@ -166,6 +166,59 @@ fn installed_exceptions_match_a_turkish_capital_i_composed_with_a_mark() {
     }
 }
 
+/// In a word with a final sigma, a capital I with a dot above finds the same exception word however the I and its marks
+/// are written. An entry that keeps the dot comes first.
+#[test]
+fn installed_exceptions_match_a_dotted_capital_i_before_a_final_sigma() {
+    let _lock = crate::packs_lock();
+    let root = std::env::temp_dir().join(format!("craft-dotted-i-final-sigma-packs-{}", std::process::id()));
+    let _packs = Packs(root.clone());
+    pack(&root.join("el"), "el", "1λ \\hyphenation{iο-ς i\u{0323}ο-ς iμ-ος i\u{0307}μο-ς}");
+    craft_proof::packs::set_packs_dir(Some(root));
+
+    let greek = ProofLang::from_tag(Some("el"));
+    let cases = [
+        ("IΟΣ", 2),
+        ("İΟΣ", 2),
+        ("I\u{0307}ΟΣ", 3),
+        ("\u{1ECA}ΟΣ", 2),
+        ("\u{1ECA}\u{0307}ΟΣ", 3),
+        ("İ\u{0323}ΟΣ", 3),
+        ("I\u{0323}\u{0307}ΟΣ", 4),
+        ("IΜΟΣ", 2),
+        ("İΜΟΣ", 3),
+        ("I\u{0307}ΜΟΣ", 4),
+    ];
+    for (word, after) in cases {
+        let shown = word.escape_unicode();
+        assert_eq!(installed_run_breaks(word, greek), Some(vec![after]), "{shown}");
+        assert_eq!(word_breaks_in(word, greek), (vec![after], Source::Dictionary), "{shown}");
+    }
+}
+
+/// The patterns read a capital I and a combining dot above as they read `İ`, and the break stays at its own character.
+/// Patterns that keep the dot, as Lithuanian spells an accented `i`, still match it.
+#[test]
+fn installed_patterns_match_a_decomposed_dotted_capital_i() {
+    let _lock = crate::packs_lock();
+    let root = std::env::temp_dir().join(format!("craft-dotted-i-pattern-packs-{}", std::process::id()));
+    let _packs = Packs(root.clone());
+    pack(&root.join("tr"), "tr", "iz1gara");
+    pack(&root.join("lt"), "lt", "i\u{0307}\u{0301}1ra");
+    craft_proof::packs::set_packs_dir(Some(root));
+
+    let lithuanian = ProofLang::from_tag(Some("lt"));
+    for word in ["i\u{0307}\u{0301}ra", "I\u{0307}\u{0301}ra"] {
+        assert_eq!(installed_run_breaks(word, lithuanian), Some(vec![3]), "{}", word.escape_unicode());
+    }
+
+    for (word, after) in [("izgara", 2), ("İzgara", 2), ("I\u{0307}zgara", 3)] {
+        let shown = word.escape_unicode();
+        assert_eq!(installed_run_breaks(word, ProofLang::Tr), Some(vec![after]), "{shown}");
+        assert_eq!(word_breaks_in(word, ProofLang::Tr), (vec![after], Source::Patterns), "{shown}");
+    }
+}
+
 #[test]
 fn installed_patterns_preserve_non_nfc_matches() {
     let _lock = crate::packs_lock();
