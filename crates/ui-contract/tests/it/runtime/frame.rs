@@ -715,3 +715,25 @@ fn a_default_root_read_between_passes_does_not_hide_a_new_font_stack() {
     });
     output.textures_delta.clear();
 }
+
+/// egui counts the passes of a child viewport that closed and opened again from zero, so its first pass has the number
+/// of the one it showed before. Without the runtime, it still measures the fonts loaded while it was closed.
+#[trial]
+fn a_reopened_child_viewport_measures_a_font_stack_loaded_while_it_was_closed() {
+    use craft_ui::runtime::env::Env;
+    let child = egui::ViewportId::from_hash_of("child");
+    let mut frames = Frames::uninstalled();
+    let show = |frames: &mut Frames| {
+        let mut seen = None;
+        frames.frame_in_viewport(child, Vec::new(), |ui| seen = Some((ui.ctx().cumulative_pass_nr(), Env::of(ui))));
+        seen.expect("the child's pass ran")
+    };
+    let (first_pass, before) = show(&mut frames);
+    frames.close_viewport(child);
+    frames.idle(1, |_| {});
+    craft_ui::fonts::load(&frames.ctx, craft_ui::fonts::deflated_default_definitions());
+    let (reopened_pass, after) = show(&mut frames);
+    assert_eq!(reopened_pass, first_pass, "egui counts the reopened child's passes from the start");
+    assert!(after.line_ratio > before.line_ratio, "the reopened child measures the installed fonts");
+    assert_ne!(after.key, before.key, "the new line metrics change the environment key");
+}

@@ -1261,18 +1261,19 @@ impl Env {
     pub fn of_root(ctx: &Context) -> Env {
         let viewport = pass::current_viewport(ctx);
         let found = PerViewport::<ViewportEnvs>::with(ctx, viewport, |envs| envs.root.clone());
-        // A context-only query can run between passes, when the counter already names the next pass.
-        // Only a lookup with a Ui may populate that pass's fallback.
+        // A context-only query can run between passes, when the env the last pass kept (`fallback_root`) may be out of
+        // date: it builds its own, and only a lookup with a Ui, inside its pass, keeps one.
         found.unwrap_or_else(|| Env::from_root(ctx, &RootEnv::fallback(ctx), None, scale::pixels_per_point(ctx)))
     }
 
     /// The root env of `viewport` when no begin hook installed one (an app that shows craft components in its own egui
     /// UI): built from the default root once per pass, as a begin hook builds an installed root once per pass, so every
-    /// `Env::of` after the first is a lookup. A new pass or a new scale builds it again.
+    /// `Env::of` after the first is a lookup. The viewport's next pass starts without it, and a new scale builds it
+    /// again.
     fn fallback_root(ctx: &Context, viewport: ViewportId) -> Env {
-        let (pass, ppp) = (pass::pass_nr(ctx, viewport), scale::pixels_per_point(ctx));
+        let ppp = scale::pixels_per_point(ctx);
         let kept = PerViewport::<ViewportEnvs>::with(ctx, viewport, |envs| {
-            envs.fallback.as_ref().filter(|kept| kept.pass == pass && kept.ppp == ppp).map(|kept| kept.env.clone())
+            envs.fallback.as_ref().filter(|kept| kept.ppp == ppp).map(|kept| kept.env.clone())
         });
         if let Some(env) = kept {
             return env;
@@ -1281,9 +1282,16 @@ impl Env {
         #[cfg(feature = "testing")]
         FALLBACK_BUILDS.with(|builds| builds.set(builds.get() + 1));
         let env = Env::from_root(ctx, &RootEnv::fallback(ctx), None, ppp);
-        let kept = FallbackRoot { pass, ppp, env: env.clone() };
+        let kept = FallbackRoot { ppp, env: env.clone() };
+        pass::forget_fallback_each_pass(ctx);
         PerViewport::<ViewportEnvs>::with(ctx, viewport, |envs| envs.fallback = Some(kept));
         env
+    }
+
+    /// Drops the default root kept for `viewport`, as a pass of it starts. A pass number cannot tell the passes apart:
+    /// egui counts them from zero again in a child viewport that closed and opened again.
+    pub(crate) fn forget_fallback(ctx: &Context, viewport: ViewportId) {
+        PerViewport::<ViewportEnvs>::with_existing(ctx, viewport, |envs| envs.fallback = None);
     }
 
     /// How far from a handle, point or edge a press still takes it, in screen points: the theme's `size.hit.target` as
@@ -1459,13 +1467,12 @@ pub fn fallback_root_builds() -> u64 {
 pub(crate) struct ViewportEnvs {
     entries: FastMap<Id, Env>,
     root: Option<Env>,
-    /// The default root built for a viewport with no `root`, kept for the pass and scale it was built in.
+    /// The default root built for a viewport with no `root`, kept until the viewport's next pass starts.
     fallback: Option<FallbackRoot>,
 }
 
 /// The default root env of one pass at one scale (`Env::fallback_root`).
 struct FallbackRoot {
-    pass: u64,
     ppp: f32,
     env: Env,
 }
