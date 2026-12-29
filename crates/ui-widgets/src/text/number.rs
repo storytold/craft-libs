@@ -2207,7 +2207,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                     // Try only the extra places. A nonzero value must never shrink to a visible zero.
                     let number = self.shown_number(Some(value)).unwrap_or_default();
                     for places in (self.decimals()..ruled.inner.decimals()).rev() {
-                        if number != 0.0 && number.abs() * 10_f64.powi(places as i32) < 0.5 {
+                        // Multiplication can round up to the half step even when formatting would round down to zero.
+                        if number != 0.0 && number.abs() * 10_f64.powi(places as i32) <= 0.5 {
                             break;
                         }
                         ruled.inner = ruled.inner.at_most(places);

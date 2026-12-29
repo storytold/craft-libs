@@ -199,6 +199,9 @@ fn a_readout_can_hold_a_wider_target_with_a_larger_value_at_the_reading_end() {
 /// Extra digits fit inside the cell at rest and stay available when editing.
 #[trial]
 fn extra_display_places_keep_the_padding_and_the_edit_value() {
+    use craft_theme::{Contrast, Mode};
+    use craft_ui::testing::style::tokens;
+    let padding = tokens(Mode::Light, Contrast::Standard).space.pad.control;
     for (value, extra) in [(12.345678912_f64, true), (0.00025, false)] {
         let field = Rc::new(Cell::new((egui::Id::NULL, Rect::NOTHING)));
         let seen = field.clone();
@@ -210,7 +213,7 @@ fn extra_display_places_keep_the_padding_and_the_edit_value() {
             seen.set((out.response.id, out.response.rect));
             saved.set(scale);
         });
-        fixture.root_value(NumberLook::Plain);
+        fixture.theme(Mode::Light, Contrast::Standard).root_value(NumberLook::Plain);
         fixture.settle();
         let (id, rect) = field.get();
         let visible = fixture.texts().iter().find(|run| run.text.contains('.')).expect("the scale");
@@ -222,7 +225,7 @@ fn extra_display_places_keep_the_padding_and_the_edit_value() {
         } else {
             assert_eq!(visible.text, full, "keep significant places on a small scale");
         }
-        assert!(rect.shrink2(egui::vec2(1.0, 0.0)).contains_rect(visible.rect), "the reading {:?} in {rect:?}", visible.rect);
+        assert!(rect.shrink2(egui::vec2(padding - SLACK, 0.0)).contains_rect(visible.rect), "the reading {:?} in {rect:?}", visible.rect);
         fixture.key(egui::Key::Tab, egui::Modifiers::NONE);
         fixture.settle();
         assert_eq!(fixture.tree().value(id), Some(full.as_str()), "editing reveals the full draft");
@@ -230,5 +233,19 @@ fn extra_display_places_keep_the_padding_and_the_edit_value() {
         fixture.key(egui::Key::Enter, egui::Modifiers::NONE);
         fixture.settle();
         assert_eq!(stored.get(), Some(value), "accepting the edit keeps the number");
+    }
+}
+
+/// A binary value at the decimal half step may format to zero even when the scaled product is exactly 0.5.
+#[trial]
+fn fitting_extra_places_does_not_turn_a_tiny_reading_into_zero() {
+    for value in [5e-8_f64, -5e-8] {
+        let mut fixture = Fixture::new(move |ui| {
+            NumberField::new("Scale", Bind::given(Some(value))).display_max_decimals(9).fit_display_decimals(true).show(ui);
+        });
+        fixture.root_value(NumberLook::Plain);
+        fixture.settle();
+        let full = value.to_string();
+        assert!(fixture.texts().iter().any(|run| run.text == full), "keep {full} visible even in a narrow cell");
     }
 }
