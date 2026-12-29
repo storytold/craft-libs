@@ -19,6 +19,10 @@ Single pictures and grid-tiled photos, 4:2:0 and monochrome, 8- to 10-bit, alpha
 ICC, EXIF and XMP, and the file's thumbnail item. 4:2:2 and 4:4:4 (Canon/Sony "HIF") are refused
 with `Error::Unsupported`: heic-rs 0.1.1 loses sync on them. Read-only.
 
+A `clap` that is below one pixel on a side, or that reaches outside the image after it is rounded to
+whole pixels, crops nothing; the other transforms still apply. A photo whose `clap` has a zero
+denominator is `Error::Malformed`, and a thumbnail with one is passed over.
+
 ```rust
 let info = craft_heif::probe(&bytes)?;           // size, depth, alpha: check limits first
 let img = craft_heif::decode(&bytes, &craft_heif::Options::default())?;
