@@ -1399,7 +1399,7 @@ The user's font library data, read only, and matching it to installed fonts. Exi
 
 #### craft-font-os-fontconfig
 
-The fontconfig calls craft-font-catalog needs to list the files of every installed font in one pass on Linux and FreeBSD, behind a safe API; empty on other platforms. It allows `unsafe` code ([3.4](#34-crate-taxonomy)).
+The fontconfig calls craft-font-catalog needs to list the files of every installed TrueType and OpenType font in one pass on Linux and FreeBSD, and craft-ui-contract to tell whether there is a font of any format, behind a safe API; empty on other platforms. It allows `unsafe` code ([3.4](#34-crate-taxonomy)).
 
 #### craft-font-os-windows
 
