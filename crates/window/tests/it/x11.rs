@@ -139,8 +139,12 @@ fn a_rects_window_shows_its_rects_alone_and_lets_the_pointer_through() {
     desktop.shows("back", &first(true));
     assert!(rects.show(origin, size, &[]), "no rects");
     desktop.shows("no rects", &first(false));
+    for empty in [[0, size[1]], [size[0], 0]] {
+        assert!(rects.show(origin, size, &line(50)) && rects.show(origin, empty, &[FilledRect { rect: [0, 0, 400, 300], color: BAND }]));
+        desktop.shows("a window without an area", &[([0, 0], BELOW), ([0, 200], BELOW), ([200, 0], BELOW), ([100, 52], BELOW)]);
+    }
     // A place and size no X window can have is one at the end of the range, not a failure.
-    assert!(rects.show([i32::MIN, i32::MAX], [0, u32::MAX], &[FilledRect { rect: [i32::MIN, 5, i32::MAX, 9], color: BAND }]));
+    assert!(rects.show([i32::MIN, i32::MAX], [1, u32::MAX], &[FilledRect { rect: [i32::MIN, 5, i32::MAX, 9], color: BAND }]));
     assert!(rects.show(origin, size, &line(50)));
     desktop.shows("back from there", &first(true));
     desktop.shows("beside the line", &outside);

@@ -113,6 +113,10 @@ impl Rects {
 impl RectsWindow for Rects {
     /// Waits for no answer of the server: an error shows in the next call.
     fn show(&mut self, origin: [i32; 2], size: [u32; 2], rects: &[FilledRect]) -> bool {
+        // The server knows no window without an area.
+        if size.contains(&0) {
+            return self.hide();
+        }
         if !self.served() {
             return false;
         }

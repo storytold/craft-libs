@@ -208,7 +208,11 @@ fn a_rects_window_shows_its_rects_alone_and_lets_the_pointer_through() {
     shows("back", &first(true));
     assert!(rects.show(origin, size, &[]), "no rects");
     shows("no rects", &first(false));
-    assert!(rects.show([i32::MIN, i32::MAX], [0, u32::MAX], &[FilledRect { rect: [i32::MIN, 5, i32::MAX, 9], color: BAND }]), "off the desktop");
+    for empty in [[0, size[1]], [size[0], 0]] {
+        assert!(rects.show(origin, size, &line(50)) && rects.show(origin, empty, &[FilledRect { rect: [0, 0, 400, 300], color: BAND }]));
+        shows("a window without an area", &[([0, 0], BELOW), ([0, 200], BELOW), ([200, 0], BELOW), ([100, 52], BELOW)]);
+    }
+    assert!(rects.show([i32::MIN, i32::MAX], [1, u32::MAX], &[FilledRect { rect: [i32::MIN, 5, i32::MAX, 9], color: BAND }]), "off the desktop");
     assert!(rects.show(origin, size, &line(50)));
     shows("back from there", &first(true));
     assert!(untouched());
