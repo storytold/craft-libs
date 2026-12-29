@@ -229,7 +229,8 @@ fn a_column_beside_its_rail_marks_a_new_column_past_the_rail() {
         let toward_edge = |rect: Rect, by: f32| if rtl { rect.left() + by } else { rect.right() - by };
         let toward_page = |rect: Rect, by: f32| if rtl { rect.right() - by } else { rect.left() + by };
         let (past_rail, at_page) = (toward_page(outer, 0.0), toward_edge(page, 0.0));
-        let y = inner.center().y;
+        // Under the window the drag starts from.
+        let y = (SOURCE_AT.bottom() + inner.bottom()) * 0.5;
         let places = [
             ("the side of the group at its rail", Pos2::new(toward_edge(inner, 3.0), y), Upright(past_rail - 8.0, past_rail + 8.0)),
             ("the rail's far edge", Pos2::new(past_rail, y), Upright(past_rail - 8.0, past_rail + 8.0)),
