@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-panels: the idle Extra Tools button is not reported as a tool's own button
+
+- While a rail's Extra Tools cell shows the Edit Toolbar icon, `commands::shown` reports it as the holder of every extra
+  tool, under the cell's own name. Before, it was reported as the button of one of them, so the command palette named that
+  tool beside the Edit Toolbar button.
+- craft-ui-contract: `commands::holds_group` records a button that holds a group's commands and shows none of them.
+
 ### craft-font-store: no font is deleted without proof after an install or a removal that was cut short
 
 - The fonts of a removal that was cut short are deleted only when the removal was saved. Before, a `manifest.json` that

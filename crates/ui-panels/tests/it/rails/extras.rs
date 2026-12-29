@@ -5,6 +5,7 @@ use super::{CUT, REDO, UNDO, tools};
 use craft_behavior::Mixed;
 use craft_ui::contract::{Role, Tracked};
 use craft_ui::rails::{LastUsed, ToolRail, ToolSlot};
+use craft_ui::runtime::commands::{self, EditCommands};
 use craft_ui::testing::pointer::{moved, secondary};
 use craft_ui::testing::{Fixture, Target, trial};
 use std::cell::{Cell, RefCell};
@@ -84,6 +85,26 @@ fn the_extra_tools_cell_selects_its_tool_and_then_shows_it_pressed() {
     let target = cell(&rig);
     assert_eq!(rig.fixture.tree().name_of(target.node), Some("Redo"), "the cell now stands for the current extra tool");
     assert_eq!(rig.fixture.tree().toggled_of(target.node), Some(Mixed::Same(true)), "and is pressed");
+}
+
+/// While the cell shows the edit icon it is no tool's own button: it holds every extra tool, under its own name. Once an
+/// extra tool is current the cell is that tool's button and holds the others (storytold/craft-libs#11538).
+#[trial]
+fn the_idle_extra_tools_cell_holds_its_tools_under_its_own_name() {
+    let rig = &mut rig(&[REDO, CUT]);
+    let place = |rig: &Rig, command: EditCommands| {
+        let shown = commands::shown(rig.fixture.ctx(), &command.into()).expect("the cell shows or holds the tool");
+        assert_eq!(shown.rect, cell(rig).rect, "{command:?} is at the cell");
+        (shown.holder, shown.label.as_str().to_owned())
+    };
+    for command in [EditCommands::Redo, EditCommands::Cut] {
+        assert_eq!(place(rig, command), (true, EDIT.to_owned()), "the idle cell holds {command:?}");
+    }
+
+    rig.current.set(REDO);
+    rig.fixture.idle(3);
+    assert_eq!(place(rig, EditCommands::Redo), (false, "Redo".to_owned()), "the cell is the current tool's button");
+    assert!(place(rig, EditCommands::Cut).0, "and holds the other tool");
 }
 
 /// The cell remembers the extra tool used last: back on another tool, a click selects that one again.
