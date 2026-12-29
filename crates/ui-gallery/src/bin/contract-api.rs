@@ -186,8 +186,12 @@ fn drop_rustdoc_links(summary: &str) -> String {
 
 fn is_hidden(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|attr| {
-        let text = attr.to_token_stream().to_string();
-        (attr.path().is_ident("doc") && text.contains("hidden")) || (attr.path().is_ident("cfg") && text.replace(' ', "") == "#[cfg(test)]")
+        if attr.path().is_ident("doc") {
+            return attr
+                .parse_args_with(syn::punctuated::Punctuated::<Meta, syn::Token![,]>::parse_terminated)
+                .is_ok_and(|items| items.iter().any(|item| item.path().is_ident("hidden")));
+        }
+        attr.path().is_ident("cfg") && attr.to_token_stream().to_string().replace(' ', "") == "#[cfg(test)]"
     })
 }
 
