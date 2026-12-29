@@ -52,6 +52,7 @@ pub(crate) mod momentary_zoom;
 pub(crate) mod perspective_warp;
 pub(crate) mod pin_warp;
 pub(crate) mod raw_develop;
+pub(crate) mod raw_develop_arrow_keys;
 pub(crate) mod raw_develop_coalesce;
 pub(crate) mod raw_develop_grid;
 pub(crate) mod raw_develop_ratings;

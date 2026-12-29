@@ -391,8 +391,8 @@ enum Action {
 ///
 /// Keys: Y shows the picture before the settings while held, and \ (or the Show Before button under the preview) until
 /// pressed again; the wheel over the settings scrolls them and moves no value; S, H and Z pick the Color Sampler, Hand
-/// and Zoom tools; U and O toggle the clipping warnings ([`ScopeCommand`]); ⌘Z and ⇧⌘Z step the history; Enter OK;
-/// Esc Cancel.
+/// and Zoom tools; U and O toggle the clipping warnings ([`ScopeCommand`]); ⌘Z and ⇧⌘Z step the history; Right and Left
+/// show the next and previous photo of the filmstrip, or of the selected ones; Enter OK; Esc Cancel.
 ///
 /// The filmstrip selects several raws beside the one shown ([`RawFilmstrip::selected`], ⌘A selects all of them): an edit
 /// changes what it changed on each selected raw too, in the same history step, and reports their settings
@@ -430,6 +430,8 @@ pub struct RawDevelopWorkspace {
     current: usize,
     /// The filmstrip raws selected beside the current one, which always stays among them.
     selected: Selection<usize>,
+    /// The selected raw a key asked to show: showing it keeps the selection.
+    stepping: Option<usize>,
     /// The other filmstrip raws' settings, which an edit changes on the selected ones; the current raw's slot is unused.
     items: Arc<Vec<Option<RawDevelopSettings>>>,
     /// How many raws were selected when the count was last announced.
@@ -508,6 +510,7 @@ impl RawDevelopWorkspace {
             target: open.target,
             history: EditHistory::new(&Develop { settings: open.settings.clone(), items: items.clone() }),
             selected: Selection::single(open.current),
+            stepping: None,
             items,
             announced: 1,
             opened: open.settings.clone(),
@@ -662,6 +665,8 @@ impl RawDevelopWorkspace {
             (RawDevelopCommands::FilmstripHorizontal, checked(browse.orientation == StripOrientation::Horizontal).enabled(strip)),
             (RawDevelopCommands::FilmstripVertical, checked(browse.orientation == StripOrientation::Vertical).enabled(strip)),
             (RawDevelopCommands::FilmstripOrientation, CommandState::new().enabled(strip)),
+            (RawDevelopCommands::NextPhoto, CommandState::new().enabled(strip)),
+            (RawDevelopCommands::PreviousPhoto, CommandState::new().enabled(strip)),
             (RawDevelopCommands::ShowFilenames, checked(browse.show_names).enabled(strip)),
             (RawDevelopCommands::ShowRatings, checked(browse.show_marks).enabled(strip)),
         ];
@@ -688,7 +693,8 @@ impl RawDevelopWorkspace {
     /// Shows raw `current` with its `settings`, the `original` Reset restores and its `demosaic`. The history starts
     /// over.
     ///
-    /// The raw shown before keeps its settings and demosaic in the filmstrip, and `current` is selected alone.
+    /// The raw shown before keeps its settings and demosaic in the filmstrip, and `current` is selected alone, except
+    /// where an arrow key went to it through several selected raws: those stay selected.
     pub fn show_item(&mut self, current: usize, settings: RawDevelopSettings, original: RawDevelopSettings, demosaic: Option<Demosaic>) {
         let left = self.current;
         let items = Arc::make_mut(&mut self.items);
@@ -710,7 +716,11 @@ impl RawDevelopWorkspace {
         self.original = original;
         self.demosaic = demosaic;
         self.current = current;
-        self.selected = Selection::single(current);
+        self.selected = if self.stepping.take() == Some(current) {
+            Selection::new(self.selected.items.clone(), Some(current), Some(current))
+        } else {
+            Selection::single(current)
+        };
         self.diagnostic = None;
     }
 
@@ -749,6 +759,39 @@ impl RawDevelopWorkspace {
         items.extend(indices.iter().copied().filter(|index| *index != self.current));
         self.selected = Selection::new(items, Some(self.current), Some(self.current));
         Ok(())
+    }
+
+    /// The raw the next (`forward`) or previous photo key shows, `None` at the end of the filmstrip's order. The filter
+    /// and the sort decide the order; with several selected the key goes through those.
+    fn step_photo(&mut self, forward: bool) -> Option<usize> {
+        let order = self.browse.clone().unwrap_or_default().order(&self.filmstrip);
+        let last = order.len().checked_sub(1)?;
+        let to = match order.iter().position(|index| *index == self.current) {
+            Some(at) if forward => (at + 1).min(last),
+            Some(at) => at.saturating_sub(1),
+            None if forward => 0,
+            None => last,
+        };
+        let shown = filmstrip::key_target(&order, &self.selected, to, forward).filter(|index| *index != self.current)?;
+        self.note_step(shown);
+        Some(shown)
+    }
+
+    /// [`step_photo`](Self::step_photo) for a key: the focus stays where it is, so the photo's name is announced.
+    fn key_step(&mut self, ctx: &Context, forward: bool) -> Option<Action> {
+        if self.filmstrip.len() < 2 {
+            return None;
+        }
+        let index = self.step_photo(forward)?;
+        if let Some(item) = self.filmstrip.get(index) {
+            announce(ctx, item.name.clone(), Politeness::Polite);
+        }
+        Some(Action::Show(index))
+    }
+
+    /// Notes that raw `picked` is asked for: one of several selected keeps them selected when it is shown.
+    fn note_step(&mut self, picked: usize) {
+        self.stepping = (self.selected.items.len() > 1 && self.selected.contains(&picked)).then_some(picked);
     }
 
     /// The history's value now.
@@ -1336,6 +1379,9 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                             let all: Vec<usize> = (0..w.filmstrip.len()).collect();
                             let _ = w.select(&all);
                         }
+                        (RawDevelopCommands::NextPhoto | RawDevelopCommands::PreviousPhoto, FirePhase::Press) => {
+                            actions.borrow_mut().extend(w.key_step(&ctx, command == RawDevelopCommands::NextPhoto));
+                        }
                         (command, FirePhase::Press) if SETTINGS_FIELDS.iter().any(|(_, settings)| *settings == command) => {
                             actions.borrow_mut().push(Action::Settings(command));
                         }
@@ -1411,6 +1457,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 let star_mark = Cell::new(None::<Mark>);
                 let mut hover = None;
                 let mut canvas_id = None;
+                let mut nudge = None;
                 // The filmstrip and the bar under it: its tiles in the sort's order, the filter's ones only.
                 let strip = |ui: &mut Ui| {
                     let browse_now = browse.borrow().clone();
@@ -1513,6 +1560,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                                 Some(checker) => canvas.checkerboard(checker),
                                 None => canvas,
                             };
+                            let canvas = if show_strip { canvas.takes_arrows() } else { canvas };
                             if grid_on {
                                 let out = grid::grid_view(ui, &items, &order, current.get(), &mut selected.borrow_mut(), &mut browse.borrow_mut());
                                 if let Some(index) = out.picked {
@@ -1536,6 +1584,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                                 }
                             };
                             canvas_id = Some(out.response.id);
+                            nudge = out.nudge;
                             hover = out.hover.map(|point| [point.x, point.y]);
                         });
                     });
@@ -1544,10 +1593,18 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 w.canvas = canvas_id;
                 w.hover = hover;
                 w.take_sampler_events();
+                // The canvas holds the arrows while it, or nothing, has the focus; its tools leave them.
+                if let Some((direction, mods)) = nudge
+                    && mods == craft_keymap::Mods::NONE
+                    && direction.x != 0.0
+                {
+                    actions.borrow_mut().extend(w.key_step(&ctx, direction.x > 0.0));
+                }
                 w.browse = Some(browse.into_inner());
                 w.selected = selected.into_inner();
                 let picked = current.get();
                 if picked != w.current && picked < w.filmstrip.len() {
+                    w.note_step(picked);
                     actions.borrow_mut().push(Action::Show(picked));
                 }
                 if let Some(mark) = star_mark.get() {
@@ -1772,7 +1829,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 self.queued.extend(events);
                 Ok(())
             }
-            "select" | "selectAll" | "show" if self.filmstrip.len() < 2 => Err(FieldRefusal::Inactive.message(field)),
+            "select" | "selectAll" | "show" | "showNext" | "showPrevious" if self.filmstrip.len() < 2 => Err(FieldRefusal::Inactive.message(field)),
             "select" => {
                 let indices: Vec<usize> = read_json(&value).map_err(|_| FieldRefusal::Rejects(&value).message(field))?;
                 self.select(&indices)
@@ -1788,6 +1845,14 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 let index = whole_number::<usize>(&value).filter(|index| *index < self.filmstrip.len());
                 let index = index.ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
                 if index != self.current {
+                    self.queued.push(RawDevelopEvent::Show(index));
+                }
+                Ok(())
+            }
+            "showNext" | "showPrevious" => {
+                if flag(field, &value)?
+                    && let Some(index) = self.step_photo(field == "showNext")
+                {
                     self.queued.push(RawDevelopEvent::Show(index));
                 }
                 Ok(())
