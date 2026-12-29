@@ -1403,7 +1403,7 @@ fn a_native_stepped_palette_that_wraps_opens_on_screen_after_a_scale_change() {
         Action::SetNative { placement: Some(placement), .. } => Some((placement.position_px, placement.scale)),
         _ => None,
     });
-    let at = opened_palette(&mut dock);
+    let at = opened_palette_at(&mut dock, 2.0);
     assert!(palette_steps(&dock).is_some_and(|steps| steps > 1), "the column wraps to fit the work area");
     let work = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1040.0));
     assert!(work.contains_rect(at), "the window is inside the work area in the monitor's points: {at:?}");
@@ -1618,6 +1618,11 @@ fn a_native_stepped_palette_with_a_grip_title_row_fits_a_work_area_without_the_r
 /// Frames of `dock` until its palette's window settles, with the window where the app opened it and then sent it, as
 /// the OS puts it: the window's rect.
 fn opened_palette(dock: &mut NativeDock) -> Rect {
+    opened_palette_at(dock, 1.0)
+}
+
+/// [`opened_palette`] on a display of `pixels_per_point`.
+fn opened_palette_at(dock: &mut NativeDock, pixels_per_point: f32) -> Rect {
     let mut at = None;
     for _ in 0..8 {
         let (_, commands) = dock.frame(vec![]);
@@ -1629,7 +1634,7 @@ fn opened_palette(dock: &mut NativeDock) -> Rect {
             at = Some(Rect::from_min_size(position, size));
         }
         let at = at.insert(placed_by(&commands, at.unwrap_or(Rect::NOTHING)));
-        dock.windows.child_info(info(true, *at));
+        dock.windows.child_info(scaled(true, *at, pixels_per_point));
     }
     at.unwrap_or(Rect::NOTHING)
 }
@@ -1990,6 +1995,59 @@ fn reading_an_undrawn_app_width_keeps_a_commanded_corner() {
     let read = read.expect("the edit is readable");
     assert_eq!(read.position().map(Pos2::from), Some(corner), "the read keeps the commanded corner");
     assert_eq!(read.normal.size[0], width, "the read keeps the app's width");
+}
+
+/// The app moves a native palette that the OS holds minimized, and the OS restores it on a display of twice the scale.
+/// The window lands on the pixel the app gave. On macOS, whose displays share their points, it lands on the point.
+#[trial]
+fn an_app_move_of_a_held_native_palette_lands_there_on_a_display_of_another_scale() {
+    for (os, across) in [(Os::Linux, 540.0), (Os::Windows, 540.0), (Os::Mac, 1080.0)] {
+        let mut dock = NativeDock::on(os, Arc::new(FakeSystem::new()));
+        dock.windows.child_info(ViewportInfo { minimized: Some(true), ..info(false, FLOAT_AT) });
+        dock.frame(vec![]);
+        let mut place = dock.workspace.layout().floating[0].native.clone().expect("the model records the window");
+        place.normal.pos[0] = 1080.0;
+        place.position_px = Some([1080, FLOAT_AT.min.y as i32]);
+        Arc::make_mut(&mut dock.workspace).apply(Action::set_native(1, Some(place)), false, |_| Permissions::ALL).expect("the model takes the place");
+        for _ in 0..2 {
+            let commands = dock.frame(vec![]).1;
+            assert!(placing(&commands).is_empty(), "{os:?}: the held window receives no geometry: {commands:?}");
+        }
+        let restored = Rect::from_min_size(Pos2::new(1100.0, 200.0), FLOAT_AT.size());
+        dock.windows.child_info(scaled(true, restored, 2.0));
+        let commands = dock.frame(vec![]).1;
+        let expected = Pos2::new(across, restored.min.y);
+        assert_eq!(placed_by(&commands, restored), Rect::from_min_size(expected, restored.size()), "{os:?}: where the window goes");
+        let recorded = dock.workspace.layout().floating[0].native.as_ref().expect("the model records the window");
+        assert_eq!(recorded.position_px, Some([(across * 2.0) as i32, 400]), "{os:?}: the pixel the model records");
+    }
+}
+
+/// The OS widens the strip of a collapsed native palette that keeps to the end edge, in the frame in which the app moves
+/// the palette down. The strip moves down and stays where the OS put it across.
+#[trial]
+fn an_app_move_of_a_collapsed_native_palette_the_os_widens_leaves_its_strip_in_place_across() {
+    for os in [Os::Mac, Os::Windows, Os::Linux] {
+        let mut dock = NativeDock::on(os, Arc::new(FakeSystem::new()));
+        Arc::make_mut(&mut dock.workspace).apply(Action::set_iconic(1, true), false, |_| Permissions::ALL).expect("the column collapses");
+        let mut strip = FLOAT_AT;
+        for _ in 0..4 {
+            placed_frame(&mut dock, vec![], &mut strip);
+        }
+        assert_eq!(strip.right(), FLOAT_AT.right(), "{os:?}: the strip keeps to the end edge");
+        let widened = Rect::from_min_max(strip.min - Vec2::new(60.0, 0.0), strip.max);
+        dock.windows.child_info(info(true, widened));
+        let mut place = dock.workspace.layout().floating[0].native.clone().expect("the model records the window");
+        let down = strip.min.y + 40.0;
+        place.normal.pos[1] = down;
+        place.position_px = place.position_px.map(|[x, _]| [x, down as i32]);
+        Arc::make_mut(&mut dock.workspace).apply(Action::set_native(1, Some(place)), false, |_| Permissions::ALL).expect("the model takes the place");
+        let mut at = widened;
+        for frame in 0..3 {
+            placed_frame(&mut dock, vec![], &mut at);
+            assert_eq!(at, Rect::from_min_size(Pos2::new(widened.min.x, down), widened.size()), "{os:?}: the strip after frame {frame}");
+        }
+    }
 }
 
 /// Native geometry edits wait for the OS to restore a held palette.

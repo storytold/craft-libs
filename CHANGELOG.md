@@ -4,18 +4,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-agent: a chat that can't be saved is named when the document changes
+### Windows: closes, presses, raises and places follow what the windows did last
 
-- `AgentPanelState::set_folder` shows and announces a line under the next chat when the one left behind could not be
-  saved. Before, only the log said so. An empty chat, and one that its file already holds, count as saved.
-- When the program's conversation can't be saved after a turn or when the document changes, the panel says that the agent
-  may not remember all of that chat when it is opened again. `Worker` reports it with the new `ChatEvent::Unsaved`.
-- A saved conversation that has not changed is no longer deleted when writing it again fails.
-- A New chat that can't clear the saved chat keeps the program's conversation and the token counts too. Before, only the
-  transcript stayed.
-- A tool that runs when the person leaves the chat or closes the window is saved as failed. Before, it was still shown as
-  running when the chat was opened again. One that an earlier version saved as running is shown as failed too.
-- New words: `agent.lastSaveFailed`, `agent.memorySaveFailed` and `agent.earlierMemorySaveFailed`.
+- A windowless root is no longer asked to close when an egui plugin registered after the runtime discards the pass that
+  left out the last document window. The close now goes by the output of the pass.
+- A press that a menu of one window absorbs also closes the menus that are open in the app's other windows.
+- A window that a deferred window raises in the pass in which it takes the focus stays in front while the main window's
+  input still lists the deferred window without the focus.
+- `DocumentWindow::cascaded` takes the scale of the window whose corner is the previous rect's. Before, it took the scale
+  of a palette on top of that window.
+- An app move of a native dock window that the OS holds minimized, maximized or in full screen lands on the pixel the app
+  gave (the point on macOS) when the window comes back on a display of another scale.
+- The strip of a collapsed native dock window that keeps to the end edge no longer moves sideways for a pass when the OS
+  resizes it as the app edits its place.
 
 ### craft-ui-patterns: a floating window's keys add up when the binding takes only commits
 
@@ -30,6 +31,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
   key.
 - A tab or a group dropped on the dock while a floating window is resized by keys follows the commit of that resize, as
   every other dock action does. Before, the drop's `Set` came first.
+
+### craft-agent: a chat that can't be saved is named when the document changes
+
+- `AgentPanelState::set_folder` shows and announces a line under the next chat when the one left behind could not be
+  saved. Before, only the log said so. An empty chat, and one that its file already holds, count as saved.
+- When the program's conversation can't be saved after a turn or when the document changes, the panel says that the agent
+  may not remember all of that chat when it is opened again. `Worker` reports it with the new `ChatEvent::Unsaved`.
+- A saved conversation that has not changed is no longer deleted when writing it again fails.
+- A New chat that can't clear the saved chat keeps the program's conversation and the token counts too. Before, only the
+  transcript stayed.
+- A tool that runs when the person leaves the chat or closes the window is saved as failed. Before, it was still shown as
+  running when the chat was opened again. One that an earlier version saved as running is shown as failed too.
+- New words: `agent.lastSaveFailed`, `agent.memorySaveFailed` and `agent.earlierMemorySaveFailed`.
 
 ### craft-aaf: OMF files are written in the layout of the Bento specification, and clips in nested scopes are read
 
