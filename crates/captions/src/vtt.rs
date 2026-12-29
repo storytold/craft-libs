@@ -171,6 +171,7 @@ pub fn parse(text: &str) -> Result<Document> {
 fn shown(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let last_end = text.rfind('>').unwrap_or(0);
+    let mut tags = crate::ttml::Tags::new(text);
     let mut rest = text;
     while let Some(c) = rest.chars().next() {
         let at = text.len() - rest.len();
@@ -179,8 +180,12 @@ fn shown(text: &str) -> String {
             continue;
         }
         let after = rest.get(c.len_utf8()..).unwrap_or("");
-        let tag = || {
-            at < last_end && after.starts_with(|n: char| n.is_ascii_alphabetic() || matches!(n, '/' | '.')) || crate::text::webvtt_tag(rest).is_some()
+        // A player hides a tag it doesn't know (`<font color=red>`); "a <b and c> d" is text.
+        let mut tag = || {
+            let name = after.strip_prefix('/').unwrap_or(after).split(|n: char| !n.is_ascii_alphanumeric()).next().unwrap_or("");
+            let foreign = !matches!(name, "c" | "b" | "i" | "u" | "ruby" | "rt")
+                && after.starts_with(|n: char| n.is_ascii_alphabetic() || matches!(n, '/' | '.'));
+            at < last_end && foreign || tags.at(at).is_some()
         };
         if c == '<' && !tag() {
             out.push_str("&lt;");

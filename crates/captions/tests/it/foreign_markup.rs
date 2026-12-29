@@ -17,6 +17,9 @@ fn webvtt_tags_do_not_show_in_other_formats() {
         if matches!(format, Format::Srt | Format::Ttml | Format::Dfxp | Format::Ass) {
             assert!(text.contains("<b>four</b>"), "{format:?} keeps the style: {text}");
         }
+        if format != Format::WebVtt {
+            assert!(!text.contains("<c") && !text.contains("<0") && !text.contains("<v"), "{format:?} keeps a tag: {text}");
+        }
     }
 }
 
@@ -25,13 +28,36 @@ fn webvtt_tags_do_not_show_in_other_formats() {
 fn a_subrip_position_code_is_kept_for_ass_and_left_out_elsewhere() {
     let doc = parse(b"1\n00:00:01,000 --> 00:00:03,000\n{\\an8}Top\n", Format::Srt).unwrap();
     for format in Format::ALL {
-        let bytes = write(&doc, format, WriteOptions::default());
-        assert_eq!(plain_text(&parse(&bytes, format).unwrap().cues[0].text), "Top", "{format:?}");
+        let text = written(&doc, format);
+        assert_eq!(plain_text(&text), "Top", "{format:?}");
+        if matches!(format, Format::WebVtt | Format::Ttml | Format::Dfxp | Format::Stl) {
+            assert!(!text.contains("an8"), "{format:?} keeps the code: {text}");
+        }
     }
     let ass = String::from_utf8(write(&doc, Format::Ass, WriteOptions::default())).unwrap();
     assert!(ass.contains(r"{\an8}Top"), "{ass}");
-    let vtt = String::from_utf8(write(&doc, Format::WebVtt, WriteOptions::default())).unwrap();
-    assert!(!vtt.contains("an8"), "{vtt}");
+}
+
+/// A SubRip block can't make an ASS line a drawing, or break it with a carriage return.
+#[test]
+fn only_position_and_style_codes_reach_an_ass_file() {
+    let mut doc = parse(b"1\n00:00:01,000 --> 00:00:03,000\n{\\p1}{\\an8\\p1\\i1}Top\n", Format::Srt).unwrap();
+    let ass = String::from_utf8(write(&doc, Format::Ass, WriteOptions::default())).unwrap();
+    assert!(ass.contains(r"{\an8\i1}Top") && !ass.contains(r"\p1"), "{ass}");
+    assert_eq!(written(&doc, Format::Ass), "<i>Top</i>");
+    doc.cues[0].text = "{\\an8\r}Top".into();
+    assert!(!write(&doc, Format::Ass, WriteOptions::default()).contains(&b'\r'));
+}
+
+/// Text that only looks like another format's markup stays in the file.
+#[test]
+fn text_like_foreign_markup_is_kept() {
+    let ttml = r#"<tt xmlns="http://www.w3.org/ns/ttml"><body><div><p begin="1s" end="2s">{\alpha} at &lt;1:2&gt;</p></div></body></tt>"#;
+    let doc = parse(ttml.as_bytes(), Format::Ttml).unwrap();
+    assert_eq!(written(&doc, Format::Ttml), doc.cues[0].text);
+    let doc = parse(b"1\n00:00:01,000 --> 00:00:03,000\nat <1:2>, a <b and c> d\n", Format::Srt).unwrap();
+    assert!(written(&doc, Format::Srt).contains("<1:2>"));
+    assert_eq!(plain_text(&written(&doc, Format::WebVtt)), "at <1:2>, a <b and c> d");
 }
 
 /// A WebVTT player takes everything after a `<` for a tag, so the rest of the caption was gone.
@@ -50,8 +76,8 @@ fn ass_keeps_literal_brackets_and_entities_as_text() {
     let text = written(&doc, Format::Ass);
     assert_eq!(plain_text(&text), "1 < 2 &amp; 3");
     assert!(text.contains("<i>3</i>"), "{text}");
-    // Angle brackets in an ASS file are text there.
+    // Angle brackets in an ASS file are text there, and so is an entity that a dropped override splits.
     let ass = "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n\
-               Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,press <Enter>\n";
-    assert_eq!(plain_text(&parse(ass.as_bytes(), Format::Ass).unwrap().cues[0].text), "press <Enter>");
+               Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,press <Enter> &{\\c&HFF&}lt;\n";
+    assert_eq!(plain_text(&parse(ass.as_bytes(), Format::Ass).unwrap().cues[0].text), "press <Enter> &lt;");
 }

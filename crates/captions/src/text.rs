@@ -97,7 +97,7 @@ pub(crate) fn webvtt_tag(s: &str) -> Option<(usize, bool, &str)> {
         return None;
     }
     let len = end + 2;
-    if tag.contains(':') && tag.bytes().all(|b| b.is_ascii_digit() || matches!(b, b':' | b'.')) && crate::parse_clock(tag).is_some() {
+    if is_time_stamp(tag) {
         return Some((len, false, ""));
     }
     let (closing, tag) = tag.strip_prefix('/').map_or((false, tag), |t| (true, t));
@@ -111,26 +111,28 @@ pub(crate) fn webvtt_tag(s: &str) -> Option<(usize, bool, &str)> {
     known.then_some((len, closing, name))
 }
 
-/// The length of the SSA override block at the start of `s` (`{\an8}`), which some SubRip files
-/// carry and an import keeps.
-pub(crate) fn override_block(s: &str) -> Option<usize> {
-    let rest = s.strip_prefix("{\\")?;
-    let end = rest.find(['{', '}', '\n'])?;
-    rest.get(end..)?.starts_with('}').then_some(end + 3)
+/// Whether `tag` is a WebVTT time stamp, `[hh:]mm:ss.ttt`: "<1:2>" is text.
+fn is_time_stamp(tag: &str) -> bool {
+    let Some((clock, ms)) = tag.split_once('.') else { return false };
+    let mut parts = clock.rsplit(':');
+    ms.len() == 3
+        && parts.next().is_some_and(|s| s.len() == 2)
+        && parts.next().is_some_and(|m| m.len() == 2)
+        && parts.next().is_none_or(|h| h.len() >= 2)
+        && crate::parse_clock(tag).is_some()
 }
 
-/// Text of a format without entities as cue text: a `<`, and an `&` that would read as an entity,
-/// become entities; any other `&` stays.
-pub(crate) fn escape_literal(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for (i, c) in s.char_indices() {
-        match c {
-            '<' => out.push_str("&lt;"),
-            '&' if entity_at(s.get(i..).unwrap_or("")).is_some() => out.push_str("&amp;"),
-            c => out.push(c),
-        }
-    }
-    out
+/// The length of the SSA override block at the start of `s` (`{\an8}`), which some SubRip files
+/// carry and an import keeps. One of its codes has a value; `{\alpha}` is text.
+pub(crate) fn override_block(s: &str) -> Option<usize> {
+    let rest = s.strip_prefix("{\\")?;
+    let end = rest.find(['{', '}', '\n', '\r'])?;
+    let (block, after) = rest.split_at(end);
+    let has_value = |code: &str| {
+        let value = code.trim_start_matches(|c: char| c.is_ascii_digit()).trim_start_matches(|c: char| c.is_ascii_alphabetic());
+        value.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '&' | '(' | '-'))
+    };
+    (after.starts_with('}') && block.split('\\').any(has_value)).then_some(end + 3)
 }
 
 use crate::time::{TICKS_PER_SECOND, Tick};
