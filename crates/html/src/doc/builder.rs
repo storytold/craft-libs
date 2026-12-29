@@ -805,7 +805,8 @@ impl<'r> Builder<'r> {
                     }
                 }
             }
-            prev.push_text("\n", &Fmt::default());
+            // A continuation that starts a page keeps doing so inside the paragraph it joins.
+            prev.push_text(if p.page_break { "\u{000C}" } else { "\n" }, &Fmt::default());
             prev.inlines.extend(p.inlines);
             return;
         }

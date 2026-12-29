@@ -333,6 +333,8 @@ fn a_page_break_line_break_marks_only_its_own_paragraph() {
     assert_eq!(read(&format!("<p><ruby></ruby>{pb}<ruby></ruby></p><p>B</p>")), want(&[("B", true)]));
     // A paragraph with a break of its own takes the pending one too, instead of leaving it.
     assert_eq!(read(&format!("{pb}\n<p style='break-before:page'>A</p><p>B</p>")), want(&[("A", true), ("B", false)]));
+    // A list item's second paragraph joins its first, and the page it starts comes along.
+    assert_eq!(read("<ul><li><p>A</p><p><br style='break-before:page'>B</p></li></ul>"), want(&[("A\u{000C}B", false)]));
 }
 
 #[test]
