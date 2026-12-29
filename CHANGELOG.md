@@ -9,8 +9,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `summary::text`, `summary::text_for` and `summary::html` write the submenus of a command before its label, as the
   Keyboard Shortcuts table shows them: `Scripts › Print › Run` under File. Before, they wrote the label alone, so two
   scripts of the same name in two folders had the same name in the summary.
-- The summary names a panel scope of a shortcut by the label from `Scopes::with_labelled_panel`. Before, it wrote the
-  scope's id.
+- The message about a shortcut in use names two holders of the same label with their menus. Before, it named them once.
+- Where the summary writes the scope of a shortcut that has another scope than its command, it names a panel by the
+  label from `Scopes::with_labelled_panel`. Before, it used the panel's id.
 - The table and the message about a shortcut in use name the application scope with the dialog's own word for it
   (`keyboardShortcuts.application`). Before, they looked for a row `Application` in the app's catalog.
 

@@ -77,20 +77,31 @@ impl Env<'_> {
         self.keymap.bindable(command).map_or_else(|| command.id.clone(), |b| self.text.command(b))
     }
 
-    /// `label (Scope)` for each holder, joined.
+    /// The command's label after the menus of its main path.
+    fn label_in_menus(&self, command: &CommandRef) -> String {
+        let Some(b) = self.keymap.bindable(command) else { return command.id.clone() };
+        let mut names = rows::submenus_below(&rows::main_path(b), 0, self.text);
+        names.push(self.text.command(b));
+        names.join(rows::PATH_SEPARATOR)
+    }
+
+    /// `label (Scope)` for each holder, joined. Holders of one label are named with their menus.
     fn holder_labels(&self, holders: &[Holder]) -> String {
-        let mut out: Vec<String> = Vec::new();
-        for h in holders {
-            let label = self.label(&h.command);
+        let labels: Vec<String> = holders.iter().map(|h| self.label(&h.command)).collect();
+        let mut out: Vec<(&CommandRef, String)> = Vec::new();
+        for (h, label) in holders.iter().zip(&labels) {
+            let shared = holders.iter().zip(&labels).any(|(other, name)| other.command != h.command && name == label);
+            let label = if shared { self.label_in_menus(&h.command) } else { label.clone() };
             let s = match &h.binding.scope {
                 Some(scope) => fill!(self, label_scope, ("label", &label), ("scope", &self.text.scope_name(self.keymap.scopes(), scope))),
                 None => label,
             };
-            if !out.contains(&s) {
-                out.push(s);
+            let named = (&h.command, s);
+            if !out.contains(&named) {
+                out.push(named);
             }
         }
-        out.join(", ")
+        out.into_iter().map(|(_, name)| name).collect::<Vec<_>>().join(", ")
     }
 
     /// The window title and the summary's heading: [`Options::title`], else the dialog's own words.
