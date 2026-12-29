@@ -883,9 +883,18 @@ impl<'a> Canvas<'a> {
         let mut read = WheelRead::default();
         motion.wheel.note_pass(wheel, now);
         let action = motion.wheel.read_for_view(wheel, line, os, &self.navigation, view);
-        // Under the option, an Alt + vertical wheel is remapped sideways; its glide follows that pan, not the device's
-        // vertical axis. Every other wheel keeps gliding on its own `wheel.scroll`.
-        let remapped_alt = self.navigation.alt_wheel_sideways && wheel.mods.alt;
+        // Only the option's own Alt + vertical wheel pan is remapped sideways; its glide follows that pan, not the
+        // device's vertical axis. Every other gesture, such as a touch pan, keeps gliding on its own `wheel.scroll`.
+        let remapped_alt = self.navigation.alt_wheel_sideways
+            && wheel.mods.alt
+            && !wheel.mods.cmd
+            && !wheel.mods.ctrl
+            && !wheel.mods.shift
+            && wheel.scroll.x.is_finite()
+            && wheel.scroll.y.is_finite()
+            && wheel.scroll.x == 0.0
+            && wheel.scroll.y != 0.0
+            && !(self.navigation.touch_gestures && wheel.touch_pan != Vec2::ZERO && wheel.touch_pan.is_finite());
         let glide_delta = match action {
             Some(WheelAction::Pan(delta)) if remapped_alt => delta,
             _ => wheel.scroll,
