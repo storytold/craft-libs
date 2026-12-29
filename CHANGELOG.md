@@ -4,6 +4,31 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract, craft-ui-canvas, craft-timeline, craft-draw, craft-pages, craft-imaging: `SetValue` reaches every control that offers it
+
+- An AccessKit `SetValue` request now edits these controls, which offered it and ignored it. The value is kept inside
+  the control's range, and a request during a drag of the control does nothing.
+  - `CanvasScrollbars`, the bars of a `TimelineView` and of a `LinedScript`, and `TimelineOverview` scroll.
+  - `Guides` moves a guide.
+  - `TimelineRuler` moves the playhead, the work area, the In/Out range and their ends, each to a frame.
+  - `MarkerStrip` sets where a marker ends, and `WaveformStrip` sets a grip.
+  - A clip's gain and fade handles, the level of a flat value line and the bends of a value line report one `Set`.
+  - `SymmetryHandles` turns the axes, `OffsetHandles` sets a handle's value, `VerticalRuler` moves a row border, and
+    `BlurPinsOverlay` sets a pin's amount and selects the pin.
+- `Numeric::settable(false)` marks a number that is only shown: its node offers no `SetValue`. `Progress`, a `Text` with a
+  number, the audio `LevelMeter`, `LoadHistory`, the hue control of `ColorHud` and the pins of the warp overlays use it, and
+  so do the parts of the controls above while the control is read-only. The hue ring of `ColorHud` no longer offers
+  Increment and Decrement, which did nothing. Code that builds a `Numeric` with a struct literal has to give the new
+  field `settable`.
+- In a browser, the accessibility mirror shows a slider that offers no `SetValue` as an element with the role `slider`
+  in place of a range input, which the browser moved without the app.
+- `TimelineRuler`: a drag of one end of a work area or an In/Out range that is off the frame grid leaves a frame at
+  least. Before, the end could snap closer to the other end.
+- `Guides`: a guide outside its movement range stays where it is when it takes the keyboard focus. Before, the focus
+  moved it to the nearest end of the range.
+- `Cx::take_scroll_value` reads the request on a scroll bar that a component declares with `PartsCx::scroll`.
+- `ValueLine::read_only` leaves `SetValue` off the nodes of a line whose host takes no edits.
+
 ### craft-ui-contract, craft-ui-widgets, craft-ui-panels, craft-ui-canvas: `SetValue` for ratings and dividers
 
 - An AccessKit `SetValue` request with NaN or infinity does not reach a component and does not move the focus, so

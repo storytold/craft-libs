@@ -237,7 +237,9 @@ fn declare_actions(
         if decrement {
             spec.actions.push(NodeAction::Decrement);
         }
-        spec.actions.push(NodeAction::SetValue);
+        if numeric.settable {
+            spec.actions.push(NodeAction::SetValue);
+        }
     }
 }
 

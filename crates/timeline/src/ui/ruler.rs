@@ -281,10 +281,15 @@ fn dragged_range(grab: RangeGrab, anchor: TimeRange, moved: Tick, frame: Tick, s
     match grab {
         RangeGrab::Move => TimeRange::new(settle((anchor.start + moved).max(Tick::ZERO)), anchor.duration),
         RangeGrab::Start => {
-            let start = settle((anchor.start + moved).clamp(Tick::ZERO, (anchor.end() - frame).max(Tick::ZERO)));
+            // A settled time can lie past the last start that leaves a frame, when the end is off the frame grid.
+            let latest = (anchor.end() - frame).max(Tick::ZERO);
+            let start = settle((anchor.start + moved).clamp(Tick::ZERO, latest)).min(latest);
             TimeRange::from_bounds(start, anchor.end())
         }
-        RangeGrab::End => TimeRange::from_bounds(anchor.start, settle((anchor.end() + moved).max(anchor.start + frame))),
+        RangeGrab::End => {
+            let earliest = anchor.start + frame;
+            TimeRange::from_bounds(anchor.start, settle((anchor.end() + moved).max(earliest)).max(earliest))
+        }
         // A sweep's anchor is the unsnapped time of its press: the range runs between it and the pointer, whichever
         // side the pointer is on, a frame at least.
         RangeGrab::Sweep => {
@@ -828,6 +833,63 @@ impl<'a> TimelineRuler<'a> {
         }
     }
 
+    /// The assistive technology `SetValue` requests: the playhead, or the range part a node stands for, goes to the frame
+    /// nearest the time asked for, inside the range its node declares. A request during a drag is dropped.
+    fn run_set_value(&mut self, cx: &mut Cx<'_, Self>, axis: &TimeAxis, live: bool, in_out_live: bool) {
+        let rate = axis.format.rate;
+        let end = axis.end.max(Tick::ZERO);
+        let own = cx.intents().take_set_value();
+        let asked = cx.intents().take_set_value_at(HEAD).or(own);
+        let ranges = [
+            (Moving::WorkArea, RangeGrab::Move, WORK_BAR),
+            (Moving::WorkArea, RangeGrab::Start, WORK_START),
+            (Moving::WorkArea, RangeGrab::End, WORK_END),
+            (Moving::InOut, RangeGrab::Move, IN_OUT_BAND),
+            (Moving::InOut, RangeGrab::Start, IN_END),
+            (Moving::InOut, RangeGrab::End, OUT_END),
+        ];
+        let asked_range = ranges.into_iter().find_map(|(of, grab, key)| Some((of, grab, cx.intents().take_set_value_at(key)?)));
+        let held = cx.press_slot::<RangeHold>().is_some() || cx.press_slot::<SweepHold>().is_some();
+        // A drag that ended in this pass has its own event to report.
+        if held || cx.gesture().is_some() || self.work.is_some() || self.in_out_drag.is_some() {
+            return;
+        }
+        if let Some(value) = asked {
+            let shown = cx.value().copied().unwrap_or(Tick::ZERO);
+            let to = Tick::from_seconds_f64(value).clamp(Tick::ZERO, end);
+            let snapped = rate.snap_nearest(to).min(end);
+            if value != shown.seconds() && to != shown && snapped != shown {
+                cx.set(snapped);
+            }
+        }
+        let Some((of, grab, value)) = asked_range else { return };
+        let range = match of {
+            Moving::WorkArea => self.work_area.filter(|area| live && !area.is_empty()),
+            Moving::InOut => self.marked(axis).filter(|_| in_out_live && !self.in_out_fixed),
+            Moving::Playhead => None,
+        };
+        let Some(range) = range else { return };
+        let (from, highest) = match grab {
+            RangeGrab::Move => (range.start, (end - range.duration).max(range.start)),
+            RangeGrab::End => (range.end(), end.max(range.end())),
+            RangeGrab::Start | RangeGrab::Sweep => (range.start, end.max(range.start)),
+        };
+        let to = Tick::from_seconds_f64(value).clamp(Tick::ZERO, highest);
+        // The node still shows the same time, so a range off the frame grid stays where it is.
+        if value == from.seconds() || to == from {
+            return;
+        }
+        let next = dragged_range(grab, range, to - from, rate.frame_duration(), |t| rate.snap_nearest(t).min(highest));
+        let position = if grab == RangeGrab::End { next.end() } else { next.start };
+        if next == range || !(Tick::ZERO..=highest).contains(&position) {
+            return;
+        }
+        match of {
+            Moving::InOut => self.in_out_drag = Some(in_out_event(grab, DragEvent::Set(next))),
+            _ => self.work = Some(DragEvent::Set(next)),
+        }
+    }
+
     /// The keys: a frame (Shift: five) either way, or the start or the end. The ruler keeps its axis (`ltr_axis`), so
     /// Forward is Right Arrow, a later time, in either direction.
     fn step_keys(cx: &mut Cx<'_, Self>, axis: &TimeAxis) {
@@ -1347,6 +1409,7 @@ impl Component for TimelineRuler<'_> {
             }
         }
         self.cancel_disabled_holds(cx, live, in_out_live);
+        self.run_set_value(cx, &axis, live, in_out_live);
         // The keys: a frame (Shift: five) either way, or the start or the end.
         if cx.gesture().is_none() {
             Self::step_keys(cx, &axis);
@@ -1460,7 +1523,7 @@ impl Component for TimelineRuler<'_> {
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let Some(axis) = time_axis(&cx.env) else {
             // No time axis around the ruler: it reads nothing, but its slider still has a range.
-            access.numeric(Numeric::empty(0.0..=0.0));
+            access.numeric(Numeric::empty(0.0..=0.0).settable(false));
             return;
         };
         let shown = cx.value().copied().unwrap_or(Tick::ZERO);
@@ -1471,7 +1534,7 @@ impl Component for TimelineRuler<'_> {
         {
             let node = access.node(HEAD, Role::SLIDER);
             node.name = Name::Text(cx.resolved.label.to_owned());
-            node.numeric = Some(playhead.clone());
+            node.numeric = Some(playhead.clone().settable(!cx.resolved.read_only));
             node.full_key(key.clone());
         }
         access.numeric(playhead);
@@ -1481,7 +1544,7 @@ impl Component for TimelineRuler<'_> {
             let end = axis.end.max(Tick::ZERO).seconds();
             let (start, stop) = (area.start.seconds(), area.end().seconds());
             // The bar slides as a whole, so its position runs up to the latest start that keeps it inside the sequence.
-            let latest = (end - (stop - start)).max(start);
+            let latest = (axis.end.max(Tick::ZERO) - area.duration).max(area.start).seconds();
             let parts = [
                 (WORK_BAR, &words.work_area, start, latest, format!("{} \u{2013} {}", at(area.start), at(area.end()))),
                 (WORK_START, &words.work_area_start, start, end.max(start), at(area.start)),
@@ -1503,7 +1566,7 @@ impl Component for TimelineRuler<'_> {
                     node.full_key(key.clone());
                 }
                 node.name = Name::Text(name.as_str().to_owned());
-                node.numeric = Some(Numeric::new(value, 0.0..=highest).text(text));
+                node.numeric = Some(Numeric::new(value, 0.0..=highest).text(text).settable(!cx.resolved.read_only));
             }
         }
         // Fixed marks have no parts: the ruler's own slider is all a fixed range offers.
@@ -1514,7 +1577,7 @@ impl Component for TimelineRuler<'_> {
             let at = |t: Tick| format_time(t, &axis.format);
             let end = axis.end.max(Tick::ZERO).seconds();
             let (start, stop) = (range.start.seconds(), range.end().seconds());
-            let latest = (end - (stop - start)).max(start);
+            let latest = (axis.end.max(Tick::ZERO) - range.duration).max(range.start).seconds();
             let (mark_in, mark_out) = self.in_out;
             // The Out mark names its own frame; the range ends after it.
             let out_text = at(mark_out.unwrap_or(range.end()));
@@ -1550,7 +1613,7 @@ impl Component for TimelineRuler<'_> {
                     node.full_key(key.clone());
                 }
                 node.name = Name::Text(name.as_str().to_owned());
-                node.numeric = Some(Numeric::new(value, 0.0..=highest).text(text));
+                node.numeric = Some(Numeric::new(value, 0.0..=highest).text(text).settable(!cx.resolved.read_only));
             }
         }
         let names = [&words.split_video_in, &words.split_video_out, &words.split_audio_in, &words.split_audio_out];

@@ -158,6 +158,12 @@ impl<'a> SymmetryHandles<'a> {
                 self.discard = true;
             }
         }
+        // An assistive technology `SetValue` request on the rotation handle turns the axes. One during a drag is dropped.
+        let asked = cx.intents().take_set_value_at(SYMMETRY.at(HANDLE)).filter(|value| *value != shown.rotation && cx.gesture().is_none());
+        if let Some(next) = asked.map(|rotation| Self::with(shown, shown.center, rotation.clamp(0.0, 360.0))).filter(|next| next != shown) {
+            cx.set(next);
+            return;
+        }
         let picked = cx.active_part().filter(|part| part.key == SYMMETRY).and_then(|part| part.index);
         let Some((direction, mods)) = cx.intents().take_nudge() else { return };
         let next = if picked == Some(HANDLE) {
@@ -244,7 +250,8 @@ impl Component for SymmetryHandles<'_> {
             Some(format!("{}, {}", across_x.format_value(&units, shown.center.x, zero_x), across_y.format_value(&units, shown.center.y, zero_y)));
         let handle = access.node(SYMMETRY.at(HANDLE), Role::SLIDER);
         handle.name = Name::Text(words.rotation_handle.as_str().to_owned());
-        handle.numeric = Some(Numeric::new(shown.rotation, 0.0..=360.0).step(1.0).wraps(true).text(units.degrees(shown.rotation)));
+        let rotation = Numeric::new(shown.rotation, 0.0..=360.0).step(1.0).wraps(true).text(units.degrees(shown.rotation));
+        handle.numeric = Some(rotation.settable(!cx.resolved.read_only));
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> SymmetryHandlesOutput {

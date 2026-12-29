@@ -270,6 +270,7 @@ impl Component for VerticalRuler<'_> {
                 _ => {}
             }
         }
+        let idle = held.0.is_none() && self.report.is_none();
         if held.0.is_none()
             && let Some(part) = cx.active_part()
             && part.key == GRIP
@@ -298,6 +299,15 @@ impl Component for VerticalRuler<'_> {
                 self.report = Some(RowDrag { phase: GesturePhase::Commit, index, position, mods });
             }
         }
+        // An assistive technology `SetValue` request moves its border at once. One during a drag is dropped.
+        let asked = (0..self.rows.len()).find_map(|index| Some((index, cx.intents().take_set_value_at(GRIP.at(index as u64))?)));
+        if let Some((index, value)) = asked.filter(|(index, value)| *value != f64::from(self.rows[*index]) && idle && !cx.resolved.read_only) {
+            let above = index.checked_sub(1).map_or(0.0, |before| self.rows[before]);
+            let position = (value as f32).min(height).max(above.min(height)).max(0.0);
+            if position != self.rows[index] {
+                self.report = Some(RowDrag { phase: GesturePhase::Commit, index, position, mods: Mods::NONE });
+            }
+        }
         *cx.memory::<Held>() = held;
     }
 
@@ -311,7 +321,8 @@ impl Component for VerticalRuler<'_> {
             let at = f64::from(*row);
             let node = access.node(GRIP.at(index as u64), Role::SPLITTER);
             node.name = Name::Text(words.row_border.as_str().to_owned());
-            node.numeric = Some(Numeric::new(at, range.clone()).step(step).text(text.format_value(&numbers, at, 0.0)));
+            let numeric = Numeric::new(at, range.clone()).step(step).text(text.format_value(&numbers, at, 0.0));
+            node.numeric = Some(numeric.settable(!cx.resolved.read_only));
         }
     }
 

@@ -1378,6 +1378,10 @@ impl Component for TimelineView<'_> {
                 self.anim.anchor = None;
             }
         }
+        if let Some(range) = cx.take_scroll_value(BAR, &self.span(&target, width)) {
+            next.start = Tick::from_seconds_f64(range.start);
+            self.anim.anchor = None;
+        }
         let area = Rect::from_x_y_ranges(span.left()..=span.right(), cx.rect.y_range());
         let bar = self.shows_bar().then(|| self.bar_track(Self::bar_row(cx.rect, cx.style), cx.flow));
         self.auto_scroll(cx, &mut next, area, bar);
@@ -1567,7 +1571,7 @@ impl Component for TimelineView<'_> {
             }
         }
         node.name = Name::Text(name.clone());
-        node.numeric = Some(Numeric::new(position, 0.0..=room));
+        node.numeric = Some(Numeric::new(position, 0.0..=room).settable(!cx.resolved.read_only));
         if let Some((thumb, _)) = &self.bar_keys {
             let track = self.bar_track(Self::bar_row(cx.rect, cx.style), cx.flow);
             let node = access.node(BAR_THUMB, Role::GROUP);

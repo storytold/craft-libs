@@ -18,8 +18,8 @@ use craft_behavior::{
 };
 use craft_theme::{Mode, Opacity, Rgba, Variant};
 use craft_ui::contract::{
-    Access, Common, Component, ContentPainter, Cx, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _,
-    Role, Styled as _, WordSetCx as _,
+    Access, Common, Component, ContentPainter, Cx, Focus as _, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _,
+    Remember as _, Role, Styled as _, WordSetCx as _,
 };
 use craft_ui::controls::disclosure::{DisclosureGlyph, DropdownArrow};
 use craft_ui::primitives::{ContentPainterCx, Draw, PaintShape, StrokeWidth, TextRun};
@@ -1021,6 +1021,11 @@ impl Handle {
     }
 }
 
+/// The gain handle's displayed position.
+fn gain_position(gain: f32) -> f32 {
+    if gain.is_nan() { 0.0 } else { gain.clamp(0.0, 1.0) }
+}
+
 /// A drag of a clip's handle under way, kept in the lane's press slot of its own from the drag's start to its release
 /// or cancel: a handle drag edits no [`ClipEdit`], so it is no [`Grab`] of the clip gesture.
 #[derive(Clone, Debug)]
@@ -1666,8 +1671,8 @@ impl<'a> ClipLane<'a> {
 
     /// One AccessKit button per visible clip, and the nodes of the value lines whose parts [`parts`](Self::parts)
     /// declares.
-    // PLAN: editors-w5 passes the row's `cx.words::<TimelineWords>()` at its call in `ui/stack.rs`.
-    pub(super) fn lane_access(&self, access: &mut Access, lane: Rect, visible: Rect, axis: &TimeAxis, look: &ClipLook, words: &TimelineWords) {
+    pub(super) fn lane_access<C: Component>(&self, access: &mut Access, lane: Rect, axis: &TimeAxis, look: &ClipLook, cx: &Cx<'_, C>) {
+        let (visible, read_only, words) = (cx.visible, cx.resolved.read_only, &cx.words::<TimelineWords>());
         let geometry = self.geometry(axis, lane, look);
         for clip in self.clips.iter().filter(|clip| geometry.body(clip).is_some()) {
             let node = access.node(CLIP.at(clip.id.0), craft_ui::contract::Role::BUTTON);
@@ -1716,7 +1721,7 @@ impl<'a> ClipLane<'a> {
         }
         if !self.locked && self.tool.works_lines() {
             for (owner, info, band) in self.value_lines(&geometry) {
-                ValueLine::new(owner, info, band).tool(self.line_tool).access(access, axis, &look.lines);
+                ValueLine::new(owner, info, band).tool(self.line_tool).read_only(read_only).access(access, axis, &look.lines);
             }
         }
         // The menu arrows and the handles have the nodes of the parts `lane_parts` declares, keyed after their clip's.
@@ -1745,11 +1750,14 @@ impl<'a> ClipLane<'a> {
                     node.name = Name::Text(format!("{} {}", clip.name, handle.name(words)));
                     // The gain over its 0 to 1 positions, a fade over the clip's length in seconds.
                     let most = clip.range.duration.seconds().max(0.0);
-                    node.numeric = Some(match handle.edge() {
-                        None => Numeric::new(f64::from(if handles.gain.is_nan() { 0.0 } else { handles.gain.clamp(0.0, 1.0) }), 0.0..=1.0),
+                    let numeric = match handle.edge() {
+                        None => Numeric::new(f64::from(gain_position(handles.gain)), 0.0..=1.0),
                         Some(ClipEdge::In) => Numeric::new(handles.fade_in.seconds().clamp(0.0, most), 0.0..=most),
                         Some(ClipEdge::Out) => Numeric::new(handles.fade_out.seconds().clamp(0.0, most), 0.0..=most),
-                    });
+                    };
+                    // A gain edited by its travel has no value to set: its position does not hold the host's range.
+                    let travels = matches!(handle.rest(handles, false), ClipHandleEdit::GainDrag { .. });
+                    node.numeric = Some(numeric.settable(!read_only && !travels));
                 }
             }
         }
@@ -1844,10 +1852,20 @@ impl<'a> ClipLane<'a> {
         events
     }
 
-    /// The drags of the clips' gain and fade handles, each one gesture of [`ClipHandleEdit`]s.
+    /// The drags of the clips' gain and fade handles, each one gesture of [`ClipHandleEdit`]s, and the assistive
+    /// technology `SetValue` requests on them, each one `Set`. A request during a drag is dropped.
     fn run_handles<C: Component>(&self, cx: &mut Cx<'_, C>, geometry: &Lane<'_>, events: &mut ClipLaneEvents) {
+        // A drag of another handle that ends or begins in this pass reports its own event, which a request must not replace.
+        let held = cx.press_slot::<HandleDrag>().is_some();
         for clip in self.clips.iter().filter(|clip| clip.handles.is_some()) {
             for handle in Handle::ALL {
+                if let Some(value) = cx.intents().take_set_value_at(handle.key().at(clip.id.0))
+                    && !held
+                    && events.handle.is_none()
+                    && let Some(edit) = geometry.handle_set(clip, handle, value)
+                {
+                    events.handle = Some((clip.id, edit));
+                }
                 let Some(press) = cx.part_if_declared(handle.key().at(clip.id.0)).map(|result| result.press) else { continue };
                 let Some(start) = press.phase.start().filter(|start| start.button == PointerButton::Primary) else { continue };
                 if self.sweep_handles {
@@ -2757,7 +2775,7 @@ impl Component for ClipLane<'_> {
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         if let Some(axis) = time_axis(&cx.env) {
-            self.lane_access(access, axis.time_rect(cx.rect), cx.visible, &axis, &cx.style.clip, &cx.words::<TimelineWords>());
+            self.lane_access(access, axis.time_rect(cx.rect), &axis, &cx.style.clip, cx);
         }
     }
 
@@ -2933,7 +2951,7 @@ impl Lane<'_> {
         }
         let left = self.lane.left();
         let square = |x: f32, y: f32| Rect::from_min_size(pos2(x.clamp(area.left(), area.right() - side), y), vec2(side, side));
-        let gain = if handles.gain.is_nan() { 0.0 } else { handles.gain.clamp(0.0, 1.0) };
+        let gain = gain_position(handles.gain);
         let fade_in = self.axis.x_of(clip.range.start + handles.fade_in, left);
         let fade_out = self.axis.x_of(clip.range.end() - handles.fade_out, left);
         Some([
@@ -2989,6 +3007,39 @@ impl Lane<'_> {
         };
         let length = wanted.clamp(Tick::ZERO, clip.range.duration.max(Tick::ZERO));
         (ClipHandleEdit::FadeLength { edge, length }, hit.filter(|_| length == wanted))
+    }
+
+    /// The edit that sets `clip`'s `handle` to `value`, the number its node shows: a gain's position, or a fade's length
+    /// in seconds with its far end on a frame. `None` where that changes nothing, and for a gain edited by its travel.
+    fn handle_set(&self, clip: &ClipInfo<'_>, handle: Handle, value: f64) -> Option<EditEvent<ClipHandleEdit>> {
+        let rest = handle.rest(clip.handles?, false);
+        let now = match rest {
+            ClipHandleEdit::Gain(gain) => {
+                let wanted = value.clamp(0.0, 1.0) as f32;
+                if wanted == gain_position(gain) {
+                    return None;
+                }
+                ClipHandleEdit::Gain(wanted)
+            }
+            ClipHandleEdit::FadeLength { edge, length } => {
+                let most = clip.range.duration.max(Tick::ZERO);
+                let wanted = Tick::from_seconds_f64(value).clamp(Tick::ZERO, most);
+                // The length its node shows, which can end off the frame grid.
+                let shown = length.clamp(Tick::ZERO, most);
+                if value == shown.seconds() || wanted == shown {
+                    return None;
+                }
+                let length = match edge {
+                    // No fade and one over the whole clip, whose ends can be off the frame grid.
+                    _ if wanted == Tick::ZERO || wanted == most => wanted,
+                    ClipEdge::In => self.rate_snap(clip.range.start + wanted) - clip.range.start,
+                    ClipEdge::Out => clip.range.end() - self.rate_snap(clip.range.end() - wanted),
+                };
+                ClipHandleEdit::FadeLength { edge, length: length.clamp(Tick::ZERO, most) }
+            }
+            _ => return None,
+        };
+        (now != rest).then(|| EditEvent::set(Mixed::Same(rest), now, Arc::from(clip.name), None))
     }
 
     // A cut name belongs to the clip part. Keep the menu clear even when the ellipsis

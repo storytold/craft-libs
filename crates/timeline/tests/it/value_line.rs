@@ -10,6 +10,8 @@ use craft_timeline::{
     ValueLineInfo,
 };
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::testing::access::Declared;
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Color32, Key, Modifiers, Pos2, Rect, Shape, pos2, vec2};
 
@@ -232,6 +234,50 @@ fn secondary_click(fixture: &mut Fixture, at: Pos2) {
 /// The line's updates since the last clear.
 fn updates(seen: &Seen) -> usize {
     line_events(seen).iter().filter(|(_, event)| matches!(event, EditEvent::Update { .. })).count()
+}
+
+/// Assistive technology sets the level of a flat line and the height of a bend, each as one `Set`. A line at several
+/// levels has no one value to set.
+#[trial]
+fn a_set_value_request_sets_a_flat_lines_level_and_a_bends_height() {
+    let (mut fixture, model, seen) = panel();
+    seen.borrow_mut().twice = true;
+    model.borrow_mut().bends = vec![ValueBend::new(1, seconds(4.0), LEVEL)];
+    fixture.settle();
+    let mut ask = |name: &str, value: f64| {
+        seen.borrow_mut().edits.clear();
+        let target = fixture.by_label(name).expect("the line's part is shown");
+        fixture.access(AccessActionKind::SetValue(value), &target).settle();
+        assert_eq!(line_events(&seen.borrow()).len(), sets(&seen.borrow()).len(), "{name} {value}: a request is one Set");
+        sets(&seen.borrow())
+    };
+    assert!(matches!(ask("Volume", 0.75)[..], [ValueLineEdit::Level { between: None, position: 0.75, .. }]));
+    assert!(ask("Volume", f64::from(LEVEL)).is_empty(), "the level it has is no edit");
+    let raised = ask("Volume bend 2", 0.75);
+    assert!(matches!(raised[..], [ValueLineEdit::Bend { segment: 1, position: 0.75, travel, .. }] if travel < 0.0), "{raised:?}");
+
+    model.borrow_mut().keys[0].position = 0.25;
+    model.borrow_mut().bends[0].position = 1.1;
+    model.borrow_mut().redraw();
+    fixture.settle();
+    let bend = fixture.by_label("Volume bend 2").expect("the bend is shown");
+    let shown = fixture.tree().numeric_of(bend.node).and_then(|number| number.value).expect("the bend has a position");
+    seen.borrow_mut().edits.clear();
+    fixture.access(AccessActionKind::SetValue(shown), &bend).settle();
+    assert!(line_events(&seen.borrow()).is_empty());
+
+    let line = fixture.by_label("Volume").expect("the line is shown");
+    assert!(!fixture.tree().declares_key(line.node, Declared::SetValue), "a line at two levels offers no value to set");
+}
+
+#[trial]
+fn a_set_value_request_during_a_level_drag_is_dropped() {
+    let (mut fixture, _, seen) = panel();
+    let line = fixture.by_label("Volume").expect("the line is shown");
+    let from = Place::of(&fixture).at(4.0);
+    fixture.drag_hold_at(from, vec2(12.0, -2.0));
+    fixture.access(AccessActionKind::SetValue(1.0), &line).settle();
+    assert!(sets(&seen.borrow()).is_empty(), "{:?}", line_events(&seen.borrow()));
 }
 
 /// Regression: a held level or key drag reported an update in every frame it rested, so a host that redraws on each

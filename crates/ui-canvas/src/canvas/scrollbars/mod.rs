@@ -770,6 +770,9 @@ impl Component for CanvasScrollbars<'_> {
         let rtl = cx.flow.is_rtl();
         let min_thumb = cx.style.look.min_thumb;
         for (key, axis, bar) in bars.each() {
+            if let Some(range) = cx.take_scroll_value(key, &bar.span).filter(|_| held.is_none()) {
+                cx.set(self.moved(&view, axis, &range));
+            }
             for (part, rect, after) in bar.arrows(key, axis) {
                 if arrow_pressed(cx, part, rect) {
                     let scale = if axis == Axis::X { aspect(&view) } else { 1.0 };
@@ -904,7 +907,7 @@ impl Component for CanvasScrollbars<'_> {
             let position = (bar.span.visible.start - bar.span.content.start).clamp(0.0, room);
             let node = access.node(key, Role::SCROLL_BAR);
             node.name = Name::Text(name.as_str().to_owned());
-            node.numeric = Some(Numeric::new(position, 0.0..=room));
+            node.numeric = Some(Numeric::new(position, 0.0..=room).settable(!cx.resolved.read_only));
             for (part, _, after) in bar.arrows(key, axis) {
                 let name = match (axis, after) {
                     (Axis::X, false) => &words.scroll_left,
