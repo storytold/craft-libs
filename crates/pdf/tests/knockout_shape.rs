@@ -47,7 +47,7 @@ fn jpx(components: u8) -> Vec<u8> {
 /// A 20 × 20 pt page that runs `page` and then draws `/G`, a transparency group with the attributes
 /// `group` and the content `content`. Both have:
 ///
-/// - the states `/Half` (`ca 0.5`), `/Shape` (alpha is shape), `/Masked` (a soft mask of a half), and
+/// - the states `/Half` (`ca 0.5`), `/Clear` (`ca 0`), `/Shape` (alpha is shape), `/Masked` (a soft mask of a half), and
 ///   `/Difference` and `/Normal` for these blend modes;
 /// - the groups `/Edge` (blue over [`EDGE`]), `/Faded` (blue at half opacity over the page), `/Inner`
 ///   (a knockout group: green, then blue over [`EDGE`]), and `/Cmyk` and `/CmykEdge` (isolated, in
@@ -58,13 +58,16 @@ fn jpx(components: u8) -> Vec<u8> {
 ///   `/Blue`;
 /// - the Type 3 font `/Glyphs`: `a` draws `/Soft`, `b` `/SoftFine` and `c` `/Opaque`, all over the page.
 ///   `d` draws `/Soft` over [`EDGE`], and `e` and `f` draw `/Soft` and `/Opaque` in the left 8 pt alone;
+/// - the Type 3 font `/Shapes`, whose glyphs take the paint of the text (`d1`): `g` draws `/Stencil` over
+///   the page and `h` in the left 8 pt alone, `i` draws `/Edge`, `j` fills and strokes the page's box, and
+///   `k` draws `/Twice`, a group that fills the page two times, and then fills the left 8 pt;
 /// - the JPEG 2000 images `/JpxKeyed` (its data has no opacity, and its color key leaves out all of it)
 ///   and `/JpxSoft` (gray, with an opacity of a half in its data), both with `/SMaskInData 1`;
 /// - the tiling patterns `/Gaps` (blue in the left 8 pt of its cell alone), `/Cover` (blue all over),
 ///   `/Border` (blue over [`EDGE`]), `/Thin` (blue at half opacity all over) and `/Once` (as `/Thin`,
 ///   with steps so large that the page shows one cell).
 fn file(page: &str, group: &str, content: &str) -> Vec<u8> {
-    let states = "/ExtGState << /Half << /ca 0.5 >> /Shape << /AIS true >> /Masked << /SMask << /S /Luminosity /G 6 0 R >> >> \
+    let states = "/ExtGState << /Half << /ca 0.5 >> /Clear << /ca 0 >> /Shape << /AIS true >> /Masked << /SMask << /S /Luminosity /G 6 0 R >> >> \
                   /Difference << /BM /Difference >> /Normal << /BM /Normal >> >>";
     let function = "/FunctionType 2 /Domain [0 1] /C0 [0 0 1] /C1 [0 0 1] /N 1";
     let blue = format!("/ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 20 0] /Extend [true true] /Function << {function} >>");
@@ -72,8 +75,11 @@ fn file(page: &str, group: &str, content: &str) -> Vec<u8> {
         "/Resources << {states} /Pattern << /Blue << /PatternType 2 /Shading << {blue} >> >> /Gaps 16 0 R /Cover 17 0 R \
          /Border 18 0 R /Thin 19 0 R /Once 20 0 R >> /XObject << /G 5 0 R /Edge 7 0 R /Faded 8 0 R /Inner 9 0 R /Cmyk 10 0 R \
          /Keyed 11 0 R /Soft 12 0 R /Stencil 14 0 R /CmykEdge 15 0 R /JpxKeyed 21 0 R /JpxSoft 22 0 R \
-         /SoftFine 30 0 R /Opaque 32 0 R >> /Font << /Glyphs 23 0 R >> >>"
+         /SoftFine 30 0 R /Opaque 32 0 R /Twice 40 0 R >> /Font << /Glyphs 23 0 R /Shapes 34 0 R >> >>"
     );
+    let shapes = "/Type /Font /Subtype /Type3 /FontBBox [0 0 20 20] /FontMatrix [1 0 0 1 0 0] /FirstChar 103 /LastChar 107 \
+                  /Widths [20 20 20 20 20] /Encoding << /Differences [103 /g /h /i /j /k] >> \
+                  /CharProcs << /g 35 0 R /h 36 0 R /i 37 0 R /j 38 0 R /k 39 0 R >>";
     let glyphs = "/Type /Font /Subtype /Type3 /FontBBox [0 0 20 20] /FontMatrix [1 0 0 1 0 0] /FirstChar 97 /LastChar 102 \
                   /Widths [20 20 20 20 20 20] /Encoding << /Differences [97 /a /b /c /d /e /f] >> \
                   /CharProcs << /a 24 0 R /b 25 0 R /c 26 0 R /d 27 0 R /e 28 0 R /f 29 0 R >>";
@@ -121,6 +127,13 @@ fn file(page: &str, group: &str, content: &str) -> Vec<u8> {
         .stream(&format!("{image} /Width 2 /Height 2 /ColorSpace /DeviceGray"), [128; 4])
         .stream(&format!("{image} /Width 1 /Height 1 /ColorSpace /DeviceRGB /SMask 33 0 R"), [0, 0, 255])
         .stream(&format!("{image} /Width 1 /Height 1 /ColorSpace /DeviceGray"), [255])
+        .obj(format!("<< {shapes} {resources} >>"))
+        .stream("", "20 0 0 0 20 20 d1 20 0 0 20 0 0 cm /Stencil Do")
+        .stream("", "20 0 0 0 20 20 d1 8 0 0 20 0 0 cm /Stencil Do")
+        .stream("", "20 0 0 0 20 20 d1 /Edge Do")
+        .stream("", "20 0 0 0 20 20 d1 0 0 20 20 re B")
+        .stream("", "20 0 0 0 20 20 d1 /Twice Do 0 0 8 20 re f")
+        .stream(&form(""), format!("{FULL} {FULL}"))
         .build()
 }
 
@@ -178,6 +191,70 @@ fn an_image_in_a_glyph_has_the_shape_it_has_outside() {
         cases.push((format!("{red} {element}"), [127, 127, 255]));
     }
     check("", &[ISOLATED, NON_ISOLATED], &cases);
+}
+
+/// Text in the font `/Shapes` that shows `glyph`.
+fn shape(glyph: &str) -> String {
+    format!("BT /Shapes 1 Tf ({glyph}) Tj ET")
+}
+
+/// A stencil in an uncolored glyph has the opacity and the soft mask of the text. Both are opacity or
+/// shape as for a stencil outside a glyph, which each case is compared with.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_stencil_in_a_glyph_has_the_shape_it_has_outside() {
+    const BLUE: [u8; 3] = [0, 0, 255];
+    let red = format!("1 0 0 rg {FULL}");
+    let mut cases = vec![];
+    for paint in ["0 0 1 rg", "/Pattern cs /Blue scn", "/Pattern cs /Cover scn"] {
+        // The colors where the alpha is opacity, and where it is shape.
+        for (states, opacity, shaped) in [
+            ("", BLUE, BLUE),
+            ("/Half gs", [127, 127, 255], [127, 0, 128]),
+            ("/Masked gs", [127, 127, 255], [127, 0, 128]),
+            ("/Half gs /Masked gs", [191, 191, 255], [191, 0, 64]),
+            ("/Clear gs", WHITE, RED),
+        ] {
+            for element in [shape("g"), shape("k"), image("Stencil")] {
+                cases.push((format!("{red} {paint} {states} {element}"), opacity));
+                cases.push((format!("{red} {paint} {states} /Shape gs {element}"), shaped));
+            }
+            // It covers nothing here.
+            cases.push((format!("{red} {paint} {states} {}", shape("h")), RED));
+        }
+    }
+    check("", &[ISOLATED, NON_ISOLATED], &cases);
+    // The element blends with the initial backdrop of the group, which is the white page or nothing.
+    for (group, blended) in [(ISOLATED, BLUE), (NON_ISOLATED, [255, 255, 0])] {
+        let cases = [shape("g"), image("Stencil")].map(|element| (format!("{red} 0 0 1 rg /Difference gs {element}"), blended));
+        check(&format!("1 g {FULL}"), &[group], &cases);
+    }
+}
+
+/// The soft mask of the text applies to all that an uncolored glyph draws, also outside a knockout group.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn an_uncolored_glyph_is_drawn_through_the_soft_mask() {
+    let mut wrong = vec![];
+    for (glyph, state, expected) in [
+        ("g", "", [127, 0, 128]),
+        // The group in the glyph covers half of the pixel.
+        ("i", "", [191, 0, 64]),
+        ("j", "", [127, 0, 128]),
+        ("j", "/Shape gs", [127, 0, 128]),
+        // Once for the whole group, as the opacity.
+        ("k", "", [127, 0, 128]),
+        ("k", "/Half gs", [191, 0, 64]),
+        // Blue and white differ by yellow, which the mask puts over the white page.
+        ("g", "1 g 0 0 20 20 re f 0 0 1 rg /Difference gs", [255, 255, 127]),
+    ] {
+        let page = format!("1 0 0 rg {FULL} 0 0 1 rg 0 0 1 RG {state} /Masked gs {}", shape(glyph));
+        let got = pixel(&page, ISOLATED, "");
+        if got.iter().zip(&expected).any(|(a, b)| a.abs_diff(*b) > 2) {
+            wrong.push(format!("{glyph} {state}: {got:?}, expected {expected:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
