@@ -873,8 +873,11 @@ impl Keymap {
     fn normalize(&self, bindings: impl IntoIterator<Item = Binding>, home: &Scope) -> Vec<Bound> {
         let mut out: Vec<Bound> = Vec::new();
         for b in bindings {
+            if out.len() >= MAX_BINDINGS {
+                break;
+            }
             let bound = (b.trigger, b.scope_or(home).clone());
-            if out.len() < MAX_BINDINGS && !out.contains(&bound) {
+            if !out.contains(&bound) {
                 out.push(bound);
             }
         }

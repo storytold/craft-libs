@@ -292,8 +292,8 @@ fn presentation(options: &Options) -> Vec<Presentation> {
         .collect()
 }
 
-/// The built lines, rebuilt only when the view, the language, the keymap's commands, overrides or holds, the options the
-/// lines read, or the answers of the app's rules change.
+/// The built lines, rebuilt only when the view, the language, the keymap's [`KeymapBasis`], overrides or holds, the
+/// options the lines read, or the answers of the app's rules change.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct RowCache {
     key: Option<Key>,

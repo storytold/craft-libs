@@ -226,6 +226,13 @@ fn reserving_other_chords_restores_the_defaults_the_earlier_ones_dropped() {
     assert_eq!((km.bindings(&cmd("app.quit")), km.bindings(&cmd("file.save"))), (vec![b("Cmd+Q")], vec![]));
     assert_eq!(press(&km, "Cmd+Q", &Active::NONE), run("app.quit"));
     assert!(build().with_reserved(vec![chord("Cmd+S")]).has_basis(&km.basis()));
+
+    // A user's shortcut on a chord that becomes reserved rests while it is: its text stays.
+    let mut km = build();
+    km.set_bindings(&cmd("file.save"), vec![b("Cmd+K")], Policy::Refuse).expect("a free chord");
+    let km = km.with_reserved(vec![chord("Cmd+K")]);
+    assert_eq!(km.bindings(&cmd("file.save")), [b("Cmd+S")], "the default stands in");
+    assert_eq!(km.with_reserved(vec![]).bindings(&cmd("file.save")), [b("Cmd+K")]);
 }
 
 /// The shown chords are worked out when the bindings change, not per call, and follow every change: a key freed by one
