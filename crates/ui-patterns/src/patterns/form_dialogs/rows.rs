@@ -16,7 +16,8 @@ use crate::buttons::{Button, IconButton, ToggleButton};
 use crate::choice::{Checkbox, Radio, RadioGroup, Swatch};
 use crate::contract::{
     Bind, BodyCx, CanvasGesture, CaptionColumn, Entry, FieldLayout, Gap, LabelKind, LabelScheme, LeastWidth, NoValue, Outcome, Pad, Props as _,
-    Remember as _, Sampler as _, Scroll, Show as _, ShowContainer as _, SideLabel, Sizing, TooltipSpec, Validity, WrapWidth, clicked,
+    Remember as _, Sampler as _, Scroll, Show as _, ShowContainer as _, SideLabel, Sizing, TooltipSpec, UncaptionedRows, Validity, WrapWidth,
+    clicked,
 };
 use crate::dialog::DrawnColors;
 use crate::display::{Divider, Shade, Text};
@@ -26,7 +27,7 @@ use crate::layout_components::{Row, Stack};
 
 use crate::pickers::{Select, UnitSelect};
 
-use crate::runtime::env::{Env, Label, LengthUnits, Message, UnitKind, Units, with_env};
+use crate::runtime::env::{Env, Label, LengthUnits, Message, UnitKind, Units, with_env, with_values};
 
 use crate::sections::{HeaderStrength, Section};
 use crate::style::{SurfaceKind, TypeRole};
@@ -556,6 +557,9 @@ struct Pass<'p> {
     heading: Option<String>,
     /// The rows share a line with the rows beside them ([`Param::beside_previous`]): each is compact, as a pair's.
     beside_run: bool,
+    /// The row being shown stands after another one on its line, or on a line that starts in the control column: with no
+    /// caption it starts right there and skips no caption column.
+    follows: bool,
     /// Some row has an access key ([`Param::access_key`]): the pass notes where each row stands and which holds focus.
     access_keys: bool,
     /// How many rows the pass has shown.
@@ -597,6 +601,8 @@ struct Line<'r> {
     /// The row stands right after its option in a row of radio options: its control alone, which its own name
     /// labels, with no caption.
     bare: bool,
+    /// The row stands after another one on its line (`Pass::follows`): without a caption it skips no caption column.
+    follows: bool,
     /// The host refuses the row's value (`ParamRows::field_refusals`), for this reason.
     refused: Option<Label>,
     /// The row's label names its field without a caption, with the fields as they are ([`Param::hide_caption`]).
@@ -636,7 +642,7 @@ impl Line<'_> {
         let resettable = options.resettable();
         if self.caption_hidden && !heading && !resettable {
             field = field.side(SideLabel::new().kind(LabelKind::Hidden));
-            if own_caption {
+            if own_caption || self.follows {
                 field = field.layout(FieldLayout::Above);
             }
         } else if resettable || options.caption_icon.is_some() || self.param.access().is_some() {
@@ -778,6 +784,7 @@ impl<'p> Pass<'p> {
             shaded: false,
             heading: None,
             beside_run: false,
+            follows: false,
             access_keys: false,
             shown_rows: 0,
             focused_row: None,
@@ -867,39 +874,30 @@ impl<'p> Pass<'p> {
             }
             rest = after;
         }
-        self.sides(ui, &sections, |(head, _, _)| head.option().beside(), |pass, ui, (head, body, repeat)| pass.section(ui, head, body, repeat));
+        self.sides(
+            ui,
+            &sections,
+            |(head, _, _)| head.option().beside(),
+            |_| None,
+            |pass, ui, (head, body, repeat)| pass.section(ui, head, body, repeat),
+        );
     }
 
-    /// The visible units of `rows` in order: a row marked [`Param::beside_next`] pairs with the row after it,
-    /// marked nested rows stay with their radio or Bool head, and footer rows are skipped. Each unit says whether it
-    /// stands beside the one before it: a row placed beside the previous one ([`Param::beside_previous`]) joins it only
-    /// when an earlier row of its line shows, so a row whose line-mates are hidden leads its own line instead of
-    /// joining whatever row shows above.
-    fn shown<'r>(&self, rows: &'r [Param]) -> Vec<(Unit<'r>, bool)> {
+    /// The visible units of `rows` in order, with pairs and nested rows kept together and footer rows skipped.
+    fn shown<'r>(&self, rows: &'r [Param], form: bool) -> Vec<(Unit<'r>, bool, Option<CheckLine>)> {
         let mut units = Vec::new();
         let mut rest = rows;
-        // Whether a row of the current line has shown yet.
-        let mut line_shown = false;
-        let push = |units: &mut Vec<(Unit<'r>, bool)>, unit: Unit<'r>, line_shown: &mut bool| {
-            units.push((unit, *line_shown));
-            *line_shown = true;
-        };
         while let Some((head, tail)) = rest.split_first() {
             if head.footer_on().is_some() {
                 rest = tail;
                 continue;
             }
-            if !head.option().beside() {
-                line_shown = false;
-            }
+            let beside = head.option().beside();
             if head.pairs_with_next()
                 && let Some((next, after)) = tail.split_first()
             {
                 rest = after;
-                // A row with no visible fields must not add a gap to the form.
-                if head.visible(&self.work) || next.visible(&self.work) {
-                    push(&mut units, Unit::Pair(head, next), &mut line_shown);
-                }
+                units.push((Unit::Pair(head, next), beside));
                 continue;
             }
             // A hidden head leaves no orphaned nested rows.
@@ -910,57 +908,101 @@ impl<'p> Pass<'p> {
             };
             if nested > 0 {
                 let (under, after) = tail.split_at(nested);
-                if head.visible(&self.work) {
-                    push(&mut units, Unit::WithNested(head, under), &mut line_shown);
-                }
+                units.push((Unit::WithNested(head, under), beside));
                 rest = after;
                 continue;
             }
-            if head.visible(&self.work) {
-                push(&mut units, Unit::One(head), &mut line_shown);
-            }
+            units.push((Unit::One(head), beside));
             rest = tail;
         }
-        units
+        let mut shown = Vec::new();
+        for (line, run) in units.chunk_by(|_, (_, beside)| *beside).enumerate() {
+            let grouped = form && run.len() > 1 && run.iter().any(|(unit, _)| unit.has_check());
+            let first = shown.len();
+            for (place, (unit, _)) in run.iter().enumerate() {
+                if let Some(checks) = unit.visible_checks(&self.work) {
+                    shown.push((*unit, shown.len() > first, grouped.then_some(CheckLine { line, place, checks })));
+                }
+            }
+        }
+        shown
     }
 
     /// The rows of one section.
     fn body(&mut self, ui: &mut Ui, rows: &[Param]) {
-        let shown = self.shown(rows);
+        let shown = self.shown(rows, Env::of(ui).get::<LabelScheme>() == LabelScheme::Form);
         self.sides(
             ui,
             &shown,
-            |(_, beside)| *beside,
-            |pass, ui, (unit, _)| match unit {
+            |(_, beside, _)| *beside,
+            |(_, _, line)| *line,
+            |pass, ui, (unit, _, _)| match unit {
                 Unit::One(param) => pass.row(ui, param, false),
                 Unit::WithNested(param, under) => pass.row_with(ui, param, false, under),
-                Unit::Pair(param, next) => {
-                    // As the lines of `sides`, the pair holds together up to the room the form has.
-                    Row::new().id_salt(param.key.as_str()).wrap(true).wrap_width(WrapWidth::Room).fill_width().show(ui, |ui, _| {
-                        pass.row(ui, param, true);
-                        pass.row(ui, next, true);
-                    });
-                }
+                Unit::Pair(param, next) => pass.pair(ui, param, next),
             },
         );
     }
 
+    /// The rows `param` and `next` on one line ([`Param::beside_next`]).
+    fn pair(&mut self, ui: &mut Ui, param: &Param, next: &Param) {
+        let pair = Unit::Pair(param, next);
+        let checks = !self.follows && pair.visible_checks(&self.work) == Some(true);
+        let layout = (pair.has_check() && Env::of(ui).get::<LabelScheme>() == LabelScheme::Form).then_some(checks);
+        in_control_column(ui, layout, param.key.as_str(), |ui| {
+            // As the lines of `sides`, the pair holds together up to the room the form has.
+            Row::new().id_salt(param.key.as_str()).wrap(true).wrap_width(WrapWidth::Room).fill_width().show(ui, |ui, _| {
+                let mut follows = self.follows || checks;
+                for row in [param, next] {
+                    if !row.visible(&self.work) {
+                        continue;
+                    }
+                    let outer = std::mem::replace(&mut self.follows, follows);
+                    if is_check(row) {
+                        // In a stack the first check box is a row of the form, which starts in the control column.
+                        Stack::new().id_salt(("check", row.key.as_str())).show(ui, |ui, _| self.row(ui, row, true));
+                    } else {
+                        self.row(ui, row, true);
+                    }
+                    self.follows = outer;
+                    follows = true;
+                }
+            });
+        });
+    }
+
     /// Draws `items` in order with `draw`; an item that stands `beside` the one before it shares a wrapping row with
     /// it, so the pair falls under when the room is short. Values and answers keep the order of `items`.
-    fn sides<T: Copy>(&mut self, ui: &mut Ui, items: &[T], beside: impl Fn(&T) -> bool, mut draw: impl FnMut(&mut Self, &mut Ui, T)) {
+    fn sides<T: Copy>(
+        &mut self,
+        ui: &mut Ui,
+        items: &[T],
+        beside: impl Fn(&T) -> bool,
+        check_line: impl Fn(&T) -> Option<CheckLine>,
+        mut draw: impl FnMut(&mut Self, &mut Ui, T),
+    ) {
         let mut at = 0;
         while at < items.len() {
             let end = at + 1 + items[at + 1..].iter().take_while(|item| beside(item)).count();
+            let group = check_line(&items[at]);
             match &items[at..end] {
-                [one] => draw(self, ui, *one),
+                [one] if group.is_none() => draw(self, ui, *one),
                 run => {
-                    let outer = std::mem::replace(&mut self.beside_run, true);
-                    // The line holds together up to the room the form has, widening a dialog past its paragraph length
-                    // (a search's criterion: two selects and a field), and breaks only where that room is short.
-                    Row::new().wrap(true).wrap_width(WrapWidth::Room).id_salt(at).show(ui, |ui, _| {
-                        for (place, item) in run.iter().enumerate() {
-                            Stack::new().id_salt(place).show(ui, |ui, _| draw(self, ui, *item));
-                        }
+                    let outer = std::mem::replace(&mut self.beside_run, run.len() > 1);
+                    let checks = run.len() > 1 && run.iter().all(|item| check_line(item).is_some_and(|group| group.checks));
+                    let id = group.map_or(at, |group| group.line);
+                    in_control_column(ui, group.map(|_| checks), id, |ui| {
+                        // The line holds together up to the room the form has, widening a dialog past its paragraph
+                        // length (a search's criterion: two selects and a field), and breaks only where that room is
+                        // short.
+                        Row::new().wrap(true).wrap_width(WrapWidth::Room).id_salt(id).show(ui, |ui, _| {
+                            for (place, item) in run.iter().enumerate() {
+                                let first = std::mem::replace(&mut self.follows, checks || place > 0);
+                                let place = check_line(item).map_or(place, |group| group.place);
+                                Stack::new().id_salt(place).show(ui, |ui, _| draw(self, ui, *item));
+                                self.follows = first;
+                            }
+                        });
                     });
                     self.beside_run = outer;
                 }
@@ -976,6 +1018,7 @@ impl<'p> Pass<'p> {
         let outer = self.heading.replace(title.as_str().to_owned());
         // Sections beside each other keep their own rows' layout.
         let run = std::mem::replace(&mut self.beside_run, false);
+        let follows = std::mem::replace(&mut self.follows, false);
         match head.option().head() {
             // A document dialog's option group: a caption over its rows on a card.
             Head::Fixed if self.shaded => {
@@ -1025,6 +1068,7 @@ impl<'p> Pass<'p> {
         }
         self.heading = outer;
         self.beside_run = run;
+        self.follows = follows;
     }
 
     /// `param` as the pass shows it, `compact` in a pair.
@@ -1041,6 +1085,7 @@ impl<'p> Pass<'p> {
             compact,
             nested,
             bare,
+            follows: self.follows,
             refused: self.refusals.iter().find(|(refused, _)| refused == key).map(|(_, reason)| reason.clone()),
             caption_hidden: param.option().hides_caption(&self.work),
         }
@@ -1360,6 +1405,10 @@ impl<'p> Pass<'p> {
             }
             _ => line.show(ui, show),
         }
+        // A stacked row stands in no field, which would show the reason under its control.
+        if let Some(reason) = line.refused.as_ref().filter(|_| layout == SliderFieldLayout::Stacked && !line.bare) {
+            Text::new(reason.clone()).role(TypeRole::Caption).tone(Tone::Bad).show(ui);
+        }
     }
 
     fn popup_range(&mut self, ui: &mut Ui, line: &Line<'_>, range: RangeInclusive<f64>, value: f64, set_step: Option<f64>) {
@@ -1483,7 +1532,7 @@ impl<'p> Pass<'p> {
                 self.note_emptied(line, shown.emptied);
                 self.unparsed |= shown.edit.unparsed;
                 // A whole shown value keeps the precision the stored unit needs, so the row's decimals do not round it again.
-                let slid = shown.slid;
+                let slid = shown.slid || shown.arrow_dragged;
                 let stored = |v: f64| if slid { line.param.slid_value_at(v, places) } else { line.param.range_value_at(v, places) };
                 self.note(&shown.edit.events, |v| v.map(stored));
                 if let Some(value) = shown.edit.value().copied().flatten() {
@@ -1723,6 +1772,14 @@ impl<'p> Pass<'p> {
                 let Some(shown) = shown else { return };
                 shown
             }
+            // Its line starts before it, so it takes no indent of its own past the captions.
+            _ if line.follows => with_values(
+                ui,
+                |values| {
+                    values.set(UncaptionedRows::Start);
+                },
+                |ui| check().show(ui),
+            ),
             _ => check().show(ui),
         };
         self.note(&shown.events, |v| Some(FieldValue::Bool(v)));
@@ -2047,11 +2104,14 @@ impl<'p> Pass<'p> {
             }
             return;
         }
+        // Each stands on a line of its own.
+        let follows = std::mem::replace(&mut self.follows, false);
         Stack::new().id_salt(("under", id)).indent(1).show(ui, |ui, _| {
             for param in &own {
                 self.line(ui, param, true, &[], false);
             }
         });
+        self.follows = follows;
     }
 
     /// An angle row: the dial and the field over `range` at `decimals` digits. The field clamps a typed angle into
@@ -2519,12 +2579,63 @@ fn beside(ui: &mut Ui, mut body: impl FnMut(&mut Ui)) {
     Row::new().show(ui, |ui, _| body(ui));
 }
 
+/// Whether `param` is a check box row, whose name stands after its box and not in the caption column.
+fn is_check(param: &Param) -> bool {
+    matches!(param.kind, ParamKind::Bool { .. })
+}
+
+fn in_control_column(ui: &mut Ui, checks: Option<bool>, salt: impl std::hash::Hash + std::fmt::Debug, mut line: impl FnMut(&mut Ui)) {
+    let salt = ("check line", salt);
+    match checks {
+        Some(true) => {
+            Field::new(Label::Empty).id_salt(salt).side(SideLabel::new().kind(LabelKind::Hidden)).show(ui, |ui, _| line(ui));
+        }
+        Some(false) => {
+            Stack::new().id_salt(salt).fill_width().show(ui, |ui, _| line(ui));
+        }
+        None => line(ui),
+    }
+}
+
+#[derive(Clone, Copy)]
+struct CheckLine {
+    line: usize,
+    place: usize,
+    checks: bool,
+}
+
 /// A unit of a section's rows: one row, or a field and the one it pairs with ([`Param::beside_next`]).
 #[derive(Clone, Copy)]
 enum Unit<'a> {
     One(&'a Param),
     WithNested(&'a Param, &'a [Param]),
     Pair(&'a Param, &'a Param),
+}
+
+impl Unit<'_> {
+    /// Whether the unit has a check box beside other rows, shown or hidden: the answer stays the same as rows show and
+    /// hide, so the ids of its line do too.
+    fn has_check(self) -> bool {
+        match self {
+            Self::One(row) | Self::WithNested(row, _) => is_check(row),
+            Self::Pair(first, second) => is_check(first) || is_check(second),
+        }
+    }
+
+    /// Whether the unit now shows check boxes alone, or `None` while it shows nothing. A check box with a row nested
+    /// under it counts once that row is hidden.
+    fn visible_checks(self, fields: &DialogFields) -> Option<bool> {
+        match self {
+            Self::One(row) => row.visible(fields).then(|| is_check(row)),
+            Self::WithNested(row, nested) => row.visible(fields).then(|| is_check(row) && !nested.iter().any(|nested| nested.visible(fields))),
+            Self::Pair(first, second) => match (first.visible(fields), second.visible(fields)) {
+                (true, true) => Some(is_check(first) && is_check(second)),
+                (true, false) => Some(is_check(first)),
+                (false, true) => Some(is_check(second)),
+                (false, false) => None,
+            },
+        }
+    }
 }
 
 /// The dialog's latest Undo or Redo, as an edit target for a text-backed row: after one, the row starts a fresh text

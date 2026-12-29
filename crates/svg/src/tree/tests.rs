@@ -138,6 +138,22 @@ fn a_chain_of_uses_is_as_deep_as_what_it_copies() {
 }
 
 #[test]
+fn of_two_references_only_the_plain_one_makes_a_drawing_deep() {
+    // Ten groups around the <use> and ten in what `deep` names: together past the limit, and neither on its own.
+    let limits = Limits { tree_depth: 16, ..shallow() };
+    let defs = format!("<defs><g id='deep'>{}</g><rect id='flat' width='1' height='1'/></defs>", groups(9));
+    let refusal = |links: &str| {
+        let text = svg(&format!("{defs}{}<use {links}/>{}", "<g>".repeat(10), "</g>".repeat(10)));
+        try_parse(&text, &limits).err()
+    };
+    for (plain, linked, expected) in [("flat", "deep", None), ("deep", "flat", Some(Error::TooDeep(16)))] {
+        for links in [format!("href='#{plain}' xlink:href='#{linked}'"), format!("xlink:href='#{linked}' href='#{plain}'")] {
+            assert_eq!(refusal(&links), expected, "{links}");
+        }
+    }
+}
+
+#[test]
 fn chains_of_clips_masks_and_patterns_count_by_attribute_style_and_style_sheet() {
     let by_attribute = |n: usize| -> String {
         (0..n).map(|i| format!("<clipPath id='c{i}' clip-path='url(#c{})'><rect width='1' height='1'/></clipPath>", i + 1)).collect()
@@ -287,6 +303,46 @@ fn many_rules_on_many_elements_are_no_reason_to_refuse_a_drawing() {
     assert_eq!(preflight(&drawing, &Limits::default()).map(|checked| checked.height), Ok(2));
     // As many in the caller's own sheet.
     assert_eq!(check_text(&drawing, &Limits::default(), Some(&css)), Ok(()));
+}
+
+/// The selectors that `work` tries.
+fn tried(work: impl FnOnce()) -> usize {
+    use crate::selector_index::FOUND;
+    FOUND.with(|count| count.set(0));
+    work();
+    FOUND.with(Cell::get)
+}
+
+#[test]
+fn an_element_is_tried_only_with_the_selectors_that_ask_for_what_it_has() {
+    // 2,000 rules that name an element, and 2,000 with a combinator, on 2,000 rectangles with a class each.
+    let rects: String = (0..2000).map(|n| format!("<rect class='c{n}'/>")).collect();
+    let plain: String = (0..2000).map(|n| format!(".c{n}{{fill:url(#p)}}")).collect();
+    let nested: String = (0..2000).map(|n| format!("g > .c{n}{{fill:red}}")).collect();
+    let drawing = svg(&format!("<style>{plain}{nested}</style><pattern id='p'/>{rects}"));
+    // Every rule on every element would be 8,012,000.
+    assert_eq!(tried(|| assert_eq!(preflight(&drawing, &Limits::default()).map(|checked| checked.height), Ok(3))), 4000);
+    // The 2,000 with a combinator again, now of the caller's own sheet.
+    let checked = preflight(&drawing, &Limits::default()).unwrap();
+    let own = || Styles::Alone(checked.styles_left(MAX_STYLES));
+    assert_eq!(tried(|| assert_eq!(check_styles(&checked.xml, Some(&nested), own()), Ok(()))), 2000);
+}
+
+#[test]
+fn rules_that_repeat_a_selector_are_tried_once() {
+    let drawing = svg(&format!("<style>{}</style><g id='p'/>{}", "rect{fill:url(#p)}".repeat(1000), "<rect/>".repeat(1000)));
+    assert_eq!(tried(|| assert_eq!(preflight(&drawing, &Limits::default()).map(|checked| checked.height), Ok(3))), 1000);
+}
+
+#[test]
+fn a_drawing_with_more_rules_than_the_depth_check_reads_still_opens() {
+    // The depth check stops at 10,000 rules, and no rule here names an element. usvg applies them all.
+    let css: String = (0..10_001).map(|n| format!("g .c{n}{{display:none}}")).collect();
+    let rects: String = (9_000..10_002).map(|n| format!("<rect class='c{n}' width='1' height='1'/>")).collect();
+    let tree = try_parse(&svg(&format!("<style>{css}</style><g>{rects}</g>")), &shallow()).unwrap();
+    // The last rectangle is the only one without a rule.
+    let usvg::Node::Group(group) = &tree.root().children()[0] else { panic!("no group") };
+    assert_eq!(group.children().len(), 1);
 }
 
 #[test]
@@ -698,6 +754,18 @@ mod resource_limit_usage {
         ] {
             assert_counts_with(&images, with(limit), expected, &format!("{limit}"));
         }
+        // An allowance of the caller's own takes the limit and the style sheet from the options too: four parts for
+        // each document, and two more for the sheet.
+        let document = svg("<style>a{b:c}a{b:c}</style><rect width='1' height='1'/>");
+        let read = |max_style_parts: usize, own: Option<&str>| {
+            let options = usvg::Options { max_style_parts, style_sheet: own.map(str::to_owned), ..Default::default() };
+            let mut allowance = EmbeddedAllowance::new(shallow());
+            [(); 3].map(|()| allowance.check_text_for(&document, &options).is_ok())
+        };
+        assert_eq!(read(3, None), [false, false, false]);
+        assert_eq!(read(8, None), [true, true, false]);
+        assert_eq!(read(12, None), [true, true, true]);
+        assert_eq!(read(12, Some("a{b:c}")), [true, true, false]);
     }
 
     #[test]
@@ -1020,6 +1088,21 @@ mod invalid_image_accounting {
         let (found, report) = usage(&embed(&svg(bad)), shallow());
         assert_eq!(found, [true]);
         assert_eq!(report.invalid_raster_images, 1);
+    }
+
+    #[test]
+    fn of_two_references_only_the_plain_one_is_counted() {
+        let encoded: String = png().iter().map(|b| format!("%{b:02X}")).collect();
+        let good = format!("data:image/png,{encoded}");
+        let bad = "data:image/png;base64,A";
+        for (plain, linked, drawn, invalid) in [(good.as_str(), bad, 1, 0), (bad, good.as_str(), 0, 1)] {
+            for links in [format!("href='{plain}' xlink:href='{linked}'"), format!("xlink:href='{linked}' href='{plain}'")] {
+                let (found, report) = usage(&format!("<image width='1' height='1' {links}/>"), shallow());
+                assert_eq!((found.len(), report.invalid_raster_images), (drawn, invalid), "{links}");
+            }
+        }
+        let (found, report) = usage(&format!("<image xmlns:f='urn:foreign' width='1' height='1' f:href='{bad}'/>"), shallow());
+        assert_eq!((found.len(), report.invalid_raster_images), (0, 0));
     }
 
     #[test]

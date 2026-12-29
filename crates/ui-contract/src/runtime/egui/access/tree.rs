@@ -149,6 +149,8 @@ struct TreeSnapshot {
     hinted: HashSet<NodeId>,
     /// The clip each node showed under in the pass that made the update, as the platform's bounds are cut to it.
     clips: HashMap<NodeId, egui::Rect>,
+    /// The size of its own set for each item whose holder does not have it.
+    own_sizes: HashMap<NodeId, usize>,
 }
 
 impl TreeSnapshot {
@@ -167,7 +169,22 @@ impl TreeSnapshot {
 impl AccessTree {
     /// The tree with the clips its nodes showed under ([`AccessTree::clipped`]).
     pub(crate) fn new(update: TreeUpdate, hinted: HashSet<NodeId>, clips: HashMap<NodeId, egui::Rect>) -> Self {
-        AccessTree { snapshot: Arc::new(TreeSnapshot { update, rows: OnceLock::new(), below_hidden: OnceLock::new(), hinted, clips }) }
+        let own_sizes = HashMap::new();
+        AccessTree { snapshot: Arc::new(TreeSnapshot { update, rows: OnceLock::new(), below_hidden: OnceLock::new(), hinted, clips, own_sizes }) }
+    }
+
+    /// The tree with the sizes of the items whose holder does not have them (`sets::size_holders`).
+    pub(crate) fn with_own_sizes(mut self, own_sizes: HashMap<NodeId, usize>) -> Self {
+        if let Some(snapshot) = Arc::get_mut(&mut self.snapshot) {
+            snapshot.own_sizes = own_sizes;
+        }
+        self
+    }
+
+    /// The size of its own set for each item whose holder does not have it.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn own_sizes(&self) -> &HashMap<NodeId, usize> {
+        &self.snapshot.own_sizes
     }
 
     /// Whether the clip the node showed under cuts its laid-out bounds: a scrolling body hides part of it. A node
@@ -281,7 +298,14 @@ impl AccessTree {
     pub fn numeric_of(&self, key: NodeKey) -> Option<Numeric> {
         let node = self.lookup(NodeId(key.0))?;
         let range = node.min_numeric_value()?..=node.max_numeric_value()?;
-        Some(Numeric { value: node.numeric_value(), range, step: node.numeric_value_step(), wraps: false, text: node.value().map(str::to_owned) })
+        Some(Numeric {
+            value: node.numeric_value(),
+            range,
+            step: node.numeric_value_step(),
+            wraps: false,
+            text: node.value().map(str::to_owned),
+            settable: node.supports_action(Action::SetValue),
+        })
     }
 
     /// Whether the node of `id` is reported as disabled.
@@ -311,14 +335,24 @@ impl AccessTree {
 
     /// The place of the node of `id` in its set: its zero-based index and the size of the set.
     pub fn position(&self, id: Id) -> Option<(usize, usize)> {
-        let node = self.node(id)?;
-        Some((node.position_in_set()?, node.size_of_set()?))
+        self.position_of(NodeKey::of(id))
     }
 
     /// [`AccessTree::position`] for a node by key.
     pub fn position_of(&self, key: NodeKey) -> Option<(usize, usize)> {
         let node = self.lookup(NodeId(key.0))?;
-        Some((node.position_in_set()?, node.size_of_set()?))
+        let index = node.position_in_set()?;
+        // The node that holds the set has the size; items it holds that state another one keep theirs.
+        if let Some(size) = self.snapshot.own_sizes.get(&NodeId(key.0)) {
+            return Some((index, *size));
+        }
+        let held = self.parent_of_key(key).and_then(|holder| self.set_size_of(holder));
+        Some((index, held.or_else(|| node.size_of_set())?))
+    }
+
+    /// The size of the set whose items the node of `key` holds.
+    pub fn set_size_of(&self, key: NodeKey) -> Option<usize> {
+        self.lookup(NodeId(key.0))?.size_of_set()
     }
 
     /// The row and column indexes and counts of a node by key.
@@ -473,7 +507,8 @@ impl AccessTree {
         self.lookup(NodeId(key.0)).and_then(Node::aria_current).is_some_and(|current| current != accesskit::AriaCurrent::False)
     }
 
-    /// The level a node by key states: a heading's outline level, a list item's list level, a tree item's depth.
+    /// The level a node by key states, counted from zero as AccessKit does: a heading's outline level, a list item's
+    /// list level, a tree item's depth.
     pub fn level_of(&self, key: NodeKey) -> Option<usize> {
         self.lookup(NodeId(key.0))?.level()
     }

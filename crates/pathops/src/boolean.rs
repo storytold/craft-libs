@@ -6,12 +6,10 @@
 //! results have roughly as few anchors as the inputs.
 
 use std::cell::RefCell;
-use std::cmp::Reverse;
-use std::collections::HashSet;
 
 use craft_geom::{Anchor, FillRule, PathData, SubPath};
 use kurbo::{BezPath, CubicBez, PathSeg, Point, Shape as _};
-use linesweeper::topology::{ContourIdx, Contours, Topology, WindingNumber};
+use linesweeper::topology::{ContourIdx, Contours, HalfOutputSegIdx, Topology, WindingNumber};
 
 use crate::PathOpsError;
 use crate::fit::{end_tangent, fit_single, is_straight, sample, start_tangent};
@@ -21,6 +19,11 @@ use crate::weld::Welds;
 thread_local! {
     /// The contour passes made over an arrangement on this thread, each of which walks all of it.
     pub(crate) static CONTOUR_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many of the next passes of [`Arrangement::contours_by_side`] on this thread give no
+    /// contours, as a pass that fails does.
+    pub(crate) static FAILING_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The times [`Arrangement::covered`] listed the inputs over a face on this thread.
+    pub(crate) static COVERS_LISTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The paths [`normalize_bez`] was given on this thread.
     pub(crate) static NORMALIZE_SWEEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The most segments [`sweep_path`] was given at once on this thread.
@@ -141,6 +144,11 @@ pub(crate) fn fill_bezpath(p: &PathData) -> BezPath {
 
 /// Sweep tolerance for a set of paths (same scaling rule as linesweeper's own `binary_op`).
 pub(crate) fn eps_for<'a>(paths: impl IntoIterator<Item = &'a BezPath>) -> Result<f64, PathOpsError> {
+    eps_within(reach_of(paths)?)
+}
+
+/// The largest coordinate, either side of zero, of the points and handles of `paths`.
+pub(crate) fn reach_of<'a>(paths: impl IntoIterator<Item = &'a BezPath>) -> Result<f64, PathOpsError> {
     let mut m: f64 = 0.0;
     for p in paths {
         for el in p.elements() {
@@ -152,6 +160,11 @@ pub(crate) fn eps_for<'a>(paths: impl IntoIterator<Item = &'a BezPath>) -> Resul
             }
         }
     }
+    Ok(m)
+}
+
+/// [`eps_for`] paths whose coordinates reach `m` ([`reach_of`]).
+pub(crate) fn eps_within(m: f64) -> Result<f64, PathOpsError> {
     let eps = (m * f64::EPSILON * 64.0).max(1e-6);
     // Past this the sweep tolerance is wider than a document unit: features thinner than it collapse and the call
     // would answer `Ok` with part of the art (or all of it) gone. Refuse instead, so callers keep the original.
@@ -461,6 +474,8 @@ impl Arrangement {
 
     /// The inputs that cover a face of winding `w` (`mask(w)`'s true indices), back to front.
     pub(crate) fn covered<'a>(&'a self, w: &'a Multi) -> impl DoubleEndedIterator<Item = usize> + 'a {
+        #[cfg(test)]
+        COVERS_LISTED.with(|n| n.set(n.get() + 1));
         w.iter().filter(|&(i, k)| self.rules.get(i).is_some_and(|&r| inside(r, k))).map(|(i, _)| i)
     }
 
@@ -469,6 +484,20 @@ impl Arrangement {
         #[cfg(test)]
         CONTOUR_PASSES.with(|n| n.set(n.get() + 1));
         self.top.contours(pred)
+    }
+
+    /// The contours of the faces where `pred` holds for the half-edges with the face on their
+    /// clockwise side, for a test whose answers [`Topology::map_sides`] found before.
+    pub(crate) fn contours_by_side(&self, pred: impl Fn(HalfOutputSegIdx) -> bool) -> Contours {
+        #[cfg(test)]
+        {
+            CONTOUR_PASSES.with(|n| n.set(n.get() + 1));
+            if let Some(left) = FAILING_PASSES.with(std::cell::Cell::get).checked_sub(1) {
+                FAILING_PASSES.with(|n| n.set(left));
+                return Contours::default();
+            }
+        }
+        self.top.contours_by_side(pred)
     }
 
     /// The contours of the faces where `pred` holds for the flags of [`Self::mask`]: the form the
@@ -496,30 +525,6 @@ impl Arrangement {
     /// guard report it.
     pub(crate) fn try_contours(&self, pred: impl Fn(&[usize]) -> bool) -> Result<Contours, PathOpsError> {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.contours_covering(pred))).map_err(|_| PathOpsError::Degenerate)
-    }
-
-    /// All distinct non-empty coverages that occur next to some edge, each as the inputs it covers
-    /// (ascending, as [`Self::covered`] gives them), in the order of their masks ([`Self::mask`])
-    /// sorted.
-    pub(crate) fn distinct_masks(&self) -> Vec<Vec<usize>> {
-        let mut set: HashSet<Vec<usize>> = HashSet::new();
-        let mut cover = Vec::new();
-        for s in self.top.segment_indices() {
-            let h = s.first_half();
-            for w in [self.top.winding_clockwise(h), self.top.winding_counter_clockwise(h)] {
-                cover.clear();
-                cover.extend(self.covered(w));
-                if !cover.is_empty() && !set.contains(cover.as_slice()) {
-                    set.insert(cover.clone());
-                }
-            }
-        }
-        let mut masks: Vec<Vec<usize>> = set.into_iter().collect();
-        // Masks sort by the first input only one of them covers: the one without it comes first.
-        // That input is the smaller of the first two entries that differ, or the next entry of the
-        // longer list where the shorter one ends.
-        masks.sort_unstable_by(|a, b| a.iter().map(Reverse).cmp(b.iter().map(Reverse)));
-        masks
     }
 
     /// Vertices where three or more edges meet (true intersections / touch points).
@@ -960,11 +965,36 @@ pub fn try_normalize(path: &PathData, rule: FillRule) -> Result<PathData, PathOp
     Ok(all_contours_to_path(&c, &Tidy::keeping(DEFAULT_PRECISION, [&bp])))
 }
 
+/// [`try_normalize`] that also resolves a non-zero path past its limit on overlapping segments, when
+/// the path can be united a few contours at a time, and those sweeps together stay within the limit,
+/// as do the curves of the result that lie over curves of `path`. Hundreds of copies of one shape can. A path with contours that cancel each other, or that keeps
+/// most of its crossings, is still refused as [`PathOpsError::TooComplex`].
+pub fn try_normalize_in_parts(path: &PathData, rule: FillRule) -> Result<PathData, PathOpsError> {
+    let bp = fill_bezpath(path);
+    let c = normalize_bez_in_parts(&bp, rule, crate::budget::MAX_SEGMENT_PAIRS)?;
+    Ok(all_contours_to_path(&c, &Tidy::keeping(DEFAULT_PRECISION, [&bp])))
+}
+
 pub(crate) fn normalize_bez(bp: &BezPath, rule: FillRule) -> Result<Contours, PathOpsError> {
     normalize_bez_budgeted(bp, rule, crate::budget::MAX_SEGMENT_PAIRS)
 }
 
-fn normalize_bez_budgeted(bp: &BezPath, rule: FillRule, cap: usize) -> Result<Contours, PathOpsError> {
+pub(crate) fn normalize_bez_in_parts(bp: &BezPath, rule: FillRule, cap: usize) -> Result<Contours, PathOpsError> {
+    match normalize_bez_budgeted(bp, rule, cap) {
+        Err(PathOpsError::TooComplex) if rule == FillRule::NonZero => {
+            let eps = eps_for([bp])?;
+            let mut bp = bp.clone();
+            snap_horizontals(&mut [&mut bp], eps);
+            let united = crate::halves::unite_within(&bp, eps, cap).ok_or(PathOpsError::TooComplex)?;
+            // [`Tidy`] measures each curve of the result against the curves of `bp` around it.
+            let measured = crate::budget::curve_pairs_between(united.contours().map(|c| &c.path), &bp);
+            if measured > cap { Err(PathOpsError::TooComplex) } else { Ok(united) }
+        }
+        swept => swept,
+    }
+}
+
+pub(crate) fn normalize_bez_budgeted(bp: &BezPath, rule: FillRule, cap: usize) -> Result<Contours, PathOpsError> {
     #[cfg(test)]
     NORMALIZE_SWEEPS.with(|n| n.set(n.get() + 1));
     let eps = eps_for([bp])?;
