@@ -12,6 +12,7 @@ mod entry;
 mod facts;
 mod global_state;
 pub(crate) use global_state::FS;
+mod json_integers;
 mod keys;
 mod layers;
 mod memory;
@@ -42,7 +43,7 @@ use crate::report::Finding;
 use sites::Site;
 
 /// Every rule id of this module, for the marker and exemption validation in [`crate::RULES`].
-pub(crate) const IDS: [&str; 41] = [
+pub(crate) const IDS: [&str; 42] = [
     egui_import::ID,
     runtime_egui::ID,
     text_edit::ID,
@@ -51,6 +52,7 @@ pub(crate) const IDS: [&str; 41] = [
     access::ID,
     layers::ID,
     memory::ID,
+    json_integers::ID,
     keys::ID,
     pointer::ID,
     motion::ID,
@@ -89,7 +91,7 @@ pub(crate) const IDS: [&str; 41] = [
 type Check = fn(&Cx<'_>, &mut Vec<Finding>);
 
 /// REGISTRY: add a rule by adding its `check` here and its ids to [`IDS`].
-const REGISTRY: [Check; 23] = [
+const REGISTRY: [Check; 24] = [
     egui_import::check,
     runtime_egui::check,
     text_edit::check,
@@ -98,6 +100,7 @@ const REGISTRY: [Check; 23] = [
     access::check,
     layers::check,
     memory::check,
+    json_integers::check,
     keys::check,
     pointer::check,
     motion::check,

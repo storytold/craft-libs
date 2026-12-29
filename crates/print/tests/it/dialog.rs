@@ -217,6 +217,11 @@ fn done_by_automation_and_the_sheet_step() {
     dialog.set_json_field(&ctx, "sheet", serde_json::json!(9)).expect("an index past the end is clamped");
     assert_eq!(dialog.sheet_index(), 2);
     assert!(dialog.set_json_field(&ctx, "sheet", serde_json::json!("two")).is_err());
+    dialog.set_json_field(&ctx, "sheet", serde_json::json!(1.0)).expect("an index written with a zero fraction");
+    assert_eq!(dialog.sheet_index(), 1);
+    dialog.set_json_field(&ctx, "copies", serde_json::json!(3.0)).expect("a count written with a zero fraction");
+    assert_eq!(dialog.json_fields().expect("a listing")["copies"], serde_json::json!(3));
+    assert!(dialog.set_json_field(&ctx, "copies", serde_json::json!(2.5)).is_err(), "a fraction is no count");
 
     assert!(dialog.set_json_field(&ctx, "choice", serde_json::json!("print")).is_err(), "only done is a choice");
     let ready = State::default().ready();
