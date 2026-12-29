@@ -1361,6 +1361,8 @@ fn unusual_rings_round_a_pointer_are_drawn_within_bounds() {
     let mut broken = circle_points(20.0);
     broken[3].x = f32::NAN;
     for points in [vec![Pos2::ZERO, Pos2::new(20.0, 0.0)], broken] {
+        let rings = vec![CursorRing::new(points.clone())];
+        assert_eq!(PaintedCursor::Crosshair.ringed(rings), PaintedCursor::Crosshair, "{points:?}");
         assert!(dashed(points.clone()).image.expect("the crosshair").rgba == alone.rgba, "{points:?}");
     }
 }

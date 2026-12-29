@@ -447,11 +447,13 @@ impl PaintedCursor {
     }
 
     /// This tool pointer with `rings` round it, in the theme's cursor colours ([`toned`](Self::toned) changes them). A
-    /// pointer that has rings gets these in their place and keeps its tone. No rings give the pointer alone. A brush tip, which is a ring already, a
+    /// pointer that has rings gets these in their place and keeps its tone. A ring with fewer than three points or with one
+    /// that is not finite is left out, and no rings give the pointer alone. A brush tip, which is a ring already, a
     /// [`Badged`](PaintedCursor::Badged) cursor, whose arrow the system draws, and [`Hidden`](PaintedCursor::Hidden) stay
     /// unchanged.
     #[must_use]
-    pub fn ringed(self, rings: Vec<CursorRing>) -> Self {
+    pub fn ringed(self, mut rings: Vec<CursorRing>) -> Self {
+        rings.retain(|ring| ring.points.len() > 2 && ring.points.iter().all(|p| p.is_finite()));
         match self {
             PaintedCursor::Circle { .. }
             | PaintedCursor::Outline { .. }
