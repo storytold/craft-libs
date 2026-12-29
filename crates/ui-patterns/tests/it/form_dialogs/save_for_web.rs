@@ -6,7 +6,7 @@ use craft_ui::contract::Bind;
 use craft_ui::dialog::{DialogHost, DialogResult, StackDialog};
 use craft_ui::patterns::form_dialogs::{
     Animation, ColorTableEdit, ColorTableEvent, Dither, HostedSaveForWeb, OptimizeAnswer, PALETTE_COLOR_KEY, SAVE_PATH_KEY, SaveForWebDialog,
-    SaveForWebOptions, TableMarks, WebFormat, WebPane, WebPictures, WebPreset, WebSlice, WebSlices, WebVariant,
+    SaveForWebOptions, TableMarks, WebFormat, WebPane, WebPictures, WebPreset, WebPresetEvent, WebSlice, WebSlices, WebVariant,
 };
 use craft_ui::testing::access::NodeKey;
 use craft_ui::testing::focus::AccessActionKind;
@@ -527,6 +527,8 @@ fn slices_and_palette_edits_follow_the_settings() {
     let after = current(&host);
     assert_eq!(after.colors, 16, "the preset applied");
     assert_eq!(after.slices, WebSlices::Selected(vec![1, 2]), "a preset keeps the slices");
+    let picked = [(ColorTableEdit::Restore, Vec::new()), (ColorTableEdit::Preset("GIF 16".into()), Vec::new())];
+    assert_eq!(table_events(&host), picked, "the pick names its preset after the generated table is restored");
 
     // Save answers the selection in the order it was made.
     let save = fixture.by_label("Save…").expect("the Save button");
@@ -536,6 +538,135 @@ fn slices_and_palette_edits_follow_the_settings() {
     fixture.settle();
     let result = host.borrow_mut().take::<HostedSaveForWeb>().and_then(DialogResult::ok).expect("the path finishes the dialog");
     assert_eq!(result.options.slices, WebSlices::Selected(vec![1, 2]), "Save answers the selected slices");
+}
+
+/// A preset set by automation files its event in the order of the fields, with the same palette settings too, and a refused
+/// batch files none. The events that the host has not taken come with the result.
+#[trial]
+fn a_preset_set_by_automation_is_named_in_the_table_events() {
+    let presets = vec![WebPreset::new("GIF 8", gif(8)), WebPreset::new("GIF 16", gif(16))];
+    let (host, fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)).presets(presets));
+    let set = |fields: &[(&str, serde_json::Value)]| {
+        let fields: Vec<(String, serde_json::Value)> = fields.iter().map(|(field, value)| ((*field).to_owned(), value.clone())).collect();
+        host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_fields(fixture.ctx(), &fields)
+    };
+    let preset = |name: &str| (ColorTableEdit::Preset(name.to_owned()), Vec::new());
+    let restore = || (ColorTableEdit::Restore, Vec::new());
+
+    set(&[("preset", "GIF 8".into())]).expect("the preset is listed");
+    assert_eq!(table_events(&host), [preset("GIF 8")], "the palette settings stay, so nothing is restored first");
+    set(&[("preset", "GIF 16".into()), ("quality", "bad".into())]).expect_err("a bad quality");
+    assert!(table_events(&host).is_empty(), "a refused batch names no preset");
+    set(&[("preset", "GIF 16".into()), ("colors", 4.into())]).expect("both fields are valid");
+    assert_eq!(table_events(&host), [restore(), preset("GIF 16"), restore()], "the later color count restores the table again");
+
+    set(&[("preset", "GIF 16".into()), ("choice", "done".into())]).expect("both fields are valid");
+    let result = host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").confirm(fixture.ctx()).expect("Done answers at once");
+    let left: Vec<_> = result.table_events.into_iter().map(|event| (event.edit, event.colors)).collect();
+    assert_eq!(left, [restore(), preset("GIF 16")], "the result has the events the host did not take");
+    assert!(table_events(&host).is_empty(), "each event is given once");
+}
+
+/// The Preset row names the chosen preset and each pick requests a fresh encode, even with equal settings.
+#[trial]
+fn the_preset_row_names_the_picked_preset_of_two_with_the_same_settings() {
+    let presets = vec![WebPreset::new("Warm", gif(8)), WebPreset::new("Cool", gif(8))];
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)).presets(presets.clone()));
+    let shown = |fixture: &Fixture| ["Warm", "Cool"].map(|name| fixture.texts().iter().any(|run| run.text == name));
+    let wanted = || {
+        let mut wanted = host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").wanted_variants();
+        assert_eq!(wanted.len(), 1, "the dialog requests one encode");
+        let variant = wanted.pop().expect("the optimized pane");
+        assert_eq!(variant.index, 0);
+        variant.request
+    };
+    let initial = wanted();
+    assert_eq!(shown(&fixture), [true, false], "no pick: the first preset with the settings");
+    let select = fixture.by_label("Preset").expect("the Preset list");
+    fixture.click(&select).settle();
+    let entry = fixture.by_label("Cool").expect("the preset entry");
+    fixture.click(&entry).advance(1.0).settle();
+    assert_eq!(shown(&fixture), [false, true], "the picked preset");
+    let manual = wanted();
+    assert_eq!(manual.options, initial.options);
+    assert!(manual.revision > initial.revision, "a manual pick requests a new revision");
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "preset", "Warm".into()).unwrap();
+    fixture.settle();
+    assert_eq!(shown(&fixture), [true, false], "the preset set by automation");
+    let automated = wanted();
+    assert_eq!(automated.options, manual.options);
+    assert!(automated.revision > manual.revision, "an automated pick requests a new revision");
+    for (field, value) in [("preset", serde_json::Value::from("Cool")), ("colors", 9.into()), ("colors", 8.into())] {
+        host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), field, value).unwrap();
+    }
+    fixture.settle();
+    assert_eq!(shown(&fixture), [true, false], "a change of the color count drops the table of the picked preset, and its name");
+
+    let pick_cool = |fixture: &mut Fixture| {
+        host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "preset", "Cool".into()).unwrap();
+        fixture.settle();
+        assert_eq!(shown(fixture), [false, true], "Cool is the picked preset");
+    };
+    pick_cool(&mut fixture);
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_presets(vec![WebPreset::new("Warm", gif(8))]);
+    fixture.settle();
+    assert_eq!(shown(&fixture), [true, false], "the picked preset is absent");
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_presets(presets);
+    fixture.settle();
+    assert_eq!(shown(&fixture), [true, false], "a preset with the same name does not inherit the pick");
+
+    select_optimized_pane(&mut fixture);
+    pick_cool(&mut fixture);
+    let fresh = wanted();
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_variant(WebVariant::failed(0, automated.revision, "Encoding failed"));
+    fixture.settle();
+    assert!(fixture.by_label("Restore Generated Table").is_none(), "the dialog drops an answer for an older revision");
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_variant(WebVariant::failed(0, fresh.revision, "Encoding failed"));
+    fixture.settle();
+    let restore = fixture.by_label("Restore Generated Table").expect("the failure offers recovery");
+    fixture.click(&restore).settle();
+    assert_eq!(shown(&fixture), [true, false], "restoring the generated table clears the pick");
+}
+
+/// The Preset row goes on naming a picked preset that is renamed: by its old name until the host lists the new one.
+#[trial]
+fn a_renamed_preset_stays_the_picked_one_of_two_with_the_same_settings() {
+    let presets = vec![WebPreset::new("Warm", gif(8)), WebPreset::new("Cool", gif(8))];
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)).presets(presets));
+    let shown = |fixture: &Fixture| ["Warm", "Cool", "Cold"].map(|name| fixture.texts().iter().any(|run| run.text == name));
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "preset", "Cool".into()).unwrap();
+    fixture.settle();
+    assert_eq!(shown(&fixture), [false, true, false], "the picked preset");
+
+    let picker = fixture.by_label("Preset").expect("the Preset list");
+    fixture.access(AccessActionKind::Focus, &picker).settle();
+    fixture.key(Key::F2, Modifiers::NONE).settle();
+    fixture.type_text("Cold").settle();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let events = host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").take_preset_events();
+    assert!(matches!(events.as_slice(), [WebPresetEvent::Renamed { from, to, .. }] if from == "Cool" && to == "Cold"), "{events:?}");
+    assert_eq!(shown(&fixture), [false, true, false], "the host has not renamed the preset yet");
+
+    let renamed = vec![WebPreset::new("Warm", gif(8)), WebPreset::new("Cold", gif(8))];
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_presets(renamed);
+    fixture.settle();
+    assert_eq!(shown(&fixture), [false, false, true], "the pick follows the new name");
+}
+
+/// A preset with equal settings clears a pending variant selection that would restore the generated table.
+#[trial]
+fn a_preset_with_the_same_settings_drops_the_pending_variant() {
+    let (host, mut fixture) = ready_four_up(WebFormat::Png24);
+    let options = current(&host);
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_presets(vec![WebPreset::new("Same", options)]);
+    fixture.settle();
+    assert!(table_events(&host).is_empty(), "opening the dialog and switching to 4-Up file no table events");
+    let pane = variant_target(&fixture, "Optimized 3: ");
+    fixture.click(&pane);
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "preset", "Same".into()).unwrap();
+    fixture.advance(1.0).settle();
+    assert_eq!(current(&host).format, WebFormat::Png24, "the variant is not adopted");
+    assert_eq!(table_events(&host), [(ColorTableEdit::Preset("Same".into()), Vec::new())]);
 }
 
 /// GIF and PNG-8 with Transparency show the Transparency Dither list, and its amount only for Diffusion; settings saved
@@ -1006,6 +1137,7 @@ fn automation_waits_through_a_deferred_done_and_sees_acceptance_before_close() {
         fixture.advance(1.0).frame(Vec::new());
         assert_eq!(host.borrow().held_state(id), Some(craft_ui::dialog::HeldOk::Accepted));
         assert!(host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").pick_path().is_none(), "held Done cannot open a Save picker");
+        host.borrow_mut().set_json_field(fixture.ctx(), id, "colors", 4.into()).expect("a color count is valid");
         if confirm_again {
             assert!(host.borrow_mut().confirm_by_id(fixture.ctx(), id), "a second confirmation returns the accepted Done result");
         } else {
@@ -1014,6 +1146,8 @@ fn automation_waits_through_a_deferred_done_and_sees_acceptance_before_close() {
         let result = host.borrow_mut().take::<HostedSaveForWeb>().and_then(DialogResult::ok).expect("Done returns the settings");
         assert_eq!(result.options.format, WebFormat::Gif);
         assert!(result.path.is_none());
+        let edits: Vec<_> = result.table_events.into_iter().map(|event| event.edit).collect();
+        assert_eq!(edits, [ColorTableEdit::Restore], "the result has the event of the adopted variant and not the later one");
     }
 }
 
