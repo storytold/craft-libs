@@ -526,6 +526,13 @@ pub trait Component: Meta + Sized {
         false
     }
 
+    /// Whether a component that takes clicks or the focus breaks its content onto more lines where it does not fit, so it
+    /// shows whole at its least (a link that wraps). In a row too short for its children it narrows before the labels
+    /// beside it are cut, as a component that takes neither does when it is taller at its least.
+    fn wraps_whole(&self) -> bool {
+        false
+    }
+
     /// The root's sense; the shape's default unless a canvas control.
     fn sense(&self) -> Sense {
         if Self::CANVAS_CONTROL { Sense::empty() } else { <Self::Shape as ShowShape>::DEFAULT_SENSE }

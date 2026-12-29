@@ -2,7 +2,7 @@
 
 use super::draw::{Draw, DrawEnv, StrokeWidth};
 use super::record::PaintRecord;
-use super::text::{HAlign, TextLayout, aligned_rows, starts_right};
+use super::text::{HAlign, TextLayout, TextRun, aligned_rows, shown_ends, starts_right, words_of};
 use crate::fonts::{FontRef, SEMIBOLD, stack_facts};
 use crate::runtime::egui::text_layout;
 use crate::runtime::env::Env;
@@ -13,6 +13,7 @@ use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, Context, FontFamily, Painter, Stroke};
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::ops::Range;
 use std::sync::Arc;
 
 /// The weight of a regular run.
@@ -222,6 +223,51 @@ impl<'a> DocText<'a> {
         layout.starts_right = starts_right(self.align, rtl);
         layout
     }
+
+    /// The size of the text at its least: one that wraps is as wide as its widest word, up to `limit`, and as tall as its
+    /// lines are there. One that elides keeps [`TextRun::READABLE_CHARACTERS`] and its ellipsis on its one line.
+    pub(crate) fn least(&self, ctx: &Context, tokens: &UiTokens, direction: Direction, limit: Option<f32>) -> egui::Vec2 {
+        let size = |runs: &[DocRun<'_>], wrap: Option<f32>| DocText { runs, wrap, ..*self }.layout(ctx, tokens, direction).size();
+        if self.elide {
+            let whole = size(self.runs, None);
+            return self.readable_least().map_or(whole, |cut| egui::Vec2::new(size(&cut, None).x.min(whole.x), whole.y));
+        }
+        let word = |parts: Vec<(usize, Range<usize>)>| -> Vec<DocRun<'_>> {
+            let part = |(at, range): (usize, Range<usize>)| {
+                let run = self.runs.get(at)?;
+                // The space before a run stays with its first word.
+                let indent = if range.start == 0 { run.indent } else { 0.0 };
+                Some(run.with_text(run.text.get(range)?).indent(indent))
+            };
+            parts.into_iter().filter_map(part).collect()
+        };
+        let words = words_of(self.runs.iter().map(|run| run.text.as_ref()));
+        let widest = words.into_iter().map(|parts| size(&word(parts), None).x).fold(0.0, f32::max).min(limit.unwrap_or(f32::INFINITY));
+        egui::Vec2::new(widest, size(self.runs, Some(widest)).y)
+    }
+
+    /// The runs cut to the characters a text that elides keeps at its least, with the ellipsis in the style of the last
+    /// one kept. `None` for a text too short to elide.
+    fn readable_least(&self) -> Option<Vec<DocRun<'_>>> {
+        let full = self.full_text();
+        let ends = shown_ends(&full, 0..full.len());
+        if ends.len() - 1 <= TextRun::READABLE_CHARACTERS + 1 {
+            return None;
+        }
+        let kept = full.get(..ends[TextRun::READABLE_CHARACTERS])?.trim_end().len();
+        let mut runs: Vec<DocRun<'_>> = Vec::new();
+        let mut start = 0;
+        for run in self.runs {
+            if start >= kept && !runs.is_empty() {
+                break;
+            }
+            let end = run.text.len().min(kept.saturating_sub(start));
+            runs.push(run.with_text(run.text.get(..end)?));
+            start += run.text.len();
+        }
+        runs.last_mut()?.text.to_mut().push('…');
+        Some(runs)
+    }
 }
 
 /// One run of document text.
@@ -317,6 +363,22 @@ impl<'a> DocRun<'a> {
             indent: 0.0,
             coords: Cow::Borrowed(&[]),
             features: Cow::Borrowed(&[]),
+        }
+    }
+
+    fn with_text<'b>(&'b self, text: &'b str) -> DocRun<'b> {
+        DocRun {
+            text: Cow::Borrowed(text),
+            font: self.font.clone(),
+            size: self.size,
+            weight: self.weight,
+            italic: self.italic,
+            color: self.color,
+            underline: self.underline,
+            strikethrough: self.strikethrough,
+            indent: self.indent,
+            coords: Cow::Borrowed(self.coords.as_ref()),
+            features: Cow::Borrowed(self.features.as_ref()),
         }
     }
 

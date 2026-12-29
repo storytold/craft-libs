@@ -4,6 +4,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-widgets: a text that wraps takes more lines before the button beside it is cut
+
+- In a row too short for its children that does not wrap, a text that wraps narrows to its widest word before a button
+  beside it loses a part of its label. Before, both narrowed by the same share. In a bar nothing changes.
+- A link that wraps, document text (`Text::spans`), `SelectableText` with `multiline` and `DetailText` with `wraps`
+  report their widest word as their least width, and document text that elides its readable least. Before, they
+  reported their whole line, so a short row cut the button beside them.
+- An elided text in a `RowAlign::SpaceBetween` row narrows before a button inside a `Row` or a `Stack` in that row. Before,
+  the button could be cut in a row a few points too narrow.
+- A component that takes clicks and wraps its content tells the row so with `Component::wraps_whole`.
+  `MeasureCx::widest_word`, `least_wrapped` and `least_doc` give the least of a text that wraps.
+
 ### craft-ui-contract: a button keeps its label in a short `SpaceBetween` row
 
 - In a `RowAlign::SpaceBetween` row that does not wrap and is too short for its children, a text that elides or wraps,
