@@ -1262,11 +1262,15 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                         actions.borrow_mut().extend(strip.edit.events.into_iter().map(|event| Action::Edit(Box::new(event))));
                     }
                     // Scroll only the controls so the docked histogram stays in view. The wheel and a trackpad scroll
-                    // them and never move a value, focused or not (photocraft#23834).
+                    // them and never move a value, focused or not (photocraft#23834). The small control size keeps the
+                    // many rows close together (photocraft#8195).
                     let controls = Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
                         with_env(
                             ui,
-                            |set| set.wheel = Some(WheelScope::Scroll),
+                            |set| {
+                                set.wheel = Some(WheelScope::Scroll);
+                                set.size = Some(ControlSize::Sm);
+                            },
                             |ui| {
                                 let mut panel = RawDevelopPanel::new(Bind::given(settings.clone()).reset(original.clone()));
                                 if let Some(demosaic) = demosaic {
