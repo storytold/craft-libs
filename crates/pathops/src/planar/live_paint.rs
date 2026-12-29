@@ -920,6 +920,9 @@ fn segments_touch(a: PathSeg, b: PathSeg, eps: f64, left: &mut usize) -> Result<
             continue;
         }
         let (sa, sb) = (aa.width().max(aa.height()), bb.width().max(bb.height()));
+        if apart_across(a, b, eps) {
+            continue;
+        }
         if sa <= eps && sb <= eps {
             return Ok(true);
         }
@@ -932,6 +935,59 @@ fn segments_touch(a: PathSeg, b: PathSeg, eps: f64, left: &mut usize) -> Result<
         }
     }
     Ok(false)
+}
+
+/// Does a strip along the chord of `a` or of `b` show the two to be more than `distance` apart?
+/// Each curve stays within the reach of its control points across the chord. Upright boxes round
+/// two curves that run side by side at a slant overlap until they are as small as the space
+/// between the curves; the strips are apart as soon as the curves bend less than that.
+fn apart_across(a: PathSeg, b: PathSeg, distance: f64) -> bool {
+    let points = |s: PathSeg| {
+        let c = s.to_cubic();
+        [c.p0, c.p1, c.p2, c.p3]
+    };
+    let (pa, pb) = (points(a), points(b));
+    // Offsets from the start of a chord are rounded in proportion to the largest coordinate.
+    let rounding = 16.0 * f64::EPSILON * pa.iter().chain(&pb).fold(0.0, |most: f64, p| most.max(p.x.abs()).max(p.y.abs()));
+    [(pa, pb), (pb, pa)].into_iter().any(|(s, t)| {
+        let chord = s[3] - s[0];
+        let length = chord.hypot();
+        if length <= 0.0 || !length.is_finite() {
+            return false;
+        }
+        let along = chord / length;
+        let [of_s, of_t] = [s, t].map(|points| points.map(|p| along.cross(p - s[0])));
+        if of_s.iter().chain(&of_t).any(|d| !d.is_finite()) {
+            return false;
+        }
+        let reach = |offsets: [f64; 4]| offsets.into_iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), d| (lo.min(d), hi.max(d)));
+        let (s, t) = (reach(of_s), reach(of_t));
+        (t.0 - s.1).max(s.0 - t.1) > distance + rounding
+    })
+}
+
+/// A diagonal that starts 1e12 pt away ends on a short line. Offsets from its far end round by more
+/// than the contact distance, which rules out no contact.
+#[test]
+fn a_far_away_start_does_not_hide_a_contact_of_curves() {
+    let d = 2.0_f64.powi(-16);
+    let long = kurbo::CubicBez::new((-1e12, -1e12), (-6e11, -6e11), (-3e11, -3e11), (0.0, d));
+    let short = kurbo::Line::new((-5.0 * d, -4.0 * d), (4.0 * d, 5.0 * d));
+    let (long, short) = (PathSeg::Cubic(long), PathSeg::Line(short));
+    assert!(!apart_across(long, short, 1.4e-5));
+    assert!(!apart_across(short, long, 1.4e-5));
+}
+
+/// A curve on a longer line, at coordinates whose products overflow or whose differences do.
+#[test]
+fn coordinates_that_overflow_do_not_part_a_curve_from_the_line_it_lies_on() {
+    for (near, far) in [(1e153, 1e156), (1e307, 1.7e308)] {
+        let on = |v: f64| Point::new(v, v);
+        let curve = PathSeg::Cubic(kurbo::CubicBez::new(on(0.0), on(near * 0.25), on(near * 0.75), on(near)));
+        let line = PathSeg::Line(kurbo::Line::new(on(-far), on(far)));
+        assert!(!apart_across(curve, line, 1.0), "{far}");
+        assert!(!apart_across(line, curve, 1.0), "{far}");
+    }
 }
 
 /// Refine a nearby stationary distance. Alternating projections converge very
@@ -1058,7 +1114,7 @@ fn stay_apart(s: PathSeg, t: PathSeg, max_gap: f64) -> Option<usize> {
         looked += 1;
         let (a, b) = (s.bounding_box(), t.bounding_box());
         let across = kurbo::Vec2::new((a.x0 - b.x1).max(b.x0 - a.x1).max(0.0), (a.y0 - b.y1).max(b.y0 - a.y1).max(0.0));
-        if across.hypot() > max_gap {
+        if across.hypot() > max_gap || apart_across(s, t, max_gap) {
             continue;
         }
         if looked + pending.len() >= 32 {
@@ -1076,7 +1132,8 @@ fn stay_apart(s: PathSeg, t: PathSeg, max_gap: f64) -> Option<usize> {
 /// Can the nearest points of two pieces of the closed contours `a` and `b`, which touch each other,
 /// be a place where [`stays_nearest`] holds? The way across is square to both contours there, so
 /// the pieces run parallel somewhere and lie side by side, or one of them ends in a corner of its
-/// contour within `max_gap` of the other. Halves of a piece that can't hold such a place can't either.
+/// contour within `max_gap` of a corner of the other, or of a place the way across is square to.
+/// Halves of a piece that can't hold such a place can't either.
 fn can_stay_nearest((a, b): (&Track, &Track), &(s, t, sa, sb): &Apart, max_gap: f64) -> bool {
     // As wide as the angles that `ends_in_corner` takes for smooth, on both contours.
     let slack = 4.0 * SMOOTH_ANGLE;
@@ -1085,12 +1142,20 @@ fn can_stay_nearest((a, b): (&Track, &Track), &(s, t, sa, sb): &Apart, max_gap: 
     if can_be_parallel(along_s, along_t, slack) && can_be_parallel(square, along_s, slack) && can_be_parallel(square, along_t, slack) {
         return true;
     }
-    [(a, s, sa, t), (b, t, sb, s)].into_iter().any(|(o, piece, (k, from, to), other)| {
+    let corners = |o: &Track, piece: PathSeg, (k, from, to): Span, other: PathSeg| {
         let near = other.bounding_box().inflate(max_gap, max_gap);
         [(from, piece.start()), (to, piece.end())]
-            .into_iter()
-            .any(|(at, p)| boxes_meet(near, kurbo::Rect::from_points(p, p)) && ends_in_corner(o, k, at))
-    })
+            .map(|(at, p)| Some(p).filter(|&p| boxes_meet(near, kurbo::Rect::from_points(p, p)) && ends_in_corner(o, k, at)))
+    };
+    let (of_s, of_t) = (corners(a, s, sa, t), corners(b, t, sb, s));
+    if of_s.iter().flatten().any(|p| of_t.iter().flatten().any(|q| p.distance(*q) <= max_gap)) {
+        return true;
+    }
+    // The way from a corner to a point that is no corner is square to the piece there.
+    let square_from = |p: Point, along: Option<Turning>, other: PathSeg| {
+        can_be_parallel(Turning::across(kurbo::Rect::from_points(p, p), other.bounding_box()), along, slack)
+    };
+    of_s.into_iter().flatten().any(|p| square_from(p, along_t, t)) || of_t.into_iter().flatten().any(|q| square_from(q, along_s, s))
 }
 
 /// The widest angle, in radians, between two segments that join smoothly.
