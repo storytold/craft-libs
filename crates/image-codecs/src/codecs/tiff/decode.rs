@@ -593,6 +593,12 @@ fn header_patches(
         let e = dir.get(tag).ok_or_else(|| err(format!("missing tag {tag}")))?;
         let len = match e.ty {
             3 if value <= u64::from(u16::MAX) => 2,
+            // A single value stands in the entry itself, which has room for a LONG: its type is
+            // changed too, which comes before the count and the value.
+            3 if e.count == 1 && value <= u64::from(u32::MAX) => {
+                patches.push((e.value_at.saturating_sub(if f.big { 10 } else { 6 }), encode_u(4, 2)));
+                4
+            }
             4 if value <= u64::from(u32::MAX) => 4,
             16 => 8,
             _ => return Err(err(format!("malformed tag {tag}"))),

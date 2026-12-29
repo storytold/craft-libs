@@ -102,6 +102,33 @@ fn old_style_jpeg_reads_as_the_new_style_does() {
     }
 }
 
+/// The byte count of the scan fits a SHORT, and that of the whole stream, with a long comment in
+/// its headers, does not.
+#[test]
+fn old_style_jpeg_with_long_headers_and_a_short_byte_count_reads() {
+    let (w, h) = (32, 32);
+    let picture = jpeg(&card(w, h), w, h);
+    let comment = [&[0xFF, 0xFE, 0xFF, 0xFF][..], &[b' '; 0xFFFD]].concat();
+    let stream = [&picture[..2], &comment, &picture[2..]].concat();
+    let headers = comment.len() + picture.windows(2).position(|m| m == [0xFF, 0xDA]).unwrap();
+    for (little, big) in [(true, false), (false, false), (true, true), (false, true)] {
+        let one_strip = |c: u64| {
+            let mut dir = compressed(strips(w, h, 8, 3, 6, h, &stream), c).tag(SUBSAMPLING, SHORT, &[2, 2]).tag(INTERCHANGE, LONG, &[0]);
+            dir.chunks = vec![stream.clone()];
+            build(little, big, &[dir], &[0])
+        };
+        let want = decode(&one_strip(7).bytes).unwrap();
+        let mut file = one_strip(6);
+        let start = file.chunk_at[0][0];
+        patch_value(&mut file, little, big, 0, INTERCHANGE, 0, start);
+        patch_value(&mut file, little, big, 0, STRIP_OFFSETS, 0, start + headers as u64);
+        let (entry, ..) = find_entry(&file, little, big, 0, STRIP_BYTE_COUNTS).unwrap();
+        file.bytes[entry + 2..entry + 4].copy_from_slice(&if little { SHORT.to_le_bytes() } else { SHORT.to_be_bytes() });
+        patch_value(&mut file, little, big, 0, STRIP_BYTE_COUNTS, 0, (stream.len() - headers) as u64);
+        assert_eq!(rgb(&decode(&file.bytes).unwrap()), rgb(&want), "little endian: {little}, BigTIFF: {big}");
+    }
+}
+
 #[test]
 fn uncompressed_ycbcr_uses_the_default_conversion() {
     // Black, white, mid gray and JFIF's pure red, without subsampling.

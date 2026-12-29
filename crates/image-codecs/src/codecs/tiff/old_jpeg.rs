@@ -28,13 +28,14 @@ pub(super) fn as_new_jpeg(f: &File<'_>, dir: &Ifd, chunks: u64, (offsets_tag, co
     }
     let compression = (ifd::TAG_COMPRESSION, NEW_JPEG);
     let starts_stream = |at: u64| usize::try_from(at).ok().and_then(|at| f.b.get(at..)).is_some_and(|b| b.starts_with(START_OF_IMAGE));
-    let chunk = |tag: u16, i: u64| dir.get(tag).and_then(|e| f.uint(e, i));
-    if (0..chunks).all(|i| chunk(offsets_tag, i).is_some_and(starts_stream)) {
+    // Looked up once: a directory can have as many entries as an image has strips.
+    let (offsets, counts) = (dir.get(offsets_tag), dir.get(counts_tag));
+    let value = |entry: Option<&ifd::Entry>, i: u64| entry.and_then(|e| f.uint(e, i));
+    if (0..chunks).all(|i| value(offsets, i).is_some_and(starts_stream)) {
         return Ok(vec![compression]);
     }
     // One strip that starts at the scan of the stream, past its headers: read from its start.
-    if let (1, Some(stream), Some(scan), Some(scan_len)) =
-        (chunks, f.tag_uint(dir, TAG_JPEG_INTERCHANGE_FORMAT), chunk(offsets_tag, 0), chunk(counts_tag, 0))
+    if let (1, Some(stream), Some(scan), Some(scan_len)) = (chunks, f.tag_uint(dir, TAG_JPEG_INTERCHANGE_FORMAT), value(offsets, 0), value(counts, 0))
     {
         let end = f.tag_uint(dir, TAG_JPEG_INTERCHANGE_FORMAT_LENGTH).and_then(|n| stream.checked_add(n)).unwrap_or(scan);
         if starts_stream(stream) && (stream..=end).contains(&scan) {
