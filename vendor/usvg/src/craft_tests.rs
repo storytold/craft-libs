@@ -293,6 +293,43 @@ fn an_important_value_that_is_inherited_stays() {
     assert_eq!((outer.opacity().get(), inner.opacity().get()), (0.5, 0.5));
 }
 
+/// In box units, an attribute of a primitive's subregion is a part of the object's box, and one that is
+/// missing has the value of the filter region.
+#[test]
+fn a_subregion_in_box_units_takes_what_is_missing_from_the_filter_region() {
+    // The object's box is 20, 40, 40, 20, and the filter region 10, 35, 60, 30.
+    let region = |primitive: &str| {
+        let (tree, ..) = parse(&format!(
+            r#"<filter id="f" primitiveUnits="objectBoundingBox" x="-0.25" y="-0.25" width="1.5" height="1.5">{primitive}</filter>
+            <rect x="20" y="40" width="40" height="20" filter="url(#f)"/>"#
+        ));
+        let rect = tree.filters()[0].primitives()[0].rect();
+        [rect.x(), rect.y(), rect.width(), rect.height()]
+    };
+    let image = r##"feImage href="data:image/svg+xml,&lt;svg xmlns='http://www.w3.org/2000/svg' width='1' height='1'/>""##;
+    for tag in ["feFlood", image, r#"feGaussianBlur stdDeviation="0.01""#] {
+        for (attributes, expected) in [
+            ("", [10.0, 35.0, 60.0, 30.0]),
+            (
+                r#"x="0" y="0" width="1" height="1""#,
+                [20.0, 40.0, 40.0, 20.0],
+            ),
+            (
+                r#"x="25%" y="25%" width="50%" height="50%""#,
+                [30.0, 45.0, 20.0, 10.0],
+            ),
+            (r#"x="0.5""#, [40.0, 35.0, 60.0, 30.0]),
+            (r#"y="0.5" height="0.25""#, [10.0, 50.0, 60.0, 5.0]),
+        ] {
+            assert_eq!(
+                region(&format!("<{tag} {attributes}/>")),
+                expected,
+                "{tag} {attributes}"
+            );
+        }
+    }
+}
+
 /// The options set how many elements a drawing may have, and an SVG image in it gets the same number.
 #[test]
 fn a_drawing_may_have_as_many_elements_as_its_options_say() {
