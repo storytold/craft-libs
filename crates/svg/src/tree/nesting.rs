@@ -105,14 +105,17 @@ pub(super) struct References {
     inherited: [Named; INHERITED.len()],
     /// By `marker`, which stands for the three marker properties.
     markers: Vec<u32>,
+    inherits_markers: bool,
     own: [Named; OWN.len()],
     asks: u8,
 }
 
 impl References {
+    /// Forgets the previous element and keeps the memory allocated for the lists.
     pub(super) fn clear(&mut self) {
         self.links.clear();
         self.markers.clear();
+        self.inherits_markers = false;
         for named in self.inherited.iter_mut().chain(&mut self.own) {
             named.targets.clear();
             named.replaces = false;
@@ -145,11 +148,17 @@ impl References {
             // It counts beside the values it stands for and replaces none: usvg reads it in styles and not as an
             // attribute, and which of it and `marker-start` comes last is not known here.
             self.markers.extend(targets);
+            if value == "inherit" {
+                self.inherits_markers = true;
+                for named in self.inherited.iter_mut().skip(PAINTS) {
+                    named.replaces = false;
+                }
+            }
         } else if let Some(at) = INHERITED.iter().position(|inherited| *inherited == name)
             && let Some(named) = self.inherited.get_mut(at)
         {
             named.targets.extend(targets);
-            named.replaces = !additive && !value.is_empty() && value != "inherit";
+            named.replaces = !additive && !value.is_empty() && value != "inherit" && (at < PAINTS || !self.inherits_markers);
             named.context |= value.contains("context-");
         }
     }

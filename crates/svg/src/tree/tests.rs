@@ -228,6 +228,19 @@ fn a_pattern_loop_counts_a_deep_sibling_once() {
 }
 
 #[test]
+fn a_marker_exit_from_a_pattern_loop_can_use_its_paint() {
+    let drawing = |fill| {
+        svg(&format!(
+            "<defs><pattern id='p' width='1' height='1'><path d='M0 0L1 1' fill='url(#p)' marker-end='url(#m)'/></pattern>
+            <marker id='m' fill='{fill}'>{}</marker></defs>",
+            groups(DEPTH / 2)
+        ))
+    };
+    assert!(deep(&drawing("context-fill")));
+    assert!(!deep(&drawing("red")));
+}
+
+#[test]
 fn a_clip_path_loop_counts_a_deep_sibling_once() {
     let clips = format!(
         "<clipPath id='a' clip-path='url(#b)'>{}</clipPath><clipPath id='b' clip-path='url(#a)'><rect width='1' height='1'/></clipPath>",
@@ -286,18 +299,17 @@ fn a_marker_and_a_copy_take_their_paint_with_them() {
     let half = DEPTH / 2;
     let pattern = |n: usize| format!("<pattern id='p' width='1' height='1'>{}</pattern>", groups(n));
     let marker = |fill: &str| format!("<marker id='m' fill='{fill}'>{}</marker>", groups(half));
-    let copied = |clip: &str| format!("<g id='c' clip-path='{clip}'>{}</g>", groups(half));
+    let copied = format!("<g id='c'>{}</g>", groups(half));
     let deep = |n: usize, held: &str, user: &str| deep(&svg(&format!("<defs>{}{held}</defs>{user}", pattern(n))));
     let path = "<path d='M0 0L1 1' fill='url(#p)' marker-end='url(#m)'/>";
     for (held, user) in [
-        (marker("context-fill"), path),
-        (copied("none"), "<use href='#c' fill='url(#p)'/>"),
-        (copied("none"), "<use href='#c' marker-end='url(#p)'/>"),
-        (copied("none"), "<g stroke='url(#p)'><use href='#c'/></g>"),
-        (copied("inherit"), "<use href='#c' clip-path='url(#p)'/>"),
+        (&marker("context-fill"), path),
+        (&copied, "<use href='#c' fill='url(#p)'/>"),
+        (&copied, "<use href='#c' marker-end='url(#p)'/>"),
+        (&copied, "<g stroke='url(#p)'><use href='#c'/></g>"),
     ] {
-        assert!(!deep(half / 2, &held, user), "{held} {user}");
-        assert!(deep(half, &held, user), "{held} {user}");
+        assert!(!deep(half / 2, held, user), "{held} {user}");
+        assert!(deep(half, held, user), "{held} {user}");
     }
     // A style sheet asks for the paint, and names no element with that property.
     let styled = format!("<style>.k{{fill:context-stroke}}</style><marker id='m' class='k'>{}</marker>", groups(half));
@@ -305,14 +317,23 @@ fn a_marker_and_a_copy_take_their_paint_with_them() {
     // Here the marker and the copy do not use what the path and the `<use>` name.
     let other = format!("{}<marker id='other'><path fill='context-fill'/></marker>", marker("red"));
     let small = "<g id='c'><rect/></g>".to_string();
-    for (held, user) in [
-        (marker("red"), path),
-        (other, path),
-        (small, "<use href='#c' marker-end='url(#p)'/>"),
-        (copied("none"), "<use href='#c' clip-path='url(#p)'/>"),
-        (copied("inherit"), "<use href='#c' mask='url(#p)'/>"),
-    ] {
+    for (held, user) in [(marker("red"), path), (other, path), (small, "<use href='#c' marker-end='url(#p)'/>")] {
         assert!(!deep(half, &held, user), "{held} {user}");
+    }
+}
+
+#[test]
+fn a_copy_can_inherit_a_clip_path_mask_or_filter() {
+    let nested = groups(DEPTH / 2);
+    for (property, resource) in [("clip-path", "clipPath"), ("mask", "mask"), ("filter", "filter")] {
+        let drawing = |value| {
+            svg(&format!(
+                "<defs><{resource} id='r'>{nested}</{resource}><g id='c' {property}='{value}'>{nested}</g></defs>
+                <use href='#c' {property}='url(#r)'/>",
+            ))
+        };
+        assert!(deep(&drawing("inherit")), "{property}");
+        assert!(!deep(&drawing("none")), "{property}");
     }
 }
 
@@ -362,6 +383,28 @@ fn a_value_of_its_own_takes_the_place_of_an_inherited_one() {
     for own in ["", "stroke='red'", "fill='inherit'", "style='fill:inherit !important'"] {
         assert!(deep(&chain(own)), "{own}");
     }
+}
+
+#[test]
+fn a_presentation_attribute_can_inherit_an_important_paint() {
+    let link = |i: usize| {
+        format!(
+            "<g style='fill:url(#p{}) !important'><pattern id='p{i}' width='1' height='1'>
+            <rect width='1' height='1' fill='inherit' style='fill:red'/></pattern></g>",
+            i + 1
+        )
+    };
+    assert!(deep(&svg(&(0..DEPTH).map(link).collect::<String>())));
+}
+
+#[test]
+fn marker_inherit_can_restore_an_inherited_marker_start() {
+    let chain = |style| {
+        let link = |i: usize| format!("<g marker-start='url(#m{})'><marker id='m{i}'><path d='M0 0L1 1' style='{style}'/></marker></g>", i + 1);
+        svg(&(0..DEPTH).map(link).collect::<String>())
+    };
+    assert!(deep(&chain("marker-start:none;marker:inherit")));
+    assert!(!deep(&chain("marker-start:none")));
 }
 
 #[test]

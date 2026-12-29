@@ -909,8 +909,10 @@ type XNode<'a, 'i> = roxmltree::Node<'a, 'i>;
 /// (`clip-path: url(#a)` on an element of a clip path makes a chain as deep as there are clip
 /// paths). So each element's depth is the deepest of what it holds and what it refers to, by
 /// attribute, `style` and style sheet. The paint and the markers that a shape, a text or a `<use>`
-/// inherits count at that element, also when the element that names them is outside the clip path,
-/// mask, pattern or marker that is converted. Context paint counts through all references below
+/// inherits count at that element, even when the element that names them is outside the pattern,
+/// marker or mask being converted. Inherited paint and markers also count inside a clip path.
+/// This can make the measured depth larger than what usvg converts, since it paints clip path
+/// shapes black and leaves out their markers. Context paint counts through all references below
 /// a marker or a copy.
 ///
 /// usvg cuts reference loops. Each loop gets one limit that includes its longest exit. A drawing
@@ -998,13 +1000,16 @@ fn measure_height(xml: &roxmltree::Document<'_>, most: usize, rules: &[CssRule],
     let nothing = StyleMap::new();
     let rules = IndexedRules::new(rules);
     let mut references = References::default();
-    // Properties with an attribute in a namespace. usvg ignores some of those, and the cascade here can take one for
-    // the attribute that usvg reads, so all of the name count and replace nothing that is inherited.
+    // The cascade here can mistake a namespaced attribute for one usvg reads. An attribute set to `inherit` can also
+    // take the parent's importance in usvg and win over a normal style value. Count all values for these properties
+    // and keep their inherited values.
     let mut ambiguous = HashSet::new();
     for n in elements() {
         references.clear();
         ambiguous.clear();
-        ambiguous.extend(n.attributes().filter(|a| a.namespace().is_some() && References::takes(a.name())).map(|a| a.name()));
+        ambiguous.extend(
+            n.attributes().filter(|a| (a.namespace().is_some() || a.value().trim() == "inherit") && References::takes(a.name())).map(|a| a.name()),
+        );
         let targets = if n.tag_name().name() == "use" { &first } else { &ids };
         for a in n.attributes().filter(|a| a.name() == "href") {
             if let Some(target) = a.value().trim().strip_prefix('#').and_then(|id| targets.get(id)) {

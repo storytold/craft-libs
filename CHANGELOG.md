@@ -7,7 +7,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-svg: the depth check follows inherited paint and loops of references
 
 - `tree::height`, and with it `tree::parse` and `tree::preflight`, counts a pattern or marker that a shape in a pattern,
-  marker, mask or clip path inherits from an element around the definition. Before, a chain of thousands of such patterns
+  marker or mask inherits from an element around the definition. Before, a chain of thousands of such patterns
   passed the check, and the conversion went as deep as the chain.
 - An element of a loop of references counts with everything the loop leads to. Before, the depth depended on where the
   check entered the loop, and could be less than what is converted.
