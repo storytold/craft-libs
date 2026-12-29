@@ -3738,6 +3738,12 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let at = ColumnAt { cell, edge: plan.edge, bar: ColumnBar::Own, within: plan.within, open: plan.open.clone(), card, bare: false, beside };
             self.shown_column(ui, &name, column, at, place);
         }
+        // Columns narrower than the dock's room leave the rest of it empty; a rest as wide as the gap is the boundary.
+        let rest = if start { cursor..=reading.right() } else { reading.left()..=cursor };
+        if rest.end() - rest.start() > self.scene.sizes.dock_gap {
+            let rest = plan.flow.to_physical(Rect::from_x_y_ranges(rest, reading.y_range()));
+            DockTargets::<P>::register_ground(ui.ctx(), self.dock, Ground::Open, rest);
+        }
     }
 
     /// Shows `column` at `at`: as a memoized view keyed by [`Pass::column_key`] where every panel it shows has a
@@ -3839,14 +3845,14 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                         if let Some(rect) = room.map_or(Some(rect), |room| below_cover(rect, room))
                             && crate::runtime::measure::effect(ui.ctx(), "dock::over_report")
                         {
-                            DockTargets::<P>::register_ground(&ctx, scene.dock, Ground::OverCanvas, rect);
+                            DockTargets::<P>::register_ground(&ctx, scene.dock, Ground::Panels, rect);
                             self.report.over.push(Over { path: path.clone(), rect, within: split.rect });
                         }
                         continue;
                     }
                 }
                 if stripless(&anchor) {
-                    DockTargets::<P>::register_ground(&ctx, scene.dock, Ground::Canvas, rect);
+                    DockTargets::<P>::register_ground(&ctx, scene.dock, Ground::Open, rect);
                 }
                 self.leaf(ui, split, node, rect);
             }
@@ -3898,7 +3904,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                         }
                     }
                     over.push(rect);
-                    DockTargets::<P>::register_ground(&ctx, scene.dock, Ground::OverCanvas, rect);
+                    DockTargets::<P>::register_ground(&ctx, scene.dock, Ground::Panels, rect);
                     // The area shows it once, from the pass's real run; a measuring run lays it out only.
                     if crate::runtime::measure::effect(ui.ctx(), "dock::over_report") {
                         self.report.over.push(Over { path: path.clone(), rect, within });

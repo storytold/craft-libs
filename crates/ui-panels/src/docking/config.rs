@@ -83,8 +83,8 @@ pub struct DockConfig {
     pub close_others_item: bool,
     /// Group menu item Maximize Frame / Restore Frame Size, for groups of the split tree.
     pub maximize_item: bool,
-    /// A drag released where no drop spot takes it floats what it carries over a canvas and outside the dock's room; over
-    /// panels, floating windows and the boundaries between panels it leaves the unit where it is. Off: such a release
+    /// A drag released where no drop spot takes it floats what it carries over a canvas, over room no
+    /// panel fills and outside the dock's room; over panels, floating windows and the boundaries between panels it leaves the unit where it is. Off: such a release
     /// leaves it everywhere in the window; only Ctrl/Cmd held at the release or a release outside the window floats.
     pub float_on_empty_drop: bool,
     /// How the dock marks where a dragged panel would land.

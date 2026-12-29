@@ -594,10 +594,10 @@ const HOLD: f32 = 4.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub enum Ground {
-    /// A canvas, over which the drop floats.
-    Canvas,
+    /// A canvas, or room that no panel fills: the drop floats there.
+    Open,
     /// Panels that lie over a canvas.
-    OverCanvas,
+    Panels,
 }
 
 /// The ground has no place of its own: a replay at another place keeps it.
@@ -624,7 +624,7 @@ pub struct DockTargets<P> {
     clip: Option<Rect>,
     /// The columns that show icons, which a drag's name stays off ([`Self::register_icons`]).
     icons: Vec<Rect>,
-    /// The canvases in the room and the panels over them ([`Self::register_ground`]).
+    /// The open ground in the room and the panels over it ([`Self::register_ground`]).
     ground: Vec<(Ground, Rect)>,
 }
 
@@ -704,10 +704,10 @@ impl<P: Clone> DockTargets<P> {
         (!matches!(winner.1.spot, DockSpot::Blocked)).then_some(winner.1)
     }
 
-    /// Whether panels lie under `at`, or a boundary between them: the room, but for its bare canvases.
+    /// Whether panels lie under `at`, or a boundary between them: the room, but for its open ground.
     fn panels_at(&self, at: Pos2) -> bool {
         let on = |wanted: Ground| self.ground.iter().any(|(ground, rect)| *ground == wanted && rect.contains(at));
-        self.room.is_some_and(|room| room.contains(at)) && (on(Ground::OverCanvas) || !on(Ground::Canvas))
+        self.room.is_some_and(|room| room.contains(at)) && (on(Ground::Panels) || !on(Ground::Open))
     }
 }
 
@@ -794,7 +794,7 @@ impl<P: Clone + Send + 'static> DockTargets<P> {
     }
 
     /// Whether panels of the dock `dock`, or a boundary between them, lie under `at`, by the room and the ground of the
-    /// previous pass ([`Self::register_ground`]). `false` over a bare canvas, outside the room and where no room is
+    /// previous pass ([`Self::register_ground`]). `false` over open ground, outside the room and where no room is
     /// registered.
     pub(crate) fn over_panels(ctx: &Context, dock: Id, at: Pos2) -> bool {
         Self::before(ctx, dock, |targets| targets.panels_at(at).then_some(())).is_some()
@@ -1009,8 +1009,8 @@ impl<P: Clone + PartialEq + Debug + Send + Sync + 'static> DockTargets<P> {
         Self::with_dock(ctx, dock, |targets| targets.room = Some(room));
     }
 
-    /// Registers `rect` as `ground` of the dock `dock`: a canvas in its room, or panels over one. A drop that no spot takes
-    /// floats over a bare canvas; anywhere else in the room it leaves the layout as it is.
+    /// Registers `rect` as `ground` of the dock `dock`: open ground in its room, or panels over it. A drop that no spot takes
+    /// floats over bare open ground; anywhere else in the room it leaves the layout as it is.
     pub fn register_ground(ctx: &Context, dock: Id, ground: Ground, rect: Rect) {
         if !crate::runtime::measure::effect(ctx, "dock::register_target") {
             return;

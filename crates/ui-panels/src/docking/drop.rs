@@ -414,7 +414,7 @@ where
 /// marks the group it joins as shown now, with its tab line; a reorder inside the unit's own group, and a drop whose
 /// panels get no rect of their own, mark the spot ([`DockSpot::mark`]). [`marks`](Self::marks) picks lines along the
 /// edges instead of regions. Ctrl or Cmd held at the release floats it instead (Photoshop: the key prevents docking),
-/// and with `float_on_empty` a release that no spot takes floats it over a canvas and outside the dock's room; both
+/// and with `float_on_empty` a release that no spot takes floats it over open ground and outside the dock's room; both
 /// float it into `space` under the pointer. Over panels and the boundaries between them
 /// ([`DockTargets::register_ground`]) a release that no spot takes leaves the unit where it is: the target refuses it
 /// and keeps it from the window-wide targets (`DropTarget::refusal`), such as the tab strip that would tear the tab
@@ -440,7 +440,7 @@ pub struct DockDropTarget<'a, P> {
     /// Whether a floating window of these panels shows in an OS window of its own (`native::allowed`). Without it a float
     /// stays in the app window.
     pub shows_natively: Option<OfPanels<'a, P>>,
-    /// A release that no spot takes floats the unit over a canvas and outside the dock's room
+    /// A release that no spot takes floats the unit over open ground and outside the dock's room
     /// (`DockConfig::float_on_empty_drop`).
     pub float_on_empty: bool,
     /// A floating window dragged by its title bar docks on a spot (`DockConfig::title_bar_docks`). Off: it only moves.
