@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pathops: Pathfinder operations can report shapes they cannot combine
+
+- New `try_pathfinder_woven` and `try_regions_woven` return a `PathOpsError` when the edges of the shapes cross too often
+  or the shapes are not valid. `pathfinder_woven` and `regions_woven` still give no shapes then, which looks the same as
+  an operation that leaves nothing. For Unite, `try_pathfinder_woven` also fails when only one of the shapes is refused,
+  which `pathfinder_woven` leaves out of the union.
+
 ### craft-ui-contract: a button keeps its label in a short `SpaceBetween` row
 
 - In a `RowAlign::SpaceBetween` row that does not wrap and is too short for its children, a text that elides or wraps,
