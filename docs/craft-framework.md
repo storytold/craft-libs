@@ -283,13 +283,13 @@ Native-only modules use `#[cfg(not(target_arch = "wasm32"))]`. A crate that cann
 | --- | --- | --- |
 | Facade | One dependency for apps | `craft` |
 | UI library | Shared UI infrastructure ([3.2](#32-the-ui-library-crates)) | `craft-ui` (facade), `craft-ui-contract`, `craft-ui-widgets`, `craft-ui-panels`, `craft-ui-canvas`, `craft-ui-patterns`, `craft-ui-shell`, `craft-ui-macros`, `craft-behavior` |
-| Domain families | Features with core logic and egui UI | `craft-artcraft-ui`, `craft-color-ui`, `craft-draw`, `craft-imaging`, `craft-layers`, `craft-browse`, `craft-text`, `craft-font-manager`, `craft-pages`, `craft-review`, `craft-table`, `craft-timeline`; planned: `craft-code` |
-| Infrastructure services | Egui-free logic that families and apps share | `craft-theme`, `craft-theme-store`, `craft-host`, `craft-i18n`, `craft-settings`, `craft-keymap`, `craft-menu`, `craft-automation`, `craft-update`, `craft-cms`, `craft-ai-core`, `craft-atomic`, `craft-docpath`, `craft-font-catalog`, `craft-font-marks`, `craft-font-store`, `craft-font-subset`, `craft-pdf`, `craft-prepress`, `craft-proof` |
+| Domain families | Features with core logic and egui UI | `craft-artcraft-ui`, `craft-color-ui`, `craft-draw`, `craft-imaging`, `craft-layers`, `craft-browse`, `craft-text`, `craft-font-manager`, `craft-pages`, `craft-plugin-ui`, `craft-review`, `craft-table`, `craft-timeline`; planned: `craft-code` |
+| Infrastructure services | Egui-free logic that families and apps share | `craft-theme`, `craft-theme-store`, `craft-host`, `craft-i18n`, `craft-settings`, `craft-keymap`, `craft-menu`, `craft-automation`, `craft-update`, `craft-cms`, `craft-ai-core`, `craft-atomic`, `craft-docpath`, `craft-font-catalog`, `craft-font-marks`, `craft-font-store`, `craft-font-subset`, `craft-memory`, `craft-pdf`, `craft-prepress`, `craft-proof` |
 | Formats and codecs | Clean-room readers and writers | `craft-audio`, `craft-barcode`, `craft-crw`, `craft-jpeg`, `craft-media`, `craft-doc`, `craft-ecproj-format`, `craft-pcraft-format`, `craft-vectorcraft-format` |
-| Platform adapters | One operating-system, window-system or browser service each | `craft-platform`, `craft-dialogs`, `craft-window`, `craft-win32`, `craft-font-os-fontconfig`, `craft-font-os-windows`, `craft-quit`, `craft-print`, `craft-web-api`, `craft-web-host`; next: `craft-gpu` |
+| Platform adapters | One operating-system, window-system or browser service each | `craft-platform`, `craft-dialogs`, `craft-window`, `craft-win32`, `craft-owner-only`, `craft-font-os-fontconfig`, `craft-font-os-windows`, `craft-native-crash`, `craft-quit`, `craft-print`, `craft-web-api`, `craft-web-host`; next: `craft-gpu` |
 | Tooling | Not shipped in apps | `craft-ui-gallery`, `story-render`, `feature-root`, `craft-ui-bench`, `craft-ui-test-kit`, `craft-design-lint`, `craft-plate-test`, `craft-fonts-build`, `craft-media-testkit` |
 
-Five crates allow `unsafe` code, wrapping foreign calls behind a safe API so no other crate needs `unsafe`: `craft-win32` (the Win32 window-procedure subclassing, window-handle, file security and caret blink calls), `craft-appkit` (the AppKit, Core Graphics and Accessibility calls), `craft-wayland` (the Wayland window, clipboard and tablet calls), `craft-font-os-windows` (the Win32 font registration calls) and `craft-font-os-fontconfig` (the fontconfig calls that read its font set). The workspace lint table sets `unsafe_code = "forbid"`. These five crates set it to `deny`. The design-lint rule `contract/unsafe-allow` names the `lib.rs` allowances in craft-win32, craft-appkit and craft-wayland. The font crates allow unsafe code on individual functions in `lib.rs` and, in craft-font-os-windows, in `gdi.rs`. The benchmark's counting allocator (`craft-ui-bench`, `src/alloc.rs`) is the other allowed site. The HarfBuzz FFI behind `craft-font-subset` is outside the workspace ([craft-font-subset](#craft-font-subset)).
+Six crates allow `unsafe` code, wrapping foreign calls behind a safe API so no other crate needs `unsafe`: `craft-win32` (the Win32 window-procedure subclassing, window-handle, file security, socket and caret blink calls), `craft-appkit` (the AppKit, Core Graphics, CoreText and Accessibility calls), `craft-wayland` (the Wayland window, clipboard and tablet calls), `craft-font-os-windows` (the Win32 font registration and font change calls), `craft-font-os-fontconfig` (the fontconfig calls that read its font set) and `craft-native-crash` (signal handlers and the Windows exception filter). The workspace lint table sets `unsafe_code = "forbid"`. These six crates set it to `deny`. The design-lint rule `contract/unsafe-allow` names the `lib.rs` allowances in craft-win32, craft-appkit and craft-wayland. The font crates allow unsafe code on individual functions in `lib.rs` and, in craft-font-os-windows, in `gdi.rs` and `changes.rs`; craft-native-crash allows it on its `unix`, `windows` and `tests` modules. The benchmark's counting allocator (`craft-ui-bench`, `src/alloc.rs`) is the other allowed site. The HarfBuzz FFI behind `craft-font-subset` is outside the workspace ([craft-font-subset](#craft-font-subset)).
 
 Services and adapters may carry a `ui` feature (`craft-keymap`, `craft-update`, `craft-dialogs`) but name no document concept. Module tables: [Appendix B](#appendix-b-crate-and-module-layout).
 
@@ -540,6 +540,7 @@ The Text size setting scales the roles only (0.83x, 1x, 1.17x, 1.33x), rounded t
 ### 5.3 Iconography
 
 - **Sets.** Phosphor is the base set: it draws every icon. The suite's default set is Lucide, which falls back to Phosphor. A theme picks its set with `icon_pack` ([suite-themes.md](suite-themes.md)): a built-in set (`craft.lucide`, `craft.phosphor`, `craft.carbon`, `craft.tabler`) or a pack in the suite library that replaces the icons it covers. Missing icons fall back to the base set, a library pack's to the built-in set its `base` names (the default set without one). The resolved tokens carry the set and the library pack, so every icon drawn under a theme, a theme scope included, follows it. The host loads library packs into the root (`RootEnv::set_icon_packs`, built with `IconPacks::follow` from the suite snapshot's `active_packs`); every theme scope reads the root's packs, so a draft that names any loaded pack previews it, and a scope can draw from packs of its own (`ThemeScope::icon_packs`: a theme editor's draft of a pack, while the root keeps the library's). A pack draws its icons as one silhouette in the icon's ink, and mirrors a drawing under right-to-left when the catalog marks its id directional.
+- **Icons added at run time.** Put `AddedIcons` on the root with `RootEnv::set_added_icons`. Each `AddedIcon` has a name and one SVG drawing per theme mode. `IconId` looks up the name after the library pack, catalog, and registered `AppIcons`. Replacing the set repaints views that show it. Each drawing needs a square view box and canvas, and its silhouette must paint at 64 by 64 pixels. Use groups and basic shapes, with opacity on those elements only. See `AddedIcon` for the allowed attributes and color run limits.
 - **App icons.** An app's own icon is full colour and apart from the icon sets. The app ships it on its host (`HostBuilder::app_icon(AppIconSource)`: an SVG master and optional drawings for 16, 24 and 32 points). A theme's `app_icons` names a library app-icon set; the resolved tokens carry it as they carry the pack, from the sets the host loaded into the root (`RootEnv::set_app_icon_sets`, built with `AppIconSets::follow`), so a theme scope shows its own theme's set, and a scope can take sets of its own (`ThemeScope::app_icon_sets`: a theme editor's draft of a set, while the root keeps the library's). `EnvView::app_icon` is the set's entry for the host's `AppInfo::id`, else the shipped icon. `AppIcon` draws it (`AppIcon::of` draws another app's), at a token size or, for places that show an icon at its OS size, `AppIconSize::Real`; at 16, 24 and 32 points it draws the icon's own drawing for that size when it has one, rasterised at the physical pixel size. The runtime gives every window of the app the icon on Windows and Linux and follows a change at once; the root opens with the empty icon, so eframe's logo never shows, and macOS keeps the bundle's icon.
 - **Strokes.** 1.25 pt at the small size, 1.5 pt at medium and large.
 
@@ -1402,7 +1403,7 @@ The fontconfig calls craft-font-catalog needs to list the files of every install
 
 #### craft-font-os-windows
 
-The Win32 calls craft-font-store needs to make a font available to every app of the user (the per-user font registry, `AddFontResourceW`, `WM_FONTCHANGE`), and the change time of a file for craft-font-catalog's saved font list, behind a safe API; empty on other platforms. It allows `unsafe` code ([3.4](#34-crate-taxonomy)).
+The Win32 calls craft-font-store needs to make a font available to every app of the user (the per-user font registry, `AddFontResourceW`, `WM_FONTCHANGE`), and what craft-font-catalog needs: the notices that the session's fonts changed, and the change time of a file for its saved font list, behind a safe API; empty on other platforms. It allows `unsafe` code ([3.4](#34-crate-taxonomy)).
 
 #### craft-font-store
 
@@ -1562,6 +1563,14 @@ Menus for macOS, Windows, Linux and the web, with shortcuts from `craft-keymap`.
 | `recent` | Recent files, over the host's files | planned, step 3 |
 | `ribbon` | Ribbon with backstage, gallery, customize dialog and quick access toolbar | backstage built; the rest planned, step 8 |
 
+#### craft-native-crash
+
+Entries for crashes that are not Rust panics (fatal signals on Linux, FreeBSD and macOS, unhandled exceptions on Windows), in the crash log that `craft_platform::logs::crash` writes panics to. `install` is its one function. It allows `unsafe` code ([3.4](#34-crate-taxonomy)).
+
+#### craft-owner-only
+
+Files and folders that only their user can use, through access lists on Windows and macOS ([README](../crates/owner-only/README.md)). `craft-platform` exposes it as `owner_only`; `craft-atomic` creates its private files with it. One module at the root; exists.
+
 #### craft-pages
 
 Page geometry, setup, ranges, numbering and paged-document UI. New crate.
@@ -1632,6 +1641,16 @@ Small platform lifecycle services, one cargo feature per service. No craft-ui.
 | `temp` | Private temp files | exists |
 | `usage` | Resource usage readout | exists |
 | `watch` | File and folder change watcher | exists |
+
+#### craft-plugin-ui
+
+The panels of plug-ins and the question before a plug-in is installed. The app runs the plug-in, sends it the events, checks its commands and keeps the permissions granted.
+
+| Module | Holds | State |
+| --- | --- | --- |
+| `items` | The items of a panel, their checks, the values of their fields and the events | exists |
+| `shown` | A manifest's text with its hidden characters written out | exists |
+| `ui` | The panel; the install question | exists |
 
 #### craft-prepress
 
@@ -1911,7 +1930,7 @@ Release checking, downloading, installing and self-updating for the app suite an
 
 #### craft-win32
 
-The Win32 window-procedure subclassing, window-handle, file security and caret blink calls that need `unsafe`, behind a safe API; empty on other platforms. It is one of the five crates that allow `unsafe` code ([3.4](#34-crate-taxonomy)).
+The Win32 window-procedure subclassing, window-handle, file security, socket and caret blink calls that need `unsafe`, behind a safe API; empty on other platforms. It is one of the five crates that allow `unsafe` code ([3.4](#34-crate-taxonomy)).
 
 #### craft-window
 

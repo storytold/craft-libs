@@ -5,9 +5,14 @@
 mod arrows;
 mod bench;
 mod bitmap;
+mod blends;
 mod cmx;
 mod cmx_write;
+mod fountain;
 mod provenance;
+mod ranges;
 mod read;
+mod shadows;
 mod tiles;
+mod vector_tiles;
 mod write;

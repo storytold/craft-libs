@@ -13,7 +13,7 @@ use std::sync::Arc;
 use craft_behavior::overlay::{Align, MinWidth, Side};
 use craft_behavior::{ColumnWidth, DisplayOrder, Flow, IconId, ItemSource, Metrics, Proposal, Selection, SelectionChange, SpanLayout};
 use craft_host::Host;
-use craft_i18n::{Folder, Format};
+use craft_i18n::{CalendarDate, DateTime, Folder, Format, TimeZone};
 use craft_theme::Contrast;
 use craft_theme::variant::Tone;
 use craft_ui::buttons::{Button, IconButton, Link};
@@ -42,7 +42,7 @@ use craft_ui::text::TextField;
 use egui::{Id, Pos2, Rect, Response, Ui, Vec2};
 
 use crate::Source;
-use crate::index::{Category, Family, Index, ProblemKind, source_label};
+use crate::index::{Category, Family, Index, ProblemKind, SourceProblem, source_label};
 use crate::installed::{InstalledFamily, same_family_name};
 use crate::panel::app::{
     Detail, FontsPanel, FontsPanelWords, Origin, Pending, Preset, Removing, ShowFilter, Tab, category_label, family_key, regular, source_name,
@@ -60,9 +60,34 @@ use parts::{ConsentAnswers, FiltersButton};
 /// The most source problems the panel spells out.
 const SOURCE_NOTICES: usize = 4;
 
-/// The day a font list was issued, `YYYY-MM-DD` in every language.
+/// The last year [`issued_date`] writes.
+const LAST_ISSUED_YEAR: i64 = 262_142;
+
+/// What `problem` of `index` says: what became of a check for a newer font list, or why a source couldn't be loaded.
+pub(crate) fn problem_text(browse: &FontsBrowseWords, index: &Index, problem: &SourceProblem) -> Label {
+    match problem.kind {
+        ProblemKind::Source => Label::from(browse.source_error.fill(&[("source", problem.name.as_str()), ("error", problem.error.as_str())])),
+        ProblemKind::Unreachable => match index.issued() {
+            Some(issued) => Label::from(browse.list_unreachable_dated.fill(&[("date", &issued_date(issued))])),
+            None => browse.list_unreachable.clone(),
+        },
+        ProblemKind::NotVerified => browse.list_not_verified.clone(),
+        ProblemKind::Rollback => browse.list_rollback.clone(),
+        ProblemKind::NeedsNewerApp => browse.list_needs_app.clone(),
+        _ => browse.list_incomplete.clone(),
+    }
+}
+
+/// The UTC day a font list was issued, `YYYY-MM-DD` in every language. A year past 9999 has a `+` before it, and a day
+/// after [`LAST_ISSUED_YEAR`] is empty.
 pub(crate) fn issued_date(unix: u64) -> String {
-    i64::try_from(unix).ok().and_then(|s| chrono::DateTime::from_timestamp(s, 0)).map_or_else(String::new, |d| d.date_naive().to_string())
+    let Ok(unix) = i64::try_from(unix) else { return String::new() };
+    let CalendarDate { year, month, day } = DateTime::from_unix(unix, TimeZone::Utc).date;
+    match year {
+        ..=9999 => format!("{year:04}-{month:02}-{day:02}"),
+        10_000..=LAST_ISSUED_YEAR => format!("{year:+}-{month:02}-{day:02}"),
+        _ => String::new(),
+    }
 }
 /// How often a pass is asked for while the installed fonts are being read.
 pub(crate) const SCAN_POLL_SECONDS: f64 = 0.1;
@@ -738,23 +763,9 @@ impl FontsPanel {
         let only_unreachable = sources.is_empty() && list.iter().all(|p| p.kind == ProblemKind::Unreachable);
         let mut lines: Vec<Label> = list
             .iter()
-            .map(|problem| match problem.kind {
-                ProblemKind::Unreachable => match index.issued() {
-                    Some(issued) => Label::from(browse.list_unreachable_dated.fill(&[("date", &issued_date(issued))])),
-                    None => browse.list_unreachable.clone(),
-                },
-                ProblemKind::NotVerified => browse.list_not_verified.clone(),
-                ProblemKind::Rollback => browse.list_rollback.clone(),
-                ProblemKind::NeedsNewerApp => browse.list_needs_app.clone(),
-                _ => browse.list_incomplete.clone(),
-            })
+            .map(|problem| problem_text(browse, index, problem))
+            .chain(sources.iter().take(SOURCE_NOTICES).map(|problem| problem_text(browse, index, problem)))
             .collect();
-        lines.extend(
-            sources
-                .iter()
-                .take(SOURCE_NOTICES)
-                .map(|problem| Label::from(browse.source_error.fill(&[("source", problem.name.as_str()), ("error", problem.error.as_str())]))),
-        );
         let retries = previews.is_some();
         lines.extend(previews);
         if lines.is_empty() {
@@ -791,7 +802,7 @@ impl FontsPanel {
             Ok(c) => Arc::clone(&c.index),
             Err(error) => {
                 let error = Label::from(texts.browse.indexes_unreadable.fill(&[("error", error.as_str())]));
-                self.damaged_list(ui, texts.browse, error);
+                self.damaged_list(ui, texts.browse, error, host);
                 return None;
             }
         };
@@ -1078,7 +1089,7 @@ impl FontsPanel {
     }
 
     /// The font list can't be read: `error` says why in the tooltip.
-    fn damaged_list(&mut self, ui: &mut Ui, browse: &FontsBrowseWords, error: Label) {
+    fn damaged_list(&mut self, ui: &mut Ui, browse: &FontsBrowseWords, error: Label, host: Option<&Arc<Host>>) {
         let out = Notice::new(Tone::Bad, browse.list_damaged_text.clone())
             .title(browse.list_damaged.clone())
             .layout(NoticeLayout::Centred)
@@ -1090,7 +1101,7 @@ impl FontsPanel {
             .announce(Politeness::Assertive)
             .show(ui);
         match out.action {
-            Some(0) => self.reload_index(),
+            Some(0) => self.read_sources(host),
             Some(_) => self.set_tab(Tab::Installed),
             None => {}
         }

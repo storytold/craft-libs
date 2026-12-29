@@ -3,18 +3,21 @@
 
 use super::kit::{Count, Dismissed, List, ROW_H, RowOut, Words};
 use craft_behavior::{
-    CancelReason, CellAt, CellRange, CellSelection, ColumnKey, DisplayOrder, EditEvent, EditEvents, GestureId, ItemSource, Mixed, PartKey,
-    PressPhase, ScrollPos, Selection, SelectionModel as _, Sense, SheetLayout, SizeHint, SpanLayout, keyed,
+    CancelReason, CanvasTransform, CellAt, CellRange, CellSelection, ColumnKey, DisplayOrder, EditEvent, EditEvents, GestureId, ItemSource, Mixed,
+    PartKey, PressPhase, ScrollPos, Selection, SelectionModel as _, Sense, SheetLayout, SizeHint, SpanLayout, keyed,
 };
 use craft_keymap::Mods;
 use craft_ui::contract::{
     Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, EditResponse, Focus as _,
-    MeasureCx, PartsCx, Pointer as _, Props as _, Role, SelectMode, ShowCollection as _, cancel_rename, commit_rename, request_rename,
+    MeasureCx, Overlay, OverlayUi, Overlays as _, PartsCx, Pointer as _, Props as _, Role, Scroll, SelectMode, Show as _, ShowCollection as _,
+    ShowContainer as _, cancel_rename, commit_rename, request_rename, reset_scroll, scroll_position,
 };
 use craft_ui::runtime::focus::{FocusTarget, request};
 use craft_ui::style::StyleCx;
-use craft_ui::testing::layout::in_region;
-use craft_ui::testing::{Frames, input, pointer, trial};
+use craft_ui::testing::focus::{AccessActionKind, access_request_on, is_focused};
+use craft_ui::testing::layout::{Block, in_region};
+use craft_ui::testing::{Frames, Target, input, pointer, trial};
+use craft_ui_test_kit::body::Slab;
 use craft_ui_test_kit::contract::PlainStyle;
 use egui::{Id, Key, Modifiers, Pos2, Rect, Ui, Vec2};
 use std::cell::{Cell, RefCell};
@@ -234,6 +237,8 @@ struct Probe<'a> {
     rename_conflict: Option<&'a Cell<bool>>,
     section_rename: bool,
     room_rows: bool,
+    /// When given, the rename field is a `Suggesting`; once set, it opens its popup and stops asking for the focus.
+    suggests: Option<&'a Cell<bool>>,
 }
 
 impl<'a> Probe<'a> {
@@ -250,6 +255,7 @@ impl<'a> Probe<'a> {
             rename_conflict: None,
             section_rename: false,
             room_rows: false,
+            suggests: None,
         }
     }
 
@@ -363,13 +369,56 @@ impl Collection for Probe<'_> {
             }
             None => (enter.get(), Mods::NONE),
         };
-        let mut editor = EditResponse::lifted(ui.allocate_rect(label, egui::Sense::hover()), events, None);
+        let suggesting = self.suggests.map(Cell::get);
+        let response = match suggesting {
+            Some(open) => ui.scope_builder(egui::UiBuilder::new().max_rect(label), |ui| Suggesting { common: Common::new(), open }.show(ui)).inner,
+            None => ui.allocate_rect(label, egui::Sense::hover()),
+        };
+        let mut editor = EditResponse::lifted(response, events, None);
         // The probe field is no focus stop, so it asks for the focus a real text field keeps: a field that holds the focus
         // and then loses it ends the rename.
-        request(ui.ctx(), FocusTarget::Id(editor.response.id));
+        if suggesting != Some(true) {
+            request(ui.ctx(), FocusTarget::Id(editor.response.id));
+        }
         editor.submitted = submitted;
         editor.submit_mods = mods;
         Some(editor)
+    }
+}
+
+/// A rename field with a popup of its own that is not its edit menu, as a field with suggestions has.
+#[derive(craft_ui::contract::Component)]
+#[component(overlay)]
+struct Suggesting {
+    #[common]
+    common: Common,
+    open: bool,
+}
+
+impl Component for Suggesting {
+    const ROLE: Role = Role::BUTTON;
+    type Style = PlainStyle;
+    type Output = egui::Response;
+
+    fn style(_: &StyleCx<'_>, _: SuggestingStyleKey) -> PlainStyle {
+        PlainStyle::min(Vec2::new(40.0, 20.0))
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        let popup = cx.popup("suggestions");
+        if self.open && !popup.is_open(cx) {
+            popup.open(cx);
+        }
+    }
+
+    fn overlay(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {
+        ui.show(cx.popup("suggestions"), Overlay::menu(), |ui, _| {
+            ui.label("Suggestion");
+        });
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> egui::Response {
+        cx.response.clone()
     }
 }
 
@@ -385,7 +434,12 @@ struct Sheet<'a> {
     selection: Option<Bind<'a, CellSelection<usize>>>,
     scroll: Option<Bind<'a, ScrollPos>>,
     frozen_rows: u32,
+    /// A focusable part in the rows' space, from the sheet's top left corner.
+    note: Option<Rect>,
 }
+
+/// The part of `Sheet::note`.
+const NOTE: PartKey = PartKey::new("note");
 
 const COLUMNS: [&str; 6] = ["a", "b", "c", "d", "e", "f"];
 
@@ -398,6 +452,7 @@ impl<'a> Sheet<'a> {
             selection: None,
             scroll: None,
             frozen_rows: 0,
+            note: None,
         }
     }
 
@@ -421,6 +476,12 @@ impl Component for Sheet<'_> {
 
     fn style(_: &StyleCx<'_>, _: SheetStyleKey) -> PlainStyle {
         PlainStyle::default()
+    }
+
+    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        if let Some(note) = self.note {
+            cx.in_body(NOTE, note.translate(rect.min.to_vec2())).sense(Sense::CLICK).focusable();
+        }
     }
 
     fn scroll(&mut self) -> Option<BindMut<'_, ScrollPos>> {
@@ -480,6 +541,102 @@ fn a_section_row_scrolled_under_frozen_rows_has_no_bounds_over_them() {
         tree.with_role(Role::HEADING).into_iter().find(|key| tree.name_of(*key) == Some("Group")).unwrap_or_else(|| panic!("the section's heading"));
     let bounds = tree.bounds_of(heading).unwrap_or_else(|| panic!("the platform gets the bounds of the heading's shown part"));
     assert!(bounds.min.y >= band - SAME, "the section heading's bounds {bounds:?} stay below the frozen rows' band, which ends at {band}");
+}
+
+/// A scroll body that gets shorter around a focused sheet scrolls to the sheet's lead row, and stays where it is when
+/// the lead row lies behind the frozen rows, also in a sheet shown through a zoom. Regression: a lead row behind the
+/// frozen rows counted as shown.
+#[trial]
+fn a_shorter_body_does_not_scroll_to_a_lead_row_behind_the_frozen_rows() {
+    const LEAD: usize = 2;
+    const ABOVE: f32 = 100.0;
+    for zoom in [None, Some(0.5)] {
+        for (scrolled, behind) in [(0.0, false), (1.0, true)] {
+            let what = format!("zoom {zoom:?}, scrolled {scrolled} rows");
+            let (owner, sheet_id) = (Id::unique("body around a sheet"), Id::unique("focused sheet"));
+            let log = Log::new();
+            let words = Words::flat(&["Row"; 40]);
+            let height = Cell::new(ABOVE + VIEW.y + 20.0);
+            let mut frames = Frames::new();
+            let mut show = |ui: &mut Ui| {
+                // Wider than the sheet, so the body's scroll bar covers none of it.
+                in_region(ui, Rect::from_min_size(ORIGIN, Vec2::new(VIEW.x + 60.0, height.get())), |ui| {
+                    let props = ContainerProps::new().sizing(craft_ui::contract::Sizing::Fill).scroll(Scroll::vertical());
+                    Slab::new(props).id(owner).show(ui, |ui, _| {
+                        Block::new(Vec2::new(100.0, ABOVE)).show(ui);
+                        let mut held = ScrollPos { x: 0.0, y: f64::from(scrolled * ROW_H) };
+                        let at = Rect::from_min_size(ui.cursor().min, VIEW);
+                        in_region(ui, at, |ui| {
+                            let mut sheet = Sheet::new().frozen_rows(2, Bind::bound(&mut held)).id(sheet_id);
+                            // A sheet with a row count of its own scrolls its rows itself in a scrolling body.
+                            sheet.items = sheet.items.keyboard_lead(Some(LEAD)).max_rows(10);
+                            if let Some(zoom) = zoom {
+                                sheet.props = sheet.props.transform(CanvasTransform::new(zoom, Vec2::ZERO));
+                            }
+                            log.take(sheet.show_items(ui, &words, &mut |key, _| ProbeRow::new(*key, log)));
+                        });
+                        Block::new(Vec2::new(100.0, VIEW.y + 400.0)).show(ui);
+                    });
+                });
+            };
+            frames.idle(3, &mut show);
+            request(&frames.ctx, FocusTarget::Id(sheet_id));
+            frames.idle(3, &mut show);
+            assert!(is_focused(&frames.ctx, sheet_id), "{what}: the sheet has the focus");
+            assert_eq!(scroll_position(&frames.ctx, owner).y, 0.0, "{what}: the sheet is in view");
+            height.set(ABOVE - 40.0);
+            frames.idle(10, &mut show);
+            let offset = scroll_position(&frames.ctx, owner).y;
+            assert_eq!(offset == 0.0, behind, "{what}: the body scrolls only to a lead row that shows: {offset}");
+        }
+    }
+}
+
+/// A scroll body that gets shorter around a zoomed sheet scrolls to the focused part of the rows' space where the zoom
+/// shows it, and stays where it is for a part the sheet's rows view cuts off.
+#[trial]
+fn a_shorter_body_scrolls_to_a_zoomed_part_where_it_shows() {
+    const ABOVE: f32 = 100.0;
+    const ZOOM: f32 = 0.5;
+    const SHORT: f32 = ABOVE - 40.0;
+    for (top, shows) in [(150.0, true), (VIEW.y / ZOOM + 40.0, false)] {
+        let (owner, sheet_id) = (Id::unique("body around a zoomed sheet"), Id::unique("zoomed sheet"));
+        let log = Log::new();
+        let words = Words::flat(&["Row"; 40]);
+        let height = Cell::new(ABOVE + VIEW.y + 20.0);
+        let sheet_top = Cell::new(0.0);
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| {
+            // Wider than the sheet, so the body's scroll bar covers none of it.
+            in_region(ui, Rect::from_min_size(ORIGIN, Vec2::new(VIEW.x + 60.0, height.get())), |ui| {
+                let props = ContainerProps::new().sizing(craft_ui::contract::Sizing::Fill).scroll(Scroll::vertical());
+                Slab::new(props).id(owner).show(ui, |ui, _| {
+                    Block::new(Vec2::new(100.0, ABOVE)).show(ui);
+                    let at = Rect::from_min_size(ui.cursor().min, VIEW);
+                    sheet_top.set(at.min.y);
+                    in_region(ui, at, |ui| {
+                        let mut sheet = Sheet::new().id(sheet_id);
+                        sheet.items = sheet.items.max_rows(10);
+                        sheet.props = sheet.props.transform(CanvasTransform::new(ZOOM, Vec2::ZERO));
+                        sheet.note = Some(Rect::from_min_size(Pos2::new(10.0, top), Vec2::new(40.0, 20.0)));
+                        log.take(sheet.show_items(ui, &words, &mut |key, _| ProbeRow::new(*key, log)));
+                    });
+                    Block::new(Vec2::new(100.0, VIEW.y + 400.0)).show(ui);
+                });
+            });
+        };
+        frames.idle(3, &mut show);
+        request(&frames.ctx, FocusTarget::Part(sheet_id, NOTE.into()));
+        frames.idle(3, &mut show);
+        assert!(is_focused(&frames.ctx, sheet_id), "part at {top}: the sheet has the focus");
+        assert_eq!(scroll_position(&frames.ctx, owner).y, 0.0, "part at {top}: the sheet is in view");
+        let end = sheet_top.get() - ORIGIN.y + (top + 20.0) * ZOOM;
+        height.set(SHORT);
+        frames.idle(10, &mut show);
+        let offset = scroll_position(&frames.ctx, owner).y;
+        let expected = if shows { f64::from(end - SHORT) } else { 0.0 };
+        assert!((offset - expected).abs() <= 1.0, "part at {top}: the body scrolls {offset}, not {expected}");
+    }
 }
 
 fn press(frames: &mut Frames, key: Key, mods: Modifiers, show: &mut impl FnMut(&mut Ui)) {
@@ -543,6 +700,46 @@ fn section_renaming_is_opt_in_and_cancellation_allows_a_fresh_request() {
         .collect();
     assert_eq!(begins.len(), 2);
     assert_ne!(begins[0], begins[1], "the fresh editor owns its own gesture");
+}
+
+/// A disabled collection opens no rename asked for from outside, then or once it is enabled again, and disabling a
+/// collection ends the rename it has open.
+#[trial]
+fn a_disabled_collection_neither_opens_nor_keeps_a_rename() {
+    let (log, typing, enabled) = (Log::new(), Typing::new(), Cell::new(false));
+    let words = Words::flat(&["a", "b", "c"]);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let list = Probe::new(SelectMode::Single).id_salt("list").typing("b", &typing).enabled(enabled.get());
+            log.take(list.show_items(ui, &words, &mut |key, _| ProbeRow::new(*key, log)));
+        });
+    };
+    let renames = || {
+        let kind = |event: &CollectionEvent<usize, Dismissed>| match event {
+            CollectionEvent::Rename(EditEvent::Begin { .. }) => Some(None),
+            CollectionEvent::Rename(EditEvent::Cancel { reason, .. }) => Some(Some(*reason)),
+            _ => None,
+        };
+        log.events.borrow().iter().filter_map(kind).collect::<Vec<_>>()
+    };
+    frames.idle(3, &mut show);
+    request_rename(&frames.ctx, log.id(), &1_usize);
+    frames.idle(3, &mut show);
+    enabled.set(true);
+    frames.idle(3, &mut show);
+    assert!(renames().is_empty(), "the request to the disabled collection is dropped: {:?}", renames());
+    request_rename(&frames.ctx, log.id(), &1_usize);
+    frames.idle(3, &mut show);
+    let shown = typing.shown.get();
+    assert!(shown > 0, "premise: the enabled collection opens the rename");
+    enabled.set(false);
+    frames.idle(3, &mut show);
+    assert_eq!(typing.shown.get(), shown, "the disabled collection shows no rename field");
+    enabled.set(true);
+    frames.idle(3, &mut show);
+    assert_eq!(typing.shown.get(), shown, "the rename does not come back");
+    assert_eq!(renames(), [None, Some(CancelReason::HostChanged)], "one rename began, and disabling ended it");
 }
 
 /// A collection that fits its rows to the room must receive height changes before deciding its extent and scroll range.
@@ -998,6 +1195,61 @@ fn a_reveal_from_a_hosted_field_scrolls_its_collection_in_the_same_pass() {
     assert_eq!(changes, 1, "the collection scrolls once for the reveal: {held:?}");
 }
 
+/// Input that asks for a row, End in a list its body scrolls and Scroll Into View in a capped list that scrolls itself,
+/// scrolls the body around the list to the row. A reset of the body in the pass of the input, before the list or after
+/// it, is the newer request: the body stays at the top.
+#[trial]
+fn a_reset_of_the_body_drops_the_row_reveal_of_the_same_pass() {
+    for capped in [false, true] {
+        for reset_before in [None, Some(true), Some(false)] {
+            let (log, source) = (Log::new(), Count(30));
+            let body = Id::unique("body around the list");
+            let reset = Cell::new(None);
+            let mut frames = Frames::new();
+            let mut show = |ui: &mut Ui| {
+                if !ui.is_sizing_pass() && reset.get() == Some(true) {
+                    reset.set(None);
+                    reset_scroll(ui.ctx(), body);
+                }
+                in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+                    Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id(body).show(ui, |ui, _| {
+                        Block::new(Vec2::new(100.0, VIEW.y - 1.5 * ROW_H)).show(ui);
+                        let mut list = Probe::new(SelectMode::Single).id_salt("list");
+                        if capped {
+                            list.items = list.items.max_rows(5);
+                        }
+                        log.take(list.show_items(ui, &source, &mut |key, _| ProbeRow::new(*key, log)));
+                    });
+                });
+                if !ui.is_sizing_pass() && reset.get() == Some(false) {
+                    reset.set(None);
+                    reset_scroll(ui.ctx(), body);
+                }
+            };
+            frames.idle(3, &mut show);
+            let input = if capped {
+                // The lowest row: the tree lists its nodes in no order, and the body shows the first row already.
+                let tree = frames.tree();
+                let top = |node| tree.bounds_of(node).map_or(f32::NEG_INFINITY, |rect| rect.top());
+                let rows = tree.with_role(Role::LIST_ITEM);
+                let node = rows.into_iter().max_by(|a, b| top(*a).total_cmp(&top(*b))).expect("the list's rows have nodes");
+                access_request_on(AccessActionKind::ScrollIntoView, &Target { node, rect: Rect::NOTHING })
+            } else {
+                request(&frames.ctx, FocusTarget::Id(log.id()));
+                frames.idle(2, &mut show);
+                input::key_press(Key::End, Modifiers::NONE)
+            };
+            assert_eq!(scroll_position(&frames.ctx, body), ScrollPos::default(), "the body starts at the top");
+            reset.set(reset_before);
+            frames.frame(vec![input], &mut show);
+            frames.idle(3, &mut show);
+            assert_eq!(reset.get(), None, "the pass made the reset");
+            let y = scroll_position(&frames.ctx, body).y;
+            assert_eq!(y > 0.0, reset_before.is_none(), "capped {capped}, reset before the list {reset_before:?}: the body is at {y}");
+        }
+    }
+}
+
 /// A reveal of a rect the view already shows moves nothing, so it asks for no second pass: a part that asks every frame
 /// (a focused row that keeps itself in view) must not make every frame run twice (egui's "request_discard has been
 /// called N frames in a row").
@@ -1019,6 +1271,36 @@ fn a_reveal_of_a_rect_in_view_runs_no_second_pass() {
         let passes = frames.frame(vec![], &mut show);
         assert_eq!(passes, idle, "a reveal of a row in view runs no extra pass");
     }
+}
+
+/// Only the rename field's edit menu keeps the rename while the focus is away: with another popup of the field's open,
+/// a field that loses the focus ends it.
+#[trial]
+fn another_popup_of_the_rename_field_does_not_keep_the_rename_without_the_focus() {
+    let (log, enter, suggests, words) = (Log::new(), Cell::new(false), Cell::new(false), Words::flat(&["a", "b", "c"]));
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let mut list = Probe::new(SelectMode::Single).id_salt("list").renaming("b", &enter);
+            list.suggests = Some(&suggests);
+            log.take(list.show_items(ui, &words, &mut |key, _| ProbeRow::new(*key, log)));
+        });
+    };
+    let cancelled =
+        || log.events.borrow().iter().any(|event| matches!(event, CollectionEvent::Rename(EditEvent::Cancel { reason: CancelReason::Blur, .. })));
+    frames.idle(3, &mut show);
+    request_rename(&frames.ctx, log.id(), &1_usize);
+    frames.idle(3, &mut show);
+    assert!(!cancelled(), "the field holds the focus: {:?}", log.events.borrow());
+    suggests.set(true);
+    frames.idle(3, &mut show);
+    frames.ctx.memory_mut(|memory| {
+        if let Some(focused) = memory.focused() {
+            memory.surrender_focus(focused);
+        }
+    });
+    frames.idle(3, &mut show);
+    assert!(cancelled(), "the rename ends: {:?}", log.events.borrow());
 }
 
 /// Enter on a rename field nobody typed in commits the draft the collection proposed, and ends with no event when the
@@ -1241,6 +1523,50 @@ fn shift_enter_applies_a_rename_and_keeps_the_field_open() {
     let shown = typing.shown.get();
     frames.idle(2, &mut show);
     assert!(typing.shown.get() > shown, "and keeps the rename going");
+}
+
+/// A rename that goes on after Shift+Enter begins at the first change of its name, once and with the gesture that its
+/// commit has, and an unchanged name begins nothing.
+#[trial]
+fn a_rename_that_goes_on_begins_when_its_name_changes() {
+    let (log, typing, words) = (Log::new(), Typing::new(), Words::flat(&["a", "b", "c"]));
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            let list = Probe::new(SelectMode::Single).id_salt("list").typing("proposed", &typing);
+            log.take(list.show_items(ui, &words, &mut |key, _| ProbeRow::new(*key, log)));
+        });
+    };
+    let renames = || -> Vec<(GestureId, String)> {
+        log.events
+            .borrow()
+            .iter()
+            .filter_map(|event| match event {
+                CollectionEvent::Rename(EditEvent::Begin { id, before: Mixed::Same(before), .. }) => Some((*id, format!("begin {}", before.name))),
+                CollectionEvent::Rename(EditEvent::Commit { id, after, .. }) => Some((*id, format!("commit {}", after.name))),
+                _ => None,
+            })
+            .collect()
+    };
+    frames.idle(3, &mut show);
+    request_rename(&frames.ctx, log.id(), &1_usize);
+    frames.idle(3, &mut show);
+    typing.press(Some("one"), true);
+    frames.frame(vec![], &mut show);
+    frames.idle(3, &mut show);
+    typing.press(None, true);
+    frames.frame(vec![], &mut show);
+    frames.idle(3, &mut show);
+    assert_eq!(renames().len(), 2, "going on with the applied name begins nothing: {:?}", renames());
+
+    typing.press(Some("two"), false);
+    frames.frame(vec![], &mut show);
+    frames.idle(3, &mut show);
+    let seen = renames();
+    let names: Vec<&str> = seen.iter().map(|(_, name)| name.as_str()).collect();
+    assert_eq!(names, ["begin proposed", "commit one", "begin one", "commit two"], "the changed name begins, then commits");
+    assert_eq!(seen[2].0, seen[3].0, "both have the gesture of the rename that went on");
+    assert_ne!(seen[0].0, seen[2].0, "which is not the first one's");
 }
 
 /// The renaming list's view: its rows, its log and its Enter, which the trial reads.

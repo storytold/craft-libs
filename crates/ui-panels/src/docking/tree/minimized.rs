@@ -120,7 +120,7 @@ impl<P: Clone> Shown<P> {
         let sizer = Sizer { rules, sizes, strips: true };
         let mut frames = Frames::default();
         sizer.collect(shown, rect, &mut Vec::new(), &mut frames);
-        let canvases: Vec<_> = frames.groups.iter().filter(|group| sizer.holds_canvas(group.node)).collect();
+        let canvases: Vec<_> = frames.groups.iter().filter(|group| sizer.holds_stripless(group.node)).collect();
         // A row takes its room from the canvases of its own branch: those in the first child of the split nearest it that
         // has a canvas there and the row in its second one (`at` is its depth).
         let suppliers = self.open.keys().map(|row| {
@@ -169,7 +169,7 @@ pub(super) fn groups_of<'a, P>(root: &'a Node<P>, frames: Frames<'_, P>) -> Fram
 }
 
 impl<P> Sizer<'_, '_, P> {
-    fn holds_canvas(&self, node: &Node<P>) -> bool {
+    fn holds_stripless(&self, node: &Node<P>) -> bool {
         self.rules.stripless.is_some_and(|canvas| tree_panels(node).into_iter().any(canvas))
     }
 
@@ -201,12 +201,12 @@ impl<P> Sizer<'_, '_, P> {
     /// [`Self::settled`] for `node`, which holds the canvas, laid out in `rect` and to be `total` high.
     fn settle(&self, (node, rect): (&Node<P>, Rect), total: f32, height: &RowHeight<'_>, path: &mut Vec<bool>, out: &mut Settled) {
         let (Node::Split { axis, size, .. }, Some([a, b])) = (node, self.children(node, rect)) else { return };
-        let canvas = [self.holds_canvas(a.0), self.holds_canvas(b.0)];
+        let canvas = [self.holds_stripless(a.0), self.holds_stripless(b.0)];
         let totals = if *axis == Axis::Y {
             let room = total - self.sizes.gap;
             let first = if canvas == [true, false] {
                 path.push(true);
-                let rows = self.rows(b, height, path, out);
+                let rows = self.row_heights(b, height, path, out);
                 path.pop();
                 (room - rows).max(0.0)
             } else {
@@ -228,14 +228,14 @@ impl<P> Sizer<'_, '_, P> {
     }
 
     /// The height of `node`, laid out in `rect` under the canvas, with each of its rows as high as `height` says.
-    fn rows(&self, (node, rect): (&Node<P>, Rect), height: &RowHeight<'_>, path: &mut Vec<bool>, out: &mut Settled) -> f32 {
+    fn row_heights(&self, (node, rect): (&Node<P>, Rect), height: &RowHeight<'_>, path: &mut Vec<bool>, out: &mut Settled) -> f32 {
         match (node, self.children(node, rect)) {
             (Node::Split { axis: Axis::Y, size, .. }, Some([a, b])) => {
                 path.push(false);
-                let first = self.rows(a, height, path, out);
+                let first = self.row_heights(a, height, path, out);
                 path.pop();
                 path.push(true);
-                let second = self.rows(b, height, path, out);
+                let second = self.row_heights(b, height, path, out);
                 path.pop();
                 out.push(path, *size, first, first + second);
                 first + self.sizes.gap + second

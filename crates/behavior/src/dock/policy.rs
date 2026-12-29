@@ -32,6 +32,12 @@ pub struct Permissions {
     pub docks_outside_columns: bool,
     /// Set by [`Self::locked`] on a panel that was no canvas, so the rights a lock takes away make it none.
     locked_off_canvas: bool,
+    /// A panel dropped at the start or end edge of the docked area ([`DockPlacement::Edge`](super::DockPlacement::Edge))
+    /// takes a dock column of its own there, the innermost of that edge's dock, or a new dock where the edge has none:
+    /// it collapses to icons and keeps its own width as every dock column does. Without it, or where a frame stands
+    /// between the edge and the dock, the drop adds a frame of the docked tree. Off in [`Self::ALL`]: an
+    /// application whose palettes live in dock columns turns it on.
+    pub side_edge_columns: bool,
 }
 
 impl Default for Permissions {
@@ -42,7 +48,7 @@ impl Default for Permissions {
 
 impl Permissions {
     /// Every right: the panel moves, floats, closes, takes tabs and splits, collapses, shares its column and docks
-    /// outside dock columns.
+    /// outside dock columns. [`Self::side_edge_columns`] is a choice of layout, not a right, and stays off.
     pub const ALL: Self = Self {
         movable: true,
         floatable: true,
@@ -53,6 +59,7 @@ impl Permissions {
         shares_column: true,
         docks_outside_columns: true,
         locked_off_canvas: false,
+        side_edge_columns: false,
     };
 
     /// A document canvas: it stays docked and open, and takes neither tabs nor side splits.
@@ -105,6 +112,12 @@ impl Permissions {
     /// These permissions with [`Self::docks_outside_columns`] set to `docks_outside_columns`.
     pub const fn docks_outside_columns(mut self, docks_outside_columns: bool) -> Self {
         self.docks_outside_columns = docks_outside_columns;
+        self
+    }
+
+    /// These permissions with [`Self::side_edge_columns`] set to `side_edge_columns`.
+    pub const fn side_edge_columns(mut self, side_edge_columns: bool) -> Self {
+        self.side_edge_columns = side_edge_columns;
         self
     }
 

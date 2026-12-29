@@ -41,9 +41,11 @@ pub(crate) struct Read {
     pub(crate) damaged: bool,
 }
 
-/// The image id that starts a `bmp ` chunk of version 6 on (R78).
-pub(crate) fn id(b: &[u8]) -> Option<u32> {
-    Rd::new(b).u32()
+/// Whether the pixels of `bmp ` chunk `b`, laid out as for [`read`], are 8-bit grays.
+pub(crate) fn is_gray(b: &[u8], head: usize) -> bool {
+    let at = head.saturating_add(4);
+    let color_at = Rd::at(b, at.saturating_add(12)).u32().map(|color| at.saturating_add(color as usize));
+    color_at.and_then(|at| record(b, at).ok()).is_some_and(|color| Kind::of(color.model, color.bpp) == Some(Kind::Gray))
 }
 
 /// The bitmap of `bmp ` chunk `b`, whose header lies `head` bytes after the image id (R78).
@@ -222,7 +224,8 @@ impl Kind {
         Some(match (model, bpp) {
             (RGB, 24) => Kind::Bgr,
             (CMYK, 32) => Kind::Cmyk,
-            (GRAY, 8) => Kind::Gray,
+            // A picture that grades a transparency is stored as an alpha record is (R117).
+            (GRAY | ALPHA, 8) => Kind::Gray,
             (MONO, 1) => Kind::Mono,
             (INDEXED, 8) => Kind::Indexed,
             (LAB, 24) => Kind::Lab,
@@ -299,9 +302,58 @@ fn decode(rec: &Record, kind: Kind) -> (Pixels, bool) {
     (pixels, missing)
 }
 
+/// Whether 1-bit bitmap `raster` has a black (0) pixel and whether it has a white (1) one, those
+/// its mask leaves clear passed over. Bits past the width are no pixels. `(false, false)` for
+/// other color models.
+pub(crate) fn mono_shown(raster: &Raster) -> (bool, bool) {
+    let Pixels::Mono(bits) = &raster.pixels else { return (false, false) };
+    let width = raster.width as usize;
+    let mut masks = raster.alpha.as_deref().map(|a| a.chunks(width.max(1)));
+    let (mut black, mut white) = (false, false);
+    for row in bits.chunks(width.div_ceil(8).max(1)) {
+        let mask = masks.as_mut().map(|m| m.next().unwrap_or_default());
+        for (i, &byte) in row.iter().enumerate() {
+            // The bits of the byte that are pixels, then those the mask shows.
+            let mut shown: u8 = match width.saturating_sub(i * 8) {
+                n @ 0..8 => !(0xff >> n),
+                _ => 0xff,
+            };
+            if let Some(mask) = mask {
+                for (bit, _) in mask.iter().skip(i * 8).take(8).enumerate().filter(|&(_, &a)| a == 0) {
+                    shown &= !(0x80 >> bit);
+                }
+            }
+            black |= !byte & shown != 0;
+            white |= byte & shown != 0;
+            if black && white {
+                return (true, true);
+            }
+        }
+    }
+    (black, white)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::Kind;
+    use super::{Kind, mono_shown};
+    use crate::model::{Pixels, Raster};
+
+    #[test]
+    fn a_1_bit_bitmap_shows_the_pixels_within_its_width_that_its_mask_does_not_clear() {
+        // 11 pixels a row: the last 5 bits of a row's second byte are none.
+        let shown = |bits: [u8; 4], alpha| mono_shown(&Raster { width: 11, height: 2, pixels: Pixels::Mono(bits.to_vec()), alpha });
+        let ones = [0xff, 0xe0, 0xff, 0xe0];
+        assert_eq!(shown([0; 4], None), (true, false));
+        assert_eq!(shown([0, 0x1f, 0, 0x1f], None), (true, false));
+        assert_eq!(shown(ones, None), (false, true));
+        assert_eq!(shown([0xff, 0xe0, 0xff, 0xc0], None), (true, true));
+        // The only black pixel is the last one of the second row.
+        let mut mask = vec![255; 22];
+        mask[21] = 0;
+        assert_eq!(shown([0xff, 0xe0, 0xff, 0xc0], Some(mask)), (false, true));
+        assert_eq!(shown(ones, Some(vec![0; 22])), (false, false));
+        assert_eq!(mono_shown(&Raster { width: 1, height: 1, pixels: Pixels::Gray(vec![0]), alpha: None }), (false, false));
+    }
 
     #[test]
     fn a_size_past_one_allocation_is_refused() {

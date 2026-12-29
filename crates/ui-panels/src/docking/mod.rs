@@ -31,12 +31,14 @@ mod commands;
 pub mod cross_window;
 pub mod native;
 
-pub use config::{DockConfig, DockMenuOrder, DockSides};
+pub use config::{DockConfig, DockMenuOrder, DockSides, DropMarks};
 #[doc(hidden)]
-pub use drop::{Arrangement, end_replaced_drags, float_follow_ups};
+pub use drop::{Arrangement, end_replaced_drags, float_follow_ups, released_in_place};
 pub use drop::{DockDrag, DockDropTarget, DockDropped, DragUnit, float_drop, resolve_drop, start_group_drag, start_icon_drag};
 pub use event::{DockEvent, FloatSpace, HidePanels};
-pub use group::{DockGripMarks, DockGroup, DockGroupOutput, DockGroupStyle, GroupGrip, GroupGripOutput, GroupGripStyle, HeaderHook, MenuRows};
+pub use group::{
+    BehindRows, DockGripMarks, DockGroup, DockGroupOutput, DockGroupStyle, GroupGrip, GroupGripOutput, GroupGripStyle, HeaderHook, MenuRows,
+};
 
 pub use floating::{FloatingGroup, FloatingGroupLook, FloatingGroupOutput, FloatingGroupStyle, WindowColumn};
 pub use panels::{DockPanels, HeaderPlace, HeaderShare, PanelSpecs, SpecSource, open_panel_menu, request_actions};
@@ -60,11 +62,16 @@ mod flyout;
 pub(crate) mod iconic;
 
 pub use dock_column::{
-    ColumnArrow, ColumnBar, DockColumn, DockColumnOutput, DockColumnStyle, GroupSize, GroupView, column_cells, fit_widths, group_heights,
-    group_rects, scale_widths, stacked, stacked_height, width_bounds,
+    ColumnArrow, ColumnBar, DockColumn, DockColumnOutput, DockColumnStyle, GroupSize, GroupView, column_cells, column_scrolls, fit_widths,
+    group_heights, group_rects, scale_widths, stacked, stacked_height, stacked_saved_height, width_bounds,
 };
 pub use flyout::{Flyout, FlyoutOutput, FlyoutShown, FlyoutStyle, GroupAt};
-pub use iconic::{FlyoutResize, IconGroupSeparator, IconicColumn, IconicColumnOutput, IconicColumnStyle, IconicMode, IconicSizes};
+#[doc(hidden)]
+pub use iconic::place_flyouts;
+pub use iconic::{
+    FlyoutResize, IconGroupSeparator, IconicColumn, IconicColumnOutput, IconicColumnStyle, IconicMode, IconicSizes, forget_column_flyouts,
+    forget_flyouts,
+};
 pub use window_menu::{WindowMenuRows, WindowMenuRowsOutput};
 
 use crate::contract::{
@@ -274,6 +281,9 @@ pub struct PanelDrag {
     pub from: PanelKey,
     /// The size of that group where the drag started: a float of the panel takes it.
     pub source: Option<Vec2>,
+    /// The size under its chrome of the window a float of a toolbar opens ([`FloatSpace::fitted`]), which it takes
+    /// instead of `source` and of the panel's own float size; `None` for a panel whose window takes the size it is given.
+    pub fitted: Option<Vec2>,
     /// The arrangement the drag started on, when it started in a dock area.
     pub(crate) started: Option<drop::Arrangement>,
 }
@@ -484,13 +494,25 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> 
         Some(shown)
     }
 
-    /// The frames of this run (`SplitArea::frames`), else the ones derived for the caller's revision of `layout` in
-    /// `rect`.
+    /// The frames of this run (`SplitArea::frames`), else the ones derived for the caller's revision of `layout` and its
+    /// split sizes in `rect`: a drag whose host takes only the commit shows sizes that no revision of the caller tells.
     fn frames_of(&self, ctx: &egui::Context, id: egui::Id, layout: &Layout<P>, rect: Rect, sizes: &DockSizes, rtl: bool) -> Arc<SplitFrames<P>> {
         if let Some(frames) = &self.frames {
             return Arc::clone(frames);
         }
-        let key = FramesKey { revision: self.revision, rect, sizes: *sizes, rtl, folded: self.folded(), first_alone: self.first_alone };
+        let mut splits = MemoKey::new();
+        if let Some(root) = &layout.root {
+            key_splits(root, &mut splits);
+        }
+        let key = FramesKey {
+            revision: self.revision,
+            splits: splits.finish(),
+            rect,
+            sizes: *sizes,
+            rtl,
+            folded: self.folded(),
+            first_alone: self.first_alone,
+        };
         derived(ctx, id.with("frames"), &key, || self.laid_out(layout, rect, sizes, rtl))
     }
 
@@ -506,11 +528,23 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> SplitArea<'a, P> 
     }
 }
 
-/// What a split area's frames are built from: the caller's revision of the layout and rules, the room, the sizes, the
-/// direction, whether a pair's second body is folded and whether the first body may show alone.
+/// Adds the sizes of the splits from `node` down to `key`.
+fn key_splits<P>(node: &Node<P>, key: &mut MemoKey) {
+    if let Node::Split { size, first, second, .. } = node {
+        // As in `SplitArea::pair`.
+        format!("{size:?}").key(key);
+        key_splits(first, key);
+        key_splits(second, key);
+    }
+}
+
+/// What a split area's frames are built from: the caller's revision of the layout and rules, the sizes of the shown
+/// splits, the room, the sizes, the direction, whether a pair's second body is folded and whether the first body may
+/// show alone.
 #[derive(crate::contract::MemoProps)]
 struct FramesKey {
     revision: u128,
+    splits: u128,
     rect: Rect,
     sizes: DockSizes,
     rtl: bool,
@@ -775,6 +809,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
     /// nothing.
     fn activated(&self, cx: &Cx<'_, Self>) -> bool {
         cx.part_activated(FOLD).is_some()
+    }
+
+    fn flips_on_activation(&self, _: &Cx<'_, Self>, part: Option<craft_behavior::PartRef>) -> bool {
+        part.is_some_and(|part| part.key == FOLD)
     }
 
     /// The handles: edge parts above the groups, each its own Tab stop that the arrow keys move. A pair with a fold

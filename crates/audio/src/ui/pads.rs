@@ -117,8 +117,8 @@ impl<'a> PadGrid<'a, u8> {
 }
 
 /// The automation key of the pad at `index` in the host's own list of the grid keyed `grid`: `<grid>.pad<index>`. The
-/// host's item closure keys each [`Pad`] with it. `index` is the pad's place in the host's list, not `ItemCx::at`,
-/// which counts screen positions under `PadOrder::BottomUp`.
+/// host's item closure keys each [`Pad`] with it. `index` is the pad's place in the host's list, which `ItemCx::at`
+/// gives, not `ItemCx::row_index`, which counts screen positions under `PadOrder::BottomUp`.
 pub fn pad_key(grid: &str, index: usize) -> Arc<str> {
     part_key(grid, &format!("pad{index}"))
 }
@@ -304,6 +304,10 @@ impl<K> DisplayOrder<K> for BottomUp<'_, K> {
 }
 
 impl<K> ItemSource<K> for BottomUp<'_, K> {
+    fn given_at(&self, at: usize) -> Option<usize> {
+        Some(self.source_at(at))
+    }
+
     fn size_hint(&self, at: usize) -> SizeHint {
         self.source.size_hint(self.source_at(at))
     }

@@ -31,6 +31,7 @@ mod zones;
 mod apply;
 mod arrange;
 mod rect_serde;
+mod rows;
 mod windows;
 mod workspace;
 mod workspaces;

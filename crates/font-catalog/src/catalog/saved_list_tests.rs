@@ -324,6 +324,8 @@ fn a_file_the_system_failed_to_read_whole_is_not_saved() {
         Seek(u64),
         /// Telling the file's size.
         Size,
+        /// Nowhere, but the file is cut to this size once it was measured.
+        Cut(u64),
     }
     struct Failing(std::io::Cursor<Vec<u8>>, Fails);
     impl std::io::Read for Failing {
@@ -339,6 +341,11 @@ fn a_file_the_system_failed_to_read_whole_is_not_saved() {
             match (self.1, to) {
                 (Fails::Seek(from), SeekFrom::Start(at)) if at >= from => Err(std::io::Error::other("drive gone")),
                 (Fails::Size, SeekFrom::End(_)) => Err(std::io::Error::other("drive gone")),
+                (Fails::Cut(size), SeekFrom::End(_)) => {
+                    let measured = self.0.seek(to);
+                    self.0.get_mut().truncate(size as usize);
+                    measured
+                }
                 _ => self.0.seek(to),
             }
         }
@@ -348,16 +355,24 @@ fn a_file_the_system_failed_to_read_whole_is_not_saved() {
     let (one, two) = (font(&spec("One", "Regular", 400)), font(&spec("Two", "Regular", 400)));
     let half = (20 + one.len()) as u64;
     let both = collection(&[one.clone(), two]);
+    // The faces read, each with whether its own font was only partly read, and whether the file was.
     let partly = |bytes: &[u8], fails| {
         let file = Failing(std::io::Cursor::new(bytes.to_vec()), fails);
-        let faces = scan::reader_faces(file, scan::MAX_FACES, MAX_SCAN_READ, Path::new("/Both.ttc"), Source::System);
-        faces.iter().map(|f| (f.info.family.clone(), f.partly_read)).collect::<Vec<_>>()
+        let (faces, failed) = scan::reader_faces(file, scan::MAX_FACES, MAX_SCAN_READ, Path::new("/Both.ttc"), Source::System);
+        (faces.iter().map(|f| (f.info.family.clone(), f.partly_read.is_some())).collect::<Vec<_>>(), failed.is_some())
     };
-    let one_face = |partly_read| [("One".to_owned(), partly_read)];
-    assert_eq!(partly(&both, Fails::Read(half)), one_face(true));
-    assert_eq!(partly(&both, Fails::Seek(half)), one_face(true));
-    assert_eq!(partly(&one, Fails::Size), one_face(true), "its size is not known");
-    assert_eq!(partly(&both[..half as usize], Fails::Never), one_face(false), "a file cut short stays so");
+    let one_face = |partly_read, failed| (vec![("One".to_owned(), partly_read)], failed);
+    assert_eq!(partly(&both, Fails::Read(half)), one_face(false, true));
+    assert_eq!(partly(&both, Fails::Seek(half)), one_face(false, true));
+    assert_eq!(partly(&one, Fails::Size), one_face(true, true), "its size is not known");
+    assert_eq!(partly(&both[..half as usize], Fails::Never), one_face(false, false), "a file cut short stays so");
+    // A font whose list of tables gives its names more bytes than the file has.
+    let mut past_end = one.clone();
+    let name = 12 + one[12..].as_chunks::<16>().0.iter().position(|record| record.starts_with(b"name")).unwrap() * 16;
+    let names_at = u32::from_be_bytes(one[name + 8..name + 12].try_into().unwrap());
+    past_end[name + 12..name + 16].copy_from_slice(&(one.len() as u32).to_be_bytes());
+    assert_eq!(partly(&past_end, Fails::Never), (vec![], false), "damaged, but read whole");
+    assert_eq!(partly(&past_end, Fails::Cut(u64::from(names_at) + 1)), (vec![], true), "cut short while it was read");
 
     let file = root.join("home/.local/share/fonts/Both.ttc");
     write(&file, &both);
@@ -372,8 +387,17 @@ fn a_file_the_system_failed_to_read_whole_is_not_saved() {
         SavedList::parse(&list).unwrap().take(&scanned).is_some()
     };
     assert!(saved(&mut state));
-    state.files.values_mut().for_each(|cached| cached.faces[0].partly_read = true);
+    state.files.values_mut().for_each(|cached| cached.unread = true);
     assert!(!saved(&mut state));
+    drop(state);
+
+    // Read whole, it is saved, also when that gives the faces it had.
+    std::fs::remove_file(list_file(&root)).unwrap();
+    let generation = catalog.generation();
+    catalog.rescan();
+    assert_eq!(catalog.generation(), generation);
+    let list = saved::read(&list_dir(&root)).unwrap();
+    assert!(SavedList::parse(&list).unwrap().take(&scanned).is_some());
 }
 
 /// The list says nothing about where a file is: a file saved while a link could be followed is refused in a confined
@@ -509,6 +533,91 @@ fn only_the_user_can_read_the_list() {
     assert_eq!(others(&shared), 0o044);
     assert!(std::fs::symlink_metadata(list_file(&root)).unwrap().is_file());
     assert_eq!(std::fs::read(&shared).unwrap(), b"theirs");
+}
+
+/// The folder and the list are the user's alone, and a list that has its folder's access list gets its own when it is
+/// written again.
+#[cfg(windows)]
+#[test]
+fn only_the_user_can_read_the_list_on_windows() {
+    use craft_owner_only::{current_user_sid, foreign_access, sddl_of};
+    let root = temp("list-private");
+    let _remove = RemoveOnDrop(root.clone());
+    let me = current_user_sid().unwrap();
+    let dir = root.join("app").join("fonts");
+    saved::write(&dir, b"first").unwrap();
+    for path in [root.join("app"), dir.clone(), dir.join(saved::LIST_FILE)] {
+        let sddl = sddl_of(&path).unwrap();
+        assert_eq!(foreign_access(&sddl, &me), None, "{}: {sddl}", path.display());
+    }
+
+    let earlier = root.join("earlier");
+    std::fs::create_dir(&earlier).unwrap();
+    let list = earlier.join(saved::LIST_FILE);
+    // Everyone may read what is created here.
+    let icacls = std::process::Command::new("icacls").arg(&earlier).args(["/grant", "*S-1-1-0:(OI)(CI)R"]).output().unwrap();
+    assert!(icacls.status.success(), "{}", String::from_utf8_lossy(&icacls.stderr));
+    std::fs::write(&list, b"first").unwrap();
+    assert!(foreign_access(&sddl_of(&list).unwrap(), &me).is_some());
+    saved::write(&earlier, b"second").unwrap();
+    assert_eq!(foreign_access(&sddl_of(&list).unwrap(), &me), None);
+    assert_eq!(std::fs::read(&list).unwrap(), b"second");
+}
+
+/// In a folder whose access control list gives every new file and folder an entry, the folder of the list and the list get
+/// none, and a list that has one loses it when it is read or written again.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_list_and_its_folder_get_no_access_control_list() {
+    use craft_owner_only::has_access_list;
+    let root = temp("list-access-list");
+    let _remove = RemoveOnDrop(root.clone());
+    std::fs::create_dir_all(&root).unwrap();
+    let entry = "everyone allow read,file_inherit,directory_inherit";
+    let chmod = std::process::Command::new("/bin/chmod").args(["+a", entry]).arg(&root).output().unwrap();
+    assert!(chmod.status.success(), "{}", String::from_utf8_lossy(&chmod.stderr));
+    let dir = root.join("app").join("fonts");
+    saved::write(&dir, b"first").unwrap();
+    for path in [root.join("app"), dir.clone(), dir.join(saved::LIST_FILE)] {
+        assert!(!has_access_list(&path).unwrap(), "{}", path.display());
+    }
+
+    let list = root.join(saved::LIST_FILE);
+    std::fs::write(&list, b"first").unwrap();
+    assert!(has_access_list(&list).unwrap());
+    assert_eq!(saved::read(&root).unwrap(), b"first");
+    assert!(!has_access_list(&list).unwrap());
+    std::fs::remove_file(&list).unwrap();
+    std::fs::write(&list, b"first").unwrap();
+    assert!(has_access_list(&list).unwrap());
+    saved::write(&root, b"second").unwrap();
+    assert!(!has_access_list(&list).unwrap());
+    assert_eq!(std::fs::read(&list).unwrap(), b"second");
+}
+
+/// A file that others can read by its mode keeps its access control list, and so does one that took the place of the file
+/// that was opened.
+#[cfg(target_os = "macos")]
+#[test]
+fn only_the_private_file_that_was_opened_loses_its_access_control_list() {
+    use craft_owner_only::has_access_list;
+    use std::os::unix::fs::PermissionsExt as _;
+    let root = temp("list-access-list-replaced");
+    let _remove = RemoveOnDrop(root.clone());
+    std::fs::create_dir_all(&root).unwrap();
+    let chmod = std::process::Command::new("/bin/chmod").args(["+a", "everyone deny read,file_inherit"]).arg(&root).output().unwrap();
+    assert!(chmod.status.success(), "{}", String::from_utf8_lossy(&chmod.stderr));
+    let list = root.join(saved::LIST_FILE);
+    let file = std::fs::File::create(&list).unwrap();
+    for (mode, kept) in [(0o644, true), (0o600, false)] {
+        file.set_permissions(std::fs::Permissions::from_mode(mode)).unwrap();
+        saved::remove_access_list(&list, &file);
+        assert_eq!(has_access_list(&list).unwrap(), kept, "{mode:o}");
+    }
+    std::fs::remove_file(&list).unwrap();
+    std::fs::write(&list, b"theirs").unwrap();
+    saved::remove_access_list(&list, &file);
+    assert!(has_access_list(&list).unwrap());
 }
 
 /// Another user of the folder can change what is in the list's place once the write has looked at it.

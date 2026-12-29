@@ -59,8 +59,8 @@ pub(crate) use tokens::root_token_resolves;
 use tokens::tokens_for;
 pub use values::EnterConfirms;
 pub use values::{
-    AltCodeKeys, AltCodePages, ArenaId, ColumnAlign, InBar, InDialogButtonRow, MotionPolicy, PaneEdge, PopupRegion, PressKeepsFocus, RowPressed,
-    Scale, ScaleChoice, WheelSpeed,
+    AltCodeKeys, AltCodePages, ArenaId, ColumnAlign, InBar, InDialogButtonRow, ListItemMotion, MotionPolicy, PaneEdge, PopupRegion, PressKeepsFocus,
+    RowPressed, Scale, ScaleChoice, WheelSpeed,
 };
 pub use view::EnvView;
 
@@ -364,7 +364,7 @@ pub struct Scoped {
     /// The group whose toggles one drag sweeps, when it is not the layout a toggle stands in: that of the enclosing
     /// container with `ContainerProps::toggle_sweep`, or for what a labeled row shows, the group the row itself stands in.
     /// A container with a header, a collection's row and a popup, dialog or window opened inside start without one.
-    /// Part of `memo_scope_key`: a memoized view keeps the groups of its toggles (`replay::Facts::sweep_groups`).
+    /// Part of `memo_scope_key`: a memoized view keeps the groups of its toggles (`replay::Facts::swept_toggles`).
     pub(crate) sweep_group: Option<Id>,
     /// A rule precedes the start of the body this scope opens: its container draws one under its header, or draws
     /// nothing of its own and itself follows one. The body's layout opens its flow start with it.
@@ -408,9 +408,10 @@ pub struct Scoped {
     /// The width a body that sizes its width from its content was offered this pass, less its padding: the room its
     /// direct children share across a column or along a row, wider than the body's own band before it measured them.
     pub(crate) offered: Option<f32>,
-    /// The least width the content-sized body that encloses the scope is shown at: its container's least width, less
-    /// the regions beside the body and a side label's column. The body's column, measured narrower, is shown across it,
-    /// so it measures its held children at that width (`run_column`).
+    /// The least width the enclosing content-sized body shows at, inside the padding and less the regions beside the
+    /// body and a side label's column. A stack uses the container's least width to measure its held children
+    /// (`run_column`). When measuring a grid, the width also accounts for the region sizes already known
+    /// (`run_grid`). A region measured only after the body, such as a footer on the first sweep, is left out.
     pub(crate) shown_least: Option<f32>,
     /// The line length of paragraphs: the wrap width (`ContainerProps::wrap_width`) of the innermost container that
     /// declares one and takes its width from its content. A wrapping text in a wider room breaks its lines there, so
@@ -422,6 +423,9 @@ pub struct Scoped {
     /// The innermost scrolling body that encloses the scope: a collection under it owns no scroll of its own, and
     /// page and end moves a component leaves untaken go to it.
     pub(crate) scroll_owner: Option<ScrollOwner>,
+    /// The innermost layer with a scrolling body, for its header, end region and footer too: where no scroll owner
+    /// encloses a component, the page and end moves it leaves untaken go to this layer's body.
+    pub(crate) page_keys: Option<Id>,
     /// The enclosing strip row's reveal geometry.
     pub(crate) scroll_reveal_row: Option<crate::runtime::lazy::StripRow>,
     /// The enclosing region's fallback collection for unused moves.
@@ -558,7 +562,7 @@ impl Deref for Scoped {
 }
 
 /// The shrink step of an unwrapped `Row` or a `Stack` body, as its direct children shown in flow see it. In a row
-/// each leaf, and each body that does not fill the row, is a unit the row narrows to fit.
+/// each leaf, and each body that does not fill a width the row gives it, is a unit the row narrows to fit.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Shrink {
     /// The first sweep of a measuring run of the row: each unit reports its widths to the row (`layout::report_shrink`),
@@ -722,6 +726,7 @@ impl Scoped {
         self.roving = None;
         self.view_scale = 1.0;
         self.scroll_owner = None;
+        self.page_keys = None;
         self.scroll_reveal_row = None;
         self.fallback_collection = None;
         self.wheel = WheelScope::Plain;
@@ -746,6 +751,8 @@ impl Scoped {
         self.inherited_mut().values.set(PressKeepsFocus(false));
         self.inherited_mut().values.set(EnterConfirms(false));
         self.inherited_mut().values.set(windows::OnMoveBand(false));
+        self.inherited_mut().values.set(crate::style::PanelRules::Theme);
+        self.inherited_mut().values.set(crate::style::BarRules(None));
     }
 
     /// Keep the outermost fitting row in this strip view as the reveal target, in the view's layer.
@@ -926,7 +933,7 @@ impl Scoped {
             // The OS, which `EnvView::os` reads without subscribing to `Input::Shell`: a measuring replay has no place to
             // compare `EnvKey`, so a size measured for another OS must not match.
             key.feed_hash(&self.os);
-            key.feed_hash(&(self.arena, self.roving, self.item, self.row, self.scroll_owner.map(|owner| (owner.id, owner.view))));
+            key.feed_hash(&(self.arena, self.roving, self.item, self.row, self.scroll_owner.map(|owner| (owner.id, owner.view)), self.page_keys));
             key.feed_hash(&self.sweep_group);
             // The scale only: a zoom re-measures, a pan moves the settled region, which the layer's transform places.
             key.feed_hash(&self.view_scale.to_bits());
@@ -941,6 +948,7 @@ impl Scoped {
             }
             key.feed_hash(&(
                 std::mem::discriminant(&self.motion.mode),
+                self.motion.controls,
                 self.canvas_pattern,
                 self.tab_toggles_chrome,
                 self.escape_leaves_fields,
@@ -1093,6 +1101,7 @@ impl Env {
         let tokens = tokens_for(ctx, &inputs);
         let mut motion = MotionPolicy::new(motion_mode(ctx, resolved.motion), tokens.tokens().motion);
         motion.caret = system::caret_blink(ctx);
+        motion.controls = root.control_motion;
         let os = windows::os_of(ctx);
         let scale = Scale(pixels_per_point);
         let line_ratio = crate::fonts::stack_facts(ctx).line_ratio;
@@ -1190,6 +1199,7 @@ impl Env {
                 shown_least: None,
                 measure: None,
                 scroll_owner: None,
+                page_keys: None,
                 scroll_reveal_row: None,
                 fallback_collection: None,
                 unbounded: (false, false),
@@ -1298,8 +1308,9 @@ impl Env {
     }
 
     /// This env for a body that starts a layout room of its own (a layer, a pane): the flow grid and the content
-    /// column of the room around it do not reach in. When opened inside a bar, it leaves the bar (`InBar(false)`) and
-    /// recomputes the env key so styles do not reuse the bar's cache entries.
+    /// column of the room around it do not reach in. When opened inside a bar or a tool rail, it leaves the bar
+    /// (`InBar(false)`) and the look of its rules (`BarRules(None)`) and recomputes the env key so styles do not reuse
+    /// the bar's cache entries.
     pub(crate) fn new_room(&self) -> Env {
         let reset = |scoped: &mut Scoped| {
             scoped.start_room();
@@ -1307,11 +1318,12 @@ impl Env {
             scoped.lazy = None;
             scoped.measure = None;
         };
-        if self.get::<InBar>().0 {
+        if self.get::<InBar>().0 || self.get::<crate::style::BarRules>().0.is_some() {
             self.derive(|scoped| {
                 reset(scoped);
                 // A pane opened from a bar is not the bar's line.
                 scoped.inherited_mut().values.set(InBar(false));
+                scoped.inherited_mut().values.set(crate::style::BarRules(None));
             })
         } else {
             self.derive_local(reset)

@@ -23,7 +23,7 @@ use craft_ui::contract::{
 };
 use craft_ui::dialog::{
     Alert, BlockingOverlay, ButtonPlace, Dialog, DialogId, DialogResult, DialogStack, FieldRefusal, StackDialog, dialog_id, serde_fields,
-    set_serde_field,
+    set_serde_field, whole_number,
 };
 use craft_ui::display::Text;
 use craft_ui::layout::{CellAlign, GridFit};
@@ -937,7 +937,7 @@ impl ColorPickerDialog {
                 self.picked_swatch = None;
                 return Ok(());
             }
-            let index = |i: usize| value.get(i).and_then(serde_json::Value::as_u64).and_then(|n| usize::try_from(n).ok());
+            let index = |i: usize| value.get(i).and_then(whole_number::<usize>);
             let swatch = match (value.as_array().map(Vec::len), index(0), index(1)) {
                 (Some(2), Some(library), Some(index)) => PickedSwatch { library, index },
                 _ => return Err(FieldRefusal::Rejects(&value).message(field)),
@@ -1194,7 +1194,8 @@ impl StackDialog for ColorPickerDialog {
         let mut clicked = None;
         let mut restored = false;
         let mut sample_processed = false;
-        let dialog = Dialog::new(title.clone());
+        // The body has one size, so no edge is a grip: a press beside the title moves the dialog.
+        let dialog = Dialog::new(title.clone()).resizable(false);
         let picker_dialog = match placement {
             Some(key) => dialog.remember(key.clone()),
             None => dialog,
