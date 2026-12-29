@@ -137,6 +137,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - New in `hayro-interpret`: `Device::groups_text_fill_and_stroke`. A device that returns `true` gets the group. The
   default is `false`, and such a device gets the same calls as before.
 
+### craft-design-lint: `contract/dialog-id` finds a dialog whose automatic id depends on another dialog
+
+- The lint reports a `Dialog` with an automatic id that is shown after another one in the same scope, when the first one
+  is not shown in every pass, such as behind an `if`. The second dialog's id changes when the first one opens or closes,
+  and it loses its place, size and kept state.
+- To fix a finding, give the reported dialog an `.id_salt(..)` or an `.id(..)`, or show the first one in every pass with
+  `.opened(..)`.
+
 ### craft-svg: the checks and the path reader use a plain `href` before `xlink:href`
 
 - Of two references on one element the plain `href` counts, in either order, as in usvg 0.48. The depth check of
