@@ -5988,7 +5988,7 @@ Text dumps for tests: ordered `key = value` lines compared exactly with a file, 
   - `pub fn commands(&mut self, commands: CommandInput) -> &mut Self`. The command input of every following pass, whole, as an app's `FrameInput.commands` gives it: the states and gate a runner folds from the stories it shows ([`Story::command_states`]).
   - `pub fn pixels_per_point(&mut self, pixels_per_point: f32) -> &mut Self`. The pixels per point of every following frame.
   - `pub fn record_paint(&mut self) -> &mut Self`. Keeps what every following frame paints, for [`Fixture::take_paint`].
-  - `pub fn take_paint(&mut self) -> Option<fixture::FullOutput>`. What the frames painted since the last call, as a renderer takes it: the latest frame's shapes and every texture change since. `None` unless [`Fixture::record_paint`] was called.
+  - `pub fn take_paint(&mut self) -> Option<fixture::FullOutput>`. The last frame's shapes and the texture changes since the last call, without the images of textures freed before the last frame.
   - `pub fn command_state(&mut self, command: impl Into<CommandRef>, state: CommandState) -> &mut Self`. Gives app-scope `command` this state in every following pass, as an app's `FrameInput.commands` does; a later call for the same command replaces the earlier one.
   - `pub fn gate(&mut self, gate: CommandGate) -> &mut Self`. Sets the app's one gate over commands for every following pass, as an app's `FrameInput.commands` does.
   - `pub fn overrides(&mut self, overrides: std::sync::Arc<craft_keymap::Overrides>) -> &mut Self`. Sets the user's binding overrides for every following pass, as an app's `FrameInput.commands` does: the keymap is rebuilt when the `Arc` is another one.
@@ -6144,7 +6144,7 @@ A fixed-rate frame driver over a context.
   - `pub fn new() -> Self`. A fresh context with the runtime installed.
   - `pub fn pixels_per_point(&mut self, pixels_per_point: f32)`. The window's pixels per point in every following frame.
   - `pub fn record_paint(&mut self)`. Keeps what every following frame paints, for [`Frames::take_paint`].
-  - `pub fn take_paint(&mut self) -> Option<fixture::FullOutput>`. What the frames painted since the last call, as a renderer takes it: the last frame's shapes and every texture change since. `None` unless [`Frames::record_paint`] was called.
+  - `pub fn take_paint(&mut self) -> Option<fixture::FullOutput>`. The last frame's shapes and the texture changes since the last call, without the images of textures freed before the last frame.
   - `pub fn over(ctx: Context) -> Self`. Frames on `ctx`, a context the caller made (an app's own, which its code reads outside the frames), with the runtime installed on it unless it already is, as an app installs it: without the stories' command sets.
   - `pub fn uninstalled() -> Self`. A fresh context without the runtime, for frames that ran before `install`.
   - `pub fn install(&mut self)`. Installs the runtime on the context.

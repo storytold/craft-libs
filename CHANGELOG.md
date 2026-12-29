@@ -12,13 +12,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
     that is freed while an immediate viewport is shown stays until the outermost pass is painted, so its parent can
     still draw it. `TexturesDelta::append` keeps the images of freed textures. Code that appends changes and replaces
     the older shapes calls the new `TexturesDelta::discard_freed` first.
-  - storytold/egui#156: a cached image or value is kept while any open window uses it. Two windows that show one SVG at
-    two sizes no longer make it again on every pass. `BytesLoader`, `ImageLoader`, `TextureLoader` and `CacheTrait`
-    have a new method `end_viewport_pass`, whose default calls the old method. `Loaders::end_pass` is deprecated.
+  - storytold/egui#156: `FrameCache`, `FramePublisher` and the image loaders keep a value while any open window uses it.
+    Two windows that show one SVG at two sizes no longer make it again on every pass. `BytesLoader`, `ImageLoader`,
+    `TextureLoader` and `CacheTrait` have a new method, `end_viewport_pass`, whose default calls the old method.
+    A custom `CacheTrait` keeps its old behavior until it implements `end_viewport_pass`.
+    `Loaders::end_pass` is deprecated.
   - storytold/egui#154: on X11, a paste from a program that answers a text request with a picture is logged at debug
     level and not as an error.
   - storytold/egui#143: a text run ends where the Unicode script changes, so an Indic label that begins with Latin
-    letters gets its conjuncts and vowel signs. There is no kerning between letters of two scripts.
+    letters gets its conjuncts and vowel signs. There is no kerning across a script boundary. Hiragana and Katakana
+    count as one script.
 - `testing::Frames::record_paint` and `testing::Fixture::record_paint` no longer keep the images of textures that were
   freed before the last frame. A test that records many frames without `take_paint` kept every image.
 - `testing::snapshot::Renderer::finish` frees the textures of the finished context before it returns. With the new pin,
