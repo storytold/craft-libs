@@ -4,6 +4,35 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-aaf: OMF files are written in the layout of the Bento specification, and clips in nested scopes are read
+
+- `omf::write` writes Bento version 2: the label, the table of contents, a reference list for each value with
+  references, and the header on object 1, as in OMF 2.0 files of other programs. Embedded audio has the property
+  `OMFI:WAVE:AudioData`. Before, the files had a layout of their own that no other program knows. `omf::read` still
+  reads those files, but earlier versions of `omf::read` may not read the new ones.
+- `omf::write` gives an error when the file would have more than 4 GiB, or when a list (the items of a track, the gain
+  points of a clip, the media) would have more than 65,535 entries. It wrote a damaged file before.
+- `omf::read` follows nested scopes and the scope references in them. Clips there were imported as gaps, so files of some
+  audio programs had no audio at all. This includes the scopes in master mobs. A reference that starts later than the
+  slot it names is still a gap.
+- `omf::read` reports a warning, not a note, when it imports a component as a gap because it does not know its class. An
+  effect without an input, a changing gain around several clips, a gain without a readable level and components that are
+  nested too deeply now give a warning too.
+- `omf::read` makes the content of an effect as long as the effect, and multiplies gains inside each other. The inner
+  gain was lost before. When both gains change over time, only the inner one is kept, with a warning. An effect in a
+  master mob is left out with a warning, and its source clip is used.
+- `omf::read` takes the part of a sequence in a master mob that a clip starts in, and makes several items of a clip that
+  goes through more than one part. It always took the first source clip of the sequence before. A sequence inside another
+  component is as long as it says, and a part of a master mob that ends early has a gap after it. A transition in a
+  master mob is a cut, with a warning when a clip plays there.
+- `aaf::read` and `omf::read` keep a constant gain around several clips on each of them.
+- `omf::bento::Writer::finish` panics when the container would have more than 4 GiB, and the new `try_finish` returns
+  `None`. `finish` returned damaged bytes before.
+- `aaf::read` and `omf::read` leave no transition at the start or the end of content that they cut, and the clip after a
+  transition that `aaf::read` cuts off starts at the right time. A gain on a clip with a gap after it is kept.
+- `omf::bento::Writer::set_with_references` sets a value together with the objects that the value refers to.
+  `Writer::set_references` is deprecated, because other programs do not read the list it writes.
+
 ### craft-ui: a value control keeps the app's change, and one with no value says so
 
 - When the app changes a value during a drag, or undoes something, and the button is released in the same frame, the
@@ -307,9 +336,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `iter()` stays the same. Code that sets them needs `.into()` on a `Vec`, and `Arc::default()` for no markers.
   `Arc::make_mut` gives a marker list to change, and `to_vec()` a copy of the audio.
 - Two new limits apply only to unusual files, which still open. `omf::read` reads up to the length of the file plus
-  16 MiB of embedded audio, so only audio that overlaps in part can be left out, with a warning. When the event slots of
-  an AAF master mob have no edit rate, the markers are read again for each edit rate of its other slots. These further
-  lists may take 16 MiB, and sources past that have no markers, with a warning.
+  16 MiB of embedded audio, so this limit leaves out only audio that overlaps in part, with a warning. A single piece of
+  embedded audio over 16 MiB is still left out, with a warning, also when it overlaps nothing. When the event slots of an
+  AAF master mob have no edit rate, the markers are read again for each edit rate of its other slots. These further lists
+  may take 16 MiB, and sources past that have no markers, with a warning.
 
 ### craft-aaf: OMF sound imports with its own channels, and files with many sources are written with less work
 
