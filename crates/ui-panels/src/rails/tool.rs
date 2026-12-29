@@ -3,10 +3,10 @@
 
 use super::flyout::{FlyoutButton, FlyoutMarks, SlotEdit};
 use super::words::RailWords;
-use crate::buttons::{ActiveLook, IconButton};
+use crate::buttons::{ActiveLook, ControlPlace, IconButton};
 use crate::contract::{
     Access, Common, Component, Container, ContainerProps, Cx, FooterPlace, FooterRegion, FooterSlot, Gap, LeastWidth, NoValue, Outcome, Pad,
-    Pointer as _, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, WordSetCx as _,
+    PanelRules, Pointer as _, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, WordSetCx as _,
 };
 use crate::contract::{BodyCx, BodyLayout, MemoProps, MemoView, Outbox, PlainData, ThemeScope, Tracked};
 use crate::display::{Divider, Elide, Shade, TargetMark, Text};
@@ -17,7 +17,7 @@ use crate::layout_components::{Row, Stack};
 use crate::runtime::access::{Name, part_key};
 use crate::runtime::commands::{self, ResolvedCommand, resolver_in};
 use crate::runtime::env::{AppValues, Env, EnvValue, Label, with_env};
-use crate::style::{ComponentStyle, GlyphRole, StyleCx, SurfaceKind, TypeRole, UiTokens};
+use crate::style::{BarRules, ComponentStyle, GlyphRole, StyleCx, SurfaceKind, TypeRole, UiTokens};
 use crate::tabs::TornOff;
 use craft_behavior::overlay::Side;
 use craft_behavior::{IconId, Metrics, NavShape, Proposal, Roving, Sense, Value};
@@ -143,6 +143,8 @@ pub struct ToolRailOutput<T> {
     pub select: Option<T>,
     /// The shown tool of a slot that was double clicked; the host decides what that means.
     pub double_clicked: Option<T>,
+    /// The tool whose settings row ran, in the menu a right click opened ([`RailTool::settings`]).
+    pub settings: Option<T>,
     /// The Edit Toolbar button's response while the rail shows it: the drawer takes it as its opener
     /// ([`ToolbarDrawer::opened_by`](crate::rails::ToolbarDrawer::opened_by)). While the rail shows the Extra Tools
     /// slot in its place this is `None`.
@@ -176,6 +178,8 @@ impl<T: Value> Outcome for ToolRailOutput<T> {
 enum RailEvent<T> {
     Select(T),
     DoubleClicked(T),
+    /// A tool's settings row ran.
+    Settings(T),
     Flyout(SlotId),
     Dropped(ToolDropped),
     TornOff(TornOff<SlotId>),
@@ -292,6 +296,12 @@ pub struct ToolRail<'a, T: Value + MemoProps + PlainData + 'static> {
     /// How the button of the current tool shows it is on.
     #[prop]
     active_look: ActiveLook,
+    /// The look of the rules between the rail's parts, on the rail's own surface: the rule above the host's footer and
+    /// the dividers the footer holds. Unless set, the rules are the theme's. They do not glow: with
+    /// [`PanelRules::AccentGlow`] they look as with [`PanelRules::Accent`]. Layers opened from the rail keep the theme's
+    /// divider, and so does every rail with the high contrast setting.
+    #[prop]
+    rules: PanelRules,
     /// The host's footer stands under the slots inside the scroll region, so in a rail too short for its rows and
     /// footer it scrolls with the slots instead of staying in view. Its controls, unless they are counted
     /// ([`footer_cells`](ToolRail::footer_cells)), join the buttons' roving group: Up and Down go to the nearest member
@@ -371,6 +381,7 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
             tips: None,
             density: RailDensity::Regular,
             active_look: ActiveLook::Accent,
+            rules: PanelRules::Theme,
             footer_scrolls: false,
             footer_cells: 0,
             footer_in_row: false,
@@ -913,6 +924,9 @@ impl<T: Value + MemoProps + PlainData> ExtraSlot<'_, T> {
         if out.double_clicked {
             events.push(RailEvent::DoubleClicked(shown.id.clone()));
         }
+        if out.settings_ran {
+            events.push(RailEvent::Settings(shown.id.clone()));
+        }
         if out.lead_ran {
             events.push(RailEvent::EditToolbarRow);
         }
@@ -1044,6 +1058,9 @@ fn slot_button<T: Value + MemoProps + PlainData>(props: &mut SlotProps<'_, T>, u
     if out.double_clicked {
         sent.send(RailEvent::DoubleClicked(shown.id.clone()));
     }
+    if out.settings_ran {
+        sent.send(RailEvent::Settings(shown.id.clone()));
+    }
     if out.opened {
         sent.send(RailEvent::Flyout(slot.id));
     }
@@ -1094,10 +1111,12 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
         let (mut select, mut double_clicked, mut flyout, mut dropped, mut torn_off, mut ran, mut measured) =
             (None, None, None, None, None, None, None);
         let (mut edit_toolbar_row, mut edit_toolbar_clicked) = (false, false);
+        let mut settings = None;
         for event in events {
             match event {
                 RailEvent::Select(tool) => select = Some(tool),
                 RailEvent::DoubleClicked(tool) => double_clicked = Some(tool),
+                RailEvent::Settings(tool) => settings = Some(tool),
                 RailEvent::Flyout(slot) => flyout = Some(slot),
                 RailEvent::Dropped(drop) => dropped = Some(drop),
                 RailEvent::TornOff(torn) => torn_off = Some(torn),
@@ -1115,6 +1134,7 @@ impl<'a, T: Value + MemoProps + PlainData + 'static> ToolRail<'a, T> {
         ToolRailOutput {
             select,
             double_clicked,
+            settings,
             edit_toolbar,
             edit_toolbar_clicked,
             edit_toolbar_row,
@@ -1159,10 +1179,19 @@ impl<T: Value + MemoProps + PlainData + 'static> Component for ToolRail<'_, T> {
         }
     }
 
-    /// The rail's density and active look reach its buttons.
-    fn content_env(&self, _: &Cx<'_, Self>, values: &mut AppValues) {
+    /// The rail's density and active look reach its buttons, and the look of its rules the rule above its footer.
+    fn content_env(&self, cx: &Cx<'_, Self>, values: &mut AppValues) {
         values.set(self.density);
         values.set(self.active_look);
+        // Not the look of a panel around the rail.
+        values.set(PanelRules::Theme);
+        let surface = self.props.surface.unwrap_or(SurfaceKind::Chrome);
+        let framed = surface == SurfaceKind::Frame;
+        let on_scrim = framed && cx.env.get::<ControlPlace>() == ControlPlace::OverPicture;
+        let rules = if on_scrim { PanelRules::Theme } else { self.rules };
+        // A frame has no fill, so its rules stand on what is around the rail.
+        let ground = if framed { cx.env.surface() } else { surface };
+        values.set(BarRules::new(rules, ground));
     }
 
     /// While the toolbar is edited the rail takes the drops its buttons do not: a blank toolbar's, and those in the room
@@ -1173,6 +1202,7 @@ impl<T: Value + MemoProps + PlainData + 'static> Component for ToolRail<'_, T> {
             response: cx.response.clone(),
             select: None,
             double_clicked: None,
+            settings: None,
             edit_toolbar: None,
             edit_toolbar_clicked: false,
             edit_toolbar_row: false,

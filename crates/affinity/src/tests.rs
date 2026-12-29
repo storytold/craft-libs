@@ -1,6 +1,328 @@
 //! Unit tests on synthetic inputs; `tests/it/real_files.rs` covers public Affinity documents.
 
+use std::io;
+use std::ops::Range;
+use std::sync::Mutex;
+
+use crate::ByteSource;
+
+/// A source that records attempted reads and fails any read that reaches `broken`.
+struct Noted {
+    bytes: Vec<u8>,
+    reported_len: u64,
+    read: Mutex<Vec<Range<u64>>>,
+    broken: Option<u64>,
+}
+
+impl Noted {
+    fn new(bytes: Vec<u8>, broken: Option<u64>) -> Self {
+        Self { reported_len: bytes.len() as u64, bytes, read: Mutex::default(), broken }
+    }
+}
+
+impl ByteSource for Noted {
+    fn len(&self) -> u64 {
+        self.reported_len
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        let range = offset..offset + buf.len() as u64;
+        let broken = self.broken.is_some_and(|at| range.contains(&at));
+        self.read.lock().unwrap().push(range);
+        if broken {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        self.bytes.read_at(offset, buf)
+    }
+}
+
+/// A source that refuses any allocation of more than `most` bytes, and records what it is asked for.
+pub(crate) struct Memory {
+    input: Noted,
+    most: usize,
+    /// An allocation of exactly this many bytes is refused as well.
+    pub(crate) exactly: Option<usize>,
+    /// Allow this many matching requests before refusing.
+    allow_exact_matches: usize,
+    asked: Mutex<Vec<usize>>,
+}
+
+/// The error of a read that [`Memory`] ended.
+pub(crate) const REFUSED: crate::Error = crate::Error::Io(io::ErrorKind::QuotaExceeded);
+
+impl Memory {
+    pub(crate) fn new(bytes: Vec<u8>, most: usize) -> Self {
+        Self { input: Noted::new(bytes, None), most, exactly: None, allow_exact_matches: 0, asked: Mutex::default() }
+    }
+
+    pub(crate) fn asked(self) -> Vec<usize> {
+        self.asked.into_inner().unwrap()
+    }
+}
+
+impl ByteSource for Memory {
+    fn len(&self) -> u64 {
+        self.input.len()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        self.input.read_at(offset, buf)
+    }
+
+    fn check_memory(&self, bytes: usize) -> io::Result<()> {
+        let mut asked = self.asked.lock().unwrap();
+        let refuse = self.exactly == Some(bytes) && asked.iter().filter(|&&n| n == bytes).count() >= self.allow_exact_matches;
+        asked.push(bytes);
+        if bytes > self.most || refuse { Err(io::ErrorKind::QuotaExceeded.into()) } else { Ok(()) }
+    }
+}
+
+mod memory {
+    use super::{Memory, REFUSED};
+    use crate::source::Src;
+    use crate::stream::{Tag, Value, parse_from};
+    use crate::synth::{self, F, Method, tag};
+    use crate::{Archive, Error, Limits};
+
+    const MIB: usize = 1 << 20;
+
+    #[test]
+    fn an_entry_is_announced_before_it_is_read_or_unpacked() {
+        let data = vec![7; 3 * MIB];
+        for method in [Method::Stored, Method::Zlib, Method::Zstd] {
+            let file = synth::container(&[("doc.dat", &data, method)], None);
+            let read = |most| {
+                let source = Memory::new(file.clone(), most);
+                let result = Archive::open_from(&source, Limits::default()).unwrap().read("doc.dat").map(|d| d == data);
+                (result, source.asked().into_iter().max())
+            };
+            assert_eq!(read(3 * MIB), (Ok(true), Some(3 * MIB)));
+            assert_eq!(read(3 * MIB - 1), (Err(REFUSED), Some(3 * MIB)));
+        }
+    }
+
+    /// The declared size alone takes no more than the first buffer, and the buffer never outgrows it.
+    #[test]
+    fn the_buffer_of_a_compressed_entry_grows_as_it_fills() {
+        let data = vec![0; 65 * MIB];
+        let file = synth::container(&[("doc.dat", &data, Method::Zlib)], None);
+        let source = Memory::new(file.clone(), usize::MAX);
+        assert!(Archive::open_from(&source, Limits::default()).unwrap().read("doc.dat").unwrap() == data);
+        assert_eq!(source.asked().into_iter().filter(|n| *n > MIB).collect::<Vec<_>>(), [64 * MIB, 65 * MIB]);
+
+        let source = Memory::new(file, 64 * MIB);
+        let mut archive = Archive::open_from(&source, Limits::default()).unwrap();
+        assert_eq!(archive.read("doc.dat"), Err(REFUSED));
+        let charged = archive.extracted();
+        assert_eq!(archive.read("doc.dat"), Err(REFUSED));
+        assert_eq!(archive.extracted(), charged);
+        assert_eq!(source.asked().into_iter().filter(|n| *n > MIB).collect::<Vec<_>>(), [64 * MIB, 65 * MIB]);
+    }
+
+    /// An entry that declares more than it holds is damaged, also when a larger buffer would be refused.
+    #[test]
+    fn a_buffer_grows_only_when_there_is_more_to_put_in_it() {
+        let data = vec![0; 64 * MIB];
+        for declared in [65 * MIB, 64 * MIB - 1] {
+            let mut file = synth::container(&[("doc.dat", &data, Method::Zlib)], None);
+            // The declared size in the only record of the table.
+            let table = u64::from_le_bytes(file[16..24].try_into().unwrap()) as usize;
+            file[table + 59 + 13..table + 59 + 21].copy_from_slice(&(declared as u64).to_le_bytes());
+            let source = Memory::new(file, 64 * MIB);
+            let result = Archive::open_from(&source, Limits::default()).unwrap().read("doc.dat").map(|d| d.len());
+            assert_eq!(result, Err(Error::Malformed("archive entry size mismatch")), "{declared}");
+        }
+    }
+
+    fn zstd_entry(packed: &[u8], data: &[u8]) -> Vec<u8> {
+        let mut file = synth::container(&[("doc.dat", packed, Method::Stored)], None);
+        // The only FAT record already has the correct compressed size.
+        let table = u64::from_le_bytes(file[16..24].try_into().unwrap()) as usize;
+        let record = table + 59;
+        file[record + 33] = 2; // Zstd
+        file[record + 13..record + 21].copy_from_slice(&(data.len() as u64).to_le_bytes());
+        file[record + 29..record + 33].copy_from_slice(&crc32fast::hash(data).to_le_bytes());
+        file
+    }
+
+    #[test]
+    fn concatenated_zstd_frames_share_the_declared_size() {
+        use ruzstd::encoding::{CompressionLevel, compress_to_vec};
+
+        let first = b"first frame";
+        let second = b"second frame";
+        let data = [first.as_slice(), second.as_slice()].concat();
+        let mut packed = compress_to_vec(first.as_slice(), CompressionLevel::Fastest);
+        packed.extend(compress_to_vec(second.as_slice(), CompressionLevel::Fastest));
+        let source = Memory::new(zstd_entry(&packed, &data), usize::MAX);
+        assert_eq!(Archive::open_from(&source, Limits::default()).unwrap().read("doc.dat").unwrap(), data);
+        assert!(source.asked().contains(&data.len()));
+
+        let source = Memory::new(zstd_entry(&packed, &data[..data.len() - 1]), usize::MAX);
+        assert_eq!(Archive::open_from(&source, Limits::default()).unwrap().read("doc.dat"), Err(Error::Malformed("archive entry size mismatch")));
+    }
+
+    #[test]
+    fn an_empty_zstd_frame_after_data_is_corrupt() {
+        use ruzstd::encoding::{CompressionLevel, compress_to_vec};
+
+        let data = b"first frame";
+        let mut packed = compress_to_vec(data.as_slice(), CompressionLevel::Fastest);
+        packed.extend(compress_to_vec(b"".as_slice(), CompressionLevel::Fastest));
+        let source = Memory::new(zstd_entry(&packed, data), usize::MAX);
+        assert_eq!(Archive::open_from(&source, Limits::default()).unwrap().read("doc.dat"), Err(Error::Malformed("corrupt compressed entry")));
+    }
+
+    #[test]
+    fn a_full_table_replaces_a_value_without_growing() {
+        let source = Memory::new(Vec::new(), usize::MAX);
+        let mut room = Src::Ranges(&source).room();
+        let mut map = std::collections::HashMap::new();
+        room.insert(&mut map, 0, 0).unwrap();
+        while map.len() < map.capacity() {
+            let key = map.len();
+            room.insert(&mut map, key, 0).unwrap();
+        }
+        let capacity = map.capacity();
+        room.insert(&mut map, 0, 1).unwrap();
+        assert_eq!((map.capacity(), map[&0]), (capacity, 1));
+    }
+
+    #[test]
+    fn the_tables_of_an_archive_are_announced() {
+        let names: Vec<String> = (0..20_000).map(|i| format!("d/{i}")).collect();
+        let entries: Vec<_> = names.iter().map(|n| (n.as_str(), &[][..], Method::Stored)).collect();
+        let file = synth::container(&entries, None);
+        assert_eq!(Archive::open_from(&Memory::new(file.clone(), usize::MAX), Limits::default()).unwrap().entry_names().count(), 20_000);
+        assert_eq!(Archive::open_from(&Memory::new(file, MIB), Limits::default()).unwrap_err(), REFUSED);
+    }
+
+    #[test]
+    fn the_decoded_archive_name_budget_is_checked_before_asking_for_memory() {
+        let mut file = synth::container(&[("x", &[], Method::Stored)], None);
+        // The only name decodes to a three-byte replacement character.
+        *file.last_mut().unwrap() = 0xff;
+        let source = Memory::new(file, MIB - 1);
+        let limits = Limits { max_record_name_bytes: 1, ..Limits::default() };
+        assert_eq!(Archive::open_from(&source, limits).unwrap_err(), Error::Limit("archive entry names too long"));
+        assert!(source.asked().into_iter().all(|n| n < MIB));
+    }
+
+    /// Parses a stream with one field `Data` → the objects or the error, and what was asked for.
+    fn parse(value: F, most: usize) -> (Result<Vec<crate::stream::Object>, Error>, Vec<usize>) {
+        let bytes = synth::stream(&[(tag(b"Data"), value)]);
+        let source = Memory::new(Vec::new(), most);
+        let result = parse_from(Src::Ranges(&source), &bytes, &Limits::default()).map(|s| s.objects);
+        (result, source.asked())
+    }
+
+    #[test]
+    fn a_small_stream_is_announced_once() {
+        let (objects, asked) = parse(F::Obj(tag(b"Node"), vec![(tag(b"Desc"), F::I32(1))]), MIB);
+        assert_eq!(objects.unwrap().len(), 2);
+        assert_eq!(asked, [MIB]);
+        assert_eq!(parse(F::I32(1), MIB - 1).0, Err(REFUSED));
+    }
+
+    #[test]
+    fn a_field_index_is_announced_at_its_actual_size() {
+        let count = 1 << 17;
+        let index_bytes = count * size_of::<(Tag, u32, u32)>();
+        let field_bytes = count * size_of::<(Tag, Value)>();
+        for same_tag in [false, true] {
+            let fields: Vec<_> = (0..count).map(|i| (Tag(if same_tag { 0 } else { i as u32 }), F::I32(1))).collect();
+            let bytes = synth::stream(&fields);
+            let mut source = Memory::new(Vec::new(), field_bytes);
+            source.exactly = Some(index_bytes + index_bytes / 2);
+            let stream = parse_from(Src::Ranges(&source), &bytes, &Limits::default()).unwrap();
+            assert_eq!(stream.objects[stream.root].fields.len(), count);
+            let asked = source.asked();
+            assert!(asked.contains(&index_bytes), "{asked:?}");
+        }
+    }
+
+    #[test]
+    fn memory_refused_for_a_compact_field_index_ends_parsing() {
+        let distinct = 100_000;
+        let fields: Vec<_> = (0..2).flat_map(|_| (0..distinct).map(|i| (Tag(i), F::I32(1)))).collect();
+        let bytes = synth::stream(&fields);
+        let compact_bytes = distinct as usize * size_of::<(Tag, u32, u32)>();
+        let mut source = Memory::new(Vec::new(), usize::MAX);
+        source.exactly = Some(compact_bytes);
+        assert_eq!(parse_from(Src::Ranges(&source), &bytes, &Limits::default()).unwrap_err(), REFUSED);
+        assert_eq!(source.asked().last(), Some(&compact_bytes));
+    }
+
+    /// Many small objects take their memory from a few announcements, which cover the list of objects.
+    #[test]
+    fn the_objects_of_a_stream_are_announced_together() {
+        let nodes = || F::Objs(tag(b"Node"), vec![vec![(tag(b"Desc"), F::I32(1))]; 50_000]);
+        let (objects, asked) = parse(nodes(), usize::MAX);
+        let list = objects.unwrap().len() * size_of::<crate::stream::Object>();
+        assert!(asked.iter().any(|n| *n >= list), "{asked:?}");
+        assert!(asked.len() < 1000, "{}", asked.len());
+        assert_eq!(parse(nodes(), list - 1).0, Err(REFUSED));
+    }
+
+    /// Fields come from each class of an object. The list doubles, so it is not replaced for each class.
+    #[test]
+    fn the_fields_of_many_classes_are_joined_in_few_steps() {
+        let source = Memory::new(Vec::new(), usize::MAX);
+        let mut room = Src::Ranges(&source).room();
+        let mut fields = Vec::new();
+        for class in 0..64u64 {
+            room.append(&mut fields, vec![class; 1 << 17]).unwrap();
+        }
+        assert_eq!(fields.len(), 64 << 17);
+        assert!(fields.chunks(1 << 17).zip(0..).all(|(c, class)| c.iter().all(|f| *f == class)));
+        assert_eq!(source.asked(), (1..=6).map(|i| MIB << i).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn text_that_is_not_utf8_is_read_as_the_standard_library_reads_it() {
+        let mut room = Src::Bytes(&[]).room();
+        for bytes in [&b""[..], b"plain", b"\xff", b"a\xf0\x9f\x98z\xc3", "\u{e9}t\u{e9}".as_bytes(), b"\xe2\x82\xac\x80\x80x"] {
+            assert_eq!(room.text(bytes).unwrap(), String::from_utf8_lossy(bytes), "{bytes:?}");
+        }
+    }
+
+    #[test]
+    fn a_blob_is_announced_and_the_first_field_of_a_tag_is_still_found() {
+        let mut blob = vec![0x2d];
+        blob.extend(tag(b"Data").0.to_le_bytes());
+        blob.extend((2 * MIB as u32).to_le_bytes());
+        blob.resize(blob.len() + 2 * MIB, 5);
+        let (objects, asked) = parse(F::Raw(blob.clone()), 2 * MIB);
+        assert!(matches!(objects.unwrap()[0].get(Tag::of(b"Data")), Some(Value::Blob(b)) if b.len() == 2 * MIB));
+        assert_eq!(asked, [MIB, 2 * MIB], "the lists of objects and fields, and the blob");
+        assert_eq!(parse(F::Raw(blob), 2 * MIB - 1).0, Err(REFUSED));
+    }
+
+    #[test]
+    fn the_cmyk_profile_copy_can_be_refused_after_parsing() {
+        const SIZE: usize = 2 * MIB;
+        let mut blob = vec![0x2d];
+        blob.extend(tag(b"Data").0.to_le_bytes());
+        blob.extend((SIZE as u32).to_le_bytes());
+        let start = blob.len();
+        blob.resize(start + SIZE, 0);
+        blob[start + 16..start + 20].copy_from_slice(b"CMYK");
+        let spread = F::Def(1, vec![tag(b"Sprd")], vec![(tag(b"SprB"), F::F64s(vec![0.0, 0.0, 10.0, 10.0]))]);
+        let stream = synth::stream(&[
+            (tag(b"DocR"), F::Obj(tag(b"DocN"), vec![(tag(b"Chld"), F::Shared(vec![spread]))])),
+            (tag(b"CMYP"), F::Obj(tag(b"Prof"), vec![(tag(b"Data"), F::Raw(blob))])),
+        ]);
+        let file = synth::container(&[("doc.dat", &stream, Method::Zlib)], None);
+        let mut source = Memory::new(file, usize::MAX);
+        source.exactly = Some(SIZE);
+        source.allow_exact_matches = 1;
+        assert_eq!(crate::read_from(&source, Limits::default()).unwrap_err(), REFUSED);
+        assert!(source.asked().ends_with(&[SIZE, SIZE]));
+    }
+}
+
 mod preview {
+    use super::{Memory, Noted, REFUSED};
     use crate::container::header;
     use crate::*;
     use proptest::prelude::*;
@@ -44,6 +366,19 @@ mod preview {
         let p = preview(&b).unwrap();
         assert_eq!((p.width, p.height), (2, 1));
         assert_eq!(p.png, &b[101..]);
+        let owned = preview_from(&b).unwrap();
+        assert_eq!((owned.png.as_slice(), owned.width, owned.height), (p.png, p.width, p.height));
+    }
+
+    #[test]
+    fn a_refused_png_buffer_stops_before_reading_the_png() {
+        let bytes = fixture();
+        let len = preview(&bytes).unwrap().png.len();
+        let mut source = Memory::new(bytes, usize::MAX);
+        source.exactly = Some(len);
+        assert_eq!(preview_from(&source), Err(REFUSED));
+        assert_eq!(*source.input.read.lock().unwrap(), [0..72, 72..101]);
+        assert_eq!(source.asked().last(), Some(&len));
     }
 
     #[test]
@@ -51,7 +386,46 @@ mod preview {
         let b = fixture();
         for end in 0..b.len() {
             assert!(preview(&b[..end]).is_err(), "{end}");
+            assert!(preview_from(&&b[..end]).is_err(), "{end}");
         }
+    }
+
+    #[test]
+    fn a_ranged_preview_gives_the_error_of_the_byte_reader_for_a_short_file() {
+        let mut b = fixture();
+        for version in [1u32, 2] {
+            b[80..84].copy_from_slice(&version.to_le_bytes());
+            for end in 0..b.len() {
+                let want = preview(&b[..end]).unwrap_err();
+                assert_eq!(preview_from(&&b[..end]).unwrap_err(), want, "version {version}, {end} bytes");
+                if version == 1 && end >= 101 {
+                    assert_eq!(want, Error::Malformed("truncated record"), "{end} bytes");
+                }
+            }
+        }
+        assert_eq!(preview_from(&&b[..84]), Err(Error::Unsupported("thumbnail record version or encoding")));
+        // A record that starts past the end of the file.
+        b[24..32].copy_from_slice(&73u64.to_le_bytes());
+        assert_eq!(preview_from(&&b[..72]).unwrap_err(), preview(&b[..72]).unwrap_err());
+    }
+
+    #[test]
+    fn ranged_preview_stops_on_read_failures_and_oversized_payloads() {
+        let bytes = fixture();
+        let reads = [0..72, 72..101, 101..bytes.len() as u64];
+        for (i, range) in reads.iter().enumerate() {
+            let source = Noted::new(bytes.clone(), Some(range.start));
+            assert_eq!(preview_from(&source), Err(Error::Io(std::io::ErrorKind::PermissionDenied)));
+            assert_eq!(source.read.lock().unwrap().as_slice(), &reads[..=i]);
+        }
+
+        let mut source = Noted::new(bytes, Some(101));
+        let size = MAX_PREVIEW_BYTES as u32 + 1;
+        source.bytes[84..88].copy_from_slice(&(size + 13).to_le_bytes());
+        source.bytes[96..100].copy_from_slice(&size.to_le_bytes());
+        source.reported_len = 101 + u64::from(size);
+        assert!(matches!(preview_from(&source), Err(Error::Limit(_))));
+        assert_eq!(source.read.lock().unwrap().as_slice(), &reads[..2]);
     }
 
     #[test]
@@ -186,6 +560,7 @@ mod preview {
 }
 
 mod archive {
+    use super::Noted;
     use crate::Error;
     use crate::container::{Archive, Limits};
     use crate::stream::{self, Kind, Tag, Value};
@@ -284,9 +659,138 @@ mod archive {
         let d = doc();
         let long = "n".repeat(300);
         let file = synth::container(&[("doc.dat", &d, Method::Stored), (&long, b"tile", Method::Stored)], None);
-        Archive::open_within(&file, Limits::default(), 2, 307).unwrap();
-        assert_eq!(Archive::open_within(&file, Limits::default(), 1, 1 << 20).unwrap_err(), Error::Limit("too many archive entries"));
-        assert_eq!(Archive::open_within(&file, Limits::default(), 2, 306).unwrap_err(), Error::Limit("archive entry names too long"));
+        let open = |max_records, max_record_name_bytes| {
+            let limits = Limits { max_records, max_record_name_bytes, ..Limits::default() };
+            let ranges = Archive::open_from(&file, limits).map(|a| a.revisions);
+            assert_eq!(Archive::open(&file, limits).map(|a| a.revisions), ranges);
+            ranges
+        };
+        assert_eq!(open(2, 307), Ok(1));
+        assert_eq!(open(1, 1 << 20), Err(Error::Limit("too many archive entries")));
+        assert_eq!(open(2, 306), Err(Error::Limit("archive entry names too long")));
+    }
+
+    #[test]
+    fn a_stream_is_read_within_the_objects_and_values_of_its_limits() {
+        let root = synth::stream(&[]);
+        assert_eq!(stream::parse_within(&root, &Limits { max_objects: 0, ..Limits::default() }).unwrap_err(), Error::Limit("too many objects"));
+
+        let shared = F::Def(1, vec![tag(b"Pnt_")], vec![]);
+        let inline = F::Obj(tag(b"Outr"), vec![(tag(b"Def_"), shared), (tag(b"Ref_"), F::Ref(1))]);
+        let d = synth::stream(&[(tag(b"A___"), inline)]);
+        let parse = |max_objects| stream::parse_within(&d, &Limits { max_objects, ..Limits::default() }).map(|s| s.objects.len());
+        assert_eq!(parse(3), Ok(3), "the reference takes no place");
+        assert_eq!(parse(2), Err(Error::Limit("too many objects")), "the shared definition takes a place");
+
+        // The root and two objects; four fields and an array of three values.
+        let point = || F::Obj(tag(b"Pnt_"), vec![(tag(b"X___"), F::F64(1.0))]);
+        let d = synth::stream(&[(tag(b"A___"), point()), (tag(b"B___"), F::Obj(tag(b"Pnt_"), vec![])), (tag(b"C___"), F::U8s(vec![1, 2, 3]))]);
+        let parse =
+            |max_objects, max_values| stream::parse_within(&d, &Limits { max_objects, max_values, ..Limits::default() }).map(|s| s.objects.len());
+        assert_eq!(parse(3, 7), Ok(3));
+        assert_eq!(parse(2, 7), Err(Error::Limit("too many objects")));
+        assert_eq!(parse(3, 6), Err(Error::Limit("too many values in the document stream")));
+        // The fields of an object past the limit are not read: these can't be.
+        for object in [F::Obj(tag(b"Pnt_"), vec![(tag(b"X___"), F::Raw(vec![0x7f; 8]))]), F::Pos(vec![F::Null])] {
+            let nested = F::Obj(tag(b"Outr"), vec![(tag(b"In__"), object.clone())]);
+            for (object, count) in [(object, 2), (nested, 3)] {
+                let d = synth::stream(&[(tag(b"A___"), object)]);
+                let parse = |max_objects| stream::parse_within(&d, &Limits { max_objects, ..Limits::default() }).map(|s| s.objects.len());
+                assert!(matches!(parse(count), Err(Error::Malformed(_) | Error::Unsupported(_))));
+                assert_eq!(parse(count - 1), Err(Error::Limit("too many objects")));
+            }
+        }
+    }
+
+    /// Bytes that don't compress, so an entry of them takes its size in the file.
+    fn noise(len: usize) -> Vec<u8> {
+        let mut x = 1u32;
+        std::iter::repeat_with(|| {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (x >> 24) as u8
+        })
+        .take(len)
+        .collect()
+    }
+
+    #[test]
+    fn a_file_read_by_ranges_gives_the_same_entries_and_leaves_the_others_out() {
+        let (d, unused) = (doc(), noise(1 << 20));
+        // More tables' worth of names than one window holds.
+        let names: Vec<String> = (0..400).map(|i| format!("{i}-{}", "n".repeat(300))).collect();
+        for method in [Method::Stored, Method::Zlib, Method::Zstd] {
+            let mut entries = vec![("unused", unused.as_slice(), method), ("doc.dat", d.as_slice(), method)];
+            entries.extend(names.iter().map(|name| (name.as_str(), name.as_bytes(), Method::Stored)));
+            let file = Noted::new(synth::container(&entries, None), None);
+            let mut memory = Archive::open(&file.bytes, Limits::default()).unwrap();
+            let mut ranges = Archive::open_from(&file, Limits::default()).unwrap();
+            for name in std::iter::once("doc.dat").chain(names.iter().map(String::as_str)) {
+                assert_eq!(ranges.read(name).unwrap(), memory.read(name).unwrap(), "{name}");
+            }
+            // The data of the first entry, from its place and packed size in the table's first record.
+            let field = |at: usize| u64::from_le_bytes(file.bytes[at..at + 8].try_into().unwrap());
+            let record = field(16) as usize + 59;
+            let data = field(record + 5) + 4;
+            let data = data..data + field(record + 21);
+            assert!(data.end - data.start > 900_000, "{data:?}");
+            let read = file.read.lock().unwrap().clone();
+            assert_eq!(read.iter().find(|r| r.start < data.end && data.start < r.end), None, "{data:?}");
+            assert_eq!(ranges.read("unused").unwrap(), unused);
+        }
+    }
+
+    #[test]
+    fn an_archive_can_be_read_on_another_thread() {
+        let file = synth::container(&[("doc.dat", &doc(), Method::Zlib)], None);
+        for mut a in [Archive::open(&file, Limits::default()).unwrap(), Archive::open_from(&file, Limits::default()).unwrap()] {
+            let read = std::thread::scope(|s| s.spawn(|| a.read("doc.dat")).join().unwrap());
+            assert_eq!(read.unwrap(), doc());
+        }
+    }
+
+    #[test]
+    fn a_source_that_cannot_be_read_is_not_a_damaged_file() {
+        for method in [Method::Stored, Method::Zlib, Method::Zstd] {
+            let bytes = synth::container(&[("doc.dat", &noise(1 << 20), method)], None);
+            let file = Noted::new(bytes, Some(500_000));
+            let mut a = Archive::open_from(&file, Limits::default()).unwrap();
+            assert_eq!(a.read("doc.dat").unwrap_err(), Error::Io(std::io::ErrorKind::PermissionDenied));
+            assert_eq!(crate::read_from(&file, Limits::default()).unwrap_err(), Error::Io(std::io::ErrorKind::PermissionDenied));
+        }
+    }
+
+    #[test]
+    fn a_file_cut_short_fails_by_ranges_as_in_memory() {
+        let file = synth::container(&[("doc.dat", &doc(), Method::Zstd)], None);
+        for end in 0..file.len() {
+            let cut = file[..end].to_vec();
+            let read = |opened: Result<Archive, Error>| opened.and_then(|mut a| a.read("doc.dat")).unwrap_err();
+            assert_eq!(read(Archive::open_from(&cut, Limits::default())), read(Archive::open(&cut, Limits::default())), "{end}");
+        }
+    }
+
+    #[test]
+    fn a_directory_record_can_skip_beyond_the_read_window_but_not_eof() {
+        let mut bytes = synth::container(&[], None);
+        let fat = u64::from_le_bytes(bytes[16..24].try_into().unwrap()) as usize;
+        bytes[fat + 56..fat + 58].copy_from_slice(&2u16.to_le_bytes());
+        bytes.extend(700u16.to_le_bytes());
+        bytes.extend([0; 10]);
+        bytes.extend([b'd'; 700]);
+        let second = bytes.len();
+        bytes.extend(1u16.to_le_bytes());
+        bytes.extend([0; 10]);
+        bytes.push(b'e');
+
+        let file = Noted::new(bytes, Some(second as u64 - 1));
+        Archive::open_from(&file, Limits::default()).unwrap();
+        assert!(file.read.lock().unwrap().iter().any(|range| range.start == second as u64));
+
+        let mut bytes = file.bytes;
+        bytes[fat + 56..fat + 58].copy_from_slice(&1u16.to_le_bytes());
+        bytes.truncate(second - 1);
+        let truncated = Noted::new(bytes, None);
+        assert_eq!(Archive::open_from(&truncated, Limits::default()).unwrap_err(), Error::Malformed("truncated data"));
     }
 
     // Regression test for #1710: ruzstd 0.9.0 let a block decompress to more than its frame's
@@ -411,7 +915,12 @@ mod archive {
 /// CMYK helper against the same formula in floating point.
 mod raster_identity {
     use crate::model::Pixels;
-    use crate::raster::interleave;
+
+    fn interleave(planes: &[Vec<u8>], channels: usize, bps: usize, n: usize) -> Vec<u8> {
+        let mut rgba = vec![0; n * 4];
+        crate::raster::interleave(planes, channels, bps, &mut rgba);
+        rgba
+    }
 
     /// Deterministic filler (xorshift).
     fn bytes(n: usize, mut x: u64) -> Vec<u8> {

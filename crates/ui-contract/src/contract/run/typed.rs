@@ -16,9 +16,9 @@ use crate::contract::{
     Access, BodyCx, Collection, Common, Component, Container, Cx, Inner, Internal, ItemFn, Meta, OverlayUi, Resolved, Show, TipFn, Validity, ValueOf,
 };
 use crate::primitives::{FaceRecord, face_id};
-use crate::runtime::access::{Politeness, SetPosition};
+use crate::runtime::access::{Politeness, Role, SetPosition};
 use crate::runtime::commands::{self, ResolvedCommand};
-use crate::runtime::env::{AppValues, Env, Message, ThemeScope};
+use crate::runtime::env::{AppValues, Env, ListItemMotion, Message, ThemeScope};
 use crate::runtime::focus;
 use crate::runtime::layout_memory::Inputs;
 use crate::runtime::memory::{MemoryStage, sub};
@@ -233,6 +233,16 @@ impl<C: Component> Erased for Typed<'_, '_, C> {
     #[inline(never)]
     fn cut_first(&self) -> bool {
         self.comp.get_ref().cut_first()
+    }
+
+    #[inline(never)]
+    fn wraps_whole(&self) -> bool {
+        self.comp.get_ref().wraps_whole()
+    }
+
+    #[inline(never)]
+    fn takes_input(&self) -> bool {
+        self.comp.get_ref().sense().intersects(Sense::CLICK | Sense::FOCUS)
     }
 
     #[inline(never)]
@@ -512,6 +522,11 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
     }
 
     #[inline(never)]
+    fn feedback_role(&self) -> Role {
+        self.comp.feedback_role()
+    }
+
+    #[inline(never)]
     fn value_flags(&self) -> Flags {
         steps::value_flags(self.comp, self.cx)
     }
@@ -529,14 +544,14 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
     #[inline(never)]
     fn paint(&mut self, ui: &mut Ui, env: &Env) {
         paint_in_axis_order(ui, env, self.cx.core.resolved.ltr_axis, |ui, env| {
-            self.comp.paint(&mut paint_ui(ui, env, self.cx.core, self.cx.style), self.cx);
+            self.comp.paint(&mut paint_ui(ui, env, self.cx.core, self.cx.style, C::ROLE), self.cx);
         });
     }
 
     #[inline(never)]
     fn paint_over(&mut self, ui: &mut Ui, env: &Env) {
         paint_in_axis_order(ui, env, self.cx.core.resolved.ltr_axis, |ui, env| {
-            self.comp.paint_over(&mut paint_ui(ui, env, self.cx.core, self.cx.style), self.cx);
+            self.comp.paint_over(&mut paint_ui(ui, env, self.cx.core, self.cx.style, C::ROLE), self.cx);
         });
     }
 
@@ -677,6 +692,11 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
     #[inline(never)]
     fn scrolls(&self) -> (bool, bool) {
         self.hooks.scrolls(self.comp)
+    }
+
+    #[inline(never)]
+    fn asked_past(&self) -> f32 {
+        self.hooks.asked_past()
     }
 
     #[inline(never)]
@@ -1023,8 +1043,28 @@ pub(crate) fn paint_face<C: Show>(
     // A face shows its own inputs as `steps::state` reads them for a component: a checked check box takes the on
     // look, a selected face the selected one.
     let flags = part_state.flags | source.flags | steps::value_flags(&face, &cx);
-    let on = f32::from(u8::from(flags.intersects(crate::style::Flags::ON) || source.on_look));
-    let state = StateSet::new(part_state.state, flags, crate::style::StateMix::new(part_state.t.hover, part_state.t.press, on));
+    let on = flags.intersects(Flags::ON) || source.on_look;
+    let button_stage = source.button_stage.filter(|_| C::ROLE == Role::BUTTON);
+    let state = if let Some(stage) = button_stage.filter(|_| env.motion.controls.is_some()) {
+        let driver = crate::runtime::motion::Driver { stage, base: id, policy: env.motion };
+        let targets = [source.result.hovered, source.result.pressed() || flags.contains(Flags::OPEN), on, source.focus.is_some()];
+        let ([hover, press, checked, focus], keyboard) = driver.child_feedback(
+            targets,
+            part_state.is_disabled() || source.faded,
+            flags.contains(Flags::OPEN),
+            flags.contains(Flags::FOCUS_VISIBLE),
+        );
+        StateSet::new(part_state.state, flags, crate::style::StateMix::new(hover, press, checked)).focus_paint(
+            focus,
+            part_state.ring_opacity(),
+            (keyboard, None),
+        )
+    } else {
+        if let Some(stage) = button_stage {
+            crate::runtime::motion::forget_child_feedback(stage, id);
+        }
+        StateSet::new(part_state.state, flags, crate::style::StateMix::new(part_state.t.hover, part_state.t.press, f32::from(u8::from(on))))
+    };
     cx.core.state = state;
     cx.core.stated = true;
     cx.core.ink = steps::surface_ink(StyleView::surface(&*style), &state, env.ink);
@@ -1040,6 +1080,7 @@ pub(crate) fn paint_face<C: Show>(
             id,
             rect,
             record: &cx.core.paint,
+            button_stage: None,
             results: &results,
             response: source.response,
             active: None,
@@ -1160,6 +1201,8 @@ pub(crate) fn member_prepare<C: Show>(ui: &Ui, env: &Env, id: Id, (row, clip): (
 /// Where a member's sub-node goes: the collection's node `owner`, the item part it reports as, and its row facts.
 pub(crate) struct MemberNode {
     pub owner: Id,
+    /// A transformed body reports the part of the item that its view shows.
+    pub body_view: Option<Rect>,
     pub part: PartRef,
     pub parent: Id,
     pub position: SetPosition,
@@ -1190,12 +1233,15 @@ pub(crate) fn member_show<C: Show>(
     prep: MemberPrep<C>,
     sensed: crate::primitives::sensing::MemberResult,
     node: &MemberNode,
+    collection: &MemoryStage,
 ) -> MemberShown<C::Output> {
     let ctx = ui.ctx().clone();
     let MemberPrep { mut item, common, step1, style, shown, mixed, decls, sense, tooltip } = prep;
     let resolved = steps::resolved(id, &step1, &common);
     let rtl = env.direction.is_rtl() && !resolved.ltr_axis;
-    let enabled = node.enabled && step1.enabled;
+    // The arena already excludes a disabled collection from input. Paint a transformed item from
+    // its own resolved environment as a standalone row does, so data ink is not dimmed twice.
+    let enabled = step1.enabled && (node.body_view.is_some() || node.enabled);
     let faded = !enabled && C::DISABLED == crate::contract::DisabledLook::Faded;
     let hovered = sensed.response.hovered() && !faded;
     let result = crate::primitives::PartResult {
@@ -1219,7 +1265,8 @@ pub(crate) fn member_show<C: Show>(
     core.rect = row;
     core.content_rect = flow.inset(item.padding(row, &style));
     core.flow = flow;
-    core.visible = row.intersect(ui.clip_rect());
+    let inside = row.expand(C::paint_outset(&env.tokens)).intersect(ui.clip_rect());
+    core.visible = if node.body_view.is_some() { inside } else { row.intersect(ui.clip_rect()) };
     core.clip = ui.clip_rect();
     core.part_cursors = crate::primitives::sensing::hovered_cursor(decls.parts(), &sensed.parts).into_iter().collect();
     core.results = sensed.parts;
@@ -1241,21 +1288,49 @@ pub(crate) fn member_show<C: Show>(
         shown_before_edits: None,
     };
     let flags = part_state.flags | steps::value_flags(&item, &cx);
-    let on = f32::from(u8::from(flags.intersects(Flags::ON)));
-    let state = StateSet::new(part_state.state, flags, crate::style::StateMix::new(part_state.t.hover, part_state.t.press, on));
+    let on = flags.intersects(Flags::ON);
+    let mix = if env.motion.controls.is_some() && ListItemMotion::applies_to(C::ROLE) {
+        let immediate = !enabled
+            || env.motion.mode != craft_behavior::MotionMode::Full
+            || !ListItemMotion::applies_to(item.feedback_role())
+            || env.get::<ListItemMotion>() == ListItemMotion::Immediate;
+        let targets = [hovered, result.pressed(), on, false];
+        // Only animated rows need their lifetime extended across gaps in virtual lists.
+        let row_stage;
+        let stage = if immediate || collection.is_peek() {
+            collection
+        } else {
+            crate::runtime::memory::register_owner(&ctx, id);
+            row_stage = MemoryStage::open_after(&ctx, id, id);
+            &row_stage
+        };
+        let driver = crate::runtime::motion::Driver { stage, base: id, policy: env.motion };
+        let ([hover, press, checked, _], _) = driver.child_feedback(targets, immediate, false, false);
+        crate::style::StateMix::new(hover, press, checked)
+    } else {
+        if ListItemMotion::applies_to(C::ROLE) {
+            crate::runtime::motion::forget_child_feedback(collection, id);
+        }
+        crate::style::StateMix::new(part_state.t.hover, part_state.t.press, f32::from(u8::from(on)))
+    };
+    let state = StateSet::new(part_state.state, flags, mix);
     cx.core.state = state;
     cx.core.stated = true;
     cx.core.ink = steps::surface_ink(StyleView::surface(&*style), &state, env.ink);
     item.update(&mut cx);
-    // Paint stays inside the row grown by the type's declared outset, as a run's does; a faded member's veil fills it.
+    // A transformed card has the same drop area and surface clip as a separate run: its ports and
+    // shadow extend beyond the row. Only its own paint is bounded by the declared outset.
     let outer_clip = ui.clip_rect();
-    ui.set_clip_rect(row.expand(C::paint_outset(&env.tokens)).intersect(outer_clip));
+    if node.body_view.is_none() {
+        ui.set_clip_rect(inside);
+    }
     let fade = steps::fade(ui, env, cx.core);
     steps::paint_surface(ui, env, cx.core, &*style);
     steps::paint_part_layers(ui, env, cx.core);
+    ui.set_clip_rect(inside);
     paint_in_axis_order(ui, env, resolved.ltr_axis, |ui, env| {
-        item.paint(&mut super::paint_ui(ui, env, cx.core, &*style), &cx);
-        item.paint_over(&mut super::paint_ui(ui, env, cx.core, &*style), &cx);
+        item.paint(&mut super::paint_ui(ui, env, cx.core, &*style, C::ROLE), &cx);
+        item.paint_over(&mut super::paint_ui(ui, env, cx.core, &*style, C::ROLE), &cx);
     });
     steps::unfade(ui, cx.core, fade);
     ui.set_clip_rect(outer_clip);
@@ -1271,10 +1346,15 @@ pub(crate) fn member_show<C: Show>(
         item.access(&mut access, &cx);
         let member_node = report_member(cx.core, &access, node, C::ROLE, tooltip.as_ref());
         let paint = cx.core.paint.borrow();
-        steps::report_parts(cx.core, &decls, &mut access.nodes, &paint.faces, member_node);
+        steps::report_parts(cx.core, &decls, &mut access.nodes, &paint.faces, member_node, node.body_view);
     }
     crate::contract::cx::write_cursor(cx.core);
-    let tip = member_tip(cx.core, &decls, node.part, tooltip, row);
+    let mut tip = member_tip(cx.core, &decls, node.part, tooltip, row);
+    if let Some(tip) = &mut tip
+        && node.body_view.is_some()
+    {
+        tip.rect = crate::runtime::egui::areas::out_of_sublayer(&ctx, ui.layer_id(), tip.rect);
+    }
     MemberShown { output: item.finish(cx), tip }
 }
 
@@ -1290,12 +1370,22 @@ fn report_member(
 ) -> Id {
     use crate::runtime::access::{Name, SubDecl, SubNode};
     let name = match &access.name {
+        Name::FromLabel if node.body_view.is_some() && !core.resolved.label.is_empty() => Name::Text(core.resolved.label.to_owned()),
         Name::FromLabel => Name::Text(core.paint.borrow().elided.clone().unwrap_or_else(|| core.resolved.label.to_owned())),
         name => name.clone(),
     };
     let mut sub = SubNode::new(node.part, access.role.unwrap_or(role));
     sub.name = name;
     sub.description = access.description.clone().or_else(|| core.resolved.description.map(str::to_owned));
+    if node.body_view.is_some()
+        && sub.description.is_none()
+        && let Some(elided) = core.paint.borrow().elided.as_deref()
+        && !elided.is_empty()
+        && !core.resolved.label.is_empty()
+        && !core.resolved.label.contains(elided)
+    {
+        sub.description = Some(elided.to_owned());
+    }
     sub.value = access.value.clone();
     sub.color = access.color;
     sub.numeric = access.numeric.clone();
@@ -1308,12 +1398,15 @@ fn report_member(
     if let Some(key) = &node.automation_key {
         sub.full_key(key.clone());
     }
+    let to_parent = |rect| {
+        if node.body_view.is_some() { crate::runtime::egui::areas::out_of_sublayer(&core.ctx, core.response.layer_id, rect) } else { rect }
+    };
     let decl = SubDecl {
         owner: node.owner,
         component: "",
         node: &sub,
-        rect: core.rect,
-        clip: core.clip,
+        rect: to_parent(steps::item_share(node.body_view, core.rect)),
+        clip: to_parent(core.clip),
         enabled: node.enabled,
         focusable: node.enabled && node.item_sense.contains(Sense::FOCUS),
         clickable: node.enabled && node.item_sense.contains(Sense::CLICK),

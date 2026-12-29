@@ -75,13 +75,13 @@ pub(crate) fn with_fill_stroke_group<'a, D: Device<'a>>(
     );
 
     device.set_soft_mask(None);
-    device.push_transparency_group(1.0, soft_mask.clone(), blend_mode);
-    device.set_knockout();
+    device.set_alpha_is_shape(context.get().graphics_state.alpha_is_shape);
+    device.push_fill_stroke_group(soft_mask.clone(), blend_mode);
     device.set_blend_mode(BlendMode::Normal);
 
     f(context, device);
 
-    device.pop_transparency_group();
+    device.pop_fill_stroke_group();
     context.get_mut().graphics_state.soft_mask = soft_mask.clone();
     context.get_mut().graphics_state.blend_mode = blend_mode;
     device.set_soft_mask(soft_mask);
@@ -264,6 +264,7 @@ pub(crate) fn fill_path_impl<'a>(
     let paint = get_paint(context, false);
     device.set_soft_mask(context.get().graphics_state.soft_mask.clone());
     device.set_blend_mode(context.get().graphics_state.blend_mode);
+    device.set_alpha_is_shape(context.get().graphics_state.alpha_is_shape);
     // Craft patch (flatten): tell the device the overprint parameters.
     set_overprint(context, device);
 
@@ -338,6 +339,7 @@ pub(crate) fn stroke_path_impl<'a>(
     let stroke_props = context.stroke_props();
     device.set_soft_mask(context.get().graphics_state.soft_mask.clone());
     device.set_blend_mode(context.get().graphics_state.blend_mode);
+    device.set_alpha_is_shape(context.get().graphics_state.alpha_is_shape);
     // Craft patch (flatten): tell the device the overprint parameters.
     set_overprint(context, device);
     let paint = get_paint(context, true);

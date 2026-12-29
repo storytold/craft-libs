@@ -11,7 +11,7 @@
 //! for event in out.events {
 //!     match event {
 //!         PageListEvent::Go(row) => doc.set_active_artboard(row),
-//!         PageListEvent::Rename { row, text } => doc.rename_artboard(row, &text),
+//!         PageListEvent::Rename { rows, text, .. } => doc.rename_artboards(&rows, &text),
 //!         PageListEvent::Reorder(EditEvent::Commit { value, .. }) => doc.move_artboards(value),
 //!         PageListEvent::Lock { row, locked } => doc.lock_artboard(row, locked),
 //!         PageListEvent::New { duplicate, options } => doc.new_artboard(duplicate, options),
@@ -23,15 +23,17 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use craft_behavior::{ColumnKey, ColumnWidth, EditEvent, IconId, Mixed, Selection, SelectionChange, keyed};
+use craft_behavior::{Buttons, ColumnKey, ColumnWidth, EditEvent, IconId, Mixed, PointerButton, Selection, SelectionChange, keyed};
 use craft_theme::Srgba;
 use craft_ui::contract::{
-    Bind, CollectionEvent, ColumnSpec, ContextMenuRequest, ListDrag, NoValue, Outcome, Props as _, ReorderMove, ReorderRule, SelectMode,
+    Bind, CollectionEvent, ColumnSpec, ContextMenuRequest, LeadSource, ListDrag, NoValue, Outcome, Props as _, ReorderMove, ReorderRule, SelectMode,
     ShowCollection as _, ShowContainer as _, request_rename,
 };
 use craft_ui::list::{ListRow, RowEvent, TrailingFace, TrailingPart};
 use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::env::{Env, Label, WordTemplate};
+use craft_ui::runtime::memory::Remember as _;
+use craft_ui::runtime::pointer::{self, PointerFrame};
 use craft_ui::sections::{FooterAction, FooterBar, Panel};
 use craft_ui::style::DataColor;
 use craft_ui::table::Table;
@@ -134,12 +136,14 @@ pub enum PageListEvent {
     /// A double-click on a row's number: fit that page or artboard in the window.
     Fit(usize),
     /// A name typed in place (F2, a double-click on the name, the context menu's Rename): trimmed, never empty.
-    /// With several rows picked the app gives the name to all of them numbered in list order as `{text}-1`,
-    /// `{text}-2` (VectorCraft `artboards.rs:243`).
+    /// The app gives the name to all of `rows`, several of them numbered in list order as `{text}-1`, `{text}-2`.
     #[non_exhaustive]
     Rename {
-        /// The row that was renamed.
+        /// The row whose name field took the name.
         row: usize,
+        /// The rows that were picked when the field opened, `row` among them, in list order; `row` alone when it was
+        /// not picked. Another row whose name has changed since is left out.
+        rows: Vec<usize>,
         /// The new name.
         text: String,
     },
@@ -175,9 +179,15 @@ pub enum PageListEvent {
 }
 
 impl PageListEvent {
-    /// A name typed in place for `row`, which the list gives trimmed and never empty.
+    /// A name typed in place for `row` alone, which the list gives trimmed and never empty.
     pub fn rename(row: usize, text: impl Into<String>) -> Self {
-        Self::Rename { row, text: text.into() }
+        Self::Rename { row, rows: vec![row], text: text.into() }
+    }
+
+    /// A name typed in the field of `row` for all of `rows`. The caller gives what the list reports: `rows` hold `row`,
+    /// once each and in list order, and `text` is trimmed and not empty. Nothing checks it.
+    pub fn rename_several(row: usize, rows: Vec<usize>, text: impl Into<String>) -> Self {
+        Self::Rename { row, rows, text: text.into() }
     }
 
     /// A click on `row`'s lock, `locked` after the click.
@@ -212,6 +222,91 @@ impl Outcome for PageListOutput {
     }
 }
 
+/// What the list keeps between passes.
+#[derive(Clone, Default)]
+struct Session {
+    /// The rows that were picked when a plain press landed on one of them, the pressed row last. The click narrows
+    /// the pick to that row, and a double-click that opens its name field picks them all again. Empty after a press
+    /// anywhere else.
+    before_click: Vec<usize>,
+    /// The press after that one was the second of a double-click.
+    second: bool,
+    /// The rows the name in the open field goes to, in list order, with the names they had when it opened.
+    renaming: Vec<(usize, String)>,
+    /// A name was reported for those rows, and the app gives them new ones. Shift+Enter reports a name and leaves the
+    /// field open for the next one.
+    named: bool,
+}
+
+impl Session {
+    /// Takes in the pass's press, and returns the rows a name field opened by this double-click picks again: empty when
+    /// `picked` is not the clicked row alone. A row past the `count` rows there are now is left out.
+    fn rows_to_restore(&mut self, pointer: &PointerFrame, picked: &[usize], count: usize) -> Vec<usize> {
+        if let Some(press) = &pointer.press {
+            self.second = press.button == PointerButton::Primary && press.clicks == 2;
+            // The rows picked now are the clicked one, or still all of them when this press came with the first release.
+            // Others are the app's, which it picked after the first click.
+            let clicked = self.before_click.last().is_some_and(|row| picked == [*row]);
+            let unchanged = picked.len() == self.before_click.len() && picked.iter().all(|row| self.before_click.contains(row));
+            if !self.second || !(clicked || unchanged) {
+                self.before_click.clear();
+            }
+        }
+        match self.before_click.last() {
+            Some(row) if self.second && picked == [*row] => self.before_click.iter().copied().filter(|at| *at < count).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// A press moved the lead to `row`: keeps the rows of `several` when it is a first plain press on one of them.
+    fn pressed(&mut self, pointer: &PointerFrame, row: usize, several: Option<&[usize]>) {
+        // The modifiers with which the table picks the row alone.
+        let plain = pointer.press_mods.is_none_or(|mods| !mods.shift && !mods.cmd);
+        let first = pointer.press.as_ref().is_some_and(|press| press.button == PointerButton::Primary && press.clicks == 1);
+        if let Some(rows) = several.filter(|rows| plain && first && rows.contains(&row)) {
+            self.before_click = rows.iter().copied().filter(|other| *other != row).chain([row]).collect();
+        }
+    }
+
+    /// A name field opened for the rows `named` of `rows`.
+    fn begin_rename(&mut self, mut named: Vec<usize>, rows: &[PageListRow]) {
+        named.sort_unstable();
+        let renaming = named.into_iter().filter_map(|at| Some((at, rows.get(at)?.name.clone()))).collect();
+        *self = Session { renaming, ..Session::default() };
+    }
+
+    /// The rows the name typed for `row` goes to. Another row whose name in `rows` is not the one it had when the field
+    /// opened is left out: the app may have removed or moved rows since. After a first name from the same field the
+    /// names are the app's new ones, so only a row that is gone is left out. A row left out once stays out.
+    fn renamed(&mut self, row: usize, rows: &[PageListRow]) -> Vec<usize> {
+        let named = std::mem::replace(&mut self.named, true);
+        if !self.renaming.iter().any(|(at, _)| *at == row) {
+            return vec![row];
+        }
+        let same = |at: usize, name: &str| at == row || rows.get(at).is_some_and(|now| named || now.name == name);
+        self.renaming.retain(|(at, name)| same(*at, name));
+        self.renaming.iter().map(|(at, _)| *at).collect()
+    }
+
+    /// Ends the wait for the second click's name field once the button is up. A click can end one pass after its
+    /// release, so the pass of the release still waits.
+    fn end_click(&mut self, pointer: &PointerFrame) {
+        if self.second && pointer.release.is_none() && !pointer.buttons.contains(Buttons::PRIMARY) {
+            self.second = false;
+            self.before_click.clear();
+        }
+    }
+}
+
+/// The rows a name typed for `row` goes to: `restored` when its last row is `row`, else the rows picked with it
+/// (`several`), else `row` alone.
+fn renamed_with(row: usize, several: Option<&[usize]>, restored: &[usize]) -> Vec<usize> {
+    if restored.last() == Some(&row) {
+        return restored.to_vec();
+    }
+    several.filter(|rows| rows.contains(&row)).map_or_else(|| vec![row], <[usize]>::to_vec)
+}
+
 /// The list, built per pass.
 ///
 /// - Rows are `ListRow`s under no header row: the number, the name, the lock (shown while locked, on hover
@@ -221,6 +316,8 @@ impl Outcome for PageListOutput {
 ///   Cmd/Ctrl-click toggles; one Tab stop, up and down move the active row, F2 renames, Enter activates, Delete and
 ///   Backspace delete, Cmd/Ctrl+] and [ move the picked rows, the Menu key and Shift+F10 open the menu. Select All
 ///   picks every row and keeps the active row; [`select_all`](Self::select_all) leaves it to the app.
+/// - A click on one of several picked rows picks it alone. A double-click that opens its name field picks the rows
+///   that were picked before the first click again, so the name goes to all of them.
 /// - Footer: Rearrange, Delete, New, Move Down and Move Up as icon actions; New takes this list's dragged rows (a
 ///   row dropped on New duplicates the grabbed row).
 #[derive(craft_ui::contract::Pattern)]
@@ -324,7 +421,10 @@ impl<'a> PageList<'a> {
                     });
                 }
             })
-            .show(ui, |ui, _| {
+            .show(ui, |ui, stack| {
+                let pointer = pointer::frame(ui.ctx());
+                let session = stack.memory::<Session>();
+                let restored = session.rows_to_restore(&pointer, &picked.items, rows.len());
                 let shown = Table::new(label.clone(), columns.clone())
                     .header(false)
                     .select(SelectMode::Multi)
@@ -332,7 +432,9 @@ impl<'a> PageList<'a> {
                     .selection(Bind::bound(&mut *picked))
                     .reorder(ReorderRule::new())
                     .rename(true)
-                    .rename_draft(|row| several.as_ref().filter(|items| items.contains(row)).map(|_| String::new()))
+                    .rename_column(NAME)
+                    .rename_on_name_only(true)
+                    .rename_draft(|row| (renamed_with(*row, several.as_deref(), &restored).len() > 1).then(String::new))
                     .deletable(true)
                     .current(Some(active))
                     .natural_height(true)
@@ -361,17 +463,32 @@ impl<'a> PageList<'a> {
                     request_rename(ui.ctx(), shown.response.id, &row);
                 }
                 let mut events = events.borrow_mut();
+                let session = stack.memory::<Session>();
                 for event in shown.events {
                     match event {
                         CollectionEvent::Selection { change, .. } => events.push(PageListEvent::Selection(change)),
-                        CollectionEvent::LeadMoved { key, .. } => events.push(PageListEvent::Go(key)),
+                        CollectionEvent::LeadMoved { key, by } => {
+                            if by == LeadSource::Pointer {
+                                session.pressed(&pointer, key, several.as_deref());
+                            }
+                            events.push(PageListEvent::Go(key));
+                        }
                         CollectionEvent::Activate(row) => events.push(PageListEvent::Activate(row)),
+                        CollectionEvent::Rename(EditEvent::Begin { before: Mixed::Same(rename), .. }) => {
+                            if restored.last() == Some(&rename.key) {
+                                // The clicked row stays the one a Shift-click ranges from.
+                                *picked = Selection::new(restored.clone(), Some(rename.key), Some(rename.key));
+                                events.push(PageListEvent::Selection(SelectionChange::Set(restored.clone())));
+                            }
+                            session.begin_rename(renamed_with(rename.key, several.as_deref(), &restored), rows);
+                        }
                         CollectionEvent::Rename(edit) => {
                             // VectorCraft renames only to a name with something in it.
                             if let Some(rename) = edit.value() {
                                 let text = rename.name.trim();
                                 if !text.is_empty() {
-                                    events.push(PageListEvent::Rename { row: rename.key, text: text.to_owned() });
+                                    let named = session.renamed(rename.key, rows);
+                                    events.push(PageListEvent::Rename { row: rename.key, rows: named, text: text.to_owned() });
                                 }
                             }
                         }
@@ -397,6 +514,7 @@ impl<'a> PageList<'a> {
                         _ => {}
                     }
                 }
+                session.end_click(&pointer);
                 shown.response
             });
         PageListOutput { response: response.output.response, events: events.into_inner(), focused: focused.get() }

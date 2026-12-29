@@ -502,6 +502,69 @@ fn write_leaves_a_previously_good_file_untouched_when_the_new_one_is_too_large()
     assert_eq!(accounts::read(&path).unwrap(), good, "the earlier, readable file must still be exactly what was there before");
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn the_list_gets_no_access_control_list_from_its_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    craft_testkit::temp::share_new_entries(dir.path()).unwrap();
+    let path = dir.path().join(paths::FILE);
+    let list = accounts::Accounts { format: accounts::FORMAT, accounts: vec![account_at("a", 0)], ..Default::default() };
+    // As an earlier version left it.
+    std::fs::write(&path, b"{}").unwrap();
+    assert!(craft_owner_only::has_access_list(&path).unwrap());
+    accounts::write(&path, &list).unwrap();
+    assert!(!craft_owner_only::has_access_list(&path).unwrap());
+    assert_eq!(accounts::read(&path).unwrap(), list);
+}
+
+/// Files of an earlier version lose the list when they are read, and one that keeps it is read all the same.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_read_removes_the_access_control_list_of_the_suite_files() {
+    use craft_owner_only::has_access_list;
+    let dir = tempfile::tempdir().unwrap();
+    craft_testkit::temp::share_new_entries(dir.path()).unwrap();
+    let [list, entries, session, wrong_format, blank] =
+        [paths::FILE, crate::own_entries::FILE, "session.json", "wrong-format.json", "blank-session.json"].map(|name| dir.path().join(name));
+    let accounts = accounts::Accounts { format: accounts::FORMAT, accounts: vec![account_at("a", 0)], ..Default::default() };
+    std::fs::write(&list, accounts::encode(&list, &accounts).unwrap()).unwrap();
+    std::fs::write(&entries, r#"{"format":1,"id":"0123456789abcdef01234567"}"#).unwrap();
+    std::fs::write(&session, r#"{"service":"https://craft.example.com","token":"from-file","user":"sam"}"#).unwrap();
+    std::fs::write(&wrong_format, r#"{"format":0}"#).unwrap();
+    std::fs::write(&blank, r#"{"token":" "}"#).unwrap();
+    let valid = [&list, &entries, &session];
+    for path in valid.into_iter().chain([&wrong_format, &blank]) {
+        std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    }
+    let read_all = || {
+        assert_eq!(accounts::read(&list).unwrap(), accounts);
+        assert!(crate::own_entries::OwnEntries::read(dir.path()).unwrap().is_some());
+        assert_eq!(crate::migrate::read(&session).unwrap().unwrap().user, "sam");
+    };
+    let flag = |flag: &str| std::process::Command::new("/usr/bin/chflags").arg(flag).args(valid).status().unwrap().success();
+    assert!(flag("uchg"));
+    read_all();
+    assert!(flag("nouchg"));
+    assert!(valid.iter().all(|path| has_access_list(path).unwrap()));
+    read_all();
+    assert!(valid.iter().all(|path| !has_access_list(path).unwrap()));
+    assert!(matches!(accounts::read(&wrong_format), Err(Error::Malformed(message)) if message.contains("declares format")));
+    assert!(matches!(crate::migrate::read(&blank), Err(Error::Malformed(message)) if message.contains("carries no session")));
+    assert!(has_access_list(&wrong_format).unwrap() && has_access_list(&blank).unwrap());
+
+    for (text, reason) in [
+        (r#"{"format":0,"id":"0123456789abcdef01234567"}"#, "declares format"),
+        (r#"{"format":1,"id":"0123456789abcdef0123456z"}"#, "holds no usable id"),
+    ] {
+        std::fs::remove_file(&entries).unwrap();
+        std::fs::write(&entries, text).unwrap();
+        std::fs::set_permissions(&entries, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+        let rejected = crate::own_entries::OwnEntries::read(dir.path());
+        assert!(matches!(rejected, Err(Error::Malformed(message)) if message.contains(reason)));
+        assert!(has_access_list(&entries).unwrap());
+    }
+}
+
 /// A portable install or `ARTCRAFT_SUITE_DIR` can put the list in a folder that lets every local
 /// user read the files created in it, as a new folder at a drive root does. The list written there
 /// has an access list of its user and SYSTEM only.
