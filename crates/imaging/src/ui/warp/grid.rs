@@ -636,7 +636,7 @@ impl Component for WarpGrid<'_> {
             return;
         }
         let armed = self.split.is_some();
-        let sense = if armed { Sense::CLICK | Sense::TAKE_FOCUS } else { Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS };
+        let sense = Sense::CLICK | Sense::TAKE_FOCUS | Sense::PASSES_MIDDLE | if armed { Sense::empty() } else { Sense::DRAG };
         // Under the surface, which covers the whole content rect, no press or hover reaches a point.
         let level = if self.points_by_keyboard { HitLevel::Background } else { HitLevel::Handle };
         for index in Self::points(mesh) {
@@ -651,7 +651,7 @@ impl Component for WarpGrid<'_> {
         // is armed or Alt or Cmd is held at the press, which cuts at the nearest point of the mesh.
         let part = cx
             .part(SURFACE, HitShape::Rect(cx.content_rect))
-            .sense(Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS)
+            .sense(Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS | Sense::PASSES_MIDDLE)
             .priority(HitPriority::new(HitLevel::Body, 0))
             .keyboard_via(POINT);
         if !armed {

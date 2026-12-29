@@ -286,7 +286,7 @@ fn a_cgm_element_past_its_byte_limit_is_a_limit_and_not_the_end_of_the_file() {
     b.extend(40u16.to_be_bytes());
     b.extend([0; 40]);
     b.extend(cat(vec![el(0, 5, &[]), el(0, 2, &[])]));
-    let c = crate::cgm::parse_with(&b, 72.0, 64).unwrap();
+    let c = crate::cgm::parse_with(crate::parts::Input::memory(&b), 72.0, 64).unwrap();
     assert_eq!(c.picture.items.len(), 1);
     assert_eq!(c.picture.truncation_reason, Some(crate::TruncationReason::OpcodeLimitExceeded));
 }

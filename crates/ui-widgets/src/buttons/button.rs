@@ -15,7 +15,7 @@ use craft_behavior::{Flow, GesturePhase, Insets, Metrics, PartKey, PointerButton
 use craft_host::target::Os;
 use craft_keymap::{Mods, Trigger};
 use craft_theme::{
-    Rgba, Stateful, Variant,
+    Contrast, Rgba, Stateful, States, Variant,
     variant::{Emphasis, Tone},
 };
 use egui::{Color32, Rect, Response, Vec2};
@@ -32,7 +32,7 @@ const PICTURE: PartKey = PartKey::new("picture");
 const SIDE_MENU_HOVER_ALPHA: u8 = 26;
 /// The band of the page shown and of a press: its ink at about a sixth, a step above the hover's.
 const SIDE_MENU_SHOWN_ALPHA: u8 = 46;
-/// A disabled page's name and icon: the ink at a little under half.
+/// A disabled page's name and icon at standard contrast: the ink at a little under half.
 const SIDE_MENU_DISABLED_ALPHA: u8 = 110;
 
 /// The style of a push button.
@@ -55,30 +55,45 @@ pub struct ButtonStyle {
     face: FaceLook,
     /// The state overlay a tinted face carries over its fill.
     overlay: Stateful<StyleColor>,
+    /// Whether a tinted face shows without its tint while disabled.
+    loses_tint: bool,
+    /// Whether the tint and its overlay stay inside the face's edge, so neither covers it (`face::tinted_look`).
+    tint_inside: bool,
 }
 
 impl ButtonStyle {
     /// The style of a push button in `cx`; the split button shares it.
     pub(super) fn of(cx: &StyleCx<'_>) -> ButtonStyle {
         let (text, icon) = face::ink(cx);
+        let parts = face::off_parts(cx);
         ButtonStyle {
-            surface: face::surface(cx, &cx.variant_look()),
-            metrics: face::metrics(cx, &cx.variant_look()),
+            surface: face::surface(cx, &parts),
+            metrics: face::metrics(cx, &parts),
             focus: face::focus(cx),
             text,
             icon,
             face: FaceLook::of(cx),
             overlay: cx.state_layer(),
+            loses_tint: false,
+            tint_inside: false,
         }
     }
 
-    /// The style of a button whose face is filled with `tint`: the label and icons read on it.
+    /// The style of a button whose face is filled with `tint`: the label and icons read on it. At high contrast a
+    /// disabled one has the plain button's disabled fill and ink in place of the tint, as other filled buttons do, and a
+    /// tint that does not show on the panel lies inside an edge.
     fn tinted(cx: &StyleCx<'_>, tint: Rgba) -> ButtonStyle {
         let mut style = ButtonStyle::of(cx);
+        let (parts, inside) = face::tinted_look(cx, Arrangement::Inline, tint);
+        style.surface = face::surface(cx, &parts);
+        style.tint_inside = inside;
         let ink = cx.ink_on(DataColor::new(cx.color(tint).egui()));
-        style.text = TextLook::new(TypeRole::Label, Stateful::new(ink));
-        style.icon = IconLook::new(super::small_icon(cx, cx.control().icon), Stateful::new(ink));
-        style.face.muted = Stateful::new(ink);
+        style.loses_tint = cx.contrast() == Contrast::High;
+        let disabled = if style.loses_tint { cx.color(cx.tokens.color.text.disabled) } else { ink };
+        let ink = Stateful::new(ink).off(States::new(ink, ink, ink, disabled));
+        style.text = TextLook::new(TypeRole::Label, ink.clone());
+        style.icon = IconLook::new(super::small_icon(cx, cx.control().icon), ink.clone());
+        style.face.muted = ink;
         style
     }
 }
@@ -423,7 +438,8 @@ impl<'a> Button<'a> {
     }
 }
 
-/// A side menu's names and icons read in the ink of the surface it stands on, a disabled page's dimmed, and its bands
+/// A side menu's names and icons read in the ink of the surface it stands on, a disabled page's dimmed at standard
+/// contrast, and its bands
 /// are that ink laid thinly over the surface (hover lighter than the page shown), not the panel's state fills;
 /// translucent bands keep the rail's surface visible in every state. The row of the page shown (`on`) keeps its band,
 /// so the menu marks where the page is. Returns the ink and the band fill, for every control of the place (`Button`,
@@ -435,7 +451,9 @@ pub(super) fn side_menu_ink(cx: &StyleCx<'_>) -> (craft_theme::Stateful<StyleCol
         Ink::Accent => cx.tokens.color.accent.text,
         _ => cx.tokens.color.text.normal,
     };
-    let (rest, dim) = (cx.color(ink), cx.color(ink.with_alpha(SIDE_MENU_DISABLED_ALPHA)));
+    let rest = cx.color(ink);
+    // At high contrast the dimmed ink would not read; the row's broken outline shows that the page is disabled.
+    let dim = if cx.contrast() == craft_theme::Contrast::High { rest } else { cx.color(ink.with_alpha(SIDE_MENU_DISABLED_ALPHA)) };
     let text = craft_theme::Stateful::new(rest).off(craft_theme::States::new(rest, rest, rest, dim));
     let (clear, hover, shown) =
         (cx.color(Rgba::TRANSPARENT), cx.color(ink.with_alpha(SIDE_MENU_HOVER_ALPHA)), cx.color(ink.with_alpha(SIDE_MENU_SHOWN_ALPHA)));
@@ -464,13 +482,16 @@ impl Component for Button<'_> {
         // A button that opens a popup shows the on look while selected, as a toggle does: a menu that picks a channel
         // other than its default marks that it is set. A tinted face keeps its tint.
         if key.popup.is_some() && key.tint.is_none() {
-            let (off, on) = (cx.variant_look(), face::on_parts(cx));
+            let (off, on) = (face::off_parts(cx), face::on_parts(cx));
             style.surface = face::on_surface(cx, &off, &on);
             style.icon.color = style.icon.color.on(on.text.off);
             style.text.color = style.text.color.on(on.text.off);
         }
         if key.arrangement == Arrangement::Stacked {
-            let parts = face::arranged_look(cx, key.arrangement);
+            let parts = match key.tint {
+                Some(tint) => face::tinted_look(cx, key.arrangement, tint).0,
+                None => face::arranged_look(cx, key.arrangement),
+            };
             style.surface = face::surface(cx, &parts);
             style.metrics = face::stacked_metrics(cx, &parts);
         }
@@ -688,8 +709,12 @@ impl Component for Button<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         if let Some(tint) = self.tint {
             let shape = PaintShape::Rect(cx.rect, cx.style.surface.radius);
-            ui.draw().data_fill(&shape, DataColor::new(Color32::from(craft_theme::Srgba::from(tint))));
-            ui.draw().fill(&shape, cx.resolve(&cx.style.overlay));
+            if !(cx.style.loses_tint && cx.state().is_disabled()) {
+                let surface = &cx.style.surface;
+                let face = if cx.style.tint_inside { face::inside_edge(ui, cx, surface, (cx.rect, surface.radius)) } else { shape.clone() };
+                ui.draw().data_fill(&face, DataColor::new(Color32::from(craft_theme::Srgba::from(tint))));
+                ui.draw().fill(&face, cx.resolve(&cx.style.overlay));
+            }
             if let Some(stripe) = self.stripe {
                 let draw = ui.draw();
                 let edge = draw.width(StrokeWidth::Thin);

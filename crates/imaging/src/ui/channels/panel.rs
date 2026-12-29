@@ -109,13 +109,22 @@ pub struct ChannelsPanel<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'stati
     thumbnail_size: ThumbSize,
     upright_spot_labels: bool,
     rename: Option<K>,
+    reveal: Option<K>,
     shortcut_labels: Option<Vec<Option<String>>>,
 }
 
 impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> ChannelsPanel<'a, K> {
     /// The panel showing `rows` in their order.
     pub fn new(rows: &'a [ChannelRow<K>]) -> Self {
-        Self { rows, thumbnails: None, thumbnail_size: ThumbSize::Medium, upright_spot_labels: false, rename: None, shortcut_labels: None }
+        Self {
+            rows,
+            thumbnails: None,
+            thumbnail_size: ThumbSize::Medium,
+            upright_spot_labels: false,
+            rename: None,
+            reveal: None,
+            shortcut_labels: None,
+        }
     }
 
     /// The thumbnail cache and the app's source of the channels' pictures, keyed by the rows' keys. Without it the
@@ -154,9 +163,16 @@ impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> ChannelsPanel<'a,
         self
     }
 
+    /// Scrolls the row `key` wholly into view in this pass; a row already in view does not move the list. The app
+    /// calls it in the pass after its active channel changed, and leaves it out otherwise, so the user can scroll away.
+    pub fn reveal(mut self, key: K) -> Self {
+        self.reveal = Some(key);
+        self
+    }
+
     /// Draws the panel over the available rect.
     pub fn show(self, ui: &mut Ui) -> ChannelsOutput<K> {
-        let Self { rows, thumbnails, thumbnail_size, upright_spot_labels, rename, shortcut_labels } = self;
+        let Self { rows, thumbnails, thumbnail_size, upright_spot_labels, rename, reveal, shortcut_labels } = self;
         let env = Env::of(ui);
         let words = env.words::<ChannelsWords>();
         let list = ui.scope_id().with("channels-rows");
@@ -202,7 +218,7 @@ impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> ChannelsPanel<'a,
                     ColumnSpec::toggle(EYE, Label::Empty, ToggleColumn::sweepable()).icon(IconId::new("eye")),
                     ColumnSpec::new(NAME, Label::Empty, ColumnWidth::fill(1.0)),
                 ];
-                let out = List::new(words.list.clone())
+                let mut list_view = List::new(words.list.clone())
                     .id(list)
                     .reorder(ReorderRule::new())
                     .command_click(true)
@@ -223,11 +239,14 @@ impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> ChannelsPanel<'a,
                     })
                     .drag_payload(move |drag: &ListDrag<K>| {
                         payload_rows.contains(&drag.grabbed).then(|| ChannelDrag { list: drag.list, grabbed: drag.grabbed.clone() })
-                    })
-                    .show_items(ui, &order, &mut |_key, item| {
-                        let at = item.at;
-                        channel_row(&row_cx, at).cells(item.cells()).state(item.row.clone())
                     });
+                if let Some(key) = reveal.clone() {
+                    list_view = list_view.reveal(key);
+                }
+                let out = list_view.show_items(ui, &order, &mut |_key, item| {
+                    let at = item.at;
+                    channel_row(&row_cx, at).cells(item.cells()).state(item.row.clone())
+                });
 
                 let mut found = Vec::new();
                 map_events(rows, out.events, &mut found, stack.memory::<Session<K>>());

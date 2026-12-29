@@ -24,7 +24,7 @@ use crate::style::{StyleCx, SurfaceKind};
 use craft_behavior::{PartKey, Sense};
 use craft_host::target::{DoubleClick, WindowState};
 use craft_window::desktop::Desktop;
-use egui::{Rect, Response, Ui};
+use egui::{Rect, Response, Ui, ViewportId};
 use std::sync::Arc;
 
 /// What a title bar reports: the caption clicked and whether the window was asked to close.
@@ -117,7 +117,10 @@ pub struct TitleBar<'a> {
 /// The facts of the window a pass of a bar or a page band reads.
 pub(super) struct Window {
     pub(super) frame: Frame,
+    /// The state the bar shows: the one given, else the one the window last reported.
     pub(super) maximized: bool,
+    /// The state given in place of the running window's.
+    given_maximized: Option<bool>,
     pub(super) double_click: DoubleClick,
     pub(super) ends: Ends,
     /// Whether the bar acts on the running window: false in an embedded shell.
@@ -126,6 +129,14 @@ pub(super) struct Window {
     pub(super) given: bool,
     /// The window the bar acts on is in OS full screen, where it has no ends.
     pub(super) full_screen: bool,
+}
+
+impl Window {
+    /// Whether an action on `viewport`'s window restores it rather than maximizes it: the state given, else the one the
+    /// platform tells at the call.
+    fn maximized_now(&self, host: &WindowHost, viewport: ViewportId) -> bool {
+        self.given_maximized.unwrap_or_else(|| host.maximized_now(viewport))
+    }
 }
 
 /// The facts of the window a bar in `cx` draws: `frame` and `maximized` stand in for the running window's when given.
@@ -149,6 +160,7 @@ pub(super) fn window_acting(cx: &BodyCx<'_>, frame: Option<Frame>, maximized: Op
     Window {
         frame,
         maximized: maximized.unwrap_or(state == WindowState::Maximized),
+        given_maximized: maximized,
         double_click: shell.double_click,
         ends,
         acts,
@@ -160,12 +172,12 @@ pub(super) fn window_acting(cx: &BodyCx<'_>, frame: Option<Frame>, maximized: Op
 /// Acts on a double click on the move band of the container `cx` runs in, once a pass: maximizes, restores or
 /// minimizes the window as the platform's setting says. A bar that acts on no window does nothing.
 pub(super) fn act_on_double_click(cx: &BodyCx<'_>, window: &Window) {
-    if window.acts
-        && cx.band_double_pressed()
-        && let Some(action) = windows::double_click_action(&window.frame, window.double_click, window.maximized)
-    {
-        let ctx = cx.memory.ctx().clone();
-        WindowHost::of(&ctx).act(pass::current_viewport(&ctx), action);
+    if window.acts && cx.band_double_pressed() {
+        let host = WindowHost::of(cx.memory.ctx());
+        let viewport = host.current();
+        if let Some(action) = windows::double_click_action(&window.frame, window.double_click, window.maximized_now(&host, viewport)) {
+            host.act(viewport, action);
+        }
     }
 }
 
@@ -208,7 +220,7 @@ pub(super) fn show_end(ui: &mut Ui, cx: &BodyCx<'_>, end: &End, window: &Window,
                 host.act(viewport, WindowAction::Minimize);
             }
             Caption::Maximize => {
-                host.act(viewport, WindowAction::SetMaximized(!window.maximized));
+                host.act(viewport, WindowAction::SetMaximized(!window.maximized_now(&host, viewport)));
             }
             _ => {}
         }

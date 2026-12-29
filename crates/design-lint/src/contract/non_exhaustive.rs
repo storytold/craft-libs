@@ -22,7 +22,9 @@ fn is_pub(vis: &Visibility) -> bool {
 }
 
 pub(super) fn check(cx: &Cx<'_>, out: &mut Vec<Finding>) {
-    items(cx, &cx.file.items, out);
+    if !is_test_attr_any(&cx.file.attrs) {
+        items(cx, &cx.file.items, out);
+    }
 }
 
 /// Walks the items reachable through `pub` modules; private modules, test code and hidden items and fields are not
