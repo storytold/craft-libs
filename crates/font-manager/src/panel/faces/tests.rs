@@ -206,6 +206,90 @@ fn a_mac_roman_face_has_no_sample() -> Option<()> {
     Some(())
 }
 
+/// Sarabun with only the characters `characters` in its character table.
+/// Maps missing characters to the space glyph and U+200B to the glyph for H.
+fn sarabun_with(characters: &str) -> Option<FaceBytes> {
+    let mut bytes = std::fs::read(SARABUN).ok()?;
+    let map = skrifa::FontRef::new(&bytes).ok()?.charmap();
+    let mut mapped = Vec::new();
+    for c in characters.chars() {
+        let glyph = if c == '\u{200B}' { map.map('H') } else { map.map(c).or_else(|| map.map(' ')) }?;
+        mapped.push((u32::from(c), glyph.to_u32()));
+    }
+    mapped.sort_unstable();
+    // A format 12 table at the end of the file, in place of the face's own `cmap`.
+    let count = mapped.len() as u32;
+    let mut cmap = [0u16, 1, 3, 10, 0, 12, 12, 0].map(u16::to_be_bytes).concat();
+    cmap.extend([16 + 12 * count, 0, count].map(u32::to_be_bytes).concat());
+    for (c, glyph) in mapped {
+        cmap.extend([c, c, glyph].map(u32::to_be_bytes).concat());
+    }
+    let offset = (bytes.len() as u32).to_be_bytes();
+    let record = bytes.windows(4).position(|tag| tag == b"cmap")?;
+    bytes.get_mut(record + 8..record + 12)?.copy_from_slice(&offset);
+    bytes.get_mut(record + 12..record + 16)?.copy_from_slice(&(cmap.len() as u32).to_be_bytes());
+    bytes.extend(cmap);
+    Some(FaceBytes::new(bytes.into(), 0))
+}
+
+/// Combining marks and hidden characters need no glyph of their own in a sample.
+#[trial]
+fn a_sample_with_marks_or_hidden_characters_is_drawn_in_a_face_that_has_its_letters() {
+    for (characters, sample, drawn) in [
+        ("Hcafeé ", "cafe\u{301}", true),
+        ("Hcafé ", "cafe\u{301}", false),
+        ("Hcafe ", "cafe\u{301}", false),
+        ("Hcafe ", "ca\u{2060}fe\u{200B}", true),
+        ("Hcafe", "ca\u{200B}fe", true),
+        ("Hcafe ", "ca\u{180F}fe", false),
+        // Nothing to see.
+        ("Hcafe ", "\u{200D}", false),
+        ("Hcafe ", " \u{FE0F}", false),
+        ("H🦀", "🦀", false),
+        ("H", "  \t ", true),
+    ] {
+        let face = present(sarabun_with(characters), "the test face with a few characters");
+        let chosen = face.map(|face| sample_choice(sample, "H")(&face));
+        assert_eq!(chosen.as_deref(), Some(if drawn { sample } else { "H" }), "{sample:?} in a face with {characters:?}");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    for (characters, covers) in [("eé", true), ("e", false)] {
+        let coverage = sarabun_with(characters).map(|face| crate::panel::subsets::Subsets::check_selection_coverage(face.bytes, "e\u{301}"));
+        assert_eq!(coverage, Some(covers), "e and U+0301 in a face with {characters:?}");
+    }
+}
+
+#[trial]
+fn the_first_mapped_glyphs_skip_hidden_characters() {
+    let face = present(sarabun_with("H\u{200B}"), "the test face with a hidden character mapped to H");
+    assert_eq!(face.map(|face| sample_choice("🦀", "🦀")(&face)).as_deref(), Some("H"));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[trial]
+fn preview_requests_include_composed_letters_when_they_fit() {
+    assert!(crate::panel::subsets::Subsets::check_preview_request_keys().is_some());
+}
+
+/// A cut holds the letters that its text composes, which the whole face may draw without a glyph for the mark.
+#[trial]
+fn a_cut_of_a_letter_and_its_mark_holds_the_composed_letter() {
+    assert!(a_cut_holds_the_composed_letter().is_some());
+}
+
+fn a_cut_holds_the_composed_letter() -> Option<()> {
+    let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+    let faces = present(catalog.add_file(Path::new(SARABUN), Source::Bundled, &Limits::default()).ok(), "the test face")?;
+    let face = present(faces.first(), "a face")?;
+    let cut = present(face.file_bytes, "the file's size")? - 1;
+    let registry = Loads::default();
+    let found = present(found(&registry, &catalog, Owner::Installed, face, "cafe\u{301}", cut, Ask::Draw), "a drawn face")?;
+    let bytes = present(registry.document_face_bytes(&found.key), "the cut's bytes")?;
+    assert!(maps(&bytes, "cafe\u{301}é") && !maps(&bytes, "è"));
+    Some(())
+}
+
 #[trial]
 fn where_there_are_no_cuts_a_file_too_large_to_draw_whole_with_cuts_is_still_drawn_whole() {
     let between = (WHOLE_FILE_MAX + UNCUT_FILE_MAX) / 2;
