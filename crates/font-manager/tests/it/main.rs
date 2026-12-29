@@ -16,6 +16,7 @@ pub(crate) mod properties;
 #[path = "../support/reports.rs"]
 pub(crate) mod reports;
 pub(crate) mod row_sample_word;
+pub(crate) mod sources;
 
 craft_ui::registry!();
 

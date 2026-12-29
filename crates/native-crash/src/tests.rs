@@ -533,9 +533,18 @@ fn a_module_that_another_thread_unloads_stays_until_its_line_is_written() {
     // SAFETY: the handle is the one that the call above gave.
     assert_ne!(unsafe { FreeLibrary(handle) }, 0);
     assert!(loaded(), "the lookup keeps it");
-    drop(module);
+    super::slot::drop_when_run(module)();
     assert!(!loaded(), "nothing keeps it after the entry");
     assert_eq!(String::from_utf8_lossy(text.bytes()).to_lowercase(), format!("in {library}+0x0\n"));
+
+    // SAFETY: as for the call above.
+    let handle = unsafe { LoadLibraryW(wide.as_ptr()) };
+    assert!(!handle.is_null(), "{}", std::io::Error::last_os_error());
+    let module = super::windows::module(handle.addr() as u64, &mut [0; 1024], &mut text).expect("the library");
+    drop(super::slot::drop_when_run(module));
+    // SAFETY: the handle is the one that the call above gave.
+    assert_ne!(unsafe { FreeLibrary(handle) }, 0);
+    assert!(loaded(), "it is not unloaded on a thread that could start no other one");
 }
 
 #[test]

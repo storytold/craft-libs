@@ -390,7 +390,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let rtl = cx.core.flow.is_rtl();
         self.xf = comp.props(Internal::new()).transform.map(|zoom| areas::body_map(rect.min, zoom.scale, zoom.offset));
         let before = self.offset;
-        let (offset, unpaged) = scroll_rows(cx.core, rect, self.scrolls, self.offset, (self.min_offset(view), self.max_offset(view)));
+        let (offset, unpaged) = scroll_rows(cx.core, (rect, self.xf), self.scrolls, self.offset, (self.min_offset(view), self.max_offset(view)));
         self.offset = self.bar_zoom(cx.core, rect, offset).unwrap_or(offset);
         let swallowed = self.scrolls && middle_scroll(cx.core, comp.items(), &mut self.offset);
         if self.offset != offset {
@@ -587,9 +587,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             crate::runtime::egui::repaint::request(&ctx);
         }
         let offset = ScrollPos { x: self.offset_x, y: self.offset };
-        if let Some(at) = self.reveal_around.take() {
+        if let Some((at, asked)) = self.reveal_around.take() {
             let row = self.page_reveal_rect(&layout, rect, at, rtl);
-            cx.core.reveal = row.map(|rect| AskedRect { rect, asked: self.input_at }).or(cx.core.reveal);
+            cx.core.reveal = row.map(|rect| AskedRect { rect, asked }).or(cx.core.reveal);
         }
         Arc::make_mut(&mut layout).set_view(rect.size(), offset);
         if self.scrolls {
@@ -854,7 +854,8 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                         menu_open: state.menu_open,
                         view: below_frozen,
                     };
-                    let installed = Env::install_for(&row_ui, row_env(&base_env, row_group, facts));
+                    let covered = (self.scrolls && !self.in_view).then(|| layout.frozen_band(at));
+                    let installed = Env::install_for(&row_ui, row_env(&base_env, row_group, facts, covered));
                     (row_ui, installed)
                 });
                 // The height of the leaf of a row with a detail body; the slot is the leaf and the body.
@@ -1400,9 +1401,13 @@ fn middle_mark(ui: &Ui, env: &Env, scroll: &MiddleScroll, rect: Rect) {
 #[derive(Clone, Copy, Default)]
 struct TailReveal(Option<super::TailSpan>);
 
-/// The env an item row shows under: the rows' env `base` with the row's item, its row group `row` and its item facts.
-fn row_env(base: &Env, row: Id, facts: ItemFacts) -> Env {
+/// The env an item row shows under: the rows' env `base` with the row's item, its row group `row`, its item facts and,
+/// for rows that scroll in the collection, the height `covered` that the frozen rows cover at the top of their view.
+fn row_env(base: &Env, row: Id, facts: ItemFacts, covered: Option<f32>) -> Env {
     base.derive_local(|scoped| {
+        if let (Some(owner), Some(covered)) = (&mut scoped.scroll_owner, covered) {
+            owner.covered = covered;
+        }
         scoped.item = Some(facts.item);
         scoped.row = Some(row);
         scoped.item_facts = Some(Arc::new(facts));
@@ -1905,8 +1910,15 @@ fn write_scroll(core: &mut CxCore<'_>, bound: Option<crate::contract::BindMut<'_
 }
 
 /// Apply the collection's wheel displacement, the page and end moves a descendant left untaken and any reveal left by
-/// a descendant. Returns the offset and the moves addressed to the collection that did not page its rows, in order.
-fn scroll_rows(core: &mut CxCore<'_>, rect: Rect, scrolls: bool, mut offset: f64, (least, most): (f64, f64)) -> (f64, Vec<(NavMove, MoveMods)>) {
+/// a descendant, which shows below the frozen rows. `rect` is the rows' view and `xf` the transform the rows show
+/// through. Returns the offset and the moves addressed to the collection that did not page its rows, in order.
+fn scroll_rows(
+    core: &mut CxCore<'_>,
+    (rect, xf): (Rect, Option<areas::LayerMap>),
+    scrolls: bool,
+    mut offset: f64,
+    (least, most): (f64, f64),
+) -> (f64, Vec<(NavMove, MoveMods)>) {
     let before = offset;
     if let Some(range) = core.scroll_moved(SCROLL) {
         offset = range.start;
@@ -1932,12 +1944,14 @@ fn scroll_rows(core: &mut CxCore<'_>, rect: Rect, scrolls: bool, mut offset: f64
     }
     if scrolls {
         // A descendant's reveal, left for this pass: taken against this pass's rows (peeked while measuring).
-        let into = Some(core.response.layer_id);
-        if let Some(asked) = if quiet { crate::contract::peek_reveal(&ctx, id, into) } else { crate::contract::take_reveal(&ctx, id, into) } {
+        if let Some((asked, covered)) = crate::contract::steps::row_reveal(&ctx, id, core.response.layer_id, quiet) {
+            // The frozen rows cover the top of the view, in the rows' space.
+            let covered = xf.map_or(covered, |map| map.to_screen(Pos2::new(0.0, covered)).y - map.to_screen(Pos2::ZERO).y);
             // The rows scroll along y only: the reveal moves them along it and passes the rest on.
-            let along = Rect::from_min_max(Pos2::new(f32::NEG_INFINITY, rect.min.y), Pos2::new(f32::INFINITY, rect.max.y));
+            let along = Rect::from_min_max(Pos2::new(f32::NEG_INFINITY, rect.min.y + covered), Pos2::new(f32::INFINITY, rect.max.y));
             let (by, shown) = crate::contract::steps::reveal_move(asked.rect, along);
-            offset += f64::from(by.y);
+            // The offset is in the rows' space.
+            offset += f64::from(xf.map_or(by, |map| map.delta_to_layer(by)).y);
             if !quiet {
                 core.reveal = Some(AskedRect { rect: shown, asked: asked.asked });
             }

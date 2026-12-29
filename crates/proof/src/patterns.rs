@@ -274,7 +274,7 @@ impl Patterns {
         }
         self.full_lowercase_exception(source, lower).or_else(|| {
             let (special, starts) = special_lowercase(source, lower)?;
-            Some(self.preferred_exception(&special)?.into_iter().filter_map(|i| starts.get(i).copied()).collect())
+            Some(self.preferred_exception(&special)?.into_iter().filter_map(|i| starts.get(i).copied().flatten()).collect())
         })
     }
 
@@ -420,44 +420,63 @@ impl Patterns {
 }
 
 /// `source` in lowercase as Turkish and Azerbaijani spell the I (`İ` is `i`, `I` is `ı`) and Greek the sigma at the end
-/// of a word (`ς`), with the source index of each character. `None` for a word without one of these capitals. `lower` is
-/// the one-character-per-source lowercase spelling, which holds the other characters. Only a language that spells `I`
-/// this way has exception words with `ı`, so the word needs no language here. See
-/// <https://www.unicode.org/Public/UNIDATA/SpecialCasing.txt>.
-fn special_lowercase(source: &[char], lower: &[char]) -> Option<(Vec<char>, Vec<usize>)> {
+/// of a word (`ς`), with the source index of each character, or `None` for a mark that the source holds in one character
+/// with its I (`Ị`). `None` for a word without one of these capitals. `lower` is the one-character-per-source lowercase
+/// spelling, which holds the other characters. Only a language that spells `I` this way has exception words with `ı`, so
+/// the word needs no language here. See <https://www.unicode.org/Public/UNIDATA/SpecialCasing.txt>.
+fn special_lowercase(source: &[char], lower: &[char]) -> Option<(Vec<char>, Vec<Option<usize>>)> {
     let last = source.iter().rposition(|&c| !is_combining_mark(c))?;
     let final_sigma = last > 0 && source.get(last) == Some(&'Σ');
-    if !final_sigma && !source.iter().any(|c| matches!(c, 'I' | 'İ')) {
+    if !final_sigma && !source.iter().any(|&c| is_capital_i(c)) {
         return None;
     }
-    let (mut special, mut starts) = (Vec::with_capacity(source.len()), Vec::with_capacity(source.len()));
-    // The dot of a decomposed `İ`, which is part of its `i`.
-    let mut dot = None;
+    // Every capital I and every mark stands alone here, so each spelling of the same letter reads the same. A word with
+    // a final sigma is Greek and keeps the ordinary `i`.
+    let mut letters: Vec<(char, Option<usize>)> = Vec::with_capacity(source.len());
     for (i, (&c, &first)) in source.iter().zip(lower).enumerate() {
-        if dot == Some(i) {
+        let mut start = Some(i);
+        if !final_sigma && (is_capital_i(c) || is_combining_mark(c)) {
+            decompose_canonical(c, |part| letters.push((part, start.take())));
+        } else {
+            letters.push((if final_sigma && i == last { 'ς' } else { first }, start));
+        }
+    }
+    let (mut special, mut starts) = (Vec::with_capacity(letters.len()), Vec::with_capacity(letters.len()));
+    // The dot above of an I, which is part of its `i`.
+    let mut dot = None;
+    for (at, &(c, start)) in letters.iter().enumerate() {
+        if dot == Some(at) {
             continue;
         }
-        special.push(match c {
-            'I' => {
-                dot = dot_above(source, i);
-                if dot.is_some() { 'i' } else { 'ı' }
-            }
-            'İ' => 'i',
-            'Σ' if final_sigma && i == last => 'ς',
-            _ => first,
+        special.push(if c == 'I' {
+            dot = dot_above(&letters, at);
+            if dot.is_some() { 'i' } else { 'ı' }
+        } else {
+            c
         });
-        starts.push(i);
+        starts.push(start);
     }
     Some((special, starts))
 }
 
+/// Whether `c` is a capital I, alone or in one character with its marks (`İ`, `Ị`, `Î`).
+fn is_capital_i(c: char) -> bool {
+    let mut base = None;
+    if !c.is_ascii() {
+        decompose_canonical(c, |part| {
+            base.get_or_insert(part);
+        });
+    }
+    base.unwrap_or(c) == 'I'
+}
+
 /// Where the combining dot above of the letter at `at` is: after it or after marks that sit elsewhere on the letter, as
 /// in the canonical order of a letter with a mark below it.
-fn dot_above(source: &[char], at: usize) -> Option<usize> {
+fn dot_above(letters: &[(char, Option<usize>)], at: usize) -> Option<usize> {
     use unicode_normalization::char::canonical_combining_class;
     let above = canonical_combining_class('\u{0307}');
-    let marks = source.iter().enumerate().skip(at + 1);
-    let (i, &mark) = marks.into_iter().find(|&(_, &c)| matches!(canonical_combining_class(c), class if class == 0 || class == above))?;
+    let mut marks = letters.iter().enumerate().skip(at + 1);
+    let (i, &(mark, _)) = marks.find(|&(_, &(c, _))| matches!(canonical_combining_class(c), class if class == 0 || class == above))?;
     (mark == '\u{0307}').then_some(i)
 }
 
