@@ -147,14 +147,26 @@ impl FontStore {
     }
 
     /// [`FontStore::try_change_settings`] that takes the source at `url` out of the list, with its cached index: no
-    /// download of a source added at `url` again comes between the two.
+    /// download of a source added at `url` again comes between the two. The index gets another name first, and
+    /// its own again when the list can't be saved. When it can't be renamed, the list stays as it was: a source added
+    /// at `url` later would show the old index as its own.
     fn drop_source(&self, url: &str, change: impl FnOnce(&mut Settings) -> Result<(), Error>) -> Result<(), Error> {
         let _lock = self.lock()?;
         let mut settings = self.settings();
         change(&mut settings)?;
-        self.write_settings(&settings)?;
-        let _ = std::fs::remove_file(self.user_cache(url));
-        Ok(())
+        let cache = self.user_cache(url);
+        let aside = cache.with_extension("old");
+        match std::fs::rename(&cache, &aside) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return self.write_settings(&settings),
+            renamed => renamed.map_err(io("removing the saved index of the font source"))?,
+        }
+        let saved = self.write_settings(&settings);
+        // The next download saves an index that can't get its name back, and nothing reads one that stays aside.
+        let cleared = if saved.is_ok() { std::fs::remove_file(&aside) } else { std::fs::rename(&aside, &cache) };
+        if let Err(error) = cleared {
+            log::warn!("cannot clear the saved index of a font source at {}: {error}", aside.display());
+        }
+        saved
     }
 
     /// Saves `settings`; the caller holds the store's lock.
@@ -195,7 +207,8 @@ impl FontStore {
     ///
     /// [`Error::NotAllowed`] for an agent, [`Error::BadUrl`] for an invalid new HTTPS address,
     /// [`Error::SourceListed`] for one that another source has, and [`Error::SourceNotListed`] when
-    /// `url` isn't in the list. The list stays as it was after each of them.
+    /// `url` isn't in the list. The list stays as it was after each of them, and after the [`Error::Io`]
+    /// for a cached index that can't be removed.
     pub fn replace_user_source(&self, url: &str, new_url: &str) -> Result<(), Error> {
         let source = self.new_user_source(new_url)?;
         if source.url == url {
@@ -227,7 +240,7 @@ impl FontStore {
     }
 
     /// Removes a source the user added, and its cached index. Families installed from it stay
-    /// installed.
+    /// installed. [`Error::Io`] when that index can't be removed, and the source stays in the list.
     pub fn remove_user_source(&self, url: &str) -> Result<(), Error> {
         self.drop_source(url, |s| {
             s.user_sources.retain(|u| u.url != url);
