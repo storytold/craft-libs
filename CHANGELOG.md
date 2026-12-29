@@ -24,6 +24,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
   overlapping pairs. Before, one sweep found every crossing of all the contours, and the time grew with the square of
   the number of copies. The limit on overlapping segments (`TooComplex`) is the same.
 
+### craft-pages: a double-click on a name in `PageList` renames every picked row
+
+- A double-click on a name in the list opens the name field; before, only F2 and the app's Rename opened it. A
+  double-click beside the name still reports `PageListEvent::Activate`.
+- With several rows picked, the first click of a double-click picks the clicked row alone. When the second click opens
+  the name field, the list picks the earlier rows again and reports it as `PageListEvent::Selection`, so the field
+  opens empty and the name goes to all of them. A single click still picks the row alone.
+- `PageListEvent::Rename` has a new field, `rows`: the rows that were picked when the name field opened. An app names
+  these rows, also when a click elsewhere ended the rename and changed the pick. `PageListEvent::rename_several` builds
+  the event for several rows.
+
 ### craft-design-lint: `root/unchecked` reports commands that run as root without a reason
 
 - Outside test code, `test-lint` reports each place that starts a command as root: `run_as_root`, a call of `pkexec()`
