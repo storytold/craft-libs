@@ -2,8 +2,9 @@
 
 //! The suite's font store: the font indexes of every source (Google Fonts, Noto, Craft Fonts, indexes the user
 //! adds), exact lookup of a missing font, verified installs into the one folder every app's font
-//! catalog reads, and, per family at the user's request, copies in the OS user font folder for
-//! every other program ([`FontStore::make_available`]).
+//! catalog reads, installs of the fonts an app makes itself ([`FontStore::install_own_family`]),
+//! and, per family at the user's request, copies in the OS user font folder for every other
+//! program ([`FontStore::make_available`]).
 //!
 //! ```no_run
 //! # #[cfg(not(target_arch = "wasm32"))] {
@@ -80,7 +81,7 @@ pub struct UserSource {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use http::{Client, FetchError, SERVICE_BACKOFF, Timeouts, USER_AGENT};
+pub use http::{Client, FetchError, SERVICE_BACKOFF, SERVICE_PAUSED, Timeouts, USER_AGENT};
 #[cfg(not(target_arch = "wasm32"))]
 pub use language_packs::{
     InstalledLanguagePack, LANGUAGE_PACK_INDEX_ENV, LANGUAGE_PACKS, MAX_PACK_ARCHIVE_BYTES, MAX_PACK_ENTRIES, MAX_PACK_FILE_BYTES,
@@ -88,8 +89,8 @@ pub use language_packs::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use store::{
-    CHECK_INTERVAL, Caller, Error, FontStore, InstalledFamily, InstalledFile, Network, OsFontFolder, OsFontLayout, Problem, Progress,
-    check_preview_service,
+    CHECK_INTERVAL, Caller, Error, FontStore, InstalledFamily, InstalledFile, MAX_OWN_FAMILY_BYTES, MAX_OWN_FILES, Network, OsFontFolder,
+    OsFontLayout, OwnFontError, OwnInstallError, Problem, Progress, check_preview_service, own_source,
 };
 
 #[cfg(test)]

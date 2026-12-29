@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use craft_behavior::{GesturePhase, IconId, Metrics, Sense};
 use craft_theme::variant::{RadiusStep, Variant};
-use craft_theme::{ControlSize, CustomVariant, Mode, Rgba, States, Tokens, VariantLook};
+use craft_theme::{Contrast, ControlSize, CustomVariant, Mode, Rgba, Srgba, States, Tokens, VariantLook, ensure_contrast, non_text_contrast_min};
 use craft_ui::buttons::{Button, IconButton, PressFocus};
 use craft_ui::contract::overlay::{PlacementChange, PlacementKind, ResizeEdges};
 use craft_ui::contract::{
@@ -198,7 +198,14 @@ impl NoteBody<'_, '_> {
                 if flat && !response.hovered() {
                     let tokens = &Env::of(ui).tokens;
                     let (radius, width) = (UiTokens::corner(tokens.shape.radius.control), tokens.stroke.thin);
-                    let edge = egui::Stroke::new(width, self.edge_color);
+                    // At high contrast it stands out from the note's tint. It lies over the edge the button adds there.
+                    let color = if Env::of(ui).view().contrast() == Contrast::High {
+                        let least = non_text_contrast_min(Contrast::High);
+                        Color32::from(Srgba::from(ensure_contrast(self.edge_color.into(), self.tint_color.into(), least)))
+                    } else {
+                        self.edge_color
+                    };
+                    let edge = egui::Stroke::new(width, color);
                     ui.painter().rect_stroke(response.rect, radius, edge, egui::StrokeKind::Inside);
                 }
                 if clicked(&shown) {

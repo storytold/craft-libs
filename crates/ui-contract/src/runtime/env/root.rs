@@ -4,12 +4,13 @@ use super::app_values::AppValues;
 use super::values::{AltCodeKeys, AltCodePages, Scale, ScaleChoice, WheelSpeed};
 use crate::runtime::egui::memory::Service;
 use crate::runtime::focus::{DialogFocus, TabReach};
-use crate::style::{AppIconSets, IconPacks};
+use crate::style::{AddedIcons, AppIconSets, IconPacks};
 use craft_behavior::MotionMode;
 use craft_i18n::CalendarDate;
 use craft_i18n::Direction;
 use craft_theme::{
-    AppSizes, Appearance, ComponentSet, Contrast, ContrastChoice, Mode, ModeChoice, MotionChoice, Size, SystemAppearance, TextSize, ThemeDef, ThemeId,
+    AppSizes, Appearance, ComponentSet, Contrast, ContrastChoice, Mode, ModeChoice, MotionChoice, Size, SystemAppearance, TextSize, ThemeDef,
+    ThemeId, Variants,
 };
 use egui::Context;
 use std::sync::{Arc, LazyLock};
@@ -78,6 +79,8 @@ pub struct RootEnv {
     /// The library app-icon sets a theme may name, here and in every theme scope under the root. Private, so it changes
     /// only through its setter, which keeps the held `Arc` the token cache compares by.
     pub(super) app_icon_sets: Arc<AppIconSets>,
+    /// The icons the app added while it runs, drawn here and in every theme scope under the root.
+    pub(super) added_icons: Arc<AddedIcons>,
     /// Root app values.
     pub values: AppValues,
     /// Today's date in the host's time zone; the runtime reads no wall clock.
@@ -128,6 +131,7 @@ impl Default for RootEnv {
             accent: None,
             icon_packs: Arc::default(),
             app_icon_sets: Arc::default(),
+            added_icons: Arc::default(),
             values: AppValues::default(),
             today: None,
             wheel: WheelSpeed::default(),
@@ -270,6 +274,25 @@ impl RootEnv {
         }
     }
 
+    /// Sets the icons the app added while it runs, such as those its plug-ins bring; see [`AddedIcons`]. A set with other
+    /// content resolves the tokens again, so every view that shows an icon draws the new one.
+    pub fn added_icons(mut self, icons: Arc<AddedIcons>) -> Self {
+        self.added_icons = icons;
+        self
+    }
+
+    /// Sets the added icons in place. A set of the same content costs its readers nothing.
+    pub fn set_added_icons(&mut self, icons: &Arc<AddedIcons>) {
+        if !Arc::ptr_eq(&self.added_icons, icons) {
+            self.added_icons = Arc::clone(icons);
+        }
+    }
+
+    /// The icons the app added while it runs.
+    pub fn loaded_added_icons(&self) -> &Arc<AddedIcons> {
+        &self.added_icons
+    }
+
     /// The library app-icon sets a theme may name.
     pub fn loaded_app_icon_sets(&self) -> &Arc<AppIconSets> {
         &self.app_icon_sets
@@ -299,16 +322,25 @@ impl RootEnv {
     /// The mode the root's theme actually shows on `ctx`: the resolved mode clamped to the theme's supported
     /// variants (for example, `Mode::Light` for a light-only theme even when dark mode is requested).
     pub(crate) fn effective_mode(&self, ctx: &Context) -> Mode {
-        let wanted = self.resolved(ctx).mode;
+        self.variants().mode_for(self.resolved(ctx).mode)
+    }
+
+    /// Whether the theme shows the OS's mode whichever it is: the mode choice is `System` and the theme has both modes.
+    pub(crate) fn shows_system_mode(&self) -> bool {
+        self.mode == ModeChoice::System && self.variants() == Variants::Both
+    }
+
+    /// The modes the root's theme has.
+    fn variants(&self) -> Variants {
         if let Some(def) = &self.theme_def {
-            return def.variants.mode_for(wanted);
+            return def.variants;
         }
         let themes = craft_theme::builtins();
         let theme = [self.theme.as_str(), craft_theme::SUITE_DEFAULT]
             .into_iter()
             .find_map(|id| themes.iter().find(|theme| theme.id.as_str() == id))
             .unwrap_or(&themes[0]);
-        theme.variants.mode_for(wanted)
+        theme.variants
     }
 
     /// What the choices resolve to when the OS reports `system`.

@@ -72,7 +72,7 @@
     {
       "path": "src/chunk_container.rs",
       "upstream_sha256": "7317162f659d7c756ee170146d360e2c757cef953dc5a2a62f32daea90fc0c3f",
-      "sha256": "b6ddeb3cb612feedb9b4b869a421bb3f9a56a8407f3294c3401485df65357af6"
+      "sha256": "2de2ea331a3b95e2ffd3f05b15ad3e0e7cb8942ec9fff1e5f4acefa42055a770"
     },
     {
       "path": "src/configure/PDF_A1.md",
@@ -307,7 +307,7 @@
     {
       "path": "src/pdf.rs",
       "upstream_sha256": "de10d523ecf07ec9c9d17a17f5616786cb179168d0356d8182ffcf047b473db1",
-      "sha256": "1118c950577aecabf1bdf6e4bdd892114488bbf96e0dd7475b7e273ff45459f7"
+      "sha256": "c20328608ccd93e82fb4bab98cb90240c945250590330feed19cc2423fb313e1"
     },
     {
       "path": "src/resource.rs",

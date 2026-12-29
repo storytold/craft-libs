@@ -209,6 +209,8 @@ pub struct HostedPresetManager<G> {
     kinds: Vec<Entry<G>>,
     kind: G,
     names: Vec<String>,
+    /// The host's rows of the picked kind, with their pictures; `None` lists `names` alone.
+    rows: Option<Vec<PresetRow<usize>>>,
     actions: Vec<(Label, Option<Label>)>,
     /// The indices in `actions` of the buttons that act on the selected presets.
     selection_actions: Vec<usize>,
@@ -234,6 +236,7 @@ impl<G: Value> HostedPresetManager<G> {
             kinds,
             kind,
             names: Vec::new(),
+            rows: None,
             actions: Vec::new(),
             selection_actions: Vec::new(),
             select: SelectMode::Single,
@@ -251,7 +254,17 @@ impl<G: Value> HostedPresetManager<G> {
             self.selection = Selection::default();
         }
         self.names = names;
+        self.rows = None;
         self.rows_pending = false;
+    }
+
+    /// Sets the picked kind's presets as rows keyed by their index, for presets the list shows with a picture (a row's
+    /// `preview_face`: the icon of a tool preset's tool). Their labels are the names, and they replace what
+    /// [`names`](Self::names) set, as `names` replaces them.
+    pub fn rows(&mut self, rows: Vec<PresetRow<usize>>) {
+        // Through `names`, so the selection follows the rows as it follows names.
+        self.names(rows.iter().map(|row| row.label.clone()).collect());
+        self.rows = Some(rows);
     }
 
     /// Sets how picks in the list select: `Single` by default; `Multi` lets Shift and Cmd/Ctrl pick several presets.
@@ -310,9 +323,12 @@ impl<G: Value + Send + Serialize + DeserializeOwned + 'static> StackDialog for H
 
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
         let nothing_selected = self.selected().is_empty();
-        let HostedPresetManager { title, kinds, kind, names, actions, selection_actions, select, selection, rows_pending, queued, .. } = self;
+        let HostedPresetManager { title, kinds, kind, names, rows, actions, selection_actions, select, selection, rows_pending, queued, .. } = self;
         let disabled = if nothing_selected { selection_actions.clone() } else { Vec::new() };
-        let source = PresetSource::new(&*names, PresetFns::new(name_rows));
+        let source = match rows {
+            Some(rows) => PresetSource::listed(rows.as_slice()),
+            None => PresetSource::new(&*names, PresetFns::new(name_rows)),
+        };
         let shown_before = kind.clone();
         let out = PresetManager::new(title.clone(), kinds, Bind::bound(kind), &source)
             .actions(actions.clone())

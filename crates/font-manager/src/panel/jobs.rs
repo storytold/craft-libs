@@ -3,6 +3,7 @@
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -46,6 +47,56 @@ struct Queue {
     /// Each job's task, with the job's ID.
     tasks: VecDeque<(u64, Task)>,
     draining: bool,
+}
+
+/// Why a job ended when the host dropped its runner before it ran.
+const NOT_STARTED: &str = "the background job couldn't start";
+/// Why a job ended when its task panicked.
+const STOPPED: &str = "the background job stopped unexpectedly";
+
+/// Runs the waiting jobs in order, as one job of the host. Dropped before it ran (a thread that could not start), it
+/// ends the waiting jobs with [`NOT_STARTED`] and lets the next request start another runner.
+struct Runner {
+    /// None once [`Runner::run`] has taken it.
+    queue: Option<Arc<Mutex<Queue>>>,
+    tx: Sender<Msg>,
+    wake: Wake,
+}
+
+impl Runner {
+    /// Runs jobs until none waits. A job that panics ends with [`STOPPED`], and the next one runs.
+    fn run(mut self) {
+        let Some(queue) = self.queue.take() else { return };
+        loop {
+            let next = {
+                let mut queue = queue.lock().unwrap_or_else(PoisonError::into_inner);
+                let next = queue.tasks.pop_front();
+                queue.draining = next.is_some();
+                next
+            };
+            let Some((id, task)) = next else { return };
+            // The task reports a panic of its own steps; this one came before them.
+            if catch_unwind(AssertUnwindSafe(task)).is_err() {
+                let _ = self.tx.send(Msg::Done(id, Some(Err(StoreError::new(STOPPED))), Vec::new()));
+                self.wake.wake();
+            }
+        }
+    }
+}
+
+impl Drop for Runner {
+    fn drop(&mut self) {
+        let Some(queue) = self.queue.take() else { return };
+        let waiting = {
+            let mut queue = queue.lock().unwrap_or_else(PoisonError::into_inner);
+            queue.draining = false;
+            std::mem::take(&mut queue.tasks)
+        };
+        for (id, _) in waiting {
+            let _ = self.tx.send(Msg::Done(id, Some(Err(StoreError::new(NOT_STARTED))), Vec::new()));
+        }
+        self.wake.wake();
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -165,7 +216,12 @@ pub(crate) fn copy_is_missing(path: &Path) -> bool {
 
 fn copy_to_system(installer: &dyn Installer, family: &str, files: &[PathBuf], leftovers: &[PathBuf]) -> SystemFontChange {
     let missing = leftovers.iter().filter(|path| copy_is_missing(path)).cloned().collect();
-    SystemFontChange::Copied(installer.make_available(family, files), missing)
+    SystemFontChange::Copied(caught(|| installer.make_available(family, files)), missing)
+}
+
+/// One step of a job: a panic in it is its failure, so the outcome of the steps before it is still reported.
+fn caught<T>(step: impl FnOnce() -> Result<T, StoreError>) -> Result<T, StoreError> {
+    catch_unwind(AssertUnwindSafe(step)).unwrap_or_else(|_| Err(StoreError::new(STOPPED)))
 }
 
 /// How a job ended well.
@@ -486,7 +542,7 @@ impl Jobs {
                 let name = &family.family;
                 let source = if files.is_empty() { String::new() } else { family.source.clone() };
                 let available = !injected && share.unwrap_or_else(|| installer.shares(name, &files));
-                let change = if let Err(error) = installer.set_available_to_all_choice(name, &files, available) {
+                let change = if let Err(error) = caught(|| installer.set_available_to_all_choice(name, &files, available)) {
                     if injected {
                         let files = if files.is_empty() {
                             installer
@@ -511,7 +567,7 @@ impl Jobs {
                     }
                     Some(SystemFontChange::ChoiceFailed(error))
                 } else if share == Some(false) {
-                    Some(SystemFontChange::Withdrawn(installer.withdraw(name, &files)))
+                    Some(SystemFontChange::Withdrawn(caught(|| installer.withdraw(name, &files))))
                 } else if available {
                     Some(copy_to_system(installer, name, &files, leftovers_for(&source, name)))
                 } else {
@@ -544,41 +600,47 @@ impl Jobs {
                 removed.push(request);
                 Ok(())
             };
-            let replacements = preflight.and_then(|()| removals.into_iter().try_for_each(&mut remove));
-            let result = replacements.and_then(|()| match request {
-                Request::Install(index, i, share, _) => {
-                    let f = family(&index, i)?;
-                    let existing = already_installed(&f);
-                    let done = installer.install_cancelable(&index, &f, &flag, &mut progress);
-                    finish_install(done, &f, share, existing)
+            let work = || -> Result<Finished, StoreError> {
+                preflight?;
+                removals.into_iter().try_for_each(&mut remove)?;
+                match request {
+                    Request::Install(index, i, share, _) => {
+                        let f = family(&index, i)?;
+                        let existing = already_installed(&f);
+                        let done = installer.install_cancelable(&index, &f, &flag, &mut progress);
+                        finish_install(done, &f, share, existing)
+                    }
+                    Request::InstallFile(index, i, path, _) => {
+                        let f = family(&index, i)?;
+                        let existing = already_installed(&f);
+                        let done = installer.install_file_cancelable(&index, &f, &path, &flag, &mut progress);
+                        finish_install(done, &f, None, existing)
+                    }
+                    Request::Remove(r, _) => remove(r).map(|()| Finished::Removed),
+                    Request::Preview(index, i, _) => {
+                        let files = installer.download_cancelable(&index, &family(&index, i)?, &flag, &mut progress)?;
+                        Ok(files.filter(|_| flag.begin_commit()).map_or(Finished::Canceled, Finished::Previewed))
+                    }
+                    Request::AvailableToAll(key, files, on, _) => {
+                        let change = if let Err(error) = caught(|| installer.set_available_to_all_choice(&key.family, &files, on)) {
+                            SystemFontChange::ChoiceFailed(error)
+                        } else if on {
+                            copy_to_system(installer, &key.family, &files, leftovers_for(&key.source, &key.family))
+                        } else {
+                            SystemFontChange::Withdrawn(caught(|| installer.withdraw(&key.family, &files)))
+                        };
+                        Ok(Finished::Switched(change))
+                    }
+                    Request::ShareAtStart => Ok(share_at_start(installer, &injected_installs)),
+                    Request::Replace(..) => Err(StoreError::new("a replacement holds an install")),
                 }
-                Request::InstallFile(index, i, path, _) => {
-                    let f = family(&index, i)?;
-                    let existing = already_installed(&f);
-                    let done = installer.install_file_cancelable(&index, &f, &path, &flag, &mut progress);
-                    finish_install(done, &f, None, existing)
-                }
-                Request::Remove(r, _) => remove(r).map(|()| Finished::Removed),
-                Request::Preview(index, i, _) => {
-                    let files = installer.download_cancelable(&index, &family(&index, i)?, &flag, &mut progress)?;
-                    Ok(files.filter(|_| flag.begin_commit()).map_or(Finished::Canceled, Finished::Previewed))
-                }
-                Request::AvailableToAll(key, files, on, _) => {
-                    let change = if let Err(error) = installer.set_available_to_all_choice(&key.family, &files, on) {
-                        SystemFontChange::ChoiceFailed(error)
-                    } else if on {
-                        copy_to_system(installer, &key.family, &files, leftovers_for(&key.source, &key.family))
-                    } else {
-                        SystemFontChange::Withdrawn(installer.withdraw(&key.family, &files))
-                    };
-                    Ok(Finished::Switched(change))
-                }
-                Request::ShareAtStart => Ok(share_at_start(installer, &injected_installs)),
-                Request::Replace(..) => Err(StoreError::new("a replacement holds an install")),
-            });
-            let result = if result.is_err() && flag.is_cancelled() { Ok(Finished::Canceled) } else { result };
-            if attempted_removal || installed.get() {
-                catalog.rescan();
+            };
+            // An installer that panics may have changed the store by then, so the rescan and the removals are kept.
+            let ran = catch_unwind(AssertUnwindSafe(work));
+            let panicked = ran.is_err();
+            let result = ran.unwrap_or_else(|_| Err(StoreError::new(STOPPED)));
+            if (panicked || attempted_removal || installed.get()) && catch_unwind(AssertUnwindSafe(|| catalog.rescan())).is_err() {
+                log::warn!("the font rescan after a job stopped unexpectedly");
             }
             let _ = tx.send(Msg::Done(id, Some(result), removed));
             wake.wake();
@@ -589,25 +651,8 @@ impl Jobs {
             !std::mem::replace(&mut queue.draining, true)
         };
         if start_runner {
-            let queue = Arc::clone(&self.queue);
-            spawn(
-                host,
-                "font-jobs",
-                Box::new(move || {
-                    loop {
-                        let next = {
-                            let mut queue = queue.lock().unwrap_or_else(PoisonError::into_inner);
-                            let next = queue.tasks.pop_front();
-                            queue.draining = next.is_some();
-                            next
-                        };
-                        match next {
-                            Some((_, task)) => task(),
-                            None => break,
-                        }
-                    }
-                }),
-            );
+            let runner = Runner { queue: Some(Arc::clone(&self.queue)), tx: self.tx.clone(), wake: self.waker() };
+            spawn(host, "font-jobs", Box::new(move || runner.run()));
         }
         Some(id)
     }
@@ -624,7 +669,8 @@ impl Jobs {
                 }
                 Msg::Done(id, result, removed) => {
                     if let Some(job) = self.running.remove(&id) {
-                        let result = if result.is_none() && job.canceled() { Some(Ok(Finished::Canceled)) } else { result };
+                        // An accepted cancel comes before the install's commit, so no failure after it matters.
+                        let result = if job.canceled() && !matches!(result, Some(Ok(_))) { Some(Ok(Finished::Canceled)) } else { result };
                         done.push(Completed { job, result, removed });
                     }
                 }
@@ -667,7 +713,7 @@ fn share_at_start(installer: &dyn Installer, injected_installs: &AtomicBool) -> 
         if refuses(injected_installs, true, false) {
             return Finished::SharedAtStart { changes, interrupted: true };
         }
-        let result = installer.make_available(&family, &files);
+        let result = caught(|| installer.make_available(&family, &files));
         let key = recorded
             .iter()
             .find(|entry| files.iter().any(|path| path.starts_with(&entry.dir)))
@@ -675,4 +721,113 @@ fn share_at_start(installer: &dyn Installer, injected_installs: &AtomicBool) -> 
         changes.push((key, SystemFontChange::Copied(result, Vec::new())));
     }
     Finished::SharedAtStart { changes, interrupted: false }
+}
+
+#[cfg(test)]
+mod runner_tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc::{Receiver, channel};
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    use craft_host::Wake;
+
+    use super::{Finished, Jobs, Kind, Msg, NOT_STARTED, Queue, Runner, Running, STOPPED, Task};
+    use crate::store::{Cancel, Progress, StoreError};
+
+    /// A runner of `tasks`, numbered from 0, with its queue, its messages and the count of its wakes.
+    fn runner(tasks: Vec<Task>) -> (Runner, Arc<Mutex<Queue>>, Receiver<Msg>, Arc<AtomicUsize>) {
+        let queue = Arc::new(Mutex::new(Queue { tasks: (0..).zip(tasks).collect(), draining: true }));
+        let (tx, rx) = channel();
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&wakes);
+        let wake = Wake::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        });
+        (Runner { queue: Some(Arc::clone(&queue)), tx, wake }, queue, rx, wakes)
+    }
+
+    /// The jobs that ended with an error, and the errors.
+    fn failures(rx: &Receiver<Msg>) -> Vec<(u64, String)> {
+        rx.try_iter()
+            .filter_map(|msg| match msg {
+                Msg::Done(id, Some(Err(error)), _) => Some((id, error.0)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn idle(queue: &Mutex<Queue>) -> bool {
+        let queue = queue.lock().unwrap_or_else(PoisonError::into_inner);
+        !queue.draining && queue.tasks.is_empty()
+    }
+
+    #[test]
+    fn a_runner_dropped_unrun_ends_the_waiting_jobs_and_wakes_the_panel() {
+        let ran = Arc::new(AtomicUsize::new(0));
+        let task = || -> Task {
+            let ran = Arc::clone(&ran);
+            Box::new(move || {
+                ran.fetch_add(1, Ordering::SeqCst);
+            })
+        };
+        let (runner, queue, rx, wakes) = runner(vec![task(), task()]);
+        drop(runner);
+        assert_eq!(failures(&rx), [(0, NOT_STARTED.to_owned()), (1, NOT_STARTED.to_owned())]);
+        assert!(idle(&queue), "the next request starts a runner");
+        assert_eq!(wakes.load(Ordering::SeqCst), 1);
+        assert_eq!(ran.load(Ordering::SeqCst), 0);
+    }
+
+    /// The result the panel gets for a job whose runner was dropped and whose Cancel, if any, came just after.
+    fn dropped_job(canceled: bool) -> Result<Finished, StoreError> {
+        let mut jobs = Jobs::new();
+        let cancel = Cancel::new();
+        let job = Running {
+            id: 0,
+            source: String::new(),
+            family: "Hack".to_owned(),
+            kind: Kind::Install,
+            file: None,
+            share: None,
+            removes: Vec::new(),
+            removes_families: Vec::new(),
+            removes_by_name: Vec::new(),
+            switches: Vec::new(),
+            busy: true,
+            progress: Progress { done: 0, total: 0 },
+            hidden_download: None,
+            cancel: Some(cancel.clone()),
+        };
+        jobs.running.insert(0, job);
+        jobs.queue.lock().unwrap().tasks.push_back((0, Box::new(|| {})));
+        drop(Runner { queue: Some(Arc::clone(&jobs.queue)), tx: jobs.tx.clone(), wake: Wake::none() });
+        if canceled {
+            jobs.cancel(0);
+            assert!(cancel.is_cancelled());
+        }
+        let mut done = jobs.poll();
+        assert_eq!(done.len(), 1);
+        done.remove(0).result.expect("the input policy did not refuse the job")
+    }
+
+    #[test]
+    fn a_cancel_after_the_runner_was_dropped_ends_the_job_as_canceled() {
+        assert!(matches!(dropped_job(true), Ok(Finished::Canceled)));
+        assert!(matches!(dropped_job(false), Err(error) if error.0 == NOT_STARTED));
+    }
+
+    #[test]
+    fn a_task_that_panics_ends_its_job_and_the_next_task_runs() {
+        let ran = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&ran);
+        let next: Task = Box::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        });
+        let (runner, queue, rx, wakes) = runner(vec![Box::new(|| panic!("the task panics")), next]);
+        runner.run();
+        assert_eq!(failures(&rx), [(0, STOPPED.to_owned())]);
+        assert_eq!(ran.load(Ordering::SeqCst), 1);
+        assert!(idle(&queue), "the next request starts a runner");
+        assert_eq!(wakes.load(Ordering::SeqCst), 1);
+    }
 }

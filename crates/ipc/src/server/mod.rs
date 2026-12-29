@@ -202,7 +202,7 @@ pub struct Server {
 }
 
 impl Server {
-    /// Bind, publish, then accept. Scan runs before the bind so a dead socket
+    /// Take the instance's lock, bind, publish, then accept. Scan runs before that so a dead socket
     /// from an earlier process is unlinked. A lock that is still held is left
     /// alone. The instance record keeps the local socket as its endpoint. When `tcp_port` is set the
     /// record also carries the bound port (`record.tcp_port()`), and the TCP listener requires the
@@ -228,6 +228,8 @@ impl Server {
         };
         let _existing = Discovery::scan(&runtime)?;
         let pid = std::process::id();
+        // Held before the bind, since a scan in another process deletes a socket whose lock nobody holds.
+        let claim = Discovery::claim(&runtime, &config.app, pid)?;
         #[cfg(unix)]
         let socket_path = runtime.socket_file(&config.app, pid);
         let listener = listener::bind(&runtime, &config.app, pid)?;
@@ -286,7 +288,7 @@ impl Server {
         if let Some(port) = tcp_port {
             record.set_tcp_port(port);
         }
-        let discovery = match Discovery::publish(&runtime, record.clone()) {
+        let discovery = match claim.publish(record.clone()) {
             Ok(discovery) => discovery,
             Err(err) => {
                 drop(listener);

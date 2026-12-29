@@ -76,12 +76,14 @@ pub struct HostedSaveForWeb {
     browser: BrowserPreview,
     optimize: bool,
     table_files: bool,
+    output_settings: bool,
     ok_label: Option<Label>,
     /// The next confirm answers Done: the settings with no path.
     done: bool,
     /// What automation set on the dialog's own state, handed to the next pass once.
     inputs: Vec<WebInput>,
     browser_pressed: bool,
+    output_settings_pressed: bool,
     preset_events: Vec<WebPresetEvent>,
     table_events: Vec<ColorTableEvent>,
     optimize_opened: bool,
@@ -154,6 +156,14 @@ impl HostedSaveForWeb {
         self
     }
 
+    /// Shows Output Settings… after the output rows; `take_output_settings` reports the press, and the host opens its
+    /// own settings. Automation presses it with the field `outputSettingsOpen: true`.
+    #[must_use]
+    pub fn output_settings(mut self) -> Self {
+        self.output_settings = true;
+        self
+    }
+
     /// The label of the confirming button; Save… unless named.
     #[must_use]
     pub fn ok_label(mut self, label: impl Into<Label>) -> Self {
@@ -164,6 +174,11 @@ impl HostedSaveForWeb {
     /// Preview in Browser was pressed since the last call, once; the host previews `current()`.
     pub fn take_browser_preview(&mut self) -> bool {
         std::mem::take(&mut self.browser_pressed)
+    }
+
+    /// Output Settings… was pressed since the last call, once; the host opens its own settings.
+    pub fn take_output_settings(&mut self) -> bool {
+        std::mem::take(&mut self.output_settings_pressed)
     }
 
     /// What the user did to the presets since the last call; the host stores them and gives the new list with
@@ -250,10 +265,12 @@ impl HostedSaveForWeb {
             browser: BrowserPreview::default(),
             optimize: false,
             table_files: false,
+            output_settings: false,
             ok_label: None,
             done: false,
             inputs: Vec::new(),
             browser_pressed: false,
+            output_settings_pressed: false,
             preset_events: Vec::new(),
             table_events: Vec::new(),
             optimize_opened: false,
@@ -501,6 +518,13 @@ impl StackDialog for HostedSaveForWeb {
                 self.restore_if_reduced(before);
                 Ok(())
             }
+            "outputSettingsOpen" if self.output_settings => {
+                if value != Value::Bool(true) {
+                    return Err(rejected());
+                }
+                self.output_settings_pressed = true;
+                Ok(())
+            }
             "optimizeOpen" => {
                 if value != Value::Bool(true) {
                     return Err(rejected());
@@ -565,6 +589,21 @@ impl StackDialog for HostedSaveForWeb {
         }
     }
 
+    /// A refused batch also drops the presses, edits and inputs that its earlier fields filed, which
+    /// [`json_fields`](StackDialog::json_fields) does not list.
+    fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, Value)]) -> Result<(), String> {
+        let shown = (self.options.clone(), self.view, self.path.clone(), self.frame, self.speed, self.zoom, self.done);
+        let filed = (self.inputs.len(), self.table_events.len(), self.output_settings_pressed);
+        let set = fields.iter().try_for_each(|(field, value)| self.set_json_field(ctx, field, value.clone()));
+        if set.is_err() {
+            (self.options, self.view, self.path, self.frame, self.speed, self.zoom, self.done) = shown;
+            self.inputs.truncate(filed.0);
+            self.table_events.truncate(filed.1);
+            self.output_settings_pressed = filed.2;
+        }
+        set
+    }
+
     fn id(&self) -> DialogId {
         self.id
     }
@@ -599,6 +638,7 @@ impl StackDialog for HostedSaveForWeb {
                 marks: Some(&self.marks),
                 optimize: self.optimize,
                 table_files: self.table_files,
+                output_settings: self.output_settings,
                 browser_preview: self.browser.clone(),
                 optimize_start: if measuring { None } else { self.optimize_start.take() },
                 optimize_answer: if measuring { None } else { self.optimize_answer.take() },
@@ -623,6 +663,7 @@ impl StackDialog for HostedSaveForWeb {
         self.preset_events.extend(shown.preset_events);
         self.table_events.extend(shown.table);
         self.browser_pressed |= shown.browser_preview;
+        self.output_settings_pressed |= shown.output_settings;
         self.optimize_opened |= shown.optimize_open;
         if shown.optimize_request.is_some() {
             self.optimize_request = shown.optimize_request;
