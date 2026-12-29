@@ -169,7 +169,7 @@ fn segment_crossings(a: &CubicBez, b: &CubicBez, open_a: Open, open_b: Open, bud
 
 /// Where segment `c` crosses itself, as its two parameters in order: a cubic loops over itself at
 /// most once. `None` when it doesn't, or only at a cusp or an end.
-fn self_crossing(c: &CubicBez) -> Option<(f64, f64)> {
+pub(crate) fn self_crossing(c: &CubicBez) -> Option<(f64, f64)> {
     // In powers of t, c(t) = a t³ + b t² + k t + p0. Two parameters s and t meet where
     // a (s² + st + t²) + b (s + t) + k = 0: with u = s + t and v = st, crossing that with `a` gives u,
     // and dotting it with `a` gives v; s and t are the roots of z² - u z + v.

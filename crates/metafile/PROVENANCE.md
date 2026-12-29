@@ -30,6 +30,7 @@ What each part of the reader takes from them:
 | Character set list and the complete codes for UTF-8 and UTF-16 | I | to confirm |
 | Colors in the alpha models, the font list limit | W | to confirm |
 | The encoding of font names, and the transparent cell color | W | T.14.5; T.18.16 |
+| Which elements belong to the bundled attributes model, which WebCGM prohibits and the reader only notes | W | T.17.11 to T.17.15; T.20.1, T.20.5, T.20.9, T.20.21, T.20.26, T.20.35 |
 | A circular arc through three points that ends where it starts | F | Part 1, annex D, CIRCULAR ARC 3 POINT |
 | The width of characters by the ratio of the orientation vectors | F | Part 1, 5.7.12 and 5.7.16 |
 

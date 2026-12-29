@@ -130,7 +130,8 @@ impl Header {
         Header { version, reserved: [0; 6], channels, height, width, depth, color_mode }
     }
 
-    /// Bytes per row of one channel plane.
+    /// Bytes per row of one channel plane. For unsupported depths, counts whole bytes per sample
+    /// with a minimum of one.
     pub fn row_bytes(&self) -> usize {
         row_bytes(self.width as usize, self.depth)
     }
@@ -167,10 +168,7 @@ impl Header {
         if self.width > MAX_DIMENSION || self.height > MAX_DIMENSION {
             return Err(PsdError::LimitExceeded("image dimensions exceed 300000"));
         }
-        if !matches!(self.depth, 1 | 8 | 16 | 32) {
-            return Err(PsdError::invalid(format!("unsupported bit depth {}", self.depth)));
-        }
-        Ok(())
+        check_depth(self.depth)
     }
 
     pub(crate) fn write(&self, out: &mut Vec<u8>) {
@@ -185,11 +183,22 @@ impl Header {
     }
 }
 
-/// Bytes per row for `width` samples at `depth` bits.
+/// An error unless `depth` is a sample size that the format has: 1, 8, 16 or 32 bits.
+pub(crate) fn check_depth(depth: u16) -> Result<()> {
+    if matches!(depth, 1 | 8 | 16 | 32) { Ok(()) } else { Err(PsdError::invalid(format!("unsupported bit depth {depth}"))) }
+}
+
+/// Bytes per row for `width` samples at `depth` bits. Depth 1 packs bits into bytes. Other depths
+/// count whole bytes per sample, with a minimum of one. [`crate::compression::PlaneLayout::total_bytes`]
+/// refuses depths other than 1, 8, 16 or 32.
 pub fn row_bytes(width: usize, depth: u16) -> usize {
+    checked_row_bytes(width, depth).unwrap_or(usize::MAX)
+}
+
+pub(crate) fn checked_row_bytes(width: usize, depth: u16) -> Option<usize> {
     match depth {
-        1 => width.div_ceil(8),
-        d => width.saturating_mul(usize::from(d / 8).max(1)),
+        1 => Some(width.div_ceil(8)),
+        d => width.checked_mul(usize::from(d / 8).max(1)),
     }
 }
 

@@ -24,6 +24,7 @@ pub mod lock_keys;
 #[doc(hidden)]
 pub mod measure;
 pub mod memory;
+pub(crate) mod moment;
 pub mod motion;
 pub mod open;
 pub mod overlay;
