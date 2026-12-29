@@ -17,8 +17,13 @@ craft-atomic = { workspace = true }
 craft-image-codecs = { path = "../image-codecs", default-features = false }
 # Whether the log records requests, asked before each one.
 craft-http-log = { workspace = true }
+# PKCE and the listener for the browser's return of a Craft ID sign-in, without the HTTPS client of `net`.
+craft-publish = { workspace = true }
 craft-suite-account = { workspace = true }
+base64 = "0.23"
 jiff = { workspace = true }
+# Checks the signature of a Craft ID sign-in. The HTTPS client uses it too.
+ring = "0.17"
 serde_json = { workspace = true }
 # rustls with the ring crypto provider and the operating system's certificate verifier, as craft-update. Before 3.5 the
 # client ended the TLS handshake only while it wrote the request, which is too late for `last_look`.
@@ -40,6 +45,8 @@ time = { version = "0.3.55", default-features = false, features = ["local-offset
 craft-owner-only = { workspace = true, optional = true }
 
 [dev-dependencies]
+# Signs the ID tokens of the stand-in Craft ID service. `ring` makes no RSA keys.
+aws-lc-rs = { version = "1.18", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 craft-testkit = { workspace = true }
 log = { workspace = true }
 tempfile = "3"
