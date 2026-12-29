@@ -1,6 +1,6 @@
 //! `TextureLoader<K>`: a `TextureStore` fed by background jobs on a `craft_host::queue::JobQueue` per context.
 
-use super::store::{Revision, RevisionGuard, TextureKey, TextureLedger, TextureState, TextureStore, TextureStoreOptions};
+use super::store::{RegionPatch, Revision, RevisionGuard, TextureKey, TextureLedger, TextureState, TextureStore, TextureStoreOptions};
 use super::words::TextureWords;
 use crate::runtime::egui::repaint::JobWake;
 use crate::runtime::egui::{memory, pass, repaint};
@@ -12,6 +12,7 @@ use egui::{Color32, ColorImage, Context};
 use std::collections::HashMap;
 use std::fmt::Debug;
 use std::hash::Hash;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 pub use craft_host::queue::Priority;
@@ -90,9 +91,30 @@ impl Debug for LoaderOptions {
 pub enum LoadedPicture {
     /// The picture to upload.
     Image(ColorImage),
+    /// Replaces the part of the resident picture at `origin` with `image`, in place, when the resident texture is
+    /// still at `baseline` (`TextureStore::put_region_checked`); the loader reports a rejected patch through
+    /// [`TextureLoader::patch_rejected`] so the caller can fall back to a full `Image`. Construct with
+    /// [`LoadedPicture::region`].
+    #[non_exhaustive]
+    Region {
+        /// Expected baseline revision of the resident texture. The patch is rejected when it has moved on.
+        baseline: Revision,
+        /// Top-left texel [x, y] of the region to replace in the stored image.
+        origin: [u32; 2],
+        /// The new pixels for the region.
+        image: ColorImage,
+    },
     /// The key has no picture (a file the decoder doesn't read): stored with `TextureStore::put_empty`, so its state
     /// is `Empty` and the row paints its own tile.
     Blank,
+}
+
+impl LoadedPicture {
+    /// A region patch against resident revision `baseline` at top-left texel `origin` (see the `Region` variant).
+    #[must_use]
+    pub fn region(baseline: Revision, origin: [u32; 2], image: ColorImage) -> Self {
+        Self::Region { baseline, origin, image }
+    }
 }
 
 impl From<ColorImage> for LoadedPicture {
@@ -133,16 +155,21 @@ pub type LoadResult = Result<LoadedPicture, LoadFailure>;
 
 /// A key's job in flight: the revision it makes and when it was last asked for.
 struct Asked {
+    /// Monotonic per-loader request identity: a superseded request's result is told apart from its replacement's
+    /// even at the same revision.
+    id: u64,
     revision: Revision,
     priority: Priority,
     /// The last frame a painter asked for the key.
     frame: u64,
     /// The pass time the job was queued, for `TextureLoader::waited`.
     queued: f64,
+    /// Set when the request is cancelled or superseded; checked atomically at every store publication point.
+    cancelled: Arc<AtomicBool>,
 }
 
-type GuardedResult = (Revision, LoadResult, RevisionGuard);
-type Finished<K> = (K, Revision, LoadResult, RevisionGuard);
+type GuardedResult = (u64, Revision, LoadResult, RevisionGuard);
+type Finished<K> = (K, u64, Revision, LoadResult, RevisionGuard);
 type Waiting<K> = Arc<Mutex<Vec<Finished<K>>>>;
 
 struct Pool<K> {
@@ -151,6 +178,10 @@ struct Pool<K> {
     /// The queue's wake, armed while its lanes run jobs.
     wake: JobWake,
     asked: HashMap<K, Asked>,
+    next_id: u64,
+    /// Revisions whose region patch was rejected, so [`TextureLoader::patch_rejected`] can report them and the
+    /// caller can submit a full image instead.
+    rejected_patches: HashMap<K, Revision>,
     /// The frame the pass work last ran in, so it runs once per frame.
     polled: Option<u64>,
     /// Finished results waiting for upload allowance, oldest first.
@@ -314,14 +345,28 @@ impl<K: TextureKey> TextureLoader<K> {
         let stand_in = self.store.state(ctx, &key, revision).shown();
         let frame = pass::root_frame_nr(ctx);
         let queued = pass::now(ctx);
-        self.with(ctx, |pool| pool.asked.insert(key.clone(), Asked { revision, priority, frame, queued }));
+        // The request id is assigned and the previous request for the key superseded atomically under the lock.
+        // Submits run on the calling (UI) thread, so enqueuing right after, outside the lock, cannot reorder two
+        // submits: `submit` itself may run the job and its wake on this thread, which must never happen under the
+        // service mutex (`with`'s contract forbids app code and context calls there).
+        let id = self.with(ctx, |pool| {
+            pool.next_id += 1;
+            let id = pool.next_id;
+            if let Some(old) =
+                pool.asked.insert(key.clone(), Asked { id, revision, priority, frame, queued, cancelled: Arc::new(AtomicBool::new(false)) })
+            {
+                old.cancelled.store(true, Ordering::Release);
+            }
+            pool.rejected_patches.remove(&key);
+            id
+        });
         self.wake.arm(ctx);
         let mut live = self.wake.job();
         // A panicking job is a failure, not a key that stays Loading for good.
         self.queue.submit(key, priority, move |cancel| {
             live.started();
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(cancel))).unwrap_or(Err(LoadFailure::Panicked));
-            (revision, result, guard)
+            (id, revision, result, guard)
         });
         if self.lanes == 0 {
             // The job runs in the next frame's `run_frame_work`; the web repaints only on input.
@@ -336,19 +381,54 @@ impl<K: TextureKey> TextureLoader<K> {
         self.queue.runs_inline()
     }
 
+    /// Runs this frame's work if not yet run in this frame: receiving finished jobs from the queue and uploading
+    /// results to the store within the frame upload allowance.
+    pub fn poll(&self, ctx: &Context) {
+        self.run_frame_work(ctx);
+    }
+
+    /// Whether the most recent `LoadedPicture::Region` for `key` at `revision` was rejected by the store, so the
+    /// caller can fall back to a full `LoadedPicture::Image`. Polls finished work first.
+    pub fn patch_rejected(&self, ctx: &Context, key: &K, revision: Revision) -> bool {
+        self.poll(ctx);
+        self.with(ctx, |pool| pool.rejected_patches.get(key) == Some(&revision))
+    }
+
+    /// Discards any pending asked or waiting request for `key` and cancels its running queue job: a result that
+    /// already reached the loader is dropped unstored (its cancellation token is set), and a job still running
+    /// cannot publish when it finishes. Cancelling queued work runs destructors, so the queue is told outside the
+    /// loader's lock.
+    pub fn cancel(&self, ctx: &Context, key: &K) {
+        self.with(ctx, |pool| {
+            if let Some(old) = pool.asked.remove(key) {
+                old.cancelled.store(true, Ordering::Release);
+            }
+            pool.rejected_patches.remove(key);
+        });
+        self.queue.reprioritize(|k, priority| if k == key { None } else { Some(priority) });
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner).retain(|(k, _, _, _, _)| k != key);
+    }
+
     /// Retire a document's queued, running and completed work as well as its uploaded pictures.
     /// Late completions must not repopulate the store after a document switch.
     pub fn retain(&self, ctx: &Context, mut keep: impl FnMut(&K) -> bool) {
         let keys = self.with(ctx, |p| p.asked.keys().cloned().collect::<Vec<_>>());
         let removed: std::collections::HashSet<_> = keys.into_iter().filter(|k| !keep(k)).collect();
-        self.with(ctx, |p| p.asked.retain(|k, _| !removed.contains(k)));
+        self.with(ctx, |p| {
+            for key in &removed {
+                if let Some(old) = p.asked.remove(key) {
+                    old.cancelled.store(true, Ordering::Release);
+                }
+                p.rejected_patches.remove(key);
+            }
+        });
         self.queue.reprioritize(|k, priority| (!removed.contains(k)).then_some(priority));
         let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
         while let Some(finished) = self.queue.try_recv() {
-            let (revision, result, guard) = finished.result;
-            waiting.push((finished.key, revision, result, guard));
+            let (id, revision, result, guard) = finished.result;
+            waiting.push((finished.key, id, revision, result, guard));
         }
-        waiting.retain(|(k, _, _, _)| !removed.contains(k));
+        waiting.retain(|(k, _, _, _, _)| !removed.contains(k));
         drop(waiting);
         self.store.retain(ctx, keep);
     }
@@ -385,13 +465,21 @@ impl<K: TextureKey> TextureLoader<K> {
         if !first {
             return;
         }
-        let wanted: HashMap<K, (Revision, Priority)> = self.with(ctx, |pool| {
+        let wanted: HashMap<K, (u64, Revision, Priority)> = self.with(ctx, |pool| {
             let recent = frame.saturating_sub(1);
-            pool.asked.retain(|_, asked| asked.frame >= recent);
-            pool.asked.iter().map(|(key, asked)| (key.clone(), (asked.revision, asked.priority))).collect()
+            // A key nobody asked for recently loses its record, so its finished result is discarded below too. Its
+            // cancellation token is set before the record goes, so work already extracted cannot publish.
+            let stale: Vec<K> = pool.asked.iter().filter(|(_, asked)| asked.frame < recent).map(|(key, _)| key.clone()).collect();
+            for key in stale {
+                if let Some(old) = pool.asked.remove(&key) {
+                    old.cancelled.store(true, Ordering::Release);
+                }
+                pool.rejected_patches.remove(&key);
+            }
+            pool.asked.iter().map(|(key, asked)| (key.clone(), (asked.id, asked.revision, asked.priority))).collect()
         });
         // Cancellation can drop app-owned leases; their destructors must run outside runtime memory's lock.
-        self.queue.reprioritize(|key, _| wanted.get(key).map(|(_, priority)| *priority));
+        self.queue.reprioritize(|key, _| wanted.get(key).map(|(_, _, priority)| *priority));
         self.wake.arm_while(ctx, || {
             let counts = self.queue.counts();
             counts.queued + counts.running
@@ -401,31 +489,84 @@ impl<K: TextureKey> TextureLoader<K> {
         }
         let mut waiting = std::mem::take(&mut *self.waiting.lock().unwrap_or_else(PoisonError::into_inner));
         while let Some(finished) = self.queue.try_recv() {
-            let (revision, result, guard) = finished.result;
-            waiting.push((finished.key, revision, result, guard));
+            let (id, revision, result, guard) = finished.result;
+            waiting.push((finished.key, id, revision, result, guard));
         }
-        let mut batch = waiting.into_iter().filter(|(key, revision, _, _)| wanted.get(key).is_some_and(|(asked, _)| asked == revision));
-        let mut stored = Vec::new();
-        let mut deferred = Vec::new();
-        while let Some((key, revision, result, guard)) = batch.next() {
+        let mut batch = waiting
+            .into_iter()
+            .filter(|(key, id, revision, _, _)| wanted.get(key).is_some_and(|(wanted_id, asked, _)| *wanted_id == *id && asked == revision));
+        let mut stored: Vec<(K, u64)> = Vec::new();
+        let mut rejected: Vec<(K, u64, Revision)> = Vec::new();
+        let mut deferred: Vec<Finished<K>> = Vec::new();
+        let mut need_repaint = false;
+        while let Some((key, id, revision, result, guard)) = batch.next() {
+            // The request may have been cancelled or superseded after this batch was taken (a synchronous render
+            // of the same key cancels its queued job): its token is the same Arc the store checks at publication.
+            let cancelled = self.with(ctx, |pool| pool.asked.get(&key).filter(|asked| asked.id == id).map(|asked| Arc::clone(&asked.cancelled)));
+            let Some(cancelled) = cancelled else { continue };
+            if cancelled.load(Ordering::Acquire) {
+                continue;
+            }
             match result {
                 Ok(LoadedPicture::Image(image)) => {
                     if !self.store.allow_upload(ctx, image.pixels.len() * size_of::<Color32>()) {
-                        deferred.push((key, revision, Ok(LoadedPicture::Image(image)), guard));
+                        deferred.push((key, id, revision, Ok(LoadedPicture::Image(image)), guard));
                         deferred.extend(batch);
-                        repaint::request(ctx);
+                        need_repaint = true;
                         break;
                     }
-                    self.store.put_guarded(ctx, key.clone(), revision, image, guard);
+                    if self.store.put_guarded_unless_cancelled(ctx, key.clone(), revision, image, guard, &cancelled).is_some() {
+                        stored.push((key, id));
+                    }
                 }
-                Ok(LoadedPicture::Blank) => self.store.put_empty_guarded(ctx, key.clone(), revision, guard),
-                Err(failure) => self.store.put_failure_guarded(ctx, key.clone(), revision, failure, guard),
+                Ok(LoadedPicture::Region { baseline, origin, image }) => {
+                    if !self.store.allow_upload(ctx, image.pixels.len() * size_of::<Color32>()) {
+                        deferred.push((key, id, revision, Ok(LoadedPicture::Region { baseline, origin, image }), guard));
+                        deferred.extend(batch);
+                        need_repaint = true;
+                        break;
+                    }
+                    match self.store.put_region_unless_cancelled(
+                        ctx,
+                        &key,
+                        revision,
+                        RegionPatch { baseline: Some(baseline), origin, image, cancelled: Some(&cancelled) },
+                    ) {
+                        Ok(Some(_)) => stored.push((key, id)),
+                        Ok(None) => {
+                            rejected.push((key, id, revision));
+                            need_repaint = true;
+                        }
+                        Err(()) => {}
+                    }
+                }
+                Ok(LoadedPicture::Blank) => {
+                    if self.store.put_empty_guarded_unless_cancelled(ctx, key.clone(), revision, guard, &cancelled) {
+                        stored.push((key, id));
+                    }
+                }
+                Err(failure) => {
+                    if self.store.put_failure_guarded_unless_cancelled(ctx, key.clone(), revision, failure, guard, &cancelled) {
+                        stored.push((key, id));
+                    }
+                }
             }
-            stored.push(key);
+        }
+        if need_repaint {
+            repaint::request(ctx);
         }
         self.with(ctx, |pool| {
-            for key in &stored {
-                pool.asked.remove(key);
+            for (key, id) in stored {
+                if pool.asked.get(&key).is_some_and(|asked| asked.id == id) {
+                    pool.asked.remove(&key);
+                    pool.rejected_patches.remove(&key);
+                }
+            }
+            for (key, id, revision) in rejected {
+                if pool.asked.get(&key).is_some_and(|asked| asked.id == id) {
+                    pool.asked.remove(&key);
+                    pool.rejected_patches.insert(key, revision);
+                }
             }
         });
         self.waiting.lock().unwrap_or_else(PoisonError::into_inner).splice(0..0, deferred);
@@ -434,6 +575,15 @@ impl<K: TextureKey> TextureLoader<K> {
 
 impl<K: TextureKey> Pool<K> {
     fn new(queue: Arc<JobQueue<K, GuardedResult>>, wake: JobWake, lanes: usize) -> Self {
-        Self { lanes, queue, wake, asked: HashMap::new(), polled: None, waiting: Arc::new(Mutex::new(Vec::new())) }
+        Self {
+            lanes,
+            queue,
+            wake,
+            asked: HashMap::new(),
+            next_id: 0,
+            rejected_patches: HashMap::new(),
+            polled: None,
+            waiting: Arc::new(Mutex::new(Vec::new())),
+        }
     }
 }

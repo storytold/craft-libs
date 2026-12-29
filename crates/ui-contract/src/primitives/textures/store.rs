@@ -361,6 +361,26 @@ impl Page {
     }
 }
 
+/// A cancellation token plus the error to return when it is set (`Infallible` for an uncancelled store).
+type CancelToken<'a, E> = Option<(&'a std::sync::atomic::AtomicBool, fn() -> E)>;
+
+/// A checked region patch: the resident texture must still be at `baseline` (when given), and the patch is
+/// abandoned when `cancelled` is set.
+pub(super) struct RegionPatch<'a> {
+    pub(super) baseline: Option<Revision>,
+    pub(super) origin: [u32; 2],
+    pub(super) image: ColorImage,
+    pub(super) cancelled: Option<&'a std::sync::atomic::AtomicBool>,
+}
+
+/// The outcome of a packed upload attempt. A cancellation seen before the upload gives the image back as a
+/// `Fallback`: the caller's unpacked path rechecks the token before every publication point and aborts there,
+/// so a cancelled result is never stored by either path.
+enum PackedOutcome {
+    Stored(CachedTexture, Picture),
+    Fallback(ColorImage),
+}
+
 /// Where a packed picture goes, decided under the lock; the texture work runs after it.
 enum Spot {
     /// At `origin` on the page `page`; `clear` when the page started over and its texture holds old pictures.
@@ -405,6 +425,9 @@ struct Entry {
     attachment: Option<Attachment>,
     /// The last frame `state`, `source`, `put` or a paint saw it.
     seen: u64,
+    /// Whether this entry's own texture accepts in-place region patches. Packed pictures and empty or failed
+    /// entries cannot be patched; a rejected patch clears it so later patches fall back to a full put.
+    patchable: bool,
 }
 
 impl Entry {
@@ -505,7 +528,17 @@ impl<K: TextureKey> TextureStore<K> {
         source: Arc<S>,
         source_bytes: usize,
     ) -> CachedTexture {
-        self.put_attached(ctx, key, revision, image, Some(Attachment { source: Some(source), _guard: None, bytes: source_bytes }))
+        match self.put_attached::<std::convert::Infallible>(
+            ctx,
+            key,
+            revision,
+            image,
+            Some(Attachment { source: Some(source), _guard: None, bytes: source_bytes }),
+            None,
+        ) {
+            Ok(texture) => texture,
+            Err(never) => match never {},
+        }
     }
 
     /// Returns the source retained with this texture revision, until replacement, removal or eviction.
@@ -603,50 +636,160 @@ impl<K: TextureKey> TextureStore<K> {
         }
     }
 
+    /// Whether `key` has a picture of its own resident in the store (not on a shared packed page).
+    pub fn has_texture(&self, ctx: &Context, key: &K) -> bool {
+        self.with(ctx, |inner| matches!(inner.entries.get(key).map(|e| &e.picture), Some(Picture::Texture { .. })))
+    }
+
+    /// Whether `key`'s resident texture can accept an in-place region patch: it has a texture of its own, is not
+    /// reduced (`factor == 1`), and no patch on it has been rejected.
+    pub fn is_patchable(&self, ctx: &Context, key: &K) -> bool {
+        self.with(ctx, |inner| match &inner.entries.get(key) {
+            Some(Entry { patchable: true, picture: Picture::Texture { factor, .. }, .. }) => *factor == 1,
+            _ => false,
+        })
+    }
+
+    /// Marks `key`'s texture as not accepting region patches, so later updates put the whole picture.
+    pub fn mark_unpatchable(&self, ctx: &Context, key: &K) {
+        self.with(ctx, |inner| {
+            if let Some(entry) = inner.entries.get_mut(key) {
+                entry.patchable = false;
+            }
+        });
+    }
+
+    /// The revision of `key`'s own resident texture, if it has one.
+    pub fn texture_revision(&self, ctx: &Context, key: &K) -> Option<Revision> {
+        self.with(ctx, |inner| match &inner.entries.get(key) {
+            Some(Entry { revision, picture: Picture::Texture { .. }, .. }) => Some(*revision),
+            _ => None,
+        })
+    }
+
+    /// The texel dimensions of `key`'s own stored texture (after any reduction on put), if it has one.
+    pub fn texture_size(&self, ctx: &Context, key: &K) -> Option<PixelSize> {
+        self.with(ctx, |inner| match &inner.entries.get(key)?.picture {
+            Picture::Texture { handle, .. } => Some(texels(handle.size())),
+            _ => None,
+        })
+    }
+
     /// Stores `image` as `key`'s picture at `revision` and returns it: in place when the key has a texture (same
     /// id), else a new texture with the store's filter. Reduced first when past `texture_side`. Counts as an upload
     /// this frame, marks the entry seen, then evicts. The image is sRGBA as egui's `ColorImage` holds it (built
     /// from unmultiplied values with `ColorImage::from_rgba_unmultiplied`). A packed store writes a small picture
     /// onto a shared page instead (see [`TextureStoreOptions::packed`]).
     pub fn put(&self, ctx: &Context, key: K, revision: Revision, image: ColorImage) -> CachedTexture {
-        self.put_attached(ctx, key, revision, image, None)
+        match self.put_attached::<std::convert::Infallible>(ctx, key, revision, image, None, None) {
+            Ok(texture) => texture,
+            Err(never) => match never {},
+        }
     }
 
     /// Stores pixels together with the lease that prevents their revision identity being reused.
     pub(super) fn put_guarded(&self, ctx: &Context, key: K, revision: Revision, image: ColorImage, guard: RevisionGuard) -> CachedTexture {
-        self.put_attached(ctx, key, revision, image, Attachment::guarded(guard))
+        match self.put_attached::<std::convert::Infallible>(ctx, key, revision, image, Attachment::guarded(guard), None) {
+            Ok(texture) => texture,
+            Err(never) => match never {},
+        }
     }
 
-    fn put_attached(&self, ctx: &Context, key: K, revision: Revision, image: ColorImage, attachment: Option<Attachment>) -> CachedTexture {
+    /// [`put_guarded`](Self::put_guarded) that stores nothing and returns `None` when `cancelled` is set at any
+    /// publication point, so a superseded background result cannot overwrite its replacement.
+    pub(super) fn put_guarded_unless_cancelled(
+        &self,
+        ctx: &Context,
+        key: K,
+        revision: Revision,
+        image: ColorImage,
+        guard: RevisionGuard,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Option<CachedTexture> {
+        self.put_attached(ctx, key, revision, image, Attachment::guarded(guard), Some((cancelled, || ()))).ok()
+    }
+
+    fn put_attached<E>(
+        &self,
+        ctx: &Context,
+        key: K,
+        revision: Revision,
+        image: ColorImage,
+        attachment: Option<Attachment>,
+        cancelled: CancelToken<'_, E>,
+    ) -> Result<CachedTexture, E> {
+        let cancelled_flag = cancelled.map(|(c, _)| c);
+        let cancelled_now = || cancelled_flag.is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire));
+        if cancelled_now()
+            && let Some((_, make_err)) = cancelled
+        {
+            return Err(make_err());
+        }
         let frame = pass::root_frame_nr(ctx);
         self.answer_ledger(ctx, frame);
         let side = texture_side(ctx);
         let source = texels(image.size);
         let factor = texture_factor(source, side);
         let image = fit_image(image, side);
-        let (texture, picture) = match self.put_packed(ctx, image, frame, side) {
-            Ok(packed) => packed,
-            Err(image) => {
+        let (texture, picture) = match self.put_packed(ctx, image, frame, side, cancelled_flag) {
+            PackedOutcome::Stored(texture, picture) => (texture, picture),
+            PackedOutcome::Fallback(image) => {
                 let size = texels(image.size);
                 let (existing, filter, name) = self.with(ctx, |inner| {
                     let existing = inner.handle_of(&key);
                     let name = existing.is_none().then(|| inner.next_texture_name());
                     (existing, inner.options.filter, name)
                 });
-                // The upload runs outside the service lock: it does not call back into the store.
-                let handle = match (existing, name) {
-                    (Some(mut handle), _) => {
+                if cancelled_now()
+                    && let Some((_, make_err)) = cancelled
+                {
+                    return Err(make_err());
+                }
+                // Replacing a resident handle and publishing its revision are serialized with
+                // `put_region_unless_cancelled` under the one store lock: validation, upload and publication
+                // cannot interleave with a checked patch based on the old revision. The upload calls no store
+                // code back. A fresh handle is loaded outside the lock (a patch needs a resident entry first).
+                if let Some(mut handle) = existing {
+                    let byts = byte_size(size);
+                    let texture = CachedTexture { id: handle.id(), size, origin: [0, 0], page: size };
+                    let replaced = self.with(ctx, |inner| {
+                        if cancelled_now() {
+                            return false;
+                        }
                         textures::replace(&mut handle, image, filter);
-                        handle
-                    }
-                    (None, name) => textures::load(ctx, name.unwrap_or_default(), image, filter),
-                };
+                        inner.roll_uploads(frame);
+                        inner.uploads += 1;
+                        inner.upload_bytes += byts;
+                        inner.store(
+                            key.clone(),
+                            Entry {
+                                revision,
+                                picture: Picture::Texture { handle: handle.clone(), source, factor },
+                                attachment,
+                                seen: frame,
+                                patchable: true,
+                            },
+                        );
+                        inner.evict(frame);
+                        true
+                    });
+                    return match (replaced, cancelled) {
+                        (true, _) => Ok(texture),
+                        (false, Some((_, make_err))) => Err(make_err()),
+                        (false, None) => Ok(texture),
+                    };
+                }
+                let handle = textures::load(ctx, name.unwrap_or_default(), image, filter);
                 let texture = CachedTexture { id: handle.id(), size, origin: [0, 0], page: size };
                 (texture, Picture::Texture { handle, source, factor })
             }
         };
         let bytes = byte_size(texture.size);
-        self.with(ctx, |inner| {
+        let patchable = matches!(picture, Picture::Texture { .. });
+        let published = self.with(ctx, |inner| {
+            if cancelled_now() {
+                return false;
+            }
             inner.roll_uploads(frame);
             inner.uploads += 1;
             inner.upload_bytes += bytes;
@@ -655,25 +798,56 @@ impl<K: TextureKey> TextureStore<K> {
             {
                 shared.seen = frame;
             }
-            inner.store(key, Entry { revision, picture, attachment, seen: frame });
+            inner.store(key, Entry { revision, picture, attachment, seen: frame, patchable });
             inner.evict(frame);
+            true
         });
-        texture
+        match (published, cancelled) {
+            (true, _) => Ok(texture),
+            (false, Some((_, make_err))) => Err(make_err()),
+            (false, None) => Ok(texture),
+        }
     }
 
     /// Uploads `image` onto a packed page without installing its entry; gives it back when it needs a texture of its
     /// own. Two passes of one frame share its number, so a page drawn from in the first pass is kept in the second.
-    fn put_packed(&self, ctx: &Context, image: ColorImage, frame: u64, side: u32) -> Result<(CachedTexture, Picture), ColorImage> {
+    /// A set `cancelled` token stops the upload before its pixels are written and gives the image back; the
+    /// caller's unpacked path rechecks the token at every publication point, and its final check also covers a
+    /// cancellation landing during the upload itself (the entry is then simply never stored).
+    fn put_packed(
+        &self,
+        ctx: &Context,
+        image: ColorImage,
+        frame: u64,
+        side: u32,
+        cancelled: Option<&std::sync::atomic::AtomicBool>,
+    ) -> PackedOutcome {
+        let cancelled_now = || cancelled.is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire));
         let size = texels(image.size);
         let Some(max_side) = self.options.packed else {
-            return Err(image);
+            return PackedOutcome::Fallback(image);
         };
         let page_side = packed_page_side(max_side, side);
         if size.width == 0 || size.height == 0 || size.width.max(size.height) > max_side.min(page_side) {
-            return Err(image);
+            return PackedOutcome::Fallback(image);
         }
-        let Some(spot) = self.with(ctx, |inner| inner.spot(size, frame, page_side)) else {
-            return Err(image);
+        enum SpotStep {
+            Cancelled,
+            Found(Spot),
+            None,
+        }
+        let spot = match self.with(ctx, |inner| {
+            if cancelled_now() {
+                return SpotStep::Cancelled;
+            }
+            match inner.spot(size, frame, page_side) {
+                Some(spot) => SpotStep::Found(spot),
+                None => SpotStep::None,
+            }
+        }) {
+            SpotStep::Cancelled => return PackedOutcome::Fallback(image),
+            SpotStep::Found(spot) => spot,
+            SpotStep::None => return PackedOutcome::Fallback(image),
         };
         // Texture work runs outside the service lock, as `put`'s upload does.
         let (page, origin, mut handle, page_side) = match spot {
@@ -685,15 +859,32 @@ impl<K: TextureKey> TextureStore<K> {
             }
             Spot::New { name } => {
                 let handle = textures::load(ctx, name, blank_page(page_side), self.options.filter);
-                let Some((page, origin)) = self.with(ctx, |inner| inner.add_page(handle.clone(), page_side, size)) else {
-                    return Err(image);
-                };
-                (page, origin, handle, page_side)
+                enum AddPageStep {
+                    Cancelled,
+                    Added(usize, [u32; 2]),
+                    None,
+                }
+                match self.with(ctx, |inner| {
+                    if cancelled_now() {
+                        return AddPageStep::Cancelled;
+                    }
+                    match inner.add_page(handle.clone(), page_side, size) {
+                        Some((page, origin)) => AddPageStep::Added(page, origin),
+                        None => AddPageStep::None,
+                    }
+                }) {
+                    AddPageStep::Cancelled => return PackedOutcome::Fallback(image),
+                    AddPageStep::Added(page, origin) => (page, origin, handle, page_side),
+                    AddPageStep::None => return PackedOutcome::Fallback(image),
+                }
             }
         };
+        if cancelled_now() {
+            return PackedOutcome::Fallback(image);
+        }
         textures::replace_region(&mut handle, origin, image, self.options.filter);
         let texture = CachedTexture { id: handle.id(), size, origin, page: PixelSize::new(page_side, page_side) };
-        Ok((texture, Picture::Packed { page, origin, size }))
+        PackedOutcome::Stored(texture, Picture::Packed { page, origin, size })
     }
 
     /// Updates part of `key`'s picture in place and moves the entry to `revision`: `image` goes at `origin`, both
@@ -706,30 +897,78 @@ impl<K: TextureKey> TextureStore<K> {
     /// whole image. A picture on a packed store's page also returns `None`, as for a key with no texture, so the
     /// caller puts the whole picture: packed pictures are small.
     pub fn put_region(&self, ctx: &Context, key: &K, revision: Revision, origin: [u32; 2], image: ColorImage) -> Option<CachedTexture> {
+        self.put_region_checked(ctx, key, None, revision, origin, image)
+    }
+
+    /// Like [`put_region`](Self::put_region), but additionally checks that the resident texture's current revision
+    /// still equals `baseline` (when given) and that it accepts patches. Baseline verification and the region
+    /// upload are one locked step serialized with `put`, so a patch based on the old revision cannot land on a
+    /// replacement. A baseline mismatch leaves the stored texture and its patchability unchanged; a region that
+    /// does not fit (or a downsampled texture patched against a baseline) marks it unpatchable.
+    pub fn put_region_checked(
+        &self,
+        ctx: &Context,
+        key: &K,
+        baseline: Option<Revision>,
+        revision: Revision,
+        origin: [u32; 2],
+        image: ColorImage,
+    ) -> Option<CachedTexture> {
+        self.put_region_unless_cancelled(ctx, key, revision, RegionPatch { baseline, origin, image, cancelled: None }).unwrap_or(None)
+    }
+
+    /// [`put_region_checked`]-style patch that returns `Err(())` and changes nothing when `cancelled` is set.
+    pub(super) fn put_region_unless_cancelled(
+        &self,
+        ctx: &Context,
+        key: &K,
+        revision: Revision,
+        patch: RegionPatch<'_>,
+    ) -> Result<Option<CachedTexture>, ()> {
+        let RegionPatch { baseline, origin, image, cancelled } = patch;
         let frame = pass::root_frame_nr(ctx);
         let extent = texels(image.size);
-        let (mut handle, source, factor, filter) = self.with(ctx, |inner| {
+        let (patched, attachment) = self.with(ctx, |inner| {
+            if cancelled.is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire)) {
+                return (Err(()), None);
+            }
+            if let Some(base) = baseline
+                && !inner.entries.get(key).is_some_and(|entry| entry.revision == base && entry.patchable)
+            {
+                return (Ok(None), None);
+            }
             inner.roll_uploads(frame);
-            inner.region_target(key, origin, extent)
-        })?;
-        let sent = if factor > 1 { reduce_image(&image, factor) } else { image };
-        let uploaded = byte_size(texels(sent.size));
-        if uploaded > 0 {
-            textures::replace_region(&mut handle, [origin[0] / factor, origin[1] / factor], sent, filter);
-        }
-        let texture = cached(&handle, source, factor);
-        let attachment = self.with(ctx, |inner| {
-            let entry = inner.entries.get_mut(key)?;
+            let Some((mut handle, source, factor, filter)) = inner.region_target(key, origin, extent) else {
+                if let Some(entry) = inner.entries.get_mut(key) {
+                    entry.patchable = false;
+                }
+                return (Ok(None), None);
+            };
+            if baseline.is_some() && factor > 1 {
+                if let Some(entry) = inner.entries.get_mut(key) {
+                    entry.patchable = false;
+                }
+                return (Ok(None), None);
+            }
+            let sent = if factor > 1 { reduce_image(&image, factor) } else { image };
+            let uploaded = byte_size(texels(sent.size));
+            if uploaded > 0 {
+                textures::replace_region(&mut handle, [origin[0] / factor, origin[1] / factor], sent, filter);
+            }
+            let texture = cached(&handle, source, factor);
+            let Some(entry) = inner.entries.get_mut(key) else {
+                return (Ok(None), None);
+            };
             entry.revision = revision;
             entry.seen = frame;
             let attachment = entry.attachment.take();
             inner.bytes -= attachment.as_ref().map_or(0, |attachment| attachment.bytes);
             inner.uploads += 1;
             inner.upload_bytes += uploaded;
-            Some(attachment)
-        })?;
+            (Ok(Some(texture)), attachment)
+        });
         drop(attachment);
-        Some(texture)
+        patched
     }
 
     /// `key`'s picture at `revision`, calling `make` and putting its image only when the entry has another revision
@@ -769,21 +1008,58 @@ impl<K: TextureKey> TextureStore<K> {
 
     /// Keeps an empty revision's identity reserved until its cache entry leaves.
     pub(super) fn put_empty_guarded(&self, ctx: &Context, key: K, revision: Revision, guard: RevisionGuard) {
-        self.put_marker(ctx, key, revision, Picture::Empty, Attachment::guarded(guard));
+        self.put_marker(ctx, key, revision, Picture::Empty, Attachment::guarded(guard), None);
+    }
+
+    /// [`put_empty_guarded`](Self::put_empty_guarded) that stores nothing when `cancelled` is set.
+    pub(super) fn put_empty_guarded_unless_cancelled(
+        &self,
+        ctx: &Context,
+        key: K,
+        revision: Revision,
+        guard: RevisionGuard,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> bool {
+        self.put_marker(ctx, key, revision, Picture::Empty, Attachment::guarded(guard), Some(cancelled))
     }
 
     /// Keeps a failed revision's identity reserved until its cache entry leaves.
     pub(super) fn put_failure_guarded(&self, ctx: &Context, key: K, revision: Revision, failure: LoadFailure, guard: RevisionGuard) {
-        self.put_marker(ctx, key, revision, Picture::Failed(failure), Attachment::guarded(guard));
+        self.put_marker(ctx, key, revision, Picture::Failed(failure), Attachment::guarded(guard), None);
     }
 
-    fn put_marker(&self, ctx: &Context, key: K, revision: Revision, picture: Picture, attachment: Option<Attachment>) {
+    /// [`put_failure_guarded`](Self::put_failure_guarded) that stores nothing when `cancelled` is set.
+    pub(super) fn put_failure_guarded_unless_cancelled(
+        &self,
+        ctx: &Context,
+        key: K,
+        revision: Revision,
+        failure: LoadFailure,
+        guard: RevisionGuard,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> bool {
+        self.put_marker(ctx, key, revision, Picture::Failed(failure), Attachment::guarded(guard), Some(cancelled))
+    }
+
+    fn put_marker(
+        &self,
+        ctx: &Context,
+        key: K,
+        revision: Revision,
+        picture: Picture,
+        attachment: Option<Attachment>,
+        cancelled: Option<&std::sync::atomic::AtomicBool>,
+    ) -> bool {
         let frame = pass::root_frame_nr(ctx);
         self.answer_ledger(ctx, frame);
         self.with(ctx, |inner| {
-            inner.store(key, Entry { revision, picture, attachment, seen: frame });
+            if cancelled.is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire)) {
+                return false;
+            }
+            inner.store(key, Entry { revision, picture, attachment, seen: frame, patchable: false });
             inner.evict(frame);
-        });
+            true
+        })
     }
 
     /// Drops `key`'s entry and frees its texture.
