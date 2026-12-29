@@ -20,7 +20,7 @@ thread_local! {
     /// The contour passes made over an arrangement on this thread, each of which walks all of it.
     pub(crate) static CONTOUR_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many of the next passes of [`Arrangement::contours_by_side`] and [`contours_of`] on this
-    /// thread fail: the first gives no contours then, and the second an error.
+    /// thread fail with an error.
     pub(crate) static FAILING_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many passes on this thread still run before [`FAILING_PASSES`] counts.
     static SPARED_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -486,16 +486,17 @@ impl Arrangement {
     }
 
     /// The contours of the faces where `pred` holds for the half-edges with the face on their
-    /// clockwise side, for a test whose answers [`Topology::map_sides`] found before.
-    pub(crate) fn contours_by_side(&self, pred: impl Fn(HalfOutputSegIdx) -> bool) -> Contours {
+    /// clockwise side, for a test whose answers [`Topology::map_sides`] found before, or
+    /// [`PathOpsError::Degenerate`] when the answers around a point contradict each other.
+    pub(crate) fn contours_by_side(&self, pred: impl Fn(HalfOutputSegIdx) -> bool) -> Result<Contours, PathOpsError> {
         #[cfg(test)]
         {
             CONTOUR_PASSES.with(|n| n.set(n.get() + 1));
             if pass_fails() {
-                return Contours::default();
+                return Err(PathOpsError::Degenerate);
             }
         }
-        self.top.contours_by_side(pred)
+        self.top.try_contours_by_side(pred).map_err(|_| PathOpsError::Degenerate)
     }
 
     /// The contours of the faces where `pred` holds for the flags of [`Self::mask`]: the form the
@@ -983,7 +984,7 @@ pub(crate) fn normalize_bez_in_parts(bp: &BezPath, rule: FillRule, cap: usize) -
             let eps = eps_for([bp])?;
             let mut bp = bp.clone();
             snap_horizontals(&mut [&mut bp], eps);
-            let united = crate::halves::unite_within(&bp, eps, cap).ok_or(PathOpsError::TooComplex)?;
+            let united = crate::halves::unite_within(&bp, eps, cap)?;
             // [`Tidy`] measures each curve of the result against the curves of `bp` around it.
             let measured = crate::budget::curve_pairs_between(united.contours().map(|c| &c.path), &bp);
             if measured > cap { Err(PathOpsError::TooComplex) } else { Ok(united) }
@@ -1012,7 +1013,7 @@ pub(crate) fn normalize_bez_budgeted(bp: &BezPath, rule: FillRule, cap: usize) -
 /// The contours of the faces of `top` whose winding `pred` accepts, or [`PathOpsError::Degenerate`]
 /// when the sweep gave the faces around a point windings that contradict each other.
 /// [`Topology::contours`] gives no contours then, which looks the same as an empty result.
-fn contours_of<W: WindingNumber>(top: &Topology<W>, pred: impl Fn(&W) -> bool) -> Result<Contours, PathOpsError> {
+pub(crate) fn contours_of<W: WindingNumber>(top: &Topology<W>, pred: impl Fn(&W) -> bool) -> Result<Contours, PathOpsError> {
     #[cfg(test)]
     if pass_fails() {
         return Err(PathOpsError::Degenerate);
@@ -2217,6 +2218,10 @@ mod tests {
                 calls.get() > asked || *w != 0
             })
         };
+        // The same for a test of the sides, here with one side of one edge in the set.
+        let arr = Arrangement::new(vec![(fill_bezpath(&square(0.0, 0.0, 10.0)), FillRule::NonZero)]).unwrap();
+        let one = arr.top.segment_indices().next().unwrap().first_half();
+        assert_eq!(arr.contours_by_side(|h| h == one).err(), Some(PathOpsError::Degenerate));
         assert_eq!(after(usize::MAX).unwrap().contours().count(), 1);
         assert!((0..200).any(|asked| after(asked).err() == Some(PathOpsError::Degenerate)));
     }
@@ -2262,9 +2267,11 @@ mod tests {
     #[test]
     fn a_failed_check_of_the_windings_does_not_count_as_adding_up() {
         let bp = fill_bezpath(&square(0.0, 0.0, 10.0));
-        let top = Topology::<i32>::from_path(&bp, 1e-6).unwrap();
-        assert_eq!(windings_add_up(&top, |w| *w, &bp), Some(true));
-        assert_eq!(with_failing_passes(0..1, || windings_add_up(&top, |w| *w, &bp)), Some(false));
+        for path in [&bp, &bp.reverse_subpaths()] {
+            let top = Topology::<i32>::from_path(path, 1e-6).unwrap();
+            assert_eq!(windings_add_up(&top, |w| *w, path), Some(true));
+            assert_eq!(with_failing_passes(0..1, || windings_add_up(&top, |w| *w, path)), Some(false));
+        }
         assert!(resolved(&bp, FillRule::NonZero).is_some_and(|r| (r.area().abs() - 100.0).abs() < 1e-6));
         // The pass that checks the windings, and then the one for the contours.
         for pass in 0..2 {

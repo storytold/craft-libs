@@ -108,6 +108,10 @@ impl Region {
     }
 }
 
+/// The faces that were found, and the error of the sweep or of a contour pass that failed, which leaves
+/// some of the faces out.
+pub(crate) type Found<T> = (Vec<T>, Result<(), PathOpsError>);
+
 /// The arrangement of `shapes`, its faces refit to `precision` and its slivers thinner than it dropped.
 fn arrangement(shapes: &[Shape], precision: f64) -> Option<Arrangement> {
     arrangement_of(outlines(shapes), precision).ok()
@@ -165,17 +169,32 @@ pub fn try_pathfinder_with(op: PathfinderOp, shapes: &[Shape], precision: f64) -
 }
 
 /// Divide with open cutting edges and report the outcome of the full map.
-fn divide_with_open_paths(shapes: &[Shape], precision: f64, fallback: bool) -> (Vec<Shape>, Result<(), PathOpsError>) {
-    let (arrangement, outcome) = crate::planar::builder_capped(shapes, false, 0.0, precision, fallback);
-    let faces = arrangement
-        .regions
+fn divide_with_open_paths(shapes: &[Shape], precision: f64, fallback: bool) -> Found<Shape> {
+    let (arrangement, map, filled) = crate::planar::builder_capped(shapes, false, 0.0, precision, fallback);
+    (keyed(arrangement.regions, shapes), divide_outcome(map, filled, shapes))
+}
+
+/// The outcome of Divide with open paths: `map` is that of the map of the paths, and `filled` that of the
+/// filled areas when they stand in for it. For a map that is too complex, coordinate errors and
+/// missing filled areas are reported first.
+fn divide_outcome(map: Result<(), PathOpsError>, filled: Option<Result<(), PathOpsError>>, shapes: &[Shape]) -> Result<(), PathOpsError> {
+    match (map, filled) {
+        (Ok(()), Some(filled)) => filled,
+        // The coordinates of paths past the size limit are not checked before.
+        (Err(PathOpsError::TooComplex), Some(filled)) => eps_for(outlines(shapes).iter().map(|(path, _)| path)).and(filled).and(map),
+        _ => map,
+    }
+}
+
+/// `regions` as shapes with the key of the shape in front of each.
+fn keyed(regions: Vec<Region>, shapes: &[Shape]) -> Vec<Shape> {
+    regions
         .into_iter()
         .filter_map(|r| {
             let key = shapes.get(r.top()?)?.key;
             Some(Shape::new(r.path, FillRule::NonZero, key))
         })
-        .collect();
-    (faces, outcome)
+        .collect()
 }
 
 /// [`pathfinder`] at Pathfinder Options › Precision: results are refit to within `precision`
@@ -191,27 +210,33 @@ pub fn pathfinder_with(op: PathfinderOp, shapes: &[Shape], precision: f64) -> Ve
     if op == PathfinderOp::Divide && crate::has_open_path(shapes) {
         return divide_with_open_paths(shapes, precision, true).0;
     }
-    pathfinder_checked(op, shapes, precision).unwrap_or_default()
+    pathfinder_checked(op, shapes, precision).0
 }
 
-/// `faces`, which Divide with open paths gives of `shapes`, or the error of its map. When the paths are
-/// only too many to map, the faces of the filled areas stand, unless there are none.
-fn found_faces(faces: Vec<Shape>, outcome: Result<(), PathOpsError>, shapes: &[Shape]) -> Result<Vec<Shape>, PathOpsError> {
+/// The faces an operation gives, or its error. When the map is too complex, the faces of the filled
+/// areas stand, unless there are none.
+fn found_faces(faces: Vec<Shape>, outcome: Result<(), PathOpsError>) -> Result<Vec<Shape>, PathOpsError> {
     match outcome {
-        // The coordinates of paths past the size limit are not checked before.
-        Err(PathOpsError::TooComplex) if !faces.is_empty() => eps_for(outlines(shapes).iter().map(|(path, _)| path)).map(|_| faces),
+        Err(PathOpsError::TooComplex) if !faces.is_empty() => Ok(faces),
         _ => outcome.map(|()| faces),
     }
 }
 
-/// [`pathfinder_with`] at a positive and finite `precision`, or why the shapes cannot be combined. Unite
-/// fails when one of the shapes is refused.
-fn pathfinder_checked(op: PathfinderOp, shapes: &[Shape], precision: f64) -> Result<Vec<Shape>, PathOpsError> {
+/// [`pathfinder_with`] at a positive and finite `precision`, and why shapes are missing when they cannot
+/// all be combined. Unite gives nothing when one of the shapes is refused.
+fn pathfinder_checked(op: PathfinderOp, shapes: &[Shape], precision: f64) -> Found<Shape> {
     let n = shapes.len();
-    let Some(front_key) = shapes.last().map(|s| s.key) else { return Ok(Vec::new()) };
+    let (Some(back_key), Some(front_key)) = (shapes.first().map(|s| s.key), shapes.last().map(|s| s.key)) else {
+        return (Vec::new(), Ok(()));
+    };
+    // The one shape of an operation that gives a single one.
+    let whole = |path: Result<PathData, PathOpsError>, key: u64| match path {
+        Ok(path) => (one(path, key), Ok(())),
+        Err(e) => (Vec::new(), Err(e)),
+    };
     let unite = || {
         let v: Vec<(&PathData, FillRule)> = shapes.iter().map(|s| (&s.path, s.rule)).collect();
-        try_unite_all_with(&v, precision).map(|path| one(path, front_key))
+        whole(try_unite_all_with(&v, precision), front_key)
     };
     // Unite doesn't need the arrangement.
     if op == PathfinderOp::Unite {
@@ -220,40 +245,41 @@ fn pathfinder_checked(op: PathfinderOp, shapes: &[Shape], precision: f64) -> Res
     // Open paths are cutting edges for Divide; the filled-only operations keep their
     // implicit closure. Reuse Shape Builder's bounded planar map and its fallback.
     if op == PathfinderOp::Divide && crate::has_open_path(shapes) {
-        let (faces, outcome) = divide_with_open_paths(shapes, precision, true);
-        return found_faces(faces, outcome, shapes);
+        return divide_with_open_paths(shapes, precision, true);
     }
-    let arr = arrangement_of(outlines(shapes), precision)?;
+    let arr = match arrangement_of(outlines(shapes), precision) {
+        Ok(arr) => arr,
+        Err(e) => return (Vec::new(), Err(e)),
+    };
     let p = &arr.tidy;
-    Ok(match op {
-        PathfinderOp::Unite => unite()?,
+    let area = |contours: Result<Contours, PathOpsError>, key: u64| whole(contours.map(|c| all_contours_to_path(&c, p)), key);
+    match op {
+        PathfinderOp::Unite => unite(),
         // The tests read the covering inputs straight off the windings ([`Arrangement::covered`]);
         // each is the coverage-mask test in its comment.
         // m[0] && !m[1..].any()
-        PathfinderOp::MinusFront => one(all_contours_to_path(&arr.contours_where(|w| only(arr.covered(w)) == Some(0))?, p), shapes[0].key),
+        PathfinderOp::MinusFront => area(arr.contours_where(|w| only(arr.covered(w)) == Some(0)), back_key),
         // m[n - 1] && !m[..n - 1].any()
-        PathfinderOp::MinusBack => one(all_contours_to_path(&arr.contours_where(|w| only(arr.covered(w)) == Some(n - 1))?, p), front_key),
+        PathfinderOp::MinusBack => area(arr.contours_where(|w| only(arr.covered(w)) == Some(n - 1)), front_key),
         // m.all()
-        PathfinderOp::Intersect => one(all_contours_to_path(&arr.contours_where(|w| arr.covered(w).count() == n)?, p), front_key),
+        PathfinderOp::Intersect => area(arr.contours_where(|w| arr.covered(w).count() == n), front_key),
         // m.count() is odd
-        PathfinderOp::Exclude => one(all_contours_to_path(&arr.contours_where(|w| arr.covered(w).count() % 2 == 1)?, p), front_key),
-        PathfinderOp::Divide => regions_of(&arr)
-            .into_iter()
-            .filter_map(|r| {
-                let key = shapes.get(r.top()?)?.key;
-                Some(Shape::new(r.path, FillRule::NonZero, key))
-            })
-            .collect(),
+        PathfinderOp::Exclude => area(arr.contours_where(|w| arr.covered(w).count() % 2 == 1), front_key),
+        PathfinderOp::Divide | PathfinderOp::HardMix | PathfinderOp::SoftMix => {
+            let (faces, outcome) = regions_found(&arr);
+            (keyed(faces, shapes), outcome)
+        }
         // topmost(m) == Some(i)
         PathfinderOp::Trim => {
             let mut subpaths = vec![Vec::new(); n];
-            each_classified_face(&arr, n, &arr.top.map_sides(|w| arr.covered(w).next_back()), |i, c, group| {
+            let outcome = each_classified_face(&arr, n, &arr.top.map_sides(|w| arr.covered(w).next_back()), |i, c, group| {
                 if let Some(sp) = subpaths.get_mut(i) {
                     let p = contours_to_path(c, group.iter().copied(), &arr.tidy);
                     sp.extend(p.subpaths);
                 }
             });
-            subpaths.into_iter().zip(shapes).filter(|(sp, _)| !sp.is_empty()).flat_map(|(sp, s)| one(PathData::new(sp), s.key)).collect()
+            let parts = subpaths.into_iter().zip(shapes).filter(|(sp, _)| !sp.is_empty());
+            (parts.flat_map(|(sp, s)| one(PathData::new(sp), s.key)).collect(), outcome)
         }
         PathfinderOp::Merge => {
             // The distinct keys in first-seen order, and the index in `keys` of each shape's key.
@@ -271,7 +297,7 @@ fn pathfinder_checked(op: PathfinderOp, shapes: &[Shape], precision: f64) -> Res
             // topmost(m) is a shape with key k; a same-key island in a hole stays with the
             // contour around it, as `Contours::grouped` keeps it.
             let mut faces: Vec<Vec<PathData>> = vec![Vec::new(); keys.len()];
-            each_classified_group(
+            let outcome = each_classified_group(
                 &arr,
                 keys.len(),
                 &arr.top.map_sides(|w| arr.covered(w).next_back().and_then(|t| class.get(t).copied())),
@@ -282,14 +308,14 @@ fn pathfinder_checked(op: PathfinderOp, shapes: &[Shape], precision: f64) -> Res
                     }
                 },
             );
-            keys.into_iter().zip(faces).flat_map(|(k, fs)| fs.into_iter().flat_map(move |f| one(f, k))).collect()
+            (keys.into_iter().zip(faces).flat_map(|(k, fs)| fs.into_iter().flat_map(move |f| one(f, k))).collect(), outcome)
         }
         PathfinderOp::Crop => {
             if n < 2 {
-                return Ok(Vec::new());
+                return (Vec::new(), Ok(()));
             }
             let mut subpaths = vec![Vec::new(); n - 1];
-            each_classified_face(
+            let outcome = each_classified_face(
                 &arr,
                 n - 1,
                 &arr.top.map_sides(|w| {
@@ -303,28 +329,28 @@ fn pathfinder_checked(op: PathfinderOp, shapes: &[Shape], precision: f64) -> Res
                     }
                 },
             );
-            subpaths.into_iter().zip(shapes).filter(|(sp, _)| !sp.is_empty()).flat_map(|(sp, s)| one(PathData::new(sp), s.key)).collect()
+            let parts = subpaths.into_iter().zip(shapes).filter(|(sp, _)| !sp.is_empty());
+            (parts.flat_map(|(sp, s)| one(PathData::new(sp), s.key)).collect(), outcome)
         }
-        PathfinderOp::Outline => outline_edges(&arr, shapes, precision),
-        PathfinderOp::HardMix | PathfinderOp::SoftMix => regions_of(&arr)
-            .into_iter()
-            .filter_map(|r| {
-                let key = shapes.get(r.top()?)?.key;
-                Some(Shape::new(r.path, FillRule::NonZero, key))
-            })
-            .collect(),
-    })
+        PathfinderOp::Outline => (outline_edges(&arr, shapes, precision), Ok(())),
+    }
 }
 
 /// The faces of `arr`, each distinct coverage mask's in turn (sorted), each face an outer contour
-/// and the holes of its mask directly inside it ([`face_groups`]).
+/// and the holes of its mask directly inside it ([`face_groups`]). The faces of a mask whose contour
+/// pass fails are missing ([`regions_found`]).
 fn regions_of(arr: &Arrangement) -> Vec<Region> {
-    regions_of_within(arr, usize::MAX).unwrap_or_default()
+    regions_found(arr).0
 }
 
-/// [`regions_of`] while there are at most `limit` faces: `None` as soon as one more is found,
+/// [`regions_of`], and the error of a contour pass that failed.
+fn regions_found(arr: &Arrangement) -> Found<Region> {
+    regions_of_within(arr, usize::MAX).unwrap_or((Vec::new(), Ok(())))
+}
+
+/// [`regions_found`] while there are at most `limit` faces: `None` as soon as one more is found,
 /// without building the faces after it.
-fn regions_of_within(arr: &Arrangement, limit: usize) -> Option<Vec<Region>> {
+fn regions_of_within(arr: &Arrangement, limit: usize) -> Option<Found<Region>> {
     let (masks, sides) = coverages(arr);
     let mut faces: Vec<Vec<PathData>> = vec![Vec::new(); masks.len()];
     let mut found = 0usize;
@@ -344,9 +370,7 @@ fn regions_of_within(arr: &Arrangement, limit: usize) -> Option<Vec<Region>> {
         }
         ControlFlow::Continue(())
     });
-    if walk.is_break() {
-        return None;
-    }
+    let ControlFlow::Continue(outcome) = walk else { return None };
     let mut out = Vec::new();
     for (sources, paths) in masks.into_iter().zip(faces) {
         let mut paths = paths.into_iter().filter(|p| !p.is_empty());
@@ -355,7 +379,7 @@ fn regions_of_within(arr: &Arrangement, limit: usize) -> Option<Vec<Region>> {
             out.push(Region { path: last, sources });
         }
     }
-    Some(out)
+    Some((out, outcome))
 }
 
 /// The class of the face on the clockwise side of each half-edge of an arrangement
@@ -392,6 +416,15 @@ fn renumber(arr: &Arrangement, sides: &mut Sides, classes: &[Option<usize>]) {
     }
 }
 
+/// The most edges that the contour passes over parts of failed batches go through in one walk
+/// ([`each_classified_face`]), counting even the segments removed by merging for each pass.
+const MAX_EDGES_WALKED_AGAIN: usize = 1 << 24;
+
+/// How many contour passes over `arr` stay within [`MAX_EDGES_WALKED_AGAIN`].
+fn repeat_pass_limit(arr: &Arrangement) -> usize {
+    MAX_EDGES_WALKED_AGAIN / arr.top.orig_seg.len().max(1)
+}
+
 /// Calls `f` with each face of `arr` that `sides` puts in one of the classes `0..num_classes`: the
 /// index of its class, the contour pass it is in, and its contours, an outer contour and the holes
 /// of its class directly inside it ([`face_groups`]). Each class's faces come in the order of that
@@ -402,8 +435,19 @@ fn renumber(arr: &Arrangement, sides: &mut Sides, classes: &[Option<usize>]) {
 /// Instead the classes go into batches whose faces share no vertex (so no edge either): one pass
 /// per batch walks each face's contours exactly as its own class's pass would, and the class a
 /// contour bounds is the one of its batch at its first point.
-fn each_classified_face(arr: &Arrangement, num_classes: usize, sides: &Sides, f: impl FnMut(usize, &Contours, &[ContourIdx])) {
-    each_classified_group(arr, num_classes, sides, face_groups, f);
+///
+/// A pass fails for the whole batch when the windings around a point contradict each other. Each half
+/// of the batch then gets a pass of its own, down to a single class, so that one bad class costs a
+/// number of passes that grows with the logarithm of the size of its batch. A class whose own pass
+/// fails has no faces, and neither has one left over when these passes have gone through
+/// [`MAX_EDGES_WALKED_AGAIN`]. The walk goes on to the others and gives the error at the end.
+fn each_classified_face(
+    arr: &Arrangement,
+    num_classes: usize,
+    sides: &Sides,
+    f: impl FnMut(usize, &Contours, &[ContourIdx]),
+) -> Result<(), PathOpsError> {
+    each_classified_group(arr, num_classes, sides, face_groups, f)
 }
 
 /// [`each_classified_face`] with each contour pass split into groups by `group` instead of
@@ -414,23 +458,29 @@ fn each_classified_group(
     sides: &Sides,
     group: impl Fn(&Contours, &[usize]) -> Vec<(usize, Vec<ContourIdx>)>,
     mut f: impl FnMut(usize, &Contours, &[ContourIdx]),
-) {
-    let _ = each_classified_group_until(arr, num_classes, sides, group, |m, c, group| {
+) -> Result<(), PathOpsError> {
+    let walk = each_classified_group_until(arr, num_classes, sides, group, |m, c, group| {
         f(m, c, group);
         ControlFlow::Continue(())
     });
+    match walk {
+        ControlFlow::Continue(outcome) => outcome,
+        ControlFlow::Break(()) => Ok(()),
+    }
 }
 
-/// [`each_classified_group`] until `f` breaks: no group after that one is walked.
+/// [`each_classified_group`] until `f` breaks: no group after that one is walked. A walk that does not
+/// break gives the outcome of its passes.
 fn each_classified_group_until(
     arr: &Arrangement,
     num_classes: usize,
     sides: &Sides,
     group: impl Fn(&Contours, &[usize]) -> Vec<(usize, Vec<ContourIdx>)>,
     mut f: impl FnMut(usize, &Contours, &[ContourIdx]) -> ControlFlow<()>,
-) -> ControlFlow<()> {
+) -> ControlFlow<(), Result<(), PathOpsError>> {
+    let mut outcome = Ok(());
     if num_classes == 0 {
-        return ControlFlow::Continue(());
+        return ControlFlow::Continue(outcome);
     }
     let top = &arr.top;
     // The classes of the faces around each vertex.
@@ -446,16 +496,18 @@ fn each_classified_group_until(
             }
         }
     }
+    let mut present = vec![false; num_classes];
     let mut near = vec![Vec::new(); num_classes];
     for at in around.values() {
         for &a in at {
+            present[a] = true;
             near[a].extend(at.iter().copied().filter(|&b| b != a));
         }
     }
     // Greedy colouring: each class takes the first batch none of its neighbours is in.
     let mut batch = vec![usize::MAX; num_classes];
     let mut batches = 0;
-    for m in 0..num_classes {
+    for (m, _) in present.into_iter().enumerate().filter(|&(_, has_face)| has_face) {
         let mut taken = vec![false; batches];
         for &n in &near[m] {
             if let Some(t) = taken.get_mut(batch[n]) {
@@ -465,26 +517,49 @@ fn each_classified_group_until(
         batch[m] = taken.iter().position(|t| !t).unwrap_or(batches);
         batches = batches.max(batch[m] + 1);
     }
-    for b in 0..batches {
-        let c = arr.contours_by_side(|h| sides[h].is_some_and(|m| batch[m] == b));
-        let owner: Option<Vec<usize>> = c
-            .contours()
-            .map(|ct| {
-                let Some(kurbo::PathEl::MoveTo(p)) = ct.path.elements().first() else { return None };
-                around.get(&vertex_key(*p))?.iter().copied().find(|&m| batch[m] == b)
-            })
-            .collect();
-        let Some(owner) = owner else {
-            // Not expected: every contour starts at a vertex of the arrangement. Fall back to a
-            // pass per class for this batch.
-            for m in (0..num_classes).filter(|m| batch[*m] == b) {
-                let c = arr.contours_by_side(|h| sides[h] == Some(m));
-                let owner = vec![m; c.contours().count()];
-                for (_, g) in group(&c, &owner) {
-                    if f(m, &c, &g).is_break() {
-                        return ControlFlow::Break(());
+    // The classes of each batch still to walk, the next one last, and whether they are part of a batch
+    // that failed.
+    let mut left = vec![(Vec::new(), false); batches];
+    for (m, &b) in batch.iter().enumerate() {
+        if b != usize::MAX {
+            left[batches - 1 - b].0.push(m);
+        }
+    }
+    let mut again = repeat_pass_limit(arr);
+    let mut walked = vec![false; num_classes];
+    while let Some((mut classes, part)) = left.pop() {
+        if part {
+            let Some(n) = again.checked_sub(1) else {
+                outcome = Err(PathOpsError::Degenerate);
+                continue;
+            };
+            again = n;
+        }
+        for &m in &classes {
+            walked[m] = true;
+        }
+        let owned = arr.contours_by_side(|h| sides[h].is_some_and(|m| walked[m])).ok().and_then(|c| {
+            let owner: Option<Vec<usize>> = c
+                .contours()
+                .map(|ct| {
+                    if let [m] = classes[..] {
+                        return Some(m);
                     }
-                }
+                    let Some(kurbo::PathEl::MoveTo(p)) = ct.path.elements().first() else { return None };
+                    around.get(&vertex_key(*p))?.iter().copied().find(|&m| walked[m])
+                })
+                .collect();
+            Some((c, owner?))
+        });
+        for &m in &classes {
+            walked[m] = false;
+        }
+        let Some((c, owner)) = owned else {
+            if classes.len() > 1 {
+                let half = classes.split_off(classes.len() / 2);
+                left.extend([(half, true), (classes, true)]);
+            } else {
+                outcome = Err(PathOpsError::Degenerate);
             }
             continue;
         };
@@ -494,7 +569,7 @@ fn each_classified_group_until(
             }
         }
     }
-    ControlFlow::Continue(())
+    ControlFlow::Continue(outcome)
 }
 
 /// Lists of inputs, each ascending as [`Arrangement::covered`] gives them, found by the inputs
@@ -657,28 +732,38 @@ pub fn regions_with(shapes: &[Shape], precision: f64) -> Vec<Region> {
     arrangement(shapes, precision).map(|a| regions_of(&a)).unwrap_or_default()
 }
 
-/// [`regions_with`], or `None` when the sweep cuts the shapes into more than `max_edges` pieces
-/// (the faces are then not built).
-pub(crate) fn regions_capped(shapes: &[Shape], precision: f64, max_edges: usize) -> Option<Vec<Region>> {
+/// [`regions_with`] and the error of a contour pass that failed, or `None` when the sweep cuts the
+/// shapes into more than `max_edges` pieces (the faces are then not built).
+pub(crate) fn regions_capped(shapes: &[Shape], precision: f64, max_edges: usize) -> Option<Found<Region>> {
     regions_capped_with_sweep(shapes, precision, max_edges, None)
 }
 
 /// Returns the capped regions and, when requested, saves the sweep they come from.
-pub(crate) fn regions_capped_with_sweep(shapes: &[Shape], precision: f64, max_edges: usize, sweep: Option<&mut FilledSweep>) -> Option<Vec<Region>> {
-    let Some(a) = arrangement_within(outlines(shapes), precision, max_edges).ok()? else { return Some(Vec::new()) };
-    let regions = regions_of(&a);
+pub(crate) fn regions_capped_with_sweep(
+    shapes: &[Shape],
+    precision: f64,
+    max_edges: usize,
+    sweep: Option<&mut FilledSweep>,
+) -> Option<Found<Region>> {
+    let Some(a) = arrangement_within(outlines(shapes), precision, max_edges).ok()? else { return Some((Vec::new(), Ok(()))) };
+    let regions = regions_found(&a);
     if let Some(sweep) = sweep {
         *sweep = FilledSweep::new(a, shapes);
     }
     Some(regions)
 }
 
-/// [`regions_capped`], or `None` as well when an outline runs through one of the areas
-/// ([`own_edges_inside`]): the areas are then not all bounded by edges. `sweep`, when given, becomes
-/// the sweep they come from.
+/// The areas of [`regions_capped`], or `None` as well when one is missing because its contour pass
+/// failed, or an outline runs through one of them ([`own_edges_inside`]): the areas are then not all
+/// bounded by edges. `sweep`, when given, becomes the sweep they come from.
 pub(crate) fn undivided_regions(shapes: &[Shape], precision: f64, max_edges: usize, sweep: Option<&mut FilledSweep>) -> Option<Vec<Region>> {
     let Some(a) = arrangement_within(outlines(shapes), precision, max_edges).ok()? else { return Some(Vec::new()) };
-    let regions = if own_edges_inside(&a) { None } else { Some(regions_of(&a)) };
+    let regions = if own_edges_inside(&a) {
+        None
+    } else {
+        let (regions, outcome) = regions_found(&a);
+        outcome.is_ok().then_some(regions)
+    };
     if let Some(sweep) = sweep {
         *sweep = FilledSweep::new(a, shapes);
     }
@@ -723,9 +808,10 @@ fn own_edges_inside(arr: &Arrangement) -> bool {
 
 /// [`regions`] when there are at most `limit` of them; `None` when there are more, found as soon
 /// as the face past `limit` is built (the faces after it are not built).
+/// Faces from a failed contour pass are left out and do not count toward `limit`.
 pub fn regions_within(shapes: &[Shape], limit: usize) -> Option<Vec<Region>> {
     match arrangement(shapes, DEFAULT_PRECISION) {
-        Some(a) => regions_of_within(&a, limit),
+        Some(a) => regions_of_within(&a, limit).map(|(regions, _)| regions),
         None => Some(Vec::new()),
     }
 }

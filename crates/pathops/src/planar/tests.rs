@@ -776,8 +776,8 @@ fn closed_gap_search_reports_its_limit_without_partial_results() {
     assert_eq!(gap_inputs(&shapes, 0.05), bridged);
     let mut expected = shape_builder(&bridged, true);
     expected.lines.retain(|p| p.key < shapes.len() as u64);
-    let (arr, outcome) = builder_capped(&shapes, true, 0.05, DEFAULT_PRECISION, false);
-    assert_eq!(outcome, Ok(()));
+    let (arr, outcome, filled) = builder_capped(&shapes, true, 0.05, DEFAULT_PRECISION, false);
+    assert_eq!((outcome, filled), (Ok(()), None));
     assert!(!arr.lines.is_empty() && !arr.edges.is_empty());
     assert_eq!(arr, expected);
     assert_eq!(shape_builder_with_gap_report(&shapes, true, 0.05), (expected, report));
@@ -1576,7 +1576,7 @@ fn a_map_past_its_edge_cap_is_not_built() {
     assert!(map::map_within(&s, false, DEFAULT_PRECISION, 1000).is_ok_and(|m| m.is_some()));
     assert!(map::map_within(&s, false, DEFAULT_PRECISION, 500).is_err());
     let bars = bar_grid(20);
-    assert!(crate::pathfinder::regions_capped(&bars, DEFAULT_PRECISION, 100_000).is_some_and(|r| r.len() > 400));
+    assert!(crate::pathfinder::regions_capped(&bars, DEFAULT_PRECISION, 100_000).is_some_and(|(r, outcome)| r.len() > 400 && outcome.is_ok()));
     assert!(crate::pathfinder::regions_capped(&bars, DEFAULT_PRECISION, 1000).is_none());
 }
 
@@ -1593,9 +1593,10 @@ fn filled_areas_past_their_edge_cap_are_not_welded() {
     };
     let (all, pieces) = welded(&|| Some(regions_with(&bars, DEFAULT_PRECISION)));
     assert!(pieces > 1000, "{pieces} pieces");
-    assert_eq!(welded(&|| regions_capped(&bars, DEFAULT_PRECISION, pieces)), (all.clone(), pieces));
+    let capped = |max_edges: usize| regions_capped(&bars, DEFAULT_PRECISION, max_edges).map(|(regions, _)| regions);
+    assert_eq!(welded(&|| capped(pieces)), (all.clone(), pieces));
     assert_eq!(welded(&|| undivided_regions(&bars, DEFAULT_PRECISION, pieces, None)), (all, pieces));
-    assert_eq!(welded(&|| regions_capped(&bars, DEFAULT_PRECISION, pieces - 1)), (None, 0));
+    assert_eq!(welded(&|| capped(pieces - 1)), (None, 0));
     assert_eq!(welded(&|| undivided_regions(&bars, DEFAULT_PRECISION, pieces - 1, None)), (None, 0));
 }
 

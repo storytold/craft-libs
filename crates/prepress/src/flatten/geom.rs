@@ -1086,7 +1086,7 @@ mod tests {
             all.extend(s.path.iter());
         }
         let top = Topology::<i32>::from_path(&all, 1e-6).unwrap();
-        top.contours(|w| *w != 0).contours().map(|c| c.path.area()).sum::<f64>().abs()
+        top.try_contours(|w| *w != 0).unwrap().contours().map(|c| c.path.area()).sum::<f64>().abs()
     }
 
     #[test]
