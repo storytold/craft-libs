@@ -12,6 +12,62 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Wrap::ElideStart` shows the last paragraph of a text with several paragraphs, and `Wrap::ElideMiddle` the first and
   the last, with the ellipsis between them. Before, they showed one earlier paragraph with an ellipsis at its end.
 
+### craft-svg: the checks and the path reader use a plain `href` before `xlink:href`
+
+- Of two references on one element the plain `href` counts, in either order, as in usvg 0.48. The depth check of
+  `craft_svg::tree` followed both, so it could refuse a drawing with `Error::TooDeep` over a reference that isn't used.
+  `ImageResolver::check_document` counted a damaged image in the reference that isn't used and missed one in the
+  reference that is.
+- `craft_svg::paths` took the first of the two on a `<use>`, so it could read another shape than the one that is drawn. An
+  `href` in a namespace other than that of XLink is no longer read as a reference.
+- An app that checks a drawing with `craft_svg::tree` and converts it with a usvg of its own needs usvg 0.48 or later:
+  0.47 takes `xlink:href` first, and the depth check no longer follows that one.
+
+### craft-ui-contract, craft-ui-widgets, craft-ui-panels, craft-ui-canvas: `SetValue` for ratings and dividers
+
+- An AccessKit `SetValue` request with NaN or infinity does not reach a component and does not move the focus, so
+  `Intents::take_set_value` and `take_set_value_at` return only finite numbers. A component of your own needs no check
+  for them. Before, NaN and negative infinity picked the first entry of a `Select`, and positive infinity picked
+  its last. A plain egui widget, such as `egui::DragValue`, still gets the request.
+- `Rating`, and the stars of a tile in a `TileGrid`: an AccessKit `SetValue` request sets the rating. Before, only
+  Increment and Decrement worked. The browser's accessibility mirror offers no field that sends this request for them.
+- An AccessKit `SetValue` request moves a divider in `DockColumn`, `IconicColumn`, `SplitArea`, `StackSections`, and
+  `SplitViews`. Before, only Increment and Decrement worked.
+- Clicking the stars of a read-only tile in a `TileGrid` leaves its rating unchanged.
+
+### craft-pdf: an app sets how much of a PDF's structure opening it reads
+
+- `syntax::DecodeLimits`, which `OpenOptions` holds, has three more limits: `with_max_xref_entries` (the objects the
+  cross-reference data locates), `with_max_xref_sections` (its sections) and `with_max_page_tree_entries`. The defaults
+  are the numbers that were fixed before: 8,388,607, 256 and 100,000. An app that opens larger files raises them after
+  it has checked the size of the file and the free memory.
+- New `syntax::Pdf::objects_left_out_at_limit`: the file was read from its object headers and has more objects than the
+  limit, so some of them read as missing. An app can warn, or open the file again with a higher limit.
+- In such a file, an object stream past the limit no longer changes which object stream other objects are read from, and
+  a later copy of an object in an object stream still replaces the earlier one. An encrypted file whose encryption
+  dictionary is past the limit does not open; it is not read as an unencrypted one.
+- When a file read from its object headers has two copies of an object stream, an object that is only in the earlier copy
+  reads as missing. Before, it could read as another object of the later copy.
+- An encrypted file that is read from its object headers gives `LoadPdfError::Decryption` for a wrong password or an
+  unsupported encryption. Before, it gave `Invalid`, so an app could not ask for the password.
+- A file whose last update is cut off does not open when the page tree of that update is past the limit. Before, the
+  pages from before the update were shown.
+- A file with many cross-reference sections takes no more of the stack than one with a single section, and only one
+  section is held in memory beside the table it is added to.
+
+### craft-font-store: only the user removes a source, and one address is one source
+
+- `FontStore::remove_user_source` returns `Error::NotAllowed` for an agent, as `add_user_source` and
+  `replace_user_source` do.
+- `fetch_indexes`, `update_indexes` and `refresh_indexes` leave out a source that another app removed while a later
+  source was downloading.
+- After checking the caller and any new address, `add_user_source`, `replace_user_source` and `remove_user_source`
+  return `Error::Io` if `settings.json` can't be read and leave the file as it is. Adding a source used to write a new
+  file without the sources it had, and changing one returned `Error::SourceNotListed`.
+- An address that sends the same request as a listed one, such as one with another `#fragment`, is already listed.
+- New `is_source_address` tells whether an address can be added, and `same_source_address` whether two are one source.
+  `craft-font-manager`'s `FakeStore` uses both, so it refuses a bad port or percent escape too.
+
 ### craft-menu: the shortcut summary names a command's submenus
 
 - `summary::text`, `summary::text_for` and `summary::html` write the submenus of a command before its label, as the
@@ -80,8 +136,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   Before, an arrow key on a slider bound to NaN went to the start of its range. `ThumbRow` already did this.
 - A `Fader` bound to infinity shows no cap, and its value does not read `floor_text`; the marks on its scale stay. Bind a
   silent fader to the start of its range.
-- Assistive technology gets no number for a `Numeric` whose value is NaN or infinite. `Slider`, `RangeSlider`,
-  `ThumbRow` and `NumberField` ignore NaN or infinity in a `SetValue` request.
+- Assistive technology gets no number for a `Numeric` whose value is NaN or infinite.
 - A drag that starts at NaN can commit even when the app keeps NaN until release.
 - A drag of one end of a `RangeSlider` goes on when the other end is NaN, and when the app stores the ends in `f32`.
   Dragging the body requires two finite ends.
