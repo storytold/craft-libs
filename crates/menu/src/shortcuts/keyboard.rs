@@ -21,7 +21,7 @@ use craft_ui::primitives::{PaintShape, StrokeWidth, TextRun, Wrap};
 use craft_ui::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceKind, SurfaceStyle, TextLook, TypeRole};
 use egui::{CornerRadius, Rect, Response, Ui, Vec2, vec2};
 
-use super::state::{DialogState, Env};
+use super::state::{DialogState, Env, join_names};
 use super::words::Say;
 use super::{CapNames, KeyboardPlace};
 
@@ -597,14 +597,17 @@ fn cap_legend(say: &Say, key: Key, platform: Platform) -> String {
     printed.to_owned()
 }
 
-/// The holder's label, with its scope when that is not Application.
-fn holder_text(say: &Say, keymap: &Keymap, h: &KeyHolder) -> String {
-    let label = say.label_of(keymap, &h.holder.command);
-    if h.scope.is_app() {
-        label
-    } else {
-        say.words().label_scope.fill(&[("label", label.as_str()), ("scope", say.scope_name(keymap.scopes(), &h.scope).as_str())])
-    }
+/// The holders' names, each with its scope when that is not Application.
+fn holder_texts(env: &Env<'_>, holders: &[&KeyHolder]) -> Vec<String> {
+    let commands: Vec<&CommandRef> = holders.iter().map(|h| &h.holder.command).collect();
+    let texts = holders.iter().zip(env.command_names(&commands)).map(|(h, label)| {
+        if h.scope.is_app() {
+            return label;
+        }
+        let scope = env.text.scope_name(env.keymap.scopes(), &h.scope);
+        env.text.words().label_scope.fill(&[("label", label.as_str()), ("scope", scope.as_str())])
+    });
+    texts.collect()
 }
 
 /// Every cap of the layout with its colour, legend and name for `mods`.
@@ -650,18 +653,10 @@ fn cap_views(env: &Env<'_>, state: &KeyboardState, index: &Index, mods: Mods) ->
                     view.legend = cap_legend(say, key, platform);
                     let spoken =
                         if mods.is_none() { say.key_word(key, platform) } else { say.trigger(&Trigger::single(Chord { mods, key }), platform) };
-                    let mut names: Vec<String> = Vec::new();
-                    for h in holders {
-                        let t = holder_text(say, env.keymap, h);
-                        if !names.contains(&t) {
-                            names.push(t);
-                        }
-                    }
-                    view.name = if names.is_empty() {
-                        spoken
-                    } else {
-                        words.chord_label.fill(&[("chord", spoken.as_str()), ("label", names.join(", ").as_str())])
-                    };
+                    let texts = holder_texts(env, &holders.iter().collect::<Vec<_>>());
+                    let names = join_names(holders.iter().map(|h| &h.holder.command).zip(texts));
+                    view.name =
+                        if names.is_empty() { spoken } else { words.chord_label.fill(&[("chord", spoken.as_str()), ("label", names.as_str())]) };
                     view.description = match view.class {
                         Class::Free => words.not_assigned.as_str(),
                         Class::App => words.application.as_str(),
@@ -800,12 +795,13 @@ fn key_list(ui: &mut Ui, env: &Env<'_>, state: &DialogState, index: &Index, mods
         return;
     }
     let current = Chord { mods, key }.effective(platform);
-    for (at, (chord, holder)) in entries.iter().enumerate() {
+    let names = holder_texts(env, &entries.iter().map(|(_, holder)| *holder).collect::<Vec<_>>());
+    for (at, ((chord, holder), name)) in entries.iter().zip(names).enumerate() {
         Row::new().show(ui, |ui, _| {
             let text = say.trigger(&holder.holder.binding.trigger, platform);
             let shade = if *chord == current { craft_ui::display::Shade::Normal } else { craft_ui::display::Shade::Muted };
             Text::new(text).shade(shade).id_salt(("shortcuts.keyChord", at)).show(ui);
-            if clicked(&craft_ui::buttons::Link::new(holder_text(say, env.keymap, holder)).id_salt(("shortcuts.keyHolder", at)).show(ui)) {
+            if clicked(&craft_ui::buttons::Link::new(name).wrap(Wrap::Wrap).id_salt(("shortcuts.keyHolder", at)).show(ui)) {
                 *go = Some(holder.holder.command.clone());
             }
         });

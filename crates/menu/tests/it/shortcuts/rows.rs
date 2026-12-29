@@ -438,6 +438,34 @@ fn the_detail_pane_names_same_label_holders_with_their_folders() {
     }
 }
 
+/// A row's description says what its name leaves out: the submenus painted before the label, that the shortcut is
+/// shared, and how to record one.
+#[trial]
+fn a_rows_description_has_its_submenus() {
+    let command =
+        |id: &str, folder: &str| CommandDef::new(id, "Run", Scope::app()).with_path(["File", "Scripts", folder, "Run"].map(str::to_owned).to_vec());
+    let save = CommandDef::new("file.save", "Save", Scope::app()).with_path(["File", "Save"].map(str::to_owned).to_vec());
+    let chord = Binding::parse("Cmd+J").expect("a chord");
+    let catalog = vec![command("script.print", "Print"), command("script.web", "Web"), save.with_default(chord.clone())];
+    let hint = "Click, then press the new keys. Esc cancels, Delete clears";
+    let clash = "Shares a shortcut with another command";
+    let shown = |editable: bool| {
+        let mut options = fixture::options();
+        options.editable = editable;
+        let mut keymap = Keymap::new(catalog.clone(), Scopes::new(), Platform::Mac);
+        keymap.assign(&CommandRef::from("script.web"), chord.clone(), Policy::Keep).expect("assigns");
+        Rig::new(keymap, options, None)
+    };
+    let rig = shown(true);
+    assert_eq!(rig.descriptions(Role::ROW, "Run"), [format!("Scripts › Print. {hint}")]);
+    assert_eq!(rig.descriptions(Role::ROW, "Run (Changed)"), [format!("Scripts › Web. {clash}. {hint}")]);
+    assert_eq!(rig.descriptions(Role::ROW, "Save"), [format!("{clash}. {hint}")]);
+
+    let rig = shown(false);
+    assert_eq!(rig.descriptions(Role::ROW, "Run"), ["Scripts › Print"]);
+    assert_eq!(rig.descriptions(Role::ROW, "Run (Changed)"), [format!("Scripts › Web. {clash}")]);
+}
+
 /// On Windows, equivalent defaults from one command produce one bare holder name.
 #[trial]
 fn equivalent_windows_defaults_name_the_holder_once_by_its_label() {

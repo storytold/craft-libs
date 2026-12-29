@@ -11,7 +11,7 @@ use craft_ui::display::{Shade, Text};
 use craft_ui::form::Field;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::pickers::Select;
-use craft_ui::primitives::IconSpec;
+use craft_ui::primitives::{IconSpec, Wrap};
 use craft_ui::runtime::focus::{self, FocusTarget};
 use craft_ui::style::TypeRole;
 use craft_ui::text::TextField;
@@ -283,7 +283,8 @@ fn holders(ui: &mut Ui, env: &Env<'_>, state: &mut DialogState) {
     }
     Text::new(words.currently_assigned_to.clone()).show(ui);
     let mut go = None;
-    for (n, (holder, label)) in field.holders.iter().zip(env.holder_names(&field.holders)).enumerate() {
+    let (held, shadowed) = env.field_names(&field);
+    for (n, (holder, label)) in field.holders.iter().zip(held).enumerate() {
         let home = env.keymap.bindable(&holder.command).map(|b| b.scope.clone());
         let text = match &holder.binding.scope {
             Some(scope) if Some(scope) != home.as_ref() => words.label_scope.fill(&[("label", &label), ("scope", &scope_name(env, scope))]),
@@ -293,11 +294,8 @@ fn holders(ui: &mut Ui, env: &Env<'_>, state: &mut DialogState) {
             go = Some(holder.command.clone());
         }
     }
-    for (n, (holder, label)) in field.shadows.iter().zip(env.holder_names(&field.shadows)).enumerate() {
-        let home = env.keymap.bindable(&holder.command).map(|b| b.scope.clone()).unwrap_or_else(Scope::app);
-        let scope = scope_name(env, holder.binding.scope_or(&home));
-        let text = words.label_scope_both_work.fill(&[("label", &label), ("scope", &scope)]);
-        if clicked(&Link::new(text).id_salt(("shadow", n)).show(ui)) {
+    for (n, (holder, text)) in field.shadows.iter().zip(shadowed).enumerate() {
+        if clicked(&Link::new(text).wrap(Wrap::Wrap).id_salt(("shadow", n)).show(ui)) {
             go = Some(holder.command.clone());
         }
     }

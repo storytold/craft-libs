@@ -47,6 +47,66 @@ fn the_line_under_the_field_names_every_holder() {
     }
 }
 
+/// The text the dialog shows that starts with `start`.
+fn line(rig: &Rig, start: &str) -> String {
+    let texts: Vec<_> = rig.fixture.texts().iter().map(|run| run.text.to_string()).collect();
+    texts.iter().find(|text| text.starts_with(start)).cloned().unwrap_or_else(|| panic!("{start} in {texts:?}"))
+}
+
+/// Two commands that share a default in one scope do not both answer it: the line names the other one without saying
+/// that both work.
+#[trial]
+fn the_line_under_the_field_names_a_command_that_shares_the_default() {
+    let command = |id: &str, label: &str| CommandDef::new(id, label, Scope::app()).with_default(Binding::parse("Cmd+J").unwrap());
+    let catalog = vec![command("file.place", "Place"), command("file.link", "Link")];
+    let mut options = options();
+    options.layout = Layout::CommandLists;
+    let mut rig = Rig::new(Keymap::new(catalog, Scopes::new(), Platform::Mac), options, None);
+    rig.click("Link");
+    record(&mut rig, Key::J);
+    assert_eq!(line(&rig, "Now used by"), "Now used by Place");
+}
+
+/// The line under the New Shortcut field names a command that has the shortcut in another scope, where both work, and
+/// Assign leaves the shortcut to it.
+#[trial]
+fn the_line_under_the_field_names_a_holder_of_another_scope() {
+    let mut rig = Rig::tuned(Platform::Mac, |options| options.layout = Layout::CommandLists);
+    rig.click("Bring to Front");
+    record(&mut rig, Key::B);
+    assert_eq!(line(&rig, "Now used by"), "Now used by Bold (Text, both work)");
+    rig.click("Assign");
+    assert_eq!(rig.bindings("type.bold"), ["Text: Cmd+B"], "Bold keeps the shortcut");
+
+    record(&mut rig, Key::J);
+    assert_eq!(line(&rig, "Not used"), "Not used by any command");
+}
+
+/// In the Commands list, rows of one label show the menus of their commands and have them as their description. A label
+/// that one row has stands alone.
+#[trial]
+fn rows_of_one_label_show_their_menus_in_the_commands_list() {
+    let command = |id: &str, path: &[&str]| {
+        CommandDef::new(id, path[path.len() - 1], Scope::app()).with_path(path.iter().map(|part| (*part).to_owned()).collect())
+    };
+    let catalog = vec![
+        command("script.print", &["File", "Print", "Run"]),
+        command("script.web", &["File", "Web", "Run"]),
+        command("file.place", &["File", "Import", "Place"]),
+    ];
+    let mut options = options();
+    options.layout = Layout::CommandLists;
+    let rig = Rig::new(Keymap::new(catalog, Scopes::new(), Platform::Mac), options, None);
+    let texts: Vec<_> = rig.fixture.texts().iter().map(|run| run.text.to_string()).collect();
+    for menus in ["File › Print", "File › Web"] {
+        assert!(texts.iter().any(|text| text == menus), "{menus} in {texts:?}");
+    }
+    assert!(!texts.iter().any(|text| text == "File › Import"), "{texts:?}");
+    let described = |label: &str| rig.descriptions(Role::LIST_ITEM, label);
+    assert_eq!(described("Run"), ["File › Print", "File › Web"]);
+    assert_eq!(described("Place"), [""]);
+}
+
 /// The bindings of Bring to Front, compared as bindings rather than as their text.
 fn keys(rig: &Rig) -> Vec<Binding> {
     rig.shared.borrow().km.bindings(&CommandRef::from("object.front")).to_vec()
