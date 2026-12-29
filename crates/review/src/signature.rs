@@ -278,7 +278,7 @@ impl SignatureDraft {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #![allow(clippy::unwrap_used)]
     use craft_png::test_support::{cut_palette_png, indexed_png};
     use craft_ui::testing::trial;
