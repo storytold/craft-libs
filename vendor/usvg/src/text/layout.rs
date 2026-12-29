@@ -1384,6 +1384,11 @@ impl DatabaseExt for Database {
     }
 }
 
+// Craft patch (glyphs of several fonts)
+/// The search for fallback fonts ends after this many characters that no font has. For each of them
+/// the default resolver looks through every font of the database.
+const MAX_SKIPPED_CHARS: usize = 16;
+
 /// Text shaping with font fallback.
 pub(crate) fn shape_text(
     text: &str,
@@ -1408,61 +1413,47 @@ pub(crate) fn shape_text(
     )
     .unwrap_or_default();
 
-    // Remember all fonts used for shaping.
+    // Craft patch (glyphs of several fonts)
+    // Skip a missing character once the resolver cannot give it a new, loadable font.
     let mut used_fonts = vec![font.id];
+    let mut skipped_chars = Vec::new();
 
-    // Loop until all glyphs become resolved or until no more fonts are left.
-    'outer: loop {
-        let mut missing = None;
-        for glyph in &glyphs {
-            if glyph.is_missing() {
-                missing = Some(glyph.byte_idx.char_from(text));
-                break;
-            }
+    while let Some(c) = glyphs
+        .iter()
+        .filter(|glyph| glyph.is_missing())
+        .map(|glyph| glyph.byte_idx.char_from(text))
+        .find(|c| !skipped_chars.contains(c))
+        .filter(|_| skipped_chars.len() < MAX_SKIPPED_CHARS)
+    {
+        let Some(fallback_font) = (resolver.select_fallback)(c, &used_fonts, fontdb)
+            .filter(|id| !used_fonts.contains(id))
+            .and_then(|id| fontdb.load_font(id, variations))
+        else {
+            skipped_chars.push(c);
+            continue;
+        };
+        used_fonts.push(fallback_font.id);
+
+        let Some(fallback_glyphs) = shape_text_with_font(
+            text,
+            Arc::new(fallback_font),
+            small_caps,
+            apply_kerning,
+            variations,
+            font_size,
+            font_optical_sizing,
+            fontdb,
+        )
+        .filter(|glyphs| !glyphs.is_empty()) else {
+            continue;
+        };
+
+        if fallback_glyphs.iter().all(|g| !g.is_missing()) {
+            glyphs = fallback_glyphs;
+            break;
         }
 
-        if let Some(c) = missing {
-            let fallback_font = match (resolver.select_fallback)(c, &used_fonts, fontdb)
-                .and_then(|id| fontdb.load_font(id, variations))
-            {
-                Some(v) => Arc::new(v),
-                None => break 'outer,
-            };
-
-            // Shape again, using a new font.
-            let fallback_glyphs = shape_text_with_font(
-                text,
-                fallback_font.clone(),
-                small_caps,
-                apply_kerning,
-                variations,
-                font_size,
-                font_optical_sizing,
-                fontdb,
-            )
-            .unwrap_or_default();
-
-            let all_matched = fallback_glyphs.iter().all(|g| !g.is_missing());
-            if all_matched {
-                // Replace all glyphs when all of them were matched.
-                glyphs = fallback_glyphs;
-                break 'outer;
-            }
-
-            // Craft patch (glyphs of several fonts)
-            // A resolver that returns a font again has no other one.
-            if used_fonts.contains(&fallback_font.id) {
-                break 'outer;
-            }
-
-            // Copy new glyphs.
-            glyphs = merge_glyphs(glyphs, fallback_glyphs, takes_fallback);
-
-            // Remember this font.
-            used_fonts.push(fallback_font.id);
-        } else {
-            break 'outer;
-        }
+        glyphs = merge_glyphs(glyphs, fallback_glyphs, takes_fallback);
     }
 
     // Warn about missing glyphs.

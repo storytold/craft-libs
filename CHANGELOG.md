@@ -12,7 +12,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A fallback font gives the characters it has also when it draws the text with another number of glyphs. Before, those
   characters stayed empty boxes. When a font lacks an accent and a fallback font has both the letter and the accent, the
   letter comes from the fallback font too.
-- An app gets this with the `usvg` entry in its `[patch.crates-io]`.
+- The search for fallback fonts goes on after a character that no font has, up to 16 of them. Before, it ended at the first
+  one.
+- An app gets this with the `usvg` entry in its `[patch.crates-io]`. craft-pdf's `write-svg` parses with usvg 0.47, which
+  the entry does not change.
 
 ### craft-dialogs, craft-host: a file that appears after a Save panel closes is asked about
 

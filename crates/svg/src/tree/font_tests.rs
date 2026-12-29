@@ -1,6 +1,8 @@
 //! Text that uses several fonts, as `vendor/usvg` lays it out.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use usvg::{FallbackSelectionFn, FontResolver};
 
 use super::{Limits, parse_text};
@@ -107,6 +109,7 @@ fn a_fallback_font_gives_the_characters_it_has() {
     // No font here has the Thai letter.
     let rest = [("BBH Bartle", "a"), ("BBH Bartle", "\u{e01}")];
     assert_eq!(read("BBH Bartle", "e&#x301;a&#xe01;"), [span(&[&[("ABeeZee", "e\u{301}")], &rest[..]].concat())]);
+    assert_eq!(read("BBH Bartle", "&#xe01;e&#x301;"), [span(&[("BBH Bartle", "\u{e01}"), ("ABeeZee", "e\u{301}")])]);
     // Both fonts draw this one with two glyphs. The letter comes from the font that has its accent.
     let accent = [("ABeeZee", ""), ("ABeeZee", "q\u{301}")];
     assert_eq!(read("BBH Bartle", "q&#x301;a&#xe01;"), [span(&[&accent[..], &rest[..]].concat())]);
@@ -123,10 +126,32 @@ fn a_fallback_font_gives_the_characters_it_has() {
     assert_eq!(read("Ubuntu", marks), [span(&[("Ubuntu", ""), ("Ubuntu", ""), ("Ubuntu", ""), ("Ubuntu", marks)])]);
 }
 
-/// The search for a fallback font ends when the resolver returns a font it has returned before.
+/// The resolver is asked once for a character that no font has, and for 16 such characters at most.
+#[test]
+fn the_search_for_fallback_fonts_is_limited() {
+    let calls = AtomicUsize::new(0);
+    let asked = |text: &str| {
+        calls.store(0, Ordering::Relaxed);
+        let none: FallbackSelectionFn<'_> = Box::new(|_, _, _| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            None
+        });
+        glyphs(&format!(r#"<text font-family="BBH Bartle">{text}</text>"#), none);
+        calls.load(Ordering::Relaxed)
+    };
+    let private_use: String = ('\u{e000}'..'\u{e028}').collect();
+    assert_eq!(asked(&private_use[..3 * 5].repeat(2)), 5);
+    assert_eq!(asked(&private_use), 16);
+}
+
+/// A repeated fallback font ends the search for that character.
 #[test]
 fn a_fallback_font_is_tried_once() {
-    let same: FallbackSelectionFn<'_> =
-        Box::new(|_, _, fontdb| fontdb.faces().find(|f| f.families.first().is_some_and(|(name, _)| name == "ABeeZee")).map(|f| f.id));
+    let calls = AtomicUsize::new(0);
+    let same: FallbackSelectionFn<'_> = Box::new(|_, _, fontdb| {
+        assert!(calls.fetch_add(1, Ordering::Relaxed) < 3, "the resolver kept returning the same font");
+        fontdb.faces().find(|f| f.families.first().is_some_and(|(name, _)| name == "ABeeZee")).map(|f| f.id)
+    });
     assert_eq!(glyphs(r#"<text font-family="BBH Bartle">a&#xe01;</text>"#, same), [span(&[("BBH Bartle", "a"), ("BBH Bartle", "\u{e01}")])]);
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
 }
