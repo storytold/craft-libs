@@ -11,8 +11,8 @@ use egui::{Pos2, Response};
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum PresetEvent<K> {
-    /// A selection change the browser did not write to the host. With `view_selection`, the browser reports
-    /// changes here even when the host supplied `Bind::bound`.
+    /// A selection edit the browser did not write to the host. With `view_selection`, user edits are reported
+    /// here even for `Bind::bound`. Restoring the host selection after rows disappear emits no such event.
     Selection(SelectionChange<K>),
     /// A host payload was dropped onto a preset or between presets (`PresetBrowser::takes_drop`).
     #[non_exhaustive]

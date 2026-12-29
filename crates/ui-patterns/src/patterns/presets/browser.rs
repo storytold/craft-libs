@@ -414,9 +414,9 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     browser_id: Option<Id>,
     state: Bind<'a, PresetState<K>>,
     source: &'a PresetSource<'a, K>,
-    /// The host's selection. The browser writes changes to `Bind::bound` and reports them as `PresetEvent::Selection`
-    /// with `Bind::given`. With `view_selection`, the view keeps the selection and reports changes without writing
-    /// to either binding.
+    /// The host's selection. The browser writes user edits to `Bind::bound` and reports them as `PresetEvent::Selection`
+    /// with `Bind::given`. With `view_selection`, the view keeps the selection and reports user edits for either binding
+    /// without writing to it. If the selected rows disappear, the view can restore the host's selection without an event.
     #[prop]
     selection: Option<Bind<'a, Selection<K>>>,
     /// How picks select: `Single` by default; `Multi` gives the collection rules in both views.
