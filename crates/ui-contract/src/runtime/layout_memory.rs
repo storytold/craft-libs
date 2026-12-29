@@ -70,11 +70,14 @@ pub(crate) struct Measured {
     /// container measures content-sized in its column's first sweep and across the column in the second, in rooms that
     /// can differ by less than the tolerance: the two are different measures.
     pub wide: bool,
+    /// Whether a leaf in the container showed less than its whole content in this room. A cut line ends where its last
+    /// whole character does, so the container can take less than a room that bounded it.
+    pub cut: bool,
 }
 
 impl Measured {
     pub(crate) fn new(room: Vec2, took: Vec2) -> Measured {
-        Measured { room, took, inputs: 0, wide: false }
+        Measured { room, took, inputs: 0, wide: false, cut: false }
     }
 
     /// Whether this record serves a run offered `now` along one axis, where it was offered `was` and what it measures
@@ -2589,6 +2592,10 @@ pub(crate) mod guard {
             "lines broken at the line length: frames the column's first sweep opens and closes; reports go through contribute",
         ),
         ("layout::body::CountedRows", "columns in no room: frames the row's counting sweep opens and closes; reports go through contribute"),
+        (
+            "layout::body::CutLabels",
+            "cut labels: frames a measuring run and a spread row's placing sweep open and close; reports go through contribute",
+        ),
         (
             "layout::body::RowsExtents",
             "the rows' label extent: opened by the column's own first sweep, reported by its own body's label group, closed before its second",
