@@ -138,6 +138,22 @@ fn a_chain_of_uses_is_as_deep_as_what_it_copies() {
 }
 
 #[test]
+fn of_two_references_only_the_plain_one_makes_a_drawing_deep() {
+    // Ten groups around the <use> and ten in what `deep` names: together past the limit, and neither on its own.
+    let limits = Limits { tree_depth: 16, ..shallow() };
+    let defs = format!("<defs><g id='deep'>{}</g><rect id='flat' width='1' height='1'/></defs>", groups(9));
+    let refusal = |links: &str| {
+        let text = svg(&format!("{defs}{}<use {links}/>{}", "<g>".repeat(10), "</g>".repeat(10)));
+        try_parse(&text, &limits).err()
+    };
+    for (plain, linked, expected) in [("flat", "deep", None), ("deep", "flat", Some(Error::TooDeep(16)))] {
+        for links in [format!("href='#{plain}' xlink:href='#{linked}'"), format!("xlink:href='#{linked}' href='#{plain}'")] {
+            assert_eq!(refusal(&links), expected, "{links}");
+        }
+    }
+}
+
+#[test]
 fn chains_of_clips_masks_and_patterns_count_by_attribute_style_and_style_sheet() {
     let by_attribute = |n: usize| -> String {
         (0..n).map(|i| format!("<clipPath id='c{i}' clip-path='url(#c{})'><rect width='1' height='1'/></clipPath>", i + 1)).collect()
@@ -1072,6 +1088,19 @@ mod invalid_image_accounting {
         let (found, report) = usage(&embed(&svg(bad)), shallow());
         assert_eq!(found, [true]);
         assert_eq!(report.invalid_raster_images, 1);
+    }
+
+    #[test]
+    fn of_two_references_only_the_plain_one_is_counted() {
+        let encoded: String = png().iter().map(|b| format!("%{b:02X}")).collect();
+        let good = format!("data:image/png,{encoded}");
+        let bad = "data:image/png;base64,A";
+        for (plain, linked, drawn, invalid) in [(good.as_str(), bad, 1, 0), (bad, good.as_str(), 0, 1)] {
+            for links in [format!("href='{plain}' xlink:href='{linked}'"), format!("xlink:href='{linked}' href='{plain}'")] {
+                let (found, report) = usage(&format!("<image width='1' height='1' {links}/>"), shallow());
+                assert_eq!((found.len(), report.invalid_raster_images), (drawn, invalid), "{links}");
+            }
+        }
     }
 
     #[test]

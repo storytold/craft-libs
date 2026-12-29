@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-svg: an `xlink:href` beside a plain `href` is ignored everywhere
+
+- An element with both references uses the plain `href`, in either order, as usvg 0.48 does. The depth check of
+  `craft_svg::tree` followed both, so it could refuse a drawing with `Error::TooDeep` over a reference that isn't used.
+  `ImageResolver::check_document` counted a damaged image in the reference that isn't used and missed one in the
+  reference that is.
+- `craft_svg::paths` took the first of the two on a `<use>`, so it could read another shape than the one that is drawn. An
+  `href` in a namespace other than that of XLink is no longer read as a reference.
+- An app that checks a drawing with `craft_svg::tree` and converts it with a usvg of its own needs usvg 0.48 or later:
+  0.47 takes `xlink:href` first, and the depth check no longer follows that one.
+
 ### craft-pdf: SVG in a PDF is read with the usvg of craft-svg
 
 - `craft_pdf::write::svg` parses with usvg 0.48.1, the version craft-svg uses, where it had usvg 0.47.0 from crates.io.
