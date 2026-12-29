@@ -570,7 +570,6 @@ impl<P> Target<P> {
 }
 
 /// What a drop at a place lands on ([`DockTargets::landing`]).
-#[derive(Clone, Debug)]
 pub(crate) struct Landing<P> {
     pub(crate) spot: DockSpot<P>,
     /// The rect the spot's mark applies to (see [`DockSpot::mark`]).
@@ -601,7 +600,7 @@ pub enum Ground {
     OverCanvas,
 }
 
-crate::stays!(Ground);
+craft_ui_contract::stays!(Ground);
 
 /// The spots of one dock in one pass with their hit rects, and the room the dock laid its panels out in. Spots are
 /// added back to front.
