@@ -898,7 +898,7 @@ fn with_kept_files(
     // Styles' references are collected separately: a body that fills the shared reference cap
     // must not hide an image referenced only by a retained style or page layout.
     let mut styles_wanted = std::collections::BTreeSet::new();
-    super::kept::hrefs(styles, &mut styles_wanted);
+    super::kept::hrefs_with_limit(styles, &mut styles_wanted, k.files.len());
     let (changed, rewritten) = common_changes(doc, k);
     for (key, d) in &k.defs {
         // Page layouts and master pages are taken from the final styles (which may have been
@@ -1501,39 +1501,41 @@ fn scan_open_attrs(open: &str) -> (usize, Vec<(usize, usize, String)>) {
     (name_end, attrs)
 }
 
-fn scope_with_tag_decls(
-    open: &str,
-    attrs: &[(usize, usize, String)],
-    scope: &std::collections::HashMap<String, String>,
-) -> std::collections::HashMap<String, String> {
+type NsMap = std::collections::HashMap<String, std::sync::Arc<str>>;
+
+fn ns(value: String) -> std::sync::Arc<str> {
+    std::sync::Arc::from(value)
+}
+
+fn scope_with_tag_decls(open: &str, attrs: &[(usize, usize, String)], scope: &NsMap) -> NsMap {
     let mut out = scope.clone();
     for (start, end, name) in attrs {
         if name == "xmlns" {
             if let Some(value) = attr_value(&open[*start..*end]) {
-                out.insert(String::new(), value);
+                out.insert(String::new(), ns(craft_xml::unescape(&value)));
             }
         } else if let Some(prefix) = name.strip_prefix("xmlns:")
             && let Some(value) = attr_value(&open[*start..*end])
         {
-            out.insert(prefix.to_string(), value);
+            out.insert(prefix.to_string(), ns(craft_xml::unescape(&value)));
         }
     }
     out
 }
 
-fn resolve_attr(name: &str, scope: &std::collections::HashMap<String, String>) -> (Option<String>, String) {
+fn resolve_attr(name: &str, scope: &NsMap) -> (Option<std::sync::Arc<str>>, String) {
     if let Some((prefix, local)) = name.split_once(':') {
-        let uri = scope.get(prefix).cloned().or_else(|| known_ns(prefix).map(str::to_string));
+        let uri = scope.get(prefix).cloned().or_else(|| known_ns(prefix).map(|s| ns(s.to_string())));
         (uri, local.to_string())
     } else {
         (None, name.to_string())
     }
 }
 
-fn set_tag_attributes(open: &str, updates: &[(&str, Option<&str>)], scope: &std::collections::HashMap<String, String>) -> String {
+fn set_tag_attributes(open: &str, updates: &[(&str, Option<&str>)], scope: &NsMap) -> String {
     let (name_end, attrs) = scan_open_attrs(open);
     let local = scope_with_tag_decls(open, &attrs, scope);
-    let targets: Vec<(Option<String>, String, Option<&str>)> = updates
+    let targets: Vec<(Option<std::sync::Arc<str>>, String, Option<&str>)> = updates
         .iter()
         .map(|(name, value)| {
             let (uri, local) = resolve_attr(name, &local);
@@ -1635,12 +1637,12 @@ fn tag_end(s: &str, from: usize) -> Option<usize> {
 struct LayoutSpan {
     open: (usize, usize),
     close: Option<(usize, usize)>,
-    scope: std::collections::HashMap<String, String>,
+    scope: NsMap,
 }
 
-fn style_name(name: &str, local: &str, scope: &std::collections::HashMap<String, String>) -> bool {
+fn style_name(name: &str, local: &str, scope: &NsMap) -> bool {
     let (prefix, tag_local) = name.split_once(':').unwrap_or(("", name));
-    tag_local == local && scope.get(prefix).is_some_and(|uri| uri == STYLE_NS)
+    tag_local == local && scope.get(prefix).is_some_and(|uri| uri.as_ref() == STYLE_NS)
 }
 
 fn attr_decls(attrs: &[(String, String)]) -> Vec<(String, Option<String>)> {
@@ -1655,19 +1657,19 @@ fn attr_decls(attrs: &[(String, String)]) -> Vec<(String, Option<String>)> {
     changes
 }
 
-fn apply_decls(scope: &mut std::collections::HashMap<String, String>, attrs: &[(String, String)]) -> Vec<(String, Option<String>)> {
+fn apply_decls(scope: &mut NsMap, attrs: &[(String, String)]) -> Vec<(String, Option<std::sync::Arc<str>>)> {
     let mut old = Vec::new();
     for (prefix, value) in attr_decls(attrs) {
         let prev = scope.get(&prefix).cloned();
         if let Some(value) = value {
-            scope.insert(prefix.clone(), value);
+            scope.insert(prefix.clone(), ns(value));
         }
         old.push((prefix, prev));
     }
     old
 }
 
-fn restore_decls(scope: &mut std::collections::HashMap<String, String>, old: Vec<(String, Option<String>)>) {
+fn restore_decls(scope: &mut NsMap, old: Vec<(String, Option<std::sync::Arc<str>>)>) {
     for (prefix, prev) in old.into_iter().rev() {
         if let Some(prev) = prev {
             scope.insert(prefix, prev);
@@ -1681,10 +1683,10 @@ fn restore_decls(scope: &mut std::collections::HashMap<String, String>, old: Vec
 /// with the namespace bindings in scope on each element.
 fn layout_spans(styles: &str) -> Vec<LayoutSpan> {
     let mut out = Vec::new();
-    let mut scope = std::collections::HashMap::new();
-    let mut frames: Vec<Vec<(String, Option<String>)>> = Vec::new();
+    let mut scope: NsMap = std::collections::HashMap::new();
+    let mut frames: Vec<Vec<(String, Option<std::sync::Arc<str>>)>> = Vec::new();
     let mut depth = 0usize;
-    let mut open: Option<((usize, usize), std::collections::HashMap<String, String>)> = None;
+    let mut open: Option<((usize, usize), NsMap)> = None;
     super::xml::events_at(styles.as_bytes(), |ev, (start, end)| match ev {
         super::xml::Ev::Start(name, attrs) => {
             let old = apply_decls(&mut scope, &attrs);
@@ -1729,7 +1731,7 @@ fn layout_spans(styles: &str) -> Vec<LayoutSpan> {
     out
 }
 
-fn update_open_tag(raw: &str, updates: &[(&str, Option<&str>)], scope: &std::collections::HashMap<String, String>) -> String {
+fn update_open_tag(raw: &str, updates: &[(&str, Option<&str>)], scope: &NsMap) -> String {
     let end = tag_end(raw, 0).unwrap_or_else(|| raw.len().saturating_sub(1));
     let bytes = raw.as_bytes();
     let mut slash = false;
@@ -2272,7 +2274,7 @@ mod setting_tests {
     /// DIB has no fields there and is written as it is.
     #[test]
     fn namespace_equivalent_attributes_are_replaced_and_foreign_ones_kept() {
-        let styles = r##"<office:document-styles xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:s="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:f="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:ext="urn:ext"><office:automatic-styles><s:page-layout-properties f:background-color="#111111" ext:background-color="#222222"/></office:automatic-styles></office:document-styles>"##;
+        let styles = r##"<office:document-styles xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:s="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:ext="urn:ext"><office:automatic-styles><s:page-layout-properties xmlns:f="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible&#58;1.0" f:background-color="#111111" ext:background-color="#222222"/></office:automatic-styles></office:document-styles>"##;
         let out = super::set_page_background_color(styles.to_string(), Some(craft_wordmodel::props::Rgb(0x12, 0x34, 0x56)));
         assert_eq!(out.matches("background-color").count(), 2, "one FO attribute plus the foreign one: {out}");
         assert!(out.contains(r##"fo:background-color="#123456""##), "{out}");

@@ -594,6 +594,11 @@ pub(super) fn links_to(xml: &str, missing: &BTreeSet<String>) -> bool {
 /// The package files `xml` links to (`xlink:href` to a path inside the package), added to
 /// `paths` (at most [`MAX_FILES`]).
 pub(super) fn hrefs(xml: &str, paths: &mut BTreeSet<String>) {
+    hrefs_with_limit(xml, paths, MAX_FILES);
+}
+
+/// [`hrefs`] with an explicit cap (the retained-file count for styles).
+pub(super) fn hrefs_with_limit(xml: &str, paths: &mut BTreeSet<String>, limit: usize) {
     if !xml.contains("xlink:href") {
         return;
     }
@@ -601,7 +606,7 @@ pub(super) fn hrefs(xml: &str, paths: &mut BTreeSet<String>) {
         if let Ev::Start(_, a) = ev
             && let Some(h) = get(&a, "xlink:href")
             && inside_package(h)
-            && paths.len() < MAX_FILES
+            && paths.len() < limit
         {
             paths.insert(h.trim_start_matches("./").to_string());
         }
