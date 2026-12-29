@@ -1,7 +1,7 @@
 //! Viewport mounts: opening a mount's OS viewport and its close requests.
 
 use super::host::{monitors, scale_of};
-use super::native::{WindowAction, act, keep_borderless, native_of, route_hit_test};
+use super::native::{WindowAction, act, keep_borderless, native_of, restack, route_hit_test};
 use super::placement::{content_room, record_placement, saved_placement};
 use super::shell::{app_id, base_shell, os_of, refresh, shell_of, window_icon, window_info};
 use super::spec::{AppState, Standing, WindowLevel, WindowSpec, frame_of_spec, owned_by_opener};
@@ -156,6 +156,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         record.awaiting_first_paint |= (spec.shown_after_first_paint || record.awaits_palettes_since.is_some()) && record.facts.is_none();
         if record.title.as_deref() != Some(open.title) {
             record.title = Some(open.title.to_owned());
+            record.told_title = Some(open.title.to_owned());
             // A routed window keeps its handle: the title the system shows changes after this pass.
             if record.sink.is_none() {
                 record.native = None;
@@ -222,6 +223,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         record.owner_recreations = owned.then_some(owner_recreations);
         if recreated {
             record.recreations += 1;
+            record.told_title = Some(open.title.to_owned());
             record.recreated_in = Some(sending.frame);
             record.native = None;
             record.sink = None;
@@ -1063,9 +1065,11 @@ pub(crate) fn show_popup(ctx: &Context, open: &PopupOpen<'_>, body: impl FnMut(&
             shared.focus_opening.push((viewport, due, false));
         });
     }
+    // The title is never shown. AppKit finds the window by it to put it in front ([`restack`]).
+    let title = if os_of(ctx) == Os::Mac { format!("popup {:x}", open.id.value()) } else { String::new() };
     let mount = ViewportOpen {
         id: open.id,
-        title: "",
+        title: &title,
         size: open.rect.map(|rect| rect.size()),
         size_owner: SizeOwner::Caller,
         save: None,
@@ -1210,7 +1214,7 @@ fn raise_covered_popups(
         if covered < frame {
             stack[at].1 = frame;
             PerViewport::<Record>::with(ctx, window, |record| record.in_front_since = Some(frame));
-            viewports::restack(ctx, window, egui::WindowLevel::AlwaysOnTop);
+            restack(ctx, window, egui::WindowLevel::AlwaysOnTop);
             super::note_raised(ctx, window, egui::WindowLevel::AlwaysOnTop);
         }
         // This window comes in front in the next frame, or the one above it does.
