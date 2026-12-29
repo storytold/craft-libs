@@ -260,7 +260,7 @@ pub(crate) fn with_held_context(owner: &ContextOwner, read: impl FnOnce(&Context
 /// Whether a pass of `ctx` runs on this thread: only such a thread may touch the context's pass state. A control
 /// server or agent link thread never may.
 pub(crate) fn in_pass_here(ctx: &Context) -> bool {
-    bound(ctx) || crate::runtime::frame::running(ctx).is_some()
+    running(ctx).is_some()
 }
 
 pub(crate) fn with_component_tree<R>(ctx: &Context, run: impl FnOnce() -> R) -> R {
@@ -454,6 +454,18 @@ pub fn unbound_reads() -> u64 {
     UNBOUND.with(Cell::get)
 }
 
+#[cfg(feature = "testing")]
+thread_local! {
+    static ACQUIRED: Cell<u64> = const { Cell::new(0) };
+}
+
+/// How many times this thread took a pass state out of its context's data.
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub fn acquisitions() -> u64 {
+    ACQUIRED.with(Cell::get)
+}
+
 #[inline]
 fn note_unbound() {
     #[cfg(feature = "testing")]
@@ -503,6 +515,8 @@ pub(crate) fn hold(ctx: &Context) {
     }
     let state = Service::<Parked>::run(ctx, |parked| parked.0.take());
     debug_assert!(state.is_some(), "another thread holds this context's pass state");
+    #[cfg(feature = "testing")]
+    ACQUIRED.with(|taken| taken.set(taken.get() + 1));
     let state = state.unwrap_or_default();
     keep(Held { ctx: ctx.clone(), state, pass: Cell::new(None), outer_passes: RefCell::new(Vec::new()) });
 }
@@ -528,8 +542,8 @@ fn park(held: Held) {
 #[cfg(all(feature = "testing", any(test, feature = "suite")))]
 pub(crate) mod binding_tests {
     use super::{
-        Parked, PassState, begin_running, bound, end_running, hold, in_component_tree, outer_running, release, running, with_component_tree,
-        with_state,
+        Parked, PassState, begin_running, bound, end_running, hold, in_component_tree, in_pass_here, outer_running, release, running,
+        with_component_tree, with_state,
     };
     use crate::runtime::egui::memory::Service;
     use crate::runtime::frame::PassFacts;
@@ -635,6 +649,8 @@ pub(crate) mod binding_tests {
                 assert!(bound(&outer));
                 assert!(!bound(&inner));
                 assert_eq!(running(&outer).map(|facts| facts.pass_nr), Some(7), "the tree reads its pass from the binding");
+                assert!(in_pass_here(&outer), "a hooked pass runs here");
+                assert!(!in_pass_here(&inner), "a nested context has no pass running");
                 assert!(running(&inner).is_none(), "a nested context has no pass running");
                 assert_ne!(address(&inner), original);
                 assert_eq!(address(&outer), original);
@@ -661,6 +677,7 @@ pub(crate) mod binding_tests {
                 with_component_tree(&ctx, || {
                     assert!(bound(&ctx), "the tree binds the state");
                     assert!(running(&ctx).is_none(), "binding the state starts no pass");
+                    assert!(!in_pass_here(&ctx), "binding the state is no pass here");
                     assert_eq!(address(&ctx), parked, "the tree reads the context's own state");
                     if unwinds {
                         std::panic::resume_unwind(Box::new("component unwound"));
