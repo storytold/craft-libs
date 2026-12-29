@@ -9,9 +9,9 @@
 use std::path::{Path, PathBuf};
 
 use craft_design_lint::{
-    COMMITTED_TEXT, CONTROL_CLICK, HELD_FOLDER, LOGGED_CREDENTIAL, NAME_COUNT, NO_ASSERTION, PRIVATE_MODE, RANDOM_SEED, RANDOM_SOURCE,
-    ROOT_UNCHECKED, SAVE_KEY, SLEEP, SYSTEM_UNWRAP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS, THREAD_SPAWN, UNFLUSHED,
-    VISIBLE_CENTER, WAITING_PLACES, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
+    COMMITTED_TEXT, CONTROL_CLICK, COPIED_SAMPLES, HELD_FOLDER, LOGGED_CREDENTIAL, NAME_COUNT, NO_ASSERTION, PRIVATE_MODE, RANDOM_SEED,
+    RANDOM_SOURCE, ROOT_UNCHECKED, SAVE_KEY, SLEEP, SYSTEM_UNWRAP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS, THREAD_SPAWN,
+    UNFLUSHED, VISIBLE_CENTER, WAITING_PLACES, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
 };
 
 /// Each rule, its fixture's name, and the lines it reports in the reject fixture.
@@ -652,6 +652,31 @@ fn a_server_without_places_for_waiting_connections_is_found() {
         assert_eq!(found("reject", path), [], "{path}");
     }
     assert_eq!(hits(&fixture("reject", "waiting-places.rs"), &[]), []);
+}
+
+/// The rule reads the code of the image readers outside tests.
+#[test]
+fn an_image_made_with_a_copy_of_its_samples_is_found() {
+    let found = |dir: &str, path: &str| hits_at(path, &fixture(dir, "copied-samples.rs"));
+    let lines = [6, 10, 14, 18, 24, 29, 33, 37, 39, 42, 46, 47].map(|line| (COPIED_SAMPLES, line));
+    assert_eq!(found("reject", "crates/image-codecs/src/codecs/x.rs"), lines);
+    assert_eq!(found("reject", "crates/raster-codecs/src/x.rs"), lines);
+    assert_eq!(found("accept", "crates/image-codecs/src/codecs/x.rs"), []);
+    for path in ["crates/x/src/lib.rs", "crates/image-codecs/build.rs", "crates/image-codecs/examples/x.rs"] {
+        assert_eq!(found("reject", path), [], "{path}");
+    }
+    let test_file = Path::new("crates/image-codecs/tests/it/x.rs");
+    assert_eq!(analyze_tests(&fixture("reject", "copied-samples.rs"), test_file, true, &|_| true), []);
+    let test_src = format!("#![cfg(test)]\n{}", fixture("reject", "copied-samples.rs"));
+    assert_eq!(hits_at("crates/image-codecs/src/x.rs", &test_src), []);
+
+    let marked = |reason: &str| {
+        let src =
+            format!("fn f(line: &[u16]) -> Image {{\n    // image/copied-samples: allow({reason})\n    Image::from_u16(4, 1, GRAY, line)\n}}\n");
+        hits_at("crates/image-codecs/src/x.rs", &src)
+    };
+    assert_eq!(marked("one line"), []);
+    assert_eq!(marked(""), [(TEST_MARKER, 2), (COPIED_SAMPLES, 3)]);
 }
 
 /// The rule reads the same code as `thread/spawn`, in files that name the HTTP client.
