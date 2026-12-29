@@ -202,6 +202,23 @@ fn the_sound_that_ffmpeg_records_decodes_to_its_samples() {
     });
     let Some(path) = made else { return };
     compare_sound(&ff, &path, 2 * pal, 48_000, 4);
+
+    // A frame whose first channel of DIF sequences has no valid sound (TF1) keeps that of the second: channels 3 and 4.
+    let bytes = std::fs::read(&path).expect("read the DV file");
+    let mut frame = bytes[2 * pal..4 * pal].to_vec();
+    let whole = dv::audio(&frame).expect("sound").expect("a frame with sound");
+    for sequence in frame[..pal].chunks_exact_mut(dv::SEQUENCE) {
+        sequence[5] |= 0x80;
+    }
+    let half = dv::audio(&frame).expect("sound").expect("a frame with sound");
+    assert_eq!(half.header.recorded, [false, false, true, true]);
+    assert!(half.channels[..2].iter().flatten().all(|&v| v == 0));
+    assert_eq!(half.channels[2..], whole.channels[2..]);
+    // The same bytes as two 25 Mb/s frames: the second one's sound is not the first one's.
+    for sequence in frame[pal..].chunks_exact_mut(dv::SEQUENCE) {
+        sequence[1] &= !0x08;
+    }
+    assert_eq!(dv::audio(&frame), Ok(None));
 }
 
 /// The rates and the 12-bit sound that ffmpeg reads but does not write: its frames, with their AAUX source packs

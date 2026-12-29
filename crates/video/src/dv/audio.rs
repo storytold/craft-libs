@@ -134,21 +134,24 @@ pub fn audio_header(frame: &[u8]) -> Result<Option<AudioHeader>> {
     Ok(layout(frame, system(frame)?)?.map(|(header, _)| header))
 }
 
-/// The header of the frame's sound, and its audio blocks. The first audio block with a pack describes them all.
+/// The header of the frame's sound, and its audio blocks. The first audio block with a pack describes them all. When
+/// the first DIF channel has none, the second one is asked, if `frame` holds it: its header DIF block's ID has FSC = 1
+/// (Table 1), which that of a 25 Mb/s stream's next frame has not.
 fn layout(frame: &[u8], system: System) -> Result<Option<(AudioHeader, usize)>> {
     let mut found: Option<(AudioHeader, usize)> = None;
     let mut problem = None;
     let mut block = 0;
-    while block < found.map_or(2, |(_, blocks)| blocks) {
+    let second = frame.get(2 * block_sequences(system) * SEQUENCE + 1).is_some_and(|&byte| byte & 0x08 != 0);
+    while block < found.map_or(if second { 4 } else { 2 }, |(_, blocks)| blocks) {
         match find_pack(frame, system, block) {
-            Ok(Some(pack)) => {
+            Ok(Some(pack)) if block < pack.blocks => {
                 let (header, _) = found.get_or_insert((pack.header, pack.blocks));
                 let each = if header.bits == 12 { 2 } else { 1 };
                 for channel in header.recorded.iter_mut().skip(block * each).take(each) {
                     *channel = pack.recorded;
                 }
             }
-            Ok(None) => {}
+            Ok(_) => {}
             Err(e) => problem = problem.or(Some(e)),
         }
         block += 1;
