@@ -325,7 +325,7 @@ fn para_extra(doc: &Document, p: &craft_wordmodel::props::ParaProps) -> Option<B
     let shading = doc.styles.resolve_para(p);
     // What the paragraph states itself, unless it is `usual` and its style says no different.
     let own_rule = |own: Option<bool>, usual: bool, rule: fn(&craft_wordmodel::props::ParaProps) -> Option<bool>| {
-        own.filter(|v| *v != usual || p.style.as_deref().is_some_and(|s| rule(&doc.styles.para_style_props(s).0) == Some(!usual)))
+        own.filter(|v| *v != usual || rule(&doc.styles.para_style_props(p.style.as_deref().unwrap_or("Normal")).0) == Some(!usual))
     };
     let x = craft_wordmodel::props::ParaProps {
         tabs,

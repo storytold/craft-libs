@@ -1863,13 +1863,15 @@ impl Styles {
         });
         let kind_at = named_at.unwrap_or(kind_at);
         let align = if named.is_some() { chain.iter().take(kind_at).find_map(|(_, s)| s.align) } else { chain.iter().find_map(|(_, s)| s.align) };
-        // What the paragraph says itself, unless it is `usual` and its style says no different.
-        let own_rule = |rule: fn(&StyleInfo) -> Option<bool>, usual: bool| {
-            let (own, of_style) = chain.split_at(chain.iter().take_while(|(_, s)| s.auto).count());
-            let of_style = of_style.iter().filter(|(n, _)| *n != "Standard").find_map(|(_, s)| rule(s));
-            own.iter().find_map(|(_, s)| rule(s)).filter(|v| *v != usual || of_style == Some(!usual))
+        // What the paragraph says itself, unless it is `usual` and neither its style nor `document`
+        // says different. A style the model has no counterpart of (a note's, a header's automatic
+        // one) speaks for the paragraph.
+        let own_rule = |rule: fn(&StyleInfo) -> Option<bool>, usual: bool, document: Option<bool>| {
+            let (own, of_style) = chain.split_at(kind_at.min(chain.len()));
+            let of_style = of_style.iter().filter(|(n, _)| *n != "Standard").find_map(|(_, s)| rule(s)).or(document);
+            own.iter().filter(|(n, s)| s.auto || *n != "Standard").find_map(|(_, s)| rule(s)).filter(|v| *v != usual || of_style == Some(!usual))
         };
-        let page_break = own_rule(|s| s.page_break, false);
+        let page_break = own_rule(|s| s.page_break, false, None);
         let column_break = page_break != Some(true) && chain.iter().take_while(|(_, s)| s.auto).any(|(_, s)| s.column_break);
         let rule = chain.iter().any(|(_, s)| s.border_bottom);
         let mut f = Fmt::default();
@@ -1897,8 +1899,8 @@ impl Styles {
         let contextual = own().find_map(|(_, s)| s.contextual);
         let rtl = own().find_map(|(_, s)| s.rtl);
         let drop_cap = own().find_map(|(_, s)| s.drop_cap);
-        let keep_lines = own_rule(|s| s.keep_lines, false);
-        let widow_control = own_rule(|s| s.widow_control, true);
+        let keep_lines = own_rule(|s| s.keep_lines, false, None);
+        let widow_control = own_rule(|s| s.widow_control, true, self.stated_widows());
         // A page break after the paragraph: its own style's (automatic or common).
         let break_after = own().take(1).any(|(_, s)| s.break_after);
         let hyphenate = chain.iter().find_map(|(_, s)| s.hyphenate);
