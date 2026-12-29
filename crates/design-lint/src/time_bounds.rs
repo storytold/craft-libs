@@ -382,6 +382,8 @@ pub(crate) struct Sources {
 /// What the `Cargo.toml` files say about targets.
 #[derive(Debug, Default)]
 pub(crate) struct Targets {
+    /// The name of each package, by the folder of its manifest.
+    pub packages: BTreeMap<PathBuf, String>,
     /// The targets named by path, the build script of each package, and the files that the programs named without a path
     /// can have when Cargo looks for no others.
     named: HashMap<PathBuf, Target>,
@@ -428,7 +430,8 @@ impl Sources {
     }
 }
 
-fn read_source(path: &Path, kind: &str) -> io::Result<Result<String, Finding>> {
+/// Reads UTF-8 text up to 16 MiB. A file above the limit yields a finding. Unreadable files and invalid UTF-8 yield errors.
+pub(crate) fn read_source(path: &Path, kind: &str) -> io::Result<Result<String, Finding>> {
     let file = File::open(path)?;
     let size = file.metadata()?.len();
     if size > MAX_SOURCE_BYTES {
@@ -600,6 +603,11 @@ fn explicit_targets(root: &Path, manifests: &[PathBuf], report: &mut Report) -> 
             Err(source) => return Err(Error::Io { path: path.clone(), source }),
         };
         let Ok(manifest) = source.parse::<toml::Table>() else { continue };
+        let package = manifest.get("package");
+        let package_name = package.and_then(|package| package.get("name")).and_then(toml::Value::as_str);
+        if let Some(name) = package_name {
+            targets.packages.insert(directory.to_owned(), name.to_owned());
+        }
         // A package in an `examples` folder is an example as a whole.
         let example = is_developer_source(&relative);
         let mut add = |path: &str, test: bool, ships: bool| {
@@ -607,7 +615,6 @@ fn explicit_targets(root: &Path, manifests: &[PathBuf], report: &mut Report) -> 
             target.test |= test;
             target.ships |= ships && !example;
         };
-        let package = manifest.get("package");
         let off = |key: &str| package.and_then(|package| package.get(key)).and_then(toml::Value::as_bool) == Some(false);
         let has_path = |target: &toml::Value| target.get("path").is_some();
         if off("autolib") || manifest.get("lib").is_some_and(has_path) {
@@ -618,7 +625,6 @@ fn explicit_targets(root: &Path, manifests: &[PathBuf], report: &mut Report) -> 
         }
         if off("autobins") {
             targets.no_programs.insert(directory.to_owned());
-            let package_name = package.and_then(|package| package.get("name")).and_then(toml::Value::as_str);
             let programs = manifest.get("bin").and_then(toml::Value::as_array).into_iter().flatten().filter(|bin| !has_path(bin));
             for name in programs.filter_map(|bin| bin.get("name").and_then(toml::Value::as_str)) {
                 add(&format!("src/bin/{name}.rs"), false, true);
