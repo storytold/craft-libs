@@ -951,9 +951,6 @@ fn with_kept_files(
     fn insert_dir(root: &mut DirNode, path: &str, budget: &mut usize) -> Result<(), String> {
         let mut node = root;
         for seg in path.trim_end_matches('/').split('/') {
-            if seg.is_empty() {
-                continue;
-            }
             if !node.kids.contains_key(seg) {
                 if *budget == 0 {
                     return Err("ODT: too many retained path references to package".to_string());
@@ -1483,23 +1480,14 @@ const FO_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0
 const DRAW_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0";
 const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
 
-/// A prefix bound to `uri` in `scope` (preferring `canonical`), declaring a fresh prefix in
-/// `decls` when the scope has none.
+/// The canonical prefix for `uri`, redeclaring that prefix locally in `decls` when the scope
+/// binds it to a different namespace or not at all. Keeping canonical names makes the written
+/// markup readable by namespace-prefix-simple readers and by our own importer.
 fn ns_prefix_for(uri: &str, canonical: &str, scope: &NsScope, decls: &mut Vec<(String, String)>) -> String {
-    if scope.get(canonical).is_some_and(|u| u.as_ref() == uri) {
-        return canonical.to_string();
+    if !scope.get(canonical).is_some_and(|u| u.as_ref() == uri) && !decls.iter().any(|(p, _)| p == canonical) {
+        decls.push((canonical.to_string(), uri.to_string()));
     }
-    if let Some((prefix, _)) = scope.visible().into_iter().find(|(p, u)| !p.is_empty() && u.as_ref() == uri) {
-        return prefix.to_string();
-    }
-    let mut prefix = canonical.to_string();
-    let mut n = 1usize;
-    while scope.has(&prefix) || decls.iter().any(|(p, _)| p == &prefix) {
-        prefix = format!("{canonical}{n}");
-        n += 1;
-    }
-    decls.push((prefix.clone(), uri.to_string()));
-    prefix
+    canonical.to_string()
 }
 
 /// The `style:background-image` child for a layout whose scope is `scope`, using prefixes bound
@@ -1729,30 +1717,15 @@ fn set_tag_attributes(open: &str, updates: &[(&str, Option<&str>)], scope: &NsSc
             continue;
         }
         let target_uri = known_ns(canonical).map(str::to_string);
-        let prefix = match &target_uri {
+        let emit = match &target_uri {
             Some(uri) => {
-                if local.get(canonical).is_some_and(|u| u.as_ref() == uri.as_str()) {
-                    canonical.to_string()
-                } else if let Some(picked) =
-                    local.visible().into_iter().find(|(p, u)| !p.is_empty() && u.as_ref() == uri.as_str()).map(|(p, _)| p.to_string())
-                {
-                    picked
-                } else {
-                    // The canonical prefix is occupied by a foreign namespace: allocate an
-                    // unused prefix and declare it on this element.
-                    let mut prefix = canonical.to_string();
-                    let mut n = 1usize;
-                    while local.has(&prefix) || decls.iter().any(|(p, _)| p == &prefix) {
-                        prefix = format!("{canonical}{n}");
-                        n += 1;
-                    }
-                    decls.push((prefix.clone(), uri.clone()));
-                    prefix
+                if !local.get(canonical).is_some_and(|u| u.as_ref() == uri.as_str()) && !decls.iter().any(|(p, _)| p == canonical) {
+                    decls.push((canonical.to_string(), uri.clone()));
                 }
+                format!("{canonical}:{local_name}")
             }
-            None => String::new(),
+            None => local_name.to_string(),
         };
-        let emit = if prefix.is_empty() { local_name.to_string() } else { format!("{prefix}:{local_name}") };
         targets.push((target_uri, local_name.to_string(), *value, emit));
     }
     let mut out = String::with_capacity(open.len() + 32);
@@ -1848,6 +1821,7 @@ fn layout_spans(styles: &str) -> Result<Vec<LayoutSpan>, String> {
     // layouts share the same binding nodes, so no namespace map is copied per layout.
     let mut frames: Vec<NsScope> = Vec::new();
     let mut depth = 0usize;
+    const MAX_LAYOUTS: usize = 4096;
     let mut open: Option<((usize, usize), NsScope)> = None;
     let mut last_end = 0usize;
     let mut overflow = false;
@@ -1861,7 +1835,11 @@ fn layout_spans(styles: &str) -> Result<Vec<LayoutSpan>, String> {
             if style_name(&name, "page-layout-properties", &scope) {
                 if self_closing {
                     if depth == 0 {
-                        out.push(LayoutSpan { open: (start, end), close: None, scope: scope.clone() });
+                        if out.len() >= MAX_LAYOUTS {
+                            overflow = true;
+                        } else {
+                            out.push(LayoutSpan { open: (start, end), close: None, scope: scope.clone() });
+                        }
                     }
                 } else {
                     if depth == 0 {
@@ -2490,9 +2468,10 @@ mod setting_tests {
         scope.insert("s".into(), Some(std::sync::Arc::from(super::STYLE_NS)));
         scope.insert("xl".into(), Some(std::sync::Arc::from(super::XLINK_NS)));
         let el = super::background_element(&scope, "Pictures/x.png", "stretch", None);
-        assert!(el.starts_with("<s:background-image "), "style prefix resolved in scope: {el}");
-        assert!(el.contains("xl:href=\"Pictures/x.png\""), "xlink prefix resolved in scope: {el}");
-        assert!(el.contains("s:repeat=\"stretch\""), "style attributes use the ODF prefix: {el}");
+        assert!(el.starts_with("<style:background-image "), "canonical style prefix is used: {el}");
+        assert!(el.contains("xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\""), "style is redeclared locally: {el}");
+        assert!(el.contains("xmlns:xlink=\"http://www.w3.org/1999/xlink\""), "xlink is redeclared locally: {el}");
+        assert!(el.contains("xlink:href=\"Pictures/x.png\""), "xlink href uses canonical prefix: {el}");
     }
 
     #[test]
@@ -2517,8 +2496,8 @@ mod setting_tests {
         let styles = r##"<office:document-styles xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:s="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:ext="urn:ext"><office:automatic-styles><s:page-layout-properties xmlns:f="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible&#58;1.0" f:background-color="#111111" ext:background-color="#222222"/></office:automatic-styles></office:document-styles>"##;
         let out = super::set_page_background_color(styles.to_string(), Some(craft_wordmodel::props::Rgb(0x12, 0x34, 0x56))).unwrap();
         assert_eq!(out.matches("background-color").count(), 2, "one FO attribute plus the foreign one: {out}");
-        // The colour is written under a prefix bound to the ODF FO namespace here (`f`).
-        assert!(out.contains(r##"f:background-color="#123456""##), "{out}");
+        assert!(out.contains(r##"fo:background-color="#123456""##), "{out}");
+        assert!(out.contains(r##"xmlns:fo="##), "canonical FO prefix is declared locally: {out}");
         assert!(out.contains(r##"ext:background-color="#222222""##), "{out}");
     }
 
