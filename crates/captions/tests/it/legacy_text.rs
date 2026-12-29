@@ -163,6 +163,10 @@ fn a_style_around_several_lines_styles_each_of_them() {
         assert_eq!(read("<i>one\ntwo</i>\nthree", format), "<i>one</i>\n<i>two</i>\nthree", "{format:?}");
         // Only part of the first line is italic, and all of the second.
         assert_eq!(read("one <i>two\nthree</i>", format), "one two\n<i>three</i>", "{format:?}");
+        // A tag inside the same tag doesn't end the outer one.
+        assert_eq!(read("<i>one\n<i>two</i>\nthree</i>", format), "<i>one</i>\n<i>two</i>\n<i>three</i>", "{format:?}");
+        // A bracket that is text stays.
+        assert_eq!(read("one <i>x < 2\ny</i>", format), "one x &lt; 2\n<i>y</i>", "{format:?}");
     }
     assert_eq!(read("<b><i>one\ntwo</i>\nthree</b>", Format::MicroDvd), "<i><b>one</b></i>\n<i><b>two</b></i>\n<b>three</b>");
 }

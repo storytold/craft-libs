@@ -6,7 +6,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-captions: MicroDVD and MPL2 keep a style around several lines
 
-- MicroDVD and MPL2 export: `<i>`, `<b>` or `<u>` around more than one line styles each of the lines. Before, such a caption lost its style.
+- MicroDVD and MPL2 export: `<i>` around more than one line styles each of the lines, and in MicroDVD so do `<b>` and `<u>`. Before, such a caption lost its style.
 
 ### craft-pathops: a point inside a thin curved wall
 

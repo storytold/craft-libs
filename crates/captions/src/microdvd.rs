@@ -14,7 +14,7 @@
 //! `<i>`, `<b>` or `<u>` wraps all of it; other tags are dropped, and `{`, `}` and `|` in the
 //! text become the full-width `｛`, `｝` and `｜`.
 
-use crate::text::{LineStyle, escape_markup, number, plain_text, styled_lines, whole_line_style, wrap_style};
+use crate::text::{LineStyle, escape_markup, number, styled_lines, wrap_style};
 use crate::time::FrameRate;
 use crate::{Cue, Document, Error, Result};
 
@@ -175,9 +175,8 @@ pub fn write(doc: &Document, rate: Option<FrameRate>) -> String {
         let first = frame(c.start);
         let last = frame(c.end).max(first.saturating_add(1));
         let mut lines = Vec::new();
-        for line in styled_lines(&c.text) {
-            let (style, inner) = whole_line_style(&line);
-            let text = plain_text(inner).trim().replace('{', "\u{ff5b}").replace('}', "\u{ff5d}").replace('|', "\u{ff5c}");
+        for (style, line) in styled_lines(&c.text) {
+            let text = line.replace('{', "\u{ff5b}").replace('}', "\u{ff5d}").replace('|', "\u{ff5c}");
             if text.is_empty() {
                 continue;
             }
