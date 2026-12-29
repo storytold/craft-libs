@@ -162,6 +162,13 @@ impl Rig {
             .collect()
     }
 
+    /// The descriptions of the nodes of `role` named exactly `name`, empty for a node without one.
+    pub(crate) fn descriptions(&self, role: Role, name: &str) -> Vec<String> {
+        let tree = self.fixture.tree();
+        let named = self.fixture.by_role(role).into_iter().filter(|node| tree.name_of(node.node) == Some(name));
+        named.map(|node| tree.description_of(node.node).unwrap_or_default().to_owned()).collect()
+    }
+
     /// Whether a node of `role` is named exactly `name`.
     pub(crate) fn has_role(&self, role: Role, name: &str) -> bool {
         let tree = self.fixture.tree();
