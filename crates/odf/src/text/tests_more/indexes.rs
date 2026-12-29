@@ -159,11 +159,11 @@ fn index_marks_are_xe_fields_and_written_back() {
     assert!(c.contains(r#"<text:alphabetical-index-mark text:string-value="bananas"/>"#), "{c}");
 }
 
-#[test]
-fn an_index_in_columns_holds_its_entries() {
+/// An index in columns as Word makes it: the field (in text formatted as `field_props`) in the
+/// paragraph that ends the section before, its entries (the first reads `first`) in a continuous
+/// section of two columns, then the rest of the text.
+fn index_in_columns(field_props: &craft_wordmodel::props::CharProps, first: &str) -> Document {
     use craft_wordmodel::section::{SectionProps, SectionStart};
-    // As Word makes it: the field in the paragraph that ends the section before, its entries in a
-    // continuous section of two columns, then the rest of the text.
     let para = |text: &str, style: Option<&str>| {
         let mut p = Paragraph::with_text(text, Default::default());
         p.props.style = style.map(String::from);
@@ -172,7 +172,7 @@ fn an_index_in_columns_holds_its_entries() {
     let mut field = para("", None);
     let index =
         InlineObject::Field { instr: r#"INDEX \c "2""#.into(), result: String::new(), locked: false, dirty: false, code: false, form: String::new() };
-    field.insert_object(0, index, &Default::default()).unwrap();
+    field.insert_object(0, index, field_props).unwrap();
     field.section = Some(Box::default());
     let mut end = para("pear, 2", Some("Index1"));
     let mut two = SectionProps { start: SectionStart::Continuous, ..Default::default() };
@@ -182,8 +182,13 @@ fn an_index_in_columns_holds_its_entries() {
     d.last_section.start = SectionStart::Continuous;
     let entry = craft_wordmodel::styles::Style { id: "Index1".into(), name: "index 1".into(), ..Default::default() };
     std::sync::Arc::make_mut(&mut d.styles).upsert(entry);
-    d.body = [para("Index:", None), field, para("apple, 1", Some("Index1")), end, para("After.", None)].map(para_block).into_iter().collect();
+    d.body = [para("Index:", None), field, para(first, Some("Index1")), end, para("After.", None)].map(para_block).into_iter().collect();
+    d
+}
 
+#[test]
+fn an_index_in_columns_holds_its_entries() {
+    let d = index_in_columns(&Default::default(), "apple, 1");
     let bytes = export(&d).unwrap();
     let c = content_of(&bytes);
     let (_, index) = c.split_once("<text:alphabetical-index ").unwrap();
@@ -197,4 +202,19 @@ fn an_index_in_columns_holds_its_entries() {
     assert_eq!(texts, want.map(|(t, f)| (t.to_string(), f)));
     let columns: Vec<_> = d.body.iter().filter_map(|b| b.as_para()?.section.as_ref()).map(|s| s.columns.count).collect();
     assert_eq!(columns, [1, 2]);
+}
+
+#[test]
+fn a_column_break_before_the_first_entry_of_an_index_is_kept() {
+    let d = index_in_columns(&Default::default(), "\u{e}apple, 1");
+    let back = import(&export(&d).unwrap()).unwrap();
+    assert!(paras(&back).iter().any(|(t, ..)| t.starts_with('\u{e}') && t.contains("apple")), "{:?}", paras(&back));
+}
+
+#[test]
+fn a_tracked_index_field_keeps_who_inserted_it() {
+    let mut d = index_in_columns(&craft_wordmodel::props::CharProps { ins: Some(0), ..Default::default() }, "apple, 1");
+    d.revisions.push(craft_wordmodel::Revision::new(craft_wordmodel::RevisionKind::Insert, "Ann", "2024-03-01T10:00:00"));
+    let c = content_of(&export(&d).unwrap());
+    assert!(c.contains("<text:insertion>") && c.contains("Ann"), "{c}");
 }

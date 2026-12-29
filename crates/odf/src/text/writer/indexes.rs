@@ -135,9 +135,10 @@ pub(in crate::text) fn join_index_sections(blocks: &mut Vec<FBlock>, last: &Sect
     }
 }
 
-/// An index's field without its entries.
+/// An index's field without its entries. A tracked one stays where it is, as the field around the
+/// entries has no place for its change.
 fn is_empty_index(inline: &Inline) -> bool {
-    matches!(inline, Inline::Field { instr, result, .. } if result.is_empty() && index_kind(instr).is_some())
+    matches!(inline, Inline::Field { instr, result, fmt, .. } if result.is_empty() && fmt.ins.is_none() && fmt.del.is_none() && index_kind(instr).is_some())
 }
 
 /// How many index entries follow `blocks[i]`, the end of a section, at the start of a continuous

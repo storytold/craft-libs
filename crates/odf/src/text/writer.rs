@@ -188,9 +188,10 @@ fn list_xml_id(xml: &str) -> Option<String> {
     head.get(at..at + len).map(str::to_string)
 }
 
-/// Paragraph `p` begins with a column break (Word's), which ODF states on the paragraph.
+/// Paragraph `p` begins with a column break (Word's), which ODF states on the paragraph. The start
+/// of a field may come before it.
 fn starts_column(p: &Para) -> bool {
-    matches!(p.inlines.first(), Some(Inline::Text(t, _)) if t.starts_with(craft_wordmodel::para::COLUMN_BREAK))
+    matches!(p.inlines.iter().find(|i| !matches!(i, Inline::FieldStart(_))), Some(Inline::Text(t, _)) if t.starts_with(craft_wordmodel::para::COLUMN_BREAK))
 }
 
 pub(super) fn pt(v: f32) -> String {
