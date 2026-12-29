@@ -111,7 +111,9 @@ pub struct PresetManager<'a, G: Value, K: Clone + Eq + Hash + Send + Sync + Memo
     /// The list's rows drag and move by these rules; without it, they stay where the host puts them.
     #[prop]
     reorder: Option<PresetReorder>,
-    /// Which set the rows are (the list's `PresetBrowser::lead_version`).
+    /// Says the rows are another set than under the last revision, though the keys may be the same: the list's
+    /// keyboard lead (`PresetBrowser::lead_version`) then starts over from the selection's lead.
+    #[prop(vis = "")]
     rows_revision: u64,
 }
 
@@ -131,13 +133,6 @@ impl<'a, G: Value, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> Pre
             reorder: None,
             rows_revision: 0,
         }
-    }
-
-    /// Says the rows are another set than under the last revision, though the keys may be the same: the list's
-    /// keyboard lead then starts over from the selection's lead.
-    fn rows_revision(mut self, revision: u64) -> Self {
-        self.rows_revision = revision;
-        self
     }
 
     /// Shows the manager.
