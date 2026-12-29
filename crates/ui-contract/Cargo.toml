@@ -33,7 +33,7 @@ color_fonts = ["dep:epaint", "epaint/color_fonts"]
 # with it: the app then has one copy of them. Without this, the crate embeds copies of its own.
 egui_fonts = ["egui/default_fonts"]
 # Find installed fonts for characters the app's faces lack (desktop only).
-system_fonts = ["dep:fontique"]
+system_fonts = ["dep:fontique", "dep:craft-font-os-fontconfig"]
 
 [dependencies]
 sha2 = "0.10"
@@ -94,6 +94,8 @@ web-time = "1.1"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # The versions egui_system_font_provider 0.37 uses.
 fontique = { version = "0.11.1", default-features = false, features = ["system", "fontconfig-dlopen"], optional = true }
+# Tells whether fontconfig has any font before fontique asks it (`fonts/system/fontique.rs`).
+craft-font-os-fontconfig = { workspace = true, optional = true }
 # `testing::snapshot`: egui's wgpu test renderer, which prefers a software adapter, and PNG output.
 egui_kittest = { version = "0.37", features = ["wgpu"], optional = true }
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
