@@ -163,6 +163,11 @@ impl<T: Value> EditHistory<T> {
         self.undo.last().map(|entry| &*entry.value)
     }
 
+    /// The value a redo would restore: the value after the step undone last.
+    pub fn redo_value(&self) -> Option<&T> {
+        self.redo.last().map(|entry| &*entry.value)
+    }
+
     /// A redo would change something.
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
@@ -191,6 +196,7 @@ mod tests {
         let mut now = (1, 0);
         assert!(history.step(&mut now, Step::Undo));
         assert_eq!(now, (0, 1));
+        assert_eq!((history.undo_value(), history.redo_value()), (None, Some(&(1, 0))));
         assert!(history.step(&mut now, Step::Redo));
         assert_eq!(now, (1, 0));
     }
