@@ -35,7 +35,7 @@ pub const EXPORT_FORMATS: [&str; 14] = [
     "Gray 32-bit float",
 ];
 
-/// The stored number of each option of the `format` parameter of an `output` node, in the order of the options.
+/// The stored number of each option of the `export_format` parameter of an `output` node, in the order of the options.
 pub const EXPORT_FORMAT_CODES: [u32; 14] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 16, 14, 17, 15];
 
 /// Mipmap levels an output can declare; the entry's index is the number files store, 0 for the full chain.

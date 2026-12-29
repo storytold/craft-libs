@@ -164,14 +164,14 @@ fn drawing_matrix(matrix: [f32; 4]) -> Result<[f32; 4], String> {
 /// The capsule segments of `text` in pixel space
 fn layout(context: &CookContext, text: &str) -> Result<Vec<CapsuleSegment>, String> {
     let unit = context.f("fontsize").max(0.0) * context.h as f32 / 8.0;
+    let (advance, line_height) = (6.0, 10.0);
+    let (alignment, position) = (context.i("alignment"), context.v2("position"));
+    let matrix = drawing_matrix(context.v4("matrix"))?;
     if unit == 0.0 {
         // Every stroke would collapse to a dot at the anchor
         return Ok(Vec::new());
     }
 
-    let (advance, line_height) = (6.0, 10.0);
-    let (alignment, position) = (context.i("alignment"), context.v2("position"));
-    let matrix = drawing_matrix(context.v4("matrix"))?;
     let (width_px, height_px) = (context.w.max(1) as f32, context.h.max(1) as f32);
     let anchor = [(0.5 + position[0]) * width_px, (0.5 + position[1]) * height_px];
     let lines = text.split('\n');

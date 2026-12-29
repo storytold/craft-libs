@@ -31,6 +31,8 @@ fn gradient_map(context: &CookContext) -> CookResult {
     })])
 }
 
+/// The colors of the node's gradient at evenly spaced positions, in the output format. `gray` stores the mean of each
+/// stop. `smoothness` applies only to the smooth interpolation, and 0 gives the linear ramp.
 pub(super) fn lookup_table(context: &CookContext, gray: bool) -> Result<Image, String> {
     let strength = if context.i("interpolation") == 1 {
         context.params.get("smoothness").and_then(craft_material_document::Value::as_f32).unwrap_or(1.0).clamp(0.0, 1.0)

@@ -189,12 +189,13 @@ impl Drawing {
         if bounds.is_zero_area() {
             return Ok(());
         }
-        let elements = ink.path.elements().len();
-        let columns = copies(bounds.x0, bounds.x1, width, self.tiled[0])?;
-        let rows = copies(bounds.y0, bounds.y1, height, self.tiled[1])?;
+        // No copy along one axis can show a glyph outside the other
         if (!self.tiled[0] && (bounds.x1 <= 0.0 || bounds.x0 >= width)) || (!self.tiled[1] && (bounds.y1 <= 0.0 || bounds.y0 >= height)) {
             return Ok(());
         }
+        let elements = ink.path.elements().len();
+        let columns = copies(bounds.x0, bounds.x1, width, self.tiled[0])?;
+        let rows = copies(bounds.y0, bounds.y1, height, self.tiled[1])?;
         let canvas = Rect::new(0.0, 0.0, width, height);
         for row in rows {
             for column in columns.clone() {

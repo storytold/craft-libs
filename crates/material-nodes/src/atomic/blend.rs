@@ -478,6 +478,10 @@ mod tests {
             assert_eq!(round.get(0, 0, false), background.get(0, 0, false));
             assert_eq!(round.get(3, 3, false), background.get(3, 3, false));
         }
+        // Its rectangle would include the two corners, and the ellipse of the whole image the first of them
+        let small = cook("ellipse", [0.3, 1.0, 0.3, 1.0]).unwrap();
+        assert!([(2, 2), (1, 2), (3, 3)].iter().all(|&(x, y)| blended(&small, x, y)));
+        assert!([(1, 1), (3, 1), (0, 2)].iter().all(|&(x, y)| small.get(x, y, false) == background.get(x, y, false)));
         assert_eq!(cook("ellipse", [0.5, 0.5, 0.0, 1.0]).unwrap().data(), background.data(), "an ellipse without a width is empty");
 
         let quarter = [0.0, 0.5, 0.0, 0.5];

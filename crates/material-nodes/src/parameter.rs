@@ -35,7 +35,7 @@ pub fn numeric_limits(definition: &str, parameter: &crate::ParameterDefinition) 
 
 /// Limit each value of `params` to what `definition` can evaluate. A number is clamped to its
 /// [`numeric_limits`], a number that is not finite becomes the default (0 in a color), and an option index past the
-/// last option becomes the last option.
+/// last option becomes the last option. The default of an `input_value` node keeps any index.
 pub fn clamp_params(definition: &NodeDefinition, params: &mut BTreeMap<String, Value>) {
     if definition.id == "grayscale_conversion"
         && let Some(Value::Float4(weights)) = params.get_mut("weights")

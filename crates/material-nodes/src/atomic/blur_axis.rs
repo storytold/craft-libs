@@ -26,8 +26,8 @@ impl BlurAxis {
     }
 
     /// Ordered taps for one output coordinate, including transverse reads at a sheared seam. Empty when
-    /// `position` is outside the axis, the axis has no normalized window for `length`, `uv_slope` is not finite, or a
-    /// sheared window is longer than the axis.
+    /// `position` is outside the axis, the axis has no normalized window for `length`, `uv_slope` is not finite, or
+    /// `reach + 0.5` of a sheared window is longer than the axis.
     pub fn normalized_taps(self, length: u32, position: u32, uv_slope: Option<f32>) -> Vec<super::BlurTap> {
         // Only the taps of a short axis without a shear can reach past the axis
         let unsupported_shear = |slope: f32| !slope.is_finite() || self.reach + 0.5 > length as f32;

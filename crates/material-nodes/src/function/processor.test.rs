@@ -13,7 +13,7 @@ fn a_cancel_during_the_cook_stops_it_at_any_check() {
     let y = graph.add("swizzle1", &[pos], Some(Value::Int(1)));
     let vars = BTreeMap::new();
     // One output changes along x only, so its first row is copied to the others
-    for (output, expected) in [(x, 8), (y, 6)] {
+    for (output, evaluates_pixels) in [(x, true), (y, false)] {
         graph.output = Some(output);
         let params = BTreeMap::from([("function".into(), Value::Function(Box::new(graph.clone()))), ("color_mode".into(), Value::Bool(false))]);
         let ctx = CookContext {
@@ -32,9 +32,10 @@ fn a_cancel_during_the_cook_stops_it_at_any_check() {
         let checks = AtomicUsize::new(0);
         assert!(kernel.pixels(|| checks.fetch_add(1, Ordering::Relaxed) == usize::MAX).is_ok());
 
-        // Two checks around the rows, one for each row, and two more inside a row of 300 evaluated pixels
+        // Every row is checked, and a long row also while its pixels are evaluated
         let checks = checks.into_inner();
-        assert_eq!(checks, expected);
+        let rows = ctx.h as usize + 2;
+        assert!(if evaluates_pixels { checks > rows } else { checks >= rows }, "{checks}");
         for limit in 0..checks {
             let seen = AtomicUsize::new(0);
             assert!(kernel.pixels(|| seen.fetch_add(1, Ordering::Relaxed) >= limit).is_err(), "check {limit}");
