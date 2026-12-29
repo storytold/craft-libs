@@ -9,6 +9,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `live_paint`, `shape_builder`, `adjacency` and the other functions that map paths could lose the faces beside a line
   when a straight cubic lay over it, such as one with a handle at only one end. The cubic and the line are now one edge.
 
+### craft-svg, `vendor/usvg`: a filter primitive covers its inputs by default, and one without an area stays alone
+
+- In an SVG filter, a primitive that reads only the results of other primitives takes the `x`, `y`, `width` and `height`
+  it lacks from the union of their subregions. Before, it took them from the filter region. A blur of a small `feFlood`
+  is now cut at the edges of the flood, and a drawing with such a filter can look different. A primitive that reads
+  `SourceGraphic` or another standard input still covers the filter region, and so do `feFlood`, `feImage`,
+  `feTurbulence` and `feTile`.
+- A primitive with a zero or negative width or height gives a transparent result, and the primitives after it are drawn.
+  Before, the filter ended there. An `feTile` of a result outside the filter region is transparent too, and before it
+  cleared the whole filter. The parsed tree has such a primitive as a transparent `feFlood`.
+- An `feConvolveMatrix` with an `order` such as 65536 gives a transparent result. Before, reading it panicked in a debug
+  build, and a release build kept a matrix without values.
+- Drawing refuses a filter whose region, or the subregion of a primitive in it, reaches more than 2^29 pixels from the
+  origin. Before, a subregion that did not fit in 32 bits panicked in `resvg`.
+- `usvg::Tree::to_string` writes `x`, `y`, `width` and `height` for every primitive.
+- An app that takes `vendor/usvg` through its own `[patch.crates-io]` entry moves that entry to get the change.
+
 ### craft-svg: the checks and the path reader use a plain `href` before `xlink:href`
 
 - Of two references on one element the plain `href` counts, in either order, as in usvg 0.48. The depth check of
@@ -147,12 +164,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-svg, `vendor/usvg`: a filter primitive in box units covers the filter region by default
 
-- In an SVG filter with `primitiveUnits="objectBoundingBox"`, a primitive without `x`, `y`, `width` and `height` covers
-  the filter region. Before, `feFlood` and `feImage` covered only the object's box, which cut a drop shadow made with
+- In an SVG filter with `primitiveUnits="objectBoundingBox"`, an `feFlood` or `feImage` without `x`, `y`, `width` and
+  `height` covers the filter region. Before, it covered only the object's box, which cut a drop shadow made with
   `feFlood` at the edges of the object.
-- An attribute that is present is a part of the object's box for every primitive, and only a missing one comes from the
-  filter region. Before, primitives other than `feFlood` and `feImage` took parts of the filter region, so a drawing
-  that sets these attributes can look different. `resvg` still draws `feOffset` without a cut at its own attributes.
+- An attribute that is present is a part of the object's box for every primitive. Before, primitives other than
+  `feFlood` and `feImage` took parts of the filter region, so a drawing that sets these attributes can look different.
+  `resvg` still draws `feOffset` without a cut at its own attributes.
 - The SVG writer of `craft-pdf` reads drawings with usvg 0.47 and does not have this change.
 - An app that takes `vendor/usvg` through its own `[patch.crates-io]` entry moves that entry to get the change.
 
@@ -198,6 +215,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A link that wraps, document text (`Text::spans`), `SelectableText` with `multiline` and `DetailText` with `wraps`
   report their widest word as their least width, and document text that elides its readable least. Before, they
   reported their whole line, so a short row cut the button beside them.
+- A `StatusCard` reports the widest word of its text and of the texts it reserves room for as its least width, so in a
+  short row it takes more lines before the button beside it is cut. In a bar nothing changes.
+- A text that wraps and fills the height of a column (`Sizing::Fill`) uses the column's width for its least height,
+  including `WordRun` and a button's wrapped detail. Before, wrapping at the least width could push later items out
+  of the column, and a wrapping text with a sample kept only one line. `MeasureCx::least_band` gives the wrapping width.
 - An elided text in a `RowAlign::SpaceBetween` row narrows before a button inside a `Row` or a `Stack` in that row. Before,
   the button could be cut in a row a few points too narrow.
 - A container inside a short row is measured again when the row gives it more room and a text or a label in it was cut.
