@@ -4,6 +4,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-widgets: a text that wraps takes more lines before the button beside it is cut
+
+- In a row too short for its children that does not wrap, a text that wraps narrows to its widest word before a button
+  beside it loses a part of its label. Before, both narrowed by the same share. In a bar nothing changes.
+- A link that wraps, document text (`Text::spans`), `SelectableText` with `multiline` and `DetailText` with `wraps`
+  report their widest word as their least width, and document text that elides its readable least. Before, they
+  reported their whole line, so a short row cut the button beside them.
+- An elided text in a `RowAlign::SpaceBetween` row narrows before a button inside a `Row` or a `Stack` in that row. Before,
+  the button could be cut in a row a few points too narrow.
+- A container inside a short row is measured again when the row gives it more room and a text or a label in it was cut.
+- The least width of Chinese and Japanese text that wraps is that of about four characters. Before, a sentence without a
+  space counted as one word.
+- A component that takes clicks or the focus and wraps its content tells the row so with `Component::wraps_whole`.
+  `MeasureCx::widest_word`, `least_wrapped` and `least_doc` give the least of a text that wraps.
+
 ### craft-font-store: a removed or replaced font stays away when its old file can't be deleted
 
 - After an install that was cut short, the old file of a font could go back into the family's folder although the font
