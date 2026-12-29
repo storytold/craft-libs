@@ -4,6 +4,7 @@
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
+use std::sync::Arc;
 
 use craft_geom::{FillRule, PathData};
 use kurbo::{BezPath, CubicBez, Line, ParamCurve, ParamCurveNearest, PathSeg, Point, Shape as _};
@@ -637,15 +638,51 @@ pub fn regions_with(shapes: &[Shape], precision: f64) -> Vec<Region> {
 /// [`regions_with`], or `None` when the sweep cuts the shapes into more than `max_edges` pieces
 /// (the faces are then not built).
 pub(crate) fn regions_capped(shapes: &[Shape], precision: f64, max_edges: usize) -> Option<Vec<Region>> {
-    let a = arrangement_within(outlines(shapes), precision, max_edges).ok()?;
-    Some(a.map(|a| regions_of(&a)).unwrap_or_default())
+    regions_capped_with_sweep(shapes, precision, max_edges, None)
+}
+
+/// Returns the capped regions and, when requested, saves the sweep they come from.
+pub(crate) fn regions_capped_with_sweep(shapes: &[Shape], precision: f64, max_edges: usize, sweep: Option<&mut FilledSweep>) -> Option<Vec<Region>> {
+    let Some(a) = arrangement_within(outlines(shapes), precision, max_edges).ok()? else { return Some(Vec::new()) };
+    let regions = regions_of(&a);
+    if let Some(sweep) = sweep {
+        *sweep = FilledSweep::new(a, shapes);
+    }
+    Some(regions)
 }
 
 /// [`regions_capped`], or `None` as well when an outline runs through one of the areas
-/// ([`own_edges_inside`]): the areas are then not all bounded by edges.
-pub(crate) fn undivided_regions(shapes: &[Shape], precision: f64, max_edges: usize) -> Option<Vec<Region>> {
+/// ([`own_edges_inside`]): the areas are then not all bounded by edges. `sweep`, when given, becomes
+/// the sweep they come from.
+pub(crate) fn undivided_regions(shapes: &[Shape], precision: f64, max_edges: usize, sweep: Option<&mut FilledSweep>) -> Option<Vec<Region>> {
     let Some(a) = arrangement_within(outlines(shapes), precision, max_edges).ok()? else { return Some(Vec::new()) };
-    if own_edges_inside(&a) { None } else { Some(regions_of(&a)) }
+    let regions = if own_edges_inside(&a) { None } else { Some(regions_of(&a)) };
+    if let Some(sweep) = sweep {
+        *sweep = FilledSweep::new(a, shapes);
+    }
+    regions
+}
+
+/// The sweep of the shapes' filled areas that a Shape Builder map was made from, which
+/// [`shape_builder_with_sweep`](crate::shape_builder_with_sweep) gives. [`FaceMerger::with_sweep`]
+/// takes it, so that the merges of the map's faces do not sweep the shapes again. It is empty when
+/// the map was made without such a sweep, as with open paths or closed gaps.
+#[derive(Clone, Default)]
+pub struct FilledSweep {
+    pub(crate) arr: Option<Arc<Arrangement>>,
+    inputs: Arc<[(PathData, FillRule)]>,
+}
+
+impl FilledSweep {
+    fn new(arr: Arrangement, shapes: &[Shape]) -> Self {
+        Self { arr: Some(Arc::new(arr)), inputs: shapes.iter().map(|s| (s.path.clone(), s.rule)).collect() }
+    }
+}
+
+impl std::fmt::Debug for FilledSweep {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("FilledSweep").field(&self.arr.as_ref().map(|a| a.rules.len())).finish()
+    }
 }
 
 /// Does an edge of `arr` have the same shapes filling both its sides and a different winding of a
@@ -697,7 +734,7 @@ pub fn merge_regions(regions: &[&Region]) -> PathData {
 /// [`merge_regions`] when it can't place a face.
 pub struct FaceMerger {
     /// The arrangement (`None`: open paths, or the sweep failed) and the number of shapes.
-    arr: Option<Arrangement>,
+    arr: Option<Arc<Arrangement>>,
     shapes: usize,
     /// Whether the planar map can split the arrangement's faces ([`own_edges_inside`]).
     divided: bool,
@@ -717,20 +754,27 @@ pub struct FaceMerger {
 }
 
 impl FaceMerger {
+    /// Builds a merger that sweeps the shapes as given, without adding gap bridges.
     pub fn new(shapes: &[Shape]) -> Self {
-        Self::with_bridges(shapes, shapes)
+        Self::with_bridges(shapes, shapes, &FilledSweep::default())
     }
 
-    /// `shapes` are `inputs` and any temporary bridges across their gaps.
-    fn with_bridges(inputs: &[Shape], shapes: &[Shape]) -> Self {
+    /// `shapes` are `inputs` and any temporary bridges across their gaps. `sweep` is theirs, or empty.
+    fn with_bridges(inputs: &[Shape], shapes: &[Shape], sweep: &FilledSweep) -> Self {
         let has_open = crate::has_open_path(shapes);
         // The Shape Builder's faces come from the planar map only up to its cap, which counts the
         // inputs' segments without the bridges'.
         let segments: usize = inputs.iter().flat_map(|s| &s.path.subpaths).map(|sp| sp.segment_count()).sum();
         let lines = (segments <= crate::SHAPE_BUILDER_MAX_SEGMENTS).then(|| (shapes.to_vec(), std::cell::OnceCell::new()));
-        let arr = if has_open { None } else { arrangement(shapes, DEFAULT_PRECISION) };
+        let arr = if has_open {
+            None
+        } else {
+            let swept =
+                sweep.arr.as_ref().filter(|_| sweep.inputs.iter().map(|(path, rule)| (path, *rule)).eq(shapes.iter().map(|s| (&s.path, s.rule))));
+            swept.cloned().or_else(|| arrangement(shapes, DEFAULT_PRECISION).map(Arc::new))
+        };
         Self {
-            divided: arr.as_ref().is_some_and(own_edges_inside),
+            divided: arr.as_deref().is_some_and(own_edges_inside),
             arr,
             shapes: shapes.len(),
             lines,
@@ -745,13 +789,23 @@ impl FaceMerger {
     /// Merge faces found with Gap Detection using the same temporary bridges as Live Paint.
     /// Source indices stay those of the original inputs; bridges have no fill and are never art.
     pub fn with_gap(shapes: &[Shape], gap: f64) -> Self {
-        Self::with_bridges(shapes, &crate::planar::gap_inputs(shapes, gap))
+        Self::with_bridges(shapes, &crate::planar::gap_inputs(shapes, gap), &FilledSweep::default())
     }
 
     /// Reuse the bridges from the gap search that built these faces. `shapes` must be the
     /// same original inputs, in arrangement order, with their original keys.
     pub fn with_gap_report(shapes: &[Shape], report: &crate::GapSearchReport) -> Self {
-        Self::with_bridges(shapes, &crate::planar::inputs_with_gaps(shapes, &report.gaps))
+        Self::with_sweep(shapes, report, &FilledSweep::default())
+    }
+
+    /// Builds a merger with the bridges in `report` for the original inputs. It reuses the filled sweep from
+    /// [`shape_builder_with_sweep`](crate::shape_builder_with_sweep) when the paths and fill rules
+    /// match in order. With open paths or bridged gaps it skips the supplied sweep and sweeps a
+    /// planar map as needed. Otherwise, if the supplied sweep cannot be reused, the merger sweeps
+    /// the shapes itself. Merges of shapes that cross themselves may still sweep a planar map
+    /// even when they reuse the filled sweep.
+    pub fn with_sweep(shapes: &[Shape], report: &crate::GapSearchReport, sweep: &FilledSweep) -> Self {
+        Self::with_bridges(shapes, &crate::planar::inputs_with_gaps(shapes, &report.gaps), sweep)
     }
 
     /// The union of `faces`, which are faces of the shapes in their order in the stack. An edge that a
@@ -2442,12 +2496,12 @@ mod tests {
     #[test]
     fn an_even_odd_path_that_crosses_itself_has_no_edge_inside_its_filled_areas() {
         let star = [crossing_star(FillRule::EvenOdd)];
-        let filled = undivided_regions(&star, DEFAULT_PRECISION, usize::MAX).unwrap();
+        let filled = undivided_regions(&star, DEFAULT_PRECISION, usize::MAX, None).unwrap();
         assert_eq!(filled.len(), 5);
         let faces = crate::shape_builder(&star, false).regions;
         assert_eq!(faces.len(), 6);
         assert_eq!(faces.iter().filter(|f| f.sources.is_empty()).count(), 1, "the pentagon");
-        assert_eq!(undivided_regions(&star, DEFAULT_PRECISION, 1), None, "more pieces than the limit");
+        assert_eq!(undivided_regions(&star, DEFAULT_PRECISION, 1, None), None, "more pieces than the limit");
     }
 
     /// Two subpaths on top of each other change nothing about an even-odd fill, though the winding
@@ -2696,6 +2750,83 @@ mod tests {
             assert!(!expected.is_empty(), "{label}");
             assert_eq!(actual, expected, "{label}");
         }
+    }
+
+    /// A merger that takes over the sweep of the map its faces come from merges them as one that
+    /// sweeps the shapes again does, also where a shape crosses itself.
+    #[test]
+    fn a_merger_takes_over_the_sweep_of_the_map() {
+        let squares = vec![
+            Shape::new(rect(0.0, 0.0, 60.0, 60.0), FillRule::NonZero, 1),
+            Shape::new(rect(30.0, 30.0, 90.0, 90.0), FillRule::EvenOdd, 2),
+            Shape::new(rect(50.0, 10.0, 80.0, 50.0), FillRule::NonZero, 3),
+        ];
+        for shapes in [squares, vec![crossing_star(FillRule::NonZero)]] {
+            let (map, report, sweep) = crate::shape_builder_with_sweep(&shapes, false, 0.0);
+            let again = FaceMerger::with_gap_report(&shapes, &report);
+            let merger = FaceMerger::with_sweep(&shapes, &report, &sweep);
+            assert!(Arc::ptr_eq(merger.arr.as_ref().unwrap(), sweep.arr.as_ref().unwrap()));
+            assert_eq!(merger.divided, again.divided);
+            for picked in [&map.regions.iter().collect::<Vec<_>>()[..], &map.regions.iter().step_by(2).collect::<Vec<_>>()] {
+                let merged = merger.merge(picked);
+                assert!(!merged.is_empty());
+                assert_eq!(merged, again.merge(picked));
+            }
+        }
+    }
+
+    #[test]
+    fn a_merger_with_bridged_gaps_skips_the_filled_sweep() {
+        let circle = |x, y, key| Shape::new(shapes::ellipse(Rect::new(x - 10.0, y - 10.0, x + 10.0, y + 10.0)), FillRule::NonZero, key);
+        let side = 20.02;
+        let height = side * 3f64.sqrt() / 2.0;
+        let shapes = [circle(0.0, 0.0, 0), circle(side, 0.0, 1), circle(side / 2.0, height, 2)];
+        let middle = Point::new(side / 2.0, height / 3.0);
+        let (unbridged, _, sweep) = crate::shape_builder_with_sweep(&shapes, false, 0.0);
+        assert!(sweep.arr.is_some());
+        assert!(unbridged.regions.iter().all(|face| !face.contains(middle)));
+
+        let (bridged, report) = crate::shape_builder_with_gap_report(&shapes, false, 0.05);
+        assert!(!report.gaps.is_empty());
+        let pocket = bridged.regions.iter().find(|face| face.contains(middle)).expect("the bridges enclose the pocket");
+        let merger = FaceMerger::with_sweep(&shapes, &report, &sweep);
+        assert!(merger.arr.is_none());
+        let merged = merger.merge(&[pocket]);
+        assert_ne!(merged.to_bezpath().winding(middle), 0);
+        assert_eq!(merged, FaceMerger::with_gap_report(&shapes, &report).merge(&[pocket]));
+    }
+
+    /// A map made without a sweep of its shapes' filled areas, or whose sweep left a shape out,
+    /// gives an empty one, and the merger then sweeps the shapes itself. So does a merger of other
+    /// shapes than the sweep's.
+    #[test]
+    fn a_merger_without_a_sweep_to_take_over_sweeps_the_shapes() {
+        let square = |rule| Shape::new(rect(0.0, 0.0, 60.0, 60.0), rule, 1);
+        let line = Shape::new(PathData::single(SubPath::polyline(&[Point::new(-9.0, 9.0), Point::new(90.0, 40.0)], false)), FillRule::NonZero, 2);
+        let nothing = Shape::new(PathData::default(), FillRule::NonZero, 3);
+        // Three contours and three shapes: the first shape has two of the contours.
+        let mut dotted = square(FillRule::NonZero);
+        dotted.path.subpaths.push(SubPath::polyline(&[Point::new(5.0, 5.0)], false));
+        let apart = Shape::new(rect(100.0, 0.0, 160.0, 60.0), FillRule::NonZero, 2);
+        let split = vec![dotted, apart, nothing.clone()];
+        for shapes in [vec![square(FillRule::NonZero), line], vec![nothing, square(FillRule::NonZero)], split.clone()] {
+            assert!(crate::shape_builder_with_sweep(&shapes, false, 0.0).2.arr.is_none());
+        }
+        let (map, report, sweep) = crate::shape_builder_with_sweep(&split, false, 0.0);
+        let merged = FaceMerger::with_sweep(&split, &report, &sweep).merge(&map.regions.iter().collect::<Vec<_>>());
+        assert_eq!(merged.subpaths.len(), 2);
+        let (_, report, sweep) = crate::shape_builder_with_sweep(&[square(FillRule::NonZero)], false, 0.0);
+        let other = [square(FillRule::EvenOdd)];
+        for (shapes, sweep) in [(&other, &sweep), (&other, &FilledSweep::default())] {
+            let merger = FaceMerger::with_sweep(shapes, &report, sweep);
+            assert_eq!(merger.arr.as_ref().unwrap().rules, [FillRule::EvenOdd]);
+        }
+        let resized = [Shape::new(rect(0.0, 0.0, 80.0, 60.0), FillRule::NonZero, 1)];
+        let merger = FaceMerger::with_sweep(&resized, &report, &sweep);
+        assert!(!Arc::ptr_eq(merger.arr.as_ref().unwrap(), sweep.arr.as_ref().unwrap()));
+        let regions = regions(&resized);
+        let merged = merger.merge(&regions.iter().collect::<Vec<_>>());
+        assert_eq!(merged.bounds(), resized[0].path.bounds());
     }
 
     /// 40 squares in a row, each overlapping the next and each with a fill of its own: Merge walks
