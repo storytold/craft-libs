@@ -238,6 +238,12 @@ pub struct Prompt<'a> {
     /// An icon of the catalog beside the message, in the accent tone.
     #[prop]
     icon: Option<IconId>,
+    /// The colour of the message icon. Defaults to the accent tone.
+    #[prop]
+    icon_tone: Tone,
+    /// The side of the message icon in points. Defaults to the control's icon size.
+    #[prop]
+    icon_side: Option<f32>,
     /// Binds the open state to `open`.
     #[prop(name = "opened")]
     open: Option<Bind<'a, bool>>,
@@ -286,6 +292,8 @@ impl<'a> Prompt<'a> {
             answers: Vec::new(),
             extras: Extras::default(),
             icon: None,
+            icon_tone: Tone::Accent,
+            icon_side: None,
             open: None,
             escape: None,
             close_on_escape: true,
@@ -383,6 +391,8 @@ impl<'a> Prompt<'a> {
             answers,
             extras,
             icon,
+            icon_tone,
+            icon_side,
             open,
             escape,
             close_on_escape,
@@ -465,8 +475,17 @@ impl<'a> Prompt<'a> {
                     match &icon {
                         Some(icon) => {
                             Row::new().show(ui, |ui, _| {
-                                Icon::new(IconSpec::svg(icon.clone())).tone(Tone::Accent).show(ui);
-                                Text::new(message.clone()).show(ui);
+                                let icon = Icon::new(IconSpec::svg(icon.clone())).tone(icon_tone);
+                                if let Some(side) = icon_side.filter(|n| n.is_finite() && *n > 0.0) {
+                                    let (_, rect) = ui.allocate_space(egui::Vec2::splat(side));
+                                    icon.show_at(ui, rect);
+                                    Row::new().least_height(crate::contract::LeastHeight::Points(side)).center_line().show(ui, |ui, _| {
+                                        Text::new(message.clone()).show(ui);
+                                    });
+                                } else {
+                                    icon.show(ui);
+                                    Text::new(message.clone()).show(ui);
+                                }
                             });
                         }
                         None => {

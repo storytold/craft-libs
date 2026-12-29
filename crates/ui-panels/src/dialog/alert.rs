@@ -8,6 +8,7 @@ use crate::runtime::env::{Env, Label, WordTemplate};
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::words::CommonWords;
 use crate::sections::DialogRole;
+use craft_behavior::IconId;
 use craft_theme::variant::Tone;
 use egui::{Context, Response, Ui};
 use serde_json::{Value, json};
@@ -41,6 +42,18 @@ pub struct Alert<'a> {
     /// The label of the OK button; "OK" in the language of the scope without it.
     #[prop(into)]
     ok_label: Option<Label>,
+    /// A decorative catalog icon beside the message.
+    #[prop]
+    icon: Option<IconId>,
+    /// The colour of the message icon. Defaults to the accent tone.
+    #[prop]
+    icon_tone: Tone,
+    /// The side of the message icon in points. Defaults to the control's icon size.
+    #[prop]
+    icon_side: Option<f32>,
+    /// Respond only to fresh, unmodified Enter and Escape presses. Off by default.
+    #[prop]
+    plain_dismissal_keys: bool,
     tone: Option<(Tone, Label)>,
     details: Option<(Label, Label)>,
     /// Whether Escape dismisses the alert. On by default.
@@ -61,6 +74,10 @@ impl<'a> Alert<'a> {
             title: title.into(),
             message: message.into(),
             ok_label: None,
+            icon: None,
+            icon_tone: Tone::Accent,
+            icon_side: None,
+            plain_dismissal_keys: false,
             tone: None,
             details: None,
             close_on_escape: true,
@@ -122,8 +139,36 @@ impl<'a> Alert<'a> {
 
     /// What the alert shows, and its open state.
     fn split(self) -> (AlertContent, Option<Bind<'a, bool>>) {
-        let Alert { title, message, ok_label, tone, details, close_on_escape, show_close_button, open } = self;
-        (AlertContent { title, message, ok_label, tone, details, close_on_escape, show_close_button }, open)
+        let Alert {
+            title,
+            message,
+            ok_label,
+            icon,
+            icon_tone,
+            icon_side,
+            plain_dismissal_keys,
+            tone,
+            details,
+            close_on_escape,
+            show_close_button,
+            open,
+        } = self;
+        (
+            AlertContent {
+                title,
+                message,
+                ok_label,
+                icon,
+                icon_tone,
+                icon_side,
+                plain_dismissal_keys,
+                tone,
+                details,
+                close_on_escape,
+                show_close_button,
+            },
+            open,
+        )
     }
 }
 
@@ -157,6 +202,10 @@ struct AlertContent {
     title: Label,
     message: Label,
     ok_label: Option<Label>,
+    icon: Option<IconId>,
+    icon_tone: Tone,
+    icon_side: Option<f32>,
+    plain_dismissal_keys: bool,
     tone: Option<(Tone, Label)>,
     details: Option<(Label, Label)>,
     close_on_escape: bool,
@@ -171,7 +220,17 @@ impl AlertContent {
             .alert()
             .close_on_escape(self.close_on_escape)
             .show_close_button(self.show_close_button)
-            .answers(buttons(env, vec![Reply::plain(ok, DialogRole::Accept)]));
+            .answers(
+                buttons(env, vec![Reply::plain(ok, DialogRole::Accept)])
+                    .into_iter()
+                    .map(|button| button.plain_dismissal_keys(self.plain_dismissal_keys)),
+            );
+        if let Some(icon) = &self.icon {
+            prompt = prompt.icon(icon.clone()).icon_tone(self.icon_tone);
+            if let Some(side) = self.icon_side {
+                prompt = prompt.icon_side(side);
+            }
+        }
         if let Some((tone, text)) = &self.tone {
             prompt = prompt.tone(*tone, text.clone());
         }

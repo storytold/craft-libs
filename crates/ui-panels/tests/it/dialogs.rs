@@ -481,6 +481,48 @@ fn a_hosted_alert_answers_ok_however_it_closes_and_opens_again() {
     }
 }
 
+/// The alert reserves the requested room for a warning icon beside its accessible message.
+#[trial]
+fn an_alert_can_show_a_large_warning_icon_beside_its_message() {
+    let offset = |side: f32| {
+        let mut fixture = Fixture::new(move |ui| {
+            let _ =
+                Alert::new("Invalid entry", "Use a number.").icon(craft_behavior::IconId::new("info")).icon_tone(Tone::Warn).icon_side(side).show(ui);
+        });
+        fixture.settle();
+        let at = |text: &str| fixture.texts().iter().find(|run| run.text == text).expect("painted text").rect.left();
+        assert!(fixture.by_label("Use a number.").is_some());
+        at("Use a number.") - at("Invalid entry")
+    };
+    assert!((offset(36.0) - offset(16.0) - 20.0).abs() < 1.0);
+}
+
+/// An alert opened by a keyboard action can wait for a new, plain Enter press.
+#[trial]
+fn an_alert_can_require_plain_dismissal_keys() {
+    use egui::{Event, Key, Modifiers};
+
+    let host = std::rc::Rc::new(std::cell::RefCell::new(DialogHost::new()));
+    let shown = std::rc::Rc::clone(&host);
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    for accept in [Key::Enter, Key::Escape, Key::Space] {
+        host.borrow_mut().open(HostedAlert::new(Alert::new("Invalid entry", "Use a number.").plain_dismissal_keys(true)));
+        fixture.idle(6);
+        for key in [Key::Enter, Key::Escape] {
+            for modifiers in [Modifiers::SHIFT, Modifiers::ALT, Modifiers::CTRL, Modifiers::COMMAND] {
+                fixture.key(key, modifiers).idle(2);
+                assert!(!host.borrow().is_empty(), "modified {key:?} leaves the alert open: {modifiers:?}");
+            }
+            let held = |pressed| Event::Key { key, physical_key: None, pressed, repeat: pressed, modifiers: Modifiers::NONE };
+            fixture.frame(vec![held(true), held(false)]);
+            fixture.idle(2);
+            assert!(!host.borrow().is_empty(), "a held {key:?} does not acknowledge a new alert");
+        }
+        fixture.key(accept, Modifiers::NONE).idle(3);
+        assert_eq!(host.borrow_mut().take::<HostedAlert>(), Some(DialogResult::Ok(())), "plain {accept:?} acknowledges it");
+    }
+}
+
 /// A hosted dialog that leaves its open state to the dialog shell (no `opened` binding); its OK closes it.
 struct SelfClosing;
 

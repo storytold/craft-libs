@@ -564,6 +564,8 @@ pub struct FooterButton {
     accented: bool,
     /// Initial focus lands on it and Enter activates no button of its footer (`focus_without_enter`).
     focus_without_enter: bool,
+    /// Only fresh Enter and Escape presses without modifiers may dismiss the alert.
+    plain_dismissal_keys: bool,
 }
 
 impl FooterButton {
@@ -612,6 +614,7 @@ impl FooterButton {
             start_place: None,
             accented: false,
             focus_without_enter: false,
+            plain_dismissal_keys: false,
         }
     }
 
@@ -639,6 +642,11 @@ impl FooterButton {
     #[must_use]
     pub(crate) const fn fixed_place(mut self, place: u8) -> Self {
         self.fixed_place = Some(place);
+        self
+    }
+
+    pub(crate) const fn plain_dismissal_keys(mut self, plain: bool) -> Self {
+        self.plain_dismissal_keys = plain;
         self
     }
 
@@ -888,13 +896,25 @@ fn enter_and_focus(buttons: &[FooterButton], armed_for: f64) -> (Option<usize>, 
 /// Alt+Enter the key table leaves unbound, and Cmd+Enter (Ctrl+Enter off macOS) as a forced submit.
 // A capture lapses only when it is not renewed, so Enter stays held for one frame after the question closes, as the
 // footer's letter captures already are.
-fn hold_enter(ctx: &Context, owner: Id) {
+fn hold_enter(ctx: &Context, owner: Id, plain_dismissal_keys: bool) -> bool {
+    let mut plain = false;
     for bits in 0..16_u8 {
         let mods = Mods { cmd: bits & 1 != 0, ctrl: bits & 2 != 0, alt: bits & 4 != 0, shift: bits & 8 != 0 };
         let enter = Chord::new(mods, Key::Enter);
         keys::capture(ctx, owner, enter);
-        keys::take_claimed(ctx, owner, enter);
+        if bits == 0 {
+            plain = keys::take_claimed_press(ctx, owner, enter);
+        } else {
+            keys::take_claimed(ctx, owner, enter);
+            // Plain Escape keeps its normal close reason and follows close_on_escape.
+            if plain_dismissal_keys {
+                let escape = Chord::new(mods, Key::Escape);
+                keys::capture(ctx, owner, escape);
+                keys::take_claimed(ctx, owner, escape);
+            }
+        }
     }
+    plain
 }
 
 /// The indexes of `roles` in display order: by role rank, and in the given order within a rank. A column puts
@@ -1096,6 +1116,7 @@ impl FooterBar {
                 let armed_for = Env::of(&*ui).get::<ArmedFor>().0;
                 let (default_at, focus_at) = enter_and_focus(buttons, armed_for);
                 let holds_enter = buttons.iter().any(|button| button.shown && button.focus_without_enter);
+                let plain_dismissal_keys = default_at.is_some_and(|at| buttons[at].plain_dismissal_keys);
                 let taken = enter_taken_by_focus(&ctx);
                 let least = if column { LeastWidth::DialogSideButton } else { LeastWidth::DialogButton };
                 let look = Env::of(ui).get::<DialogButtonLook>();
@@ -1207,8 +1228,11 @@ impl FooterBar {
                             }
                         }
                     }
-                    if holds_enter && chorded && !measured && !ui.is_sizing_pass() {
-                        hold_enter(&ctx, owner);
+                    if (holds_enter || plain_dismissal_keys) && chorded && !measured && !ui.is_sizing_pass() {
+                        let pressed = hold_enter(&ctx, owner, plain_dismissal_keys);
+                        if plain_dismissal_keys && pressed && shown.picked.is_none() && enter_reaches_footer(&ctx) {
+                            shown.picked = default_at;
+                        }
                     }
                 };
                 if let Some(leading) = leading.as_mut() {
@@ -1246,7 +1270,7 @@ impl FooterBar {
                 } else {
                     place(ui, &mut shown, None, false);
                 }
-                if enter && shown.picked.is_none() && !ui.is_sizing_pass() && matches!(end, EndGroup::Show { .. }) {
+                if enter && !plain_dismissal_keys && shown.picked.is_none() && !ui.is_sizing_pass() && matches!(end, EndGroup::Show { .. }) {
                     shown.picked = default_at.filter(|_| enter_reaches_footer(&ctx) && keys::take_submit(&ctx));
                 }
                 shown
