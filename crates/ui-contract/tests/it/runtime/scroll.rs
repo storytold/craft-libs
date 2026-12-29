@@ -526,7 +526,11 @@ fn a_shorter_view_keeps_the_focused_control_in_view() {
             Input::EarlierWheel => assert_eq!(after, before, "the control the user left stays out of view"),
             Input::Wheel => assert!(after.y > before.y && at.get().top() >= view.bottom(), "the wheel wins during resize: {:?}", at.get()),
             Input::Key => {
-                assert!(after.y > before.y && view.contains_rect(at.get()), "one page move wins during resize: {after:?} {:?}", at.get());
+                // The reveal alone moves the control's end to the view's end, which is less than a page.
+                let reveal = f64::from(at.get().bottom() - view.bottom()) + after.y;
+                let page = before.y + f64::from(view.height());
+                assert!(reveal < page - 1.0, "a page moves farther than the reveal: {page} against {reveal}");
+                assert!((after.y - page).abs() <= 0.5, "one page move wins during resize: {after:?}, not {page}");
             }
             Input::Access => {
                 assert!((after.y - before.y - f64::from(view.height())).abs() <= 0.5, "the access action moves one page: {after:?}");

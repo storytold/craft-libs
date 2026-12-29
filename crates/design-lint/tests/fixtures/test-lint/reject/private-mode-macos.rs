@@ -235,3 +235,13 @@ fn removes_the_list_and_gives_out_the_iterator(path: &Path, found: Found) -> io:
     owner_only::remove_access_list(path)?;
     Ok(found.filter(is_kept_by_an_iterator))
 }
+
+#[cfg(unix)]
+fn reads_the_mode_by_a_function_in_parentheses(meta: &Metadata) -> bool {
+    (MetadataExt::mode)(meta) & 0o077 == 0
+}
+
+#[cfg(unix)]
+fn compares_all_permissions_with_zero_by_order(meta: &Metadata) -> bool {
+    meta.mode() & 0o777 <= 0
+}
