@@ -497,6 +497,10 @@ pub struct IconicColumn<'a, P: Value + Hash + 'static> {
     /// lies on the surface the groups' tab strips do.
     #[prop]
     tab_look: PanelTabLook,
+    /// The width of the column's cell beside the rect it is shown in, as a scroll bar takes. The inner edge sets the
+    /// width of the whole cell, within the column's bounds.
+    #[prop(quantity = "points, the scroll bar's width")]
+    beside: f32,
     /// How the open panel's icon shows ([`DockConfig::rail_active_look`](super::DockConfig::rail_active_look)); `None`
     /// keeps the look the tab look gives it.
     #[prop(into)]
@@ -516,8 +520,6 @@ pub struct IconicColumn<'a, P: Value + Hash + 'static> {
     record: BarRecord,
     shown: Option<usize>,
     width: Option<f32>,
-    /// What [`beside`](IconicColumn::beside) gave.
-    beside: f32,
     /// The plan `parts` laid out this pass, which update and access read.
     laid: Option<Plan>,
     /// The bar's chevron was clicked this pass: the column expands.
@@ -629,6 +631,7 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
             within: Rect::NOTHING,
             card: None,
             tab_look: PanelTabLook::Plain,
+            beside: 0.0,
             active_look: None,
             framed: false,
             pointer_keeps_focus: false,
@@ -638,7 +641,6 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
             record: BarRecord::default(),
             shown: None,
             width: None,
-            beside: 0.0,
             laid: None,
             expand: false,
             flyout: None,
@@ -656,14 +658,6 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
             menu_asked: None,
         }
         .label(label)
-    }
-
-    /// The width of the column's cell beside the rect it is shown in, as a scroll bar takes. The inner edge sets the
-    /// width of the whole cell, within the column's bounds.
-    #[doc(hidden)]
-    pub fn beside(mut self, width: f32) -> Self {
-        self.beside = width;
-        self
     }
 
     /// The rows of the menu of `panel`'s icon: the host's rows, then Expand Panels (Collapse to Icons beside a rail's

@@ -270,12 +270,14 @@ pub struct DockColumn<'a, P: Value + Hash + 'static> {
     /// lies on the surface the groups' tab strips do.
     #[prop]
     tab_look: PanelTabLook,
+    /// The width of the column's cell beside the rect it is shown in, as a scroll bar takes. The inner edge sets the
+    /// width of the whole cell, within the column's bounds.
+    #[prop(quantity = "points, the scroll bar's width")]
+    beside: f32,
     /// The plan `parts` laid out this pass, which update, paint and access read.
     laid: Option<Plan>,
     resized: Vec<(P, f32)>,
     width: Option<f32>,
-    /// What [`beside`](DockColumn::beside) gave.
-    beside: f32,
     /// The bar's chevron was clicked this pass: the column collapses to icons.
     collapse: bool,
     /// What [`DockColumnOutput::dragged`] reports.
@@ -308,24 +310,16 @@ impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
             source_key: None,
             source_hint: None,
             tab_look: PanelTabLook::Plain,
+            beside: 0.0,
             laid: None,
             resized: Vec::new(),
             width: None,
-            beside: 0.0,
             collapse: false,
             dragged: None,
             canceled: None,
             dividing: None,
         }
         .label(label)
-    }
-
-    /// The width of the column's cell beside the rect it is shown in, as a scroll bar takes. The inner edge sets the
-    /// width of the whole cell, within the column's bounds.
-    #[doc(hidden)]
-    pub fn beside(mut self, width: f32) -> Self {
-        self.beside = width;
-        self
     }
 
     /// Shows the column; `view` shows one group in the rect it gets.
