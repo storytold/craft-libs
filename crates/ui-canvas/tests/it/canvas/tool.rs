@@ -896,6 +896,8 @@ struct Probe {
     release_count: usize,
     /// The document x a point at x = 96 snaps to in the release call, when set.
     release_snap: Option<f64>,
+    /// The same snap in each drag call, when `release_snap` is set.
+    drag_snaps: Vec<f64>,
     log: Log,
 }
 
@@ -920,6 +922,7 @@ impl Probe {
             secondary_presses: 0,
             release_count: 0,
             release_snap: None,
+            drag_snaps: Vec::new(),
             log: Rc::clone(log),
         }
     }
@@ -971,6 +974,9 @@ impl CanvasTool for Probe {
         self.note("drag");
         self.drags.push((pointer.pos, pointer.time));
         self.space_drags.push(cx.held(craft_keymap::Key::Space));
+        if self.release_snap.is_some() {
+            self.drag_snaps.push(cx.snap_to(Point::new(96.0, 0.0), craft_behavior::geometry::SnapKinds::ALL).x);
+        }
     }
 
     fn release(&mut self, _: &ToolPointer, cx: &mut ToolContext<'_>) {
@@ -5092,4 +5098,21 @@ fn release_snap_with(held: Modifiers, at_release: Modifiers) -> Option<f64> {
 fn a_release_snaps_with_the_modifiers_of_the_button_up() {
     assert_eq!(release_snap_with(Modifiers::CTRL, Modifiers::SHIFT), Some(100.0), "Control is held but the button-up did not carry it");
     assert_eq!(release_snap_with(Modifiers::NONE, Modifiers::CTRL), Some(96.0), "Control down at the release suspends snapping");
+}
+
+#[trial]
+fn a_move_delivered_with_the_button_up_snaps_with_its_modifiers() {
+    let log = Log::default();
+    let mut targets = SnapTargets::new();
+    targets.add(SnapTarget::new(Axis::Y, 100.0, SnapKind::Guide));
+    let mut main = Probe::new("main", &log);
+    main.every_move = true;
+    main.release_snap = Some(0.0);
+    let mut rig = Rig::new(main, &log, Some(Snap::new(Arc::new(targets), SnapOptions::default())));
+    let at = rig.centre();
+    let to = at + Vec2::new(20.0, 0.0);
+    rig.fixture.frame(vec![pointer::moved(at), pointer::press(at)]);
+    let up = Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::SHIFT };
+    rig.fixture.hold(Modifiers::CTRL).frame(vec![pointer::moved(to), up]);
+    assert_eq!(rig.main.borrow().drag_snaps, [100.0], "Control is held but the button-up did not carry it");
 }

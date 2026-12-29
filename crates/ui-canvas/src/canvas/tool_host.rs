@@ -1854,9 +1854,10 @@ impl<'a, 't: 'a> Run<'a, 't> {
                 if self.state.gesture.is_none() && !self.state.spent {
                     self.begin(press_pointer(start, start.origin, start.time, press, self.kind, self.verified_kind));
                 }
+                // The moves of this pass already carry the button-up's modifiers, so their drag calls run with them too.
+                self.release_mods = true;
                 self.every_move(start, press);
                 let pointer = press_pointer(start, pos, self.time, press, self.kind, self.verified_kind);
-                self.release_mods = true;
                 if let Some(active) = self.state.gesture {
                     // A press that moved past slop and came up within one pass is still a drag.
                     let final_drag = !click && !active.dragged;
