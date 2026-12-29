@@ -15,14 +15,28 @@ All crates share the workspace version. See [the versioning policy](docs/version
   krilla-svg for this module takes the types from `write::svg` and `write::svg::usvg` instead. Fonts the database names
   by file (`Source::File`) are read into memory and share a 512 MiB read limit per drawing. `Document::draw` returns
   `Error::Draw` if a file that `Document::parse` could read can't be read within the limit any more or contains invalid
-  font data by then. Already mapped fonts
-  (`Source::SharedFile`) and in-memory fonts (`Source::Binary`) are used as is.
+  font data by then. Already mapped fonts (`Source::SharedFile`) and in-memory fonts (`Source::Binary`) are used as is.
 - With usvg 0.48, a drawing with a `viewBox` and only a width or only a height keeps the proportions of the `viewBox`,
   and a plain `href` goes before `xlink:href`. Text of weight 400 in a variable font is drawn at 400, also when the
   font's own default is another weight, and the underline and the baseline follow the axes that the drawing sets.
 - `max_style_parts` of the options also counts for the SVGs embedded in the drawing, and one past it is left out and
   counted in `Document::omitted_svgs`. The new `craft_svg::tree::EmbeddedAllowance::check_text_for` takes the limit and
   the style sheet from the options of the conversion.
+
+### craft-dialogs, craft-host: a file that appears after a Save panel closes is asked about
+
+- `FilePanels` looks whether a file is at the answered name as the Save panel closes. When none was there and another
+  program creates one before the answer is settled, the Replace question asks about that file. Before, it counted as one
+  the panel had asked about, and a save replaced it. `ReplaceGuard::Never` still never asks. There, when
+  `Files::save` finds no file as it settles the answer and another program creates one before the write, the save fails
+  instead of replacing it.
+- The Replace question also asks about a symbolic link that leads to no file, whether the link was there as the panel
+  closed or appeared after that. `Files::save` followed such a link without a question.
+- `Files::take_answer_unasked` takes an answer and tells whether nobody was asked about the path of a `Picked::Saved`
+  one. An app that writes the file itself creates it without replacing one, and asks when that fails with
+  `AlreadyExists`. The default answers `false`, so other implementations of `Files` compile unchanged.
+- `SaveFlow::write_unasked` tells the same about the write that a `SaveFlow` asked for.
+- `ScriptedFiles::saving_unasked` makes the scripted Save answers count as such.
 
 ### craft-ui-widgets: a text that wraps takes more lines before the button beside it is cut
 
@@ -4611,6 +4625,14 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   take their sizes from the area they are shown in. They took the window's, so inside an area with another density a rail
   counted the wrong number of columns and a collapsed window had the wrong height. `StyleCx::with_scoped` gives the style
   context of a scope inside the one a `Ui` is in, and `IconicSizes::of_scope` a collapsed column's sizes there.
+
+### craft-ui-panels: a right click on a tool of a rail can offer its settings
+
+- `RailTool::settings(label)` names a row for the tool's settings. A right click, or the Menu key, on the button that
+  shows the tool opens the flyout with that row under the tools and a rule, and a tool alone in its slot opens a menu of
+  the row alone. `ToolRailOutput::settings` is the tool whose row ran. A hold, a drag off the button and a double-click
+  open the flyout without the row, and a tool with no name set works as before.
+- `FlyoutButton` reports the row in `FlyoutOutput::settings_ran`.
 
 ### craft-ui-panels: a right click on a tool slot selects its tool
 
