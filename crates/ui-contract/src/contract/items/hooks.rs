@@ -2094,17 +2094,14 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             ShowAt::Rect(rect) => rect.size(),
             ShowAt::Flow => crate::layout::flow_room(ui, env),
         };
-        let grid_content = crate::layout::in_grid_content_column(ui.ctx(), env);
-        let fills_cell = matches!(measuring.at, ShowAt::Flow)
-            && !env.content_column
-            && !self.content_sized(comp)
-            && comp.props(Internal::new()).sizing.fills_width()
-            && grid_content;
+        let grid_sized = crate::layout::in_grid_sized_column(ui.ctx(), env);
+        let fills_flow = matches!(measuring.at, ShowAt::Flow) && !self.content_sized(comp) && comp.props(Internal::new()).sizing.fills_width();
+        let fills_cell = fills_flow && !env.content_column && grid_sized;
         // An unbounded body gives a filling collection no width in a content cell.
         let gives_width = env.gives_width() && (!fills_cell || room.x.is_finite());
         let in_cell = fills_cell && !gives_width;
         let settled = in_cell.then(|| crate::layout::settled_cell_width(ui, env)).flatten();
-        if in_cell && let Some(width) = settled.or_else(|| crate::layout::held_cell_width(ui, env, id)) {
+        if in_cell && let Some(width) = settled.or_else(|| crate::layout::held_cell_width(ui, env, id).map(|(_, column)| column)) {
             room.x = room.x.min(width);
         }
         // The layout reads the component's own motion memory (`StyleCx::exiting`): an item leaving its source keeps
@@ -2116,7 +2113,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         // Where the enclosing body does not give the width, the collection takes its width from its content, whether
         // it fills or fills the width, as a container does. Held in a content-sized column it measures so, and shows
         // across the width the column settles on.
-        let held = env.content_column || grid_content;
+        let held = env.content_column || crate::layout::in_grid_content_column(ui.ctx(), env) || (fills_flow && grid_sized);
         self.from_content = (!gives_width && (crate::runtime::measure::active(ui.ctx()) || !held), env.content.1);
         self.header.measure(scx, comp.column_lead(scx));
         self.header.read_content(ui.ctx(), id);
@@ -2200,6 +2197,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         };
         if in_cell && asked.is_some() {
             crate::layout::report_held_cell(ui.ctx(), env, id, width + pad);
+        } else if fills_flow && crate::runtime::measure::active(ui.ctx()) {
+            // A container around it that fills a grid column lays it out across that column.
+            crate::layout::report_view_held_cell(ui.ctx(), env, egui::Rangef::NOTHING);
         }
         if self.header.has_columns() {
             layout.set_column_lead(self.header.lead());

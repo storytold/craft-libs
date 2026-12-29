@@ -172,9 +172,9 @@ pub(crate) struct Flow {
     start: Option<bool>,
     /// The bits of the gap, so the facts compare exactly.
     gap: Option<u32>,
-    /// The width bits and content sizing of the `Grid` cell the view takes (`Scoped::view_cell`), and whether the grid
-    /// measures its cells at settled widths.
-    cell: Option<(u32, bool, bool)>,
+    /// The width bits of the `Grid` cell the view takes (`Scoped::view_cell`), and its content sizing, whether its column
+    /// is a `Fill` one and whether the grid measures its cells at settled widths.
+    cell: Option<(u32, [bool; 3])>,
     /// Top relative to the view's room, and height, of the settled grid row its Fill child takes.
     grid_row: Option<(u32, u32)>,
     /// The bits of the centre and height, and whether the row line a memoized view's children take their slots on
@@ -201,6 +201,8 @@ pub(crate) struct ViewCell {
     pub width: f32,
     /// Whether the column lets the child widen its cell.
     pub content: bool,
+    /// Whether the app declared the column as `Fill`.
+    pub shares: bool,
     /// Whether the grid measures its cells at the widths its columns settled on (`layout::settled_cell_width`).
     pub settled: bool,
     /// Whether this view's known content is one Fill child in the grid's own cell.
@@ -212,14 +214,15 @@ pub(crate) struct ViewCell {
 impl Flow {
     /// The width of the grid cell whose span the view's direct children take.
     pub(crate) fn cell_width(self) -> Option<f32> {
-        self.cell.map(|(width, ..)| f32::from_bits(width))
+        self.cell.map(|(width, _)| f32::from_bits(width))
     }
 
     /// These facts for a view that stands at `start` in the flow of the body around it (`layout::flow_start`), with
     /// `gap` the gap a `Stack` body leaves before it (`Scoped::flow_gap`) and `cell` the `Grid` cell it takes
-    /// (`layout::view_cell`), of which they hold the width, the content sizing and whether that width is settled.
+    /// (`layout::view_cell`), of which they hold the width, the content sizing, whether its column is a `Fill` one and
+    /// whether that width is settled.
     pub(crate) fn in_flow(self, start: Option<bool>, gap: Option<f32>, cell: Option<ViewCell>) -> Flow {
-        let cell = cell.map(|cell| (cell.width.to_bits(), cell.content, cell.settled));
+        let cell = cell.map(|cell| (cell.width.to_bits(), [cell.content, cell.shares, cell.settled]));
         Flow { start, gap: gap.map(f32::to_bits), cell, ..self }
     }
 
@@ -348,6 +351,10 @@ pub struct Scoped {
     /// The body whose flow places the scope's direct children: the flow start a child reads (`layout::flow_start`)
     /// and the one a child placed in flow closes.
     pub(crate) flow_body: Option<Id>,
+    /// The body of the container whose header, footer or end region places the scope's direct children. A collection
+    /// there reports to it, as one in the body does (`layout::report_view_held_cell`). `None` in a region that keeps its
+    /// measured width: a footer in the end region or in the body.
+    pub(crate) region_of: Option<Id>,
     /// The `Stack` body that places the scope's direct children in flow and the gap it leaves between them; it holds
     /// only while that body is the scope's flow (`flow_of`).
     pub(crate) stack_gap: Option<(Id, f32)>,
@@ -784,6 +791,7 @@ impl Scoped {
         self.row_line = None;
         self.first_line = None;
         self.flow_body = None;
+        self.region_of = None;
         self.view_flow = None;
         self.view_cell = None;
         self.view_line = None;
@@ -811,6 +819,7 @@ impl Scoped {
             || self.row_line.is_some()
             || self.first_line.is_some()
             || self.flow_body.is_some()
+            || self.region_of.is_some()
             || self.view_flow.is_some()
             || self.view_cell.is_some()
             || self.view_line.is_some()
@@ -1185,6 +1194,7 @@ impl Env {
                 row_line: None,
                 first_line: None,
                 flow_body: None,
+                region_of: None,
                 stack_gap: None,
                 view_flow: None,
                 view_cell: None,

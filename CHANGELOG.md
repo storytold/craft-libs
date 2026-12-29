@@ -104,6 +104,24 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `TexturesDelta::append` in the new pin no longer drops those images.
 - `testing::snapshot::Renderer::finish` frees the textures of the finished context before it returns. With the new pin,
   egui's test renderer keeps a freed texture until its next step.
+### craft-ui-contract: a `Grid` row of tiles ends at the tiles it shows
+
+- In a `Grid` sized from its content or in an unbounded room, a collection such as `TileGrid` that fills a `Content`
+  or `Even` column sets its row height from the items that fit across that column. This also applies to collections in
+  memoized views and to grids with `GridFit::Fixed`.
+- In a grid sized from its content, the collection keeps to its column beside a `Fill` column.
+- In a `Fill` column of a grid sized from its content, the collection lays its items out across the column. Before, it
+  used the width it asks for.
+- A container that fills its width and holds such a collection, for example a `Stack` with a tile grid, lays its
+  content out across the column that the grid's cells give it, and the row is as high as that content. Before, its tiles
+  stayed at the width the container asks for, or the row kept the height of a wider layout. A stack with a width of its
+  own (`Stack::width`), or with content wider than the column, keeps its width. This also applies to a container with
+  the collection in its header, footer or end region.
+- An `Even` column that reaches past the grid's room gives a child that fills its width only the part in the room.
+  Before, the child was as wide as the column, so its end was outside the grid. A child whose content is wider than that
+  part keeps its width. `GridCursor::fill_room`, `cell` and `next_cell` give these widths.
+- `GridCursor::in_fill_column` tells whether the next child goes in a `Fill` column, and `GridCursor::widths` gives the
+  width of each column.
 
 ### craft-image-codecs: the rows of a PNG can be read from a saved place
 

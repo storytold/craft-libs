@@ -234,8 +234,11 @@ pub(super) struct BodyHooks<'b> {
     held: bool,
     /// A held fill-width container (`held`) whose content column measured its held children across its width
     /// (`ColumnSweep::Column`): in the column's second sweep and in the real run after one. Its body is laid out
-    /// across that width as if it were given it.
+    /// across that width as if it were given it. It is set with `held` for a container across a grid column (`cell`).
     across: bool,
+    /// The width of the `Grid` column that the container lays its body out across (`BodyHooks::fills_cell`), in the
+    /// grid's sweep at its settled widths and in the real run after one.
+    cell: Option<f32>,
     /// The container is a row of a vertical flow, not a member of a row's line (`label::in_column`), as its parent
     /// flow showed it this run: its own measuring run shows its content in a flow of its own.
     in_column: bool,
@@ -350,6 +353,7 @@ impl<'b> BodyHooks<'b> {
             framed: false,
             held: false,
             across: false,
+            cell: None,
             in_column: true,
             egui_cell: false,
             after_rule: false,

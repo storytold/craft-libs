@@ -181,6 +181,26 @@ impl<'b> BodyHooks<'b> {
         env.content_column && matches!(props.mount, Mount::Inline) && self.sizing(props).fills_width()
     }
 
+    /// Whether the container fills a `Grid` column whose width comes from the grid's cells
+    /// (`layout::in_grid_sized_column`), where `place` is the env its parent's children are placed under. One with a most
+    /// width keeps its content to it, whatever the column's width.
+    pub(super) fn fills_cell(&self, props: &ContainerProps, (ctx, place): (&Context, &Env), at: ShowAt) -> bool {
+        matches!((at, &props.mount), (ShowAt::Flow, Mount::Inline))
+            && self.sizing(props).fills_width()
+            && props.most_width.is_none()
+            && !place.content_column
+            && layout::in_grid_sized_column(ctx, place)
+    }
+
+    /// Lays the container out across the grid column within its room, or as its flow places it for `None`.
+    pub(super) fn lay_across_cell(&mut self, width: Option<f32>) {
+        self.cell = width.map(|width| width.min(self.room.x));
+        if let Some(width) = self.cell {
+            (self.held, self.across) = (true, true);
+            self.room.x = width;
+        }
+    }
+
     /// The axes the container is given where `env` is its parent's: a rect it is shown at gives both; an inline
     /// container that fills an axis takes the room only where its parent was given that axis.
     ///
