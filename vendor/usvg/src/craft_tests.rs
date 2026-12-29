@@ -12,6 +12,13 @@ std::thread_local! {
     static LOOKUPS: Cell<usize> = const { Cell::new(0) };
     /// The pairs of them compared.
     static COMPARISONS: Cell<usize> = const { Cell::new(0) };
+    /// The style sheet rules matched with an element.
+    static MATCHES: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Adds a match of a rule with an element to the work of this thread.
+pub(crate) fn count_match() {
+    MATCHES.with(|c| c.set(c.get() + 1));
 }
 
 /// Adds a lookup to the work of this thread.
@@ -224,6 +231,68 @@ fn the_content_of_a_shared_resource_is_read_once() {
     );
 }
 
+/// The opacities of the groups in a drawing with these styles and this content, and how many rules
+/// were matched with its elements.
+fn opacities(css: &str, content: &str) -> (Vec<f32>, usize) {
+    MATCHES.with(|c| c.set(0));
+    let (tree, ..) = parse(&format!("<style>{css}</style>{content}"));
+    let nodes = tree.root().children().iter();
+    let groups = nodes.filter_map(|node| match node {
+        crate::Node::Group(group) => Some(group.opacity().get()),
+        _ => None,
+    });
+    (groups.collect(), MATCHES.with(Cell::get))
+}
+
+#[test]
+fn an_element_is_matched_only_with_the_rules_that_ask_for_what_it_has() {
+    let n = 1000;
+    let (mut css, mut content) = (String::new(), String::new());
+    for i in 0..n {
+        css += &format!(".c{i} {{ opacity: 0.5 }} g .c{i} {{ opacity: 0.1 }}");
+        content += &format!(r#"<rect class="c{i}" width="5" height="5"/>"#);
+    }
+    // Each rule with each element would be more than 2,000,000.
+    assert_eq!(opacities(&css, &content), (vec![0.5; n], 2 * n));
+}
+
+#[test]
+fn an_element_is_matched_once_however_many_copies_it_has() {
+    let n = 100;
+    let css: String = (0..n)
+        .map(|i| format!("q{i} rect {{ opacity: 0.1 }}"))
+        .collect();
+    let rect = r#"<rect id="r" opacity="0.5" width="5" height="5"/>"#;
+    let content = format!("{rect}{}", r##"<use href="#r"/>"##.repeat(n));
+    let (_, matches) = opacities(&css, &content);
+    assert_eq!(matches, n);
+}
+
+#[test]
+fn rules_that_repeat_a_selector_are_matched_once() {
+    let n = 1000;
+    let css = "rect { opacity: 0.1 }".repeat(n) + "rect { opacity: 0.5 }";
+    let content = r#"<rect width="5" height="5"/>"#.repeat(n);
+    assert_eq!(opacities(&css, &content), (vec![0.5; n], n));
+}
+
+/// An inherited value is as important as in the element it comes from, so a later rule with the same
+/// selector does not override it.
+#[test]
+fn an_important_value_that_is_inherited_stays() {
+    let css = "g { opacity: 0.5 !important } rect { opacity: inherit } rect { opacity: 0.1 }";
+    let (tree, ..) = parse(&format!(
+        r#"<style>{css}</style><g><rect width="5" height="5"/></g>"#
+    ));
+    let crate::Node::Group(outer) = &tree.root().children()[0] else {
+        panic!("no group");
+    };
+    let crate::Node::Group(inner) = &outer.children()[0] else {
+        panic!("no group in the group");
+    };
+    assert_eq!((outer.opacity().get(), inner.opacity().get()), (0.5, 0.5));
+}
+
 /// The options set how many elements a drawing may have, and an SVG image in it gets the same number.
 #[test]
 fn a_drawing_may_have_as_many_elements_as_its_options_say() {
@@ -256,4 +325,33 @@ fn a_drawing_may_have_as_many_elements_as_its_options_say() {
         );
     }
     assert_eq!(Options::default().max_elements, 1_000_000);
+}
+
+/// The options set how many rules and declarations the style sheets of a drawing keep, and an SVG
+/// image in it gets the same number.
+#[test]
+fn a_drawing_keeps_as_many_styles_as_its_options_say() {
+    let read = |max_style_parts: usize, nested: bool| {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><style>#a{opacity:0.5}</style><style>#b{opacity:0.5}</style><g id="a"><rect width="5" height="5"/></g><g id="b"><rect width="5" height="5"/></g></svg>"#;
+        let options = Options {
+            max_style_parts,
+            ..Options::default()
+        };
+        let tree = if nested {
+            Tree::from_data_nested(svg.as_bytes(), &options)
+        } else {
+            Tree::from_str(svg, &options)
+        };
+        let tree = tree.unwrap();
+        let styled = ["a", "b"].map(|id| {
+            let node = tree.node_by_id(id);
+            node.is_some_and(|n| matches!(n, crate::Node::Group(g) if g.opacity().get() < 1.0))
+        });
+        (styled, tree.styles_truncated())
+    };
+    for nested in [false, true] {
+        assert_eq!(read(4, nested), ([true, true], false));
+        assert_eq!(read(3, nested), ([true, false], true));
+    }
+    assert_eq!(Options::default().max_style_parts, 4_000_000);
 }

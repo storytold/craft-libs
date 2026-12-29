@@ -93,6 +93,175 @@ pub fn admits_until_the_arm_ends(listener: &TcpListener, connections: &Connectio
     }
 }
 
+// An uppercase name keeps the place too.
+pub fn admits_in_uppercase(listener: &TcpListener, connections: &Connections) -> Result<(), Refused> {
+    for stream in listener.incoming().flatten() {
+        let SEAT = connections.admit_tcp(&stream)?;
+        serve((stream, SEAT));
+    }
+    for stream in listener.incoming().flatten() {
+        let Ok(SEAT) = connections.admit_tcp(&stream) else { continue };
+        serve((stream, SEAT));
+    }
+    Ok(())
+}
+
+pub async fn admits_while_code_runs_on_the_spot(listener: &TcpListener, connections: &Connections) {
+    for stream in listener.incoming().flatten() {
+        match connections.admit_tcp(&stream) {
+            Ok(_) => serve_now!(stream),
+            Err(_) => continue,
+        }
+    }
+    for stream in listener.incoming().flatten() {
+        if let Ok(_) = connections.admit_tcp(&stream) {
+            assert!(serve(&stream));
+        }
+    }
+    for stream in listener.incoming().flatten() {
+        match connections.admit_tcp(&stream) {
+            Ok(_) => async { serve(stream).await }.await,
+            Err(_) => continue,
+        }
+    }
+    for stream in listener.incoming().flatten() {
+        match connections.admit_tcp(&stream) {
+            Ok(_) => (move || serve(stream))(),
+            Err(_) => continue,
+        }
+    }
+}
+
+// The code after the place only closes the connection, or runs for one that got no place.
+pub fn admits_until_the_connection_is_served(listener: &TcpListener, connections: &Connections, local: bool) {
+    for stream in listener.incoming().flatten() {
+        if let Ok(_) = connections.admit_tcp(&stream) {
+            serve(&stream);
+        }
+        stream.shutdown(Shutdown::Both);
+    }
+    for stream in listener.incoming().flatten() {
+        match connections.admit_tcp(&stream) {
+            Ok(_) => {
+                serve(&stream);
+                continue;
+            }
+            Err(why) => report(why),
+        }
+        refuse(stream);
+    }
+    for stream in listener.incoming().flatten() {
+        if let Ok(_) = connections.admit_tcp(&stream) {
+            serve(&stream);
+            continue;
+        }
+        refuse(stream);
+    }
+    for stream in listener.incoming().flatten() {
+        if local {
+            if let Ok(_) = connections.admit_tcp(&stream) {
+                serve(&stream);
+            }
+            continue;
+        }
+        refuse(stream);
+    }
+    for stream in listener.incoming().flatten() {
+        if local {
+            if let Ok(_) = connections.admit_tcp(&stream) {
+                serve(stream);
+            }
+        } else {
+            refuse(stream);
+        }
+    }
+    for stream in listener.incoming().flatten() {
+        if let Ok(_) = connections.admit(|| stream.shutdown(Shutdown::Both)) {
+            serve(&stream);
+        }
+        drop(stream);
+    }
+    for stream in listener.incoming().flatten() {
+        if let Ok(_) = connections.admit_tcp(&stream) {
+            serve(&stream);
+        }
+        let stream = log_stream();
+        report(stream);
+    }
+    for stream in listener.incoming().flatten() {
+        if let Ok(_) = connections.admit_tcp(&stream) {
+            serve(&stream);
+        }
+        match mode() {
+            #[cfg(test)]
+            Mode::Plain => serve(stream),
+            _ => report_served(),
+        }
+    }
+    for stream in listener.incoming().flatten() {
+        if let Ok(_) = connections.admit_tcp(&stream) {
+            serve(&stream);
+        }
+        others().for_each(|stream| report(stream));
+        for stream in others() {
+            report(stream);
+        }
+        if let Some(stream) = last_served() {
+            report(stream);
+        }
+        match last_refused() {
+            Some(stream) => report(stream),
+            None => continue,
+        }
+    }
+    for stream in listener.incoming().flatten() {
+        if let Ok(_) = connections.admit_tcp(&stream) {
+            match serve(&stream) {
+                Ok(()) => continue,
+                Err(why) => {
+                    if why.is_fatal() {
+                        return;
+                    } else {
+                        continue;
+                    }
+                }
+            }
+        }
+        refuse(stream);
+    }
+    for stream in listener.incoming().flatten() {
+        if let Ok(_) = connections.admit_tcp(&stream) {
+            serve(&stream);
+        }
+        if let Some(stream) = last_served() && ready(&stream) {
+            report(stream);
+        }
+    }
+    for stream in listener.incoming().flatten() {
+        if let Ok(_) = connections.admit_tcp(&stream) {
+            serve(&stream);
+        }
+        while let Some(stream) = next_served() {
+            report(stream);
+        }
+    }
+    for stream in listener.incoming().flatten() {
+        if let Ok(_) = connections.admit_tcp(&stream) {
+            serve(&stream);
+        }
+        match last_refused() {
+            Some(_) if let Some(stream) = last_served() => report(stream),
+            _ => continue,
+        }
+    }
+    for stream in listener.incoming().flatten() {
+        if let Ok(_) = connections.admit_tcp(&stream) {
+            serve(&stream);
+        }
+        let _ = TcpStream::shutdown(&stream, Shutdown::Both);
+    }
+}
+
 pub fn admits_by_path(listener: &TcpListener, connections: &Connections) {
     for stream in listener.incoming().flatten() {
         let Ok(seat) = Connections::admit_tcp(connections, &stream) else { continue };
@@ -133,6 +302,156 @@ impl Service {
         for (id, request) in self.incoming() {
             self.send(id, request);
         }
+    }
+}
+
+pub fn places_until_the_code_leaves(listener: &TcpListener, connections: &Connections) {
+    for stream in listener.incoming().flatten() {
+        match connections.admit_tcp(&stream) {
+            Ok(_) if {
+                serve(&stream);
+                continue;
+            } => (),
+            _ => (),
+        }
+        refuse(stream);
+    }
+    'accept: for stream in listener.incoming().flatten() {
+        loop {
+            if let Ok(_) = connections.admit_tcp(&stream) {
+                serve(&stream);
+                continue 'accept;
+            }
+        }
+        refuse(stream);
+    }
+    for stream in listener.incoming().flatten() {
+        if let Ok(_) = connections.admit_tcp(&stream) {
+            serve(&stream);
+            break;
+        }
+        refuse(stream);
+    }
+    // The `break` before the first row leaves the outer loop.
+    for stream in listener.incoming().flatten() {
+        for row in {
+            if let Ok(_) = connections.admit_tcp(&stream) {
+                serve(&stream);
+                break;
+            }
+            rows()
+        } {
+            report(row);
+        }
+        refuse(stream);
+    }
+    'accept: for stream in listener.incoming().flatten() {
+        'served: {
+            if let Ok(_) = connections.admit_tcp(&stream) {
+                serve(&stream);
+                continue 'accept;
+            }
+            report_unserved();
+        }
+        refuse(stream);
+    }
+    'accept: for stream in listener.incoming().flatten() {
+        if let Ok(_) = connections.admit_tcp(&stream) {
+            'served: {
+                serve(&stream);
+                continue 'accept;
+            }
+        }
+        refuse(stream);
+    }
+}
+
+pub fn places_in_a_block_that_only_tests_leave(listener: &TcpListener, connections: &Connections) {
+    'accept: for stream in listener.incoming().flatten() {
+        if let Ok(_) = connections.admit_tcp(&stream) {
+            'served: {
+                serve(&stream);
+                #[cfg(test)]
+                break 'served;
+                match mode() {
+                    #[cfg(test)]
+                    Mode::Plain => break 'served,
+                    _ => report_served(),
+                }
+                continue 'accept;
+            }
+        }
+        refuse(stream);
+    }
+}
+
+pub fn places_on_each_branch(listener: &TcpListener, connections: &Connections, local: bool) {
+    // No connection with a place comes to the code after the `match`.
+    for stream in listener.incoming().flatten() {
+        match connections.admit_tcp(&stream) {
+            Ok(_) if local => {
+                serve(stream);
+                continue;
+            }
+            Err(why) => report(why),
+            Ok(_) => continue,
+        }
+        refuse(stream);
+    }
+    for stream in listener.incoming().flatten() {
+        match connections.admit_tcp(&stream) {
+            Ok(_) if local => {
+                serve(stream);
+                continue;
+            }
+            Ok(_) => continue,
+            _ => report_unserved(),
+        }
+        refuse(stream);
+    }
+    'accept: for stream in listener.incoming().flatten() {
+        if let Ok(_) = connections.admit_tcp(&stream) {
+            loop {
+                if local {
+                    serve(stream);
+                    continue 'accept;
+                } else {
+                    continue 'accept;
+                }
+            }
+        }
+        refuse(stream);
+    }
+    'accept: for stream in listener.incoming().flatten() {
+        if let Ok(_) = connections.admit_tcp(&stream) {
+            loop {
+                if local {
+                    serve_local(stream);
+                    continue 'accept;
+                } else {
+                    serve(stream);
+                    continue 'accept;
+                }
+            }
+        }
+        refuse(stream);
+    }
+    'accept: for stream in listener.incoming().flatten() {
+        if let Ok(_) = connections.admit_tcp(&stream) {
+            loop {
+                match mode() {
+                    Mode::Local => {
+                        serve_local(stream);
+                        continue 'accept;
+                    }
+                    Mode::Remote => {
+                        serve(stream);
+                        continue 'accept;
+                    }
+                }
+            }
+        }
+        refuse(stream);
     }
 }
 

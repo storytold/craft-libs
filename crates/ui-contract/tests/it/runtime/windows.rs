@@ -8524,26 +8524,29 @@ fn a_full_window_viewports_first_window_fits_the_work_area_of_its_openers_monito
 
 /// #3580 on Wayland: the opener reports no rect there and the platform gives no window positions, so a full-window
 /// container's first window is fitted in size alone, to the work area of the monitor of the opener's scale, and is
-/// sent to no place.
+/// sent to no place. At interface zoom 2 its size in points is half the area's.
 #[trial]
 fn a_full_window_viewports_first_window_without_an_opener_rect_fits_the_work_area_in_size() {
     use craft_behavior::{Monitor, MonitorKey};
+    use craft_ui::runtime::env::{RootEnv, Scale};
     let work = Vec2::new(800.0, 500.0);
-    let system = Arc::new(FakeSystem::new());
-    let monitor = Monitor::new(MonitorKey::new("only", [800, 600]), [0, 0], [800, 600], 1.0).with_work_px([0, 0], [800, 500]);
-    system.set_monitors(vec![monitor]);
-    let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Linux).backend(Backend::Wayland), system));
-    windows.root_info(ViewportInfo { native_pixels_per_point: Some(1.0), ..ViewportInfo::default() });
-    let frame = || {
-        windows.frame(vec![], vec![], |ui| {
+    for zoom in [1.0, 2.0] {
+        let system = Arc::new(FakeSystem::new());
+        let monitor = Monitor::new(MonitorKey::new("only", [800, 600]), [0, 0], [800, 600], 1.0).with_work_px([0, 0], [800, 500]);
+        system.set_monitors(vec![monitor]);
+        let windows = Windows::with(InstallSpec::new(ShellInfo::default().os(Os::Linux).backend(Backend::Wayland), system));
+        windows.root_env(RootEnv::new().scale(Scale::new(zoom)));
+        windows.root_info(ViewportInfo { native_pixels_per_point: Some(1.0), ..ViewportInfo::default() });
+        // The zoom applies before the window opens.
+        windows.frame(vec![], vec![], |_| {});
+        let out = windows.frame(vec![], vec![], |ui| {
             Palette::full_window("Workspace").show(ui, |_, _| {});
-        })
-    };
-    let out = frame();
-    let (_, builder) = builder_titled(&out, "Workspace");
-    let size = builder.inner_size.expect("the window opens at a size");
-    assert!(size.x <= work.x && size.y <= work.y, "the window opens inside the work area {work:?}: {size:?}");
-    assert_eq!(builder.position, None, "no place is asked of a platform that keeps window positions to itself");
+        });
+        let (_, builder) = builder_titled(&out, "Workspace");
+        let size = builder.inner_size.expect("the window opens at a size") * zoom;
+        assert!(size.x <= work.x && size.y <= work.y, "the window opens inside the work area {work:?} at zoom {zoom}: {size:?}");
+        assert_eq!(builder.position, None, "no place is asked of a platform that keeps window positions to itself");
+    }
 }
 
 /// #3580 on Wayland, with two monitors: the window can open on either, so a size that fits one of them is left as it
@@ -8579,50 +8582,65 @@ fn a_full_window_viewports_size_without_an_opener_rect_shrinks_only_when_no_moni
 /// The dialog's native frame has a title bar all the same: it and its frame open inside the work area.
 #[trial]
 fn a_native_dialog_from_a_maximized_opener_that_draws_its_own_frame_keeps_room_for_its_title_bar() {
-    let (work, opened, size) = first_dialog_of_maximized_opener(WindowSpec::dialog());
-    // A native title bar and borders take about 39 points of height at 100 %.
-    let frame = Vec2::new(16.0, 39.0);
-    let outer = Rect::from_min_size(opened, size + frame);
-    assert!(work.contains_rect(outer), "the window and a native frame open inside the work area {work:?}: {outer:?}");
+    // A native title bar and borders take about 39 pixels of height at 100 %, whatever the interface zoom.
+    first_dialogs_of_maximized_opener(&WindowSpec::dialog(), Vec2::new(16.0, 39.0));
 }
 
 /// #3580: a dialog that draws its own frame has no native frame to overhang with, so it does not start at the corner
 /// of a maximized Windows opener, which lies past the work area.
 #[trial]
 fn a_dialog_that_draws_its_own_frame_opens_inside_the_work_area_from_a_maximized_opener() {
-    let (work, opened, size) = first_dialog_of_maximized_opener(WindowSpec::dialog().chrome(WindowChrome::Integrated));
-    let outer = Rect::from_min_size(opened, size);
-    assert!(work.contains_rect(outer), "the window opens inside the work area {work:?}: {outer:?}");
+    first_dialogs_of_maximized_opener(&WindowSpec::dialog().chrome(WindowChrome::Integrated), Vec2::ZERO);
 }
 
-/// The corner and inner size a full-window container's first window opens at, from a maximized opener on Windows
-/// that draws its own frame, on an 800x600 work area: `(work area, corner, size)`.
-fn first_dialog_of_maximized_opener(spec: WindowSpec) -> (Rect, Pos2, Vec2) {
+/// Checks that a full-window container's first window opened as `spec` tells lies inside the work area with `frame`
+/// pixels around it, and covers as many pixels at interface zoom 2 as at zoom 1, also when it opens in the pass that
+/// changes the zoom.
+fn first_dialogs_of_maximized_opener(spec: &WindowSpec, frame: Vec2) {
+    let (work, opened, size) = first_dialog_of_maximized_opener(spec, 1.0, 1.0);
+    let outer = Rect::from_min_size(opened, size + frame);
+    assert!(work.contains_rect(outer), "the window and its frame open inside the work area {work:?}: {outer:?}");
+    for before in [2.0, 1.0] {
+        let (_, corner, zoomed) = first_dialog_of_maximized_opener(spec, before, 2.0);
+        assert_eq!((corner, zoomed), (opened, size), "the window takes the same pixels at zoom 2, opened from zoom {before}");
+    }
+}
+
+/// The corner and inner size a full-window container's first window opens at, from a maximized opener on Windows that
+/// draws its own frame, on an 800x600 work area: `(work area, corner, size)`, all in pixels. The interface zoom goes
+/// from `before` to `zoom` in the pass that opens the window. A lower monitor lies to the left, where the opener's
+/// corner in points at zoom 2 would be if they were pixels.
+fn first_dialog_of_maximized_opener(spec: &WindowSpec, before: f32, zoom: f32) -> (Rect, Pos2, Vec2) {
     use craft_behavior::{Monitor, MonitorKey};
-    let work = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+    use craft_ui::runtime::env::{RootEnv, Scale};
+    let work = Rect::from_min_size(Pos2::new(1000.0, 0.0), Vec2::new(800.0, 600.0));
     let system = Arc::new(FakeSystem::new());
-    system.set_monitors(vec![Monitor::new(MonitorKey::new("only", [800, 600]), [0, 0], [800, 600], 1.0).with_work_px([0, 0], [800, 600])]);
+    system.set_monitors(vec![
+        Monitor::new(MonitorKey::new("left", [1000, 400]), [0, 0], [1000, 400], 1.0).with_work_px([0, 0], [1000, 400]),
+        Monitor::new(MonitorKey::new("right", [800, 600]), [1000, 0], [800, 600], 1.0).with_work_px([1000, 0], [800, 600]),
+    ]);
     let shell = ShellInfo::default()
         .os(Os::Windows)
         .caps(Caps::native(Os::Windows))
         .window(WindowInfo::new(WindowKind::Main).chrome(WindowChrome::Integrated));
     let windows = Windows::with(InstallSpec::new(shell, system));
+    windows.root_env(RootEnv::new().scale(Scale::new(before)));
     windows.root_info(ViewportInfo {
-        inner_rect: Some(work),
-        outer_rect: Some(work.expand(8.0)),
+        inner_rect: Some(work / before),
+        outer_rect: Some(work.expand(8.0) / before),
         native_pixels_per_point: Some(1.0),
         maximized: Some(true),
         ..ViewportInfo::default()
     });
-    let frame = || {
-        windows.frame(vec![], vec![], |ui| {
-            Palette::full_window_with("Workspace", spec.clone()).show(ui, |_, _| {});
-        })
-    };
-    frame();
-    let out = frame();
+    windows.frame(vec![], vec![], |_| {});
+    windows.frame(vec![], vec![], |_| {});
+    windows.root_env(RootEnv::new().scale(Scale::new(zoom)));
+    let out = windows.frame(vec![], vec![], |ui| {
+        Palette::full_window_with("Workspace", spec.clone()).show(ui, |_, _| {});
+    });
     let (_, builder) = builder_titled(&out, "Workspace");
-    (work, builder.position.expect("the window opens at a place"), builder.inner_size.expect("the window opens at a size"))
+    let corner = builder.position.expect("the window opens at a place") * zoom;
+    (work, corner, builder.inner_size.expect("the window opens at a size") * zoom)
 }
 
 /// The monitor a window with a reported scale lies on, on a desktop of two monitors at different scales. On Windows a
@@ -8757,9 +8775,29 @@ fn a_dialog_opened_at_interface_zoom_2_is_placed_on_its_owners_monitor() {
     assert!((960.0..1920.0).contains(&corner.x), "the dialog at {corner:?} lies on the second monitor's points 960 to 1920");
 }
 
-/// A dialog saved wholly on a scale-1 monitor reopens centered over its owner on a scale-2 monitor.
+/// A dialog saved wholly on a scale-1 monitor reopens centered over its owner on a scale-2 monitor. Saved at pixel 1500
+/// it ended 120 pixels before the second monitor. Its 300 points take 600 pixels there, and still do not count as an
+/// overlap with it.
 #[trial]
 fn a_saved_dialog_on_a_monitor_with_a_different_scale_reopens_over_its_owner() {
+    for left in [800, 1500] {
+        let (dialog, owner) = saved_dialog_from_a_scale_1_monitor(left, 300.0);
+        assert_eq!(dialog.center(), owner.center(), "saved at pixel {left}");
+    }
+}
+
+/// A dialog saved partly on its owner's monitor moves onto it from its saved place, also when a smaller largest size no
+/// longer reaches that monitor. The 500-pixel dialog saved at pixel 1500 reached 80 pixels into the monitor at 1920,
+/// which begins at point 960 at its scale 2.
+#[trial]
+fn a_dialog_saved_across_two_monitors_moves_onto_its_owners_at_a_smaller_limit() {
+    let (dialog, _) = saved_dialog_from_a_scale_1_monitor(1500, 500.0);
+    assert_eq!((dialog.min, dialog.width()), (Pos2::new(960.0, 50.0), 300.0));
+}
+
+/// Where a dialog at most 300 points wide, saved `left` pixels into a scale-1 monitor at `width` by 200, opens from an
+/// owner on the scale-2 monitor beside it, and the owner's rect, both in points at scale 2.
+fn saved_dialog_from_a_scale_1_monitor(left: i32, width: f32) -> (Rect, Rect) {
     use craft_behavior::{Monitor, MonitorKey};
     use craft_ui::contract::SaveKey;
     use craft_ui::contract::overlay::OverlayFit;
@@ -8768,8 +8806,8 @@ fn a_saved_dialog_on_a_monitor_with_a_different_scale_reopens_over_its_owner() {
     let system = Arc::new(FakeSystem::new());
     let first = Monitor::new(MonitorKey::new("first", [1920, 1080]), [0, 0], [1920, 1080], 1.0);
     let second = Monitor::new(MonitorKey::new("second", [1920, 1080]), [1920, 0], [1920, 1080], 2.0);
-    let mut saved = Placement::new([300.0, 200.0], 1.0);
-    saved.position_px = Some([800, 100]);
+    let mut saved = Placement::new([width, 200.0], 1.0);
+    saved.position_px = Some([left, 100]);
     saved.monitor = Some(first.key.clone());
     let store = Arc::new(Mutex::new(Store::in_memory()));
     store.lock().unwrap().set(KEY, &saved);
@@ -8784,30 +8822,61 @@ fn a_saved_dialog_on_a_monitor_with_a_different_scale_reopens_over_its_owner() {
     });
     windows.frame(vec![], vec![], |_| {});
     let out = windows.frame(vec![], vec![], |ui| {
-        let mount = Mount::viewport_with(Overlay::floating().fit(OverlayFit::Resizable), WindowSpec::dialog());
+        let limits = craft_ui::contract::overlay::SizeLimits::at_most(Vec2::new(300.0, 1000.0));
+        let mount = Mount::viewport_with(Overlay::floating().fit(OverlayFit::Resizable).size_limits(limits), WindowSpec::dialog());
         let props = ContainerProps::new().mount(mount).save(SaveKey::new(KEY));
         Palette { common: Common::new(), props }.label("dialog").id_salt("dialog").show(ui, |_, _| {});
     });
     let (_, builder) = builder_titled(&out, "dialog");
     let corner = builder.position.expect("the dialog opens at a position");
     let size = builder.inner_size.expect("the dialog opens with a size");
-    assert_eq!(Rect::from_min_size(corner, size).center(), owner.center());
+    (Rect::from_min_size(corner, size), owner)
 }
 
-/// A dialog opened over an owner that reaches the monitor's taskbar is placed within the monitor's work area. The
-/// scale-1 monitor is 1080 pixels tall with an 80-pixel taskbar at its bottom; the 80-point dialog centered on the
-/// owner would end at 1030 points, below the work area's 1000.
+/// A dialog opened over an owner that reaches the monitor's taskbar is placed within the monitor's work area, with its
+/// native frame. The scale-1 monitor is 1080 pixels tall with an 80-pixel taskbar at its bottom; the 80-point dialog
+/// centered on the owner would end at 1030 points, below the work area's 1000. The frame counts as the owner's own: no
+/// frame, then one 30 points tall. A dialog that draws its own frame has none around it.
 #[trial]
 fn a_dialog_opened_over_its_owner_stays_above_the_taskbar() {
+    use WindowChrome::{Integrated, Native};
+    let corner = |title, dialog| dialog_above_the_taskbar((Native, title), dialog, 1.0);
+    assert_eq!(corner(0.0, Native), Pos2::new(910.0, 920.0), "the dialog keeps its middle across");
+    assert_eq!(corner(30.0, Native), Pos2::new(910.0, 890.0), "the owner's title bar counts for the dialog");
+    assert_eq!(corner(30.0, Integrated), Pos2::new(910.0, 920.0), "no title bar counts for a dialog without one");
+}
+
+/// An owner that draws its frame itself has no native one to measure. A dialog with a native frame leaves room for one
+/// all the same, as many pixels at interface zoom 2 as at zoom 1.
+#[trial]
+fn a_native_dialog_of_an_owner_with_its_own_frame_leaves_room_for_a_title_bar() {
+    use WindowChrome::{Integrated, Native};
+    let room = |zoom: f32| {
+        let corner = |dialog| dialog_above_the_taskbar((Integrated, 0.0), dialog, zoom);
+        (corner(Integrated).y - corner(Native).y) * zoom
+    };
+    let title = room(1.0);
+    assert!((20.0..60.0).contains(&title), "the height of a title bar: {title}");
+    assert!((room(2.0) - title).abs() < 0.01, "the zoom does not scale the title bar");
+}
+
+/// The corner a 100 by 80 dialog drawn as `dialog` opens at, at interface zoom `zoom`, on a scale-1 monitor whose work
+/// area ends at pixel 1000. Its owner covers the monitor from pixel 900 down, drawn as `chrome` with a title bar
+/// `title` pixels tall above that.
+fn dialog_above_the_taskbar((chrome, title): (WindowChrome, f32), dialog: WindowChrome, zoom: f32) -> Pos2 {
     use craft_behavior::{Monitor, MonitorKey};
+    use craft_ui::runtime::env::{RootEnv, Scale};
     let system = Arc::new(FakeSystem::new());
     let monitor = Monitor::new(MonitorKey::new("only", [1920, 1080]), [0, 0], [1920, 1080], 1.0).with_work_px([0, 0], [1920, 1000]);
     system.set_monitors(vec![monitor]);
-    let windows = Windows::with(InstallSpec::new(linux_on(Backend::X11), system));
-    let owner = Rect::from_min_size(Pos2::new(0.0, 900.0), Vec2::new(1920.0, 180.0));
+    let shell = linux_on(Backend::X11).window(WindowInfo::new(WindowKind::Main).chrome(chrome));
+    let windows = Windows::with(InstallSpec::new(shell, system));
+    windows.root_env(RootEnv::new().scale(Scale::new(zoom)));
+    let owner = Rect::from_min_max(Pos2::new(0.0, 900.0), Pos2::new(1920.0, 1080.0));
+    let outer = Rect::from_min_max(Pos2::new(0.0, 900.0 - title), owner.max);
     windows.root_info(ViewportInfo {
-        inner_rect: Some(owner),
-        outer_rect: Some(owner),
+        inner_rect: Some(owner / zoom),
+        outer_rect: Some(outer / zoom),
         native_pixels_per_point: Some(1.0),
         ..ViewportInfo::default()
     });
@@ -8817,7 +8886,7 @@ fn a_dialog_opened_over_its_owner_stays_above_the_taskbar() {
             if show.get() {
                 let mount = Mount::viewport_with(
                     Overlay::floating().fit(craft_ui::contract::overlay::OverlayFit::Resizable).size(Vec2::new(100.0, 80.0)),
-                    WindowSpec::dialog(),
+                    WindowSpec::dialog().chrome(dialog),
                 );
                 Palette { common: Common::new(), props: ContainerProps::new().mount(mount) }.label("dialog").id_salt("dialog").show(ui, |_, _| {});
             }
@@ -8828,8 +8897,7 @@ fn a_dialog_opened_over_its_owner_stays_above_the_taskbar() {
     show.set(true);
     let out = frame();
     let (_, builder) = builder_titled(&out, "dialog");
-    let Some(corner) = builder.position else { panic!("the dialog was placed") };
-    assert_eq!(corner, Pos2::new(910.0, 920.0), "the dialog keeps its middle across and ends at the work area's bottom");
+    builder.position.expect("the dialog was placed")
 }
 
 /// A dialog that first opens in the pass that changes the interface zoom from 1 to 2 is placed on its owner's monitor.
@@ -9264,6 +9332,74 @@ fn a_level_set_as_the_builder_changes_it_counts_from_the_builders_level() {
     }
 }
 
+/// Two windows that stop staying on top in one output come in front in the order the output lists them in, also where the
+/// builder of the later one makes it ordinary together with `SetLevel`.
+#[trial]
+fn a_level_that_the_builder_and_set_level_change_keeps_the_outputs_order() {
+    let mut ids = ["one", "other"].map(ViewportId::from_hash_of);
+    ids.sort();
+    let [first, last] = ids;
+    let at = |level| ViewportBuilder::default().with_window_level(level);
+    for os in [Os::Windows, Os::Mac] {
+        let windows = windows_on(os);
+        windows.root_info(square(0.0, 600.0));
+        windows.child_info(square(0.0, 300.0));
+        let shown = |builder: ViewportBuilder| {
+            windows.frame(vec![], vec![], |ui| {
+                ui.ctx().show_viewport_deferred(first, at(egui::WindowLevel::AlwaysOnTop), |_, _| {});
+                ui.ctx().show_viewport_deferred(last, builder.clone(), |_, _| {});
+            });
+            WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(100.0, 100.0))
+        };
+        // The windows report their places in passes of their own, which only windows shown inside the main one's run here.
+        opened_under(&windows, &[first, last].map(|window| (window, at(egui::WindowLevel::AlwaysOnTop))), None);
+        shown(at(egui::WindowLevel::AlwaysOnTop));
+        for window in [last, first] {
+            assert!(WindowHost::of(&windows.ctx).act(window, WindowAction::SetLevel(WindowLevel::Normal)), "the level is set on {os:?}");
+        }
+        assert_eq!(shown(at(egui::WindowLevel::Normal)), [last, first, ViewportId::ROOT], "the later one in front on {os:?}");
+    }
+}
+
+/// A command sent to a deferred window in the frame that replaces its owner on Windows reaches the window that goes, so
+/// its replacement has the level and the pointer passthrough its builder names. The commands of the next frame, and those
+/// of a window shown inside its owner's pass, which is replaced before them, reach the new window.
+#[trial]
+fn a_command_sent_as_the_owner_is_replaced_reaches_the_old_deferred_window() {
+    let (owner, owned) = (ViewportId::from_hash_of("owner"), ViewportId::from_hash_of("owned"));
+    for command in [ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop), ViewportCommand::MousePassthrough(true)] {
+        for (deferred, kept) in [(true, false), (false, true)] {
+            let windows = windows_on(Os::Windows);
+            windows.root_info(ViewportInfo { focused: Some(true), ..square(0.0, 600.0) });
+            windows.child_info(square(0.0, 300.0));
+            let ordinary = |taskbar: bool, command: Option<ViewportCommand>| {
+                windows.frame(vec![], vec![], |ui| {
+                    ui.ctx().show_viewport_immediate(owner, ViewportBuilder::default().with_taskbar(taskbar), |_, _| {});
+                    let builder = ViewportBuilder::default().with_owner(owner);
+                    if deferred {
+                        ui.ctx().show_viewport_deferred(owned, builder, |_, _| {});
+                    } else {
+                        ui.ctx().show_viewport_immediate(owned, builder, |_, _| {});
+                    }
+                    if let Some(command) = command.clone() {
+                        ui.ctx().send_viewport_cmd_to(owned, command);
+                    }
+                });
+                let under = WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(100.0, 100.0));
+                under.first() == Some(&ViewportId::ROOT) && under.contains(&owned)
+            };
+            // The windows report their places in passes of their own, which only windows shown inside the main one's run here.
+            let opened = [(owner, ViewportBuilder::default().with_taskbar(true)), (owned, ViewportBuilder::default().with_owner(owner))];
+            opened_under(&windows, &opened, None);
+            assert!(ordinary(true, None), "an ordinary window, deferred: {deferred}");
+            ordinary(false, Some(command.clone()));
+            assert_eq!(ordinary(false, None), !kept, "{command:?} as the owner is replaced, deferred: {deferred}");
+            ordinary(false, Some(command.clone()));
+            assert!(!ordinary(false, None), "{command:?} in a later frame, deferred: {deferred}");
+        }
+    }
+}
+
 /// On Windows a focused window sent to the bottom and back to the ordinary level lies behind the others until it is
 /// pressed or takes the focus again. On macOS it comes back in front of them.
 #[trial]
@@ -9396,8 +9532,12 @@ struct RaisedOver {
 
 impl RaisedOver {
     fn new(builder: ViewportBuilder) -> Self {
+        Self::on(Os::Linux, builder)
+    }
+
+    fn on(os: Os, builder: ViewportBuilder) -> Self {
         let (focused, raised) = (ViewportId::from_hash_of("focused"), ViewportId::from_hash_of("raised"));
-        let over = Self { windows: windows_on(Os::Linux), focused, raised, builder, root: RootEnv::new() };
+        let over = Self { windows: windows_on(os), focused, raised, builder, root: RootEnv::new() };
         over.windows.root_info(square(0.0, 600.0));
         over.windows.child_info(square(0.0, 300.0));
         let opened = [(focused, over.builder.clone()), (raised, ViewportBuilder::default())];
@@ -9415,13 +9555,18 @@ impl RaisedOver {
 
     /// A pass of the main window that sends the focused one `command`.
     fn main_pass(&self, command: Option<ViewportCommand>) {
+        self.main_pass_of(command.as_slice());
+    }
+
+    /// A pass of the main window that sends the focused one `commands`, in order.
+    fn main_pass_of(&self, commands: &[ViewportCommand]) {
         // The fake window system gives every child the place of a command to one. The raised window keeps its own.
         self.windows.child_info(square(0.0, 300.0));
         self.windows.frame(vec![], vec![], |ui| {
             ui.ctx().show_viewport_deferred(self.focused, self.builder.clone(), |_, _| {});
             ui.ctx().show_viewport_immediate(self.raised, ViewportBuilder::default(), |_, _| {});
-            if let Some(command) = command.clone() {
-                ui.ctx().send_viewport_cmd_to(self.focused, command);
+            for command in commands {
+                ui.ctx().send_viewport_cmd_to(self.focused, command.clone());
             }
         });
     }
@@ -9919,6 +10064,50 @@ fn a_limit_that_comes_after_a_user_move_gives_a_refused_size_no_more_time() {
     }
 }
 
+/// A corner or size that a focused window has not come to two seconds after its first report since the app sent it was
+/// refused, also when the user moved nothing, and also a corner sent before a size the window came to. After that the user
+/// can take the window there, and it comes in front of a window raised over it. A place sent again has its time again, and
+/// a window that reports nothing for longer than that can still come to the place in its first report.
+#[trial]
+fn a_place_refused_without_a_user_move_is_forgotten() {
+    let corner = ViewportCommand::OuterPosition(Pos2::new(40.0, 40.0));
+    let inner = ViewportCommand::InnerSize(Vec2::splat(200.0));
+    let sent = |commands: &[ViewportCommand]| {
+        let over = RaisedOver::new(ViewportBuilder::default());
+        over.main_pass(None);
+        over.own_pass(1.0, 0.0, 300.0);
+        over.raise();
+        for command in commands {
+            over.main_pass(Some(command.clone()));
+        }
+        over
+    };
+    // What the app sends, the size the window reports after that, and the place it reports last.
+    for (commands, size, last) in
+        [(vec![corner.clone()], 300.0, (40.0, 300.0)), (vec![inner.clone()], 300.0, (0.0, 200.0)), (vec![corner, inner], 200.0, (40.0, 200.0))]
+    {
+        for (time, again, stays) in [(3.0, false, true), (3.2, false, false), (3.2, true, true)] {
+            let over = sent(&commands);
+            over.own_pass(1.1, 0.0, size);
+            assert_eq!(over.front(), Some(over.raised), "{size} wide after {commands:?}");
+            if again {
+                over.main_pass(commands.first().cloned());
+            }
+            over.own_pass(time, last.0, last.1);
+            let expected = if stays { over.raised } else { over.focused };
+            assert_eq!(over.front(), Some(expected), "at {last:?} at {time} seconds after {commands:?}, sent again: {again}");
+        }
+        let over = sent(&commands);
+        over.own_pass(9.0, last.0, last.1);
+        assert_eq!(over.front(), Some(over.raised), "at {last:?} in the first report after {commands:?}");
+    }
+    // A report that does not tell the corner of the window's frame starts no time for a sent corner.
+    let over = sent(&[ViewportCommand::OuterPosition(Pos2::new(40.0, 40.0))]);
+    over.own_pass_of(1.1, ViewportInfo { outer_rect: None, ..square(0.0, 300.0) });
+    over.own_pass(3.2, 40.0, 300.0);
+    assert_eq!(over.front(), Some(over.raised), "at the corner in the first report that tells one");
+}
+
 /// A focused window that the app moves to a display of another scale stays behind a window raised over it, also where the
 /// lower title bar there leaves its content where it was on the desktop.
 #[trial]
@@ -9991,6 +10180,119 @@ fn small_user_moves_add_up_across_the_end_of_a_sent_size() {
         assert_eq!(over.front(), Some(over.raised), "after the first step, with {commands:?}");
         over.own_pass(time, 0.6, 299.8);
         assert_eq!(over.front(), Some(over.focused), "after the second step at {time} seconds, with {commands:?}, sent again: {again}");
+    }
+}
+
+/// AppKit keeps the bottom-left corner of a window that gets a size, so a focused window that the app moves and then sizes
+/// comes to a corner the app never sent. It stays behind the window raised over it. A window the user moved elsewhere as
+/// it got that size comes in front, and so does one at that corner where a window keeps its top-left corner.
+#[trial]
+fn a_window_moved_and_then_sized_from_its_foot_stays_behind_a_raised_one() {
+    let cases = [(Os::Mac, 250.0, 60.0, true), (Os::Mac, 350.0, -40.0, true), (Os::Mac, 250.0, 80.0, false), (Os::Windows, 250.0, 60.0, false)];
+    for (os, size, top, raised_stays) in cases {
+        let over = RaisedOver::on(os, ViewportBuilder::default());
+        over.main_pass(None);
+        over.own_pass(1.0, 0.0, 300.0);
+        over.raise();
+        over.main_pass(Some(ViewportCommand::OuterPosition(Pos2::new(10.0, 10.0))));
+        over.main_pass(Some(ViewportCommand::InnerSize(Vec2::splat(size))));
+        let rect = Some(Rect::from_min_size(Pos2::new(10.0, top), Vec2::splat(size)));
+        over.own_pass_of(1.1, ViewportInfo { inner_rect: rect, outer_rect: rect, ..square(0.0, size) });
+        let front = if raised_stays { over.raised } else { over.focused };
+        assert_eq!(over.front(), Some(front), "{size} wide, with its top at {top} on {os:?}");
+        over.own_pass(1.2, 10.0, size);
+        assert_eq!(over.front(), Some(over.focused), "{size} wide on {os:?}, once the user moves it to the corner the app sent it to");
+    }
+    // Sized first and then sent back to the corner it had, the window reports the size before it moves.
+    let over = RaisedOver::on(Os::Mac, ViewportBuilder::default());
+    over.main_pass(None);
+    over.own_pass(1.0, 0.0, 300.0);
+    over.raise();
+    over.main_pass(Some(ViewportCommand::InnerSize(Vec2::splat(250.0))));
+    over.main_pass(Some(ViewportCommand::OuterPosition(Pos2::ZERO)));
+    let rect = Some(Rect::from_min_size(Pos2::new(0.0, 50.0), Vec2::splat(250.0)));
+    over.own_pass_of(1.1, ViewportInfo { inner_rect: rect, outer_rect: rect, ..square(0.0, 250.0) });
+    assert_eq!(over.front(), Some(over.raised), "sized from its foot");
+    over.own_pass(1.2, 0.0, 250.0);
+    assert_eq!(over.front(), Some(over.raised), "then moved back by the app");
+}
+
+/// AppKit moves the top edge of a window only for a size that comes after the move, by how much it changes the height the
+/// window had then. A focused window that lies elsewhere was moved by the user, so it comes in front of the raised one.
+#[trial]
+fn a_window_sized_from_its_foot_is_the_users_where_the_order_of_the_commands_does_not_put_it() {
+    let moved = || ViewportCommand::OuterPosition(Pos2::new(10.0, 10.0));
+    let sized = |size: f32| ViewportCommand::InnerSize(Vec2::splat(size));
+    let at_most = |size: f32| ViewportCommand::MaxInnerSize(Vec2::splat(size));
+    // The commands of each output, with the size of the window at the end and the tops where the app and the user put it.
+    let cases = [
+        (vec![vec![moved()], vec![sized(250.0)]], 250.0, 60.0, 80.0),
+        (vec![vec![moved(), sized(250.0)]], 250.0, 60.0, 80.0),
+        (vec![vec![sized(250.0)], vec![moved()]], 250.0, 10.0, 60.0),
+        (vec![vec![sized(250.0), moved()]], 250.0, 10.0, 60.0),
+        (vec![vec![sized(250.0)], vec![moved()], vec![sized(240.0)]], 240.0, 20.0, 70.0),
+        // A limit after the move counts where it resizes the window.
+        (vec![vec![moved(), at_most(250.0)]], 250.0, 60.0, 80.0),
+        (vec![vec![sized(250.0), moved(), at_most(400.0)]], 250.0, 10.0, 60.0),
+        // The corner sent again does not take back that the window can have been sized from it.
+        (vec![vec![moved()], vec![sized(250.0)], vec![moved()]], 250.0, 60.0, 80.0),
+    ];
+    for (outputs, size, by_app, by_user) in cases {
+        for (top, by_app) in [(by_app, true), (by_user, false)] {
+            let over = RaisedOver::on(Os::Mac, ViewportBuilder::default());
+            over.main_pass(None);
+            over.own_pass(1.0, 0.0, 300.0);
+            over.raise();
+            for commands in &outputs {
+                over.main_pass_of(commands);
+            }
+            let rect = Some(Rect::from_min_size(Pos2::new(10.0, top), Vec2::splat(size)));
+            over.own_pass_of(1.1, ViewportInfo { inner_rect: rect, outer_rect: rect, ..square(0.0, size) });
+            let front = if by_app { over.raised } else { over.focused };
+            assert_eq!(over.front(), Some(front), "{outputs:?}, then the top at {top}");
+        }
+    }
+}
+
+/// What a window's builder and a command of the same output give it is one place, the command's: a focused window that the
+/// user moves or resizes to the builder's comes in front of a window raised over it.
+#[trial]
+fn a_place_from_the_builder_that_a_command_replaces_is_the_users() {
+    let placed = ViewportBuilder::default().with_position([0.0, 0.0]).with_inner_size([300.0, 300.0]);
+    let cases = [
+        (placed.clone().with_position([50.0, 50.0]), ViewportCommand::OuterPosition(Pos2::ZERO), (50.0, 300.0)),
+        (placed.clone().with_inner_size([200.0, 200.0]), ViewportCommand::InnerSize(Vec2::splat(300.0)), (0.0, 200.0)),
+    ];
+    for (builder, command, (at, size)) in cases {
+        let mut over = RaisedOver::new(placed.clone());
+        over.main_pass(None);
+        over.own_pass(1.0, 0.0, 300.0);
+        over.raise();
+        over.builder = builder;
+        over.main_pass(Some(command.clone()));
+        over.own_pass(1.1, 0.0, 300.0);
+        assert_eq!(over.front(), Some(over.raised), "{command:?} leaves the window where it was");
+        over.own_pass(1.2, at, size);
+        assert_eq!(over.front(), Some(over.focused), "{command:?}, then the user goes to the builder's place");
+    }
+    // A command from the app's logic after that output comes after it, so the window goes to both places.
+    let mut over = RaisedOver::new(placed.clone());
+    over.main_pass(None);
+    over.own_pass(1.0, 0.0, 300.0);
+    over.raise();
+    over.builder = placed.with_position([50.0, 50.0]);
+    over.main_pass(None);
+    let own = ViewportInfo { focused: Some(true), ..square(0.0, 300.0) };
+    let viewports = [(ViewportId::ROOT, square(0.0, 600.0)), (over.focused, own), (over.raised, square(0.0, 300.0))].into_iter().collect();
+    let later = ViewportCommand::OuterPosition(Pos2::new(20.0, 20.0));
+    let output = over.windows.ctx.run_logic(&egui::RawInput { viewports, ..egui::RawInput::default() }, |ctx| {
+        ctx.send_viewport_cmd_to(over.focused, later.clone());
+        craft_ui::runtime::windows::logic(ctx);
+    });
+    assert_eq!(output.viewport_commands.get(&over.focused).map(Vec::as_slice), Some([later].as_slice()), "the command reaches the window");
+    for (time, at) in [(1.1, 50.0), (1.2, 20.0)] {
+        over.own_pass(time, at, 300.0);
+        assert_eq!(over.front(), Some(over.raised), "the app moved the window to {at}");
     }
 }
 
@@ -10141,6 +10443,111 @@ fn a_window_raised_after_a_move_of_the_focused_one_stays_in_front() {
     // The builder's level reaches the window without a pass of its own.
     main_pass_with(&ViewportBuilder::default().with_window_level(egui::WindowLevel::AlwaysOnBottom));
     assert_ne!(front(), Some(first), "sent to the bottom by its builder");
+}
+
+/// A deferred window moves, or takes the focus, and raises another window in the same pass of its own. The other window
+/// stays in front while the main window's input lists the deferred one as it was before, and once the listing follows.
+#[trial]
+fn a_raise_after_a_move_or_the_focus_of_a_deferred_window_outlasts_a_late_listing() {
+    use craft_ui::runtime::frame::{FrameInput, set_input};
+    let (first, second) = (ViewportId::from_hash_of("first"), ViewportId::from_hash_of("second"));
+    for moves in [true, false] {
+        let windows = windows_on(Os::Linux);
+        windows.root_info(square(0.0, 600.0));
+        windows.child_info(square(0.0, 300.0));
+        opened_under(&windows, &[(first, ViewportBuilder::default()), (second, ViewportBuilder::default())], None);
+        let main_pass = || {
+            windows.frame(vec![], vec![], |ui| {
+                ui.ctx().show_viewport_deferred(first, ViewportBuilder::default(), |_, _| {});
+                ui.ctx().show_viewport_immediate(second, ViewportBuilder::default(), |_, _| {});
+            });
+        };
+        let own_pass = |at: f32, focused: bool, raises: bool| {
+            set_input(&windows.ctx, FrameInput::new(RootEnv::new()));
+            let own = ViewportInfo { focused: Some(focused), ..square(at, 300.0) };
+            let viewports = [(ViewportId::ROOT, square(0.0, 600.0)), (first, own), (second, square(0.0, 300.0))].into_iter().collect();
+            let mut output = windows.ctx.run_ui(egui::RawInput { viewport_id: first, viewports, ..egui::RawInput::default() }, |ui| {
+                if raises {
+                    assert!(WindowHost::of(ui.ctx()).act(second, WindowAction::Raise), "the window is raised");
+                }
+            });
+            output.textures_delta.clear();
+        };
+        let front = || WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(100.0, 100.0)).first().copied();
+        if moves {
+            windows.focus(first);
+        }
+        main_pass();
+        own_pass(0.0, moves, false);
+        main_pass();
+        let at = if moves { 10.0 } else { 0.0 };
+        own_pass(at, true, true);
+        assert_eq!(front(), Some(second), "moves: {moves}: after the raise");
+        for pass in 0..3 {
+            main_pass();
+            assert_eq!(front(), Some(second), "moves: {moves}: with the old listing in pass {pass}");
+        }
+        windows.child_info(square(at, 300.0));
+        windows.focus(first);
+        for pass in 0..3 {
+            main_pass();
+            assert_eq!(front(), Some(second), "moves: {moves}: with the new listing in pass {pass}");
+        }
+        own_pass(at, true, false);
+        main_pass();
+        assert_eq!(front(), Some(second), "moves: {moves}: after another pass of its own");
+        own_pass(at + 10.0, true, false);
+        assert_eq!(front(), Some(first), "moves: {moves}: once the user moves it again");
+    }
+}
+
+/// A deferred window takes the focus in a pass of its own and loses it to another window before the main window's input
+/// lists it. When that input shows the focus back at the deferred window, it comes in front of a raise made meanwhile.
+#[trial]
+fn a_deferred_window_that_takes_the_focus_back_from_another_window_ends_a_raise() {
+    use craft_ui::runtime::frame::{FrameInput, set_input};
+    let (first, second) = (ViewportId::from_hash_of("first"), ViewportId::from_hash_of("second"));
+    // The other window runs its passes inside the main window's, apart from them, or none while the test looks.
+    for (immediate, own_passes) in [(true, false), (false, true), (false, false)] {
+        let case = format!("immediate: {immediate}, passes of its own: {own_passes}");
+        let windows = windows_on(Os::Linux);
+        windows.root_info(square(0.0, 600.0));
+        windows.child_info(square(0.0, 300.0));
+        opened_under(&windows, &[(first, ViewportBuilder::default()), (second, ViewportBuilder::default())], None);
+        let main_passes = || {
+            for _ in 0..3 {
+                windows.frame(vec![], vec![], |ui| {
+                    ui.ctx().show_viewport_deferred(first, ViewportBuilder::default(), |_, _| {});
+                    if immediate {
+                        ui.ctx().show_viewport_immediate(second, ViewportBuilder::default(), |_, _| {});
+                    } else {
+                        ui.ctx().show_viewport_deferred(second, ViewportBuilder::default(), |_, _| {});
+                    }
+                });
+            }
+        };
+        let own_pass = |window: ViewportId| {
+            set_input(&windows.ctx, FrameInput::new(RootEnv::new()));
+            let info = |of: ViewportId| ViewportInfo { focused: Some(of == window), ..square(0.0, 300.0) };
+            let viewports = [(ViewportId::ROOT, square(0.0, 600.0)), (first, info(first)), (second, info(second))].into_iter().collect();
+            let mut output = windows.ctx.run_ui(egui::RawInput { viewport_id: window, viewports, ..egui::RawInput::default() }, |_| {});
+            output.textures_delta.clear();
+        };
+        let front = || WindowHost::of(&windows.ctx).viewports_under(ViewportId::ROOT, Pos2::new(100.0, 100.0)).first().copied();
+        main_passes();
+        own_pass(first);
+        windows.focus(second);
+        if own_passes {
+            own_pass(second);
+        }
+        main_passes();
+        assert!(WindowHost::of(&windows.ctx).act(second, WindowAction::Raise), "the window is raised");
+        main_passes();
+        assert_eq!(front(), Some(second), "{case}: the other window has the focus and the raise");
+        windows.focus(first);
+        main_passes();
+        assert_eq!(front(), Some(first), "{case}: the focus is back at the deferred window");
+    }
 }
 
 /// A focused window that was sent to the bottom and back, and loses and takes the focus in passes of its own, comes in
@@ -10539,6 +10946,30 @@ fn x11_info(size: f32, focused: bool) -> ViewportInfo {
 /// A document window that belongs to the main window, at the palette level.
 fn floating_document() -> WindowSpec {
     WindowSpec::document().level(WindowLevel::Palette).owned(true)
+}
+
+#[trial]
+fn an_owned_x11_tool_window_stays_with_its_owner_when_the_app_loses_focus() {
+    let shell = ShellInfo::default().os(Os::Linux).backend(Backend::X11).caps(Caps::native(Os::Linux));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+    windows.root_info(x11_info(600.0, true));
+    windows.child_info(x11_info(300.0, false));
+    let settle = || {
+        after_frames(8, || {
+            windows.frame(vec![], vec![], |ui| {
+                Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+            })
+        })
+    };
+    let level = |out: &Out| builder_titled(out, "tool").1.window_level;
+    assert_eq!(level(&settle()), Some(egui::WindowLevel::AlwaysOnTop));
+
+    own_windows_on_x11(&windows.ctx);
+    assert_eq!(level(&settle()), Some(egui::WindowLevel::AlwaysOnTop));
+    windows.root_info(x11_info(600.0, false));
+    assert_eq!(level(&settle()), Some(egui::WindowLevel::Normal));
+    windows.root_info(x11_info(600.0, true));
+    assert_eq!(level(&settle()), Some(egui::WindowLevel::AlwaysOnTop));
 }
 
 /// A main window on X11 with ordinary document windows and one titled "floating", which the window manager keeps above
@@ -15336,6 +15767,39 @@ fn an_absorbing_root_menu_closes_on_other_buttons_in_a_palette() {
         frame(vec![]);
         assert!(received.get(), "the {button:?} press reaches the palette");
         assert_eq!(closed.borrow().first(), Some(&CloseReason::Outside), "the {button:?} press closes the menu");
+    }
+}
+
+/// A press that a palette's own menu takes to close itself also closes the menu that is open in the main window.
+#[trial]
+fn a_press_that_a_palettes_menu_absorbs_closes_the_root_menu_too() {
+    for os in EVERY_OS {
+        let windows = windows_on(os);
+        windows.root_info(focus(true));
+        let palette = Rect::from_min_size(Pos2::new(600.0, 100.0), Vec2::new(400.0, 300.0));
+        let (root_closed, palette_closed) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+        let received = Cell::new(false);
+        let frame = |child: Vec<Event>| {
+            windows.child_info(ViewportInfo { inner_rect: Some(palette), outer_rect: Some(palette), focused: Some(true), ..ViewportInfo::default() });
+            windows.frame(vec![], child, |ui| {
+                Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                    received.set(received.get() || ui.ctx().input(|input| input.pointer.primary_pressed()));
+                    Capture { common: Common::new(), props: menu_layer(), closed: &palette_closed }.id_salt("palette menu").show(ui, |_, _| {});
+                });
+                Capture { common: Common::new(), props: menu_layer(), closed: &root_closed }.id_salt("menu").show(ui, |_, _| {});
+            })
+        };
+        let at = Pos2::new(350.0, 250.0);
+        for _ in 0..4 {
+            frame(vec![]);
+        }
+        frame(vec![moved(at)]);
+        assert_eq!((root_closed.borrow().len(), palette_closed.borrow().len()), (0, 0), "{os:?}: both menus stay open without a press");
+        frame(vec![press(at), release(at)]);
+        frame(vec![]);
+        assert!(!received.get(), "{os:?}: the palette's menu takes the press");
+        assert_eq!(palette_closed.borrow().first(), Some(&CloseReason::Outside), "{os:?}: the press closes the palette's menu");
+        assert_eq!(root_closed.borrow().first(), Some(&CloseReason::Outside), "{os:?}: the press closes the main window's menu");
     }
 }
 

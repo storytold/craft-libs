@@ -9,6 +9,254 @@ use crate::canvas::{MAX_CLIP_PATHS, Obj, Raw, RawTile};
 use crate::combine::MAX_REGION_RECTS;
 use crate::{Picture, budget};
 
+#[test]
+fn clip_convexity_is_independent_of_world_scale() {
+    use crate::cliprect::convex;
+
+    for scale in [1e-8, 1e-6, 1.0, 1e6] {
+        let rect = [(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0)].map(|(x, y)| (x * scale, y * scale));
+        let notch = [(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (2.0, 2.0), (0.0, 4.0)].map(|(x, y)| (x * scale, y * scale));
+        assert_eq!(convex(&rect).as_deref(), Some(rect.as_slice()), "rectangle at scale {scale}");
+        assert!(convex(&notch).is_none(), "concave path at scale {scale}");
+    }
+}
+
+#[test]
+fn mapping_a_clip_keeps_a_shallow_corner() {
+    use crate::geom::Op;
+    use crate::plusclip::Area;
+
+    let n = f64::from(1 << 27);
+    let clip = Area::polygon(vec![(0.0, 0.0), (n, -1.0), (n + 16.0, -1.0), (0.0, 2.0 * n)]);
+    let mapped = clip.map([1.0, 1.0, 0.0, 1.0, 0.0, 0.0]).expect("valid clip after a shear");
+    let [path] = mapped.paths.as_slice() else { panic!("the original corners are retained in a clip path") };
+    assert_eq!(path.ops.as_slice(), &[Op::M((0.0, 0.0)), Op::L((n, n - 1.0)), Op::L((n + 16.0, n + 15.0)), Op::L((0.0, 2.0 * n)), Op::Z]);
+}
+
+#[test]
+fn a_small_convex_clip_cuts_a_larger_fill() {
+    use crate::cliprect::{clip_raw, ops_bbox, rect_poly};
+    use crate::geom::rect;
+
+    let fill = Raw::Path {
+        ops: rect(-0.01, -0.01, 0.01, 0.01),
+        fill: Some([0, 0, 0, 255]),
+        stroke: None,
+        line: crate::LineStyle::default(),
+        even_odd: true,
+        region: Default::default(),
+    };
+    let cut = clip_raw(fill, &rect_poly([0.0, 0.0, 4e-8, 4e-8]));
+    let [Raw::Path { ops, .. }] = cut.as_slice() else { panic!("the clipped fill still has an area") };
+    let [left, top, right, bottom] = ops_bbox(ops).expect("the clipped fill is bounded");
+    assert!(right > left && bottom > top);
+    assert!(right - left < 5e-8 && bottom - top < 5e-8, "the fill is cut to the small clip");
+}
+
+#[test]
+fn an_outside_fill_near_a_long_clip_edge_is_dropped() {
+    use crate::cliprect::clip_raw;
+    use crate::geom::rect;
+
+    let far = (1_u64 << 54) as f64;
+    let clip = [(far, far), (0.0, 0.0), (far, 0.0)];
+    let fill = Raw::Path {
+        ops: rect(32.0, 44.0, 36.0, 48.0),
+        fill: Some([0, 0, 0, 255]),
+        stroke: None,
+        line: crate::LineStyle::default(),
+        even_odd: true,
+        region: Default::default(),
+    };
+    assert!(clip_raw(fill, &clip).is_empty());
+}
+
+#[test]
+fn a_skewed_bitmap_touching_the_clip_survives_rounded_corners() {
+    use crate::cliprect::rect_poly;
+    use crate::dib::Rgba;
+
+    let mut cv = Canvas::new();
+    let edge = -f64::EPSILON / 4.0;
+    cv.modify_world([1.0, 0.0625, 0.0, 1.0, edge, 0.0], 4);
+    cv.set_clip(Some(rect_poly([-2.0, -1.0, edge, 2.0]).into()));
+    cv.bitmap([-2.0, 0.0, 2.0, 1.0], Rgba { w: 1, h: 1, px: vec![0, 0, 0, 255] });
+    assert!(matches!(cv.items.as_slice(), [Raw::Bitmap { .. }]));
+}
+
+#[test]
+fn a_skewed_bitmap_disjoint_from_the_clip_at_a_large_translation_is_dropped() {
+    use crate::cliprect::{clip_raw, rect_poly};
+    use crate::dib::Rgba;
+
+    let far = 4_503_599_627_370_496.0; // 2^52
+    let bitmap = Raw::Bitmap {
+        rect: [far, 0.0, 1.0, 1.125],
+        xf: [1.0, 0.125, 0.0, 1.0, far, 0.0],
+        mapped_bounds: None,
+        img: Rgba { w: 1, h: 1, px: vec![0, 0, 0, 255] },
+        region: Default::default(),
+    };
+    assert!(clip_raw(bitmap, &rect_poly([far - 4.0, -1.0, far - 1.0, 2.0])).is_empty());
+}
+
+#[test]
+fn a_skewed_bitmap_outside_near_the_end_of_a_long_clip_edge_is_dropped() {
+    use crate::cliprect::clip_raw;
+    use crate::dib::Rgba;
+
+    let far = (1_u64 << 54) as f64;
+    let clip = [(far, far), (0.0, 0.0), (far, 0.0)];
+    let bitmap = Raw::Bitmap {
+        rect: [4.0, 8.0, 1.0, 1.0],
+        xf: [1.0, 0.25, 0.0, 0.75, 4.0, 8.0],
+        mapped_bounds: Some([4.0, 8.0, 5.0, 9.0]),
+        img: Rgba { w: 1, h: 1, px: vec![0, 0, 0, 255] },
+        region: Default::default(),
+    };
+    assert!(clip_raw(bitmap, &clip).is_empty());
+}
+
+/// A skewed bitmap stays when a corner is on a long diagonal edge of the clip and goes when the corner is past it, also
+/// where the distance from the corner to the ends of the edge is no exact `f64`.
+#[test]
+fn a_skewed_bitmap_at_a_very_long_diagonal_clip_edge_is_kept_only_inside() {
+    use crate::cliprect::{clip_raw, convex};
+    use crate::dib::Rgba;
+
+    // The bitmap's corner (3.5, 6.5) is on the first edge, which has the slope 9; (3.125, 5) is 1/8 to the right of the
+    // second one, which has the slope 1.
+    let on = [(-281_474_976_710_652.5, -2_533_274_790_395_897.5), (281_474_976_710_661.0, 2_533_274_790_395_924.0)];
+    let past = [(-2_251_799_813_685_245.0, -2_251_799_813_685_243.0), (2_251_799_813_685_251.0, 2_251_799_813_685_253.0)];
+    for ([a, b], (x, y), kept) in [(on, (3.5, 6.5), 1), (past, (3.125, 5.0), 0), (past, (3.0, 5.0), 1)] {
+        let clip = convex(&[a, b, (a.0, b.1)]).expect("a triangle is convex");
+        let bitmap = Raw::Bitmap {
+            rect: [x - 1.0, y, 1.0, 1.0],
+            xf: [1.0, 0.25, 0.0, 0.75, x - 1.0, y],
+            mapped_bounds: Some([x - 1.0, y, x, y + 1.0]),
+            img: Rgba { w: 1, h: 1, px: vec![0, 0, 0, 255] },
+            region: Default::default(),
+        };
+        assert_eq!(clip_raw(bitmap, &clip).len(), kept, "corner ({x}, {y})");
+    }
+}
+
+/// The side of an edge is exact where the products of the coordinates are too small for an `f64`, and on the line of a
+/// horizontal or vertical edge.
+#[test]
+fn the_side_of_a_clip_edge_is_exact_for_very_small_and_straight_edges() {
+    use crate::cliprect::exact_side;
+    use std::cmp::Ordering::{Equal, Greater, Less};
+
+    for scale in [1.0, 2f64.powi(-514), 2f64.powi(-900)] {
+        let at = |x: f64, y: f64| (x * scale, y * scale);
+        let near = 3.0 - 2.0 * f64::EPSILON;
+        let cases = [
+            (at(-1.0, -2.0), at(3.0, 3.0), at(near, 3.0 - 10.0 * f64::EPSILON), Less),
+            (at(-1.0, -2.0), at(3.0, 3.0), at(near, 3.0), Greater),
+            (at(-1.0, -2.0), at(3.0, 3.0), at(1.0, 0.5), Equal),
+            // Up, down, right and left: the inside is to the left of the direction, with y up.
+            (at(1.0, 0.0), at(1.0, 5.0), at(1.0, 2.0), Equal),
+            (at(1.0, 0.0), at(1.0, 5.0), at(1.0 + f64::EPSILON, 2.0), Less),
+            (at(1.0, 5.0), at(1.0, 0.0), at(1.0 + f64::EPSILON, 2.0), Greater),
+            (at(0.0, 1.0), at(5.0, 1.0), at(2.0, 1.0 + f64::EPSILON), Greater),
+            (at(5.0, 1.0), at(0.0, 1.0), at(2.0, 1.0 + f64::EPSILON), Less),
+        ];
+        for (a, b, p, side) in cases {
+            assert_eq!(exact_side(a, b, p), Some(side), "{p:?} at the edge {a:?} to {b:?}");
+        }
+    }
+}
+
+#[test]
+fn a_line_along_a_very_long_diagonal_clip_edge_is_kept() {
+    use crate::cliprect::{clip_raw, convex};
+    use crate::geom::Op;
+
+    let (a, b) = ((-844_424_930_131_964.5, -2_533_274_790_395_897.5), (844_424_930_131_976.0, 2_533_274_790_395_924.0));
+    let clip = convex(&[a, b, (a.0, b.1)]).expect("a triangle is convex");
+    // Both ends are on the edge; moved right they are outside, and moved left inside.
+    for (dx, kept) in [(0.0, true), (1.0, false), (-1.0, true)] {
+        let ops = vec![Op::M((3.5 + dx, 6.5)), Op::L((6.5 + dx, 15.5))];
+        let path = Raw::Path {
+            ops: ops.clone(),
+            fill: None,
+            stroke: Some(([0, 0, 0, 255], 1.0)),
+            line: crate::LineStyle::default(),
+            even_odd: true,
+            region: Default::default(),
+        };
+        let clipped = clip_raw(path, &clip);
+        let shown: Vec<_> = clipped.iter().map(|raw| if let Raw::Path { ops, .. } = raw { ops.clone() } else { Vec::new() }).collect();
+        assert_eq!(shown, if kept { vec![ops] } else { Vec::new() }, "moved by {dx}");
+    }
+}
+
+#[test]
+fn a_stroked_path_touching_a_diagonal_clip_edge_keeps_its_close() {
+    use crate::cliprect::clip_raw;
+    use crate::geom::{Op, rect};
+
+    let clip = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)];
+    let path = Raw::Path {
+        ops: rect(3.0, 1.0, 6.0, 3.0),
+        fill: None,
+        stroke: Some(([0, 0, 0, 255], 1.0)),
+        line: crate::LineStyle::default(),
+        even_odd: true,
+        region: Default::default(),
+    };
+    let clipped = clip_raw(path, &clip);
+    let [Raw::Path { ops, .. }] = clipped.as_slice() else { panic!("the stroked path is kept") };
+    assert_eq!(ops.last(), Some(&Op::Z));
+}
+
+#[test]
+fn clipping_keeps_the_curve_when_a_path_starts_without_a_move() {
+    use crate::cliprect::{clip_raw, rect_poly};
+    use crate::geom::Op;
+
+    let ops = || vec![Op::Z, Op::C((3.0, 2.0), (7.0, 5.0), (10.0, 0.0)), Op::Z];
+    let path = || Raw::Path {
+        ops: ops(),
+        fill: Some([0, 0, 0, 255]),
+        stroke: None,
+        line: crate::LineStyle::default(),
+        even_odd: true,
+        region: Default::default(),
+    };
+    let pattern =
+        Raw::Pattern { ops: ops(), even_odd: true, tile: Arc::new(RawTile::new(1, 1, vec![0, 0, 0, 255], 1.0)), region: Default::default() };
+    for raw in [path(), pattern] {
+        let cut = clip_raw(raw, &rect_poly([-1.0, -1.0, 5.0, 6.0]));
+        let ([Raw::Path { ops, .. }] | [Raw::Pattern { ops, .. }]) = cut.as_slice() else {
+            panic!("the clipped curve still encloses a fill");
+        };
+        let segs: Vec<_> = ops
+            .iter()
+            .map(|op| match *op {
+                Op::M((x, y)) => Seg::Move(x as f32, y as f32),
+                Op::L((x, y)) => Seg::Line(x as f32, y as f32),
+                Op::Z => Seg::Close,
+                Op::C(..) => panic!("a curve that crossed the clip is flattened"),
+            })
+            .collect();
+        assert!(inside(&segs, true, (4.5, 2.0)));
+        assert!(!inside(&segs, true, (1.0, 0.2)));
+        assert!(!inside(&segs, true, (6.0, 2.0)));
+    }
+
+    for clip in [None, Some(rect_poly([-1.0, -1.0, 11.0, 6.0]).into())] {
+        let mut cv = Canvas::new();
+        cv.set_clip(clip);
+        cv.push_device(path());
+        let frame = crate::Frame { rect: [1.0, 1.0, 12.0, 8.0], size: None };
+        let pic = crate::build(cv.items, Some(frame));
+        let [Item::Path { segs, .. }] = pic.items.as_slice() else { panic!("the unclipped curve is kept") };
+        assert!(matches!(segs.as_slice(), [Seg::Move(2.0, 1.0), Seg::Cubic(..), Seg::Close]));
+    }
+}
+
 /// Whether `(x, y)` is in a path of straight lines, by its fill rule.
 pub(super) fn inside(segs: &[Seg], even_odd: bool, (x, y): (f32, f32)) -> bool {
     let (mut start, mut at) = ((0.0, 0.0), (0.0, 0.0));

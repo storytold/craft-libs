@@ -22,6 +22,7 @@ pub use new_guide::{
 };
 
 use super::color_choice::{self, ColorChoice, ColorRowTexts, apply_color_answers};
+use super::fields::whole_number;
 use crate::runtime::requests::HostAnswer;
 
 use super::{FormDialog, HostRequests};
@@ -515,7 +516,8 @@ fn group_json(group: &GuideGroup) -> Value {
 /// The group `value` gives as [`group_json`] writes it; `number` 1 to [`MAX_COUNT`].
 fn read_group(value: &Value) -> Option<GuideGroup> {
     let enabled = value.get("enabled")?.as_bool()?;
-    let number = value.get("number")?.as_u64().and_then(|number| u32::try_from(number).ok()).filter(|number| (1..=MAX_COUNT).contains(number))?;
+    let number =
+        whole_number(value.get("number")?).and_then(|number| u32::try_from(number).ok()).filter(|number| (1..=MAX_COUNT).contains(number))?;
     let size = match value.get("size")? {
         Value::Null => None,
         size => Some(read_length(size)?),

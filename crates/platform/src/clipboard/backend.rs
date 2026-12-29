@@ -327,7 +327,11 @@ impl<B: ClipboardBackend + ?Sized> ClipboardBackend for Box<B> {
 /// answers [`ClipboardError::Unavailable`] and [`unreadable`](Self::unreadable) turns true; a read of
 /// copied files that finds no list on offer is one of them. After a failure the handle is opened
 /// again at most once a second ([`Reopen`], asked as [`Asker::User`]), and the outage is logged once
-/// for every `SystemClipboard` in the process. On Wayland a
+/// for every `SystemClipboard` in the process. When a Wayland compositor leaves a question
+/// without an answer for 2 s, the calls that need the handle answer [`ClipboardError::Unavailable`] until it answers,
+/// and ask it nothing more. A copy or a clear that the display server does not take within 2 s fails with
+/// [`ClipboardError::Other`]. It may still reach the clipboard later, so further ones fail the same way at once until
+/// it has ended. On Wayland a
 /// bitmap arboard can't read (it asks for `image/png` only; a screenshot tool may offer only
 /// `image/jpeg` or `image/bmp`, storytold/photocraft#2546) reads as `None`.
 ///
@@ -381,14 +385,15 @@ pub struct SystemPaste {
 #[cfg(any(feature = "drag-out", all(feature = "clipboard-system", not(target_arch = "wasm32"))))]
 pub(crate) type Decode = Box<dyn Fn(&[u8]) -> Option<ClipboardImage> + Send>;
 
-/// The number of the process's last successful write to the system clipboard, by any `SystemClipboard`. A write holds
+/// The number of the process's last write that reached the system clipboard, by any `SystemClipboard`; one that was
+/// given up counts too, as it may still get there, and then no clipboard holds its number. A write holds
 /// it while it writes, so the writes reach the clipboard, record their marks and are numbered in one order, and
 /// [`ProcessWide::holds_write`] holds it while it checks, so no write lands between its two answers.
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 static LATEST_WRITE: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
 
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
-fn latest_write() -> std::sync::MutexGuard<'static, u64> {
+pub(in crate::clipboard) fn latest_write() -> std::sync::MutexGuard<'static, u64> {
     LATEST_WRITE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
@@ -421,7 +426,8 @@ fn new_owner_token() -> [u8; 16] {
 /// [`ClipboardError::TimedOut`] instead.
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 const TEXT_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
-/// As [`TEXT_WAIT`], for a bitmap, which decodes and copies the whole image. A deferred read has no such limit.
+/// As [`TEXT_WAIT`], for a bitmap, which decodes and copies the whole image. A deferred read has no such limit; on
+/// Wayland's data control it doesn't use arboard ([`offer::read_deferred_image`]).
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 const IMAGE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -571,8 +577,8 @@ impl SystemClipboard {
     }
 
     /// Opens the clipboard a deferred read uses, on the thread that runs it: no time limit on arboard's bitmap read (the
-    /// thread is not the UI's), longer waits for an X11 owner that sends in pieces, and this clipboard's Wayland client
-    /// and `deferred_bounded`.
+    /// thread is not the UI's), longer waits for an owner that sends in pieces, and this clipboard's Wayland client and
+    /// `deferred_bounded`.
     fn deferred(&mut self) -> impl FnOnce() -> Self + Send + use<> {
         let wayland_client = self.offer.wayland_client();
         #[cfg(all(unix, not(target_os = "macos")))]
@@ -652,9 +658,44 @@ impl SystemClipboard {
         Ok(written.index)
     }
 
+    /// The open handle, for a call that can ask the compositor. [`ClipboardError::Unavailable`] when none opens, or while
+    /// a Wayland compositor still owes the answer to an earlier question: the call could wait for good.
     fn open(&mut self) -> Result<&mut arboard::Clipboard, ClipboardError> {
-        let open = || arboard::Clipboard::new().map_err(|error| error.to_string());
-        self.handle.get(Asker::User, Instant::now, open, |_| "arboard").ok_or(ClipboardError::Unavailable)
+        if self.handle.opened().is_some() && offer::compositor_silent(&self.offer) {
+            return Err(ClipboardError::Unavailable);
+        }
+        let Self { handle, offer, .. } = self;
+        handle.get(Asker::User, Instant::now, || offer::open_arboard(offer), |_| "arboard").ok_or(ClipboardError::Unavailable)
+    }
+
+    /// Sets how long a question to the Wayland compositor waits for its answer.
+    #[cfg(test)]
+    #[cfg(target_os = "linux")]
+    pub(in crate::clipboard) fn set_compositor_wait(&mut self, wait: std::time::Duration) {
+        self.offer.set_compositor_wait(wait);
+    }
+
+    /// Sets how long a copy or a clear waits until the display server has it.
+    #[cfg(test)]
+    #[cfg(target_os = "linux")]
+    pub(in crate::clipboard) fn set_publish_wait(&mut self, wait: std::time::Duration) {
+        self.offer.set_publish_wait(wait);
+    }
+
+    /// Reads bitmaps as a deferred read does, where a data-control owner may send nothing for `stall`.
+    #[cfg(test)]
+    #[cfg(target_os = "linux")]
+    pub(in crate::clipboard) fn defer_images(&mut self, stall: std::time::Duration) {
+        self.deferred = true;
+        self.offer.set_deferred(true);
+        self.offer.set_deferred_image_stall(stall);
+    }
+
+    /// The offer this clipboard reads.
+    #[cfg(test)]
+    #[cfg(target_os = "linux")]
+    pub(in crate::clipboard) fn offer_mut(&mut self) -> &mut offer::Offer {
+        &mut self.offer
     }
 
     /// The copied files from the URI list on Linux and the BSDs, or arboard on Windows and macOS.
@@ -781,7 +822,12 @@ impl ClipboardBackend for SystemClipboard {
     // pc: apps/photocraft/src/services.rs:702 clipboard_set_image (open on first use, "clipboard is busy")
     fn write(&mut self, flavors: &[Flavor]) -> Result<usize, ClipboardError> {
         let mut latest = latest_write();
-        let index = self.write_native(flavors)?;
+        let written = self.write_native(flavors);
+        if offer::take_given_up(&mut self.offer) {
+            // It may replace the last write later, under the same owner token.
+            *latest += 1;
+        }
+        let index = written?;
         *latest += 1;
         self.written = *latest;
         Ok(index)
@@ -836,8 +882,9 @@ impl ClipboardBackend for SystemClipboard {
                 _ => None,
             })
         });
+        let ran_out = matches!(result, Ok(None)) && self.offer.attached_read_ran_out();
         self.offer.end_read();
-        result
+        if ran_out { Err(ClipboardError::TimedOut) } else { result }
     }
 
     // pc: apps/photocraft/src/services.rs:714 clipboard_get_image, :536 wayland_clipboard_image, :601 clipboard_read
@@ -847,6 +894,12 @@ impl ClipboardBackend for SystemClipboard {
 
     fn read_image(&mut self, limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
         if let Some(read) = offer::read_wayland_image(&mut self.offer, limit) {
+            return read;
+        }
+        // Before arboard opens, which asks the compositor on its own time.
+        if self.deferred
+            && let Some(read) = offer::read_deferred_image(&mut self.offer, limit)
+        {
             return read;
         }
         // On Windows the bitmap is decoded here (`CF_DIB` too, and an untrusted header refused), not by arboard.
