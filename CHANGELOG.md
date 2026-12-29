@@ -17,7 +17,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   commands. The line also names the selected command when it alone holds the recorded shortcut.
 - The detail pane names the selected command under "Currently assigned to" when it alone has the recorded shortcut.
   Before, it said "Not assigned".
-- There and in the detail pane, "both work" stands only after a command that has the shortcut in another scope. Before,
+- In both places, "both work" stands only after a command that has the shortcut in another scope. Before,
   the detail pane also wrote it after a command that has the shortcut in the same scope.
 
 ### craft-menu: the shortcut summary names a command's submenus
@@ -34,6 +34,26 @@ All crates share the workspace version. See [the versioning policy](docs/version
   label from `Scopes::with_labelled_panel`. Before, it used the panel's id.
 - The table and the message about a shortcut in use name the application scope with the dialog's own word for it
   (`keyboardShortcuts.application`). Before, they looked for a row `Application` in the app's catalog.
+
+### craft-font-catalog, craft-font-manager: hidden characters and combining marks do not decide the font
+
+- `cluster_face` keeps a font that lacks a character the shaper hides, such as a zero-width space, a word joiner, a
+  direction mark, a combining grapheme joiner or a Mongolian variation selector. Before, such a character moved its whole
+  cluster to a fallback font. A cluster of hidden characters alone needs glyphs for those characters or a font with a
+  space. A cluster made only of controls, joiners, or the variation selectors skipped by `drawable_characters` needs
+  no glyph.
+- New: `cluster_face_with_rules` is `cluster_face` with the `ShaperRules` of each face, which decide the few Bengali,
+  Devanagari, Hebrew and Tamil letters that compose only in some fonts. `ShaperRules::in_face` reads them from the
+  face's file data. `cluster_face` uses the default rules. In both functions, Hebrew, Arabic, Telugu, Thai and Tibetan
+  marks are now ordered as the shaper orders them.
+- New: `is_hidden`, `cluster_characters`, which gives the characters a font draws a cluster with, and
+  `composition_characters`, which gives the letters and parts a font cut to a text needs and can include characters
+  already in the text.
+- The font picker shows a sample typed with combining marks, such as `e` followed by U+0301, in a family that has the
+  letter and the composed letter and no glyph for the mark. Hidden characters in the sample no longer replace it with the
+  family's name. A sample cut from a large font file has the composed letters too.
+- On-demand font preview requests include composed letters when they fit within the request limit. A loaded preview also
+  shows selected document text whose marks it draws with composed letters.
 
 ### craft-dialogs, craft-host: a file that appears after a Save panel closes is asked about
 
@@ -1313,6 +1333,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
   unions with each other, when many segments overlap, no contour cancels another, and that saves at least half of the
   overlapping pairs. Before, one sweep found every crossing of all the contours, and the time grew with the square of
   the number of copies. The limit on overlapping segments (`TooComplex`) is the same.
+
+### craft-pages: a double-click on a name in `PageList` renames every picked row
+
+- A double-click on a name in the list opens the name field; before, only F2 and the app's Rename opened it. A
+  double-click beside the name still reports `PageListEvent::Activate`.
+- With several rows picked, the first click of a double-click picks the clicked row alone. When the second click opens
+  the name field, the list picks the earlier rows again and reports it as `PageListEvent::Selection`, so the field
+  opens empty and the name goes to all of them. A single click still picks the row alone.
+- `PageListEvent::Rename` has a new field, `rows`: the rows that were picked when the name field opened. An app names
+  these rows, also when a click elsewhere ended the rename and changed the pick. `PageListEvent::rename_several` builds
+  the event for several rows.
 
 ### craft-design-lint: `root/unchecked` reports commands that run as root without a reason
 
