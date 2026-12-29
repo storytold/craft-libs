@@ -99,16 +99,27 @@
 //! - `file/private-mode`: `.mode(0o600)`, `.mode(0o700)` or another mode for the owner alone, outside test code, for a
 //!   file or folder that gets the access list of its folder on Windows, since its function gives it none there. The
 //!   functions `create_private_*`, `open_new_private_file*` and `restrict_to_owner*` of `craft_platform::owner_only`, which
-//!   is the crate `craft_owner_only`, give one. A `DirBuilder` needs one for a folder and `OpenOptions` one for a file;
-//!   for a builder that the function does not name, the owner's execute bit makes it a folder. They count in the code of
-//!   the function that Windows compiles, and in the functions of the file that this code calls. One counts for every file, or every folder, of its function, and a
-//!   `cfg` that also depends on a feature counts as one that holds. The function of the same name for Windows is read for
-//!   a function with `#[cfg(unix)]`, and one without a counterpart passes. So does a call with no `cfg` around it in its
-//!   file, which is a file for Unix. For `self.name(..)`, a method of the type in the same module is read first, then one
-//!   of a type of that name anywhere in the file. A mode can be a constant of the file, one of a type or trait included, a
-//!   choice, or integer literals in any radix with `&`, `|`, `^` and `!`. An import or a constant outside test code counts
-//!   in the whole file. A mode set with `set_permissions(..)` is not read, and neither is a function of another file or
-//!   one named by a path that starts with `crate`. The rule reads the files that `thread/spawn` reads;
+//!   is the crate `craft_owner_only`, give one. A module of that name in another module or crate does not. A `DirBuilder`
+//!   needs one for a folder and `OpenOptions` one for a file; for a builder that the function does not name, the owner's
+//!   execute bit makes it a folder. They count in the code of the function that Windows compiles, and in the functions of
+//!   the file that this code calls. One counts for every file, or every folder, of its function, and a `cfg` that also
+//!   depends on a feature counts as one that holds. The function of the same name for Windows is read for a function with
+//!   `#[cfg(unix)]`, and one without a counterpart passes. So does a call with no `cfg` around it in its file, which is a
+//!   file for Unix. For `self.name(..)`, a method of the type in the same module is read first, then one of a type of that
+//!   name anywhere in the file; a method of the type itself goes before one of its traits. `name(..)` alone is never a
+//!   method. A mode can be a constant of the file, one of a type or trait included, a choice, or integer literals in any
+//!   radix with `&`, `|`, `^` and `!`. An import or a constant outside test code counts in the whole file. A mode set with
+//!   `set_permissions(..)` is not read, and neither is a function of another file or one named by a path that starts with
+//!   `crate`. The rule reads the files that `thread/spawn` reads.
+//!   On macOS, `open_new_file_without_list` and `replace_if_listed` cover new files.
+//!   `create_private_dir*_where_kept` covers new folders. `remove_access_list*` and
+//!   `restrict_to_owner_where_kept` cover new folders and existing files or folders. `has_access_list` also covers
+//!   existing files and folders. Helpers count in the function or a function it calls in the same file.
+//!   A comparison such as `meta.mode() & 0o077 == 0` also needs an existing-file helper on macOS. All callers in the
+//!   file can supply it for a function with no `pub`, other than a method or one that an import gives another name. The
+//!   rule does not read a module in another file as a caller, even when it can call the function, nor a call through
+//!   another name of its module. It compares the arguments of types as text and infers none, so it doesn't always find the
+//!   method that Rust calls. A place flagged on both systems gets one finding;
 //! - `root/unchecked`: each place outside test code and test support that runs a command as root. A marker there says
 //!   why no file the command takes can change after its checksum was checked. In `craft-update`, `with_checked_copies`
 //!   builds a command that compares the SHA-256 again as root. The rule finds `run_as_root`, the field `run` of
@@ -242,7 +253,8 @@ pub const SYSTEM_UNWRAP: &str = "test/system-unwrap";
 pub const UNFLUSHED: &str = "atomic/unflushed";
 /// Rule id of a thread whose start panics when the system can start no more threads.
 pub const THREAD_SPAWN: &str = "thread/spawn";
-/// Rule id of a file or folder that is made for its user alone on Unix and not on Windows.
+/// Rule id of a file or folder that is private by its mode alone, and open to others through the access list of its folder
+/// on Windows or macOS.
 pub const PRIVATE_MODE: &str = "file/private-mode";
 /// Rule id of a place that runs a command as root and has no marker that says why its files cannot change.
 pub const ROOT_UNCHECKED: &str = "root/unchecked";
@@ -310,10 +322,10 @@ const USAGE: &str = "usage:
   craft-design-lint test-lint [--root <dir>] [--baseline <path> | --write-baseline <path> | --all]
       tests under <root>/crates that pass on one system or by luck of timing, or check nothing, atomic writes that
       report a file in place as a failed save, threads whose start panics when the system can start no more, files made
-      for their user alone on Unix and not on Windows, credentials sent without asking whether the log records them,
-      random values made from the time or the process id, servers that do not count the connections that have not signed
-      in apart, font store files used by path in a folder that is held open, and commands that run as root and do not say
-      in a marker why they are safe.
+      for their user alone by mode but exposed on Windows or macOS, checks of existing files that go by mode alone
+      on macOS, credentials sent without asking whether the log records them, random values made from the time or
+      the process id, servers that do not count connections that have not signed in apart, font store files used by
+      path in a folder that is held open, and commands that run as root and do not say in a marker why they are safe.
       Fails when a file has more findings of a rule than its entry in the baseline (default
       <root>/design/test-lint.toml; none when that file is missing). --write-baseline records the current counts;
       --all lists every site and does not fail.";

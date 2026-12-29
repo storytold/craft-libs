@@ -6,8 +6,8 @@ use crate::buttons::{IconButton, IconButtonShape};
 use crate::choice::{Checkbox, Switch};
 use crate::contract::overlay::{Anchor, Trigger};
 use crate::contract::{
-    Access, Bind, BindMut, BodyCx, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, Outcome, PaintUi, PartsCx, Pointer as _, Props as _,
-    Role, ShowContainer as _, Styled as _, WordSetCx as _,
+    Access, Bind, BindMut, BodyCx, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, Outcome, OutlineLevel, PaintUi, PartsCx, Pointer as _,
+    Props as _, Role, ShowContainer as _, Styled as _, WordSetCx as _,
 };
 use crate::controls::disclosure::Disclosure;
 use crate::menu::Menu;
@@ -326,9 +326,9 @@ pub struct TitleRow<'a> {
     #[style_key]
     #[prop(into)]
     tone: Option<Tone>,
-    /// The heading level AccessKit reports.
+    /// The heading level a screen reader says: 2 when unset.
     #[prop]
-    level: usize,
+    level: OutlineLevel,
     /// A note run on after the title, as "· note" in muted body text: a story's name after its component's.
     #[prop(into)]
     note: Option<Label>,
@@ -434,7 +434,7 @@ impl<'a> TitleRow<'a> {
             common,
             strength: HeaderStrength::Normal,
             tone: None,
-            level: 2,
+            level: OutlineLevel::from_one(2),
             note: None,
             subtitle: None,
             icon: None,
