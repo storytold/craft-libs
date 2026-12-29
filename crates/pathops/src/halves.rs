@@ -35,13 +35,13 @@ pub(crate) fn unite_in_halves(bp: &BezPath, eps: f64, pairs: usize) -> Option<Co
 }
 
 /// The contours of `bp` under the non-zero rule, united a few at a time with tolerance `eps`.
-/// [`PathOpsError::Degenerate`] when a contour pass fails, and [`PathOpsError::TooComplex`] when they
-/// can't be united that way:
+/// [`PathOpsError::Degenerate`] when the sweep panics or a contour pass fails, and
+/// [`PathOpsError::TooComplex`] when they can't be united that way:
 ///
 /// - there are few contours;
 /// - the winding of one part has another sign than that of another: the parts then cancel where they
 ///   overlap, so their union is not the area;
-/// - the sweeps are given more than `most` overlapping pairs of segments in all, or a map cannot be built.
+/// - the sweeps are given more than `most` overlapping pairs of segments in all.
 pub(crate) fn unite_within(bp: &BezPath, eps: f64, most: usize) -> Result<Contours, PathOpsError> {
     let parts = parts(bp).ok_or(PathOpsError::TooComplex)?;
     if parts.len() < FEWEST_PARTS {
@@ -167,11 +167,12 @@ fn parts(bp: &BezPath) -> Option<Vec<BezPath>> {
 }
 
 /// The non-zero contours of `bp`, and the lowest and highest winding in it. The overlapping pairs of
-/// segments are taken from `left`. A failed contour pass gives [`PathOpsError::Degenerate`].
+/// segments are taken from `left`. A panic in the sweep or a failed contour pass gives
+/// [`PathOpsError::Degenerate`].
 fn sweep(mut bp: BezPath, eps: f64, left: &mut usize) -> Result<(Contours, (i32, i32)), PathOpsError> {
     snap_horizontals(&mut [&mut bp], eps);
     *left -= pairs_within([&bp], *left).ok_or(PathOpsError::TooComplex)?;
-    sweep_path(&bp, eps, |top| Ok((contours_of(top, |w| *w != 0)?, winding_range(top, |w| *w)))).map_err(|_| PathOpsError::TooComplex)?
+    sweep_path(&bp, eps, |top| Ok((contours_of(top, |w| *w != 0)?, winding_range(top, |w| *w))))?
 }
 
 #[cfg(test)]

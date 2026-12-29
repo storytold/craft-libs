@@ -2,7 +2,7 @@ use craft_geom::{Point, SubPath, shapes};
 use proptest::prelude::*;
 
 use super::*;
-use crate::{PathfinderOp as Op, area, pathfinder_with, regions_with};
+use crate::{PathfinderOp as Op, area, pathfinder_with, regions_with, regions_within};
 
 fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> PathData {
     shapes::rectangle(Rect::new(x0, y0, x1, y1))
@@ -213,6 +213,15 @@ fn one_failing_face_among_many_costs_few_passes() {
     assert_eq!(CONTOUR_PASSES.with(std::cell::Cell::get), 13);
 }
 
+#[test]
+fn regions_within_counts_only_faces_it_finds() {
+    use crate::boolean::with_failing_passes;
+    let shapes = [shape(rect(0.0, 0.0, 10.0, 10.0), 1), shape(rect(20.0, 0.0, 30.0, 10.0), 2), shape(rect(40.0, 0.0, 50.0, 10.0), 3)];
+    let found = with_failing_passes(0..2, || regions_within(&shapes, 2)).unwrap();
+    assert_eq!(found.len(), 2);
+    assert_eq!(with_failing_passes(0..2, || regions_within(&shapes, 1)), None);
+}
+
 /// When every pass fails, the passes over parts of a batch stop at their limit.
 #[test]
 fn many_failing_faces_stop_at_the_limit_of_passes() {
@@ -297,12 +306,26 @@ fn divide_checks_coordinates_past_the_segment_limit_when_the_filled_area_is_miss
     let square = shape(rect(0.0, 0.0, 10.0, 10.0), 1);
     let segments = crate::SHAPE_BUILDER_MAX_SEGMENTS + 1;
     let mut points: Vec<_> = (0..=segments).map(|i| Point::new(i as f64, 20.0)).collect();
-    for (x, error) in [(f64::INFINITY, PathOpsError::NonFinite), (segments as f64, PathOpsError::Degenerate)] {
+    for (x, error, line_error) in
+        [(f64::INFINITY, PathOpsError::NonFinite, PathOpsError::NonFinite), (segments as f64, PathOpsError::Degenerate, PathOpsError::TooComplex)]
+    {
         points[segments].x = x;
         let line = PathData::single(SubPath::polyline(&points, false));
         let shapes = [square.clone(), shape(line, 2)];
         assert_eq!(with_failing_passes(0..usize::MAX, || try_pathfinder_woven(Op::Divide, &shapes, &[], 0.01)), Err(error));
+        assert_eq!(try_pathfinder_woven(Op::Divide, &shapes[1..], &[], 0.01), Err(line_error));
     }
+}
+
+#[test]
+fn capped_divide_keeps_the_filled_piece_it_finds() {
+    use crate::boolean::with_failing_passes;
+    let segments = crate::SHAPE_BUILDER_MAX_SEGMENTS + 1;
+    let points: Vec<_> = (0..=segments).map(|i| Point::new(i as f64, 20.0)).collect();
+    let line = PathData::single(SubPath::polyline(&points, false));
+    let shapes = [shape(rect(0.0, 0.0, 10.0, 10.0), 1), shape(rect(20.0, 0.0, 30.0, 10.0), 2), shape(line, 3)];
+    assert_eq!(with_failing_passes(0..2, || pathfinder_woven(Op::Divide, &shapes, &[], 0.01)).len(), 1);
+    assert_eq!(with_failing_passes(0..2, || try_pathfinder_woven(Op::Divide, &shapes, &[], 0.01)), Err(PathOpsError::Degenerate));
 }
 
 /// An area that raises nothing over another shape changes no result.

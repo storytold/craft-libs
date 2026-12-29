@@ -144,6 +144,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   several shapes at once because the outlines of one of them could not be found. The other faces are now found on their
   own. `try_pathfinder_woven` and `try_regions_woven` return `PathOpsError::Degenerate` when a face is still missing.
   Before, they returned the faces that were left.
+- `try_normalize_in_parts` returns the sweep's own error, such as `Degenerate`, when the sweep of a part fails. Before,
+  it returned `TooComplex`.
 - `vendor/linesweeper`: `Topology::try_contours_by_side` is public. It returns an error where `contours_by_side` returns
   no contours.
 

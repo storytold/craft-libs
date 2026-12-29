@@ -272,7 +272,7 @@ fn builder_from_gaps_impl(
     let planar = planar.filter(|(faces, pieces, _)| !faces.is_empty() || !pieces.is_empty());
     let Some((faces, pieces, under)) = planar else {
         if outcome == Err(PathOpsError::TooComplex) && fallback.is_none() {
-            return (BuilderArrangement::default(), outcome, Some(Ok(())));
+            return (BuilderArrangement::default(), outcome, None);
         }
         let (regions, filled) = filled_regions(fallback.unwrap_or(shapes), precision, sweep);
         return (BuilderArrangement { regions, ..Default::default() }, outcome, Some(filled));

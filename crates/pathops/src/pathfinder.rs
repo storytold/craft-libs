@@ -175,13 +175,13 @@ fn divide_with_open_paths(shapes: &[Shape], precision: f64, fallback: bool) -> F
 }
 
 /// The outcome of Divide with open paths: `map` is that of the map of the paths, and `filled` that of the
-/// filled areas when they stand in for it. [`found_faces`] accepts the areas for a map that is only too
-/// complex, so an area that is missing is reported in its place.
+/// filled areas when they stand in for it. For a map that is too complex, coordinate errors and
+/// missing filled areas are reported first.
 fn divide_outcome(map: Result<(), PathOpsError>, filled: Option<Result<(), PathOpsError>>, shapes: &[Shape]) -> Result<(), PathOpsError> {
     match (map, filled) {
         (Ok(()), Some(filled)) => filled,
         // The coordinates of paths past the size limit are not checked before.
-        (Err(PathOpsError::TooComplex), Some(Err(lost))) => eps_for(outlines(shapes).iter().map(|(path, _)| path)).and(Err(lost)),
+        (Err(PathOpsError::TooComplex), Some(filled)) => eps_for(outlines(shapes).iter().map(|(path, _)| path)).and(filled).and(map),
         _ => map,
     }
 }
@@ -213,12 +213,11 @@ pub fn pathfinder_with(op: PathfinderOp, shapes: &[Shape], precision: f64) -> Ve
     pathfinder_checked(op, shapes, precision).0
 }
 
-/// `faces`, which an operation gives of `shapes`, or its error. When the open paths of Divide are only
-/// too many to map, the faces of the filled areas stand, unless there are none.
-fn found_faces(faces: Vec<Shape>, outcome: Result<(), PathOpsError>, shapes: &[Shape]) -> Result<Vec<Shape>, PathOpsError> {
+/// The faces an operation gives, or its error. When the map is too complex, the faces of the filled
+/// areas stand, unless there are none.
+fn found_faces(faces: Vec<Shape>, outcome: Result<(), PathOpsError>) -> Result<Vec<Shape>, PathOpsError> {
     match outcome {
-        // The coordinates of paths past the size limit are not checked before.
-        Err(PathOpsError::TooComplex) if !faces.is_empty() => eps_for(outlines(shapes).iter().map(|(path, _)| path)).map(|_| faces),
+        Err(PathOpsError::TooComplex) if !faces.is_empty() => Ok(faces),
         _ => outcome.map(|()| faces),
     }
 }

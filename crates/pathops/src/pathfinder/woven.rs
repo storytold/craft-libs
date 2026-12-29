@@ -168,12 +168,13 @@ pub fn pathfinder_woven(op: PathfinderOp, shapes: &[Shape], weaves: &[Weave], pr
 /// with [`PathOpsError::Degenerate`] when the sweep cannot tell the outlines of one of the results;
 /// [`pathfinder_woven`] gives the others then.
 /// Divide with open paths always returns map errors [`PathOpsError::NonFinite`] and
-/// [`PathOpsError::Degenerate`]. For a [`PathOpsError::TooComplex`] map error, it returns any
-/// pieces from dividing the filled areas without the open paths, or the error if there are none.
+/// [`PathOpsError::Degenerate`]. For a [`PathOpsError::TooComplex`] map error, it returns the
+/// pieces from dividing the filled areas without the open paths, [`PathOpsError::Degenerate`]
+/// if a contour pass left a piece out, or [`PathOpsError::TooComplex`] if there are no pieces.
 pub fn try_pathfinder_woven(op: PathfinderOp, shapes: &[Shape], weaves: &[Weave], precision: f64) -> Result<Vec<Shape>, PathOpsError> {
     let precision = positive(precision);
     let (pieces, outcome) = raised_result(op, shapes, weaves, precision).unwrap_or_else(|| pathfinder_checked(op, shapes, precision));
-    found_faces(pieces, outcome, shapes)
+    found_faces(pieces, outcome)
 }
 
 /// The result with raised areas and its outcome, which for Divide with open paths is that of the map it
