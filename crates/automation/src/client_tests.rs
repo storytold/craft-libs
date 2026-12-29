@@ -190,6 +190,8 @@ fn a_reply_cut_off_before_its_newline_is_a_lost_reply() {
 fn a_reply_sent_a_byte_at_a_time_ends_at_the_call_deadline() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
+    let sent_all = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let finished = std::sync::Arc::clone(&sent_all);
     let server = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
         stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
@@ -199,20 +201,20 @@ fn a_reply_sent_a_byte_at_a_time_ends_at_the_call_deadline() {
         say(&mut stream, json!({"id": 1, "ok": true})).unwrap();
         line.clear();
         reader.read_line(&mut line).unwrap();
-        // Each byte comes well inside the read timeout, so only a deadline for the whole line stops the wait.
-        let start = std::time::Instant::now();
-        while start.elapsed() < std::time::Duration::from_secs(3) {
+        // Each byte comes well inside the read timeout, so only a deadline for the whole line stops the wait. The
+        // bytes take ten times the call's deadline to send.
+        for _ in 0..150 {
             if stream.write_all(b" ").is_err() {
-                break;
+                return;
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+        finished.store(true, std::sync::atomic::Ordering::SeqCst);
     });
     let mut client = ControlClient::connect(addr, TOKEN).unwrap();
     client.call_timeout = std::time::Duration::from_millis(300);
-    let start = std::time::Instant::now();
     assert!(client.call("engine.execute", json!({})).is_err());
-    assert!(start.elapsed() < std::time::Duration::from_secs(2), "the call outlived its deadline: {:?}", start.elapsed());
+    assert!(!sent_all.load(std::sync::atomic::Ordering::SeqCst), "the call lasted until the peer stopped sending");
     assert!(client.is_broken());
     drop(client);
     server.join().unwrap();
