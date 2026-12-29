@@ -776,8 +776,8 @@ fn closed_gap_search_reports_its_limit_without_partial_results() {
     assert_eq!(gap_inputs(&shapes, 0.05), bridged);
     let mut expected = shape_builder(&bridged, true);
     expected.lines.retain(|p| p.key < shapes.len() as u64);
-    let (arr, capped) = builder_capped(&shapes, true, 0.05, DEFAULT_PRECISION, false);
-    assert!(!capped);
+    let (arr, outcome) = builder_capped(&shapes, true, 0.05, DEFAULT_PRECISION, false);
+    assert_eq!(outcome, Ok(()));
     assert!(!arr.lines.is_empty() && !arr.edges.is_empty());
     assert_eq!(arr, expected);
     assert_eq!(shape_builder_with_gap_report(&shapes, true, 0.05), (expected, report));
