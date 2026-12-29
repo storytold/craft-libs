@@ -1422,16 +1422,19 @@ fn page_borders(b: Option<craft_wordmodel::props::Borders>, margins: [f32; 4]) -
 /// number (ODF counts from 0), restart and, for footnotes, page foot or document end.
 fn notes_configuration(doc: &Document) -> String {
     use craft_wordmodel::section::{NotePos, NoteRestart};
+    let sections = doc.sections();
     let mut s = String::new();
     for (class, fmt, pr) in
         [("footnote", doc.settings.footnote_format, &doc.settings.footnote_pr), ("endnote", doc.settings.endnote_format, &doc.settings.endnote_pr)]
     {
         // Only what the document sets, the rest being the reader's default, but where footnotes'
-        // numbers restart always: LibreOffice restarts them on each page when it isn't said.
+        // numbers restart always: LibreOffice restarts them on each page when it isn't said. Where
+        // the sections agree on that, as they do: ODF says it once for the document.
         let start = pr.num_start.map(|n| format!(" text:start-value=\"{}\"", n.max(1) - 1)).unwrap_or_default();
-        let restart = pr
-            .num_restart
-            .or((class == "footnote").then(NoteRestart::default))
+        let mut in_sections = sections.iter().map(|(_, sect)| doc.note_options(sect, false).num_restart);
+        let agreed = in_sections.next().filter(|first| in_sections.all(|r| r == *first));
+        let restart = if class == "footnote" { Some(agreed.or(pr.num_restart).unwrap_or_default()) } else { pr.num_restart };
+        let restart = restart
             .map(|r| {
                 let at = match r {
                     NoteRestart::EachPage => "page",

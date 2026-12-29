@@ -101,6 +101,10 @@ fn footnotes_numbers_always_say_where_they_restart() {
     assert!(footnotes(&d).contains("text:start-numbering-at=\"document\""), "{}", footnotes(&d));
     d.settings.footnote_pr.num_restart = Some(NoteRestart::EachPage);
     assert!(footnotes(&d).contains("text:start-numbering-at=\"page\""), "{}", footnotes(&d));
+    // Said by the only section rather than the document.
+    let mut d = Document::new();
+    d.last_section.footnote_pr.num_restart = Some(NoteRestart::EachPage);
+    assert!(footnotes(&d).contains("text:start-numbering-at=\"page\""), "{}", footnotes(&d));
 }
 
 #[test]
