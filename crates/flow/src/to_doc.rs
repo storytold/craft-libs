@@ -68,6 +68,10 @@ impl WithExtra for CharProps {
         if x.double_strike == Some(true) {
             (self.strike, self.double_strike) = (None, Some(true));
         }
+        // Automatic over what its style gives.
+        if f.color.is_none() && x.color == Some(TextColor::Auto) {
+            self.color = Some(TextColor::Auto);
+        }
         let finite = |v: Option<f32>, lo: f32, hi: f32| v.filter(|v| v.is_finite()).map(|v| v.clamp(lo, hi));
         self.style = x.style.as_deref().map(clean_text).filter(|s| !s.is_empty());
         self.caps = x.caps;

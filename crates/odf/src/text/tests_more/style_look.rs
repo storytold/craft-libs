@@ -190,18 +190,24 @@ fn text_takes_the_look_of_the_normal_style() {
     // The styles based on Normal take it from Standard, the others don't.
     assert!(definition(&styles, "Based").contains("style:parent-style-name=\"Standard\""));
     assert!(!definition(&styles, "Apart").contains("style:parent-style-name"));
+    // Nor does preformatted text, which the document has no style for.
+    assert!(!definition(&styles, "Preformatted_20_Text").contains("style:parent-style-name"));
     // Automatic text isn't Normal's colour.
     assert!(crate::text::tests::content_of(&bytes).contains("style:use-window-font-color=\"true\""));
 
     let back = import(&bytes).unwrap();
-    let shown = |i: usize| {
+    let shown_in = |back: &Document, i: usize| {
         let p = back.body[i].as_para().unwrap();
         let c = back.styles.resolve_char(p.props.style.as_deref(), &p.runs[0].props);
         (c.font.to_string(), c.color)
     };
+    let shown = |i| shown_in(&back, i);
     let red = TextColor::Rgb(Rgb(200, 0, 0));
     assert_eq!(shown(0), ("Liberation Mono".to_string(), red));
-    assert_ne!(shown(1).1, red);
+    assert_eq!(shown(1).1, TextColor::Auto);
     assert_eq!(shown(2), ("Liberation Mono".to_string(), red));
-    assert_eq!(shown(3).0, "Liberation Serif");
+    assert_eq!(shown(3), ("Liberation Serif".to_string(), TextColor::Auto));
+    // And again, now that the colour is the document's default.
+    let again = import(&export(&back).unwrap()).unwrap();
+    assert_eq!((0..4).map(|i| shown_in(&again, i).1).collect::<Vec<_>>(), [red, TextColor::Auto, red, TextColor::Auto]);
 }

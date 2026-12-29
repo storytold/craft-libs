@@ -103,18 +103,18 @@ fn normal_tabs(doc: &Document) -> String {
 fn parent_attr(doc: &Document, id: &str, parent: &str) -> String {
     let apart = parent == "Standard"
         && (normal_look(doc) != Default::default() || doc.styles.get("Normal").is_some_and(|n| n.para.tabs.is_some()))
-        && doc.styles.get(id).is_some()
         && !doc.styles.chain(id).iter().any(|s| s.id == "Normal");
     if apart { String::new() } else { format!(" style:parent-style-name=\"{parent}\"") }
 }
 
 /// The text properties of the style written for `id`, being `chr`: automatic text over a base
-/// style's colour says so.
+/// style's or the document's colour says so.
 fn style_text(doc: &Document, id: &str, chr: &craft_wordmodel::props::CharProps) -> String {
     use craft_wordmodel::props::TextColor;
     let mut p = props_text(chr);
-    let colored = |s: &&craft_wordmodel::styles::Style| s.id != id && matches!(s.chr.color, Some(TextColor::Rgb(_)));
-    if chr.color == Some(TextColor::Auto) && doc.styles.chain(id).iter().any(colored) {
+    let rgb = |c: Option<TextColor>| matches!(c, Some(TextColor::Rgb(_)));
+    let inherited = rgb(doc.styles.default_chr.color) || doc.styles.chain(id).iter().any(|s| s.id != id && rgb(s.chr.color));
+    if chr.color == Some(TextColor::Auto) && inherited {
         p.push_str(super::writer::AUTO_COLOR);
     }
     p
