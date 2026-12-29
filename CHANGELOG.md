@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-drawingml: an equation's text is its linear format
+
+- The text of an equation read from a presentation (`RunKind::Math`) is craft-math's linear format: one half g t squared
+  is `h=1/2gt^2`. Before, it was the texts of its parts joined together, `h=12gt2`, so fractions, roots, scripts and the
+  signs of sums and integrals were lost. Markup that does not read as OMML keeps the joined text. The kept OMML is
+  unchanged.
+
 ### craft-ui-widgets: a text that wraps takes more lines before the button beside it is cut
 
 - In a row too short for its children that does not wrap, a text that wraps narrows to its widest word before a button
