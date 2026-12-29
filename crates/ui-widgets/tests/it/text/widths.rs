@@ -266,6 +266,19 @@ fn a_compact_monospace_prefix_is_set_smaller_than_a_standard_one() {
     assert!(compact.rect.width() < standard.rect.width(), "the compact prefix is smaller: {compact:?} against {standard:?}");
 }
 
+#[trial]
+fn a_compact_monospace_prefix_sits_on_the_same_row_as_the_text() {
+    use craft_ui::style::TypeRole;
+    for role in [TypeRole::Caption, TypeRole::Body, TypeRole::Title] {
+        let build = move |ui: &mut egui::Ui, text: &mut String| {
+            TextField::new("Hex", Bind::bound(text)).mono().compact().role(role).prefix("#").show(ui).response.rect
+        };
+        let (prefix, _) = shown_run("ff00", "#", build);
+        let (digits, _) = shown("ff00", build);
+        assert_eq!(prefix.rect.y_range(), digits.rect.y_range(), "{role:?}: {prefix:?} against {digits:?}");
+    }
+}
+
 /// A compact field is as narrow as `width_chars` asks, under the field's shortest width in flow layout, and narrower
 /// than a standard one.
 #[trial]

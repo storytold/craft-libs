@@ -56,9 +56,9 @@ pub struct TextField<'a, C: Codec + Clone + 'static = PlainText> {
     value: Bind<'a, C::Value>,
     pub(super) codec: C,
     options: TextOptions,
-    /// How much smaller than the monospace role a compact monospace field draws its text; `1.0` for any other field.
+    /// The scale of a compact monospace editor with an explicit row size, even when that scale is 1.
     /// Set by `measure` and `parts` from the tokens, which a compact monospace field's adornments share.
-    mono_scale: f32,
+    mono_scale: Option<f32>,
     limit: Limit,
     /// The value of an empty field, for a codec whose values have no natural empty: the start a mixed field's typing
     /// parses against (a mixed field shows no text) and what the clear part of a search field sets.
@@ -158,7 +158,7 @@ impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
             face: options.role,
             size_role: options.role,
             options,
-            mono_scale: 1.0,
+            mono_scale: None,
             limit: Limit::Default,
             empty: None,
             search: false,
@@ -533,7 +533,11 @@ impl<C: Codec + Clone + 'static> TextField<'_, C> {
     /// `text` as the field draws it: in its role, in the monospace face for a [`mono`](Self::mono) field, which a mono
     /// run sets at its role's size.
     fn run<'t>(&self, text: impl Into<Cow<'t, str>>) -> TextRun<'t> {
-        let run = if self.options.mono { TextRun::spans(vec![Span::new(text).mono()]).size_scale(self.mono_scale) } else { TextRun::new(text) };
+        let run = if self.options.mono {
+            TextRun::spans(vec![Span::new(text).mono()]).size_scale(self.mono_scale.unwrap_or(1.0))
+        } else {
+            TextRun::new(text)
+        };
         run.role(self.options.role)
     }
 
@@ -563,7 +567,7 @@ impl<C: Codec + Clone + 'static> TextField<'_, C> {
     /// The leading adornments of a compact field set in the field's role and size, whichever of `prefix` and `compact`
     /// came first; the others as they are. Needs `mono_scale` set.
     fn leading_in_role(&mut self) -> Vec<Adornment> {
-        let (role, compact, scale) = (self.options.role, self.compact, self.mono_scale);
+        let (role, compact, scale) = (self.options.role, self.compact, self.mono_scale.unwrap_or(1.0));
         std::mem::take(&mut self.leading).into_iter().map(|a| if compact { a.in_role(role).scaled(scale) } else { a }).collect()
     }
 
@@ -622,7 +626,7 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
     /// face the text is drawn in (the monospace face of a [`mono`](Self::mono) field), so a content-sized field shows
     /// all of it; the placeholder, which the editor draws in the proportional face, is measured in the field's role.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        self.mono_scale = self.compact_mono(cx.tokens).map_or(1.0, |(_, scale)| scale);
+        self.mono_scale = self.compact_mono(cx.tokens).map(|(_, scale)| scale);
         if let Some(settle) = self.settle {
             settle(&mut self.codec, &cx.env);
         }
@@ -714,7 +718,7 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
         let value = cx.value();
         let clear = self.clear_shown(value).then(|| Self::clear_name(&cx.words::<words::TextWords>()));
         let trailing = self.trailing(clear, cx.env.get());
-        self.mono_scale = self.compact_mono(cx.tokens).map_or(1.0, |(_, scale)| scale);
+        self.mono_scale = self.compact_mono(cx.tokens).map(|(_, scale)| scale);
         self.leading = self.leading_in_role().into_iter().map(|a| a.measured(cx)).collect();
         let mut placed = adorn::place(cx.content_rect, cx.style, &self.leading, &trailing, cx.flow.is_rtl());
         for (adornment, rect) in trailing.iter().zip(&placed.trailing) {
@@ -794,8 +798,9 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
         let trailing = self.trailing(clear, cx.env.get());
         let placed = adorn::place(cx.content_rect, cx.style, &self.leading, &trailing, cx.flow.is_rtl());
         let color = cx.resolve(&cx.style.glyph.color);
+        let centre_prefix = self.mono_scale.is_some();
         for (adornment, rect) in self.leading.iter().chain(&trailing).zip(placed.leading.iter().chain(&placed.trailing)) {
-            adornment.paint(ui, *rect, color, self.options.role);
+            adornment.paint_in_field(ui, *rect, color, self.options.role, centre_prefix);
         }
     }
 

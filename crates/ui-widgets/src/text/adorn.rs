@@ -176,6 +176,12 @@ impl Adornment {
     /// face over its part. Text sits on the baseline of the field's line, whose text is in `line`
     /// (`Draw::text_on_line`): a unit in a smaller role than the number shares the number's baseline.
     pub fn paint(&self, ui: &mut PaintUi<'_>, rect: Rect, color: StyleColor, line: TypeRole) {
+        self.paint_in_field(ui, rect, color, line, false);
+    }
+
+    /// A compact monospace editor centres its scaled row. Its prefix shares that row, while a separate
+    /// unit still uses the line's baseline.
+    pub(super) fn paint_in_field(&self, ui: &mut PaintUi<'_>, rect: Rect, color: StyleColor, line: TypeRole, centre_prefix: bool) {
         match &self.kind {
             Kind::Glyph(icon) => ui.draw().icon(rect, &Self::spec(icon, Some(color))),
             Kind::Button(part, icon, name) => {
@@ -186,8 +192,13 @@ impl Adornment {
                     ui.draw().icon(half, &Self::spec(&IconSpec::glyph(glyph), Some(color)));
                 }
             }
-            Kind::Text { label, role, mono, scale, .. } => {
-                ui.draw().text_on_line(rect, &Self::run(label, *role, *mono, *scale).color(color), line);
+            Kind::Text { label, role, mono, scale, apart, .. } => {
+                let run = Self::run(label, *role, *mono, *scale).color(color);
+                if centre_prefix && *mono && !apart {
+                    ui.draw().text(rect, &run);
+                } else {
+                    ui.draw().text_on_line(rect, &run, line);
+                }
             }
         }
     }
