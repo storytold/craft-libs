@@ -72,9 +72,8 @@ pub(crate) struct Popups {
     /// What each owner registered and showed, by the owner: a component reads and resets only its own record.
     owners: IdMap<Owned>,
     pending: Vec<(Id, OpenOp)>,
-    /// The opener that opened each layer with openers, by the layer's first opener: its id and trigger (two
-    /// openers on one response differ by trigger) and how it fired.
-    pub(super) opened_by: IdMap<(Id, Trigger, Opening)>,
+    /// Each layer's first opener and the opener that fired.
+    pub(super) opened_by: IdMap<(Id, (Id, Trigger, Opening))>,
     /// The popups a pointer press or click on a toggling part opened, until a toggle opens or closes them otherwise or
     /// their layer hides: an `Initial::FirstUnlessPointed` layer then leaves the focus where it was.
     pointed: IdSet,
@@ -177,14 +176,15 @@ pub(crate) fn forget_owners(ctx: &Context, owners: &IdSet) {
     with_popups(ctx, |popups| {
         for owner in owners {
             popups.owners.remove(owner);
+            popups.opened_by.remove(owner);
         }
     });
 }
 
-/// How many components the popup bookkeeping of `ctx` holds a record of.
+/// How many popup owner and layer opener records `ctx` holds.
 #[cfg(feature = "testing")]
 pub(crate) fn owner_records(ctx: &Context) -> usize {
-    with_popups(ctx, |popups| popups.owners.len())
+    with_popups(ctx, |popups| popups.owners.len() + popups.opened_by.len())
 }
 
 fn register(ctx: &Context, owner: Id, popup: Id) {
@@ -223,9 +223,12 @@ pub(super) fn pointed(ctx: &Context, popup: Id) -> bool {
     with_popups(ctx, |popups| popups.pointed.contains(&popup))
 }
 
-/// The layer `popup` hid: its next opening decides afresh how it was made.
-pub(super) fn forget_pointed(ctx: &Context, popup: Id) {
-    with_popups(ctx, |popups| popups.pointed.remove(&popup));
+/// Clears how the hidden layer opened.
+pub(super) fn forget_opening(ctx: &Context, layer: Id) {
+    with_popups(ctx, |popups| {
+        popups.pointed.remove(&layer);
+        popups.opened_by.remove(&layer);
+    });
 }
 
 pub(super) fn queue(ctx: &Context, popup: Id, op: OpenOp) {

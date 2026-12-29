@@ -74,19 +74,19 @@ pub fn slot_records(ctx: &Context) -> usize {
     memory::slot_records(ctx)
 }
 
-/// What the runtime keeps by component id in `ctx`: in an app that shows content under a new id for each document, none
-/// of these counts grows with the documents that have closed.
+/// What the runtime keeps by component id in `ctx`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeptById {
-    /// The memoized views, `Lazy` children and collection rows with an entry in the root viewport.
+    /// The memoized views, `Lazy` children and collection rows with an entry in the current viewport.
     pub children: usize,
-    /// The scroll areas with an entry there.
+    /// The scroll areas with an entry in the current viewport.
     pub scroll_areas: usize,
     /// The ended shown lives with a record.
     pub ended: usize,
-    /// The components with a record of their popups.
+    /// The popup owner and layer opener records.
     pub popup_owners: usize,
-    /// The memory slots of every lifetime.
+    /// The memory slots of every lifetime, including session and saved slots that stay when a component goes,
+    /// such as a scroll area's position.
     pub slots: usize,
 }
 

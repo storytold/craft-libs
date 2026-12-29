@@ -3,11 +3,12 @@
 
 use super::popup_registry::Holder;
 use craft_ui::contract::{
-    Collapse, Common, ContainerProps, Lazy, MemoProps, MemoView, Props as _, Scroll, Show as _, ShowContainer as _, reset_scroll,
+    Collapse, Common, ContainerProps, Lazy, MemoProps, MemoView, Mount, Overlay, Props as _, Scroll, Show as _, ShowContainer as _, Trigger,
+    reset_scroll,
 };
 use craft_ui::runtime::{RecordShift, Shift, measure};
 use craft_ui::testing::memory::{KeptById, kept_by_id};
-use craft_ui::testing::{Fixture, Frames, MemoRun, last_frame_memo_runs, trial};
+use craft_ui::testing::{Fixture, Frames, MemoRun, last_frame_memo_runs, pointer, trial};
 use craft_ui_test_kit::body::Slab;
 use egui::Ui;
 use std::cell::Cell;
@@ -120,6 +121,32 @@ fn closed_documents_leave_a_level_number_of_entries() {
     assert!(late.popup_owners <= early.popup_owners, "the popup records of their controls go: {late:?} after {early:?}");
 }
 
+#[trial]
+fn closed_documents_leave_a_level_number_of_layer_opener_records() {
+    let mut frames = Frames::new();
+    frames.root(craft_ui::runtime::env::RootEnv::default().motion(craft_behavior::MotionMode::Off));
+    for document in 0..60 {
+        let at = Cell::new(egui::Pos2::ZERO);
+        let open = Cell::new(false);
+        let mut show = |ui: &mut Ui| {
+            let anchor = Holder { common: Common::new() }.id_salt(("opener", document)).show(ui);
+            at.set(anchor.rect.center());
+            let overlay = Overlay::popover().opened_by(&anchor, Trigger::Context);
+            let layer = Slab::new(ContainerProps::new().mount(Mount::Layer(overlay))).id_salt(("layer", document));
+            open.set(layer.show(ui, |_, _| ()).inner.is_some());
+        };
+        frames.idle(2, &mut show);
+        let at = at.get();
+        frames.frame(vec![pointer::moved(at), pointer::secondary(at, true)], &mut show);
+        frames.frame(vec![pointer::secondary(at, false)], &mut show);
+        assert!(open.get(), "the document's layer opened");
+        assert_eq!(kept_by_id(&frames.ctx).popup_owners, 2, "the holder and layer each have a record");
+        frames.advance(1.0);
+        frames.idle(4, |_| {});
+        assert_eq!(kept_by_id(&frames.ctx).popup_owners, 0, "the document's records expired");
+    }
+}
+
 /// The records of ended controls are dropped once there are many more of them than of shown controls.
 #[trial]
 fn the_records_of_ended_controls_are_bounded() {
@@ -175,6 +202,23 @@ fn two_tabs_shown_in_turn_drop_no_other_tab() {
     assert_eq!(kept_by_id(fixture.ctx()).scroll_areas, 3, "the three tabs are among the last ones that left");
 }
 
+#[trial]
+fn scroll_areas_hidden_together_count_as_one_place() {
+    use craft_ui::testing::layout::in_region;
+    let mut frames = Frames::new();
+    for tab in 0..31 {
+        frames.idle(2, |ui| {
+            let size = egui::vec2(200.0, 200.0);
+            in_region(ui, egui::Rect::from_min_size(egui::pos2(10.0, 10.0), size), |ui| panel(2 * tab, ui));
+            in_region(ui, egui::Rect::from_min_size(egui::pos2(220.0, 10.0), size), |ui| panel(2 * tab + 1, ui));
+        });
+    }
+    frames.idle(3, |ui| {
+        MemoView::new("probe", 0u32, |_, _| ()).show(ui);
+    });
+    assert_eq!(kept_by_id(&frames.ctx).scroll_areas, 62, "both areas of every tab are kept");
+}
+
 /// What a view returns that asks the runtime for something when it is dropped.
 #[derive(Clone)]
 struct ResetsScroll(egui::Context);
@@ -198,14 +242,15 @@ impl Shift for ResetsScroll {
 impl Drop for ResetsScroll {
     fn drop(&mut self) {
         // Not while the trial's thread takes down its state.
-        if APP_RUNS.try_with(Cell::get).unwrap_or(false) {
+        if matches!(RESET_ON_DROP.try_with(Cell::get), Ok(Some(_))) {
             reset_scroll(&self.0, egui::Id::new("a scroll owner"));
+            RESET_ON_DROP.set(Some(true));
         }
     }
 }
 
 thread_local! {
-    static APP_RUNS: Cell<bool> = const { Cell::new(false) };
+    static RESET_ON_DROP: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
 /// The kept output of a view in a tab left long ago is dropped outside the store, so its destructor can use the
@@ -219,14 +264,27 @@ fn a_dropped_output_can_reach_the_runtime() {
             let _ = MemoView::new("view", Section { index: 0 }, |_: &mut Section, ui: &mut Ui| ResetsScroll(ui.ctx().clone())).show(ui);
         });
     });
-    APP_RUNS.set(true);
+    RESET_ON_DROP.set(Some(false));
     for tab in 0..80 {
         shown.set(tab);
         fixture.idle(2);
     }
-    APP_RUNS.set(false);
+    RESET_ON_DROP.set(None);
     let kept = kept_by_id(fixture.ctx());
     assert!((20..60).contains(&kept.scroll_areas), "the outputs of the first tabs left are dropped: {kept:?}");
+}
+
+#[trial]
+fn a_replaced_output_can_reset_scroll_on_drop() {
+    let mut frames = Frames::new();
+    let show = |ui: &mut Ui, key| {
+        MemoView::new("changing view", key, |key: &mut bool, ui| key.then(|| ResetsScroll(ui.ctx().clone()))).show(ui);
+    };
+    frames.idle(3, |ui| show(ui, true));
+    assert!(last_frame_memo_runs(&frames.ctx).iter().any(|(_, _, run)| *run == MemoRun::Replayed), "the old output is kept");
+    RESET_ON_DROP.set(Some(false));
+    frames.frame(Vec::new(), |ui| show(ui, false));
+    assert_eq!(RESET_ON_DROP.replace(None), Some(true), "the replaced output reset scroll");
 }
 
 #[trial]
@@ -241,7 +299,7 @@ fn a_measuring_run_leaves_pruning_to_the_real_run() {
         let _ = MemoView::new("probe", 0u32, |_, _| 0u32).show(ui);
     };
     let mut measured = false;
-    APP_RUNS.set(true);
+    RESET_ON_DROP.set(Some(false));
     frames.frame(Vec::new(), |ui| {
         let ctx = ui.ctx().clone();
         if !measured {
@@ -252,7 +310,7 @@ fn a_measuring_run_leaves_pruning_to_the_real_run() {
         probe(ui);
         assert_eq!(kept_by_id(&ctx).children, 1, "the real run drops the absent view in the same frame");
     });
-    APP_RUNS.set(false);
+    RESET_ON_DROP.set(None);
 }
 
 /// A container that did not collapse is open, and stays open when it starts to collapse while it shows, whatever that
@@ -276,6 +334,29 @@ fn a_shown_container_stays_open_when_it_starts_to_collapse() {
     collapses.set(true);
     fixture.idle(3);
     assert_eq!(bodies.get(), (true, false), "the container that showed stays open, the new one starts closed");
+}
+
+#[trial]
+fn a_closed_container_stays_closed_after_it_is_hidden() {
+    let mut frames = Frames::new();
+    frames.root(craft_ui::runtime::env::RootEnv::default().motion(craft_behavior::MotionMode::Off));
+    let open = Cell::new(false);
+    let show = |ui: &mut Ui, close| {
+        let props = ContainerProps::new().mount(Mount::Layer(Overlay::popover()));
+        let layer = Slab::new(props).id_salt("closable").show(ui, |_, cx| {
+            if close {
+                cx.request_close();
+            }
+        });
+        open.set(layer.inner.is_some());
+    };
+    frames.idle(2, |ui| show(ui, false));
+    assert!(open.get(), "the container starts open");
+    frames.frame(Vec::new(), |ui| show(ui, true));
+    frames.advance(1.0);
+    frames.idle(4, |_| {});
+    frames.idle(2, |ui| show(ui, false));
+    assert!(!open.get(), "the container remembers being closed");
 }
 
 /// A view kept while its tab was away runs again when its controls ended meanwhile, also once the records of those ends

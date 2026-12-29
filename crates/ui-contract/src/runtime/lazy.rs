@@ -829,7 +829,10 @@ const PARKED: usize = 32;
 /// How many children the running viewport's store keeps, and for how many scroll areas.
 #[cfg(feature = "testing")]
 pub(crate) fn kept_counts(ctx: &Context) -> (usize, usize) {
-    PerViewport::<Store>::with(ctx, pass::current_viewport(ctx), |store| (store.entries.len(), store.reached.len()))
+    PerViewport::<Store>::with(ctx, pass::current_viewport(ctx), |store| {
+        let replayed_only = store.replayed.keys().filter(|id| !store.reached.contains_key(*id)).count();
+        (store.entries.len(), store.reached.len() + replayed_only)
+    })
 }
 
 /// The memo rule for absent entries, shared by every memo store (memoized views, `runtime::derived`): an entry

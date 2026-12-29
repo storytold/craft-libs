@@ -173,7 +173,7 @@ pub(crate) fn forget_layer(ctx: &Context, id: Id, owner: Id) {
     let mut stage = MemoryStage::open_owned(ctx, memory_slot(id), owner);
     let taken = stage.take::<LayerMemory>(memory_slot(id));
     stage.write_back();
-    popups::forget_pointed(ctx, id);
+    popups::forget_opening(ctx, id);
     if taken.is_some_and(|memory| !memory.family_closed) {
         overlay::close_descendants(ctx, id);
     }
@@ -215,11 +215,11 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     }
     let appears = overlay::appears(ctx, layer.id, layer.exiting);
     let mut memory = recall_shown(layer, ctx, appears);
-    let opened = opened_overlay(ctx, layer.overlay, memory.opening);
+    let opened = opened_overlay(ctx, layer.id, layer.overlay, memory.opening);
     if let Some((_, opening)) = &opened {
         memory.opening.get_or_insert(*opening);
     }
-    let covers = layer_covers_anchor(ctx, layer.overlay, memory.opening);
+    let covers = layer_covers_anchor(ctx, layer.id, layer.overlay, memory.opening);
     let layer = &Layer { overlay: opened.as_ref().map_or(layer.overlay, |(overlay, _)| overlay), ..*layer };
     let overlay = layer.overlay;
     let bounds = layer.region.map_or_else(|| areas::safe_rect(ctx), |region| region.intersect(areas::safe_rect(ctx)));
@@ -393,7 +393,7 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
             },
         );
     }
-    let pressable = press_anchor(ctx, overlay, memory.opening, anchor);
+    let pressable = press_anchor(ctx, layer.id, overlay, memory.opening, anchor);
     let mut entry = OpenEntry::new(layer.id, overlay.rank, overlay.keys, shown.rect, shown.layer);
     entry.parent = parent;
     entry.adopted = adopted.is_some();
@@ -454,11 +454,11 @@ fn host_in_popup(ctx: &Context, layer: &Layer<'_>, popup: PopupRoom, body: &mut 
     crate::runtime::replay::block(ctx);
     let appears = overlay::note_appeared(ctx, layer.id, layer.exiting);
     let mut memory = recall_shown(layer, ctx, appears);
-    let opened = opened_overlay(ctx, layer.overlay, memory.opening);
+    let opened = opened_overlay(ctx, layer.id, layer.overlay, memory.opening);
     if let Some((_, opening)) = &opened {
         memory.opening.get_or_insert(*opening);
     }
-    let covers = layer_covers_anchor(ctx, layer.overlay, memory.opening);
+    let covers = layer_covers_anchor(ctx, layer.id, layer.overlay, memory.opening);
     // The popup window lies outside any region of the opener: the work area is its room.
     let layer = &Layer { overlay: opened.as_ref().map_or(layer.overlay, |(overlay, _)| overlay), region: None, ..*layer };
     let overlay = layer.overlay;
@@ -496,7 +496,7 @@ fn host_in_popup(ctx: &Context, layer: &Layer<'_>, popup: PopupRoom, body: &mut 
     if known.is_none() {
         windows::place_popup(ctx, layer.id, rect.translate(popup.origin.to_vec2()));
     }
-    let pressable = press_anchor(ctx, overlay, memory.opening, anchor);
+    let pressable = press_anchor(ctx, layer.id, overlay, memory.opening, anchor);
     let mut entry = OpenEntry::new(layer.id, overlay.rank, overlay.keys, rect, areas::layer_of(tier, area_id(layer.id)));
     entry.parent = parent;
     entry.adopted = adopted.is_some();

@@ -1786,18 +1786,20 @@ fn a_rename_request_runs_the_settled_view_of_its_collection() {
 
 /// A memoized view that shows a list of auto rows.
 #[derive(craft_ui::contract::MemoProps)]
-struct AutoRowsPanel {}
+struct AutoRowsPanel {
+    rows: usize,
+}
 
 thread_local! {
     /// The log of the auto rows panel's list, and how many times the panel ran.
     static AUTO_ROWS_PANEL: Cell<(Option<&'static Log>, usize)> = const { Cell::new((None, 0)) };
 }
 
-fn auto_rows_panel(_: &mut AutoRowsPanel, ui: &mut Ui) {
+fn auto_rows_panel(props: &mut AutoRowsPanel, ui: &mut Ui) {
     let (Some(log), runs) = AUTO_ROWS_PANEL.with(Cell::get) else { return };
     AUTO_ROWS_PANEL.with(|panel| panel.set((Some(log), runs + 1)));
     let list = Probe::new(SelectMode::Single).auto().id_salt("list");
-    log.take(list.show_items(ui, &Count(6), &mut |key, _| ProbeRow::new(*key, log)));
+    log.take(list.show_items(ui, &Count(props.rows), &mut |key, _| ProbeRow::new(*key, log)));
 }
 
 /// A list in a settled memoized view does not run while the view replays. It shows, so it keeps the heights of its rows
@@ -1811,7 +1813,7 @@ fn a_list_in_a_settled_view_keeps_its_measured_rows_while_tabs_change() {
     let mut frames = Frames::new();
     let mut show = |ui: &mut Ui| {
         in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
-            MemoView::new("panel", AutoRowsPanel {}, auto_rows_panel).show(ui);
+            MemoView::new("panel", AutoRowsPanel { rows: 6 }, auto_rows_panel).show(ui);
         });
         let below = Rect::from_min_size(ORIGIN + Vec2::new(0.0, VIEW.y), VIEW);
         in_region(ui, below, |ui| {
@@ -1831,6 +1833,24 @@ fn a_list_in_a_settled_view_keeps_its_measured_rows_while_tabs_change() {
     // Each tab has one scroll area and one child, so the rest are the panel, its list and the list's rows.
     let beside_tabs = |kept: craft_ui::testing::memory::KeptById| kept.children - kept.scroll_areas;
     assert_eq!(beside_tabs(after), beside_tabs(before), "the list keeps its rows: {after:?} after {before:?}");
+}
+
+#[trial]
+fn an_empty_list_in_a_replayed_view_leaves_no_scroll_area_record() {
+    use craft_ui::contract::MemoView;
+    use craft_ui::testing::memory::kept_by_id;
+    AUTO_ROWS_PANEL.set((Some(Log::new()), 0));
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            MemoView::new("panel", AutoRowsPanel { rows: 0 }, auto_rows_panel).show(ui);
+        });
+    };
+    frames.idle(30, &mut show);
+    let runs = AUTO_ROWS_PANEL.get().1;
+    frames.idle(2, &mut show);
+    assert!(runs > 0 && AUTO_ROWS_PANEL.get().1 == runs, "the panel replays");
+    assert_eq!(kept_by_id(&frames.ctx).scroll_areas, 0, "the empty list has no scroll area record");
 }
 
 /// A rename whose item leaves the source (here, the source shrinks past it) ends once with a removed cancel and writes
