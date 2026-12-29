@@ -28,9 +28,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   reported their whole line, so a short row cut the button beside them.
 - A `StatusCard` reports the widest word of its text and of the texts it reserves room for as its least width, so in a
   short row it takes more lines before the button beside it is cut. In a bar nothing changes.
-- A text that wraps and fills the height of a column (`Sizing::Fill`) is at least as tall as its lines at the column's
-  width. Before, it took the height of its lines at the width of its widest word and could push what follows it out of
-  the column. `MeasureCx::least_band` gives the width at which such a component breaks its lines.
+- A text that wraps and fills the height of a column (`Sizing::Fill`) uses the column's width for its least height,
+  including `WordRun` and a button's wrapped detail. Before, wrapping at the least width could push later items out
+  of the column, and a wrapping text with a sample kept only one line. `MeasureCx::least_band` gives the wrapping width.
 - An elided text in a `RowAlign::SpaceBetween` row narrows before a button inside a `Row` or a `Stack` in that row. Before,
   the button could be cut in a row a few points too narrow.
 - A container inside a short row is measured again when the row gives it more room and a text or a label in it was cut.

@@ -16,7 +16,7 @@ use craft_ui::pickers::Select;
 use craft_ui::primitives::{DocRun, Wrap};
 use craft_ui::style::{DataColor, TypeRole};
 use craft_ui::testing::{Fixture, last_pass_measuring_runs, shrink_least_runs, trial};
-use craft_ui::text::{DetailText, SelectableText, TextField};
+use craft_ui::text::{DetailText, RunWord, SelectableText, TextField, WordRun, WordState};
 use egui::{Color32, Rect, Vec2};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -256,13 +256,20 @@ fn a_card_that_reserves_a_tall_text_gives_way_before_the_button_beside_it() {
 #[trial]
 fn a_wrapping_text_that_fills_a_column_leaves_room_for_the_button_under_it() {
     type Shows = fn(&mut egui::Ui) -> Rect;
-    let members: [(&str, Shows); 6] = [
+    let members: [(&str, Shows); 8] = [
         ("text", |ui| Text::new(SENTENCE).sizing(Sizing::Fill).show(ui).rect),
         ("document text", |ui| spans(SENTENCE).sizing(Sizing::Fill).show(ui).rect),
         ("link", |ui| Link::new(SENTENCE).wrap(Wrap::Wrap).sizing(Sizing::Fill).show(ui).rect),
         ("selectable text", |ui| SelectableText::new("Note", SENTENCE).multiline().sizing(Sizing::Fill).show(ui).rect),
         ("detail text", |ui| DetailText::new(SENTENCE, "Details").wraps().sizing(Sizing::Fill).show(ui).rect),
         ("status card", |ui| StatusCard::new(SENTENCE).role(TypeRole::Body).sizing(Sizing::Fill).show(ui).rect),
+        ("word run", |ui| {
+            let words: Vec<RunWord<usize>> = (0..24).map(|key| RunWord { key, text: "Folder".to_owned(), state: WordState::Normal }).collect();
+            WordRun::new("Folders", &words, Bind::given(None)).sizing(Sizing::Fill).show(ui).edit.response.rect
+        }),
+        ("button with wrapped detail", |ui| {
+            Button::new("Folders").detail([SENTENCE; 4].join(" ")).wrap_detail(true).sizing(Sizing::Fill).show(ui).rect
+        }),
     ];
     for (name, shows) in members {
         let seen = Rc::new(Cell::new([Rect::NOTHING; 3]));
@@ -299,6 +306,24 @@ fn a_wrapping_text_with_a_sample_keeps_its_lines_in_a_column() {
     assert!(text.is_positive() && button.is_positive(), "both show: {text:?} {button:?}");
     assert!((text.height() - painted.height()).abs() <= SLACK, "the text needs its wrapped height: {text:?} {painted:?}");
     assert!(painted.bottom() <= button.top() + SLACK, "the text overlaps the button: {painted:?} {button:?}");
+}
+
+/// An end-elided text with a sample keeps one line when it fills a narrow column.
+#[trial]
+fn an_elided_text_with_a_sample_keeps_one_line_in_a_column() {
+    let mut fixture = Fixture::new(|ui| {
+        let room = Rect::from_min_size(ui.cursor().min, Vec2::new(120.0, 58.0));
+        Stack::new().sizing(Sizing::Fill).show_at(ui, room, |ui, _| {
+            Text::new(SENTENCE).sample("Folder").elide(Elide::End).sizing(Sizing::Fill).show(ui);
+        });
+    });
+    fixture.room(ROOM).settle();
+    assert!(fixture.texts().iter().any(|text| text.text == SENTENCE && text.elided), "the text is elided in the narrow column");
+    let rows = fixture.frame_shapes().iter().find_map(|shape| match shape {
+        egui::Shape::Text(text) if text.galley.text().starts_with("The") => Some(text.galley.rows.len()),
+        _ => None,
+    });
+    assert_eq!(rows, Some(1), "the elided text is painted on one line");
 }
 
 /// A text that fills a column wider than the reading-width cap around it takes only the lines it paints, so the button
