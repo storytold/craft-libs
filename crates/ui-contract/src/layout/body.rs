@@ -2445,8 +2445,10 @@ enum SpreadRooms {
     /// A row that fits: each child may take the rest of the row.
     Rest,
     /// A short row's measuring run: a child's room leaves the widths held for the children after it, by index
-    /// (`spread_widths`). The widths cap leaves only when the row shared its width.
-    Held { widths: Vec<f32>, shared: bool },
+    /// (`spread_widths`). Where the row shared its width, `asks` has the most room each child gets: the width it asks
+    /// for, or no limit in a row with room for all they ask for. What the children before a child left over widens its
+    /// room up to that, and the spaces between the children beyond it.
+    Held { widths: Vec<f32>, asks: Option<Vec<f32>> },
     /// A short row's real run: the rooms its measuring run gave, by index. What a text that wrapped left over widens the
     /// spaces between the children there, and no child's room.
     Given(Vec<SpreadRoom>),
@@ -2514,19 +2516,19 @@ impl Spread {
     }
 
     /// The room of the next child (index `count`): the one the measuring run gave it, else the rest of the row less the
-    /// width held for each child after it, with the gap before it. It caps the child where the row shared its width
-    /// and still has the room it held for that child.
+    /// width held for each child after it, with the gap before it. Where the row shared its width and still has the room
+    /// it held for the child, the room is no wider than the child asks for, and it caps the child.
     fn next_room(&self) -> SpreadRoom {
-        let (held, shared) = match &self.rooms {
+        let (held, asks) = match &self.rooms {
             SpreadRooms::Given(rooms) if let Some(room) = rooms.get(self.count) => return *room,
-            SpreadRooms::Held { widths, shared } => (widths.as_slice(), *shared),
-            SpreadRooms::Rest | SpreadRooms::Given(_) => (&[][..], false),
+            SpreadRooms::Held { widths, asks } => (widths.as_slice(), asks.as_deref()),
+            SpreadRooms::Rest | SpreadRooms::Given(_) => (&[][..], None),
         };
         let after: f32 = held.iter().skip(self.count + 1).map(|held| held + self.gap).sum();
         let rest = (self.flow.rect().width() - self.start() - after).max(0.0);
-        match held.get(self.count) {
+        match held.get(self.count).zip(asks.and_then(|asks| asks.get(self.count))) {
             // The sums can round to a hair less than the width held for the child, which would cut its label.
-            Some(held) if shared && rest + ONE_LINE_SLACK >= *held => SpreadRoom { width: rest.max(*held), caps: true },
+            Some((held, asked)) if rest + ONE_LINE_SLACK >= *held => SpreadRoom { width: rest.min(*asked).max(*held), caps: true },
             _ => SpreadRoom { width: rest, caps: false },
         }
     }
@@ -2606,14 +2608,18 @@ fn spread_widths(asked: &[SpreadChild], leasts: Vec<f32>, gap: f32, (room, overf
     let fits = fixed + leasts.iter().sum::<f32>() - room < 0.5;
     if asked.len() != leasts.len() || !fits || !asked.iter().all(|child| child.width.is_finite()) {
         // No widths give the rooms of `Rest`, and the leasts still join the row's transcript (`spread_holds`).
-        return SpreadRooms::Held { widths: if overflow { leasts } else { Vec::new() }, shared: false };
+        return SpreadRooms::Held { widths: if overflow { leasts } else { Vec::new() }, asks: None };
     }
     let units: Vec<ShrinkUnit> =
         asked.iter().zip(&leasts).map(|(child, least)| ShrinkUnit { ideal: child.width, least: least.min(child.width) }).collect();
     let whole: Vec<f32> = asked.iter().map(|child| child.note.whole).collect();
     let first: Vec<bool> = asked.iter().map(|child| child.note.first).collect();
     let widths = shrink_in_turns(&units, &whole, &first, fixed, room, ShrinkOrder::FromEnd);
-    SpreadRooms::Held { widths, shared: true }
+    // Where the row has room for all they ask for, a child that takes the room it is given (a field or a picture that
+    // fills) takes what is left.
+    let spare = fixed + units.iter().map(|unit| unit.ideal).sum::<f32>() < room;
+    let asks = units.iter().map(|unit| if spare { f32::INFINITY } else { unit.ideal }).collect();
+    SpreadRooms::Held { widths, asks: Some(asks) }
 }
 
 /// Whether the children `took` found in a `SpaceBetween` row `room` wide fit it, each at the width it `asked` for in no

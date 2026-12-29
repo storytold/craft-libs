@@ -116,6 +116,15 @@ fn a_filling_field_leaves_room_for_the_button_in_a_content_sized_spread_row() {
     assert!((button.width() - whole.width()).abs() <= SLACK && !cut, "the button is cut beside the field: {short:?} {button:?}");
 }
 
+/// A field that fills a spread row with room for both takes all the room that the button after it leaves.
+#[trial]
+fn a_filling_field_takes_the_room_a_button_leaves_in_a_spread_row() {
+    let (narrower, ..) = spread_line(ROOM.x - 200.0, Beside::FillingField, false, true);
+    let (wide, button, cut, _) = spread_line(ROOM.x, Beside::FillingField, false, true);
+    assert!(narrower.width() > 0.0 && button.width() > 0.0 && !cut, "both show whole: {narrower:?} {button:?}");
+    assert!((wide.width() - narrower.width() - 200.0).abs() <= SLACK, "the field leaves room blank: {narrower:?} {wide:?} {button:?}");
+}
+
 /// A spread row keeps the same layout after a resize as it does at that width from the start, even below its leasts.
 #[trial]
 fn a_spread_row_that_cannot_fit_its_leasts_settles_after_a_resize() {
@@ -275,6 +284,34 @@ fn the_room_a_wrapped_text_leaves_does_not_narrow_a_button_that_fills_its_slot()
         let kept = fixture.texts().iter().any(|text| text.text == REMOVE && !text.elided);
         assert!(kept, "the button is cut in a row {width} wide: {:?}", fixture.texts());
     }
+}
+
+/// A sentence that wraps before a button that fills its slot leaves its blank room between the two: the button is as
+/// wide as its content, and ends where the row does.
+#[trial]
+fn the_room_a_wrapped_text_leaves_does_not_widen_a_button_that_fills_its_slot() {
+    let shown = |width: f32, sizing: Sizing| {
+        let mut fixture = Fixture::new(move |ui| {
+            Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
+                Text::new(SENTENCE).show(ui);
+                Button::new(REMOVE).sizing(sizing).show(ui);
+            });
+        });
+        fixture.room(Vec2::new(width, ROOM.y)).settle();
+        let text = fixture.texts().iter().find(|text| text.text == SENTENCE).map_or(Rect::NOTHING, |text| text.rect);
+        (text, fixture.by_label(REMOVE).map_or(Rect::NOTHING, |button| button.rect))
+    };
+    let mut gaps = Vec::new();
+    for width in [300.0, 320.0, 340.0, 360.0, 380.0, 400.0] {
+        let (_, content) = shown(width, Sizing::Content);
+        let (text, button) = shown(width, Sizing::FillWidth);
+        assert!(text.width() > 0.0 && content.width() > 0.0, "both show in a row {width} wide: {text:?} {content:?}");
+        let dump = format!("the text is {text:?} and the button {button:?} in a row {width} wide, beside {content:?} for its content");
+        assert!((button.width() - content.width()).abs() <= SLACK && (button.right() - content.right()).abs() <= SLACK, "{dump}");
+        gaps.push(button.left() - text.right());
+    }
+    let (least, most) = gaps.iter().fold((f32::INFINITY, 0.0_f32), |(least, most), gap| (least.min(*gap), most.max(*gap)));
+    assert!(most > least + SLACK, "the text leaves no blank room at any of these widths: {gaps:?}");
 }
 
 /// The rect of the widget labelled `label` in a row of `children`, in a room `width` wide.
