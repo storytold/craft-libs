@@ -1,4 +1,4 @@
-//! XML for the xmeml and FCPXML modules: bounded reading and pretty writing through craft-xml,
+//! XML for the xmeml, FCPXML and MLT modules: bounded reading and pretty writing through craft-xml,
 //! with the small node view their readers are written against.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
