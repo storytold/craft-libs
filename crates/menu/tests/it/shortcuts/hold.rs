@@ -120,7 +120,9 @@ fn a_saved_hold_that_cannot_be_held_is_listed() {
     saved.insert("file.save", vec!["Hold F1".into()]);
     let mut rig = Rig::with_holds(fixture::keymap(Platform::Mac).with_overrides(saved), fixture::options(), setting(true));
     rig.click("1 saved shortcut could not be used");
-    assert!(rig.has("file.save: “Hold F1” uses a key or modifier that cannot be held"), "the list names the command and the hold");
+    assert!(rig.has("file.save: “Hold F1” cannot be used as a hold shortcut for this command"), "the list names the command and the hold");
+    assert_eq!(rig.bindings("file.save"), ["Cmd+S"], "Save keeps its default shortcut");
+    assert_eq!(holds_of(&rig, "file.save"), ["Hold F1"], "the saved hold stays in the overrides");
 }
 
 #[trial]

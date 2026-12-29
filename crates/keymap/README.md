@@ -83,9 +83,10 @@ macOS it folds into `cmd` (`Chord::effective`).
 
 - Canonical text, as stored and sent: `Cmd+Ctrl+Alt+Shift+K`, `Cmd++` for Plus, `A A` for a
   double press, `Hold H` for a hold (a letter, digit or punctuation key except Backtick, with
-  optional Shift and Alt). A command's default hold may use any chord that is not reserved, such
-  as `Hold F1`, and the user's edits of that command keep it in its scope. `problems()` lists stored
-  holds that cannot be used.
+  optional Shift and Alt). A default hold that follows this rule, such as `Hold H`, can be assigned
+  in any known scope. A default hold on any other unreserved chord, such as `Hold F1`, can be
+  assigned to its command only in the scope of that default. `problems()` lists stored holds that
+  cannot be used.
   Hold bindings count only after `Keymap::set_holds(true)`; while off they stay in the overrides
   and no lookup, binding list, conflict or summary shows them.
 - `Chord::parse` also reads common aliases (`⇧⌘Z`, `opt+left`, `Ctrl+Cmd+M`).

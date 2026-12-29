@@ -542,12 +542,14 @@ fn a_default_hold_on_any_chord_survives_an_edit_and_a_reload() {
     assert_eq!(km.assign(&cmd("edit.a"), f1.clone(), Policy::Keep), Err(AssignError::NotHoldable(f1.trigger)), "no default of this command");
 }
 
-/// A default hold on such a chord is accepted in the scope of the default only.
+/// A default hold on a chord outside the hold rules can be restored and reloaded only in the default's scope,
+/// even when that scope differs from the command's home scope.
 #[test]
 fn a_default_hold_stays_in_its_scope() {
     use craft_keymap::AssignError;
     let keymap = || {
-        let mut km = Keymap::new(vec![in_scope("timeline.peek", "Timeline", &["Hold F1"])], scopes(), Platform::Mac);
+        let catalog = vec![in_scope("timeline.peek", "Timeline", &["Hold F1"]), in_scope("timeline.preview", "Timeline", &["Composition: Hold F1"])];
+        let mut km = Keymap::new(catalog, scopes(), Platform::Mac);
         km.set_holds(true);
         km
     };
@@ -557,6 +559,16 @@ fn a_default_hold_stays_in_its_scope() {
     assert_eq!(km.assign(&peek, elsewhere.clone(), Policy::Keep), Err(AssignError::NotHoldable(elsewhere.trigger)));
     let missing = Binding::in_scope(elsewhere.trigger, scope("Missing"));
     assert_eq!(km.assign(&peek, missing, Policy::Keep), Err(AssignError::UnknownScope(scope("Missing"))));
+
+    let preview = cmd("timeline.preview");
+    assert!(km.remove(&preview, &elsewhere));
+    assert!(km.bindings(&preview).is_empty());
+    km.assign(&preview, elsewhere.clone(), Policy::Keep).expect("restore the scoped default");
+    assert_eq!(km.bindings(&preview), [elsewhere.clone()]);
+    km.assign(&preview, b("K"), Policy::Keep).expect("assign an extra binding");
+    let reloaded = keymap().with_overrides(km.overrides().clone());
+    assert!(reloaded.bindings(&preview).contains(&elsewhere));
+    assert!(reloaded.bindings(&preview).contains(&b("K")));
 
     let mut o = Overrides::new();
     o.insert("timeline.peek", vec!["Composition: Hold F1".into(), "Missing: Hold F1".into(), "Hold F1".into(), "K".into()]);
