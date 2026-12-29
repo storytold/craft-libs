@@ -1101,6 +1101,8 @@ mod invalid_image_accounting {
                 assert_eq!((found.len(), report.invalid_raster_images), (drawn, invalid), "{links}");
             }
         }
+        let (found, report) = usage(&format!("<image xmlns:f='urn:foreign' width='1' height='1' f:href='{bad}'/>"), shallow());
+        assert_eq!((found.len(), report.invalid_raster_images), (0, 0));
     }
 
     #[test]

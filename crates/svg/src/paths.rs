@@ -2545,6 +2545,14 @@ mod tests {
             assert_eq!(got.shapes.len(), 1, "{both}");
             assert!(near(bounds(&got, 0).width(), 9.0), "{both}");
         }
+        for (links, message) in
+            [(r##"x:href="#wide" href="""##, "<use> supports only local fragment references"), (r##"f:href="#wide""##, "<use> has no href reference")]
+        {
+            let svg = format!(
+                r##"<svg viewBox="0 0 20 20" xmlns:x="http://www.w3.org/1999/xlink" xmlns:f="urn:foreign"><defs><rect id="wide" width="9" height="2"/></defs><use {links}/></svg>"##
+            );
+            fails(&svg, message);
+        }
     }
 
     #[test]

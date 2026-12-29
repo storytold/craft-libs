@@ -328,6 +328,8 @@ mod tests {
                 assert_eq!(unrepaired_image_omissions(&checked), Some(omitted), "{attrs}");
             }
         }
+        let foreign = "<svg xmlns:f='urn:foreign'><image f:href='data:;base64'/></svg>";
+        assert_eq!(unrepaired_image_omissions(&super::super::preflight(foreign, &limits()).unwrap()), Some(0));
 
         let header = "a=b;".repeat(MAX_MIME_SEPARATORS + 1);
         let excessive = format!("<svg><image href='data:image/png;{header}base64,A'/></svg>");

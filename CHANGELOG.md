@@ -4,9 +4,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-svg: an `xlink:href` beside a plain `href` is ignored everywhere
+### craft-svg: the checks and the path reader use a plain `href` before `xlink:href`
 
-- An element with both references uses the plain `href`, in either order, as usvg 0.48 does. The depth check of
+- Of two references on one element the plain `href` counts, in either order, as in usvg 0.48. The depth check of
   `craft_svg::tree` followed both, so it could refuse a drawing with `Error::TooDeep` over a reference that isn't used.
   `ImageResolver::check_document` counted a damaged image in the reference that isn't used and missed one in the
   reference that is.
