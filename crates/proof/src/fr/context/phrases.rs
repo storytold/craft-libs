@@ -751,7 +751,7 @@ impl Checker<'_> {
                     && i > 0
                     && (self.next_is(i, &["soin", "ton", "ta", "tes"])
                         // `En 1485, prend le titre de duc` has lost its subject.
-                        || self.next_is(i, &["le"]) && self.back(i).any(|(_, t)| t.is(&["tu", "te", "t", "toi", "ton", "ta", "tes"]))) =>
+                        || self.next_is(i, &["le"]) && self.near(i).any(|(_, t)| t.is(&["tu", "te", "t", "toi", "ton", "ta", "tes"]))) =>
             {
                 self.mark(i, i, "Impératif", &["prends"]);
             }
@@ -760,7 +760,7 @@ impl Checker<'_> {
                 && self.before_is(i - 1, &["en"])
                 && lex.root(word, &["er"]).is_some()
                 // `il semble de plus en plus voter à gauche`.
-                && !self.back(i).any(|(_, t)| t.is(MODALS) || t.is(&["semble", "semblent", "vient", "viennent", "à", "pour", "de"])) =>
+                && !self.near(i).any(|(_, t)| t.is(MODALS) || t.is(&["semble", "semblent", "vient", "viennent", "à", "pour", "de"])) =>
             {
                 let fix = format!("{}é", word.strip_suffix("er").unwrap_or(word));
                 self.mark(i, i, "Participe passé attendu", &[&fix]);
@@ -804,6 +804,12 @@ impl Checker<'_> {
             open &= !self.text.get(t.end..next.start).is_some_and(|gap| gap.contains(['.', '!', '?', '…', ';', ':', '\n']));
             open.then_some((k, t))
         })
+    }
+
+    /// [`Self::back`], no further than a long clause goes: the time a rule takes at each word can't
+    /// grow with the sentence.
+    pub(super) fn near(&self, i: usize) -> impl Iterator<Item = (usize, &super::Token<'_>)> {
+        self.back(i).take(40)
     }
 
     /// `la voisine l'avais`, `les magasins serons`, `je vous envoi`, `eux qui a`.
@@ -879,10 +885,10 @@ impl Checker<'_> {
 
     /// The participle after `avoir` agrees with an object that comes before: `les fleurs que tu as
     /// acheté`, `je les ai vu`. And `les documents demander`.
-    fn past_participle(&mut self, i: usize, word: &str, lex: &Lexicon) {
+    pub(super) fn past_participle(&mut self, i: usize, word: &str, lex: &Lexicon) {
         const HAVE: &[&str] = &["ai", "as", "a", "avons", "avez", "ont", "avais", "avait", "avions", "aviez", "avaient"];
         // Not with an infinitive after it, nor `pu`, `dû`, `voulu`… whose object may be unsaid.
-        let agrees = participle(word, lex)
+        let agrees = (participle(word, lex) || super::usual::built(word))
             && !matches!(word, "fait" | "laissé" | "pu" | "dû" | "voulu" | "su" | "cru" | "dit" | "pensé" | "permis" | "fallu" | "eu" | "été")
             && !self.next(i).is_some_and(|n| {
                 n.plain() && n.lower != "hier" && (n.lower.ends_with("er") || n.lower.ends_with("ir") || n.lower.ends_with("re"))

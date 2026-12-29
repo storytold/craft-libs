@@ -272,6 +272,11 @@ const WE_SUBJUNCTIVE: &[(&str, &str)] = &[
     ("partons", "partions"),
 ];
 
+/// Is `word` the participle of one of [`BUILT`] (`construit`)?
+pub(super) fn built(word: &str) -> bool {
+    word.strip_suffix('t').is_some_and(|w| BUILT.iter().any(|b| b.strip_suffix('s') == Some(w)))
+}
+
 impl Checker<'_> {
     pub(super) fn usual(&mut self, i: usize, word: &str, lex: &Lexicon, dictionary: bool) {
         self.nobody(i, word);
@@ -280,7 +285,7 @@ impl Checker<'_> {
         if !self.at(i).is_some_and(|t| t.plain()) {
             return;
         }
-        self.after_avoir_or_etre(i, word);
+        self.after_avoir_or_etre(i, word, lex);
         match word {
             // `elle est venue toute seul`.
             "seul" if self.before_is(i, &["toute"]) => self.mark(i, i, "Accord", &["seule"]),
@@ -317,9 +322,12 @@ impl Checker<'_> {
             && self.before_is(i, &["est", "suis", "es", "était", "étais", "reste", "restes", "resté", "rester", "restait", "restais", "être"])
         {
             self.mark(i, i, "Participe passé", &["assis"]);
-        } else if word == "c" && self.before_is(i, &["ne"]) && self.next(i).is_some_and(|n| n.joined && n.is(&["est", "était", "étaient", "étais"]))
+        } else if word == "c"
+            && self.before_is(i, &["ne"])
+            && !self.before_is(i - 1, &["je"])
+            && self.next(i).is_some_and(|n| n.joined && n.is(&["est", "était", "étaient", "étais"]))
         {
-            // `on ne c'était pas vu`.
+            // `on ne c'était pas vu`; `je ne c'est pas` is `je ne sais pas`.
             let fix = format!("s’{}", self.next(i).map_or("", |n| n.lower.as_str()));
             self.mark(i, i + 1, "Homophones « c’ » et « s’ »", &[&fix]);
         } else if word == "ont"
@@ -368,8 +376,18 @@ impl Checker<'_> {
             && self.before(i).is_some_and(|n| n.plain() && gender::of(&n.lower, lex) == Some(gender::Gender::Feminine))
             && self.before_is(i - 1, &["la", "une", "cette", "ma", "ta", "sa", "notre", "votre"])
         {
-            // `une robe vert et un chapeau`; `une robe vert clair` is right.
+            // `une robe vert et un chapeau`; `une robe vert clair` is right, and so is `une robe vert
+            // et blanc`, of one thing in both colours.
+            let colour = |at: usize| self.at(at).and_then(|t| COLOURS.iter().find(|(from, _)| *from == t.lower));
+            let second = self.next(i).and_then(|_| colour(i + 2)).filter(|_| self.next(i + 1).is_some());
+            if second.is_some() && self.next_is(i, &["et"]) {
+                return;
+            }
             self.mark(i, i, "Accord de l’adjectif", &[right]);
+            // `une robe vert ou blanc`: each may be the colour of the whole.
+            if let Some((_, right)) = second.filter(|_| self.next_is(i, &["ou"])) {
+                self.mark(i + 2, i + 2, "Accord de l’adjectif", &[right]);
+            }
         } else if word == "vacance" && self.before_is(i, &["en"]) {
             self.mark(i, i, "Pluriel attendu", &["vacances"]);
         } else if word == "travaille"
@@ -470,22 +488,46 @@ impl Checker<'_> {
     }
 
     /// `ils ont construis`, `il est sortit`.
-    fn after_avoir_or_etre(&mut self, i: usize, word: &str) {
+    fn after_avoir_or_etre(&mut self, i: usize, word: &str, lex: &Lexicon) {
         let mut k = i;
         while k > 0 && i - k < 3 && self.before_is(k, ADVERBS) {
             k -= 1;
         }
-        if BUILT.contains(&word) && (self.behind_auxiliary(k) || self.before_is(k, &["est", "été", "était", "être"])) {
-            let fix = format!("{}t", word.strip_suffix('s').unwrap_or(word));
-            self.mark(i, i, "Participe passé", &[&fix]);
+        if BUILT.contains(&word) {
+            let base = format!("{}t", word.strip_suffix('s').unwrap_or(word));
+            if self.behind_auxiliary(k) {
+                // `je les ai conduis`: with the object before it, or as it is.
+                self.past_participle(i, &base, lex);
+                self.mark(i, i, "Participe passé", &[&base]);
+            } else if self.before_is(k, &["été"]) && k >= 2 {
+                self.agrees_with_subject(i, k - 2, &base, self.before_is(k - 1, &["ont", "avaient", "auront", "auraient"]), lex);
+            } else if self.before_is(k, &["est", "était", "être"]) {
+                self.agrees_with_subject(i, k - 1, &base, false, lex);
+            }
         }
         if matches!(word, "sortit" | "partit" | "repartit") {
             let many = self.before_is(k, &["sont", "étaient", "sommes", "étions", "seront"]);
             if many || self.before_is(k, &["est", "suis", "es", "était", "étais", "êtes", "être"]) {
-                let fix = format!("{}{}", word.strip_suffix('t').unwrap_or(word), if many { "s" } else { "" });
-                self.mark(i, i, "Participe passé après « être »", &[&fix]);
+                self.agrees_with_subject(i, k - 1, word.strip_suffix('t').unwrap_or(word), many, lex);
             }
         }
+    }
+
+    /// Mark the participle at `i` with the form of `base` that agrees with the subject before the
+    /// auxiliary at `be`. Unless a pronoun tells the gender, the other form is offered too: the noun
+    /// next to the verb may not be its subject (`la fin du film`).
+    fn agrees_with_subject(&mut self, i: usize, be: usize, base: &str, many: bool, lex: &Lexicon) {
+        let mut s = be;
+        while s > 0 && be - s < 2 && self.before_is(s, &["ne", "n", "y", "en"]) {
+            s -= 1;
+        }
+        let subject = self.before(s).map_or("", |t| t.lower.as_str());
+        let one = lex.singular(subject).unwrap_or(subject);
+        let feminine = matches!(subject, "elle" | "elles") || gender::of(one, lex) == Some(gender::Gender::Feminine);
+        let form = |feminine: bool| format!("{base}{}{}", if feminine { "e" } else { "" }, if many { "s" } else { "" });
+        let (first, other) = (form(feminine), form(!feminine));
+        let fixes: &[&str] = if matches!(subject, "il" | "ils" | "elle" | "elles") { &[&first] } else { &[&first, &other] };
+        self.mark(i, i, "Participe passé après « être »", fixes);
     }
 
     /// `il faut absolument que tu vois`, `il faut que vous venez`: what `mood` leaves.
@@ -626,7 +668,7 @@ impl Checker<'_> {
             "bonjour",
         ];
         let comma = self.at(i).filter(|t| !t.follows).and_then(|t| self.text.get(..t.start)).is_some_and(|b| b.trim_end().ends_with(','));
-        comma && self.back(i).last().is_some_and(|(_, t)| t.is(LEADS))
+        comma && self.near(i).last().is_some_and(|(first, t)| t.is(LEADS) && self.back(first).next().is_none())
     }
 
     /// `les photos que tu as prise`.
@@ -717,7 +759,7 @@ impl Checker<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{one, quiet};
+    use super::super::tests::{found, one, quiet};
 
     #[test]
     fn a_verb_agrees_with_the_noun_before_it() {
@@ -758,6 +800,15 @@ mod tests {
         one("Nous n'avions pas mangés.", "mangés", "mangé");
         one("Ils ont construis une école.", "construis", "construit");
         one("Il est sortit hier.", "sortit", "sorti");
+        one("Elle est sortit hier.", "sortit", "sortie");
+        one("Elles sont déjà partit.", "partit", "parties");
+        one("Elle n'est pas sortit.", "sortit", "sortie");
+        one("Paul est sortit hier.", "sortit", "sorti");
+        one("La maison est construis.", "construis", "construite");
+        one("Les maisons ont été construis hier.", "construis", "construites");
+        one("Je les ai conduis hier.", "conduis", "conduits");
+        one("La maison que tu as construis.", "construis", "construite");
+        one("Les maisons que tu as construit.", "construit", "construites");
         one("L'intérêt que vous portés à ce projet.", "portés", "portez");
         one("Elle est venue toute seul.", "seul", "seule");
         quiet(&[
@@ -822,6 +873,14 @@ mod tests {
         one("J'ai une pomme à mangé pour toi.", "mangé", "manger");
         one("Il a du bien dormir.", "du", "dû");
         one("La maison vert est là.", "vert", "verte");
+        one("Une maison vert et un avion.", "vert", "verte");
+        assert_eq!(found("Une maison bleu ou blanc.").len(), 2);
+        quiet(&["Une maison bleu et blanc.", "Une image noir et blanc."]);
+        one("Je ne c'est pas.", "c'est", "sais");
+        one("On ne c'était pas vu.", "c'était", "s’était");
+        one("Il viendrai.", "viendrai", "viendrait");
+        one("Il viendrai demain.", "viendrai", "viendra");
+        one("Il viendrai chez nous demain.", "viendrai", "viendra");
         quiet(&["La maison vert clair est là.", "Il a du pain.", "Il y a du bien à dire."]);
         one("Quand il mange, ma mère attends dehors.", "attends", "attend");
         one("Les chats ont beaucoup manger hier.", "manger", "mangé");

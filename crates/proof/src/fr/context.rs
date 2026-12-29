@@ -83,6 +83,8 @@ const ADVERBS: &[&str] = &[
     "pas", "plus", "jamais", "rien", "déjà", "bien", "mal", "tout", "tous", "toutes", "toujours", "encore", "trop", "beaucoup", "vraiment",
     "souvent", "très", "aussi", "enfin", "presque",
 ];
+/// Words that set a sentence in the future (`il viendrai demain`).
+const LATER: &[&str] = &["demain", "bientôt", "quand", "prochain", "prochaine"];
 /// Words after which a clause starts, so `elle` or `elles` is its subject (not `pour elle`).
 const CLAUSE_OPENERS: &[&str] = &["que", "qu", "si", "s", "quand", "lorsqu", "puisqu", "quoiqu", "car", "mais", "donc", "où", "dont"];
 /// Words before `tu` that make it the participle of `taire` (`il s'est tu`).
@@ -955,8 +957,8 @@ impl<'a> Checker<'a> {
         let quoted = self.at(i).and_then(|t| self.text.get(..t.start)).is_some_and(|b| b.trim_end().ends_with(['»', '”', '"', ')']));
         !quoted
             && self.next(i + 1).is_none_or(|n| n.is(AFTER))
-            && self.back(i).any(|(k, t)| t.is(VERBS) || (t.is(SUBJECTS) && self.subject(k)))
-            && !self.back(i).any(|(_, t)| t.is(&["qui", "que", "qu", "dont", "si", "comme"]))
+            && self.near(i).any(|(k, t)| t.is(VERBS) || (t.is(SUBJECTS) && self.subject(k)))
+            && !self.near(i).any(|(_, t)| t.is(&["qui", "que", "qu", "dont", "si", "comme"]))
     }
 
     fn homophones(&mut self, i: usize) {
@@ -1189,13 +1191,23 @@ impl<'a> Checker<'a> {
             {
                 Some("ai".to_string())
             }
-            // `je lui est dit`, not `je lui est destiné`.
-            "est" if person == Person::First && matches!(last, "lui" | "leur" | "les" | "en" | "vous") => Some("ai".to_string()),
+            // `je lui est dit`, not `je vous est reconnaissant`.
+            "est"
+                if person == Person::First
+                    && matches!(last, "lui" | "leur" | "les" | "en" | "vous")
+                    && self.past_adverbs(k).and_then(|p| self.at(p)).is_some_and(|p| {
+                        (p.lower.ends_with('é') || lex.is_some_and(|l| phrases::participle(&p.lower, l)))
+                            && !p.is(&["obligé", "dévoué", "destiné", "attaché", "opposé"])
+                    }) =>
+            {
+                Some("ai".to_string())
+            }
             // `il a dit qu'il viendrai`: it sounds like `viendrait`, unless the time says otherwise.
             _ if person == Person::Third
                 && verb.ends_with("rai")
                 && lex.is_some_and(|l| l.0.check(&format!("{verb}t")))
-                && !self.back(i).any(|(_, t)| t.is(&["demain", "bientôt", "quand", "prochain", "prochaine"])) =>
+                && !self.near(i).any(|(_, t)| t.is(LATER))
+                && !(k + 1..=k + 6).map_while(|n| self.at(n).filter(|t| t.follows)).any(|t| t.is(LATER)) =>
             {
                 Some(format!("{verb}t"))
             }
@@ -1660,12 +1672,17 @@ pub(super) mod tests {
             "il",
             "elle",
             "client/F",
+            "viendrai",
+            "viendras",
+            "viendra",
+            "viendront",
+            "viendrait",
         ];
         AffixDict::from_hunspell(&aff, &format!("{}\n{}\n", words.len(), words.join("\n")), &[]).unwrap()
     }
 
     /// The marked words of `text` with their first fix.
-    fn found(text: &str) -> Vec<(String, String)> {
+    pub(super) fn found(text: &str) -> Vec<(String, String)> {
         let d = dictionary();
         check(text, Some(&d)).into_iter().map(|i| (text[i.start..i.end].to_string(), i.suggestions.first().cloned().unwrap_or_default())).collect()
     }
@@ -1892,15 +1909,26 @@ pub(super) mod tests {
     fn suivre_is_not_etre() {
         quiet(&["Tu suis le chemin.", "Je suis le chemin."]);
         one("Tu est là.", "est", "es");
+        one("Je vous est reconnaissant.", "est", "suis");
+        one("Je vous est obligé.", "est", "suis");
+        one("Je leur est déjà parlé.", "est", "ai");
     }
 
     #[test]
     fn hostile_text_keeps_valid_ranges() {
         let d = dictionary();
         let long = "ils mange les enfant l'l'l'qu'à a manger ".repeat(5_000);
-        for text in
-            ["", "'", "l'", "qu'’'", "À", "ils", "il à", "a", "si", "S'", "les\u{301} enfant", "ce\u{200d} sont", "ILS MANGE", "·e l'à·", &long]
-        {
+        // One sentence each, with a rule at every clause that looks back in it.
+        let unbroken = [
+            ("C'est un chat, ", "peut être un chien, "),
+            ("Demain, ", "il viendrai, "),
+            ("En 1485, ", "prend le titre, "),
+            ("Un jour, ", "en plus manger, "),
+            ("Hier, ", "ma mère attends, "),
+        ]
+        .map(|(start, again)| format!("{start}{}", again.repeat(2_000)));
+        let short = ["", "'", "l'", "qu'’'", "À", "ils", "il à", "a", "si", "S'", "les\u{301} enfant", "ce\u{200d} sont", "ILS MANGE", "·e l'à·"];
+        for text in short.into_iter().chain([long.as_str()]).chain(unbroken.iter().map(String::as_str)) {
             for i in check(text, Some(&d)) {
                 assert!(i.start < i.end && text.get(i.start..i.end).is_some(), "{i:?}");
             }
