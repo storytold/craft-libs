@@ -121,7 +121,10 @@ fn flattenpath_charges_every_line_it_makes() {
     let roomy = eps_to_pdf(&eps(&format!("{body} stroke")), Limits::default()).unwrap();
     let lines = content(&roomy.pdf).lines().filter(|line| line.ends_with(" l")).count();
     assert!(lines > 5000, "each line counted is made: {lines}");
-    assert!(roomy.memory > lines * std::mem::size_of::<crate::read::gstate::Seg>(), "{} bytes for {lines} lines", roomy.memory);
+    // `stroke` charges the path again, so the charge of `flattenpath` is measured without it.
+    let memory = |body: &str| eps_to_pdf(&eps(body), Limits::default()).unwrap().memory;
+    let charged = memory(body) - memory(body.trim_end_matches("flattenpath"));
+    assert!(charged > lines * std::mem::size_of::<crate::read::gstate::Seg>(), "{charged} bytes for {lines} lines");
 }
 
 /// The data of each sampled function (`/FunctionType 0`) in a converted EPS.

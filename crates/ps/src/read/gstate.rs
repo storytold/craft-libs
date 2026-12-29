@@ -365,8 +365,9 @@ pub fn flattened_len(path: &[Seg], tol: f64) -> usize {
 }
 
 /// A path with its curves replaced by line segments (`flattenpath`).
-pub fn flatten(path: &[Seg], tol: f64) -> Vec<Seg> {
-    let mut out = Vec::with_capacity(path.len());
+/// `len` is its [`flattened_len`], so that the room made is the room counted.
+pub fn flatten(path: &[Seg], tol: f64, len: usize) -> Vec<Seg> {
+    let mut out = Vec::with_capacity(len);
     let mut cur = (0.0, 0.0);
     for s in path {
         match *s {

@@ -558,7 +558,7 @@ pub fn flattenpath(ip: &mut Interp) -> R {
         return err("limitcheck");
     }
     ip.charge_path(len)?;
-    ip.gs.path = flatten(&ip.gs.path, tol);
+    ip.gs.path = flatten(&ip.gs.path, tol, len);
     Ok(())
 }
 
