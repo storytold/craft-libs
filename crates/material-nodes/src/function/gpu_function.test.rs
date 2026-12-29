@@ -292,6 +292,11 @@ fn fused_pixel_calls_reuse_code_and_recheck_linked_bodies_and_bindings() {
     let flushes_vector = |line: &str| line.contains(" = value_flush3(r") && !line.contains('*');
     assert!(first.source.lines().any(flushes_vector), "a normalized vector is flushed first: {}", first.source);
     assert!(first.source.contains("function_sqrt(value_flush1(fma("), "every sum of the squares is flushed: {}", first.source);
+    let flushes_first_product = |line: &str| {
+        let product = line.split_once(", value_flush1(r").and_then(|(_, rest)| rest.split_once(".y * r"));
+        product.is_some_and(|(vector, rest)| rest.starts_with(&format!("{vector}.y)")))
+    };
+    assert!(first.source.lines().any(flushes_first_product), "the first square is flushed before the sum: {}", first.source);
     let edited = lower(&graph(0.75, 1.0, "v"), [16, 8], OutputFormat::U16).unwrap();
     let before = COMPILES.with(std::cell::Cell::get);
     let restored = lower(&graph(0.25, 1.0, "v"), [32, 16], OutputFormat::U8).unwrap();
