@@ -8,7 +8,7 @@ use crate::runtime::env::ScrubDrags;
 use crate::runtime::focus::FocusRequest;
 use crate::runtime::memory::sub;
 use crate::runtime::pointer_hold::hold_pointer;
-use craft_behavior::{Axis, CancelReason, Cursor, CursorIcon, CursorPriority, DragSegments, Gesture, GesturePhase, ValueDrag};
+use craft_behavior::{Axis, CancelReason, Cursor, CursorIcon, CursorPriority, DragSegments, Gesture, GesturePhase, PressPhase, ValueDrag};
 
 /// Which of a scrub's label and body sources the root's `ScrubDrags` leaves on, as `(label, field)`. A part's source
 /// is the component's own and is never gated.
@@ -214,6 +214,13 @@ fn press_key(seen: &ScrubSeen, press: craft_behavior::PressState) -> Option<Pres
 #[derive(Clone, Default)]
 struct ScrubSegments(DragSegments);
 
+/// Clears the segments of an ended press so a new press that skips `Down` starts fresh.
+fn clear_ended_scrub_segments(core: &mut CxCore<'_>, phase: PressPhase) {
+    if matches!(phase, PressPhase::Release { .. } | PressPhase::Cancel { .. }) {
+        *core.memory.shown::<ScrubSegments>(sub(core.id, "scrub_segments")) = ScrubSegments::default();
+    }
+}
+
 /// Step 9, before the component: a drag on a source of the component's `Component::scrub` (its side label, its body,
 /// a part) scrubs its value. A label scrub registers the control with its label scope so the label senses the drag
 /// from the next pass on.
@@ -290,7 +297,6 @@ fn track_part_presses(core: &mut CxCore<'_>) {
 /// [`scrub_by_label`] apart from the component type. It reads the component's scrub twice, once for its sources and
 /// its numbers and once for the press (`ValueSteps::scrub_press`).
 fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
-    use craft_behavior::PressPhase;
     let has_scrub = v.read_scrub();
     let core = v.core();
     if !has_scrub || core.memory.recall_press::<PartPresses>(sub(core.id, "part_presses")).is_some() {
@@ -366,6 +372,7 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
         return;
     }
     if v.gesture_dead() {
+        clear_ended_scrub_segments(v.core(), press.phase);
         return;
     }
     let core = v.core();
@@ -423,12 +430,7 @@ fn scrub_by_label_in(v: &mut dyn ValueSteps<'_>) {
         PressPhase::Cancel { reason, .. } if running => v.cancel(reason.into()),
         _ => {}
     }
-    // An ended press leaves no segments: a press that began in the frame of this release shows no `Down` of its own,
-    // which would otherwise start it fresh, and must not scale its travel by this press's.
-    if matches!(press.phase, PressPhase::Release { .. } | PressPhase::Cancel { .. }) {
-        let core = v.core();
-        *core.memory.shown::<ScrubSegments>(sub(core.id, "scrub_segments")) = ScrubSegments::default();
-    }
+    clear_ended_scrub_segments(v.core(), press.phase);
 }
 
 /// The press count used by memory regression trials, without exposing the stored type.
