@@ -291,7 +291,7 @@ fn smooth_normals_that_run_out_of_memory_leave_the_mesh_unchanged() {
 
     // A bent sheet and its reversed copy, whose sides come from how the faces connect. The faces
     // around the first weld are listed often enough to look up copies.
-    let positions = vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z];
+    let positions = [Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z];
     let mut bent = Mesh { positions: positions.repeat(2), ..Mesh::default() };
     bent.indices = [0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6].repeat(5);
     named(

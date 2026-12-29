@@ -1650,6 +1650,25 @@ impl Mesh {
             && fits(self.colors.len())
     }
 
+    /// For each vertex, whether a triangle that is not in `material_triangles` uses it.
+    fn shared_vertices(&self, material_triangles: &[usize]) -> Result<Vec<bool>> {
+        let mut in_material = try_filled(self.triangle_count(), false, "material triangle flags")?;
+        for t in material_triangles {
+            if let Some(x) = in_material.get_mut(*t) {
+                *x = true;
+            }
+        }
+        let mut shared = try_filled(self.positions.len(), false, "shared vertex flags")?;
+        for (_, tri) in self.indices.as_chunks::<3>().0.iter().enumerate().filter(|(t, _)| !in_material.get(*t).copied().unwrap_or(false)) {
+            for v in tri {
+                if let Some(s) = shared.get_mut(*v as usize) {
+                    *s = true;
+                }
+            }
+        }
+        Ok(shared)
+    }
+
     /// Calls `f` once per corner when `per_corner` is set, otherwise once per vertex.
     fn remap_material_uvs(&mut self, m: usize, per_corner: bool, options: UvMapOptions, f: impl Fn(Vec2, Vec2) -> Vec2) -> Result<()> {
         // A vertex appended by a split could take an out-of-range index and make its triangle
@@ -1678,20 +1697,7 @@ impl Mesh {
         if !remap_vertex_budget_fits(self.positions.len() as u64, material_triangles.len() as u64, options.keep_tangents) {
             return Err(GeomError::Invalid("UV remap could add more vertices than a u32 index can reach".into()));
         }
-        let mut in_material = try_filled(triangle_count, false, "material triangle flags")?;
-        for t in &material_triangles {
-            if let Some(x) = in_material.get_mut(*t) {
-                *x = true;
-            }
-        }
-        let mut shared = try_filled(self.positions.len(), false, "shared vertex flags")?;
-        for (_, tri) in self.indices.as_chunks::<3>().0.iter().enumerate().filter(|(t, _)| !in_material.get(*t).copied().unwrap_or(false)) {
-            for v in tri {
-                if let Some(s) = shared.get_mut(*v as usize) {
-                    *s = true;
-                }
-            }
-        }
+        let shared = self.shared_vertices(&material_triangles)?;
 
         // `f` runs here, before the mesh changes, and the results are applied below.
         let staged = self.staged_uvs(m, &material_triangles, &shared, per_corner, &f)?;
