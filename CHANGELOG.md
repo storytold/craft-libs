@@ -9,8 +9,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A Shape Builder map of 510 strips in two crossing stacks, 20,325 areas in all, takes about 8 s instead of about 18 s.
   The areas and edges are the same. Other path operations on shapes whose edges run along each other take less time too.
 - `shape_builder_with_sweep` and `try_shape_builder_with_sweep` give the arrangement that `shape_builder_with_mixed_lines`
-  gives, and a `FilledSweep`. `FaceMerger::with_sweep` takes it and does not sweep the shapes again: for the same strips
-  it takes about 0.06 s instead of about 2 s.
+  gives, and a `FilledSweep`. `FaceMerger::with_sweep` takes it and does not sweep closed shapes that have not changed
+  again: for the same strips it takes about 0.06 s instead of about 2 s.
 - `start_nearest` and the refits that keep a closed path's start (such as Simplify) start a path that crosses itself at
   the start point on the way through the crossing that comes first along the old path. Before, a figure eight could
   start on the later one.

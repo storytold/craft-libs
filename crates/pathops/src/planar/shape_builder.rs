@@ -140,11 +140,15 @@ pub fn try_shape_builder_with_mixed_lines(shapes: &[Shape], edges: bool, gap: f6
 
 /// [`shape_builder_with_mixed_lines`] and the sweep of the filled areas it was made from, which
 /// [`FaceMerger::with_sweep`](crate::FaceMerger::with_sweep) takes to merge the regions.
+/// The gap search is skipped when `gap` is zero, negative, or non-finite, or when the inputs exceed
+/// [`SHAPE_BUILDER_MAX_SEGMENTS`]. Otherwise, the search distance is capped at [`SHAPE_BUILDER_MAX_GAP`].
 pub fn shape_builder_with_sweep(shapes: &[Shape], edges: bool, gap: f64) -> (BuilderArrangement, GapSearchReport, FilledSweep) {
     mixed_line_arrangement(shapes, edges, gap_report(shapes, gap))
 }
 
 /// [`shape_builder_with_sweep`], failing when the gap search exceeds its work budget.
+/// The gap search is skipped when `gap` is zero, negative, or non-finite, or when the inputs exceed
+/// [`SHAPE_BUILDER_MAX_SEGMENTS`]. Otherwise, the search distance is capped at [`SHAPE_BUILDER_MAX_GAP`].
 pub fn try_shape_builder_with_sweep(
     shapes: &[Shape],
     edges: bool,
@@ -340,14 +344,14 @@ fn filled_regions_omit_open_contours_and_keep_source_indices() {
         [Shape::new(PathData::single(open.clone()), FillRule::NonZero, 0), Shape::new(PathData::new(vec![closed, open]), FillRule::NonZero, 1)];
     let mut sweep = FilledSweep::default();
     let regions = filled_regions(&shapes, DEFAULT_PRECISION, &mut sweep);
-    assert!(sweep.0.is_none());
+    assert!(sweep.arr.is_none());
     assert_eq!(regions.len(), 1);
     assert_eq!(regions[0].sources, vec![1]);
     assert_eq!(regions[0].path.bounds(), Some(kurbo::Rect::new(0.0, 0.0, 10.0, 10.0)));
     // Without open contours the sweep is of every shape, and is kept.
     let whole = [Shape::new(regions[0].path.clone(), FillRule::EvenOdd, 0)];
     assert_eq!(filled_regions(&whole, DEFAULT_PRECISION, &mut sweep).len(), 1);
-    assert_eq!(sweep.0.map(|a| a.rules.clone()), Some(vec![FillRule::EvenOdd]));
+    assert_eq!(sweep.arr.map(|a| a.rules.clone()), Some(vec![FillRule::EvenOdd]));
 }
 
 /// Does `sp`, closed, enclose an area (rather than retrace itself)? The Shape Builder closes the

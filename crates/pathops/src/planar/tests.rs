@@ -763,6 +763,8 @@ fn closed_gap_search_reports_its_limit_without_partial_results() {
     assert_eq!(report.gaps, loose_gaps);
     assert!(report.closed_limited && !report.loose_limited && report.is_limited());
     assert_eq!(try_shape_builder_with_gap_report(&shapes, true, 0.05), Err(TooManyPieces));
+    assert!(matches!(try_shape_builder_with_sweep(&shapes, true, 0.05), Err(TooManyPieces)));
+    assert_eq!(try_shape_builder_with_mixed_lines(&shapes, true, 0.05), Err(TooManyPieces));
 
     let mut bridged = shapes.clone();
     let [from, to] = loose_gaps[0];

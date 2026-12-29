@@ -2684,6 +2684,32 @@ mod tests {
     }
 
     #[test]
+    fn scan_pass_requeues_a_cached_event_at_the_current_height() {
+        let segs = mk_segs(&[(-1.0, 1.0), (1.0, -1.0)]);
+        let scan_at = |y| Scan::new(SegIdx(0), &segs[SegIdx(0)], true, y, WhichTouch::Mid);
+        let mut pair = ScanPair {
+            other: SegIdx(1),
+            end: 1.0,
+            from: 0.0,
+            until: Some(0.75),
+            touch: Some(CurveInteraction::Cross(0.25, 0.75)),
+            first: None,
+            queued: None,
+        };
+        let expected = IntersectionEvent { y: 0.5, left: SegIdx(0), right: SegIdx(1) };
+        let mut events = EventQueue::default();
+
+        scan_at(0.0).pass(&mut pair, &mut events);
+        assert_eq!(events.next_intersection_at_y(expected.y), Some(expected.clone()));
+        scan_at(0.25).pass(&mut pair, &mut events);
+        assert!(events.intersection.is_empty());
+
+        scan_at(expected.y).pass(&mut pair, &mut events);
+        assert_eq!(events.next_intersection_at_y(expected.y), Some(expected));
+        assert!(events.intersection.is_empty());
+    }
+
+    #[test]
     fn merge_adjacent() {
         fn merge(
             v: impl IntoIterator<Item = std::ops::Range<usize>>,
