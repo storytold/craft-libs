@@ -68,9 +68,12 @@ fn kind_styles(doc: &Document, on_outline: &std::collections::BTreeSet<String>) 
         if let Some(c) = pp.contextual_spacing {
             para.push_str(&format!(" style:contextual-spacing=\"{c}\""));
         }
+        // As in `custom_styles`.
+        let apart = doc.styles.get(&id).is_some_and(|st| st.based_on.is_none());
+        let parent = if apart { "" } else { " style:parent-style-name=\"Standard\"" };
         let outline = outline.map(|n| outline_attrs(doc, n, &pp, on_outline.contains(&id))).unwrap_or_default();
         s.push_str(&format!(
-            "<style:style style:name=\"{name}\" style:display-name=\"{display}\" style:family=\"paragraph\" style:parent-style-name=\"Standard\" style:next-style-name=\"Standard\"{outline} style:class=\"{class}\"><style:paragraph-properties{para}/><style:text-properties{}/></style:style>",
+            "<style:style style:name=\"{name}\" style:display-name=\"{display}\" style:family=\"paragraph\"{parent} style:next-style-name=\"Standard\"{outline} style:class=\"{class}\"><style:paragraph-properties{para}/><style:text-properties{}/></style:style>",
             props_text(&cp)
         ));
     }
@@ -184,10 +187,11 @@ fn custom_styles(doc: &Document, named: &std::collections::BTreeSet<String>, on_
                 super::writer::tab_stops(&tabs)
             })
             .unwrap_or_default();
-        let parent = odf_parent(doc, st.based_on.as_deref());
+        // A style based on nothing has no parent: Standard may have a look of its own.
+        let parent = st.based_on.as_deref().map(|b| format!(" style:parent-style-name=\"{}\"", odf_parent(doc, Some(b)))).unwrap_or_default();
         let outline = pp.outline_level.filter(|l| *l < 9).map(|l| outline_attrs(doc, l + 1, pp, on_outline.contains(&id))).unwrap_or_default();
         s.push_str(&format!(
-            "<style:style style:name=\"{}\" style:display-name=\"{}\" style:family=\"paragraph\" style:parent-style-name=\"{parent}\"{outline}><style:paragraph-properties{attrs}>{tabs}</style:paragraph-properties><style:text-properties{}/></style:style>",
+            "<style:style style:name=\"{}\" style:display-name=\"{}\" style:family=\"paragraph\"{parent}{outline}><style:paragraph-properties{attrs}>{tabs}</style:paragraph-properties><style:text-properties{}/></style:style>",
             super::writer::odf_name(&id),
             x(&super::writer::generated_style(&id).map_or_else(|| st.name.clone(), |(_, d)| d)),
             props_text(&with_complex_size(doc, &id, &st.chr))

@@ -84,18 +84,16 @@ impl FmtDelta {
                 let size = f.size.unwrap_or(12.0);
                 x.position = Some((r / 100.0 * size).clamp(-1584.0, 1584.0)).filter(|p| *p != 0.0);
             }
-            // An explicit "off" only cancels what a parent style set (capitals are kept: a
-            // paragraph's or span's style may set them too).
-            if self.strike == Some(false) {
+            // An explicit "off" or usual value stays said, as a paragraph's or span's style, or the
+            // document's own, may set another. (A strike's is said above.)
+            if self.strike == Some(false) || x.double_strike == Some(false) {
                 x.double_strike = None;
             }
-            for b in [&mut x.double_strike, &mut x.hidden, &mut x.outline, &mut x.shadow, &mut x.emboss, &mut x.engrave] {
-                if *b == Some(false) {
-                    *b = None;
-                }
+            match (x.emboss, x.engrave) {
+                (Some(true), Some(false)) => x.engrave = None,
+                (Some(false), Some(true)) => x.emboss = None,
+                _ => {}
             }
-            x.spacing = x.spacing.filter(|s| *s != 0.0);
-            x.scale = x.scale.filter(|s| *s != 100.0);
             f.extra = (x != craft_wordmodel::props::CharProps::default()).then(|| Box::new(x));
         }
     }
@@ -1688,6 +1686,35 @@ impl Styles {
         (chr, align)
     }
 
+    /// What undoes Standard's look on the text of a paragraph that isn't based on it: its
+    /// formatting that text can state the lack of.
+    fn standard_undone(&self) -> Fmt {
+        use craft_wordmodel::props::{CharProps, EmphasisMark};
+        let (chr, _) = self.standard_look();
+        let off = |on: Option<bool>| (on == Some(true)).then_some(false);
+        let x = CharProps {
+            bold: off(chr.bold),
+            italic: off(chr.italic),
+            underline: chr.underline.filter(|u| *u != Underline::None).map(|_| Underline::None),
+            strike: off(chr.strike).or(off(chr.double_strike)),
+            caps: off(chr.caps),
+            small_caps: off(chr.small_caps),
+            hidden: off(chr.hidden),
+            outline: off(chr.outline),
+            shadow: off(chr.shadow),
+            emboss: off(chr.emboss),
+            engrave: off(chr.engrave),
+            bold_cs: off(chr.bold_cs),
+            italic_cs: off(chr.italic_cs),
+            spacing: chr.spacing.map(|_| 0.0),
+            scale: chr.scale.map(|_| 100.0),
+            position: chr.position.map(|_| 0.0),
+            emphasis: chr.emphasis.map(|_| EmphasisMark::None),
+            ..Default::default()
+        };
+        Fmt { extra: (x != CharProps::default()).then(|| Box::new(x)), ..Default::default() }
+    }
+
     /// Whether Standard has a look that a style not based on it must be kept from taking.
     fn standard_has_look(&self) -> bool {
         self.standard_look() != Default::default()
@@ -1891,10 +1918,15 @@ impl Styles {
         });
         let kind_at = named_at.unwrap_or(kind_at);
         let align = if named.is_some() { chain.iter().take(kind_at).find_map(|(_, s)| s.align) } else { chain.iter().find_map(|(_, s)| s.align) };
+        // An automatic style based on nothing: the paragraph is in Normal, and says itself that it
+        // doesn't look as Standard.
+        let apart =
+            named.is_none() && kind == Kind::Normal && self.standard_has_look() && chain.last().is_some_and(|(_, s)| s.auto && s.parent.is_none());
+        let align = align.or_else(|| self.standard_look().1.filter(|_| apart).map(|_| Align::Left));
         let pb = chain.iter().take_while(|(_, s)| s.auto).any(|(_, s)| s.page_break);
         let column_break = !pb && chain.iter().take_while(|(_, s)| s.auto).any(|(_, s)| s.column_break);
         let rule = chain.iter().any(|(_, s)| s.border_bottom);
-        let mut f = Fmt::default();
+        let mut f = if apart { self.standard_undone() } else { Fmt::default() };
         let mut spacing = Spacing::default();
         for (_, s) in chain.iter().take(kind_at).rev().filter(|(n, s)| s.auto || *n != "Standard") {
             s.fmt.apply(&mut f);

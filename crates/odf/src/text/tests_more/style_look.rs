@@ -110,6 +110,70 @@ fn text_looks_as_the_default_paragraph_style_says() {
     assert!(d.body[0].as_para().unwrap().runs.iter().all(|r| r.props.bold.is_none()));
 }
 
+/// A document whose Standard is bold, centered, spaced and stretched, with `styles` next to it and
+/// `auto` in the content.
+fn over_a_look_of_standard(styles: &str, auto: &str, body: &str) -> craft_wordmodel::Document {
+    let styles = format!(
+        r#"<office:document-styles {NS_T}><office:styles><style:style style:name="Standard" style:family="paragraph"><style:paragraph-properties fo:text-align="center"/><style:text-properties fo:font-weight="bold" fo:letter-spacing="2pt" style:text-scale="150%" style:text-outline="true"/></style:style>{styles}</office:styles></office:document-styles>"#
+    );
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:automatic-styles>{auto}</office:automatic-styles><office:body><office:text>{body}</office:text></office:body></office:document-content>"#
+    );
+    import(&package(&content, Some(&styles))).unwrap()
+}
+
+/// How paragraph `i`'s text shows.
+fn shown(d: &craft_wordmodel::Document, i: usize) -> craft_wordmodel::resolve::ResolvedChar {
+    let p = d.body[i].as_para().unwrap();
+    d.styles.resolve_char(p.props.style.as_deref(), &p.runs.last().unwrap().props)
+}
+
+#[test]
+fn usual_values_undo_the_default_paragraph_styles() {
+    const USUAL: &str = r#"<style:text-properties fo:letter-spacing="normal" style:text-scale="100%" style:text-outline="false"/>"#;
+    let mut d = over_a_look_of_standard(
+        &format!(r#"<style:style style:name="Child" style:family="paragraph" style:parent-style-name="Standard">{USUAL}</style:style>"#),
+        &format!(r#"<style:style style:name="T1" style:family="text">{USUAL}</style:style>"#),
+        r#"<text:p text:style-name="Child">child</text:p><text:p text:style-name="Standard"><text:span text:style-name="T1">span</text:span></text:p>"#,
+    );
+    let usual = |d: &craft_wordmodel::Document| {
+        for i in 0..2 {
+            let c = shown(d, i);
+            assert_eq!((c.bold, c.spacing, c.scale, c.outline), (true, 0.0, 100.0, false), "{i}");
+        }
+    };
+    usual(&d);
+    for i in 0..2 {
+        d.insert_text(&craft_wordmodel::Pos::body(i, 0), "x", &Default::default()).unwrap();
+    }
+    usual(&import(&export(&d).unwrap()).unwrap());
+}
+
+#[test]
+fn a_style_based_on_nothing_stays_so_when_edited() {
+    let mut d = over_a_look_of_standard(
+        r#"<style:style style:name="Apart" style:family="paragraph"/><style:style style:name="Title" style:family="paragraph"/>"#,
+        "",
+        r#"<text:p text:style-name="Apart">apart</text:p><text:p text:style-name="Title">title</text:p>"#,
+    );
+    for id in ["Apart", "Title"] {
+        std::sync::Arc::make_mut(&mut d.styles).get_mut(id).unwrap().chr.italic = Some(true);
+    }
+    let back = import(&export(&d).unwrap()).unwrap();
+    for i in 0..2 {
+        assert_eq!((shown(&back, i).bold, shown(&back, i).italic), (false, true), "{i}");
+    }
+}
+
+#[test]
+fn a_paragraph_whose_own_style_is_based_on_nothing_does_not_look_as_standard() {
+    let d =
+        over_a_look_of_standard("", r#"<style:style style:name="P1" style:family="paragraph"/>"#, r#"<text:p text:style-name="P1">apart</text:p>"#);
+    let c = shown(&d, 0);
+    assert_eq!((c.bold, c.spacing, c.scale, c.outline), (false, 0.0, 100.0, false));
+    assert_eq!(d.styles.resolve_para(&d.body[0].as_para().unwrap().props).align, craft_wordmodel::Align::Left);
+}
+
 #[test]
 fn heading_styles_round_trip() {
     // A new document's headings (WordCraft's look) keep it through an ODT save.

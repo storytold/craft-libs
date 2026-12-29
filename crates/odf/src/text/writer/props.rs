@@ -20,14 +20,16 @@ pub(in crate::text) fn extra_props(x: &craft_wordmodel::props::CharProps, size: 
     }
     if on(x.hidden) {
         p.push_str(" text:display=\"none\"");
+    } else if x.hidden == Some(false) {
+        p.push_str(" text:display=\"true\"");
     }
     if let Some(k) = x.kern.filter(|k| k.is_finite()) {
         p.push_str(&format!(" style:letter-kerning=\"{}\"", k > 0.0));
     }
-    if let Some(s) = x.spacing.filter(|s| s.is_finite() && *s != 0.0) {
+    if let Some(s) = x.spacing.filter(|s| s.is_finite()) {
         p.push_str(&format!(" fo:letter-spacing=\"{}\"", pt(s)));
     }
-    if let Some(s) = x.scale.filter(|s| s.is_finite() && *s > 0.0 && *s != 100.0) {
+    if let Some(s) = x.scale.filter(|s| s.is_finite() && *s > 0.0) {
         p.push_str(&format!(" style:text-scale=\"{}%\"", s.round()));
     }
     if let Some(m) = x.emphasis {
@@ -47,14 +49,20 @@ pub(in crate::text) fn extra_props(x: &craft_wordmodel::props::CharProps, size: 
     }
     if on(x.outline) {
         p.push_str(" style:text-outline=\"true\"");
+    } else if x.outline == Some(false) {
+        p.push_str(" style:text-outline=\"false\"");
     }
     if on(x.shadow) {
         p.push_str(" fo:text-shadow=\"1pt 1pt\"");
+    } else if x.shadow == Some(false) {
+        p.push_str(" fo:text-shadow=\"none\"");
     }
     if on(x.emboss) {
         p.push_str(" style:font-relief=\"embossed\"");
     } else if on(x.engrave) {
         p.push_str(" style:font-relief=\"engraved\"");
+    } else if x.emboss.or(x.engrave) == Some(false) {
+        p.push_str(" style:font-relief=\"none\"");
     }
     p.push_str(&script_attrs(x));
     if let Some(l) = x.lang.as_deref() {
