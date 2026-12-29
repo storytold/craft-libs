@@ -683,6 +683,10 @@ impl Component for FloatingGroup<'_> {
         self.chevron_declared = true;
     }
 
+    fn flips_on_activation(&self, _: &Cx<'_, Self>, part: Option<craft_behavior::PartRef>) -> bool {
+        part.is_some_and(|part| part.key == CHEVRON)
+    }
+
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         self.chevron = self.chevron_declared && cx.part_activated(CHEVRON).is_some();
         if let Some(mut take) = self.take_drop.take() {

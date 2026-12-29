@@ -1,15 +1,20 @@
 //! AAF objects → composition model.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use craft_timeline::{FrameRate, Tick};
 
 use super::ids::{cls, ddef, def, pid};
-use super::store::{self, Auid, Obj, Value, rational_of, utf16_of};
-use crate::model::{CClip, CItem, CKind, CMarker, CTrack, CTransition, Composition, Document, Gain, Source, units_to_ticks};
+use super::mobs::{Mob, Mobs};
+use super::store::{self, Auid, Obj, Value, rational_of, utf16_len, utf16_of};
+use crate::model::{
+    CClip, CItem, CKind, CMarker, CTrack, CTransition, Composition, Document, Gain, MAX_TIME, Source, apply_gain, length_of, units_to_ticks,
+};
+use crate::names::Names;
 use crate::{Error, Report, Result};
 
-type MobId = [u8; 32];
+pub(super) type MobId = [u8; 32];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum DataKind {
@@ -29,7 +34,7 @@ pub(super) fn data_kind(o: &Obj) -> DataKind {
     }
 }
 
-fn len_of(o: &Obj) -> i64 {
+pub(super) fn len_of(o: &Obj) -> i64 {
     o.i64(pid::LENGTH).unwrap_or(0).max(0)
 }
 
@@ -65,30 +70,11 @@ fn indirect_f64(d: &[u8]) -> Option<f64> {
     }
 }
 
-/// Scaling every control point preserves both step and linear interpolation. The
-/// product of two varying envelopes is not in general representable by one curve.
-fn compose_gain(inner: &Gain, outer: &Gain) -> Option<Gain> {
-    let (gain, scale) = match (inner, outer) {
-        (gain, Gain::Constant(scale)) | (Gain::Constant(scale), gain) => (gain, scale),
-        _ => return None,
-    };
-    let scaled = |value: f64| {
-        let product = value * scale;
-        product.is_finite().then_some(product)
-    };
-    match gain {
-        Gain::Constant(value) => scaled(*value).map(Gain::Constant),
-        Gain::Varying { linear, points } => {
-            let points = points.iter().map(|(time, value)| Some((*time, scaled(*value)?))).collect::<Option<_>>()?;
-            Some(Gain::Varying { linear: *linear, points })
-        }
-    }
-}
-
-struct R<'a> {
+/// Reads the file whose objects live for `'f`.
+struct R<'a, 'f> {
     report: &'a mut Report,
     options: super::ReadOptions,
-    mobs: HashMap<MobId, &'a Obj>,
+    mobs: &'a Mobs<'f>,
     essence: HashMap<MobId, &'a [u8]>,
     doc: Document,
     references: Option<&'a mut BTreeMap<usize, super::FileReference>>,
@@ -108,6 +94,60 @@ struct R<'a> {
     picture_rated: HashSet<usize>,
     /// Nested compositions (their index in `doc.nested`) whose sample rate was assumed.
     assumed_rate: HashSet<usize>,
+    /// (source index, master mob id) pairs whose markers were read, also when there were none.
+    markers_read: HashSet<(usize, MobId)>,
+    /// Sources whose markers did not fit in `marker_room`.
+    markers_left_out: HashSet<usize>,
+    /// The markers of each master mob that sources took them from.
+    markers: HashMap<MobId, MobMarkers>,
+    /// Bytes left for markers that are read again for a slot of another rate.
+    marker_room: usize,
+    /// The embedded audio of each file mob that sources took it from.
+    audio: HashMap<MobId, EmbeddedAudio>,
+    /// Room for the names and paths that several clips or sources can take from one object.
+    names: Names,
+}
+
+/// The markers in the event slots of a master mob, read once for all sources of the mob.
+struct MobMarkers {
+    /// Whether every event slot with markers has a rate of its own. If one has none, its markers take the
+    /// rate of the slot that leads to the source.
+    own_rates: bool,
+    /// The markers by the rate of the slot that leads to the source; `None` when that rate does not count.
+    by_rate: HashMap<Option<(i64, i64)>, Arc<[CMarker]>>,
+    /// The size of one of these lists with its texts.
+    bytes: usize,
+}
+
+impl MobMarkers {
+    fn new(mob: &Obj) -> MobMarkers {
+        let own_rates = event_slots(mob)
+            .all(|s| rate_of(s, pid::EVENT_EDIT_RATE).is_some() || s.strong(pid::SEGMENT).is_none_or(|g| marker_events(g).next().is_none()));
+        MobMarkers { own_rates, by_rate: HashMap::new(), bytes: 0 }
+    }
+}
+
+/// A rate, both parts above zero, as a fraction in lowest terms.
+fn reduced((num, den): (i64, i64)) -> (i64, i64) {
+    let (mut a, mut b) = (num, den);
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    (num / a, den / a)
+}
+
+/// Bytes of markers that one document may keep for the slots of other rates in mobs whose event slots
+/// have no rate. Each mob's first list is free: it takes no more than the file stores.
+const EXTRA_MARKER_BYTES: usize = 16 << 20;
+/// Reported when such markers need more than what is left of [`EXTRA_MARKER_BYTES`].
+pub(super) const MARKER_WARNING: &str = "AAF markers without a rate of their own are too many to import for every source (some sources have none)";
+
+/// Embedded audio, which all sources of its file mob share.
+#[derive(Clone)]
+struct EmbeddedAudio {
+    data: Arc<[u8]>,
+    /// The channels, sample rate and bits in the header, when the essence is a whole WAVE file.
+    format: Option<(u16, u32, u16)>,
 }
 
 struct NestClip<'a> {
@@ -115,12 +155,16 @@ struct NestClip<'a> {
     slot_id: u32,
     rate: (i64, i64),
     kind: CKind,
-    name: String,
-    mob: &'a Obj,
+    mob: &'a Mob<'a>,
 }
 
 /// Compositions nested deeper than this are read as gaps.
 const MAX_NESTING: usize = 16;
+
+/// Reported when the gap at the end of a component is cut to [`MAX_TIME`].
+const GAP_WARNING: &str = "an AAF component is too long to import completely (the gap at its end is shorter)";
+/// Reported when the length of a nested composition is cut to [`MAX_TIME`].
+pub(super) const NEST_WARNING: &str = "a nested AAF composition is too long to import completely (its length is cut to the time limit)";
 
 /// AAF stores the material number as an AUID in structured-storage order.
 pub(super) fn package_umid(mut id: MobId) -> MobId {
@@ -157,12 +201,7 @@ pub(super) fn document(
 ) -> Result<Document> {
     let header = root.strong(pid::ROOT_HEADER).ok_or_else(|| Error::Parse { format: "AAF", message: "no header object".into() })?;
     let content = header.strong(pid::CONTENT).ok_or_else(|| Error::Parse { format: "AAF", message: "no content storage".into() })?;
-    let mut mobs = HashMap::new();
-    for m in content.objs(pid::MOBS) {
-        if let Some(id) = m.mob_id(pid::MOB_ID) {
-            mobs.insert(id, m);
-        }
-    }
+    let mobs = Mobs::new(content.objs(pid::MOBS));
     let mut essence = HashMap::new();
     for e in content.objs(pid::ESSENCE_DATA) {
         if let (Some(id), Some(d)) = (e.mob_id(pid::ESSENCE_MOB_ID), e.stream(pid::ESSENCE_STREAM)) {
@@ -174,7 +213,7 @@ pub(super) fn document(
         deferred,
         deferred_rate,
         options: *options,
-        mobs,
+        mobs: &mobs,
         essence,
         references,
         doc: Document::default(),
@@ -183,6 +222,12 @@ pub(super) fn document(
         open: Vec::new(),
         picture_rated: HashSet::new(),
         assumed_rate: HashSet::new(),
+        markers_read: HashSet::new(),
+        markers_left_out: HashSet::new(),
+        markers: HashMap::new(),
+        marker_room: EXTRA_MARKER_BYTES,
+        audio: HashMap::new(),
+        names: Names::new(data_bytes(root)),
     };
     // Top-level compositions: those no other composition uses, among the ones tagged top-level
     // when any are. (Premiere Pro tags a nested sequence's composition top-level too; it is still
@@ -208,8 +253,8 @@ pub(super) fn document(
         return Err(Error::Empty);
     }
     for ((id, _, _), index) in &r.sources {
-        if let Some(desc) = r.mobs.get(id).and_then(|mob| mob.strong(pid::ESSENCE_DESCRIPTION)) {
-            file(*index, *id, desc);
+        if let Some(desc) = mobs.get(id).and_then(|mob| mob.descriptor.as_ref()) {
+            file(*index, *id, desc.obj);
         }
     }
     Ok(r.doc)
@@ -230,14 +275,82 @@ fn collect_refs(o: &Obj, out: &mut HashSet<MobId>) {
     }
 }
 
-fn rate_of(o: &Obj, p: u16) -> Option<(i64, i64)> {
+/// The bytes of all plain values in `o` and the objects it holds. Names are plain values.
+fn data_bytes(o: &Obj) -> usize {
+    o.props.iter().fold(0, |total, (_, v)| {
+        total.saturating_add(match v {
+            Value::Data(d) => d.len(),
+            Value::Strong(c) => data_bytes(c),
+            Value::StrongVec(v) | Value::StrongSet(v, _) => v.iter().fold(0, |total, c| total.saturating_add(data_bytes(c))),
+            _ => 0,
+        })
+    })
+}
+
+pub(super) fn rate_of(o: &Obj, p: u16) -> Option<(i64, i64)> {
     o.rational(p).filter(|r| r.0 > 0 && r.1 > 0)
 }
 
-impl R<'_> {
+/// The slots of a mob that hold events, such as markers.
+fn event_slots(mob: &Obj) -> impl Iterator<Item = &Obj> {
+    mob.objs(pid::SLOTS).iter().filter(|s| s.class == cls::EVENT_MOB_SLOT)
+}
+
+impl R<'_, '_> {
+    /// The markers of the master mob `mob` for a source that a slot at `rate` leads to. `None`, with a
+    /// warning, when they would have to be read again for this rate and do not fit.
+    fn markers(&mut self, id: MobId, mob: &Obj, rate: (i64, i64)) -> Option<Arc<[CMarker]>> {
+        let known = self.markers.entry(id).or_insert_with(|| MobMarkers::new(mob));
+        let key = (!known.own_rates).then(|| reduced(rate));
+        if let Some(markers) = known.by_rate.get(&key) {
+            return Some(Arc::clone(markers));
+        }
+        if !known.by_rate.is_empty() {
+            let Some(left) = self.marker_room.checked_sub(known.bytes) else {
+                self.report.warn(MARKER_WARNING);
+                return None;
+            };
+            self.marker_room = left;
+        }
+        let markers: Arc<[CMarker]> = event_slots(mob)
+            .filter_map(|s| Some(markers_of(s.strong(pid::SEGMENT)?, rate_of(s, pid::EVENT_EDIT_RATE).unwrap_or(rate))))
+            .flatten()
+            .collect();
+        known.bytes = markers.iter().fold(size_of_val(&markers[..]), |total, m| {
+            total.saturating_add(m.name.len() + m.comment.len() + m.color.as_ref().map_or(0, String::len))
+        });
+        known.by_rate.insert(key, Arc::clone(&markers));
+        Some(markers)
+    }
+
+    /// The audio embedded for the file mob `id`, if any.
+    fn embedded_audio(&mut self, id: MobId) -> Option<EmbeddedAudio> {
+        if let Some(known) = self.audio.get(&id) {
+            return Some(known.clone());
+        }
+        let data = *self.essence.get(&id)?;
+        // embedded essence may be a whole WAVE / AIFF file
+        let wave = if self.options.permissive_pcm { craft_audio::essence_pcm::parse_wav(data) } else { crate::pcm::parse_wav(data) };
+        let audio = match wave {
+            Some((pcm, channels, sample_rate, bits)) => EmbeddedAudio { data: pcm.into(), format: Some((channels, sample_rate, bits)) },
+            None => EmbeddedAudio { data: data.into(), format: None },
+        };
+        self.audio.insert(id, audio.clone());
+        Some(audio)
+    }
+
+    /// The `stored` name or path, which several clips or sources can take. It spends the length of its
+    /// text from `names`; `None`, with a warning, when it does not fit.
+    fn name(&mut self, stored: Option<&[u8]>) -> Option<String> {
+        let stored = stored?;
+        // counted before the text is made, and no further than what is left
+        let bytes = utf16_len(stored, self.names.left());
+        self.names.take(bytes, self.report).then(|| utf16_of(stored))
+    }
+
     /// The composition `c`, and whether its audio sample rate was found rather than assumed.
     fn composition(&mut self, c: &Obj, slot: Option<u32>) -> (Composition, bool) {
-        let name = c.string(pid::MOB_NAME).unwrap_or_else(|| "Sequence".into());
+        let name = self.name(c.data(pid::MOB_NAME)).unwrap_or_else(|| "Sequence".into());
         let slots = c.objs(pid::SLOTS);
         let primary_clock = if self.deferred.is_some() {
             slots
@@ -319,7 +432,7 @@ impl R<'_> {
                     for layer in if layered { layers } else { vec![seg] } {
                         let mut items = self.segment(layer, er, ckind, 0);
                         if layered {
-                            fit(&mut items, whole);
+                            fit(&mut items, whole, self.report);
                         }
                         if origin > 0 {
                             // material before the origin is not shown
@@ -438,20 +551,9 @@ impl R<'_> {
                 };
                 let mut items = self.segment(input, rate, kind, depth);
                 // the operation's length rules
-                fit(&mut items, len);
+                fit(&mut items, len, self.report);
                 if let Some(g) = gain {
-                    match items.as_mut_slice() {
-                        [CItem::Clip(cl)] => match &cl.gain {
-                            None => cl.gain = Some(g),
-                            Some(inner) => match compose_gain(inner, &g) {
-                                Some(combined) => cl.gain = Some(combined),
-                                None => self
-                                    .report
-                                    .warn("nested audio gains could not be combined; the inner gain was kept and the outer gain was bypassed"),
-                            },
-                        },
-                        _ => self.report.warn("audio gain around several clips was not imported"),
-                    }
+                    apply_gain(&mut items, g, self.report);
                 }
                 items
             }
@@ -462,7 +564,7 @@ impl R<'_> {
                 match c.strong(pid::SELECTED) {
                     Some(s) => {
                         let mut items = self.segment(s, rate, kind, depth);
-                        fit(&mut items, len);
+                        fit(&mut items, len, self.report);
                         items
                     }
                     None => vec![CItem::Filler(len)],
@@ -475,7 +577,7 @@ impl R<'_> {
                 match c.objs(pid::NESTED_SLOTS).last() {
                     Some(s) => {
                         let mut items = self.segment(s, rate, kind, depth);
-                        fit(&mut items, len);
+                        fit(&mut items, len, self.report);
                         items
                     }
                     None => vec![CItem::Filler(len)],
@@ -511,38 +613,33 @@ impl R<'_> {
 
     fn clip(&mut self, c: &Obj, rate: (i64, i64), kind: CKind, master_key: Option<String>) -> CItem {
         let len = units_to_ticks(len_of(c), rate.0, rate.1);
-        let tagged_name = tagged_values(c, pid::COMPONENT_USER_COMMENTS).into_iter().find(|(k, _)| k == "Clip Name").map(|(_, v)| v);
         let (Some(id), Some(slot)) = (c.mob_id(pid::SOURCE_ID), c.u32(pid::SOURCE_MOB_SLOT_ID)) else { return CItem::Filler(len) };
-        let name = if self.options.infer_clip_name {
-            tagged_name.or_else(|| self.mobs.get(&id).and_then(|mob| mob.string(pid::MOB_NAME)))
-        } else {
-            tagged_name
-        }
-        .unwrap_or_default();
         if id == [0; 32] {
             return CItem::Filler(len);
         }
-        if let Some(mob) = self.mobs.get(&id).copied().filter(|m| m.class == cls::COMPOSITION_MOB) {
-            return self.nest_clip(c, NestClip { mob, mob_id: id, slot_id: slot, rate, kind, name });
+        let mob = self.mobs.get(&id);
+        if let Some(mob) = mob.filter(|m| m.obj.class == cls::COMPOSITION_MOB) {
+            return self.nest_clip(c, NestClip { mob, mob_id: id, slot_id: slot, rate, kind });
         }
-        let source_rate = self
-            .mobs
-            .get(&id)
-            .and_then(|mob| mob.objs(pid::SLOTS).iter().find(|s| s.u32(pid::SLOT_ID) == Some(slot)))
-            .and_then(|s| rate_of(s, pid::EDIT_RATE))
-            .unwrap_or(rate);
+        let source_rate = mob.and_then(|mob| mob.rate_of_slot(slot)).unwrap_or(rate);
         let source_rate = if self.options.source_slot_rate { source_rate } else { rate };
         let start = units_to_ticks(c.i64(pid::START_TIME).unwrap_or(0), source_rate.0, source_rate.1);
-        match self.resolve(id, slot, start, kind, master_key, 0) {
-            Some((source, t)) => CItem::Clip(CClip { len, source, start: t, gain: None, name }),
-            None => CItem::Filler(len),
-        }
+        let Some((source, start)) = self.resolve(id, slot, start, kind, master_key, 0) else { return CItem::Filler(len) };
+        CItem::Clip(CClip { len, source, start, gain: None, name: self.clip_name(c, id) })
+    }
+
+    /// The name of the source clip `c`: its own, or that of the mob `id` it plays. It is asked for only
+    /// when the clip is kept, since the name of the mob spends from `names`.
+    fn clip_name(&mut self, c: &Obj, id: MobId) -> String {
+        let own = tagged_values(c, pid::COMPONENT_USER_COMMENTS).into_iter().find(|(k, _)| k == "Clip Name").map(|(_, v)| v);
+        let name = if own.is_none() && self.options.infer_clip_name { self.mobs.get(&id).and_then(|mob| self.name(mob.name)) } else { own };
+        name.unwrap_or_default()
     }
 
     /// A source clip that points at a composition: a nested sequence (Premiere Pro writes its
     /// nested sequences this way). The composition is read once, however many clips use it.
     fn nest_clip(&mut self, c: &Obj, clip: NestClip<'_>) -> CItem {
-        let NestClip { mob, mob_id: id, slot_id, rate, kind, name } = clip;
+        let NestClip { mob, mob_id: id, slot_id, rate, kind } = clip;
         let len = units_to_ticks(len_of(c), rate.0, rate.1);
         // A seekable extraction must retain the referenced slot in a multi-track nest.
         // The editable whole-document reader still exposes the complete nested composition.
@@ -556,7 +653,7 @@ impl R<'_> {
                     return CItem::Filler(len);
                 }
                 self.open.push(id);
-                let (comp, rate_known) = self.composition(mob, selected_slot);
+                let (comp, rate_known) = self.composition(mob.obj, selected_slot);
                 self.open.pop();
                 let i = self.doc.nested.len();
                 self.doc.nested.push(comp);
@@ -568,28 +665,24 @@ impl R<'_> {
             }
         };
         // the start counts edit units of the slot the clip points at
-        let slot_rate =
-            mob.objs(pid::SLOTS).iter().find(|s| s.u32(pid::SLOT_ID) == Some(slot_id)).and_then(|s| rate_of(s, pid::EDIT_RATE)).unwrap_or(rate);
+        let slot_rate = mob.rate_of_slot(slot_id).unwrap_or(rate);
         let start = units_to_ticks(c.i64(pid::START_TIME).unwrap_or(0), slot_rate.0, slot_rate.1);
         let skey = (id, selected_slot.unwrap_or(if kind == CKind::Picture { 0 } else { 1 }), "composition".to_string());
         let source = match self.sources.get(&skey) {
             Some(&i) => i,
             None => {
                 let Some(comp) = self.doc.nested.get(index) else { return CItem::Filler(len) };
-                let length = comp
-                    .tracks
-                    .iter()
-                    .map(|t| {
-                        Tick(t.items.iter().fold(0i64, |a, i| {
-                            if matches!(i, CItem::Transition(_)) { a.saturating_sub(i.len().0) } else { a.saturating_add(i.len().0) }
-                        }))
-                    })
-                    .max()
-                    .unwrap_or(Tick::ZERO);
+                let total = comp.tracks.iter().map(|t| CItem::total(&t.items)).max().unwrap_or(0);
+                if total > i128::from(MAX_TIME.0) {
+                    self.report.warn(NEST_WARNING);
+                }
+                let length = length_of(total);
                 let channels = if kind == CKind::Sound { 2 } else { 0 };
+                // the picture and the sound of a composition are two sources, each with its name
+                let name = if self.names.take(comp.name.len(), self.report) { comp.name.clone() } else { String::new() };
                 let s = Source {
                     key: format!("composition:{}", hex(&id)),
-                    name: comp.name.clone(),
+                    name,
                     kind,
                     path: None,
                     channel: None,
@@ -605,7 +698,7 @@ impl R<'_> {
                     start_tc: None,
                     tc_rate: comp.rate,
                     embedded: None,
-                    markers: Vec::new(),
+                    markers: Arc::default(),
                     nested: Some(index),
                 };
                 let i = self.doc.sources.len();
@@ -618,7 +711,7 @@ impl R<'_> {
                 i
             }
         };
-        CItem::Clip(CClip { len, source, start, gain: None, name })
+        CItem::Clip(CClip { len, source, start, gain: None, name: self.clip_name(c, id) })
     }
 
     /// Follow a source reference to a file source mob: (source index, file time).
@@ -626,59 +719,50 @@ impl R<'_> {
         if depth > 16 {
             return None;
         }
-        let Some(mob) = self.mobs.get(&id).copied() else {
+        let Some(mob) = self.mobs.get(&id) else {
             self.report.warn("a clip references a mob that is not in the file (imported as a gap)");
             return None;
         };
-        let slot = mob.objs(pid::SLOTS).iter().find(|s| s.u32(pid::SLOT_ID) == Some(slot_id))?;
-        let rate = rate_of(slot, pid::EDIT_RATE).unwrap_or((25, 1));
-        let seg = slot.strong(pid::SEGMENT)?;
-        if mob.class == cls::COMPOSITION_MOB {
+        let slot = mob.slots.get(&slot_id)?;
+        let rate = slot.rate.unwrap_or((25, 1));
+        let seg = slot.segment.as_ref()?;
+        if mob.obj.class == cls::COMPOSITION_MOB {
             self.report.warn("nested compositions are not supported (imported as gaps)");
             return None;
         }
-        if mob.class == cls::MASTER_MOB {
+        if mob.obj.class == cls::MASTER_MOB {
             let key = master_key.unwrap_or_else(|| hex(&id));
-            let clip = first_clip(seg)?;
-            let next = clip.mob_id(pid::SOURCE_ID)?;
-            let next_slot = clip.u32(pid::SOURCE_MOB_SLOT_ID)?;
-            let source_rate = self
-                .mobs
-                .get(&next)
-                .and_then(|m| m.objs(pid::SLOTS).iter().find(|s| s.u32(pid::SLOT_ID) == Some(next_slot)))
-                .and_then(|s| rate_of(s, pid::EDIT_RATE))
-                .unwrap_or(rate);
+            let clip = seg.clip.as_ref()?;
+            let next = *clip.mob?;
+            let next_slot = clip.slot?;
+            let source_rate = self.mobs.get(&next).and_then(|m| m.rate_of_slot(next_slot)).unwrap_or(rate);
             let source_rate = if self.options.source_slot_rate { source_rate } else { rate };
-            let inner = units_to_ticks(clip.i64(pid::START_TIME).unwrap_or(0), source_rate.0, source_rate.1);
+            let inner = units_to_ticks(clip.start, source_rate.0, source_rate.1);
             if next == [0; 32] {
                 return None;
             }
-            let markers = mob
-                .objs(pid::SLOTS)
-                .iter()
-                .filter(|s| s.class == cls::EVENT_MOB_SLOT)
-                .flat_map(|s| s.strong(pid::SEGMENT).map(|g| markers_of(g, rate_of(s, pid::EVENT_EDIT_RATE).unwrap_or(rate))).unwrap_or_default())
-                .collect::<Vec<_>>();
             let r = self.resolve(next, next_slot, start + inner, kind, Some(key), depth + 1)?;
-            let src = &mut self.doc.sources[r.0];
-            if src.markers.is_empty() {
-                src.markers = markers;
+            // looked up once per source, not for every clip that uses it
+            if self.doc.sources[r.0].markers.is_empty() && !self.markers_left_out.contains(&r.0) && self.markers_read.insert((r.0, id)) {
+                match self.markers(id, mob.obj, rate) {
+                    Some(markers) => self.doc.sources[r.0].markers = markers,
+                    // the markers of a mob further out do not take their place
+                    None => {
+                        self.markers_left_out.insert(r.0);
+                    }
+                }
             }
-            if src.name.is_empty()
-                && let Some(n) = mob.string(pid::MOB_NAME)
+            if self.doc.sources[r.0].name.is_empty()
+                && let Some(n) = self.name(mob.name)
             {
-                src.name = n;
+                self.doc.sources[r.0].name = n;
             }
             return Some(r);
         }
         // a source mob: file (has a file descriptor) or physical (tape / import)
-        let desc = mob.strong(pid::ESSENCE_DESCRIPTION);
-        let is_file = desc.is_some_and(|d| {
-            d.get(pid::SAMPLE_RATE).is_some()
-                || d.get(pid::LOCATOR).is_some()
-                || self.essence.contains_key(&id)
-                || self.deferred.is_some_and(|streams| streams.contains_key(&id))
-        });
+        let desc = mob.descriptor.as_ref();
+        let is_file =
+            desc.is_some_and(|d| d.of_file || self.essence.contains_key(&id) || self.deferred.is_some_and(|streams| streams.contains_key(&id)));
         if !is_file {
             return None;
         }
@@ -688,80 +772,68 @@ impl R<'_> {
             return Some((i, start));
         }
         let d = desc?;
-        let seg_kind = match data_kind(seg) {
+        let seg_kind = match seg.kind {
             DataKind::Picture => CKind::Picture,
             DataKind::Sound => CKind::Sound,
             _ => kind,
         };
-        let path = d
-            .objs(pid::LOCATOR)
-            .iter()
-            .find_map(|l| l.string(pid::URL_STRING))
+        let path = self
+            .name(d.url)
             .map(|u| if self.options.decode_relative_locator { locator_path(&u) } else { craft_timeline::path::file_url_to_path(&u) });
-        let file_rate = rate_of(d, pid::SAMPLE_RATE).unwrap_or(rate);
-        let length = d
-            .i64(pid::FILE_LENGTH)
-            .map(|l| units_to_ticks(l, file_rate.0, file_rate.1))
-            .unwrap_or_else(|| units_to_ticks(len_of(seg), rate.0, rate.1));
-        let sound_slots = mob.objs(pid::SLOTS).iter().filter(|s| s.strong(pid::SEGMENT).is_some_and(|g| data_kind(g) == DataKind::Sound)).count();
-        let file_channels = d.u32(pid::CHANNELS).unwrap_or(1).max(1);
-        let channel = (seg_kind == CKind::Sound && file_channels > 1 && sound_slots > 1)
-            .then(|| slot.u32(pid::PHYSICAL_TRACK_NUMBER).unwrap_or(slot_id).saturating_sub(1).min(file_channels - 1));
-        let mut layout = d.u8(pid::FRAME_LAYOUT).unwrap_or(0);
+        let file_rate = d.rate.unwrap_or(rate);
+        let length = d.length.map(|l| units_to_ticks(l, file_rate.0, file_rate.1)).unwrap_or_else(|| units_to_ticks(seg.length, rate.0, rate.1));
+        let file_channels = d.channels.unwrap_or(1).max(1);
+        let channel = (seg_kind == CKind::Sound && file_channels > 1 && mob.sound_slots > 1)
+            .then(|| slot.track.unwrap_or(slot_id).saturating_sub(1).min(file_channels - 1));
+        let mut layout = d.layout.unwrap_or(0);
         if layout > 4 {
             layout = 0;
         }
-        let stored_h = d.u32(pid::STORED_HEIGHT).unwrap_or(0);
+        let stored_h = d.height.unwrap_or(0);
         let fr = FrameRate::new(file_rate.0, file_rate.1);
         // timecode from the physical source mob
-        let tc = first_clip(seg).and_then(|clip| {
-            let tid = clip.mob_id(pid::SOURCE_ID)?;
-            let tape = self.mobs.get(&tid)?;
-            let tslot = tape.objs(pid::SLOTS).iter().find_map(|s| {
-                let g = s.strong(pid::SEGMENT)?;
-                let t = find_class(g, cls::TIMECODE)?;
-                Some((t.i64(pid::TC_START).unwrap_or(0), t.u16(pid::TC_FPS).unwrap_or(25).max(1) as i64, rate_of(s, pid::EDIT_RATE)))
-            })?;
-            let off = units_to_ticks(clip.i64(pid::START_TIME).unwrap_or(0), rate.0, rate.1);
-            let tcr = tslot.2.map(|r| FrameRate::new(r.0, r.1)).unwrap_or_else(|| FrameRate::new(tslot.1, 1));
-            Some((tslot.0 + tcr.frame_at(off), tcr))
+        let tc = seg.clip.as_ref().and_then(|clip| {
+            let timecode = self.mobs.get(clip.mob?)?.timecode?;
+            let off = units_to_ticks(clip.start, rate.0, rate.1);
+            let tcr = timecode.rate.map(|r| FrameRate::new(r.0, r.1)).unwrap_or_else(|| FrameRate::new(timecode.fps, 1));
+            Some((timecode.start + tcr.frame_at(off), tcr))
         });
-        let audio_rate = d.rational(pid::AUDIO_SAMPLING_RATE).filter(|r| r.1 > 0 && r.0 > 0).map(|r| (r.0 / r.1) as u32).or_else(|| summary_rate(d));
+        let audio_rate = d.audio_rate;
         // A SampleRate that isn't a whole number a second is a picture rate, not the media's. A
         // whole one may be stored unreduced, such as 88200/2.
         let whole_rate = (file_rate.0 > 0 && file_rate.1 > 0 && file_rate.0 % file_rate.1 == 0).then(|| (file_rate.0 / file_rate.1) as u32);
         let mut rate_known = audio_rate.is_some() || whole_rate.is_some();
         let mut s = Source {
             key,
-            name: mob.string(pid::MOB_NAME).unwrap_or_default(),
+            name: self.name(mob.name).unwrap_or_default(),
             kind: seg_kind,
             path,
             channel,
             channels: if channel.is_some() { 1 } else { file_channels },
             file_channels,
-            width: d.u32(pid::STORED_WIDTH).unwrap_or(0),
+            width: d.width.unwrap_or(0),
             height: if matches!(layout, 1 | 3) { stored_h.saturating_mul(2) } else { stored_h },
             frame_rate: if seg_kind == CKind::Picture { fr } else { FrameRate::FPS_25 },
             sample_rate: audio_rate.or(whole_rate).unwrap_or(file_rate.0 as u32),
-            bits: d.u32(pid::QUANTIZATION_BITS).unwrap_or(16).clamp(8, 32) as u16,
+            bits: d.bits.unwrap_or(16).clamp(8, 32) as u16,
             length,
             offset: Tick::ZERO,
             start_tc: tc.map(|t| t.0),
             tc_rate: tc.map(|t| t.1).unwrap_or(fr),
             embedded: None,
-            markers: Vec::new(),
+            markers: Arc::default(),
             nested: None,
         };
         if s.kind == CKind::Sound {
             s.frame_rate = FrameRate::FPS_25;
-            if let Some(data) = self.essence.get(&id) {
-                s.embedded = Some(data.to_vec());
-                // embedded essence may be a whole WAVE / AIFF file
-                let pcm = if self.options.permissive_pcm { craft_audio::essence_pcm::parse_wav(data) } else { crate::pcm::parse_wav(data) };
-                if let Some((pcm, ch, sr, bits)) = pcm {
-                    s.embedded = Some(pcm);
-                    s.file_channels = ch as u32;
-                    s.channels = if s.channel.is_some() { 1 } else { ch as u32 };
+            if let Some(audio) = self.embedded_audio(id) {
+                s.embedded = Some(audio.data);
+                if let Some((ch, sr, bits)) = audio.format {
+                    let ch = u32::from(ch);
+                    // The WAVE file can have fewer channels than the descriptor says.
+                    s.channel = s.channel.filter(|_| ch > 1).map(|c| c.min(ch - 1));
+                    s.file_channels = ch;
+                    s.channels = if s.channel.is_some() { 1 } else { ch };
                     s.sample_rate = sr;
                     s.bits = bits;
                     rate_known = true;
@@ -779,7 +851,7 @@ impl R<'_> {
         }
         let i = self.doc.sources.len();
         if let Some(refs) = &mut self.references
-            && mob.class == cls::SOURCE_MOB
+            && mob.obj.class == cls::SOURCE_MOB
             && id != [0; 32]
         {
             refs.insert(i, super::FileReference { file_package_umid: package_umid(id), source_slot: slot_id });
@@ -794,61 +866,35 @@ impl R<'_> {
 }
 
 /// Drop `t` from the front of a track's items (slot origin).
-fn trim_front(items: &mut Vec<CItem>, mut t: Tick) {
-    while t > Tick::ZERO && !items.is_empty() {
-        let l = items[0].len();
-        if matches!(items[0], CItem::Transition(_)) {
-            items.remove(0);
-            continue;
-        }
-        if l <= t {
-            items.remove(0);
-            t -= l;
-        } else {
-            match &mut items[0] {
-                CItem::Filler(x) => *x -= t,
-                CItem::Clip(c) => {
-                    c.len -= t;
-                    c.start += t;
-                }
-                CItem::Transition(_) => {}
+fn trim_front(items: &mut Vec<CItem>, t: Tick) {
+    let mut left = i128::from(t.0);
+    while let Some(first) = items.first_mut() {
+        let len = i128::from(first.len().0);
+        match first {
+            // The next item starts earlier by the overlap.
+            CItem::Transition(_) => left += len,
+            _ if left <= 0 => break,
+            _ if len <= left => left -= len,
+            CItem::Filler(x) => {
+                *x -= Tick(left as i64);
+                break;
             }
-            t = Tick::ZERO;
+            CItem::Clip(c) => {
+                let cut = Tick(left as i64);
+                c.len -= cut;
+                c.start += cut;
+                break;
+            }
         }
+        items.remove(0);
     }
 }
 
-/// Make the items exactly `len` long (an operation group / selector is as long as itself).
-fn fit(items: &mut Vec<CItem>, len: Tick) {
-    let total = Tick(
-        items.iter().fold(0i64, |a, i| if matches!(i, CItem::Transition(_)) { a.saturating_sub(i.len().0) } else { a.saturating_add(i.len().0) }),
-    );
-    if total == len || items.is_empty() {
-        if items.is_empty() {
-            items.push(CItem::Filler(len));
-        }
-        return;
-    }
-    if total < len {
-        items.push(CItem::Filler(len - total));
-        return;
-    }
-    let mut excess = total - len;
-    while excess > Tick::ZERO {
-        match items.last_mut() {
-            Some(CItem::Filler(x)) | Some(CItem::Clip(CClip { len: x, .. })) if *x > excess => {
-                *x -= excess;
-                excess = Tick::ZERO;
-            }
-            Some(CItem::Transition(_)) => {
-                items.pop();
-            }
-            Some(other) => {
-                excess -= other.len();
-                items.pop();
-            }
-            None => break,
-        }
+/// Make the items exactly `len` long (an operation group / selector is as long as itself). A gap that
+/// would be longer than [`MAX_TIME`] is cut to it, with a warning.
+fn fit(items: &mut Vec<CItem>, len: Tick, report: &mut Report) {
+    if CItem::fit(items, len) {
+        report.warn(GAP_WARNING);
     }
 }
 
@@ -867,7 +913,7 @@ fn refers_to_scope(o: &Obj, depth: usize) -> bool {
     })
 }
 
-fn first_clip(seg: &Obj) -> Option<&Obj> {
+pub(super) fn first_clip(seg: &Obj) -> Option<&Obj> {
     if seg.class == cls::SOURCE_CLIP {
         return Some(seg);
     }
@@ -878,7 +924,7 @@ fn first_clip(seg: &Obj) -> Option<&Obj> {
     seg.objs(0x0501).iter().find_map(first_clip).or_else(|| seg.objs(pid::INPUT_SEGMENTS).iter().find_map(first_clip))
 }
 
-fn find_class(seg: &Obj, class: Auid) -> Option<&Obj> {
+pub(super) fn find_class(seg: &Obj, class: Auid) -> Option<&Obj> {
     if seg.class == class {
         return Some(seg);
     }
@@ -888,7 +934,7 @@ fn find_class(seg: &Obj, class: Auid) -> Option<&Obj> {
 /// The sample rate in a WAVE or AIFC descriptor's summary: the header of the media file, which
 /// these descriptors carry instead of a sound descriptor's AudioSamplingRate. Only the format
 /// chunk is read, since a summary may end there, before any sample data.
-fn summary_rate(d: &Obj) -> Option<u32> {
+pub(super) fn summary_rate(d: &Obj) -> Option<u32> {
     let rate = if d.class == cls::WAVE_DESCRIPTOR {
         wave_rate(d.data(pid::WAVE_SUMMARY)?)?
     } else if d.class == cls::AIFC_DESCRIPTOR {
@@ -955,11 +1001,16 @@ fn media_rate(comp: &Composition, sources: &[Source], picture_rated: &HashSet<us
 /// The lowest rate read as an audio sample rate rather than a picture edit rate.
 const MIN_AUDIO_RATE: u32 = 8000;
 
+/// The components of the segment of an event slot that are markers.
+fn marker_events(seg: &Obj) -> impl Iterator<Item = &Obj> {
+    let events = if seg.class == cls::SEQUENCE { seg.objs(pid::COMPONENTS) } else { std::slice::from_ref(seg) };
+    #[cfg(test)]
+    crate::growth_tests::count(size_of_val(events));
+    events.iter().filter(|e| e.class == cls::COMMENT_MARKER || e.class == cls::DESCRIPTIVE_MARKER || e.get(pid::POSITION).is_some())
+}
+
 fn markers_of(seg: &Obj, rate: (i64, i64)) -> Vec<CMarker> {
-    let events: Vec<&Obj> = if seg.class == cls::SEQUENCE { seg.objs(pid::COMPONENTS).iter().collect() } else { vec![seg] };
-    events
-        .into_iter()
-        .filter(|e| e.class == cls::COMMENT_MARKER || e.class == cls::DESCRIPTIVE_MARKER || e.get(pid::POSITION).is_some())
+    marker_events(seg)
         .map(|e| {
             let tags = tagged_values(e, pid::COMPONENT_USER_COMMENTS);
             let tag = |n: &str| tags.iter().find(|(k, _)| k == n).map(|(_, v)| v.clone());
@@ -982,6 +1033,69 @@ fn hex(b: &[u8]) -> String {
 
 fn locator_path(url: &str) -> String {
     if url.contains("://") { craft_timeline::path::file_url_to_path(url) } else { craft_timeline::path::decode_uri_path(url) }
+}
+
+#[cfg(test)]
+mod fit_tests {
+    use super::*;
+
+    fn transition(len: Tick) -> CItem {
+        CItem::Transition(CTransition { len, cut: Tick::ZERO, effect: String::new() })
+    }
+
+    /// `items` after [`fit`] to `len`, and whether it warned of a gap that is too long.
+    fn fitted(mut items: Vec<CItem>, len: i64) -> (Vec<CItem>, bool) {
+        let mut report = Report::default();
+        fit(&mut items, Tick(len), &mut report);
+        (items, report.mentions(GAP_WARNING))
+    }
+
+    #[test]
+    fn long_items_and_long_transitions_cancel_out() {
+        // 129 items of the time limit are longer than an `i64` holds
+        let mut items = vec![CItem::Filler(MAX_TIME); 129];
+        items.extend(vec![transition(MAX_TIME); 129]);
+        items.push(CItem::Filler(Tick(10)));
+        assert_eq!(fitted(items.clone(), 10), (items.clone(), false));
+        let mut longer = items.clone();
+        longer.push(CItem::Filler(Tick(5)));
+        assert_eq!(fitted(items, 15), (longer, false));
+    }
+
+    #[test]
+    fn the_gap_after_long_transitions_stays_within_the_time_limit() {
+        let items = vec![transition(MAX_TIME); 129];
+        let mut expected = items.clone();
+        expected.push(CItem::Filler(MAX_TIME));
+        assert_eq!(fitted(items, 5), (expected, true));
+    }
+
+    #[test]
+    fn items_cut_past_a_transition_have_the_length_of_the_component() {
+        let [first, last] = [10, 8].map(|len| CItem::Filler(Tick(len)));
+        let items = vec![first.clone(), transition(Tick(3)), last];
+        assert_eq!(fitted(items.clone(), 5), (vec![CItem::Filler(Tick(5))], false));
+        assert_eq!(fitted(items, 9), (vec![first, transition(Tick(3)), CItem::Filler(Tick(2))], false));
+    }
+
+    #[test]
+    fn cutting_at_a_transition_removes_it_and_shortens_the_clip_before_it() {
+        let clip = |len| CItem::Clip(CClip { len: Tick(len), source: 0, start: Tick::ZERO, gain: None, name: String::new() });
+        let dissolve = transition(Tick(20));
+        let expected = (vec![clip(80)], false);
+        assert_eq!(fitted(vec![clip(100), dissolve.clone(), clip(100)], 80), expected);
+        assert_eq!(fitted(vec![clip(100), dissolve.clone(), clip(20), dissolve, clip(100)], 80), expected);
+    }
+
+    #[test]
+    fn trimming_past_a_transition_accounts_for_the_overlap() {
+        let clip = |start, len| CItem::Clip(CClip { len: Tick(len), source: 0, start: Tick(start), gain: None, name: String::new() });
+        for cut in [100, 107] {
+            let mut items = vec![clip(0, 100), transition(Tick(20)), clip(200, 100)];
+            trim_front(&mut items, Tick(cut));
+            assert_eq!(items, [clip(200 + cut - 80, 180 - cut)]);
+        }
+    }
 }
 
 #[cfg(test)]
