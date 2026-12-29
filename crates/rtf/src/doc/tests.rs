@@ -3235,6 +3235,20 @@ fn nosupersub_clears_an_exact_baseline_shift() {
     assert_eq!(props("Back").position, None, "{:?}", props("Back"));
 }
 
+/// The list items at the top of the document, each with the label its numbering gives it.
+fn body_labels(rtf: &[u8]) -> Vec<(String, String)> {
+    let doc = import(rtf).unwrap();
+    let mut counters = craft_wordmodel::numbering::Counters::default();
+    doc.body
+        .iter()
+        .filter_map(|b| b.as_para())
+        .filter_map(|p| {
+            let at = p.props.numbering?;
+            Some((p.plain_text(), counters.next_label(&doc.numbering, at.num, at.level)?.0))
+        })
+        .collect()
+}
+
 /// A numbered list goes on after other text, and an override that starts it again is a list of
 /// its own from there. Every run of items started at 1, or went on from an override's list.
 #[test]
@@ -3255,17 +3269,6 @@ fn a_list_goes_on_after_other_text_until_an_override_restarts_it() {
 \pard\plain text\par
 \pard\ls2\ilvl0 restarted two\par
 }"#;
-    let doc = import(rtf).unwrap();
-    let mut counters = craft_wordmodel::numbering::Counters::default();
-    let labels: Vec<(String, String)> = doc
-        .body
-        .iter()
-        .filter_map(|b| b.as_para())
-        .filter_map(|p| {
-            let at = p.props.numbering?;
-            Some((p.plain_text(), counters.next_label(&doc.numbering, at.num, at.level)?.0))
-        })
-        .collect();
     let expected = [
         ("one", "1."),
         ("inner", "a)"),
@@ -3276,5 +3279,51 @@ fn a_list_goes_on_after_other_text_until_an_override_restarts_it() {
         ("restarted", "4."),
         ("restarted two", "5."),
     ];
-    assert_eq!(labels, expected.map(|(text, label)| (text.to_string(), label.to_string())));
+    assert_eq!(body_labels(rtf), expected.map(|(text, label)| (text.to_string(), label.to_string())));
+}
+
+/// Lists whose ids are close (0 and 1, or apart by the sign alone) are still separate lists.
+#[test]
+fn lists_with_any_ids_stay_apart() {
+    let ids = ["0", "1", "-2147483647", "-1"];
+    let level = r"\listlevel\levelnfc0\levelstartat1{\leveltext\'02\'00.;}";
+    let lists: String = ids.iter().map(|id| format!("{{\\list{{{level}}}\\listid{id}}}")).collect();
+    let overrides: String = ids.iter().zip(1..).map(|(id, ls)| format!("{{\\listoverride\\listid{id}\\ls{ls}}}")).collect();
+    let items: String = (1..=ids.len()).map(|ls| format!("\\pard\\ls{ls} item\\par\\pard text\\par")).collect();
+    let rtf = format!("{{\\rtf1\\ansi{{\\*\\listtable{lists}}}{{\\*\\listoverridetable{overrides}}}{items}}}");
+    let labels = body_labels(rtf.as_bytes());
+    assert_eq!(labels.len(), ids.len());
+    assert!(labels.iter().all(|(_, label)| label == "1."), "{labels:?}");
+}
+
+/// The last override the reader has room for still gets the levels that follow its `\ls`.
+#[test]
+fn the_last_override_kept_starts_again() {
+    let overrides: String = (1..4096).map(|ls| format!("{{\\listoverride\\listid7\\ls{ls}}}")).collect();
+    let rtf = format!(
+        r"{{\rtf1\ansi{{\*\listtable{{\list{{\listlevel\levelnfc0\levelstartat1{{\leveltext\'02\'00.;}}}}\listid7}}}}{{\*\listoverridetable{overrides}{{\listoverride\listid7\ls4096{{\lfolevel\listoverridestartat\levelstartat4}}}}}}\pard\ls1 one\par\pard\ls4096 again\par}}"
+    );
+    let labels = body_labels(rtf.as_bytes());
+    assert_eq!(labels, [("one", "1."), ("again", "4.")].map(|(text, label)| (text.to_string(), label.to_string())));
+}
+
+/// A level a list first uses in a later table cell keeps its own look there.
+#[test]
+fn a_list_level_first_used_in_another_cell_keeps_its_definition() {
+    let rtf = br#"{\rtf1\ansi
+{\*\listtable{\list{\listlevel\levelnfc0\levelstartat1{\leveltext\'02\'00.;}}{\listlevel\levelnfc23\levelstartat1{\leveltext\'01\u8226 ?;}}\listid7}}
+{\*\listoverridetable{\listoverride\listid7\listoverridecount0\ls1}}
+\trowd\cellx2000\cellx4000\pard\intbl\ls1\ilvl0 number\cell\pard\intbl\ls1\ilvl1 bullet\cell\row
+\pard after\par}"#;
+    let doc = import(rtf).unwrap();
+    let table = doc.body.iter().find_map(|b| b.as_table()).unwrap();
+    let ordered: Vec<bool> = table.rows[0]
+        .cells
+        .iter()
+        .map(|c| {
+            let at = c.blocks[0].as_para().unwrap().props.numbering.unwrap();
+            !matches!(doc.numbering.level(at.num, at.level).unwrap().format, craft_wordmodel::section::NumFormat::Bullet)
+        })
+        .collect();
+    assert_eq!(ordered, [true, false]);
 }

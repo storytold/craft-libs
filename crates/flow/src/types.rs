@@ -429,6 +429,40 @@ pub fn ranged_anchors(blocks: &[FBlock]) -> std::collections::HashSet<String> {
     ranged
 }
 
+/// The items of each list the source numbers ([`ListInfo::list`]) in `blocks`, in document order,
+/// looking through what [`ranged_anchors`] does.
+pub(crate) fn numbered_list_items(blocks: &[FBlock]) -> std::collections::HashMap<u32, Vec<ListInfo>> {
+    fn walk(blocks: &[FBlock], depth: usize, items: &mut std::collections::HashMap<u32, Vec<ListInfo>>) {
+        if depth > MAX_DEPTH {
+            return;
+        }
+        for b in blocks {
+            match b {
+                FBlock::Para(p) => {
+                    if let Some(li) = p.list.filter(|li| li.list != 0) {
+                        items.entry(li.list).or_default().push(li);
+                    }
+                    for i in &p.inlines {
+                        match i {
+                            Inline::Note { blocks, .. } | Inline::Shape { blocks, .. } => walk(blocks, depth + 1, items),
+                            Inline::Comment { comment, .. } => walk(&comment.blocks, depth + 1, items),
+                            _ => {}
+                        }
+                    }
+                }
+                FBlock::Table(t) => {
+                    for c in t.rows.iter().flatten() {
+                        walk(&c.blocks, depth + 1, items);
+                    }
+                }
+            }
+        }
+    }
+    let mut items = Default::default();
+    walk(blocks, 0, &mut items);
+    items
+}
+
 /// `blocks` with each table replaced by the blocks of its cells, row by row (nested tables too),
 /// for places that hold paragraphs only.
 pub fn flatten_tables(blocks: &[FBlock]) -> Vec<FBlock> {

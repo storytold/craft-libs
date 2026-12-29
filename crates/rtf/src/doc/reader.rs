@@ -61,6 +61,9 @@ pub(super) struct Reader {
     pub(super) overrides: HashMap<i32, ListOverride>,
     pub(super) ov_cur: ListOverride,
     pub(super) ov_ls: Option<i32>,
+    /// The number of each list met in the overrides: by `\listid`, or by `\ls` (`true`) for one
+    /// that starts again.
+    pub(super) list_numbers: HashMap<(bool, i32), u32>,
     pub(super) fields: Vec<String>,
     /// The fields being read in the text, innermost last (`import` only).
     pub(super) open_fields: Vec<super::field::OpenField>,

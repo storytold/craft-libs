@@ -504,9 +504,12 @@ impl Reader {
         }
         // `\ls` comes after the levels in Word's files, and may come before them.
         if let Some(ls) = self.ov_ls
-            && self.overrides.len() < 4096
+            && (self.overrides.len() < 4096 || self.overrides.contains_key(&ls))
         {
-            self.overrides.insert(ls, self.ov_cur);
+            let key = if over.starts == [None; 9] { (false, over.list) } else { (true, ls) };
+            let next = u32::try_from(self.list_numbers.len() + 1).unwrap_or(u32::MAX);
+            over.number = *self.list_numbers.entry(key).or_insert(next);
+            self.overrides.insert(ls, *over);
         }
     }
 
