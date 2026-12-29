@@ -15,6 +15,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - In such a file, an object stream past the limit no longer changes which object stream other objects are read from, and
   a later copy of an object in an object stream still replaces the earlier one. An encrypted file whose encryption
   dictionary is past the limit does not open; it is not read as an unencrypted one.
+- When a file read from its object headers has two copies of an object stream, an object that is only in the earlier copy
+  reads as missing. Before, it could read as another object of the later copy.
 - An encrypted file that is read from its object headers gives `LoadPdfError::Decryption` for a wrong password or an
   unsupported encryption. Before, it gave `Invalid`, so an app could not ask for the password.
 - A file whose last update is cut off does not open when the page tree of that update is past the limit. Before, the

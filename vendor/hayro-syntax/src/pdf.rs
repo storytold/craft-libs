@@ -370,10 +370,10 @@ impl Pdf {
 
     /// Whether the file was read from its object headers and has more objects than
     /// [`DecodeLimits::max_xref_entries`], so some of them read as missing. An object with a
-    /// generation other than 0 takes two entries, because such a file can refer to it with
-    /// generation 0; without room for the second, that reference reads as missing. A document can
-    /// also be read that way after it opened, when an object is not where its cross-reference data
-    /// says; this then turns true.
+    /// generation other than 0 can take two entries, because such a file can refer to it with
+    /// generation 0; without room for the second, that reference reads as missing. A document
+    /// can also be read that way after it opened, when an object is not where its cross-reference
+    /// data says; this can then turn true.
     pub fn objects_left_out_at_limit(&self) -> bool {
         self.xref.entries_left_out()
     }

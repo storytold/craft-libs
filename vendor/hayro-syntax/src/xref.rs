@@ -952,6 +952,14 @@ impl XRef {
                     let first_offset = dict.get::<usize>(FIRST)?;
                     read_object_stream_index(num_objects, first_offset, data, ctx.control())
                 })?;
+                // A later copy of this stream can have a different member at a recovered index.
+                if repaired
+                    && offsets
+                        .get(index as usize)
+                        .is_none_or(|&(number, _)| number as i32 != id.obj_number)
+                {
+                    return None;
+                }
                 let object_stream = ObjectStream::with_offsets(offsets, data, &ctx);
                 if let Some(next) = object_stream.reference(index) {
                     return Some(Fetched::Reference(next));
@@ -2535,7 +2543,9 @@ mod tests {
 
         let mut xref_map = FxHashMap::default();
         let xref_pos = find_last_xref_pos(pdf.as_ref()).unwrap();
-        let _result = populate_xref_impl(pdf.as_ref(), xref_pos, &mut xref_map, DecodeLimits::default());
+        let result =
+            populate_xref_impl(pdf.as_ref(), xref_pos, &mut xref_map, DecodeLimits::default());
+        assert!(result.is_none());
     }
 
     #[test]
