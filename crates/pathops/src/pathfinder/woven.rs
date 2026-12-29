@@ -432,18 +432,18 @@ fn crossing(at: impl Fn(f64) -> f64, run: &Range<f64>, side: f64) -> Option<f64>
 /// Divide of `shapes` with open paths among them: the pieces that the paths cut, each split where
 /// another shape is in front. A piece whose contour passes fail stays whole with its plain Divide
 /// key. All pieces come from plain Divide when the paths are too many to cut with or
-/// [`split_by_areas`] gives none. The outcome reports the map error first, then any split error.
+/// [`split_by_areas`] gives none. The outcome reports the map error first, then any error from a split it uses.
 fn divide_with_open_paths(woven: &Woven, shapes: &[Shape], precision: f64) -> Found<Shape> {
     let (map, outcome, filled) = crate::planar::builder_capped(shapes, false, 0.0, precision, true);
-    let mut splitting = Ok(());
-    let split = if outcome == Err(PathOpsError::TooComplex) { None } else { split_by_areas(woven, shapes, &map.regions, precision, &mut splitting) };
-    (split.unwrap_or_else(|| keyed(map.regions, shapes)), divide_outcome(outcome, filled, shapes).and(splitting))
+    let split = if outcome == Err(PathOpsError::TooComplex) { None } else { split_by_areas(woven, shapes, &map.regions, precision) };
+    let (pieces, splitting) = split.unwrap_or_else(|| (keyed(map.regions, shapes), Ok(())));
+    (pieces, divide_outcome(outcome, filled, shapes).and(splitting))
 }
 
 /// `pieces` of `shapes`, each split where another shape is in front. A piece whose contour passes
-/// fail stays whole with its plain Divide key, and `outcome` records the error. `None` when the
-/// sweeps fail or there is too much to go through.
-fn split_by_areas(woven: &Woven, shapes: &[Shape], pieces: &[Region], precision: f64, outcome: &mut Result<(), PathOpsError>) -> Option<Vec<Shape>> {
+/// fail stays whole with its plain Divide key, and the split comes with that error. `None` when a
+/// sweep cannot build its map or there is too much to go through.
+fn split_by_areas(woven: &Woven, shapes: &[Shape], pieces: &[Region], precision: f64) -> Option<Found<Shape>> {
     let areas: Vec<Option<(Rect, usize)>> = (0..woven.areas.len())
         .map(|a| {
             let r = woven.raised(a)?;
@@ -452,6 +452,7 @@ fn split_by_areas(woven: &Woven, shapes: &[Shape], pieces: &[Region], precision:
         .collect();
     let (mut work, mut edges) = (0usize, 0usize);
     let mut out = vec![];
+    let mut outcome = Ok(());
     for piece in pieces {
         let whole = || piece.top().and_then(|i| shapes.get(i)).map(|s| Shape::new(piece.path.clone(), FillRule::NonZero, s.key));
         let mut cover = piece.sources.clone();
@@ -494,12 +495,12 @@ fn split_by_areas(woven: &Woven, shapes: &[Shape], pieces: &[Region], precision:
             out.extend(front.filter(|_| !path.is_empty()).map(|s| Shape::new(path, FillRule::NonZero, s.key)));
         });
         if let Err(error) = split {
-            *outcome = Err(error);
+            outcome = Err(error);
             out.truncate(start);
             out.extend(whole());
         }
     }
-    Some(out)
+    Some((out, outcome))
 }
 
 #[cfg(test)]

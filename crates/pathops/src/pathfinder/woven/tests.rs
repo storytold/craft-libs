@@ -291,6 +291,20 @@ fn divide_with_open_paths_reports_refusals_and_keeps_the_complexity_fallback() {
     assert_eq!(crate::boolean::with_failing_passes(0..usize::MAX, divide), Err(PathOpsError::Degenerate));
 }
 
+#[test]
+fn divide_checks_coordinates_past_the_segment_limit_when_the_filled_area_is_missing() {
+    use crate::boolean::with_failing_passes;
+    let square = shape(rect(0.0, 0.0, 10.0, 10.0), 1);
+    let segments = crate::SHAPE_BUILDER_MAX_SEGMENTS + 1;
+    let mut points: Vec<_> = (0..=segments).map(|i| Point::new(i as f64, 20.0)).collect();
+    for (x, error) in [(f64::INFINITY, PathOpsError::NonFinite), (segments as f64, PathOpsError::Degenerate)] {
+        points[segments].x = x;
+        let line = PathData::single(SubPath::polyline(&points, false));
+        let shapes = [square.clone(), shape(line, 2)];
+        assert_eq!(with_failing_passes(0..usize::MAX, || try_pathfinder_woven(Op::Divide, &shapes, &[], 0.01)), Err(error));
+    }
+}
+
 /// An area that raises nothing over another shape changes no result.
 #[test]
 fn an_area_that_changes_no_order_splits_nothing() {

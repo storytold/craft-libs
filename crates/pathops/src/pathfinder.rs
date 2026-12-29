@@ -809,6 +809,7 @@ fn own_edges_inside(arr: &Arrangement) -> bool {
 
 /// [`regions`] when there are at most `limit` of them; `None` when there are more, found as soon
 /// as the face past `limit` is built (the faces after it are not built).
+/// Faces from a failed contour pass are left out and do not count toward `limit`.
 pub fn regions_within(shapes: &[Shape], limit: usize) -> Option<Vec<Region>> {
     match arrangement(shapes, DEFAULT_PRECISION) {
         Some(a) => regions_of_within(&a, limit).map(|(regions, _)| regions),
