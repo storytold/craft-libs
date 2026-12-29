@@ -169,6 +169,8 @@ struct Write<D> {
     path: PathBuf,
     target: SaveTarget,
     compare: Compare,
+    /// Nobody was asked about replacing a file at the picked `path` ([`Files::take_answer_unasked`]).
+    unasked: bool,
     /// [`SaveFlow::running_write`] gave the app this write's id, so the app can report or abandon it by id.
     id_given: AtomicBool,
 }
@@ -266,14 +268,19 @@ impl<D: Clone + Eq + Hash + Send + 'static> SaveFlow<D> {
             }
             _ => return None,
         };
-        let picked = files.take_answer(ticket)?;
+        let (picked, unasked) = files.take_answer_unasked(ticket)?;
         let Some(Pending::Picking { document, target, compare, .. }) = self.pending.take() else { return None };
         let Picked::Saved { path, file_type } = picked else { return Some(SaveStep::Cancelled { key: document.key }) };
-        if document.path.as_deref() == Some(path.as_path()) {
-            return Some(self.confirm(watch, document, target, path, file_type, compare));
+        let step = if document.path.as_deref() == Some(path.as_path()) {
+            self.confirm(watch, document, target, path, file_type, compare)
+        } else {
+            self.writing(document.key.clone(), path.clone(), target, compare);
+            SaveStep::Write { key: document.key, path, target, file_type }
+        };
+        if let Some(Pending::Writing(write)) = &mut self.pending {
+            write.unasked = unasked;
         }
-        self.writing(document.key.clone(), path.clone(), target, compare);
-        Some(SaveStep::Write { key: document.key, path, target, file_type })
+        Some(step)
     }
 
     /// The changed-on-disk question's Replace: write over the changed file. [`SaveStep::Busy`]
@@ -376,6 +383,12 @@ impl<D: Clone + Eq + Hash + Send + 'static> SaveFlow<D> {
         }
         let compare = if stamp_only { Compare::StampOnly } else { Compare::Bytes };
         Self::record(watch, key, path, finished.as_ref(), compare);
+    }
+
+    /// Whether the running write goes to a picked path nobody was asked about, because no file was there
+    /// ([`Files::take_answer_unasked`]). The app creates that file without replacing one, and asks when one is there.
+    pub fn write_unasked(&self) -> bool {
+        matches!(&self.pending, Some(Pending::Writing(write)) if write.unasked)
     }
 
     /// The id of the write the last [`SaveStep::Write`] asked for, while it runs; `None` when no
@@ -505,7 +518,7 @@ impl<D: Clone + Eq + Hash + Send + 'static> SaveFlow<D> {
     fn writing(&mut self, key: D, path: PathBuf, target: SaveTarget, compare: Compare) {
         let id = WriteId(self.next_write);
         self.next_write = self.next_write.wrapping_add(1);
-        self.pending = Some(Pending::Writing(Write { id, key, path, target, compare, id_given: AtomicBool::new(false) }));
+        self.pending = Some(Pending::Writing(Write { id, key, path, target, compare, unasked: false, id_given: AtomicBool::new(false) }));
     }
 
     /// Removes and gives the write `id`, running or canceled.

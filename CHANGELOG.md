@@ -4,6 +4,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-dialogs, craft-host: a file that appears after a Save panel closes is asked about
+
+- `FilePanels` looks whether a file is at the answered name as the Save panel closes. When none was there and another
+  program creates one before the answer is settled, the Replace question asks about that file. Before, it counted as one
+  the panel had asked about, and a save replaced it. `ReplaceGuard::Never` still never asks.
+- The Replace question also asks about a symbolic link that leads to no file at a path nobody was asked about.
+  `Files::save` followed such a link without a question.
+- `Files::take_answer_unasked` takes an answer and tells whether nobody was asked about the path of a `Picked::Saved`
+  one. An app that writes the file itself creates it without replacing one, and asks when that fails with
+  `AlreadyExists`. The default answers `false`, so other implementations of `Files` compile unchanged.
+- `SaveFlow::write_unasked` tells the same about the write that a `SaveFlow` asked for.
+- `ScriptedFiles::saving_unasked` makes the scripted Save answers count as such.
+
 ### craft-ui-widgets, craft-behavior: a `SwatchTable` with a row cap counts only the cells it shows
 
 - Each cell of a `SwatchTable` with `max_rows` tells assistive technology its place among the cells the table shows.
