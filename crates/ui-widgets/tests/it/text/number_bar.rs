@@ -202,6 +202,30 @@ fn an_arrow_reads_the_ctrl_of_its_own_press() {
     assert_eq!(after(true, ctrl, none), Some(53.5), "a bar's field takes no Ctrl+Up");
 }
 
+/// `arrow_steps_keep_decimals` reads the Ctrl of the arrow's own press too.
+#[trial]
+fn kept_decimal_arrows_read_the_ctrl_of_their_own_press() {
+    let after = |pressed: Modifiers, held: Modifiers| {
+        let value = Rc::new(Cell::new(Some(53.5)));
+        let shown = Rc::clone(&value);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut current = shown.get();
+            NumberField::new("Amount", Bind::bound(&mut current)).step(1.0).range(1.0..=100.0).arrow_steps_keep_decimals().show(ui);
+            shown.set(current);
+        });
+        fixture.os(Os::Mac).settle();
+        let target = fixture.by_label("Amount").expect("the Amount field");
+        fixture.click(&target).settle();
+        fixture.hold(held).frame(vec![key_press(Key::ArrowUp, pressed)]);
+        fixture.hold(Modifiers::NONE).settle();
+        value.get()
+    };
+    let (none, ctrl, shift) = (Modifiers::NONE, Modifiers::CTRL, Modifiers::SHIFT);
+    assert_eq!(after(none, ctrl), Some(54.5), "Ctrl after the press leaves the step");
+    assert_eq!(after(shift, ctrl | shift), Some(63.5), "and the ten steps");
+    assert_ne!(after(ctrl | shift, shift), Some(63.5), "Ctrl let go after the press still counts");
+}
+
 /// A field and its label can scrub vertically while the popup slider's handle still scrubs horizontally.
 #[trial]
 fn the_cursor_follows_the_hovered_scrub_source() {
