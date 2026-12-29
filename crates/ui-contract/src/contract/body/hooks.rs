@@ -842,6 +842,7 @@ impl BodyHooks<'_> {
         let band = top_band(&props, ui.ctx(), id, tokens);
         let inner = self.inner_rect(&props, tokens, content, band);
         let room = self.room_size(&props, ui.ctx(), id, rect, inner);
+        let inner = self.fit_regions_to_room(inner, room);
         let regions = self.regions(&props, inner, pad, room, self.measured_sizes(), !ui.is_sizing_pass()).below(&props, content.min.y, band);
         let mut slots = header.map_or_else(PartSlots::default, |(header, parts)| {
             self.header_line(regions.header, pad_of(tokens, header.inset), parts, self.frame_rtl).1
@@ -860,6 +861,7 @@ impl BodyHooks<'_> {
         let band = top_band(&props, &ctx, here.id, tokens);
         let inner = self.inner_rect(&props, tokens, here.content_rect, band);
         let room = self.room_size(&props, &ctx, here.id, rect, inner);
+        let inner = self.fit_regions_to_room(inner, room);
         let regions =
             self.regions(&props, inner, pad, room, self.measured_sizes(), !here.ui.is_sizing_pass()).below(&props, here.content_rect.min.y, band);
         let mut scroll_wheel = None;
@@ -2094,6 +2096,7 @@ impl BodyHooks<'_> {
         let band = top_band(props, &ctx, id, &env.tokens);
         let inner = self.inner_rect(props, &env.tokens, core.content_rect, band);
         let room = self.room_size(props, &ctx, id, rect, inner);
+        let inner = self.fit_regions_to_room(inner, room);
         // A measuring run lays out and measures: it registers no instance, focus body, scroll region or body layer,
         // and claims no room in a parent flow.
         let real = !ui.is_sizing_pass();
@@ -2267,15 +2270,17 @@ impl BodyHooks<'_> {
         // measured width there and shows across the column, so it never sets the column's width. A footer the body
         // places shows across its slot the same way, and so does a footer in its own band under a container that takes
         // its width from its content.
-        if footer_in_end(props) || footer_in_body(props) || !self.wide() {
+        if props.footer.is_some() {
+            let column = footer_in_end(props) || footer_in_body(props) || !self.wide();
             // A footer the body places scrolls with the body, so a control of it that takes the focus out of view is
             // brought into view by the container, as one of the body is.
             let owner = (footer_in_body(props) && plan.scroll.is_some()).then_some(ScrollOwner { id: plan.id, view: false, covered: 0.0 });
             plan.footer_env = plan.region_env.derive_local(|scoped| {
-                scoped.content_column = true;
-                // A footer in the end region or in the body keeps its measured width, whatever width the container takes.
-                if footer_in_end(props) || footer_in_body(props) {
-                    scoped.region_of = None;
+                scoped.content_column |= column;
+                // A footer the body places already measures in a region of unbounded height. Other footers need
+                // unbounded height here so a tile grid takes the height of its lines in both runs.
+                if !footer_in_body(props) {
+                    scoped.unbounded.1 = true;
                 }
                 scoped.scroll_owner = owner.or(scoped.scroll_owner);
             });
@@ -2342,10 +2347,7 @@ impl BodyHooks<'_> {
                 if let Some(short) = fitted {
                     scoped.rank_short = Some(short);
                 }
-                if in_end {
-                    scoped.content_column = true;
-                    scoped.region_of = None;
-                }
+                scoped.content_column |= in_end;
             })
         });
         let frame = RegionFrame { id: plan.id, rtl: plan.rtl, node: plan.node, env: end_env.as_ref().unwrap_or(&plan.line_env), gap: plan.gap };

@@ -20,6 +20,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - An `Even` column that reaches past the grid's room gives a child that fills its width only the part in the room.
   Before, the child was as wide as the column, so its end was outside the grid. A child whose content is wider than that
   part keeps its width. `GridCursor::fill_room`, `cell` and `next_cell` give these widths.
+- A footer is as high as a collection in it, such as a `TileGrid`, also outside a grid. Before, the collection got no
+  height there and showed no items.
 - `GridCursor::in_fill_column` tells whether the next child goes in a `Fill` column, and `GridCursor::widths` gives the
   width of each column.
 
