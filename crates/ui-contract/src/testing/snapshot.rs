@@ -1,16 +1,18 @@
 //! Stories rendered to images offscreen: egui's wgpu test renderer over what [`Frames`](super::Frames) recorded with
-//! `record_paint`. The renderer prefers a software adapter, so it runs without a display or a GPU.
+//! `record_paint`. The renderers prefer a software adapter, so they run without a display or a GPU.
 
 use crate::runtime::egui::fixture::FullOutput;
 use crate::runtime::overlay;
 use egui::{Context, Rect, TextureId, TexturesDelta};
 use egui_kittest::TestRenderer as _;
-use egui_kittest::wgpu::WgpuTestRenderer;
+use egui_kittest::wgpu::{WgpuTestRenderer, create_render_state, default_wgpu_setup};
+use egui_wgpu::{RendererOptions, WgpuSetup, WgpuSetupExisting};
 use std::collections::HashSet;
+use std::sync::OnceLock;
 
 pub use image::RgbaImage;
 
-/// A wgpu device and egui renderer that renders one context's frames after another's.
+/// An egui renderer on the process's one wgpu device, which renders one context's frames after another's.
 pub struct Renderer {
     inner: WgpuTestRenderer,
     /// The textures the current context has set, which [`Renderer::finish`] frees.
@@ -24,12 +26,12 @@ impl Default for Renderer {
 }
 
 impl Renderer {
-    /// A renderer on the preferred adapter.
+    /// A renderer on the process's wgpu device, which the first renderer makes on the preferred adapter.
     ///
     /// # Panics
     /// When wgpu finds no adapter.
     pub fn new() -> Self {
-        Renderer { inner: WgpuTestRenderer::new(), textures: HashSet::new() }
+        Renderer { inner: WgpuTestRenderer::from_setup(WgpuSetup::Existing(shared_device().clone())), textures: HashSet::new() }
     }
 
     /// The image of `paint` (from [`Frames::take_paint`](super::Frames::take_paint)) at the context's pixels per point,
@@ -51,6 +53,26 @@ impl Renderer {
         let mut delta = TexturesDelta { set: Default::default(), free: self.textures.drain().collect() };
         self.inner.handle_delta(&mut delta);
     }
+}
+
+/// The wgpu device every [`Renderer`] in the process draws with, made on first use and kept until the process exits.
+///
+/// Renderers with a device each crash the process now and then (SIGSEGV in libvulkan's `loader_get_icd_and_device`)
+/// when they run on several threads, as story-render's workers and parallel tests do: the Vulkan loader adds and frees
+/// its device records under one lock while other calls walk them under another (seen with libvulkan 1.4.341 and Mesa's
+/// lavapipe). The walks also happen while a device renders, so a lock around creating and dropping renderers still
+/// crashes. With one device that is never destroyed, the records do not change after the first renderer is made.
+fn shared_device() -> &'static WgpuSetupExisting {
+    static DEVICE: OnceLock<WgpuSetupExisting> = OnceLock::new();
+    DEVICE.get_or_init(|| {
+        let state = create_render_state(default_wgpu_setup(), RendererOptions::PREDICTABLE);
+        WgpuSetupExisting {
+            instance: state.instance.clone(),
+            adapter: state.adapter.clone(),
+            device: state.device.clone(),
+            queue: state.queue.clone(),
+        }
+    })
 }
 
 /// The screen rects the layers shown last frame and not fading out paint in: popups, dialogs, windows shown as layers,
