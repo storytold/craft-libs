@@ -4,7 +4,7 @@ use super::opener::{Opener, Trigger};
 use super::place::{Anchor, DragBounds, FloatPlace, OverlayFit, Place, Resize, ResizeEdges, SizeLimits, ViewportShare};
 use crate::contract::{POPOVER_PAD, POPUP_PAD, Pad};
 use crate::runtime::access::PopupKind;
-use crate::runtime::env::EnclosingPanel;
+use crate::runtime::env::{EnclosingPanel, Label};
 use crate::runtime::focus::{FocusPolicy, Initial};
 use crate::runtime::motion::{MotionSpec, spec};
 use crate::runtime::overlay::{Backdrop, LayerRole, Rank};
@@ -222,6 +222,7 @@ pub struct Overlay {
     pub keys: OwnerClass,
     /// Its focus scope.
     pub focus: FocusPolicy,
+    pub(super) pane_boundary_label: Option<Label>,
     /// Its dismissal rules.
     pub dismiss: Dismiss,
     /// Open and close motion.
@@ -343,6 +344,7 @@ impl Overlay {
             rank,
             keys,
             focus,
+            pane_boundary_label: None,
             dismiss: Dismiss::new(),
             motion: spec::OPEN_FADE,
             opener: None,
@@ -879,6 +881,13 @@ impl Overlay {
     /// Sets the focus scope.
     pub fn focus(mut self, focus: FocusPolicy) -> Overlay {
         self.focus = focus;
+        self
+    }
+
+    /// Gives a floating pane its own F6 destination and the title announced on entry.
+    #[doc(hidden)]
+    pub fn pane_boundary(mut self, label: impl Into<Label>) -> Self {
+        self.pane_boundary_label = Some(label.into());
         self
     }
 

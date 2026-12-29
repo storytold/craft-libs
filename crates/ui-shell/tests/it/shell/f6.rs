@@ -251,8 +251,11 @@ fn f6_reverse_visits_an_unranked_child_only_once() {
 #[trial]
 fn f6_visits_a_standalone_floating_group_after_ranked_panes() {
     use craft_ui::docking::FloatingGroup;
+    use craft_ui::runtime::env::RootEnv;
     use craft_ui::runtime::focus::order_pane;
+    use craft_ui::runtime::frame::FrameInput;
 
+    let spoken = Rc::new(RefCell::new(Vec::new()));
     let seen = Rc::new(RefCell::new(Seen::default()));
     let mut show = |ui: &mut Ui| {
         let button = |ui: &mut Ui, name| {
@@ -279,9 +282,49 @@ fn f6_visits_a_standalone_floating_group_after_ranked_panes() {
             .show(ui, &mut ());
     };
     let mut frames = Frames::new();
+    let output = Rc::clone(&spoken);
+    frames.app_input(move |_, frame| {
+        output.borrow_mut().extend(frame.announcements);
+        FrameInput::new(RootEnv::default())
+    });
     frames.idle(4, &mut show);
     assert_eq!(f6(&mut frames, &mut show, &seen, Modifiers::NONE), Some(BODY));
     assert_eq!(f6(&mut frames, &mut show, &seen, Modifiers::NONE), Some("Toolbar"));
     assert_eq!(f6(&mut frames, &mut show, &seen, Modifiers::NONE), Some("Floating"));
+    assert!(spoken.borrow().iter().any(|label| label == "Floating Tools"));
     assert_eq!(f6(&mut frames, &mut show, &seen, Modifiers::SHIFT), Some("Toolbar"));
+}
+
+#[trial]
+fn f6_keeps_embedded_document_toolbar_and_body_as_separate_stops() {
+    use craft_ui::runtime::focus::order_pane;
+    use craft_ui::shell::DocumentWindow;
+
+    let seen = Rc::new(RefCell::new(Seen::default()));
+    let mut show = |ui: &mut Ui| {
+        let button = |ui: &mut Ui, name| {
+            let id = Button::new(name).show(ui).response.id;
+            let mut seen = seen.borrow_mut();
+            seen.buttons.retain(|(previous, _)| *previous != name);
+            seen.buttons.push((name, id));
+        };
+        AppShell::new(WindowKey::main())
+            .body(|ui, _, _: &mut ()| {
+                order_pane(ui, 10);
+                button(ui, "Ranked");
+                let rect = egui::Rect::from_min_size(egui::pos2(180.0, 100.0), egui::vec2(480.0, 350.0));
+                DocumentWindow::new("Document").first_placed(rect).show(ui, |ui, _| {
+                    AppShell::embedded(WindowKey::new("document"))
+                        .top(Slot::new("document_tools"), |_| None, |ui, _, _: &mut ()| button(ui, "Document toolbar"))
+                        .body(|ui, _, _| button(ui, "Document body"))
+                        .show(ui, &mut ());
+                });
+            })
+            .show(ui, &mut ());
+    };
+    let mut frames = Frames::new();
+    frames.idle(4, &mut show);
+    let visited = (0..8).map(|_| f6(&mut frames, &mut show, &seen, Modifiers::NONE)).collect::<Vec<_>>();
+    assert!(visited.contains(&Some("Document toolbar")), "{visited:?}");
+    assert!(visited.contains(&Some("Document body")), "{visited:?}");
 }
