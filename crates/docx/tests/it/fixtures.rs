@@ -4434,7 +4434,7 @@ fn a_floating_table_without_anchors_is_placed_as_in_word() {
     d.body = vec![Arc::new(Block::Table(t)), craft_wordmodel::para_block(Paragraph::default())];
     let back = craft_docx::read(&craft_docx::write(&d).unwrap()).unwrap();
     let Block::Table(t) = &*back.body[0] else { panic!("a table") };
-    assert_eq!(t.props.float.map(|f| (f.v_rel, f.y < 0.1)), Some((Anchor::Margin, true)));
+    assert_eq!(t.props.float.map(|f| (f.h_rel, f.v_rel, f.y.abs() < 0.1)), Some((Anchor::Column, Anchor::Margin, true)));
 }
 
 /// Text frames (`w:framePr` without a drop cap), as NIH's templates put a footer's page number in
