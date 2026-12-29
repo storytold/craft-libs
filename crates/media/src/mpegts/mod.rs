@@ -474,9 +474,9 @@ pub struct File {
     pub warnings: Vec<String>,
 }
 
-/// Largest unit `read_unit` returns. The biggest real units are intra pictures (a few MB at
-/// 4K/8K broadcast rates); a stream without PES timestamps can make one unit of a whole PID.
-pub const MAX_UNIT_BYTES: u32 = 128 << 20;
+/// Largest unit `read_unit` returns: the crate-wide whole-unit limit (see
+/// [`crate::MAX_UNIT_BYTES`]), which a stream without PES timestamps can make one unit of a whole PID hit.
+pub use crate::MAX_UNIT_BYTES;
 
 /// Bytes reserved up front by `read_unit`; the buffer grows beyond this only as data is read.
 const UNIT_PREALLOC: usize = 1 << 20;

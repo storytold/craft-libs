@@ -504,6 +504,54 @@ fn a_block_larger_than_u32_is_skipped_without_reading_its_body() {
     }
 }
 
+/// An unlaced block claiming 3.5 GiB inside a source reporting that length: indexing accepts it,
+/// but reading the sample refuses over the unit limit before allocating or reading (Sparse refuses
+/// any read over 64 MiB, so a read attempt here fails differently and allocates first).
+#[test]
+fn an_over_limit_block_is_refused_without_allocating_or_reading() {
+    use crate::matroska::Error;
+
+    let frame: u64 = 3_500_000_000;
+    let mut hdr = Vec::new();
+    write_id(&mut hdr, SIMPLE_BLOCK);
+    ebml::write_size(&mut hdr, 4 + frame, 8);
+    hdr.extend_from_slice(&[0x81, 0, 0, 0x80]);
+    let prefix = one_cluster(0, &hdr);
+    let len = prefix.len() as u64 + frame;
+    let src = Sparse { prefix, len };
+    let f = open_with(&src, &OpenOptions::default()).expect("the over-limit block indexes");
+    assert_eq!(f.tracks[0].samples.len(), 1, "one sample indexes: {:?}", f.tracks[0].samples);
+
+    let err = f.read_sample(&src, 0, 0).unwrap_err();
+    assert!(matches!(err, Error::TooLarge(_)), "{err:?}");
+    assert!(err.to_string().contains("128 MiB"), "{err}");
+
+    let mut dm = Demuxer::with_options(&src, OpenOptions { index: false, ..Default::default() }).expect("the streaming demuxer opens");
+    let err = dm.next_packet().unwrap_err();
+    assert!(matches!(err, Error::TooLarge(_)), "{err:?}");
+}
+
+/// A source that reports fewer bytes at read time than it had at open: the indexed sample's range
+/// is re-checked and refused as past the end, not read.
+#[test]
+fn a_sample_past_a_shrunk_sources_end_is_refused() {
+    use crate::matroska::Error;
+
+    let bytes = synthetic();
+    let f = open_with(bytes.as_slice(), &OpenOptions::default()).expect("the synthetic file opens");
+    let last = f.tracks.iter().flat_map(|t| t.samples.iter()).last().expect("a sample");
+    let (track, index) = f
+        .tracks
+        .iter()
+        .position(|t| t.samples.iter().any(|s| s.offset == last.offset))
+        .map(|ti| (ti, f.tracks[ti].samples.iter().position(|s| s.offset == last.offset).unwrap()))
+        .expect("the last sample's track");
+    let shrunk = &bytes[..last.offset as usize];
+    let err = f.read_sample(shrunk, track, index).unwrap_err();
+    assert!(matches!(err, Error::Invalid(_)), "{err:?}");
+    assert!(err.to_string().contains("past end of file"), "{err}");
+}
+
 /// One fake Cluster candidate: it costs the resync two window refills, about 128 KiB.
 fn fake_cluster_unit() -> Vec<u8> {
     let mut unit = Vec::new();

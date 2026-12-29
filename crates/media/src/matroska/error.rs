@@ -49,6 +49,18 @@ impl From<io::Error> for Error {
     }
 }
 
+impl From<crate::source::ReadIntoError> for Error {
+    fn from(e: crate::source::ReadIntoError) -> Self {
+        use crate::source::ReadIntoError;
+        match e {
+            ReadIntoError::PastEnd => Error::Invalid("sample past end of file".into()),
+            ReadIntoError::TooLarge => Error::TooLarge("sample over the 128 MiB unit limit"),
+            ReadIntoError::Reserve => Error::TooLarge("sample size cannot be reserved"),
+            ReadIntoError::Io(e) => Error::Io(e),
+        }
+    }
+}
+
 /// Result alias using the demuxer [`Error`].
 pub type Result<T> = std::result::Result<T, Error>;
 

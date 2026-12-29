@@ -1266,6 +1266,12 @@ always built, so a crate that uses only `bitstream` can name it too. `isobmff::B
 `Read + Seek`; it is `Send + Sync` when the reader is `Send`. Implement the trait once for a
 custom source (a web `Blob`, a network range reader) to use every container with it.
 
+Whole units read from a source (a Matroska sample, a Bink frame, an ISO BMFF sample, an MPEG-TS
+unit) go through one checked read: at most `craft_media::MAX_UNIT_BYTES` (128 MiB) per unit, and
+never past the length the source reports at read time — both checked before anything is allocated
+for the unit, with a fallible reservation, so a damaged size field cannot make a read allocate
+gigabytes (on wasm32, aborting the tab).
+
 ## Interleaving live streams
 
 `craft_media::interleave::Interleaver` (always built) merges the packets of several live streams,

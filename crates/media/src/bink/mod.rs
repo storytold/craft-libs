@@ -327,17 +327,16 @@ impl BinkFile {
     /// separates them.
     pub fn read_frame<S: ByteSource + ?Sized>(&self, src: &S, i: usize) -> Result<Vec<u8>> {
         let Some(f) = self.frames.get(i) else { return invalid(format!("no frame {i}")) };
-        // `open` checked the frame against the length the source had then
-        if f.offset.checked_add(u64::from(f.size)).is_none_or(|e| e > src.len()) {
-            return invalid(format!("frame {i} past the end of the file"));
-        }
-        // A frame can be up to 4 GiB. Reserving it can fail, and on a 32-bit target a size past
-        // `isize::MAX` cannot be asked for at all: that is an error, not a panic.
+        // `open` checked the frame against the length the source had then; the checked read
+        // re-checks against the length it reports now, before allocating.
         let mut data = Vec::new();
-        let reserved = usize::try_from(f.size).ok().and_then(|size| data.try_reserve_exact(size).ok().map(|()| size));
-        let Some(size) = reserved else { return invalid(format!("frame {i} of {} bytes is too large to read", f.size)) };
-        data.resize(size, 0);
-        src.read_at(f.offset, &mut data)?;
+        crate::source::read_into(src, f.offset, u64::from(f.size), &mut data).map_err(|e| match e {
+            crate::source::ReadIntoError::PastEnd => Error::Invalid(format!("frame {i} past the end of the file")),
+            crate::source::ReadIntoError::TooLarge | crate::source::ReadIntoError::Reserve => {
+                Error::Invalid(format!("frame {i} of {} bytes is too large to read", f.size))
+            }
+            crate::source::ReadIntoError::Io(e) => Error::Io(e),
+        })?;
         Ok(data)
     }
 
