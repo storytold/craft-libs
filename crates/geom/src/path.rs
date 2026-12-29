@@ -453,6 +453,32 @@ impl SubPath {
             _ => a,
         }
     }
+    /// The subpath closed as a fill closes it: an open one by a straight line from its last anchor to
+    /// its first. An open subpath does not draw the last anchor's outgoing handle or the first one's
+    /// incoming handle, and either would bend that line, so both are moved onto their anchors. A
+    /// closed subpath comes back as it is.
+    ///
+    /// ```
+    /// use craft_geom::{Point, SubPath};
+    /// let mut corner = SubPath::polyline(&[Point::new(0.0, 0.0), Point::new(9.0, 0.0), Point::new(9.0, 9.0)], false);
+    /// corner.anchors[2].h_out = Point::new(0.0, 20.0);
+    /// let closed = corner.closed_for_fill();
+    /// assert!(closed.closed && closed.segment_is_line(2));
+    /// ```
+    #[must_use = "the subpath itself is not changed"]
+    pub fn closed_for_fill(&self) -> SubPath {
+        let mut sp = self.clone();
+        if !sp.closed {
+            if let Some(first) = sp.anchors.first_mut() {
+                first.h_in = first.p;
+            }
+            if let Some(last) = sp.anchors.last_mut() {
+                last.h_out = last.p;
+            }
+            sp.closed = true;
+        }
+        sp
+    }
     /// Bend segment `seg` so its point at `t` moves by `dv`: both inner control points move by
     /// dv / 3t(1-t), since B(t) moves by 3t(1-t) times that. A smooth anchor stays smooth: its other
     /// handle turns with the moved one. False when there is no such segment, and at `t` of 0 or 1
@@ -1973,6 +1999,27 @@ mod tests {
         let (out, input) = original.nudged_handles(0, dv).unwrap();
         assert!(out.y < original.anchors[0].h_out.y && input.y < original.anchors[1].h_in.y);
         assert!(out.y.is_finite() && input.y.is_finite());
+    }
+
+    /// An open subpath closes with a straight line, so its area stays, and only the two handles that it
+    /// does not draw move. A closed one, an empty one and a point keep what they have.
+    #[test]
+    fn closing_for_a_fill_keeps_the_area_and_the_drawn_handles() {
+        let far = |x: f64, y: f64| Anchor::with_handles(Point::new(x, y), Point::new(x - 70.0, y + 20.0), Point::new(x + 30.0, y + 60.0));
+        // Away from the origin, where the closing line adds to the signed area.
+        let open = SubPath::new(vec![far(300.0, 20.0), far(390.0, 20.0), far(390.0, 110.0)], false);
+        let closed = open.closed_for_fill();
+        assert!(closed.closed && closed.segment_is_line(2));
+        assert_eq!(closed.anchors[0].h_out, open.anchors[0].h_out);
+        assert_eq!(closed.anchors[1], open.anchors[1]);
+        assert_eq!(closed.anchors[2].h_in, open.anchors[2].h_in);
+        assert!((closed.signed_area() - open.signed_area()).abs() < 1e-6, "{} and {}", closed.signed_area(), open.signed_area());
+
+        let ring = SubPath { closed: true, ..open };
+        assert_eq!(ring.closed_for_fill(), ring);
+        assert_eq!(SubPath::new(vec![], false).closed_for_fill(), SubPath::new(vec![], true));
+        let point = SubPath::new(vec![far(5.0, 5.0)], false).closed_for_fill();
+        assert_eq!((point.segment_count(), point.anchors[0].p), (0, Point::new(5.0, 5.0)));
     }
 
     /// Handles 0.1° from parallel can barely move the point sideways: a sideways drag changes

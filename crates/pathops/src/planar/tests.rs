@@ -2087,6 +2087,14 @@ fn cut_out_keeps_open_paths_without_area_open() {
     assert_eq!(Some(cut), cut_out(&open, &middle, false, 1e-3));
     let overshoot = poly(&[(120.0, 0.0), (140.0, 0.0)], false);
     assert_eq!(cut_out(&open, &overshoot, true, 1e-3), None);
+
+    // The piece lies on the line between the ends, which closes the fill of the higher triangle only:
+    // the lower one encloses too little to count.
+    let piece = poly(&[(3000.0, 0.0), (6000.0, 0.0)], false);
+    for (height, on_it) in [(1e-5, false), (100.0, true)] {
+        let triangle = PathData::single(poly(&[(0.0, 0.0), (5000.0, height), (10_000.0, 0.0)], false));
+        assert_eq!(cut_out(&triangle, &piece, true, 1e-6).is_some(), on_it, "{height}");
+    }
 }
 
 /// A path whose lobes have signed areas that cancel encloses them all the same. A path that retraces
@@ -2130,6 +2138,31 @@ fn lobes_that_cancel_are_an_enclosed_area() {
     assert!(closed.area().abs() < 1e-3, "{}", closed.area());
     assert_eq!(crate::try_area(&PathData::single(tangle.clone()), FillRule::NonZero), Err(crate::PathOpsError::TooComplex));
     assert!(!encloses_area(&tangle), "a path too complex to measure");
+}
+
+/// `points` as an open path whose end anchors have handles that point away from it, `before` at the
+/// start and `after` at the end. A fill draws neither.
+fn with_end_handles(points: &[(f64, f64)], before: (f64, f64), after: (f64, f64)) -> SubPath {
+    let mut sp = poly(points, false);
+    sp.anchors.first_mut().unwrap().h_in = before.into();
+    sp.anchors.last_mut().unwrap().h_out = after.into();
+    sp
+}
+
+/// A fill closes an open path with a straight line, whatever handles its end anchors have: a path
+/// that would have an area only with that line bent encloses none, and the edge to cut is the line.
+#[test]
+fn end_handles_do_not_bend_the_edge_that_closes_a_fill() {
+    let line = with_end_handles(&[(0.0, 0.0), (90.0, 0.0)], (0.0, 60.0), (90.0, 60.0));
+    assert!(!encloses_area(&line));
+
+    let corner = with_end_handles(&[(0.0, 0.0), (90.0, 0.0), (90.0, 90.0)], (-90.0, 90.0), (0.0, 180.0));
+    assert!(encloses_area(&corner));
+    let path = PathData::single(corner);
+    let piece = poly(&[(60.0, 60.0), (0.0, 0.0), (40.0, 0.0)], false);
+    let cut = cut_out(&path, &piece, true, 1e-3).expect("on the straight closing edge");
+    let left: Vec<Vec<Point>> = cut.subpaths.iter().map(|sp| sp.anchors.iter().map(|a| a.p).collect()).collect();
+    assert_eq!(left, [[(40.0, 0.0), (90.0, 0.0), (90.0, 90.0)].map(Point::from).to_vec()]);
 }
 
 #[test]

@@ -388,13 +388,13 @@ fn the_sweep_of_a_map_is_kept_when_asked_for() {
     assert!(with.2.arr.is_some() && without.2.arr.is_none());
 }
 
-/// Does `sp`, closed, enclose an area (rather than retrace itself)? The Shape Builder closes the
-/// open subpaths of filled paths that do. A path that crosses itself, such as a bow tie or an S
-/// curve, encloses its lobes also when their signed areas cancel. The Shape Builder leaves a path
-/// it cannot measure open so the other shapes keep their regions.
+/// Does `sp`, closed as a fill closes it ([`SubPath::closed_for_fill`]), enclose an area (rather
+/// than retrace itself)? A caller that wants the open subpaths of a filled path to bound Shape Builder
+/// regions closes those that do that way. A path that crosses itself, such as a bow tie or an S
+/// curve, encloses its lobes also when their signed areas cancel. One that cannot be measured counts
+/// as enclosing none, so it stays open and the other shapes keep their regions.
 pub fn encloses_area(sp: &SubPath) -> bool {
-    let mut closed = sp.clone();
-    closed.closed = true;
+    let closed = sp.closed_for_fill();
     let mut bp = BezPath::new();
     closed.to_bezpath_into(&mut bp);
     let size = bp.bounding_box().size();
@@ -419,8 +419,8 @@ fn on_one_line(sp: &SubPath) -> bool {
 /// edge): a closed subpath opens there, an open one splits in two (or loses an end), and a piece
 /// that runs all the way round takes its subpath. Where the subpath crosses itself, only the pass
 /// the piece runs along goes, so the loop of one curve can be cut out of it. With `fill_closes`, open subpaths that enclose an
-/// area ([`encloses_area`]) run on round an invisible closing edge, as the Shape Builder sees a
-/// filled path: a piece may run over it, and it never comes back as a visible segment. None when
+/// area ([`encloses_area`]) run on round an invisible, straight closing edge, as the Shape Builder
+/// sees a filled path: a piece may run over it, and it never comes back as a visible segment. None when
 /// the piece doesn't lie on `path` within `tol`.
 pub fn cut_out(path: &PathData, piece: &SubPath, fill_closes: bool, tol: f64) -> Option<PathData> {
     let n = piece.segment_count();
@@ -446,11 +446,11 @@ pub fn cut_out(path: &PathData, piece: &SubPath, fill_closes: bool, tol: f64) ->
         .iter()
         .enumerate()
         .filter_map(|(i, sp)| {
-            let mut g = SubPath { anchors: sp.anchors.clone(), closed: sp.closed || fill_closes };
+            let mut g = if fill_closes { sp.closed_for_fill() } else { sp.clone() };
             let mut at = mid_on(&g)?;
             // Only a subpath the piece may lie on is measured: that can take a sweep.
             if !sp.closed && fill_closes && !encloses_area(sp) {
-                g.closed = false;
+                g = sp.clone();
                 at = mid_on(&g)?;
             }
             Some((i, g, at.0, at.1))

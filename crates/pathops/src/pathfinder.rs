@@ -1332,7 +1332,9 @@ fn along_closely(a: &[PathSeg], b: &[PathSeg], tol: f64) -> bool {
 fn outline_edges(arr: &Arrangement, shapes: &[Shape], precision: f64) -> Vec<Shape> {
     // Sorted by x (then y), so a segment needs only the junctions inside its control box.
     let junctions = arr.junctions();
-    let scale = shapes.iter().filter_map(|s| s.path.control_bounds()).map(|r| r.width().max(r.height())).fold(1.0, f64::max);
+    // Measured on the fills: handles past the ends of an open path are no part of the art.
+    let bounds = |s: &Shape| if s.path.is_closed() { s.path.control_bounds() } else { Some(fill_bezpath(&s.path).control_box()) };
+    let scale = shapes.iter().filter_map(bounds).map(|r| r.width().max(r.height())).fold(1.0, f64::max);
     let tol = scale * 1e-7;
     let reach = tol.max(1e-6 * (precision / DEFAULT_PRECISION).clamp(0.1, 1000.0));
     // (chain, key, source index)
@@ -1342,8 +1344,7 @@ fn outline_edges(arr: &Arrangement, shapes: &[Shape], precision: f64) -> Vec<Sha
             if sp.anchors.len() < 2 {
                 continue;
             }
-            let mut sp = sp.clone();
-            sp.closed = true;
+            let sp = sp.closed_for_fill();
             // Split each segment at junctions; record which piece starts are breaks.
             let mut pieces: Vec<(Seg, bool)> = Vec::new();
             for i in 0..sp.segment_count() {

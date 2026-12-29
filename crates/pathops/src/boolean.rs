@@ -126,19 +126,16 @@ impl WindingNumber for Multi {
     }
 }
 
-/// Convert a (filled) path to a closed BezPath: every subpath with ≥ 2 anchors is closed.
+/// Convert a (filled) path to a closed BezPath: every subpath with ≥ 2 anchors is closed, an open
+/// one by a straight line ([`SubPath::closed_for_fill`]). The handles past the ends of an open one are
+/// not part of its fill, so nothing checks that they are finite.
 pub(crate) fn fill_bezpath(p: &PathData) -> BezPath {
     let mut bp = BezPath::new();
-    for sp in &p.subpaths {
-        if sp.anchors.len() < 2 {
-            continue;
-        }
+    for sp in p.subpaths.iter().filter(|sp| sp.anchors.len() >= 2) {
         if sp.closed {
             sp.to_bezpath_into(&mut bp);
         } else {
-            let mut c = sp.clone();
-            c.closed = true;
-            c.to_bezpath_into(&mut bp);
+            sp.closed_for_fill().to_bezpath_into(&mut bp);
         }
     }
     bp
@@ -1548,6 +1545,38 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// An open path fills up to the straight line between its ends. Handles there that point away from
+    /// the path change neither its area nor what Unite and Outline make of it.
+    #[test]
+    fn handles_past_the_ends_of_an_open_path_do_not_bend_its_fill() {
+        let corner = SubPath::polyline(&[Point::new(0.0, 0.0), Point::new(90.0, 0.0), Point::new(90.0, 90.0)], false);
+        let mut handled = corner.clone();
+        // Long enough that Outline would not split the art half a point from a corner, if they counted
+        // as part of its size.
+        handled.anchors[0].h_in = Point::new(-1e7, 90.0);
+        handled.anchors[2].h_out = Point::new(0.0, 1e7);
+        let [corner, handled] = [corner, handled].map(PathData::single);
+        assert_eq!(fill_bezpath(&handled), fill_bezpath(&corner));
+        for rule in [FillRule::NonZero, FillRule::EvenOdd] {
+            assert!((try_area(&handled, rule).unwrap() - 4050.0).abs() < 1e-6, "{rule:?}");
+            assert_eq!(try_unite_all(&[(&handled, rule)]).unwrap(), try_unite_all(&[(&corner, rule)]).unwrap(), "{rule:?}");
+        }
+        let tile = PathData::single(SubPath::polyline(&[(89.5, -5.0), (99.0, -5.0), (99.0, 5.0), (89.5, 5.0)].map(Point::from), true));
+        let [with, without] = [handled, corner].map(|p| {
+            let shapes = [(p, 0), (tile.clone(), 1)].map(|(p, key)| crate::Shape::new(p, FillRule::NonZero, key));
+            crate::pathfinder(crate::PathfinderOp::Outline, &shapes).into_iter().map(|s| s.path).collect::<Vec<_>>()
+        });
+        assert!(without.len() > 2, "{without:?}");
+        assert_eq!(with, without);
+
+        // Such a handle is not read, but one that the path draws has to be a number.
+        let mut infinite = PathData::single(SubPath::polyline(&[Point::new(0.0, 0.0), Point::new(90.0, 0.0), Point::new(90.0, 90.0)], false));
+        infinite.subpaths[0].anchors[0].h_in = Point::new(f64::INFINITY, 0.0);
+        assert!((try_area(&infinite, FillRule::NonZero).unwrap() - 4050.0).abs() < 1e-6);
+        infinite.subpaths[0].anchors[0].h_out = Point::new(f64::INFINITY, 0.0);
+        assert_eq!(try_area(&infinite, FillRule::NonZero), Err(PathOpsError::NonFinite));
     }
 
     #[test]

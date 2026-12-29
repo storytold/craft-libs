@@ -262,6 +262,14 @@ fn open_outlines_are_closed_as_a_fill_closes_them() {
     art.subpaths[0].closed = false;
     let b = run(&art, spec(4.0, 1, BridgeDirection::Vertical));
     assert_eq!((b.islands, b.bridges, b.unbridged), (1, 1, 0));
+
+    // Handles past the ends do not bend the edge that closes the outline.
+    let ends = &mut art.subpaths[0].anchors;
+    for (end, out) in [(0, false), (ends.len() - 1, true)] {
+        let to = ends[end].p + kurbo::Vec2::new(35.0, 25.0);
+        if out { ends[end].h_out = to } else { ends[end].h_in = to }
+    }
+    assert_eq!(run(&art, spec(4.0, 1, BridgeDirection::Vertical)).path, b.path);
 }
 
 #[test]
