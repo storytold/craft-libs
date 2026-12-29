@@ -168,19 +168,11 @@ fn placement(ip: &Interp, p: &Params) -> R<M> {
     Ok(s.then(&inv).then(&ip.gs.ctm))
 }
 
-/// 12- and 16-bit samples as 8-bit.
-fn to_8bit(data: Vec<u8>, bpc: usize) -> Vec<u8> {
+/// 12- and 16-bit samples as 8-bit, for rows of `n` samples padded to bytes.
+fn to_8bit(data: Vec<u8>, bpc: usize, n: usize) -> Vec<u8> {
     match bpc {
         16 => data.chunks(2).map(|c| c.first().copied().unwrap_or(0)).collect(),
-        12 => {
-            let mut out = Vec::with_capacity(data.len() * 2 / 3);
-            for c in data.chunks(3) {
-                let (a, b, d) = (c.first().copied().unwrap_or(0), c.get(1).copied().unwrap_or(0), c.get(2).copied().unwrap_or(0));
-                out.push(a);
-                out.push((b << 4) | (d >> 4));
-            }
-            out
-        }
+        12 => data.chunks((n * 12).div_ceil(8).max(1)).flat_map(|line| (0..n).map(|i| (sample(line, i, 12) >> 4) as u8)).collect(),
         _ => data,
     }
 }
@@ -201,8 +193,8 @@ fn place(ip: &mut Interp, p: Params, space: Space, data: Vec<u8>, dct: bool, mas
     if ip.gs.nulldev {
         return Ok(());
     }
-    let (data, bpc) = if !dct && matches!(p.bpc, 12 | 16) { (to_8bit(data, p.bpc), 8) } else { (data, p.bpc) };
-    let decode = p.decode.map(|d| d.iter().map(|v| *v as f32).collect::<Vec<_>>());
+    let (data, bpc) = if !dct && matches!(p.bpc, 12 | 16) { (to_8bit(data, p.bpc, p.w * comps), 8) } else { (data, p.bpc) };
+    let decode = p.decode.as_ref().map(|d| d.iter().map(|v| *v as f32).collect::<Vec<_>>());
     let img_space = match &space {
         Space::Gray => Some(ImgSpace::Gray),
         Space::Rgb => Some(ImgSpace::Rgb),
@@ -232,15 +224,22 @@ fn place(ip: &mut Interp, p: Params, space: Space, data: Vec<u8>, dct: bool, mas
     ip.charge(data.len() as u64 / 4 + 1)?;
     ip.alloc(p.w.saturating_mul(p.h).saturating_mul(4))?;
     let mut rgb = Vec::with_capacity(p.w * p.h * 4);
+    // The value that sample `s` of component `c` stands for.
+    let dmax = match &space {
+        Space::Indexed { hival, .. } => *hival as f64,
+        _ => 1.0,
+    };
+    let value = |c: usize, s: u8| {
+        let (lo, hi) = match p.decode.as_deref().and_then(|d| d.get(c * 2..c * 2 + 2)) {
+            Some([lo, hi]) => (*lo, *hi),
+            _ => (0.0, dmax),
+        };
+        lo + f64::from(s) / 255.0 * (hi - lo)
+    };
     if comps == 1 {
         let mut table = Vec::with_capacity(256);
-        let dmax = match &space {
-            Space::Indexed { hival, .. } => *hival as f64,
-            _ => 1.0,
-        };
-        for v in 0..256 {
-            let x = f64::from(v) / 255.0 * dmax;
-            table.push(gfx::to_device(ip, &space, &[x], 0)?);
+        for s in 0..=u8::MAX {
+            table.push(gfx::to_device(ip, &space, &[value(0, s)], 0)?);
         }
         let cmyk = table.iter().any(|c| matches!(c, DevColor::Cmyk(..)));
         for s in &data {
@@ -261,7 +260,7 @@ fn place(ip: &mut Interp, p: Params, space: Space, data: Vec<u8>, dct: bool, mas
         let c = match cache.get(px) {
             Some(c) => *c,
             None => {
-                let v: Vec<f64> = px.iter().map(|b| f64::from(*b) / 255.0).collect();
+                let v: Vec<f64> = px.iter().enumerate().map(|(c, s)| value(c, *s)).collect();
                 let c = gfx::to_device(ip, &space, &v, 0)?;
                 if cache.len() < 65536 {
                     cache.insert(px.to_vec(), c);
@@ -312,7 +311,7 @@ fn stencil(ip: &mut Interp, w: usize, h: usize, mut out: impl FnMut(usize, usize
             *byte = (0..8).fold(0, |b, k| b << 1 | u8::from(x * 8 + k < w && out(x * 8 + k, y)));
         }
     }
-    Ok(Stencil { w: w as u32, h: h as u32, bits })
+    Ok(Stencil { w: w as u32, h: h as u32, bits, interpolate: false })
 }
 
 /// The bytes of `h` rows of `n` samples each, and of one of the rows.
@@ -331,7 +330,7 @@ fn color_key_image(ip: &mut Interp, d: &PDict, space: Space) -> R {
         return Ok(());
     }
     let key: Vec<f64> = match d.get_name(b"MaskColor") {
-        Some(Obj::Array(a, _)) => a.items().iter().filter_map(Obj::num).collect(),
+        Some(Obj::Array(a, _)) => a.items().iter().map(|o| o.num().ok_or(PsErr::Ps("typecheck"))).collect::<R<_>>()?,
         _ => return err("typecheck"),
     };
     let ranges: Vec<(f64, f64)> = if key.len() == comps {
@@ -342,6 +341,9 @@ fn color_key_image(ip: &mut Interp, d: &PDict, space: Space) -> R {
         return err("rangecheck");
     };
     let (data, dct) = samples(ip, &p, comps)?;
+    if ip.limits.skip_images {
+        return place(ip, p, space, data, dct, None);
+    }
     if dct {
         ip.warnings.push("the mask colour of a JPEG image is not used".into());
         return place(ip, p, space, data, dct, None);
@@ -368,30 +370,33 @@ fn masked_image(ip: &mut Interp, d: &PDict, space: Space) -> R {
         return Ok(());
     }
     // The samples of the image, whether they are a JPEG, and the samples of the mask with their
-    // size and depth.
-    let (data, dct, mask, (w, h, bpc)) = match d.get_name(b"InterleaveType").and_then(|o| o.num()) {
+    // size, depth and the least one that counts as 1.
+    let half = 1 << (m.bpc.clamp(1, 16) - 1);
+    let (data, dct, mask, (w, h, bpc, one)) = match d.get_name(b"InterleaveType").and_then(|o| o.num()) {
         Some(1.0) => {
             let (all, false) = samples(ip, &p, comps + 1)? else { return err("rangecheck") };
             let (image, mask) = split_pixels(ip, &all, &p, comps)?;
-            (image, false, mask, (p.w, p.h, p.bpc))
+            (image, false, mask, (p.w, p.h, p.bpc, 1))
         }
         Some(2.0) => {
             let (image, mask) = split_rows(ip, &p, &m, comps)?;
-            (image, false, mask, (m.w, m.h, m.bpc))
+            (image, false, mask, (m.w, m.h, m.bpc, half))
         }
         Some(3.0) => {
             let (mask, false) = samples(ip, &m, 1)? else { return err("rangecheck") };
             let (image, dct) = samples(ip, &p, comps)?;
-            (image, dct, mask, (m.w, m.h, m.bpc))
+            (image, dct, mask, (m.w, m.h, m.bpc, half))
         }
         _ => return err("rangecheck"),
     };
+    if ip.limits.skip_images {
+        return place(ip, p, space, data, dct, None);
+    }
     // A sample that decodes to 1 is masked out.
     let flipped = m.decode.as_ref().and_then(|d| d.first()).is_some_and(|v| *v > 0.5);
     let (_, row) = row_bytes(w, bpc, h)?;
-    let half = 1 << (bpc - 1);
-    let mask = stencil(ip, w, h, |x, y| (sample(mask.get(y * row..).unwrap_or_default(), x, bpc) >= half) != flipped)?;
-    place(ip, p, space, data, dct, Some(mask))
+    let mask = stencil(ip, w, h, |x, y| (sample(mask.get(y * row..).unwrap_or_default(), x, bpc) >= one) != flipped)?;
+    place(ip, p, space, data, dct, Some(Stencil { interpolate: m.interpolate, ..mask }))
 }
 
 /// The image and the mask of `data`, which has a mask sample before the samples of each pixel.

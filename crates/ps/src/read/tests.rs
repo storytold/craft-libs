@@ -480,6 +480,57 @@ fn masked_images_leave_their_masked_part_out() {
     assert_eq!(mask.iter().map(|b| b >> 6).collect::<Vec<_>>(), [0b10, 0b10, 0, 0]);
 }
 
+/// The samples of the image that `dict` paints, those of its mask, and the whole PDF.
+fn painted_image(space: &str, dict: &str) -> (Vec<u8>, Vec<u8>, String) {
+    let (_, conv) = run(&format!("20 30 translate 40 40 scale {space} setcolorspace {dict} image"));
+    assert!(conv.warnings.is_empty(), "{dict}: {:?}", conv.warnings);
+    (raw_stream(&conv.pdf, b"5 0 obj"), raw_stream(&conv.pdf, b"6 0 obj"), String::from_utf8_lossy(&conv.pdf).into_owned())
+}
+
+#[test]
+fn a_mask_sample_beside_its_pixel_counts_when_it_is_not_zero() {
+    for (decode, mask) in [("[0 1]", 0b0100_0000), ("[1 0]", 0b1000_0000)] {
+        let rest = "/ImageType 1 /Width 2 /Height 1 /ImageMatrix [2 0 0 -1 0 1] /BitsPerComponent 8";
+        let dict = format!(
+            "<< /ImageType 3 /InterleaveType 1 /MaskDict << {rest} /Decode {decode} >> /DataDict << {rest} /Decode [0 1] /DataSource <00aa01bb> >> >>"
+        );
+        let (image, bits, _) = painted_image("/DeviceGray", &dict);
+        assert_eq!((image, bits), (vec![0xaa, 0xbb], vec![mask]), "{decode}");
+    }
+}
+
+#[test]
+fn a_masked_image_is_converted_by_row_and_by_its_decode() {
+    let masked = |data: &str| {
+        format!(
+            "<< /ImageType 3 /InterleaveType 3 /MaskDict << /ImageType 1 /Width 1 /Height 2 /ImageMatrix [1 0 0 -2 0 2] /BitsPerComponent 1
+             /Decode [0 1] /Interpolate true /DataSource <0000> >> /DataDict << /ImageType 1 /Width 1 /Height 2 /ImageMatrix [1 0 0 -2 0 2] {data} >> >>"
+        )
+    };
+    // Each row of 12-bit samples is filled up to a byte.
+    let (image, _, pdf) = painted_image("/DeviceGray", &masked("/BitsPerComponent 12 /Decode [0 1] /DataSource <abc0def0>"));
+    assert_eq!(image, [0xab, 0xde]);
+    assert_eq!(pdf.matches("/Interpolate true").count(), 1, "only the mask asks for it: {pdf}");
+    // A colour that is converted has its samples decoded first.
+    let decoded = masked("/BitsPerComponent 8 /Decode [1 0] /DataSource <00ff>");
+    for space in ["[/Separation /Ink /DeviceGray {}]", "[/DeviceN [/Ink /Other] /DeviceGray {pop}]"] {
+        let decoded =
+            if space.contains("DeviceN") { decoded.replace("[1 0] /DataSource <00ff>", "[1 0 1 0] /DataSource <0000ffff>") } else { decoded.clone() };
+        assert_eq!(painted_image(space, &decoded).0, [255, 255, 255, 0, 0, 0], "{space}");
+    }
+}
+
+#[test]
+fn a_masked_out_colour_costs_no_mask_when_images_are_skipped() {
+    let limits = Limits { skip_images: true, ..Limits::default() };
+    let memory = |rest: &str| {
+        let dict =
+            format!("<< /Width 1000 /Height 1000 /ImageMatrix [1000 0 0 -1000 0 1000] /BitsPerComponent 8 /Decode [0 1] /DataSource <00> {rest} >>");
+        eps_to_pdf(&eps(&format!("0 0 5 5 rectfill {dict} image")), limits).unwrap().memory
+    };
+    assert!(memory("/ImageType 4 /MaskColor [0]") < memory("/ImageType 1 /MaskColor [0]") + 1000 * 1000 / 8);
+}
+
 #[test]
 fn hostile_masked_images_never_panic() {
     let whole = ["pixels", "rows", "sources", "[1 2 3]"].map(masked);

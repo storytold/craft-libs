@@ -46,6 +46,7 @@ pub struct Stencil {
     pub w: u32,
     pub h: u32,
     pub bits: Vec<u8>,
+    pub interpolate: bool,
 }
 
 /// The device space a shading's colours were sampled in.
@@ -615,6 +616,9 @@ impl Out {
                 s.height(i32::try_from(stencil.h).unwrap_or(i32::MAX));
                 s.image_mask(true);
                 s.bits_per_component(1);
+                if stencil.interpolate {
+                    s.interpolate(true);
+                }
                 s.finish();
             }
         }
