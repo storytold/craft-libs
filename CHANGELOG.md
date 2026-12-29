@@ -6,8 +6,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-odf: shapes in table cells stay in their cells in ODT
 
-- A picture, shape, text box, chart or group in a table cell whose position is counted from the page or its margins is written to ODT as laid out in its cell (`style:flow-with-text`), as Word lays it out. It used to land on the page, so the cards of the second column of a sheet of business cards lay on top of the first column's.
-- "Layout in table cell" turned off (`Float::outside_cell`) is read from ODT and kept when saving.
+- A picture, shape, text box, chart or group in a table cell whose horizontal position is counted from the page or its margins is written to ODT as laid out in its cell (`style:flow-with-text`), as Word lays it out. It used to land on the page, so the cards of the second column of a sheet of business cards lay on top of the first column's.
+- "Layout in table cell" turned off (`Float::outside_cell`) is read from ODT and kept when saving, for the same objects.
 
 ### craft-pathops: a point inside a thin curved wall
 

@@ -407,14 +407,14 @@ pub(super) fn float_of(anchor: Option<&str>, x: Option<&str>, y: Option<&str>, g
         ..Float::default()
     };
     // Meant only for an object in a table cell (`Body::push_inline`).
-    Float { outside_cell: g.flow == Some(false) && !page && from_page(&float), ..float }
+    Float { outside_cell: g.flow == Some(false) && from_page(&float), ..float }
 }
 
 /// Whether `f` is placed sideways from the page or its margins, which in a table cell stand for
 /// the cell. (LibreOffice leaves one placed sideways from its column on the page, whatever its
 /// height is counted from.)
 pub(super) fn from_page(f: &Float) -> bool {
-    matches!(f.h_rel, Anchor::Page | Anchor::Margin)
+    matches!(f.h_rel, Anchor::Page | Anchor::Margin | Anchor::InsideMargin | Anchor::OutsideMargin)
 }
 
 /// Where a frame or shape `w` × `h` (points) sits: anchored as its `text:anchor-type` says, at

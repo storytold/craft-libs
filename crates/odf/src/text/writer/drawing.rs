@@ -199,14 +199,15 @@ impl Writer {
     /// The [`placement`] of an object in the text being written. In a table cell, one placed from
     /// the page or its margins is placed from the cell, unless it is laid out outside of it. Held
     /// in the area of its text (§20.267) it has that area, the cell, for its page. Anchored to the
-    /// page itself it would leave the cell, and be read as one that never was in it.
+    /// page itself it would leave the cell, and be read as one that never was in it. (One on a page
+    /// of a given number is that page's, wherever it is anchored.)
     pub(in crate::text) fn placed(&self, place: Place<'_>, w: f32, h: f32) -> (String, String, String) {
         let (mut anchor, mut props, xy) = placement(place, w, h);
         let float = match place {
             Place::Text(f) => f.filter(|f| f.wrap != craft_wordmodel::para::Wrap::Inline && crate::text::frames::from_page(f)),
             Place::Member(..) => None,
         };
-        if let Some(f) = float.filter(|_| self.in_cell) {
+        if let Some(f) = float.filter(|f| self.in_cell && !(f.page > 0 && anchor.starts_with(" text:anchor-type=\"page\""))) {
             if anchor.starts_with(" text:anchor-type=\"page\"") {
                 anchor = " text:anchor-type=\"paragraph\"".to_string();
             }

@@ -204,7 +204,9 @@ impl Body<'_> {
             _ => None,
         };
         if let Some(f) = float {
-            f.outside_cell &= !(self.tables.is_empty() && self.cells.is_empty());
+            // A text box, note or comment in a cell has text of its own, in no cell.
+            let (tables, cells) = self.note.as_ref().map_or((0, 0), |n| (n.tables, n.cells));
+            f.outside_cell &= self.tables.len() > tables || self.cells.len() > cells;
         }
         // A drawing in the text outside any paragraph waits for the next one.
         let drawing = matches!(inline, Inline::Image(_) | Inline::Shape { .. } | Inline::Chart(_) | Inline::Group { .. });
