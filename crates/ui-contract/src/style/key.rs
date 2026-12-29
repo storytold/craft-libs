@@ -65,8 +65,9 @@ pub enum TextInk {
     Muted,
     /// `text.faint`: a hidden item.
     Dimmed,
-    /// `text.disabled`, exempt from the text contrast minimum: an item that is out of effect but still takes a
-    /// press, read clearly apart from `Dimmed`'s faint (an undone history step under `RedoStepInk::Disabled`).
+    /// `text.disabled`, exempt from the text contrast minimum at standard contrast and 4.5:1 at high contrast: an item
+    /// that is out of effect but still takes a press, read clearly apart from `Dimmed`'s faint (an undone history step
+    /// under `RedoStepInk::Disabled`).
     Disabled,
     /// `accent.text` for a row's label, with its icon and text cells in `text.normal`: a row that reads as a link,
     /// such as a start page's recent file. Elsewhere it reads as `Normal`.

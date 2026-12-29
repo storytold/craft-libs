@@ -18,6 +18,7 @@ use craft_ui::text::TextField;
 use egui::Ui;
 
 use crate::shortcuts::recorder::{ChordRecorder, RecorderOutput};
+use crate::shortcuts::rows;
 use crate::shortcuts::state::{DialogState, Env, Target};
 use crate::shortcuts::view::recording_text;
 use crate::shortcuts::words::around_chord;
@@ -67,13 +68,8 @@ fn of_command(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogState,
     let home = b.scope.clone();
 
     Text::new(label.clone()).role(TypeRole::BodyStrong).show(ui);
-    let path: Vec<String> = b.paths.first().map(|p| p.iter().filter(|s| !s.is_empty()).cloned().collect()).unwrap_or_default();
-    let place = if path.is_empty() {
-        b.command.id.clone()
-    } else {
-        let names: Vec<String> = path.iter().map(|s| env.text.segment(s).into_owned()).collect();
-        format!("{} \u{b7} {}", names.join(PATH_SEPARATOR), b.command.id)
-    };
+    let names: Vec<_> = rows::main_path(&b).into_iter().filter(|part| !part.text.is_empty()).map(|part| env.text.part(part)).collect();
+    let place = if names.is_empty() { b.command.id.clone() } else { format!("{} \u{b7} {}", names.join(PATH_SEPARATOR), b.command.id) };
     Text::new(place).shade(Shade::Muted).show(ui);
     if let Some(hint) = env.text.hint(&b) {
         Text::new(hint).shade(Shade::Muted).show(ui);

@@ -672,19 +672,38 @@ fn photoshop_s_marquee_corners_leave_out_layers_and_the_document_edge() {
     let events = stroke(&mut rig, (104.0, 20.0), (247.0, 60.0), NONE, NONE);
     assert_eq!(events, [commit((104.0, 20.0, 250.0, 60.0), SelectionOperation::New)], "the guide snaps");
 
-    // The Single Column Marquee keeps snapping to every kind: a click 2.5 pixels right of the layer's edge selects the
-    // column on it.
-    let mut column = MarqueeTool::new(MarqueeKind::SingleColumn);
-    column.snapping(SelectSnap::PHOTOSHOP);
-    let mut rig = snapped_to("Marquee", column, Fake::empty(), kinds_apart());
-    click(&mut rig, (102.5, 45.0), NONE);
-    assert_eq!(rig.tool_mut().events(), [commit((100.0, 0.0, 101.0, 300.0), SelectionOperation::New)], "the column snaps to the edge");
-
     let mut rig = snapped_to("Marquee", MarqueeTool::new(MarqueeKind::Rectangle), Fake::empty(), kinds_apart());
     let events = stroke(&mut rig, (104.0, 20.0), (157.0, 60.0), NONE, NONE);
     assert_eq!(events, [commit((100.0, 20.0, 160.0, 60.0), SelectionOperation::New)], "every kind pulls onto the edges");
     let events = stroke(&mut rig, (104.0, 20.0), (197.0, 60.0), NONE, NONE);
     assert_eq!(events, [commit((100.0, 20.0, 200.0, 60.0), SelectionOperation::New)], "and onto the document's edge");
+}
+
+// storytold/photocraft#28579: a line marquee selects the line under the pointer beside every target but a guide or the
+// grid, whatever the tool's rules, for a press outside the selection and a click inside it.
+#[trial]
+fn line_marquees_snap_to_guides_and_the_grid_only() {
+    let mut targets = kinds_apart();
+    targets.add(SnapTarget::new(Axis::Y, 60.0, SnapKind::Center));
+    targets.add(SnapTarget::new(Axis::Y, 80.0, SnapKind::Selection));
+    targets.add(SnapTarget::new(Axis::Y, 300.0, SnapKind::Grid));
+    let column = |x: f64| commit((x, 0.0, x + 1.0, 300.0), SelectionOperation::New);
+    // Beside the layer's edges and centre, the document's edge and centre and the selection's edge, then the guide at
+    // 250 and the grid line at 300.
+    let clicks = [(102.5, 102.0), (127.5, 127.0), (157.5, 157.0), (197.5, 197.0), (62.5, 62.0), (77.5, 77.0), (247.5, 250.0), (302.5, 300.0)];
+    for rules in [SelectSnap::ALL, SelectSnap::PHOTOSHOP] {
+        for selected in [false, true] {
+            let probe = if selected { Fake::selected(Rect::new(10.0, 10.0, 390.0, 290.0)) } else { Fake::empty() };
+            let mut tool = MarqueeTool::new(MarqueeKind::SingleColumn);
+            tool.snapping(rules);
+            let mut rig = snapped_to("Marquee", tool, probe, targets.clone());
+            for (x, selects) in clicks {
+                click(&mut rig, (x, 45.0), NONE);
+                let events = rig.tool_mut().events();
+                assert_eq!(events.last(), Some(&column(selects)), "a click at {x}, inside a selection: {selected}, {rules:?}");
+            }
+        }
+    }
 }
 
 // storytold/photocraft#16863: under Photoshop's rules a dragged selection's bounds snap to no layer edge or centre, and
@@ -1141,6 +1160,72 @@ fn pt(point: Point) -> (f64, f64) {
     (point.x, point.y)
 }
 
+// photocraft#33368: with no outline open, a plain New press inside the selection drags its outline as the Lasso's does (a
+// click is a zero move, which the app takes as Deselect); Shift (Add) starts an outline there, and an open outline takes
+// a plain press inside.
+#[trial]
+fn a_magnetic_lasso_press_inside_the_selection_drags_its_outline() {
+    let circle = Circle { log: Rc::new(Log::default()) };
+    let mut tool = rig("Magnetic Lasso", MagneticLassoTool::new(circle), Fake::selected(Rect::new(100.0, 100.0, 200.0, 200.0)));
+    focus(&mut tool);
+    click(&mut tool, (120.0, 120.0), NONE);
+    assert_eq!(tags(&tool.tool_mut().events()), ["begin", "commit 0,0"], "a click inside");
+    assert_eq!(tool.tool().phase(), SelectPhase::Idle, "no outline opened");
+
+    down(&mut tool, (120.0, 120.0), NONE);
+    drag_to(&mut tool, (170.0, 170.0), NONE);
+    assert_eq!(tool.tool().phase(), SelectPhase::Dragging(SelectionDrag::new(DragKind::Outline, [50, 50])));
+    up(&mut tool, (170.0, 170.0), NONE);
+    assert_eq!(tags(&tool.tool_mut().events()), ["begin", "update 50,50", "commit 50,50"], "a drag inside");
+
+    hold(&mut tool, Modifiers::SHIFT);
+    click(&mut tool, (120.0, 120.0), Mods::SHIFT);
+    hold(&mut tool, Modifiers::NONE);
+    let started = tool.tool().tool.borrow().outline().map(|o| (o.operation, o.anchors.len()));
+    assert_eq!(started, Some((SelectionOperation::Add, 1)), "Shift inside starts an Add outline");
+    click(&mut tool, (180.0, 120.0), NONE);
+    let anchors = tool.tool().tool.borrow().outline().map(|o| o.anchors.len());
+    assert!(anchors > Some(1), "an open outline takes a plain press inside: {anchors:?}");
+    assert!(tool.tool_mut().events().is_empty());
+}
+
+// A selection drag the pass finds on another document ends with a `Cancel`, so the app's open edit is closed; the
+// release after it adds nothing.
+#[trial]
+fn a_magnetic_lasso_selection_drag_cancels_when_the_document_changes() {
+    let circle = Circle { log: Rc::new(Log::default()) };
+    let mut tool = rig("Magnetic Lasso", MagneticLassoTool::new(circle), Fake::selected(Rect::new(100.0, 100.0, 200.0, 200.0)));
+    focus(&mut tool);
+    down(&mut tool, (120.0, 120.0), NONE);
+    tool.tool_mut().probe.document = 2;
+    drag_to(&mut tool, (170.0, 170.0), NONE);
+    assert_eq!(tool.tool().phase(), SelectPhase::Idle);
+    up(&mut tool, (170.0, 170.0), NONE);
+    let events = tool.tool_mut().events();
+    assert_eq!(tags(&events), ["begin", "cancel"], "the drag on the old document is closed");
+    assert!(matches!(events.last(), Some(SelectEvent::DragSelection(EditEvent::Cancel { reason: CancelReason::HostChanged, .. }))), "{events:?}");
+}
+
+// A double click on the outline's start spends only its second press: a third press of the run, outside the new
+// selection, starts an outline.
+#[trial]
+fn a_third_press_after_a_closing_double_click_starts_an_outline() {
+    let (mut rig, _) = magnetic();
+    click(&mut rig, pt(on(0.0)), NONE);
+    glide_along(&mut rig, 0.0, std::f64::consts::TAU);
+    rig.fixture().advance(1.0);
+    rig.tool_mut().probe = Fake::selected(Rect::new(0.0, 0.0, 10.0, 10.0));
+    let here = at(pt(on(0.0)));
+    rig.fixture().frame(vec![pointer::moved(here)]);
+    for _ in 0..2 {
+        rig.fixture().frame(vec![pointer::press(here)]);
+        rig.fixture().frame(vec![pointer::release(here)]);
+    }
+    assert_eq!(rig.tool().phase(), SelectPhase::Idle, "the second press only closes");
+    rig.fixture().frame(vec![pointer::press(here)]);
+    assert_eq!(rig.tool().phase(), SelectPhase::Outline { points: 1 }, "the third press starts an outline");
+}
+
 /// A hover to `point`.
 fn glide(rig: &mut Rig<MagneticLassoTool<Circle>>, point: Point, mods: Mods) {
     inject(rig, ToolInput::moved(at(pt(point))).mods(mods));
@@ -1212,6 +1297,17 @@ fn magnetic_closes_by_start_click_double_click_or_enter_and_retracts_to_the_firs
     rig.double_press_at(at(pt(on(1.5))));
     let points = committed_polygon(&rig.tool_mut().events());
     assert!(on_edge(&points), "a double click closes: {points:?}");
+
+    // A double click on the start closes with its first press; the second is no click inside the new selection.
+    let (mut rig, _) = magnetic();
+    click(&mut rig, pt(on(0.0)), NONE);
+    glide_along(&mut rig, 0.0, std::f64::consts::TAU);
+    rig.fixture().advance(1.0);
+    rig.tool_mut().probe = Fake::selected(Rect::new(0.0, 0.0, 400.0, 300.0));
+    rig.double_press_at(at(pt(on(0.0))));
+    let events = rig.tool_mut().events();
+    assert!(matches!(events.as_slice(), [SelectEvent::Commit { .. }]), "a double click on the start only closes: {events:?}");
+    assert_eq!(rig.tool().phase(), SelectPhase::Idle);
 
     let (mut rig, _) = magnetic();
     click(&mut rig, pt(on(0.0)), NONE);
