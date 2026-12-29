@@ -8,7 +8,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - Import: the item after one of these started again at 1. It now continues its list.
 - Import: a list item's second paragraph is indented to the item's text, as from Markdown and OpenDocument, and no longer body text.
-- Import: two lists with nothing between them are two lists, and an `enumerate` and an `itemize` nested in different items of one list each keep their kind.
+- Import: two lists with nothing between them, outside any item, are two lists, and an `enumerate` and an `itemize` nested in different items of one list each keep their kind.
 
 ### craft-pathops: a point inside a thin curved wall
 

@@ -185,7 +185,7 @@ pub(super) struct Parser<'a> {
     pending: Option<&'a str>,
     /// Open lists: ordered? and the list's number ([`ListInfo::list`]).
     lists: Vec<(bool, u32)>,
-    /// The kind (ordered?) of each level of the open outermost list.
+    /// The kind (ordered?) of each level of the innermost open list's number.
     list_kinds: [Option<bool>; 9],
     /// The last list number given. `None` in the text of a table cell or an argument, which is
     /// read apart and can't tell which numbers are taken: its lists have none.
@@ -881,14 +881,12 @@ impl<'a> Parser<'a> {
     /// Opens a list. A list in an item has the number of the list around it, so its items can move
     /// between the levels, unless that already has a list of the other kind at this level.
     fn open_list(&mut self, ordered: bool) {
-        let outer = self.lists.first().map(|l| l.1);
-        if outer.is_none() {
-            self.list_kinds = [None; 9];
-        }
+        let outer = self.lists.last().map(|l| l.1);
         let kind = self.list_kinds.get(self.lists.len().min(8)).copied().flatten();
         let list = match outer {
             Some(list) if kind.is_none_or(|k| k == ordered) => list,
             _ => {
+                self.list_kinds = [None; 9];
                 self.last_list = self.last_list.map(|n| n.saturating_add(1));
                 self.last_list.unwrap_or(0)
             }
@@ -928,10 +926,14 @@ impl<'a> Parser<'a> {
                     let _ = self.arg_raw();
                 }
                 self.flush();
+                let outer = (self.lists.last().map(|l| l.1), self.list_kinds);
                 self.open_list(matches!(name, "enumerate" | "compactenum" | "inparaenum"));
                 self.run(Some(name));
                 self.flush();
-                self.lists.pop();
+                // A list with a number of its own leaves the outer number's kinds as they were.
+                if self.lists.pop().map(|l| l.1) != outer.0 {
+                    self.list_kinds = outer.1;
+                }
             }
             "quote" | "quotation" | "verse" | "abstract" => {
                 self.flush();

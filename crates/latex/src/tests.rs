@@ -746,3 +746,29 @@ code
     }
     assert!(props("inner more").indent_left > props("more").indent_left);
 }
+
+/// The lists in an item's list went by the outermost list's numbers, so a list in the next item
+/// went on from the one before it instead of starting again.
+#[test]
+fn a_nested_list_belongs_to_the_list_it_is_in() {
+    let src = r"\begin{enumerate}
+\item root
+\begin{itemize}\item bullet\end{itemize}
+\begin{quote}between\end{quote}
+\begin{enumerate}
+\item parent
+\begin{enumerate}\item child\end{enumerate}
+\end{enumerate}
+\begin{itemize}\item again\end{itemize}
+\end{enumerate}";
+    let doc = import(src.as_bytes());
+    let list = |text: &str| {
+        let mut paras = doc.body.iter().filter_map(|b| b.as_para());
+        paras.find(|p| p.plain_text() == text).and_then(|p| p.props.numbering).unwrap_or_else(|| panic!("no {text:?}"))
+    };
+    assert_ne!(list("parent").num, list("root").num);
+    assert_eq!(list("child").num, list("parent").num);
+    assert!(list("child").level > list("parent").level);
+    // The outer list still knows its own bullets.
+    assert_eq!(list("again"), list("bullet"));
+}
