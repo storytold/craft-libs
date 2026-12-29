@@ -627,13 +627,13 @@ impl AgentPanelState {
     /// counts are kept.
     pub fn new_chat(&mut self) {
         let old = std::mem::take(&mut self.entries);
-        self.chat_file_failed.clear();
         if let Err(e) = self.write_transcript() {
             self.entries = old;
             let line = self.words.clear_failed.fill(&[("error", &e)]);
             self.show_file_error(line);
             return;
         }
+        self.chat_file_failed.clear();
         self.leave_turn();
         self.usage = Usage::default();
         if let Some(w) = &self.worker {
@@ -1136,9 +1136,11 @@ mod tests {
         s.entries.push(Entry::User("old request".into()));
         s.entries.push(Entry::Tool { title: "Run fill".into(), summary: String::new(), state: ToolState::Running });
         s.running = true;
+        s.take(ChatEvent::Unsaved { error: "no room".into(), left: false });
         s.new_chat();
         assert_eq!(s.entries().first(), Some(&Entry::User("old request".into())), "{:?}", s.entries());
         assert!(shows(&s, "The chat could not be cleared: "), "the failure is shown");
+        assert!(shows(&s, "The agent may not remember all of this chat"), "the earlier warning still applies: {:?}", s.chat_file_failed);
         // Not as a failed request: its Try again would offer the old request again.
         assert!(!s.entries().iter().any(|e| matches!(e, Entry::Error(_))), "{:?}", s.entries());
         assert!(s.running(), "the turn of the chat that stays was left");
