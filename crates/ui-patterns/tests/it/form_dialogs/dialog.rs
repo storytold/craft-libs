@@ -2743,13 +2743,28 @@ fn a_host_refusal_keeps_ok_off_until_a_value_changes() {
     assert!(fixture.by_label(REFUSED).is_none());
 }
 
+/// [`blur`] with each slider under its number field.
+fn stacked_blur(fields: &mut DialogFields) -> ParamDialog<'_> {
+    blur(fields).layout(ParamLayout::Stacked)
+}
+
 // A refusal of one field shows its reason under that field, before the next row, and holds OK off until the host
 // withdraws it.
 #[trial]
 fn a_field_refusal_shows_under_its_field_and_keeps_ok_off() {
+    field_refusal(blur);
+}
+
+// The same in a dialog whose sliders stand under their number fields: the reason is under the slider.
+#[trial]
+fn a_field_refusal_shows_under_a_stacked_slider() {
+    field_refusal(stacked_blur);
+}
+
+fn field_refusal(build: fn(&mut DialogFields) -> ParamDialog<'_>) {
     let (host, twice) = (Rc::new(RefCell::new(DialogHost::new())), Rc::new(Cell::new(false)));
     let mut fixture = host_fixture(&host, &twice);
-    host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "blur", DialogFields::new(), blur));
+    host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "blur", DialogFields::new(), build));
     fixture.idle(6);
     let ok_off = |fixture: &Fixture| {
         let ok = fixture.by_label("OK").expect("the OK button");
@@ -2761,7 +2776,11 @@ fn a_field_refusal_shows_under_its_field_and_keeps_ok_off() {
     let reason = fixture.by_label(REFUSED).expect("the reason shows");
     let radius = fixture.by_label("Radius").expect("the radius row");
     let smooth = fixture.by_label("Smooth").expect("the smooth row");
-    assert!(reason.rect.top() >= radius.rect.bottom() - 0.5, "the reason stands under the refused field: {:?} {:?}", reason.rect, radius.rect);
+    let slider = *fixture.by_role(Role::SLIDER).first().expect("the radius row's slider");
+    for control in [&radius, &slider] {
+        let (reason, control) = (reason.rect, control.rect);
+        assert!(reason.top() >= control.bottom() - 0.5, "the reason stands under the refused field: {reason:?} {control:?}");
+    }
     assert!(reason.rect.bottom() <= smooth.rect.top() + 0.5, "before the next row: {:?} {:?}", reason.rect, smooth.rect);
 
     on_dialog(&host, |dialog| dialog.refuse_field("radius", None));

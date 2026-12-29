@@ -40,6 +40,7 @@ fn one_layer(objects: Vec<Object>) -> Drawing {
     Drawing {
         version: WRITTEN_VERSION,
         page_size: None,
+        open_curves_filled: None,
         pages: vec![Page { size: None, layers: vec![layer("A", objects)] }],
         master: Vec::new(),
         guides: Vec::new(),
@@ -129,6 +130,7 @@ fn everything() -> Drawing {
     Drawing {
         version: WRITTEN_VERSION,
         page_size: Some((u(2_159_000), u(2_794_000))),
+        open_curves_filled: Some(false),
         pages: vec![
             Page { size: Some((u(2_159_000), u(2_794_000))), layers: vec![art, back] },
             Page { size: Some((u(1_000_000), u(500_000))), layers: vec![layer("Second", vec![rect(7000, 8000, None)])] },
@@ -271,6 +273,26 @@ fn riff_of(file: &[u8]) -> Vec<u8> {
     out
 }
 
+#[test]
+fn the_input_limit_counts_the_zip_and_the_other_byte_limits_count_the_riff() {
+    let drawing = one_layer(vec![rect(1000, 1000, None); 64]);
+    let bytes = write(&drawing, Limits::default()).unwrap();
+    let riff = riff_of(&bytes).len();
+    assert!(bytes.len() < riff);
+
+    let limits = Limits { input: bytes.len(), ..Limits::default() };
+    let file = write(&drawing, limits).unwrap();
+    assert_eq!(rounded(read(&file, limits).unwrap()), as_read(drawing.clone()));
+    assert_eq!(write(&drawing, Limits { input: bytes.len() - 1, ..limits }), Err(Error::Limit("input size")));
+
+    let member = Limits { member: riff - 1, ..limits };
+    assert_eq!(write(&drawing, member), Err(Error::Limit("member size")));
+    assert_eq!(read(&file, member), Err(craft_cdr::Error::Limit("package member size")));
+    let inflated = Limits { inflated: riff - 1, ..limits };
+    assert_eq!(write(&drawing, inflated), Err(Error::Limit("inflated size")));
+    assert_eq!(read(&file, inflated), Err(craft_cdr::Error::Limit("inflated size")));
+}
+
 /// The name and packed bytes of the member whose local header is at `at`.
 fn member(file: &[u8], at: usize) -> (&[u8], &[u8]) {
     let le16 = |i: usize| usize::from(u16::from_le_bytes([file[at + i], file[at + i + 1]]));
@@ -291,6 +313,24 @@ fn a_written_drawing_reads_back_as_written() {
     let back = read(&file, Limits::default()).unwrap();
     assert!(back.warnings.is_empty(), "{:?}", back.warnings);
     assert_eq!(rounded(back), as_read(d));
+}
+
+/// The setting for the fills of open curves is a pair in the `pref` chunk (R119), which a drawing
+/// without the setting is written without. It counts toward the layers' ids.
+#[test]
+fn the_setting_for_open_curves_is_written_as_a_preference() {
+    let written = |open_curves_filled| {
+        let d = Drawing { open_curves_filled, ..one_layer(Vec::new()) };
+        riff_of(&write(&d, Limits::default()).unwrap())
+    };
+    for (filled, value) in [(true, "1"), (false, "0")] {
+        let body: Vec<u8> = format!("Display Settings/FillOpenCurve\0{value}\0").encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let pref = [&b"pref"[..], &(body.len() as u32).to_le_bytes(), &body].concat();
+        assert_eq!(count(&written(Some(filled)), &pref), 1, "{filled}");
+    }
+    assert_eq!(count(&written(None), b"pref"), 0);
+    let id = |filled| layer_entries(&written(filled))[0].4.clone();
+    assert_ne!(id(Some(true)), id(Some(false)));
 }
 
 #[test]

@@ -347,8 +347,8 @@ impl GridMinimum {
             GridRun::Width { track, .. } => track == self.track,
             GridRun::Layout(grid) => grid == self.track.grid,
         };
-        let width = measured.size.x + 0.5;
-        if same_place && self.key == measured.key && width < self.width && previous.is_none_or(|before| width < before.size.x) {
+        let width = measured.content_width() + 0.5;
+        if same_place && self.key == measured.key && width < self.width && previous.is_none_or(|before| width < before.content_width()) {
             // A fitted layout can report a smaller width than its content's least. Ask the original track
             // to measure again without replacing its least with a fitted width.
             self.refresh = true;
@@ -407,6 +407,35 @@ pub(crate) struct CenteredChildren {
     pub(crate) height: f32,
 }
 
+/// What children cut to their room asked for past it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct AskedWidth {
+    /// The widest child at the full width it asked for; 0 where none asked for more than its room.
+    pub(crate) whole: f32,
+    /// The most one child asked for past the width it took.
+    pub(crate) past: f32,
+    /// What the children together asked for past the widths they took, for children beside each other.
+    pub(crate) past_in_row: f32,
+}
+
+impl AskedWidth {
+    /// The request of a child that asked for `whole`, `past` of it beyond the width its parent counts for it.
+    pub(crate) fn of(whole: f32, past: f32) -> Self {
+        Self { whole, past, past_in_row: past }
+    }
+
+    pub(crate) fn join(&mut self, other: Self) {
+        self.whole = self.whole.max(other.whole);
+        self.past = self.past.max(other.past);
+        self.past_in_row += other.past_in_row;
+    }
+
+    /// Whether it asks for a width: a finite one above zero.
+    pub(crate) fn asks(self) -> bool {
+        self.whole.is_finite() && self.past_in_row.is_finite() && self.whole > 0.0
+    }
+}
+
 /// What the direct children of a memoized view's content did in one run.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ContentFacts {
@@ -420,11 +449,16 @@ pub(crate) struct ContentFacts {
     /// the view goes on and all stayed on that line; `None` when they kept their own heights, whose height the extent
     /// is.
     pub(crate) own_height: Option<f32>,
+    /// What its direct children cut to their room asked for past it.
+    pub(crate) asked_width: AskedWidth,
+    /// The widest content of its direct children in a content column's cell, when each of them fills the column's width:
+    /// the view then fills its cell, as such a child shown there directly does (`layout::fills_next_cell`).
+    pub(crate) fills_cell: Option<f32>,
 }
 
 impl Default for ContentFacts {
     fn default() -> Self {
-        Self { one_line: true, single_grid_fill: false, centered: None, own_height: None }
+        Self { one_line: true, single_grid_fill: false, centered: None, own_height: None, asked_width: AskedWidth::default(), fills_cell: None }
     }
 }
 
@@ -460,6 +494,11 @@ impl Measured {
     /// Whether the measure is of the content keyed `key`, in `flow` and a room of the size `room`.
     fn of(&self, key: Key, flow: Flow, room: Vec2) -> bool {
         self.key == key && self.flow == flow && self.room.size() == room
+    }
+
+    /// The width its content takes: its extent, or more where it fills a content column that was narrower.
+    fn content_width(&self) -> f32 {
+        self.size.x.max(self.content_facts.fills_cell.unwrap_or(0.0))
     }
 }
 
@@ -608,6 +647,10 @@ struct Settled {
     place: Place,
     /// The rect its content took.
     rect: Rect,
+    /// What its content asked for past its room.
+    asked_width: AskedWidth,
+    /// The width of its content where it fills a content column's cell (`ContentFacts::fills_cell`).
+    fills_cell: Option<f32>,
     /// A press held that started in it, or one of its stops was the target of a focus request: it runs again to show
     /// that they ended.
     engaged: bool,
@@ -914,7 +957,7 @@ pub(crate) fn shown(
             track,
             key: measured.key,
             fonts: ctx.fonts_mut(|fonts| fonts.cache_revision_and_mark_used()),
-            width: measured.size.x,
+            width: measured.content_width(),
             refresh: false,
         }),
         _ => None,
@@ -1044,7 +1087,7 @@ pub(crate) struct Replay {
 ///   pointer in (`pointer::follows_pointer`, which a hover position read marks), now or then; no wheel share or owed
 ///   ease of this pass goes to a taker it registered; no tap of this pass lies in it, outside a rect it left to content
 ///   shown after it (`replay::hole`); while a drag session runs, the pointer is not over it or an overlay layer it shows
-///   (for a drag that started in another window, the desktop pointer, `drag::cross_window_pointer`);
+///   (for a drag that started in another window, the desktop pointer, `drag::pointer_whatever_covers`);
 /// - no press that is held started on it, outside such a rect, or on an overlay layer it shows, none of its widgets is
 ///   dragged, and none of that held in its last run;
 /// - the focus is where its run left it (`replay::Held`: the same stop and egui widget of it, or none), and while the
@@ -1151,13 +1194,13 @@ pub(crate) fn settled(
                     match entry.sizes[1].filter(|measured| measured.key == settled.key && measured.flow == flow) {
                         Some(measured) => (measured.size, fills, content_fills, Handed::default(), measured.content_facts),
                         // A real run's place has the kept run's flow (`Place::shift_to`); a measuring run checks it here.
-                        // The kept run's content facts are not kept, so its extent is reported as it is.
+                        // Use the kept run's rect and what it told a grid when its separate measure is unavailable.
                         None => (
                             (settled.place.flow == flow).then(|| settled.rect.size())?,
                             fills,
                             content_fills,
                             Handed::default(),
-                            ContentFacts::default(),
+                            ContentFacts { asked_width: settled.asked_width, fills_cell: settled.fills_cell, ..ContentFacts::default() },
                         ),
                     }
                 }
@@ -1268,7 +1311,7 @@ fn pointer_reaches(ctx: &Context, settled: &Settled, rect: Rect, offset: Vec2, h
     let layer = settled.place.layer;
     // A drag that started in another window reaches this one only through the desktop pointer: the source window
     // holds the pointer, so egui sees none here.
-    let elsewhere = crate::runtime::drag::cross_window_pointer(ctx, pass::current_viewport(ctx));
+    let elsewhere = crate::runtime::drag::pointer_whatever_covers(ctx, pass::current_viewport(ctx));
     let over = |layer: Layer, rect: Rect| ctx.rect_contains_pointer(layer, rect) || elsewhere.is_some_and(|at| on_layer(ctx, layer, rect, at));
     let dragged = crate::runtime::drag::running(ctx) && (over(layer, rect) || facts.overlays.iter().any(|shown| over(shown.layer, shown.rect)));
     let tapped = crate::runtime::pointer::with_frame(ctx, |frame, _| frame.and_then(|frame| frame.multi_tap)).is_some_and(|tap| {
@@ -1394,13 +1437,15 @@ pub(crate) struct Ran {
     pub(crate) seen: inputs::Seen,
     pub(crate) view: Option<View>,
     pub(crate) output: Option<Output>,
+    /// What the direct children of its content did, of which the kept run keeps what a grid counts.
+    pub(crate) content_facts: ContentFacts,
 }
 
 /// Keeps the real run `record` of the memoized view `id`, which ran at `place` and took `rect`. A run in a pass egui
 /// will discard keeps none: egui paints nothing of that pass (`Painter::is_visible` is false in it), so the run registers
 /// invisible widgets and no nodes, which a shown pass's replay must not add. The kept record stays the last shown pass's.
 /// The view keeps the sizing measures of this pass only (`Entry::measures`).
-pub(crate) fn ran(ctx: &Context, id: Id, record: Record, place: Place, rect: Rect, Ran { key, edits, seen, view, output }: Ran) {
+pub(crate) fn ran(ctx: &Context, id: Id, record: Record, place: Place, rect: Rect, Ran { key, edits, seen, view, output, content_facts }: Ran) {
     if ctx.will_discard() {
         return;
     }
@@ -1409,8 +1454,24 @@ pub(crate) fn ran(ctx: &Context, id: Id, record: Record, place: Place, rect: Rec
     let lives = crate::runtime::memory::ended_generation(ctx);
     let sensed = crate::runtime::pointer::sensed(ctx, &record.facts.sensors, &record.widgets);
     let pointer = crate::runtime::pointer::hover_point(ctx);
-    let mut settled =
-        Settled { record, frame: 0, place, rect, engaged: engaged_now, sensed, pointer, key, pass: 0, edits, output, lives, seen, view };
+    let mut settled = Settled {
+        record,
+        frame: 0,
+        place,
+        rect,
+        asked_width: content_facts.asked_width,
+        fills_cell: content_facts.fills_cell,
+        engaged: engaged_now,
+        sensed,
+        pointer,
+        key,
+        pass: 0,
+        edits,
+        output,
+        lives,
+        seen,
+        view,
+    };
     let holes: Vec<Rect> = settled.record.facts.holes.iter().map(|hole| hole.rect).collect();
     settled.engaged |= pressed(ctx, place.layer, place.interactive_rect(rect).intersect(place.clip), &settled.record.facts.overlays, &holes);
     with(ctx, |store, pass_nr, frame| {

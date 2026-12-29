@@ -12,11 +12,12 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use craft_control_protocol::connections::{Connections, Seat};
 use craft_jsonrpc::RpcError;
 use serde_json::{Value, json};
 
@@ -35,9 +36,16 @@ const ALLOW_WAIT: Duration = if cfg!(test) { Duration::from_secs(5) } else { Dur
 
 /// How often a wait for an Allow looks whether its turn is still on.
 const ALLOW_POLL: Duration = Duration::from_millis(100);
-/// The most connections served at once; more are closed unread. The program opens a few.
+/// The most connections that have shown the token served at once; more are closed unread. The
+/// program opens a few.
 const MAX_CONNECTIONS: usize = 32;
-/// How long a connection may wait for the program's next request: it thinks between them.
+/// The most connections beside those that may wait to show the token. When all wait, a new one closes
+/// the one that has waited longest.
+const MAX_WAITING: usize = 16;
+/// How long a new connection has to start the request that shows the token. The program connects
+/// when it has a request to send.
+const TOKEN_WAIT: Duration = Duration::from_secs(10);
+/// How long a connection that has shown the token may wait for the program's next request: it thinks between them.
 const IDLE_WAIT: Duration = Duration::from_secs(900);
 /// How long one request may take to arrive once its first byte has: a peer that trickles one in
 /// can't hold a connection for longer.
@@ -121,17 +129,14 @@ impl Drop for Endpoint {
 /// and where its answer goes.
 type Job = (Value, Arc<Run>, Sender<Option<Value>>);
 
-/// Counts a connection while it is served.
-struct Open(Arc<AtomicUsize>);
-
-impl Drop for Open {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
-    }
-}
-
 /// Start serving the app's tools on a free loopback port.
 pub fn start(remote: Remote, gate: Gate) -> std::io::Result<Endpoint> {
+    start_waiting(remote, gate, TOKEN_WAIT)
+}
+
+/// [`start`], with `token_wait` for the time a new connection has to start the request that shows the
+/// token.
+fn start_waiting(remote: Remote, gate: Gate, token_wait: Duration) -> std::io::Result<Endpoint> {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let port = listener.local_addr()?.port();
     let token = Arc::new(RwLock::new(new_token().map_err(std::io::Error::other)?));
@@ -144,32 +149,33 @@ pub fn start(remote: Remote, gate: Gate) -> std::io::Result<Endpoint> {
 
     let accept_stop = stop.clone();
     let accept_token = token.clone();
-    let open = Arc::new(AtomicUsize::new(0));
+    let connections = Connections::new(MAX_CONNECTIONS, MAX_WAITING);
     std::thread::Builder::new().name("craft-agent-mcp-accept".into()).spawn(move || {
         for stream in listener.incoming() {
             if accept_stop.load(Ordering::Relaxed) {
                 break;
             }
             let stream = match stream {
-                Ok(s) => s,
+                Ok(s) => Arc::new(s),
                 Err(e) => {
                     log::debug!("a connection to the MCP endpoint failed: {e}");
                     continue;
                 }
             };
             // Bounded before anything is read: a peer without the token can't tie up more.
-            if open.fetch_add(1, Ordering::Relaxed) >= MAX_CONNECTIONS {
-                open.fetch_sub(1, Ordering::Relaxed);
-                log::debug!("refused a connection to the MCP endpoint: {MAX_CONNECTIONS} are open");
-                continue;
-            }
-            let counted = Open(open.clone());
+            let mut seat = match connections.admit_tcp(&stream) {
+                Ok(seat) => seat,
+                Err(why) => {
+                    log::debug!("refused a connection to the MCP endpoint: {why:?}");
+                    continue;
+                }
+            };
             let jobs = jobs.clone();
             let token = accept_token.clone();
             let turn = turn.clone();
             if let Err(e) = std::thread::Builder::new().name("craft-agent-mcp-conn".into()).spawn(move || {
-                let _counted = counted;
-                connection(stream, &token, &turn, &jobs);
+                connection(&stream, &token, &turn, &jobs, &mut seat, Instant::now() + token_wait);
+                let _ = stream.shutdown(std::net::Shutdown::Both);
             }) {
                 log::warn!("can't start a connection thread: {e}");
             }
@@ -368,18 +374,16 @@ fn while_live<T>(gate: &Gate, stamp: &Arc<Run>, f: impl FnOnce() -> T) -> Option
 }
 
 /// Serve one keep-alive connection until it closes or sends something unreadable. Each request is
-/// tied to the turn running when it arrived.
-fn connection(stream: TcpStream, token: &RwLock<String>, turn: &TurnFlag, jobs: &Sender<Job>) {
-    let mut out = match stream.try_clone() {
-        Ok(s) => s,
-        Err(e) => {
-            log::warn!("can't clone the connection: {e}");
-            return;
-        }
-    };
+/// tied to the turn running when it arrived. The first one that shows the token gives the connection
+/// a signed-in `seat`; the connection closes when no such request has started by `token_by`.
+/// Requests and answers go through `stream` alone: child processes inherit a `try_clone` of it on
+/// Windows (rust-lang/rust#70719) and would hold the connection open.
+fn connection(stream: &TcpStream, token: &RwLock<String>, turn: &TurnFlag, jobs: &Sender<Job>, seat: &mut Seat, token_by: Instant) {
+    let mut out = stream;
     let mut reader = BufReader::new(Deadlined { stream, deadline: None });
     loop {
-        let request = match timed_request(&mut reader, REQUEST_TIME) {
+        let start_by = (!seat.is_signed_in()).then_some(token_by);
+        let request = match timed_request(&mut reader, start_by, REQUEST_TIME) {
             Ok(Some(r)) => r,
             Ok(None) => return,
             Err(status) => {
@@ -393,6 +397,12 @@ fn connection(stream: TcpStream, token: &RwLock<String>, turn: &TurnFlag, jobs: 
         let stamp = current(turn);
         // The token of now: one replaced since the connection opened no longer counts.
         let Ok(token) = token.read().map(|t| t.clone()) else { return };
+        if refusal(&request, &token).is_none()
+            && let Err(why) = seat.sign_in()
+        {
+            log::debug!("refused a connection to the MCP endpoint that showed the token: {why:?}");
+            return;
+        }
         let response = respond(&request, &token, &mut |msg| {
             let (tx, rx) = channel();
             if jobs.send((msg, stamp.clone(), tx)).is_err() {
@@ -437,20 +447,25 @@ impl Response {
     }
 }
 
-/// Answer one request: the checks, then the JSON-RPC message (or batch, whole, so its limits hold)
-/// through `forward`.
-pub fn respond(req: &Request, token: &str, forward: &mut dyn FnMut(Value) -> Option<Value>) -> Response {
+/// The status that refuses a request from a browser or without `token`; `None` for one from the child.
+fn refusal(req: &Request, token: &str) -> Option<u16> {
     if req.header("origin").is_some() {
-        return Response::status(403);
+        return Some(403);
     }
     let host = req.header("host").unwrap_or("");
     let host_name = host.rsplit_once(':').map_or(host, |(h, _)| h);
     if !matches!(host_name, "127.0.0.1" | "localhost" | "[::1]") {
-        return Response::status(403);
+        return Some(403);
     }
     let authorized = req.header("authorization").and_then(|v| v.strip_prefix("Bearer ")).is_some_and(|t| same(t.trim(), token));
-    if !authorized {
-        return Response::status(401);
+    (!authorized).then_some(401)
+}
+
+/// Answer one request: the checks, then the JSON-RPC message (or batch, whole, so its limits hold)
+/// through `forward`.
+pub fn respond(req: &Request, token: &str, forward: &mut dyn FnMut(Value) -> Option<Value>) -> Response {
+    if let Some(status) = refusal(req, token) {
+        return Response::status(status);
     }
     if req.path.split('?').next() != Some("/mcp") {
         return Response::status(404);
@@ -525,12 +540,12 @@ fn read_request(reader: &mut impl BufRead) -> Result<Option<Request>, u16> {
 }
 
 /// A connection whose reads end at `deadline`, or wait [`IDLE_WAIT`] each without one.
-struct Deadlined {
-    stream: TcpStream,
+struct Deadlined<'a> {
+    stream: &'a TcpStream,
     deadline: Option<std::time::Instant>,
 }
 
-impl std::io::Read for Deadlined {
+impl std::io::Read for Deadlined<'_> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let wait = match self.deadline {
             Some(d) => d.saturating_duration_since(std::time::Instant::now()),
@@ -544,10 +559,14 @@ impl std::io::Read for Deadlined {
     }
 }
 
-/// The next request: waiting for its first byte as long as the program thinks, then at most `time`
-/// for the rest of it.
-fn timed_request(reader: &mut BufReader<Deadlined>, time: Duration) -> Result<Option<Request>, u16> {
-    reader.get_mut().deadline = None;
+/// The next request: waiting for its first byte until `start_by`, or without one as long as the
+/// program thinks, then at most `time` for the rest of it.
+fn timed_request(reader: &mut BufReader<Deadlined<'_>>, start_by: Option<Instant>, time: Duration) -> Result<Option<Request>, u16> {
+    // The bytes of a request may already be buffered, and those are read without the deadline.
+    if start_by.is_some_and(|by| Instant::now() >= by) {
+        return Ok(None);
+    }
+    reader.get_mut().deadline = start_by;
     match reader.fill_buf() {
         Ok([]) | Err(_) => return Ok(None),
         Ok(_) => {}
@@ -612,6 +631,7 @@ fn new_token() -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicUsize;
 
     fn request(headers: &[(&str, &str)], body: &str) -> Request {
         Request {
@@ -1042,11 +1062,198 @@ Content-Length: 0
 ",
             );
         });
-        let mut reader = BufReader::new(Deadlined { stream, deadline: None });
-        let read = timed_request(&mut reader, Duration::from_millis(200));
-        drop(reader);
+        let mut reader = BufReader::new(Deadlined { stream: &stream, deadline: None });
+        let read = timed_request(&mut reader, None, Duration::from_millis(200));
+        drop(stream);
         let _ = trickle.join();
         assert!(read.is_err(), "the trickled request was read whole");
+    }
+
+    #[test]
+    fn the_program_is_served_while_silent_connections_fill_every_waiting_place() {
+        use std::io::Read;
+        let (remote, _window) = window();
+        let endpoint = start_waiting(remote, gate(false, false), Duration::from_secs(3600)).expect("endpoint");
+        let connect = || {
+            let s = TcpStream::connect(("127.0.0.1", endpoint.port)).expect("connect");
+            // Only stops a hung test.
+            s.set_read_timeout(Some(Duration::from_secs(20))).expect("timeout");
+            s
+        };
+        let post = |s: &mut TcpStream, token: &str| {
+            let head = format!("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nContent-Length: 2\r\n\r\n[]");
+            s.write_all(head.as_bytes()).expect("send");
+            let mut reader = BufReader::new(s);
+            let mut line = String::new();
+            reader.read_line(&mut line).expect("a status");
+            // The rest of the answer, so the next one starts at its status.
+            let mut length = 0;
+            loop {
+                let mut header = String::new();
+                reader.read_line(&mut header).expect("a header");
+                if let Some(value) = header.strip_prefix("Content-Length: ") {
+                    length = value.trim().parse().expect("a length");
+                }
+                if header.trim().is_empty() {
+                    break;
+                }
+            }
+            reader.read_exact(&mut vec![0; length]).expect("the body");
+            line.split_whitespace().nth(1).unwrap_or_default().to_string()
+        };
+        // Every second connection sends a wrong token first, which leaves it among those that wait.
+        let mut wrong = false;
+        let waiting = || {
+            let mut s = connect();
+            wrong = !wrong;
+            if wrong {
+                assert_eq!(post(&mut s, "wrong"), "401");
+            }
+            s
+        };
+        let served = |s: &mut TcpStream| assert_eq!(post(s, &endpoint.token()), "200");
+        let program = || {
+            let mut s = connect();
+            served(&mut s);
+            s
+        };
+        craft_testkit::waiting::fill_waiting_places(MAX_WAITING, waiting, program, served);
+    }
+
+    #[test]
+    fn a_waiting_connection_that_shows_the_token_after_the_last_seat_is_taken_is_closed() {
+        use std::io::Read;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let peer = TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
+        let hang = Duration::from_secs(20);
+        peer.set_read_timeout(Some(hang)).expect("timeout");
+        let stream = Arc::new(listener.accept().expect("accept").0);
+        let connections = Connections::new(1, 2);
+        let mut seat = connections.admit_tcp(&stream).expect("a waiting seat");
+        let (jobs, inbox) = channel();
+        let server = std::thread::spawn(move || {
+            let token_by = Instant::now() + Duration::from_secs(3600);
+            connection(&stream, &RwLock::new("secret".to_string()), &gate(false, false).turn, &jobs, &mut seat, token_by);
+        });
+
+        let mut peer = BufReader::new(peer);
+        peer.get_mut().write_all(b"GET /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").expect("send without token");
+        let mut line = String::new();
+        peer.read_line(&mut line).expect("status");
+        assert!(line.starts_with("HTTP/1.1 401 "), "{line}");
+        while line != "\r\n" {
+            line.clear();
+            assert_ne!(peer.read_line(&mut line).expect("header"), 0);
+        }
+
+        let mut signed_in = connections.admit(|| {}).expect("another waiting seat");
+        signed_in.sign_in().expect("the last signed-in seat");
+        let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+        write!(
+            peer.get_mut(),
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer secret\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .expect("send with token");
+        assert!(
+            matches!(inbox.recv_timeout(hang), Err(std::sync::mpsc::RecvTimeoutError::Disconnected)),
+            "the request reached the jobs channel or the connection stayed open"
+        );
+        assert_eq!(peer.read(&mut [0; 1]).expect("end of stream"), 0, "the server sent an answer");
+        server.join().expect("server finished");
+    }
+
+    #[test]
+    fn a_request_buffered_with_the_one_before_starts_no_later_than_its_deadline() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let mut peer = TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
+        let (stream, _) = listener.accept().expect("accept");
+        peer.write_all(b"GET /1 HTTP/1.1\r\n\r\nGET /2 HTTP/1.1\r\n\r\nGET /3 HTTP/1.1\r\n\r\n").expect("send");
+        let mut reader = BufReader::new(Deadlined { stream: &stream, deadline: None });
+        let far_off = Duration::from_secs(60);
+        let first = timed_request(&mut reader, None, far_off).ok().flatten();
+        assert_eq!(first.map(|r| r.path), Some("/1".to_string()));
+        let second = timed_request(&mut reader, Some(Instant::now() + far_off), far_off).ok().flatten();
+        assert_eq!(second.map(|r| r.path), Some("/2".to_string()));
+        let late = timed_request(&mut reader, Some(Instant::now()), far_off);
+        assert!(matches!(late, Ok(None)), "a request that starts after the deadline is not read");
+    }
+
+    #[test]
+    fn a_connection_that_showed_the_token_outlives_the_wait_for_it() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let mut peer = TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
+        let stream = Arc::new(listener.accept().expect("accept").0);
+        let request = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer secret\r\nContent-Length: 2\r\n\r\n{}";
+        peer.write_all(request.as_bytes()).expect("send");
+        let (jobs, inbox) = channel::<Job>();
+        let token_by = Instant::now() + Duration::from_secs(1);
+        std::thread::spawn(move || {
+            let mut seat = Connections::new(1, 1).admit_tcp(&stream).expect("a place");
+            connection(&stream, &RwLock::new("secret".to_string()), &gate(false, false).turn, &jobs, &mut seat, token_by);
+        });
+        // Only stops a hung test.
+        let hang = Duration::from_secs(20);
+        let (_, _, reply) = inbox.recv_timeout(hang).expect("the first request");
+        // Answered once the wait for the token is over, so the next request starts after it.
+        while let Some(left) = token_by.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()) {
+            std::thread::park_timeout(left);
+        }
+        reply.send(None).expect("the connection waits for the answer");
+        peer.write_all(request.as_bytes()).expect("send");
+        assert!(inbox.recv_timeout(hang).is_ok(), "the connection was closed at the deadline for the token");
+    }
+
+    #[test]
+    fn a_connection_that_starts_no_request_in_time_is_closed() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let _silent = TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
+        let stream = Arc::new(listener.accept().expect("accept").0);
+        let (ended, end) = channel();
+        std::thread::spawn(move || {
+            let mut seat = Connections::new(1, 1).admit_tcp(&stream).expect("a place");
+            let (jobs, _inbox) = channel();
+            // Still ahead when the read starts, so the wait for the first byte runs into it.
+            let token_by = Instant::now() + Duration::from_millis(200);
+            connection(&stream, &RwLock::new("secret".to_string()), &gate(false, false).turn, &jobs, &mut seat, token_by);
+            let _ = ended.send(());
+        });
+        assert!(end.recv_timeout(Duration::from_secs(20)).is_ok(), "the silent connection is still served");
+    }
+
+    /// A child process that starts while the endpoint serves a connection does not keep the
+    /// connection open after the endpoint closed it (#5346).
+    #[test]
+    fn a_child_process_does_not_keep_a_closed_connection_open() {
+        use std::io::Read;
+        use std::process::{Command, Stdio};
+        let (remote, _window) = window();
+        let endpoint = start(remote, gate(false, false)).expect("endpoint");
+        let peer = TcpStream::connect(("127.0.0.1", endpoint.port)).expect("connect");
+        // Only stops a hung test.
+        peer.set_read_timeout(Some(Duration::from_secs(20))).expect("timeout");
+        let (mut out, mut answers) = (&peer, BufReader::new(&peer));
+        out.write_all(b"GET /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").expect("send");
+        let mut line = String::new();
+        // Answered: the endpoint serves the connection when the child starts.
+        while line != "\r\n" {
+            line.clear();
+            assert_ne!(answers.read_line(&mut line).expect("an answer"), 0);
+        }
+        // It runs until its input closes.
+        let mut child = Command::new(if cfg!(windows) { "sort" } else { "cat" })
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("a child process");
+        out.write_all(b"GET /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").expect("send");
+        let ended = answers.read_to_end(&mut Vec::new());
+        assert!(child.try_wait().expect("the child's state").is_none(), "the child process ended first");
+        drop(child.stdin.take());
+        child.wait().expect("the child exited");
+        assert!(ended.is_ok(), "the closed connection stayed open while a child process ran: {ended:?}");
     }
 
     #[test]

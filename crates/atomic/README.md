@@ -15,7 +15,7 @@ Extracted from the storage engine in **PhotoCraft** (refs #2, #14), it guarantee
 4. **Permission & Symlink Invariants**: On Unix, new documents and exports use normal creation permissions (`0666`, subject to umask/default ACL), including their staging files. Private data must explicitly select `NewFilePermissions::Private` to create staging files with mode `0600`. Replacements always stage privately and restore the existing destination mode after the streaming callback. New files keep callback-selected modes with both hard links and the exclusive-copy fallback. Symlink chains are resolved with a hop limit, writing through the symlink to the ultimate target without replacing the link itself.
 5. **Safe Exclusive Creation (`write_new`)**: Gives the finished staging file its name with a hard link, so an existing file is never replaced under race conditions. On a volume without hard links (exFAT, FAT, some network shares), it creates an empty file under the name with exclusive create (`O_EXCL`), then renames the staging file over it, so a reader sees the empty file or the whole content. A file another program has there first is never replaced, and neither are bytes it has put in the empty file by the last check, right before the rename. Bytes it puts there between that check and the rename are replaced. A crash between the two steps leaves the empty file. Only where the volume refuses the rename too is the content copied into the empty file.
 6. **Fault-Injection Testability**: The `AtomicFs` trait enables unit and integration test suites to simulate disk-full, locked files, and permission failures without physical disk I/O.
-7. **Folders That Refuse the Stage or the Rename (opt-in)**: Some network shares refuse a new hidden file or the rename, and another program can hold the destination open. With `WriteOptions::default().with_copy_when_refused(true)`, a staging file the destination's folder refuses is created in the system's temporary folder instead (owner-only), and when the folder refuses the staging file or the rename, the content is copied into the destination itself. That copy is not atomic, so a non-empty destination is first copied and flushed beside the staging file, with the extension `old` (on Windows, in the system's temporary folder, which by default admits only the user). If that copy cannot be made, the destination is left as it was, the new content stays, and the error names it. Before creating or truncating the destination, the new content gets the extension `new` through a hard link or a flushed copy into a newly created file, and on Unix its folder is flushed (Windows has no folder flush). A volume that does not support folder flushes (`Unsupported` or `InvalidInput`) is not an error, but then the name of the recovery file may not survive a power loss. For an existing destination on Unix, a copy of the new content made because the hard link failed is owner-only, and a staging file in the system's temporary folder is made owner-only again if the write callback widened its mode. Neither replaces a file that already has that name. If neither succeeds, the destination is left unchanged and the error names the stage. A stage beside the destination keeps its `.craft_tmp` name, which `sweep_temp_files` removes once it is old enough: copy it to a name the sweep does not match before the sweep runs, or the new content is lost. On a volume that cannot lock files, the copy is not made and an existing destination is left unchanged; a missing destination is still created, stays at its name (empty, or as another writer left it), and the error says so. A destination that was missing when the save started and has a file when the copy starts is left as it is, and so (on Unix) is a destination that is a different file from the one there when the save started; the new content stays with the extension `new` and the error names it. If another file has the destination's name once the copy is flushed (on Windows, only a name that no longer holds a regular file is detected), the save fails and the recovery files stay, and a failed copy into a newly created destination is removed only while that file still has the name. A destination that is no longer the file at its name when the copy starts is left unchanged (on Windows only a name that no longer holds a regular file is detected, not another regular file), and a newly created destination is locked before the copy, as an existing one is. When another file takes the name of a missing destination first, or another writer writes into the newly created one first, that file is left as it is and the error names the kept new content, which also stays until the destination's folder is flushed. If the copy into the destination fails, the recovery files stay and the error names them; `sweep_temp_files` does not remove them. A missing destination is created privately when the stage is in the system's temporary folder. A stage beside the destination keeps the requested creation permissions. On Unix, files with more than one hard link are left unchanged. A missing folder or a full volume is still an error. `read_only_location(&error)` reports whether a failed save means the location cannot be written; it is false for an error that names kept copies, for an error the write callback returned and for a Linux document portal refusal of the file name (or a failed lookup of it).
+7. **Folders That Refuse the Stage or the Rename (opt-in)**: Some network shares refuse a new hidden file or the rename, and another program can hold the destination open. With `WriteOptions::default().with_copy_when_refused(true)`, a staging file the destination's folder refuses is created in the system's temporary folder instead (owner-only), and when the folder refuses the staging file or the rename, the content is copied into the destination itself. That copy is not atomic, so a non-empty destination is first copied and flushed beside the staging file, with the extension `old` (on Windows, in the system's temporary folder, for the user and SYSTEM only). If that copy cannot be made, the destination is left as it was, the new content stays, and the error names it. Before creating or truncating the destination, the new content gets the extension `new` through a hard link or a flushed copy into a newly created file, and on Unix its folder is flushed (Windows has no folder flush). A volume that does not support folder flushes (`Unsupported` or `InvalidInput`) is not an error, but then the name of the recovery file may not survive a power loss. For an existing destination on Unix, a copy of the new content made because the hard link failed uses owner-only mode. On macOS, a recovery copy can keep its folder's access list if removing it fails during an ordinary save. A staging file in the system's temporary folder is made owner-only again if the write callback widened its mode. Neither replaces a file that already has that name. If neither succeeds, the destination is left unchanged and the error names the stage. A stage beside the destination keeps its `.craft_tmp` name, which `sweep_temp_files` removes once it is old enough: copy it to a name the sweep does not match before the sweep runs, or the new content is lost. On a volume that cannot lock files, the copy is not made and an existing destination is left unchanged; a missing destination is still created, stays at its name (empty, or as another writer left it), and the error says so. A destination that was missing when the save started and has a file when the copy starts is left as it is, and so (on Unix) is a destination that is a different file from the one there when the save started; the new content stays with the extension `new` and the error names it. If another file has the destination's name once the copy is flushed (on Windows, only a name that no longer holds a regular file is detected), the save fails and the recovery files stay, and a failed copy into a newly created destination is removed only while that file still has the name. A destination that is no longer the file at its name when the copy starts is left unchanged (on Windows only a name that no longer holds a regular file is detected, not another regular file), and a newly created destination is locked before the copy, as an existing one is. When another file takes the name of a missing destination first, or another writer writes into the newly created one first, that file is left as it is and the error names the kept new content, which also stays until the destination's folder is flushed. If the copy into the destination fails, the recovery files stay and the error names them; `sweep_temp_files` does not remove them. On Windows, a missing destination gets the access list selected by the save's permissions. Copying private content into an existing destination fails. An ordinary in-place copy keeps the existing file's access list. On Unix, a missing destination is created privately when the stage is in the system's temporary folder. A stage beside the destination keeps the requested creation permissions. On Unix, files with more than one hard link are left unchanged. A missing folder or a full volume is still an error. `read_only_location(&error)` reports whether a failed save means the location cannot be written; it is false for an error that names kept copies, for an error the write callback returned and for a Linux document portal refusal of the file name (or a failed lookup of it).
 
 A replaced file is a new file (a new inode). On Linux, a replacement keeps the replaced file's POSIX access ACL, except when the replacement cannot be given the replaced file's group: then the ACL's owning-group and mask entries are cleared, so the owning group and the named users and groups lose their access. If the replaced file's mode differs, when its ACL is read after the write, from the mode it had when the save started, or if that ACL cannot be read or set, the save fails and leaves the old file in place. Other ACLs, owner and group, extended attributes, Finder tags, alternate data streams and hard links are not kept. A crash between the write and the rename can leave a `.<name>.<pid>-<n>.craft_tmp` file beside the destination.
 
@@ -132,8 +132,8 @@ empty permission probe, or `chmod` is needed for an unchanged new-file mode. The
 applies when exclusive creation falls back to copying on volumes that refuse hard links and the
 rename.
 
-This is a deliberate change from the earlier untagged revision's private default. Settings,
-credentials and recovery data must opt into private creation **before writing any bytes**:
+This is a deliberate change from the earlier untagged revision's private default. Settings
+and recovery data must opt into private creation **before writing any bytes**:
 
 ```rust
 use std::path::Path;
@@ -149,16 +149,35 @@ fn save_private_data() -> std::io::Result<()> {
 `WriteOptions` and `NewFilePermissions` are non-exhaustive: start with `default()` and select
 the policy with the builder, so future options do not break callers. Downstream matches on the
 enum must include a fallback arm. Byte and streaming methods support both policies.
+`write_new_no_follow` is `write_new` for a name where a symbolic link counts as an existing file:
+it fails with `AlreadyExists` and creates nothing, also when the link leads to no file.
 `craft-settings` explicitly chooses `Private` for its config and backup writes.
 
 Normal stages can be readable (or writable) by others allowed by the directory, umask and ACL
 while the callback is running, and can remain after a crash. Choose `Private` up front for
 sensitive payloads; changing permissions inside a callback is too late to guarantee that no
 other process opened the stage. Private stages request `0600`; actual enforcement depends on
-the filesystem's permission support. Neither policy adds Windows ACL guarantees.
+the filesystem's permission support.
 
-Replacements still stage privately and restore the existing Unix mode after writing. When the
-stage already has that mode, no `chmod` is attempted. This lets replacements work on fixed-mode
+On Windows, `Private` creates the stage with an access list of the user and SYSTEM only, and the
+finished file has that list, also when it replaces a file that others could use. A volume that keeps
+no access lists (FAT32, exFAT) gets an ordinary file. On any other volume, a stage that does not get
+the list is removed and the write fails. With `PlatformDefault`, new files and replacements get the
+access list of their folder. When a save falls back to copying into a missing destination, the new
+file gets the access list selected by the save's permissions. A private save fails if it would copy
+into an existing file. An ordinary in-place copy keeps the existing file's access list. A credential
+is written with `craft-owner-only`, whose functions for a credential fail on a volume that can't
+protect it.
+
+On macOS, a folder's access control list can give every file created in it entries for other accounts, whatever the
+file's mode is. A `Private` file, a replacement included, gets no such list, and neither does one written with
+`private_replacement`. If its stage gets the list of the folder, an empty file without a list replaces the stage before
+anything is written. If that fails, so does the write. With `PlatformDefault`, new files and replacements keep the
+entries. `copy_when_refused` does not copy a `Private` save into an existing file that has a list: the save fails.
+
+On Unix, replacements with `Private` or `PlatformDefault` stage privately and restore the existing mode after writing.
+New files with `Private` request mode `0600`. When a replacement stage already has the existing file's mode,
+no `chmod` is attempted. This lets replacements work on fixed-mode
 GVfs/SMB mounts and document portals that reject permission changes even when the reported mode
 already matches. The comparison happens after the callback, so its mode changes are still
 restored. A new file keeps any mode selected by its callback. In the normal exclusive-copy fallback, a changed
@@ -166,6 +185,12 @@ mode is applied before copying bytes; explicit private copies stay private durin
 apply callback-selected modes afterward. A required mode change that fails is reported, not
 silently ignored. Existing-file replacements and deliberate callback changes can therefore
 still require `chmod`; this is not a claim that every save works on every external filesystem.
+
+With `WriteOptions::with_private_replacement(true)`, a file that replaces an existing one is private on
+Unix too. It requests mode `0600`. The new file does not get the mode, group or access ACL of the old one,
+and no `chmod` is attempted to restore the old mode. A mode selected by the callback is kept. `copy_when_refused` does
+not copy into an existing file with this option: the save fails and the file stays as it was.
+Autosave recovery copies use it.
 
 These policies do not promise preservation of existing ACLs, ownership or other metadata
 across replacements. The copy fallback never overwrites an existing target, but a reader may
@@ -192,7 +217,8 @@ fn save_with_faults(fs: &dyn AtomicFs, path: &Path) -> std::io::Result<()> {
 ```
 
 Use `atomic_write_with_custom` for streaming replacements, or `write_new_custom` and
-`write_new_with_custom` for exclusive creation. The free `atomic_write_custom` and
+`write_new_with_custom` for exclusive creation. `rename_new_custom` is `rename_new`, which renames a
+file and fails when the new name exists, with the same injection. The free `atomic_write_custom` and
 `write_new_custom` functions select the default document policy.
 
 ## Guarantees & Doctrines
