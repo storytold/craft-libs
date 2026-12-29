@@ -780,29 +780,37 @@ impl State {
                 // Focus on a pane around the places (a floating window's own controls): the first place inside it.
                 .or_else(|| places.iter().position(|(id, _)| self.within(Some(*id), pane)))
         });
-        let next = match (at, forward) {
-            (Some(at), true) => (at + 1) % places.len(),
-            (Some(at), false) => (at + places.len() - 1) % places.len(),
-            (None, true) => 0,
-            (None, false) => places.len().saturating_sub(1),
-        };
-        let Some((pane, key)) = places.get(next).copied() else { return (Vec::new(), Vec::new()) };
-        let held = held(&pane);
-        let window = key.zip(held.as_ref()).and_then(|(key, held)| held.windows.iter().find(|window| window.key == key));
-        let label = match window {
-            Some(window) => Some(window.label.to_string()),
-            None => self.last_scopes.get(&pane).and_then(|scope| scope.label.as_ref()).map(|label| label.to_string()),
-        };
-        if let (Some(held), Some(key)) = (held.as_ref(), key) {
-            self.brought = Some((held.owner, key));
-            if key != held.shown {
+        let count = places.len();
+        if count == 0 {
+            return (Vec::new(), Vec::new());
+        }
+        let start = at.unwrap_or(if forward { count - 1 } else { 0 });
+        for step in 1..=count {
+            let next = if forward { (start + step) % count } else { (start + count - step) % count };
+            let (pane, key) = places[next];
+            let held = held(&pane);
+            let window = key.zip(held.as_ref()).and_then(|(key, held)| held.windows.iter().find(|window| window.key == key));
+            let label = match window {
+                Some(window) => Some(window.label.to_string()),
+                None => self.last_scopes.get(&pane).and_then(|scope| scope.label.as_ref()).map(|label| label.to_string()),
+            };
+            // A window behind this one has no registered stops in the current pass. Give its
+            // owner a chance to show it before looking for a stop in that pane.
+            if let (Some(held), Some(key)) = (held.as_ref(), key)
+                && key != held.shown
+            {
+                self.brought = Some((held.owner, key));
                 self.enter_pane = Some(pane);
                 self.press.by_keys = true;
                 return (Vec::new(), label.into_iter().collect());
             }
+            let Some(entry) = self.entries(Some(pane), all_controls).into_iter().next() else { continue };
+            if let (Some(held), Some(key)) = (held.as_ref(), key) {
+                self.brought = Some((held.owner, key));
+            }
+            return (self.focus_stop(entry.arrival().clone()), label.into_iter().collect());
         }
-        let Some(entry) = self.entries(Some(pane), all_controls).into_iter().next() else { return (Vec::new(), Vec::new()) };
-        (self.focus_stop(entry.arrival().clone()), label.into_iter().collect())
+        (Vec::new(), Vec::new())
     }
 
     /// The first Tab entry of the pane `pane` among the running pass's stops, where the pass shows it.
