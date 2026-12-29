@@ -925,29 +925,39 @@ fn with_kept_files(
         }
         super::kept::hrefs(d, &mut wanted);
     }
-    // A file linked, or one in a folder linked (an object's).
-    let dir_prefixes: std::collections::HashSet<&str> = wanted.iter().chain(&styles_wanted).map(|w| w.trim_end_matches('/')).collect();
-    // A path is looked up in its ancestor directories, at most [`MAX_LINK_DEPTH`] of them: the
-    // walk stays linear in the path's length instead of hashing every prefix of a deep path.
-    const MAX_LINK_DEPTH: usize = 32;
-    let linked = |p: &str| {
-        if wanted.contains(p) || styles_wanted.contains(p) {
-            return true;
+    // A file linked, or one in a folder linked (an object's). Referenced directories are a
+    // segment trie, so checking any depth of descendant costs O(path segments).
+    #[derive(Default)]
+    struct DirNode {
+        terminal: bool,
+        kids: std::collections::HashMap<String, DirNode>,
+    }
+    fn insert_dir(root: &mut DirNode, path: &str) {
+        let mut node = root;
+        for seg in path.trim_end_matches('/').split('/') {
+            if seg.is_empty() {
+                continue;
+            }
+            node = node.kids.entry(seg.to_string()).or_default();
         }
-        let mut cur = p;
-        let mut depth = 0usize;
-        while let Some((dir, _)) = cur.rsplit_once('/') {
-            if dir_prefixes.contains(dir) {
+        node.terminal = true;
+    }
+    fn under_dir(root: &DirNode, path: &str) -> bool {
+        let mut node = root;
+        for seg in path.split('/') {
+            let Some(next) = node.kids.get(seg) else { return false };
+            if next.terminal {
                 return true;
             }
-            depth += 1;
-            if depth >= MAX_LINK_DEPTH {
-                break;
-            }
-            cur = dir;
+            node = next;
         }
         false
-    };
+    }
+    let mut dirs = DirNode::default();
+    for w in wanted.iter().chain(&styles_wanted) {
+        insert_dir(&mut dirs, w);
+    }
+    let linked = |p: &str| wanted.contains(p) || styles_wanted.contains(p) || under_dir(&dirs, p);
     let entry = |manifest: &mut String, path: &str, mime: &str| {
         let e = format!("manifest:full-path=\"{}\"", x(path));
         if !manifest.contains(&e) {
@@ -1559,29 +1569,30 @@ fn set_tag_attributes(open: &str, updates: &[(&str, Option<&str>)], scope: &NsMa
             Some((prefix, local)) => (prefix, local),
             None => ("", *name),
         };
+        if value.is_none() {
+            // A removal-only update needs no output namespace declaration.
+            let emit = if canonical.is_empty() { local_name.to_string() } else { format!("{canonical}:{local_name}") };
+            targets.push((known_ns(canonical).map(str::to_string), local_name.to_string(), None, emit));
+            continue;
+        }
         let target_uri = known_ns(canonical).map(str::to_string);
         let prefix = match &target_uri {
             Some(uri) => {
                 if local.get(canonical).is_some_and(|u| u.as_ref() == uri.as_str()) {
                     canonical.to_string()
+                } else if let Some(picked) = local.iter().find(|(p, u)| !p.is_empty() && u.as_ref() == uri.as_str()).map(|(p, _)| p.clone()) {
+                    picked
                 } else {
-                    let mut pick = None;
-                    for (p, u) in &local {
-                        if !p.is_empty() && u.as_ref() == uri.as_str() {
-                            pick = Some(p.clone());
-                            break;
-                        }
+                    // The canonical prefix is occupied by a foreign namespace: allocate an
+                    // unused prefix and declare it on this element.
+                    let mut prefix = canonical.to_string();
+                    let mut n = 1usize;
+                    while local.contains_key(&prefix) || decls.iter().any(|(p, _)| p == &prefix) {
+                        prefix = format!("{canonical}{n}");
+                        n += 1;
                     }
-                    match pick {
-                        Some(p) => p,
-                        None => {
-                            let decl = (canonical.to_string(), uri.clone());
-                            if !decls.contains(&decl) {
-                                decls.push(decl);
-                            }
-                            canonical.to_string()
-                        }
-                    }
+                    decls.push((prefix.clone(), uri.clone()));
+                    prefix
                 }
             }
             None => String::new(),
@@ -1651,7 +1662,7 @@ fn tag_end(s: &str, from: usize) -> Option<usize> {
 struct LayoutSpan {
     open: (usize, usize),
     close: Option<(usize, usize)>,
-    scope: NsMap,
+    scope: std::sync::Arc<NsMap>,
 }
 
 fn style_name(name: &str, local: &str, scope: &NsMap) -> bool {
@@ -1698,27 +1709,35 @@ fn restore_decls(scope: &mut NsMap, old: Vec<(String, Option<std::sync::Arc<str>
 fn layout_spans(styles: &str) -> Vec<LayoutSpan> {
     let mut out = Vec::new();
     let mut scope: NsMap = std::collections::HashMap::new();
+    // A snapshot of the current scope, reused (shared `Arc`) across sibling layouts until a
+    // declaration changes; a large root namespace map is not copied per layout.
+    let mut snapshot: Option<std::sync::Arc<NsMap>> = None;
     let mut frames: Vec<Vec<(String, Option<std::sync::Arc<str>>)>> = Vec::new();
     let mut depth = 0usize;
-    let mut open: Option<((usize, usize), NsMap)> = None;
+    let mut open: Option<((usize, usize), std::sync::Arc<NsMap>)> = None;
     super::xml::events_at(styles.as_bytes(), |ev, (start, end)| match ev {
         super::xml::Ev::Start(name, attrs) => {
             let old = apply_decls(&mut scope, &attrs);
+            if !old.is_empty() {
+                snapshot = None;
+            }
             let self_closing = styles.get(start..end).is_some_and(|raw| raw.trim_end().ends_with("/>"));
             if style_name(&name, "page-layout-properties", &scope) {
+                let snap = snapshot.get_or_insert_with(|| std::sync::Arc::new(scope.clone())).clone();
                 if self_closing {
                     if depth == 0 {
-                        out.push(LayoutSpan { open: (start, end), close: None, scope: scope.clone() });
+                        out.push(LayoutSpan { open: (start, end), close: None, scope: snap });
                     }
                 } else {
                     if depth == 0 {
-                        open = Some(((start, end), scope.clone()));
+                        open = Some(((start, end), snap));
                     }
                     depth = depth.saturating_add(1);
                 }
             }
             if self_closing {
                 restore_decls(&mut scope, old);
+                snapshot = None;
             } else {
                 frames.push(old);
             }
@@ -1737,7 +1756,11 @@ fn layout_spans(styles: &str) -> Vec<LayoutSpan> {
                 }
             }
             if let Some(old) = frames.pop() {
+                let changed = !old.is_empty();
                 restore_decls(&mut scope, old);
+                if changed {
+                    snapshot = None;
+                }
             }
         }
         super::xml::Ev::Text(_) => {}

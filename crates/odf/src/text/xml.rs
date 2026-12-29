@@ -62,17 +62,28 @@ pub(super) fn events_at(xml: &[u8], mut f: impl FnMut(Ev, (usize, usize))) {
         let at = (span.start, span.end);
         match ev {
             craft_xml::Event::Start { name, attrs } => {
-                // At most 128 ordinary attributes are kept per element; namespace declarations
-                // are always kept, so an element's own prefix bindings survive that cutoff.
+                // At most 128 ordinary attributes and 128 namespace declarations are kept per
+                // element. A tag with more declarations is rejected (the stream stops) rather
+                // than silently dropping bindings that kept markup may rely on.
                 let mut kept: Vec<(String, String)> = Vec::with_capacity(attrs.len());
                 let mut ordinary = 0usize;
+                let mut decls = 0usize;
+                let mut rejected = false;
                 for (name, value) in attrs {
                     if name == "xmlns" || name.starts_with("xmlns:") {
+                        decls += 1;
+                        if decls > 128 {
+                            rejected = true;
+                            break;
+                        }
                         kept.push((name, value));
                     } else if ordinary < 128 {
                         ordinary += 1;
                         kept.push((name, value));
                     }
+                }
+                if rejected {
+                    break;
                 }
                 f(Ev::Start(name, kept), at)
             }
