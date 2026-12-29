@@ -253,6 +253,14 @@ pub fn scroll_revealing(ctx: &Context, owner: Id) -> bool {
 /// End-anchored bodies stop following the end. Resets made inside the body apply when its current layout finishes.
 /// Cached views containing the body run again to show the reset position.
 /// A container with a bound scroll position must reset its binding instead.
+///
+/// The newest request decides where the body rests. The reset drops every request to move the body made before it: the
+/// wheel, keys and accessibility actions the pass brought, a reveal still on its way through a scroll region inside,
+/// and the reveal of a focus change, which keeps its focus. A reveal or a focus change asked for after the reset moves
+/// the body.
+///
+/// The scroll bar stays with the pointer that presses or drags it: a press on its track in the pass of the reset, and
+/// the next move of a thumb the user holds, still set the position.
 pub fn reset_scroll(ctx: &Context, owner: Id) {
     if !crate::runtime::measure::effect(ctx, "reset_scroll") {
         return;

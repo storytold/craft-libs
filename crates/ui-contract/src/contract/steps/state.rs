@@ -3,8 +3,9 @@
 use super::paint::surface_ink;
 use crate::contract::run::ErasedPass;
 use crate::contract::{Component, Cx, Hover, Validity, ValueOf};
-use crate::runtime::access::scope;
-use crate::runtime::motion::{Drives as _, spec};
+use crate::runtime::access::{Role, scope};
+use crate::runtime::env::ListItemMotion;
+use crate::runtime::motion::Drives as _;
 use crate::style::{Flags, Ink, StateSet, StyleView};
 use craft_behavior::Input;
 use craft_theme::{State, StateMix};
@@ -24,10 +25,10 @@ pub(crate) fn register_reset<C: Component>(comp: &mut C, cx: &Cx<'_, C>) {
 /// The eased hover, press and on values of a component, kept in its `Shown` record; a face shows its targets. In the
 /// pass that enables or disables the component the on value is at its target: the enabled and the disabled looks do
 /// not blend, so easing it would paint the old value in the new look.
-fn ease(p: &mut dyn ErasedPass<'_>, targets: [bool; 3]) -> StateMix {
-    let [hover, press, on] = targets;
+fn ease(p: &mut dyn ErasedPass<'_>, targets: [bool; 4], immediate: bool, open: bool) -> (StateMix, f32) {
+    let [hover, press, on, focus] = targets;
     if p.core().face_mode {
-        return StateMix::new(f32::from(u8::from(hover)), f32::from(u8::from(press)), f32::from(u8::from(on)));
+        return (StateMix::new(f32::from(u8::from(hover)), f32::from(u8::from(press)), f32::from(u8::from(on))), f32::from(u8::from(focus)));
     }
     let mut tweens = p.shown_state().tweens.take();
     if p.core().enabled_changed
@@ -35,9 +36,9 @@ fn ease(p: &mut dyn ErasedPass<'_>, targets: [bool; 3]) -> StateMix {
     {
         tweens.set_on(on);
     }
-    let [hover, press, on] = p.core().driver().state_anims(&mut tweens, [hover, press, on], [spec::HOVER, spec::HOVER, spec::CHECK]);
+    let [hover, press, on, focus] = p.core().driver().state_anims(&mut tweens, targets, immediate, open);
     p.shown_state().tweens = tweens;
-    StateMix::new(hover, press, on)
+    (StateMix::new(hover, press, on), focus)
 }
 
 /// The component's shown value when it is a `bool`: a two-state value, on or off.
@@ -79,7 +80,7 @@ pub(crate) fn value_flags<C: Component>(comp: &C, cx: &Cx<'_, C>) -> Flags {
 }
 
 /// Step 12, state: flags first (`value_flags`, OPEN from a popup shown this pass, EXPANDED from the container's own open body, CHECKED from a command's checked state), then `state`; animates hover, press and on; the ink of the surface, else `inherited`.
-pub(crate) fn state(p: &mut dyn ErasedPass<'_>, style: &dyn StyleView, open: bool, expanded: bool, inherited: Ink) {
+pub(crate) fn state(p: &mut dyn ErasedPass<'_>, style: &dyn StyleView, open: bool, expanded: bool, inherited: Ink, role: Role) {
     let mut flags = p.value_flags();
     let core = p.core();
     if open {
@@ -138,9 +139,24 @@ pub(crate) fn state(p: &mut dyn ErasedPass<'_>, style: &dyn StyleView, open: boo
     // An open control (`Flags::OPEN`) shows the press it counts as.
     let open = flags.contains(Flags::OPEN) && core_live;
     let on_look = p.core().on_look;
-    let t = ease(p, [hovered, pressed || open, flags.intersects(Flags::ON) || on_look]);
+    let immediate = !core_live
+        || matches!(role, Role::MENU_ITEM | Role::MENU_ITEM_CHECK_BOX | Role::MENU_ITEM_RADIO | Role::LIST_BOX_OPTION)
+        || ListItemMotion::applies_to(role) && p.core().env.get::<ListItemMotion>() == ListItemMotion::Immediate;
+    let (t, focus) = ease(p, [hovered, pressed || open, flags.intersects(Flags::ON) || on_look, focused], immediate, open);
+    let mut tween = p.shown_state().ring.take();
+    let face = p.core().face_mode;
+    // A pointer can change the active thumb or lead row while focus stays on the control.
+    // End keyboard indication before painting the new target. Keyboard blur still fades.
+    let pointer_focus = focused && !visible;
+    let ring = p.core().driver().ring_mix(&mut tween, focused && visible, immediate || face || pointer_focus);
+    p.shown_state().ring = tween;
+    if focused || (focus == 0.0 && ring == 0.0) {
+        let part = p.core().active;
+        p.shown_state().focus_paint = (focused && visible, part);
+    }
+    let paint = p.shown_state().focus_paint;
     let core = p.core();
-    core.state = StateSet::new(state, flags, t);
+    core.state = StateSet::new(state, flags, t).focus_paint(focus, ring, paint);
     core.ink = surface_ink(style.surface(), &core.state, inherited);
     core.stated = true;
 }

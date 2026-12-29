@@ -96,6 +96,32 @@
 //!   `any(test, windows)`) or in a file that only such items declare, and so do build scripts and examples with the files
 //!   that only they declare. A name is followed through imports, the modules written out in the file, and `self`, `super`
 //!   and `crate` within the file;
+//! - `file/private-mode`: `.mode(0o600)`, `.mode(0o700)` or another mode for the owner alone, outside test code, for a
+//!   file or folder that gets the access list of its folder on Windows, since its function gives it none there. The
+//!   functions `create_private_*`, `open_new_private_file*` and `restrict_to_owner*` of `craft_platform::owner_only`, which
+//!   is the crate `craft_owner_only`, give one. A module of that name in another module or crate does not. A `DirBuilder`
+//!   needs one for a folder and `OpenOptions` one for a file; for a builder that the function does not name, the owner's
+//!   execute bit makes it a folder. They count in the code of the function that Windows compiles, and in the functions of
+//!   the file that this code calls. One counts for every file, or every folder, of its function, and a `cfg` that also
+//!   depends on a feature counts as one that holds. The function of the same name for Windows is read for a function with
+//!   `#[cfg(unix)]`, and one without a counterpart passes. So does a call with no `cfg` around it in its file, which is a
+//!   file for Unix. For `self.name(..)`, a method of the type in the same module is read first, then one of a type of that
+//!   name anywhere in the file; a method of the type itself goes before one of its traits. `name(..)` alone is never a
+//!   method. A mode can be a constant of the file, one of a type or trait included, a choice, or integer literals in any
+//!   radix with `&`, `|`, `^` and `!`. An import or a constant outside test code counts in the whole file. A mode set with
+//!   `set_permissions(..)` is not read, and neither is a function of another file or one named by a path that starts with
+//!   `crate`. The rule reads the files that `thread/spawn` reads.
+//!   On macOS, `open_new_file_without_list` and `replace_if_listed` cover new files.
+//!   `create_private_dir*_where_kept` covers new folders. `remove_access_list*` and
+//!   `restrict_to_owner_where_kept` cover new folders and existing files or folders. `has_access_list` also covers
+//!   existing files and folders. Helpers count in the function or a function it calls in the same file.
+//!   A comparison such as `meta.mode() & 0o077 == 0` or `meta.mode() & 0o777 == 0o600` also needs an existing-file
+//!   helper on macOS. With a mask of more bits than `0o077`, only one with a mode that gives the group and others nothing
+//!   counts. All callers in the file can supply the helper for a function with no `pub`, other than a method, one that an
+//!   import gives another name, or one that the code keeps, returns or passes on. One that it passes to `all`, `any`,
+//!   `is_none_or`, `is_ok_and`, `is_some_and`, `map_or` or `map_or_else` counts as called there. The rule does not read a module in another file as a caller, even when it can call the function, nor a call through
+//!   another name of its module. It compares the arguments of types as text and infers none, so it doesn't always find the
+//!   method that Rust calls. A place flagged on both systems gets one finding;
 //! - `root/unchecked`: each place outside test code and test support that runs a command as root. A marker there says
 //!   why no file the command takes can change after its checksum was checked. In `craft-update`, `with_checked_copies`
 //!   builds a command that compares the SHA-256 again as root. The rule finds `run_as_root`, the field `run` of
@@ -143,7 +169,12 @@
 //!   In those files, a loop over another type's `incoming()` is also reported and takes a
 //!   `// server/waiting-places: allow(<reason>)` marker.
 //!   A loop around `listener.accept()`, an iterator kept in a local and a call of `admit` in another function are not followed.
-//!   `self.incoming()` passes, and so does the code that `thread/spawn` leaves out for tests, build scripts and examples.
+//!   `self.incoming()` passes, and so does the code that `thread/spawn` leaves out for tests, build scripts and examples;
+//! - `image/copied-samples`: `Image::from_u16`, `Image::from_f16` or `Image::from_f32` in `craft-image-codecs` and
+//!   `craft-raster-codecs` outside test code, called or passed on as a value. They copy the slice that they get, so a
+//!   decoder that fills a buffer of samples for them holds the picture twice, and `Limits::max_alloc` counts it once.
+//!   The rule goes by these names, so it does not follow a renamed import of `Image` or `Self::from_u16`.
+//!   It skips macros whose arguments it cannot read as expressions.
 //!
 //! The five rules from `test/save-key` to `test/wheel-focus` go by names, so a helper, a closure or a rect can hide a
 //! finding on another one of the same name.
@@ -152,13 +183,15 @@
 //!
 //! The marker `// <rule>: allow(<reason>)`, such as `// test/sleep: allow(the pause is what the test measures)`, covers
 //! the findings of that rule on its line, or on the next code line when it stands alone. An `http/logged-credential` or
-//! `root/unchecked` marker covers nothing else. A `thread/spawn` or `random/source` marker alone above a function with a
-//! finding of that rule covers the whole function for that rule. Other markers alone above a function in test code, or
-//! above one with an `atomic/unflushed` finding, cover the whole function. `test/marker` reports a marker that has no
-//! reason or covers nothing.
+//! `root/unchecked` marker covers nothing else. A `thread/spawn`, `random/source` or `file/private-mode` marker alone
+//! above a function with a finding of that rule covers the whole function for that rule. Other markers alone above a
+//! function in test code, or above one with an `atomic/unflushed` finding, cover the whole function. `test/marker`
+//! reports a marker that has no reason or covers nothing.
 
+mod copied_samples;
 mod held_folder;
 mod logged_credential;
+mod private_mode;
 mod random_seed;
 mod random_source;
 mod root_command;
@@ -228,6 +261,9 @@ pub const SYSTEM_UNWRAP: &str = "test/system-unwrap";
 pub const UNFLUSHED: &str = "atomic/unflushed";
 /// Rule id of a thread whose start panics when the system can start no more threads.
 pub const THREAD_SPAWN: &str = "thread/spawn";
+/// Rule id of a file or folder that is private by its mode alone, and open to others through the access list of its folder
+/// on Windows or macOS.
+pub const PRIVATE_MODE: &str = "file/private-mode";
 /// Rule id of a place that runs a command as root and has no marker that says why its files cannot change.
 pub const ROOT_UNCHECKED: &str = "root/unchecked";
 /// Rule id of a credential sent through `ureq` without asking whether the log records requests.
@@ -236,13 +272,15 @@ pub const LOGGED_CREDENTIAL: &str = "http/logged-credential";
 pub const RANDOM_SOURCE: &str = "random/source";
 /// Rule id of a server that does not count the connections that have not signed in apart.
 pub const WAITING_PLACES: &str = "server/waiting-places";
+/// Rule id of an image made with a copy of the samples that a decoder or a conversion just filled.
+pub const COPIED_SAMPLES: &str = "image/copied-samples";
 /// Rule id of a `// <rule>: allow(<reason>)` marker that has no reason, is malformed, or covers nothing.
 pub const TEST_MARKER: &str = "test/marker";
 
 /// The baseline `craft-design-lint test-lint` reads by default, relative to the root.
 pub const TEST_LINT_BASELINE: &str = "design/test-lint.toml";
 
-const FORMS: [MarkerForm; 20] = [
+const FORMS: [MarkerForm; 22] = [
     MarkerForm { prefix: "test/temp-path-text: allow", rule: TEST_MARKER, covers: "test/temp-path-text finding" },
     MarkerForm { prefix: "test/committed-text: allow", rule: TEST_MARKER, covers: "test/committed-text finding" },
     MarkerForm { prefix: "test/thread-jobs: allow", rule: TEST_MARKER, covers: "test/thread-jobs finding" },
@@ -259,13 +297,15 @@ const FORMS: [MarkerForm; 20] = [
     MarkerForm { prefix: "test/system-unwrap: allow", rule: TEST_MARKER, covers: "test/system-unwrap finding" },
     MarkerForm { prefix: "atomic/unflushed: allow", rule: TEST_MARKER, covers: "atomic/unflushed finding" },
     MarkerForm { prefix: "thread/spawn: allow", rule: TEST_MARKER, covers: "thread/spawn finding" },
+    MarkerForm { prefix: "file/private-mode: allow", rule: TEST_MARKER, covers: "file/private-mode finding" },
     MarkerForm { prefix: "root/unchecked: allow", rule: TEST_MARKER, covers: "root/unchecked finding" },
     MarkerForm { prefix: "http/logged-credential: allow", rule: TEST_MARKER, covers: "http/logged-credential finding" },
     MarkerForm { prefix: "random/source: allow", rule: TEST_MARKER, covers: "random/source finding" },
     MarkerForm { prefix: "server/waiting-places: allow", rule: TEST_MARKER, covers: "server/waiting-places finding" },
+    MarkerForm { prefix: "image/copied-samples: allow", rule: TEST_MARKER, covers: "image/copied-samples finding" },
 ];
 /// The rule that each entry of [`FORMS`] exempts.
-const RULES: [&str; 20] = [
+const RULES: [&str; 22] = [
     TEMP_PATH_TEXT,
     COMMITTED_TEXT,
     THREAD_JOBS,
@@ -282,19 +322,23 @@ const RULES: [&str; 20] = [
     SYSTEM_UNWRAP,
     UNFLUSHED,
     THREAD_SPAWN,
+    PRIVATE_MODE,
     ROOT_UNCHECKED,
     LOGGED_CREDENTIAL,
     RANDOM_SOURCE,
     WAITING_PLACES,
+    COPIED_SAMPLES,
 ];
 
 const USAGE: &str = "usage:
   craft-design-lint test-lint [--root <dir>] [--baseline <path> | --write-baseline <path> | --all]
       tests under <root>/crates that pass on one system or by luck of timing, or check nothing, atomic writes that
-      report a file in place as a failed save, threads whose start panics when the system can start no more, credentials
-      sent without asking whether the log records them, random values made from the time or the process id, servers that
-      do not count the connections that have not signed in apart, font store files used by path in a folder that is held
-      open, and commands that run as root and do not say in a marker why they are safe.
+      report a file in place as a failed save, threads whose start panics when the system can start no more, files made
+      for their user alone by mode but exposed on Windows or macOS, checks of existing files that go by mode alone
+      on macOS, credentials sent without asking whether the log records them, random values made from the time or
+      the process id, servers that do not count connections that have not signed in apart, font store files used by
+      path in a folder that is held open, images made with a copy of the decoded samples, and commands that run as
+      root and do not say in a marker why they are safe.
       Fails when a file has more findings of a rule than its entry in the baseline (default
       <root>/design/test-lint.toml; none when that file is missing). --write-baseline records the current counts;
       --all lists every site and does not fail.";
@@ -480,16 +524,16 @@ struct FileScan {
     /// The `test/no-assertion` finding of each test that asserts nothing itself, with the names it uses.
     silent: Vec<(Finding, HashSet<String>)>,
     /// The markers of each of [`FORMS`].
-    markers: [Vec<Marker>; 20],
+    markers: [Vec<Marker>; FORMS.len()],
     functions: Vec<FunctionLines>,
     /// The functions with a finding of each rule of [`SHIPPED`], for the markers of that rule.
-    shipped: [ShippedFunctions; 2],
+    shipped: [ShippedFunctions; SHIPPED.len()],
     /// The functions and macros of test code, by name.
     bodies: Vec<(String, Body)>,
 }
 
 /// The rules for code that ships whose marker above a function covers the function's findings of that rule.
-const SHIPPED: [&str; 2] = [THREAD_SPAWN, RANDOM_SOURCE];
+const SHIPPED: [&str; 3] = [THREAD_SPAWN, RANDOM_SOURCE, PRIVATE_MODE];
 
 /// The functions with a finding of one rule of [`SHIPPED`], also in a file that is test code and ships.
 #[derive(Default)]
@@ -521,6 +565,9 @@ impl FileScan {
         if file.ships && !is_kit(path) && src.contains("spawn") {
             outside_tests.extend(thread_spawn::check(tree, file.crate_root));
         }
+        if file.ships && !is_kit(path) && private_mode::applies(src) {
+            outside_tests.extend(private_mode::check(tree));
+        }
         if file.ships && !is_kit(path) {
             outside_tests.extend(root_command::check(src, tree, path));
         }
@@ -532,6 +579,9 @@ impl FileScan {
         }
         if file.ships && !is_kit(path) && src.contains("incoming") && src.contains("Listener") {
             outside_tests.extend(waiting_places::check(tree));
+        }
+        if file.ships && copied_samples::applies(path) {
+            outside_tests.extend(copied_samples::check(tree));
         }
         let cx = Cx { path, converts };
         let mut walk = Walk {
@@ -1197,7 +1247,7 @@ struct Walk<'a> {
     silent: Vec<(Finding, HashSet<String>)>,
     functions: Vec<FunctionLines>,
     /// What each rule of [`SHIPPED`] found, and in which functions.
-    shipped: [ShippedFunctions; 2],
+    shipped: [ShippedFunctions; SHIPPED.len()],
     bodies: Vec<(String, Body)>,
     /// What each function does with windows; `None` when the file cannot break `test/window-os`.
     window_uses: Option<Vec<window_os::WindowUse>>,

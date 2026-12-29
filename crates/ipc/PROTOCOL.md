@@ -55,9 +55,11 @@ line gets the same refusal. (Shape copied from PhotoCraft's existing handshake.)
 
 Loopback TCP (`--control <port>`, legacy) runs the same handshake, the same unauthenticated cap and
 the same 2 s auth deadline. It binds 127.0.0.1 only. There is no uid check on TCP, so the token is
-the only proof. The instance record (0600) publishes the port as `tcp_port` next to the `token`;
-a TCP client reads both from the record (`Client::connect_tcp`). Never print the token or put it
-in a config file or on a command line. A TCP client without a token gets the auth refusal.
+the only proof. The instance record is written with mode `0600` on Unix, also without an access
+control list on macOS, and with an access list of the user and SYSTEM only on Windows. A record written by an earlier version on Windows has
+its folder's access list and is still listed. A TCP client reads both `tcp_port` and `token` from
+the record (`Client::connect_tcp`). Never print the token or put it in a config file or on a
+command line. A TCP client without a token gets the auth refusal.
 
 ## 3. Session methods (answered on the connection thread, no UI frame needed)
 

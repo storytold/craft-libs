@@ -1277,6 +1277,7 @@ while (-not [IO.File]::Exists($env:CRAFT_TEST_PROCESS_READY)) {
 
     #[cfg(windows)]
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "the test keeps the copy to hear from the descendant")]
     fn windows_descendants_release_the_output_pipes_after_abort() {
         use std::io::Write;
         use std::net::TcpListener;

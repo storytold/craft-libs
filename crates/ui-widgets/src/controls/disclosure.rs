@@ -341,7 +341,7 @@ impl Component for Disclosure<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let open = cx.anim_bool("open", cx.value().copied().unwrap_or(false), spec::OPEN_RISE);
+        let open = cx.presence("open", cx.value().copied().unwrap_or(false), spec::OPEN_RISE).t;
         let rect = Rect::from_center_size(cx.rect.center(), Vec2::splat(cx.style.glyph.side));
         let points = DisclosureGlyph::new(open).turned(self.turn).outline(rect, cx.flow.is_rtl());
         let (glyph, color) = (PaintShape::Polygon(points), cx.resolve(&cx.style.glyph.color));

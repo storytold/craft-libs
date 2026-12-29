@@ -3,6 +3,7 @@
 use super::parts::{PartKeys, Toggle};
 use super::pointer::Pointer;
 use super::scroll::ScrollMove;
+use crate::contract::steps::scroll_owner::AskedRect;
 use crate::contract::{Component, Hover, Resolved, Validity, ValueOf};
 use crate::primitives::sensing::PartResults;
 use crate::primitives::{PaintRecord, TextLayout};
@@ -186,8 +187,11 @@ pub struct CxCore<'a> {
     pub(crate) claims: Vec<Chord>,
     /// The enclosing strip row that fits vertically, in the layer that owns the viewport.
     pub(crate) strip_row: Option<crate::runtime::lazy::StripRow>,
-    pub(crate) reveal: Option<Rect>,
-    pub(crate) forwarded_reveal: Option<Rect>,
+    /// The rect this component asked the scroll owner around it to show, and when, for step 15.
+    pub(crate) reveal: Option<AskedRect>,
+    /// What a component that is a scroll owner itself passes on of a reveal it was asked, with the moment of that
+    /// request, so the owner around weighs it against its own resets.
+    pub(crate) forwarded_reveal: Option<AskedRect>,
     /// The tooltip of the collection member the pointer rests on, which the item step leaves for step 16.
     pub(crate) member_tip: Option<crate::contract::tooltip::MemberTip>,
     /// The stops of the container's header parts at the end edge, which the body step registers after the header's
