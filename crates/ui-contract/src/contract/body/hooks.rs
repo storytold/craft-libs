@@ -214,6 +214,10 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
         self.overflow
     }
 
+    fn asked_past(&self) -> f32 {
+        self.asked_past
+    }
+
     #[inline(never)]
     fn extent(&mut self, comp: &C, ui: &Ui, env: &Env, at: ShowAt, id: Id, scx: &StyleCx<'_>) -> Vec2 {
         self.extent_in(comp.props(Internal::new()), ui, env, at, id, scx)
@@ -455,6 +459,7 @@ impl BodyHooks<'_> {
             (None, None) => 0.0,
         };
         self.overflow = self.wanted_width(props).map_or(0.0, |wanted| (wanted - room.max(0.0)).max(0.0));
+        self.note_asked((ui.ctx(), id), frame);
         let (header, end) = (self.measured_header.unwrap_or(Vec2::ZERO), self.measured_end.unwrap_or(Vec2::ZERO));
         let height = self.regions_size(props, body, header, self.measured_footer, end).y;
         Vec2::new(width, height) + frame
@@ -1025,7 +1030,8 @@ impl BodyHooks<'_> {
             }
         }
         if self.extent.is_some() || self.view.is_some() {
-            stage.shown::<BodyView>(sub(id, "view")).view = self.view.map(|view| [view.min.x, view.min.y, view.max.x, view.max.y]);
+            let view = self.view.map(|view| [view.min.x, view.min.y, view.max.x, view.max.y]);
+            *stage.shown::<BodyView>(sub(id, "view")) = BodyView { view, seen: self.seen };
         }
         if *stage.session::<WindowMode>(sub(id, "window_mode")) != self.mode {
             *stage.session::<WindowMode>(sub(id, "window_mode")) = self.mode.clone();
@@ -1371,6 +1377,10 @@ impl BodyHooks<'_> {
         if scroll.is_some() {
             self.scroll_input(props, core);
         }
+        let scrolled = self.moved || (scroll.is_some() && super::scroll::queued_jump(&core.ctx, core.id).is_some());
+        if scrolled {
+            crate::runtime::focus::note_body_scroll(&core.ctx, core.id);
+        }
         if let Some((scroll, view)) = scroll.zip(self.view)
             && !core.memory.is_peek()
         {
@@ -1403,6 +1413,9 @@ impl BodyHooks<'_> {
             let moved = Vec2::new(if rtl { -moved.x } else { moved.x }, moved.y);
             core.forwarded_reveal = Some(AskedRect { rect: rect.translate(-moved).intersect(view), asked });
         }
+        if let Some((scroll, view)) = scroll.zip(self.view) {
+            self.note_seen_view(core, self.seen_view(scroll, view), scrolled);
+        }
         // AccessKit Expand, Collapse and Click reach a collapsible container as an activation: it folds or unfolds.
         if props.collapse.is_some() && core.activation().is_some_and(|activation| activation.by_key) {
             self.open = !self.open;
@@ -1426,6 +1439,24 @@ impl BodyHooks<'_> {
             self.window_drag(props, core, style_min);
         }
         self.window_placed(props, core);
+    }
+
+    /// A resized view reveals a focused control the last pass showed whole. A scroll move keeps its priority, also that
+    /// of a scroll owner around.
+    fn note_seen_view(&mut self, core: &CxCore<'_>, seen: Rect, scrolled: bool) {
+        self.seen = Some([seen.min.x, seen.min.y, seen.max.x, seen.max.y]);
+        if let Some(around) = core.env.scroll_owner() {
+            crate::runtime::focus::note_scroll_around(&core.ctx, core.id, around);
+        }
+        if !scrolled
+            && let Some(last) = self.last.seen.map(super::regions::rect_of)
+            && (seen.size() - last.size()).abs().max_elem() > 0.5
+            && wheel::peek(&core.ctx, core.id).is_none()
+            && !crate::contract::steps::scroll_owner::moves_queued(&core.ctx, core.id)
+        {
+            let asked = crate::contract::steps::scroll_owner::input_moment(&core.ctx);
+            crate::runtime::focus::reveal_again(&core.ctx, core.id, core.response.layer_id, last, asked);
+        }
     }
 
     /// The measuring run of the regions in `self.room`, under the inputs `key`: what they took together, padding
@@ -1665,6 +1696,11 @@ impl BodyHooks<'_> {
         if let Some(extent) = self.extent.filter(|_| scroll_of(&props).is_some()) {
             record(sub(id, "extent"), extent);
         }
+        let asked = self.take_asked(ctx, id, pad);
+        if asked > 0.0 {
+            record(sub(id, "asked"), Vec2::new(asked, 0.0));
+        }
+        self.asked_here = asked;
         // The rows of a content-sized body reach past the columns of the group around by as much more as the
         // container does: a box's padding, or a row's members after its labelled one. The group measures its extent
         // from these, at its widest columns.
@@ -1680,6 +1716,19 @@ impl BodyHooks<'_> {
         let (header, footer, end) =
             (self.header_size.unwrap_or(Vec2::ZERO), self.footer_size.unwrap_or(Vec2::ZERO), self.end_size.unwrap_or(Vec2::ZERO));
         self.regions_size(&props, body, header, footer, end) + pad
+    }
+
+    /// The width container `id` asks for with the children that fill its body at the widths they asked for, for
+    /// `note_asked`; zero when they asked for no more than they got. The children took only the room the body gave
+    /// them, so what the body took does not hold it. What a body scrolls along x counts for no more than its view.
+    fn take_asked(&self, ctx: &Context, id: Id, pad: Vec2) -> f32 {
+        let props = &self.props;
+        let past = layout::take_asked_width(ctx, sub(id, "layout"), &props.layout);
+        if past <= 0.0 || !self.open || scroll_of(props).is_some_and(|scroll| scroll.horizontal_on()) {
+            return 0.0;
+        }
+        let [body, header, footer, end] = [self.body_size, self.header_size, self.footer_size, self.end_size].map(Option::unwrap_or_default);
+        self.regions_size(props, body + Vec2::new(past, 0.0), header, footer, end).x + pad.x
     }
 }
 
@@ -2083,6 +2132,8 @@ impl BodyHooks<'_> {
         .with_header_room(keeps_header_room(props).then_some(self.header_room.under));
         let trailing = props.header.is_some_and(|header| header.trailing);
         let inset = props.header.map_or(0.0, |header| pad_of(&env.tokens, header.inset));
+        // An inline header's width also places the body beside it, so its band counts whole.
+        let bleed = if props.header.is_some_and(|header| header.fill.is_some() && !header.inline) { plan.pad.x } else { 0.0 };
         // A container that takes its width from its content holds a fill-width child of its header at its measured
         // width and shows it across the header's band in the real run too, as it does in its body.
         let column = !self.wide();
@@ -2100,7 +2151,7 @@ impl BodyHooks<'_> {
         let frame = RegionFrame { id: plan.id, rtl: plan.rtl, node: plan.node, env: &header_env, gap: plan.gap };
         // A container the header shows marks no body in the scope: only the body below the header is one.
         let clear_header_mark = plan.real && !crate::runtime::focus::has_body_mark(&plan.ctx);
-        let closed = self.header_region(comp, ui, &mut bcx, &frame, plan.regions.header, (trailing, inset, header_parts));
+        let closed = self.header_region(comp, ui, &mut bcx, &frame, plan.regions.header, (trailing, inset, bleed, header_parts));
         if clear_header_mark {
             crate::runtime::focus::clear_body_mark(&plan.ctx);
         }
@@ -2184,6 +2235,15 @@ impl BodyHooks<'_> {
                 height: line.height.map(|height| height + down),
                 ..line
             });
+            // With the label above the control and no members' line, the region is centred beside the control alone,
+            // higher only where it is taller than the control.
+            let above = props.label.as_deref().is_some_and(|side| {
+                matches!(side.layout, label::FieldLayout::Above | label::FieldLayout::Caption(_)) && side.kind != label::LabelKind::Hidden
+            });
+            if above && line.is_none() {
+                let took = self.measured_end.map_or(0.0, |took| took.y);
+                end.min.y = plan.body_rect.min.y.min(end.max.y - took).max(end.min.y);
+            }
         }
         // With the footer in it, the end region is a column as wide as the wider of its content and the footer, as the
         // footer is: a fill-width child takes its measured width there and shows across the region, so a last side
@@ -3185,8 +3245,17 @@ impl BodyHooks<'_> {
         // row's name.
         let took = Vec2::new(took.x.max(self.least_width + pad.x).min(self.most_width + pad.x), took.y);
         self.overflow = (took.x - self.room.x).max(0.0);
+        self.note_asked((ctx, id), pad);
         // A body wider than the room overflows it, or scrolls along it; either way the container keeps to the room.
         Vec2::new(took.x.min(self.room.x), if vertical { took.y.min(self.room.y) } else { took.y })
+    }
+
+    /// Sets how far past the room the content asks for width: `overflow`, or more where a measuring run of this pass
+    /// recorded a wider request of the children that fill the body (`end_measure_run`). `pad` is the frame's.
+    fn note_asked(&mut self, (ctx, id): (&Context, Id), pad: Vec2) {
+        let recorded = layout_memory::measured(ctx, sub(id, "asked")).map(|asked| asked.took.x);
+        let asked = recorded.unwrap_or(self.asked_here).min(self.most_width + pad.x);
+        self.asked_past = (asked - self.room.x).max(self.overflow);
     }
 }
 
