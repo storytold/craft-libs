@@ -46,6 +46,7 @@
 //!   lost the name, as when an app with an earlier version of this crate wrote it.
 //! - A record can't be read as another call removes the same files: nothing says later that they were removed,
 //!   so they go back.
+//! - A record is damaged and fonts are in its folder: the folder stays as it is, for the user.
 //! - A file can't be deleted: it stays with the record, and a later call deletes it.
 //! - A file can't go back: it stays with the record. A later call skips those that are back.
 //! - A file is back, but its name in the temporary folder can't be deleted: the ledger is restored all the
@@ -56,7 +57,11 @@
 //!   fails too, the record stays, and a later call tries again.
 //! - The record can't be deleted: it is emptied, and an empty one counts for nothing. When that fails too, a
 //!   later call finds nothing else to do for it and tries again. Where a failed removal kept its files, the
-//!   later call settles them as if that removal had stopped.
+//!   later call settles them as if that removal had stopped. An earlier file of an install that had stopped is
+//!   kept first then (`unfinished_installs`).
+//! - A failed removal kept its files, but an earlier file of the same fonts can't be kept yet: the record says that
+//!   the removal's files are kept ([`KEPT`]), or a file beside its folder does, and the record stays until that
+//!   file is too. A later call only tries that.
 //! - The temporary folder can't be deleted: it is empty, or holds only what was emptied, and a later call
 //!   deletes it.
 //! - The user withdraws the family and the backup can't be found or emptied: the copies are gone, and the
@@ -85,6 +90,9 @@ const RECORD: &str = ".removal.json";
 /// What the record gets at its end once the removal was saved and its copies in the OS user font folder were
 /// withdrawn. The JSON before it has no line break.
 const SAVED: u8 = b'\n';
+/// What the record gets at its end when the removal failed and its files stay for the user, but not yet each earlier
+/// file that waited to go back.
+const KEPT: u8 = b'\t';
 /// The name a whole family folder, or a link in its place, has in a removal's stage.
 pub(in crate::store) const WHOLE: &str = "removed";
 
@@ -108,6 +116,9 @@ pub(in crate::store) struct Record {
     /// The removal was saved, and its copies withdrawn ([`SAVED`]).
     #[serde(skip)]
     is_saved: bool,
+    /// The removal failed, and its files stay for the user ([`KEPT`]).
+    #[serde(skip)]
+    is_kept: bool,
 }
 
 impl Record {
@@ -130,15 +141,30 @@ impl Record {
             copies: removal.copies.map(|copies| in_ledger.into_iter().filter(|name| copies.contains(name)).collect()),
             waiting: Vec::new(),
             is_saved: false,
+            is_kept: false,
         };
         record.waiting = waiting_files(store, removal.dir, &|name, is_folder| record.takes_out(name, is_folder));
         record
     }
 
-    /// Moves the earlier files that waited to go back to the temporary folder open as `stage`, which is kept for
-    /// the user.
-    pub(super) fn keep_waiting(&self, store: &Path, stage: &Dir) {
-        keep_waiting(store, &self.waiting, stage);
+    /// Keeps the earlier files that waited to go back for the user, with what the removal took out, in the
+    /// temporary folder at `dir`, open as `stage`. Tells whether the record has no use any more. Otherwise it says
+    /// from now on that the removal's files are kept, and has to stay so that a later call tries again.
+    pub(super) fn keep_waiting(&self, store: &Path, stage: &Dir, dir: &Path) -> bool {
+        if keep_waiting(store, &self.waiting, Some(stage)) {
+            return true;
+        }
+        if !self.is_kept
+            && let Err(error) = mark_kept(stage, dir)
+        {
+            log::warn!("cannot mark the files of the font removal in {} as kept: {error}", dir.display());
+        }
+        false
+    }
+
+    /// Deletes the earlier files that waited to go back, once the removal was saved.
+    pub(super) fn delete_waiting(&self, store: &Path) -> std::io::Result<()> {
+        delete_waiting(store, &self.waiting)
     }
 
     /// Whether what was at `name` in the family's folder goes with the removal: anything in a folder or a link
@@ -153,6 +179,8 @@ impl Record {
 
     /// Writes the record in the temporary folder at `dir`, open as `stage`.
     pub(super) fn save(&self, stage: &Dir, dir: &Path) -> Result<(), Error> {
+        // One can be left of an earlier folder with this name.
+        let _ = std::fs::remove_file(kept_mark(dir));
         let write = || -> std::io::Result<()> {
             let mut file = create_staged(stage, &dir.join(RECORD))?;
             file.write_all(&serde_json::to_vec(self)?)?;
@@ -163,15 +191,20 @@ impl Record {
 
     /// `None` when there is none, or one that isn't safe to act on.
     fn read(stage: &Dir, dir: &Path) -> std::io::Result<Option<Self>> {
-        match read_staged(stage, &dir.join(RECORD), MAX_MANIFEST_BYTES) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            read => Ok(read?.and_then(|bytes| Self::parse(&bytes))),
+        let mut record = match read_staged(stage, &dir.join(RECORD), MAX_MANIFEST_BYTES) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            read => read?.and_then(|bytes| Self::parse(&bytes)),
+        };
+        if let Some(record) = &mut record {
+            record.is_kept |= !std::fs::symlink_metadata(kept_mark(dir)).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
         }
+        Ok(record)
     }
 
     fn parse(bytes: &[u8]) -> Option<Self> {
         let mut record: Self = serde_json::from_slice(bytes).ok()?;
         record.is_saved = bytes.ends_with(&[SAVED]);
+        record.is_kept = bytes.ends_with(&[KEPT]);
         let mut names = record.files.iter().flatten().chain(&record.unlisted);
         let safe = safe_dir(&record.dir) && names.all(|name| safe_file_name(name)) && record.waiting.iter().all(WaitingFile::is_safe);
         safe.then_some(record)
@@ -225,7 +258,7 @@ impl Record {
         }
         let whole = [WHOLE.to_owned()];
         let mut is_gone = true;
-        if let Err(error) = delete_waiting(store, &self.waiting) {
+        if let Err(error) = self.delete_waiting(store) {
             log::warn!("cannot delete the earlier files of the fonts removed in {}: {error}", dir.display());
             is_gone = false;
         }
@@ -356,7 +389,7 @@ fn remove_from_staged_folder<'a>(stage: &Dir, names: impl Iterator<Item = &'a St
 }
 
 /// Whether something is at `path` in the temporary folder open as `stage`.
-fn is_staged(stage: &Dir, path: &Path) -> std::io::Result<bool> {
+pub(super) fn is_staged(stage: &Dir, path: &Path) -> std::io::Result<bool> {
     match find_staged(stage, path) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -366,14 +399,32 @@ fn is_staged(stage: &Dir, path: &Path) -> std::io::Result<bool> {
 
 /// Deletes the record in the temporary folder at `dir`, open as `stage`, which then stays as it is.
 pub(in crate::store) fn forget(stage: &Dir, dir: &Path) {
-    if let Err(error) = remove_or_empty(stage, &dir.join(RECORD)) {
-        log::warn!("cannot delete the record of the font removal in {}: {error}", dir.display());
+    match remove_or_empty(stage, &dir.join(RECORD)) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(kept_mark(dir));
+        }
+        Err(error) => log::warn!("cannot delete the record of the font removal in {}: {error}", dir.display()),
     }
+}
+
+/// The file beside the temporary folder at `dir` that says what [`KEPT`] does, where the record can't be changed. No
+/// temporary folder has such a name.
+fn kept_mark(dir: &Path) -> PathBuf {
+    dir.with_extension("kept")
+}
+
+/// Notes that the removal in the temporary folder at `dir`, open as `stage`, failed and its files stay for the user:
+/// in its record ([`KEPT`]), or beside the folder ([`kept_mark`]).
+fn mark_kept(stage: &Dir, dir: &Path) -> std::io::Result<()> {
+    append_staged(stage, &dir.join(RECORD), &[KEPT]).or_else(|_| {
+        let removing = open_folder(dir.parent().unwrap_or(dir), STAGE_NAMES - 1)?;
+        create_staged(&removing, &kept_mark(dir))?.sync_all()
+    })
 }
 
 /// Deletes the store's own file at `path` in the temporary folder open as `stage`, if it is there. One that
 /// can't be deleted is emptied, and no call acts on an empty one.
-fn remove_or_empty(stage: &Dir, path: &Path) -> std::io::Result<()> {
+pub(super) fn remove_or_empty(stage: &Dir, path: &Path) -> std::io::Result<()> {
     if remove_staged(stage, path).is_ok() || matches!(is_staged(stage, path), Ok(false)) {
         return Ok(());
     }
@@ -385,6 +436,69 @@ fn remove_or_empty(stage: &Dir, path: &Path) -> std::io::Result<()> {
 fn holds_nothing_kept(stage: &Dir) -> bool {
     let is_emptied = || find_staged(stage, Path::new(LEDGER_BACKUP)).is_ok_and(|backup| backup.is_file() && backup.len() == 0);
     stage.names().is_ok_and(|names| names.iter().all(|name| name == RECORD || (name == LEDGER_BACKUP && is_emptied())))
+}
+
+/// Whether the record in the temporary folder open as `stage`, which says nothing that can be used, was whole
+/// once: fonts are out, and the first one moves only after the record is on the disk. An emptied record is one
+/// that was deleted ([`remove_or_empty`]).
+fn has_damaged_record(stage: &Dir) -> bool {
+    let is_there = match find_staged(stage, Path::new(RECORD)) {
+        Ok(there) => !there.is_file() || there.len() > 0,
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    };
+    is_there && !holds_nothing_kept(stage)
+}
+
+/// The removals in `store` that have a record, each with its temporary folder's name, and whether each folder and
+/// record there could be read. One that couldn't, or is damaged, is left out.
+fn stopped_removals(store: &Path) -> (Vec<(String, Record)>, bool) {
+    let removing = store.join(REMOVING);
+    let names = match open_folder(&removing, STAGE_NAMES - 1).and_then(|stages| stages.names()) {
+        Ok(names) => names,
+        Err(e) => return (Vec::new(), e.kind() == std::io::ErrorKind::NotFound),
+    };
+    let (mut stopped, mut are_all_read) = (Vec::new(), true);
+    for id in names {
+        let Some(id) = id.into_string().ok().filter(|id| Stage::valid_name(id)) else { continue };
+        let dir = removing.join(&id);
+        let read = open_stage(&dir).and_then(|stage| {
+            let record = Record::read(&stage, &dir)?;
+            let is_usable = record.is_some() || !has_damaged_record(&stage);
+            Ok((record, is_usable))
+        });
+        match read {
+            Ok((record, is_usable)) => {
+                stopped.extend(record.map(|record| (id, record)));
+                are_all_read &= is_usable;
+            }
+            Err(_) => are_all_read = false,
+        }
+    }
+    (stopped, are_all_read)
+}
+
+/// The files of unfinished installs that wait for a removal which isn't settled, and whether the record of each
+/// removal in `store` could be read.
+pub(super) fn named_by_removals(store: &Path) -> (Vec<WaitingFile>, bool) {
+    let (stopped, are_all_read) = stopped_removals(store);
+    (stopped.into_iter().flat_map(|(_, record)| record.waiting).collect(), are_all_read)
+}
+
+/// Those of them that stay for the user, or can: a removal that failed has kept them, or one that was saved isn't
+/// through with the copies in the OS user font folder, which can be such a one that couldn't be marked. Without the
+/// manifest that is any removal which isn't known to be through.
+pub(super) fn kept_by_removals(store: &Path) -> Vec<WaitingFile> {
+    let removed = LazyCell::new(|| manifest_in(store).map(|manifest| manifest.removed));
+    let can_be_saved = |id: &String| (*removed).as_ref().is_none_or(|removed| removed.contains(id));
+    let (stopped, _) = stopped_removals(store);
+    let keeping = stopped.into_iter().filter(|(id, record)| record.is_kept || (!record.is_saved && can_be_saved(id)));
+    keeping.flat_map(|(_, record)| record.waiting).collect()
+}
+
+/// The manifest of `store`; `None` when there is none or it can't be read.
+fn manifest_in(store: &Path) -> Option<Manifest> {
+    let bytes = read_limited(&store.join(MANIFEST), MAX_MANIFEST_BYTES)?;
+    Some(serde_json::from_slice::<Manifest>(&bytes).ok()?.safe())
 }
 
 impl FontStore {
@@ -428,38 +542,11 @@ impl FontStore {
     }
 
     /// The removals that stopped and aren't known to be saved, each with its temporary folder's name, except
-    /// `saving`. One whose record can't be read is left out.
+    /// `saving` and those that failed and kept their files. One whose record can't be read is left out.
     fn waiting_removals(&self, saving: Option<&str>) -> Vec<(String, Record)> {
-        let (mut waiting, _) = self.stopped_removals();
-        waiting.retain(|(id, record)| !record.is_saved && Some(id.as_str()) != saving);
+        let (mut waiting, _) = stopped_removals(&self.dir);
+        waiting.retain(|(id, record)| !record.is_saved && !record.is_kept && Some(id.as_str()) != saving);
         waiting
-    }
-
-    /// The removals that have a record, each with its temporary folder's name, and whether each folder and
-    /// record there could be read. One that couldn't is left out.
-    fn stopped_removals(&self) -> (Vec<(String, Record)>, bool) {
-        let removing = self.dir.join(REMOVING);
-        let names = match open_folder(&removing, STAGE_NAMES - 1).and_then(|stages| stages.names()) {
-            Ok(names) => names,
-            Err(e) => return (Vec::new(), e.kind() == std::io::ErrorKind::NotFound),
-        };
-        let (mut stopped, mut are_all_read) = (Vec::new(), true);
-        for id in names {
-            let Some(id) = id.into_string().ok().filter(|id| Stage::valid_name(id)) else { continue };
-            let dir = removing.join(&id);
-            match open_stage(&dir).and_then(|stage| Record::read(&stage, &dir)) {
-                Ok(record) => stopped.extend(record.map(|record| (id, record))),
-                Err(_) => are_all_read = false,
-            }
-        }
-        (stopped, are_all_read)
-    }
-
-    /// The files of unfinished installs that wait for a removal which isn't settled, and whether the record of
-    /// each removal could be read.
-    pub(super) fn named_by_removals(&self) -> (Vec<WaitingFile>, bool) {
-        let (stopped, are_all_read) = self.stopped_removals();
-        (stopped.into_iter().flat_map(|(_, record)| record.waiting).collect(), are_all_read)
     }
 
     /// Finishes or undoes each removal whose process ended before it was through, and adds what that did to
@@ -474,6 +561,12 @@ impl FontStore {
             let Ok(stage) = open_stage(&dir) else { continue };
             let Ok(record) = Record::read(&stage, &dir) else { continue };
             if record.is_none() && !holds_nothing_kept(&stage) {
+                continue;
+            }
+            if let Some(kept) = record.as_ref().filter(|record| record.is_kept) {
+                if kept.keep_waiting(&self.dir, &stage, &dir) {
+                    forget(&stage, &dir);
+                }
                 continue;
             }
             // Without it nothing tells whether a removal was saved.
@@ -512,6 +605,11 @@ impl FontStore {
     fn finish_saved_removal(&self, record: &Record, manifest: &Manifest, stage: &Dir, dir: &Path, settled: &mut Settled) -> bool {
         // The mark says that the copies are withdrawn already.
         if !record.is_saved {
+            // It can have failed at its copies and kept the earlier files, with no way to note that. They are kept
+            // now, before anything shows that the removal is through.
+            if self.has_copies_left(record) && !keep_waiting(&self.dir, &record.waiting, None) {
+                return false;
+            }
             let before = self.copies_there();
             match self.withdraw_unfinished(record, manifest) {
                 Ok(files) if files.is_empty() => {}
@@ -527,6 +625,12 @@ impl FontStore {
             }
         }
         record.finish(&self.dir, stage, dir)
+    }
+
+    /// Whether the ledger still lists copies that the removal of `record` was to withdraw, also of a file that is
+    /// installed again, or can't be read.
+    fn has_copies_left(&self, record: &Record) -> bool {
+        self.shared_store_files(&record.source, &record.family).map_or(true, |files| files.iter().any(|name| record.takes_entry_out(name)))
     }
 
     /// Withdraws the copies in the OS user font folder that the removal of `record`, which was saved, can
@@ -551,8 +655,7 @@ impl FontStore {
 
     /// The manifest; `None` when there is none or it can't be read.
     pub(super) fn manifest_on_disk(&self) -> Option<Manifest> {
-        let bytes = read_limited(&self.dir.join(MANIFEST), MAX_MANIFEST_BYTES)?;
-        Some(serde_json::from_slice::<Manifest>(&bytes).ok()?.safe())
+        manifest_in(&self.dir)
     }
 
     /// As the user withdraws the family, with the store locked: a removal of it that is undone later no
@@ -573,8 +676,10 @@ impl FontStore {
                 return Ok(());
             }
             let stage = open_stage(dir)?;
-            let is_of_family = |record: Record| !record.is_saved && record.source == source && record.family.to_lowercase() == name.to_lowercase();
-            if Record::read(&stage, dir)?.is_some_and(is_of_family) { remove_or_empty(&stage, &dir.join(LEDGER_BACKUP)) } else { Ok(()) }
+            let can_be_undone = |record: &Record| !record.is_saved && !record.is_kept;
+            let is_of_family = |record: Record| record.source == source && record.family.to_lowercase() == name.to_lowercase();
+            let is_asked = Record::read(&stage, dir)?.filter(can_be_undone).is_some_and(is_of_family);
+            if is_asked { remove_or_empty(&stage, &dir.join(LEDGER_BACKUP)) } else { Ok(()) }
         };
         let mut result = Ok(());
         for id in stages.names().map_err(failed(&removing))? {

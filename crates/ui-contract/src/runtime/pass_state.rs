@@ -116,6 +116,7 @@ pass_state! {
         held_cells: crate::layout::body::HeldCells,
         line_breaks: crate::layout::body::LineBreaks,
         counted_rows: crate::layout::body::CountedRows,
+        cut_labels: crate::layout::body::CutLabels,
         rows_extents: crate::layout::body::RowsExtents,
         first_lines: crate::layout::body::FirstLines,
         row_lines: crate::layout::body::RowLines,
