@@ -7222,6 +7222,16 @@ Breaking (migrate as shown):
   `wasm32` a range whose sum overflows `usize` is reported as out of range instead of
   overflowing. The remaps rely on this check.
 
+### craft-ui-contract: a user palette file for release builds
+
+- `craft_ui::style::palette_file` reads `$XDG_CONFIG_HOME/<app>/theme.json` (`$HOME/.config` when `XDG_CONFIG_HOME` is unset, empty or relative): token names
+  to `"#rrggbb"`, `"#rrggbbaa"` or numbers, applied over an app's preset tokens through the app's own
+  `PaletteTokens` impl. Unknown keys and invalid values are reported and ignored; `{}` or no file changes nothing.
+  `ContrastPair`s (4.5:1 text, 3:1 glyphs) refuse overrides that would make a pair unreadable.
+  `PaletteWatcher` polls the file's modification time once a second and returns freshly built tokens on a change; `reapply()` forces the next `update` after an app changes preset.
+  Native only. Additive: nothing in an app changes until it adopts it (storytold/craft-libs#599, points 1 to 4).
+  The format is in `docs/suite-themes.md`.
+
 ### craft-scraft-format: a plugin's own values of driven parameters
 
 - `Insert::own_params: BTreeMap<String, f32>`: the plugin's own values of parameters the host was driving when `state`
