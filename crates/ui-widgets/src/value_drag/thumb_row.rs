@@ -1363,11 +1363,7 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
         // A running drag is one edit: keys, the wheel and SetValue wait for it.
         let running = cx.gesture().is_some();
         for thumb in 0..N {
-            if let Some(next) = cx
-                .intents()
-                .take_set_value_at(Thumb::PART.at(thumb as u64))
-                .filter(|next| next.is_finite() && !running && !rules.thumbs[thumb].locked)
-            {
+            if let Some(next) = cx.intents().take_set_value_at(Thumb::PART.at(thumb as u64)).filter(|_| !running && !rules.thumbs[thumb].locked) {
                 cx.set(rules.apply(&RowOp::new(thumb, ThumbOp::Set(next)), &current(&*cx)));
                 pressed = Some(Press::Grab(thumb));
             }

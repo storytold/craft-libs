@@ -104,8 +104,11 @@
 //!   execute bit makes it a folder. They count in the code of the function that Windows compiles, and in the functions of
 //!   the file that this code calls. One counts for every file, or every folder, of its function, and a `cfg` that also
 //!   depends on a feature counts as one that holds. The function of the same name for Windows is read for a function with
-//!   `#[cfg(unix)]`, and one without a counterpart passes. So does a call with no `cfg` around it in its file, which is a
-//!   file for Unix. For `self.name(..)`, a method of the type in the same module is read first, then one of a type of that
+//!   `#[cfg(unix)]`, and one without a counterpart passes. The `cfg` attributes of the `mod` declarations that lead to a
+//!   file count as if they were around its code, except in the crate `craft_owner_only`. A file is for the systems of
+//!   any declaration that loads it outside test code. A file that is also a library or program of its own is for every
+//!   system. A call with no `cfg` around it, there or in its file, passes, since its crate is for Unix.
+//!   For `self.name(..)`, a method of the type in the same module is read first, then one of a type of that
 //!   name anywhere in the file; a method of the type itself goes before one of its traits. `name(..)` alone is never a
 //!   method. A mode can be a constant of the file, one of a type or trait included, a choice, or integer literals in any
 //!   radix with `&`, `|`, `^` and `!`. An import or a constant outside test code counts in the whole file. A mode set with
@@ -223,6 +226,7 @@ use self::unflushed::AtomicWrites;
 use self::wheel_focus::WheelFocus;
 use crate::report::{Finding, Report};
 use crate::rules::{PARSE, is_test_attr, is_test_support_attr};
+use crate::systems::Systems;
 use crate::time_bounds::{
     FileModules, FileUse, FunctionLines, Marker, MarkerForm, Purpose, Sources, Targets, apply_markers, bound_name, file_uses, function_lines,
     is_crate_root, is_developer_source, is_test_harness, markers, normalize, parse_finding, render_named_check,
@@ -479,7 +483,7 @@ fn scan_files(
         // The files of test support do not ship, but only `cfg(test)` makes a file test code.
         let tests = file_uses(&files, targets, Purpose::Test);
         let support = file_uses(&files, targets, Purpose::TestSupport);
-        let uses = tests.into_iter().zip(support).map(|(file, support)| FileUse { ships: support.ships, ..file });
+        let uses = tests.into_iter().zip(support).map(|(file, support)| FileUse { ships: support.ships, systems: support.systems, ..file });
         let uses: Arc<HashMap<usize, FileUse>> = Arc::new(modules.iter().map(|(i, _)| *i).zip(uses).collect());
         for (_, _, send) in &workers {
             // A worker that panicked has no receiver; its `join` below reports it.
@@ -503,7 +507,7 @@ pub fn analyze_tests(src: &str, path: &Path, test_file: bool, converts: &dyn Fn(
     match syn::parse_file(src) {
         Ok(tree) => {
             let crate_root = is_crate_root(path, &Targets::default());
-            let file = FileUse { test: test_file, ships: !test_file && !is_developer_source(path), crate_root };
+            let file = FileUse { test: test_file, ships: !test_file && !is_developer_source(path), crate_root, systems: Systems::ALL };
             let mut scan = FileScan::of(src, &tree, file, path, converts);
             let asserting = Asserting::of(std::iter::once((path, std::mem::take(&mut scan.bodies))));
             scan.finish(&asserting)
@@ -565,8 +569,10 @@ impl FileScan {
         if file.ships && !is_kit(path) && src.contains("spawn") {
             outside_tests.extend(thread_spawn::check(tree, file.crate_root));
         }
-        if file.ships && !is_kit(path) && private_mode::applies(src) {
-            outside_tests.extend(private_mode::check(tree));
+        // The module for macOS of `craft_owner_only` has the functions that the rule asks for.
+        let systems = if crate_of(path) == Path::new("crates/owner-only") { Systems::ALL } else { file.systems };
+        if file.ships && !is_kit(path) && private_mode::applies(src, systems) {
+            outside_tests.extend(private_mode::check(tree, systems));
         }
         if file.ships && !is_kit(path) {
             outside_tests.extend(root_command::check(src, tree, path));
