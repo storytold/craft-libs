@@ -627,6 +627,19 @@ pub(crate) fn sample_choice(sample: &str, shown: &str) -> impl Fn(&FaceBytes) ->
     move |face| draws(face, &sample, &shown).unwrap_or_default()
 }
 
+/// The characters that show something in a cluster the face can draw.
+pub(crate) fn shown_characters(cluster: &str, has: impl Fn(char) -> bool) -> Option<Vec<char>> {
+    // In a face without a space the shaper takes these characters out.
+    if cluster.chars().all(is_hidden) {
+        return Some(Vec::new());
+    }
+    // The painter shapes several scripts in one run, without rules specific to one script or font.
+    let drawn = cluster_characters(cluster, ShaperRules::default(), &has)?;
+    let shown: Vec<_> = drawn.into_iter().filter(|c| !c.is_whitespace() && !is_hidden(*c)).collect();
+    // The painter picks the face by the first character, even if the shaper draws another one.
+    (shown.is_empty() || cluster.chars().next().is_some_and(has)).then_some(shown)
+}
+
 fn draws(face: &FaceBytes, sample: &str, shown: &str) -> Option<String> {
     let font = FontRef::from_index(&face.bytes, face.index).ok()?;
     // The sample painter (epaint) looks characters up in its own `Charmap`, which has no Mac Roman support. A
@@ -634,22 +647,9 @@ fn draws(face: &FaceBytes, sample: &str, shown: &str) -> Option<String> {
     let map = font.charmap();
     let inked = inked(&font);
     let glyph = |c: char| map.map(c).filter(|glyph| *glyph != GlyphId::NOTDEF);
-    // Whether the face draws `cluster` with outlines and the cluster shows something; `None` when the face can't draw
-    // it. The painter sets a cluster in the face that has a glyph for its first character, so that character needs a
-    // glyph also where the shaper draws another one. It shapes text of several scripts in one run, so letters that
-    // compose by the rules of one script or font are not counted.
     let shows = |cluster: &str| {
-        // In a face without a space the shaper takes these characters out.
-        if cluster.chars().all(is_hidden) {
-            return Some(false);
-        }
-        let drawn = cluster_characters(cluster, ShaperRules::default(), |c| glyph(c).is_some())?;
-        let mut shown = drawn.into_iter().filter(|c| !c.is_whitespace() && !is_hidden(*c)).peekable();
-        if shown.peek().is_none() {
-            return Some(false);
-        }
-        let set_here = cluster.chars().next().is_some_and(|first| glyph(first).is_some());
-        (set_here && shown.all(|c| glyph(c).is_some_and(&inked))).then_some(true)
+        let shown = shown_characters(cluster, |c| glyph(c).is_some())?;
+        shown.iter().all(|&c| glyph(c).is_some_and(&inked)).then_some(!shown.is_empty())
     };
     let drawn = |text: &str| {
         let clusters = || text.graphemes(true).filter(|cluster| !cluster.chars().all(char::is_whitespace));

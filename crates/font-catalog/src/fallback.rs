@@ -53,7 +53,8 @@ fn needs_glyph(c: char) -> bool {
 /// The characters whose glyphs a font with the characters `has` and `rules` draws the grapheme
 /// cluster `cluster` with: its letters composed with their marks where the font has the composed
 /// letter, or else as typed. `None` when the font lacks a glyph the cluster needs.
-/// The result keeps the characters that need no glyph.
+/// The result may include a letter taken apart and marks in a different order from `cluster`.
+/// It keeps the characters that need no glyph.
 ///
 /// A cluster of only controls, joiners, and the variation selectors excluded by [`drawable_characters`] needs no glyph.
 /// Other characters that [`is_hidden`] need no glyph beside a letter. In a cluster that shows nothing,

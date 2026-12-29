@@ -23,11 +23,13 @@ use craft_font_catalog::composition_characters;
 use craft_font_store::SERVICE_PAUSED;
 use craft_font_store::preview::{Codepoints, Instance, MAX_CODEPOINTS, PreviewError, PreviewKey, Previews, SampleHash, Subset};
 use craft_host::Wake;
-use skrifa::{FontRef, MetadataProvider as _};
+use skrifa::{FontRef, GlyphId, MetadataProvider as _};
+use unicode_segmentation::UnicodeSegmentation as _;
 
 use super::{PreviewText, Row, SubsetFont};
 use crate::index::{Family, FontFile, Index};
 use crate::panel::app::list_file;
+use crate::picker::rank::shown_characters;
 use crate::store::{Installer, PreviewStore};
 
 /// Rows on screen.
@@ -64,7 +66,9 @@ impl Held {
         }
         let covers = FontRef::from_index(&self.bytes, 0).is_ok_and(|font| {
             let map = font.charmap();
-            glyph_chars(text).all(|c| map.map(c).is_some())
+            text.graphemes(true)
+                .filter(|cluster| glyph_chars(cluster).next().is_some())
+                .all(|cluster| shown_characters(cluster, |c| map.map(c).is_some_and(|glyph| glyph != GlyphId::NOTDEF)).is_some())
         });
         *coverage = Some((text.to_owned(), covers));
         covers
@@ -484,7 +488,7 @@ impl Subsets {
     /// [`sample_fallback`]. `None` when there is neither.
     fn sample_key(&self, index: &Index, family: &Family, file: &FontFile, instance: Instance) -> Option<PreviewKey> {
         let sample = sample_subset(index, family, file, instance)?;
-        if self.sample_missing.contains(&sample) { sample_fallback(index, family, file, instance) } else { Some(sample) }
+        if self.sample_missing.contains(&sample) { sample_fallback(index, family, file, instance, "") } else { Some(sample) }
     }
 
     /// The stock subset for the selection, allowing one that can still load unless drawing now.
@@ -523,7 +527,7 @@ impl Subsets {
             if !self.sample_missing.contains(&key) {
                 return Some(key);
             }
-            if let Some(fallback) = sample_fallback(index, family, file, instance) {
+            if let Some(fallback) = sample_fallback(index, family, file, instance, ordinary) {
                 return Some(fallback);
             }
         }
@@ -617,14 +621,21 @@ fn text_subset(text: &str) -> Subset {
     Subset::Codepoints(if expanded.len() <= MAX_CODEPOINTS { expanded } else { Codepoints::from_text(text) })
 }
 
-/// The subset for the sample text and family name, including composed letters when they fit.
-fn sample_fallback(index: &Index, family: &Family, file: &FontFile, instance: Instance) -> Option<PreviewKey> {
-    let text = index.sample_text(family, file)?;
-    key_of(family, file, instance, text_subset(&format!("{text}{}", family.family)))
+/// The subset for the sample, family name, and ordinary text, including composed letters when they fit.
+fn sample_fallback(index: &Index, family: &Family, file: &FontFile, instance: Instance, ordinary: &str) -> Option<PreviewKey> {
+    let sample = index.sample_text(family, file)?;
+    // Every subset holds the space.
+    let typed = ordinary.replace(' ', "");
+    key_of(family, file, instance, text_subset(&format!("{sample}{}{typed}", family.family)))
 }
 
 #[cfg(feature = "suite")]
 impl Subsets {
+    /// Whether a held subset with the font `bytes` draws the selection `text`.
+    pub(crate) fn check_selection_coverage(bytes: Arc<[u8]>, text: &str) -> bool {
+        Held { bytes, used: 0, selection_coverage: Mutex::default() }.covers_selection(text)
+    }
+
     /// Checks the subsets that typed text asks for. `None` when the test's index cannot be read.
     pub(crate) fn check_preview_request_keys() -> Option<()> {
         let index = Index::from_json(
@@ -639,7 +650,7 @@ impl Subsets {
         let family = index.families().first()?;
         let file = family.files.first()?;
         let store = Arc::new(crate::store::FakeStore::new(std::env::temp_dir(), HashMap::new()));
-        let subsets = Subsets::new(store);
+        let mut subsets = Subsets::new(store);
         let ordinary = |text: &str| subsets.ordinary_key(&index, family, file, Instance::List, text);
         let expected = |text: &str| key_of(family, file, Instance::List, Subset::Codepoints(Codepoints::from_text(text)));
 
@@ -647,7 +658,8 @@ impl Subsets {
         assert_eq!(ordinary("è")?, expected("è")?);
         let jamo = "\u{1112}\u{1161}\u{11AB}";
         assert_eq!(ordinary(jamo)?, expected(&format!("{jamo}한"))?);
-        assert_eq!(sample_fallback(&index, family, file, Instance::List)?, expected("o\u{301}óExample")?);
+        let fallback = expected("o\u{301}óExample")?;
+        assert_eq!(sample_fallback(&index, family, file, Instance::List, "")?, fallback);
         assert_eq!(ordinary("o\u{301}"), sample_subset(&index, family, file, Instance::List));
 
         let mut text = String::from("e\u{301}");
@@ -655,6 +667,11 @@ impl Subsets {
         assert_eq!(ordinary(&text)?, expected(&format!("{text}é"))?);
         text.push('\u{E100}');
         assert_eq!(ordinary(&text)?, expected(&text)?);
+
+        subsets.sample_missing.insert(sample_subset(&index, family, file, Instance::List)?);
+        assert_eq!(subsets.ordinary_key(&index, family, file, Instance::List, "Example")?, fallback);
+        assert_eq!(subsets.ordinary_key(&index, family, file, Instance::List, "Example Example")?, fallback);
+        assert_eq!(subsets.ordinary_key(&index, family, file, Instance::List, "e\u{301}")?, expected("o\u{301}óExampleé")?);
         Some(())
     }
 }

@@ -21,7 +21,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The font picker shows a sample typed with combining marks, such as `e` followed by U+0301, in a family that has the
   letter and the composed letter and no glyph for the mark. Hidden characters in the sample no longer replace it with the
   family's name. A sample cut from a large font file has the composed letters too.
-- On-demand font preview requests include composed letters when they fit within the request limit.
+- On-demand font preview requests include composed letters when they fit within the request limit. A loaded preview also
+  shows selected document text whose marks it draws with composed letters.
 
 ### craft-color-ui: a swatch picked in the color picker keeps its CMYK or Lab values
 

@@ -252,6 +252,12 @@ fn a_sample_with_marks_or_hidden_characters_is_drawn_in_a_face_that_has_its_lett
         let chosen = face.map(|face| sample_choice(sample, "H")(&face));
         assert_eq!(chosen.as_deref(), Some(if drawn { sample } else { "H" }), "{sample:?} in a face with {characters:?}");
     }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    for (characters, covers) in [("eé", true), ("e", false)] {
+        let coverage = sarabun_with(characters).map(|face| crate::panel::subsets::Subsets::check_selection_coverage(face.bytes, "e\u{301}"));
+        assert_eq!(coverage, Some(covers), "e and U+0301 in a face with {characters:?}");
+    }
 }
 
 #[trial]
