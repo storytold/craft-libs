@@ -143,6 +143,18 @@ fn alpha_comes_from_its_auxiliary_image() {
 }
 
 #[test]
+fn native_order_bytes_are_the_same_samples() {
+    let alpha = |x: u32, _: u32| (x * 4) as u16;
+    // The transforms, the crop and the alpha each write or move samples.
+    let props = vec![FULL_601, Prop::Clap(40, 20, 0, 0), Prop::Irot(1), Prop::Imir(0)];
+    let bytes = build(&Spec { props, alpha: Some(&alpha), ..Spec::new(64, 32, &grey) });
+    let samples = decode(&bytes, &Options::default()).unwrap();
+    let raw = crate::decode_ne_bytes(&bytes, &Options::default()).unwrap();
+    assert_eq!((raw.width, raw.height, raw.has_alpha), (20, 40, true));
+    assert_eq!(raw.data, samples.data.iter().flat_map(|v| v.to_ne_bytes()).collect::<Vec<_>>());
+}
+
+#[test]
 fn an_alpha_grid_decodes_and_its_tile_references_share_the_visit_budget() {
     let alpha = |x: u32, _: u32| (x * 4) as u16;
     // a 2 × 2 alpha grid naming one tile four times: a valid file
@@ -513,7 +525,7 @@ fn an_alpha_images_parameter_sets_are_checked_before_its_size_is_read() {
     let (boxes, assoc) = (&props.boxes, &mut props.assoc);
     let list = &mut assoc.iter_mut().find(|(item, _)| *item == id).unwrap().1;
     list.retain(|a| !boxes[usize::from(a.index) - 1].is(b"ispe"));
-    let r = crate::decode_item(&ctx, primary, &Options::default(), true).map(|_| ());
+    let r = crate::decode_item::<u16>(&ctx, primary, &Options::default(), true).map(|_| ());
     assert!(matches!(&r, Err(Error::Limit(m)) if m.contains("parameter sets")), "{r:?}");
 }
 

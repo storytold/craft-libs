@@ -8,20 +8,20 @@
 use heic_rs::props::Transform;
 use heic_rs::props::simple::{Clap, Mirror, Rotation};
 
-use crate::Error;
+use crate::{Error, Sample};
 
 /// Interleaved samples, `ch` per pixel, row-major.
-pub struct Pixels {
+pub struct Pixels<T> {
     pub width: usize,
     pub height: usize,
     pub ch: usize,
-    pub data: Vec<u16>,
+    pub data: Vec<T>,
 }
 
-impl Pixels {
-    fn remap(&self, width: usize, height: usize, src: impl Fn(usize, usize) -> (usize, usize)) -> Pixels {
+impl<T: Sample> Pixels<T> {
+    fn remap(&self, width: usize, height: usize, src: impl Fn(usize, usize) -> (usize, usize)) -> Pixels<T> {
         let ch = self.ch;
-        let mut data = vec![0u16; width * height * ch];
+        let mut data = vec![T::default(); width * height * ch];
         for (y, row) in data.chunks_exact_mut(width * ch).enumerate() {
             for (x, px) in row.chunks_exact_mut(ch).enumerate() {
                 let (sx, sy) = src(x, y);
@@ -45,7 +45,7 @@ impl Pixels {
 /// caller and every size disagrees with [`crate::probe`], which reads `ispe`.
 ///
 /// Grids are already composed at their declared output size, so this is a no-op for them.
-pub fn to_declared(mut img: Pixels, width: usize, height: usize) -> Result<Pixels, Error> {
+pub fn to_declared<T: Sample>(mut img: Pixels<T>, width: usize, height: usize) -> Result<Pixels<T>, Error> {
     if img.width == width && img.height == height {
         return Ok(img);
     }
@@ -121,7 +121,7 @@ pub fn odd_crop(mut w: usize, mut h: usize, transforms: &[Transform]) -> Result<
     Ok(false)
 }
 
-pub fn apply(mut img: Pixels, transforms: &[Transform]) -> Result<Pixels, Error> {
+pub fn apply<T: Sample>(mut img: Pixels<T>, transforms: &[Transform]) -> Result<Pixels<T>, Error> {
     for t in transforms {
         let (w, h) = (img.width, img.height);
         img = match *t {
@@ -148,7 +148,7 @@ mod tests {
     use super::*;
 
     /// 3×2, one channel: 1 2 3 / 4 5 6.
-    fn img() -> Pixels {
+    fn img() -> Pixels<u16> {
         Pixels { width: 3, height: 2, ch: 1, data: vec![1, 2, 3, 4, 5, 6] }
     }
 

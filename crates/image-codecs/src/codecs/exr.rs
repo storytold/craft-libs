@@ -19,7 +19,7 @@ use crate::Format;
 use crate::error::CodecError;
 use crate::fidelity::Plan;
 use crate::image::{ChannelLayout, DecodeWarning, ExrChannelInfo, ExrPartInfo, Image, SampleType, base_channel_name, exr_color_channels};
-use crate::options::{EncodeOptions, ExrCompression, Limits};
+use crate::options::{EncodeOptions, ExrCompression, Limits, alloc_zeroed};
 
 const F: Format = Format::OpenExr;
 
@@ -227,29 +227,32 @@ fn layer_to_image(layer: &Layer<AnyChannels<FlatSamples>>) -> Result<Image, Code
     if color.iter().any(|c| c.sample_data.len() != npx) {
         return Err(err("channel sample count mismatch (subsampled channels are unsupported)"));
     }
-    let nc = color.len();
-    let (w32, h32) = (w as u32, h as u32);
-    let img = if all_f16 {
-        let mut out = vec![f16::ZERO; npx * nc];
-        for (ci, c) in color.iter().enumerate() {
-            if let FlatSamples::F16(v) = &c.sample_data {
-                for (i, s) in v.iter().enumerate() {
-                    out[i * nc + ci] = *s;
-                }
+    let data = interleave(color.iter().map(|c| Some(&c.sample_data)), sample, npx, color.len())?;
+    Image::from_raw(w as u32, h as u32, layout, sample, data)
+}
+
+/// The native-order bytes of an image of `npx` pixels and `nc` channels, channel `i` read from the
+/// `i`th of `planes` (`None` leaves it 0). `sample` is F16 only when every plane is, otherwise F32.
+fn interleave<'a>(planes: impl Iterator<Item = Option<&'a FlatSamples>>, sample: SampleType, npx: usize, nc: usize) -> Result<Vec<u8>, CodecError> {
+    let len = npx.checked_mul(nc).ok_or_else(|| CodecError::LimitExceeded("image too large".into()))?;
+    if sample == SampleType::F16 {
+        let mut out = alloc_zeroed::<[u8; 2]>(len)?;
+        for (ci, plane) in planes.enumerate() {
+            let Some(FlatSamples::F16(values)) = plane else { continue };
+            for (d, v) in out.iter_mut().skip(ci).step_by(nc).zip(values) {
+                *d = v.to_ne_bytes();
             }
         }
-        Image::from_f16(w32, h32, layout, &out)?
-    } else {
-        let mut out = vec![0f32; npx * nc];
-        for (ci, c) in color.iter().enumerate() {
-            for (i, s) in c.sample_data.values_as_f32().enumerate() {
-                out[i * nc + ci] = s;
-            }
+        return Ok(out.into_flattened());
+    }
+    let mut out = alloc_zeroed::<[u8; 4]>(len)?;
+    for (ci, plane) in planes.enumerate() {
+        let Some(plane) = plane else { continue };
+        for (d, v) in out.iter_mut().skip(ci).step_by(nc).zip(plane.values_as_f32()) {
+            *d = v.to_ne_bytes();
         }
-        Image::from_f32(w32, h32, layout, &out)?
-    };
-    debug_assert_eq!(img.sample_type(), sample);
-    Ok(img)
+    }
+    Ok(out.into_flattened())
 }
 
 /// The display window's size when it holds the part's data window, which [`stage_image`] then
@@ -280,40 +283,15 @@ fn stage_image(mut image: Image, header: &exr::meta::header::Header, limits: &Li
     limits.check_bytes(w, h, 16)?;
     let x = usize::try_from(data.0 - display.position.0).map_err(err)?;
     let y = usize::try_from(data.1 - display.position.1).map_err(err)?;
-    let nc = image.layout().channels();
+    let pixel = image.layout().channels() * image.sample_type().bytes();
     let npx = usize::try_from(w).map_err(err)?.checked_mul(usize::try_from(h).map_err(err)?).ok_or_else(|| err("EXR stage size"))?;
-    let src_w = image.width() as usize;
-    if let Some(source) = image.to_f16_samples() {
-        let mut pixels = Vec::new();
-        let len = npx.checked_mul(nc).ok_or_else(|| err("EXR stage allocation"))?;
-        pixels.try_reserve_exact(len).map_err(|_| CodecError::LimitExceeded("EXR stage allocation".into()))?;
-        pixels.resize(len, f16::ZERO);
-        for row in 0..image.height() as usize {
-            let src = row * src_w * nc;
-            let dst = ((y + row) * w as usize + x) * nc;
-            pixels
-                .get_mut(dst..dst + src_w * nc)
-                .ok_or_else(|| err("EXR stage row"))?
-                .copy_from_slice(source.get(src..src + src_w * nc).ok_or_else(|| err("EXR source row"))?);
-        }
-        image = Image::from_f16(w, h, image.layout(), &pixels)?;
-    } else if let Some(source) = image.to_f32_samples() {
-        let mut pixels = Vec::new();
-        let len = npx.checked_mul(nc).ok_or_else(|| err("EXR stage allocation"))?;
-        pixels.try_reserve_exact(len).map_err(|_| CodecError::LimitExceeded("EXR stage allocation".into()))?;
-        pixels.resize(len, 0.0_f32);
-        for row in 0..image.height() as usize {
-            let src = row * src_w * nc;
-            let dst = ((y + row) * w as usize + x) * nc;
-            pixels
-                .get_mut(dst..dst + src_w * nc)
-                .ok_or_else(|| err("EXR stage row"))?
-                .copy_from_slice(source.get(src..src + src_w * nc).ok_or_else(|| err("EXR source row"))?);
-        }
-        image = Image::from_f32(w, h, image.layout(), &pixels)?;
-    } else {
-        return Err(err("EXR sample conversion"));
+    let mut pixels = alloc_zeroed::<u8>(npx.checked_mul(pixel).ok_or_else(|| err("EXR stage allocation"))?)?;
+    let row_len = image.width() as usize * pixel;
+    for (row, source) in image.data().chunks_exact(row_len.max(1)).enumerate() {
+        let dst = ((y + row) * w as usize + x) * pixel;
+        pixels.get_mut(dst..dst + row_len).ok_or_else(|| err("EXR stage row"))?.copy_from_slice(source);
     }
+    image = Image::from_raw(w, h, image.layout(), image.sample_type(), pixels)?;
     image
         .warnings
         .push(DecodeWarning::DisplayWindowStage { stage: (w, h), origin: (i32::try_from(x).map_err(err)?, i32::try_from(y).map_err(err)?) });
@@ -331,7 +309,9 @@ pub(crate) fn decode(bytes: &[u8], limits: &Limits) -> Result<Image, CodecError>
     }
 
     let pick = pick_part(&meta);
-    let mut img = stage_image(layer_to_image(&read_layer(bytes, pick)?)?, &meta.headers[pick], limits)?;
+    // The layer's own samples are freed before the stage is allocated.
+    let image = layer_to_image(&read_layer(bytes, pick)?)?;
+    let mut img = stage_image(image, &meta.headers[pick], limits)?;
     if meta.headers.len() > 1 {
         let total = u32::try_from(meta.headers.len()).ok();
         img.warnings.push(DecodeWarning::MoreParts { total });
@@ -374,7 +354,8 @@ pub(crate) fn decode_part(bytes: &[u8], index: usize, limits: &Limits) -> Result
     if index >= meta.headers.len() {
         return Err(err(format!("part index {index} is out of range ({} parts)", meta.headers.len())));
     }
-    stage_image(layer_to_image(&read_layer(bytes, index)?)?, &meta.headers[index], limits)
+    let image = layer_to_image(&read_layer(bytes, index)?)?;
+    stage_image(image, &meta.headers[index], limits)
 }
 
 /// Decodes the named channels of one flat part (exact names as the file stores them, e.g.
@@ -423,32 +404,12 @@ pub(crate) fn decode_channels(bytes: &[u8], index: usize, names: &[&str], limits
         return Err(CodecError::unsupported(F, "the named channels are no R/G/B or Y set"));
     };
     let all_f16 = picked.iter().all(|c| matches!(c.sample_data, FlatSamples::F16(_)));
-    let nc = layout.channels();
-    let (w32, h32) = (w as u32, h as u32);
+    let sample = if all_f16 { SampleType::F16 } else { SampleType::F32 };
     // The None slots sit past the layout's own channels (the absent A of an RGB pick) and
     // are skipped, so the buffer keeps its pixel stride.
-    let img = if all_f16 {
-        let mut out = vec![f16::ZERO; npx * nc];
-        for (ci, pick) in order.iter().enumerate() {
-            let Some(idx) = pick else { continue };
-            let Some(FlatSamples::F16(v)) = picked.get(*idx).map(|c| &c.sample_data) else { continue };
-            for (i, s) in v.iter().enumerate() {
-                out[i * nc + ci] = *s;
-            }
-        }
-        Image::from_f16(w32, h32, layout, &out)
-    } else {
-        let mut out = vec![0f32; npx * nc];
-        for (ci, pick) in order.iter().enumerate() {
-            let Some(idx) = pick else { continue };
-            let Some(c) = picked.get(*idx) else { continue };
-            for (i, s) in c.sample_data.values_as_f32().enumerate() {
-                out[i * nc + ci] = s;
-            }
-        }
-        Image::from_f32(w32, h32, layout, &out)
-    };
-    img.map_err(|e| CodecError::encode(F, e))
+    let planes = order.iter().map(|pick| pick.and_then(|i| picked.get(i)).map(|c| &c.sample_data));
+    let data = interleave(planes, sample, npx, layout.channels())?;
+    Image::from_raw(w as u32, h as u32, layout, sample, data).map_err(|e| CodecError::encode(F, e))
 }
 
 /// Encode an image as named floating-point EXR channels using the requested compression.
@@ -560,6 +521,17 @@ mod preview_tests {
         }
         // A header cut off mid-attribute is left to the crate.
         check_previews(&good[..at]).unwrap();
+    }
+
+    /// A refused pixel buffer is an error, and does not abort, for half and for full float samples.
+    #[test]
+    fn a_refused_allocation_is_an_error() {
+        let float = Image::from_f32(2, 1, ChannelLayout::Rgb, &[0.5; 6]).unwrap();
+        for img in [float.convert(ChannelLayout::Rgb, SampleType::F16), float] {
+            let file = encode(&img, Plan { layout: img.layout(), sample: img.sample_type() }, &EncodeOptions::default()).unwrap();
+            assert_eq!(decode(&file, &Limits::default()).unwrap().data(), img.data());
+            assert_eq!(crate::options::refusal::count(|| decode(&file, &Limits::default())), 1);
+        }
     }
 
     #[test]

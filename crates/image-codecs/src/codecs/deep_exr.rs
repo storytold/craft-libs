@@ -613,7 +613,18 @@ pub(crate) fn flatten(deep: &DeepImage, limits: &Limits) -> Result<Image, CodecE
     let y = samples("Y");
     let lum = if y.is_empty() { deep.channels.first().map(|c| c.samples.as_slice()).unwrap_or(&[]) } else { y };
 
-    let mut out = vec![0f32; npx * nc];
+    // Open on the full display-window stage when the file declares one: the renderer's data
+    // window is its crop, and the composition lives on the whole stage. The pixels are written
+    // at the crop's offset, and the rest stays transparent.
+    let (sw, sh) = deep.stage.unwrap_or((deep.width, deep.height));
+    let (dx, dy) = if deep.stage.is_some() { (deep.origin.0.max(0) as usize, deep.origin.1.max(0) as usize) } else { (0, 0) };
+    // The display stage can be larger than the data window; admit it at the real f32 layout size
+    // before allocating, since the earlier deep-decode check used four bytes per pixel and did
+    // not know the flattened channel count.
+    limits.check_bytes(sw, sh, nc as u64 * 4)?;
+    let len = (sw as usize).checked_mul(sh as usize).and_then(|n| n.checked_mul(nc)).ok_or_else(|| err("the stage is too large"))?;
+    // Each F32 sample as its native bytes, which the image takes without a copy.
+    let mut out = alloc_zeroed::<[u8; 4]>(len)?;
     let mut order: Vec<u32> = Vec::new();
     let mut max_samples = 0u32;
     for p in 0..npx {
@@ -681,7 +692,11 @@ pub(crate) fn flatten(deep: &DeepImage, limits: &Limits) -> Result<Image, CodecE
         let a_clamped = a_out.clamp(0.0, 1.0);
         // Un-premultiply into straight alpha (the deep colours are premultiplied).
         let straight = |c: f32| if a_clamped > 1e-6 { c / a_clamped } else { 0.0 };
-        let base = p * nc;
+        let (x, y) = (p % deep.width as usize + dx, p / deep.width as usize + dy);
+        if x >= sw as usize {
+            continue; // past the stage's right edge
+        }
+        let base = (y * sw as usize + x) * nc;
         // Written by layout: RGB(A), gray(+A) — a fixed RGBA quadruple would put a luminance
         // copy into a GrayA image's alpha slot.
         // A fixed array plus a length: this runs once per pixel, so no allocation.
@@ -693,33 +708,11 @@ pub(crate) fn flatten(deep: &DeepImage, limits: &Limits) -> Result<Image, CodecE
         };
         for (k, v) in vals.into_iter().take(len).enumerate() {
             if let Some(slot) = out.get_mut(base + k) {
-                *slot = v;
+                *slot = v.to_ne_bytes();
             }
         }
     }
-    // Open on the full display-window stage when the file declares one: the renderer's data
-    // window is its crop, and the composition lives on the whole stage. The composed region
-    // pads to the stage at its offset, transparent elsewhere (limits validated the size).
-    let mut img = match deep.stage {
-        Some((sw, sh)) => {
-            // The display stage can be larger than the data window; admit it at the real f32
-            // layout size before allocating, since the earlier deep-decode check used four
-            // bytes per pixel and did not know the flattened channel count.
-            limits.check_bytes(sw, sh, nc as u64 * 4)?;
-            let mut padded = vec![0f32; sw as usize * sh as usize * nc];
-            let row_len = deep.width as usize * nc;
-            let dx = deep.origin.0.max(0) as usize;
-            for row in 0..deep.height as usize {
-                let src = row * row_len;
-                let dst = (row + deep.origin.1.max(0) as usize) * sw as usize + dx;
-                if let (Some(d), Some(r)) = (padded.get_mut(dst * nc..dst * nc + row_len), out.get(src..src + row_len)) {
-                    d.copy_from_slice(r);
-                }
-            }
-            Image::from_f32(sw, sh, layout, &padded)?
-        }
-        None => Image::from_f32(deep.width, deep.height, layout, &out)?,
-    };
+    let mut img = Image::from_raw(sw, sh, layout, SampleType::F32, out.into_flattened())?;
     if let Some((sw, sh)) = deep.stage {
         img.warnings.push(DecodeWarning::DisplayWindowStage { stage: (sw, sh), origin: deep.origin });
     }
