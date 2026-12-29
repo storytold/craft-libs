@@ -3467,7 +3467,8 @@ pub(crate) fn holds_collection(ctx: &egui::Context, id: Id) -> bool {
     layout_memory::width(ctx, sub(id, "holds collection")).is_some()
 }
 
-/// Whether a container in the body `id` measured its collection narrower than itself.
+/// Whether a container in the body `id` measured its collection narrower than itself, or a header,
+/// footer or end region of the body's container holds a collection, which can be narrower than the container.
 pub(crate) fn holds_narrow_collection(ctx: &egui::Context, id: Id) -> bool {
     layout_memory::width(ctx, sub(id, "holds narrow collection")).is_some()
 }
@@ -3485,9 +3486,11 @@ pub(crate) fn report_view_held_cell(ctx: &egui::Context, env: &Env, widths: egui
         });
         return;
     }
-    if let Some(body) = env.flow_body.filter(|_| measure::active(ctx)) {
+    if let Some(body) = env.flow_body.or(env.region_of).filter(|_| measure::active(ctx)) {
         layout_memory::emit_width(ctx, sub(body, "holds collection"), 1.0);
-        if widths.min == f32::NEG_INFINITY {
+        // A `Stack` body sweeps its children again across the widest of them. A header, footer or end region does not, so
+        // a collection there can be narrower than its region, also where the region is as wide as the container.
+        if widths.min == f32::NEG_INFINITY || env.flow_body.is_none() {
             layout_memory::emit_width(ctx, sub(body, "holds narrow collection"), 1.0);
         }
     }

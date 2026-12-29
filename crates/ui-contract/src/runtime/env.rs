@@ -351,6 +351,10 @@ pub struct Scoped {
     /// The body whose flow places the scope's direct children: the flow start a child reads (`layout::flow_start`)
     /// and the one a child placed in flow closes.
     pub(crate) flow_body: Option<Id>,
+    /// The body of the container whose header, footer or end region places the scope's direct children. A collection
+    /// there reports to it, as one in the body does (`layout::report_view_held_cell`). `None` in a region that keeps its
+    /// measured width: a footer in the end region or in the body.
+    pub(crate) region_of: Option<Id>,
     /// The `Stack` body that places the scope's direct children in flow and the gap it leaves between them; it holds
     /// only while that body is the scope's flow (`flow_of`).
     pub(crate) stack_gap: Option<(Id, f32)>,
@@ -787,6 +791,7 @@ impl Scoped {
         self.row_line = None;
         self.first_line = None;
         self.flow_body = None;
+        self.region_of = None;
         self.view_flow = None;
         self.view_cell = None;
         self.view_line = None;
@@ -814,6 +819,7 @@ impl Scoped {
             || self.row_line.is_some()
             || self.first_line.is_some()
             || self.flow_body.is_some()
+            || self.region_of.is_some()
             || self.view_flow.is_some()
             || self.view_cell.is_some()
             || self.view_line.is_some()
@@ -1188,6 +1194,7 @@ impl Env {
                 row_line: None,
                 first_line: None,
                 flow_body: None,
+                region_of: None,
                 stack_gap: None,
                 view_flow: None,
                 view_cell: None,

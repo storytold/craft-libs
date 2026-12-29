@@ -2273,6 +2273,10 @@ impl BodyHooks<'_> {
             let owner = (footer_in_body(props) && plan.scroll.is_some()).then_some(ScrollOwner { id: plan.id, view: false, covered: 0.0 });
             plan.footer_env = plan.region_env.derive_local(|scoped| {
                 scoped.content_column = true;
+                // A footer in the end region or in the body keeps its measured width, whatever width the container takes.
+                if footer_in_end(props) || footer_in_body(props) {
+                    scoped.region_of = None;
+                }
                 scoped.scroll_owner = owner.or(scoped.scroll_owner);
             });
         }
@@ -2338,7 +2342,10 @@ impl BodyHooks<'_> {
                 if let Some(short) = fitted {
                     scoped.rank_short = Some(short);
                 }
-                scoped.content_column |= in_end;
+                if in_end {
+                    scoped.content_column = true;
+                    scoped.region_of = None;
+                }
             })
         });
         let frame = RegionFrame { id: plan.id, rtl: plan.rtl, node: plan.node, env: end_env.as_ref().unwrap_or(&plan.line_env), gap: plan.gap };

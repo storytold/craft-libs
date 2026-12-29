@@ -3,7 +3,7 @@
 
 use craft_behavior::{ColumnWidth, DisplayOrder, ItemSource, SizeHint, keyed};
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, Gap, LeastWidth, MemoView, Pad, Scroll, Sizing};
+use craft_ui::contract::{Bind, BodyCx, Gap, LeastWidth, MemoView, Pad, Scroll, Sizing};
 use craft_ui::contract::{Props as _, Show as _, ShowCollection as _, ShowContainer as _};
 use craft_ui::display::Text;
 use craft_ui::layout::GridFit;
@@ -174,7 +174,7 @@ fn a_stack_of_tiles_fits_the_room_left_in_an_even_column() {
             assert!(tiles.left() - lead.left() > WIDTH - tiles.left() + MOST_GAP, "the even column is wider than the room left: {lead:?} {tiles:?}");
             let what = format!("stacked {stacked}, fill_width {fill_width}");
             assert!(first.bottom() <= second.top(), "{what}: the tiles wrap in the room left: {first:?} {second:?}");
-            for rect in [first, second] {
+            for rect in [first, second, tiles] {
                 assert!(rect.right() <= WIDTH + SNAP, "{what}: {rect:?} stays within the grid's room");
             }
             let gap = next.top() - tiles.bottom();
@@ -186,6 +186,31 @@ fn a_stack_of_tiles_fits_the_room_left_in_an_even_column() {
             let apart = (direct.min - stacked.min).length().max((direct.max - stacked.max).length());
             assert!(apart <= SNAP, "the tiles show in the same place: {direct:?} {stacked:?}");
         }
+    }
+}
+
+/// Every child that fills its width in an `Even` column that reaches past the grid's room ends at the room's edge.
+#[trial]
+fn a_child_that_fills_an_even_column_past_the_room_ends_in_the_room() {
+    const WIDTH: f32 = 440.0;
+    let ([lead, button, stack, view], _) = settled("two even columns", WIDTH, |ui| {
+        Grid::new(&[ColumnWidth::Even; 2])
+            .gap(Gap::Tight)
+            .show(ui, |ui, _| {
+                let text = "The first column holds a line of text that wraps to the room it has beside the tiles";
+                let lead = Text::new(text).show(ui).rect;
+                let button = Button::new("Fill").sizing(Sizing::FillWidth).show(ui).rect;
+                craft_ui::layout::empty_cell(ui);
+                let stack = Stack::new().fill_width().show(ui, |ui, _| _ = Button::new("In a stack").show(ui)).output.rect;
+                craft_ui::layout::empty_cell(ui);
+                [lead, button, stack, tiles(ui, true, false)]
+            })
+            .inner
+    });
+    for (what, rect) in [("button", button), ("stack", stack), ("view", view)] {
+        assert!(rect.left() - lead.left() > WIDTH - rect.left() + MOST_GAP, "the even column is wider than the room left: {lead:?} {rect:?}");
+        assert!(rect.right() <= WIDTH + SNAP, "the {what} ends in the grid's room: {rect:?}");
+        assert!(rect.right() >= WIDTH - MOST_GAP, "the {what} fills the room left: {rect:?}");
     }
 }
 
@@ -309,6 +334,66 @@ fn tiles_in_a_stack_lie_across_its_wide_header() {
             })
             .inner
     });
+}
+
+/// Tiles in the header or footer of a stack lie across the column that another cell makes wider, and the stack is as high
+/// as the lines of tiles it shows.
+#[trial]
+fn tiles_in_a_stacks_header_or_footer_lie_across_the_column() {
+    for (memo, in_header) in [(false, true), (false, false), (true, true), (true, false)] {
+        assert_rows_close(&format!("memo {memo}, in the header {in_header}"), ROOM, move |ui| {
+            Grid::new(&[ColumnWidth::Content])
+                .gap(Gap::Tight)
+                .show(ui, |ui, _| {
+                    let region = move |ui: &mut Ui, _: &mut BodyCx<'_>| _ = tiles(ui, memo, false);
+                    let stack = Stack::new().fill_width().pad(Pad::None);
+                    let stack = if in_header { stack.header(region) } else { stack.footer(region) };
+                    let stack = stack.show(ui, |ui, _| _ = Button::new("Body").show(ui)).output.rect;
+                    [stack, Button::new(WIDE).show(ui).rect, Button::new("After").show(ui).rect]
+                })
+                .inner
+        });
+    }
+}
+
+/// Tiles below a wider button in a stack's header are narrower than the header, which is as wide as the stack and the
+/// column. They lie across the header.
+#[trial]
+fn tiles_below_a_wide_button_in_a_header_lie_across_it() {
+    assert_rows_close("a wide button above the tiles in the header", ROOM, |ui| {
+        Grid::new(&[ColumnWidth::Content])
+            .gap(Gap::Tight)
+            .show(ui, |ui, _| {
+                let stack = Stack::new().fill_width().pad(Pad::None).header(|ui, _| {
+                    Button::new(WIDE).show(ui);
+                    two_tiles(&mut false, ui);
+                });
+                let stack = stack.show(ui, |ui, _| _ = Button::new("Body").show(ui)).output.rect;
+                [stack, Button::new("After").show(ui).rect]
+            })
+            .inner
+    });
+}
+
+/// Tiles in a column at the end of a stack keep the width they ask for, and the stack is as high as their lines.
+#[trial]
+fn tiles_beside_a_stacks_body_keep_the_row_to_their_lines() {
+    let ([stack, wide, next], fixture) = settled("tiles beside the body", ROOM, |ui| {
+        Grid::new(&[ColumnWidth::Content])
+            .gap(Gap::Tight)
+            .show(ui, |ui, _| {
+                let stack = Stack::new().fill_width().pad(Pad::None).footer(|ui, _| _ = two_tiles(&mut false, ui)).footer_beside();
+                let stack = stack.show(ui, |ui, _| _ = Button::new("Body").show(ui)).output.rect;
+                [stack, Button::new(WIDE).show(ui).rect, Button::new("After").show(ui).rect]
+            })
+            .inner
+    });
+    let last = fixture.by_label("Tile 1").expect("the tile shows").rect;
+    assert!((0.0..MOST_GAP).contains(&(stack.bottom() - last.bottom())), "the stack ends at its tiles: {stack:?} {last:?}");
+    for (above, below) in [(stack, wide), (wide, next)] {
+        let gap = below.top() - above.bottom();
+        assert!((0.0..MOST_GAP).contains(&gap), "a row follows the one before it a gap apart, not {gap}");
+    }
 }
 
 /// A stack with a width of its own keeps its tiles to that width in a column that another cell makes wider.

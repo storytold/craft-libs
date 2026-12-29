@@ -15,7 +15,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A container that fills its width and holds such a collection, for example a `Stack` with a tile grid, lays its
   content out across the column that the grid's cells give it, and the row is as high as that content. Before, its tiles
   stayed at the width the container asks for, or the row kept the height of a wider layout. A stack with a width of its
-  own (`Stack::width`), or with content wider than the column, keeps its width.
+  own (`Stack::width`), or with content wider than the column, keeps its width. This also applies to a container with
+  the collection in its header, footer or end region.
+- A child that fills its width in an `Even` column that reaches past the grid's room ends at the edge of the room.
+  Before, it was as wide as the column, so its end was outside the grid.
 - `GridCursor::in_fill_column` tells whether the next child goes in a `Fill` column, and `GridCursor::widths` gives the
   width of each column.
 

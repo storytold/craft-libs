@@ -8,6 +8,7 @@ use super::view::ContainerPass;
 use crate::contract::{ContainerProps, DragBand, Mount, QuietHeader, Scroll, WrapWidth};
 use crate::runtime::commands::{self, CommandSet as _, WindowCommand};
 use crate::runtime::env::{AppValues, ArenaId, Scoped, ScrollOwner};
+use crate::runtime::memory::sub;
 use crate::style::SurfaceKind;
 use craft_i18n::Direction;
 use egui::{Context, Id, Vec2};
@@ -106,6 +107,7 @@ impl BodyHooks<'_> {
             _ => None,
         };
         scoped.start_room();
+        scoped.region_of = Some(sub(id, "layout"));
         scoped.shrink_unit_of = unit_of;
         // The view the row scrolls in along x is no room of the unit either: the rows in it keep their whole widths.
         if let Some(view) = scoped.lazy.as_mut().filter(|_| counted) {
@@ -171,6 +173,7 @@ impl BodyHooks<'_> {
         scoped.after_rule = props.header.is_some_and(|header| (header.rule || (header.heads && heads)) && !header.inline)
             || (props.header.is_none() && props.surface.is_none() && props.mount == Mount::Inline && self.after_rule);
         scoped.flow_body = None;
+        scoped.region_of = None;
         scoped.view_flow = None;
         scoped.column_row =
             self.in_column && matches!(props.layout, crate::layout::BodyLayout::Row { wrap: false, align: crate::layout::RowAlign::Start });
