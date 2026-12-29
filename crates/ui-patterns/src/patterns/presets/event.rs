@@ -11,7 +11,8 @@ use egui::{Pos2, Response};
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum PresetEvent<K> {
-    /// The selection changed, when the host gave the browser a `selection` binding that does not write through.
+    /// A selection change the browser did not write to the host. With `view_selection`, the browser reports
+    /// changes here even when the host supplied `Bind::bound`.
     Selection(SelectionChange<K>),
     /// A host payload was dropped onto a preset or between presets (`PresetBrowser::takes_drop`).
     #[non_exhaustive]
