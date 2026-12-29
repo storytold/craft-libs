@@ -6,9 +6,9 @@ This is the crates.io usvg 0.48.1 package (Apache-2.0 OR MIT) with the local pat
 [linebender/resvg](https://github.com/linebender/resvg/tree/68b14c4c3bccdb60344c777406486b54c36ec1a4/crates/usvg).
 
 The patched files are `src/lib.rs`, `src/main.rs`, `src/parser/converter.rs`, `src/parser/mod.rs`,
-`src/parser/options.rs`, `src/parser/svgtree/mod.rs`, `src/parser/svgtree/parse.rs`,
-`src/parser/svgtree/text.rs`, `src/tree/mod.rs`, `Cargo.toml` and `Cargo.lock`. `src/tree/unique.rs`,
-`src/parser/svgtree/styles.rs` and `src/craft_tests.rs` are new. The last holds the tests of the
+`src/parser/filter.rs`, `src/parser/options.rs`, `src/parser/svgtree/mod.rs`,
+`src/parser/svgtree/parse.rs`, `src/parser/svgtree/text.rs`, `src/tree/mod.rs`, `Cargo.toml` and
+`Cargo.lock`. `src/tree/unique.rs`, `src/parser/svgtree/styles.rs` and `src/craft_tests.rs` are new. The last holds the tests of the
 patches, and `styles.rs` two of its own.
 
 Every file here except this one, `SOURCE.json`, the patched files and the new ones is byte for byte
@@ -25,6 +25,7 @@ of the package is left out.
 | `src/parser/options.rs`, `src/parser/mod.rs`, `src/parser/svgtree/mod.rs`, `src/parser/svgtree/parse.rs`, `src/main.rs` | The new field `Options::max_elements` sets the most elements a drawing may have, those that `use` elements copy included. Its default is the 1,000,000 that was fixed before. An SVG image in the drawing gets the same number. Code comments label the change `Craft patch (limit of a drawing)`. |
 | `src/parser/options.rs`, `src/parser/mod.rs`, `src/parser/converter.rs`, `src/parser/svgtree/mod.rs`, `src/parser/svgtree/parse.rs`, `src/tree/mod.rs`, `Cargo.toml`, `Cargo.lock` | The new field `Options::max_style_parts` sets the most rules and declarations the style sheets of a drawing keep together, each declaration counted once for every selector of its rule. Its default is the 4,000,000 that `vendor/simplecss` keeps. An SVG image in the drawing gets the same number. The new method `Tree::styles_truncated` tells whether rules are missing. simplecss is taken from `../simplecss`, because the crates.io package has no such limit. Code comments label the change `Craft patch (limit of a drawing)`. |
 | `src/parser/svgtree/styles.rs`, `src/parser/svgtree/mod.rs`, `src/parser/svgtree/parse.rs`, `src/parser/svgtree/text.rs` | An element is matched only with the style sheet rules that `StyleSheet::index` of `vendor/simplecss` finds for it, where it was matched with every rule. The rules of an element are found once, also when `use` elements copy it many times, as long as no more than 4,000,000 are kept for this over the drawing. When several rules have the same selector, the declarations that others of them override are left out before. The styles are the same. Code comments label the change `Craft patch (work on styles)`. |
+| `src/parser/filter.rs` | With `primitiveUnits="objectBoundingBox"`, each of `x`, `y`, `width` and `height` that a filter primitive has is a part of the object's bounding box, and each that it lacks has the value of the filter region. Before, `feFlood` and `feImage` took a missing one from the object's box, and the other primitives took parts of the filter region. Code comments label the change `Craft patch (default subregion)`. |
 | `src/main.rs` | The command line fails when `--stylesheet` or `--resources-dir` has no value, where it went on without the option. Code comments label the change `Craft patch (options without a value)`. |
 
 `Options::max_elements`, `Options::max_style_parts` and `Tree::styles_truncated` are not in the

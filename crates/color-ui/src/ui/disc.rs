@@ -495,7 +495,7 @@ impl Component for ColorDisc<'_> {
             cx.set(now);
         }
         for index in 0..self.markers.len() {
-            if let Some(value) = cx.intents().take_set_value_at(MARKER.at(index as u64)).filter(|value| value.is_finite() && !running) {
+            if let Some(value) = cx.intents().take_set_value_at(MARKER.at(index as u64)).filter(|_| !running) {
                 let mut moved = cx.value().filter(|moved| moved.marker == index).copied().unwrap_or_else(|| self.resting(index));
                 moved.hue = value.round().rem_euclid(360.0) as f32;
                 cx.set(moved);

@@ -1476,7 +1476,7 @@ fn stopless_part(ctx: &Context, node: &Node) -> bool {
 }
 
 /// Routes an AccessKit action request to the owner of its target node, whatever the focus (9.2 rule 2). A request
-/// that acts on a disabled node is dropped before it moves focus.
+/// that acts on a disabled node, or sets a value to NaN or infinity, is dropped before it moves focus.
 fn route_access(
     ctx: &Context,
     request: &Action,
@@ -1507,6 +1507,9 @@ fn route_access(
     let Some(node) = node.copied() else { return };
     // A node behind a modal layer is inert: no request on it focuses, acts or reaches its owner.
     if node.inert || (!node.enabled && request.acts()) {
+        return;
+    }
+    if matches!(request.kind(), ActionKind::SetValue(value) if !value.is_finite()) {
         return;
     }
     let owner = Some(node.owner);
