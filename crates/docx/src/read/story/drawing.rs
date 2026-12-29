@@ -184,7 +184,7 @@ impl Reader<'_> {
             if let Some(InlineObject::Image { media, w: pw, h: ph, .. }) = preview {
                 // The picture is as large as the ink and its pen: half the pen on each side.
                 let [l, t, r, b] = float.effect_extent();
-                let (dx, dy) = (pen_room(pw - *w, l.max(r)), pen_room(ph - *h, t.max(b)));
+                let (dx, dy) = (pen_room(pw - *w, l + r), pen_room(ph - *h, t + b));
                 graphic.items = vec![GraphicItem::Image { rect: [-dx, -dy, *w + 2.0 * dx, *h + 2.0 * dy], media }];
             }
             if let Some(fallback) = fallback {
@@ -977,11 +977,10 @@ fn xfrm_spin(sppr: Option<&El>) -> craft_wordmodel::geom::Spin {
 const MAX_PEN_PT: f32 = 48.0;
 
 /// What the pen adds on each side of ink whose picture is `more` points longer than its strokes'
-/// frame. Nothing when that is more than the drawing's effect extent leaves room for (`room`):
-/// then the picture's size says nothing about the pen.
+/// frame. Nothing when that is more than the drawing's effect extents, together `room`, leave
+/// for it: then the picture's size says nothing about the pen. Sizes in a file are rounded.
 fn pen_room(more: f32, room: f32) -> f32 {
-    let half = more / 2.0;
-    if half > 0.0 && half <= room.min(MAX_PEN_PT) { half } else { 0.0 }
+    if more > 0.0 && more <= room.min(2.0 * MAX_PEN_PT) + 0.05 { more / 2.0 } else { 0.0 }
 }
 
 /// The `a:xfrm` in shape properties `sppr` (zeros when missing).

@@ -3977,6 +3977,15 @@ fn the_picture_of_native_ink_is_larger_than_the_ink_by_its_pen() {
         }
         d = craft_docx::read(&craft_docx::write(&d).unwrap()).unwrap();
     }
+
+    // Made three times as large, the ink's pen grows with it, past the room the file kept.
+    d.para_mut(craft_wordmodel::StoryRef::Body, &craft_wordmodel::Path::top(1)).unwrap().objects[0].set_size(300.0, 300.0);
+    for _ in 0..2 {
+        d = craft_docx::read(&craft_docx::write(&d).unwrap()).unwrap();
+        let mut found = Vec::new();
+        pens(&paras(&d)[1].objects[0], &mut found);
+        assert!(found[0].iter().all(|s| (s - 6.0).abs() < 0.05), "{found:?}");
+    }
 }
 
 #[test]

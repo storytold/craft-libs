@@ -217,6 +217,8 @@ impl Writer<'_> {
             Self::ink_transform(&mut root, (graphic.w, graphic.h), (*gw, *gh), float, 0);
             Self::ink_preview(&mut root, ink_picture(graphic, *gw, *gh), float, 0);
         }
+        let widened = if ink { ink_room(ink_picture(graphic, *gw, *gh), (*gw, *gh), float) } else { None };
+        let float = widened.as_ref().unwrap_or(float);
         // Native ink, or an Office 2016 chart (`cx:chart`) with its fallback picture.
         let alternate = (root.name == "mc:AlternateContent").then_some(&root);
         let fallback = alternate.and_then(|e| e.child("mc:Fallback"));
@@ -738,6 +740,22 @@ fn ink_picture(graphic: &craft_wordmodel::graphic::Graphic, w: f32, h: f32) -> [
         Some(craft_wordmodel::graphic::GraphicItem::Image { rect: [x, y, pw, ph], .. }) => [x * sx, y * sy, pw * sx, ph * sy],
         _ => [0.0, 0.0, w, h],
     }
+}
+
+/// `float` with room for the pen of ink made larger, whose `picture` ([`ink_picture`]) grew with
+/// it: past the room the drawing keeps, the picture's size wouldn't count when read again.
+/// `None` when there is room.
+fn ink_room(picture: [f32; 4], (w, h): (f32, f32), float: &Float) -> Option<Float> {
+    let [_, _, pw, ph] = picture;
+    let (dx, dy) = (pw - w, ph - h);
+    let [l, t, r, b] = float.effect_extent();
+    if dx <= l + r + 0.05 && dy <= t + b + 0.05 {
+        return None;
+    }
+    let mut float = float.clone();
+    let [l, t, r, b] = float.effect;
+    float.effect = [l.max(dx / 2.0), t.max(dy / 2.0), r.max(dx / 2.0), b.max(dy / 2.0)];
+    Some(float)
 }
 
 /// The VML element that draws a shape kind, for the kinds VML has one for.
