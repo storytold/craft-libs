@@ -469,6 +469,67 @@ fn crowded(points: impl Iterator<Item = Point>, tol: f64) -> HashSet<(u64, u64)>
     crowded
 }
 
+/// What merges ask of the regions they are given, found once for each region.
+#[derive(Default)]
+pub(super) struct Known {
+    by_hash: HashMap<u64, Vec<usize>>,
+    regions: Vec<KnownRegion>,
+}
+
+struct KnownRegion {
+    path: PathData,
+    /// A point inside it.
+    point: Option<Point>,
+    /// Its area and the length of its outline.
+    size: Option<(f64, f64)>,
+    /// Its coverage and the faces around `point` ([`Faces::at`]).
+    faces: Option<(usize, Vec<usize>)>,
+}
+
+impl Known {
+    /// The place of `region` in the list, which it joins when it is new.
+    fn find(&mut self, region: &Region) -> usize {
+        let mut hasher = std::hash::DefaultHasher::new();
+        for a in region.path.subpaths.iter().flat_map(|sp| &sp.anchors) {
+            vertex_key(a.p).hash(&mut hasher);
+        }
+        let same = self.by_hash.entry(hasher.finish()).or_default();
+        if let Some(&at) = same.iter().find(|&&i| self.regions.get(i).is_some_and(|k| k.path == region.path)) {
+            return at;
+        }
+        #[cfg(test)]
+        REGIONS_MEASURED.with(|n| n.set(n.get() + 1));
+        let point = crate::planar::interior_point(&region.path);
+        self.regions.push(KnownRegion { path: region.path.clone(), point, size: None, faces: None });
+        same.push(self.regions.len() - 1);
+        self.regions.len() - 1
+    }
+
+    /// Forgets every region when there are more than `most`, which ends the use of the places that
+    /// [`Self::find_all`] gave.
+    pub(super) fn keep_within(&mut self, most: usize) {
+        if self.regions.len() > most {
+            *self = Self::default();
+        }
+    }
+
+    /// The places of `regions` in the list ([`Self::find`]), one for each.
+    pub(super) fn find_all(&mut self, regions: &[&Region]) -> Vec<usize> {
+        regions.iter().map(|r| self.find(r)).collect()
+    }
+
+    /// A point inside the region at `at`.
+    pub(super) fn point(&self, at: usize) -> Option<Point> {
+        self.regions.get(at)?.point
+    }
+
+    /// The area of the region at `at` and the length of its outline.
+    pub(super) fn size(&mut self, at: usize) -> Option<(f64, f64)> {
+        let KnownRegion { path, size, .. } = self.regions.get_mut(at)?;
+        Some(*size.get_or_insert_with(|| (crate::area(path, FillRule::NonZero), path.to_bezpath().perimeter(1e-6))))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -555,66 +616,5 @@ mod tests {
         let points = [(0.1, 0.5), (0.9, 0.5), (1.2, 0.5), (9.0, 0.5)].map(Point::from);
         let found = crowded(points.into_iter(), 1.0);
         assert_eq!(points.map(|p| found.contains(&vertex_key(p))), [true, true, true, false]);
-    }
-}
-
-/// What merges ask of the regions they are given, found once for each region.
-#[derive(Default)]
-pub(super) struct Known {
-    by_hash: HashMap<u64, Vec<usize>>,
-    regions: Vec<KnownRegion>,
-}
-
-struct KnownRegion {
-    path: PathData,
-    /// A point inside it.
-    point: Option<Point>,
-    /// Its area and the length of its outline.
-    size: Option<(f64, f64)>,
-    /// Its coverage and the faces around `point` ([`Faces::at`]).
-    faces: Option<(usize, Vec<usize>)>,
-}
-
-impl Known {
-    /// The place of `region` in the list, which it joins when it is new.
-    fn find(&mut self, region: &Region) -> usize {
-        let mut hasher = std::hash::DefaultHasher::new();
-        for a in region.path.subpaths.iter().flat_map(|sp| &sp.anchors) {
-            vertex_key(a.p).hash(&mut hasher);
-        }
-        let same = self.by_hash.entry(hasher.finish()).or_default();
-        if let Some(&at) = same.iter().find(|&&i| self.regions.get(i).is_some_and(|k| k.path == region.path)) {
-            return at;
-        }
-        #[cfg(test)]
-        REGIONS_MEASURED.with(|n| n.set(n.get() + 1));
-        let point = crate::planar::interior_point(&region.path);
-        self.regions.push(KnownRegion { path: region.path.clone(), point, size: None, faces: None });
-        same.push(self.regions.len() - 1);
-        self.regions.len() - 1
-    }
-
-    /// Forgets every region when there are more than `most`, which ends the use of the places that
-    /// [`Self::find_all`] gave.
-    pub(super) fn keep_within(&mut self, most: usize) {
-        if self.regions.len() > most {
-            *self = Self::default();
-        }
-    }
-
-    /// The places of `regions` in the list ([`Self::find`]), one for each.
-    pub(super) fn find_all(&mut self, regions: &[&Region]) -> Vec<usize> {
-        regions.iter().map(|r| self.find(r)).collect()
-    }
-
-    /// A point inside the region at `at`.
-    pub(super) fn point(&self, at: usize) -> Option<Point> {
-        self.regions.get(at)?.point
-    }
-
-    /// The area of the region at `at` and the length of its outline.
-    pub(super) fn size(&mut self, at: usize) -> Option<(f64, f64)> {
-        let KnownRegion { path, size, .. } = self.regions.get_mut(at)?;
-        Some(*size.get_or_insert_with(|| (crate::area(path, FillRule::NonZero), path.to_bezpath().perimeter(1e-6))))
     }
 }
