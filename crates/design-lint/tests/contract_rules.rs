@@ -83,7 +83,7 @@ fn accept_fixtures_pass() {
 #[test]
 fn every_unwrapped_row_of_radio_buttons_is_flagged() {
     let found = analyze_contract(&fixture("reject", "layout-radio-row.rs"), Path::new(FAMILY), &scope(), false);
-    assert_eq!(found.iter().map(|f| f.line).collect::<Vec<_>>(), [4, 11, 20, 30, 37, 45, 53, 65], "{found:?}");
+    assert_eq!(found.iter().map(|f| f.line).collect::<Vec<_>>(), [4, 11, 20, 30, 37, 45, 53, 63, 75], "{found:?}");
 
     let row = "Row::new().show(ui, |ui, _| { Radio::new(1).show(ui); Radio::new(2).show(ui); });";
     for test in [
@@ -106,13 +106,13 @@ fn every_unwrapped_row_of_radio_buttons_is_flagged() {
 }
 
 /// A file that is test code itself (`#![cfg(test)]`) has the findings of the same code in a `#[cfg(test)]` module: only
-/// those of the rules that read test code too.
+/// those of the rule that reads test code too.
 #[test]
 fn a_test_file_is_read_as_a_test_module_is() {
     for (file, expected) in REJECT {
         let src = fixture("reject", file);
         let module = rules_at(&format!("#[cfg(test)] mod tests {{\n{src}\n}}"), FAMILY, &scope());
-        let read_everywhere = ["contract/no-global-state", "contract/unsafe-allow"].contains(&expected[0]);
+        let read_everywhere = expected == ["contract/unsafe-allow"];
         assert_eq!(module, if read_everywhere { expected } else { &[] }, "{file} in a test module");
         assert_eq!(rules_at(&format!("#![cfg(test)]\n{src}"), FAMILY, &scope()), module, "{file} as a test file");
     }

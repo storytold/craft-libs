@@ -7,8 +7,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-design-lint: the contract rules leave a test file out, and `layout/radio-row` counts match guards
 
 - A file with `#![cfg(test)]` is test code to the contract rules (`behavior/*`, `props/*`, `style/*`, `contract/*`,
-  `api/non-exhaustive`), as a `#[cfg(test)]` module is. `contract/no-global-state` and `contract/unsafe-allow` still read
-  both. Calls in a test-only trait, trait function, constant or static count as test code too.
+  `api/non-exhaustive`), as a `#[cfg(test)]` module is. `contract/unsafe-allow` still reads both. Calls in a
+  test-only trait, trait function, constant or static count as test code too.
 - `layout/radio-row` counts the radio buttons that the guard of a `match` arm shows. It no longer counts those of a
   function declared in the row's body, which shows them where it is called.
 

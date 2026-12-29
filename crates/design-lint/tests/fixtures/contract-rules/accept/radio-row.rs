@@ -35,6 +35,13 @@ fn branched(ui: &mut Ui) {
             None => Radio::new(2u8).show(ui),
         };
     });
+    Row::new().show(ui, |ui, _| {
+        match unit {
+            Some(_) if picked(Radio::new(1u8).show(ui)) => other.show(ui),
+            None => Radio::new(2u8).show(ui),
+            _ => other.show(ui),
+        };
+    });
 }
 
 /// The stack inside lays the radio buttons out.

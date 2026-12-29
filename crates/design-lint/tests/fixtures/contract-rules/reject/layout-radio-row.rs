@@ -52,8 +52,18 @@ fn listed_in_a_condition(ui: &mut Ui) {
 fn shown_by_a_guard(ui: &mut Ui) {
     Row::new().show(ui, |ui, _| {
         match unit {
-            _ if Radio::new(1u8).show(ui).clicked() => Radio::new(2u8).show(ui),
+            _ if picked(Radio::new(1u8).show(ui)) => Radio::new(2u8).show(ui),
             _ => other.show(ui),
+        };
+    });
+}
+
+/// The guard shows its radio button also when it refuses its arm.
+fn shown_by_a_guard_that_refuses(ui: &mut Ui) {
+    Row::new().show(ui, |ui, _| {
+        match unit {
+            _ if picked(Radio::new(1u8).show(ui)) => other.show(ui),
+            _ => Radio::new(2u8).show(ui),
         };
     });
 }

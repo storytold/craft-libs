@@ -4,7 +4,7 @@
 //! `.wrap(false)` is reported, and an argument such as `.wrap(narrow)` is accepted.
 
 use syn::visit::{self, Visit};
-use syn::{Attribute, Block, Expr, ExprCall, ExprClosure, ExprForLoop, ExprIf, ExprLoop, ExprMatch, ExprMethodCall, ExprWhile, Item, Lit};
+use syn::{Attribute, Block, Expr, ExprCall, ExprClosure, ExprForLoop, ExprIf, ExprLoop, ExprMatch, ExprMethodCall, ExprWhile, Item, Lit, Pat};
 
 use crate::report::Finding;
 use crate::rules::is_test_attr;
@@ -144,8 +144,9 @@ fn makes(call: &ExprCall, name: &str) -> bool {
 
 /// How many `Radio::new` the code `visit` walks makes side by side, at least: a loop counts as two rounds of its body
 /// and one of the list or condition it runs over, and of the branches of an `if` or a `match` only the one with the most
-/// counts, a `match` arm with its guard. The body of a container inside is that container's to lay out, and a function
-/// declared inside shows nothing where it is declared.
+/// counts, a `match` arm with its guard and the guards on `_` before it. The body of a container inside is that
+/// container's to lay out. A function declared inside shows nothing where it is declared, and its calls are not
+/// followed, as those of any other function are not.
 fn radios(visit: impl FnOnce(&mut Radios)) -> usize {
     let mut count = Radios(0);
     visit(&mut count);
@@ -197,6 +198,14 @@ impl<'ast> Visit<'ast> for Radios {
 
     fn visit_expr_match(&mut self, matched: &'ast ExprMatch) {
         self.visit_expr(&matched.expr);
-        self.0 += matched.arms.iter().map(|arm| radios(|count| count.visit_arm(arm))).max().unwrap_or(0);
+        let (mut most, mut refused) = (0, 0);
+        for arm in &matched.arms {
+            most = most.max(refused + radios(|count| count.visit_arm(arm)));
+            // A guard on `_` that refuses has run before a later arm does.
+            if let (Pat::Wild(_), Some((_, guard))) = (&arm.pat, &arm.guard) {
+                refused += radios(|count| count.visit_expr(guard));
+            }
+        }
+        self.0 += most;
     }
 }
