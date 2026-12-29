@@ -688,6 +688,22 @@ fn a_table_with_many_columns_stays_a_table() {
     }
 }
 
+/// Widths in percent are only in the preferred widths, so a row too long for all of them keeps
+/// those that fit.
+#[test]
+fn a_table_with_many_columns_keeps_the_percent_widths_that_fit() {
+    for n in [15, 20] {
+        let mut row: Vec<Cell> = (0..n).map(|i| cell(&format!("a{i}"))).collect();
+        row[0].props.width_pct = Some(20.0);
+        let mut d = Document::new();
+        d.body = vec![Arc::new(Block::Table(table_of(vec![25.0; n], vec![row]))), para_block(para("after"))];
+        let r = round(&d);
+        let t = r.body[0].as_table().expect("a table");
+        assert_eq!(t.rows[0].cells.len(), n);
+        assert_eq!(t.rows[0].cells[0].props.width_pct, Some(20.0), "{n} columns");
+    }
+}
+
 #[test]
 fn rows_wider_than_the_format_keep_their_first_cells() {
     let cells: Vec<Cell> = (0..80).map(|i| cell(&format!("c{i}"))).collect();

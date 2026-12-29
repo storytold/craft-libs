@@ -33,19 +33,16 @@ const DEFAULT_GAP: f32 = 5.4;
 /// The TAPX sprms of row `ri` of `t` (of `rows`), for its row-end mark, in `room` bytes;
 /// `style_borders` are the borders of the table's style, for a table without its own.
 ///
-/// A row with many cells leaves out what the format can do without, so its cells stay a table's:
-/// first the cell widths, which the cell edges give too, then the TC80s. A cell without a TC80 is
-/// a default one ([MS-DOC] TDefTableOperand), with the borders the table gives its cells.
+/// A row with many cells leaves out what the format can do without, so its cells stay a table's.
+/// The preferred widths come last, so those that don't fit are the ones cut when the row is
+/// written; the cell edges give widths too. If the rest still doesn't fit, the row has no TC80s. A
+/// cell without a TC80 is a default one ([MS-DOC] TDefTableOperand), with the borders the table
+/// gives its cells. A row of over 50 cells that are nearly all merged, aligned or shaded can still
+/// be too long, and then loses those properties of its last cells.
 pub(crate) fn row_end(t: &Table, ri: usize, rows: usize, style_borders: Option<Borders>, room: usize) -> Grpprl {
-    let [whole, without_widths, without_tc80s] =
-        [(true, true), (true, false), (false, false)].map(|(tc80s, cell_widths)| row_props(t, ri, rows, style_borders, tc80s, cell_widths));
-    if whole.0.len() <= room {
-        whole
-    } else if without_widths.0.len() <= room {
-        without_widths
-    } else {
-        without_tc80s
-    }
+    let props = |tc80s, preferred_widths| row_props(t, ri, rows, style_borders, tc80s, preferred_widths);
+    let tc80s_fit = props(true, false).0.len() <= room;
+    props(tc80s_fit, true)
 }
 
 /// [`row_end`]'s sprms, with a TC80 for each cell and the cells' preferred widths or without. What
