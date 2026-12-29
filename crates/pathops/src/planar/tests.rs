@@ -10,7 +10,14 @@ fn crossings_are_sparse_counts() {
     c += Crossings::single(7, true);
     assert_eq!((c.get(14), c.get(5), c.get(15), c.get(0)), (2, 1, 0, 0));
     assert_eq!(c.0.len(), 2, "only the slots that aren't 0");
-    assert_eq!(c.of_tag(7), Crossings(vec![(14, 2)]));
+    assert_eq!(*c.of_tag(7).0, [(14, 2)]);
+    // Copies share one list until one of them changes.
+    let before = c.clone();
+    assert!(std::rc::Rc::ptr_eq(&before.0, &c.0));
+    c += Crossings::single(3, true);
+    assert_eq!((*before.0).as_slice(), [(5, 1), (14, 2)]);
+    assert_eq!((*c.0).as_slice(), [(5, 1), (6, 1), (14, 2)]);
+    let c = before;
     assert_eq!(Crossings::single(2, false) + Crossings::single(7, true) + Crossings::single(7, true), c);
     assert_eq!(Crossings::default() + Crossings::default(), Crossings::default());
 }
@@ -1571,7 +1578,7 @@ fn a_map_past_its_edge_cap_is_not_built() {
 /// are gathered, and those cut into as many as the limit are not given up.
 #[test]
 fn filled_areas_past_their_edge_cap_are_not_welded() {
-    use crate::pathfinder::{regions_capped, regions_with, undivided_regions};
+    use crate::pathfinder::{FilledSweep, regions_capped, regions_with, undivided_regions};
     let bars = bar_grid(20);
     let welded = |run: &dyn Fn() -> Option<Vec<crate::Region>>| {
         crate::weld::WELDED_PIECES.with(|n| n.set(0));
@@ -1581,9 +1588,9 @@ fn filled_areas_past_their_edge_cap_are_not_welded() {
     let (all, pieces) = welded(&|| Some(regions_with(&bars, DEFAULT_PRECISION)));
     assert!(pieces > 1000, "{pieces} pieces");
     assert_eq!(welded(&|| regions_capped(&bars, DEFAULT_PRECISION, pieces)), (all.clone(), pieces));
-    assert_eq!(welded(&|| undivided_regions(&bars, DEFAULT_PRECISION, pieces)), (all, pieces));
+    assert_eq!(welded(&|| undivided_regions(&bars, DEFAULT_PRECISION, pieces, &mut FilledSweep::default())), (all, pieces));
     assert_eq!(welded(&|| regions_capped(&bars, DEFAULT_PRECISION, pieces - 1)), (None, 0));
-    assert_eq!(welded(&|| undivided_regions(&bars, DEFAULT_PRECISION, pieces - 1)), (None, 0));
+    assert_eq!(welded(&|| undivided_regions(&bars, DEFAULT_PRECISION, pieces - 1, &mut FilledSweep::default())), (None, 0));
 }
 
 #[test]
