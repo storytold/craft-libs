@@ -1,6 +1,6 @@
 //! Lines of rows in a form whose captions share a column: only the first row of a line starts in the control column.
 
-use craft_ui::contract::{Bind, LabelScheme, Props as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, LabelScheme, ShowContainer as _};
 use craft_ui::layout_components::Stack;
 use craft_ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamKind, ParamRows};
 use craft_ui::runtime::env::Direction;
