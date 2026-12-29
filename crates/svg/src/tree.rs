@@ -42,9 +42,11 @@ pub mod document;
 pub mod draw;
 #[cfg(feature = "tree-render")]
 mod image_href;
+mod nesting;
 pub mod primitive;
 #[cfg(feature = "tree-render")]
 mod validated;
+use nesting::{Nesting, References};
 #[cfg(feature = "tree-render")]
 pub use validated::ValidatedImageResolver;
 
@@ -886,10 +888,6 @@ pub fn rewrite_root_viewport(svg: &str, target: Viewport, limits: &Limits, outpu
     Ok(output)
 }
 
-/// Properties whose value an element's descendants use too: the paint server they name is
-/// converted at each descendant, under everything between.
-const INHERITED: [&str; 6] = ["fill", "stroke", "marker", "marker-start", "marker-mid", "marker-end"];
-
 /// Properties that name other elements and that the cascade does not track by itself.
 const MARKERS: [&str; 4] = ["marker", "marker-start", "marker-mid", "marker-end"];
 
@@ -910,7 +908,13 @@ type XNode<'a, 'i> = roxmltree::Node<'a, 'i>;
 /// refers to, and a clip path, mask, pattern, marker or filter is converted where it is used
 /// (`clip-path: url(#a)` on an element of a clip path makes a chain as deep as there are clip
 /// paths). So each element's depth is the deepest of what it holds and what it refers to, by
-/// attribute, `style` and style sheet. A loop of references is not deep: usvg leaves it out.
+/// attribute, `style` and style sheet. The paint and the markers that a shape, a text or a `<use>`
+/// inherits count at that element, also when the element that names them is outside the clip path,
+/// mask, pattern or marker that is converted. Context paint counts through all references below
+/// a marker or a copy.
+///
+/// usvg cuts reference loops. Each loop gets one limit that includes its longest exit. A drawing
+/// with a long loop can be refused even when usvg would cut it short.
 ///
 /// An error when a style sheet names elements and cannot be read here as usvg reads it (a
 /// selector or at-rule this crate's cascade does not apply, a sheet for another medium, a sheet
@@ -927,12 +931,12 @@ fn height_within(xml: &roxmltree::Document<'_>, most: usize, left: &mut StyleAll
 }
 
 /// Leaves out the rules that change nothing in [`measure_height`]: those without a combinator, which take no steps, that
-/// set no property with a `url()` anywhere in `xml` or its style sheets.
+/// set no property with a `url()` or a context paint anywhere in `xml` or its style sheets.
 fn drop_idle_rules(xml: &roxmltree::Document<'_>, rules: &mut Vec<CssRule>) {
     if rules.is_empty() {
         return;
     }
-    let names = |value: &str| value.contains("url(");
+    let names = |value: &str| value.contains("url(") || value.contains("context-");
     let mut naming: HashSet<String> = HashSet::new();
     for rule in rules.iter() {
         naming.extend(rule.declarations().filter(|(_, value)| names(value)).map(|(property, _)| property.to_string()));
@@ -975,66 +979,52 @@ fn height_rules(xml: &roxmltree::Document<'_>) -> Result<Vec<CssRule>, Error> {
 /// [`MAX_CSS_SELECTOR_CHECKS`].
 fn measure_height(xml: &roxmltree::Document<'_>, most: usize, rules: &[CssRule], checks: &mut usize) -> Result<Option<usize>, Error> {
     let elements = || xml.descendants().filter(|n| n.is_element());
-    // The first element of an id, as usvg resolves references: a later one of the same id would
-    // hide a deep target behind a shallow one.
-    let mut ids: HashMap<&str, XNode> = HashMap::new();
+    let mut nesting = Nesting::new(elements().next_back().unwrap_or_else(|| xml.root_element()).id());
+    // The first element of an id, which usvg copies for a `<use>`.
+    let mut first: HashMap<&str, u32> = HashMap::new();
+    // All elements of an id. Every other reference follows the last one that usvg reads.
+    let mut ids: HashMap<&str, u32> = HashMap::new();
     for n in elements() {
         if let Some(id) = n.attribute("id") {
-            ids.entry(id).or_insert(n);
+            first.entry(id).or_insert(nesting::index(n.id()));
+        }
+        for a in n.attributes().filter(|a| a.name() == "id") {
+            match ids.entry(a.value()) {
+                Entry::Occupied(mut held) => *held.get_mut() = nesting.gather(*held.get(), n.id()),
+                Entry::Vacant(held) => _ = held.insert(nesting::index(n.id())),
+            }
         }
     }
     let nothing = StyleMap::new();
     let rules = IndexedRules::new(rules);
-    // The elements `n` refers to, each with whether `n`'s descendants use it too.
-    let mut references = |n: XNode, out: &mut Vec<(roxmltree::NodeId, bool)>| -> Result<(), Error> {
+    let mut references = References::default();
+    // Properties with an attribute in a namespace. usvg ignores some of those, and the cascade here can take one for
+    // the attribute that usvg reads, so all of the name count and replace nothing that is inherited.
+    let mut ambiguous = HashSet::new();
+    for n in elements() {
+        references.clear();
+        ambiguous.clear();
+        ambiguous.extend(n.attributes().filter(|a| a.namespace().is_some() && References::takes(a.name())).map(|a| a.name()));
+        let targets = if n.tag_name().name() == "use" { &first } else { &ids };
         for a in n.attributes().filter(|a| a.name() == "href") {
-            out.extend(a.value().trim().strip_prefix('#').and_then(|id| ids.get(id)).map(|t| (t.id(), false)));
+            if let Some(target) = a.value().trim().strip_prefix('#').and_then(|id| targets.get(id)) {
+                references.link(*target);
+            }
         }
         for (name, value) in computed_style(n, &nothing, &rules, &MARKERS, checks) {
-            let inherited = INHERITED.contains(&name.as_str());
-            out.extend(urls(&value).filter_map(|id| ids.get(id)).map(|t| (t.id(), inherited)));
+            references.property(&name, &value, urls(&value).filter_map(|id| ids.get(id)).copied(), ambiguous.contains(name.as_str()));
+        }
+        for a in n.attributes().filter(|a| ambiguous.contains(a.name())) {
+            let value = a.value().trim();
+            references.property(a.name(), value, urls(value).filter_map(|id| ids.get(id)).copied(), true);
         }
         if *checks > MAX_CSS_SELECTOR_CHECKS {
             return Err(too_large_for_elements());
         }
-        Ok(())
-    };
-    // How deep each element's own tree goes, itself included; 0 while it is being worked out: a
-    // reference back to it then is a loop, which usvg leaves out.
-    let mut heights: HashMap<roxmltree::NodeId, usize> = HashMap::new();
-    enum Step {
-        Enter(roxmltree::NodeId),
-        Leave(roxmltree::NodeId, Vec<(roxmltree::NodeId, bool)>),
+        nesting.add(n, &references);
     }
-    let mut stack = vec![Step::Enter(xml.root_element().id())];
-    while let Some(step) = stack.pop() {
-        match step {
-            Step::Enter(id) => {
-                let Some(n) = xml.get_node(id) else { continue };
-                match heights.entry(id) {
-                    Entry::Occupied(_) => continue,
-                    Entry::Vacant(v) => v.insert(0),
-                };
-                let mut refs = vec![];
-                references(n, &mut refs)?;
-                let targets: Vec<roxmltree::NodeId> = refs.iter().map(|(t, _)| *t).collect();
-                stack.push(Step::Leave(id, refs));
-                stack.extend(n.children().filter(|c| c.is_element()).map(|c| c.id()).chain(targets).map(Step::Enter));
-            }
-            Step::Leave(id, refs) => {
-                let Some(n) = xml.get_node(id) else { continue };
-                let of = |id: roxmltree::NodeId| heights.get(&id).copied().unwrap_or(0);
-                let held = n.children().filter(|c| c.is_element()).map(|c| of(c.id())).max().unwrap_or(0);
-                let used = |inherited: bool| refs.iter().filter(|(_, i)| *i == inherited).map(|(t, _)| of(*t)).max().unwrap_or(0);
-                let height = 1 + held.max(used(false)) + used(true);
-                if height > most {
-                    return Ok(None);
-                }
-                heights.insert(id, height);
-            }
-        }
-    }
-    Ok(Some(heights.get(&xml.root_element().id()).copied().unwrap_or(0)))
+    let depth = if nesting.has_references() { nesting.depth(xml.root_element().id()) } else { element_depth(xml) };
+    Ok(Some(depth).filter(|depth| *depth <= most))
 }
 
 #[cfg(feature = "tree")]

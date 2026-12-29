@@ -185,8 +185,192 @@ fn a_reference_follows_the_first_element_of_its_id() {
 }
 
 #[test]
+fn a_property_that_names_a_repeated_id_can_mean_each_of_its_elements() {
+    // usvg follows the last element of an id for these references.
+    let clips = clip_chain(DEPTH);
+    let first: String = (0..DEPTH).map(|i| format!("<clipPath id='long{i}'/>")).collect();
+    let used = "<rect width='1' height='1' clip-path='url(#long0)'/>";
+    assert!(!deep(&svg(&format!("<defs>{first}</defs>{used}"))));
+    assert!(deep(&svg(&format!("<defs>{first}{clips}</defs>{used}"))));
+}
+
+#[test]
 fn a_loop_of_references_is_not_deep() {
     assert!(!deep(&svg("<g id='a'><use href='#b'/></g><g id='b'><use href='#a'/></g><clipPath id='c' clip-path='url(#c)'/>")));
+}
+
+/// A chain of `n` clip paths, the first with the id `long0`.
+fn clip_chain(n: usize) -> String {
+    (0..n).map(|i| format!("<clipPath id='long{i}' clip-path='url(#long{})'><rect width='1' height='1'/></clipPath>", i + 1)).collect()
+}
+
+#[test]
+fn every_element_of_a_loop_counts_with_what_the_loop_leads_to() {
+    // `a` and `b` refer to one another, and `a` to a long chain. Two shapes nested in groups use one of them each.
+    let drawing = |chain: usize, order: [&str; 2]| {
+        let clip = |id: &str, to: &str| format!("<clipPath id='{id}'>{to}</clipPath>");
+        let shape = |to: &str| format!("<rect width='1' height='1' clip-path='url(#{to})'/>");
+        let clips = format!("{}{}", clip("a", &format!("{}{}", shape("b"), shape("long0"))), clip("b", &shape("a")));
+        let used: String = order.iter().map(|id| format!("{}{}{}", "<g>".repeat(40), shape(id), "</g>".repeat(40))).collect();
+        svg(&format!("<defs>{clips}{}</defs>{used}", clip_chain(chain)))
+    };
+    for order in [["a", "b"], ["b", "a"]] {
+        assert!(!deep(&drawing(DEPTH - 60, order)), "{order:?}");
+        // The outer path costs 42, the loop costs 2 + 2 + 2, and its exit costs the chain length plus 2.
+        assert!(deep(&drawing(DEPTH - 46, order)), "{order:?}");
+    }
+}
+
+#[test]
+fn a_pattern_loop_counts_a_deep_sibling_once() {
+    let pattern = format!("<pattern id='p' width='1' height='1'><rect width='1' height='1' fill='url(#p)'/>{}</pattern>", groups(DEPTH / 2));
+    assert!(!deep(&svg(&format!("<defs>{pattern}</defs><rect width='1' height='1' fill='url(#p)'/>"))));
+}
+
+#[test]
+fn a_clip_path_loop_counts_a_deep_sibling_once() {
+    let clips = format!(
+        "<clipPath id='a' clip-path='url(#b)'>{}</clipPath><clipPath id='b' clip-path='url(#a)'><rect width='1' height='1'/></clipPath>",
+        groups(DEPTH / 2)
+    );
+    assert!(!deep(&svg(&format!("<defs>{clips}</defs><rect width='1' height='1' clip-path='url(#a)'/>"))));
+}
+
+#[test]
+fn a_loop_counts_as_deep_as_a_cut_can_leave_it() {
+    let ring = |n: usize| -> String {
+        let link = |i: usize| format!("<clipPath id='c{i}' clip-path='url(#c{})'><rect width='1' height='1'/></clipPath>", (i + 1) % n);
+        (0..n).map(link).collect()
+    };
+    let used = |n: usize| svg(&format!("<defs>{}</defs><rect width='1' height='1' clip-path='url(#c0)'/>", ring(n)));
+    assert!(!deep(&used(20)));
+    assert!(deep(&used(DEPTH)));
+}
+
+#[test]
+fn a_paint_inherited_from_outside_a_pattern_is_converted_in_the_pattern() {
+    let rect = "<rect width='1' height='1'/>";
+    // Each pattern is held by a group whose paint its shape inherits.
+    let held = |n: usize| -> String {
+        let link = |i: usize| format!("<g fill='url(#p{})'><g><pattern id='p{i}' width='1' height='1'><g>{rect}</g></pattern></g></g>", i + 1);
+        (0..n).map(link).collect()
+    };
+    // The same with a marker, and with what a `<use>` in a pattern copies.
+    let marked = |n: usize| -> String {
+        let link = |i: usize| format!("<g marker-end='url(#p{})'><marker id='p{i}'><path d='M0 0L1 1'/></marker></g>", i + 1);
+        (0..n).map(link).collect()
+    };
+    let copied = |n: usize| -> String {
+        let link = |i: usize| format!("<g fill='url(#p{})'><pattern id='p{i}' width='1' height='1'><use href='#r'/></pattern></g>", i + 1);
+        format!("<g id='r'>{rect}</g>{}", (0..n).map(link).collect::<String>())
+    };
+    // `clip-path` is inherited only where a value asks for it.
+    let asked = |n: usize| -> String {
+        let link = |i: usize| format!("<g clip-path='url(#p{})'><clipPath id='p{i}' clip-path='inherit'>{rect}</clipPath></g>", i + 1);
+        (0..n).map(link).collect()
+    };
+    for chain in [&held as &dyn Fn(usize) -> String, &marked, &copied, &asked] {
+        let file = |n| {
+            let used = "<path d='M0 0L1 1' fill='url(#p0)' marker-end='url(#p0)' clip-path='url(#p0)'/>";
+            svg(&format!("<defs>{}</defs>{used}", chain(n)))
+        };
+        assert!(!deep(&file(5)));
+        assert!(deep(&file(DEPTH)), "{}", chain(1));
+        assert_eq!(try_parse(&file(5000), &Limits::default()).err(), Some(Error::TooDeep(Limits::default().tree_depth)));
+    }
+}
+
+#[test]
+fn a_marker_and_a_copy_take_their_paint_with_them() {
+    // The paint alone is within the limit, and so are the marker and the copy. The paint in one of them is not.
+    let half = DEPTH / 2;
+    let pattern = |n: usize| format!("<pattern id='p' width='1' height='1'>{}</pattern>", groups(n));
+    let marker = |fill: &str| format!("<marker id='m' fill='{fill}'>{}</marker>", groups(half));
+    let copied = |clip: &str| format!("<g id='c' clip-path='{clip}'>{}</g>", groups(half));
+    let deep = |n: usize, held: &str, user: &str| deep(&svg(&format!("<defs>{}{held}</defs>{user}", pattern(n))));
+    let path = "<path d='M0 0L1 1' fill='url(#p)' marker-end='url(#m)'/>";
+    for (held, user) in [
+        (marker("context-fill"), path),
+        (copied("none"), "<use href='#c' fill='url(#p)'/>"),
+        (copied("none"), "<use href='#c' marker-end='url(#p)'/>"),
+        (copied("none"), "<g stroke='url(#p)'><use href='#c'/></g>"),
+        (copied("inherit"), "<use href='#c' clip-path='url(#p)'/>"),
+    ] {
+        assert!(!deep(half / 2, &held, user), "{held} {user}");
+        assert!(deep(half, &held, user), "{held} {user}");
+    }
+    // A style sheet asks for the paint, and names no element with that property.
+    let styled = format!("<style>.k{{fill:context-stroke}}</style><marker id='m' class='k'>{}</marker>", groups(half));
+    assert!(deep(half, &styled, "<path d='M0 0L1 1' stroke='url(#p)' marker-end='url(#m)'/>"));
+    // Here the marker and the copy do not use what the path and the `<use>` name.
+    let other = format!("{}<marker id='other'><path fill='context-fill'/></marker>", marker("red"));
+    let small = "<g id='c'><rect/></g>".to_string();
+    for (held, user) in [
+        (marker("red"), path),
+        (other, path),
+        (small, "<use href='#c' marker-end='url(#p)'/>"),
+        (copied("none"), "<use href='#c' clip-path='url(#p)'/>"),
+        (copied("inherit"), "<use href='#c' mask='url(#p)'/>"),
+    ] {
+        assert!(!deep(half, &held, user), "{held} {user}");
+    }
+}
+
+#[test]
+fn a_marker_passes_context_paint_into_a_mask_or_pattern() {
+    let half = DEPTH / 2;
+    for (resource, property) in [("mask", "mask"), ("pattern", "fill")] {
+        let drawing = |paint| {
+            svg(&format!(
+                "<defs><pattern id='p' width='1' height='1'>{}</pattern>
+                <{resource} id='r' width='1' height='1'><g fill='{paint}'>{}</g></{resource}>
+                <marker id='m'><rect width='1' height='1' {property}='url(#r)'/></marker></defs>
+                <path d='M0 0L1 1' fill='url(#p)' marker-end='url(#m)'/>",
+                groups(half),
+                groups(half)
+            ))
+        };
+        assert!(deep(&drawing("context-fill")), "{resource}");
+        assert!(!deep(&drawing("red")), "{resource}");
+    }
+}
+
+#[test]
+fn a_namespaced_property_hides_neither_its_own_nor_its_inherited_value() {
+    let own = |next| format!("<rect width='1' height='1' x:fill='none' fill='url(#p{next})'/>");
+    let inherited = |next| format!("<g fill='url(#p{next})'><rect width='1' height='1' x:fill='red'/></g>");
+    for shape in [&own as &dyn Fn(usize) -> String, &inherited] {
+        let link = |i| format!("<pattern id='p{i}' width='1' height='1'>{}</pattern>", shape(i + 1));
+        let patterns: String = (0..DEPTH).map(link).collect();
+        let drawing = svg(&format!("<defs xmlns:x='urn:foreign'>{patterns}</defs><rect width='1' height='1' fill='url(#p0)'/>"));
+        assert!(deep(&drawing), "{}", shape(1));
+    }
+}
+
+#[test]
+fn a_value_of_its_own_takes_the_place_of_an_inherited_one() {
+    let chain = |own: &str| {
+        let link = |i: usize| {
+            let shape = format!("<rect width='1' height='1' {own}/>");
+            format!("<g fill='url(#p{0})' clip-path='url(#p{0})'><pattern id='p{i}' width='1' height='1'>{shape}</pattern></g>", i + 1)
+        };
+        svg(&(0..DEPTH).map(link).collect::<String>())
+    };
+    for own in ["fill='red'", "fill='url(#none)'", "style='fill:none'", "fill='red' clip-path='inherit'", "fill='red' stroke='inherit'"] {
+        assert!(!deep(&chain(own)), "{own}");
+    }
+    for own in ["", "stroke='red'", "fill='inherit'", "style='fill:inherit !important'"] {
+        assert!(deep(&chain(own)), "{own}");
+    }
+}
+
+#[test]
+fn definitions_in_a_painted_group_are_no_chain() {
+    // Every pattern in the group inherits the paint of the group, which names one of them.
+    let pattern = |i: usize| format!("<pattern id='p{i}' width='1' height='1'><rect width='1' height='1'/></pattern>");
+    let defs: String = (0..DEPTH).map(pattern).collect();
+    let uses: String = (0..DEPTH).map(|i| format!("<rect width='1' height='1' fill='url(#p{i})'/>")).collect();
+    assert!(!deep(&svg(&format!("<g fill='url(#p0)'><defs>{defs}</defs>{uses}</g>"))));
 }
 
 #[test]

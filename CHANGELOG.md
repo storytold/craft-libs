@@ -4,6 +4,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-svg: the depth check follows inherited paint and loops of references
+
+- `tree::height`, and with it `tree::parse` and `tree::preflight`, counts a pattern or marker that a shape in a pattern,
+  marker, mask or clip path inherits from an element around the definition. Before, a chain of thousands of such patterns
+  passed the check, and the conversion went as deep as the chain.
+- An element of a loop of references counts with everything the loop leads to. Before, the depth depended on where the
+  check entered the loop, and could be less than what is converted.
+- `clip-path`, `mask` and `filter` with the value `inherit` count with what the parent names. The paint of a shape counts
+  in its markers when the drawing uses `context-fill` or `context-stroke`, and the paint and markers of a `<use>` count
+  in what it copies.
+- A property that names an id several elements have counts with the deepest of them, because the conversion follows the
+  last one. An attribute in another namespace, such as `x:fill`, no longer hides the one that is converted.
+- A drawing whose references form a long loop can now be refused with `Error::TooDeep`: its depth is an upper limit.
+
 ### craft-font-catalog, craft-font-manager: hidden characters and combining marks do not decide the font
 
 - `cluster_face` keeps a font that lacks a character the shaper hides, such as a zero-width space, a word joiner, a
