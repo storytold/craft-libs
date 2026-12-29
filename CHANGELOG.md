@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-platform: a picture copied by a program that offers only the picture pastes on X11
+
+- Some X11 programs, such as `xclip`, answer a request for a format they don't have with the content they do have. A
+  read of text or HTML from such a picture failed with `ClipboardError::Other`, and so did a read of a bitmap from such
+  a text. The read now gives `None`, so a paste goes on to the next format. A read of text or HTML from an owner that
+  doesn't answer still fails with `ClipboardError::TimedOut`.
+- Text that a program lists only as `text/plain`, `text/plain;charset=utf-8` or `STRING` is read from those programs
+  too, and HTML that any X11 program lists only as `text/html;charset=utf-8` is read.
+
 ### craft-design-lint: `contract/dialog-id` finds a dialog whose automatic id depends on another dialog
 
 - The lint reports a `Dialog` with an automatic id that is shown after another one in the same scope, when the first one
