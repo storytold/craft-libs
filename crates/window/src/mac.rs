@@ -266,6 +266,32 @@ pub fn order_front_without_activating() -> bool {
     }
 }
 
+/// Puts the shown AppKit window titled `title` in front of the others at its level, without making it the key window. A
+/// level change alone moves no window on macOS. A window of an app that is not active stays behind the active app's windows
+/// at its level. Returns whether one shown window has the title: a hidden one is not shown by this, and of two none is
+/// moved. Does nothing off macOS.
+pub fn order_front(title: &str) -> bool {
+    #[cfg(all(feature = "appkit", target_os = "macos"))]
+    {
+        use objc2::MainThreadMarker;
+        use objc2_app_kit::NSApplication;
+        use objc2_foundation::NSString;
+
+        let Some(mtm) = MainThreadMarker::new() else { return false };
+        let title = NSString::from_str(title);
+        let windows = NSApplication::sharedApplication(mtm).windows();
+        let mut titled = windows.iter().filter(|window| window.isVisible() && window.title().isEqualToString(&title));
+        let (Some(window), None) = (titled.next(), titled.next()) else { return false };
+        window.orderFront(None);
+        true
+    }
+    #[cfg(not(all(feature = "appkit", target_os = "macos")))]
+    {
+        let _ = title;
+        false
+    }
+}
+
 /// Sets the opacity (1 is opaque) of the AppKit windows titled `title`. egui has no viewport command for it, so this
 /// goes to AppKit, which fades content, corners and shadow together. A window's native handle is a raw
 /// `NSView` pointer and turning that into an `NSWindow` needs `unsafe`, so the window is found by title; two
