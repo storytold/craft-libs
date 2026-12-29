@@ -2,7 +2,7 @@
 //! pass's budget; a store reports to its ledger and makes room when asked.
 
 use craft_host::queue::Cancel;
-use craft_host::{InlineJobs, ManualJobs};
+use craft_host::{InlineJobs, Jobs, ManualJobs};
 use craft_ui::primitives::textures::{TextureLedger, ThumbRender, ThumbRequest, ThumbSource, ThumbnailOptions, Thumbnails};
 use craft_ui::primitives::{
     LoadFailure, LoadResult, LoadedPicture, LoaderOptions, Priority, Revision, TextureBudget, TextureLoader, TextureState, TextureStore,
@@ -756,6 +756,73 @@ fn thumbnails_made_again_by_a_dropped_guard_outlive_the_removal() {
     assert_eq!(ledger.held.load(Ordering::Relaxed), held.bytes, "the ledger hears what the new store holds");
     thumbnails.cache().clear(&ctx);
     assert_eq!(ledger.held.load(Ordering::Relaxed), 0, "the new store still reports to it");
+}
+
+/// Asks for a picture and returns what shows now.
+type Ask = Arc<dyn Fn() -> TextureState + Send + Sync>;
+
+/// A job host that runs nothing and asks for a picture when it is dropped.
+struct AsksWhenHostDropped(Ask);
+
+impl Jobs for AsksWhenHostDropped {
+    fn spawn(&self, _name: &str, _job: Box<dyn FnOnce() + Send>) {}
+}
+
+impl Drop for AsksWhenHostDropped {
+    fn drop(&mut self) {
+        (self.0)();
+    }
+}
+
+/// The thumbnails of a standalone loader's salt ignore the job host of their options, but hold it. When `remove` drops
+/// that host and its destructor asks for a picture under the salt, from thumbnails made again or from the kept loader,
+/// the job stays, wakes the context when it ends, and its picture arrives.
+#[trial]
+fn a_picture_asked_for_by_a_dropped_job_host_outlives_the_removal() {
+    const SALT: &str = "asked-in-host-drop";
+    for kept_loader in [false, true] {
+        let way = if kept_loader { "the kept loader" } else { "thumbnails made again" };
+        let mut frames = Frames::new();
+        let ctx = frames.ctx.clone();
+        let jobs = Arc::new(ManualJobs::new());
+        let loader = TextureLoader::<u32>::in_context(&ctx, SALT, LoaderOptions::new().lanes(1).jobs(jobs.clone()));
+        let (source, _) = LeasedThumb::new(1, RenderMode::Later);
+        let runs = Arc::clone(&source.runs);
+        let ask: Ask = if kept_loader {
+            let (ctx, runs) = (ctx.clone(), Arc::clone(&runs));
+            Arc::new(move || {
+                let runs = Arc::clone(&runs);
+                loader.request(&ctx, &7, Revision::new(1), Priority::VISIBLE, || {
+                    move |_: &Cancel| {
+                        runs.fetch_add(1, Ordering::Relaxed);
+                        Ok(LoadedPicture::Image(ColorImage::filled([4, 4], Color32::WHITE)))
+                    }
+                })
+            })
+        } else {
+            let (ctx, jobs) = (ctx.clone(), jobs.clone());
+            Arc::new(move || {
+                let thumbnails = Thumbnails::<u32>::in_context(&ctx, SALT, ThumbnailOptions::new().lanes(1).jobs(jobs.clone()));
+                thumbnails.state(&ctx, &source, &7, &ThumbRequest::for_cell(32.0, 1.0), Priority::VISIBLE)
+            })
+        };
+        let host = Arc::new(AsksWhenHostDropped(Arc::clone(&ask)));
+        drop(Thumbnails::<u32>::in_context(&ctx, SALT, ThumbnailOptions::new().jobs(host)));
+        frames.idle(3, |_| {});
+
+        Thumbnails::<u32>::remove(&ctx, SALT);
+        assert!(!frames.repaint_requested(), "{way}: the job has not ended");
+        jobs.run_all();
+        assert_eq!(runs.load(Ordering::Relaxed), 1, "{way}: the job asked for by the destructor runs");
+        assert!(frames.repaint_requested(), "{way}: its end asks for a pass");
+        // The destructor asked under the number of the first of these frames, so the second one takes the result.
+        let mut state = TextureState::Missing;
+        for _ in 0..2 {
+            frame(&mut frames, || state = ask());
+        }
+        assert!(matches!(state, TextureState::Ready(_)), "{way}: its picture arrives");
+        assert_eq!(runs.load(Ordering::Relaxed), 1, "{way}: no job is made twice");
+    }
 }
 
 /// Without lanes, a frame that drops the jobs nobody asked for runs one job right after. When a dropped guard asked for

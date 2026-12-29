@@ -395,10 +395,11 @@ impl<K: TextureKey> Thumbnails<K> {
     /// for the thumbnails, and not from one of their jobs or a [`TextureLedger`]'s methods.
     pub fn remove(ctx: &Context, salt: impl std::hash::Hash) {
         let id = super::TextureStore::<K>::salt_of(&salt);
-        // The options hold the app's jobs and ledger, whose destructors run outside the service lock.
         let hub = memory::with(ctx, |hubs: &mut Hubs<K>| hubs.by_salt.remove(&id));
-        drop(hub);
         TextureLoader::<K>::remove(ctx, salt);
+        // The options hold the app's jobs and ledger. Their destructors run outside the service lock, and only now: one
+        // can ask for a picture under this salt again, which the removal of the loader would cancel.
+        drop(hub);
     }
 
     /// What `key` shows now; renders or queues it when its revision has no picture yet.
