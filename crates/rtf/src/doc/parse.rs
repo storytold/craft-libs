@@ -494,8 +494,13 @@ fn place_notes_and_comments(doc: &mut Document, notes: Vec<NoteData>, comments: 
             && let Block::Para(p) = Arc::make_mut(first)
             && !p.objects.iter().any(|o| matches!(o, InlineObject::NoteRef { id, .. } if *id == pid))
         {
-            // The typed mark is in the text too, when the note repeats it.
-            if !mark.is_empty() && (!p.text.starts_with(&mark) || p.delete(0, mark.len()).is_err()) {
+            // The typed mark is in the text too, when the note repeats it: superscript, as before
+            // the note. Text that only starts with the same characters is the author's.
+            let repeats = p.text.starts_with(&mark)
+                && p.run_ranges()
+                    .take_while(|(r, _)| r.start < mark.len())
+                    .all(|(_, props)| props.vert_align == Some(craft_wordmodel::props::VertAlign::Superscript));
+            if !mark.is_empty() && (!repeats || p.delete(0, mark.len()).is_err()) {
                 continue;
             }
             let props = Placer::ref_props(kind);

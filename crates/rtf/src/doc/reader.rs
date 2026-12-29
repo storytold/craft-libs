@@ -31,7 +31,7 @@ pub(super) struct Reader {
     /// The document's page (`\paperw`, `\margl`…) and the current section's formatting.
     pub(super) page: PageGeom,
     pub(super) sec: SecFmt,
-    /// A `\chftn` in the body stands before the note to come: it is numbered.
+    /// A `\chftn` in the body stands right before the note to come: it is numbered.
     pub(super) note_numbered: bool,
     /// The headers and footers of each section ended so far (`\sect`); `hf_parts` holds the
     /// current section's.
@@ -220,16 +220,32 @@ impl Reader {
     /// superscript text right before it (RTF 1.9.1, "Footnotes"). Empty when there is none, or
     /// it is longer than a mark can be.
     fn take_note_mark(&mut self) -> String {
-        let Some(Inline::Text(t, f)) = self.para.inlines.last_mut() else { return String::new() };
-        // Superscript text goes on from the marker of a note right before it.
-        let at = t.rfind(MARK_CLOSE).map_or(0, |i| i + MARK_CLOSE.len_utf8());
-        let mark = t.get(at..).unwrap_or_default();
-        if !f.sup || mark.trim().is_empty() || mark.chars().count() > MAX_NOTE_MARK {
+        let inlines = &mut self.para.inlines;
+        let mut mark = String::new();
+        // Where it starts: other formatting on some of it splits it into several texts.
+        let mut start = (inlines.len(), 0);
+        for (i, inline) in inlines.iter().enumerate().rev() {
+            let Inline::Text(t, Fmt { sup: true, .. }) = inline else { break };
+            // Superscript text goes on from the marker of a note right before it.
+            let at = t.rfind(MARK_CLOSE).map_or(0, |i| i + MARK_CLOSE.len_utf8());
+            mark.insert_str(0, t.get(at..).unwrap_or_default());
+            if mark.chars().count() > MAX_NOTE_MARK {
+                return String::new();
+            }
+            start = (i, at);
+            if at > 0 {
+                break;
+            }
+        }
+        if mark.trim().is_empty() {
             return String::new();
         }
-        let mark = t.split_off(at);
-        if at == 0 {
-            self.para.inlines.pop();
+        let (first, at) = start;
+        inlines.truncate(if at > 0 { first + 1 } else { first });
+        if at > 0
+            && let Some(Inline::Text(t, _)) = inlines.last_mut()
+        {
+            t.truncate(at);
         }
         mark
     }
@@ -556,6 +572,7 @@ impl Reader {
     /// End the current paragraph (`\par`, `\cell`).
     pub(super) fn end_para(&mut self, in_cell: bool) {
         self.para_seq += 1;
+        self.note_numbered = false;
         let read = std::mem::take(&mut self.para);
         let props = self.para_props(&self.st);
         let mut p = Para { inlines: read.inlines, mark_ins: read.mark_ins, mark_del: read.mark_del, ..props };

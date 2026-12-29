@@ -216,6 +216,7 @@ impl Reader {
     pub(super) fn text(&mut self, s: &str) {
         match self.st.dest {
             Dest::Body => {
+                self.note_numbered = false;
                 if self.st.hidden {
                     // Text inside a field (its instruction or a result) drops with the field:
                     // the field tests pin that. Field membership is syntactic (`\field`'s

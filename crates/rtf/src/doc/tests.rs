@@ -69,6 +69,16 @@ fn typed_note_marks_stay() {
     // Superscript text that belongs to the sentence stays: before a number, or too long for a mark.
     let d = import(br"{\rtf1\ansi x{\super 2}{\super\chftn}{\footnote n\par}y{\super superscripted}{\footnote m\par}\par}").unwrap();
     assert_eq!(read(&d)[0], "x2[#]ysuperscripted[#]");
+
+    // A mark in two formats is one mark, and so is superscript text that is too long for one.
+    let d = import(br"{\rtf1\ansi x{\super *{\b *}}{\footnote{\super **} n\par}y{\super abcdefghijk{\b l}}{\footnote m\par}\par}").unwrap();
+    assert_eq!(read(&d), ["x[**]yabcdefghijkl[#]", "[**] n", "[#]m"]);
+    // The note's own text may start as its mark does, without repeating it.
+    let d = import(br"{\rtf1\ansi x{\super a}{\footnote\pard\plain apart\par}\par}").unwrap();
+    assert_eq!(read(&d), ["x[a]", "apart"]);
+    // A number mark that no note follows says nothing of a later note.
+    let d = import(br"{\rtf1\ansi x{\super\chftn} text{\super *}{\footnote{\super *} n\par}\par}").unwrap();
+    assert_eq!(read(&d), ["x text[*]", "[*] n"]);
 }
 
 #[test]
