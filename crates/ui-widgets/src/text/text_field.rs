@@ -227,6 +227,14 @@ impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
         self
     }
 
+    /// A click that brings the focus places the caret where it lands, also with
+    /// [`select_on_focus`](Self::select_on_focus), which then selects the text only for focus by key or request.
+    #[must_use]
+    pub fn pointer_caret_on_focus(mut self) -> Self {
+        self.options.pointer_caret_on_focus = true;
+        self
+    }
+
     /// Only the name is selected whenever the field takes focus, the text before its last dot, so typing replaces the
     /// name and keeps a file name's extension. A text with no dot, or with only a leading one, is selected whole.
     #[must_use]
@@ -428,9 +436,18 @@ impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
         self
     }
 
+    /// The Enter that ends an edit (it commits the typed text, or refuses text the codec does not read) is the field's;
+    /// an Enter with no edit under way goes on to the enclosing dialog's default button. Typing a name, Enter, Enter
+    /// commits it, then presses the dialog's OK (`NumberEnter::EndsEdit` for a number field).
+    #[must_use]
+    pub fn enter_ends_edit(mut self) -> Self {
+        self.options.submits_edit = true;
+        self
+    }
+
     /// Who splits and joins lines at the field's edges ([`LineBreaks`]): under `Host` the single-line field edits one
     /// line of the host's document, and Enter, Backspace at the start and a pasted line break come back as
-    /// `EditResponse::line_break` instead of editing the text.
+    /// `EditResponse::line_break` instead of editing the text. Under `FirstLine` entered text of several lines keeps its first.
     #[must_use]
     pub fn line_breaks(mut self, breaks: LineBreaks) -> Self {
         self.options.breaks = breaks;
@@ -775,7 +792,7 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let clear = cx.part_if_declared(CLEAR).is_some().then(|| Self::clear_name(&cx.words::<words::TextWords>()));
         let trailing = self.trailing(clear, cx.env.get());
-        let placed = adorn::place(cx.content_rect, cx.style, &self.leading, &trailing, cx.env.direction().is_rtl());
+        let placed = adorn::place(cx.content_rect, cx.style, &self.leading, &trailing, cx.flow.is_rtl());
         let color = cx.resolve(&cx.style.glyph.color);
         for (adornment, rect) in self.leading.iter().chain(&trailing).zip(placed.leading.iter().chain(&placed.trailing)) {
             adornment.paint(ui, *rect, color, self.options.role);

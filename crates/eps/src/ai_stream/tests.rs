@@ -72,6 +72,9 @@ const CASES: &[&[u8]] = &[
     b"%_[1 0 0 1 0 0] XI\r%_%%BeginData: 7\rXI\n(U)A%%EndData\r%_XH\ru\r",
     b"%%BeginData: 9 Hex Bytes\r\n%00FF\r\n%%EndData\r\n1\r\n",
     b"%_XI\r%_%%BeginData: 4\r%_XI\r(\x00\x00\x00%_%%EndData\r%_XH\r1\r",
+    b"%AI5_BeginRaster\n() 1 XG\n%%BeginData: 5\nXI\n(%%%EndData\nXH\n%AI5_EndRaster\nN\nu\n",
+    b"%_%AI5_BeginRaster\n%_() 1 XG\n%_%%BeginData: 5\nXI\n(%%_%%EndData\n%_XH\n%_%AI5_EndRaster\n%_N\nu\n",
+    b"1 %AI5_BeginRaster\n2 %_%AI5_BeginRaster\n%_ %AI5_EndRaster\n%_%AI5_File:\n3\n",
     b"%AI26_BeginPlacedObjectPreview\r\n2 1 (\x00\xff\r\n%AI26_EndPlacedObjectPreview\r\nN\r\n",
     b"%%BeginDocument: a.eps\n(\x00 frobnicate\n%%EndDocument\nN\n",
     b"%AI26_BeginPlacedObjectPreview\r1 (",
@@ -209,6 +212,52 @@ fn a_hidden_images_size_keeps_a_percent_underscore_that_is_in_its_samples() {
     let at = ai_lex::find(&src, b"%_%_%%EndData").expect("the end of the samples");
     src.drain(at..at + 2);
     assert_eq!(samples_of(&src), [samples]);
+}
+
+/// The samples of a [`counted_image`] whose operand, `%%BeginData` and `XH` lines start with
+/// `prefix`, whose `xi` line and `end`, what is before its `%%EndData`, are given, and whose
+/// `counted` bytes of samples the count takes in. Checks that `XH` and the number after the image
+/// are read too.
+fn image_samples(prefix: &str, xi: &str, operands: &str, counted: usize, samples: &[u8], end: &str) -> Vec<u8> {
+    let count = xi.len() + counted;
+    let mut src = format!("0 g\n{prefix}[ 2 0 0 2 20 80 ] 0 0 {operands}\n{prefix}%%BeginData: {count}\n{xi}").into_bytes();
+    src.extend_from_slice(samples);
+    src.extend_from_slice(format!("{end}%%EndData\n{prefix}XH\n7\n").as_bytes());
+    assert_agree(&src);
+    let toks: Vec<_> = from_slice(&src).into_iter().map(|(t, _)| t).collect();
+    let [.., data, xh, last] = &toks[..] else { panic!("{toks:?}") };
+    assert_eq!(*xh, Token { tok: Tok::Word(b"XH".to_vec()), hidden: prefix == "%_" });
+    assert_eq!(*last, Token { tok: Tok::Num(7.0), hidden: false });
+    let Tok::Data(d) = &data.tok else { panic!("{toks:?}") };
+    d.clone()
+}
+
+#[test]
+fn a_hidden_images_samples_leave_out_the_markers_percent_underscore_only() {
+    for (prefix, xi) in [("%_", "XI\n"), ("%_", "%_XI\n"), ("", "%_XI\n")] {
+        // Without and with an alpha channel, whose 100 bytes the count leaves out.
+        for (operands, size, alpha) in [("10 5 10 5 8 3 0 0 1 0", 150, 0), ("10 10 10 10 8 1 1 0 1 0", 100, 100)] {
+            let plain = vec![b'x'; size + alpha];
+            // Samples that end in `%_` keep it.
+            let mut percent = plain.clone();
+            percent.splice(size + alpha - 2.., *b"%_");
+            for samples in [plain, percent] {
+                // The right count, and one that covers `XI` and its line end only.
+                for counted in [size, 0] {
+                    for end in ["%_", ""] {
+                        let got = image_samples(prefix, xi, operands, counted, &samples, end);
+                        assert_eq!(got, samples, "{prefix:?}, {xi:?}, {operands}, {counted} counted, {end:?} before the marker");
+                    }
+                }
+            }
+        }
+        // Operands that give no size: a `%_` is the marker's only when the count covers neither byte.
+        for (counted, want) in [(3, &b"abc"[..]), (4, b"abc%_"), (5, b"abc%_")] {
+            assert_eq!(image_samples(prefix, xi, "10 10 10 10 8 1", counted, b"abc%_", ""), want, "{prefix:?}, {xi:?}, {counted} counted");
+        }
+    }
+    // A visible image keeps an uncounted `%_` even when the operands give no size.
+    assert_eq!(image_samples("", "XI\n", "10 10 10 10 8 1", 3, b"abc%_", ""), b"abc%_");
 }
 
 #[test]
@@ -406,6 +455,9 @@ fn piece() -> impl Strategy<Value = Vec<u8>> {
         // A count smaller than the 4 bytes of samples, and than the 2 with 2 of alpha.
         b"\n[1 0 0 1 0 0] 0 0 9 2 9 2 1 1 0\n%%BeginData: 3\nXI\n(\xff%U%%EndData\nXH\n",
         b"\r%_[1 0 0 1 0 0] 0 0 1 2 1 2 8 1 1\r%_%%BeginData: 0\r%_XI\r(\xff%U%_%%EndData\r%_XH\r",
+        b"\r%_[1 0 0 1 0 0] 0 0 1 2 1 2 8 1 1\r%_%%BeginData: 0\rXI\r(\xff%U%_%%EndData\r%_XH\r",
+        // A hidden image's markers, its `XI` without `%_`, and the right count.
+        b"\n%_%AI5_BeginRaster\n%_[1 0 0 1 0 0] 0 0 2 1 2 1 8 1 0\n%_%%BeginData: 5\nXI\n(%%_%%EndData\n%_XH\n%_%AI5_EndRaster\n",
     ];
     prop_oneof![
         8 => proptest::sample::select(fixed).prop_map(<[u8]>::to_vec),

@@ -2,6 +2,7 @@
 //! Find Layers puts the caret in the Name field.
 
 use craft_behavior::SelectionChange;
+use craft_layers::testing;
 use craft_layers::ui::filter::{EffectKind, FilterBy, FilterKind, FilterObject, FilterState, LayerAttribute, LayerFilter, SmartKind, SmartSource};
 use craft_layers::ui::mock::FakeLayers;
 use craft_layers::ui::panel::{LayersEvent, LayersPanel};
@@ -237,8 +238,8 @@ fn listed<'a>(filter: &LayerFilter, layers: &'a [LayerInfo]) -> Vec<&'a str> {
     layers.iter().filter(|info| filter.shows(info)).map(|info| info.name.as_str()).collect()
 }
 
-/// Each filter type lists the layers its rule matches: a group matches no kind, a name matches in any case with the
-/// spaces trimmed, a group matches by name, the Mode select offers no Pass Through, and an opposite attribute lists
+/// Each filter type lists the layers its rule matches: a group matches no kind, a name matches in any case with
+/// the spaces around it, a group matches by name, the Mode select offers no Pass Through, and an opposite attribute lists
 /// the rest, groups included.
 #[trial]
 fn each_filter_type_lists_its_matches() {
@@ -252,7 +253,10 @@ fn each_filter_type_lists_its_matches() {
     let cases: Vec<(LayerFilter, Vec<&str>, &str)> = vec![
         (by(&|f| (f.by, f.kinds) = (FilterBy::Kind, vec![FilterKind::Pixel])), vec!["Ink", "Paper"], "Kind Pixel: groups match no kind"),
         (by(&|f| (f.by, f.kinds) = (FilterBy::Kind, vec![FilterKind::Type])), vec!["ink notes"], "Kind Type"),
-        (by(&|f| (f.by, f.name) = (FilterBy::Name, String::from(" INK "))), vec!["ink notes", "Ink"], "Name: part of it, any case, spaces trimmed"),
+        (by(&|f| (f.by, f.name) = (FilterBy::Name, String::from("INK"))), vec!["ink notes", "Ink"], "Name: part of it, any case"),
+        (by(&|f| (f.by, f.name) = (FilterBy::Name, String::from("INK "))), vec!["ink notes"], "Name: a space after it counts"),
+        (by(&|f| (f.by, f.name) = (FilterBy::Name, String::from(" ink"))), vec![], "Name: a space before it counts"),
+        (by(&|f| (f.by, f.name) = (FilterBy::Name, String::from(" "))), every.clone(), "Name: only a space filters nothing"),
         (by(&|f| (f.by, f.name) = (FilterBy::Name, String::from("sheet"))), vec!["Sheets"], "Name: a group matches too"),
         (by(&|f| (f.by, f.name) = (FilterBy::Name, String::from("nothing like it"))), vec![], "Name: no match"),
         (by(&|f| (f.by, f.mode) = (FilterBy::Mode, String::from("multiply"))), vec!["Ink"], "Mode Multiply"),
@@ -338,6 +342,29 @@ fn a_layer_in_a_hidden_group_is_not_visible() {
 
     rig.filter_by(|filter| filter.attribute = LayerAttribute::Visible);
     assert_eq!(rig.rows(), ["Back", "Grass", "Shapes", "Circle", "Linked Logo", "Loose", "Background"], "Visible lists the others");
+}
+
+/// storytold/photocraft#28097: a listed group whose layers the filter leaves out keeps its disclosure arrow, drawn open,
+/// also when it is closed in the tree; a group that holds nothing has none.
+#[trial]
+fn a_listed_group_without_a_match_keeps_its_disclosure_arrow() {
+    let mut rig = rig(|_| {});
+    let (shapes, circle) = (rig.id("Shapes"), rig.id("Circle"));
+    let expanded = |rig: &Rig| {
+        let row = rig.fixture.by_label("Shapes").expect("the group is listed");
+        let arrow = testing::disclosure_rect(rig.fixture.ctx(), row.node.into()).is_some();
+        (arrow, rig.fixture.tree().expanded_of(row.node))
+    };
+    let unfiltered = expanded(&rig);
+    rig.filter_by(|filter| (filter.by, filter.name) = (FilterBy::Name, String::from("shapes")));
+    assert_eq!(rig.rows(), ["Shapes"], "Circle does not match");
+    assert_eq!(expanded(&rig), unfiltered, "the arrow stays as without the filter");
+    rig.tree.borrow_mut().layer_mut(shapes).open = false;
+    rig.fixture.idle(3);
+    assert_eq!(expanded(&rig), unfiltered, "a closed group lists its matches, so it reads open");
+    rig.tree.borrow_mut().layers.retain(|layer| layer.id != circle);
+    rig.fixture.idle(3);
+    assert_eq!(expanded(&rig), (false, None), "an empty group has nothing to open");
 }
 
 /// With Objects on Paths, a closed group holding a path is listed at its own depth above the path, and a group holding
@@ -823,4 +850,25 @@ fn the_library_button_lists_nothing_without_library_links() {
     rig.filter_by(|filter| *filter = stored);
     assert!(rig.rows().is_empty(), "the stored library toggle lists nothing either");
     assert!(rig.fixture.by_label(NO_MATCHES).is_some());
+}
+
+/// A blend mode the tree disables for the layer (photocraft#31444) is greyed in the blend list and stays live in the Mode
+/// filter, as a layer may hold it already.
+#[trial]
+fn a_mode_the_blend_list_disables_stays_live_in_the_mode_filter() {
+    let mut rig = rig(|filter| filter.by = FilterBy::Mode);
+    rig.tree.borrow_mut().unavailable_modes = vec![String::from("multiply")];
+    rig.fixture.idle(3);
+    let press = |rig: &mut Rig, name: &str| {
+        let target = rig.fixture.by_label(name).unwrap_or_else(|| panic!("{name} is not shown"));
+        rig.fixture.click(&target).idle(3);
+    };
+    press(&mut rig, "Blend Mode");
+    press(&mut rig, "Multiply");
+    assert!(rig.fixture.by_label("Multiply").is_some(), "a click on the greyed mode picks nothing, so the list stays open");
+    rig.fixture.key(egui::Key::Escape, egui::Modifiers::NONE).idle(3);
+    assert!(rig.fixture.by_label("Multiply").is_none(), "Escape closes the list");
+    press(&mut rig, "Filter blend mode");
+    press(&mut rig, "Multiply");
+    assert_eq!(rig.filter.borrow().mode, "multiply", "the filter takes it");
 }

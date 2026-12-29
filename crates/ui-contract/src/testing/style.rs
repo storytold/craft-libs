@@ -170,6 +170,17 @@ pub fn report_os_text_scale(ctx: &Context, scale: Option<f32>) {
     crate::runtime::env::system::report_text_scale(ctx, scale);
 }
 
+/// Reports `blink` as the OS's caret blink on `ctx` (`None`: no setting), as a desktop source would; the next frame's
+/// carets follow it.
+pub fn report_os_caret_blink(ctx: &Context, blink: Option<crate::runtime::env::CaretBlink>) {
+    crate::runtime::env::system::report_caret_blink(ctx, blink);
+}
+
+/// Counts calls to `set_active(true)` on the context's system reader.
+pub fn os_activation_count(ctx: &Context) -> u64 {
+    crate::runtime::env::system::activation_count(ctx)
+}
+
 /// Reports whether an X11 window's scale carries the OS's text scale on `ctx`, as GNOME's and Cinnamon's settings
 /// daemons put it there ([`craft_platform::appearance::SystemReader::text_in_window`]).
 pub fn report_os_text_in_window(ctx: &Context, carried: bool) {
