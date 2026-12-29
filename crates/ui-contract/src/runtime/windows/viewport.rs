@@ -126,7 +126,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     if away != state.away {
         ctx.request_repaint_of(ViewportId::ROOT);
     }
-    let (standing, owned, builder_owner, released) = PerViewport::<Record>::with(ctx, viewport, |record| {
+    let (standing, owned, builder_owner, released, min_max_buttons) = PerViewport::<Record>::with(ctx, viewport, |record| {
         let level = *record.level.get_or_insert(spec.level);
         // A popup's host decides in each pass: the popup's palette can lose its own OS owner while the popup is open, and
         // the window of a lifted modal can take or lose the topmost level.
@@ -141,6 +141,11 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
             record.x11_search = craft_window::native::X11Search::default();
         }
         record.owner = Some(owner);
+        let min_max_buttons = match (record.kind, spec.kind) {
+            (_, WindowKind::Dialog) => Some(false),
+            (Some(WindowKind::Dialog), _) => Some(true),
+            _ => None,
+        };
         record.kind = Some(spec.kind);
         record.app_modal = open.app_modal;
         record.passes_pointer = spec.passes_pointer;
@@ -183,7 +188,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         let kept = record.stood_at.filter(|_| behind);
         // Known before the body runs, so a window that opens from the body in this pass opens at the same level.
         record.stood_away.get_or_insert((away, None));
-        (Standing { level: kept.unwrap_or(standing.level), ..standing }, record.owned, builder_owner, released)
+        (Standing { level: kept.unwrap_or(standing.level), ..standing }, record.owned, builder_owner, released, min_max_buttons)
     });
     if let Some(window) = released {
         window.disown();
@@ -203,8 +208,8 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         max_size: open.limits.1.or(opened.then_some(Vec2::INFINITY)),
         level: standing.level,
         resizable: open.resizable,
-        // A dialog is closed, never minimized or zoomed: a minimized modal would come back with the window it blocks.
-        min_max_buttons: (spec.kind == WindowKind::Dialog).then_some(false),
+        // A dialog is never minimized or zoomed; a window that stops being one gets the buttons back. Other windows keep the platform default.
+        min_max_buttons,
         taskbar: spec.taskbar,
         // A tool window without a taskbar entry also stays out of Alt-Tab on Windows.
         tool_window,

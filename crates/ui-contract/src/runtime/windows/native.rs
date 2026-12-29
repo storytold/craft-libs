@@ -149,7 +149,9 @@ pub fn act(ctx: &Context, viewport: ViewportId, action: WindowAction) -> bool {
             // On Windows a window that leaves the topmost level takes its owners out of it too.
             let on_top = |window: ViewportId| applied_level(ctx, window) == egui::WindowLevel::AlwaysOnTop;
             let leaves_alone = os_of(ctx) != Os::Windows || !owners_below(ctx, viewport).into_iter().any(on_top);
-            let restacks = level == egui::WindowLevel::AlwaysOnTop && leaves_alone && (own.is_none() || before == egui::WindowLevel::AlwaysOnTop);
+            let restacks = level == egui::WindowLevel::AlwaysOnTop
+                && leaves_alone
+                && (own.is_none() || (before == egui::WindowLevel::AlwaysOnTop && super::own_modal_standing(ctx, viewport)));
             if restacks {
                 viewports::restack(ctx, viewport, level);
                 ctx.request_repaint_of(viewport);
