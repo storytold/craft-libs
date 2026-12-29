@@ -33,6 +33,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `omf::bento::Writer::set_with_references` sets a value together with the objects that the value refers to.
   `Writer::set_references` is deprecated, because other programs do not read the list it writes.
 
+### craft-ui: a value control keeps the app's change, and one with no value says so
+
+- When the app changes a value during a drag, or undoes something, and the button is released in the same frame, the
+  release no longer writes the dragged value over the app's. A new press changes the value at once, also in the next
+  frame.
+- When the app changes a value while the wheel steps a control, the rest of that wheel gesture changes nothing. The next
+  one starts from the app's value. This also holds after an undo, and for a control that was hidden for a frame. A
+  bound value that the app limits or rounds to a number that the control does not take for its own counts as such a
+  change.
+- A drag that scrubs a number field from NaN or infinity counts from 0, as in a blank field. Before, NaN stayed NaN and
+  infinity went to an end of the range. A binding that still holds NaN no longer cancels the drag.
+- In a browser, a slider with no value reads as the control's text for it or as a dash, and not as the middle of its
+  range. The arrow keys step it as they do in the app.
+- When a child of a composite control sends a one-shot change during its gesture and then proposes on, the composite
+  opens a new gesture for it. The proposals had the id of the gesture that the change ended.
+
 ### craft-ui: value controls end steps, drags and wheel gestures where they should
 
 - A wheel gesture that begins in the frame in which another one ends is an edit of its own, also when it begins with
@@ -47,6 +63,32 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A refused field of a dialog with stacked sliders shows its reason under the slider.
 - A tooltip whose body needs more height than there is under the pointer gets the whole room at its control. Before, it
   covered the pointer and still had only the smaller room.
+
+### craft-pdf: knockout groups keep shape and opacity apart
+
+- An element of a transparency group with `/K true` that covers a pixel in part replaces that part of what is under it.
+  Nested groups, faded shadings and the smoothed edges of a faded color key used to take away too much.
+- The alpha source parameter (`AIS`) counts for paths, shadings, groups, stencils and images with an `/SMask`. When it is
+  false, the default, a soft mask or an opacity no longer holds back the replacement. When it is true, they bound it, and
+  the opacity of a nested group counts also when its content sets another one.
+- In a group that is not isolated, elements of several blend modes blend with what is under the group alone, also where
+  they cover a pixel in part. This holds for a group drawn at full opacity, without a soft mask and in Normal mode that
+  is not an element of a knockout group itself. Any other group still starts transparent, so its elements don't blend
+  with what is under it.
+- The gaps in the cell of a tiling pattern no longer replace what is under them.
+- An image with JPEG 2000 data, `/SMaskInData` and a color key `/Mask` keeps what is under the part its key leaves out
+  when the data has no opacity.
+- A render that ends at `Options::max_coverage` no longer shows a hole where an element was to be drawn.
+- A path, a pending clip (`W`) and marked content that a form leaves open end with the form. The path and the clip no
+  longer change what the page draws next, and hidden content no longer hides the rest of the page. An `EMC` in a form no
+  longer ends marked content of the page.
+- For an app with its own `hayro_interpret::Device`: `end_marked_content` is also called for a sequence that its content
+  stream leaves open, and no longer for an `EMC` without a sequence in the same stream.
+- For an app with its own `hayro_interpret::Device`: `set_alpha_is_shape`, `push_knockout_over_backdrop` and
+  `RasterImage::with_rgba_and_shape` are new. The methods for the clears and passes are gone: `knockout_shape`,
+  `begin_knockout_erase`, `end_knockout_erase`, `begin_knockout_pass`, `end_knockout_pass`, `begin_nested_content` and
+  `end_nested_content`. `knockout_erase_wanted` is still asked before each transparency group, and `true` now only gives
+  the group a layer of its own.
 
 ### craft-owner-only, craft-win32, craft-ipc: private files on Windows are handled through the handle that is held
 
