@@ -405,15 +405,16 @@ pub type TurnFlag = Arc<std::sync::RwLock<Arc<Run>>>;
 /// How the worker starts on the file of a chat it moves to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Start {
-    /// Go on with the conversation in the file, if it exists.
-    Resume,
-    /// The chat is empty: start a new conversation and clear the file.
+    /// Go on with the conversation in the file, if it exists. A file of another chat than `chat` counts as
+    /// one that can't be read. When it can't be read, the new conversation is the one of the chat `otherwise`.
+    Resume { chat: Option<u64>, otherwise: Option<u64> },
+    /// The chat is empty: start a new conversation and clear the file, unless it can't be read.
     #[cfg(feature = "ui")]
-    Empty,
+    Empty { chat: Option<u64> },
     /// The chat could not be read: start a new conversation, and keep the file, which belongs to that
     /// chat, until a turn or a new chat sets it aside.
     #[cfg(feature = "ui")]
-    KeepFile,
+    KeepFile { chat: Option<u64> },
 }
 
 /// What the panel tells the worker to do.
@@ -433,7 +434,8 @@ enum Command {
     /// Move the conversation to another file (the next document's chat): the current one is saved
     /// first, then the new one is opened as the [`Start`] says.
     SetHistory(Option<PathBuf>, Start),
-    Clear,
+    /// Forget the conversation; the next one is of this chat.
+    Clear(Option<u64>),
     Shutdown,
 }
 
@@ -513,8 +515,9 @@ impl Worker {
                         }
                         sink(ChatEvent::Done { stopped });
                     }
-                    Command::Clear => {
+                    Command::Clear(chat) => {
                         agent.clear();
+                        agent.chat = chat;
                         // Report an unread conversation that could not be renamed. Other failures
                         // are only logged because the panel resumes none for a chat it reads back empty.
                         if let Some(path) = history.as_deref()
@@ -539,26 +542,35 @@ impl Worker {
                         agent.workdir = history.as_deref().and_then(Path::parent).map(|dir| dir.join("cli"));
                         match (history.as_deref(), start) {
                             (None, _) => {}
-                            (Some(path), Start::Resume) => {
+                            (Some(path), Start::Resume { chat, otherwise }) => {
+                                agent.chat = chat;
                                 if present(path)
-                                    && let Err(error) = agent.load_history(path)
+                                    && let Err(error) = agent.load_history_of(path, chat)
                                 {
+                                    agent.chat = otherwise;
                                     log::warn!("{error}");
                                     sink(ChatEvent::Unread { path: path.to_path_buf(), error });
                                 }
                             }
                             #[cfg(feature = "ui")]
-                            (Some(path), Start::Empty) => {
+                            (Some(path), Start::Empty { chat }) => {
                                 // Read only to keep a file that can't be.
                                 if present(path) {
                                     let _ = agent.load_history(path);
                                     agent.clear();
                                 }
-                                // Only logged when it fails.
-                                let _ = save(&agent, Some(path));
+                                agent.chat = chat;
+                                // Opening a chat never renames a file: a turn or a new chat does. Only
+                                // logged when it fails.
+                                if !agent.left_unread(path) {
+                                    let _ = save(&agent, Some(path));
+                                }
                             }
                             #[cfg(feature = "ui")]
-                            (Some(path), Start::KeepFile) => agent.set_unread(path, true),
+                            (Some(path), Start::KeepFile { chat }) => {
+                                agent.chat = chat;
+                                agent.set_unread(path, true);
+                            }
                         }
                     }
                     Command::Shutdown => break,
@@ -596,7 +608,13 @@ impl Worker {
 
     /// Forget the conversation (a new chat).
     pub fn clear(&self) -> Result<(), String> {
-        self.commands.send(Command::Clear).map_err(|_| STOPPED.to_string())
+        self.commands.send(Command::Clear(None)).map_err(|_| STOPPED.to_string())
+    }
+
+    /// [`clear`](Self::clear), with `chat` as the id of the new chat.
+    #[cfg(feature = "ui")]
+    pub(crate) fn clear_for(&self, chat: Option<u64>) -> Result<(), String> {
+        self.commands.send(Command::Clear(chat)).map_err(|_| STOPPED.to_string())
     }
 
     pub fn set_connection(&self, connection: Connection) -> Result<(), String> {
@@ -608,7 +626,7 @@ impl Worker {
     /// back, [`ChatEvent::Unread`] says so and a new one starts; the file is renamed, not replaced, once
     /// there is something to save.
     pub fn set_history(&self, path: Option<PathBuf>) -> Result<(), String> {
-        self.start_history(path, Start::Resume)
+        self.start_history(path, Start::Resume { chat: None, otherwise: None })
     }
 
     /// [`set_history`](Self::set_history), opening the next file as `start` says.

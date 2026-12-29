@@ -65,6 +65,7 @@ a line under the conversation says so and is announced too. The same goes for a 
 conversation that can't be read back (damaged, over 64 MiB, written by another version, or refused
 by the system): its file stays as it is until a new request is saved or New chat is pressed, and is
 then renamed, for example to `transcript.unread-1.json`. The crate never deletes the renamed files.
+A conversation that can't be renamed after a request stays too, and is not resumed for the new chat.
 
 ## Not here yet
 

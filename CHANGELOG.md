@@ -225,6 +225,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The file stays as it is until a new request is saved or New chat is pressed. It is then renamed to a free name
   beside it, such as `transcript.unread-1.json`, together with the program's conversation (`session.unread-1.json`).
   When New chat can't rename one of the two, both stay and the panel says so.
+- `transcript.json` and `session.json` carry the same new `chat` id. A conversation that could not be renamed at the end
+  of a turn has another one, so it is kept and not resumed when the chat is opened again. Files without an id are read
+  as before.
 - `Agent::save_history` keeps a file that `Agent::load_history` could not read in the same way. `Worker` reports such a
   conversation with the new `ChatEvent::Unread`, and the panel says that the agent does not remember the chat.
 - A saved chat over 64 MiB is not read, and a chat that would be larger is not saved; the panel says so.

@@ -72,6 +72,8 @@ pub struct Agent {
     cli_session: Option<(CliKind, String)>,
     /// Last known mode of the program's conversation. An interrupted switch can leave it unknown.
     cli_read_only: Option<bool>,
+    /// The id of the panel's chat that the conversation belongs to, saved with it.
+    pub(crate) chat: Option<u64>,
     /// The files whose conversation could not be read back: the next save there sets them aside first.
     unread: std::sync::Mutex<std::collections::HashSet<PathBuf>>,
     /// The app's tools served to the program, started on its first turn.
@@ -100,6 +102,7 @@ impl Agent {
             workdir: None,
             cli_session: None,
             cli_read_only: None,
+            chat: None,
             unread: std::sync::Mutex::default(),
             #[cfg(not(target_arch = "wasm32"))]
             endpoint: None,
@@ -386,7 +389,7 @@ impl Agent {
             None => (None, None),
         };
         let cli_read_only = self.cli_session.as_ref().and(self.cli_read_only);
-        HistoryFile { version: 1, usage: self.usage, cli_kind, cli_session, cli_read_only }
+        HistoryFile { version: 1, usage: self.usage, cli_kind, cli_session, cli_read_only, chat: self.chat }
     }
 
     /// Read back a conversation saved by [`save_history`](Self::save_history). On macOS the file loses
@@ -394,11 +397,20 @@ impl Agent {
     /// error the conversation stays as it was, and the next [`save_history`](Self::save_history) to
     /// `path` keeps the file under another name. A file over 64 MiB is an error.
     pub fn load_history(&mut self, path: &Path) -> Result<(), String> {
+        self.load_history_of(path, None)
+    }
+
+    /// [`load_history`](Self::load_history), where a conversation of another chat than `chat` is an error too.
+    pub(crate) fn load_history_of(&mut self, path: &Path, chat: Option<u64>) -> Result<(), String> {
         self.set_unread(path, true);
         let (saved, bytes) = crate::open_and_read(path).map_err(|e| format!("can't read the conversation: {}", crate::private_error(&e)))?;
         let file = parse_history(&bytes)?;
+        if !file.is_of(chat) {
+            return Err("the saved conversation belongs to another chat".to_string());
+        }
         self.set_unread(path, false);
         crate::drop_access_list(path, &saved);
+        self.chat = file.chat;
         self.usage = file.usage;
         self.cli_session = file.cli_kind.zip(file.cli_session);
         self.cli_read_only = file.cli_read_only;
@@ -435,6 +447,23 @@ struct HistoryFile {
     /// Whether its last turn read only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cli_read_only: Option<bool>,
+    /// The id of the panel's chat it belongs to; none in a file of an earlier version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    chat: Option<u64>,
+}
+
+impl HistoryFile {
+    /// Whether it belongs to `chat`. A chat without an id takes any: an earlier version saved it.
+    fn is_of(&self, chat: Option<u64>) -> bool {
+        chat.is_none() || self.chat == chat
+    }
+}
+
+/// Whether nothing at `path` has to be kept from `chat`: there is no file, or one that can be read back
+/// as this chat's.
+#[cfg(feature = "ui")]
+pub(crate) fn belongs(path: &Path, chat: Option<u64>) -> bool {
+    !crate::present(path) || history_in(path).is_some_and(|file| file.is_of(chat))
 }
 
 /// The saved conversation at `path`, if there is one this version reads.
