@@ -2,6 +2,7 @@
 
 use super::BodyHooks;
 use super::reorder::REORDER_SCOPE;
+use super::scroll::scroll_of;
 use super::view::ContainerPass;
 use crate::contract::{ContainerProps, DragBand, Mount, QuietHeader, Scroll};
 use crate::runtime::commands::{self, CommandSet as _, WindowCommand};
@@ -57,7 +58,7 @@ impl BodyHooks<'_> {
         let layer = matches!(props.mount, Mount::Layer(_) | Mount::Viewport { .. } | Mount::FullWindow);
         if layer {
             scoped.start_layer();
-            let floor = self.layer_floor(props, &scoped.tokens);
+            let floor = self.layer_floor((&core.ctx, id), props, &scoped.tokens);
             scoped.inherited_mut().values.set(crate::contract::overlay::LayerFloor(floor));
         }
         // A labeled row's toggle belongs with those of the rows beside it. A container with a header is a group of its own.
@@ -72,6 +73,10 @@ impl BodyHooks<'_> {
         scoped.enabled &= core.resolved.enabled;
         if let Some(collection) = props.fallback_collection {
             scoped.fallback_collection = Some(collection);
+        }
+        // A layer opens with the focus on a button outside its body.
+        if layer && scroll_of(props).is_some() {
+            scoped.page_keys = Some(id);
         }
         if let Some(window) = window {
             scoped.inherited_mut().commands = scoped.commands.pushed(WindowCommand::SCOPE, window);

@@ -83,6 +83,37 @@ fn refusing_a_child_removes_its_saved_stacking_and_focus() {
     }
 }
 
+/// A frame lists the windows, and the commands one pass sent them, in the order they opened, whatever the order of their
+/// ids. A refused window comes last.
+#[test]
+fn a_frame_lists_its_windows_in_the_order_they_opened() {
+    let kit = Windows::new();
+    let mut ids = ["a", "b", "c", "d"].map(ViewportId::from_hash_of);
+    ids.sort();
+    let [refused, last, middle, first] = ids;
+    kit.refuse(refused);
+    let frame = |windows: &[ViewportId]| {
+        kit.frame(Vec::new(), Vec::new(), |ui| {
+            for window in windows {
+                let _ = ui.ctx().try_show_viewport_immediate(*window, ViewportBuilder::default(), |_, _| {});
+            }
+            for window in windows.iter().chain([&ViewportId::ROOT]) {
+                ui.ctx().send_viewport_cmd_to(*window, ViewportCommand::RequestCut);
+            }
+        })
+    };
+    frame(&[first]);
+    let out = frame(&[refused, middle, last, first]);
+    let opened = [ViewportId::ROOT, first, middle, last, refused];
+    assert_eq!(out.builders.iter().map(|(id, _)| *id).collect::<Vec<_>>(), opened);
+    let told: Vec<ViewportId> = out.commands.iter().filter(|(_, command)| *command == ViewportCommand::RequestCut).map(|(id, _)| *id).collect();
+    assert_eq!(told, opened);
+    // A window that closed and opens again comes after those that stayed open.
+    frame(&[middle, last]);
+    let out = frame(&[first, middle, last]);
+    assert_eq!(out.builders.iter().map(|(id, _)| *id).collect::<Vec<_>>(), [ViewportId::ROOT, middle, last, first]);
+}
+
 /// Files over a named child reach only that child, though another child's pass runs before its own.
 #[test]
 fn files_over_a_named_child_reach_only_it() {

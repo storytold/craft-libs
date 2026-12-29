@@ -176,6 +176,10 @@ impl Component for StrokeButton<'_> {
         Some(self.value.reborrow())
     }
 
+    fn flips_on_activation(&self, _: &Cx<'_, Self>, part: Option<craft_behavior::PartRef>) -> bool {
+        part.is_none()
+    }
+
     /// Enter and Space toggle the popover (a click does through the face's `toggles`). A change of target, or of the
     /// value from outside, closes it. `open` is bound to the popover.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
