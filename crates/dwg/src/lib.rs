@@ -60,7 +60,9 @@ pub fn version(bytes: &[u8]) -> Option<String> {
 /// are a [`LimitOptions`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
-    /// Largest DWG file read at all (checked before reading starts).
+    /// Largest DWG file read at all (checked before reading starts). One section of the file may
+    /// unpack to 1 GiB, and to twice this limit when that is more (in a 32-bit build, to less than
+    /// 2 GiB).
     pub max_dwg_bytes: usize,
     /// Largest DXF rendition of a DWG (checked while it is written), and largest DXF converted
     /// to DWG (checked before the conversion starts).
@@ -767,7 +769,7 @@ mod native {
         if bytes.len() > limits.max_dwg_bytes {
             return Err(super::dwg_too_large(bytes.len() as u64, limits.max_dwg_bytes as u64));
         }
-        let (doc, mut notes) = read_document(bytes, None)?;
+        let (doc, mut notes) = read_document(bytes, limits.max_dwg_bytes as u64, None)?;
         let mut out = CappedWriter { buf: Vec::new(), limit: limits.max_dxf_bytes, exceeded: false };
         let written = std::panic::catch_unwind(AssertUnwindSafe(|| {
             acadrust::DxfWriter::new(&doc).write_to_writer(&mut out)?;
@@ -815,11 +817,26 @@ mod native {
     /// Told how far the reading of a DWG is, in thousandths, from any thread of the reader.
     pub(super) type ReadProgress = std::sync::Arc<dyn Fn(u16) + Send + Sync>;
 
+    /// The most one section of a DWG may unpack to under the default DWG limit: acadrust's own default.
+    const DEFAULT_SECTION_BYTES: u64 = 1 << 30;
+
+    /// The most one section of a DWG may unpack to when the DWG may have `max_dwg_bytes`:
+    /// [`DEFAULT_SECTION_BYTES`] up to the default DWG limit ([`Limits::DEFAULT`]), and in proportion
+    /// to the limit above it, but no more than one allocation can hold.
+    fn section_limit(max_dwg_bytes: u64) -> usize {
+        let default_dwg = Limits::DEFAULT.max_dwg_bytes as u128;
+        let scaled = u128::from(max_dwg_bytes).max(default_dwg) * u128::from(DEFAULT_SECTION_BYTES) / default_dwg;
+        let most = isize::MAX.unsigned_abs();
+        usize::try_from(scaled).map_or(most, |limit| limit.min(most))
+    }
+
     /// Reads a DWG into acadrust's drawing, ready to be written as DXF, with notes on what the read
-    /// left out.
-    fn read_document(bytes: &[u8], progress: Option<ReadProgress>) -> Result<(acadrust::CadDocument, Vec<String>), String> {
+    /// left out. `max_dwg_bytes` is the DWG limit the caller has checked; the size of a section
+    /// follows it ([`section_limit`]).
+    fn read_document(bytes: &[u8], max_dwg_bytes: u64, progress: Option<ReadProgress>) -> Result<(acadrust::CadDocument, Vec<String>), String> {
         let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            let mut reader = acadrust::DwgReader::from_stream_with_options(Cursor::new(bytes), acadrust::DwgReadOptions::failsafe());
+            let options = acadrust::DwgReadOptions::failsafe().with_max_section_bytes(section_limit(max_dwg_bytes));
+            let mut reader = acadrust::DwgReader::from_stream_with_options(Cursor::new(bytes), options);
             if let Some(progress) = progress {
                 reader.set_progress_callback(progress);
             }
