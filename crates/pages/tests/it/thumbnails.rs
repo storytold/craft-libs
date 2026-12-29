@@ -165,6 +165,39 @@ fn escape_clears_the_focused_thumbnail_selection() {
     assert!(!picked.borrow().contains(&1), "Escape clears the pick");
 }
 
+/// A host whose own selection is empty shows the current page as the picked one, passing a
+/// one-page selection seeded from the current page each pass and following `Go` to its new
+/// current page. A plain click on another page still picks it: the pick lands with the press,
+/// before the host re-seeds the bound selection from the page it went to.
+#[trial]
+fn a_plain_click_picks_the_page_it_goes_to_when_the_pick_is_seeded_from_the_current_page() {
+    let selected: Rc<RefCell<Selection<usize>>> = Rc::default();
+    let held = Rc::clone(&selected);
+    let current = Rc::new(std::cell::Cell::new(0_usize));
+    let shown_current = Rc::clone(&current);
+    let pages = DemoPages::new(5);
+    let mut fixture = Fixture::new(move |ui| {
+        let at = shown_current.get();
+        let seeded = held.borrow().items.is_empty();
+        let mut shown = if seeded { Selection::single(at) } else { held.borrow().clone() };
+        let out = PageThumbnails::new("Pages", &pages, &mut shown, at, PAPER).arrangement(ThumbnailArrangement::Organize).show(ui);
+        if !seeded || shown.items != [at] {
+            *held.borrow_mut() = shown;
+        }
+        for event in out.events {
+            if let ThumbnailEvent::Go(page) = event {
+                shown_current.set(page);
+            }
+        }
+    });
+    fixture.room(vec2(600.0, 600.0));
+    fixture.settle();
+    let page = tile(&fixture, 2);
+    fixture.click_at(page).settle();
+    assert_eq!(current.get(), 1, "host followed Go to page 2");
+    assert_eq!(selected.borrow().items, [1], "host selection becomes [1]: {:?}", selected.borrow());
+}
+
 #[trial]
 fn delete_over_unfocused_thumbnails_acts_on_the_pick() {
     let events: Rc<RefCell<Vec<ThumbnailEvent>>> = Rc::default();
