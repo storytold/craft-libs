@@ -18,5 +18,6 @@ pub(crate) mod refused_set;
 pub(crate) mod reset;
 pub(crate) mod style;
 pub(crate) mod tip_card;
+pub(crate) mod tip_room;
 pub(crate) mod tracked_bind;
 pub(crate) mod visited_type;

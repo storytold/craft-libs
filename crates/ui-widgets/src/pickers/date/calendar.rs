@@ -17,7 +17,7 @@ use crate::primitives::{HAlign, PaintShape, StrokeWidth, TextRun};
 use crate::runtime::access::GridPlace;
 use crate::runtime::env::EnvView;
 use crate::runtime::focus::{KeepKeys, KeyUse};
-use crate::style::{ComponentStyle, Flags, FocusLook, Ink, StyleColor, StyleCx, TextLook, TypeRole, UiTokens};
+use crate::style::{ComponentStyle, Flags, FocusLook, Ink, State, StateMix, StateSet, StyleColor, StyleCx, TextLook, TypeRole, UiTokens};
 use craft_behavior::{Flow, IconId, Metrics, NavMove, NavShape, PartKey, PartRef, Roving, Sense};
 use craft_i18n::{CalendarDate, DateFormat, DateLength, DateStyle, DateTime, Format, LocalDate, NameLength, Weekday};
 use craft_keymap::{Chord, Key, Mods};
@@ -860,11 +860,20 @@ impl Component for Calendar {
             if permitted {
                 draw.fill(&shape, cx.resolve_part(cell_part(cell.key), &style.fill));
             }
+            let off = StateSet::new(State::Disabled, Flags::empty(), StateMix::REST);
+            let enabled = cx.resolved.enabled;
             if Self::holds_today(today, cell) {
-                draw.stroke(&shape, StrokeWidth::Thin, style.today);
+                // The ring around today is broken too on a day that cannot be picked.
+                if (permitted && enabled) || !draw.disabled_outline_in(rect, style.radius, &off, style.today) {
+                    draw.stroke(&shape, StrokeWidth::Thin, style.today);
+                }
+            } else if !permitted && enabled {
+                draw.disabled_outline(rect, style.radius, &off);
             }
             centred(rect, &cell.text, if permitted { &style.text } else { &style.unavailable }, self.lines[2]);
         }
+        // One outline around a disabled calendar stands for its buttons and days, which draw none.
+        draw.disabled_outline(cx.rect, CornerRadius::ZERO, cx.state());
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> CalendarOutput {

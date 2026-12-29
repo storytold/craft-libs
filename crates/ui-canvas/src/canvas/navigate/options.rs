@@ -24,6 +24,8 @@ pub struct NavigationOptions {
     pub overscroll: bool,
     /// The Zoom tool's Scrubby Zoom option: a Zoom tool drag zooms continuously instead of drawing a rectangle. On.
     pub scrubby_zoom: bool,
+    /// A zoom rectangle fills the view, as Shift held at its release does, instead of fitting in it. Off.
+    pub zoom_rectangle_fills: bool,
     /// The Hand tool's Scroll All Windows option: a Hand drag scrolls every open document's view by the same amount. Off.
     pub scroll_all_windows: bool,
     /// Rotate View, Rotate All Windows: a rotation drag turns every open document to the same absolute angle. Off.
@@ -32,7 +34,8 @@ pub struct NavigationOptions {
     pub birds_eye_below_fit: bool,
     /// Enhanced Controls, Zoom with Trackpad Pinch. On.
     pub pinch_zooms: bool,
-    /// Enhanced Controls, Rotate View with Trackpad. Off.
+    /// Enhanced Controls, Rotate View with Trackpad: a trackpad rotation turns the view about the pointer, and with
+    /// `touch_gestures` a twist of touch fingers about their middle, once the gesture has turned 5°. Off.
     pub trackpad_rotate: bool,
     /// Enhanced Controls, Enable Gestures: a touch screen's two-finger pinch and twist. On.
     pub touch_gestures: bool,
@@ -131,6 +134,7 @@ impl Default for NavigationOptions {
             flick_panning: true,
             overscroll: false,
             scrubby_zoom: true,
+            zoom_rectangle_fills: false,
             scroll_all_windows: false,
             rotate_all_windows: false,
             birds_eye_below_fit: false,
