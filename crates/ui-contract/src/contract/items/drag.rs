@@ -503,6 +503,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let dt = crate::runtime::frame::facts(&cx.core.ctx).elapsed.clamp(0.0, 0.1) as f32;
         self.follows_end = false;
         self.offset = (self.offset + f64::from(rate * dt)).clamp(self.min_offset(view), self.max_offset(view));
+        crate::runtime::focus::note_body_scroll(&cx.core.ctx, cx.core.id);
     }
 
     /// Takes the edge step without moving when `y` is in an edge band: a release keeps the gap it painted, and
