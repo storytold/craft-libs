@@ -4,13 +4,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-drawingml: an equation's text is its linear format
-
-- The text of an equation read from a presentation (`RunKind::Math`) is craft-math's linear format: one half g t squared
-  is `h=1/2gt^2`. Before, it was the texts of its parts joined together, `h=12gt2`, so fractions, roots, scripts and the
-  signs of sums and integrals were lost. Markup that does not read as OMML keeps the joined text. The kept OMML is
-  unchanged.
-
 ### craft-ui-widgets: a text that wraps takes more lines before the button beside it is cut
 
 - In a row too short for its children that does not wrap, a text that wraps narrows to its widest word before a button
@@ -25,6 +18,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   space counted as one word.
 - A component that takes clicks or the focus and wraps its content tells the row so with `Component::wraps_whole`.
   `MeasureCx::widest_word`, `least_wrapped` and `least_doc` give the least of a text that wraps.
+
+### craft-drawingml: an equation's text is its linear format
+
+- The text of an equation read from a presentation (`RunKind::Math`) is craft-math's linear format: one half g t squared
+  is `h=1/2gt^2`. Before, it was the texts of its parts joined together, `h=12gt2`, so fractions, roots, scripts and the
+  signs of sums and integrals were lost. Markup that does not read as OMML keeps the joined text. The kept OMML is
+  unchanged.
 
 ### craft-font-store: a removed or replaced font stays away when its old file can't be deleted
 
