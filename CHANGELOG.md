@@ -9,12 +9,57 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - New `try_stroke_region` returns a `PathOpsError` when an outline is too complex to sweep, on its own or together with
   the others, or has a coordinate that is not finite. `stroke_region` still leaves out an outline that it cannot sweep,
   and gives an empty path when it cannot sweep the outlines together.
+- `stroke_region` closes an open subpath that starts after a `ClosePath` without a `MoveTo`. Before, it left the whole
+  outline out.
 
 ### craft-pathops: a trap that cannot be made can be told from a trap that is not needed
 
 - New `try_trap_band` returns a `PathOpsError` when the shapes are too complex to combine, or when a size or a needed
   coordinate is not finite. `trap_band` still gives an empty path then, which looks the same as two shapes that need no
   trap.
+
+### craft-ui-contract, craft-ui-canvas, craft-timeline, craft-draw, craft-pages, craft-imaging, craft-audio: `SetValue` reaches every control that offers it
+
+- An AccessKit `SetValue` request now edits these controls, which offered it and ignored it. The value is kept inside
+  the control's range, and a request during a drag of the control does nothing.
+  - `CanvasScrollbars`, the bar of a `TimelineView`, the take bar of a `LinedScript`, and `TimelineOverview` scroll.
+  - `Guides` moves a guide.
+  - `TimelineRuler` moves the playhead, the work area, the In/Out range and their ends, each to a frame or to
+    a limit of its range, which can be off the frame grid.
+  - `MarkerStrip` sets where a marker ends, and `WaveformStrip` sets a grip.
+  - A clip's gain and fade handles, the level of a flat value line and the bends of a value line report one `Set`.
+  - `SymmetryHandles` turns the axes, `OffsetHandles` sets a handle's value, `VerticalRuler` moves a row border, and
+    `BlurPinsOverlay` sets a pin's amount and selects the pin.
+- `Numeric::settable(false)` marks a number that is only shown: its node offers no `SetValue`. `Progress`, a `Text` with a
+  number, the audio `LevelMeter`, `LoadHistory`, the hue control of `ColorHud`, the pins of the warp overlays and
+  `StepLane` bars without `bar_controls` use it. Those step lane bars and the hue ring of `ColorHud` also offer no
+  Increment or Decrement. A read-only control's numeric parts offer none of `SetValue`, Increment or Decrement.
+  Code that builds a `Numeric` with a struct literal has to give the new field `settable`.
+- In a browser, the accessibility mirror shows an enabled slider that offers no `SetValue` as an element with the
+  role `slider` in place of a range input, which the browser moved without the app. A disabled slider stays a disabled
+  range input.
+- `VerticalRuler`: the lowest value of a row border's node is the border before it.
+- `TimelineRuler`: a drag of one end of a work area or an In/Out range that is off the frame grid leaves a frame at
+  least. Before, the end could snap closer to the other end.
+- `Guides`: a guide outside its movement range stays where it is when it takes the keyboard focus. Before, the focus
+  moved it to the nearest end of the range.
+- `Cx::take_scroll_value` reads the request on a scroll bar that a component declares with `PartsCx::scroll` and
+  publishes as a numeric accessibility node offering `SetValue` for the same part.
+- `ValueLine::read_only` marks a line whose host takes no edits: its nodes offer no numeric action.
+
+### craft-affinity, craft-media: an app can end a read when memory runs out
+
+- New `craft_media::ByteSource::check_memory`. `craft_affinity::read_from`, `preview_from` and `Archive::open_from` ask
+  it before they allocate memory for a range of the file, the tables of the archive, an unpacked entry, the objects of a
+  stream, or the pixels of a layer or an embedded image. An error from it ends the read with `Error::Io` and the kind
+  of that error. By default every allocation may go ahead, so other implementations of `ByteSource` compile unchanged.
+- When one of these allocations fails, the read ends with `Error::Io(ErrorKind::OutOfMemory)`. Before, most of them ended
+  the process, and a list of values gave `Error::Limit("not enough memory for the document stream")`.
+- `craft-affinity` has a text of its own for each pixel limit. `Error::Limit("embedded image pixels")` is now "embedded
+  images beyond the pixels one document may hold" when `max_pixel_bytes` runs out, and "an embedded image of more than 64
+  megapixels" for one image. A layer that is too large even at the lowest resolution has the warning "pixel layers too
+  large to read at any resolution (left out)". The warning "pixel layers too large to read (left out)" stays for a layer
+  whose stored tiles don't fit in what is left of `max_total`.
 
 ### craft-svg, `vendor/usvg`: a filter primitive covers its inputs by default, and one without an area stays alone
 
