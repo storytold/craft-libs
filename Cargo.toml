@@ -50,6 +50,7 @@ craft-aep = { path = "crates/aep" }
 craft-agent = { path = "crates/agent" }
 craft-affinity = { path = "crates/affinity" }
 craft-win32 = { path = "crates/win32" }
+craft-owner-only = { path = "crates/owner-only" }
 craft-appkit = { path = "crates/appkit" }
 craft-wayland = { path = "crates/wayland" }
 craft-cdr = { path = "crates/cdr" }
@@ -211,6 +212,7 @@ craft-media = { path = "crates/media", default-features = false }
 craft-media-catalog = { path = "crates/media-catalog" }
 craft-media-source = { path = "crates/media-source" }
 craft-memory = { path = "crates/memory" }
+craft-native-crash = { path = "crates/native-crash" }
 craft-materialx = { path = "crates/materialx" }
 craft-material-document = { path = "crates/material-document" }
 craft-material-graph = { path = "crates/material-graph" }
@@ -415,7 +417,7 @@ egui_kittest = { git = "https://github.com/storytold/egui.git", rev = "3825167ff
 eframe = { git = "https://github.com/storytold/egui.git", rev = "3825167ffcd80f99c1c72993f084d7cd86c50ba9" }
 # egui-winit at the egui rev above calls `with_tool_window` and the X11 `with_skip_taskbar`, which
 # this winit rev adds. Move the two pins together; craft::egui_fork::{WINIT_GIT, WINIT_REV} must equal this entry.
-winit ={ git = "https://github.com/storytold/winit.git", rev = "60d49bec0ab21a0f085dd0f89587771d42fdeda4" }
+winit ={ git = "https://github.com/storytold/winit.git", rev = "b760984a9ed185e0ad3458b5f958f03a05a4cc61" }
 
 # symphonia's FLAC decoder restores LPC samples as `residual + (prediction as i32)`. In a valid
 # 32-bit stream the prediction can leave the i32 range while the sum does not, so a debug build

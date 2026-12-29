@@ -162,7 +162,8 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
     // Tab, Shift+Tab or F6 moved the focus in this pass, to this widget's `holder` or away from every stop.
     let keyed_to = (!had_focus && crate::runtime::focus::move_this_pass(ui.ctx()) == crate::runtime::focus::FocusMove::Keys)
         .then(|| super::focus::holder(ui.ctx()));
-    let entered = had_focus && ui.input(|input| input.key_pressed(egui::Key::Enter));
+    let command_enter = crate::runtime::keys::enter_is_commands(ui.ctx());
+    let entered = had_focus && !command_enter && ui.input(|input| input.key_pressed(egui::Key::Enter));
     // A masked text shows dots and a disabled one the disabled colour: neither is coloured.
     let colors = colors.filter(|_| !password && enabled);
     let inks = colors.map(|_| RANGE_INKS.map(|range_ink| (range_ink, ink_of(env, range_ink))));
@@ -225,7 +226,8 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         room.set(width);
         let (galley, cut) = cut_line(&job, width, rtl, &lay);
         elided.set(cut);
-        galley
+        // The adapter notes the full text of the cut line it is given back (`painted::note_elided`).
+        if cut { super::painted::own_run(&galley) } else { galley }
     };
     let hint_text = hint.map(|hint| egui::RichText::new(hint).font(FontId::proportional(font_id.size)));
     // A single-line edit runs in a rect one text row tall, or the part's height when that is taller, placed so the
@@ -319,7 +321,7 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
                     .desired_rows(1)
                     .password(password)
                     .event_filter(filter)
-                    .return_key(if multiline { Some(egui::KeyboardShortcut::new(line_break, egui::Key::Enter)) } else { None })
+                    .return_key((multiline && !command_enter).then_some(egui::KeyboardShortcut::new(line_break, egui::Key::Enter)))
                     .layouter(&mut layouter)
                     .align(align);
                 if let Some(hint) = hint_text.clone() {

@@ -37,9 +37,6 @@ mod vui;
 mod ycc;
 
 #[cfg(feature = "decode")]
-use std::borrow::Cow;
-
-#[cfg(feature = "decode")]
 use heic_rs::context::Context;
 #[cfg(feature = "decode")]
 use heic_rs::hevc::Frame;
@@ -117,7 +114,7 @@ pub struct Decoded {
     /// EXIF as a TIFF structure (without HEIF's offset header). Its Orientation tag only mirrors
     /// what the container says; it is returned verbatim.
     pub exif: Option<Vec<u8>>,
-    /// The XMP packet.
+    /// The first XMP packet of the primary image that is valid UTF-8.
     pub xmp: Option<String>,
 }
 
@@ -298,7 +295,8 @@ fn item_visits(ctx: &Context<'_>, id: u32, depth: u32, visits: &mut usize) -> Re
 #[cfg(feature = "decode")]
 /// The primary image's EXIF (a TIFF structure, as in [`Decoded::exif`]) and XMP packet, read
 /// from the container alone: no picture is decoded, so cataloguing a photo costs about a
-/// [`probe`]. `(None, None)` for a file that carries neither.
+/// [`probe`]. `(None, None)` for a file that carries neither. The packet is the first one that is
+/// valid UTF-8; without a valid one there is none.
 pub fn read_metadata(bytes: &[u8]) -> Result<(Option<Vec<u8>>, Option<String>), Error> {
     guarded(|| {
         census::cap(bytes)?;
@@ -982,14 +980,72 @@ fn metadata(ctx: &Context<'_>) -> (Option<Vec<u8>>, Option<String>) {
     let id = ctx.meta.primary;
     // Metadata is best effort, so an item that would cost too much to rebuild is skipped, not an error.
     let mut visits = 0_usize;
-    let cheap = |item: Option<u32>, visits: &mut usize| item.is_none_or(|item| item_visits(ctx, item, 0, visits).is_ok());
-    let exif = if cheap(ctx.exif_item(id), &mut visits) { ctx.exif(id).ok().flatten().map(<[u8]>::to_vec) } else { None };
-    let xmp_item = ctx.xmp_item(id).filter(|&x| cheap(Some(x), &mut visits));
-    let xmp = xmp_item.and_then(|x| ctx.item_data(x).ok()).and_then(|d| match d {
-        Cow::Borrowed(b) => String::from_utf8(b.to_vec()).ok(),
-        Cow::Owned(b) => String::from_utf8(b).ok(),
-    });
-    (exif, xmp.map(|x| x.trim_end_matches('\0').to_string()))
+    let cheap = ctx.exif_item(id).is_none_or(|item| item_visits(ctx, item, 0, &mut visits).is_ok());
+    let exif = if cheap { ctx.exif(id).ok().flatten().map(<[u8]>::to_vec) } else { None };
+    (exif, xmp_packet(ctx, &mut visits, MAX_XMP_SEARCH))
+}
+
+#[cfg(feature = "decode")]
+/// The XMP search of [`metadata`] reads no further item once the items before it took this many
+/// bytes to put together ([`item_bytes`]), those that failed included.
+const MAX_XMP_SEARCH: usize = 64 << 20;
+
+#[cfg(feature = "decode")]
+/// Adds to `taken` the bytes heic-rs goes over to put item `id` together, up to the extent it fails
+/// at, and gives the item's length, or `None` when it can't be read. Only for an item that
+/// [`item_visits`] accepts, which bounds the extents and the chain of items built from items.
+fn item_bytes(ctx: &Context<'_>, id: u32, taken: &mut usize) -> Option<usize> {
+    use heic_rs::meta::iloc::Construction;
+    let loc = ctx.meta.location(id)?;
+    let mut len = 0_usize;
+    for e in &loc.extents {
+        let source = match loc.construction {
+            Construction::File => ctx.file.len(),
+            Construction::Idat => ctx.meta.idat?.len(),
+            Construction::Item => item_bytes(ctx, u32::try_from(e.index).ok().filter(|&source| source != id)?, taken)?,
+        };
+        let start = usize::try_from(loc.base_offset.checked_add(e.offset)?).ok()?;
+        let rest = source.checked_sub(start)?;
+        // A length of 0 runs to the end.
+        let part = match usize::try_from(e.length).ok()? {
+            0 => rest,
+            length => Some(length).filter(|&length| length <= rest)?,
+        };
+        len = len.saturating_add(part);
+        // heic-rs refuses an item of several extents that is larger than the file, before it adds
+        // the extent that is too much. Of another item's bytes it has made a copy by then.
+        let too_large = loc.extents.len() > 1 && len > ctx.file.len();
+        if !too_large || loc.construction == Construction::Item {
+            *taken = taken.saturating_add(part);
+        }
+        if too_large {
+            return None;
+        }
+    }
+    (!loc.extents.is_empty()).then_some(len)
+}
+
+#[cfg(feature = "decode")]
+/// The first XMP packet attached to the primary image that can be read and is valid UTF-8. The
+/// items share the limit on `visits` ([`item_visits`]), and none is read once those before it took
+/// `left` bytes ([`item_bytes`]).
+fn xmp_packet(ctx: &Context<'_>, visits: &mut usize, mut left: usize) -> Option<String> {
+    use heic_rs::meta::iref::RefKind;
+    let id = ctx.meta.primary;
+    let attached = ctx.meta.refs.iter().filter(|r| r.kind == RefKind::Cdsc && r.to.contains(&id)).map(|r| r.from);
+    let is_xmp = |item: &u32| ctx.meta.item(*item).is_some_and(|i| i.item_type == *b"mime" && heic_rs::metadata::is_xmp(i.content_type));
+    attached.filter(is_xmp).find_map(|item| {
+        if left == 0 || item_visits(ctx, item, 0, visits).is_err() {
+            return None;
+        }
+        // Counted first: an item can copy a long extent and then fail at a later one.
+        let mut taken = 0_usize;
+        let readable = item_bytes(ctx, item, &mut taken);
+        left = left.saturating_sub(taken);
+        readable?;
+        let data = ctx.item_data(item).ok()?;
+        Some(std::str::from_utf8(&data).ok()?.trim_end_matches('\0').to_owned())
+    })
 }
 
 #[cfg(test)]

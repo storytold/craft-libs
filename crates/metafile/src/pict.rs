@@ -707,7 +707,8 @@ struct Pict {
     row_bytes_left: u64,
     pixels_left: u64,
     clip: Option<clip::Rects>,
-    pending: BezPath,
+    /// The line being joined. It starts with a move.
+    pending: Vec<PathEl>,
     pending_pen: Option<(Ink, f64)>,
     skipped_records: u32,
     truncated: bool,
@@ -746,7 +747,7 @@ impl Pict {
             row_bytes_left: limits::total(MAX_FILE_ROW_BYTES),
             pixels_left: limits::total(MAX_PIXELS as u64),
             clip: None,
-            pending: BezPath::new(),
+            pending: Vec::new(),
             pending_pen: None,
             skipped_records: 0,
             truncated: false,
@@ -789,6 +790,12 @@ impl Pict {
             self.dropped_images = self.dropped_images.saturating_add(image.into());
             return;
         }
+        // Asked before the lists grow.
+        let growth = limits::growth(&self.items, 1 + usize::from(limit.is_some()));
+        if !self.has_room_for(growth.saturating_add(limits::growth(&self.paper, paper.iter().len()))) {
+            self.truncated = true;
+            return;
+        }
         self.paper.extend(paper);
         self.items.push((raw, mix.blend));
         self.items.extend(limit.map(|(raw, blend)| (raw, Some(blend))));
@@ -800,9 +807,15 @@ impl Pict {
 
     /// Whether the caller has room for what the picture and the line being joined hold.
     fn has_room(&self) -> bool {
-        let items = (self.items.len() + self.paper.len()).saturating_mul(std::mem::size_of::<(Raw, Option<Blend>)>());
-        let line = std::mem::size_of_val(self.pending.elements());
-        limits::may_hold(self.used_bytes.saturating_add(items).saturating_add(line))
+        self.has_room_for(0)
+    }
+
+    /// [`Pict::has_room`] for `bytes` more. The lists count with the room they have allocated.
+    fn has_room_for(&self, bytes: usize) -> bool {
+        let items = limits::bytes_of::<(Raw, Option<Blend>)>(self.items.capacity());
+        let paper = limits::bytes_of::<Raw>(self.paper.capacity());
+        let line = limits::bytes_of::<PathEl>(self.pending.capacity());
+        limits::may_hold([items, paper, line, bytes].into_iter().fold(self.used_bytes, usize::saturating_add))
     }
 
     /// Takes the bytes the parts of one drawing hold from the picture's budget. When they do not
@@ -1254,8 +1267,8 @@ impl Pict {
     }
 
     fn flush(&mut self) {
-        if !self.pending.elements().is_empty() {
-            let bp = std::mem::take(&mut self.pending);
+        if !self.pending.is_empty() {
+            let bp = BezPath::from_vec(std::mem::take(&mut self.pending));
             if let Some((ink, width)) = self.pending_pen.take() {
                 self.push_stroke(bp, ink, width, Cap::Square);
             }
@@ -1304,14 +1317,19 @@ impl Pict {
         let half = self.pen / 2.0;
         let xf = self.xf();
         let (a, b) = (xf * (from + half), xf * (to + half));
-        if self.pending.elements().last().and_then(|e| match e {
+        let end = self.pending.last().and_then(|e| match e {
             PathEl::MoveTo(p) | PathEl::LineTo(p) | PathEl::QuadTo(_, p) | PathEl::CurveTo(_, _, p) => Some(*p),
             _ => None,
-        }) != Some(a)
-        {
-            self.pending.move_to(a);
+        });
+        let moves = end != Some(a);
+        let growth = limits::growth(&self.pending, 1 + usize::from(moves));
+        if growth > 0 && !self.has_room_for(growth) {
+            return None;
         }
-        self.pending.line_to(b);
+        if moves {
+            self.pending.push(PathEl::MoveTo(a));
+        }
+        self.pending.push(PathEl::LineTo(b));
         // Lines that mix with what is below mix with each other where they cross.
         if ink.mix.blend.is_some() || ink.color[3] < 255 {
             self.flush();
@@ -1527,7 +1545,7 @@ impl Pict {
             (RawClip { rects: self.clip.clone(), paths: Vec::new() }, false)
         };
 
-        self.push_raw(Raw::Bitmap { rect, xf: unit_xf.as_coeffs(), img, region }, mix, keep_region);
+        self.push_raw(Raw::Bitmap { rect, xf: unit_xf.as_coeffs(), mapped_bounds: None, img, region }, mix, keep_region);
     }
 
     fn quicktime(&mut self, r: &mut Be) -> Option<()> {

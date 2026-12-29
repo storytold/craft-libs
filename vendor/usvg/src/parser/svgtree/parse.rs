@@ -7,6 +7,7 @@ use roxmltree::Error;
 use simplecss::Declaration;
 use svgtypes::FontShorthand;
 
+use super::styles::Styles;
 use super::{AId, Attribute, Document, EId, NodeData, NodeId, NodeKind, ShortRange};
 
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
@@ -16,13 +17,16 @@ const XML_NAMESPACE_NS: &str = "http://www.w3.org/XML/1998/namespace";
 impl<'input> Document<'input> {
     // Craft patch (limit of a drawing)
     /// Parses a [`Document`] of at most `max_elements` elements from a [`roxmltree::Document`], as
-    /// [`Options::max_elements`](crate::Options::max_elements) counts them.
+    /// [`Options::max_elements`](crate::Options::max_elements) counts them, whose style sheets keep
+    /// at most `max_style_parts` rules and declarations, as
+    /// [`Options::max_style_parts`](crate::Options::max_style_parts) counts them.
     pub fn parse_tree(
         xml: &roxmltree::Document<'input>,
         injected_stylesheet: Option<&'input str>,
         max_elements: usize,
+        max_style_parts: usize,
     ) -> Result<Document<'input>, Error> {
-        parse(xml, injected_stylesheet, max_elements)
+        parse(xml, injected_stylesheet, max_elements, max_style_parts)
     }
 
     pub(crate) fn append(&mut self, parent_id: NodeId, kind: NodeKind) -> NodeId {
@@ -69,6 +73,7 @@ fn parse<'input>(
     xml: &roxmltree::Document<'input>,
     injected_stylesheet: Option<&'input str>,
     max_elements: usize,
+    max_style_parts: usize,
 ) -> Result<Document<'input>, Error> {
     let mut doc = Document {
         nodes: Vec::new(),
@@ -76,6 +81,7 @@ fn parse<'input>(
         links: HashMap::new(),
         // Half of the numbers a node id can hold, so the runs of text after the last element fit too.
         max_elements: max_elements.min(i32::MAX as usize),
+        styles_truncated: false,
     };
 
     // build a map of id -> node for resolve_href
@@ -96,7 +102,11 @@ fn parse<'input>(
         kind: NodeKind::Root,
     });
 
-    let style_sheet = resolve_css(xml, injected_stylesheet);
+    let style_sheet = resolve_css(xml, injected_stylesheet, max_style_parts);
+    // Craft patch (limit of a drawing)
+    doc.styles_truncated = style_sheet.truncated();
+    // Craft patch (work on styles)
+    let style_sheet = Styles::new(style_sheet, xml);
 
     parse_xml_node_children(
         xml.root(),
@@ -153,7 +163,7 @@ fn parse_xml_node_children<'input>(
     parent: roxmltree::Node<'_, 'input>,
     origin: roxmltree::Node,
     parent_id: NodeId,
-    style_sheet: &simplecss::StyleSheet,
+    style_sheet: &Styles,
     ignore_ids: bool,
     depth: u32,
     doc: &mut Document<'input>,
@@ -179,7 +189,7 @@ fn parse_xml_node<'input>(
     node: roxmltree::Node<'_, 'input>,
     origin: roxmltree::Node,
     parent_id: NodeId,
-    style_sheet: &simplecss::StyleSheet,
+    style_sheet: &Styles,
     ignore_ids: bool,
     depth: u32,
     doc: &mut Document<'input>,
@@ -229,7 +239,7 @@ pub(crate) fn parse_svg_element<'input>(
     xml_node: roxmltree::Node<'_, 'input>,
     parent_id: NodeId,
     tag_name: EId,
-    style_sheet: &simplecss::StyleSheet,
+    style_sheet: &Styles,
     ignore_ids: bool,
     doc: &mut Document<'input>,
 ) -> Result<NodeId, Error> {
@@ -405,12 +415,9 @@ pub(crate) fn parse_svg_element<'input>(
     };
 
     // Apply CSS.
-    for rule in &style_sheet.rules {
-        if rule.selector.matches(&XmlNode(xml_node)) {
-            for declaration in &rule.declarations {
-                write_declaration(declaration);
-            }
-        }
+    // Craft patch (work on styles)
+    for declaration in style_sheet.declarations(xml_node) {
+        write_declaration(declaration);
     }
 
     // Split a `style` attribute.
@@ -590,7 +597,7 @@ fn parse_svg_use_element<'input>(
     node: roxmltree::Node<'_, 'input>,
     origin: roxmltree::Node,
     parent_id: NodeId,
-    style_sheet: &simplecss::StyleSheet,
+    style_sheet: &Styles,
     depth: u32,
     doc: &mut Document<'input>,
     id_map: &HashMap<&str, roxmltree::Node<'_, 'input>>,
@@ -667,8 +674,10 @@ fn parse_svg_use_element<'input>(
 fn resolve_css<'a>(
     xml: &'a roxmltree::Document<'a>,
     style_sheet: Option<&'a str>,
+    max_style_parts: usize,
 ) -> simplecss::StyleSheet<'a> {
-    let mut sheet = simplecss::StyleSheet::new();
+    // Craft patch (limit of a drawing)
+    let mut sheet = simplecss::StyleSheet::with_limit(max_style_parts);
 
     // Injected style sheets do not override internal ones (we mimic the logic of rsvg-convert),
     // so we need to parse it first.
@@ -694,7 +703,7 @@ fn resolve_css<'a>(
     sheet
 }
 
-struct XmlNode<'a, 'input: 'a>(roxmltree::Node<'a, 'input>);
+pub(super) struct XmlNode<'a, 'input: 'a>(pub(super) roxmltree::Node<'a, 'input>);
 
 impl simplecss::Element for XmlNode<'_, '_> {
     fn parent_element(&self) -> Option<Self> {

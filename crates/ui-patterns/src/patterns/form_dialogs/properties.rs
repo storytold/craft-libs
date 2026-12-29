@@ -2,6 +2,7 @@
 //! edit and read-only rows to read.
 
 use super::dialog::{FooterToggles, ResetFooter, ResetPick, apply_answers, footer_toggle, set_param_field};
+use super::fields::whole_number;
 use super::form::{read_bind, write_bind};
 use super::param::fill_defaults;
 use super::{
@@ -760,7 +761,7 @@ impl HostedPropertiesDialog {
                 let tabs = self.tabs();
                 let at = match value {
                     Value::String(key) => tabs.iter().position(|tab| tab.key.as_deref() == Some(key.as_str())),
-                    Value::Number(at) => at.as_u64().and_then(|at| usize::try_from(at).ok()).filter(|at| *at < tabs.len()),
+                    Value::Number(_) => whole_number(value).and_then(|at| usize::try_from(at).ok()).filter(|at| *at < tabs.len()),
                     _ => None,
                 };
                 self.tab = at.ok_or_else(rejects)?;
