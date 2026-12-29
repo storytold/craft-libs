@@ -154,8 +154,7 @@ fn custom_styles(doc: &Document, named: &std::collections::BTreeSet<String>, on_
             first: pp.indent_first,
             ..Default::default()
         };
-        let parent = st.based_on.as_deref().unwrap_or("Normal");
-        let (spacing, contextual) = super::writer::margins(&doc.styles, parent, spacing, pp.contextual_spacing);
+        let (spacing, contextual) = super::writer::margins(&doc.styles, st.based_on.as_deref(), spacing, pp.contextual_spacing);
         let mut attrs = spacing_props(&spacing);
         attrs.push_str(align_attr(pp.align));
         if pp.keep_next == Some(true) {

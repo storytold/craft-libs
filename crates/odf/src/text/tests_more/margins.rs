@@ -82,3 +82,22 @@ fn a_style_with_a_margin_of_its_own_states_all_of_them() {
         assert!(child.contains(stated), "{child}");
     }
 }
+
+/// A style based on none has the document's defaults, not Normal's margins.
+#[test]
+fn a_style_on_no_other_states_the_documents_defaults() {
+    let mut d = Document::from_text("Root");
+    let sheet = Arc::make_mut(&mut d.styles);
+    (sheet.default_para.space_before, sheet.default_para.contextual_spacing) = (Some(2.0), Some(false));
+    let normal = &mut sheet.get_mut("Normal").unwrap().para;
+    (normal.space_before, normal.contextual_spacing) = (Some(9.0), Some(true));
+    let para = ParaProps { space_after: Some(3.0), ..Default::default() };
+    sheet.styles.push(Style { id: "Root".into(), name: "Root".into(), kind: StyleKind::Paragraph, para, ..Default::default() });
+    let craft_wordmodel::Block::Para(p) = Arc::make_mut(&mut d.body[0]) else { panic!("a paragraph") };
+    p.props.style = Some("Root".into());
+    let look = |d: &Document| {
+        let p = d.styles.resolve_para(&d.body[0].as_para().unwrap().props);
+        (p.space_before, p.space_after, p.contextual_spacing)
+    };
+    assert_eq!(look(&import(&export_model(&d).unwrap()).unwrap()), look(&d));
+}
