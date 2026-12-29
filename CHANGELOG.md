@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: a `Grid` row of tiles ends at the tiles it shows
+
+- A `TileGrid` or another collection that fills a `Content` or `Even` column of a `Grid` gives its row the height it has
+  across the column. Before, the row was as high as the collection is at the width it asks for: a grid of two tiles in a
+  column wide enough for both stood in the middle of a row two lines high. This also applies to a collection in a
+  memoized view in such a cell, to a grid with `GridFit::Fixed` and to a grid in a horizontal scroller.
+- In a grid sized from its content, such a collection shows across its own column. Before, it also took the width of a
+  `Fill` column beside it, and the cells of that column could end past the room.
+
 ### craft-color-ui: a swatch picked in the color picker keeps its CMYK or Lab values
 
 - `ColorPickerDialog::swatch_values` takes the model values of each swatch in the Color Swatches view. After a pick, the

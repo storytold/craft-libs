@@ -454,11 +454,22 @@ pub(crate) struct ContentFacts {
     /// The widest content of its direct children in a content column's cell, when each of them fills the column's width:
     /// the view then fills its cell, as such a child shown there directly does (`layout::fills_next_cell`).
     pub(crate) fills_cell: Option<f32>,
+    /// The narrowest width at which a collection among its direct children laid its rows out in a content column's cell
+    /// (`layout::report_held_cell`).
+    pub(crate) held_width: Option<f32>,
 }
 
 impl Default for ContentFacts {
     fn default() -> Self {
-        Self { one_line: true, single_grid_fill: false, centered: None, own_height: None, asked_width: AskedWidth::default(), fills_cell: None }
+        Self {
+            one_line: true,
+            single_grid_fill: false,
+            centered: None,
+            own_height: None,
+            asked_width: AskedWidth::default(),
+            fills_cell: None,
+            held_width: None,
+        }
     }
 }
 

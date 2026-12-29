@@ -172,8 +172,9 @@ pub(crate) struct Flow {
     start: Option<bool>,
     /// The bits of the gap, so the facts compare exactly.
     gap: Option<u32>,
-    /// The width bits and content sizing of the `Grid` cell the view takes (`Scoped::view_cell`).
-    cell: Option<(u32, bool)>,
+    /// The width bits and content sizing of the `Grid` cell the view takes (`Scoped::view_cell`), and whether the grid
+    /// measures its cells at settled widths.
+    cell: Option<(u32, bool, bool)>,
     /// Top relative to the view's room, and height, of the settled grid row its Fill child takes.
     grid_row: Option<(u32, u32)>,
     /// The bits of the centre and height, and whether the row line a memoized view's children take their slots on
@@ -200,6 +201,8 @@ pub(crate) struct ViewCell {
     pub width: f32,
     /// Whether the column lets the child widen its cell.
     pub content: bool,
+    /// Whether the grid measures its cells at the widths its columns settled on (`layout::settled_cell_width`).
+    pub settled: bool,
     /// Whether this view's known content is one Fill child in the grid's own cell.
     pub fill: bool,
     /// The settled row in which a Fill child is placed.
@@ -209,14 +212,15 @@ pub(crate) struct ViewCell {
 impl Flow {
     /// The width of the grid cell whose span the view's direct children take.
     pub(crate) fn cell_width(self) -> Option<f32> {
-        self.cell.map(|(width, _)| f32::from_bits(width))
+        self.cell.map(|(width, ..)| f32::from_bits(width))
     }
 
     /// These facts for a view that stands at `start` in the flow of the body around it (`layout::flow_start`), with
-    /// `gap` the gap a `Stack` body leaves before it (`Scoped::flow_gap`) and `cell` the width and content sizing of the
-    /// `Grid` cell it takes (`layout::view_cell`).
+    /// `gap` the gap a `Stack` body leaves before it (`Scoped::flow_gap`) and `cell` the `Grid` cell it takes
+    /// (`layout::view_cell`), of which they hold the width, the content sizing and whether that width is settled.
     pub(crate) fn in_flow(self, start: Option<bool>, gap: Option<f32>, cell: Option<ViewCell>) -> Flow {
-        Flow { start, gap: gap.map(f32::to_bits), cell: cell.map(|cell| (cell.width.to_bits(), cell.content)), ..self }
+        let cell = cell.map(|cell| (cell.width.to_bits(), cell.content, cell.settled));
+        Flow { start, gap: gap.map(f32::to_bits), cell, ..self }
     }
 
     pub(crate) fn grid_row(self, room_top: f32) -> Option<egui::Rangef> {

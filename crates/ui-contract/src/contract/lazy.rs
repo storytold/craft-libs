@@ -743,11 +743,15 @@ fn place_unit(
 /// `Grid` or spread `Row` body that encloses `ui` directly the view takes the next cell at its extent, as its content
 /// starts a layout room of its own and takes none; elsewhere the flow moves past `rect`, and in a wrapping `Row` the view
 /// counts on its line (`layout::take_view_in_flow`), where a memoized view whose content holds it counts it `own` tall.
-/// Once placed, it forwards the width its direct children asked for to the body or the view that holds it. A view whose
+/// Once placed, it forwards the width its direct children asked for to the body or the view that holds it, and before
+/// that the narrowest width a collection among them laid its rows out at (`layout::report_view_held_cell`). A view whose
 /// direct children all fill a content column fills its cell, as such a child shown there directly does: in a real run what
 /// its content needs past the settled column runs past the cell and does not widen the column.
 fn place_view(ui: &mut Ui, env: &Env, rect: Rect, (own, content): (f32, lazy::ContentFacts)) -> Rect {
     let mut cell = rect.size();
+    if let Some(width) = content.held_width {
+        crate::layout::report_view_held_cell(ui.ctx(), env, width);
+    }
     if let Some(width) = content.fills_cell {
         crate::layout::fills_next_cell(ui.ctx(), env, width);
         let real = !ui.is_sizing_pass() && !crate::runtime::measure::active(ui.ctx());

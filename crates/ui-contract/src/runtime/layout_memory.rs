@@ -2584,6 +2584,7 @@ pub(crate) mod guard {
         ("layout::body::ViewFills", "view fills: opened and closed by the memoized view's own run"),
         ("layout::body::ViewChildren", "view children: opened and closed by the memoized view's own run"),
         ("layout::body::HeldWidths", "held children: opened by the column's own first sweep and closed after its last"),
+        ("layout::body::HeldCells", "held cells: opened and closed by each measuring sweep of the grid's cells"),
         (
             "layout::body::LineBreaks",
             "lines broken at the line length: frames the column's first sweep opens and closes; reports go through contribute",
