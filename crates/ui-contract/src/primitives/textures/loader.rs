@@ -366,11 +366,31 @@ impl<K: TextureKey> TextureLoader<K> {
         stopped
     }
 
+    /// Removes the loader of `ctx` under `salt` and its store: waiting jobs are dropped, running ones are cancelled
+    /// without waiting for them, and finished results are discarded. A store without a loader goes too.
+    pub(super) fn remove(ctx: &Context, salt: impl Hash) {
+        let id = TextureStore::<K>::salt_of(&salt);
+        if let Some(pool) = memory::with(ctx, |pools: &mut Pools<K>| pools.by_salt.remove(&id)) {
+            pool.queue.reprioritize(|_, _| None);
+            // No later pass takes this queue's results, so a job still running must not hold the context.
+            pool.wake.disarm();
+            let waiting = std::mem::take(&mut *pool.waiting.lock().unwrap_or_else(PoisonError::into_inner));
+            drop(waiting);
+            while let Some(finished) = pool.queue.try_recv() {
+                drop(finished);
+            }
+        }
+        TextureStore::<K>::remove(ctx, salt);
+    }
+
     /// Runs `f` on the loader's state under the service lock. `f` runs no app code and makes no call that reaches
     /// the context.
     fn with<R>(&self, ctx: &Context, f: impl FnOnce(&mut Pool<K>) -> R) -> R {
         memory::with(ctx, |pools: &mut Pools<K>| {
-            let pool = pools.by_salt.entry(self.store.salt()).or_insert_with(|| Pool::new(Arc::clone(&self.queue), self.wake.clone(), self.lanes));
+            let pool = pools
+                .by_salt
+                .entry(self.store.salt())
+                .or_insert_with(|| Pool { waiting: Arc::clone(&self.waiting), ..Pool::new(Arc::clone(&self.queue), self.wake.clone(), self.lanes) });
             f(pool)
         })
     }

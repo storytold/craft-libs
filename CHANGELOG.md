@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: an app can remove the thumbnails of a closed document
+
+- New `Thumbnails::remove(ctx, salt)`, called as `Thumbnails::<Key>::remove(ctx, salt)`. It frees everything that
+  `Thumbnails::in_context` stored under `salt`: the pictures, the jobs, the options and the record itself. Before,
+  `Thumbnails::retain` could drop the pictures and the jobs, but the options and an empty record stayed in the context
+  for each closed document.
+
 ### craft-ui-contract, craft-ui-canvas, craft-timeline, craft-draw, craft-pages, craft-imaging, craft-audio: `SetValue` reaches every control that offers it
 
 - An AccessKit `SetValue` request now edits these controls, which offered it and ignored it. The value is kept inside

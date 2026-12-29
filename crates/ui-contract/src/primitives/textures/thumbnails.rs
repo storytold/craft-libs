@@ -383,6 +383,23 @@ impl<K: TextureKey> Thumbnails<K> {
         Self { loader, inner }
     }
 
+    /// Removes the thumbnails with keys of type `K` stored in `ctx` under `salt`: their pictures, their jobs, their
+    /// options and the record itself. For a store of one document, when the document closes. Running jobs are
+    /// cancelled, and the call does not wait for them. When the store held bytes, its ledger hears that it holds none
+    /// now. Does nothing when `salt` has none. The loader and the store live under the same salt, so a
+    /// `TextureLoader<K>` or `TextureStore<K>` an app made itself under `salt` is the thumbnails' own and goes too.
+    ///
+    /// The next [`in_context`](Self::in_context) with `salt` starts empty and takes its own options. Drop the handles
+    /// kept from before the call: asking one again stores its pictures under `salt` once more, without the ledger. Call
+    /// it on the thread that asks for the thumbnails, and not from one of their jobs or a [`TextureLedger`]'s methods.
+    pub fn remove(ctx: &Context, salt: impl std::hash::Hash) {
+        let id = super::TextureStore::<K>::salt_of(&salt);
+        // The options hold the app's jobs and ledger, whose destructors run outside the service lock.
+        let hub = memory::with(ctx, |hubs: &mut Hubs<K>| hubs.by_salt.remove(&id));
+        drop(hub);
+        TextureLoader::<K>::remove(ctx, salt);
+    }
+
     /// What `key` shows now; renders or queues it when its revision has no picture yet.
     ///
     /// In order: the request's side is lowered to `max_side` (rounded down to 16); the revision is

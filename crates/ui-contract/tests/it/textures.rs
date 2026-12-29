@@ -5,14 +5,16 @@ use craft_host::queue::Cancel;
 use craft_host::{InlineJobs, ManualJobs};
 use craft_ui::primitives::textures::{TextureLedger, ThumbRender, ThumbRequest, ThumbSource, ThumbnailOptions, Thumbnails};
 use craft_ui::primitives::{
-    LoadFailure, LoadResult, LoadedPicture, LoaderOptions, Priority, Revision, TextureBudget, TextureLoader, TextureState, TextureStoreOptions,
+    LoadFailure, LoadResult, LoadedPicture, LoaderOptions, Priority, Revision, TextureBudget, TextureLoader, TextureState, TextureStore,
+    TextureStoreOptions,
 };
 use craft_ui::testing::{Frames, trial};
 use egui::{Color32, ColorImage, Context};
 use std::any::Any;
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Weak, mpsc};
+use std::time::Duration;
 
 /// The frames the failed revision is asked for after its failure is stored.
 const ASKED_AGAIN: usize = 4;
@@ -417,6 +419,221 @@ fn the_store_reports_held_bytes_to_its_ledger_and_drops_unseen_entries_when_aske
     thumbnails.cache().forget(&ctx, &3);
     assert_eq!(held(), stored().bytes, "a forget reports what is left");
     assert_eq!(stored().entries, 0, "nothing is left after the last picture goes");
+}
+
+/// Removing a document's thumbnails frees its picture and its queued, finished and upload-deferred work, tells the
+/// ledger that nothing is held, and leaves the other salts alone. The same salt then starts over with new options.
+#[trial]
+fn removing_thumbnails_frees_the_store_and_its_jobs_and_the_salt_starts_over() {
+    let mut frames = Frames::new();
+    let ctx = frames.ctx.clone();
+    let ledger = Arc::new(Ledger::default());
+    let jobs = Arc::new(ManualJobs::new());
+    let options = |entries: usize, jobs: &Arc<ManualJobs>| {
+        let budget = TextureBudget::new(usize::MAX, entries).uploads(1, usize::MAX);
+        ThumbnailOptions::new().store(TextureStoreOptions::thumbnails().budget(budget)).lanes(1).jobs(jobs.clone())
+    };
+    let closed = Thumbnails::<u32>::in_context(&ctx, ("document", 1), options(100, &jobs).ledger(ledger.clone()));
+    let open = Thumbnails::<u32>::in_context(&ctx, ("document", 2), options(100, &jobs));
+    let (shown, _) = LeasedThumb::new(1, RenderMode::Ready);
+    assert!(matches!(thumb_frame(&mut frames, &open, &shown, 0), TextureState::Ready(_)));
+
+    let (sources, leases): (Vec<_>, Vec<_>) = [RenderMode::Ready, RenderMode::Later, RenderMode::Later, RenderMode::Later, RenderMode::Later]
+        .map(|mode| LeasedThumb::new(1, mode))
+        .into_iter()
+        .unzip();
+    let ask = |frames: &mut Frames| {
+        frames.frame(Vec::new(), |ui| {
+            for (key, source) in (0..).zip(&sources) {
+                closed.state(ui.ctx(), source, &key, &ThumbRequest::for_cell(32.0, 1.0), Priority::VISIBLE);
+            }
+        });
+    };
+    ask(&mut frames);
+    for _ in 0..2 {
+        assert!(jobs.run_next(), "two jobs finish");
+    }
+    // One of the two results is uploaded and the other is deferred by the allowance of one upload per frame.
+    ask(&mut frames);
+    assert!(jobs.run_next(), "a third job finishes and its result is not taken");
+    let ran = || sources.iter().map(|source| source.runs.load(Ordering::Relaxed)).sum::<usize>();
+    assert_eq!(ran(), 4, "one picture was made at once, three jobs ran and one waits");
+    assert!(ledger.held.load(Ordering::Relaxed) > 0, "the ledger counts the pictures");
+    closed.hold(true);
+    drop((closed, sources));
+    assert!(leases.iter().all(|lease| lease.upgrade().is_some()), "the store and its queue hold every revision");
+
+    Thumbnails::<u32>::remove(&ctx, ("document", 1));
+    assert!(leases.iter().all(|lease| lease.upgrade().is_none()), "nothing of the removed thumbnails is left");
+    assert_eq!(ledger.held.load(Ordering::Relaxed), 0, "the ledger hears that nothing is held");
+    assert_eq!(open.cache().statistics(&ctx).entries, 1, "another document keeps its pictures");
+
+    let new_jobs = Arc::new(ManualJobs::new());
+    let again = Thumbnails::<u32>::in_context(&ctx, ("document", 1), options(7, &new_jobs));
+    assert_eq!(again.cache().options().budget.max_entries, 7, "the salt takes the new store options");
+    assert_eq!(again.cache().statistics(&ctx).entries, 0, "the salt starts empty");
+    let (later, _) = LeasedThumb::new(1, RenderMode::Later);
+    thumb_frame(&mut frames, &again, &later, 1);
+    assert!(new_jobs.run_next(), "the hold is gone and the job goes to the new host");
+    assert!(matches!(thumb_frame(&mut frames, &again, &later, 1), TextureState::Ready(_)), "the new store shows its picture");
+}
+
+/// Removing thumbnails while a job of theirs waits lets go of the context, and removing a salt that has none does
+/// nothing. A handle kept from before works again on an empty store.
+#[trial]
+fn a_removed_salt_lets_go_of_the_context_and_a_kept_handle_still_works() {
+    let mut frames = Frames::new();
+    let ctx = frames.ctx.clone();
+    let watch = freed_watch(&ctx);
+    let (thumbnails, jobs) = leased_thumbnails(&ctx, 1, 16, usize::MAX);
+    let (later, _) = LeasedThumb::new(1, RenderMode::Later);
+    Thumbnails::<u32>::remove(&ctx, "never made");
+    thumb_frame(&mut frames, &thumbnails, &later, 1);
+    Thumbnails::<u32>::remove(&ctx, "leased-thumbnails");
+    Thumbnails::<u32>::remove(&ctx, "leased-thumbnails");
+    jobs.run_all();
+    assert_eq!(later.runs.load(Ordering::Relaxed), 0, "the removed job never runs");
+
+    thumb_frame(&mut frames, &thumbnails, &later, 1);
+    jobs.run_all();
+    assert!(matches!(thumb_frame(&mut frames, &thumbnails, &later, 1), TextureState::Ready(_)), "a kept handle makes its picture again");
+    thumb_frame(&mut frames, &thumbnails, &later, 2);
+    Thumbnails::<u32>::remove(&ctx, "leased-thumbnails");
+    drop((ctx, frames));
+    assert!(watch.upgrade().is_none(), "the kept handle and its queue do not hold the context");
+}
+
+/// A handle that is asked again after its salt was removed puts its deferred results where the next removal finds them.
+#[trial]
+fn a_second_removal_frees_the_deferred_results_of_a_kept_handle() {
+    let mut frames = Frames::new();
+    let ctx = frames.ctx.clone();
+    let (thumbnails, jobs) = leased_thumbnails(&ctx, 1, 1, usize::MAX);
+    Thumbnails::<u32>::remove(&ctx, "leased-thumbnails");
+    let (sources, leases): (Vec<_>, Vec<_>) = (0..2).map(|_| LeasedThumb::new(1, RenderMode::Later)).unzip();
+    for _ in 0..2 {
+        frames.frame(Vec::new(), |ui| {
+            for (key, source) in (0..).zip(&sources) {
+                thumbnails.state(ui.ctx(), source, &key, &ThumbRequest::for_cell(32.0, 1.0), Priority::VISIBLE);
+            }
+        });
+        jobs.run_all();
+    }
+    drop(sources);
+    assert_eq!(thumbnails.cache().statistics(&ctx).entries, 1, "one result is stored and the other is deferred");
+    assert!(leases.iter().all(|lease| lease.upgrade().is_some()), "both revisions are held");
+    Thumbnails::<u32>::remove(&ctx, "leased-thumbnails");
+    assert!(leases.iter().all(|lease| lease.upgrade().is_none()), "the removal frees both while the handle lives");
+}
+
+/// A standalone store or loader is removed with its salt and can start over with fresh options. A ledger whose store
+/// held nothing hears nothing.
+#[trial]
+fn removing_thumbnails_removes_a_standalone_store_or_loader_and_an_empty_store_reports_nothing() {
+    let mut frames = Frames::new();
+    let ctx = frames.ctx.clone();
+    let store = |entries: usize| {
+        TextureStore::<u32>::in_context(&ctx, "own-store", TextureStoreOptions::thumbnails().budget(TextureBudget::new(usize::MAX, entries)))
+    };
+    store(100).put_empty(&ctx, 1, Revision::new(1));
+    Thumbnails::<u32>::remove(&ctx, "own-store");
+    let again = store(7);
+    assert_eq!((again.options().budget.max_entries, again.statistics(&ctx).entries), (7, 0), "the store starts over");
+
+    let loader = |entries, jobs: &Arc<ManualJobs>| {
+        let store = TextureStoreOptions::thumbnails().budget(TextureBudget::new(usize::MAX, entries));
+        TextureLoader::<u32>::in_context(&ctx, "own-loader", LoaderOptions::new().store(store).lanes(1).jobs(jobs.clone()))
+    };
+    let jobs = Arc::new(ManualJobs::new());
+    let first = loader(100, &jobs);
+    let runs = Arc::new(AtomicUsize::new(0));
+    let request = |loader: &TextureLoader<u32>, frames: &mut Frames| {
+        frame(frames, || {
+            loader.request(&ctx, &1, Revision::new(1), Priority::VISIBLE, || failing(&runs));
+        });
+    };
+    request(&first, &mut frames);
+    assert_eq!(jobs.waiting(), 1, "the standalone loader queues a job");
+    Thumbnails::<u32>::remove(&ctx, "own-loader");
+    jobs.run_all();
+    assert_eq!(runs.load(Ordering::Relaxed), 0, "the removed loader's job never runs");
+
+    let new_jobs = Arc::new(ManualJobs::new());
+    let again = loader(7, &new_jobs);
+    assert_eq!(again.cache().options().budget.max_entries, 7, "the loader takes the new store options");
+    request(&again, &mut frames);
+    assert!(new_jobs.run_next(), "the loader uses the new job host");
+    assert_eq!(runs.load(Ordering::Relaxed), 1, "the new loader's job runs");
+
+    let ledger = Arc::new(Ledger::default());
+    let options = ThumbnailOptions::new().lanes(1).jobs(Arc::new(ManualJobs::new())).ledger(ledger.clone());
+    Thumbnails::<u32>::in_context(&ctx, "empty", options);
+    ledger.held.store(5, Ordering::Relaxed);
+    Thumbnails::<u32>::remove(&ctx, "empty");
+    assert_eq!(ledger.held.load(Ordering::Relaxed), 5, "nothing changed, so nothing is reported");
+}
+
+const CANCEL_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The job reports that it started and whether it saw cancellation, then waits for release before returning a picture.
+struct WaitsForCancel {
+    started: mpsc::Sender<()>,
+    cancelled: mpsc::Sender<bool>,
+    released: Cell<Option<mpsc::Receiver<()>>>,
+    lease: Arc<()>,
+}
+
+impl ThumbSource<u32> for WaitsForCancel {
+    fn revision_guard(&self, _key: &u32, _request: &ThumbRequest) -> Option<Arc<dyn Any + Send + Sync>> {
+        Some(Arc::clone(&self.lease) as Arc<dyn Any + Send + Sync>)
+    }
+
+    fn revision(&self, _key: &u32, _request: &ThumbRequest) -> Revision {
+        Revision::new(1)
+    }
+
+    fn render(&self, _key: &u32, _request: &ThumbRequest) -> ThumbRender {
+        let (started, cancelled) = (self.started.clone(), self.cancelled.clone());
+        let released = self.released.take().expect("the source renders once");
+        ThumbRender::Later(Box::new(move |cancel| {
+            let _ = started.send(());
+            let _ = cancelled.send(cancel.wait_timeout(CANCEL_TIMEOUT));
+            released.recv_timeout(CANCEL_TIMEOUT).map_err(|_| LoadFailure::Unreadable)?;
+            Ok(LoadedPicture::Image(ColorImage::filled([4, 4], Color32::WHITE)))
+        }))
+    }
+}
+
+/// Removing thumbnails cancels the running job and discards its picture while a handle keeps the queue alive.
+#[trial]
+fn removing_thumbnails_cancels_the_running_job_and_discards_its_picture() {
+    let mut frames = Frames::new();
+    let ctx = frames.ctx.clone();
+    let jobs = Arc::new(ManualJobs::new());
+    let thumbnails = Thumbnails::<u32>::in_context(&ctx, "running", ThumbnailOptions::new().lanes(1).jobs(jobs.clone()));
+    std::thread::scope(|scope| {
+        let (started, starts) = mpsc::channel();
+        let (cancelled, cancels) = mpsc::channel();
+        // Dropping the sender on unwind unblocks the job before the scope joins it.
+        let (release, released) = mpsc::channel();
+        let lease = Arc::new(());
+        let weak = Arc::downgrade(&lease);
+        let source = WaitsForCancel { started, cancelled, released: Cell::new(Some(released)), lease };
+        frame(&mut frames, || {
+            thumbnails.state(&ctx, &source, &1, &ThumbRequest::for_cell(32.0, 1.0), Priority::VISIBLE);
+        });
+        drop(source);
+        assert!(weak.upgrade().is_some(), "the queued job holds the revision lease");
+
+        let job = scope.spawn(|| jobs.run_next());
+        starts.recv_timeout(CANCEL_TIMEOUT).expect("the job starts");
+        Thumbnails::<u32>::remove(&ctx, "running");
+        assert_eq!(cancels.recv_timeout(CANCEL_TIMEOUT), Ok(true), "the running job is cancelled");
+        release.send(()).expect("remove returned while the job waited for release");
+        job.join().expect("the job finishes");
+        assert!(weak.upgrade().is_none(), "the discarded picture releases the revision lease");
+    });
+    drop(thumbnails);
 }
 
 /// Stopping the queue releases both unpolled and upload-deferred results, but cached pictures keep their leases.
