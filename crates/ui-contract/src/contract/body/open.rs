@@ -36,7 +36,7 @@ pub(super) fn open_now(comp: &mut dyn ContainerView, stage: &mut MemoryStage, id
     match caller_open(comp) {
         Some(bind) => matches!(bind.get(), Some(Mixed::Same(true))),
         None => match opener_of(props) {
-            Some(opener) => crate::contract::overlay::opener_open(stage, opener),
+            Some(opener) => crate::contract::overlay::opener_open(stage, id, opener),
             None => *open_slot(stage, id, props.save.as_ref()).0.get_or_insert(initially_open),
         },
     }

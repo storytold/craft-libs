@@ -72,7 +72,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             // The rows measured ahead: those up to the revealed row, or every row in view above the body.
             let last = match target {
                 Revealing::Row(at) => {
-                    self.aim_reveal(layout, at, view.height());
+                    let center = comp.center_reveal() && comp.reveal().is_some_and(|key| *key == self.source.key(at));
+                    self.aim_reveal(layout, at, view.height(), center);
                     Some(at)
                 }
                 Revealing::Tail(top, bottom) => {
@@ -140,11 +141,13 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
     }
 
-    /// Moves the offset so that row `at` shows wholly in a view `view` high, from the nearer edge, by the layout's
-    /// extents.
-    fn aim_reveal(&mut self, layout: &C::ItemLayout, at: usize, view: f32) {
+    /// Moves the offset so that row `at` shows wholly in a view `view` high, centred if requested, otherwise from the nearer edge.
+    fn aim_reveal(&mut self, layout: &C::ItemLayout, at: usize, view: f32, center: bool) {
         let rect = layout.rect(at, ScrollPos { x: 0.0, y: self.offset });
-        if rect.min.y < 0.0 {
+        if center && rect.height() <= view {
+            self.offset += f64::from(rect.center().y - view * 0.5);
+            self.follows_end = false;
+        } else if rect.min.y < 0.0 {
             self.offset += f64::from(rect.min.y);
             self.follows_end = false;
         } else if rect.max.y > view {

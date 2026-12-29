@@ -3,16 +3,20 @@
 use super::Numbered;
 use craft_behavior::Axis;
 use craft_behavior::dock::{Action, Column, DockEdge, Floating, Group, Layout, Node, Permissions, SplitSize, Workspace};
+use craft_theme::Size;
 use craft_ui::contract::{Bind, BodyCx, Role, Show as _, ShowContainer as _, Tracked};
 use craft_ui::display::Text;
 use craft_ui::docking::{DockConfig, DockPanels, GroupDrag, IconicSizes, PanelSpec, PanelSpecs, SourceKind, request_actions};
 use craft_ui::layout_components::Stack;
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::drag::{self, DropMark};
+use craft_ui::runtime::env::ThemeScope;
+use craft_ui::style::StyleCx;
+use craft_ui::testing::internals::flyout_records;
 use craft_ui::testing::pointer::{moved, press, release, secondary};
 use craft_ui::testing::snapshot::layer_rects;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Modifiers, Pos2, Rect, Ui, UiBuilder, Vec2};
+use egui::{Event, Modifiers, MouseWheelSource, MouseWheelUnit, Pos2, Rect, TouchPhase, Ui, UiBuilder, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -26,6 +30,11 @@ const SHORT: usize = 4;
 const FILL: usize = 5;
 /// A panel whose floating window cannot be resized by its edges.
 const FIXED: usize = 6;
+/// Panels whose floating window is their content's size: a line wider than `WINDOW_AT`, and a short one.
+const WIDE: usize = 7;
+const NARROW: usize = 8;
+const WIDE_LINE: &str = "A row of controls laid out once, wider than its rect";
+const NARROW_LINE: &str = "One";
 /// Inside the fixture's room, so the area's bounds clamp neither the window nor the moves and resizes made of it.
 const WINDOW_AT: Rect = Rect { min: Pos2::new(130.0, 90.0), max: Pos2::new(330.0, 210.0) };
 const SLACK: f32 = 1.5;
@@ -40,7 +49,11 @@ struct FloatingSpecs;
 impl PanelSpecs<usize> for FloatingSpecs {
     fn spec(&self, panel: &usize) -> PanelSpec {
         let spec = Numbered.spec(panel);
-        if *panel == FIXED { spec.allow_float_resize(false) } else { spec }
+        match *panel {
+            FIXED => spec.allow_float_resize(false),
+            WIDE | NARROW => spec.float_fits_content(),
+            _ => spec,
+        }
     }
 }
 
@@ -57,6 +70,12 @@ impl DockPanels<usize> for Panels {
                 Stack::new().fill().show(ui, |ui, _| {
                     Text::new("Fills").show(ui);
                 });
+            }
+            WIDE => {
+                Text::new(WIDE_LINE).show(ui);
+            }
+            NARROW => {
+                Text::new(NARROW_LINE).show(ui);
             }
             _ => {}
         }
@@ -178,6 +197,197 @@ fn a_fixed_floating_window_ignores_edge_drags_and_still_moves_by_its_title() {
     let rect = bed.workspace.borrow().layout().floating.first().expect("the window stays floating").rect;
     assert_ne!(rect.min, WINDOW_AT.min, "title drag moves the fixed window");
     assert_eq!(rect.size(), WINDOW_AT.size(), "title drag keeps the fixed window's size");
+}
+
+/// A window whose panel fits its content (`PanelSpec::float_fits_content`) takes its body's size in both dimensions
+/// whatever its rect says, stays inside the float area, and its edges do not resize it (q241: a plugin editor).
+#[trial]
+fn a_window_that_fits_its_content_takes_its_size_inside_the_area_and_does_not_resize() {
+    let room = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0));
+    let tall = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(300.0, 260.0));
+    let window_of = |bed: &Bed, line: &str| {
+        let text = bed.fixture.by_label(line).expect("the window's content shows").rect;
+        let layers = layer_rects(bed.fixture.ctx()).into_iter().filter(|rect| rect.contains_rect(text));
+        (layers.min_by(|a, b| a.area().total_cmp(&b.area())).expect("a layer holds the content"), text)
+    };
+
+    let mut short = bed(Layout::new(None, vec![Floating::single(100, vec![NARROW], 0, tall)]));
+    let (narrow, _) = window_of(&short, NARROW_LINE);
+    assert!(narrow.width() < tall.width() && narrow.height() < tall.height(), "a short body shrinks the window: {narrow:?} in {tall:?}");
+    assert!((narrow.min - tall.min).length() <= SLACK, "the window keeps its place: {narrow:?}");
+    let side = Pos2::new(narrow.right() - 1.0, narrow.center().y);
+    let by = Vec2::new(60.0, 30.0);
+    press_and_move(&mut short.fixture, side, by);
+    short.fixture.frame(vec![release(side + by)]).settle();
+    let (dragged, _) = window_of(&short, NARROW_LINE);
+    assert!((dragged.size() - narrow.size()).length() <= SLACK, "an edge drag does not resize it: {narrow:?}, then {dragged:?}");
+
+    // At `WINDOW_AT`, the wide window would cross the area's right edge.
+    let long = bed(Layout::new(None, vec![Floating::single(100, vec![WIDE], 0, WINDOW_AT)]));
+    let (wide, text) = window_of(&long, WIDE_LINE);
+    assert!(text.width() > WINDOW_AT.width() + SLACK, "the line does not wrap to the window's rect: {text:?}");
+    assert!(wide.width() > WINDOW_AT.width() + SLACK, "a wide body widens the window past its rect: {wide:?}, {WINDOW_AT:?}");
+    assert!(room.expand(SLACK).contains_rect(wide), "the window stays inside the area: {wide:?}");
+
+    // A rect with no size gives only the place.
+    let placed = bed(Layout::new(None, vec![Floating::single(100, vec![NARROW], 0, Rect::from_min_size(tall.min, Vec2::ZERO))]));
+    let (at_place, _) = window_of(&placed, NARROW_LINE);
+    assert!((at_place.size() - narrow.size()).length() <= SLACK, "a sizeless rect shows at the body's size: {at_place:?}, {narrow:?}");
+    assert!((at_place.min - tall.min).length() <= SLACK, "and at its place: {at_place:?}");
+}
+
+/// The divider between two groups of a window that fits its content goes up and back down in one drag: the last group
+/// takes the height the group above gives up, so the window keeps its height and the divider has room to go back.
+#[trial]
+fn a_divider_in_a_window_that_fits_its_content_goes_back_down() {
+    let mut groups = vec![Group::new(vec![NARROW], 0), Group::new(vec![WIDE], 0)];
+    groups[0].height = Some(300.0);
+    let at = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::ZERO);
+    let mut bed = bed(Layout::new(None, vec![Floating::new(100, Column::new(groups), at)]));
+    bed.fixture.window(Vec2::new(900.0, 800.0)).settle();
+    let workspace = Rc::clone(&bed.workspace);
+    let above = || workspace.borrow().layout().floating[0].column.groups[0].height.expect("the group above has a height");
+    let dividers = bed.fixture.by_role(Role::SPLITTER);
+    let grip = dividers.iter().find(|divider| divider.rect.width() > divider.rect.height()).expect("the divider between the groups").center();
+    let up = Vec2::new(0.0, -100.0);
+    press_and_move(&mut bed.fixture, grip, up);
+    bed.fixture.idle(4);
+    assert!((above() - 200.0).abs() < SLACK, "the divider goes up: {}", above());
+    bed.fixture.frame(vec![moved(grip)]).idle(4);
+    assert!((above() - 300.0).abs() < SLACK, "and back down: {}", above());
+    bed.fixture.frame(vec![release(grip)]).settle();
+}
+
+/// A window that fits its content in an area too low for it scrolls its groups. Its divider goes up in one drag and back
+/// down in the next: the height the last group took is saved, so the window does not shrink at the release.
+#[trial]
+fn a_divider_in_a_window_that_scrolls_goes_back_down_in_the_next_drag() {
+    let mut groups = vec![Group::new(vec![NARROW], 0), Group::new(vec![WIDE], 0)];
+    groups[0].height = Some(500.0);
+    let at = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::ZERO);
+    let mut bed = bed(Layout::new(None, vec![Floating::new(100, Column::new(groups), at)]));
+    bed.fixture.window(Vec2::new(900.0, 560.0)).settle();
+    let workspace = Rc::clone(&bed.workspace);
+    let height = |group: usize| workspace.borrow().layout().floating[0].column.groups[group].height;
+    let grip = |bed: &Bed| {
+        let dividers = bed.fixture.by_role(Role::SPLITTER);
+        dividers.iter().find(|divider| divider.rect.width() > divider.rect.height()).expect("the divider between the groups").center()
+    };
+    let (from, up) = (grip(&bed), Vec2::new(0.0, -200.0));
+    press_and_move(&mut bed.fixture, from, up);
+    bed.fixture.idle(2).frame(vec![release(from + up)]).settle();
+    assert!((height(0).unwrap_or(0.0) - 300.0).abs() < SLACK, "the divider goes up: {:?}", height(0));
+    assert!(height(1).is_some_and(|last| last > 200.0), "the last group keeps the height it took: {:?}", height(1));
+    let (from, down) = (grip(&bed), Vec2::new(0.0, 100.0));
+    press_and_move(&mut bed.fixture, from, down);
+    bed.fixture.idle(2).frame(vec![release(from + down)]).settle();
+    assert!((height(0).unwrap_or(0.0) - 400.0).abs() < SLACK, "and back down: {:?}", height(0));
+}
+
+/// An area too low for a window that fits its content shows the last group shorter than its saved height. Where the
+/// groups still fit without a scroll, a divider drag changes the saved height by what it moves, so the window keeps the
+/// height it takes once the area has room.
+#[trial]
+fn a_drag_in_a_window_its_area_makes_shorter_keeps_the_windows_height() {
+    let mut groups = vec![Group::new(vec![NARROW], 0), Group::new(vec![WIDE], 0)];
+    (groups[0].height, groups[1].height) = (Some(300.0), Some(500.0));
+    let at = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::ZERO);
+    let mut bed = bed(Layout::new(None, vec![Floating::new(100, Column::new(groups), at)]));
+    bed.fixture.window(Vec2::new(900.0, 560.0)).settle();
+    let dividers = bed.fixture.by_role(Role::SPLITTER);
+    let grip = dividers.iter().find(|divider| divider.rect.width() > divider.rect.height()).expect("the divider between the groups").center();
+    let up = Vec2::new(0.0, -100.0);
+    press_and_move(&mut bed.fixture, grip, up);
+    bed.fixture.idle(2).frame(vec![release(grip + up)]).settle();
+    let workspace = bed.workspace.borrow();
+    let groups = &workspace.layout().floating[0].column.groups;
+    let heights = [groups[0].height, groups[1].height].map(|height| height.expect("each group has a height"));
+    assert!((heights[0] - 200.0).abs() < SLACK, "the divider goes up: {heights:?}");
+    assert!((heights[0] + heights[1] - 800.0).abs() < SLACK, "the window keeps its height: {heights:?}");
+}
+
+/// A window the user sizes is not sized to its groups: a divider drag saves the height its last group shows, not one
+/// that adds to a height saved when the window was taller.
+#[trial]
+fn a_drag_in_a_window_the_user_sizes_saves_the_height_its_last_group_shows() {
+    let mut groups = vec![Group::new(vec![DOCKED], 0), Group::new(vec![WINDOW], 0)];
+    (groups[0].height, groups[1].height) = (Some(200.0), Some(900.0));
+    let at = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(300.0, 500.0));
+    let mut bed = bed(Layout::new(None, vec![Floating::new(100, Column::new(groups), at)]));
+    bed.fixture.window(Vec2::new(900.0, 800.0)).settle();
+    // The window's own edges are splitters too.
+    let inside = at.shrink(40.0);
+    let dividers = bed.fixture.by_role(Role::SPLITTER);
+    let grip = dividers.iter().map(|divider| divider.center()).find(|grip| inside.contains(*grip)).expect("the divider between the groups");
+    let up = Vec2::new(0.0, -50.0);
+    press_and_move(&mut bed.fixture, grip, up);
+    bed.fixture.idle(2).frame(vec![release(grip + up)]).settle();
+    let workspace = bed.workspace.borrow();
+    let groups = &workspace.layout().floating[0].column.groups;
+    let heights = [groups[0].height, groups[1].height].map(|height| height.expect("each group has a height"));
+    assert!((heights[0] - 150.0).abs() < SLACK, "the divider goes up: {heights:?}");
+    assert!(heights[0] + heights[1] <= at.height() + SLACK, "the groups' heights are inside the window: {heights:?}");
+}
+
+/// A divider that goes down and back up in one drag leaves a scrolling window as it was: the room the drag added under
+/// the groups is not saved for the last one, so the window is no taller once the area has room for it. A last group with
+/// a saved height above its minimum gives that height on the way down and takes it back on the way up.
+#[trial]
+fn a_drag_down_and_back_in_a_window_that_scrolls_adds_no_height() {
+    let down = Vec2::new(0.0, 200.0);
+    for (last, grows) in [(None, down.y), (Some(400.0), 0.0)] {
+        let mut groups = vec![Group::new(vec![NARROW], 0), Group::new(vec![WIDE], 0)];
+        (groups[0].height, groups[1].height) = (Some(500.0), last);
+        let at = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::ZERO);
+        let mut bed = bed(Layout::new(None, vec![Floating::new(100, Column::new(groups), at)]));
+        let specs = |panel: &usize| FloatingSpecs.spec(panel);
+        let workspace = Rc::clone(&bed.workspace);
+        let first = || workspace.borrow().layout().floating[0].column.groups[0].height.expect("the first group has a height");
+        let sizes = craft_ui::docking::DockSizes::of(bed.fixture.ctx());
+        let window = || craft_ui::docking::stacked_saved_height(&workspace.borrow().layout().floating[0].column, &specs, &sizes);
+        let before = window();
+        bed.fixture.window(Vec2::new(900.0, 560.0)).settle();
+        let dividers = bed.fixture.by_role(Role::SPLITTER);
+        let grip = dividers.iter().find(|divider| divider.rect.width() > divider.rect.height()).expect("the divider between the groups").center();
+        press_and_move(&mut bed.fixture, grip, down);
+        bed.fixture.idle(2);
+        assert!((first() - 700.0).abs() < SLACK, "{last:?}: the divider goes down: {}", first());
+        assert!((window() - before - grows).abs() < SLACK, "{last:?}: the last group gives what it has: {} for {before}", window());
+        bed.fixture.frame(vec![moved(grip)]).idle(2).frame(vec![release(grip)]).settle();
+        assert!((first() - 500.0).abs() < SLACK, "{last:?}: and back up: {}", first());
+        assert!((window() - before).abs() < SLACK, "{last:?}: the window keeps its height: {} for {before}", window());
+    }
+}
+
+/// A window that fits its content keeps its place but shows whole inside the float area: one opened at a corner the
+/// area no longer reaches (a place remembered from a larger window), and one the area shrinks past (q246, journey 18).
+#[trial]
+fn a_window_that_fits_its_content_shows_whole_inside_a_smaller_area() {
+    let whole = |bed: &Bed| {
+        let text = bed.fixture.by_label(NARROW_LINE).expect("the window's content shows").rect;
+        let layers = layer_rects(bed.fixture.ctx()).into_iter().filter(|rect| rect.contains_rect(text));
+        layers.min_by(|a, b| a.area().total_cmp(&b.area())).expect("a layer holds the content")
+    };
+    let far = bed(Layout::new(None, vec![Floating::single(100, vec![NARROW], 0, Rect::from_min_size(Pos2::new(1200.0, 900.0), Vec2::ZERO))]));
+    let room = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0));
+    let shown = whole(&far);
+    assert!(room.expand(SLACK).contains_rect(shown), "a place past the area shows the window inside it: {shown:?} in {room:?}");
+
+    let at = Rect::from_min_size(room.max - Vec2::new(120.0, 80.0), Vec2::ZERO);
+    let mut shrunk = bed(Layout::new(None, vec![Floating::single(100, vec![NARROW], 0, at)]));
+    let before = whole(&shrunk);
+    let smaller = room.size() * 0.6;
+    shrunk.fixture.window(smaller).settle();
+    let after = whole(&shrunk);
+    let room = Rect::from_min_size(Pos2::ZERO, smaller);
+    assert!(!room.contains_rect(before), "the window starts outside the smaller area: {before:?}");
+    assert!(room.expand(SLACK).contains_rect(after), "a shrunk area keeps the window inside it: {after:?} in {room:?}");
+
+    let mut scaled = bed(Layout::new(None, vec![Floating::single(100, vec![NARROW], 0, at)]));
+    scaled.fixture.scale(craft_ui::runtime::env::Scale::new(2.0)).settle();
+    let room = scaled.fixture.ctx().content_rect();
+    let after = whole(&scaled);
+    assert!(room.expand(SLACK).contains_rect(after), "a larger interface scale keeps the window inside the area: {after:?} in {room:?}");
 }
 
 #[trial]
@@ -605,12 +815,54 @@ fn collapsed_at(rect: Rect) -> Layout<usize> {
 
 /// The rect of the button named `name`.
 fn button_rect(bed: &Bed, name: &str) -> Option<Rect> {
-    let tree = bed.fixture.tree();
-    bed.fixture
-        .by_role(Role::BUTTON)
-        .into_iter()
-        .find(|button| craft_ui::testing::access::name(tree, button.node) == Some(name))
-        .map(|button| button.rect)
+    named_rect(bed, Role::BUTTON, name)
+}
+
+/// The rect of the node of `role` named `name`.
+fn named_rect(bed: &Bed, role: Role, name: &str) -> Option<Rect> {
+    rect_in(&bed.fixture, role, name)
+}
+
+/// The rect of the node of `role` named `name` in `fixture`.
+fn rect_in(fixture: &Fixture, role: Role, name: &str) -> Option<Rect> {
+    let tree = fixture.tree();
+    fixture.by_role(role).into_iter().find(|node| craft_ui::testing::access::name(tree, node.node) == Some(name)).map(|node| node.rect)
+}
+
+/// The record a collapsed window's column keeps of its open flyout goes with the window when it closes.
+#[trial]
+fn a_closed_window_leaves_no_flyout_record() {
+    let mut bed = bed(collapsed_at(WINDOW_AT));
+    let icon = button_rect(&bed, &title(WINDOW)).expect("the collapsed window shows its icon");
+    bed.fixture.click_at(icon.center()).settle();
+    assert_eq!(flyout_records(bed.fixture.ctx()), 1, "the window's column has a record of its open flyout");
+    let closed = Workspace::new(Layout::new(Some(Node::tabs(vec![DOCKED], 0)), Vec::new()));
+    Arc::make_mut(&mut bed.workspace.borrow_mut()).replace(closed);
+    bed.fixture.settle();
+    assert_eq!(flyout_records(bed.fixture.ctx()), 0, "the record goes with the window");
+}
+
+/// The record a docked collapsed column keeps of its open flyout goes with the column when it leaves the layout, also when
+/// an expanded column takes its place.
+#[trial]
+fn a_docked_column_that_is_gone_leaves_no_flyout_record() {
+    let docked = |columns: Vec<Column<usize>>| {
+        let root = Node::split(Axis::X, SplitSize::Ratio(0.8), Node::tabs(vec![DOCKED], 0), Node::dock(DockEdge::End, columns));
+        Layout::new(Some(root), Vec::new())
+    };
+    let expanded = Column::new(vec![Group::new(vec![SHORT], 0)]);
+    for after in [Vec::new(), vec![expanded]] {
+        let left = after.len();
+        let mut column = Column::new(vec![Group::new(vec![WINDOW], 0)]);
+        column.iconic = true;
+        let mut bed = bed(docked(vec![column]));
+        let icon = button_rect(&bed, &title(WINDOW)).expect("the docked collapsed column shows its icon");
+        bed.fixture.click_at(icon.center()).settle();
+        assert_eq!(flyout_records(bed.fixture.ctx()), 1, "{left} columns after: the column has a record of its open flyout");
+        Arc::make_mut(&mut bed.workspace.borrow_mut()).replace(Workspace::new(docked(after)));
+        bed.fixture.settle();
+        assert_eq!(flyout_records(bed.fixture.ctx()), 0, "{left} columns after: the record goes with the column");
+    }
 }
 
 /// A collapsed window keeps to the edge it kept when its move began: dragged across the middle of the float area,
@@ -730,6 +982,66 @@ fn a_collapsed_windows_sides_resize_its_width_and_show_names_from_the_docked_col
     assert_eq!(bed.workspace.borrow().layout().floating[0].rect, WINDOW_AT, "the expanded rect is unchanged");
 }
 
+/// A dock of `layout` in an area of density `area`, in a window of density `window` with `room`.
+fn dock_in_area(layout: Layout<usize>, area: Size, window: Size, room: Vec2) -> Fixture {
+    let (mut workspace, specs) = (Arc::new(Workspace::new(layout)), Tracked::new(Numbered));
+    let mut fixture = Fixture::new(move |ui| {
+        Stack::new().theme(ThemeScope::new().density(area)).fill().show(ui, |ui, _| {
+            DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut Panels, DockConfig::default()).show(ui);
+        });
+    });
+    fixture.density(window).room(room).settle();
+    fixture
+}
+
+/// A collapsed window of a dock in an area is as tall as in a window that has the area's density everywhere.
+#[trial]
+fn a_collapsed_window_takes_its_height_from_the_area_its_dock_is_in() {
+    let height = |area, window| {
+        let fixture = dock_in_area(collapsed_at(WINDOW_AT), area, window, Vec2::new(800.0, 600.0));
+        let icon = rect_in(&fixture, Role::BUTTON, &title(WINDOW)).expect("the collapsed window shows its icon");
+        let layers = layer_rects(fixture.ctx()).into_iter().filter(|rect| rect.contains(icon.center()));
+        layers.map(|rect| rect.height()).min_by(f32::total_cmp).expect("the window's layer holds its icon")
+    };
+    let (compact, comfortable) = (height(Size::Compact, Size::Compact), height(Size::Comfortable, Size::Comfortable));
+    assert!(compact + SLACK < comfortable, "the densities differ: {compact} and {comfortable}");
+    for (area, window, wanted) in [(Size::Compact, Size::Comfortable, compact), (Size::Comfortable, Size::Compact, comfortable)] {
+        let shown = height(area, window);
+        assert!((shown - wanted).abs() <= SLACK, "{area:?} in a {window:?} window: {shown}, not {wanted}");
+    }
+}
+
+/// A docked collapsed column whose icons fit at the window's density but not at its area's scrolls to its last icon.
+#[trial]
+fn a_collapsed_column_taller_than_the_room_only_in_its_area_scrolls_to_its_last_icon() {
+    const LAST: usize = 16;
+    let mut column = Column::new(vec![Group::new((2..=LAST).collect(), 0)]);
+    column.iconic = true;
+    let probe = Fixture::new(|_| {});
+    let icons = |density| {
+        let sizes = StyleCx::with_root_scoped(probe.ctx(), &ThemeScope::new().density(density), IconicSizes::style);
+        sizes.icons_height(&column)
+    };
+    let (compact, comfortable) = (icons(Size::Compact), icons(Size::Comfortable));
+    // Between the two heights, past the bar and the card's insets around the icons.
+    let room = Vec2::new(800.0, comfortable - 4.0);
+    assert!(compact + 60.0 < room.y, "the icons and the bar fit at the window's density: {compact} in {room:?}");
+    let root = Node::split(Axis::X, SplitSize::FixedFirst(60.0), Node::dock(DockEdge::Start, vec![column.clone()]), Node::tabs(vec![1], 0));
+    let mut fixture = dock_in_area(Layout::new(Some(root), Vec::new()), Size::Comfortable, Size::Compact, room);
+    let first = rect_in(&fixture, Role::BUTTON, &title(2)).expect("the column shows its first icon");
+    fixture.frame(vec![moved(first.center())]);
+    fixture.frame(vec![Event::MouseWheel {
+        unit: MouseWheelUnit::Point,
+        delta: Vec2::new(0.0, -2000.0),
+        modifiers: Modifiers::NONE,
+        phase: TouchPhase::Move,
+        source: MouseWheelSource::Wheel,
+    }]);
+    fixture.settle();
+    let last = rect_in(&fixture, Role::BUTTON, &title(LAST)).expect("the column shows its last icon");
+    assert!(last.bottom() <= room.y, "the last icon {last:?} is inside {room:?} once scrolled");
+}
+
 /// The same side drag that widens a default collapsed column leaves an opted-out column unchanged.
 #[trial]
 fn a_collapsed_windows_side_resizes_only_if_the_panel_allows_it() {
@@ -816,6 +1128,38 @@ fn a_floating_collapsed_columns_flyout_opens_towards_the_room() {
     }
 }
 
+/// The panel open in a collapsed window's flyout, dragged out by its tab or by the band beside the tabs, floats as the
+/// open panel it was: its window goes under the pointer and shows the panel expanded, and no strip of icons moves along
+/// with an open flyout. The mark shows the size the window lands at.
+#[trial]
+fn a_panel_dragged_out_of_a_collapsed_windows_flyout_floats_expanded_without_its_strip() {
+    for grip in ["tab", "band beside the tabs"] {
+        let mut bed = bed(collapsed_at(WINDOW_AT));
+        let icon = button_rect(&bed, &title(WINDOW)).expect("the collapsed window shows its icon");
+        bed.fixture.click_at(icon.center()).settle();
+        let tab = named_rect(&bed, Role::TAB, &title(WINDOW)).expect("the flyout shows the panel's tab");
+        let from = if grip == "tab" { tab.center() } else { tab.right_center() + Vec2::new(tab.height(), 0.0) };
+        let to = Pos2::new(200.0, 40.0);
+        press_and_move(&mut bed.fixture, from, to - from);
+        // Held with the key that floats, so no spot of the dock takes the release.
+        bed.fixture.hold(Modifiers::COMMAND);
+        bed.fixture.frame(vec![moved(to)]).frame(vec![moved(to)]);
+        let mark = drag::mark(bed.fixture.ctx());
+        let Some(DropMark::Region { area, .. }) = mark else { panic!("{grip:?}: the drag marks where the window lands: {mark:?}") };
+        bed.fixture.frame_held(vec![release(to)]);
+        bed.fixture.hold(Modifiers::NONE);
+        bed.fixture.settle();
+
+        let floating = bed.workspace.borrow().layout().floating.clone();
+        let [window] = floating.as_slice() else { panic!("{grip:?}: one window holds the panel: {floating:?}") };
+        assert!(!window.column.iconic, "{grip:?}: the panel floats expanded: {window:?}");
+        assert!(window.rect.contains(to), "{grip:?}: the window lands under the pointer at {to:?}: {window:?}");
+        assert!((area.size() - window.rect.size()).length() <= SLACK, "{grip:?}: the mark {area:?} is the window's size: {window:?}");
+        assert!(button_rect(&bed, &title(WINDOW)).is_none(), "{grip:?}: no strip of icons is left");
+        assert_eq!(bed.fixture.by_role(Role::TAB_PANEL).len(), 1, "{grip:?}: the panel shows once, in its window");
+    }
+}
+
 /// A double click on a floating window's title band collapses its column, as one on a dock column's bar does, and a
 /// double click on the collapsed window's band expands it again; the groups keep their state.
 #[trial]
@@ -830,6 +1174,15 @@ fn a_double_click_on_a_floating_windows_band_collapses_and_expands_its_column() 
     let band = strip_band(icon);
     bed.fixture.click_at(band).click_at(band).settle();
     assert!(!bed.workspace.borrow().layout().floating[0].column.iconic, "a second double click expanded it: {:?}", bed.actions.borrow());
+}
+
+/// A quick double click can deliver the first release and the next down together, as an injected double click does.
+#[trial]
+fn a_double_click_across_a_shared_release_frame_collapses_a_titled_window() {
+    let mut bed = bed_with(with_window(None), DockConfig::default().titled_headers(true).title_bar_docks(false));
+    let at = window_title();
+    bed.fixture.frame(vec![moved(at)]).frame(vec![press(at)]).frame(vec![release(at), press(at)]).frame(vec![release(at)]).settle();
+    assert!(bed.workspace.borrow().layout().floating[0].column.iconic, "the window should collapse once: {:?}", bed.actions.borrow());
 }
 
 /// A floating window's title row is its column's bar, with the double arrow and Close and no menu button: a context

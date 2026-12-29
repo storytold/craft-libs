@@ -26,6 +26,7 @@ pub struct HelpEntry {
     home: Option<Label>,
     words: Option<String>,
     icon: Option<IconSpec<'static>>,
+    action: Option<Label>,
     ids: Vec<String>,
     tie_order: u8,
 }
@@ -41,6 +42,7 @@ impl HelpEntry {
             home: None,
             words: None,
             icon: None,
+            action: None,
             ids: Vec::new(),
             tie_order: 0,
         }
@@ -60,7 +62,7 @@ impl HelpEntry {
         self
     }
 
-    /// The label shown in place of the path. It is not searched.
+    /// The label shown in place of the path; an empty one shows no place at all. It is not searched.
     #[must_use]
     pub fn with_home(mut self, home: impl Into<Label>) -> Self {
         self.home = Some(home.into());
@@ -86,7 +88,22 @@ impl HelpEntry {
         self.icon.as_ref()
     }
 
-    /// The description words: searched (word index, description tier), never shown.
+    /// What running the entry does, in a word ("Open", "Select"): the palette's compact rows show it at the end of the
+    /// active row. It is not searched.
+    #[must_use]
+    pub fn with_action(mut self, action: impl Into<Label>) -> Self {
+        self.action = Some(action.into());
+        self
+    }
+
+    /// What running the entry does, in a word, if given.
+    #[must_use]
+    pub fn action(&self) -> Option<&Label> {
+        self.action.as_ref()
+    }
+
+    /// The description words: searched (word index, description tier), never shown. Words of one or two characters are
+    /// searched only when they have Han, kana or Hangul letters.
     #[must_use]
     pub fn with_words(mut self, words: impl Into<String>) -> Self {
         self.words = Some(words.into());

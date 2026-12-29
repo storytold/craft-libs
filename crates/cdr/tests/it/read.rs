@@ -1118,6 +1118,27 @@ fn unreadable_records_and_lists_are_damage() {
     assert!(d.warnings.contains(&Warning::Damaged), "guid: {:?}", d.warnings);
 }
 
+/// A list too short for its form type is damage, and the objects after it are read, in a plain file
+/// and in a package.
+#[test]
+fn a_list_too_short_for_its_form_type_is_lost_alone() {
+    for version in [1300, 1500, 1600] {
+        let v = V(version);
+        let rect = |w: f64| synth::object(v, 1, &[(30, v.rect(w, w, 0.0))], None);
+        for len in 0..4 {
+            let objects = vec![rect(10.0), chunk(b"LIST", vec![0; len]), rect(20.0), rect(30.0)];
+            let page = synth::page(false, vec![synth::layer(v, [0, 0, 0, 0x98], "L", objects)]);
+            let d = read(&synth::file_of(version, vec![page]), Limits::default()).unwrap();
+            let widths: Vec<_> = shapes(&d.pages[0].layers[0].objects)
+                .iter()
+                .map(|s| if let Geometry::Rect { w, .. } = s.geometry { w.round() as i64 } else { 0 })
+                .collect();
+            assert_eq!(widths, [10, 20, 30], "{version} {len}");
+            assert_eq!(d.warnings, [Warning::Damaged], "{version} {len}");
+        }
+    }
+}
+
 /// Pages keep their layers in a `gobj` list, and layers and objects their `loda` (and objects
 /// their transform) in a `lgob` list. The layout with those chunks directly in the page, layer and
 /// object lists reads the same.
@@ -1276,6 +1297,11 @@ fn a_style_table_that_does_not_parse_is_damage_when_an_object_needs_it() {
 
 /// A drawing with fill 1 (red), whose `LIST clpt` holds `groups` and whose page holds `objects`.
 fn clip_drawing(version: u16, groups: Vec<(u32, Vec<synth::Node>)>, objects: Vec<synth::Node>) -> Vec<u8> {
+    synth::file_of(version, clip_content(version, groups, objects))
+}
+
+/// The document list and the page of [`clip_drawing`].
+fn clip_content(version: u16, groups: Vec<(u32, Vec<synth::Node>)>, objects: Vec<synth::Node>) -> Vec<synth::Node> {
     let v = V(version);
     let doc = list(
         b"doc ",
@@ -1286,7 +1312,7 @@ fn clip_drawing(version: u16, groups: Vec<(u32, Vec<synth::Node>)>, objects: Vec
         ],
     );
     let page = synth::page(false, vec![synth::layer(v, [0, 0, 0, 0x98], "L", objects)]);
-    synth::file_of(version, vec![doc, page])
+    vec![doc, page]
 }
 
 fn clip_rect(v: V, w: f64, extra: &[(u32, Vec<u8>)], at: [f64; 2]) -> synth::Node {
@@ -1342,7 +1368,7 @@ fn the_feature_sample_reads_its_styles_container_and_lens() {
             assert!(flagged.nonzero, "{version}");
             assert_eq!(*flags, Flags { hidden: true, locked: false }, "{version}");
             let named = shapes(grouped)[0].outline.as_ref().map(|o| o.color.clone());
-            // A transparency and a named outline color are read from version 13.
+            // The sample lays its transparency and its named outline color out as version 13 does.
             if version >= 1300 {
                 assert_eq!((flagged.opacity, flagged.blend), (0.75, Blend::Multiply), "{version}");
                 assert_eq!(named, Some(Color::Spot { name: "Sky Blue".into(), tint: 1.0, look: Some([1.0, 0.0, 0.0]) }), "{version}");
@@ -1395,6 +1421,101 @@ fn a_container_that_lost_what_it_clips_is_counted() {
     let objects = &d.pages[0].layers[0].objects;
     assert!(matches!(objects.as_slice(), [Object::Shape(_), Object::Shape(_), Object::Clip { .. }, Object::Shape(_)]), "{objects:?}");
     assert_eq!(d.left_out, LeftOut { text: 2, other: 1, emptied_clips: 2, ..LeftOut::default() });
+}
+
+/// A container whose clipped objects come after a chunk that can't be read, in the clipped group or
+/// in a list inside it, or are in a compressed list that does not inflate, reads as a plain shape and
+/// is counted; one that keeps an object read before the loss is not.
+#[test]
+fn a_container_whose_clipped_objects_were_lost_to_damage_is_counted() {
+    let v = V(1100);
+    let lost = || vec![chunk(b"lost", vec![0; 4]), clip_rect(v, 10.0, &[], [0.0, 0.0])];
+    let mut guide = vec![0; 12];
+    guide.extend(90_000_000i32.to_le_bytes());
+    guide.extend([v.coord(36.0), v.coord(0.0)].concat());
+    let mut after_a_guideline = vec![synth::object(v, 0x16, &[(16000, guide)], None)];
+    after_a_guideline.extend(lost());
+    let compressed = chunk(b"LIST", [b"cmpr".to_vec(), vec![0; 16]].concat());
+    let cases = [
+        ("in the clipped group", lost(), 0),
+        ("in a group", vec![list(b"grp ", lost())], 0),
+        ("in a list of another form", vec![list(b"misc", lost())], 0),
+        ("in a linked group", vec![synth::linked_group(v, 15, None, None, after_a_guideline)], 1),
+        ("a compressed list", vec![compressed], 0),
+    ];
+    let read_with = |members| {
+        let file = clip_drawing(1100, vec![(0x77, members)], vec![clip_rect(v, 40.0, &[synth::container(0x77)], [0.0, 0.0])]);
+        read(&overrun(file), Limits::default()).unwrap()
+    };
+    for (what, members, guides) in cases {
+        let d = read_with(members);
+        let layer = &d.pages[0].layers[0];
+        assert!(matches!(layer.objects.as_slice(), [Object::Shape(_)]), "{what}: {:?}", layer.objects);
+        assert_eq!((d.warnings.clone(), layer.guides.len()), (vec![Warning::Damaged], guides), "{what}");
+        assert_eq!(d.left_out, LeftOut { emptied_clips: 1, ..LeftOut::default() }, "{what}");
+    }
+    let d = read_with(vec![clip_rect(v, 10.0, &[], [0.0, 0.0]), chunk(b"lost", vec![0; 4])]);
+    assert!(matches!(d.pages[0].layers[0].objects.as_slice(), [Object::Clip { .. }]));
+    assert_eq!((d.warnings, d.left_out), (vec![Warning::Damaged], LeftOut::default()));
+    // A linked group that the loss left empty counts by kind too, in a container and outside one.
+    let linked = || synth::linked_group(v, 15, None, None, vec![list(b"grp ", lost())]);
+    let d = read_with(vec![linked()]);
+    assert_eq!(d.left_out, LeftOut { linked_groups: 1, emptied_clips: 1, ..LeftOut::default() });
+    let d = read(&overrun(clip_drawing(1100, Vec::new(), vec![linked()])), Limits::default()).unwrap();
+    assert_eq!(d.warnings, vec![Warning::Damaged, Warning::UnsupportedObjects]);
+    assert_eq!(d.left_out, LeftOut { linked_groups: 1, ..LeftOut::default() });
+}
+
+/// A container whose clipped object's redirect record leads to no stream is counted; one whose
+/// clipped group lost only its flags held no object, and is not.
+#[test]
+fn a_container_whose_clipped_object_has_no_stream_is_counted() {
+    let v = V(1700);
+    let cases = [("an object", clip_rect(v, 10.0, &[], [0.0, 0.0]), b"LIST", 1), ("the group's flags", chunk(b"flgs", vec![0; 12]), b"flgs", 0)];
+    for (what, member, id, emptied) in cases {
+        let container = clip_rect(v, 40.0, &[synth::container(0x77)], [0.0, 0.0]);
+        let mut body = vec![chunk(b"vrsn", 1700u16.to_le_bytes().to_vec())];
+        body.extend(clip_content(1700, vec![(0x77, vec![member])], vec![container]));
+        let mut members = synth::package16_members(1700, &body, false, &[*b"obj "]);
+        let root = &mut members[0].data;
+        let group = root.windows(4).position(|w| w == b"spnd").unwrap();
+        // A record's stream number comes after its id and its size.
+        let record = [id.as_slice(), &16u32.to_le_bytes()].concat();
+        let at = group + root[group..].windows(8).position(|w| w == record).unwrap() + 8;
+        root[at..at + 4].copy_from_slice(&99u32.to_le_bytes());
+        let d = read(&synth::zip(&members, b""), Limits::default()).unwrap();
+        assert!(matches!(d.pages[0].layers[0].objects.as_slice(), [Object::Shape(_)]), "{what}: {:?}", d.pages[0].layers[0].objects);
+        assert_eq!(d.warnings, vec![Warning::Damaged], "{what}");
+        assert_eq!(d.left_out, LeftOut { emptied_clips: emptied, ..LeftOut::default() }, "{what}");
+    }
+}
+
+/// A container that lost an object and keeps only text without characters is counted, and keeps the
+/// text; one that lost nothing, or keeps text that shows, is not.
+#[test]
+fn a_container_left_with_only_empty_text_is_counted() {
+    use synth::{TxPara, TxText};
+    let v = V(1100);
+    let text = |characters: &str| {
+        let t = TxText { frame: 9, artistic: true, on_path: false, frame_34: false, paras: vec![TxPara::plain(0x30, characters)] };
+        synth::text_object(v, 4, &[(200, 0x30u32.to_le_bytes().to_vec())], None, &t)
+    };
+    let unread = || synth::object(v, 0x31, &[(30, vec![0; 8])], None);
+    let cases = [
+        ("empty text and an object not read", vec![text(""), unread()], 1, 1),
+        ("a group of empty text and an object not read", vec![list(b"grp ", vec![text("")]), unread()], 1, 1),
+        ("empty text alone", vec![text("")], 0, 0),
+        ("text that shows and an object not read", vec![text("inside"), unread()], 1, 0),
+    ];
+    for (what, members, other, emptied) in cases {
+        let container = clip_rect(v, 40.0, &[synth::container(0x77)], [0.0, 0.0]);
+        let file = text_drawing_with(1100, vec![synth::clpt(vec![(0x77, members)])], vec![container]);
+        let d = read(&file, Limits::default()).unwrap();
+        let objects = &d.pages[0].layers[0].objects;
+        let [Object::Clip { objects: clipped, .. }] = objects.as_slice() else { panic!("{what}: {objects:?}") };
+        assert_eq!(clipped.len(), 1, "{what}: {clipped:?}");
+        assert_eq!(d.left_out, LeftOut { other, emptied_clips: emptied, ..LeftOut::default() }, "{what}");
+    }
 }
 
 /// A container whose clipped group holds only text the reader leaves out, however it fails (no
@@ -1541,12 +1662,13 @@ fn an_object_past_the_object_limit_in_a_clipped_group_counts_its_container() {
     assert_eq!(d.left_out, LeftOut { emptied_clips: 1, ..LeftOut::default() });
 }
 
-/// A linked group inside a clipped group is an object left out and not mapped: a container that
-/// clips only it is counted, with the group by kind; one that also clips a shape keeps it.
+/// A linked group without objects inside a clipped group is an object left out and not mapped: a
+/// container that clips only it is counted, with the group by kind; one that also clips a shape
+/// keeps it.
 #[test]
-fn a_linked_group_in_a_clipped_group_counts_its_container() {
+fn an_empty_linked_group_in_a_clipped_group_counts_its_container() {
     let v = V(1100);
-    let linked = || list(b"lnkg", vec![clip_rect(v, 10.0, &[], [0.0, 0.0])]);
+    let linked = || synth::linked_group(v, 7, None, None, vec![]);
     let container = || clip_rect(v, 40.0, &[synth::container(0x77)], [0.0, 0.0]);
     let d = read(&clip_drawing(1100, vec![(0x77, vec![linked()])], vec![container()]), Limits::default()).unwrap();
     assert!(matches!(d.pages[0].layers[0].objects.as_slice(), [Object::Shape(_)]));
@@ -1753,6 +1875,9 @@ fn a_uniform_transparency_from_version_13_applies() {
         assert_eq!(read_with(later), ((0.75, Blend::Normal), vec![]), "{version}");
         let opaque = ((1.0, Blend::Normal), vec![Warning::Lenses]);
         assert_eq!(read_with(record(1300, vec![0; 84])), opaque, "{version}: a lens");
+        let mut lens = synth::transparency(25.0, 0).1;
+        lens[8] = 1;
+        assert_eq!(read_with(lens), opaque, "{version}: a lens as long as a transparency");
         for bad in [150.0, -1.0, f64::NAN] {
             assert_eq!(read_with(synth::transparency(bad, 0).1), opaque, "{version} {bad}");
         }
@@ -1765,6 +1890,86 @@ fn a_uniform_transparency_from_version_13_applies() {
         read(&clip_drawing(1200, vec![], vec![clip_rect(V(1200), 10.0, &[synth::transparency(25.0, 0)], [0.0, 0.0])]), Limits::default()).unwrap();
     assert_eq!(shapes(&d.pages[0].layers[0].objects)[0].opacity, 1.0);
     assert_eq!(d.warnings, vec![Warning::Lenses]);
+}
+
+/// The opacity and blend mode of a rectangle with `arg` as its argument 8000, and the warnings, in
+/// a drawing whose fill 1 is uniform, fill 2 of type 9 (a bitmap pattern), fill 4 of type 0 (none),
+/// fill 5 cut before its type, fill 6 cut right after it, fill 7 cut inside its color and fill 8
+/// uniform of a library color.
+fn see_through(version: u16, arg: Vec<u8>) -> ((f32, Blend), Vec<Warning>) {
+    see_through_with(version, arg, None)
+}
+
+/// [`see_through`] with one more fill record, cut right after its type, of id `cut`.
+fn see_through_with(version: u16, arg: Vec<u8>, cut: Option<u32>) -> ((f32, Blend), Vec<Warning>) {
+    let v = V(version);
+    // The type follows the id, and from version 13 the tag and length of the record it is in.
+    let at = if version >= 1300 { 12 } else { 4 };
+    // The color ends the record, but from version 13 the empty property of 5 bytes does.
+    let after_color = if version >= 1300 { 5 } else { 0 };
+    let fill = |id: u32, kind: u8| {
+        let mut b = v.fill(id, &synth::color(5, [0, 0, 255, 0]));
+        b[at] = kind;
+        b
+    };
+    let id: &[u8; 4] = if version >= 700 { b"fild" } else { b"fill" };
+    let short = |id: u32, len: usize| fill(id, 1)[..len].to_vec();
+    let inside_color = fill(7, 1).len() - after_color - 1;
+    let library = v.fill(8, &synth::color(25, [3, 0, 100, 0]));
+    let mut fills = vec![fill(1, 1), fill(2, 9), fill(4, 0), short(5, at), short(6, at + 2), short(7, inside_color), library];
+    fills.extend(cut.map(|id| short(id, at + 2)));
+    let fills = fills.into_iter().map(|b| chunk(id, b)).collect();
+    let doc = list(b"doc ", vec![synth::mcfg(v, 612.0, 792.0), list(b"filt", fills)]);
+    let rect = clip_rect(v, 10.0, &[(8000, arg)], [0.0, 0.0]);
+    let page = synth::page(false, vec![synth::layer(v, [0, 0, 0, 0x98], "L", vec![rect])]);
+    let d = read(&synth::file_of(version, vec![doc, page]), Limits::default()).unwrap_or_else(|e| panic!("{version}: {e}"));
+    let s = shapes(&d.pages[0].layers[0].objects)[0];
+    ((s.opacity, s.blend), d.warnings)
+}
+
+/// Versions 7 to 12 keep a uniform transparency in an argument 8000 of 120 bytes. A lens, which
+/// starts with another number, a cut argument, a value out of range and a merge mode without a
+/// blend mode leave the shape opaque, with the lenses warning, and so does the argument in
+/// version 6, whose layout no source gives.
+#[test]
+fn a_uniform_transparency_before_version_13_applies() {
+    let opaque = ((1.0, Blend::Normal), vec![Warning::Lenses]);
+    for version in [700, 801, 900, 1000, 1100, 1200] {
+        let arg = |percent, merge| synth::transparency_of(V(version), percent, merge, 1).1;
+        assert_eq!(see_through(version, arg(25.0, 0)), ((0.75, Blend::Normal), vec![]), "{version}");
+        assert_eq!(see_through(version, arg(60.0, 9)), ((0.4, Blend::Multiply), vec![]), "{version}");
+        let mut lens = arg(25.0, 0);
+        lens[0] = 1;
+        assert_eq!(see_through(version, lens), opaque, "{version}: a lens");
+        assert_eq!(see_through(version, arg(25.0, 0)[..119].to_vec()), opaque, "{version}: cut");
+        assert_eq!(see_through(version, arg(f64::NAN, 0)), opaque, "{version}: not a number");
+        assert_eq!(see_through(version, arg(25.0, 7)), opaque, "{version}: additive");
+    }
+    assert_eq!(see_through(600, synth::transparency_of(V(1200), 25.0, 0, 1).1), opaque);
+}
+
+/// A transparency made of a fill that is not uniform varies over the object, so it is not applied
+/// as one opacity. One that names no fill (id 0 without a record, or a fill of type 0) is, and so is
+/// one that names a fill that is missing or can't be read, its color included, with the damage
+/// warning. The fill's color itself gives no warning, since the transparency does not use it.
+#[test]
+fn a_transparency_of_a_pattern_fill_is_not_applied_as_uniform() {
+    for version in [700, 1200, 1300, 1500, 2000] {
+        let arg = |fill| synth::transparency_of(V(version), 25.0, 0, fill).1;
+        let of_fill = |fill| see_through(version, arg(fill));
+        let uniform = ((0.75, Blend::Normal), vec![]);
+        assert_eq!(of_fill(1), uniform, "{version}");
+        assert_eq!(of_fill(2), ((1.0, Blend::Normal), vec![Warning::Lenses]), "{version}");
+        assert_eq!(of_fill(0), uniform, "{version}: no fill");
+        assert_eq!(of_fill(4), uniform, "{version}: a fill of type 0");
+        assert_eq!(of_fill(8), uniform, "{version}: a library color");
+        let damaged = ((0.75, Blend::Normal), vec![Warning::Damaged]);
+        assert_eq!(of_fill(5), damaged, "{version}: a fill cut before its type");
+        assert_eq!(of_fill(6), damaged, "{version}: a fill cut after its type");
+        assert_eq!(of_fill(7), damaged, "{version}: a fill cut inside its color");
+        assert_eq!(of_fill(3), damaged, "{version}: no such fill");
+        assert_eq!(see_through_with(version, arg(0), Some(0)), damaged, "{version}: a cut fill of id 0");
+    }
 }
 
 /// Bit 0x01 of byte 1 of a layer's, group's or object's flags hides it and bit 0x10 of byte 0
@@ -2010,31 +2215,361 @@ fn an_outline_takes_a_named_library_color_from_its_property_list() {
     }
 }
 
+/// The widths and lower left corners of the rectangles of `objects`, rounded, in reading order.
+fn rects(objects: &[Object]) -> Vec<[i64; 3]> {
+    let place = |s: &craft_cdr::model::Shape| {
+        let Geometry::Rect { w, .. } = s.geometry else { panic!("{:?}", s.geometry) };
+        let [a, _, _, _, x, y] = s.matrix.0;
+        [w * a, x, y].map(|v| v.round() as i64)
+    };
+    shapes(objects).into_iter().map(place).collect()
+}
+
+/// A linked group without objects, as a blend's is, is left out with a warning, and an ordinary
+/// group without objects is not.
 #[test]
-fn linked_groups_are_left_out_with_a_warning() {
+fn linked_groups_without_objects_are_left_out_with_a_warning() {
     let v = V(1100);
-    let rect = synth::object(v, 1, &[(30, [v.coord(1.0), v.coord(1.0), v.coord(0.0), v.coord(0.0), v.coord(0.0), v.coord(0.0)].concat())], None);
-    let file = synth::riff(1100, &[synth::page(false, vec![synth::layer(v, [0, 0, 0, 0x98], "L", vec![list(b"lnkg", vec![rect])])])]);
-    let d = read(&file, Limits::default()).unwrap();
-    assert!(d.pages[0].layers[0].objects.is_empty());
-    assert!(d.warnings.contains(&Warning::UnsupportedObjects));
+    let read_with = |objects| read(&clip_drawing(1100, Vec::new(), objects), Limits::default()).unwrap();
+    let ends = |between| vec![clip_rect(v, 10.0, &[], [0.0, 0.0]), between, clip_rect(v, 20.0, &[], [50.0, 0.0])];
+    let d = read_with(ends(synth::linked_group(v, 7, None, None, vec![])));
+    assert_eq!(rects(&d.pages[0].layers[0].objects), [[10, 0, 0], [20, 50, 0]]);
+    assert_eq!(d.warnings, vec![Warning::UnsupportedObjects]);
     assert_eq!(d.left_out, LeftOut { linked_groups: 1, ..LeftOut::default() });
+    let d = read_with(ends(list(b"grp ", vec![])));
+    assert_eq!((d.warnings, d.left_out), (vec![], LeftOut::default()));
+    // One whose only object is left out is counted once, as that object.
+    let unread = synth::object(v, 0x31, &[(30, vec![0; 8])], None);
+    let d = read_with(vec![synth::linked_group(v, 15, None, None, vec![unread])]);
+    assert_eq!(d.left_out, LeftOut { other: 1, ..LeftOut::default() });
+}
+
+/// The objects a linked group holds, such as the steps of a contour, read as a group with the
+/// linked group's flags, in file order beside the object the group belongs to.
+#[test]
+fn a_linked_group_reads_as_a_group_of_its_objects() {
+    for version in [700, 900, 1200, 1300, 1500, 1600, 2000] {
+        let v = V(version);
+        let steps = vec![clip_rect(v, 10.0, &[], [15.0, 15.0]), clip_rect(v, 20.0, &[], [10.0, 10.0])];
+        let contour = synth::flagged(synth::linked_group(v, 15, None, None, steps), [0, 1, 0, 0x10]);
+        let d = read(&clip_drawing(version, Vec::new(), vec![contour, clip_rect(v, 40.0, &[], [0.0, 0.0])]), Limits::default())
+            .unwrap_or_else(|e| panic!("{version}: {e}"));
+        let objects = &d.pages[0].layers[0].objects;
+        let [Object::Group { objects: steps, flags }, Object::Shape(_)] = objects.as_slice() else { panic!("{version}: {objects:?}") };
+        assert_eq!(rects(steps), [[10, 15, 15], [20, 10, 10]], "{version}");
+        assert!(flags.hidden, "{version}");
+        assert_eq!((d.warnings, d.left_out), (vec![], LeftOut::default()), "{version}");
+    }
+}
+
+/// A linked group's matrix places its objects after their own transforms, also those of the
+/// groups, containers and linked groups inside it, whether the group stores its box or not.
+#[test]
+fn a_linked_groups_matrix_places_its_objects() {
+    let v = V(1200);
+    let shift = Some([2.0, 0.0, 0.0, 2.0, 100.0, -30.0]);
+    let stored = |b| synth::linked_group(v, 15, shift, b, vec![clip_rect(v, 10.0, &[], [5.0, 6.0]), clip_rect(v, 20.0, &[], [0.0, 0.0])]);
+    // The box the two rectangles have once the matrix places them, its corners in either order.
+    for bounds in [None, Some([100.0, 10.0, 140.0, -30.0]), Some([140.0, -30.0, 100.0, 10.0])] {
+        let d = read(&clip_drawing(1200, Vec::new(), vec![stored(bounds)]), Limits::default()).unwrap();
+        assert_eq!(rects(&d.pages[0].layers[0].objects), [[20, 110, -18], [40, 100, -30]], "{bounds:?}");
+        assert_eq!(d.warnings, vec![], "{bounds:?}");
+    }
+    let contents = vec![clip_rect(v, 10.0, &[], [1.0, 2.0])];
+    let inner = synth::linked_group(v, 28, Some([1.0, 0.0, 0.0, 1.0, 3.0, 0.0]), None, vec![clip_rect(v, 5.0, &[], [0.0, 0.0])]);
+    let group = list(b"grp ", vec![clip_rect(v, 40.0, &[synth::container(0x77)], [0.0, 0.0]), inner]);
+    let d = read(&clip_drawing(1200, vec![(0x77, contents)], vec![synth::linked_group(v, 28, shift, None, vec![group])]), Limits::default()).unwrap();
+    assert_eq!(rects(&d.pages[0].layers[0].objects), [[80, 100, -30], [20, 102, -26], [10, 106, -30]]);
+}
+
+/// A linked group whose objects lie at its stored box by their own transforms keeps them there:
+/// its matrix is not applied a second time.
+#[test]
+fn a_linked_groups_matrix_is_not_applied_twice() {
+    let v = V(2000);
+    let steps = || vec![clip_rect(v, 10.0, &[], [105.0, 6.0]), clip_rect(v, 20.0, &[], [100.0, 0.0])];
+    let shift = Some([1.0, 0.0, 0.0, 1.0, 100.0, 0.0]);
+    let file = clip_drawing(2000, Vec::new(), vec![synth::linked_group(v, 28, shift, Some([100.0, 20.0, 120.0, 0.0]), steps())]);
+    let d = read(&file, Limits::default()).unwrap();
+    assert_eq!(rects(&d.pages[0].layers[0].objects), [[10, 105, 6], [20, 100, 0]]);
+    assert_eq!(d.warnings, vec![]);
+    // Beside an object that is not read, the others need only lie inside the box, which still
+    // tells: with the matrix they would lie out of it.
+    let mut some = steps();
+    some.push(synth::object(v, 0x31, &[(30, vec![0; 8])], None));
+    let file = clip_drawing(2000, Vec::new(), vec![synth::linked_group(v, 28, shift, Some([0.0, 20.0, 120.0, 0.0]), some)]);
+    let d = read(&file, Limits::default()).unwrap();
+    assert_eq!(rects(&d.pages[0].layers[0].objects), [[10, 105, 6], [20, 100, 0]]);
+    assert_eq!(d.left_out, LeftOut { other: 1, ..LeftOut::default() });
+}
+
+/// A box that is one point says nothing about where a linked group's objects lie, and the matrix
+/// is applied; past the limit of what a read measures it is not, with a warning.
+#[test]
+fn a_linked_groups_matrix_needs_a_box_or_none_and_the_limit() {
+    let v = V(1200);
+    let shift = Some([1.0, 0.0, 0.0, 1.0, 100.0, 0.0]);
+    let rects_of = || vec![clip_rect(v, 10.0, &[], [5.0, 6.0]), clip_rect(v, 20.0, &[], [0.0, 0.0])];
+    let file = clip_drawing(1200, Vec::new(), vec![synth::linked_group(v, 15, shift, Some([0.0; 4]), rects_of())]);
+    let d = read(&file, Limits::default()).unwrap();
+    assert_eq!(rects(&d.pages[0].layers[0].objects), [[10, 105, 6], [20, 100, 0]]);
+    assert_eq!(d.warnings, vec![]);
+    let d = read(&file, Limits { coordinates: 1, ..Limits::default() }).unwrap();
+    assert_eq!(rects(&d.pages[0].layers[0].objects), [[10, 5, 6], [20, 0, 0]]);
+    assert_eq!(d.warnings, vec![Warning::TooDeep]);
+}
+
+/// A linked group's matrix places the guidelines in it too, their angle included.
+#[test]
+fn a_linked_groups_matrix_places_its_guidelines() {
+    let v = V(1200);
+    let mut upright = vec![0; 12];
+    upright.extend(90_000_000i32.to_le_bytes());
+    upright.extend([v.coord(10.0), v.coord(0.0)].concat());
+    let guide = synth::object(v, 0x16, &[(16000, upright)], None);
+    let turn = Some([0.0, 1.0, -1.0, 0.0, 100.0, 0.0]);
+    let d = read(&clip_drawing(1200, Vec::new(), vec![synth::linked_group(v, 15, turn, None, vec![guide])]), Limits::default()).unwrap();
+    let [g] = d.pages[0].layers[0].guides.as_slice() else { panic!("{:?}", d.pages[0].layers[0].guides) };
+    assert!((g.at.x - 100.0).abs() < 0.01 && (g.at.y - 10.0).abs() < 0.01, "{g:?}");
+    assert!((g.angle - 180.0).abs() < 1e-6, "{g:?}");
+    assert_eq!((d.warnings, d.left_out), (vec![], LeftOut::default()));
+}
+
+/// Beside an object a container clips that is not read, the container still tells where the group
+/// lies: it fills the box without the matrix, so it is measured whole.
+#[test]
+fn an_object_left_out_of_a_clipped_group_does_not_move_its_container() {
+    let v = V(2000);
+    let unread = synth::object(v, 0x31, &[(30, vec![0; 8])], None);
+    let container = clip_rect(v, 100.0, &[synth::container(0x77)], [0.0, 0.0]);
+    let half = Some([0.5, 0.0, 0.0, 0.5, 25.0, 25.0]);
+    let linked = synth::linked_group(v, 28, half, Some([0.0, 101.0, 100.0, 0.0]), vec![container]);
+    let d = read(&clip_drawing(2000, vec![(0x77, vec![unread])], vec![linked]), Limits::default()).unwrap();
+    assert_eq!(rects(&d.pages[0].layers[0].objects), [[100, 0, 0]]);
+}
+
+/// Damage or a limit met elsewhere in the file does not change how a linked group is placed, be it
+/// before the group, after it or in what a container in it clips.
+#[test]
+fn damage_outside_a_linked_group_does_not_move_its_objects() {
+    let v = V(1200);
+    let half = Some([0.5, 0.0, 0.0, 0.5, 25.0, 25.0]);
+    let linked = || synth::linked_group(v, 28, half, Some([0.0, 101.0, 100.0, 0.0]), vec![clip_rect(v, 100.0, &[], [0.0, 0.0])]);
+    let damaged = || synth::object(v, 1, &[], None);
+    let lost = || chunk(b"lost", vec![0; 4]);
+    let cases = [
+        ("before", vec![damaged(), linked()]),
+        ("after", vec![linked(), lost()]),
+        ("in a group", vec![list(b"grp ", vec![lost()]), linked()]),
+        ("in a linked group around it", vec![synth::linked_group(v, 15, None, None, vec![linked(), lost()])]),
+    ];
+    for (at, objects) in cases {
+        let d = read(&overrun(clip_drawing(1200, Vec::new(), objects)), Limits::default()).unwrap();
+        assert_eq!(rects(&d.pages[0].layers[0].objects), [[100, 0, 0]], "{at}");
+        assert_eq!(d.warnings, vec![Warning::Damaged], "{at}");
+    }
+    let container = clip_rect(v, 100.0, &[synth::container(0x77)], [0.0, 0.0]);
+    let linked = synth::linked_group(v, 28, half, Some([0.0, 101.0, 100.0, 0.0]), vec![container]);
+    let d = read(&clip_drawing(1200, vec![(0x77, vec![unplaced(v)])], vec![linked]), Limits::default()).unwrap();
+    assert_eq!(rects(&d.pages[0].layers[0].objects), [[100, 0, 0], [10, 0, 0]]);
+    assert_eq!(d.warnings, vec![Warning::Damaged]);
+}
+
+/// A linked group that damage took objects from, or the place or points of one, is not measured
+/// whole: the objects read need only lie inside its box, as these do without the matrix.
+#[test]
+fn damage_in_a_linked_group_leaves_its_objects_inside_the_box() {
+    let v = V(1200);
+    let stretch = Some([10.0, 0.0, 0.0, 1.0, -190.0, 0.0]);
+    let placed = |more: Vec<synth::Node>| {
+        let mut objects = vec![clip_rect(v, 20.0, &[], [100.0, 0.0])];
+        objects.extend(more);
+        let linked = synth::linked_group(v, 28, stretch, Some([0.0, 20.0, 1000.0, 0.0]), objects);
+        let d = read(&overrun(clip_drawing(1200, Vec::new(), vec![linked])), Limits::default()).unwrap();
+        let first = d.pages[0].layers[0].objects.iter().find_map(|o| if let Object::Group { objects, .. } = o { objects.first() } else { None });
+        let Some(Object::Shape(s)) = first else { panic!("{:?}", d.pages[0].layers[0].objects) };
+        (s.matrix.0[0].round() as i64, d.warnings)
+    };
+    // With nothing left out, the objects lie nearer the box with the matrix.
+    assert_eq!(placed(vec![]), (10, vec![]));
+    let lost = || chunk(b"lost", vec![0; 4]);
+    let args = [(30, v.rect(10.0, 10.0, 0.0))];
+    let without_trfd = list(b"obj ", vec![list(b"lgob", vec![chunk(b"loda", v.loda(1, &args)), list(b"trfl", vec![lost()])])]);
+    let moved = list(b"trfl", vec![chunk(b"trfd", v.trfd(&[[1.0, 0.0, 0.0, 1.0, 50.0, 0.0]]))]);
+    let covered_trfd = list(b"obj ", vec![list(b"lgob", vec![chunk(b"loda", v.loda(1, &args)), list(b"lost", vec![]), moved])]);
+    let mut points = v.points(&[(100.0, 0.0, 0x00), (110.0, 0.0, 0x40), (110.0, 10.0, 0x40)]);
+    points[..4].copy_from_slice(&4u32.to_le_bytes());
+    let cut_curve = synth::object(v, 3, &[(30, points)], None);
+    let inner = synth::linked_group(v, 28, Some([1.0, 0.0, 0.0, 1.0, 100.0, 0.0]), None, vec![unplaced(v)]);
+    let cases = [
+        ("an object without its coordinates", synth::object(v, 1, &[], None)),
+        ("a matrix that can't be read", unplaced(v)),
+        ("a matrix that is lost", without_trfd),
+        ("a matrix that another list takes for its own", covered_trfd),
+        ("a curve cut short", cut_curve),
+        ("in a linked group", inner),
+        ("in a group", list(b"grp ", vec![unplaced(v)])),
+        ("chunks lost", lost()),
+        ("chunks lost in a group", list(b"grp ", vec![lost()])),
+    ];
+    for (what, object) in cases {
+        assert_eq!(placed(vec![object]), (1, vec![Warning::Damaged]), "{what}");
+    }
+}
+
+/// Inside a linked group whose matrix can't be read, another's objects are not where its box is
+/// measured, so they need only lie inside it: here they do either way, and its matrix is applied.
+#[test]
+fn a_linked_group_in_one_whose_matrix_is_lost_is_not_measured_whole() {
+    let v = V(1200);
+    let half = Some([0.5, 0.0, 0.0, 0.5, 25.0, 25.0]);
+    let inner = || synth::linked_group(v, 28, half, Some([0.0, 200.0, 200.0, 0.0]), vec![clip_rect(v, 100.0, &[], [0.0, 0.0])]);
+    let around = |trfd, object| {
+        let own = vec![chunk(b"loda", v.loda(28, &[])), list(b"trfl", vec![trfd])];
+        list(b"lnkg", vec![list(b"lgob", own), object])
+    };
+    let outer = |object| around(chunk(b"trfd", vec![0; 2]), object);
+    let read_with = |groups, object| read(&overrun(clip_drawing(1200, groups, vec![object])), Limits::default()).unwrap();
+    // The same objects nearer the box without the matrix, where nothing is lost.
+    assert_eq!(rects(&read_with(vec![], inner()).pages[0].layers[0].objects), [[100, 0, 0]]);
+    let d = read_with(vec![], outer(inner()));
+    assert_eq!(rects(&d.pages[0].layers[0].objects), [[50, 25, 25]]);
+    assert_eq!(d.warnings, vec![Warning::Damaged]);
+    let d = read_with(vec![], around(chunk(b"lost", vec![0; 4]), inner()));
+    assert_eq!(rects(&d.pages[0].layers[0].objects), [[50, 25, 25]]);
+    let d = read_with(vec![], outer(list(b"grp ", vec![inner()])));
+    assert_eq!(rects(&d.pages[0].layers[0].objects), [[50, 25, 25]]);
+    let container = clip_rect(v, 40.0, &[synth::container(0x77)], [0.0, 0.0]);
+    let d = read_with(vec![(0x77, vec![inner()])], outer(container));
+    assert_eq!(rects(&d.pages[0].layers[0].objects), [[40, 0, 0], [50, 25, 25]]);
+    // A list that takes the outer group's own `lgob` list for its own, and one that may have been
+    // lost after the objects.
+    let own = list(b"lgob", vec![chunk(b"loda", v.loda(28, &[])), chunk(b"trfd", v.trfd(&[[1.0, 0.0, 0.0, 1.0, 9.0, 0.0]]))]);
+    let lost = || chunk(b"lost", vec![0; 4]);
+    for kids in [vec![list(b"lost", vec![]), own, inner()], vec![inner(), lost()]] {
+        let d = read_with(vec![], list(b"lnkg", kids));
+        assert_eq!(rects(&d.pages[0].layers[0].objects), [[50, 25, 25]]);
+    }
+    // A list that takes the `trfl` list beside the outer group's own `loda` for its own.
+    let loda = || chunk(b"loda", v.loda(28, &[]));
+    let trfl = |x| list(b"trfl", vec![chunk(b"trfd", v.trfd(&[[1.0, 0.0, 0.0, 1.0, x, 0.0]]))]);
+    let d = read_with(vec![], list(b"lnkg", vec![loda(), list(b"lost", vec![]), trfl(9.0), inner()]));
+    assert_eq!(rects(&d.pages[0].layers[0].objects), [[50, 25, 25]]);
+    // An outer group whose own `loda` was read without a `lgob` list loses nothing of its own after
+    // its box or its objects, nor once its `trfl` list was read, here with a matrix that moves
+    // nothing.
+    let cases = [
+        vec![loda(), inner(), lost()],
+        vec![loda(), chunk(b"bbox", vec![0; 16]), list(b"lost", vec![]), inner()],
+        vec![loda(), trfl(0.0), list(b"lost", vec![]), inner()],
+    ];
+    for kids in cases {
+        let d = read_with(vec![], list(b"lnkg", kids));
+        assert_eq!(rects(&d.pages[0].layers[0].objects), [[100, 0, 0]]);
+        assert_eq!(d.warnings, vec![Warning::Damaged]);
+    }
+}
+
+/// The matrix of a linked group is lost as well when the redirect record of its own `trfd`, or of
+/// its `lgob` list, or of the `trfl` list beside its own `loda`, leads to no stream. The record of
+/// another chunk or list does not count, nor does that of a list after the group's box or its
+/// objects.
+#[test]
+fn a_linked_group_whose_own_record_is_lost_does_not_place_another_by_the_whole_box() {
+    let v = V(1700);
+    let loda = || chunk(b"loda", v.loda(28, &[]));
+    let own = || list(b"lgob", vec![loda()]);
+    let long = |id| chunk(id, vec![0; 12]);
+    let other = || list(b"othr", vec![]);
+    let objects = || list(b"gobj", vec![clip_rect(v, 100.0, &[], [0.0, 0.0])]);
+    // The group's chunks, the ids of the records that are lost, and the place of each square.
+    let cases = [
+        ("trfd", vec![long(b"trfd"), own()], vec![b"trfd"], vec![[50, 25, 25]]),
+        ("lgob", vec![own()], vec![b"LIST"], vec![[50, 25, 25]]),
+        ("trfl", vec![list(b"trfl", vec![long(b"trfd")]), loda()], vec![b"LIST"], vec![[50, 25, 25]]),
+        ("another chunk", vec![long(b"othr"), own()], vec![b"othr"], vec![[100, 0, 0]]),
+        ("another list", vec![other(), own()], vec![b"LIST"], vec![[100, 0, 0]]),
+        ("a list before the box", vec![loda(), other(), long(b"bbox")], vec![b"LIST", b"bbox"], vec![[50, 25, 25]]),
+        ("a list after the box", vec![loda(), long(b"bbox"), other()], vec![b"bbox", b"LIST"], vec![[100, 0, 0]]),
+        ("a list after the loda and the box", vec![loda(), long(b"bbox"), other()], vec![b"loda", b"LIST"], vec![[100, 0, 0]]),
+        ("a list after objects in a list", vec![loda(), objects(), other()], vec![b"LIST"], vec![[100, 0, 0], [100, 0, 0]]),
+    ];
+    for (what, mut kids, lost, expected) in cases {
+        // A list has a redirect record only when it is moved.
+        let moved: &[[u8; 4]] = match what {
+            "lgob" => &[*b"lgob"],
+            "trfl" => &[*b"trfl"],
+            _ => &[*b"othr"],
+        };
+        let half = Some([0.5, 0.0, 0.0, 0.5, 25.0, 25.0]);
+        kids.push(synth::linked_group(v, 28, half, Some([0.0, 200.0, 200.0, 0.0]), vec![clip_rect(v, 100.0, &[], [0.0, 0.0])]));
+        let mut body = vec![chunk(b"vrsn", 1700u16.to_le_bytes().to_vec())];
+        body.extend(clip_content(1700, Vec::new(), vec![list(b"lnkg", kids)]));
+        let mut members = synth::package16_members(1700, &body, false, moved);
+        let root = &mut members[0].data;
+        let group = root.windows(4).position(|w| w == b"lnkg").unwrap();
+        for id in lost {
+            // A record's stream number comes after its id and its size.
+            let record = [id.as_slice(), &16u32.to_le_bytes()].concat();
+            let at = group + root[group..].windows(8).position(|w| w == record).unwrap() + 8;
+            root[at..at + 4].copy_from_slice(&99u32.to_le_bytes());
+        }
+        let d = read(&synth::zip(&members, b""), Limits::default()).unwrap();
+        assert_eq!(rects(&d.pages[0].layers[0].objects), expected, "{what}");
+        assert_eq!(d.warnings, vec![Warning::Damaged], "{what}");
+    }
+}
+
+/// A 10 by 10 rectangle whose `trfd` chunk is too short to read.
+fn unplaced(v: V) -> synth::Node {
+    let own = vec![chunk(b"loda", v.loda(1, &[(30, v.rect(10.0, 10.0, 0.0))])), list(b"trfl", vec![chunk(b"trfd", vec![0; 2])])];
+    list(b"obj ", vec![list(b"lgob", own)])
+}
+
+/// `file` with the size of its `lost` chunk or list, if it has one, past the end of the list around
+/// it. The list around it loses the chunks after it, and a chunk itself.
+fn overrun(mut file: Vec<u8>) -> Vec<u8> {
+    if let Some(at) = file.windows(4).position(|w| w == b"lost") {
+        // A list's size comes before its form type.
+        let size = if file[..at - 4].ends_with(b"LIST") { at - 4 } else { at + 4 };
+        file[size..size + 4].copy_from_slice(&0x7fff_fff0u32.to_le_bytes());
+    }
+    file
+}
+
+/// The box of a linked group inside another is one on the page: it is compared with the objects
+/// where both groups' matrices place them.
+#[test]
+fn a_linked_group_in_a_linked_group_is_placed_by_both() {
+    let v = V(1200);
+    let by = |x: f64| Some([1.0, 0.0, 0.0, 1.0, x, 0.0]);
+    let bounds = Some([40.0, 10.0, 50.0, 0.0]);
+    let inner = synth::linked_group(v, 15, by(-60.0), bounds, vec![clip_rect(v, 10.0, &[], [0.0, 0.0])]);
+    let d = read(&clip_drawing(1200, Vec::new(), vec![synth::linked_group(v, 28, by(100.0), bounds, vec![inner])]), Limits::default()).unwrap();
+    assert_eq!(rects(&d.pages[0].layers[0].objects), [[10, 40, 0]]);
+    assert_eq!(d.warnings, vec![]);
+    // The same with the inner group clipped by a container the outer one holds.
+    let inner = synth::linked_group(v, 15, by(-60.0), bounds, vec![clip_rect(v, 10.0, &[], [0.0, 0.0])]);
+    let container = clip_rect(v, 40.0, &[synth::container(0x77)], [-80.0, 0.0]);
+    let outer = synth::linked_group(v, 28, by(100.0), Some([20.0, 40.0, 60.0, 0.0]), vec![container]);
+    let d = read(&clip_drawing(1200, vec![(0x77, vec![inner])], vec![outer]), Limits::default()).unwrap();
+    assert_eq!(rects(&d.pages[0].layers[0].objects), [[40, 20, 0], [10, 40, 0]]);
 }
 
 /// The objects left out are counted by kind: text (type 4, here without the `txsm` chunk the text
-/// reader needs), linked groups and the types the reader does not know; the shapes read are not
-/// counted. `bitmap.rs` counts the bitmaps.
+/// reader needs), linked groups without objects and the types the reader does not know; the shapes
+/// read are not counted. `bitmap.rs` counts the bitmaps.
 #[test]
 fn objects_left_out_are_counted_by_kind() {
     let v = V(1100);
     let raw = |kind: u32| synth::object(v, kind, &[(30, vec![0; 8])], None);
     let rect = clip_rect(v, 10.0, &[], [0.0, 0.0]);
-    let objects = vec![raw(4), rect, raw(0x31), raw(4), raw(0x30), list(b"lnkg", vec![raw(1)])];
+    let objects = vec![raw(4), rect, raw(0x31), raw(4), raw(0x30), synth::linked_group(v, 7, None, None, vec![])];
     let d = read(&clip_drawing(1100, Vec::new(), objects), Limits::default()).unwrap();
     assert_eq!(shapes(&d.pages[0].layers[0].objects).len(), 1);
     assert_eq!(d.left_out, LeftOut { text: 2, bitmaps: 0, linked_groups: 1, other: 2, emptied_clips: 0 });
     assert_eq!(d.left_out.objects(), 5);
-    // From version 16 neither kind of text is read, and both count as text.
+    // From version 16 text without its `txsm` chunk is left out, and both kinds count as text.
     let v = V(1600);
     let raw = |kind: u32| synth::object(v, kind, &[(30, vec![0; 8])], None);
     let d = read(&clip_drawing(1600, Vec::new(), vec![raw(4), raw(6)]), Limits::default()).unwrap();
@@ -2637,6 +3172,121 @@ fn artistic_text_opens_with_its_fonts_sizes_and_colors() {
     }
 }
 
+/// The text, font, size, weight and italic of a run.
+type TableRun = (String, String, f64, u16, bool);
+
+/// The runs of one paragraph of a drawing of `version`, whose style gives the scripts `rows`, and what
+/// the read warned of. Records 10, 20 and 30 are "Latin Face", "Asian Face" and "Right Face" in sets
+/// 0, 134 and 178, and 5 is "Sans B".
+fn runs_of_scripts(
+    version: u16,
+    rows: [synth::FontRow; 3],
+    styles: Vec<synth::CharStyle>,
+    chars: Vec<(u8, synth::TxChar)>,
+) -> (Vec<TableRun>, Vec<Warning>) {
+    let v = V(version);
+    let fonts = [(10, 0, "Latin Face"), (20, 134, "Asian Face"), (30, 178, "Right Face")];
+    let fonts = fonts.map(|(id, charset, name)| synth::font_record(v, id, charset, name)).to_vec();
+    let table = synth::stlt_scripts(v, &[], &[rows], &[], &[synth::TextStyle { id: 0x30, parent: 0, fill: 0, font: 0x10, align: 0 }]);
+    let paras = vec![synth::TxPara { style: 0x30, styles, chars }];
+    let t = synth::TxText { frame: 9, artistic: true, on_path: false, frame_34: false, paras };
+    let object = synth::text_object(v, 4, &[(200, 0x30u32.to_le_bytes().to_vec())], None, &t);
+    let d = read(&text_drawing_with(version, vec![list(b"fntt", fonts), table], vec![object]), Limits::default()).unwrap();
+    let runs = texts(&d)[0].paragraphs[0].runs.iter();
+    let runs = runs.map(|r| (r.text.clone(), r.font.as_deref().unwrap().to_string(), r.size.unwrap().round(), r.weight, r.italic));
+    (runs.collect(), d.warnings)
+}
+
+/// Regular Latin, bold East Asian and thin italic right-to-left letters.
+const LATIN: synth::FontRow = synth::FontRow { id: 0x10, font: 10, charset: 0, size: 18.0, style: 0x40 };
+const ASIAN: synth::FontRow = synth::FontRow { id: 0x10, font: 20, charset: 134, size: 54.0, style: 0x1000 };
+const RIGHT: synth::FontRow = synth::FontRow { id: 0x10, font: 30, charset: 178, size: 36.0, style: 0x2 };
+
+/// Each UTF-16 unit of `text`, in character style `style`.
+fn wide(text: &str, style: u8) -> Vec<(u8, synth::TxChar)> {
+    text.encode_utf16().map(|u| (style, synth::TxChar::Wide(u))).collect()
+}
+
+fn table_run(text: &str, font: &str, size: f64, weight: u16, italic: bool) -> TableRun {
+    (text.to_string(), font.to_string(), size, weight, italic)
+}
+
+/// In versions 12 to 15 East Asian and right-to-left letters take the font, size, weight and italic
+/// that their paragraph's style gives their script, and a character style sets what it holds over
+/// them in every script (R84).
+#[test]
+fn letters_take_the_font_their_style_table_names_for_their_script() {
+    use synth::CharStyle;
+    for version in [1200, 1500] {
+        let styles = vec![
+            CharStyle::default(),
+            CharStyle { font: Some((5, 0)), size: Some(24.0), ..CharStyle::default() },
+            CharStyle { style: Some(0x80), ..CharStyle::default() },
+        ];
+        let mut chars = wide("a \u{4e2d}\u{6587}\u{645} \u{645}", 0);
+        chars.extend(wide("b\u{4e2d}", 1));
+        chars.extend(wide("\u{4e2d}", 2));
+        let (runs, warnings) = runs_of_scripts(version, [LATIN, ASIAN, RIGHT], styles, chars);
+        let expected = [
+            table_run("a ", "Latin Face", 18.0, 400, false),
+            table_run("\u{4e2d}\u{6587}", "Asian Face", 54.0, 700, false),
+            table_run("\u{645} \u{645}", "Right Face", 36.0, 100, true),
+            table_run("b", "Sans B", 24.0, 400, false),
+            table_run("\u{4e2d}", "Sans B", 24.0, 700, false),
+            table_run("\u{4e2d}", "Asian Face", 54.0, 400, true),
+        ];
+        assert_eq!((runs, warnings), (expected.to_vec(), vec![]), "{version}");
+    }
+}
+
+/// Before version 12 letters are bytes. Arabic ones take the font, size, weight and italic the style
+/// names for right-to-left text, when that font is of the set they are stored in. The scripts share
+/// one size before version 10.
+#[test]
+fn letters_stored_as_bytes_take_the_font_of_their_script() {
+    use synth::{CharStyle, TxChar};
+    let styles = vec![CharStyle::default(), CharStyle { font: Some((30, 178)), ..CharStyle::default() }];
+    let chars = vec![(0, TxChar::Byte(b'a')), (1, TxChar::Byte(0xe3))];
+    let runs = |version, right| runs_of_scripts(version, [LATIN, ASIAN, right], styles.clone(), chars.clone());
+    let latin = table_run("a", "Latin Face", 18.0, 400, false);
+    let arabic = |size| table_run("\u{645}", "Right Face", size, 100, true);
+    for (version, size) in [(700, 18.0), (900, 18.0), (1000, 36.0), (1100, 36.0)] {
+        assert_eq!(runs(version, RIGHT), (vec![latin.clone(), arabic(size)], vec![]), "{version}");
+    }
+    let hebrew = synth::FontRow { charset: 177, ..RIGHT };
+    assert_eq!(runs(1100, hebrew), (vec![latin.clone(), table_run("\u{645}", "Right Face", 18.0, 400, false)], vec![]));
+    // Without a character style of its own a letter takes the paragraph's font for its script.
+    let rows = [synth::FontRow { charset: 178, ..LATIN }, ASIAN, RIGHT];
+    let own = vec![(0, TxChar::Byte(b'a')), (0, TxChar::Byte(0xe3))];
+    assert_eq!(runs_of_scripts(1100, rows, vec![CharStyle::default()], own), (vec![latin, arabic(36.0)], vec![]));
+}
+
+/// A script whose font has no record takes the Latin font whole. A size that is not above 0 is
+/// damage when a letter takes it, and gives the Latin size.
+#[test]
+fn a_script_without_a_font_of_its_own_takes_the_latin_one() {
+    let read = |asian, text| runs_of_scripts(1400, [LATIN, asian, RIGHT], vec![synth::CharStyle::default()], wide(text, 0));
+    // The size of a script whose font has no record is not looked at.
+    let missing = synth::FontRow { font: 99, size: 0.0, ..ASIAN };
+    assert_eq!(read(missing, "a\u{4e2d}"), (vec![table_run("a\u{4e2d}", "Latin Face", 18.0, 400, false)], vec![]));
+    let flat = synth::FontRow { size: 0.0, ..ASIAN };
+    let latin = table_run("a", "Latin Face", 18.0, 400, false);
+    assert_eq!(read(flat, "a"), (vec![latin.clone()], vec![]));
+    let asian = table_run("\u{4e2d}", "Asian Face", 18.0, 700, false);
+    assert_eq!(read(flat, "a\u{4e2d}"), (vec![latin, asian], vec![Warning::Damaged]));
+}
+
+/// A character that names a character style its paragraph does not have takes the first one, in the
+/// font of its script, and is damage; so does one of a paragraph without character styles.
+#[test]
+fn a_letter_of_a_missing_character_style_keeps_the_font_of_its_script() {
+    let first = synth::CharStyle { size: Some(24.0), ..synth::CharStyle::default() };
+    for (styles, size) in [(vec![], 54.0), (vec![first], 24.0)] {
+        let asian = vec![table_run("\u{4e2d}", "Asian Face", size, 700, false)];
+        assert_eq!(runs_of_scripts(1400, [LATIN, ASIAN, RIGHT], styles, wide("\u{4e2d}", 9)), (asian, vec![Warning::Damaged]));
+    }
+}
+
 /// Bytes from 0x80 in a Japanese, Korean or Chinese character set, which are not decoded, give the
 /// unsupported-objects warning, in text and in a font name before version 12 (the font records are
 /// read when the drawing's first text is); ASCII in those sets reads without it (R85).
@@ -2747,6 +3397,335 @@ fn paragraph_text_opens_in_its_frame() {
         assert!((w - 200.0).abs() < 0.01 && (h - 100.0).abs() < 0.01, "{version}: {w} {h}");
         let words: Vec<&str> = text.paragraphs.iter().flat_map(|p| p.runs.iter().map(|r| r.text.as_str())).collect();
         assert_eq!(words, ["one", "two"], "{version} {frame_34}");
+    }
+}
+
+/// Paragraph text in several columns opens as one column in its whole frame, with the
+/// unsupported-objects warning. A frame that counts one column gives no warning (R81).
+#[test]
+fn paragraph_text_in_several_columns_opens_as_one() {
+    use synth::{TxPara, TxText};
+    let told = [Warning::UnsupportedObjects].as_slice();
+    let cases = [
+        ([(2_000_000, 0)].as_slice(), [].as_slice()),
+        (&[(900_000, 200_000), (900_000, 0)], told),
+        (&[(500_000, 200_000), (700_000, 100_000), (500_000, 0)], told),
+    ];
+    for (version, frame_34) in TEXT_VERSIONS.iter().map(|v| (*v, false)).chain([(800, true)]) {
+        let v = V(version);
+        let t = TxText { frame: 9, artistic: false, on_path: false, frame_34, paras: vec![TxPara::plain(0x30, "one"), TxPara::plain(0x30, "two")] };
+        for (columns, expect) in cases {
+            let of = format!("{version} {frame_34} {}", columns.len());
+            let object = synth::text_object(v, 6, &[(200, 0x30u32.to_le_bytes().to_vec()), synth::frame_arg(v, 200.0, 100.0)], None, &t);
+            let object = synth::map_chunk(object, b"txsm", |_| synth::txsm_columns(v, &t, columns));
+            let d = read(&text_drawing(version, vec![object]), Limits::default()).unwrap_or_else(|e| panic!("{of}: {e}"));
+            assert_eq!((d.warnings.as_slice(), d.left_out.text), (expect, 0), "{of}");
+            let [text] = texts(&d)[..] else { panic!("{of}: {:?}", d.pages[0].layers[0].objects) };
+            let (w, h) = text.frame.unwrap();
+            assert!((w - 200.0).abs() < 0.01 && (h - 100.0).abs() < 0.01, "{of}: {w} {h}");
+            let words: Vec<&str> = text.paragraphs.iter().flat_map(|p| p.runs.iter().map(|r| r.text.as_str())).collect();
+            assert_eq!(words, ["one", "two"], "{of}");
+        }
+    }
+}
+
+/// The versions whose version 16 and later text layouts differ (R108): the JSON in UTF-16, in
+/// UTF-8, and with the trailing word.
+const TEXT16_VERSIONS: [u16; 5] = [1600, 1700, 2100, 2200, 2400];
+
+fn look16(font: &str, size: f64, weight: u32) -> synth::Tx16Look {
+    synth::Tx16Look { font: Some(font.into()), size: Some(size), weight: Some(weight), ..synth::Tx16Look::default() }
+}
+
+fn text16_drawing(version: u16, kind: u32, t: &synth::Tx16Text) -> Vec<u8> {
+    let v = V(version);
+    let frame = if kind == 6 { synth::frame_arg(v, 200.0, 100.0) } else { (30, [v.coord(0.0), v.coord(0.0)].concat()) };
+    let object = synth::text_object16(v, kind, &[(20, 1u32.to_le_bytes().to_vec()), frame], Some([1.0, 0.0, 0.0, 1.0, 10.0, -20.0]), t);
+    text_drawing(version, vec![object])
+}
+
+/// Artistic text of version 16 and later opens as text: each character takes the font, size,
+/// weight, style and color of its style entry over its paragraph's style, wide characters decode as
+/// UTF-16, a carriage return is a line break, and the paragraph's alignment and line spacing apply.
+#[test]
+fn json_styled_text_opens_with_its_fonts_sizes_and_colors() {
+    use synth::{Tx16Look, Tx16Para, Tx16Text, TxChar};
+    for version in TEXT16_VERSIONS {
+        let bytes = |s: &[u8], style: u8| s.iter().map(move |b| (style, TxChar::Byte(*b))).collect::<Vec<_>>();
+        let mut chars = bytes(b"Hi ", 0);
+        chars.extend(bytes(&[0xE9], 1));
+        chars.push((1, TxChar::Wide(0x2019)));
+        chars.extend(bytes(b"\r", 0));
+        chars.extend(bytes(b"B", 2));
+        let italic = Tx16Look { italic: Some(true), fill: Some("RGB255,USER,255,0,0,100,x".into()), ..Tx16Look::default() };
+        let bold = Tx16Look { weight: Some(4096), outline: Some((2.0, "RGB255,USER,0,0,255,100,x".into())), ..Tx16Look::default() };
+        let first = Tx16Para {
+            base: look16("Face One", 24.0, 64),
+            justify: Some(2),
+            line_spacing: Some(560_000),
+            entries: vec![Tx16Look::default(), italic, bold],
+            chars,
+            ..Tx16Para::default()
+        };
+        let second =
+            Tx16Para { base: look16("Face Two", 10.0, 64), entries: vec![Tx16Look::default()], chars: bytes(b"x", 0), ..Tx16Para::default() };
+        let t = Tx16Text { artistic: true, paras: vec![first, second], on_path: false };
+        let d = read(&text16_drawing(version, 4, &t), Limits::default()).unwrap_or_else(|e| panic!("{version}: {e}"));
+        assert_eq!(d.warnings, Vec::<Warning>::new(), "{version}");
+        assert_eq!(d.left_out.text, 0, "{version}");
+        let [text] = texts(&d)[..] else { panic!("{version}: {:?}", d.pages[0].layers[0].objects) };
+        let [_, _, _, _, x, y] = text.matrix.0;
+        assert!((x - 10.0).abs() < 0.01 && (y + 20.0).abs() < 0.01, "{version}: {:?}", text.matrix);
+        let [first, second] = text.paragraphs.as_slice() else { panic!("{version}: {:?}", text.paragraphs) };
+        assert_eq!((first.align, second.align), (Align::Center, Align::None), "{version}");
+        assert!(matches!(first.line_spacing, Some(s) if (s - 0.56).abs() < 1e-9), "{version}: {:?}", first.line_spacing);
+        assert_eq!(second.line_spacing, None, "{version}");
+        let runs: Vec<(&str, u16, bool)> = first.runs.iter().map(|r| (r.text.as_str(), r.weight, r.italic)).collect();
+        assert_eq!(runs, [("Hi ", 400, false), ("\u{e9}\u{2019}", 400, true), ("\n", 400, false), ("B", 700, false)], "{version}");
+        assert!(first.runs.iter().all(|r| r.font.as_deref() == Some("Face One")), "{version}");
+        // Runs of one font share its name.
+        assert!(std::sync::Arc::ptr_eq(first.runs[0].font.as_ref().unwrap(), first.runs[1].font.as_ref().unwrap()), "{version}");
+        assert!(first.runs.iter().all(|r| (r.size.unwrap() - 24.0).abs() < 0.01), "{version}");
+        assert!((second.runs[0].size.unwrap() - 10.0).abs() < 0.01, "{version}");
+        // The entry that sets no fill takes the object's; the one that does, its own.
+        assert_eq!(first.runs[0].fill, Some(Color::Cmyk([0.0, 0.0, 0.0, 1.0])), "{version}");
+        assert!(matches!(first.runs[1].fill, Some(Color::Rgb([r, g, b])) if r > 0.99 && g < 0.01 && b < 0.01), "{version}: {:?}", first.runs[1].fill);
+        assert!(first.runs[0].outline.is_none() && first.runs[1].outline.is_none(), "{version}");
+        let outline = first.runs[3].outline.as_ref().unwrap_or_else(|| panic!("{version}: no outline"));
+        assert!((outline.width - 2.0).abs() < 0.01, "{version}: {}", outline.width);
+    }
+}
+
+/// Paragraph text of version 16 and later carries the frame of its object, and styles that say
+/// nothing give runs that inherit the paragraph's.
+#[test]
+fn json_styled_paragraph_text_has_its_frame() {
+    use synth::Tx16Text;
+    for version in TEXT16_VERSIONS {
+        let mut t = Tx16Text::plain("one", false);
+        t.paras[0].base = look16("Face One", 12.0, 64);
+        let d = read(&text16_drawing(version, 6, &t), Limits::default()).unwrap_or_else(|e| panic!("{version}: {e}"));
+        assert_eq!(d.warnings, Vec::<Warning>::new(), "{version}");
+        let [text] = texts(&d)[..] else { panic!("{version}: {:?}", d.pages[0].layers[0].objects) };
+        let (w, h) = text.frame.unwrap();
+        assert!((w - 200.0).abs() < 0.01 && (h - 100.0).abs() < 0.01, "{version}: {w} {h}");
+        let run = &text.paragraphs[0].runs[0];
+        assert_eq!((run.text.as_str(), run.font.as_deref(), run.weight), ("one", Some("Face One"), 400), "{version}");
+    }
+}
+
+/// Several columns and a vertical alignment, which the frame of version 16 and later paragraph text
+/// sets, are told, and the text is read. A frame of one column at the top, or one that says nothing,
+/// gives no warning (R118).
+#[test]
+fn json_styled_frames_tell_columns_and_vertical_alignment() {
+    let told = [Warning::UnsupportedObjects].as_slice();
+    let cases = [
+        ("", [].as_slice()),
+        ("\"columns\":\"1000,0\",\"equalWidthColumns\":\"1\",\"rtlColumns\":\"0\",\"v_justify\":\"0\"", &[]),
+        ("\"columns\":\"1000,50\"", &[]),
+        ("\"columns\":\"450,100,450,0\",\"equalWidthColumns\":\"1\"", told),
+        ("\"columns\":{}", told),
+        ("\"columns\":\"1000,0\",\"v_justify\":\"1\"", told),
+        ("\"v_justify\":\"x\"", told),
+    ];
+    let t = synth::Tx16Text::plain("one", false);
+    for version in TEXT16_VERSIONS {
+        let v = V(version);
+        for (frame, expect) in cases {
+            let object = synth::text_object16(v, 6, &[synth::frame_arg(v, 200.0, 100.0)], None, &t);
+            let object = synth::map_chunk(object, b"txsm", |_| synth::txsm16_framed(v, &t, frame));
+            let d = read(&text_drawing(version, vec![object]), Limits::default()).unwrap_or_else(|e| panic!("{version} {frame}: {e}"));
+            assert_eq!(d.warnings, expect, "{version} {frame}");
+            let [text] = texts(&d)[..] else { panic!("{version} {frame}: {:?}", d.pages[0].layers[0].objects) };
+            assert_eq!((text.paragraphs[0].runs[0].text.as_str(), d.left_out.text), ("one", 0), "{version} {frame}");
+        }
+    }
+}
+
+type ScriptRun = (String, String, f64, u16);
+
+/// The runs of a paragraph of one style entry whose letters are Latin at 24 points, East Asian at 36
+/// and right-to-left at 48, each in a font of its own, and what the read warned of.
+fn runs_by_script(text: &str, locale: Option<&str>) -> (Vec<ScriptRun>, Vec<Warning>) {
+    let mut t = synth::Tx16Text::plain("", true);
+    let para = &mut t.paras[0];
+    para.base = look16("Latin Face", 24.0, 64);
+    para.base.far_east = "\"font\":\"Asian Face\",\"size\":\"127000\",\"weight\":\"4096\"".into();
+    para.base.rtl = "\"font\":\"Right Face\",\"size\":\"169333\"".into();
+    para.entries[0].locale = locale.map(String::from);
+    para.chars = text.encode_utf16().map(|u| (0, synth::TxChar::Wide(u))).collect();
+    let d = read(&text16_drawing(2200, 4, &t), Limits::default()).unwrap();
+    let [text] = texts(&d)[..] else { panic!("{:?}", d.pages[0].layers[0].objects) };
+    let runs = text.paragraphs[0].runs.iter().map(|r| (r.text.clone(), r.font.as_deref().unwrap().to_string(), r.size.unwrap().round(), r.weight));
+    (runs.collect(), d.warnings)
+}
+
+/// Each letter takes the font its style names for the letter's script (R110).
+#[test]
+fn json_styled_letters_take_the_font_of_their_script() {
+    let run = |text: &str, font: &str, size, weight| (text.to_string(), font.to_string(), size, weight);
+    let (runs, warnings) = runs_by_script("ab \u{633}\u{644} \u{633} c", None);
+    let right = run("\u{633}\u{644} \u{633}", "Right Face", 48.0, 400);
+    assert_eq!(runs, [run("ab ", "Latin Face", 24.0, 400), right, run(" c", "Latin Face", 24.0, 400)]);
+    assert_eq!(warnings, []);
+    // In an East Asian language Latin letters are as large as the East Asian ones.
+    let (runs, warnings) = runs_by_script("a\u{4e2d}\u{6587}", Some("JPN"));
+    assert_eq!(runs, [run("a", "Latin Face", 36.0, 400), run("\u{4e2d}\u{6587}", "Asian Face", 36.0, 700)]);
+    assert_eq!(warnings, []);
+    // In another one the size of East Asian letters is not certain.
+    let (runs, warnings) = runs_by_script("a\u{4e2d}", None);
+    assert_eq!(runs, [run("a", "Latin Face", 24.0, 400), run("\u{4e2d}", "Asian Face", 24.0, 700)]);
+    assert_eq!(warnings, [Warning::UnsupportedObjects]);
+    // Fonts for scripts the text does not hold say nothing.
+    assert_eq!(runs_by_script("ab", None), (vec![run("ab", "Latin Face", 24.0, 400)], vec![]));
+}
+
+/// An entry without a locale uses the paragraph's locale. An invalid entry uses entry 0's face
+/// for the character's script and gives a damage warning.
+#[test]
+fn json_styled_entries_share_the_locale_of_their_paragraph() {
+    let mut t = synth::Tx16Text::plain("a", true);
+    let para = &mut t.paras[0];
+    para.base = look16("Face", 24.0, 64);
+    para.base.far_east = "\"size\":\"127000\"".into();
+    para.base.rtl = "\"font\":\"Right Face\"".into();
+    para.entries[0].locale = Some("KOR".into());
+    para.entries.push(synth::Tx16Look { italic: Some(true), ..synth::Tx16Look::default() });
+    para.entries.push(synth::Tx16Look { locale: Some("ENU".into()), ..synth::Tx16Look::default() });
+    para.chars = [0, 1, 2].map(|entry| (entry, synth::TxChar::Byte(b'a'))).to_vec();
+    let d = read(&text16_drawing(2200, 4, &t), Limits::default()).unwrap();
+    let sizes: Vec<f64> = texts(&d)[0].paragraphs[0].runs.iter().map(|r| r.size.unwrap().round()).collect();
+    assert_eq!((sizes, d.warnings), (vec![36.0, 36.0, 24.0], vec![]));
+    t.paras[0].chars = vec![(9, synth::TxChar::Wide(0x05d0))];
+    let d = read(&text16_drawing(2200, 4, &t), Limits::default()).unwrap();
+    assert_eq!(texts(&d)[0].paragraphs[0].runs[0].font.as_deref(), Some("Right Face"));
+    assert_eq!(d.warnings, [Warning::Damaged]);
+}
+
+/// What a style asks for and is not read is told, not dropped: an underline, a shift, another
+/// spacing, a palette color, an unknown color model, a tab, and an unread fill.
+#[test]
+fn json_styled_text_tells_what_it_does_not_read() {
+    use synth::{Tx16Look, Tx16Text};
+    let check = |label: &str, edit: &dyn Fn(&mut Tx16Text), expect: Vec<Warning>| {
+        let mut t = Tx16Text::plain("ab", true);
+        edit(&mut t);
+        assert_eq!(read(&text16_drawing(2400, 4, &t), Limits::default()).unwrap().warnings, expect, "{label}");
+    };
+    check("clean", &|_| {}, vec![]);
+    check("tab", &|t| t.paras[0].chars[0].1 = synth::TxChar::Byte(b'\t'), vec![Warning::UnsupportedObjects]);
+    check("underline", &|t| t.paras[0].entries[0] = Tx16Look { underline: true, ..Tx16Look::default() }, vec![Warning::UnsupportedObjects]);
+    check("shift", &|t| t.paras[0].base = Tx16Look { shift: true, ..Tx16Look::default() }, vec![Warning::UnsupportedObjects]);
+    check("palette", &|t| t.paras[0].base.fill = Some("CMYK,PANTONE,0,0,0,100,100,x".into()), vec![Warning::UnsupportedObjects]);
+    check("model", &|t| t.paras[0].base.fill = Some("LAB,USER,1,2,3,100,x".into()), vec![Warning::UnknownColors]);
+    check("spacing", &|t| t.paras[0].extra = "\"interCharSpacing\":\"280000\"".into(), vec![Warning::UnsupportedObjects]);
+    check("indent", &|t| t.paras[0].extra = "\"leftMargin\":\"5\"".into(), vec![Warning::UnsupportedObjects]);
+    check("default word spacing", &|t| t.paras[0].extra = "\"interWordSpacing\":\"1000000\"".into(), vec![]);
+    check("no fill", &|t| t.paras[0].base.fill = Some(String::new()), vec![]);
+    check("unread fill", &|t| t.paras[0].base.fill = Some("type:2".into()), vec![Warning::UnsupportedFills]);
+}
+
+/// `object` with byte `at` of its `txsm` chunk set to `value`; `at` counts back from the end when
+/// it is below 0.
+fn with_text_byte(object: synth::Node, at: isize, value: u8) -> synth::Node {
+    synth::map_chunk(object, b"txsm", |mut b| {
+        let at = if at < 0 { b.len() - at.unsigned_abs() } else { at.unsigned_abs() };
+        b[at] = value;
+        b
+    })
+}
+
+/// Text in more than one frame, or with a value after its paragraphs, whose layouts are not known,
+/// is left out as not read, and a chunk that is cut or damaged is a damaged object, not a panic or
+/// a partial text.
+#[test]
+fn json_styled_text_that_cannot_be_read_is_left_out() {
+    use synth::Tx16Text;
+    let t = Tx16Text::plain("abc", true);
+    let v = V(2400);
+    for (at, value) in [(0x29, 2), (-4, 1)] {
+        let object = with_text_byte(synth::text_object16(v, 4, &[], None, &t), at, value);
+        let d = read(&text_drawing(2400, vec![object]), Limits::default()).unwrap();
+        assert!(texts(&d).is_empty(), "{at}");
+        assert_eq!((d.left_out.text, d.warnings), (1, vec![Warning::UnsupportedObjects]), "{at}");
+    }
+    let whole = synth::txsm16(v, &t);
+    for cut in [0, 1, 0x61, 0x77, whole.len() / 2, whole.len() - 1] {
+        let object = synth::object(v, 4, &[(20, 1u32.to_le_bytes().to_vec()), (30, [v.coord(0.0), v.coord(0.0)].concat())], None);
+        let synth::Node::List(form, mut kids) = object else { panic!("not a list") };
+        kids.push(chunk(b"txsm", whole[..cut].to_vec()));
+        let d = read(&text_drawing(2400, vec![synth::Node::List(form, kids)]), Limits::default()).unwrap();
+        assert!(texts(&d).is_empty(), "{cut}");
+        assert_eq!(d.left_out.text, 1, "{cut}");
+        assert!(!d.warnings.is_empty(), "{cut}");
+    }
+}
+
+/// The text limit counts the paragraphs, styles and characters of version 16 and later text before
+/// they are built.
+#[test]
+fn json_styled_text_is_bounded_by_the_text_limit() {
+    use synth::Tx16Text;
+    let t = Tx16Text::plain(&"a".repeat(500), true);
+    let bytes = text16_drawing(2400, 4, &t);
+    let ok = read(&bytes, Limits::default()).unwrap();
+    assert_eq!(texts(&ok).len(), 1);
+    let tight = Limits { text: 100, ..Limits::default() };
+    let d = read(&bytes, tight).unwrap();
+    assert!(texts(&d).is_empty());
+    assert!(d.warnings.contains(&Warning::TooDeep), "{:?}", d.warnings);
+}
+
+/// Text that is refused after its styles are read takes from the text limit too, so a file of many
+/// such chunks does not read each against the whole limit.
+#[test]
+fn refused_json_styled_text_takes_from_the_text_limit() {
+    use synth::Tx16Text;
+    let v = V(2400);
+    let object = |refused: bool| {
+        let t = Tx16Text::plain(&"a".repeat(60), true);
+        let args = [(20, 1u32.to_le_bytes().to_vec()), (30, [v.coord(0.0), v.coord(0.0)].concat())];
+        // A value after the paragraphs refuses the text.
+        with_text_byte(synth::text_object16(v, 4, &args, None, &t), -4, u8::from(refused))
+    };
+    let limits = Limits { text: 100, ..Limits::default() };
+    let alone = read(&text_drawing(2400, vec![object(false)]), limits).unwrap();
+    assert_eq!(texts(&alone).len(), 1);
+    let after = read(&text_drawing(2400, vec![object(true), object(false)]), limits).unwrap();
+    assert!(texts(&after).is_empty());
+    assert_eq!(after.left_out.text, 2);
+    assert!(after.warnings.contains(&Warning::TooDeep), "{:?}", after.warnings);
+}
+
+proptest! {
+    /// Any edit of the `txsm` chunk of version 16 and later text is read or left out, never a panic.
+    #[test]
+    fn never_panics_on_mutated_json_styled_text(
+        version in prop::sample::select(TEXT16_VERSIONS.to_vec()),
+        artistic: bool,
+        cut in any::<usize>(),
+        edits in prop::collection::vec((any::<usize>(), any::<u8>()), 0..16),
+    ) {
+        let v = V(version);
+        let mut t = synth::Tx16Text::plain("some text", artistic);
+        t.paras[0].entries.push(look16("Face", 12.0, 256));
+        t.paras[0].chars[2].0 = 1;
+        let (kind, frame) = if artistic { (4, (30, vec![0; 8])) } else { (6, synth::frame_arg(v, 200.0, 100.0)) };
+        let drawing = |body: Vec<u8>| {
+            let synth::Node::List(form, mut kids) = synth::object(v, kind, std::slice::from_ref(&frame), None) else { panic!("not a list") };
+            kids.push(chunk(b"txsm", body));
+            text_drawing(version, vec![synth::Node::List(form, kids)])
+        };
+        let mut body = synth::txsm16(v, &t);
+        // The chunk reads before its edits, so that they reach the text reader.
+        prop_assert_eq!(texts(&read(&drawing(body.clone()), Limits::default()).unwrap()).len(), 1);
+        let n = body.len();
+        for (at, b) in edits {
+            body[at % n] = b;
+        }
+        body.truncate(cut % (n + 1));
+        let _ = read(&drawing(body), Limits::default());
     }
 }
 
@@ -3048,7 +4027,271 @@ fn a_short_font_record_is_damage_only_for_a_drawing_with_text() {
     assert_eq!(d.warnings, [Warning::Damaged]);
 }
 
-/// Text set along a path comes in as straight text, with the unsupported-objects warning.
+/// The versions whose text on a path is laid out differently (R114), before and after JSON styles.
+const PATH_VERSIONS: [u16; 6] = [700, 800, 1300, 1500, 1600, 2400];
+
+/// Artistic text of `version`, named 1, with no alignment, `offset` points along a path and
+/// `distance` points to its left.
+fn text_along(version: u16, offset: f64, distance: f64) -> synth::Node {
+    use synth::{Tx16Text, TxPara, TxText};
+    let v = V(version);
+    let text = if version >= 1600 {
+        synth::text_object16(v, 4, &[], None, &Tx16Text { on_path: true, ..Tx16Text::plain("along", true) })
+    } else {
+        let t = TxText { frame: 1, artistic: true, on_path: true, frame_34: false, paras: vec![TxPara::plain(0x99, "along")] };
+        synth::text_object(v, 4, &[], None, &t)
+    };
+    synth::numbered(synth::on_path(v, text, offset, distance), 1)
+}
+
+/// An open curve of two lines, named 2, placed by `matrix`.
+fn guide_curve(version: u16, matrix: [f64; 6]) -> synth::Node {
+    let v = V(version);
+    let points = v.points(&[(0.0, 0.0, 0x00), (50.0, 0.0, 0x40), (50.0, 80.0, 0x40)]);
+    synth::numbered(synth::object(v, 3, &[(30, points)], Some(matrix)), 2)
+}
+
+/// Whether `m` is `expected`, but for the rounding of stored numbers.
+fn same_matrix(m: Matrix, expected: [f64; 6]) -> bool {
+    m.0.iter().zip(expected).all(|(a, b)| (a - b).abs() < 1e-6)
+}
+
+/// Text set along a path names the path its link gives, as the path's object places it, and where
+/// it starts there.
+#[test]
+fn text_on_a_curve_names_the_curve_and_its_place_there() {
+    for version in PATH_VERSIONS {
+        let objects = vec![text_along(version, 30.0, -6.0), guide_curve(version, [2.0, 0.0, 0.0, 2.0, 5.0, -5.0])];
+        let d = read(&text_drawing_with(version, vec![synth::link_table(&[[0x10, 1, 7], [0x40, 1, 2]])], objects), Limits::default()).unwrap();
+        assert_eq!(d.warnings, [], "{version}");
+        let text = texts(&d)[0];
+        assert_eq!(text.paragraphs[0].runs[0].text, "along", "{version}");
+        let on = text.on_path.as_ref().unwrap();
+        let curve = shapes(&d.pages[0].layers[0].objects)[0];
+        assert_eq!((&*on.geometry, on.matrix), (&curve.geometry, curve.matrix), "{version}");
+        assert!(same_matrix(on.matrix, [2.0, 0.0, 0.0, 2.0, 5.0, -5.0]), "{version}: {on:?}");
+        assert!((on.offset - 30.0).abs() < 1e-3 && (on.distance + 6.0).abs() < 1e-3, "{version}: {on:?}");
+        assert!(!on.centered, "{version}");
+    }
+}
+
+/// Text set along a whole ellipse is centered about its place, which counts from the ellipse's own
+/// angle: here 270 degrees, at the top of a box whose height is below 0.
+#[test]
+fn text_on_an_ellipse_is_centered_and_starts_at_its_angle() {
+    for version in [800, 2400] {
+        let v = V(version);
+        let ellipse = [v.coord(40.0), v.coord(-20.0), v.angle(270.0), v.angle(270.0), v.word(0)].concat();
+        let ellipse = synth::numbered(synth::object(v, 2, &[(30, ellipse)], None), 2);
+        let file = text_drawing_with(version, vec![synth::link_table(&[[0x40, 1, 2]])], vec![ellipse, text_along(version, 47.0, 3.0)]);
+        let d = read(&file, Limits::default()).unwrap();
+        assert_eq!(d.warnings, [], "{version}");
+        let on = texts(&d)[0].on_path.as_ref().unwrap();
+        assert!(on.centered, "{version}");
+        let Geometry::Path(path) = &*on.geometry else { panic!("{version}: {on:?}") };
+        let [sub] = path.subpaths.as_slice() else { panic!("{version}: {on:?}") };
+        assert!(sub.closed && (sub.start.x - 20.0).abs() < 1e-3 && sub.start.y.abs() < 1e-3, "{version}: {sub:?}");
+        // The first quarter runs to the right end of the box.
+        let Some(Segment::Cubic(_, _, end)) = sub.segments.first() else { panic!("{version}: {sub:?}") };
+        assert!((end.x - 40.0).abs() < 1e-3 && (end.y + 10.0).abs() < 1e-3, "{version}: {end:?}");
+    }
+}
+
+/// Text whose path is not linked, is missing, is not a shape, or lies in a linked group without the
+/// text is straight text with the unsupported-objects warning, and is not left out.
+#[test]
+fn text_whose_path_is_not_found_is_straight() {
+    let still = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    for version in [1300, 2400] {
+        let v = V(version);
+        let (text, curve) = (|| text_along(version, 30.0, 0.0), || guide_curve(version, still));
+        let empty = synth::numbered(synth::object(v, 3, &[(30, v.points(&[(0.0, 0.0, 0x00)]))], None), 2);
+        let apart = synth::linked_group(v, 15, Some([1.0, 0.0, 0.0, 1.0, 9.0, 0.0]), None, vec![curve()]);
+        let cases = [
+            ("not linked", vec![], vec![text(), curve()]),
+            ("another link", vec![[0xd0, 1, 2]], vec![text(), curve()]),
+            ("missing", vec![[0x40, 1, 3]], vec![text(), curve()]),
+            ("text", vec![[0x40, 1, 1]], vec![text(), curve()]),
+            ("empty", vec![[0x40, 1, 2]], vec![text(), empty]),
+            ("apart", vec![[0x40, 1, 2]], vec![text(), apart]),
+        ];
+        for (name, links, objects) in cases {
+            let d = read(&text_drawing_with(version, vec![synth::link_table(&links)], objects), Limits::default()).unwrap();
+            assert_eq!(texts(&d).len(), 1, "{version} {name}");
+            assert_eq!(texts(&d)[0].on_path, None, "{version} {name}");
+            assert_eq!((d.left_out.text, d.warnings), (0, vec![Warning::UnsupportedObjects]), "{version} {name}");
+        }
+    }
+}
+
+/// Text whose path its own object places as one point, or past what a number holds, is straight
+/// text with the unsupported-objects warning; a path that is level or upright keeps its text.
+#[test]
+fn text_on_a_path_placed_as_a_point_is_straight() {
+    for version in [1300, 2400] {
+        let v = V(version);
+        let on = |to: (f64, f64), matrix: [f64; 6]| {
+            let points = v.points(&[(0.0, 0.0, 0x00), (to.0, to.1, 0x40)]);
+            let line = synth::numbered(synth::object(v, 3, &[(30, points)], Some(matrix)), 2);
+            let objects = vec![text_along(version, 30.0, 0.0), line];
+            read(&text_drawing_with(version, vec![synth::link_table(&[[0x40, 1, 2]])], objects), Limits::default()).unwrap()
+        };
+        let (level, upright) = ([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+        for (to, matrix) in [((0.0, 50.0), level), ((50.0, 0.0), upright), ((50.0, 80.0), [1e308, 0.0, 0.0, 1e308, 0.0, 0.0])] {
+            let d = on(to, matrix);
+            assert_eq!(texts(&d)[0].on_path, None, "{version} {to:?} {matrix:?}");
+            assert_eq!((d.left_out.text, d.warnings), (0, vec![Warning::UnsupportedObjects]), "{version} {to:?} {matrix:?}");
+        }
+        for (to, matrix) in [((50.0, 0.0), level), ((0.0, 50.0), upright), ((50.0, 80.0), level), ((50.0, 80.0), upright)] {
+            let d = on(to, matrix);
+            assert!(texts(&d)[0].on_path.is_some(), "{version} {to:?} {matrix:?}");
+            assert_eq!(d.warnings, [], "{version} {to:?} {matrix:?}");
+        }
+    }
+}
+
+/// Text whose path lost its transform at the depth limit is straight, since the path has no place.
+#[test]
+fn text_on_a_path_without_its_transform_is_straight() {
+    let objects = vec![text_along(1300, 30.0, 0.0), guide_curve(1300, [1.0, 0.0, 0.0, 1.0, 5.0, 0.0])];
+    let file = text_drawing_with(1300, vec![synth::link_table(&[[0x40, 1, 2]])], objects);
+    // A page, its `gobj` list, a layer, an object, its `lgob` list and the `trfl` list in it.
+    for (depth, on_path) in [(6, true), (5, false)] {
+        let d = read(&file, Limits { depth, ..Limits::default() }).unwrap();
+        assert_eq!(texts(&d)[0].on_path.is_some(), on_path, "{depth}");
+        assert_eq!(d.warnings.contains(&Warning::UnsupportedObjects), !on_path, "{depth}: {:?}", d.warnings);
+    }
+}
+
+/// The path of a text in a linked group is checked where the group places it, not where its own
+/// object does.
+#[test]
+fn a_linked_group_brings_a_path_to_a_size_that_can_be_used() {
+    let v = V(1300);
+    let drawn = |objects| read(&text_drawing_with(1300, vec![synth::link_table(&[[0x40, 1, 2]])], objects), Limits::default()).unwrap();
+    let inside = || vec![text_along(1300, 30.0, 0.0), guide_curve(1300, [1e307, 0.0, 0.0, 1e307, 0.0, 0.0])];
+    assert_eq!(texts(&drawn(inside()))[0].on_path, None);
+    let d = drawn(vec![synth::linked_group(v, 15, Some([1e-307, 0.0, 0.0, 1e-307, 0.0, 0.0]), None, inside())]);
+    let [Object::Group { objects, .. }] = d.pages[0].layers[0].objects.as_slice() else { panic!("{d:?}") };
+    let [Object::Text(text), Object::Shape(_)] = objects.as_slice() else { panic!("{objects:?}") };
+    assert!(same_matrix(text.on_path.as_ref().unwrap().matrix, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]), "{:?}", text.on_path);
+}
+
+/// A linked group without a matrix leaves the path of its texts where it is, and checking it there
+/// again takes nothing from the limit of points.
+#[test]
+fn a_linked_group_without_a_matrix_does_not_measure_the_paths_of_its_texts() {
+    let texts = [text_along(1300, 30.0, 0.0), synth::numbered(text_along(1300, 40.0, 0.0), 3)];
+    let inside = texts.into_iter().chain([guide_curve(1300, [1.0, 0.0, 0.0, 1.0, 5.0, 0.0])]).collect();
+    let file =
+        text_drawing_with(1300, vec![synth::link_table(&[[0x40, 1, 2], [0x40, 3, 2]])], vec![synth::linked_group(V(1300), 15, None, None, inside)]);
+    let d = read(&file, Limits { coordinates: 3, ..Limits::default() }).unwrap();
+    let [Object::Group { objects, .. }] = d.pages[0].layers[0].objects.as_slice() else { panic!("{d:?}") };
+    let [Object::Text(first), Object::Text(second), Object::Shape(_)] = objects.as_slice() else { panic!("{objects:?}") };
+    assert!(first.on_path.is_some() && second.on_path.is_some());
+    assert_eq!(d.warnings, []);
+}
+
+/// Fields of the path record whose meaning is not known give the warning when they hold what no
+/// sample file holds, and the text keeps its path.
+#[test]
+fn an_unknown_path_field_gives_the_warning() {
+    for (version, flag) in [(800, 36 + 4 + 52), (2400, 0x61)] {
+        // The first field after the flag.
+        let text = with_text_byte(text_along(version, 30.0, 0.0), flag + 4, 1);
+        let objects = vec![text, guide_curve(version, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0])];
+        let d = read(&text_drawing_with(version, vec![synth::link_table(&[[0x40, 1, 2]])], objects), Limits::default()).unwrap();
+        assert!(texts(&d)[0].on_path.is_some(), "{version}");
+        assert_eq!(d.warnings, [Warning::UnsupportedObjects], "{version}");
+    }
+}
+
+/// A linked group places the path of the text it holds as it places the path's own object, and a
+/// group that mirrors it swaps the path's sides.
+#[test]
+fn a_linked_group_places_the_path_of_its_text() {
+    let v = V(1300);
+    let inside = vec![text_along(1300, 30.0, 4.0), guide_curve(1300, [1.0, 0.0, 0.0, 1.0, 5.0, 0.0])];
+    let group = synth::linked_group(v, 15, Some([-2.0, 0.0, 0.0, 2.0, 0.0, 0.0]), None, inside);
+    let d = read(&text_drawing_with(1300, vec![synth::link_table(&[[0x40, 1, 2]])], vec![group]), Limits::default()).unwrap();
+    let [Object::Group { objects, .. }] = d.pages[0].layers[0].objects.as_slice() else { panic!("{d:?}") };
+    let [Object::Text(text), Object::Shape(curve)] = objects.as_slice() else { panic!("{objects:?}") };
+    let on = text.on_path.as_ref().unwrap();
+    assert_eq!(on.matrix, curve.matrix);
+    assert!(same_matrix(on.matrix, [-2.0, 0.0, 0.0, 2.0, -10.0, 0.0]), "{on:?}");
+    assert!((on.offset - 60.0).abs() < 1e-3 && (on.distance + 8.0).abs() < 1e-3, "{on:?}");
+    assert_eq!(d.warnings, []);
+}
+
+/// A linked group that stretches a path one way gives the unsupported-objects warning, since the
+/// place of the text on it is then not certain.
+#[test]
+fn a_linked_group_that_stretches_a_path_gives_the_warning() {
+    let v = V(1300);
+    let inside = vec![text_along(1300, 30.0, 4.0), guide_curve(1300, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0])];
+    let group = synth::linked_group(v, 15, Some([4.0, 0.0, 0.0, 1.0, 0.0, 0.0]), None, inside);
+    let d = read(&text_drawing_with(1300, vec![synth::link_table(&[[0x40, 1, 2]])], vec![group]), Limits::default()).unwrap();
+    assert_eq!(d.warnings, [Warning::UnsupportedObjects]);
+}
+
+/// Of two texts with one id, the link is the first one's.
+#[test]
+fn a_repeated_text_id_leaves_the_later_text_straight() {
+    let objects = vec![text_along(1300, 30.0, 0.0), text_along(1300, 30.0, 0.0), guide_curve(1300, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0])];
+    let d = read(&text_drawing_with(1300, vec![synth::link_table(&[[0x40, 1, 2]])], objects), Limits::default()).unwrap();
+    let paths: Vec<bool> = texts(&d).iter().map(|t| t.on_path.is_some()).collect();
+    assert_eq!(paths, [true, false]);
+    assert_eq!(d.warnings, [Warning::UnsupportedObjects]);
+}
+
+/// A path read for its text leaves the shapes as many points as before.
+#[test]
+fn the_path_of_a_text_does_not_take_from_the_points_of_shapes() {
+    let objects = vec![text_along(1300, 30.0, 0.0), guide_curve(1300, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0])];
+    let file = text_drawing_with(1300, vec![synth::link_table(&[[0x40, 1, 2]])], objects);
+    let d = read(&file, Limits { coordinates: 3, ..Limits::default() }).unwrap();
+    assert_eq!(shapes(&d.pages[0].layers[0].objects).len(), 1);
+    assert!(texts(&d)[0].on_path.is_some());
+    assert_eq!(d.warnings, []);
+}
+
+/// The scale of a paragraph text's transform is in its frame, and not in the matrix that would
+/// stretch its letters.
+#[test]
+fn a_scaled_paragraph_frame_keeps_the_size_of_its_letters() {
+    use synth::{Tx16Text, TxPara, TxText};
+    // Twice as wide and three times as high, then turned by 90 degrees.
+    let turned = Some([0.0, 2.0, -3.0, 0.0, 10.0, 20.0]);
+    for version in TEXT_VERSIONS.into_iter().chain([1600, 2400]) {
+        let v = V(version);
+        let args = [synth::frame_arg(v, 200.0, 100.0)];
+        let object = if version >= 1600 {
+            synth::text_object16(v, 6, &args, turned, &Tx16Text::plain("framed", false))
+        } else {
+            let t = TxText { frame: 9, artistic: false, on_path: false, frame_34: false, paras: vec![TxPara::plain(0x99, "framed")] };
+            synth::text_object(v, 6, &args, turned, &t)
+        };
+        let d = read(&text_drawing(version, vec![object]), Limits::default()).unwrap();
+        let text = texts(&d)[0];
+        let (w, h) = text.frame.unwrap();
+        assert!((w - 400.0).abs() < 1e-2 && (h - 300.0).abs() < 1e-2, "{version}: {w} x {h}");
+        assert!(same_matrix(text.matrix, [0.0, 1.0, -1.0, 0.0, 10.0, 20.0]), "{version}: {:?}", text.matrix);
+    }
+    // The scale of a linked group around it goes to the frame too.
+    let v = V(1300);
+    let t = TxText { frame: 9, artistic: false, on_path: false, frame_34: false, paras: vec![TxPara::plain(0x99, "framed")] };
+    let text = synth::text_object(v, 6, &[synth::frame_arg(v, 200.0, 100.0)], None, &t);
+    let group = synth::linked_group(v, 15, Some([2.0, 0.0, 0.0, 2.0, 0.0, 0.0]), None, vec![text]);
+    let d = read(&text_drawing(1300, vec![group]), Limits::default()).unwrap();
+    let [Object::Group { objects, .. }] = d.pages[0].layers[0].objects.as_slice() else { panic!("{d:?}") };
+    let [Object::Text(text)] = objects.as_slice() else { panic!("{objects:?}") };
+    let (w, h) = text.frame.unwrap();
+    assert!((w - 400.0).abs() < 1e-2 && (h - 200.0).abs() < 1e-2, "{w} x {h}");
+    assert_eq!(text.matrix, Matrix::IDENTITY);
+}
+
+/// Text whose paragraphs are marked as set along a path, but whose frame does not say where, is
+/// straight text with the unsupported-objects warning.
 #[test]
 fn text_on_a_path_reads_as_straight_text() {
     use synth::{TxPara, TxText};
