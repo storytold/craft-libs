@@ -128,6 +128,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `live_paint`, `shape_builder`, `adjacency` and the other functions that map paths could lose the faces beside a line
   when a straight cubic lay over it, such as one with a handle at only one end. The cubic and the line are now one edge.
 
+### craft-pathops: a trap that cannot be made can be told from a trap that is not needed
+
+- New `try_trap_band` returns a `PathOpsError` when the shapes are too complex to combine, or when a size or a needed
+  coordinate is not finite. `trap_band` still gives an empty path then, which looks the same as two shapes that need no
+  trap.
+
 ### craft-svg, `vendor/usvg`: a filter primitive covers its inputs by default, and one without an area stays alone
 
 - In an SVG filter, a primitive that reads only the results of other primitives takes the `x`, `y`, `width` and `height`

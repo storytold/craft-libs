@@ -85,11 +85,33 @@ pub(crate) fn close_all(bp: &BezPath) -> BezPath {
 
 /// Object → Path → Outline Stroke: the filled area painted by stroking `path` with `width`.
 /// Overlaps produced by the stroker are removed, so the result is a clean compound path.
+/// Returns an empty path if the width is not a finite positive number or the outline is too complex to sweep.
 pub fn outline_stroke(path: &PathData, width: f64, cap: Cap, join: Join, miter_limit: f64) -> PathData {
-    if width <= 0.0 || !width.is_finite() || path.is_empty() {
-        return PathData::default();
+    outline_stroke_or_refusal(path, width, cap, join, miter_limit).unwrap_or_default()
+}
+
+/// [`outline_stroke`], or why the outline could not be swept. Empty for an empty path and for a
+/// width of zero or less.
+pub(crate) fn outline_stroke_or_refusal(path: &PathData, width: f64, cap: Cap, join: Join, miter_limit: f64) -> Result<PathData, PathOpsError> {
+    if !width.is_finite() {
+        return Err(PathOpsError::NonFinite);
     }
-    stroke_region(&[stroke_bez(&path.to_bezpath(), width, cap, join, miter_limit)])
+    if width <= 0.0 || path.is_empty() {
+        return Ok(PathData::default());
+    }
+    let outline = stroke_bez(&path.to_bezpath(), width, cap, join, miter_limit);
+    if let Some([turned]) = crate::sweep_axis::turned_outlines(std::slice::from_ref(&outline)).as_deref() {
+        return one_outline_region(turned).map(crate::sweep_axis::unturn);
+    }
+    one_outline_region(&outline)
+}
+
+/// The area covered by one stroke outline whose subpaths are closed, as one clean path.
+fn one_outline_region(outline: &BezPath) -> Result<PathData, PathOpsError> {
+    if outline.elements().is_empty() {
+        return Ok(PathData::default());
+    }
+    normalize_bez(outline, FillRule::NonZero).map(|c| all_contours_to_path(&c, &Tidy::free(DEFAULT_PRECISION)))
 }
 
 /// The area covered by stroke outlines (each filled with the non-zero rule, open subpaths
@@ -103,10 +125,9 @@ pub fn stroke_region(outlines: &[BezPath]) -> PathData {
 
 /// [`stroke_region`] with the sweep run on `outlines` as they are.
 pub(crate) fn stroke_region_upright(outlines: &[BezPath]) -> PathData {
-    let tidy = Tidy::free(DEFAULT_PRECISION);
     let parts: Vec<BezPath> = outlines.iter().map(close_all).filter(|o| !o.elements().is_empty()).collect();
     if let [one] = &parts[..] {
-        return normalize_bez(one, FillRule::NonZero).map(|c| all_contours_to_path(&c, &tidy)).unwrap_or_default();
+        return one_outline_region(one).unwrap_or_default();
     }
     // Each outline is normalised on its own first: a hollow arrowhead may wind against the line
     // it overlaps, and the raw windings would cancel there under the non-zero rule.
@@ -118,10 +139,7 @@ pub(crate) fn stroke_region_upright(outlines: &[BezPath]) -> PathData {
             }
         }
     }
-    if all.elements().is_empty() {
-        return PathData::default();
-    }
-    normalize_bez(&all, FillRule::NonZero).map(|c| all_contours_to_path(&c, &tidy)).unwrap_or_default()
+    one_outline_region(&all).unwrap_or_default()
 }
 
 /// Validate that all anchor coordinates and control handles of `path` are finite.
@@ -958,6 +976,22 @@ mod tests {
         for delta in [5.0, -5.0] {
             assert_eq!(with_failing_passes(0..1, || try_offset_path(&path, delta, Join::Miter, 4.0)), Err(PathOpsError::Degenerate), "{delta}");
             assert_eq!(with_failing_passes(0..1, || offset_path(&path, delta, Join::Miter, 4.0)), path, "{delta}");
+        }
+    }
+
+    #[test]
+    fn outline_stroke_distinguishes_non_finite_and_nonpositive_widths() {
+        let mut bp = BezPath::new();
+        bp.move_to((0.0, 0.0));
+        bp.line_to((10.0, 0.0));
+        bp.line_to((10.0, 10.0));
+        let path = PathData::from_bezpath(&bp);
+        let outline = |width| outline_stroke_or_refusal(&path, width, Cap::Butt, Join::Round, 4.0);
+        for width in [f64::NAN, f64::INFINITY] {
+            assert_eq!(outline(width), Err(PathOpsError::NonFinite));
+        }
+        for width in [0.0, -1.0] {
+            assert!(outline(width).unwrap().is_empty());
         }
     }
 
