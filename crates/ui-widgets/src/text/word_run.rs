@@ -277,7 +277,7 @@ impl Arranged {
 }
 
 /// Measures `words` in the run's role and flows them into `room`, a space of the role's font apart, as text sets its
-/// words. At the least proposal the room is the widest word, so each word keeps its whole text.
+/// words. At the least proposal the room follows `MeasureCx::least_band` and the extent is capped at the widest word.
 fn arrange<K: Value + Ord + std::fmt::Display>(cx: &MeasureCx<'_, WordRun<'_, K>>, words: &[RunWord<K>], room: f32) -> Arranged {
     let role = cx.style.text.role;
     let sizes: Vec<Vec2> = words.iter().map(|word| cx.layout_at(&word_text(word, role), f32::INFINITY).size()).collect();
@@ -286,8 +286,12 @@ fn arrange<K: Value + Ord + std::fmt::Display>(cx: &MeasureCx<'_, WordRun<'_, K>
     // The space's own advance: a lone or trailing space may be laid out as nothing, so it is read between two letters.
     let space = (cx.layout_at(&TextRun::new("x x").role(role), f32::INFINITY).size().x - 2.0 * one.x).max(0.0);
     let line = sizes.iter().map(|size| size.y).fold(one.y, f32::max);
-    let room = if cx.proposal == Proposal::Min { wants.iter().copied().fold(0.0, f32::max).min(room) } else { room };
-    Arranged { placement: place(&wants, room, space), wants, line }
+    let widest = (cx.proposal == Proposal::Min).then(|| wants.iter().copied().fold(0.0, f32::max));
+    let mut placement = place(&wants, widest.map_or(room, |width| cx.least_band(width.min(room))), space);
+    if let Some(width) = widest {
+        placement.extent = placement.extent.min(width);
+    }
+    Arranged { placement, wants, line }
 }
 
 impl<K: Value + Ord + std::fmt::Display + 'static> Component for WordRun<'_, K> {

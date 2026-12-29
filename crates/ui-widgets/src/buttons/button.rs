@@ -625,7 +625,7 @@ impl Component for Button<'_> {
             // The title reservation and style floor can widen the face before its caption wraps.
             let metrics = cx.style.metrics;
             let floor = metrics.least_width.unwrap_or(metrics.min_size.x) - metrics.padding.start - metrics.padding.end;
-            let width = cx.room.filter(|room| room.is_finite()).unwrap_or_else(|| size.x.max(floor));
+            let width = cx.room.filter(|room| room.is_finite()).unwrap_or_else(|| cx.least_band(size.x.max(floor)));
             size.y += cx.layout_at(&detail, width).size().y - cx.least(&detail).size().y;
         }
         size
