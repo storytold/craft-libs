@@ -402,12 +402,17 @@ impl Run {
 /// The run going on now.
 pub type TurnFlag = Arc<std::sync::RwLock<Arc<Run>>>;
 
+/// The id under which a resumed chat goes on, set once: by the worker when it reads the conversation, or by
+/// the panel when the person leaves the chat before that. Both use what is set, so their files agree.
+pub(crate) type ResumedAs = Arc<std::sync::OnceLock<Option<u64>>>;
+
 /// How the worker starts on the file of a chat it moves to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Start {
     /// Go on with the conversation in the file, if it exists. A file of another chat than `chat` counts as
-    /// one that can't be read. When it can't be read, the new conversation is the one of the chat `otherwise`.
-    Resume { chat: Option<u64>, otherwise: Option<u64> },
+    /// one that can't be read. When it can't be read, the new conversation is the one of the chat `otherwise`,
+    /// unless `resumed_as` is set already.
+    Resume { chat: Option<u64>, otherwise: Option<u64>, resumed_as: ResumedAs },
     /// The chat is empty: start a new conversation and clear the file, unless it can't be read.
     #[cfg(feature = "ui")]
     Empty { chat: Option<u64> },
@@ -542,12 +547,15 @@ impl Worker {
                         agent.workdir = history.as_deref().and_then(Path::parent).map(|dir| dir.join("cli"));
                         match (history.as_deref(), start) {
                             (None, _) => {}
-                            (Some(path), Start::Resume { chat, otherwise }) => {
+                            (Some(path), Start::Resume { chat, otherwise, resumed_as }) => {
                                 agent.chat = chat;
-                                if present(path)
-                                    && let Err(error) = agent.load_history_of(path, chat)
-                                {
-                                    agent.chat = otherwise;
+                                let read = if present(path) { agent.load_history_of(path, chat) } else { Ok(()) };
+                                let id = *resumed_as.get_or_init(|| if read.is_ok() { chat } else { otherwise });
+                                // A chat without an id keeps the one in the file.
+                                if read.is_err() || id != chat {
+                                    agent.chat = id;
+                                }
+                                if let Err(error) = read {
                                     log::warn!("{error}");
                                     sink(ChatEvent::Unread { path: path.to_path_buf(), error });
                                 }
@@ -626,7 +634,7 @@ impl Worker {
     /// back, [`ChatEvent::Unread`] says so and a new one starts; the file is renamed, not replaced, once
     /// there is something to save.
     pub fn set_history(&self, path: Option<PathBuf>) -> Result<(), String> {
-        self.start_history(path, Start::Resume { chat: None, otherwise: None })
+        self.start_history(path, Start::Resume { chat: None, otherwise: None, resumed_as: ResumedAs::default() })
     }
 
     /// [`set_history`](Self::set_history), opening the next file as `start` says.
