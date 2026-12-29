@@ -26,6 +26,11 @@
 //!   be saved again: the old file moves to the removal's temporary folder, which is kept for the user. One that
 //!   can't move is kept for the user where it is, also when that removal's record can't be deleted and still names
 //!   it: the install's record is read again before its old files are deleted.
+//! - The install's record can't say that such a file is kept: the file gets another name there ([`KEPT`]). When that
+//!   can't be done either, the removal's record stays, it is noted that the removal kept its files, and a later call
+//!   tries again. Until then the old file doesn't move or go. When nothing can be noted for the removal either, the
+//!   later call finds a saved removal whose copies are still listed, and keeps the old file before it finishes that
+//!   removal. One that only stopped there looks the same, so its old file is kept too.
 //! - The install's record is damaged and an old file is still beside it: nothing tells whether that file is kept for
 //!   the user, so it stays, and so does its temporary folder.
 //! - The removal was saved, but its temporary folder was renamed: the old file is deleted, and the record goes.
@@ -34,7 +39,11 @@
 //!
 //! An old file that is to be deleted or kept, but is still in the temporary folder, must not go back later: a
 //! line at the end of the install's record says so ([`Out`]), which needs no right to change the folder. The next
-//! calls try again to delete one. When the line can't be written either, the file waits as before.
+//! calls try again to delete one. When the line for one that is to be deleted can't be written either, the file waits
+//! as before.
+//!
+//! An install that fails and can't put a file back keeps it for the user in the same way, when it can't move to
+//! [`REMOVING`](super::REMOVING) either.
 //!
 //! An install that stopped after a removal did isn't named in the removal's record. It is settled first, as
 //! what it moved out can be the file that keeps the removal waiting.
@@ -43,9 +52,9 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
-use super::super::folder::{append_staged, move_new_between, open_folder};
+use super::super::folder::{append_staged, move_new_between, open_folder, rename_staged};
 use super::super::own::regular_file_sha256;
-use super::unfinished::{put_file_back, remove_or_empty};
+use super::unfinished::{kept_by_removals, named_by_removals, put_file_back, remove_or_empty};
 use super::{
     Dir, Error, Folder, FontStore, MAX_MANIFEST_BYTES, Path, PathBuf, STAGE_NAMES, STAGING, Settled, Stage, Staged, Write, create_staged,
     find_staged, io, open_stage, read_staged, remove_staged, safe_dir, safe_file_name,
@@ -53,10 +62,15 @@ use super::{
 
 /// The record's name in an install's stage. Managed file names cannot start with a dot.
 const RECORD: &str = ".install.json";
+/// The ending of the name that a replaced file has in an install's stage.
+const OLD: &str = ".old";
+/// The ending that a name in an install's stage gets when the file stays for the user and the record can't say so.
+/// No call puts such a file back or deletes it, and its folder stays while it is there.
+const KEPT: &str = ".kept";
 
 /// The name the file that `name` replaces has in an install's stage.
 pub(super) fn old_name(name: &str) -> String {
-    format!("{name}.old")
+    format!("{name}{OLD}")
 }
 
 /// The files an install moves into a family's folder.
@@ -170,7 +184,7 @@ impl Record {
 }
 
 /// A file that an install which stopped had moved out, and that waits in the install's temporary folder.
-#[derive(Serialize, Deserialize)]
+#[derive(PartialEq, Serialize, Deserialize)]
 pub(super) struct WaitingFile {
     /// The name of the temporary folder in [`STAGING`].
     stage: String,
@@ -184,41 +198,68 @@ impl WaitingFile {
         Stage::valid_name(&self.stage) && safe_file_name(&self.name)
     }
 
-    /// Moves the file, under its name in the temporary folder, to the one open as `to`. One that can't move is
-    /// kept where it is, and doesn't go back.
-    fn move_to(&self, store: &Path, to: &Dir) -> std::io::Result<()> {
+    /// Moves the file, if it is still there, to the temporary folder open as `to`, under the name it has. One that
+    /// can't move, or has nowhere to, is kept where it is ([`keep_for_user`]).
+    fn keep(&self, store: &Path, to: Option<&Dir>) -> std::io::Result<()> {
         let dir = store.join(STAGING).join(&self.stage);
-        let (stage, old) = (open_stage(&dir)?, dir.join(old_name(&self.name)));
-        if let Err(error) = move_new_between(&stage, &old, to) {
-            note_out(&stage, &self.name, Out::Kept);
-            return Err(error);
+        let stage = match open_stage(&dir) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            opened => opened?,
+        };
+        if !has_old(&stage, &self.name) {
+            return Ok(());
+        }
+        let old = old_name(&self.name);
+        let Some(to) = to else { return keep_for_user(&stage, &old) };
+        if let Err(error) = move_new_between(&stage, &dir.join(&old), to) {
+            log::warn!("cannot move the earlier file of {} from {} to the removed fonts: {error}", self.name, self.stage);
+            return keep_for_user(&stage, &old);
         }
         // It can have both names now.
-        drop_for_good(&stage, &self.name)
+        if let Err(error) = drop_for_good(&stage, &self.name) {
+            log::warn!("cannot delete the earlier file of {} in {}, which is with the removed fonts too: {error}", self.name, self.stage);
+        }
+        Ok(())
     }
 }
 
-/// Moves the files `waiting` to the temporary folder open as `to`, which is kept for the user.
-pub(super) fn keep_waiting(store: &Path, waiting: &[WaitingFile], to: &Dir) {
+/// Keeps the files `waiting` for the user, in the temporary folder open as `to`, or where they are without one and
+/// when they can't move. Tells whether no later call deletes any of them or puts it back.
+pub(super) fn keep_waiting(store: &Path, waiting: &[WaitingFile], to: Option<&Dir>) -> bool {
+    let mut are_kept = true;
     for file in waiting {
-        if let Err(error) = file.move_to(store, to) {
-            log::warn!("cannot move the earlier file of {} from {} to the removed fonts: {error}", file.name, file.stage);
+        if let Err(error) = file.keep(store, to) {
+            log::warn!("cannot record that the earlier file of {} in {} is kept: {error}", file.name, file.stage);
+            are_kept = false;
         }
     }
+    are_kept
+}
+
+/// Makes sure that no later call puts back or deletes `name`, in the temporary folder open as `stage`: the record
+/// says so for a replaced file ([`Out::Kept`]). Where it can't, the file gets another name ([`KEPT`]), which needs
+/// no room on the disk and no record.
+pub(super) fn keep_for_user(stage: &Dir, name: &str) -> std::io::Result<()> {
+    if name.strip_suffix(OLD).is_some_and(|name| add_line(stage, name, Out::Kept).is_ok()) {
+        return Ok(());
+    }
+    rename_staged(stage, name, &format!("{name}{KEPT}"))
 }
 
 /// The files that wait to go back into the family folder `dir` of the store, and that `is_asked` is true
 /// for: it gets the name there, and whether it is a folder with a file's name. Those of an install whose
-/// record can't be read are left out, and so are those that stay for the user.
+/// record can't be read are left out, and so are those that stay for the user, or can by what a removal's record
+/// says ([`kept_by_removals`]).
 pub(super) fn waiting_files(store: &Path, dir: &str, is_asked: &dyn Fn(&str, bool) -> bool) -> Vec<WaitingFile> {
     let mut waiting = Vec::new();
+    let kept = kept_by_removals(store);
     for Stopped { id, stage, record, .. } in stopped_installs(store).filter(|install| Path::new(&install.record.dir) == Path::new(dir)) {
         let is_wanted = |name: &String| match find_staged(&stage, Path::new(&old_name(name))) {
             Ok(there) => is_asked(name, there.is_dir()),
             Err(e) => e.kind() != std::io::ErrorKind::NotFound && is_asked(name, false),
         };
         let wanted = record.files.into_iter().filter(|file| file.out != Some(Out::Kept)).map(|file| file.name).filter(is_wanted);
-        waiting.extend(wanted.map(|name| WaitingFile { stage: id.clone(), name }));
+        waiting.extend(wanted.map(|name| WaitingFile { stage: id.clone(), name }).filter(|file| !kept.contains(file)));
     }
     waiting
 }
@@ -308,25 +349,34 @@ fn drop_old(stage: &Dir, old: &Path) -> std::io::Result<()> {
 /// Deletes the old file of `name` from the temporary folder open as `stage`, if it is there. One that can't be
 /// deleted now doesn't go back either, and the next call that locks the store tries again.
 fn drop_for_good(stage: &Dir, name: &str) -> std::io::Result<()> {
-    drop_old(stage, Path::new(&old_name(name))).inspect_err(|_| note_out(stage, name, Out::Goes))
+    drop_old(stage, Path::new(&old_name(name))).inspect_err(|_| note_goes(stage, name))
+}
+
+/// Notes in the record in the temporary folder open as `stage` that the old file of `name` is to be deleted. Without
+/// a record nothing goes back.
+fn note_goes(stage: &Dir, name: &str) {
+    match add_line(stage, name, Out::Goes) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            log::warn!("cannot record that the replaced file of {name} does not go back: {error}");
+        }
+        _ => {}
+    }
 }
 
 /// Adds the line for the old file of `name` ([`Out`]) to the record in the temporary folder open as `stage`, unless
-/// the record has it. Without a record nothing goes back.
-fn note_out(stage: &Dir, name: &str, out: Out) {
-    let write = || -> std::io::Result<()> {
-        let Some(record) = Record::read(stage)? else { return Ok(()) };
-        let listed = record.files.iter().enumerate().find(|(_, file)| file.name == name);
-        let Some((index, _)) = listed.filter(|(_, file)| file.out != Some(out)) else { return Ok(()) };
-        // The line break comes first: the line before can have been cut short.
-        let mut line = vec![b'\n'];
-        line.resize(1 + index, b' ');
-        line.push(out.end());
-        append_staged(stage, Path::new(RECORD), &line)
-    };
-    if let Err(error) = write() {
-        log::warn!("cannot record that the replaced file of {name} does not go back: {error}");
+/// the record has it. [`NotFound`](std::io::ErrorKind::NotFound) when there is no record that lists the file.
+fn add_line(stage: &Dir, name: &str, out: Out) -> std::io::Result<()> {
+    let files = Record::read(stage)?.map(|record| record.files).unwrap_or_default();
+    let listed = files.iter().enumerate().find(|(_, file)| file.name == name);
+    let (index, file) = listed.ok_or(std::io::ErrorKind::NotFound)?;
+    if file.out == Some(out) {
+        return Ok(());
     }
+    // The line break comes first: the line before can have been cut short.
+    let mut line = vec![b'\n'];
+    line.resize(1 + index, b' ');
+    line.push(out.end());
+    append_staged(stage, Path::new(RECORD), &line)
 }
 
 /// Records that `staged` move into `folder`, in the temporary folder open as `stage`, before the first of
@@ -351,14 +401,19 @@ pub(super) fn forget_install(stage: &Dir) {
     }
 }
 
-/// Whether the temporary folder `name` in `staging` can hold files that go back, so that it isn't deleted
-/// for its age.
+/// Whether the temporary folder `name` in `staging` can hold files that go back or stay for the user, so that it
+/// isn't deleted for its age.
 pub(super) fn is_waiting(staging: &Dir, name: &Path) -> bool {
     // One that can't be opened, or whose record can't be read, stays too: that can pass.
     match staging.open_dir(name) {
-        Ok(stage) => !matches!(Record::read(&stage), Ok(None)) || has_damaged_record(&stage),
+        Ok(stage) => !matches!(Record::read(&stage), Ok(None)) || has_damaged_record(&stage) || has_ending(&stage, KEPT),
         Err(e) => e.kind() != std::io::ErrorKind::NotFound,
     }
+}
+
+/// Whether the temporary folder open as `stage` has a file whose name ends with `ending`, or can't tell.
+fn has_ending(stage: &Dir, ending: &str) -> bool {
+    stage.names().map_or(true, |names| names.iter().any(|name| name.to_string_lossy().ends_with(ending)))
 }
 
 /// Whether the record in the temporary folder open as `stage`, which says nothing that can be used, was whole
@@ -369,7 +424,7 @@ fn has_damaged_record(stage: &Dir) -> bool {
         Ok(there) => !there.is_file() || there.len() > 0,
         Err(e) => e.kind() != std::io::ErrorKind::NotFound,
     };
-    is_there && stage.names().map_or(true, |names| names.iter().any(|name| name.to_string_lossy().ends_with(".old")))
+    is_there && has_ending(stage, OLD)
 }
 
 impl FontStore {
@@ -378,7 +433,7 @@ impl FontStore {
     /// be read: a file that the manifest doesn't list. The result tells whether there is such a removal. Called
     /// only with the store locked, so no install that left a record is still moving files.
     pub(super) fn settle_unfinished_installs(&self, settled: &mut Settled) -> bool {
-        let (named, are_all_read) = self.named_by_removals();
+        let (named, are_all_read) = named_by_removals(&self.dir);
         let manifest = if are_all_read { None } else { self.manifest_on_disk() };
         for Stopped { id, dir, stage, record } in stopped_installs(&self.dir) {
             let held: Vec<&str> = named.iter().filter(|file| file.stage == id).map(|file| file.name.as_str()).collect();
