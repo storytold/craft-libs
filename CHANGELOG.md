@@ -33,48 +33,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `probe_size` turns a PNG whose orientation is in an `eXIf` chunk after the image data, as `decode` does. It gave the
   stored size.
 
-### craft-design-lint: `contract/dialog-id` finds a dialog whose automatic id depends on another dialog
-
-- The lint reports a `Dialog` with an automatic id that is shown after another one in the same scope, when the first one
-  is not shown in every pass, such as behind an `if`. The second dialog's id changes when the first one opens or closes,
-  and it loses its place, size and kept state.
-- It reads the parts of `a || b` and `a && b` one by one and follows each round of a `for` over an array written in the
-  loop. A dialog behind `a || b` and one behind `!a && !b` count as one on every way, and so do the rounds of
-  `for n in [1, 2] { if n == 2 { .. } }`.
-- To fix a finding, give the reported dialog an `.id_salt(..)` or an `.id(..)`, or show the first one in every pass with
-  `.opened(..)`.
-
-### craft-metafile: turned EMF+ images at a clip edge and more hatch styles are drawn
-
-- A turned or skewed EMF+ image that crosses a convex clip keeps its pixels and gets the clip as a path in `clips`.
-  Before, it was left out and not counted. A picture without a frame takes its size from the part of a clipped image
-  that shows, also when the image is in a nested picture.
-- EMF+ hatch styles 18 to 29 (light, dark, wide and narrow lines) and 48 to 51 (the small grid, both checkerboards and
-  the outlined diamond) are pattern tiles. Before, they filled with a blend of their two colors.
-- Up to 1,024 nested EMF+ `Save` and container records are kept, as for `SAVEDC`, and one more stops the parse and sets
-  `Picture::truncated`. Before, a save past the 64th was ignored without a count, and the drawing after its `Restore`
-  kept the wrong transform and clip.
-
-### craft-ui-patterns: Save for Web tells the app which preset was picked
-
-- Picking a preset in Save for Web files a `ColorTableEdit::Preset(name)` event after any `Restore` from the pick's
-  settings. An app that keeps color table edits with its presets replaces its table with the preset's table, or
-  restores the generated table when the preset has none. Other apps can ignore the event.
-- A preset pick requests fresh encodes with a new revision even when the settings stay the same.
-- `SaveForWebResult::table_events` contains the table events still pending when a hosted dialog confirms the settings.
-  Apply them before using the result's options.
-
-### craft-font-catalog, craft-ui-contract: a Linux or FreeBSD system without installed fonts causes no panic
-
-- When fontconfig has no font, `system::collection()` holds the font store's fonts, and the catalog lists the store's
-  files with it. Before, fontique panicked and the collection was empty. A panic hook reported that as an internal
-  error at startup.
-- When fontique can't read the system's fonts for another reason, the collection still holds the font store's fonts, on
-  every platform.
-- With the `system_fonts` feature, the index of the installed fonts in `craft-ui-contract` is empty on such a system.
-  Before, building it panicked.
-- New `has_fonts` in `craft-font-os-fontconfig` tells whether fontconfig has any font.
-
 ### craft-host, craft-ui-contract: an app can remove the thumbnails of a closed document
 
 - New `Thumbnails::remove(ctx, salt)`, called as `Thumbnails::<Key>::remove(ctx, salt)`. It frees everything that
@@ -162,14 +120,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
   lock, so a lease may call the loader when it is dropped. When they drop the last waiting job, the loader no longer
   keeps a context alive that the app has dropped.
 
-### craft-image-codecs: the rows of a PNG can be read from a saved place
-
-- New: `PngDecodeRows::seek_rows` gives a `PngSeekRows`, which reads rows one at a time from the last saved place at or
-  above a row. It saves places in a `PngRestarts` as it reads, spread evenly over the image and within the bytes the
-  caller sets, so a later read of rows far down a large image does not decompress the file from the top. The rows have
-  the samples that `PngDecodeRows::step_stream` gives. Interlaced and animated files are refused.
-- A palette PNG whose palette is cut inside a color or has more than 256 colors is an error. It made the decoder panic.
-
 ### craft-pathops: a stroke region that lacks an outline can be told from a complete one
 
 - New `try_stroke_region` returns a `PathOpsError` when an outline is too complex to sweep, on its own or together with
@@ -183,6 +133,258 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - New `try_trap_band` returns a `PathOpsError` when the shapes are too complex to combine, or when a size or a needed
   coordinate is not finite. `trap_band` still gives an empty path then, which looks the same as two shapes that need no
   trap.
+
+### vendor/usvg: a compound emoji in a span with another font no longer ends the app
+
+- An SVG text whose `tspan` has another font is read when the two fonts draw a character with different numbers of glyphs,
+  such as an emoji of several code points or a letter with a combining accent. Before, reading it could panic, or leave
+  out or repeat the glyphs next to that character. In right-to-left text, a letter could lose its dots.
+- A fallback font gives the characters it has also when it draws the text with another number of glyphs. Before, those
+  characters stayed empty boxes. When a font lacks an accent and a fallback font has both the letter and the accent, the
+  letter comes from the fallback font too.
+- The search for fallback fonts goes on after a character that no font has, up to 16 of them. Before, it ended at the first
+  one.
+- An app gets this with the `usvg` entry in its `[patch.crates-io]`. craft-pdf's `write-svg` parses with usvg 0.47, which
+  the entry does not change.
+
+### vendor/usvg, craft-svg: a drawing whose references form a loop no longer hangs or ends the app
+
+- A gradient, pattern or filter whose `href` leads into a loop further on is read. Before, reading it never ended.
+- A loop of clip paths, masks, patterns, filters and markers is cut at the reference that closes it, however long it is
+  and also when it goes through different kinds. Before, a loop of three or more, and a pattern whose shape inherits the
+  pattern as its paint, overflowed the stack.
+- Drawings with such a loop that did open can look different: a mask, pattern or marker outside the loop is drawn where it
+  was left out.
+- An app gets this with the `usvg` entry in its `[patch.crates-io]`, at the same revision as craft-svg.
+- `tree::draw::render` and `render_node` return a `Refusal` when resvg panics while it draws, for example at a light on a
+  filter region that is smaller than the layer of the shape. Before, the panic reached the caller. After such an error the
+  target of `render_node` may hold a part of the node.
+
+### craft-pathops: a straight cubic over a line keeps the faces beside it
+
+- `live_paint`, `shape_builder`, `adjacency` and the other functions that map paths could lose the faces beside a line
+  when a straight cubic lay over it, such as one with a handle at only one end. The cubic and the line are now one edge.
+
+### craft-metafile: QuickTime mattes, Cinepak and Planar RGB images in QuickDraw pictures are read
+
+- A matte of a `CompressedQuickTime` or `UncompressedQuickTime` image becomes the alpha of its pixels. Before, the image
+  was drawn without it and `ignored_clips` counted it. That count now holds only the mattes that cannot be read or do
+  not fit their image.
+- Images in the Cinepak (`cvid`) and Planar RGB (`8BPS`) formats are drawn. Before, `dropped_images` counted them.
+- `craft-metafile` depends on `craft-video` with its `cinepak-decode` feature.
+
+### craft-pathops: small shapes far from the origin are kept
+
+- Boolean and Pathfinder operations, `regions`, `live_paint` and the Shape Builder no longer drop a small shape as debris
+  when it is far from the origin. A 5 by 5 square at (1e9, 1e9) measured as empty.
+- `area`, `adjacency`, `encloses_area`, `circle_of`, `bridge_many`, `interior_point` and `inspect` measure such shapes to
+  their own scale as well, and so does `stencil_bridges` within its coordinate limit of 1e7.
+
+### craft-geom, craft-prepress, craft-stencilcraft-document: small shapes far from the origin keep their area
+
+- New `craft_geom::signed_area` gives the signed area of a `BezPath` and measures each subpath from its own start.
+  `kurbo::Shape::area` measures from the origin, so a 5 by 5 square at (1e9, 1e9) has an area of 0.
+- `SubPath::signed_area` and `SubPath::area` measure from the first anchor. `SubPath::area` now closes an open subpath with
+  a line to its start, as `signed_area` does; before, its value depended on where the subpath was.
+- The transparency flattener of craft-prepress keeps small regions far from the origin and gives them their area, and
+  all faces of one look turn the same way there.
+- `signed_area` of craft-stencilcraft-document measures from the first point.
+- craft-libs' own `clippy.toml` disallows `kurbo::Shape::area`. An app can add the same entry.
+
+### craft-draw, craft-behavior, craft-imaging, craft-mesh, craft-svg, craft-material-graph: small outlines far from the origin keep their area and direction
+
+- craft-draw: `OffsetHandles` places a handle with a positive offset outside a small outline far from the origin,
+  whichever way the outline runs. `is_valid` accepts a small perspective crop quad there, so it can be applied.
+- craft-behavior: `outside_pieces` gives all pieces of a small canvas far from the origin. Before, some or all
+  of them were missing.
+- craft-imaging: `cell_order` finds the turned-over cells of a warp far from the origin, and never takes a cell with a
+  corner at infinity for one. `PreviewMesh::clipped_to_quad` keeps the part of the picture in a small quad there.
+- craft-mesh: `Part::triangles_in` cuts a small concave face far from the origin along its outline. Before, the
+  triangles could cover its notch.
+- craft-svg: the primitive check recognizes a small rectangle or ellipse from segments far from the origin. A path with a
+  point that is not finite is no primitive. Before, one with a NaN on an edge could be a rectangle.
+- craft-material-graph: `stroke` builds segment quads with the same winding as the joint discs, so overlapping pieces
+  of thin strokes in large images no longer cancel each other out.
+
+### craft-pathops: Pathfinder operations keep faces that a failed contour pass left out
+
+- On rare near-degenerate outlines, Divide, Trim, Merge, Crop, Hard Mix, Soft Mix and `regions` could lose faces of
+  several shapes at once because the outlines of one of them could not be found. The other faces are now found on their
+  own. `try_pathfinder_woven` and `try_regions_woven` return `PathOpsError::Degenerate` when a face is still missing.
+  Before, they returned the faces that were left.
+- `try_normalize_in_parts` returns the sweep's own error, such as `Degenerate`, when the sweep of a part fails. Before,
+  it returned `TooComplex`.
+- `vendor/linesweeper`: `Topology::try_contours_by_side` is public. It returns an error where `contours_by_side` returns
+  no contours.
+
+### craft-mesh-ops: a UV remap and smooth normals can return an out-of-memory error
+
+- `Mesh::map_material_uvs`, `Mesh::map_material_uvs_with` and `Mesh::map_material_uvs_with_options` return
+  `GeomError::OutOfMemory` and leave the mesh's contents unchanged when memory for the vertex copies or the new tangents
+  cannot be reserved. The capacity of an array reserved before a later reservation failed can be larger. Before, the
+  process ended. A failed allocation inside MikkTSpace still ends the process. When a material has 16,384 triangles or
+  more, an allocation failure in Rayon's global thread pool can end the process or cause a panic.
+- New `Mesh::try_smooth_normals` and `Mesh::try_compute_smooth_normals` return the same error. `smooth_normals` and
+  `compute_smooth_normals` still end the process.
+
+### craft-behavior, craft-ui-contract: a tool's pointer can have the outline of its brush round it
+
+- `PaintedCursor::ringed(rings)` puts rings round a tool's own pointer, such as an icon beside a crosshair. A
+  window that takes cursor images gets both as one, so the brush does not trail the pointer as an outline drawn on the
+  canvas does. Where it takes none, as in the browser, both are painted in the same frame. Each `CursorRing` is a closed
+  ring in screen points, solid or dashed, for example the brush size and its strength inside it.
+- The rings keep their size and the pointer takes the tool cursor size. `PaintedCursor::toned` sets the colors of the
+  rings. Rings too large for a cursor image, or cut off by the canvas's edge, are painted as those of a brush tip are.
+
+### craft-pathops: an open path whose lobes cancel encloses an area
+
+- `encloses_area` is true for an open path that crosses itself so that the signed areas of its lobes add up to zero,
+  such as a bow tie or an S curve. Before, it was false. A path too complex to measure and a path that only
+  retraces itself still enclose nothing.
+- `cut_out` with `fill_closes` cuts a piece that runs over the edge that closes such a path.
+
+### craft-geom, craft-pathops: an open path fills up to the straight line between its ends
+
+- Path operations close a filled open path with a straight line, as a fill draws it: `try_boolean`, `unite_all`,
+  `area`, `pathfinder` (but for Divide, which cuts along open paths), `regions`, `thinner_than`, `stencil_bridges`, `encloses_area` and `cut_out` with `fill_closes`.
+  Before, the outgoing handle of the last anchor and the incoming handle of the first one bent that line. A path drawn
+  with a pen tool can have such handles. The operations that build the fill do not read those two handles, so one that
+  is not a finite number no longer gives `PathOpsError::NonFinite`.
+- `SubPath::closed_for_fill` gives a subpath closed that way. A caller that closes a filled open subpath itself uses it
+  instead of setting `closed`, which makes those two handles part of the outline.
+
+### craft-platform: a picture copied by a program that offers only the picture pastes on X11
+
+- Some X11 programs, such as `xclip`, answer a request for a format they don't have with the content they do have. A
+  read of text or HTML from such a picture failed with `ClipboardError::Other`, and so did a read of a bitmap from such
+  a text. The read now gives `None`, so a paste goes on to the next format. A read of text or HTML from an owner that
+  doesn't answer still fails with `ClipboardError::TimedOut`.
+- Text that a program lists only as `text/plain`, `text/plain;charset=utf-8` or `STRING` is read from those programs
+  too, and HTML that any X11 program lists only as `text/html;charset=utf-8` is read.
+
+### craft-design-lint: `contract/dialog-id` finds a dialog whose automatic id depends on another dialog
+
+- The lint reports a `Dialog` with an automatic id that is shown after another one in the same scope, when the first one
+  is not shown in every pass, such as behind an `if`. The second dialog's id changes when the first one opens or closes,
+  and it loses its place, size and kept state.
+- It reads the parts of `a || b` and `a && b` one by one and follows each round of a `for` over an array written in the
+  loop. A dialog behind `a || b` and one behind `!a && !b` count as one on every way, and so do the rounds of
+  `for n in [1, 2] { if n == 2 { .. } }`.
+- To fix a finding, give the reported dialog an `.id_salt(..)` or an `.id(..)`, or show the first one in every pass with
+  `.opened(..)`.
+
+### craft-pdf, craft-prepress: the see-through stroke of text replaces the fill below it
+
+- Text that is filled and stroked by one operator (text rendering modes 2 and 6) is drawn as a knockout group, as a path
+  is, when it has an opacity, a soft mask, a blend mode or a pattern. Before, the fill showed through the stroke. Page
+  renders and the plates of `craft-prepress` change for such text.
+- With text knockout off (`/TK false`), such glyphs of one operator that overlap composite one after the other, each with
+  its own fill and stroke.
+- Where the alpha is shape (`/AIS true`), `craft-prepress` keeps the part of the fill that a see-through stroke of the
+  same operator leaves, for text and for paths. Before, the stroke of a path removed all of the fill below it.
+- Outside the knockout groups of the file, a see-through stroke in the `None` colorant no longer removes the fill of the
+  same operator below it, for text and for paths. On a plate it has no ink for, neither does an overprinting stroke with
+  the opacity of the fill, in renders with `InterpreterSettings::plate` and in `craft-prepress`.
+- A color of an `Indexed` space over the `None` colorant paints nothing. Before, it was drawn in the alternate color.
+- `craft-prepress` paints a tiling pattern at the opacity of the graphics state (`/ca`, `/CA`), which it left out before,
+  and a glyph of a Type 3 font in any pattern. It no longer applies the nonzero overprint mode (`/OPM 1`) to gradients.
+- New in `hayro-interpret`: `Device::groups_text_fill_and_stroke`. A device that returns `true` gets the group. The
+  default is `false`, and such a device gets the same calls as before.
+
+### craft-metafile: TIFF images with fax or JPEG compression are read
+
+- EMF+ and QuickDraw pictures show TIFF images with fax compression (modified Huffman, Group 3 and Group 4) and JPEG
+  compression (7), in strips or tiles. Before, these images were left out.
+- The cost of such an image is known before a pixel is decoded, and counts in the decode budget of the file. A JPEG strip
+  is charged for the size in its own header. The limits are in the README of the crate.
+- The crate now depends on `craft-tiff`, `craft-stream-codecs` and `craft-jpeg`. The API does not change.
+
+### craft-svg: the depth check follows inherited paint and loops of references
+
+- `tree::height`, and with it `tree::parse` and `tree::preflight`, counts a pattern or marker that a shape in a pattern,
+  marker or mask inherits from an element around the definition. Before, a chain of thousands of such patterns
+  passed the check, and the conversion went as deep as the chain.
+- An element of a loop of references counts with everything the loop leads to. Before, the depth depended on where the
+  check entered the loop, and could be less than what is converted.
+- `clip-path`, `mask` and `filter` with the value `inherit` count with what the parent names. The paint of a shape counts
+  in its markers when the drawing uses `context-fill` or `context-stroke`, and the paint and markers of a `<use>` count
+  in what it copies, in its mask and in its filters.
+- The check reads styles as the conversion does: the first of two `!important` values holds, and an `inherit` holds
+  against a later value when the parent's value is `!important`. A rule whose selector the conversion does not read, such
+  as `:last-child`, takes the place of nothing. Before, the check could follow a value that the conversion does not use.
+- A property that names an id several elements have counts with the deepest of them, because the conversion follows the
+  last one. An attribute in another namespace, such as `x:fill`, no longer hides the one that is converted, and one in
+  the SVG namespace under a prefix, such as `s:fill`, counts as the attribute without a prefix does.
+- An id in `url()` or `href` is read as the conversion reads it, also with a space after the quote or a `)` in the quotes.
+- The style sheets are read and matched by the parser that the conversion uses. A drawing now opens when its style
+  sheets name elements and have a selector that is not supported, an `@media` block, another medium, more than 10,000
+  rules or a rule that the end of the sheet cuts short. Before, these were refused with `Error::Stylesheet`.
+- The steps that a selector makes back to a farther ancestor take nothing from the 5,000,000 selector tests of a drawing,
+  and neither does a selector that the conversion does not read.
+- A drawing whose references form a long loop can now be refused with `Error::TooDeep`: its depth is an upper limit.
+  In a loop, what a marker or context paint can bring back counts each time.
+
+### craft-svg: a selector with several steps finds every element it matches
+
+- In the style sheets that `paths::import` reads, a descendant step or a `~` step tries the farther elements when the
+  nearest one does not lead to a match. Before, `.a > .b .c` missed a `.c` whose nearest `.b` has another parent, so a
+  shape could lose its style.
+- An attribute selector keeps a quote inside its value, as in `[id="a'"]`.
+
+### craft-menu: the rows and the keyboard of the Keyboard Shortcuts dialog tell commands of the same name apart
+
+- The accessible description of a table row has the submenus that the row shows before its label. The row's name
+  still leaves the menus out. A row with a description now also keeps the hint about recording a shortcut.
+  Previously, a row that shares a shortcut lost the hint.
+- With `Options::keyboard`, the accessible name of a key and the links beside the keys name commands of the same label
+  with their menus. Before, a key named two commands of one label as one.
+- In `Layout::CommandLists`, rows of the Commands list that have the same label show their menus under it.
+- The line under the New Shortcut field in `Layout::CommandLists` also names the commands that keep the shortcut after
+  Assign, such as one that has it in another scope. Before, it said "Not used by any command" when there were only such
+  commands. The line also names the selected command when it alone holds the recorded shortcut.
+- The detail pane names the selected command under "Currently assigned to" when it alone has the recorded shortcut.
+  Before, it said "Not assigned".
+- In both places, "both work" stands only after a command that has the shortcut in another scope. Before,
+  the detail pane also wrote it after a command that has the shortcut in the same scope.
+
+### craft-metafile: turned EMF+ images at a clip edge and more hatch styles are drawn
+
+- A turned or skewed EMF+ image that crosses a convex clip keeps its pixels and gets the clip as a path in `clips`.
+  Before, it was left out and not counted. A picture without a frame takes its size from the part of a clipped image
+  that shows, also when the image is in a nested picture.
+- EMF+ hatch styles 18 to 29 (light, dark, wide and narrow lines) and 48 to 51 (the small grid, both checkerboards and
+  the outlined diamond) are pattern tiles. Before, they filled with a blend of their two colors.
+- Up to 1,024 nested EMF+ `Save` and container records are kept, as for `SAVEDC`, and one more stops the parse and sets
+  `Picture::truncated`. Before, a save past the 64th was ignored without a count, and the drawing after its `Restore`
+  kept the wrong transform and clip.
+
+### craft-ui-patterns: Save for Web tells the app which preset was picked
+
+- Picking a preset in Save for Web files a `ColorTableEdit::Preset(name)` event after any `Restore` from the pick's
+  settings. An app that keeps color table edits with its presets replaces its table with the preset's table, or
+  restores the generated table when the preset has none. Other apps can ignore the event.
+- A preset pick requests fresh encodes with a new revision even when the settings stay the same.
+- `SaveForWebResult::table_events` contains the table events still pending when a hosted dialog confirms the settings.
+  Apply them before using the result's options.
+
+### craft-font-catalog, craft-ui-contract: a Linux or FreeBSD system without installed fonts causes no panic
+
+- When fontconfig has no font, `system::collection()` holds the font store's fonts, and the catalog lists the store's
+  files with it. Before, fontique panicked and the collection was empty. A panic hook reported that as an internal
+  error at startup.
+- When fontique can't read the system's fonts for another reason, the collection still holds the font store's fonts, on
+  every platform.
+- With the `system_fonts` feature, the index of the installed fonts in `craft-ui-contract` is empty on such a system.
+  Before, building it panicked.
+- New `has_fonts` in `craft-font-os-fontconfig` tells whether fontconfig has any font.
+
+### craft-image-codecs: the rows of a PNG can be read from a saved place
+
+- New: `PngDecodeRows::seek_rows` gives a `PngSeekRows`, which reads rows one at a time from the last saved place at or
+  above a row. It saves places in a `PngRestarts` as it reads, spread evenly over the image and within the bytes the
+  caller sets, so a later read of rows far down a large image does not decompress the file from the top. The rows have
+  the samples that `PngDecodeRows::step_stream` gives. Interlaced and animated files are refused.
+- A palette PNG whose palette is cut inside a color or has more than 256 colors is an error. It made the decoder panic.
 
 ### craft-ui-contract, craft-ui-canvas, craft-timeline, craft-draw, craft-pages, craft-imaging, craft-audio: `SetValue` reaches every control that offers it
 
@@ -227,37 +429,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
   large to read at any resolution (left out)". The warning "pixel layers too large to read (left out)" stays for a layer
   whose stored tiles don't fit in what is left of `max_total`.
 
-### vendor/usvg: a compound emoji in a span with another font no longer ends the app
-
-- An SVG text whose `tspan` has another font is read when the two fonts draw a character with different numbers of glyphs,
-  such as an emoji of several code points or a letter with a combining accent. Before, reading it could panic, or leave
-  out or repeat the glyphs next to that character. In right-to-left text, a letter could lose its dots.
-- A fallback font gives the characters it has also when it draws the text with another number of glyphs. Before, those
-  characters stayed empty boxes. When a font lacks an accent and a fallback font has both the letter and the accent, the
-  letter comes from the fallback font too.
-- The search for fallback fonts goes on after a character that no font has, up to 16 of them. Before, it ended at the first
-  one.
-- An app gets this with the `usvg` entry in its `[patch.crates-io]`. craft-pdf's `write-svg` parses with usvg 0.47, which
-  the entry does not change.
-
-### vendor/usvg, craft-svg: a drawing whose references form a loop no longer hangs or ends the app
-
-- A gradient, pattern or filter whose `href` leads into a loop further on is read. Before, reading it never ended.
-- A loop of clip paths, masks, patterns, filters and markers is cut at the reference that closes it, however long it is
-  and also when it goes through different kinds. Before, a loop of three or more, and a pattern whose shape inherits the
-  pattern as its paint, overflowed the stack.
-- Drawings with such a loop that did open can look different: a mask, pattern or marker outside the loop is drawn where it
-  was left out.
-- An app gets this with the `usvg` entry in its `[patch.crates-io]`, at the same revision as craft-svg.
-- `tree::draw::render` and `render_node` return a `Refusal` when resvg panics while it draws, for example at a light on a
-  filter region that is smaller than the layer of the shape. Before, the panic reached the caller. After such an error the
-  target of `render_node` may hold a part of the node.
-
-### craft-pathops: a straight cubic over a line keeps the faces beside it
-
-- `live_paint`, `shape_builder`, `adjacency` and the other functions that map paths could lose the faces beside a line
-  when a straight cubic lay over it, such as one with a handle at only one end. The cubic and the line are now one edge.
-
 ### craft-svg, `vendor/usvg`: a filter primitive covers its inputs by default, and one without an area stays alone
 
 - In an SVG filter, a primitive that reads only the results of other primitives takes the `x`, `y`, `width` and `height`
@@ -274,97 +445,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
   origin. Before, a subregion that did not fit in 32 bits panicked in `resvg`.
 - `usvg::Tree::to_string` writes `x`, `y`, `width` and `height` for every primitive.
 - An app that takes `vendor/usvg` through its own `[patch.crates-io]` entry moves that entry to get the change.
-
-### craft-menu: the rows and the keyboard of the Keyboard Shortcuts dialog tell commands of the same name apart
-
-- The accessible description of a table row has the submenus that the row shows before its label. The row's name
-  still leaves the menus out. A row with a description now also keeps the hint about recording a shortcut.
-  Previously, a row that shares a shortcut lost the hint.
-- With `Options::keyboard`, the accessible name of a key and the links beside the keys name commands of the same label
-  with their menus. Before, a key named two commands of one label as one.
-- In `Layout::CommandLists`, rows of the Commands list that have the same label show their menus under it.
-- The line under the New Shortcut field in `Layout::CommandLists` also names the commands that keep the shortcut after
-  Assign, such as one that has it in another scope. Before, it said "Not used by any command" when there were only such
-  commands. The line also names the selected command when it alone holds the recorded shortcut.
-- The detail pane names the selected command under "Currently assigned to" when it alone has the recorded shortcut.
-  Before, it said "Not assigned".
-- In both places, "both work" stands only after a command that has the shortcut in another scope. Before,
-  the detail pane also wrote it after a command that has the shortcut in the same scope.
-
-### craft-pdf, craft-prepress: the see-through stroke of text replaces the fill below it
-
-- Text that is filled and stroked by one operator (text rendering modes 2 and 6) is drawn as a knockout group, as a path
-  is, when it has an opacity, a soft mask, a blend mode or a pattern. Before, the fill showed through the stroke. Page
-  renders and the plates of `craft-prepress` change for such text.
-- With text knockout off (`/TK false`), such glyphs of one operator that overlap composite one after the other, each with
-  its own fill and stroke.
-- Where the alpha is shape (`/AIS true`), `craft-prepress` keeps the part of the fill that a see-through stroke of the
-  same operator leaves, for text and for paths. Before, the stroke of a path removed all of the fill below it.
-- Outside the knockout groups of the file, a see-through stroke in the `None` colorant no longer removes the fill of the
-  same operator below it, for text and for paths. On a plate it has no ink for, neither does an overprinting stroke with
-  the opacity of the fill, in renders with `InterpreterSettings::plate` and in `craft-prepress`.
-- A color of an `Indexed` space over the `None` colorant paints nothing. Before, it was drawn in the alternate color.
-- `craft-prepress` paints a tiling pattern at the opacity of the graphics state (`/ca`, `/CA`), which it left out before,
-  and a glyph of a Type 3 font in any pattern. It no longer applies the nonzero overprint mode (`/OPM 1`) to gradients.
-- New in `hayro-interpret`: `Device::groups_text_fill_and_stroke`. A device that returns `true` gets the group. The
-  default is `false`, and such a device gets the same calls as before.
-
-### craft-platform: a picture copied by a program that offers only the picture pastes on X11
-
-- Some X11 programs, such as `xclip`, answer a request for a format they don't have with the content they do have. A
-  read of text or HTML from such a picture failed with `ClipboardError::Other`, and so did a read of a bitmap from such
-  a text. The read now gives `None`, so a paste goes on to the next format. A read of text or HTML from an owner that
-  doesn't answer still fails with `ClipboardError::TimedOut`.
-- Text that a program lists only as `text/plain`, `text/plain;charset=utf-8` or `STRING` is read from those programs
-  too, and HTML that any X11 program lists only as `text/html;charset=utf-8` is read.
-
-### craft-svg: the depth check follows inherited paint and loops of references
-
-- `tree::height`, and with it `tree::parse` and `tree::preflight`, counts a pattern or marker that a shape in a pattern,
-  marker or mask inherits from an element around the definition. Before, a chain of thousands of such patterns
-  passed the check, and the conversion went as deep as the chain.
-- An element of a loop of references counts with everything the loop leads to. Before, the depth depended on where the
-  check entered the loop, and could be less than what is converted.
-- `clip-path`, `mask` and `filter` with the value `inherit` count with what the parent names. The paint of a shape counts
-  in its markers when the drawing uses `context-fill` or `context-stroke`, and the paint and markers of a `<use>` count
-  in what it copies, in its mask and in its filters.
-- The check reads styles as the conversion does: the first of two `!important` values holds, and an `inherit` holds
-  against a later value when the parent's value is `!important`. A rule whose selector the conversion does not read, such
-  as `:last-child`, takes the place of nothing. Before, the check could follow a value that the conversion does not use.
-- A property that names an id several elements have counts with the deepest of them, because the conversion follows the
-  last one. An attribute in another namespace, such as `x:fill`, no longer hides the one that is converted, and one in
-  the SVG namespace under a prefix, such as `s:fill`, counts as the attribute without a prefix does.
-- An id in `url()` or `href` is read as the conversion reads it, also with a space after the quote or a `)` in the quotes.
-- The style sheets are read and matched by the parser that the conversion uses. A drawing now opens when its style
-  sheets name elements and have a selector that is not supported, an `@media` block, another medium, more than 10,000
-  rules or a rule that the end of the sheet cuts short. Before, these were refused with `Error::Stylesheet`.
-- The steps that a selector makes back to a farther ancestor take nothing from the 5,000,000 selector tests of a drawing,
-  and neither does a selector that the conversion does not read.
-- A drawing whose references form a long loop can now be refused with `Error::TooDeep`: its depth is an upper limit.
-  In a loop, what a marker or context paint can bring back counts each time.
-
-### craft-svg: a selector with several steps finds every element it matches
-
-- In the style sheets that `paths::import` reads, a descendant step or a `~` step tries the farther elements when the
-  nearest one does not lead to a match. Before, `.a > .b .c` missed a `.c` whose nearest `.b` has another parent, so a
-  shape could lose its style.
-- An attribute selector keeps a quote inside its value, as in `[id="a'"]`.
-
-### craft-metafile: TIFF images with fax or JPEG compression are read
-
-- EMF+ and QuickDraw pictures show TIFF images with fax compression (modified Huffman, Group 3 and Group 4) and JPEG
-  compression (7), in strips or tiles. Before, these images were left out.
-- The cost of such an image is known before a pixel is decoded, and counts in the decode budget of the file. A JPEG strip
-  is charged for the size in its own header. The limits are in the README of the crate.
-- The crate now depends on `craft-tiff`, `craft-stream-codecs` and `craft-jpeg`. The API does not change.
-
-### craft-metafile: QuickTime mattes, Cinepak and Planar RGB images in QuickDraw pictures are read
-
-- A matte of a `CompressedQuickTime` or `UncompressedQuickTime` image becomes the alpha of its pixels. Before, the image
-  was drawn without it and `ignored_clips` counted it. That count now holds only the mattes that cannot be read or do
-  not fit their image.
-- Images in the Cinepak (`cvid`) and Planar RGB (`8BPS`) formats are drawn. Before, `dropped_images` counted them.
-- `craft-metafile` depends on `craft-video` with its `cinepak-decode` feature.
 
 ### craft-svg: the checks and the path reader use a plain `href` before `xlink:href`
 
@@ -476,56 +556,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A second `Keymap::with_reserved` brings back the default shortcuts that only the first call's chords dropped. Before,
   they stayed dropped.
 
-### craft-pathops: small shapes far from the origin are kept
-
-- Boolean and Pathfinder operations, `regions`, `live_paint` and the Shape Builder no longer drop a small shape as debris
-  when it is far from the origin. A 5 by 5 square at (1e9, 1e9) measured as empty.
-- `area`, `adjacency`, `encloses_area`, `circle_of`, `bridge_many`, `interior_point` and `inspect` measure such shapes to
-  their own scale as well, and so does `stencil_bridges` within its coordinate limit of 1e7.
-
-### craft-geom, craft-prepress, craft-stencilcraft-document: small shapes far from the origin keep their area
-
-- New `craft_geom::signed_area` gives the signed area of a `BezPath` and measures each subpath from its own start.
-  `kurbo::Shape::area` measures from the origin, so a 5 by 5 square at (1e9, 1e9) has an area of 0.
-- `SubPath::signed_area` and `SubPath::area` measure from the first anchor. `SubPath::area` now closes an open subpath with
-  a line to its start, as `signed_area` does; before, its value depended on where the subpath was.
-- The transparency flattener of craft-prepress keeps small regions far from the origin and gives them their area, and
-  all faces of one look turn the same way there.
-- `signed_area` of craft-stencilcraft-document measures from the first point.
-- craft-libs' own `clippy.toml` disallows `kurbo::Shape::area`. An app can add the same entry.
-
-### craft-draw, craft-behavior, craft-imaging, craft-mesh, craft-svg, craft-material-graph: small outlines far from the origin keep their area and direction
-
-- craft-draw: `OffsetHandles` places a handle with a positive offset outside a small outline far from the origin,
-  whichever way the outline runs. `is_valid` accepts a small perspective crop quad there, so it can be applied.
-- craft-behavior: `outside_pieces` gives all pieces of a small canvas far from the origin. Before, some or all
-  of them were missing.
-- craft-imaging: `cell_order` finds the turned-over cells of a warp far from the origin, and never takes a cell with a
-  corner at infinity for one. `PreviewMesh::clipped_to_quad` keeps the part of the picture in a small quad there.
-- craft-mesh: `Part::triangles_in` cuts a small concave face far from the origin along its outline. Before, the
-  triangles could cover its notch.
-- craft-svg: the primitive check recognizes a small rectangle or ellipse from segments far from the origin. A path with a
-  point that is not finite is no primitive. Before, one with a NaN on an edge could be a rectangle.
-- craft-material-graph: `stroke` builds segment quads with the same winding as the joint discs, so overlapping pieces
-  of thin strokes in large images no longer cancel each other out.
-
 ### craft-pathops: Pathfinder operations can report shapes they cannot combine
 
 - New `try_pathfinder_woven` and `try_regions_woven` return a `PathOpsError` when the edges of the shapes cross too often
   or the shapes are not valid. `pathfinder_woven` and `regions_woven` still give no shapes then, which looks the same as
   an operation that leaves nothing. For Unite, `try_pathfinder_woven` also fails when only one of the shapes is refused,
   which `pathfinder_woven` leaves out of the union.
-
-### craft-pathops: Pathfinder operations keep faces that a failed contour pass left out
-
-- On rare near-degenerate outlines, Divide, Trim, Merge, Crop, Hard Mix, Soft Mix and `regions` could lose faces of
-  several shapes at once because the outlines of one of them could not be found. The other faces are now found on their
-  own. `try_pathfinder_woven` and `try_regions_woven` return `PathOpsError::Degenerate` when a face is still missing.
-  Before, they returned the faces that were left.
-- `try_normalize_in_parts` returns the sweep's own error, such as `Degenerate`, when the sweep of a part fails. Before,
-  it returned `TooComplex`.
-- `vendor/linesweeper`: `Topology::try_contours_by_side` is public. It returns an error where `contours_by_side` returns
-  no contours.
 
 ### craft-ui-widgets, craft-ui-contract, craft-behavior: a slider bound to NaN or infinity has no value
 
@@ -634,25 +670,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
   or a link that elides, narrows before a button beside it, and a field gives its blank length first. Before, the first
   child kept its width and the button after it showed a cut label while the text still had room.
 
-### craft-mesh-ops: a UV remap and smooth normals can return an out-of-memory error
-
-- `Mesh::map_material_uvs`, `Mesh::map_material_uvs_with` and `Mesh::map_material_uvs_with_options` return
-  `GeomError::OutOfMemory` and leave the mesh's contents unchanged when memory for the vertex copies or the new tangents
-  cannot be reserved. The capacity of an array reserved before a later reservation failed can be larger. Before, the
-  process ended. A failed allocation inside MikkTSpace still ends the process. When a material has 16,384 triangles or
-  more, an allocation failure in Rayon's global thread pool can end the process or cause a panic.
-- New `Mesh::try_smooth_normals` and `Mesh::try_compute_smooth_normals` return the same error. `smooth_normals` and
-  `compute_smooth_normals` still end the process.
-
-### craft-behavior, craft-ui-contract: a tool's pointer can have the outline of its brush round it
-
-- `PaintedCursor::ringed(rings)` puts rings round a tool's own pointer, such as an icon beside a crosshair. A
-  window that takes cursor images gets both as one, so the brush does not trail the pointer as an outline drawn on the
-  canvas does. Where it takes none, as in the browser, both are painted in the same frame. Each `CursorRing` is a closed
-  ring in screen points, solid or dashed, for example the brush size and its strength inside it.
-- The rings keep their size and the pointer takes the tool cursor size. `PaintedCursor::toned` sets the colors of the
-  rings. Rings too large for a cursor image, or cut off by the canvas's edge, are painted as those of a brush tip are.
-
 ### craft-mesh-ops: normals and tangents can return an out-of-memory error
 
 - New `Mesh::try_compute_normals`, `Mesh::try_compute_tangents` and `Mesh::try_compute_tangents_split` return
@@ -678,23 +695,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
   Before, the size of the set was the number of all entries, also of those that the row cap cuts off.
 - Page Down in such a table goes to the last shown row. Before, it could stay where it was.
 - `ItemLayout::item_count` is how many of the source's entries a layout keeps as items. By default it is all of them.
-
-### craft-pathops: an open path whose lobes cancel encloses an area
-
-- `encloses_area` is true for an open path that crosses itself so that the signed areas of its lobes add up to zero,
-  such as a bow tie or an S curve. Before, it was false. A path too complex to measure and a path that only
-  retraces itself still enclose nothing.
-- `cut_out` with `fill_closes` cuts a piece that runs over the edge that closes such a path.
-
-### craft-geom, craft-pathops: an open path fills up to the straight line between its ends
-
-- Path operations close a filled open path with a straight line, as a fill draws it: `try_boolean`, `unite_all`,
-  `area`, `pathfinder` (but for Divide, which cuts along open paths), `regions`, `thinner_than`, `stencil_bridges`, `encloses_area` and `cut_out` with `fill_closes`.
-  Before, the outgoing handle of the last anchor and the incoming handle of the first one bent that line. A path drawn
-  with a pen tool can have such handles. The operations that build the fill do not read those two handles, so one that
-  is not a finite number no longer gives `PathOpsError::NonFinite`.
-- `SubPath::closed_for_fill` gives a subpath closed that way. A caller that closes a filled open subpath itself uses it
-  instead of setting `closed`, which makes those two handles part of the outline.
 
 ### craft-pathops: a Shape Builder map of many areas that share edges takes less time
 
