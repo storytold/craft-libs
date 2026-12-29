@@ -527,7 +527,7 @@ pub trait Component: Meta + Sized {
     }
 
     /// Whether the component breaks its content onto more lines where it does not fit, so it shows whole at its least (a
-    /// text or a link that wraps). In a row too short for its children it narrows before the labels beside it are cut. A
+    /// link that wraps). In a row too short for its children it narrows before the labels beside it are cut. A
     /// component that takes no click or focus and is taller at its least does so without saying it. A bar does not narrow
     /// it first, and one that keeps its line there reports that line as its least.
     fn wraps_whole(&self) -> bool {

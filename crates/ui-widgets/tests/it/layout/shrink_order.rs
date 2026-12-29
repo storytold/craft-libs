@@ -6,7 +6,7 @@
 
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::buttons::{Button, Link};
-use craft_ui::contract::{Bind, Entry, Gap, Props as _, RowAlign, Show as _, ShowContainer as _, Sizing, WrapWidth};
+use craft_ui::contract::{Bind, Entry, Gap, Props as _, RowAlign, Show as _, ShowContainer as _, Sizing};
 use craft_ui::display::{Elide, Text};
 use craft_ui::fonts::FontRef;
 use craft_ui::form::Field;
@@ -168,42 +168,6 @@ fn a_text_wraps_before_the_button_beside_it_is_cut() {
             }
         }
     }
-}
-
-/// A text already on two lines gives way before a button too, also where it gets narrower without another line.
-#[trial]
-fn a_text_on_two_lines_gives_way_before_the_button_beside_it() {
-    let shown = |text: &str, room: f32| {
-        let label = text.to_owned();
-        let mut fixture = Fixture::new(move |ui| {
-            Stack::new().fill_width().wrap_width(WrapWidth::Message).show(ui, |ui, _| {
-                Row::new().fill_width().show(ui, |ui, _| {
-                    Text::new(label.clone()).show(ui);
-                    Button::new(REMOVE).show(ui);
-                });
-            });
-        });
-        fixture.room(Vec2::new(room, ROOM.y)).settle();
-        let line = fixture.texts().iter().find(|shown| shown.text == text).map_or(Rect::NOTHING, |shown| shown.rect);
-        (line, fixture.by_label(REMOVE).map_or(0.0, |button| button.rect.width()))
-    };
-    // A long first word, so the second one ends the first line up to the line length and starts the next one below it.
-    let mut seen = Vec::new();
-    let mut same_height = 0;
-    for count in (4..64).step_by(2) {
-        let text = format!("{} mmm mmm", "m".repeat(count));
-        let (line, whole) = shown(&text, ROOM.x);
-        assert!(line.width() > 0.0 && whole > 0.0, "both show in a wide row");
-        let (word, _) = shown(&"m".repeat(count), ROOM.x);
-        if line.width() - word.width() < 6.0 {
-            continue;
-        }
-        let (short, button) = shown(&text, line.width() + whole);
-        assert!((button - whole).abs() <= SLACK, "{count}: the button is {button} of {whole} wide beside {short:?}, {line:?} in a wide row");
-        seen.push((count, word.size(), line.size(), short.size()));
-        same_height += usize::from(line.height() > word.height() && (short.height() - line.height()).abs() <= SLACK);
-    }
-    assert!(same_height > 0, "no text got narrower on the same two lines: {seen:?}");
 }
 
 /// A button that is loading keeps its label as any other does, also with a second line under it that wraps.

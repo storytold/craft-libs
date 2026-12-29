@@ -311,10 +311,6 @@ impl Component for Text {
         self.elide != Elide::Off
     }
 
-    fn wraps_whole(&self) -> bool {
-        self.elide == Elide::Off && self.sample.is_none()
-    }
-
     fn sense(&self) -> Sense {
         super::display_sense(&self.common, self.elide != Elide::Off)
     }

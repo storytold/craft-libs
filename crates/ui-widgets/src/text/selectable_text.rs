@@ -178,10 +178,6 @@ impl Component for SelectableText<'_> {
         self.wrap.cuts()
     }
 
-    fn wraps_whole(&self) -> bool {
-        self.wrap == Wrap::Wrap
-    }
-
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
         cx.selectable_text(TEXT, &self.whole(cx.style.text.role));
     }
