@@ -281,7 +281,7 @@ pub(crate) mod least_trials {
 
     #[trial]
     fn a_text_of_several_runs_keeps_its_first_characters_and_the_style_of_the_last_one() {
-        let run = |text: &'static str, size: f32| DocRun::new(text, FontRef::proportional(), size, DataColor::new(Color32::GRAY));
+        let run = |text: &'static str, size: f32| DocRun::new(text, FontRef::proportional(), size, DataColor::new(Color32::PLACEHOLDER));
         let least = |runs: &[DocRun<'_>]| -> Option<Vec<(String, f32)>> {
             let text = DocText::new(runs).elide();
             Some(text.readable_least()?.iter().map(|run| (run.text.to_string(), run.size)).collect())
