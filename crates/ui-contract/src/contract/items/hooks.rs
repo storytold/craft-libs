@@ -2101,7 +2101,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let gives_width = env.gives_width() && (!fills_cell || room.x.is_finite());
         let in_cell = fills_cell && !gives_width;
         let settled = in_cell.then(|| crate::layout::settled_cell_width(ui, env)).flatten();
-        if in_cell && let Some(width) = settled.or_else(|| crate::layout::held_cell_width(ui, env, id)) {
+        if in_cell && let Some(width) = settled.or_else(|| crate::layout::held_cell_width(ui, env, id).map(|(_, column)| column)) {
             room.x = room.x.min(width);
         }
         // The layout reads the component's own motion memory (`StyleCx::exiting`): an item leaving its source keeps

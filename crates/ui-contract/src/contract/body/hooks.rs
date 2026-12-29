@@ -498,7 +498,8 @@ impl BodyHooks<'_> {
         if inline && crate::runtime::measure::active(&ctx) && layout::holds_collection(&ctx, sub(id, "layout")) {
             let widths = self.cell_widths(at, id, took);
             if fills_cell {
-                layout::keep_cell_width(&ctx, id, self.cell);
+                let given = Some(self.room.x).filter(|width| self.given.0 && width.is_finite());
+                layout::keep_cell_width(&ctx, id, self.cell.or(given));
             }
             let narrow = widths.min == f32::NEG_INFINITY && self.sizing(&props).fills_width() && props.most_width.is_none();
             let widths = if fills_cell || narrow { widths } else { egui::Rangef::NOTHING };
@@ -520,9 +521,7 @@ impl BodyHooks<'_> {
                 let took = self.measure_regions(pass, at, scrolled_share);
                 let again = layout::holds_collection(&ctx, sub(id, "layout")) && {
                     let widths = self.cell_widths(at, id, took);
-                    // A container wider than its column keeps its own width.
-                    let wider = layout::width_differs(egui::Rangef { max: took.x, ..egui::Rangef::NOTHING }, width);
-                    if widths.min == f32::NEG_INFINITY { !wider } else { layout::width_differs(widths, width) }
+                    widths.min == f32::NEG_INFINITY || layout::width_differs(widths, width)
                 };
                 (took, again)
             },
@@ -531,6 +530,9 @@ impl BodyHooks<'_> {
         if kept {
             return Ok(took);
         }
+        // A container sized from its content and wider than its column keeps its own width: its header can be wider than
+        // the column. One given its width takes the column's.
+        let width = if self.given.0 { width } else { width.max(took.x) };
         let scrolled_share = self.measure_room(pass, at)?;
         self.lay_across_cell(Some(width));
         Ok(self.measure_regions(pass, at, scrolled_share))
@@ -540,7 +542,7 @@ impl BodyHooks<'_> {
     /// body out across where it is given one, else the width its content asks for. A narrow collection asks the grid to
     /// sweep again even when the container took the column's width.
     fn cell_widths(&self, at: &Measuring<'_, '_>, id: Id, took: Vec2) -> egui::Rangef {
-        if self.given.0 && self.room.x.is_finite() {
+        if (self.given.0 || self.cell.is_some()) && self.room.x.is_finite() {
             return egui::Rangef::new(self.room.x, self.room.x);
         }
         let ctx = at.ui.ctx();
@@ -551,9 +553,11 @@ impl BodyHooks<'_> {
         egui::Rangef { min: if narrow { f32::NEG_INFINITY } else { took.x }, max: f32::NEG_INFINITY }
     }
 
-    /// The width of the grid column the container shows across in a real run, when its measure did.
+    /// The width the container lays its content out across in a grid column in a real run, when its measure did: the
+    /// column's, or the wider one it measured at.
     fn held_cell(&self, props: &ContainerProps, (ui, place): (&Ui, &Env), at: ShowAt, id: Id) -> Option<f32> {
-        self.fills_cell(props, (ui.ctx(), place), at).then(|| layout::held_cell_width(ui, place, id)).flatten()
+        let (measured, column) = self.fills_cell(props, (ui.ctx(), place), at).then(|| layout::held_cell_width(ui, place, id)).flatten()?;
+        Some(measured.max(column))
     }
 
     /// The measuring run of the regions in the room `measure_room` set, or a record that serves it.
@@ -3237,8 +3241,9 @@ impl BodyHooks<'_> {
         // under hold.
         let key = self.measure_key(at.env, at.width, &ctx, id);
         // In its column's second sweep a held container measures across the column: its first-sweep record is
-        // content-sized.
-        let reused = ((self.reuse || at.ui.is_sizing_pass()) && !(self.across && at.ui.is_sizing_pass()))
+        // content-sized. Its own measuring run in a real run takes the record of that second sweep.
+        let sweeps_across = self.across && at.ui.is_sizing_pass() && !(self.cell.is_some() && layout::measures_in_real_run(&ctx));
+        let reused = ((self.reuse || at.ui.is_sizing_pass()) && !sweeps_across)
             .then(|| {
                 let afresh = layout_memory::measures_afresh(&ctx);
                 let found = layout_memory::run_found(&ctx, id)

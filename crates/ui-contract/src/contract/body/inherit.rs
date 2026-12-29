@@ -200,8 +200,9 @@ impl BodyHooks<'_> {
         // column shows across the width the column settles on, so it offers the room, and so does a container that
         // passes its column's width on: its measuring run offered the room too.
         // The regions beside the body on its line and a side label's column are not the body's: the children are
-        // offered what is left beside them.
-        scoped.offered = (!self.given.0 && room.x.is_finite()).then(|| {
+        // offered what is left beside them. A container laid out across a grid column (`lay_across_cell`) offers the width
+        // it measured at: its cell can reach past the room the grid has left.
+        scoped.offered = ((!self.given.0 || self.cell.is_some()) && room.x.is_finite()).then(|| {
             let offered =
                 if real && !self.held && !self.passes { self.wanted_width(props).map_or(room.x, |wanted| wanted.min(room.x)) } else { room.x };
             (offered - beside - label_width).max(0.0)

@@ -3445,13 +3445,20 @@ pub(crate) fn keep_cell_width(ctx: &egui::Context, id: Id, width: Option<f32>) {
     layout_memory::emit_width(ctx, sub(id, "held cell"), width.unwrap_or(-1.0));
 }
 
+/// Whether the measuring run under way is a child's own, in the real run of the bodies around it: no measuring run
+/// encloses it and no `Grid` is sweeping its cells.
+pub(crate) fn measures_in_real_run(ctx: &egui::Context) -> bool {
+    measure::outermost(ctx) && pass_state::with::<HeldCells, _>(ctx, |held| held.0.is_empty())
+}
+
 /// The width of the grid column that `id` lays its content out across in a real run, when its measure did
-/// (`keep_cell_width`).
-pub(crate) fn held_cell_width(ui: &Ui, env: &Env, id: Id) -> Option<f32> {
-    if ui.is_sizing_pass() || measure::active(ui.ctx()) {
+/// (`keep_cell_width`), after the width it measured at. The measuring run a container starts from its real run takes
+/// the same widths.
+pub(crate) fn held_cell_width(ui: &Ui, env: &Env, id: Id) -> Option<(f32, f32)> {
+    if (ui.is_sizing_pass() || measure::active(ui.ctx())) && !measures_in_real_run(ui.ctx()) {
         return None;
     }
-    layout_memory::width(ui.ctx(), sub(id, "held cell")).filter(|width| *width >= 0.0).map(|_| sized_cell_width(ui, env))
+    layout_memory::width(ui.ctx(), sub(id, "held cell")).filter(|width| *width >= 0.0).map(|width| (width, sized_cell_width(ui, env)))
 }
 
 /// Whether the body `id` holds a collection that fills its width, at any depth, as its measuring run of this pass or a

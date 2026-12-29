@@ -158,34 +158,31 @@ fn a_stack_of_tiles_fits_the_room_left_in_an_even_column() {
     const WIDTH: f32 = 440.0;
     for fill_width in [false, true] {
         let [direct, stacked] = [false, true].map(|stacked| {
-            let ([lead, tiles, frame, next], fixture) = settled("two even columns", WIDTH, move |ui| {
+            let ([lead, tiles, next], fixture) = settled("two even columns", WIDTH, move |ui| {
                 let grid = Grid::new(&[ColumnWidth::Even; 2]).gap(Gap::Tight);
                 let grid = if fill_width { grid.fill_width() } else { grid };
                 grid.show(ui, |ui, _| {
                     let lead = Text::new("The first column holds a line of text that wraps to the room it has beside the tiles").show(ui).rect;
-                    let (tiles, frame) = if stacked {
-                        let stack = Stack::new().fill_width().show(ui, |ui, _| two_tiles(&mut false, ui));
-                        (stack.inner.expect("the stack shows"), stack.output.rect)
-                    } else {
-                        let tiles = two_tiles(&mut false, ui);
-                        (tiles, tiles)
-                    };
-                    [lead, tiles, frame, Button::new("Next").show(ui).rect]
+                    let stack = if stacked { InStack::One } else { InStack::No };
+                    let tiles = held_tiles(ui, Case { stack, ..PLAIN });
+                    [lead, tiles, Button::new("Next").show(ui).rect]
                 })
                 .inner
             });
             let [first, second] = ["Tile 0", "Tile 1"].map(|name| fixture.by_label(name).expect("the tile shows").rect);
             assert!(lead.right() <= tiles.left() && lead.bottom() > tiles.top(), "the columns stand beside each other: {lead:?} {tiles:?}");
             assert!(tiles.left() - lead.left() > WIDTH - tiles.left() + MOST_GAP, "the even column is wider than the room left: {lead:?} {tiles:?}");
-            assert!(first.bottom() <= second.top(), "the tiles wrap in the room left: {first:?} {second:?}");
-            for rect in [frame, tiles, first, second] {
-                assert!(rect.right() <= WIDTH + SNAP, "the frame and tiles stay within the grid's room: {rect:?}");
+            let what = format!("stacked {stacked}, fill_width {fill_width}");
+            assert!(first.bottom() <= second.top(), "{what}: the tiles wrap in the room left: {first:?} {second:?}");
+            for rect in [first, second] {
+                assert!(rect.right() <= WIDTH + SNAP, "{what}: {rect:?} stays within the grid's room");
             }
             let gap = next.top() - tiles.bottom();
             assert!((0.0..MOST_GAP).contains(&gap), "the next row follows the tiles with a gap of {gap}");
             [first, second, next]
         });
-        for (direct, stacked) in direct.into_iter().zip(stacked) {
+        // In a grid that is given its width, a stack that fills it asks for a wider column than the tiles do.
+        for (direct, stacked) in direct.into_iter().zip(stacked).filter(|_| !fill_width) {
             let apart = (direct.min - stacked.min).length().max((direct.max - stacked.max).length());
             assert!(apart <= SNAP, "the tiles show in the same place: {direct:?} {stacked:?}");
         }
@@ -229,7 +226,7 @@ fn assert_a_fraction_removes_a_row(stacked: bool) {
                 .show(ui, |ui, _| {
                     let env = Env::of(ui);
                     let gap = &StyleCx::of_env(ui.ctx(), &env).tokens.space.gap;
-                    let grid = TileGrid::new("Items").justified();
+                    let grid = TileGrid::<usize>::new("Items").justified();
                     let side = grid.cell_picture_side(ui);
                     let column = grid.column_width(ui);
                     let around = column - side - 2.0 * gap.inline;
@@ -359,24 +356,26 @@ fn tiles_in_a_fill_column_of_a_content_sized_grid_lie_across_it() {
 }
 
 #[trial]
-fn tiles_with_a_role_width_stay_in_their_frame_in_a_fill_column() {
+fn tiles_with_a_role_width_keep_to_it_in_a_fill_column() {
+    const FILL: &[ColumnWidth] = &[ColumnWidth::fill(1.0)];
+    const ROLE: u16 = 150;
     let ([wide, frame], fixture) = settled("tiles with a role width", ROOM, |ui| {
-        Grid::new(&[ColumnWidth::fill(1.0)])
+        Grid::new(FILL)
             .gap(Gap::Tight)
             .show(ui, |ui, _| {
                 let wide = Button::new(WIDE).show(ui).rect;
                 let source = keyed(&[0_usize, 1], |key: &usize| *key);
-                let grid = TileGrid::new("Items").surface(SurfaceKind::Sunken).pad(Pad::Control).sizing(Sizing::RoleWidth(LeastWidth::Points(150)));
+                let grid = TileGrid::new("Items").surface(SurfaceKind::Sunken).pad(Pad::Control).sizing(Sizing::RoleWidth(LeastWidth::Points(ROLE)));
                 let shown = grid.show_items(ui, &source, &mut |key, _| Tile::new(format!("Tile {key}")).thumb(ThumbAspect::SQUARE, |_, _| {}));
                 [wide, shown.response.response.rect]
             })
             .inner
     });
-    assert!(wide.width() > frame.width() && wide.bottom() <= frame.top(), "the wider button is above the tiles");
+    assert!(wide.width() > f32::from(ROLE) + SNAP && wide.bottom() <= frame.top(), "the wider button is above the tiles: {wide:?} {frame:?}");
     let [first, second] = ["Tile 0", "Tile 1"].map(|name| fixture.by_label(name).expect("the tile shows").rect);
     assert!(first.bottom() <= second.top(), "the tiles wrap within their own width");
     for tile in [first, second] {
-        assert!(frame.expand(SNAP).contains_rect(tile), "the tile stays inside its frame: {tile:?} in {frame:?}");
+        assert!(tile.right() <= frame.left() + f32::from(ROLE) + SNAP, "the tile keeps to the role's width: {tile:?} in {frame:?}");
     }
 }
 
@@ -571,13 +570,11 @@ fn a_memoized_stack_of_tiles_follows_a_column_that_changes_width_out_of_view() {
         fixture.frame(vec![pointer::wheel(-1000.0)]).settle();
         let out_of_view = || {
             let (tiles, button, view) = shown();
-            assert!(
-                if memo { tiles.is_none() } else { tiles.is_some_and(|tiles| tiles.bottom() <= view.top()) },
-                "the tiles scroll above the view: {tiles:?} {view:?}"
-            );
+            assert!(tiles.is_none_or(|tiles| tiles.bottom() <= view.top()), "the tiles scroll above the view: {tiles:?} {view:?}");
             button
         };
         let wide = out_of_view();
+        assert_eq!(shown().0.is_none(), memo, "a view out of view does not run");
         name.set("Go");
         fixture.settle();
         assert!(out_of_view().width() < wide.width() - SNAP, "the button narrows while the tiles are out of view");

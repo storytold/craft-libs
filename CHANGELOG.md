@@ -16,7 +16,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
   content out across the column that the grid's cells give it, and the row is as high as that content. Before, its tiles
   stayed at the width the container asks for, or the row kept the height of a wider layout. A stack with a width of its
   own (`Stack::width`), or with content wider than the column, keeps its width.
-- A child that fills a grid cell expands its frame only as far as the room left in the grid.
 - `GridCursor::in_fill_column` tells whether the next child goes in a `Fill` column, and `GridCursor::widths` gives the
   width of each column.
 
