@@ -3565,6 +3565,8 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   Escape did not. That holds for every framework drag.
 - A window that comes over the place of the release before the drop is delivered neither takes the drop nor keeps it from the
   window under it.
+- In a drag between windows a target of the whole window (`window_drop_target`) takes no drop let go where another window of
+  the app lies over its own. It still takes one let go beside its window. Files dragged from the system are not affected.
 - On X11 the main window is found in that order by its id (`X11Window::in_order`, `NativeWindow::of_x11_id`). The other
   windows are found by their titles (`NativeWindow::on_x11`), so two of them with one title keep the place the app knows,
   as does one the app titles through egui itself.
