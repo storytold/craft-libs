@@ -294,11 +294,10 @@ fn a_wrapping_text_with_a_sample_keeps_its_lines_in_a_column() {
     let out = Rc::clone(&seen);
     let mut fixture = Fixture::new(move |ui| {
         let room = Rect::from_min_size(ui.cursor().min, Vec2::new(120.0, 58.0));
-        let shown = Stack::new().sizing(Sizing::Fill).gap(Gap::None).show_at(ui, room, |ui, _| {
+        Stack::new().sizing(Sizing::Fill).gap(Gap::None).show_at(ui, room, |ui, _| {
             let text = Text::new(SENTENCE).sample("Folder").sizing(Sizing::Fill).show(ui).rect;
-            (text, Button::new("OK").show(ui).rect)
+            out.set((text, Button::new("OK").show(ui).rect));
         });
-        out.set(shown.inner);
     });
     fixture.room(ROOM).settle();
     let (text, button) = seen.get();
@@ -374,12 +373,13 @@ fn a_card_that_fills_a_column_narrower_than_a_word_keeps_its_lines() {
         let card = || StatusCard::new("Pneumonoultramicroscopicsilicovolcanoconiosis").role(TypeRole::Body);
         let room = Rect::from_min_size(ui.cursor().min, Vec2::new(120.0, 60.0));
         let reference_room = Rect::from_min_size(room.right_top(), Vec2::new(room.width(), 300.0));
-        let reference = Stack::new().sizing(Sizing::Fill).show_at(ui, reference_room, |ui, _| card().sizing(Sizing::FillWidth).show(ui).rect).inner;
-        let (card, button) = Stack::new()
-            .sizing(Sizing::Fill)
-            .show_at(ui, room, |ui, _| (card().sizing(Sizing::Fill).show(ui).rect, Button::new("OK").show(ui).rect))
-            .inner;
-        out.set([reference, card, button]);
+        let mut reference = Rect::NOTHING;
+        Stack::new().sizing(Sizing::Fill).show_at(ui, reference_room, |ui, _| {
+            reference = card().sizing(Sizing::FillWidth).show(ui).rect;
+        });
+        Stack::new().sizing(Sizing::Fill).show_at(ui, room, |ui, _| {
+            out.set([reference, card().sizing(Sizing::Fill).show(ui).rect, Button::new("OK").show(ui).rect]);
+        });
     });
     fixture.room(ROOM).settle();
     let [reference, card, button] = seen.get();
