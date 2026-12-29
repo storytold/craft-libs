@@ -4,11 +4,13 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use craft_behavior::kurbo::Point;
 use craft_imaging::ui::raw_develop::{RawDevelopSource, RawDevelopWorkspace, RawTarget};
-use craft_ui::dialog::{DialogHost, FullWindowWorkspace as _, HostedWorkspace};
+use craft_ui::canvas::ToolHost;
+use craft_ui::dialog::{DialogHost, FullWindowWorkspace as _, HostedWorkspace, StackDialog as _};
 use craft_ui::runtime::access::Role;
 use craft_ui::testing::{Fixture, pointer, trial};
-use egui::{Key, Modifiers, Rect};
+use egui::{Key, Modifiers, Rect, Shape, TextureId, Vec2};
 use serde_json::{Value, json};
 
 use super::raw_develop::{Hosted, Source, fixture, focus_canvas, nudge, open};
@@ -38,6 +40,22 @@ fn set(host: &Host, fixture: &mut Fixture, source: &Source, view: Value) -> Resu
 
 fn canvases(fixture: &Fixture) -> Vec<Rect> {
     fixture.by_role(Role::CANVAS).iter().map(|canvas| canvas.rect).collect()
+}
+
+/// The picture point in the middle of the preview.
+fn center(host: &Host, fixture: &Fixture) -> Point {
+    let canvas = host.borrow_mut().get_mut::<Hosted>().and_then(|hosted| hosted.canvas()).expect("the preview has a canvas");
+    ToolHost::shown_space(fixture.ctx(), canvas).expect("the canvas has shown").view.center
+}
+
+/// The size on screen of the picture painted in each of `panes`.
+fn painted(shapes: &[Shape], panes: &[Rect]) -> Vec<Vec2> {
+    let picture = |pane: &Rect| {
+        let textured = shapes.iter().filter(|shape| matches!(shape, Shape::Mesh(mesh) if mesh.texture_id != TextureId::default()));
+        let parts = textured.map(Shape::visual_bounding_rect).filter(|part| pane.contains(part.center()));
+        parts.fold(Rect::NOTHING, Rect::union).size()
+    };
+    panes.iter().map(picture).collect()
 }
 
 /// Where `text` is written over the picture.
@@ -120,4 +138,62 @@ fn show_before_belongs_to_the_single_view() {
     assert_eq!(field(&host, "before"), false, "beside the before picture the readouts follow the developed one");
     set(&host, &mut fixture, &source, json!("single")).expect("a view");
     assert_eq!(field(&host, "before"), true, "Show Before is still on in the single view");
+}
+
+#[trial]
+fn the_wheel_over_the_after_picture_moves_both_in_the_same_frame() {
+    let (host, mut fixture, source) = shown();
+    set(&host, &mut fixture, &source, json!("leftRight")).expect("a view");
+    let panes = canvases(&fixture);
+    fixture.frame(vec![pointer::moved(panes[1].center())]);
+    let was = painted(&fixture.frame_shapes(), &panes);
+    let shapes = fixture.frame_shapes_with(vec![pointer::zoom_wheel(-240.0)]);
+    let now = painted(&shapes, &panes);
+    assert!(was[1].x > 0.0 && now[1].x < was[1].x - 1.0, "the wheel zooms the picture under it: {was:?} {now:?}");
+    assert!((now[0] - now[1]).length() < 0.5, "and the before picture with it: {now:?}");
+
+    // At rest no frame is painted twice, fitted or not.
+    for view in ["leftRight", "topBottom"] {
+        set(&host, &mut fixture, &source, json!(view)).expect("a view");
+        for _ in 0..2 {
+            fixture.idle(40);
+            assert_eq!(fixture.passes(), 1, "{view}");
+            fixture.key(Key::Num0, Modifiers::COMMAND);
+        }
+    }
+}
+
+#[trial]
+fn a_drag_of_the_before_picture_that_is_cut_short_puts_the_picture_back() {
+    for (name, cut) in [("the Zoom tool", None), ("another view", Some("single"))] {
+        let (host, mut fixture, source) = shown();
+        set(&host, &mut fixture, &source, json!("leftRight")).expect("a view");
+        focus_canvas(&mut fixture);
+        fixture.key(Key::Z, Modifiers::NONE).idle(2).key(Key::H, Modifiers::NONE).idle(2);
+        for _ in 0..4 {
+            fixture.key(Key::Equals, Modifiers::COMMAND).idle(2);
+        }
+        let start = center(&host, &fixture);
+        let pane = canvases(&fixture)[0];
+        fixture.drag_hold_at(pane.center(), Vec2::new(-40.0, -20.0)).idle(2);
+        assert!((center(&host, &fixture) - start).hypot() > 1.0, "{name}: the drag moves both pictures");
+        match cut {
+            Some(view) => set(&host, &mut fixture, &source, json!(view)).expect("a view"),
+            None => {
+                fixture.key(Key::Z, Modifiers::NONE).idle(4);
+            }
+        }
+        let end = center(&host, &fixture);
+        assert!((end - start).hypot() < 1.0, "{name}: from {start:?} to {end:?}");
+    }
+}
+
+#[trial]
+fn the_before_half_lies_on_a_ground_of_its_own_without_a_transparency_grid() {
+    let (host, mut fixture, source) = shown();
+    set(&host, &mut fixture, &source, json!("leftRightSplit")).expect("a view");
+    let [canvas] = canvases(&fixture)[..] else { panic!("one picture") };
+    let half = Rect::from_min_max(canvas.min, egui::pos2(canvas.center().x, canvas.bottom()));
+    let covered = |shape: &Shape| matches!(shape, Shape::Rect(rect) if rect.fill.is_opaque() && rect.rect.expand(1.0).contains_rect(half) && rect.rect.width() < half.width() + 2.0);
+    assert!(fixture.frame_shapes().iter().any(covered), "the picture after the settings does not show through a transparent one before them");
 }

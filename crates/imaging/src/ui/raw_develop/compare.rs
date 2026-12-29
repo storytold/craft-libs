@@ -6,13 +6,18 @@ use craft_ui::canvas::{NavigationOptions, RasterDisplay, RasterSource, ZoomTool}
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft_ui::dialog::{FullWindowCanvas, FullWindowView};
 use craft_ui::display::Badge;
+use craft_ui::layout_components::Stack;
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::primitives::{Checker, IconSpec};
 use craft_ui::runtime::env::Label;
+use craft_ui::style::SurfaceKind;
 use egui::{Context, Id, Rect, Ui, UiBuilder, pos2};
 
 use super::commands::RawDevelopCommands;
 use super::words::RawDevelopWords;
+
+/// The least distance on screen, in points, that shows.
+const VISIBLE: f64 = 0.1;
 
 /// How the preview shows the picture before and after the settings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -85,6 +90,10 @@ impl RawBeforeAfter {
             RawBeforeAfter::LeftRight | RawBeforeAfter::TopBottom => name(ui, rect, &words.after, self.top_bottom(), false),
             RawBeforeAfter::LeftRightSplit | RawBeforeAfter::TopBottomSplit => {
                 let [first, second] = self.parts(rect, 0.0);
+                // A picture with transparency and no grid lies on the canvas, not on the picture after the settings.
+                if checker.is_none() {
+                    Stack::new().fill().surface(SurfaceKind::Canvas).show_at(ui, first, |_, _| {});
+                }
                 let clip = first.intersect(ui.clip_rect());
                 ui.scope(|ui| {
                     ui.set_clip_rect(clip);
@@ -114,11 +123,24 @@ fn name(ui: &mut Ui, rect: Rect, label: &Label, top_bottom: bool, first: bool) {
     badge.show_at(ui, Rect::from_min_size(at, size));
 }
 
+/// Whether two panes show the picture visibly apart. Two fitted ones never do: each fits its own rect, which layout may
+/// round differently.
+pub(super) fn apart(a: &FullWindowView, b: &FullWindowView) -> bool {
+    if a.is_fit() && b.is_fit() {
+        return false;
+    }
+    let (a, b) = (a.view(), b.view());
+    let reach = f64::from(a.rect.size().max_elem());
+    (a.zoom / b.zoom - 1.0).abs() * reach > VISIBLE || (a.center - b.center).hypot() * a.zoom > VISIBLE
+}
+
 /// The before pane beside the preview.
 #[derive(Default)]
 pub(super) struct BeforePane {
     canvas: Option<Id>,
     zoom: Option<ZoomTool>,
+    /// The Zoom tool ran in the last pass, rather than the Hand the canvas keeps.
+    zooming: bool,
 }
 
 impl BeforePane {
@@ -139,6 +161,7 @@ impl BeforePane {
         if let Some(checker) = checker {
             canvas = canvas.checkerboard(checker);
         }
+        self.zooming = zooming;
         if zooming {
             let zoom = self.zoom.get_or_insert_with(|| ZoomTool::new(navigation));
             zoom.options = navigation;
@@ -147,14 +170,14 @@ impl BeforePane {
         self.canvas = Some(canvas.show(&mut pane).response.id);
     }
 
-    /// Ends a gesture on the pane.
-    pub(super) fn cancel(&mut self, ctx: &Context, reason: CancelReason) {
-        let Some(canvas) = self.canvas else { return };
+    /// Ends a gesture on the pane. Returns whether one ran.
+    pub(super) fn cancel(&mut self, ctx: &Context, reason: CancelReason) -> bool {
+        let Some(canvas) = self.canvas else { return false };
         // The zoom and the hand request no URLs, so the cancel response has nothing to open.
-        let _ = match self.zoom.as_mut() {
-            Some(zoom) => FullWindowCanvas::cancel(ctx, canvas, Some(zoom), reason),
-            None => FullWindowCanvas::cancel(ctx, canvas, None, reason),
-        };
+        match self.zoom.as_mut().filter(|_| self.zooming) {
+            Some(zoom) => FullWindowCanvas::cancel(ctx, canvas, Some(zoom), reason).cancelled,
+            None => FullWindowCanvas::cancel(ctx, canvas, None, reason).cancelled,
+        }
     }
 }
 

@@ -466,6 +466,9 @@ pub struct RawDevelopWorkspace {
     held_before: bool,
     /// How before and after show.
     compare: RawBeforeAfter,
+    /// The view the preview still shows for the next pass, after one was picked while a gesture ran on it: its canvases
+    /// report there where the ended gesture puts the picture back.
+    leaving: Option<RawBeforeAfter>,
     before_pane: compare::BeforePane,
     tool: RawTool,
     zoom_tool: Option<ZoomTool>,
@@ -538,6 +541,7 @@ impl RawDevelopWorkspace {
             before: false,
             held_before: false,
             compare: RawBeforeAfter::default(),
+            leaving: None,
             before_pane: compare::BeforePane::default(),
             tool: RawTool::default(),
             zoom_tool: None,
@@ -967,26 +971,31 @@ impl RawDevelopWorkspace {
         (rect, self.view.device_zoom())
     }
 
-    /// Ends the gesture on the canvas, the active tool's or a momentary one's, through the host that runs it.
-    fn end_gesture(&mut self, ctx: &Context, reason: CancelReason) {
-        self.before_pane.cancel(ctx, reason);
-        let Some(canvas) = self.canvas else { return };
+    /// Shows the before and after view `compare` from the next pass on, or from the one after it where a gesture ended.
+    fn set_compare(&mut self, ctx: &Context, compare: RawBeforeAfter) {
+        if self.end_gesture(ctx, CancelReason::Removed) {
+            self.leaving = self.leaving.or(Some(self.compare));
+            ctx.request_repaint();
+        }
+        self.compare = compare;
+    }
+
+    /// Ends the gesture on the canvases, the active tool's or a momentary one's, through the host that runs it. Returns
+    /// whether one ran.
+    fn end_gesture(&mut self, ctx: &Context, reason: CancelReason) -> bool {
+        let before = self.before_pane.cancel(ctx, reason);
+        let Some(canvas) = self.canvas else { return before };
         let size = [self.size.width, self.size.height];
         // These tools request no URLs, so the cancel response has nothing to open.
-        match self.tool {
-            RawTool::Hand => {
-                let _ = FullWindowCanvas::cancel(ctx, canvas, None, reason);
-            }
-            RawTool::Zoom => {
-                if let Some(zoom) = self.zoom_tool.as_mut() {
-                    let _ = FullWindowCanvas::cancel(ctx, canvas, Some(zoom), reason);
-                }
-            }
+        let ended = match self.tool {
+            RawTool::Hand => FullWindowCanvas::cancel(ctx, canvas, None, reason).cancelled,
+            RawTool::Zoom => self.zoom_tool.as_mut().is_some_and(|zoom| FullWindowCanvas::cancel(ctx, canvas, Some(zoom), reason).cancelled),
             RawTool::Sampler => {
                 let mut pass = self.sampler_tool.pass(&self.samplers, size);
-                let _ = FullWindowCanvas::cancel(ctx, canvas, Some(&mut pass), reason);
+                FullWindowCanvas::cancel(ctx, canvas, Some(&mut pass), reason).cancelled
             }
-        }
+        };
+        before || ended
     }
 
     /// Applies what the Color Sampler tool asked for to the points.
@@ -1333,8 +1342,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                         }
                         w.run_browse(command);
                         if let Some(compare) = w.compare.after(command) {
-                            w.end_gesture(&ctx, CancelReason::Removed);
-                            w.compare = compare;
+                            w.set_compare(&ctx, compare);
                         }
                     }
                     match (command, fired.phase) {
@@ -1416,7 +1424,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 let navigation = w.navigation;
                 let checkerboard = w.checkerboard;
                 let tool = w.tool;
-                let compare = w.compare;
+                let compare = w.leaving.unwrap_or(w.compare);
                 let show_strip = w.filmstrip.len() > 1;
                 let items = w.filmstrip.clone();
                 let browse = RefCell::new(w.browse.clone().unwrap_or_default());
@@ -1537,9 +1545,11 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                             };
                             // Two pictures: the before one first, so the view settles on the preview's own part.
                             let mut after_pane = None;
+                            let mut painted = None;
                             if !grid_on && let Some([before, after]) = compare.panes(ui) {
                                 let look = (navigation, checkerboard, tool == RawTool::Zoom);
                                 w.before_pane.show(ui, (compare, before), (source.before(), &mut view), look, words);
+                                painted = Some(view);
                                 after_pane = Some(ui.new_child(egui::UiBuilder::new().max_rect(after).id_salt("after-pane")));
                             }
                             let ui = after_pane.as_mut().unwrap_or(ui);
@@ -1570,6 +1580,10 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                                     canvas.tool(&mut pass).show(ui)
                                 }
                             };
+                            // The preview moved after the before picture was painted: both paint again with where it went.
+                            if painted.is_some_and(|painted| compare::apart(&painted, &view)) {
+                                ui.ctx().request_discard("the before picture follows the preview");
+                            }
                             canvas_id = Some(out.response.id);
                             hover = out.hover.map(|point| [point.x, point.y]);
                         });
@@ -1645,6 +1659,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 }
             });
 
+        self.leaving = None;
         let output = shown.output;
         let mut events = std::mem::take(&mut self.queued);
         for step in actions.borrow().iter().filter_map(|action| if let Action::Step(step) = action { Some(*step) } else { None }) {
@@ -1801,8 +1816,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
             }
             "beforeAfter" => {
                 let compare = serde_json::from_value(value.clone()).map_err(|_| FieldRefusal::Rejects(&value).message(field))?;
-                self.end_gesture(ctx, CancelReason::Removed);
-                self.compare = compare;
+                self.set_compare(ctx, compare);
                 Ok(())
             }
             "demosaic" => {
