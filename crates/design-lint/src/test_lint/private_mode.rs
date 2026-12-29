@@ -49,6 +49,10 @@ const MACOS_GUARDS: [(&str, Guards); 11] = [
     ("has_access_list", Guards::EXISTING),
 ];
 
+/// The methods that call their last argument before they return, whatever type of the standard library they are of;
+/// `map_or_else` calls one of its two.
+const CALLS_AT_ONCE: [&str; 7] = ["all", "any", "is_none_or", "is_ok_and", "is_some_and", "map_or", "map_or_else"];
+
 /// The bits of a mode for the group and others.
 const OTHERS: u32 = 0o077;
 
@@ -540,7 +544,9 @@ struct Function {
     guards: Guards,
     /// The calls in its code for that system.
     calls: HashSet<Call>,
-    /// The functions its code names as values.
+    /// The functions its code gives to one of [`CALLS_AT_ONCE`].
+    passed: HashSet<Call>,
+    /// The functions its code names as other values, which any code can call later.
     references: HashSet<Call>,
     /// The locals and parameters in scope at the current node.
     locals: HashMap<String, Local>,
@@ -695,19 +701,25 @@ fn follow_calls(functions: &mut [Function]) {
 }
 
 /// Whether each function checks an existing access list. For a free function with no `pub`, all callers in this file
-/// can supply the check, unless an import gives the function another name.
+/// can supply the check, unless an import gives the function another name or the code keeps it as a value, which other code
+/// can call.
 fn checked_with_callers(functions: &[Function]) -> Vec<bool> {
     let mut callers: Vec<Vec<usize>> = vec![Vec::new(); functions.len()];
+    let mut escapes = vec![false; functions.len()];
     for (at, function) in functions.iter().enumerate() {
-        for called in function.calls.union(&function.references).flat_map(|call| function.called(call, functions)) {
+        for called in function.calls.union(&function.passed).flat_map(|call| function.called(call, functions)) {
             if called.file_only {
                 callers[called.at].push(at);
             }
         }
+        for named in function.references.iter().flat_map(|call| function.called(call, functions)) {
+            escapes[named.at] = true;
+        }
     }
     let mut checked: Vec<bool> = functions.iter().map(|function| function.guards.existing).collect();
     loop {
-        let found = (0..functions.len()).find(|&at| !checked[at] && !callers[at].is_empty() && callers[at].iter().all(|&caller| checked[caller]));
+        let is_checked_by_all = |at: usize| !escapes[at] && !callers[at].is_empty() && callers[at].iter().all(|&caller| checked[caller]);
+        let found = (0..functions.len()).find(|&at| !checked[at] && is_checked_by_all(at));
         let Some(at) = found else { return checked };
         checked[at] = true;
     }
@@ -840,11 +852,14 @@ impl Names {
         self.values(mode).into_iter().find(|bits| bits & 0o600 != 0 && bits & OTHERS == 0)
     }
 
-    /// Whether an expression takes the bits for the group and others out of the mode of a file, as in
-    /// `meta.mode() & 0o077`.
-    fn is_access_of_others(&self, e: &Expr) -> bool {
-        let Expr::Binary(syn::ExprBinary { left, op: BinOp::BitAnd(_), right, .. }) = peel(e) else { return false };
-        [(left, right), (right, left)].into_iter().any(|(mode, mask)| reads_mode(mode) && self.values(mask).contains(&OTHERS))
+    /// Whether a comparison of `masked` with `expected` asks for the access of the group and others to a file: with their
+    /// bits of its mode alone, as in `meta.mode() & 0o077 == 0`, or with more bits and a mode that gives them none, as in
+    /// `meta.mode() & 0o777 == 0o600`.
+    fn asks_for_access_of_others(&self, masked: &Expr, expected: &Expr) -> bool {
+        let Expr::Binary(syn::ExprBinary { left, op: BinOp::BitAnd(_), right, .. }) = peel(masked) else { return false };
+        let gives_none = || self.values(expected).iter().any(|bits| bits & OTHERS == 0);
+        let has_their_bits = |mask: &Expr| self.values(mask).iter().any(|bits| *bits == OTHERS || bits & OTHERS == OTHERS && gives_none());
+        [(left, right), (right, left)].into_iter().any(|(mode, mask)| reads_mode(mode) && has_their_bits(mask))
     }
 }
 
@@ -1028,6 +1043,7 @@ impl Walk<'_> {
                 places: Vec::new(),
                 guards: Guards::default(),
                 calls: HashSet::new(),
+                passed: HashSet::new(),
                 references: HashSet::new(),
                 locals: HashMap::new(),
             });
@@ -1130,7 +1146,8 @@ impl Walk<'_> {
         }
     }
 
-    fn uses_path(&mut self, path: &syn::Path, as_value: bool) {
+    /// Reads a path. `used` gives the set of the function that the path goes to, `None` for one that is called there.
+    fn uses_path(&mut self, path: &syn::Path, used: Option<fn(&mut Function) -> &mut HashSet<Call>>) {
         if !self.on_system || self.is_local(path) {
             return;
         }
@@ -1139,8 +1156,8 @@ impl Walk<'_> {
             if let Some(guards) = guards {
                 function.guards = function.guards.or(guards);
             }
-            if as_value {
-                function.references.insert(Call::of(path));
+            if let Some(used) = used {
+                used(function).insert(Call::of(path));
             }
         }
     }
@@ -1288,7 +1305,19 @@ impl<'ast> Visit<'ast> for Walk<'_> {
         if matches!(&*e.receiver, Expr::Path(p) if p.path.is_ident("self")) {
             self.calls(Call::Own(e.method.to_string()));
         }
-        visit::visit_expr_method_call(self, e);
+        if CALLS_AT_ONCE.iter().any(|name| e.method == name) {
+            self.visit_expr(&e.receiver);
+            for (at, arg) in e.args.iter().enumerate() {
+                match arg {
+                    Expr::Path(function) if at + 1 == e.args.len() || e.method == "map_or_else" => {
+                        self.under(&function.attrs, |walk| walk.uses_path(&function.path, Some(|function| &mut function.passed)));
+                    }
+                    _ => self.visit_expr(arg),
+                }
+            }
+        } else {
+            visit::visit_expr_method_call(self, e);
+        }
     }
 
     fn visit_expr_call(&mut self, e: &'ast ExprCall) {
@@ -1304,7 +1333,7 @@ impl<'ast> Visit<'ast> for Walk<'_> {
                 _ if self.is_local(&function.path) => {}
                 _ => self.calls(Call::of(&function.path)),
             }
-            self.under(&function.attrs, |walk| walk.uses_path(&function.path, false));
+            self.under(&function.attrs, |walk| walk.uses_path(&function.path, None));
             for arg in &e.args {
                 self.visit_expr(arg);
             }
@@ -1317,7 +1346,7 @@ impl<'ast> Visit<'ast> for Walk<'_> {
         if self.system == System::MacOs
             && self.has_modes()
             && matches!(e.op, BinOp::Eq(_) | BinOp::Ne(_) | BinOp::Gt(_) | BinOp::Ge(_) | BinOp::Lt(_) | BinOp::Le(_))
-            && [&e.left, &e.right].into_iter().any(|side| self.names.is_access_of_others(side))
+            && [(&e.left, &e.right), (&e.right, &e.left)].into_iter().any(|(one, other)| self.names.asks_for_access_of_others(one, other))
             && let Some(function) = self.current()
         {
             function.places.push(Place { what: What::Existing, span: e.span() });
@@ -1326,7 +1355,7 @@ impl<'ast> Visit<'ast> for Walk<'_> {
     }
 
     fn visit_expr_path(&mut self, e: &'ast syn::ExprPath) {
-        self.uses_path(&e.path, true);
+        self.uses_path(&e.path, Some(|function| &mut function.references));
     }
 
     fn visit_macro(&mut self, mac: &'ast Macro) {

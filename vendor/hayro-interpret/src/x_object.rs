@@ -424,8 +424,9 @@ pub(crate) fn draw_image_xobject<'a, 'b>(
     let blend_mode = std::mem::take(&mut context.get_mut().graphics_state.blend_mode);
 
     // Craft patch (image masks and the soft mask): a colour key keeps the soft mask of the graphics
-    // state; the other masks of an image replace it.
-    let replaces_soft_mask = x_object.replaces_soft_mask();
+    // state; the other masks of an image replace it. It is asked only where it makes a difference, since
+    // it can read the image data.
+    let replaces_soft_mask = (soft_mask.is_some() || device.in_knockout_group()) && x_object.replaces_soft_mask();
     if replaces_soft_mask {
         soft_mask = None;
     }
@@ -885,18 +886,60 @@ impl<'a> ImageXObject<'a> {
         matches!(self.stream.dict().get::<u8>(SMASK_IN_DATA), Some(1 | 2)) && uses_jpx(&self.stream)
     }
 
+    /// Whether the dictionary has an `/SMask` or a stencil `/Mask`.
+    fn has_mask_stream(&self) -> bool {
+        let dict = self.stream.dict();
+
+        dict.get::<Stream<'_>>(SMASK).is_some() || dict.get::<Stream<'_>>(MASK).is_some()
+    }
+
     /// Craft patch (image masks and the soft mask): whether the image's own mask replaces the soft
     /// mask of the graphics state. An `/SMask`, opacity in the data and a stencil `/Mask` do. ISO
     /// 32000-1 §11.6.4.3 says so of a colour key `/Mask` too, but other readers draw such an image
     /// through both, and so does this one.
+    ///
+    /// `/SMaskInData` selects nothing in data without an opacity, as in `uses_opacity_in_data`, which
+    /// the headers of the data tell. Data that they show to be damaged counts as having one: the image
+    /// isn't drawn then, and replaces nothing in a knockout group.
     fn replaces_soft_mask(&self) -> bool {
-        let dict = self.stream.dict();
-
-        self.selects_opacity_in_data() || dict.get::<Stream<'_>>(SMASK).is_some() || dict.get::<Stream<'_>>(MASK).is_some()
+        self.has_mask_stream() || (self.selects_opacity_in_data() && self.has_opacity_in_data() != Some(false))
     }
 
+    /// Whether the headers of the image data say that it has an opacity, `None` for damaged ones. Read
+    /// once for an image drawn many times, unless its decode isn't cached either (`decode_key`).
+    fn has_opacity_in_data(&self) -> Option<bool> {
+        let read = || self.stream.image_has_opacity(&self.decode_params(None));
+        match self.decoded_cache.as_ref().and_then(|cache| self.decode_key(cache, false, None)) {
+            Some(key) => {
+                let id = crate::util::hash128(&("opacity in the image data", key));
+                self.cache.get_or_insert_with(id, || Some(read()))?
+            }
+            None => read(),
+        }
+    }
+
+    /// Whether the image may have a mask of its own, by its dictionary alone.
     fn has_mask(&self) -> bool {
-        self.replaces_soft_mask() || self.stream.dict().get::<Array<'_>>(MASK).is_some()
+        self.selects_opacity_in_data() || self.has_mask_stream() || self.stream.dict().get::<Array<'_>>(MASK).is_some()
+    }
+
+    /// `/BitsPerComponent`, also by its short name in an inline image.
+    fn dict_bpc(&self) -> Option<u8> {
+        let dict = self.stream.dict();
+
+        dict.get::<u8>(BPC).or_else(|| dict.get::<u8>(BITS_PER_COMPONENT))
+    }
+
+    /// What the filters are told of the image, to decode it for `target_dimension`.
+    fn decode_params(&self, target_dimension: Option<(u32, u32)>) -> ImageDecodeParams {
+        ImageDecodeParams {
+            is_indexed: self.color_space.as_ref().is_some_and(ColorSpace::is_indexed),
+            bpc: self.dict_bpc(),
+            num_components: self.color_space.as_ref().map(ColorSpace::num_components),
+            target_dimension,
+            width: self.width,
+            height: self.height,
+        }
     }
 }
 
@@ -1060,20 +1103,9 @@ fn decode_context<'a>(
         return None;
     }
     let dict = obj.stream.dict();
-    let dict_bpc = dict
-        .get::<u8>(BPC)
-        .or_else(|| dict.get::<u8>(BITS_PER_COMPONENT));
     let color_space = obj.color_space.clone();
-    let is_indexed = obj.color_space.as_ref().is_some_and(|cs| cs.is_indexed());
-
-    let decode_params = ImageDecodeParams {
-        is_indexed,
-        bpc: dict_bpc,
-        num_components: color_space.as_ref().map(|c| c.num_components()),
-        target_dimension,
-        width: obj.width,
-        height: obj.height,
-    };
+    let decode_params = obj.decode_params(target_dimension);
+    let dict_bpc = decode_params.bpc;
 
     // PdfCraft patch (73): what refused an image decoded before this one says nothing about it,
     // whether or not its filters reach JBIG2.

@@ -114,6 +114,15 @@ pub enum Error {
     /// Not an https URL a source can be added from.
     #[error("{0} is not an https URL")]
     BadUrl(String),
+    /// The address is already one of the sources the user added.
+    #[error("{0} is already in the list")]
+    SourceListed(String),
+    /// The user already added the most sources the store keeps.
+    #[error("the list already has {0} sources, the most it holds")]
+    TooManySources(usize),
+    /// The source to change is no longer one the user added.
+    #[error("{0} is no longer in the list")]
+    SourceNotListed(String),
     /// Not a usable preview service address.
     #[error("{0} is not an https URL, or an http URL to 127.0.0.1 or [::1]")]
     BadServiceUrl(String),
