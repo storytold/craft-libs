@@ -6,7 +6,7 @@ use craft_ui::contract::Bind;
 use craft_ui::dialog::{DialogHost, DialogResult, StackDialog};
 use craft_ui::patterns::form_dialogs::{
     Animation, ColorTableEdit, ColorTableEvent, Dither, HostedSaveForWeb, OptimizeAnswer, PALETTE_COLOR_KEY, SAVE_PATH_KEY, SaveForWebDialog,
-    SaveForWebOptions, TableMarks, WebFormat, WebPane, WebPictures, WebPreset, WebSlice, WebSlices, WebVariant,
+    SaveForWebOptions, TableMarks, WebFormat, WebPane, WebPictures, WebPreset, WebPresetEvent, WebSlice, WebSlices, WebVariant,
 };
 use craft_ui::testing::access::NodeKey;
 use craft_ui::testing::focus::AccessActionKind;
@@ -626,6 +626,31 @@ fn the_preset_row_names_the_picked_preset_of_two_with_the_same_settings() {
     let restore = fixture.by_label("Restore Generated Table").expect("the failure offers recovery");
     fixture.click(&restore).settle();
     assert_eq!(shown(&fixture), [true, false], "restoring the generated table clears the pick");
+}
+
+/// The Preset row goes on naming a picked preset that is renamed: by its old name until the host lists the new one.
+#[trial]
+fn a_renamed_preset_stays_the_picked_one_of_two_with_the_same_settings() {
+    let presets = vec![WebPreset::new("Warm", gif(8)), WebPreset::new("Cool", gif(8))];
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)).presets(presets));
+    let shown = |fixture: &Fixture| ["Warm", "Cool", "Cold"].map(|name| fixture.texts().iter().any(|run| run.text == name));
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "preset", "Cool".into()).unwrap();
+    fixture.settle();
+    assert_eq!(shown(&fixture), [false, true, false], "the picked preset");
+
+    let picker = fixture.by_label("Preset").expect("the Preset list");
+    fixture.access(AccessActionKind::Focus, &picker).settle();
+    fixture.key(Key::F2, Modifiers::NONE).settle();
+    fixture.type_text("Cold").settle();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let events = host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").take_preset_events();
+    assert!(matches!(events.as_slice(), [WebPresetEvent::Renamed { from, to, .. }] if from == "Cool" && to == "Cold"), "{events:?}");
+    assert_eq!(shown(&fixture), [false, true, false], "the host has not renamed the preset yet");
+
+    let renamed = vec![WebPreset::new("Warm", gif(8)), WebPreset::new("Cold", gif(8))];
+    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_presets(renamed);
+    fixture.settle();
+    assert_eq!(shown(&fixture), [false, false, true], "the pick follows the new name");
 }
 
 /// A preset with equal settings clears a pending variant selection that would restore the generated table.

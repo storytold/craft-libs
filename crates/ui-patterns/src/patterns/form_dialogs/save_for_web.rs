@@ -359,6 +359,8 @@ struct Live {
     /// The preset picked last, which the Preset row names while the settings are its own: another preset can have the
     /// same settings and another color table. `None` once a `Restore` event drops its table.
     picked_preset: Option<String>,
+    /// The new name of the picked preset after a Rename, until the host lists the preset under it.
+    renamed_preset: Option<String>,
     optimize: OptimizeRows,
 }
 
@@ -398,6 +400,7 @@ impl Default for Live {
             speed: OPENING_SPEED,
             preset: PresetState::new(),
             picked_preset: None,
+            renamed_preset: None,
             optimize: OptimizeRows::default(),
         }
     }
@@ -464,7 +467,16 @@ impl Live {
             self.revision += 1;
         }
         self.picked_preset = name;
+        self.renamed_preset = None;
         self.pending_variant = None;
+    }
+
+    /// Keeps the pick on a listed preset: a renamed one goes on under its new name once `names` lists it in place of the
+    /// old one, and a pick that is not listed is dropped.
+    fn follow_pick(&mut self, names: &[String]) {
+        if self.picked_preset.as_ref().is_some_and(|name| !names.contains(name)) {
+            self.picked_preset = self.renamed_preset.take().filter(|name| names.contains(name));
+        }
     }
 
     /// The colours of the selected cells of the shown table.

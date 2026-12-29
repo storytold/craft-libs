@@ -208,9 +208,7 @@ fn preset_rows(names: &&[String], _: &Env) -> Vec<PresetRow<String>> {
 fn preset_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, live: &mut Live, asked: &mut Asked) {
     let Kit { words, presets, .. } = *kit;
     let names: Vec<String> = presets.iter().map(|preset| preset.name.clone()).collect();
-    if live.picked_preset.as_ref().is_some_and(|name| !names.contains(name)) {
-        live.picked_preset = None;
-    }
+    live.follow_pick(&names);
     let rows = PresetSource::new(names.as_slice(), PresetFns::new(preset_rows));
     let picked = presets.iter().find(|preset| live.picked_preset.as_ref() == Some(&preset.name) && preset.is_set_in(options));
     let held = picked.or_else(|| presets.iter().find(|preset| preset.is_set_in(options))).map(|preset| preset.name.clone());
@@ -237,7 +235,7 @@ fn preset_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, live:
             }
             NamedPresetEvent::Rename { key, text, .. } => {
                 if live.picked_preset.as_ref() == Some(&key) {
-                    live.picked_preset = Some(text.clone());
+                    live.renamed_preset = Some(text.clone());
                 }
                 asked.presets.push(WebPresetEvent::Renamed { from: key, to: text });
             }
