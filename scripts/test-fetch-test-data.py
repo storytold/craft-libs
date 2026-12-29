@@ -187,6 +187,25 @@ class CrwTests(unittest.TestCase):
             self.fetch(URL, MIRROR)
         self.assertEqual(self.urlopen.call_count, 14)
 
+    def test_a_response_over_the_size_limit_is_refused(self):
+        self.serve({URL: b"raw", MIRROR: b"raw"})
+        with patch.object(crw, "MAX_BYTES", 2), self.assertRaisesRegex(OSError, "size"):
+            # The digest of the three bytes that are read is the pinned one.
+            self.fetch(URL, MIRROR)
+
+    def test_a_cached_file_with_other_bytes_is_replaced_from_the_archive(self):
+        samples = [{"name": name, "source": URL, "archive": MIRROR, "sha256": RAW, "license": "CC0-1.0"}
+                   for name in ("kept.crw", "changed.crw")]
+        self.serve({URL: self.busy(), MIRROR: b"raw"})
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "kept.crw").write_bytes(b"raw")
+            (Path(folder) / "changed.crw").write_bytes(b"other")
+            with patch.object(crw.json, "loads", return_value=samples), patch.object(sys, "argv", ["fetch", folder]):
+                crw.main()
+            self.assertEqual({path.name: path.read_bytes() for path in Path(folder).iterdir()},
+                             {"kept.crw": b"raw", "changed.crw": b"raw"})
+        self.assertEqual(self.asked(), [URL, MIRROR])
+
     def test_every_sample_has_two_hosts(self):
         samples = json.loads((SCRIPTS.parent / "crates/crw/tests/samples.json").read_text(encoding="utf-8"))
         for sample in samples:
