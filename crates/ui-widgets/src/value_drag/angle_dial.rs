@@ -2,6 +2,7 @@
 //! arrow and Page keys, the wheel and AccessKit step the angle, round the range when it wraps. Its degree field is a
 //! `NumberField` the caller shows beside it, bound to the same value.
 
+use super::track;
 use crate::contract::MemoProps;
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Numeric, PaintUi, PartsCx, Pointer as _,
@@ -335,7 +336,8 @@ pub enum DialDrag {
 }
 
 impl<'a> AngleDial<'a> {
-    /// A dial over `value`, in degrees.
+    /// A dial over `value`, in degrees. A bound NaN or infinity is no angle to show: the dial then looks and steps as a
+    /// mixed one does, until an edit gives it an angle.
     pub fn new(value: Bind<'a, f64>) -> Self {
         AngleDial {
             common: Common::new(),
@@ -356,6 +358,11 @@ impl<'a> AngleDial<'a> {
             scale: 0,
             spatial: false,
         }
+    }
+
+    /// The angle the dial shows: `None` while the value is mixed or not a finite number.
+    fn shown(&self, cx: &Cx<'_, Self>) -> Option<f64> {
+        track::finite(cx.value()).map(|value| self.display_value(value))
     }
 
     fn display_value(&self, value: f64) -> f64 {
@@ -428,8 +435,8 @@ impl<'a> AngleDial<'a> {
             DialFill::FromCentre => Some(0.5),
             DialFill::None => None,
         };
-        if let (Some(from), Some(lit), Some(value)) = (from, &style.lit, cx.value()) {
-            let to = self.share(self.display_value(*value));
+        if let (Some(from), Some(lit), Some(value)) = (from, &style.lit, self.shown(cx)) {
+            let to = self.share(value);
             if to != from {
                 draw.stroke(&PaintShape::Path(sweep_path(center, track, sweep, from, to)), style.lit_width, cx.resolve(lit));
             }
@@ -701,7 +708,7 @@ impl Component for AngleDial<'_> {
         cx.focus_shape(FocusShape::Circle);
         let pointing = self.pointing(cx.rect, cx.style.dead_zone);
         let press = cx.part(FACE).press;
-        let shown = cx.value().map(|value| self.display_value(*value));
+        let shown = self.shown(cx);
         let at = |pos: Pos2| pointing.at(pos, shown, self.shift_snap && press.mods.shift).map(|value| self.snap(value, self.step_size()));
         if self.drag == DialDrag::Relative {
             if let PressPhase::DragStart { .. } = press.phase {
@@ -778,7 +785,7 @@ impl Component for AngleDial<'_> {
             }
         }
         let (running, rtl) = (cx.gesture().is_some(), cx.flow.is_rtl());
-        let mut now = cx.value().map(|value| self.display_value(*value));
+        let mut now = self.shown(cx);
         // While a drag runs, keys, the wheel and screen-reader requests change nothing; they are still taken.
         // The spatial group owns the arrow keys. An accessibility increment or decrement is
         // also a Forward or Back move, but adjusts the value in either reading direction.
@@ -806,14 +813,13 @@ impl Component for AngleDial<'_> {
         {
             cx.set(next);
         }
-        if let Some(next) = cx.intents().take_set_value().filter(|next| next.is_finite() && !running) {
+        if let Some(next) = cx.intents().take_set_value().filter(|_| !running) {
             cx.set(self.snap(next, self.step_size()));
         }
     }
 
     fn value_text(&self, cx: &Cx<'_, Self>) -> Option<String> {
-        let value = cx.value()?;
-        self.word_value(value, cx)
+        self.word_value(&track::finite(cx.value())?, cx)
     }
 
     fn word_value(&self, value: &f64, cx: &Cx<'_, Self>) -> Option<String> {
@@ -826,8 +832,8 @@ impl Component for AngleDial<'_> {
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let (min, max) = self.bounds();
-        let numeric = match cx.value() {
-            Some(value) => Numeric::new(self.display_value(*value), min..=max),
+        let numeric = match self.shown(cx) {
+            Some(value) => Numeric::new(value, min..=max),
             None => Numeric::empty(min..=max),
         };
         access.numeric(numeric.step(self.increment()).wraps(self.wraps()));
@@ -855,11 +861,11 @@ impl Component for AngleDial<'_> {
         if let Some(sweep) = self.sweep {
             self.paint_sweep(&draw, cx, center, radius, sweep);
         }
-        if let Some(value) = cx.value() {
+        if let Some(value) = self.shown(cx) {
             let direction = if let Some(sweep) = self.sweep {
-                AngleOrientation::Clockwise.direction(sweep_angle(sweep, self.share(self.display_value(*value))))
+                AngleOrientation::Clockwise.direction(sweep_angle(sweep, self.share(value)))
             } else {
-                self.orientation.direction(self.display_value(*value))
+                self.orientation.direction(value)
             };
             let tip = center + direction * needle_radius;
             let start = center.lerp(tip, style.needle_start);

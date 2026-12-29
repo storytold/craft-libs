@@ -911,14 +911,20 @@ impl MemoryStage {
 
     #[doc(hidden)]
     pub fn recall<T: Slot>(&self, id: Id) -> T {
+        self.recall_with(id, |slot: Option<&T>| slot.cloned().unwrap_or_default())
+    }
+
+    /// Runs `read` on the shown slot of `id` where it lies, without a copy; `None` when nothing was written under it.
+    /// `read` makes no call that reaches the slot.
+    pub(crate) fn recall_with<T: Slot, R>(&self, id: Id, read: impl FnOnce(Option<&T>) -> R) -> R {
         let open = self
             .entries
             .iter()
             .find(|entry| entry.key == (SHOWN, TypeId::of::<T>(), id))
             .and_then(|entry| entry.value.downcast_ref::<Wrapped<SHOWN, T>>());
         match open {
-            Some(wrapped) => wrapped.0.clone(),
-            None => store::peek_clone::<Wrapped<SHOWN, T>>(&self.ctx, id).map(|wrapped| wrapped.0).unwrap_or_default(),
+            Some(wrapped) => read(Some(&wrapped.0)),
+            None => store::peek_with(&self.ctx, id, |slot: Option<&Wrapped<SHOWN, T>>| read(slot.map(|wrapped| &wrapped.0))),
         }
     }
 

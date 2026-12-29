@@ -61,7 +61,10 @@ jobs:
       packages: mesa-vulkan-drivers libvulkan1 libdbus-1-dev
       craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
       linux-env: WGPU_BACKEND=vulkan
+      # A stalled git download of the setup is dropped and tried again (scripts/test-git-downloads.py).
       env: |
+        GIT_HTTP_LOW_SPEED_LIMIT=1000
+        GIT_HTTP_LOW_SPEED_TIME=30
         CRAFT_PRINT_REQUIRE_QUEUE=0
         CRAFT_HOSTILE_DIVISOR=1
         PROPTEST_RNG_SEED=${{ needs.seed.outputs.seed }}
@@ -75,3 +78,8 @@ jobs:
         crates/pdf/tests/fonts.json
       # The gate's build (the same targets and profile overrides), with every test at its full count.
       command: bash scripts/ci-workspace-tests.sh full
+      # Block Harden-Runner egress to the shared list (craft-common-actions#611)
+      # plus the hosts this app's build reached in the audit logs.
+      egress-policy: block
+      allowed-endpoints: >
+        raw.githubusercontent.com:443

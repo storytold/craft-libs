@@ -142,7 +142,7 @@ impl<'a> Body<'a> {
     /// steps from the value itself (182 to 192, not to 190), as the reference does; the range holds the result.
     fn model_rows(&self, ui: &mut Ui, pass: &Pass<'a>, model: &'a dyn ColorModel, choice: ModelChoice<'_>, got: &mut Collected) {
         let ModelChoice { visible, offered, words } = choice;
-        let values = pass.shown.values_in(model);
+        let values = pass.shown.shown_values(model, &pass.rules);
         let lab_lightness_first = pass.lab_lightness_first && model.id() == LabModel.id();
         let lab_as_shown = pass.lab_as_shown && model.id() == LabModel.id();
         for (i, channel) in model.channels().iter().enumerate() {

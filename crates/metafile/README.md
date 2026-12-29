@@ -16,6 +16,18 @@ CGM, and writers for EMF, WMF and QuickDraw pictures (PICT).
   `is_cgm(bytes)` read binary Computer Graphics Metafiles (see [CGM](#cgm)), into the same
   `Picture`. `parse_pict_blended(bytes)` also gives the blend each item of a QuickDraw picture
   needs (see [QuickDraw pictures](#quickdraw-pictures)).
+- `PartReader::new(source)` reads a metafile from a source that can seek (`Read + Seek`), such as a
+  file on disk. Its `parse`, `parse_pict`, `parse_pict_blended`, `parse_cgm`, `unit_facts`,
+  `ends_early` and `sniff` give what the functions of those names give for the same bytes. It holds
+  the first 64 KiB of the file and one part of it, which is 64 KiB or the largest record. An EMF
+  inside a WMF (at most 16 MiB) and the parameters of a CGM element are put together in memory.
+  The source must not change while the reader is in use. An error of the source is returned as it
+  is, also in place of a picture that was partly read. A source that returns `ErrorKind::Interrupted` is read again.
+  A source that ends before its length is an error of the kind `UnexpectedEof`, also when only
+  bytes that are passed over are missing.
+- `Limits::for_chunks(chunks)` has the same `parse` methods for a file whose caller takes it as
+  several chunks, each with the limits of a whole file (see [Files of several
+  chunks](#files-of-several-chunks)). `PartReader::with_limits` takes it too.
 
 The crate depends on `kurbo`, `thiserror`, `encoding_rs` (the code pages of 8-bit text) and `image`
 (PNG, JPEG, GIF, TIFF and BMP decoders, for the image files that EMF+ and `BI_JPEG`/`BI_PNG`
@@ -218,8 +230,12 @@ VERSION.
   1/100,000 of the picture's longer side is drawn solid).
 - Polygons, polygon sets (without their hidden edges), rectangles, circles, ellipses, closed arcs
   and figures are filled by the interior style with the odd-even rule and outlined with the edge
-  attributes while edges are visible. A polygon set inside a figure adds its boundary to the
-  figure, which is outlined as one shape: its hidden edges are outlined with the rest.
+  attributes while edges are visible.
+- A figure's lines and closed shapes are outlined with the edge attributes at END FIGURE, and the
+  visible edges of a polygon set in it with those at the polygon set. A gap between two lines of a
+  region, or from the last one back to the first, is joined by a straight line that bounds the fill.
+  It is outlined only after CONNECTING EDGE, with the edge attributes at that element. With a hollow
+  interior the whole boundary shows in the fill color, below the edges, unless all of it is outlined.
 - Markers are small paths, text, restricted text and appended text are `Text` items (the
   character height is the cap height, 0.7 of the type size, and the characters widen by the ratio
   of the base vector's length to the up vector's), and cell arrays are bitmaps, clear where a cell
@@ -240,11 +256,12 @@ baseline (`text_alignment`), markers of a type the reader does not know drawn as
 of the text's attributes and was set in the attributes its text began with (`append_attributes`),
 font names past the first 256 of the font list (`fonts_cut`), text in a character set other than
 ASCII, Latin-1, UTF-8 and UTF-16, or with SHIFT OUT or an escape sequence, read as Latin-1
-(`unsupported_char_set`), and the drawing elements left out because their parameters are cut
+(`unsupported_char_set`), elements of the bundled attributes model, which WebCGM prohibits and the
+reader does not apply (`bundled_attributes`), and the drawing elements left out because their parameters are cut
 short, describe no shape, or overflow a stroke width or dash length, and the descriptor, control
 and attribute elements cut short or out of range (`damaged_elements`).
-`Picture::skipped_records` counts the primitives not played (connecting edges, B-splines,
-hyperbolic and parabolic arcs, symbols, tiles, GDPs and segment copies), `truncated` a file cut
+`Picture::skipped_records` counts the primitives not played (connecting edges that follow no line
+of a figure, B-splines, hyperbolic and parabolic arcs, symbols, tiles, GDPs and segment copies), `truncated` a file cut
 short or past a limit, and `dropped_images` the cell arrays not read. A frame whose size in points does not fit an `f32` stops
 the parse with `truncated` and `TruncationReason::OpcodeLimitExceeded`. Clear text and character
 encoded files are refused with `CgmError::NotBinary`.
@@ -254,8 +271,8 @@ The specifications the reader follows are listed in [PROVENANCE.md](PROVENANCE.m
 |---|---|---|
 | Elements in a file | 2^24 | The parse stops. |
 | Bytes in one element, partitions joined | 256 MiB | The parse stops. |
-| Items in a picture; path segments, a figure's included | 2^20; 2^23 | The parse stops. |
-| Bytes of items kept (segments, pixels, text, and the items, dashes and clip regions that hold them) | 256 MiB | The parse stops; a cell array that would pass it is left out. |
+| Items in a picture; path segments, a figure's boundary and its outline included | 2^20; 2^23 | The parse stops. |
+| Bytes of items kept (segments, pixels, text, and the items, dashes and clip regions that hold them), and of a figure being read | 256 MiB | The parse stops; a cell array that would pass it is left out. |
 | Cells in one cell array; cells along one side | 2^24; 30,000 | The cell array is left out, and counted in `dropped_images`. |
 | Bytes that run-length cell arrays decode to in one file | 16 MiB, and 4096 for each byte of the file | The cell array is left out before it is decoded, and counted in `dropped_images`. |
 | Colors in the color table; defined line types; dashes in one | 65,536; 256; 64 | Further ones are dropped. |
@@ -316,6 +333,29 @@ short, items left out by the clipping and masking limits, and an EMF+ continued 
 never complete.
 
 The tests parse every prefix of sample files, files with each byte replaced, and random bytes.
+
+### Files of several chunks
+
+`parse` and the other functions apply these limits to the whole file. `Limits::for_chunks(chunks)`
+multiplies the limits on a whole file by a number of chunks, which the caller works out from the
+length of the file:
+
+- items, and the bytes of path points and pixels kept;
+- the operations that the records of a file add to one path bracket;
+- the work, and the pixels of compressed images;
+- in a QuickDraw picture, the opcodes (2^22), the steps its regions take to read (2^28), the
+  unpacked rows of its images (2^30 bytes) and the pixels of its images and patterns;
+- in a CGM, the elements, the items, the path segments and the bytes of items kept.
+
+Every other limit stays as it is, such as those on one record, bitmap, cell array, string or clip,
+on the object, font and color tables, on nesting, and on `Picture::place`.
+
+`Limits::with_room(room)` checks the memory. The reader calls `room(bytes)` each time the picture
+grows past another 256 MiB, an image about to be decoded included, and `bytes` is 512 MiB for each of
+them. A list of items or path points counts with the room it has allocated. When `room` returns false, the
+parse gives an `io::Error` of the kind `OutOfMemory` and no picture. Without `with_room`, no memory is
+checked. The methods of `Limits` return what those of `PartReader` do: an `io::Result` around the
+result of the function of the same name.
 
 ## What stays in the apps
 
