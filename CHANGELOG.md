@@ -17,6 +17,30 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - An app gets this with the `usvg` entry in its `[patch.crates-io]`. craft-pdf's `write-svg` parses with usvg 0.47, which
   the entry does not change.
 
+### vendor/usvg, craft-svg: a drawing whose references form a loop no longer hangs or ends the app
+
+- A gradient, pattern or filter whose `href` leads into a loop further on is read. Before, reading it never ended.
+- A loop of clip paths, masks, patterns, filters and markers is cut at the reference that closes it, however long it is
+  and also when it goes through different kinds. Before, a loop of three or more, and a pattern whose shape inherits the
+  pattern as its paint, overflowed the stack.
+- Drawings with such a loop that did open can look different: a mask, pattern or marker outside the loop is drawn where it
+  was left out.
+- An app gets this with the `usvg` entry in its `[patch.crates-io]`, at the same revision as craft-svg.
+- `tree::draw::render` and `render_node` return a `Refusal` when resvg panics while it draws, for example at a light on a
+  filter region that is smaller than the layer of the shape. Before, the panic reached the caller. After such an error the
+  target of `render_node` may hold a part of the node.
+
+### craft-svg, `vendor/usvg`: a filter primitive in box units covers the filter region by default
+
+- In an SVG filter with `primitiveUnits="objectBoundingBox"`, a primitive without `x`, `y`, `width` and `height` covers
+  the filter region. Before, `feFlood` and `feImage` covered only the object's box, which cut a drop shadow made with
+  `feFlood` at the edges of the object.
+- An attribute that is present is a part of the object's box for every primitive, and only a missing one comes from the
+  filter region. Before, primitives other than `feFlood` and `feImage` took parts of the filter region, so a drawing
+  that sets these attributes can look different. `resvg` still draws `feOffset` without a cut at its own attributes.
+- The SVG writer of `craft-pdf` reads drawings with usvg 0.47 and does not have this change.
+- An app that takes `vendor/usvg` through its own `[patch.crates-io]` entry moves that entry to get the change.
+
 ### craft-font-catalog, craft-font-manager: hidden characters and combining marks do not decide the font
 
 - `cluster_face` keeps a font that lacks a character the shaper hides, such as a zero-width space, a word joiner, a
@@ -7180,6 +7204,28 @@ Breaking (migrate as shown):
 - `BoxReadout`, set once at the app's root, picks how a `TransformBox` writes the readout beside the pointer. `Compact`
   shows whole pixels in pixel rulers, a move as an arrow and a distance along each axis, and a turn as the angle alone.
   The default, `Labelled`, reads as before.
+
+### Image readers: an OpenEXR display window counts at its image's size, and AVIF skips an impossible crop
+
+- `craft-image-codecs`: `Limits::max_alloc` counts an OpenEXR image that opens on its display window at its own channels
+  and sample size. Before, every pixel of the window counted as 16 bytes, so a gray half-float image was refused at an
+  eighth of the limit. `exr_stream` counts the two or four F32 channels of its bands. `exr_info`, `decode_exr_channels`
+  and `decode_cryptomatte` do not use the display window's size and no longer refuse a file because of it.
+- `probe_size` and the decoder skip the clean aperture (`clap`) of an AVIF file when it is smaller than one pixel on a
+  side or ends half a pixel or more outside the image. The file opens uncropped, and its rotation and mirroring still
+  apply. Before, an aperture outside the image was moved or cut to fit.
+- `craft-design-lint`: `test-lint` has the new rule `image/copied-samples`. It reports `Image::from_u16`, `from_f16` and
+  `from_f32` outside test code in `craft-image-codecs` and `craft-raster-codecs`, because they copy the samples that a
+  decoder just filled. A `// image/copied-samples: allow(<reason>)` marker exempts a call.
+
+### craft-heif: an impossible clean aperture opens the whole image
+
+- `probe`, `decode`, `decode_ne_bytes` and `decode_thumbnail` skip a clean aperture (`clap`) that is smaller than one
+  pixel on a side or reaches outside the image after it is rounded to whole pixels. The image opens uncropped, and its
+  rotation and mirroring still apply. Before, `decode` returned `Error::Malformed`, and `probe` returned the size of the
+  crop for an aperture that was only shifted outside the image. `craft-image-codecs` opens such HEIF files too.
+- A photo whose `clap` has a zero denominator is still refused with `Error::Malformed`, as an AVIF file is. A thumbnail
+  with such a box is still passed over.
 
 ## v0.1.0 — 2026-10-12
 
