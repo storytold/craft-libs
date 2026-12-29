@@ -4,6 +4,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: a list shows its row in the scroll body around it, and below its frozen rows
+
+- A list or table that scrolls its own rows inside a scroll body also scrolls the body to the row that a key move, type
+  to select, a rename or `Collection::reveal` brings into view. Before, only its own rows scrolled, and the row could
+  stay outside the body's view.
+- Focus that arrives on a list by Tab or a request scrolls the body around it to its lead row, or to its first row when
+  it has no lead. Focus on a header cell scrolls the body to the cell. A collection in the body of a view, such as a node
+  canvas, does not pan the view for this.
+- A row brought into view shows below the frozen rows of a sheet, not behind them. The same goes for a row whose control
+  takes the focus.
+- A scroll body that gets shorter keeps a focused part of a zoomed collection in view also when the body showed only a
+  piece of the collection.
+
 ### craft-mesh-ops: apps can set the size limits of an unwrap
 
 - New `unwrap::auto_unwrap_with_limits` takes `unwrap::UnwrapLimits`: the most vertices, before and after the unwrap, and
