@@ -4,6 +4,37 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-font-manager: the address of a font source is edited in place
+
+- In `FontSources`, a click on the address of a source the user added, or Enter or Space on it, opens the address in a
+  field. Enter or leaving the field saves it, and Escape puts the old address back. An address the store refuses stays
+  in the field with the reason under it. Injected input can't change an address.
+- The Remove buttons keep their whole label at every width and end at one edge. A long name or address is shortened
+  beside them, and the address's tooltip has all of it. A source without a name shows its address once.
+- `FontsPanel::poll_sources` is public: a host that shows neither the panel nor the sources calls it while `is_busy` is
+  true, so the font list follows an update that ends after both were closed.
+- Adding, changing or removing a source and Try Again read the indexes in a job of the host. Some hosts run the job at
+  once on the calling thread. `is_busy` counts that job. A new address is downloaded at once when downloads are allowed.
+- A source removed or changed during an update no longer comes back with the update's result. `reload_index` and
+  `set_index` drop the result of a running read or update and start a running update again.
+- `FontSources` says when the built-in list could not be updated or read, with Try Again for a list that can't be read.
+- New `Installer::replace_user_source`, with a default that refuses.
+
+### craft-font-store: a refused source address is an error, `replace_user_source`
+
+- `FontStore::add_user_source` returns the new `Error::SourceListed` for an address that is already in the list, and
+  the new `Error::TooManySources` when the list is full (64 sources). It used to return `Ok` and add nothing.
+- New `FontStore::replace_user_source`, which gives a source another address in its place in the list. It returns the
+  new `Error::SourceNotListed` when the old address is not in the list.
+- A `match` that lists every variant of `Error` needs arms for the three new ones.
+- An invalid HTTPS address is refused before it can replace a source or clear its cached index.
+- A download that ends after its address left the list is left out of the result and the cache.
+
+### craft-ui: `Link::spoken`
+
+- `Link::spoken` gives a link an accessible name other than its text, for a link whose text is the value it edits.
+  A link inside a sentence keeps its text as its name.
+
 ### craft-ui-panels: every hosted dialog takes a whole number written `4.0`
 
 - `set_serde_field` takes a whole number with a zero fraction for an integer, also inside a nested value. So do the
