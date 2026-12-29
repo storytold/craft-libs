@@ -281,7 +281,7 @@ fn a_lane_without_an_editing_tool_offers_no_value_to_set() {
         let line = ValueLineInfo::new(&points, &keys, "curve").name("Curve").bends(&bends);
         let view = Bind::given(TimeView::new(Tick::ZERO, POINTS_PER_SECOND));
         TimelineView::new("Time", view, TimeFormat::timecode(FrameRate::FPS_30), seconds(10.0)).plain().show(ui, |ui, _| {
-            ClipLane::new(&[]).track(A1).tool(shown.get()).lines(&|_| None, Some(line)).sizing(Sizing::Fill).show(ui);
+            ClipLane::new(&[]).track(A1).tool(shown.get()).lines(&|_| None, Some(line.clone())).sizing(Sizing::Fill).show(ui);
         });
     });
     fixture.room(vec2(600.0, 180.0)).settle();

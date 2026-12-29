@@ -336,7 +336,9 @@ fn ask(rig: &mut Ruler, key: &str, value: f64) {
 /// The playhead goes to the frame nearest the time asked for, inside the sequence, from the ruler's node and its head's.
 #[trial]
 fn a_set_value_request_moves_the_playhead_to_a_frame() {
-    let mut rig = ruler_with(Setup { look: RulerLook::Monitor, playhead: secs(4.0), zoom: Some(8.0), ..Setup::default() });
+    // The head has a node of its own between marks.
+    let in_out = (Some(secs(2.0)), Some(secs(6.0)));
+    let mut rig = ruler_with(Setup { look: RulerLook::Monitor, in_out, playhead: secs(4.0), zoom: Some(8.0), ..Setup::default() });
     let node = rig.fixture.tree().find_key("ruler")[0];
     let ruler = rig.fixture.target(node).expect("the ruler");
     for (asked, expected) in [(900.0, secs(60.0)), (-2.0, Tick::ZERO), (7.51, FrameRate::FPS_30.tick_of(225))] {
