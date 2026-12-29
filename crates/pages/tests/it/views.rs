@@ -156,18 +156,23 @@ fn raster_page_placement_aligns_its_origin_and_hit_geometry_to_device_pixels() {
     }
 }
 
-/// Asserts `drawn` is `placed`'s device pixels grown by exactly one a side and that its uv grew with it, so the texture
-/// (`full` texels, sampling `texels`) keeps the page's own cover scale. A quad grown alone, or stretched further,
-/// leaves `texels * scale` short of the drawn span.
+/// Asserts `drawn` is the picture of `placed` grown by exactly one device pixel a side and that its uv grew with it. A
+/// texture (`full` texels, sampling `texels`) within a pixel of the page's pixels sits at its own size from their
+/// corner; another keeps the cover scale over them. A quad grown alone, or stretched further, misses the drawn span.
 fn assert_overscan_mapping(drawn: egui::Rect, texels: egui::Vec2, full: egui::Vec2, placed: egui::Rect, ppp: f32) {
     let min = vec2((placed.min.x * ppp).round(), (placed.min.y * ppp).round());
-    let max = vec2((placed.max.x * ppp).round(), (placed.max.y * ppp).round());
+    let bounds = vec2((placed.max.x * ppp).round(), (placed.max.y * ppp).round());
+    let off = bounds - min - full;
+    let (max, scale) = if off.x.abs() < 1.5 && off.y.abs() < 1.5 {
+        (min + full, 1.0)
+    } else {
+        (bounds, ((bounds.x - min.x) / full.x).max((bounds.y - min.y) / full.y))
+    };
     let one = egui::Vec2::splat(1.0);
     assert!(
         (drawn.min.to_vec2() * ppp - (min - one)).length() < 0.01 && (drawn.max.to_vec2() * ppp - (max + one)).length() < 0.01,
-        "at {ppp}x the picture {drawn:?} is not {placed:?} grown a device pixel a side"
+        "at {ppp}x the picture {drawn:?} of {full:?} texels is not at its place on {placed:?}"
     );
-    let scale = ((max.x - min.x) / full.x).max((max.y - min.y) / full.y);
     let pixels = drawn.size() * ppp;
     assert!((texels * scale - pixels).length() < 0.05, "at {ppp}x {texels:?} texels at scale {scale} do not span {pixels:?} pixels");
 }
@@ -312,26 +317,162 @@ fn a_page_picture_covers_its_pixels_with_bounded_overscan() {
                 && clip.bottom() * ppp <= placed.bottom() * ppp + 0.01,
             "at {ppp}x the picture clip {clip:?} escapes the placed rect {placed:?}"
         );
-        // And the drawn picture itself covers the whole placed rect, so no pasteboard
+        // And the drawn picture itself covers the page's pixels (the clip is rounded to them), so no pasteboard
         // shows through at its fractional edges.
         assert!(
-            drawn.left() * ppp <= placed.left() * ppp + 0.01
-                && drawn.top() * ppp <= placed.top() * ppp + 0.01
-                && drawn.right() * ppp >= placed.right() * ppp - 0.01
-                && drawn.bottom() * ppp >= placed.bottom() * ppp - 0.01,
+            drawn.left() * ppp <= (placed.left() * ppp).round() + 0.01
+                && drawn.top() * ppp <= (placed.top() * ppp).round() + 0.01
+                && drawn.right() * ppp >= (placed.right() * ppp).round() - 0.01
+                && drawn.bottom() * ppp >= (placed.bottom() * ppp).round() - 0.01,
             "at {ppp}x the drawn picture {drawn:?} does not cover the placed rect {placed:?}"
         );
         assert_overscan_mapping(drawn, texels, full, placed, ppp);
-        // The texture itself stays at the page's size: rounding the two differently costs a few pixels at most.
+        // These rasters are within a pixel of the page, so they paint texel for texel.
         let pixels = drawn.size() * ppp;
-        assert!(
-            pixels.x >= texels.x - 0.01 && pixels.y >= texels.y - 0.01 && pixels.x - texels.x <= 3.0 && pixels.y - texels.y <= 3.0,
-            "at {ppp}x the picture's {texels:?} texels are drawn over {pixels:?} pixels"
-        );
+        assert!((pixels - texels).length() < 0.05, "at {ppp}x the picture's {texels:?} texels are drawn over {pixels:?} pixels");
         for edge in [drawn.left(), drawn.top()] {
             assert!((edge * ppp - (edge * ppp).round()).abs() < 0.01, "at {ppp}x the picture starts between pixels");
         }
     }
+}
+
+/// One 595 × 842 pt page whose rasters round each side of the requested size as `.0` does, as a renderer may round
+/// differently from the screen.
+struct RasterPages(fn(f64) -> f64);
+
+impl ThumbSource<usize> for RasterPages {
+    fn revision(&self, key: &usize, _: &ThumbRequest) -> Revision {
+        Revision::of(key)
+    }
+
+    fn render(&self, _: &usize, request: &ThumbRequest) -> ThumbRender {
+        let region = request.region.unwrap_or(egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)));
+        let (width, height) = (595.0 * f64::from(region.width()), 842.0 * f64::from(region.height()));
+        let scale = f64::from(request.side) / width.max(height);
+        let size = [(self.0)(width * scale) as usize, (self.0)(height * scale) as usize];
+        ThumbRender::Ready(egui::ColorImage::new(size, vec![egui::Color32::BLACK; size[0] * size[1]]))
+    }
+}
+
+impl PageSource for RasterPages {
+    fn page_count(&self) -> usize {
+        1
+    }
+
+    fn page_size(&self, _: usize) -> kurbo::Size {
+        kurbo::Size::new(595.0, 842.0)
+    }
+}
+
+/// A painted picture: its quad in device pixels and the texels it samples.
+type Painted = (egui::Rect, egui::Rect);
+
+/// The placed rect of a `RasterPages` page at `zoom`, the frame's shapes and its pictures in paint order.
+fn raster_paint(round: fn(f64) -> f64, zoom: f64, ppp: f32) -> (egui::Rect, Vec<egui::Shape>, Vec<Painted>) {
+    let pages = RasterPages(round);
+    let mut state = state_with(|s| {
+        s.fit = Fit::None;
+        s.zoom = zoom;
+    });
+    let placed = Rc::new(Cell::new(egui::Rect::NOTHING));
+    let captured = Rc::clone(&placed);
+    let mut fixture = Fixture::new(move |ui| {
+        PageView::new("Pages", &pages, &mut state, PAPER).pixel_aligned_pages().show(ui, |_, body| captured.set(body.pages[0].rect));
+    });
+    fixture.pixels_per_point(ppp).room(vec2(1500.0, 1000.0)).idle(4);
+    let shapes = fixture.frame_shapes();
+    let textures = fixture.ctx().tex_manager();
+    let textures = textures.read();
+    let pictures = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => {
+                let [width, height] = textures.meta(mesh.texture_id)?.size;
+                let (mut quad, mut texels) = (egui::Rect::NOTHING, egui::Rect::NOTHING);
+                for v in &mesh.vertices {
+                    quad.extend_with(pos2(v.pos.x * ppp, v.pos.y * ppp));
+                    texels.extend_with(pos2(v.uv.x * width as f32, v.uv.y * height as f32));
+                }
+                Some((quad, texels))
+            }
+            _ => None,
+        })
+        .collect();
+    drop(textures);
+    (placed.get(), shapes, pictures)
+}
+
+/// Asserts `picture` is unresampled: one pixel a texel, starting on a whole pixel and a whole texel.
+fn assert_texel_for_texel((quad, texels): Painted, what: &str) {
+    let whole = |v: f32| (v - v.round()).abs() < 0.01;
+    assert!((quad.size() - texels.size()).length() < 0.05, "{what}: {texels:?} texels resampled onto {quad:?}");
+    assert!(whole(quad.min.x) && whole(quad.min.y) && whole(texels.min.x) && whole(texels.min.y), "{what}: {quad:?} is off the grid");
+}
+
+/// A page picture a pixel off its page's pixels at most is painted at whole-texel size and phase (a resampled one
+/// softens text, storytold/pdfcraft#8820), and there is paper under all of the page where the picture stops short.
+#[trial]
+fn a_page_picture_a_pixel_off_its_page_is_painted_texel_for_texel() {
+    // A renderer that rounds its sides up, and one a row and column short of that.
+    let rounding: [fn(f64) -> f64; 2] = [|v| (v - 0.01).ceil(), |v| (v - 0.01).ceil() - 1.0];
+    for (case, round) in rounding.into_iter().enumerate() {
+        let mut saw_off_size = false;
+        for ppp in [1.0, 1.25, 1.5] {
+            for zoom in [0.67, 0.8, 1.1] {
+                let (page, shapes, pictures) = raster_paint(round, zoom, ppp);
+                let what = format!("rounding {case} at {ppp}x zoom {zoom}");
+                assert_eq!(pictures.len(), 1, "{what}");
+                assert_texel_for_texel(pictures[0], &what);
+                let px = |v: f32| (v * ppp).round();
+                let bounds = egui::Rect::from_min_max(pos2(px(page.min.x), px(page.min.y)), pos2(px(page.max.x), px(page.max.y)));
+                // The quad is the texture grown a pixel a side.
+                saw_off_size |= (pictures[0].0.size() - bounds.size() - egui::Vec2::splat(2.0)).length() > 0.5;
+                let page = egui::Rect::from_min_max(pos2(bounds.min.x / ppp, bounds.min.y / ppp), pos2(bounds.max.x / ppp, bounds.max.y / ppp));
+                assert!(
+                    shapes.iter().any(|s| matches!(s, egui::Shape::Rect(r) if r.fill == PAPER.0 && r.rect.expand(0.01).contains_rect(page))),
+                    "{what}: no paper under all of {page:?}"
+                );
+            }
+        }
+        assert!(saw_off_size, "precondition: rounding {case} leaves a picture off its page's pixels");
+    }
+}
+
+/// The picture of the part in view of a page past the texture side is unresampled too.
+#[trial]
+fn a_detail_picture_is_painted_texel_for_texel() {
+    let (_, _, pictures) = raster_paint(|v| (v - 0.01).ceil(), 3.0, 1.0);
+    assert!(pictures.len() >= 2, "precondition: the page's own picture and a detail over it: {pictures:?}");
+    for &detail in &pictures[1..] {
+        assert_texel_for_texel(detail, "detail at zoom 3");
+    }
+}
+
+/// A picture of another shape than its page sits inside the page's cell, and the paper fills the rest of the cell.
+#[trial]
+fn a_picture_of_another_shape_than_its_page_leaves_paper_around_it() {
+    let start = state_with(|s| {
+        s.fit = Fit::None;
+        s.zoom = 1.0;
+    });
+    let mut view = rig_over(SmallPages(DemoPages::new(1)), start, NavigationOptions::default(), true);
+    view.fixture.idle(4);
+    let shapes = view.fixture.frame_shapes();
+    let page = view.out.borrow().pages[0].rect;
+    let picture = shapes
+        .iter()
+        .find_map(|shape| match shape {
+            egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => {
+                Some(mesh.vertices.iter().fold(egui::Rect::NOTHING, |r, v| r.union(egui::Rect::from_pos(v.pos))))
+            }
+            _ => None,
+        })
+        .expect("the page picture is painted");
+    assert!(picture.height() < page.height() - 10.0, "precondition: the picture {picture:?} letterboxes in {page:?}");
+    assert!(
+        shapes.iter().any(|s| matches!(s, egui::Shape::Rect(r) if r.fill == PAPER.0 && r.rect.expand(0.5).contains_rect(page))),
+        "no paper around the picture on {page:?}"
+    );
 }
 
 #[trial]
@@ -364,7 +505,7 @@ fn gapless_raster_pages_meet_on_device_pixels() {
 fn gapless_page_pictures_cover_their_shared_edges() {
     // In gapless TwoUp with pixel-aligned pages, a page's snapped width can be 1 device pixel wider than its
     // aspect-preserving texture; the painted picture must still reach every shared edge with its neighbor, while
-    // matching gapless pages cover with only the bounded pixel-bounds overscan past their texels.
+    // a page within a pixel of its texture paints it at its own size, with only the overscan past it.
     let mut saw_short_texture = false;
     let mut saw_exact_match = false;
     let mut saw_vertical_seam = false;
