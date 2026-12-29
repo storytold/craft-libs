@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-proof: capitals with a special lowercase letter find their hyphenation exceptions
+
+- A Language pack's exception word applies to a word that begins with `İ` or `I`, or is written in capitals, when the
+  pack lists it with the Turkish `i` or `ı`: `İstanbul` finds `istanbul`, and `Irmak` finds `ırmak`. A Greek word in
+  capitals finds an entry that ends in `ς`. An entry written with the capital still comes first.
+
 ### craft-platform, craft-wayland: every clipboard transfer on Wayland and the BSDs ends in time
 
 - On the BSDs a read of the data-control clipboard ends at the read's deadline, or once the owner has sent nothing for
