@@ -247,7 +247,8 @@ fn a_bands_drop_line_keeps_the_part_the_column_view_shows() {
     let band = |x: f32| Rect::from_x_y_ranges((x - 4.0)..=(x + 4.0), 60.0..=300.0);
     let probes = [Pos2::new(10.0, 160.0), Pos2::new(10.0, 80.0), Pos2::new(400.0, 160.0), Pos2::new(400.0, 80.0)];
     let mut fixture = Fixture::new(move |ui| {
-        *answers.borrow_mut() = probes.iter().map(|at| DockTargets::<u8>::line_at(ui.ctx(), dock, *at)).collect();
+        let line = |at: &Pos2| DockTargets::<u8>::landing(ui.ctx(), dock, *at, None).and_then(|landing| landing.line);
+        *answers.borrow_mut() = probes.iter().map(line).collect();
         DockTargets::<u8>::register_clip(ui.ctx(), dock, Some(view));
         DockTargets::register_band(ui.ctx(), dock, DockSpot::column(1u8, DockSide::Start), band(10.0), column(10.0), 4.0);
         DockTargets::<u8>::register_clip(ui.ctx(), dock, None);

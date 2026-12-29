@@ -60,9 +60,13 @@ pub struct Raised { pub part: usize, pub area: PathData, pub rule: FillRule }
 pub enum WovenSplit { Front, Order }
 pub fn pathfinder_woven(op: PathfinderOp, shapes: &[Shape], weaves: &[Weave], precision: f64) -> Vec<Shape>;
 pub fn regions_woven(shapes: &[Shape], weaves: &[Weave], precision: f64, split: WovenSplit) -> Vec<Region>;
+pub fn try_pathfinder_woven(op: PathfinderOp, shapes: &[Shape], weaves: &[Weave], precision: f64) -> Result<Vec<Shape>, PathOpsError>;
+pub fn try_regions_woven(shapes: &[Shape], weaves: &[Weave], precision: f64, split: WovenSplit) -> Result<Vec<Region>, PathOpsError>;
 ```
 
 `pathfinder_woven` takes a stack in which shapes pass over and under each other. A `Weave` names a run of the stack, its parts, and the areas in which a part is raised above the others; a later area is above an earlier one. A weave inside a part of another one comes before it in the list, and a later weave of the same shapes is above an earlier one. Divide, Trim, Merge, Crop, Hard Mix and Soft Mix use the shape that is in front in each place. The edge of an area splits a shape only where it changes which shape is in front. Crop crops to the last shape of the stack. The other operations use the order of the stack. `regions_woven` gives the faces with their shapes in that order; unite them with `merge_regions`, since `FaceMerger` does not know the edges that raised areas make.
+
+`pathfinder_woven` and `regions_woven` give no shapes when the edges cross too often for the sweep or a coordinate is not finite. `try_pathfinder_woven` and `try_regions_woven` return a `PathOpsError` then, so that a caller can tell this from an operation that leaves nothing. `try_pathfinder_woven` also fails for Unite when one shape is refused, which `pathfinder_woven` leaves out of the union.
 
 ## Live Paint
 
@@ -121,8 +125,9 @@ when the inputs together are refused.
 
 - `NonFinite`: a coordinate is NaN or infinite.
 - `Degenerate`: the coordinates are so large that the sweep's tolerance would pass one unit (`MAX_SWEEP_EPS`), so
-  features thinner than it would collapse. A panic inside the sweep on rare near-degenerate input is caught and
-  reported as `Degenerate` too (on native builds; on the web a panic aborts).
+  features thinner than it would collapse. On rare near-degenerate input the sweep can give the areas around a point
+  winding numbers that contradict each other, which is `Degenerate` too. So is a panic inside the sweep (on native
+  builds; on the web a panic aborts).
 - `OpenPath`: the sweep could not form closed contours from what it was given (open subpaths are closed before it).
 - `TooComplex`: more than [`MAX_SEGMENT_PAIRS`](src/budget.rs) pairs of segments have overlapping bounds. They
   are counted exactly before the sweep, in O(n log n). This bounds what the sweep is given, not how many times the
