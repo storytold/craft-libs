@@ -4,7 +4,7 @@ use craft_behavior::{Metrics, MotionMode, PartKey, Sense};
 use craft_host::target::{Os, WindowChrome};
 use craft_theme::variant::Tone;
 use craft_ui::buttons::Button;
-use craft_ui::contract::overlay::{Dismiss, OpenFilter, Outside, UnfocusedEscape, any_open};
+use craft_ui::contract::overlay::{Dismiss, OpenFilter, Outside, OverlayFit, UnfocusedEscape, any_open};
 use craft_ui::contract::{Bind, Common, Component, Cx, MeasureCx, PartsCx, Props as _, Role, Show as _, ShowContainer as _};
 use craft_ui::dialog::stories::hosted;
 use craft_ui::dialog::{
@@ -2575,6 +2575,49 @@ fn a_small_dialog_grown_by_the_keyboard_shrinks_back_to_where_it_started() {
         fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
         let back = dialog_and_body(&fixture).0;
         assert!((back.size() - opened.size()).abs().max_elem() < 1.0, "Up takes it back: {opened:?} became {back:?}");
+    }
+}
+
+/// A move by the keyboard and a resize of the width leave a small dialog's height as the user left it: one resized, then
+/// moved or widened while its least height is lowered a little, keeps its height once that least height is back. It does
+/// so too when its saved size is fitted to the room only afterwards.
+#[trial]
+fn a_small_dialog_moved_or_widened_keeps_its_height_when_its_least_height_comes_back() {
+    for (fitted, moved) in [(true, false), (false, true), (true, true), (false, false)] {
+        let given = std::rc::Rc::new(std::cell::Cell::new((120.0, fitted)));
+        let shown = given.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut open = true;
+            let (least, fits) = shown.get();
+            Dialog::new("Note")
+                .overlay(|overlay| overlay.min_size(Vec2::new(240.0, least)).fit(OverlayFit::Resizable).fit_saved_layer_size_to_room(fits))
+                .opened(Bind::bound(&mut open))
+                .buttons([FooterButton::new("OK", DialogRole::Accept)])
+                .show(ui, |ui, _| {
+                    Text::new("Option 1").show(ui);
+                });
+        });
+        fixture.room(Vec2::new(1920.0, 1080.0));
+        fixture.settle();
+        let opened = dialog_and_body(&fixture).0;
+        fixture.drag_at(Pos2::new(opened.right() - 2.0, opened.center().y), Vec2::new(40.0, 0.0)).settle();
+        given.set((119.0, fitted));
+        fixture.settle();
+        let before = dialog_and_body(&fixture).0;
+        assert!(before.height() < 119.0 - 4.0, "fitted={fitted}: the dialog stands below its least height: {before:?}");
+        if moved {
+            assert!(commands::fire(fixture.ctx(), WindowCommand::Move, FireSource::Menu), "the dialog moves by the keyboard");
+            fixture.settle();
+            fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+            fixture.key(Key::Enter, Modifiers::NONE).settle();
+        } else {
+            fixture.drag_at(Pos2::new(before.right() - 2.0, before.center().y), Vec2::new(40.0, 0.0)).settle();
+        }
+        given.set((120.0, true));
+        fixture.settle();
+        let after = dialog_and_body(&fixture).0;
+        assert!(after.right() > before.right() + 0.5, "fitted={fitted} moved={moved}: its right edge follows: {before:?} became {after:?}");
+        assert!((after.height() - before.height()).abs() < 1.0, "fitted={fitted} moved={moved}: it keeps its height: {before:?} became {after:?}");
     }
 }
 
