@@ -24,7 +24,10 @@
 //!   when the manifest lists it. Any other one can be what that removal names, and waits.
 //! - The removal was saved, but its copies in the OS user font folder can't go, and the earlier manifest can't
 //!   be saved again: the old file moves to the removal's temporary folder, which is kept for the user. One that
-//!   can't move is kept for the user where it is.
+//!   can't move is kept for the user where it is, also when that removal's record can't be deleted and still names
+//!   it: the install's record is read again before its old files are deleted.
+//! - The install's record is damaged and an old file is still beside it: nothing tells whether that file is kept for
+//!   the user, so it stays, and so does its temporary folder.
 //! - The removal was saved, but its temporary folder was renamed: the old file is deleted, and the record goes.
 //! - Another install puts the font in its place and is through: the old file is deleted, but no folder with a
 //!   file's name. When that install stops before this, the old file waits as before.
@@ -35,6 +38,8 @@
 //!
 //! An install that stopped after a removal did isn't named in the removal's record. It is settled first, as
 //! what it moved out can be the file that keeps the removal waiting.
+
+use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
@@ -123,10 +128,14 @@ impl Record {
         Some(record)
     }
 
+    /// The names of the files whose old one stays for the user.
+    fn kept(&self) -> impl Iterator<Item = &str> {
+        self.files.iter().filter(|file| file.out == Some(Out::Kept)).map(|file| file.name.as_str())
+    }
+
     /// Whether the temporary folder open as `stage` still has a file that stays for the user.
     fn keeps_any(&self, stage: &Dir) -> bool {
-        let is_there = |name: &str| !find_staged(stage, Path::new(&old_name(name))).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
-        self.files.iter().any(|file| file.out == Some(Out::Kept) && is_there(&file.name))
+        self.kept().any(|name| has_old(stage, name))
     }
 
     /// Puts back each old file that nothing replaced, from the temporary folder at `dir`, open as `stage`, but
@@ -175,15 +184,6 @@ impl WaitingFile {
         Stage::valid_name(&self.stage) && safe_file_name(&self.name)
     }
 
-    /// Deletes the file, if it is there ([`drop_for_good`]).
-    fn delete(&self, store: &Path) -> std::io::Result<()> {
-        match open_stage(&store.join(STAGING).join(&self.stage)) {
-            Ok(stage) => drop_for_good(&stage, &self.name),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e),
-        }
-    }
-
     /// Moves the file, under its name in the temporary folder, to the one open as `to`. One that can't move is
     /// kept where it is, and doesn't go back.
     fn move_to(&self, store: &Path, to: &Dir) -> std::io::Result<()> {
@@ -223,9 +223,35 @@ pub(super) fn waiting_files(store: &Path, dir: &str, is_asked: &dyn Fn(&str, boo
     waiting
 }
 
-/// Deletes the files `waiting`, which then don't go back. Gives the first error once the others are gone.
+/// Deletes the files `waiting`, which then don't go back, but none that stays for the user. Gives the first error
+/// once the others are gone.
 pub(super) fn delete_waiting(store: &Path, waiting: &[WaitingFile]) -> std::io::Result<()> {
-    waiting.iter().map(|file| file.delete(store)).fold(Ok(()), std::io::Result::and)
+    let of_one_install = waiting.chunk_by(|file, next| file.stage == next.stage);
+    of_one_install.map(|files| delete_from_install(store, files)).fold(Ok(()), std::io::Result::and)
+}
+
+/// Deletes the files `waiting`, all of one install, that are still there ([`drop_for_good`]), unless the install's
+/// record says by now that they stay for the user: a removal's record can name one from before that. Without a record
+/// that says something they stay too, and one that can't be read is an error, so that a later call tries again.
+fn delete_from_install(store: &Path, waiting: &[WaitingFile]) -> std::io::Result<()> {
+    let Some(first) = waiting.first() else { return Ok(()) };
+    let stage = match open_stage(&store.join(STAGING).join(&first.stage)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        opened => opened?,
+    };
+    let left: Vec<&str> = waiting.iter().map(|file| file.name.as_str()).filter(|name| has_old(&stage, name)).collect();
+    if left.is_empty() {
+        return Ok(());
+    }
+    let Some(record) = Record::read(&stage)? else { return Ok(()) };
+    let kept: HashSet<&str> = record.kept().collect();
+    let goes = left.into_iter().filter(|name| !kept.contains(name));
+    goes.map(|name| drop_for_good(&stage, name)).fold(Ok(()), std::io::Result::and)
+}
+
+/// Whether the temporary folder open as `stage` has the old file of `name`, or can't tell.
+fn has_old(stage: &Dir, name: &str) -> bool {
+    !find_staged(stage, Path::new(&old_name(name))).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
 /// An install that stopped, and left its record.
@@ -330,9 +356,20 @@ pub(super) fn forget_install(stage: &Dir) {
 pub(super) fn is_waiting(staging: &Dir, name: &Path) -> bool {
     // One that can't be opened, or whose record can't be read, stays too: that can pass.
     match staging.open_dir(name) {
-        Ok(stage) => !matches!(Record::read(&stage), Ok(None)),
+        Ok(stage) => !matches!(Record::read(&stage), Ok(None)) || has_damaged_record(&stage),
         Err(e) => e.kind() != std::io::ErrorKind::NotFound,
     }
+}
+
+/// Whether the record in the temporary folder open as `stage`, which says nothing that can be used, was whole
+/// once: an old file is out, and the first one moves only after the record is on the disk. An emptied record is one
+/// that was deleted ([`forget_install`]).
+fn has_damaged_record(stage: &Dir) -> bool {
+    let is_there = match find_staged(stage, Path::new(RECORD)) {
+        Ok(there) => !there.is_file() || there.len() > 0,
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    };
+    is_there && stage.names().map_or(true, |names| names.iter().any(|name| name.to_string_lossy().ends_with(".old")))
 }
 
 impl FontStore {

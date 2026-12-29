@@ -652,6 +652,96 @@ fn a_replaced_font_that_cannot_move_to_the_removed_ones_is_kept_where_it_is() {
     assert_eq!(entries(old.parent().unwrap()), [""; 0]);
 }
 
+/// The replaced font can't move to the removed ones, and the record of the removal, which names it, can't be deleted
+/// or emptied: the next calls finish that removal, but the font stays for the user.
+#[cfg(unix)]
+#[test]
+fn a_replaced_font_that_is_kept_outlives_the_removal_that_named_it() {
+    let mut f = Fixture::new();
+    if is_superuser(&f) {
+        return; // Modes don't hold root back.
+    }
+    let (family, copy) = removal_that_cannot_go_back(&mut f, |dir| {
+        let removing = dir.join(REMOVING);
+        let stage = removing.join(&entries(&removing)[0]);
+        set_mode(&stage.join(".removal.json"), 0o400);
+        set_mode(&stage, 0o500);
+    });
+    let (name, removal) = (format!("{}.old", family.files[0].name), stage_of(&f.store));
+    let record: serde_json::Value = serde_json::from_slice(&std::fs::read(removal.join(".removal.json")).unwrap()).unwrap();
+    assert_eq!(record["waiting"][0]["name"], family.files[0].name.as_str());
+    let staging = f.store.dir.join(STAGING);
+    let old = staging.join(&entries(&staging)[0]).join(&name);
+    let assert_kept = || {
+        drop(f.store.lock().unwrap());
+        assert_eq!(sha256_hex(&std::fs::read(&old).unwrap()), family.files[0].sha256);
+        assert!(!f.folder(&family).join(&family.files[0].name).exists());
+    };
+    std::fs::remove_dir_all(aside_of(&copy)).unwrap();
+    assert_kept();
+    assert!(!copy.exists(), "the removal was tried again");
+    set_mode(&removal, 0o700);
+    set_mode(&removal.join(".removal.json"), 0o600);
+    assert_kept();
+    assert_eq!(entries(&f.store.dir.join(REMOVING)), [""; 0]);
+    assert_kept();
+}
+
+/// The replaced font can't be deleted as its family is removed, and then the install's record can't be read for a
+/// while: the font stays until the record says that it goes. Once it is gone, the removal needs no record.
+#[cfg(unix)]
+#[test]
+fn a_replaced_font_waits_while_the_record_of_its_install_cannot_be_read() {
+    for is_taken in [false, true] {
+        let (f, family) = blocked_install(SOURCE);
+        if is_superuser(&f) {
+            return; // Modes don't hold root back.
+        }
+        let (old, staging) = (format!("{}.old", family.files[0].name), f.store.dir.join(STAGING));
+        let install = staging.join(&entries(&staging)[0]);
+        set_mode(&install, 0o500);
+        f.store.remove_family(SOURCE, "My Sans").unwrap();
+        set_mode(&install, 0o700);
+        set_mode(&install.join(INSTALL_RECORD), 0o000);
+        drop(f.store.lock().unwrap());
+        assert_eq!(replaced(&f.store), [old.as_str()], "is_taken: {is_taken}");
+        assert!(stage_of(&f.store).join(".removal.json").exists(), "is_taken: {is_taken}");
+
+        if is_taken {
+            std::fs::remove_file(install.join(&old)).unwrap();
+        } else {
+            set_mode(&install.join(INSTALL_RECORD), 0o600);
+        }
+        drop(f.store.lock().unwrap());
+        assert_eq!(replaced(&f.store), [""; 0], "is_taken: {is_taken}");
+        assert_eq!(entries(&f.store.dir.join(REMOVING)), [""; 0], "is_taken: {is_taken}");
+    }
+}
+
+/// The record of the install is damaged, so nothing tells whether the replaced font is kept for the user: neither
+/// the removal that names it nor a sweep of old folders deletes it.
+#[test]
+fn a_replaced_font_stays_when_the_record_of_its_install_is_damaged() {
+    let (mut f, family) = blocked_install(SOURCE);
+    let [_, saved] = interrupted(&f.root, &mut f.store, |store| store.remove_family(SOURCE, "My Sans"));
+    let (old, staging) = (format!("{}.old", family.files[0].name), saved.dir.join(STAGING));
+    let install = staging.join(&entries(&staging)[0]);
+    std::fs::write(install.join(INSTALL_RECORD), b"{").unwrap();
+    drop(saved.lock().unwrap());
+    assert_eq!(entries(&saved.dir.join(REMOVING)), [""; 0]);
+    #[cfg(unix)]
+    sweep_as_old(&saved);
+    assert_eq!(sha256_hex(&std::fs::read(install.join(&old)).unwrap()), family.files[0].sha256);
+
+    // Once the user took it, a sweep deletes the folder.
+    std::fs::remove_file(install.join(&old)).unwrap();
+    #[cfg(unix)]
+    {
+        sweep_as_old(&saved);
+        assert_eq!(entries(&staging), [""; 0]);
+    }
+}
+
 /// The replaced font is with the removed ones, but its name in the install's temporary folder can't be deleted: it
 /// doesn't go back from there.
 #[cfg(unix)]
