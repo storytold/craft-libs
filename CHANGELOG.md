@@ -147,6 +147,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
   or `Even` column sets its row height from the items that fit across that column. This also applies to collections in
   memoized views and to grids with `GridFit::Fixed`.
 - In a grid sized from its content, the collection keeps to its column beside a `Fill` column.
+### craft-pathops: a stroke region that lacks an outline can be told from a complete one
+
+- New `try_stroke_region` returns a `PathOpsError` when an outline is too complex to sweep, on its own or together with
+  the others, or has a coordinate that is not finite. `stroke_region` still leaves out an outline that it cannot sweep,
+  and gives an empty path when it cannot sweep the outlines together.
+- `stroke_region` closes an open subpath that starts after a `ClosePath` without a `MoveTo`. Before, it could
+  leave the whole outline out. An outline that starts with a `ClosePath` no longer makes it panic.
+
+### craft-pathops: a trap that cannot be made can be told from a trap that is not needed
+
+- New `try_trap_band` returns a `PathOpsError` when the shapes are too complex to combine, or when a size or a needed
+  coordinate is not finite. `trap_band` still gives an empty path then, which looks the same as two shapes that need no
+  trap.
 
 ### craft-ui-contract, craft-ui-canvas, craft-timeline, craft-draw, craft-pages, craft-imaging, craft-audio: `SetValue` reaches every control that offers it
 
