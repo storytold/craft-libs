@@ -4004,14 +4004,14 @@ pub(crate) mod tests {
         });
     }
 
-    /// Let `reservations` calls of [`try_with_capacity`] and [`try_push`] on this thread succeed and
-    /// fail the next one, or none with `None`.
+    /// Let `reservations` calls of [`reservation`] on this thread succeed and fail the next one,
+    /// or fail none with `None`.
     pub(crate) fn fail_reservation_after(reservations: Option<usize>) {
         RESERVATIONS_LEFT.set(reservations);
     }
 
     /// The out-of-memory error of a reservation that [`fail_reservation_after`] says fails.
-    pub(super) fn reservation(what: &'static str) -> Result<()> {
+    pub(crate) fn reservation(what: &'static str) -> Result<()> {
         let left = RESERVATIONS_LEFT.get();
         RESERVATIONS_LEFT.set(left.and_then(|left| left.checked_sub(1)));
         if left == Some(0) { Err(oom(what)) } else { Ok(()) }

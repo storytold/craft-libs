@@ -10,6 +10,8 @@ use std::collections::{HashMap, VecDeque};
 use glam::{DVec2, DVec3, Vec2, Vec3};
 
 use crate::exact::doubled_area;
+#[cfg(test)]
+use crate::mesh::tests::reservation;
 use crate::mesh::{check_uv_values, corner_cross, try_copy, try_filled, try_push, try_with_capacity};
 use crate::{GeomError, MAX_NUMBERED_TRIANGLES, Mesh, Result};
 
@@ -29,7 +31,7 @@ pub struct UnwrapLimits {
 }
 
 impl UnwrapLimits {
-    /// Accepts every mesh whose vertices and triangles `u32` numbers can address.
+    /// Allows at most `u32::MAX` vertices and [`MAX_NUMBERED_TRIANGLES`] triangles.
     pub const UNLIMITED: UnwrapLimits = UnwrapLimits { max_vertices: usize::MAX, max_triangles: usize::MAX };
 
     /// The most vertices these limits allow. Welded ids and new indices are `u32`.
@@ -81,9 +83,12 @@ pub(crate) fn weld_ids_or_abort(positions: &[Vec3]) -> Vec<u32> {
 
 /// The empty cells and ids for `count` vertices.
 fn weld_buffers(count: usize) -> Result<(WeldCells, Vec<u32>)> {
-    let (mut cells, mut ids) = (WeldCells::new(), Vec::new());
-    cells.try_reserve(count).map_err(|_| GeomError::OutOfMemory("weld cells"))?;
-    ids.try_reserve_exact(count).map_err(|_| GeomError::OutOfMemory("welded vertex ids"))?;
+    let what = "weld cells";
+    let mut cells = WeldCells::new();
+    #[cfg(test)]
+    reservation(what)?;
+    cells.try_reserve(count).map_err(|_| GeomError::OutOfMemory(what))?;
+    let ids = try_with_capacity(count, "welded vertex ids")?;
     Ok((cells, ids))
 }
 
@@ -172,7 +177,7 @@ fn smooth_normals(mesh: &Mesh) -> Result<Vec<Vec3>> {
 
 /// `Invalid` when a mesh of `vertices` vertices and `triangles` triangles, whose submeshes list
 /// `listed` triangles, is past `limits`.
-fn check_size(vertices: usize, triangles: usize, listed: u64, limits: UnwrapLimits) -> Result<()> {
+fn check_size(vertices: usize, triangles: usize, listed: impl FnOnce() -> u64, limits: UnwrapLimits) -> Result<()> {
     let (max_vertices, max_triangles) = (limits.vertices(), limits.max_triangles.min(MAX_NUMBERED_TRIANGLES));
     if vertices > max_vertices {
         return Err(GeomError::Invalid(format!("mesh has {vertices} vertices; unwrapping accepts at most {max_vertices}")));
@@ -181,6 +186,7 @@ fn check_size(vertices: usize, triangles: usize, listed: u64, limits: UnwrapLimi
         return Err(GeomError::Invalid(format!("mesh has {triangles} triangles; unwrapping accepts at most {max_triangles}")));
     }
     // A listing is a count and not a number, so `u32` does not bound it.
+    let listed = listed();
     if listed > limits.max_triangles as u64 {
         return Err(GeomError::Invalid(format!("submeshes list {listed} triangles; unwrapping accepts at most {}", limits.max_triangles)));
     }
@@ -190,7 +196,7 @@ fn check_size(vertices: usize, triangles: usize, listed: u64, limits: UnwrapLimi
 /// The checks [`auto_unwrap_with_limits`] makes before it changes anything. The size limits come
 /// first.
 fn check_input(mesh: &Mesh, limits: UnwrapLimits) -> Result<()> {
-    let listed = mesh.submeshes.iter().fold(0u64, |sum, s| sum.saturating_add(u64::from(s.count / 3)));
+    let listed = || mesh.submeshes.iter().fold(0u64, |sum, s| sum.saturating_add(u64::from(s.count / 3)));
     check_size(mesh.positions.len(), mesh.triangle_count(), listed, limits)?;
     if !mesh.indices.len().is_multiple_of(3) || mesh.indices.iter().any(|i| *i as usize >= mesh.positions.len()) {
         return Err(GeomError::Invalid("mesh indices are out of range".into()));
@@ -311,9 +317,14 @@ pub fn auto_unwrap_with_limits(mesh: &mut Mesh, padding_texels: f32, resolution:
     let material = face_materials(mesh)?;
 
     // Manifold edge adjacency over welded vertices: edge → (face, face, count).
-    let no_edges = |_| GeomError::OutOfMemory("welded edges");
     let mut edges: HashMap<(u32, u32), (u32, u32, u8)> = HashMap::new();
-    edges.try_reserve(n.saturating_mul(2)).map_err(no_edges)?;
+    let reserve_edges = |edges: &mut HashMap<_, _>, count| {
+        let what = "welded edges";
+        #[cfg(test)]
+        reservation(what)?;
+        edges.try_reserve(count).map_err(|_| GeomError::OutOfMemory(what))
+    };
+    reserve_edges(&mut edges, n.saturating_mul(2))?;
     let tri_edges = |t: usize| -> [(u32, u32); 3] {
         let [a, b, c] = mesh.tri(t).unwrap_or([0; 3]);
         let key = |x: usize, y: usize| {
@@ -333,7 +344,7 @@ pub fn auto_unwrap_with_limits(mesh: &mut Mesh, padding_texels: f32, resolution:
                 }
                 *count = count.saturating_add(1);
             } else {
-                edges.try_reserve(1).map_err(no_edges)?;
+                reserve_edges(&mut edges, 1)?;
                 edges.insert(e, (t as u32, u32::MAX, 1));
             }
         }
@@ -346,8 +357,15 @@ pub fn auto_unwrap_with_limits(mesh: &mut Mesh, padding_texels: f32, resolution:
     order.sort_unstable_by(|a, b| area[*b].total_cmp(&area[*a]).then(a.cmp(b)));
     let mut chart_of = try_filled(n, u32::MAX, "face charts")?;
     let mut charts: Vec<Chart> = Vec::new();
-    let no_faces = |_| GeomError::OutOfMemory(FACES);
     let mut queue = VecDeque::new();
+    let push_face = |queue: &mut VecDeque<_>, face| -> Result<()> {
+        let what = "chart face queue";
+        #[cfg(test)]
+        reservation(what)?;
+        queue.try_reserve(1).map_err(|_| GeomError::OutOfMemory(what))?;
+        queue.push_back(face);
+        Ok(())
+    };
     for &seed in &order {
         if chart_of[seed] != u32::MAX {
             continue;
@@ -371,8 +389,7 @@ pub fn auto_unwrap_with_limits(mesh: &mut Mesh, padding_texels: f32, resolution:
         };
         try_push(&mut charts, chart, "UV charts")?;
         chart_of[seed] = id;
-        queue.try_reserve(1).map_err(no_faces)?;
-        queue.push_back(seed);
+        push_face(&mut queue, seed)?;
         while let Some(f) = queue.pop_front() {
             for e in tri_edges(f) {
                 let Some(&(f0, f1, 2)) = edges.get(&e) else { continue };
@@ -380,8 +397,7 @@ pub fn auto_unwrap_with_limits(mesh: &mut Mesh, padding_texels: f32, resolution:
                 let ok = normal.get(g).is_some_and(|nn| nn.is_none_or(|nn| nn.dot(sn) >= CHART_COS));
                 if ok && chart_of.get(g) == Some(&u32::MAX) && material.get(g) == Some(&material[seed]) {
                     chart_of[g] = id;
-                    queue.try_reserve(1).map_err(no_faces)?;
-                    queue.push_back(g);
+                    push_face(&mut queue, g)?;
                 }
             }
         }
@@ -475,9 +491,14 @@ pub fn auto_unwrap_with_limits(mesh: &mut Mesh, padding_texels: f32, resolution:
     }
 
     // Rebuild vertices: one per (vertex, chart).
-    let no_vertices = |_| GeomError::OutOfMemory("unwrapped vertices");
     let mut remap: HashMap<(u32, u32), u32> = HashMap::new();
-    remap.try_reserve(mesh.positions.len().saturating_mul(2).min(mesh.indices.len())).map_err(no_vertices)?;
+    let reserve_remap = |remap: &mut HashMap<_, _>, count| {
+        let what = "unwrapped vertices";
+        #[cfg(test)]
+        reservation(what)?;
+        remap.try_reserve(count).map_err(|_| GeomError::OutOfMemory(what))
+    };
+    reserve_remap(&mut remap, mesh.positions.len().saturating_mul(2).min(mesh.indices.len()))?;
     let (mut positions, mut normals, mut uvs, mut colors) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut indices = try_with_capacity(mesh.indices.len(), "unwrapped indices")?;
     for (t, &c) in chart_of.iter().enumerate() {
@@ -495,7 +516,7 @@ pub fn auto_unwrap_with_limits(mesh: &mut Mesh, padding_texels: f32, resolution:
             // Chart y points up; UV v points down the image.
             let texel = ch.offset + DVec2::splat(f64::from(pad)) + DVec2::new(q.x - ch.lo.x, ch.hi.y - q.y) * s;
             let index = positions.len() as u32;
-            remap.try_reserve(1).map_err(no_vertices)?;
+            reserve_remap(&mut remap, 1)?;
             remap.insert(key, index);
             try_push(&mut positions, pos(v), "unwrapped positions")?;
             try_push(&mut normals, old_normals.get(v).copied().unwrap_or(Vec3::Y), "unwrapped normals")?;
@@ -1572,15 +1593,16 @@ mod tests {
     #[test]
     fn no_limit_allows_more_than_u32_numbers_can_address() {
         let default = UnwrapLimits::default();
-        assert_eq!(check_size(20_000_000, 4_000_000, 4_000_000, default), Ok(()));
-        assert!(check_size(20_000_001, 1, 1, default).is_err());
-        assert!(check_size(3, 4_000_001, 1, default).is_err());
+        let listing_must_not_be_counted = || panic!("size limits must be checked before counting submesh triangles");
+        assert_eq!(check_size(20_000_000, 4_000_000, || 4_000_000, default), Ok(()));
+        assert!(check_size(20_000_001, 1, listing_must_not_be_counted, default).is_err());
+        assert!(check_size(3, 4_000_001, listing_must_not_be_counted, default).is_err());
         let most = u32::MAX as usize;
-        assert_eq!(check_size(most, most, usize::MAX as u64, UnwrapLimits::UNLIMITED), Ok(()));
+        assert_eq!(check_size(most, MAX_NUMBERED_TRIANGLES, || usize::MAX as u64, UnwrapLimits::UNLIMITED), Ok(()));
         #[cfg(target_pointer_width = "64")]
         {
-            assert!(check_size(most + 1, 1, 1, UnwrapLimits::UNLIMITED).is_err());
-            assert!(check_size(3, most + 1, 1, UnwrapLimits::UNLIMITED).is_err());
+            assert!(check_size(most + 1, 1, listing_must_not_be_counted, UnwrapLimits::UNLIMITED).is_err());
+            assert!(check_size(3, MAX_NUMBERED_TRIANGLES + 1, listing_must_not_be_counted, UnwrapLimits::UNLIMITED).is_err());
         }
     }
 
@@ -1620,7 +1642,20 @@ mod tests {
         }
         m.validate().unwrap();
         // The last one is reserved once the mesh has its new arrays.
-        for name in ["normals", "UV charts", FACES, PIECES, "the overlap search tree", "unwrapped UVs", "submesh ranges"] {
+        for name in [
+            "normals",
+            "weld cells",
+            "welded vertex ids",
+            "welded edges",
+            "UV charts",
+            "chart face queue",
+            FACES,
+            PIECES,
+            "the overlap search tree",
+            "unwrapped vertices",
+            "unwrapped UVs",
+            "submesh ranges",
+        ] {
             assert!(names.contains(name), "{name} is not in {names:?}");
         }
     }
