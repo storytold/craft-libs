@@ -361,10 +361,15 @@ fn create_dib_brush(cv: &mut Canvas, r: Bytes, mono: bool) -> Option<()> {
     let usage = r.u32(12)?;
     let (bo, bl) = (r.u32(16)? as usize, r.u32(20)? as usize);
     let (po, pl) = (r.u32(24)? as usize, r.u32(28)? as usize);
-    let (info, bits) = (r.slice(bo, bl), r.slice(po, pl).map(Bytes));
-    let with_palette = info.filter(|_| mono && usage == DIB_PAL_INDICES).map(|i| [i, &[0, 0, 0, 0, 255, 255, 255, 0]].concat());
-    let info = with_palette.as_deref().or(info).map(Bytes);
-    let brush = info.zip(bits).and_then(|(info, bits)| dib::decode(info, bits, false)).and_then(|img| Brush::pattern(img, mono || usage == 1));
+    let (info, bits) = (r.slice(bo, bl).map(Bytes), r.slice(po, pl).map(Bytes));
+    let with_palette = info.filter(|_| mono && usage == DIB_PAL_INDICES).map(|i| [i.0, &[0, 0, 0, 0, 255, 255, 255, 0]].concat());
+    let brush = with_palette
+        .as_deref()
+        .map(Bytes)
+        .or(info)
+        .zip(bits)
+        .and_then(|(info, bits)| dib::decode(info, bits, false))
+        .and_then(|img| Brush::pattern(img, mono || usage == 1));
     let Some(b) = brush else {
         if !info.is_some_and(|i| dib::has_no_pixels(i, bits)) {
             cv.drop_image();

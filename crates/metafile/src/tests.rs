@@ -1298,6 +1298,16 @@ fn emf_dib_pattern_and_mono_brushes() {
     assert_eq!((tile_px(t, 0, 0), tile_px(t, 7, 0)), ([255, 0, 0, 255], [0, 255, 0, 255]));
 }
 
+/// The added palette is not read as the size of a bitmap whose header is cut short.
+#[test]
+fn an_emf_mono_brush_with_a_cut_header_counts_as_dropped() {
+    let (info, bits) = (h32(40), [0u8; 32]);
+    let f = [(8, 1u32), (12, 2), (16, 32), (20, 4), (24, 36), (28, 32)];
+    let brush = erec_at(93, 32 + 4 + bits.len(), &f, &[(32, &info), (36, &bits)]);
+    let p = parse(&emf(&[brush], [0, 0, 200, 100], [0, 0, 5000, 2500])).unwrap();
+    assert_eq!(p.dropped_images, 1);
+}
+
 /// gnuplot's pattern fills: DIB_PAL_INDICES and no colour table after the header.
 #[test]
 fn an_emf_mono_brush_without_a_colour_table_is_drawn() {
