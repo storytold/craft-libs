@@ -230,13 +230,13 @@ fn pathfinder_checked(op: PathfinderOp, shapes: &[Shape], precision: f64) -> Res
         // The tests read the covering inputs straight off the windings ([`Arrangement::covered`]);
         // each is the coverage-mask test in its comment.
         // m[0] && !m[1..].any()
-        PathfinderOp::MinusFront => one(all_contours_to_path(&arr.contours_where(|w| only(arr.covered(w)) == Some(0)), p), shapes[0].key),
+        PathfinderOp::MinusFront => one(all_contours_to_path(&arr.contours_where(|w| only(arr.covered(w)) == Some(0))?, p), shapes[0].key),
         // m[n - 1] && !m[..n - 1].any()
-        PathfinderOp::MinusBack => one(all_contours_to_path(&arr.contours_where(|w| only(arr.covered(w)) == Some(n - 1)), p), front_key),
+        PathfinderOp::MinusBack => one(all_contours_to_path(&arr.contours_where(|w| only(arr.covered(w)) == Some(n - 1))?, p), front_key),
         // m.all()
-        PathfinderOp::Intersect => one(all_contours_to_path(&arr.contours_where(|w| arr.covered(w).count() == n), p), front_key),
+        PathfinderOp::Intersect => one(all_contours_to_path(&arr.contours_where(|w| arr.covered(w).count() == n)?, p), front_key),
         // m.count() is odd
-        PathfinderOp::Exclude => one(all_contours_to_path(&arr.contours_where(|w| arr.covered(w).count() % 2 == 1), p), front_key),
+        PathfinderOp::Exclude => one(all_contours_to_path(&arr.contours_where(|w| arr.covered(w).count() % 2 == 1)?, p), front_key),
         PathfinderOp::Divide => regions_of(&arr)
             .into_iter()
             .filter_map(|r| {
@@ -1521,7 +1521,7 @@ mod tests {
     fn regions_one_mask_at_a_time(arr: &Arrangement) -> Vec<Region> {
         let mut out = Vec::new();
         for mask in flag_masks(arr) {
-            let c = arr.contours(|m| m == mask.as_slice());
+            let c = arr.contours(|m| m == mask.as_slice()).unwrap();
             let sources: Vec<usize> = mask.iter().enumerate().filter(|(_, b)| **b).map(|(i, _)| i).collect();
             for g in c.grouped() {
                 let path = contours_to_path(&c, g, &arr.tidy);
@@ -2858,7 +2858,7 @@ mod tests {
         let Some(arr) = arrangement(shapes, precision) else { return Vec::new() };
         (0..n)
             .flat_map(|i| {
-                let c = arr.contours_where(|w| arr.covered(w).next_back() == Some(i));
+                let c = arr.contours_where(|w| arr.covered(w).next_back() == Some(i)).unwrap();
                 one(all_contours_to_path(&c, &arr.tidy), shapes[i].key)
             })
             .collect()
@@ -2872,10 +2872,12 @@ mod tests {
         let Some(arr) = arrangement(shapes, precision) else { return Vec::new() };
         (0..n - 1)
             .flat_map(|i| {
-                let c = arr.contours_where(|w| {
-                    let mut c = arr.covered(w).rev();
-                    c.next() == Some(n - 1) && c.next() == Some(i)
-                });
+                let c = arr
+                    .contours_where(|w| {
+                        let mut c = arr.covered(w).rev();
+                        c.next() == Some(n - 1) && c.next() == Some(i)
+                    })
+                    .unwrap();
                 one(all_contours_to_path(&c, &arr.tidy), shapes[i].key)
             })
             .collect()
@@ -2928,7 +2930,7 @@ mod tests {
         }
         let mut out = Vec::new();
         for k in keys {
-            let c = arr.contours_where(|w| arr.covered(w).next_back().is_some_and(|t| shapes[t].key == k));
+            let c = arr.contours_where(|w| arr.covered(w).next_back().is_some_and(|t| shapes[t].key == k)).unwrap();
             for g in c.grouped() {
                 out.extend(one(contours_to_path(&c, g, &arr.tidy), k));
             }
