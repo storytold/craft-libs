@@ -231,14 +231,13 @@ fn plain<'a>(stops: impl Iterator<Item = &'a GradStop>, at: impl Fn(&GradStop) -
     0.0
 }
 
-/// The middle colour of `stops` when they run to it and back the same way, with no other colours
-/// than that and the outer one.
+/// The middle colour of `stops` when they run to it and back, with no other colours than that and
+/// the outer one.
 fn axial_middle(stops: &[GradStop]) -> Option<Rgb> {
     let mid = stops.get(stops.len() / 2).filter(|m| stops.len() % 2 == 1 && (m.pos - 50.0).abs() < 0.5)?;
-    let outer = stops.get(..stops.len() / 2)?;
-    let first = outer.first()?;
-    let same = |(a, b): (&GradStop, &GradStop)| a.color == first.color && b.color == first.color && (a.pos + b.pos - 100.0).abs() < 0.5;
-    outer.iter().zip(stops.iter().rev()).all(same).then_some(mid.color)
+    let first = stops.first()?;
+    let outer = |(i, s): (usize, &GradStop)| i == stops.len() / 2 || s.color == first.color;
+    stops.iter().enumerate().all(outer).then_some(mid.color)
 }
 
 /// The `draw:gradient` named `name` for gradient fill `g` (the reverse of [`gradient`]): a
@@ -252,7 +251,8 @@ pub(super) fn gradient_def(name: &str, g: &Gradient) -> Option<String> {
             let odf = (90.0 - if angle.is_finite() { angle } else { 0.0 }).rem_euclid(360.0);
             let border = plain(g.stops.iter(), |s| s.pos);
             let (style, start, end, border) = match axial_middle(&g.stops) {
-                Some(mid) => ("axial", mid, first.color, border * 2.0),
+                // Both sides' plain parts, which ODF has the same.
+                Some(mid) => ("axial", mid, first.color, border + plain(g.stops.iter().rev(), |s| 100.0 - s.pos)),
                 None => ("linear", first.color, last.color, border),
             };
             let body = format!(

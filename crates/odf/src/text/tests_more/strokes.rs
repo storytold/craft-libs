@@ -142,6 +142,26 @@ fn gradient_borders_open_and_are_written() {
 }
 
 #[test]
+fn a_gradient_to_the_middle_and_back_keeps_its_middle_colour() {
+    let (white, black) = (Rgb(255, 255, 255), Rgb(0, 0, 0));
+    let mut d = open();
+    // Its last colour starts before the end, as a DOCX can have it.
+    let uneven = gradient(GradientKind::Linear { angle: 90.0, scaled: false }, &[(0.0, white), (50.0, black), (80.0, white)]);
+    for b in &mut d.body {
+        let craft_wordmodel::Block::Para(p) = std::sync::Arc::make_mut(b) else { continue };
+        for o in &mut p.objects {
+            if let InlineObject::Shape { fill, .. } = o {
+                *fill = uneven.clone();
+            }
+        }
+    }
+    let back = import(&export_model(&d).unwrap()).unwrap();
+    let fills: Vec<Fill> = looks(&back).into_iter().filter_map(|l| l.2).collect();
+    let Some(Fill::Gradient(g)) = fills.first() else { panic!("a gradient") };
+    assert!(g.stops.iter().any(|s| s.color == black) && g.stops.iter().any(|s| s.color == white), "{g:?}");
+}
+
+#[test]
 fn every_dash_round_trips() {
     use LineDash::*;
     let dashes = [
