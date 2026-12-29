@@ -123,3 +123,40 @@ fn the_text_background_of_a_style_is_written() {
         assert!(text.contains("fo:background-color="), "{style}");
     }
 }
+
+/// Text or a style with no highlight, over a style with one, has the shading alone or no background.
+#[test]
+fn no_highlight_takes_away_the_highlight_of_a_style() {
+    use craft_wordmodel::props::{CharProps, Highlight, ParaProps};
+    use craft_wordmodel::styles::{Style, StyleKind};
+    let shade = Rgb(0xAB, 0xCD, 0xEF);
+    let none = CharProps { highlight: Some(Highlight::None), ..Default::default() };
+    for (shading, shown) in [(None, "transparent"), (Some(shade), "#abcdef")] {
+        let mut d = Document::new();
+        let sheet = std::sync::Arc::make_mut(&mut d.styles);
+        let marked = CharProps { highlight: Some(Highlight::Yellow), shading, ..Default::default() };
+        for (id, kind) in [("Marked", StyleKind::Character), ("MarkedPara", StyleKind::Paragraph)] {
+            sheet.styles.push(Style { id: id.into(), name: id.into(), kind, chr: marked.clone(), ..Default::default() });
+            let (id, based_on) = (format!("{id}Off"), Some(id.to_string()));
+            sheet.styles.push(Style { id: id.clone(), name: id, kind, based_on, chr: none.clone(), ..Default::default() });
+        }
+        let para = |style: &str, chr: CharProps| {
+            let mut p = craft_wordmodel::Paragraph::with_text("text", chr);
+            p.props = ParaProps { style: Some(style.into()), ..Default::default() };
+            craft_wordmodel::para_block(p)
+        };
+        let styled = |id: &str, over: &CharProps| CharProps { style: Some(id.into()), ..over.clone() };
+        let background = |xml: &str, style: &str| {
+            let at = xml.split(&format!(r#"style:name="{style}""#)).nth(1).unwrap().split("</style:style>").next().unwrap().to_string();
+            at.split("fo:background-color=\"").nth(1).unwrap_or("not stated").split('"').next().unwrap().to_string()
+        };
+        // The text's own: over a character style's highlight, and over a paragraph style's.
+        for p in [para("Normal", styled("Marked", &none)), para("MarkedPara", none.clone())] {
+            d.body = vec![p];
+            assert_eq!(background(&crate::text::tests::content_of(&export(&d).unwrap()), "T1"), shown);
+        }
+        d.body = vec![para("Normal", styled("MarkedOff", &CharProps::default())), para("MarkedParaOff", CharProps::default())];
+        let styles = crate::text::tests::entry(&export(&d).unwrap(), "styles.xml");
+        assert_eq!([background(&styles, "MarkedOff"), background(&styles, "MarkedParaOff")], [shown, shown]);
+    }
+}
