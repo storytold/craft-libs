@@ -286,6 +286,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The entry names the signal or exception and the thread. It gives the address and the program or library the crashed
   code is in when the system provides them. The crash then goes to the earlier handler or to the system and its crash report.
 - An abort that a panic causes adds no entry. On Windows, `abort` and a corrupted heap leave none.
+- On Windows, a library that the entry names stays loaded when no thread can start to let go of it. Before, its unload
+  code ran on the thread that writes the entries and could keep it from the next crash.
 
 ### Image readers: decode memory, damaged XMP, lone real masks and unsupported depths
 
