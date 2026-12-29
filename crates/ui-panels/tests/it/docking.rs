@@ -416,6 +416,223 @@ fn a_fold_hides_the_second_pane_and_a_click_or_enter_on_the_divider_asks_for_it_
     assert!(asked.borrow().is_empty(), "a drag asks for no fold");
 }
 
+/// Three panes side by side in a bound split area, with what the area last showed.
+struct ThreePanes {
+    fixture: Fixture,
+    rects: Rc<RefCell<Vec<(usize, Rect)>>>,
+    folded: Rc<Cell<bool>>,
+    layout: Rc<RefCell<Layout<usize>>>,
+    revision: Rc<Cell<u128>>,
+}
+
+impl ThreePanes {
+    /// Panes 0, 1 and 2. Without `fold`, pane 0 is beside a split of 1 and 2; with it, a split of 0 and 1 is beside
+    /// pane 2, which folds.
+    fn new(fold: bool) -> Self {
+        use craft_ui::contract::Bind;
+
+        let inner = Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![1usize], 0), Node::tabs(vec![2usize], 0));
+        let pane = Node::tabs(vec![0usize], 0);
+        // A fold folds the second child, so the folding area has the divider between panes 0 and 1 in its first child.
+        let root = if fold {
+            let first = Node::split(Axis::X, SplitSize::Ratio(0.5), pane, Node::tabs(vec![1usize], 0));
+            Node::split(Axis::X, SplitSize::Ratio(0.7), first, Node::tabs(vec![2usize], 0))
+        } else {
+            Node::split(Axis::X, SplitSize::Ratio(0.5), pane, inner)
+        };
+        let layout = Rc::new(RefCell::new(Layout::new(Some(root), Vec::new())));
+        let rects = Rc::new(RefCell::new(Vec::<(usize, Rect)>::new()));
+        let revision = Rc::new(Cell::new(0u128));
+        let folded = Rc::new(Cell::new(false));
+        let mut fixture = Fixture::new({
+            let (layout, rects, folded, revision) = (layout.clone(), rects.clone(), folded.clone(), revision.clone());
+            move |ui| {
+                let floor = Env::of(ui).tokens.size.control.md;
+                let limits = move |_: &usize| SizeLimits::at_least(vec2(floor, floor));
+                let mut layout = layout.borrow_mut();
+                let before = layout.clone();
+                let area = SplitArea::new("Panels", Bind::bound(&mut *layout), FrameRules::new(&limits), revision.get());
+                let area = if fold { area.fold_second(folded.get(), "Console") } else { area };
+                area.show(ui, |_, body| {
+                    *rects.borrow_mut() = body.group_frames::<usize>();
+                });
+                if *layout != before {
+                    revision.set(revision.get() + 1);
+                }
+            }
+        });
+        fixture.room(vec2(600.0, 200.0)).settle();
+        Self { fixture, rects, folded, layout, revision }
+    }
+
+    fn rect(&self, panel: usize) -> Rect {
+        self.rects.borrow().iter().find(|(key, _)| *key == panel).map(|(_, rect)| *rect).expect("the pane is shown")
+    }
+
+    /// The centre of the divider that follows pane `panel`.
+    fn divider_after(&self, panel: usize) -> Pos2 {
+        let edge = self.rect(panel).right();
+        self.fixture
+            .by_role(Role::SPLITTER)
+            .iter()
+            .map(|handle| handle.rect.center())
+            .min_by(|a, b| (a.x - edge).abs().total_cmp(&(b.x - edge).abs()))
+            .expect("the divider is exposed")
+    }
+}
+
+/// A divider dragged out and back in one press gives every pane its size back: a move that pushed a far pane is
+/// measured from the press, on the layout the press found, so the pane is not left crushed when the pointer returns.
+/// So it is when the way back and the release share a frame.
+#[trial]
+fn a_divider_dragged_out_and_back_in_one_press_gives_every_pane_its_size_back() {
+    use craft_ui::testing::pointer;
+
+    for release_with_the_way_back in [false, true] {
+        let mut panes = ThreePanes::new(false);
+        let given: Vec<f32> = (0..3).map(|panel| panes.rect(panel).width()).collect();
+        let start = panes.divider_after(1);
+        panes.fixture.drag_hold_at(start, vec2(-start.x, 0.0));
+        assert!(panes.rect(0).width() < given[0] - 1.0, "the drag pushes the first pane: {} from {}", panes.rect(0).width(), given[0]);
+        if release_with_the_way_back {
+            panes.fixture.frame(vec![pointer::moved(start), pointer::release(start)]).settle();
+        } else {
+            for step in 1..=4 {
+                panes.fixture.frame(vec![pointer::moved(start - vec2(start.x * (1.0 - step as f32 / 4.0), 0.0))]);
+            }
+            panes.fixture.release_at(start).settle();
+        }
+        for (panel, was) in given.iter().enumerate() {
+            let now = panes.rect(panel).width();
+            assert!((now - was).abs() <= 1.0, "pane {panel} gets its size back: {now} from {was}");
+        }
+    }
+}
+
+/// A layout the host changes during a divider drag stays as the host made it when the next pass holds the release, alone
+/// or with a last move: the change cancels the drag, so the release puts nothing over it.
+#[trial]
+fn a_layout_the_host_changes_during_a_divider_drag_survives_the_release() {
+    use craft_ui::testing::pointer;
+
+    for release_with_a_move in [false, true] {
+        let mut panes = ThreePanes::new(false);
+        let start = panes.divider_after(1);
+        panes.fixture.drag_hold_at(start, vec2(20.0, 0.0));
+        panes.fixture.frame(Vec::new());
+        let opened = {
+            let mut layout = panes.layout.borrow_mut();
+            let Some(Node::Split { first, .. }) = layout.root.as_mut() else { panic!("the root is a split") };
+            **first = Node::tabs(vec![0, 3], 0);
+            layout.clone()
+        };
+        panes.revision.set(panes.revision.get() + 1);
+        let to = start + vec2(if release_with_a_move { 40.0 } else { 20.0 }, 0.0);
+        let mut events = vec![pointer::release(to)];
+        if release_with_a_move {
+            events.insert(0, pointer::moved(to));
+        }
+        panes.fixture.frame(events).settle();
+        assert_eq!(*panes.layout.borrow(), opened, "the host's layout stays, release with a move: {release_with_a_move}");
+    }
+}
+
+/// A divider stays under the pointer when the area's pair folds during its drag: each move is measured from where the
+/// press's layout puts the divider beside the folded pane, not from where it was before the fold.
+#[trial]
+fn a_divider_stays_under_the_pointer_when_the_pair_folds_during_its_drag() {
+    use craft_ui::testing::pointer;
+
+    let mut panes = ThreePanes::new(true);
+    let start = panes.divider_after(0);
+    panes.fixture.drag_hold_at(start, vec2(20.0, 0.0));
+    panes.folded.set(true);
+    panes.fixture.frame(Vec::new());
+    let to = start + vec2(21.0, 0.0);
+    panes.fixture.frame(vec![pointer::moved(to)]);
+    let first = panes.rect(0).right();
+    assert!((first - to.x).abs() <= 8.0, "the divider stays under the pointer: the first pane ends at {first}, the pointer at {}", to.x);
+    panes.fixture.release_at(to).settle();
+}
+
+/// A divider stays under the pointer when the area grows during its drag: each move is measured from where the press's
+/// layout puts the divider in the grown area, not from where it was before the area grew.
+#[trial]
+fn a_divider_stays_under_the_pointer_when_the_area_grows_during_its_drag() {
+    use craft_ui::contract::Bind;
+    use craft_ui::testing::pointer;
+
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![0usize], 0), Node::tabs(vec![1usize], 0));
+    let layout = Rc::new(RefCell::new(Layout::new(Some(root), Vec::new())));
+    let rects = Rc::new(RefCell::new(Vec::<(usize, Rect)>::new()));
+    let mut fixture = Fixture::new({
+        let (layout, rects, revision) = (layout.clone(), rects.clone(), Rc::new(Cell::new(0u128)));
+        move |ui| {
+            let floor = Env::of(ui).tokens.size.control.md;
+            let limits = move |_: &usize| SizeLimits::at_least(vec2(floor, floor));
+            let mut layout = layout.borrow_mut();
+            let before = layout.clone();
+            SplitArea::new("Panels", Bind::bound(&mut *layout), FrameRules::new(&limits), revision.get()).show(ui, |_, body| {
+                *rects.borrow_mut() = body.group_frames::<usize>();
+            });
+            if *layout != before {
+                revision.set(revision.get() + 1);
+            }
+        }
+    });
+    fixture.room(vec2(600.0, 200.0)).settle();
+    let start = fixture.by_role(Role::SPLITTER).first().expect("the divider is exposed").rect.center();
+    fixture.drag_hold_at(start, vec2(20.0, 0.0));
+    fixture.room(vec2(800.0, 200.0));
+    fixture.frame(Vec::new());
+    let to = start + vec2(21.0, 0.0);
+    fixture.frame(vec![pointer::moved(to)]);
+    let first = rects.borrow().iter().find(|(key, _)| *key == 0).map(|(_, rect)| rect.right()).expect("the first pane is shown");
+    assert!((first - to.x).abs() <= 8.0, "the divider stays under the pointer: the first pane ends at {first}, the pointer at {}", to.x);
+    fixture.release_at(to).settle();
+}
+
+/// A divider stays under the pointer when a pane's least size grows during its drag: each move is measured from where
+/// the new limits put the divider, not from where it was at the press.
+#[trial]
+fn a_divider_stays_under_the_pointer_when_a_least_size_grows_during_its_drag() {
+    use craft_ui::contract::Bind;
+    use craft_ui::testing::pointer;
+
+    let root = Node::split(Axis::X, SplitSize::FixedFirst(200.0), Node::tabs(vec![0usize], 0), Node::tabs(vec![1usize], 0));
+    let layout = Rc::new(RefCell::new(Layout::new(Some(root), Vec::new())));
+    let rects = Rc::new(RefCell::new(Vec::<(usize, Rect)>::new()));
+    let least = Rc::new(Cell::new(32.0f32));
+    let revision = Rc::new(Cell::new(0u128));
+    let mut fixture = Fixture::new({
+        let (layout, rects, least, revision) = (layout.clone(), rects.clone(), least.clone(), revision.clone());
+        move |ui| {
+            let floor = Env::of(ui).tokens.size.control.md;
+            let limits = |panel: &usize| SizeLimits::at_least(vec2(if *panel == 0 { least.get() } else { floor }, floor));
+            let mut layout = layout.borrow_mut();
+            let before = layout.clone();
+            SplitArea::new("Panels", Bind::bound(&mut *layout), FrameRules::new(&limits), revision.get()).show(ui, |_, body| {
+                *rects.borrow_mut() = body.group_frames::<usize>();
+            });
+            if *layout != before {
+                revision.set(revision.get() + 1);
+            }
+        }
+    });
+    fixture.room(vec2(600.0, 200.0)).settle();
+    let start = fixture.by_role(Role::SPLITTER).first().expect("the divider is exposed").rect.center();
+    fixture.drag_hold_at(start, vec2(20.0, 0.0));
+    least.set(260.0);
+    revision.set(revision.get() + 1);
+    fixture.frame(Vec::new());
+    let to = start + vec2(200.0, 0.0);
+    fixture.frame(vec![pointer::moved(to)]);
+    let first = || rects.borrow().iter().find(|(key, _)| *key == 0).map(|(_, rect)| rect.right()).expect("the first pane is shown");
+    assert!((first() - to.x).abs() <= 8.0, "the divider stays under the pointer: the first pane ends at {}, the pointer at {}", first(), to.x);
+    fixture.release_at(to).settle();
+    assert!((first() - to.x).abs() <= 8.0, "the release keeps it there: the first pane ends at {}, the pointer at {}", first(), to.x);
+}
+
 #[trial]
 fn dock_panel_returns_a_closed_and_reopened_float_to_its_own_split() {
     let mut workspace = workspace();
