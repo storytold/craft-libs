@@ -752,7 +752,7 @@ impl From<Error> for Refusal<Error> {
 }
 
 /// What the SVG documents embedded in one drawing may still cost, all of them together, for a
-/// caller that resolves `<image>` data URLs itself, such as one with a usvg of another version. The
+/// caller that resolves `<image>` data URLs itself, such as one with limits of its own. The
 /// resolvers of this module keep one of their own.
 #[derive(Debug)]
 pub struct EmbeddedAllowance {
@@ -764,8 +764,7 @@ impl EmbeddedAllowance {
     /// The allowance for the documents in one drawing: together they may come to
     /// [`Limits::entity_bytes`], [`Limits::attribute_work`] and [`Limits::xml_nodes`], and their
     /// style sheets to the rules and declarations, the sorting and the selector tests of one
-    /// document: as much as the drawing itself. The rules and declarations are 4,000,000, also when
-    /// the options of the caller's usvg set another limit.
+    /// document: as much as the drawing itself.
     pub fn new(limits: Limits) -> Self {
         EmbeddedAllowance { limits, left: Allowance::new(&text_limits(&limits)) }
     }
@@ -773,7 +772,21 @@ impl EmbeddedAllowance {
     /// [`check_text`] for the next embedded document, `svg`. It is also refused when it needs more
     /// than the ones before it left. The rules and the selector tests of `style_sheet` count for each document.
     /// [`Limits::embedded_bytes`] and [`Limits::embedded_depth`] are left to the caller.
+    /// The documents may have 4,000,000 rules and declarations together, also when the options of the
+    /// caller's usvg set another limit.
     pub fn check_text(&mut self, svg: &str, style_sheet: Option<&str>) -> Result<(), Error> {
+        self.check_within(svg, style_sheet, MAX_STYLES)
+    }
+
+    /// [`Self::check_text`] for a caller that converts `svg` with the usvg of this crate and `options`: their
+    /// style sheet counts, and the documents may have as many rules and declarations together as one drawing
+    /// converted with `options`.
+    pub fn check_text_for(&mut self, svg: &str, options: &usvg::Options<'_>) -> Result<(), Error> {
+        self.check_within(svg, options.style_sheet.as_deref(), options.style_parts_limit())
+    }
+
+    fn check_within(&mut self, svg: &str, style_sheet: Option<&str>, style_parts: usize) -> Result<(), Error> {
+        self.left.styles.limit = style_parts;
         let checked = preflight_within(svg, &self.limits, &mut self.left)?;
         check_styles(&checked.xml, style_sheet, Styles::Shared(&mut self.left.styles))
     }
