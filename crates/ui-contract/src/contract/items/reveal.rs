@@ -2,13 +2,14 @@
 
 use super::measure::{Known, RowMeasure};
 use super::{ItemsHooks, Revealing, rows};
-use crate::contract::Collection;
+use crate::contract::steps::scroll_owner;
+use crate::contract::{Collection, Cx};
 use crate::runtime::env::{Env, EnvView};
-use crate::runtime::lazy;
 use crate::runtime::memory::MemoryStage;
 use crate::runtime::moment::Moment;
-use craft_behavior::{ItemLayout, Proposal, ScrollPos};
-use egui::{Id, Rect, Ui, Vec2};
+use crate::runtime::{focus, lazy};
+use craft_behavior::{ItemLayout, PartRef, Proposal, ScrollPos};
+use egui::{Id, Pos2, Rect, Ui, Vec2};
 use std::sync::Arc;
 
 impl<C: Collection> ItemsHooks<'_, '_, C> {
@@ -45,6 +46,79 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             }
         } else {
             self.page_reveal = Some((at, self.input_at));
+        }
+    }
+
+    /// The row to reveal in the surrounding scroll owner, placed through the collection's transform. Of rows that scroll
+    /// in the collection it is what their view `rect` shows of the row at their offset, below the frozen rows, and
+    /// `None` for a row they scrolled out: the reveal moves only what is around the collection.
+    pub(super) fn page_reveal_rect(&self, layout: &C::ItemLayout, rect: Rect, at: usize, rtl: bool) -> Option<Rect> {
+        if !layout.shown(at) {
+            return None;
+        }
+        let mut row = self.screen(layout, rect, at, ScrollPos { x: self.offset_x, y: self.offset }, rtl);
+        if self.scrolls && !self.in_view {
+            // The rows are cut in their own space, as they are painted.
+            let view = self.xf.map_or(rect, |map| Rect::from_two_pos(map.to_layer(rect.min), map.to_layer(rect.max)));
+            let below_frozen = Rect::from_min_max(Pos2::new(view.min.x, view.min.y + layout.frozen_band(at)), view.max);
+            row = Some(row.intersect(below_frozen)).filter(|shown| shown.is_positive())?;
+        }
+        Some(self.xf.map_or(row, |map| Rect::from_two_pos(map.to_screen(row.min), map.to_screen(row.max))))
+    }
+
+    /// Where the focus on the collection itself shows: on what it shows of its lead row (`page_reveal_rect`), or on the
+    /// whole collection while its layout shows no lead row. `None` for a lead row its rows scrolled out.
+    pub(super) fn lead_shown(&self, cx: &Cx<'_, C>, rtl: bool) -> Option<Rect> {
+        let layout = self.layout.as_deref()?;
+        match self.lead.key.as_ref().and_then(|key| self.index_of(key)).filter(|&at| layout.shown(at)) {
+            Some(at) => self.page_reveal_rect(layout, self.rows_rect(cx), at, rtl),
+            None => Some(cx.core.rect),
+        }
+    }
+
+    /// What the collection shows of its part `part`: a header cell in the header's view, once the columns moved by
+    /// `moved_x` on the screen, or a part of the rows' space (`PartsCx::in_body`) through the transform, in the rows'
+    /// view. `None` where nothing of it shows. Any other part shows where it is.
+    fn part_shown(&self, cx: &Cx<'_, C>, part: PartRef, moved_x: f32) -> Option<Rect> {
+        let (rect, view) = if let Some((cell, view)) = self.header.cell_and_view(part) {
+            (cell.translate(Vec2::new(moved_x, 0.0)), view)
+        } else {
+            let result = cx.core.results.get(&(part.key, part.index))?;
+            if !result.body {
+                return Some(result.rect);
+            }
+            let rect = result.rect;
+            let shown = self.xf.map_or(rect, |map| Rect::from_two_pos(map.to_screen(rect.min), map.to_screen(rect.max)));
+            (shown, self.rows_rect(cx))
+        };
+        Some(rect.intersect(view)).filter(|shown| shown.is_positive())
+    }
+
+    /// Takes the reveal of the focus on the collection itself, of its lead row or of one of its parts. A header cell
+    /// moves the columns sideways into view. After a resize of a scroll body around, what the collection shows of the
+    /// focus also goes on to that body, unless the body was reset since (`Reveal::asked`). Keeps where the focus shows
+    /// for the next resize (`focus::reveal_again`).
+    pub(super) fn settle_reveal(&mut self, cx: &mut Cx<'_, C>) {
+        let (id, ctx, rtl) = (cx.core.id, cx.core.ctx.clone(), cx.core.flow.is_rtl());
+        let (owner, offset_before) = (cx.core.env.scroll_owner(), self.offset_x);
+        if let Some(focus::Revealed { part, asked, resized }) = focus::take_reveal_of(&ctx, id, owner, scroll_owner::moves_queued) {
+            if let Some(by) = part.filter(|_| self.scrolls).and_then(|part| self.header.reveal_x(part, rtl)) {
+                let max = self.max_offset_x(self.rows_rect(cx).width());
+                self.offset_x = (self.offset_x + by).clamp(0.0, max);
+                crate::runtime::egui::repaint::request(&ctx);
+            }
+            if resized && cx.core.reveal.is_none() {
+                let moved = (self.offset_x - offset_before) as f32;
+                let shown = match part {
+                    Some(part) => self.part_shown(cx, part, if rtl { moved } else { -moved }),
+                    None => self.lead_shown(cx, rtl),
+                };
+                cx.core.reveal = shown.map(|rect| scroll_owner::AskedRect { rect, asked });
+            }
+        }
+        if focus::facts(&ctx, id).focused && !cx.core.memory.is_peek() && !crate::runtime::measure::active(&ctx) {
+            let shown = self.lead_shown(cx, rtl);
+            focus::registration::record_shown_lead(&ctx, id, cx.core.response.rect.min, shown);
         }
     }
 
