@@ -9,7 +9,6 @@
 //! (Azure Architecture Center, "Circuit Breaker pattern"). Retrying is the user's decision; nothing here resubmits.
 
 use std::collections::HashMap;
-use std::hash::{BuildHasher, Hasher};
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -284,12 +283,26 @@ impl Drop for Lease {
 /// The wait before retry `attempt` (counting from 0) of a request the device asked to have repeated without saying
 /// when: it doubles from `base` up to `cap`, and a random part keeps clients from retrying in step ("equal jitter").
 pub(crate) fn backoff(attempt: u32, base: Duration, cap: Duration) -> Duration {
+    backoff_with(attempt, base, cap, getrandom::u64)
+}
+
+/// [`backoff`] with its random draw passed in, so the fallback can be tested. The jitter comes from the operating
+/// system's entropy source. That source can fail (it is unavailable in some sandboxes and early in boot), and a failure
+/// is not a reason to stop: the wait then takes the middle of its band, which is still inside `[half, nominal]` and
+/// still doubles and stops at `cap`. It is only the spread between clients that is lost, and this path never panics.
+fn backoff_with(attempt: u32, base: Duration, cap: Duration, draw: impl FnOnce() -> Result<u64, getrandom::Error>) -> Duration {
     let nominal = base.saturating_mul(1 << attempt.min(16)).min(cap);
     let half = nominal / 2;
-    let mut random = std::hash::RandomState::new().build_hasher();
-    random.write_u32(attempt);
     let spread = half.as_nanos().min(u128::from(u64::MAX)) as u64;
-    half + Duration::from_nanos(if spread == 0 { 0 } else { random.finish() % (spread + 1) })
+    let offset = if spread == 0 {
+        0
+    } else {
+        match draw() {
+            Ok(random) => random % (spread + 1),
+            Err(_) => spread / 2,
+        }
+    };
+    half + Duration::from_nanos(offset)
 }
 
 /// The first pause before a busy open is tried again; the pauses double from here up to [`BUSY_PAUSE_CAP`], as
@@ -585,6 +598,30 @@ mod tests {
         assert_eq!(refused.check_before_retry(), Some(&check));
         check.confirm_idle();
         devices.hold("a").expect("a confirmed check frees the device for settings");
+    }
+
+    #[test]
+    fn backoff_stays_in_its_band_for_extreme_inputs() {
+        let bases = [Duration::ZERO, Duration::from_millis(350), Duration::MAX];
+        let caps = [Duration::ZERO, Duration::from_secs(5), Duration::MAX];
+        for base in bases {
+            for cap in caps {
+                for attempt in [0, 1, 16, 17, 31, 32, u32::MAX] {
+                    let nominal = base.saturating_mul(1 << attempt.min(16)).min(cap);
+                    let wait = backoff(attempt, base, cap);
+                    assert!(wait >= nominal / 2 && wait <= nominal, "attempt {attempt}, base {base:?}, cap {cap:?}: {wait:?}");
+                    assert!(wait <= cap, "attempt {attempt} waited past the cap");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn backoff_without_entropy_waits_inside_its_band() {
+        let (base, cap) = (Duration::from_millis(350), Duration::from_secs(5));
+        let nominal = base.saturating_mul(1 << 3).min(cap);
+        let wait = backoff_with(3, base, cap, || Err(getrandom::Error::UNSUPPORTED));
+        assert!(wait > nominal / 2 && wait < nominal, "the fallback {wait:?} is not inside the band");
     }
 
     #[test]
