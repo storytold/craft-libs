@@ -151,60 +151,6 @@ pub struct DockDropped<P> {
 /// Why a dock refuses a drop: the unit stays where it is.
 struct Stays;
 
-/// A collapsed column's open flyout as a drop target. It lies over the dock's own target and takes nothing, so a unit let
-/// go over it stays, as over any other panel of the dock. A drop with Ctrl or Cmd floats there, and a floating window
-/// moves over it.
-struct OverFlyout<'a>(&'a Context);
-
-impl OverFlyout<'_> {
-    fn stays(&self) -> Option<Arc<dyn Any + Send + Sync>> {
-        (!drag::drop_modifiers(self.0).cmd).then(|| Arc::new(Stays) as Arc<dyn Any + Send + Sync>)
-    }
-}
-
-impl DropTarget<PanelDrag> for OverFlyout<'_> {
-    type Drop = ();
-
-    fn accept(&self, _: &PanelDrag, _: Pos2, _: DropOperation) -> Option<()> {
-        None
-    }
-
-    fn mark(&self, (): &()) -> DropMark {
-        DropMark::None
-    }
-
-    fn refusal(&self, _: &PanelDrag, _: Pos2) -> Option<Arc<dyn Any + Send + Sync>> {
-        self.stays()
-    }
-}
-
-impl<P> DropTarget<GroupDrag<P>> for OverFlyout<'_> {
-    type Drop = ();
-
-    fn accept(&self, _: &GroupDrag<P>, _: Pos2, _: DropOperation) -> Option<()> {
-        None
-    }
-
-    fn mark(&self, (): &()) -> DropMark {
-        DropMark::None
-    }
-
-    fn refusal(&self, payload: &GroupDrag<P>, _: Pos2) -> Option<Arc<dyn Any + Send + Sync>> {
-        if matches!(payload.unit, DragUnit::Window(_)) { None } else { self.stays() }
-    }
-}
-
-/// Keeps a drop off what lies under the flyout `ui` draws in `rect`. It registers before the flyout's body, whose own
-/// targets then win over it. `owner` names the flyout.
-pub(super) fn hold_over_flyout<P: Send + Sync + 'static>(ui: &egui::Ui, owner: Id, rect: Rect) {
-    if crate::runtime::measure::active(ui.ctx()) {
-        return;
-    }
-    let (zone, target) = (drag::DropZone::new(ui.layer_id(), rect), OverFlyout(ui.ctx()));
-    let _: Option<()> = drag::zone_target::<PanelDrag, _>(ui, owner, zone, &target);
-    let _: Option<()> = drag::zone_target::<GroupDrag<P>, _>(ui, owner, zone, &target);
-}
-
 /// Dry-runs a float and returns the actions that keep the flyout's shown panel open. Returns an empty list when
 /// the panel starts outside a collapsed column, the model refuses the float, or the window already shows the panel.
 #[doc(hidden)]

@@ -182,8 +182,7 @@ fn check(bed: &mut Bed, units: &[Unit], places: &[(&str, Pos2, usize, Landed)]) 
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
 }
 
-/// Drops the panel at every place, and the group and the window at every other one each: `drop_marks` has every unit at every
-/// kind of place.
+/// Drops the panel at every place, and the group and the window at every other one each.
 fn check_all(bed: &mut Bed, places: &[(&str, Pos2, usize, Landed)]) {
     check(bed, &[Unit::Panel], places);
     for (at, place) in places.iter().enumerate() {

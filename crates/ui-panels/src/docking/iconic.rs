@@ -1307,9 +1307,6 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
                 // Before the content, which may panic.
                 if let Some(open) = open {
                     FlyoutRecords::note_open(ui.ctx(), dock, open);
-                    if let GroupAt::Show(rect) = place {
-                        super::drop::hold_over_flyout::<P>(ui, id.with(("flyout drop", at)), rect);
-                    }
                 }
                 view(&group, place, ui, body)
             });

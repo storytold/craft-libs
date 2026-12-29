@@ -39,6 +39,11 @@ impl DockPanels<usize> for Body {
     fn body(&mut self, _: &usize, ui: &mut Ui, _: &mut BodyCx<'_>) {
         Button::new("Inside").show(ui);
     }
+
+    /// The column replays where it can, as in an app whose panels have versions.
+    fn content(&self, _: &usize) -> Option<u64> {
+        Some(0)
+    }
 }
 
 type Held = Rc<RefCell<Arc<Workspace<usize>>>>;
@@ -54,9 +59,16 @@ fn open_flyout(panels: &[usize]) -> (Fixture, Held, Events) {
 
 /// [`open_flyout`] with the dock's `config` and the workspace the host's `check` accepts.
 fn open_flyout_with(panels: &[usize], config: DockConfig, check: Check) -> (Fixture, Held, Events) {
-    let mut iconic = Column::new(panels.iter().map(|panel| Group::new(vec![*panel], 0)).collect()).with_width(240.0);
-    iconic.iconic = true;
-    let layout = Layout::new(Some(Node::dock(DockEdge::End, vec![iconic])), Vec::new());
+    open_flyout_in(Layout::new(Some(Node::dock(DockEdge::End, vec![collapsed(panels)])), Vec::new()), config, check)
+}
+
+/// A collapsed column of a group of each of `panels`.
+fn collapsed(panels: &[usize]) -> Column<usize> {
+    Column::new(panels.iter().map(|panel| Group::new(vec![*panel], 0)).collect()).with_width(240.0).with_iconic(true)
+}
+
+/// [`open_flyout_with`] with [`PANEL`] in a collapsed column of `layout`.
+fn open_flyout_in(layout: Layout<usize>, config: DockConfig, check: Check) -> (Fixture, Held, Events) {
     let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(layout))));
     let events: Events = Rc::default();
     let (held, heard, specs) = (Rc::clone(&workspace), Rc::clone(&events), Tracked::new(Named));
@@ -84,6 +96,11 @@ fn rect_of(fixture: &Fixture, role: Role, name: &str) -> Rect {
 /// Drags the flyout's tab to `to`, in empty room.
 fn drag_tab_out(fixture: &mut Fixture, to: Pos2) {
     let from = rect_of(fixture, Role::TAB, &format!("Panel {PANEL}")).center();
+    drag(fixture, from, to);
+}
+
+/// Drags what lies at `from` to `to`.
+fn drag(fixture: &mut Fixture, from: Pos2, to: Pos2) {
     fixture.frame(vec![moved(from)]).frame(vec![press(from)]);
     for step in 1..=4 {
         fixture.frame(vec![moved(from + (to - from) * (step as f32 / 4.0))]);
@@ -91,17 +108,46 @@ fn drag_tab_out(fixture: &mut Fixture, to: Pos2) {
     fixture.frame(vec![release(to)]).settle();
 }
 
-/// A tab let go over the flyout it came from stays there, and with Ctrl or Cmd held it floats there.
+/// A tab, a group and another group's icon let go over an open flyout stay where they are, and with Ctrl or Cmd held they
+/// float there, also in a dock that floats nothing on an empty drop.
 #[trial]
-fn a_tab_let_go_over_its_own_flyout_stays() {
-    for (modifiers, floats) in [(Modifiers::NONE, 0), (Modifiers::COMMAND, 1)] {
-        let (mut fixture, workspace, _) = open_flyout(&[PANEL]);
-        let to = fixture.by_label("Inside").expect("the flyout's body shows").rect.center();
-        fixture.hold(modifiers);
-        drag_tab_out(&mut fixture, to);
-        let windows = workspace.borrow().layout().floating.len();
-        assert_eq!(windows, floats, "windows after a drop with {modifiers:?}");
+fn a_drop_over_an_open_flyout_floats_only_with_the_key() {
+    let from_tab = |fixture: &Fixture| rect_of(fixture, Role::TAB, &format!("Panel {PANEL}")).center();
+    let from_group = |fixture: &Fixture| {
+        let tab = rect_of(fixture, Role::TAB, &format!("Panel {PANEL}"));
+        Pos2::new(tab.right() + 20.0, tab.center().y)
+    };
+    let from_icon = |fixture: &Fixture| rect_of(fixture, Role::BUTTON, &format!("Panel {OTHER}")).center();
+    let sources: [(&str, &dyn Fn(&Fixture) -> Pos2); 3] = [("tab", &from_tab), ("group", &from_group), ("icon", &from_icon)];
+    let mut wrong = Vec::new();
+    for (what, from) in sources {
+        for (modifiers, on_empty, floats) in [(Modifiers::NONE, true, 0), (Modifiers::COMMAND, true, 1), (Modifiers::COMMAND, false, 1)] {
+            let config = DockConfig::default().float_on_empty_drop(on_empty);
+            let (mut fixture, workspace, _) = open_flyout_with(&[PANEL, OTHER], config, |_| Validity::Ok);
+            let (from, to) = (from(&fixture), fixture.by_label("Inside").expect("the flyout's body shows").rect.center());
+            fixture.hold(modifiers);
+            drag(&mut fixture, from, to);
+            let windows = workspace.borrow().layout().floating.len();
+            if windows != floats {
+                wrong.push(format!("{what} with {modifiers:?}, float on empty {on_empty}: {windows} windows, not {floats}"));
+            }
+        }
     }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+}
+
+/// A tab alone in its collapsed floating window moves the window, also from over the window's own flyout.
+#[trial]
+fn a_tab_alone_in_its_window_moves_it_from_over_its_flyout() {
+    let at = Rect::from_min_size(Pos2::new(300.0, 100.0), Vec2::new(40.0, 120.0));
+    let layout = Layout::new(None, vec![Floating::new(1, collapsed(&[PANEL]), at)]);
+    let (mut fixture, workspace, _) = open_flyout_in(layout, DockConfig::default(), |_| Validity::Ok);
+    let before = window(&workspace);
+    let to = fixture.by_label("Inside").expect("the flyout's body shows").rect.center();
+    drag_tab_out(&mut fixture, to);
+    let after = window(&workspace);
+    assert_eq!(after.id, before.id, "the window is the same one");
+    assert_ne!(after.rect.min, before.rect.min, "the window moved");
 }
 
 /// The window [`PANEL`] floats in.
