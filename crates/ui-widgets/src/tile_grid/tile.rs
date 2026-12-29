@@ -25,9 +25,7 @@ use crate::style::{
     ComponentStyle, Corners, DataColor, Flags, FocusLook, IconLook, RuleKind, StyleColor, StyleCx, SurfaceEdge, SurfaceKind, SurfaceLook,
     SurfaceStyle, TextLook, UiTokens,
 };
-use craft_behavior::{
-    AccessAction, AccessData, Flow, IconId, Insets, Metrics, Mixed, NavShape, PartKey, PartRef, PressPhase, Proposal, Roving, Sense,
-};
+use craft_behavior::{AccessAction, Flow, IconId, Insets, Metrics, Mixed, NavShape, PartKey, PartRef, PressPhase, Proposal, Roving, Sense};
 use craft_keymap::Mods;
 use craft_theme::variant::{Emphasis, Tone};
 use craft_theme::{Opacity, Rgba, Srgba, Stateful, States, TypeRole, Variant, over};
@@ -1474,13 +1472,15 @@ impl Component for Tile<'_> {
             if request.target != Some(RATING.into()) {
                 continue;
             }
-            let rated = match (request.action, request.data) {
-                (AccessAction::Increment, _) => current.saturating_add(1),
-                (AccessAction::Decrement, _) => current.saturating_sub(1),
-                (AccessAction::SetValue, Some(AccessData::NumericValue(value))) => value.round().max(0.0) as u8,
+            let rated = match request.action {
+                AccessAction::Increment => current.saturating_add(1),
+                AccessAction::Decrement => current.saturating_sub(1),
                 _ => continue,
             };
             self.event = Some(TilePartEvent::Rate(rated.min(STARS)));
+        }
+        if let Some(value) = cx.intents().take_set_value_at(RATING) {
+            self.event = Some(TilePartEvent::Rate(value.round().clamp(0.0, f64::from(STARS)) as u8));
         }
     }
 

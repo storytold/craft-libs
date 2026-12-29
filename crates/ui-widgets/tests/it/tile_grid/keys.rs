@@ -2,6 +2,7 @@
 
 use craft_behavior::{EditEvent, Selection, keyed};
 use craft_ui::contract::{Bind, CollectionEvent, ShowCollection as _};
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, pointer, trial};
 use craft_ui::tile_grid::{CaptionPlace, GridEvent, GridZoom, RatingKeys, Tile, TileGrid, TileGroup, TileZoom};
 use egui::{Key, Modifiers, Vec2};
@@ -400,4 +401,40 @@ fn stars_on_a_selected_tile_rate_the_selection() {
     let rated: Vec<Vec<usize>> =
         seen.borrow().grid.iter().filter_map(|event| if let GridEvent::Rate { keys, .. } = event { Some(keys.clone()) } else { None }).collect();
     assert_eq!(rated, [vec![0, 1], vec![3]], "the selection is rated together, an unselected tile alone");
+}
+
+/// Assistive technology steps a tile's stars and sets them to a number, which is kept within the stars there are.
+#[trial]
+fn assistive_technology_rates_a_tile() {
+    let seen = Rc::new(RefCell::new(Seen::default()));
+    let held = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1];
+        let source = keyed(&keys, |key: &usize| *key);
+        let out = TileGrid::new("Library").show_items(ui, &source, &mut |key, _| Tile::new(NAMES[*key]).rating(2));
+        held.borrow_mut().grid.extend(out.events);
+    });
+    fixture.room(Vec2::new(600.0, 400.0));
+    fixture.settle();
+    let tile = fixture.by_label("Tile 1, 2 stars").expect("the tile has a node");
+    fixture.click(&tile).settle();
+    let stars = fixture.by_label("Rating of Tile 1").expect("a selected tile shows its stars");
+    for (request, expected) in [
+        (AccessActionKind::Increment, Some(3)),
+        (AccessActionKind::Decrement, Some(1)),
+        (AccessActionKind::SetValue(4.0), Some(4)),
+        (AccessActionKind::SetValue(-1.0), Some(0)),
+        (AccessActionKind::SetValue(9.0), Some(5)),
+        (AccessActionKind::SetValue(f64::NAN), None),
+    ] {
+        seen.borrow_mut().grid.clear();
+        fixture.access(request, &stars).settle();
+        let rated: Vec<(Vec<usize>, u8)> = seen
+            .borrow()
+            .grid
+            .iter()
+            .filter_map(|event| if let GridEvent::Rate { keys, rating, .. } = event { Some((keys.clone(), *rating)) } else { None })
+            .collect();
+        assert_eq!(rated, expected.map(|rating| (vec![0], rating)).into_iter().collect::<Vec<_>>(), "{expected:?}");
+    }
 }
