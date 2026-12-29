@@ -581,18 +581,37 @@ fn a_default_hold_stays_in_its_scope() {
     assert_eq!(km.problems(), expected);
 }
 
-/// A stored hold that is neither holdable nor a default of its command is not bound, stays in the overrides and is
-/// reported.
+/// A default press does not make its chord holdable. An invalid hold is refused on assignment and stays in the
+/// overrides as a reported problem without binding.
 #[test]
 fn a_stored_hold_that_cannot_be_held_is_reported() {
+    use craft_keymap::AssignError;
     let mut o = Overrides::new();
     o.insert("edit.a", vec!["Hold F1".into(), "Hold H".into()]);
-    let mut km = Keymap::new(vec![app("edit.a", &[])], scopes(), Platform::Mac).with_overrides(o);
+    let mut km = Keymap::new(vec![app("edit.a", &["F1"])], scopes(), Platform::Mac).with_overrides(o);
     km.set_holds(true);
     assert_eq!(km.bindings(&cmd("edit.a")), [b("Hold H")]);
     assert_eq!(km.problems(), [Problem::NotHoldable { key: "edit.a".into(), text: "Hold F1".into() }]);
+    let hold = b("Hold F1");
+    assert_eq!(km.assign(&cmd("edit.a"), hold.clone(), Policy::Keep), Err(AssignError::NotHoldable(hold.trigger)));
     km.assign(&cmd("edit.a"), b("K"), Policy::Steal).expect("assign");
     assert!(km.overrides().get("edit.a").is_some_and(|texts| texts.contains(&"Hold F1".to_string())), "the text stays");
+}
+
+#[test]
+fn a_reserved_chord_takes_precedence_over_a_default_hold() {
+    use craft_keymap::AssignError;
+    let mut km = Keymap::new(vec![app("view.peek", &["Hold F1"])], scopes(), Platform::Mac).with_reserved(vec![chord("F1")]);
+    km.set_holds(true);
+    let peek = cmd("view.peek");
+    let hold = b("Hold F1");
+    assert!(km.bindings(&peek).is_empty());
+    assert_eq!(km.assign(&peek, hold.clone(), Policy::Keep), Err(AssignError::Reserved(hold.trigger)));
+
+    let mut o = Overrides::new();
+    o.insert("view.peek", vec!["Hold F1".into()]);
+    km.set_overrides(o);
+    assert_eq!(km.problems(), [Problem::Reserved { key: "view.peek".into(), text: "Hold F1".into() }]);
 }
 
 /// Two command references are equal when their binding keys are: no parameters and an empty object are the same
