@@ -160,7 +160,7 @@ fn contrast(host: &Rc<RefCell<DialogHost>>) -> f32 {
 
 /// The first slider named `name`. A slider field's number field carries the same name and comes first, so the
 /// lookup is by role. The scope's tone zones come before the panel's rows.
-fn slider(fixture: &Fixture, name: &str) -> Target {
+pub(crate) fn slider(fixture: &Fixture, name: &str) -> Target {
     let tree = fixture.tree();
     let found = fixture.by_role(Role::SLIDER).into_iter().find(|target| tree.name_of(target.node) == Some(name));
     found.unwrap_or_else(|| panic!("no {name} slider"))

@@ -251,7 +251,8 @@ impl RawDevelopOpen {
 pub enum RawDevelopEvent {
     /// The settings changed.
     Settings(Box<EditEvent<RawDevelopSettings>>),
-    /// A filmstrip pick: the app keeps the current raw's settings and calls `show_item`.
+    /// A filmstrip pick, or an undo or redo of an edit made while another raw showed: the app keeps the current raw's settings and
+    /// calls `show_item`.
     Show(usize),
     /// An edit of the shown raw, its undo or redo, or a row of the settings menu changed filmstrip raw `index`, selected
     /// beside it: the app keeps its settings and demosaic for that raw.
@@ -333,12 +334,18 @@ pub struct RawDevelopResult {
     pub selected: Vec<usize>,
 }
 
-/// What one history step restores: the shown raw's settings and those of the other filmstrip raws, so the undo of an
-/// edit made with several raws selected restores each of them.
+/// The filmstrip raws' settings, `None` for a raw that came without any. Each is shared with the history's steps, which
+/// hold only what changed between them.
+type ItemSettings = Vec<Option<Arc<RawDevelopSettings>>>;
+
+/// What one history step restores: the settings of every filmstrip raw, so a step is undone whichever raw shows by then
+/// and an edit made with several raws selected on each of them. `settings` are the shown raw's, for a workspace without
+/// a filmstrip, and `shown` is the raw that showed when the step was made: undo and redo go back to it.
 #[derive(Clone, Debug, PartialEq)]
 struct Develop {
     settings: RawDevelopSettings,
-    items: Arc<Vec<Option<RawDevelopSettings>>>,
+    items: Arc<ItemSettings>,
+    shown: usize,
 }
 
 /// The tool the canvas runs; the Hand tool is the canvas's own navigation.
@@ -433,8 +440,8 @@ pub struct RawDevelopWorkspace {
     selected: Selection<usize>,
     /// The selected raw a key asked to show: showing it keeps the selection.
     stepping: Option<usize>,
-    /// The other filmstrip raws' settings, which an edit changes on the selected ones; the current raw's slot is unused.
-    items: Arc<Vec<Option<RawDevelopSettings>>>,
+    /// The other filmstrip raws' settings, which an edit changes on the selected ones; the current raw's are in `settings`.
+    items: Arc<ItemSettings>,
     /// How many raws were selected when the count was last announced.
     announced: usize,
     /// The settings the workspace opened with, which Reset to Open gives it without a filmstrip.
@@ -480,6 +487,10 @@ pub struct RawDevelopWorkspace {
     sampler_cache: SamplerCache,
     /// The Alt-drag of Exposure, Whites or Blacks that shows the clipping overlay while it lasts.
     diagnostic: Option<ClippingDiagnostic>,
+    /// The drag under way on a control: the history's value before it, and its step's name.
+    gesture: Option<(Develop, Arc<str>)>,
+    /// Another raw showed during a drag: the next pass ends it, as it would go on with this raw's settings.
+    gesture_moved: bool,
     status: Option<Label>,
     last_done: Option<(Duration, Option<Label>)>,
     /// The develop a slider drag's newer settings wait behind.
@@ -506,12 +517,12 @@ impl RawDevelopWorkspace {
         if let (Some(item), Some(demosaic)) = (open.filmstrip.get_mut(open.current), open.demosaic) {
             item.demosaic = Some(demosaic);
         }
-        let items: Arc<Vec<Option<RawDevelopSettings>>> = Arc::new(open.filmstrip.iter().map(|item| item.settings.clone()).collect());
+        let items: Arc<ItemSettings> = Arc::new(open.filmstrip.iter().map(|item| item.settings.clone().map(Arc::new)).collect());
         Self {
             subject: open.subject,
             size: open.size,
             target: open.target,
-            history: EditHistory::new(&Develop { settings: open.settings.clone(), items: items.clone() }),
+            history: EditHistory::new(&Develop { settings: open.settings.clone(), items: items.clone(), shown: open.current }),
             selected: Selection::single(open.current),
             stepping: None,
             items,
@@ -549,6 +560,8 @@ impl RawDevelopWorkspace {
             sampler_tool: ColorSamplerTool::new(),
             sampler_cache: SamplerCache::default(),
             diagnostic: None,
+            gesture: None,
+            gesture_moved: false,
             status: None,
             last_done: None,
             coalesce: preview::Coalesce::default(),
@@ -704,19 +717,25 @@ impl RawDevelopWorkspace {
         self.apply(settings, name);
     }
 
-    /// Shows raw `current` with its `settings`, the `original` Reset restores and its `demosaic`. The history starts
-    /// over.
+    /// Shows raw `current` with its `settings`, the `original` Reset restores and its `demosaic`. The history goes on:
+    /// showing a raw is no step. It starts over when `settings` are not the ones the workspace holds for the raw, as its
+    /// steps would then restore settings the app has replaced.
     ///
     /// The raw shown before keeps its settings and demosaic in the filmstrip, and `current` is selected alone, except
     /// where an arrow key went to it through several selected raws: those stay selected.
     pub fn show_item(&mut self, current: usize, settings: RawDevelopSettings, original: RawDevelopSettings, demosaic: Option<Demosaic>) {
         let left = self.current;
+        if current != left {
+            self.settle_gesture();
+        }
         let items = Arc::make_mut(&mut self.items);
         if let Some(slot) = items.get_mut(left) {
-            *slot = Some(self.settings.clone());
+            *slot = Some(Arc::new(self.settings.clone()));
         }
+        let mut held = false;
         if let Some(slot) = items.get_mut(current) {
-            *slot = Some(settings.clone());
+            held = *slot.clone().unwrap_or_default() == settings;
+            *slot = Some(Arc::new(settings.clone()));
         }
         if let Some(item) = self.filmstrip.get_mut(left) {
             item.demosaic = self.demosaic;
@@ -724,7 +743,9 @@ impl RawDevelopWorkspace {
         if let Some(item) = self.filmstrip.get_mut(current) {
             item.demosaic = demosaic;
         }
-        self.history = EditHistory::new(&Develop { settings: settings.clone(), items: self.items.clone() });
+        if !held {
+            self.history = EditHistory::new(&Develop { settings: settings.clone(), items: self.items.clone(), shown: current });
+        }
         self.stored = settings.clone();
         self.settings = settings;
         self.original = original;
@@ -750,7 +771,7 @@ impl RawDevelopWorkspace {
         if index == self.current && index < self.filmstrip.len() {
             return Some(&self.settings);
         }
-        self.items.get(index).and_then(Option::as_ref)
+        self.items.get(index).and_then(Option::as_deref)
     }
 
     /// The filmstrip raws selected, in filmstrip order: the shown one and the ones selected beside it. Empty without a
@@ -808,9 +829,30 @@ impl RawDevelopWorkspace {
         self.stepping = (self.selected.items.len() > 1 && self.selected.contains(&picked)).then_some(picked);
     }
 
+    /// Another raw is about to show: a drag still under way ends here, as a step of the raw it changed.
+    fn settle_gesture(&mut self) {
+        let Some((was, name)) = self.gesture.take() else { return };
+        self.gesture_moved = true;
+        // A command or a step that ran during the drag closed it and kept what it had changed.
+        if self.history.is_open() {
+            self.history.record(&EditEvent::set(Mixed::Same(was), self.develop(), name, None));
+        }
+    }
+
     /// The history's value now.
     fn develop(&self) -> Develop {
-        Develop { settings: self.settings.clone(), items: self.items.clone() }
+        self.develop_with(self.settings.clone())
+    }
+
+    /// The history's value with `settings` for the shown raw.
+    fn develop_with(&self, settings: RawDevelopSettings) -> Develop {
+        let mut items = self.items.clone();
+        if items.get(self.current).is_some_and(|held| held.as_deref() != Some(&settings))
+            && let Some(slot) = Arc::make_mut(&mut items).get_mut(self.current)
+        {
+            *slot = Some(Arc::new(settings.clone()));
+        }
+        Develop { settings, items, shown: self.current }
     }
 
     /// Gives the other selected raws what changed from `before` to `after` in the shown raw's settings; each keeps its
@@ -824,15 +866,15 @@ impl RawDevelopWorkspace {
         let mut changed = Vec::new();
         for index in others {
             let base = self.items.get(index).cloned().flatten().unwrap_or_default();
-            let Ok(mut merged) = serde_json::to_value(&base) else { continue };
+            let Ok(mut merged) = serde_json::to_value(&*base) else { continue };
             merge_changes(&old, &new, &mut merged);
             let Ok(next) = serde_json::from_value::<RawDevelopSettings>(merged) else { continue };
             // The shown raw's curve passed its checks; this guards the merge.
-            if next == base || next.validate_changes(&base).is_err() {
+            if next == *base || next.validate_changes(&base).is_err() {
                 continue;
             }
             if let Some(slot) = Arc::make_mut(&mut self.items).get_mut(index) {
-                *slot = Some(next);
+                *slot = Some(Arc::new(next));
                 changed.push(index);
             }
         }
@@ -860,17 +902,18 @@ impl RawDevelopWorkspace {
 
     /// The report of filmstrip raw `index`'s settings and demosaic.
     fn item_event(&self, index: usize) -> RawDevelopEvent {
-        let settings = self.items.get(index).cloned().flatten().unwrap_or_default();
+        let settings = self.settings_of(index);
         let demosaic = self.filmstrip.get(index).and_then(|item| item.demosaic);
         RawDevelopEvent::Item { index, settings: Box::new(settings), demosaic }
     }
 
-    /// Gives the other raws the settings a history step holds, reporting each that changed.
-    fn restore_items(&mut self, items: Arc<Vec<Option<RawDevelopSettings>>>) -> Vec<RawDevelopEvent> {
-        let changed: Vec<usize> =
-            (0..items.len().max(self.items.len())).filter(|index| *index != self.current && items.get(*index) != self.items.get(*index)).collect();
+    /// Gives the other raws the settings a history step holds: the ones that changed.
+    fn restore_items(&mut self, items: Arc<ItemSettings>) -> Vec<usize> {
+        // A raw without settings has the defaults: getting those by being shown is no change.
+        let now = |held: &ItemSettings, index: usize| held.get(index).cloned().flatten().unwrap_or_default();
+        let changed = (0..items.len()).filter(|index| *index != self.current && now(&items, *index) != now(&self.items, *index)).collect();
         self.items = items;
-        changed.into_iter().map(|index| self.item_event(index)).collect()
+        changed
     }
 
     /// The title's subject: the shown raw's name with its place in the filmstrip, or with how many raws are selected.
@@ -940,22 +983,25 @@ impl RawDevelopWorkspace {
         let mut items = Vec::new();
         match &event {
             EditEvent::Begin { id, label, doc_key, .. } => {
-                self.history.record(&EditEvent::begin(*id, Mixed::Same(self.develop()), label.clone(), *doc_key));
+                let now = self.develop();
+                self.gesture = Some((now.clone(), label.clone()));
+                self.history.record(&EditEvent::begin(*id, Mixed::Same(now), label.clone(), *doc_key));
             }
             EditEvent::Update { value, .. } => {
                 self.diagnostic = alt.then(|| diagnostic_of(&self.settings, value)).flatten().or(self.diagnostic);
                 self.settings = value.clone();
             }
             EditEvent::Set { before, after, label, doc_key, .. } => {
-                let was = Develop { settings: before.same().cloned().unwrap_or_else(|| self.settings.clone()), items: self.items.clone() };
+                let was = self.develop_with(before.same().cloned().unwrap_or_else(|| self.settings.clone()));
                 items = self.sync(&was.settings, after);
                 self.settings = after.clone();
                 self.history.record(&EditEvent::set(Mixed::Same(was), self.develop(), label.clone(), *doc_key));
                 self.diagnostic = None;
             }
             EditEvent::Commit { id, before, after, .. } => {
+                self.gesture = None;
                 let before_release = self.develop();
-                let was = Develop { settings: before.same().cloned().unwrap_or_else(|| self.settings.clone()), items: self.items.clone() };
+                let was = self.develop_with(before.same().cloned().unwrap_or_else(|| self.settings.clone()));
                 items = self.sync(&was.settings, after);
                 self.settings = after.clone();
                 // A settings command, or a step, that ran during the gesture closed it: the commit is its own step then,
@@ -968,6 +1014,7 @@ impl RawDevelopWorkspace {
                 self.diagnostic = None;
             }
             EditEvent::Cancel { id, reason, before, .. } => {
+                self.gesture = None;
                 if let Some(Mixed::Same(before)) = before {
                     self.settings = before.clone();
                 }
@@ -982,19 +1029,31 @@ impl RawDevelopWorkspace {
     }
 
     /// Steps the history and reports the step as a change of the settings named `name`.
-    /// The other raws a step's edit changed step with it.
-    fn step(&mut self, step: Step, name: Arc<str>) -> Vec<RawDevelopEvent> {
+    /// The other raws a step's edit changed step with it. A step made while another raw showed asks for that
+    /// one, so the user sees what the step did. The report joins `events`, those the app has not handled yet: an earlier
+    /// one of them that asks for a raw goes, as this step's settings are the ones of the raw shown now and the latest step says
+    /// which raw to show.
+    fn step(&mut self, step: Step, name: Arc<str>, events: &mut Vec<RawDevelopEvent>) {
         let before = self.settings.clone();
         let mut now = self.develop();
+        // The value left behind stands for the same step the other way: it keeps the step's raw, not the one shown now.
+        let entry = if step == Step::Undo { self.history.undo_value() } else { self.history.redo_value() };
+        now.shown = entry.map_or(self.current, |entry| entry.shown);
         if !self.history.step(&mut now, step) {
-            return Vec::new();
+            return;
         }
+        events.retain(|event| !matches!(event, RawDevelopEvent::Show(_)));
         self.diagnostic = None;
-        self.settings = now.settings;
-        let event = EditEvent::set(Mixed::Same(before), self.settings.clone(), name, None);
-        let mut events = vec![RawDevelopEvent::Settings(Box::new(event))];
-        events.extend(self.restore_items(now.items));
-        events
+        let current = now.items.get(self.current).map(|held| held.as_deref().cloned().unwrap_or_default());
+        self.settings = current.unwrap_or(now.settings);
+        let changed = self.restore_items(now.items);
+        if changed.is_empty() || self.settings != before {
+            events.push(RawDevelopEvent::Settings(Box::new(EditEvent::set(Mixed::Same(before), self.settings.clone(), name, None))));
+        }
+        events.extend(changed.into_iter().map(|index| self.item_event(index)));
+        if now.shown != self.current && now.shown < self.filmstrip.len() {
+            events.push(RawDevelopEvent::Show(now.shown));
+        }
     }
 
     /// The result the button `finish` answers.
@@ -1145,7 +1204,7 @@ struct Batch {
 /// What a batch of automation fields can change, kept so a refused batch puts it back.
 struct Checkpoint {
     settings: RawDevelopSettings,
-    items: Arc<Vec<Option<RawDevelopSettings>>>,
+    items: Arc<ItemSettings>,
     history: EditHistory<Develop>,
     selected: Selection<usize>,
     stepping: Option<usize>,
@@ -1161,7 +1220,8 @@ struct Checkpoint {
     picking: Option<sync::Picking>,
     saving: Option<save_images::SaveWindow>,
     save_progress: Option<SaveProgress>,
-    queued: usize,
+    /// Whole, as a step takes back an earlier request to show a raw.
+    queued: Vec<RawDevelopEvent>,
     requested: Option<RawFinish>,
     diagnostic: Option<ClippingDiagnostic>,
 }
@@ -1185,7 +1245,7 @@ impl Checkpoint {
             picking: w.picking.clone(),
             saving: w.saving.clone(),
             save_progress: w.save_progress,
-            queued: w.queued.len(),
+            queued: w.queued.clone(),
             requested: w.requested,
             diagnostic: w.diagnostic,
         }
@@ -1218,7 +1278,7 @@ impl Checkpoint {
         w.picking = self.picking;
         w.saving = self.saving;
         w.save_progress = self.save_progress;
-        w.queued.truncate(self.queued);
+        w.queued = self.queued;
         w.requested = self.requested;
         w.diagnostic = self.diagnostic;
     }
@@ -1244,6 +1304,9 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
         let save_words = env.words::<SaveImagesWords>();
         let ctx = ui.ctx().clone();
         let alt = craft_ui::runtime::pointer::mods(&ctx).alt;
+        if std::mem::take(&mut self.gesture_moved) {
+            craft_ui::runtime::edit::cancel_all(&ctx, CancelReason::HostChanged);
+        }
         self.open_scope(&ctx, source);
         self.read_slots(&ctx);
         let settings_states: Vec<(RawDevelopCommands, bool)> = SETTINGS_FIELDS
@@ -1688,7 +1751,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
         let output = shown.output;
         let mut events = std::mem::take(&mut self.queued);
         for step in actions.borrow().iter().filter_map(|action| if let Action::Step(step) = action { Some(*step) } else { None }) {
-            events.extend(self.step(step, Arc::from(words.name.as_str())));
+            self.step(step, Arc::from(words.name.as_str()), &mut events);
         }
         for action in actions.into_inner() {
             match action {
@@ -1819,8 +1882,9 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 if flag(field, &value)? {
                     let step = if field == "undo" { Step::Undo } else { Step::Redo };
                     self.end_gesture(ctx, CancelReason::UndoDuringGesture);
-                    let events = self.step(step, Arc::from(words.name.as_str()));
-                    self.queued.extend(events);
+                    let mut queued = std::mem::take(&mut self.queued);
+                    self.step(step, Arc::from(words.name.as_str()), &mut queued);
+                    self.queued = queued;
                 }
                 Ok(())
             }
@@ -2067,7 +2131,7 @@ impl RawDevelopWorkspace {
         if index == self.current {
             return self.settings.clone();
         }
-        self.items.get(index).cloned().flatten().unwrap_or_default()
+        self.items.get(index).and_then(Option::as_deref).cloned().unwrap_or_default()
     }
 
     /// The settings raw `index` had when the window opened: its tile's, or the workspace's without a filmstrip.
@@ -2133,7 +2197,7 @@ impl RawDevelopWorkspace {
             if index == self.current {
                 self.settings = next;
             } else if let Some(slot) = Arc::make_mut(&mut self.items).get_mut(index) {
-                *slot = Some(next);
+                *slot = Some(Arc::new(next));
                 others.push(index);
             }
         }
