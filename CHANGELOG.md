@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-color-ui: a swatch picked in the color picker keeps its CMYK or Lab values
+
+- `ColorPickerDialog::swatch_values` takes the model values of each swatch in the Color Swatches view. After a pick, the
+  CMYK or Lab fields show those values, an edit of one field leaves the others as they are, and `ColorPickerResult::picked`
+  has them. Without it, a swatch is picked as its sRGB color alone, as before. With Only Web Colors on, an edit that
+  snaps the color to a web color drops the values.
+- The values given with `kept` and `set_color` stay in the fields also when the dialog's own converter gives them another
+  sRGB color, as it does when the app converted them through another profile. Before, the fields showed values converted
+  from the sRGB color, and an edit of one field changed the others.
+
 ### craft-ui-widgets, craft-behavior: a `SwatchTable` with a row cap counts only the cells it shows
 
 - Each cell of a `SwatchTable` with `max_rows` tells assistive technology its place among the cells the table shows.
