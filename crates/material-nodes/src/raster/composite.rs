@@ -1,10 +1,6 @@
 use craft_texture::{Image, Kind};
 
-use crate::CookContext;
-
-fn mean_rgb([r, g, b, _]: [f32; 4]) -> f32 {
-    (r + g + b) / 3.0
-}
+use crate::{CookContext, ops::mean_rgb};
 
 fn background(context: &CookContext) -> Image {
     let kind = if context.b("color_mode") { Kind::Color } else { Kind::Gray };

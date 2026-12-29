@@ -67,6 +67,9 @@ pub(crate) fn pixel_processor(context: &CookContext) -> CookResult {
     pixel_processor_with_dependencies(context).map(|(image, _)| vec![image])
 }
 
+/// How many pixels a CPU cook evaluates between two looks at the cancel flag.
+const CANCEL_INTERVAL_PIXELS: usize = 128;
+
 struct PixelKernel<'a> {
     frame: EvaluationContext<'a>,
     program: super::Program,
@@ -117,6 +120,43 @@ impl<'a> PixelKernel<'a> {
         Ok(())
     }
 
+    /// Every row of the image, or an error as soon as `cancelled` returns true.
+    fn pixels(&self, cancelled: impl Fn() -> bool + Sync) -> Result<Vec<f32>, String> {
+        let check_cancel = || if cancelled() { Err(String::from("cook cancelled")) } else { Ok(()) };
+        check_cancel()?;
+
+        let channels = self.kind.channels();
+        let row_len = self.width as usize * channels;
+        let fill_row = |state: &mut EvaluationState, y: usize, row: &mut [f32]| {
+            if !self.axes[0] {
+                // The whole row takes one evaluation
+                check_cancel()?;
+                return self.fill(state, 0, y, row);
+            }
+
+            for (index, span) in row.chunks_mut(CANCEL_INTERVAL_PIXELS * channels).enumerate() {
+                check_cancel()?;
+                self.fill(state, index * CANCEL_INTERVAL_PIXELS, y, span)?;
+            }
+            Ok::<(), String>(())
+        };
+
+        let mut data = vec![0.0; row_len * self.height as usize];
+        if self.axes[1] {
+            data.par_chunks_mut(row_len).enumerate().try_for_each_init(EvaluationState::default, |state, (y, row)| fill_row(state, y, row))?;
+        } else {
+            let (first, rest) = data.split_at_mut(row_len);
+            fill_row(&mut EvaluationState::default(), 0, first)?;
+            rest.par_chunks_mut(row_len).try_for_each(|row| {
+                check_cancel()?;
+                row.copy_from_slice(first);
+                Ok::<(), String>(())
+            })?;
+        }
+        check_cancel()?;
+        Ok(data)
+    }
+
     fn finish(self, data: Vec<f32>) -> Result<(Image, bool), String> {
         let image = Image::from_data(self.width, self.height, self.kind, data, &Limits::default()).map_err(|e| e.to_string())?;
         Ok((image, self.program.reads_graph_parameter(self.frame.variables)))
@@ -129,7 +169,8 @@ pub fn pixel_processor_with_dependencies(context: &CookContext) -> Result<(Image
     Ok((image.into_host().ok_or("pixel processor returned no host image")?, bound))
 }
 
-/// Cook using the native device when its scalar program matches the CPU representation.
+/// Cook using the native device when its scalar program matches the CPU representation. A set `cancel` flag stops the
+/// cook on the CPU with an error.
 pub fn pixel_processor_with_executor(
     context: &CookContext,
     executor: Option<&dyn BlurExecutor>,
@@ -145,19 +186,7 @@ pub fn pixel_processor_with_executor(
         return Ok((ComputedImage::Device(image), kernel.program.reads_graph_parameter(kernel.frame.variables), Some(execution)));
     }
 
-    if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
-        return Err("cook cancelled".into());
-    }
-
-    let row_len = kernel.width as usize * kernel.kind.channels();
-    let mut data = vec![0.0; row_len * kernel.height as usize];
-    if kernel.axes[1] {
-        data.par_chunks_mut(row_len).enumerate().try_for_each_init(EvaluationState::default, |state, (y, row)| kernel.fill(state, 0, y, row))?;
-    } else {
-        let (first, rest) = data.split_at_mut(row_len);
-        kernel.fill(&mut EvaluationState::default(), 0, 0, first)?;
-        rest.par_chunks_mut(row_len).for_each(|row| row.copy_from_slice(first));
-    }
+    let data = kernel.pixels(|| cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)))?;
     let (image, bound) = kernel.finish(data)?;
     Ok((ComputedImage::Host(image), bound, None))
 }

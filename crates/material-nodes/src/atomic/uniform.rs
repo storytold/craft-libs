@@ -29,7 +29,7 @@ pub(super) fn resolved_color(context: &CookContext<'_>) -> (Kind, [f32; 4]) {
             Some(Value::Float(level)) => *level,
             // Runtime RGBA rounds each channel's contribution before accumulating the three.
             Some(Value::Float4([r, g, b, _])) => r * (1.0 / 3.0) + g * (1.0 / 3.0) + b * (1.0 / 3.0),
-            _ => (color[0] + color[1] + color[2]) / 3.0,
+            _ => crate::ops::mean_rgb(color),
         };
         (Kind::Gray, [gray; 4])
     } else {
@@ -45,7 +45,9 @@ mod tests {
 
     #[test]
     fn grayscale_uniform_averages_the_three_color_channels() {
-        for (color, expected) in [([0.125, 0.3125, 0.6875, 0.40625], 0.375_f32), ([1.75, -0.875, -0.25, 0.5], 0.20833333)] {
+        for (color, expected) in
+            [([0.125, 0.3125, 0.6875, 0.40625], 0.375_f32), ([1.75, -0.875, -0.25, 0.5], 0.20833333), ([2e38, 2e38, 2e38, 1.0], 2e38)]
+        {
             let params = BTreeMap::from([("color".into(), Value::Color(color)), ("color_mode".into(), Value::Bool(false))]);
             let context = CookContext {
                 w: 1,

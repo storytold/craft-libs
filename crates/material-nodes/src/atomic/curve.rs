@@ -82,12 +82,14 @@ pub(super) fn lookup_table(curve: &Curve) -> Result<Image, String> {
             }
 
             if right.x <= left.x {
+                last_y = right.y;
                 continue;
             }
 
             let slope = (right.y - left.y) / (right.x - left.x);
 
-            // Even anchors closer than one table texel leave one sample of their segment
+            // Even anchors closer than one table texel leave one sample of their segment. With broken handles that
+            // sample continues the line past the right anchor.
             loop {
                 let x = position(entries.len());
                 let y = if left.right_broken && right.left_broken { (x - left.x) * slope + left.y } else { sample(x) };
@@ -109,6 +111,31 @@ pub(super) fn lookup_table(curve: &Curve) -> Result<Image, String> {
 #[cfg(test)]
 mod tests {
     use super::super::lookup_coordinate;
+    use craft_material_document::{Curve, CurvePoint};
+
+    /// The table of straight segments through `anchors`.
+    fn table(anchors: &[(f32, f32)]) -> Vec<f32> {
+        let points = anchors.iter().map(|&(x, y)| CurvePoint { left_broken: true, right_broken: true, ..CurvePoint::new(x, y) }).collect();
+        super::lookup_table(&Curve { points }).unwrap().data().to_vec()
+    }
+
+    #[test]
+    fn anchors_at_the_last_position_end_with_the_last_value() {
+        let step = table(&[(0.5, 0.0), (0.5, 1.0)]);
+        assert_eq!((step[0], step[511], step[767], step[1023]), (0.0, 0.0, 1.0, 1.0));
+
+        let ramp = table(&[(0.0, 0.0), (0.5, 0.5), (0.5, 0.25)]);
+        assert_eq!(ramp[1023], 0.25);
+    }
+
+    /// Saved curves are drawn with these values, so they must not be limited to the range of the anchors.
+    #[test]
+    fn anchors_inside_one_texel_keep_a_sample_of_each_line() {
+        let dense = table(&[(0.0, 0.75), (0.41031, 0.25), (0.41036, 1.125), (0.4104, -0.0625), (1.0, 0.875)]);
+        for (index, expected) in [(420, 0.25), (421, 21.678_635), (422, -62.777_01)] {
+            assert!((dense[index] - expected).abs() < 1e-3, "{index}: {}", dense[index]);
+        }
+    }
 
     #[test]
     fn repeat_wraps_texels_after_mapping_the_lookup_endpoints() {

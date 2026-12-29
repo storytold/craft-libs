@@ -7,6 +7,10 @@ license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 
+# Files outside this crate that its tests read.
+[package.metadata.craft]
+reads = ["crates/ui-contract/fonts/inter/Inter-Regular.ttf"]
+
 [lints]
 workspace = true
 

@@ -23,7 +23,8 @@ pub(crate) struct CapsuleRaster {
 impl CapsuleRaster {
     pub(crate) const MAX_GPU_BIN: usize = 512;
 
-    pub fn try_new(mut segments: Vec<CapsuleSegment>, radius: f32, w: u32, h: u32, tile: bool, max_bin: usize) -> Option<Self> {
+    /// Index `segments` for a `w` × `h` canvas. `tile` repeats them along x and along y.
+    pub fn try_new(mut segments: Vec<CapsuleSegment>, radius: f32, w: u32, h: u32, tile: [bool; 2], max_bin: usize) -> Option<Self> {
         // Keep bins at least eight pixels wide on the long axis and large enough for thick strokes
         const MIN_CELL_PX: f32 = 8.0;
         const CELL_REACHES: f32 = 4.0;
@@ -80,7 +81,7 @@ impl CapsuleRaster {
                 continue;
             }
 
-            if !tile {
+            if tile == [false; 2] {
                 insert(index, &segment)?;
                 continue;
             }
@@ -90,6 +91,12 @@ impl CapsuleRaster {
             let periods = |axis: usize, period: u32| {
                 let (start, end) = (f64::from(segment.start[axis]), f64::from(segment.end[axis]));
                 let (period, reach) = (f64::from(period), f64::from(reach));
+                if !tile[axis] {
+                    // No copy along the other axis can show a stroke outside this one
+                    let outside = start.max(end) < -reach || start.min(end) > period + reach;
+                    return (0, if outside { -1 } else { 0 });
+                }
+
                 let first = ((-reach - start.max(end)) / period).ceil() as i64;
                 let last = ((period + reach - start.min(end)) / period).floor() as i64;
                 (first, last)

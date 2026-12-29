@@ -4,6 +4,45 @@ use craft_material_document::{FunctionGraph, OutputFormat};
 use std::collections::BTreeMap;
 
 #[test]
+fn a_cancel_during_the_cook_stops_it_at_any_check() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let mut graph = FunctionGraph::default();
+    let pos = graph.add("get_float2", &[], Some(Value::Text("$pos".into())));
+    let x = graph.add("swizzle1", &[pos], Some(Value::Int(0)));
+    let y = graph.add("swizzle1", &[pos], Some(Value::Int(1)));
+    let vars = BTreeMap::new();
+    // One output changes along x only, so its first row is copied to the others
+    for (output, expected) in [(x, 8), (y, 6)] {
+        graph.output = Some(output);
+        let params = BTreeMap::from([("function".into(), Value::Function(Box::new(graph.clone()))), ("color_mode".into(), Value::Bool(false))]);
+        let ctx = CookContext {
+            w: 300,
+            h: 4,
+            seed: 0,
+            format: OutputFormat::F32,
+            input_formats: &[],
+            tile: true,
+            inputs: &[],
+            params: &params,
+            resource: &|_| None,
+            vars: &vars,
+        };
+        let kernel = PixelKernel::new(&ctx).unwrap();
+        let checks = AtomicUsize::new(0);
+        assert!(kernel.pixels(|| checks.fetch_add(1, Ordering::Relaxed) == usize::MAX).is_ok());
+
+        // Two checks around the rows, one for each row, and two more inside a row of 300 evaluated pixels
+        let checks = checks.into_inner();
+        assert_eq!(checks, expected);
+        for limit in 0..checks {
+            let seen = AtomicUsize::new(0);
+            assert!(kernel.pixels(|| seen.fetch_add(1, Ordering::Relaxed) >= limit).is_err(), "check {limit}");
+        }
+    }
+}
+
+#[test]
 fn coordinate_reuse_preserves_both_axes_and_implicit_random_positions() {
     let mut graph = FunctionGraph::default();
     let pos = graph.add("get_float2", &[], Some(Value::Text("$pos".into())));

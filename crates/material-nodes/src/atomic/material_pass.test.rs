@@ -128,7 +128,8 @@ fn alpha_blending_follows_the_foreground_kind() {
 
 #[test]
 fn blur_taps_outside_a_supported_window_are_empty() {
-    let taps = |reach, slope| super::super::BlurAxis { reach, horizontal: true, tile: true }.normalized_taps(16, 5, slope).len();
+    let axis = |reach| super::super::BlurAxis { reach, horizontal: true, tile: true };
+    let taps = |reach, slope| axis(reach).normalized_taps(16, 5, slope).len();
 
     for slope in [None, Some(0.5)] {
         assert!(taps(6.0, slope) > 0);
@@ -137,6 +138,11 @@ fn blur_taps_outside_a_supported_window_are_empty() {
         }
     }
     assert_eq!(taps(6.0, Some(f32::NAN)), 0);
+
+    // A short blur without a shear wraps around an axis that is shorter than its window
+    assert_eq!(axis(2.0).normalized_taps(1, 0, None).len(), 3);
+    assert!(axis(2.0).normalized_taps(1, 0, Some(0.5)).is_empty());
+    assert!(!axis(2.0).normalized_taps(4, 0, Some(0.5)).is_empty());
 }
 
 #[test]

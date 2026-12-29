@@ -22,6 +22,12 @@ pub const BLEND_MODES: &[&str] = &[
     "Hard light",
 ];
 
+/// The mean of red, green and blue. A sum past the largest `f32` is added again with more range.
+pub(crate) fn mean_rgb([r, g, b, _]: [f32; 4]) -> f32 {
+    let sum = r + g + b;
+    if sum.is_finite() { sum / 3.0 } else { ((f64::from(r) + f64::from(g) + f64::from(b)) / 3.0) as f32 }
+}
+
 /// Blend one channel: `b` background, `f` foreground.
 #[inline]
 pub fn blend_channel(mode: i32, b: f32, f: f32) -> f32 {

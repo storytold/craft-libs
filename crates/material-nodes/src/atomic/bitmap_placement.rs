@@ -61,10 +61,17 @@ impl BitmapPlacement {
         };
 
         let kind = if color { Kind::Color } else { Kind::Gray };
-        let convert = |pixel| {
-            let output = if color { pixel } else { [luminance(pixel); 4] };
+        // The same conversion as the smooth stretch, so the placement does not change the grays
+        let mean = source.kind() == Kind::Color && super::bitmap::reads_stored_levels(source, [w, h]);
+        let store = |pixel, mean| {
+            let output = match (color, mean) {
+                (true, _) => pixel,
+                (false, true) => [crate::ops::mean_rgb(pixel); 4],
+                (false, false) => [luminance(pixel); 4],
+            };
             crate::output_precision::store_pixel(output, format)
         };
+        let convert = |pixel| store(pixel, mean);
         let reduce = !self.nearest && (dw < sw || dh < sh);
         let integer = crate::output_precision::integer_sampling(format);
 
@@ -80,9 +87,12 @@ impl BitmapPlacement {
         let source = reduced.as_ref().unwrap_or(source);
         let image = generate(w, h, kind, cancel, |x, y| {
             let (u, v) = ((x as f32 + 0.5 - ox) / dw, (y as f32 + 0.5 - oy) / dh);
-            let pixel = if !(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v) {
-                self.padding
-            } else if self.nearest {
+            if !(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v) {
+                // The padding is a color of the node, so its gray does not depend on the bitmap
+                return Ok(store(self.padding, false));
+            }
+
+            let pixel = if self.nearest {
                 source.sample_nearest_axes(u, v, [false; 2])
             } else if let Some(levels) = levels {
                 sample_normalized(source, u, v, levels)
@@ -257,6 +267,31 @@ mod placement_tests {
 
         // All channels reach the conversion, so red is darker than white
         assert!(placed.get_gray(1, 1, false) < 1.0);
+    }
+
+    #[test]
+    fn the_gray_of_the_padding_does_not_depend_on_the_bitmap() {
+        let gray = |integer| {
+            let source = Image::filled(2, 2, Kind::Color, [1.0; 4]).with_integer_sampling(integer);
+            let placement = BitmapPlacement { mode: 2, padding: [1.0, 0.0, 0.0, 1.0], ..placement() };
+            placement.image(&source, [4, 4], false, OutputFormat::F32, OutputFormat::F32, None).unwrap().get_gray(0, 0, false)
+        };
+        assert_eq!(gray(true), gray(false));
+    }
+
+    #[test]
+    fn a_placed_bitmap_has_the_grays_of_a_stretched_one() {
+        for (side, integer) in [(4, true), (4, false), (3, true)] {
+            let red = Image::filled(side, side, Kind::Color, [1.0, 0.0, 0.0, 1.0]).with_integer_sampling(integer);
+            let stretched = super::super::bitmap::bitmap_image(Some(red.clone()), "red", [side; 2], false, false, OutputFormat::F32)
+                .unwrap()
+                .get_gray(1, 1, false);
+            for mode in 0..3 {
+                let placement = BitmapPlacement { mode, nearest: mode == 0, ..placement() };
+                let placed = placement.image(&red, [side; 2], false, OutputFormat::F32, OutputFormat::F32, None).unwrap().get_gray(1, 1, false);
+                assert!((placed - stretched).abs() < 1e-4, "mode {mode}, side {side}, integer {integer}: {placed} {stretched}");
+            }
+        }
     }
 
     #[test]

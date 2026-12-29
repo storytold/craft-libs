@@ -164,6 +164,11 @@ fn drawing_matrix(matrix: [f32; 4]) -> Result<[f32; 4], String> {
 /// The capsule segments of `text` in pixel space
 fn layout(context: &CookContext, text: &str) -> Result<Vec<CapsuleSegment>, String> {
     let unit = context.f("fontsize").max(0.0) * context.h as f32 / 8.0;
+    if unit == 0.0 {
+        // Every stroke would collapse to a dot at the anchor
+        return Ok(Vec::new());
+    }
+
     let (advance, line_height) = (6.0, 10.0);
     let (alignment, position) = (context.i("alignment"), context.v2("position"));
     let matrix = drawing_matrix(context.v4("matrix"))?;
@@ -230,7 +235,7 @@ fn raster(context: &CookContext, max_bin: usize) -> Result<CapsuleRaster, String
     // The built-in glyph grid is eight units high with a 0.7-unit pen
     const STROKE_WIDTH: f32 = 0.7;
     let radius = STROKE_WIDTH * context.f("fontsize").max(0.0) * context.h as f32 / 16.0;
-    CapsuleRaster::try_new(layout(context, &text)?, radius, context.w, context.h, context.tile, max_bin)
+    CapsuleRaster::try_new(layout(context, &text)?, radius, context.w, context.h, context.tiling_axes(), max_bin)
         .ok_or_else(|| "too many overlapping text strokes".into())
 }
 
@@ -320,6 +325,78 @@ mod tests {
         };
 
         raster(&context, usize::MAX)
+    }
+
+    #[test]
+    fn text_of_size_zero_draws_no_ink() {
+        use craft_material_document::Value;
+
+        for fontsize in [0.0, -1.0] {
+            let controls = BTreeMap::from([
+                ("fontdata".into(), Value::Text(BUILTIN_STROKE_FONT.into())),
+                ("text".into(), Value::Text("H".into())),
+                ("fontsize".into(), Value::Float(fontsize)),
+            ]);
+            let params = resolve_params(&definition(), &controls);
+            let context = CookContext {
+                w: 33,
+                h: 33,
+                seed: 0,
+                format: craft_material_document::OutputFormat::F32,
+                tile: true,
+                inputs: &[],
+                input_formats: &[],
+                params: &params,
+                resource: &|_| None,
+                vars: &BTreeMap::new(),
+            };
+            assert_eq!(raster(&context, usize::MAX).unwrap().coverage(16.5, 16.5), 0.0);
+            assert!(gpu_geometry(&context).is_some());
+        }
+    }
+
+    #[test]
+    fn the_tiling_of_one_axis_repeats_strokes_along_it_only() {
+        use craft_material_document::Value;
+
+        // The dash crosses the left edge, and the text line crosses the top edge
+        let covered = |text: &str, position: [f32; 2], mask: i32, at: [f32; 2]| {
+            let controls = BTreeMap::from([
+                ("fontdata".into(), Value::Text(BUILTIN_STROKE_FONT.into())),
+                ("text".into(), Value::Text(text.into())),
+                ("fontsize".into(), Value::Float(0.5)),
+                ("position".into(), Value::Float2(position)),
+            ]);
+            let params = resolve_params(&definition(), &controls);
+            let vars = BTreeMap::from([("$tiling".into(), Value::Int(mask))]);
+            let context = CookContext {
+                w: 64,
+                h: 64,
+                seed: 0,
+                format: craft_material_document::OutputFormat::F32,
+                tile: mask != 0,
+                inputs: &[],
+                input_formats: &[],
+                params: &params,
+                resource: &|_| None,
+                vars: &vars,
+            };
+            raster(&context, usize::MAX).unwrap().coverage(at[0], at[1]) > 0.0
+        };
+
+        for mask in 0..=3 {
+            assert_eq!(covered("-", [-0.5, 0.0], mask, [63.0, 32.0]), mask & 1 != 0, "horizontal, mask {mask}");
+            assert_eq!(covered("I", [0.0, -0.5], mask, [32.0, 60.0]), mask & 2 != 0, "vertical, mask {mask}");
+        }
+    }
+
+    #[test]
+    fn strokes_outside_an_untiled_axis_are_not_copied_along_the_other() {
+        let far = CapsuleSegment { start: [-1e6, -500.0], end: [1e6, -500.0], weight: 1.0 };
+        let raster = |tile| CapsuleRaster::try_new(vec![far; 100], 1.0, 64, 64, tile, usize::MAX);
+
+        assert!(raster([true, false]).is_some_and(|raster| raster.coverage(32.0, 32.0) == 0.0));
+        assert!(raster([true; 2]).is_none(), "the copies of the same strokes exceed the limit when they are visible");
     }
 
     #[test]

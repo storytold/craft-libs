@@ -49,6 +49,14 @@ fn clamp_params_bounds_an_enum_without_options() {
     assert_eq!(p[id], Value::Enum(1));
 }
 
+#[test]
+fn a_value_input_keeps_an_enum_default() {
+    let def = find("input_value").unwrap();
+    for value in [Value::Enum(7), Value::Int(7)] {
+        assert_eq!(resolve_params(def, &over("default", value.clone()))["default"], value);
+    }
+}
+
 /// A parameter with no declared range keeps any number, and only a value that isn't a number goes.
 #[test]
 fn clamp_params_keeps_numbers_without_a_declared_range() {

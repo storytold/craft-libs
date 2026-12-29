@@ -201,7 +201,7 @@ impl MaterialPass {
 
         let mut color = if source.is_some() { [0.0; 4] } else { context.v4("background") };
         if kind == Kind::Gray {
-            let mean = (color[0] + color[1] + color[2]) / 3.0;
+            let mean = crate::ops::mean_rgb(color);
             color = [mean, mean, mean, 1.0];
         }
         (kind, Some(color))
@@ -646,8 +646,7 @@ impl MaterialPass {
             }
             "gradient_map" => {
                 let gray = !context.b("color_mode");
-                let table =
-                    super::gradient_map::lookup_table(context.gradient("gradient"), context.i("interpolation") == 1, context.format, gray).ok()?;
+                let table = super::gradient_map::lookup_table(context, gray).ok()?;
                 Some((Self::Gradient { table, tile: context.tile }, if gray { Kind::Gray } else { Kind::Color }))
             }
 

@@ -8,9 +8,10 @@ pub struct LevelsCurve {
 }
 
 impl LevelsCurve {
-    /// Separate the output endpoints from the input table for device evaluation.
+    /// Separate the output endpoints from the input table for device evaluation. `None` without the intermediate clamp,
+    /// or when an `f32` cannot hold the distance between two output endpoints.
     pub fn split_output(&self) -> Option<(Self, [f32; 4], [f32; 4])> {
-        if !self.clamp {
+        if !self.clamp || self.ranges.iter().any(|channel| channel.out_span.is_infinite()) {
             return None;
         }
 
@@ -56,9 +57,9 @@ impl LevelsCurve {
 }
 
 impl ChannelRange {
-    fn bits(&self) -> [u32; 5] {
-        let Self { in_low, scale, gamma, out_low, out_span, .. } = *self;
-        [in_low, scale, gamma, out_low, out_span].map(f32::to_bits)
+    fn bits(&self) -> [u32; 6] {
+        let Self { in_low, scale, gamma, out_low, out_high, out_span } = *self;
+        [in_low, scale, gamma, out_low, out_high, out_span].map(f32::to_bits)
     }
 }
 

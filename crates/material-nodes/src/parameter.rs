@@ -52,6 +52,11 @@ pub fn clamp_params(definition: &NodeDefinition, params: &mut BTreeMap<String, V
                 continue;
             }
 
+            // The default of a value input can have any type, so its index belongs to no list
+            if (definition.id, parameter.id) == ("input_value", "default") {
+                continue;
+            }
+
             // An enum without options keeps its default
             *index = match (parameter.options.len().checked_sub(1), &parameter.default) {
                 (Some(last), _) => (*index).min(u32::try_from(last).unwrap_or(u32::MAX)),

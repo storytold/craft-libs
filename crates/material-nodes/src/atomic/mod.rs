@@ -69,7 +69,7 @@ pub use levels::{LevelsCurve, levels_fn};
 pub use material_pass::MaterialPass;
 pub use material_plane::{ComputedImage, MaterialImage, MaterialInput, MaterialPlane};
 pub use normal::height_to_normal;
-pub use output::{EXPORT_FORMAT_CODES, output_kind};
+pub use output::{EXPORT_FORMAT_CODES, MIPMAPS, output_kind};
 pub use text::{BUILTIN_STROKE_FONT, uses_builtin_font};
 
 /// Map unit interval endpoints to the first and last texel centers before addressing the lookup.

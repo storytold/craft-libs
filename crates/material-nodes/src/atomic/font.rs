@@ -208,6 +208,11 @@ impl Drawing {
     }
 }
 
+/// The left and right ends of a line with one more glyph. A combining mark can end inside the glyph before it.
+fn widened(line: Option<[f64; 2]>, glyph: [f64; 2]) -> [f64; 2] {
+    line.map_or(glyph, |[left, right]| [left.min(glyph[0]), right.max(glyph[1])])
+}
+
 /// Draw a Text node with the bytes of its resolved package font.
 pub fn text_with_font(context: &CookContext<'_>, bytes: &[u8]) -> CookResult {
     let face = FontOutline::from_bytes(bytes, 0, &[]).map_err(|e| e.to_string())?;
@@ -252,6 +257,7 @@ pub fn text_with_font(context: &CookContext<'_>, bytes: &[u8]) -> CookResult {
         return Err("non-finite text transform".into());
     }
     let [xx, yx, xy, yy, _, _] = frame.as_coeffs();
+    // Curves are divided for the axis with fewer pixels per unit, also when the image is not square
     let pixels_per_unit = xx.hypot(xy).min(yx.hypot(yy));
     let text = context.text("text").chars().take(super::text::MAX_CHARS).collect::<String>().replace("\\n", "\n");
     let mut cache = BTreeMap::new();
@@ -263,8 +269,7 @@ pub fn text_with_font(context: &CookContext<'_>, bytes: &[u8]) -> CookResult {
         let mut cursor = 0.0;
         let mut positions = Vec::with_capacity(glyphs.len());
         let baseline = -(line_index as f64) * pitch;
-        let mut left = 0.0;
-        let mut right = 0.0;
+        let mut extent = None;
         for glyph in glyphs {
             if let std::collections::btree_map::Entry::Vacant(entry) = cache.entry(glyph.glyph_id) {
                 let path = face.outline(glyph.glyph_id).map_err(|e| e.to_string())?;
@@ -275,13 +280,12 @@ pub fn text_with_font(context: &CookContext<'_>, bytes: &[u8]) -> CookResult {
             }
             let ink = cache.get(&glyph.glyph_id).ok_or("missing glyph outline")?;
             let x = cursor + f64::from(glyph.x_offset);
-            if positions.is_empty() {
-                left = x + ink.bounds.x0;
-            }
-            right = x + ink.bounds.x1;
+            extent = Some(widened(extent, [x + ink.bounds.x0, x + ink.bounds.x1]));
             positions.push((glyph.glyph_id, x, baseline + f64::from(glyph.y_offset)));
             cursor += f64::from(glyph.x_advance);
         }
+        let [left, right] = extent.unwrap_or_default();
+        // Alignment moves the origin of the line by the width of its ink and keeps the first glyph's side bearing
         let shift = match context.i("alignment") {
             0 => 0.0,
             2 => left - right,

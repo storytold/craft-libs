@@ -30,6 +30,14 @@ fn package_font_text_draws_ink_inside_the_image() {
 }
 
 #[test]
+fn a_mark_at_the_end_of_a_line_does_not_shorten_the_line() {
+    let letter = widened(None, [180.0, 1342.0]);
+    assert_eq!(letter, [180.0, 1342.0]);
+    assert_eq!(widened(Some(letter), [600.0, 900.0]), letter);
+    assert_eq!(widened(Some(letter), [100.0, 1500.0]), [100.0, 1500.0]);
+}
+
+#[test]
 fn a_glyph_does_not_keep_the_coverage_of_the_one_before() {
     let mut drawing = Drawing {
         coverage: vec![0; 64 * 64],

@@ -18,6 +18,7 @@ pub(super) fn definition() -> NodeDefinition {
         .choice("mode", "Blending mode", BLEND_MODES, 0)
         .boolean("alpha", "Alpha blending", true)
         .choice("color_blending", "Alpha interpretation", &["Source alpha", "Ignore alpha", "Straight", "Premultiplied"], 0)
+        .text("crop_shape", "Crop shape", "")
         .float4("crop", "Cropping area", FULL_AREA, 0.0, 1.0)
         .any_out()
         .cook(blend)
@@ -26,10 +27,25 @@ pub(super) fn definition() -> NodeDefinition {
 /// Left, right, top and bottom edges of the whole image in normalized coordinates.
 const FULL_AREA: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
 
-/// The cropping rectangle when it restricts the blend to part of the image.
+/// The cropping area when the blend needs one: a rectangle that restricts it to part of the image, or the bounds of
+/// an ellipse. It is `None` when `crop_shape` is `disabled`, and `Some` for a shape [`blend_with_opacity`] refuses.
 /// Fast paths that forward or reduce an input apply only without one.
 pub fn blend_crop(params: &std::collections::BTreeMap<String, craft_material_document::Value>) -> Option<[f32; 4]> {
-    let area = params.get("crop").and_then(craft_material_document::Value::as_vec4)?;
+    let shape = match params.get("crop_shape") {
+        Some(craft_material_document::Value::Text(shape)) => shape.as_str(),
+        _ => "",
+    };
+    if shape == "disabled" {
+        return None;
+    }
+
+    let area = params.get("crop").and_then(craft_material_document::Value::as_vec4).unwrap_or(FULL_AREA);
+    // Nonrectangular areas and invalid shapes must reach the full cook, even
+    // when their bounding rectangle covers every pixel.
+    if !matches!(shape, "" | "rectangle") {
+        return Some(area);
+    }
+
     let [left, right, top, bottom] = area;
     let unrestricted = |start: f32, end: f32| start > end || (start <= 0.0 && end >= 1.0);
     (!(unrestricted(left, right) && unrestricted(top, bottom))).then_some(area)
@@ -74,8 +90,14 @@ fn blend(context: &CookContext) -> CookResult {
     blend_with_opacity(context, false)
 }
 
-/// Cook with the resolved opacity and whether its expression reads an exposed graph parameter.
+/// Cook with the resolved opacity and whether its expression reads an exposed graph parameter. A `crop_shape` other
+/// than an empty string, `rectangle`, `ellipse` or `disabled` is an error.
 pub fn blend_with_opacity(context: &CookContext, dynamic_opacity: bool) -> CookResult {
+    let ellipse = match context.text("crop_shape") {
+        "" | "rectangle" | "disabled" => false,
+        "ellipse" => true,
+        other => return Err(format!("Unsupported crop shape {other}")),
+    };
     let (mode, opacity) = (context.i("mode"), context.f("opacity"));
 
     // Bound computed opacity to the mode's range before applying the mask
@@ -133,7 +155,11 @@ pub fn blend_with_opacity(context: &CookContext, dynamic_opacity: bool) -> CookR
         // Outside the cropping area the background passes as if the foreground had no weight
         let inside = crop.is_none_or(|[left, right, top, bottom]| {
             let (u, v) = ((x as f32 + 0.5) / w, (y as f32 + 0.5) / h);
-            within(u, left, right) && within(v, top, bottom)
+            if ellipse {
+                axis_offset(u, left, right).powi(2) + axis_offset(v, top, bottom).powi(2) <= 1.0
+            } else {
+                within(u, left, right) && within(v, top, bottom)
+            }
         });
         let (x, y) = (x as i64, y as i64);
         if !inside {
@@ -155,6 +181,13 @@ pub fn blend_with_opacity(context: &CookContext, dynamic_opacity: bool) -> CookR
 /// Whether a pixel center lies in `[start, end)`. Reversed edges leave that axis unrestricted.
 fn within(position: f32, start: f32, end: f32) -> bool {
     start > end || (start..end).contains(&position)
+}
+
+/// The distance of a pixel center from the middle of `[start, end]`, in half lengths of that interval. Reversed edges
+/// use the whole axis, and equal edges contain no pixel.
+fn axis_offset(position: f32, start: f32, end: f32) -> f32 {
+    let (start, end) = if start > end { (0.0, 1.0) } else { (start, end) };
+    if start == end { f32::INFINITY } else { (2.0 * position - start - end) / (end - start) }
 }
 
 #[cfg(test)]
@@ -403,6 +436,54 @@ mod tests {
 
         assert!(image.get(0, 0, false)[3] > 0.0);
         assert_eq!(image.get(3, 0, false), [0.0; 4]);
+    }
+
+    #[test]
+    fn the_crop_shape_selects_an_ellipse_no_area_or_an_error() {
+        let foreground = Image::filled(4, 4, Kind::Color, [0.5, 0.5, 0.5, 1.0]);
+        let background = Image::filled(4, 4, Kind::Color, [0.8, 0.8, 0.8, 1.0]);
+        let inputs = [Some(foreground.clone()), Some(background.clone()), None];
+        let vars = BTreeMap::new();
+        // Switch at full weight forwards the foreground when nothing restricts it
+        let cook = |shape: &str, crop: [f32; 4]| {
+            let params = resolve_params(
+                &definition(),
+                &BTreeMap::from([
+                    ("mode".into(), Value::Enum(SWITCH_BLEND_MODE as u32)),
+                    ("crop".into(), Value::Float4(crop)),
+                    ("crop_shape".into(), Value::Text(shape.into())),
+                ]),
+            );
+            let context = CookContext {
+                input_formats: &[],
+                format: OutputFormat::F32,
+                w: 4,
+                h: 4,
+                seed: 0,
+                tile: true,
+                inputs: &inputs,
+                params: &params,
+                resource: &|_| None,
+                vars: &vars,
+            };
+            assert_eq!(blend_selected_input(&context).is_none(), blend_crop(&params).is_some());
+            blend(&context).map(|mut images| images.remove(0))
+        };
+        let blended = |image: &Image, x, y| image.get(x, y, false) == foreground.get(x, y, false);
+
+        // The ellipse leaves out the corners of its bounds, also when they are the whole image
+        for area in [FULL_AREA, [0.75, 0.25, 0.8, 0.2]] {
+            let round = cook("ellipse", area).unwrap();
+            assert!(blended(&round, 1, 1) && blended(&round, 2, 0));
+            assert_eq!(round.get(0, 0, false), background.get(0, 0, false));
+            assert_eq!(round.get(3, 3, false), background.get(3, 3, false));
+        }
+        assert_eq!(cook("ellipse", [0.5, 0.5, 0.0, 1.0]).unwrap().data(), background.data(), "an ellipse without a width is empty");
+
+        let quarter = [0.0, 0.5, 0.0, 0.5];
+        assert_eq!(cook("disabled", quarter).unwrap().data(), foreground.data());
+        assert_eq!(cook("rectangle", quarter).unwrap().data(), cook("", quarter).unwrap().data());
+        assert!(cook("star", FULL_AREA).is_err());
     }
 
     #[test]

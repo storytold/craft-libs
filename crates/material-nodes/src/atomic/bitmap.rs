@@ -35,13 +35,16 @@ fn bitmap(context: &CookContext) -> CookResult {
     Ok(vec![image])
 }
 
+/// Whether a grayscale node of this size takes the channel mean of an integer image. Other bitmaps give their luminance.
+pub(super) fn reads_stored_levels(image: &Image, [w, h]: [u32; 2]) -> bool {
+    image.integer_sampling() && [image.width(), image.height(), w, h].into_iter().all(u32::is_power_of_two)
+}
+
 /// Cook an already decoded resource, including recovery after a failed device submission.
 pub fn bitmap_image(source: Option<Image>, name: &str, [w, h]: [u32; 2], color: bool, tile: bool, format: OutputFormat) -> Result<Image, String> {
     let image = match source {
         Some(image)
-            if image.integer_sampling()
-                && ((image.width(), image.height()) != (w, h) || (!color && image.kind() == Kind::Color))
-                && [image.width(), image.height(), w, h].into_iter().all(u32::is_power_of_two) =>
+            if reads_stored_levels(&image, [w, h]) && ((image.width(), image.height()) != (w, h) || (!color && image.kind() == Kind::Color)) =>
         {
             // The first filtered level converts RGB to its channel mean before storing it.
             let kind = if color { image.kind() } else { Kind::Gray };

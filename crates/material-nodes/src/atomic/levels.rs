@@ -61,7 +61,7 @@ fn ranges(context: &CookContext<'_>, gray: bool) -> [ChannelRange; 4] {
         }
 
         let rgba = context.v4(name);
-        if gray { [(rgba[0] + rgba[1] + rgba[2]) / 3.0; 4] } else { rgba }
+        if gray { [crate::ops::mean_rgb(rgba); 4] } else { rgba }
     };
     let endpoint = |name| {
         let values = control(name);
@@ -90,6 +90,7 @@ struct ChannelRange {
     out_low: f32,
     // Keep the original endpoint when the device replaces only the lower one
     out_high: f32,
+    /// `out_high - out_low`, which is infinite for finite endpoints more than the largest `f32` apart
     out_span: f32,
 }
 
@@ -111,6 +112,10 @@ impl ChannelRange {
         let t = if t.is_finite() { t } else { 0.0 };
         let t = if clamp { t.clamp(0.0, 1.0) } else { t };
         let curved = if t == 0.0 || t == 1.0 { t } else { crate::function::signed_pixel_power(t, self.gamma) };
+        if self.out_span.is_infinite() {
+            let (low, high) = (f64::from(self.out_low), f64::from(self.out_high));
+            return f64::from(curved).mul_add(high - low, low) as f32;
+        }
         curved.mul_add(self.out_span, self.out_low)
     }
 }
@@ -123,6 +128,20 @@ mod levels_tests {
     fn enormous_ranges_flush_the_reciprocal_before_scaling_the_pixel() {
         assert!(levels_fn(3.0, 0.0, 0.5, 2.0_f32.powi(125), 0.0, 1.0) > f32::MIN_POSITIVE);
         assert_eq!(levels_fn(3.0, 0.0, 0.5, 2.0_f32.powi(127), 0.0, 1.0).to_bits(), 0);
+    }
+
+    #[test]
+    fn output_endpoints_further_apart_than_the_largest_float_stay_finite() {
+        use super::{ChannelRange, LevelsCurve};
+
+        let mapped = [0.0, 0.5, 1.0].map(|value| levels_fn(value, 0.0, 0.5, 1.0, -2e38, 2e38));
+        assert_eq!(mapped, [-2e38, 0.0, 2e38]);
+
+        // Such endpoints are not split for a device, which subtracts them as `f32`. Their tables still differ.
+        let curve = |high| LevelsCurve { ranges: [0; 4].map(|_| ChannelRange::new(0.0, 0.5, 1.0, -2e38, high)), channels: 1, clamp: true };
+        assert!(curve(2e38).split_output().is_none());
+        assert!(curve(1.0).split_output().is_some());
+        assert!(!curve(2e38).same_table(&curve(3e38)));
     }
 
     #[test]
