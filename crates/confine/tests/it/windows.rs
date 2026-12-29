@@ -60,3 +60,15 @@ fn alternate_spelling_uses_the_files_actual_name() {
     let requested = layout.dir.path().join("WRITE").join("NOTES.txt");
     assert!(layout.confinement().open_read(requested).is_ok());
 }
+
+/// An existing dangling Windows symlink cannot stand in for the requested exclusive create.
+#[test]
+fn create_requires_the_requested_windows_leaf_to_be_new() {
+    let layout = Layout::new();
+    let alias = layout.write.join("alias.txt");
+    symlink_file("missing.txt", &alias).expect("link to missing file");
+    let error = refusal(layout.confinement().create(&alias));
+    assert!(matches!(error.reason(), Reason::Io(error) if error.kind() == std::io::ErrorKind::AlreadyExists));
+    assert!(!layout.write.join("missing.txt").exists());
+    assert!(fs::symlink_metadata(alias).expect("link remains").is_symlink());
+}

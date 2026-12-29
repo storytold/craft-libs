@@ -17,7 +17,7 @@ reason. The caller uses the handle. It never receives a path to open later.
   `Confinement::new` builds either list, and does not require both.
 - A root that doesn't exist, or isn't a directory, is an error at startup.
 - A relative path is resolved against the first write root, or the first read root when there is none.
-- `..` is collapsed. Links are resolved, and the resolved path is compared component by component
+- `..` is collapsed before following links. The resolved path is compared component by component
   with the roots. Names are compared exactly.
 - Network paths (`\\server\share`, `//server/share`, `\\host@SSL\share`, `\\?\UNC\`, `\\.\`, `\??\`) and
   device names in any component (`NUL`, `COM1`, `CONIN$`, `NUL.`, `NUL .txt`) are refused from their
@@ -26,7 +26,7 @@ reason. The caller uses the handle. It never receives a path to open later.
 
 ## Platforms
 
-Linux uses `openat2` beneath an open root descriptor. macOS and FreeBSD use their
+Linux requires kernel 5.6 or later and uses `openat2` beneath an open root descriptor. macOS and FreeBSD use their
 beneath-root open flags. Other Unix platforms walk one component at a time without following links.
 Windows opens each component relative to a held directory and compares the normalized names
 reported by the handles. It refuses mapped network drives, drive-relative paths and alternate

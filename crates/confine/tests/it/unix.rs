@@ -140,3 +140,15 @@ fn a_fifo_is_never_opened_as_a_regular_file() {
     assert!(matches!(refusal(confinement.open_read("fifo")).reason(), Reason::NotRegularFile));
     assert!(matches!(refusal(confinement.open_write("fifo")).reason(), Reason::NotRegularFile));
 }
+
+/// Exclusive creation leaves an existing link and its missing destination alone.
+#[test]
+fn create_requires_the_requested_leaf_to_be_new() {
+    let layout = Layout::new();
+    let alias = layout.write.join("alias");
+    symlink("missing.txt", &alias).expect("link to a missing file");
+    let error = refusal(layout.confinement().create(&alias));
+    assert!(matches!(error.reason(), Reason::Io(error) if error.kind() == std::io::ErrorKind::AlreadyExists));
+    assert!(!layout.write.join("missing.txt").exists());
+    assert!(fs::symlink_metadata(alias).expect("link remains").is_symlink());
+}

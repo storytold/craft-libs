@@ -29,10 +29,7 @@ pub(crate) fn open_beneath(root: BorrowedFd<'_>, relative: &Path, access: Access
         return Err(Reason::NotRegularFile);
     }
     // A link count above one means another name reaches this file, possibly outside the root.
-    let links = u64::from(stat.st_nlink);
-    if links != 1 {
-        return Err(Reason::HardLink { links });
-    }
+    Reason::require_single_link(stat.st_nlink)?;
     Ok(File::from(fd))
 }
 
@@ -47,12 +44,23 @@ fn flags(access: Access) -> OFlags {
     }
 }
 
+/// Verifies kernel support for the confined Linux open before accepting a root.
+#[cfg(target_os = "linux")]
+pub(crate) fn check_available(root: &OwnedFd) -> Result<(), Reason> {
+    openat2(root, ".", OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty(), LINUX_RESOLVE)
+        .map(drop)
+        .map_err(|error| if error == Errno::NOSYS { Reason::Unsupported } else { to_reason(error) })
+}
+
+/// Kernel-enforced confinement used by the Linux startup check and all subsequent opens.
+#[cfg(target_os = "linux")]
+const LINUX_RESOLVE: ResolveFlags = ResolveFlags::BENEATH.union(ResolveFlags::NO_MAGICLINKS).union(ResolveFlags::NO_SYMLINKS);
+
 /// Opens a previously resolved name beneath the Linux root without following replacement links.
 #[cfg(target_os = "linux")]
 fn open_relative(root: BorrowedFd<'_>, relative: &Path, access: Access) -> Result<OwnedFd, Reason> {
-    let resolve = ResolveFlags::BENEATH | ResolveFlags::NO_MAGICLINKS | ResolveFlags::NO_SYMLINKS;
     let mode = if access == Access::Create { Mode::from_raw_mode(0o666) } else { Mode::empty() };
-    openat2(root, relative, flags(access), mode, resolve).map_err(to_reason)
+    openat2(root, relative, flags(access), mode, LINUX_RESOLVE).map_err(to_reason)
 }
 
 /// Opens a resolved path using the kernel's beneath-root and no-symlink checks.

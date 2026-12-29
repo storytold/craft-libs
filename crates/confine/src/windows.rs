@@ -21,8 +21,8 @@ pub(crate) struct Resolved {
 }
 
 /// Resolves a local absolute path, checking link text before walking to its target.
-pub(crate) fn resolve(path: &Path, link_allowed: &dyn Fn(&Path) -> bool) -> Result<PathBuf, Reason> {
-    resolve_path(path, false, link_allowed).map(|resolved| resolved.path)
+pub(crate) fn resolve(path: &Path, directory: bool, link_allowed: &dyn Fn(&Path) -> bool) -> Result<PathBuf, Reason> {
+    resolve_path(path, directory, link_allowed).map(|resolved| resolved.path)
 }
 
 /// Resolves a configured root and keeps the directory open.
@@ -204,9 +204,7 @@ pub(crate) fn open_beneath(root: &File, root_path: &Path, relative: &Path, acces
     if info.directory {
         return Err(Reason::NotRegularFile);
     }
-    if info.links != 1 {
-        return Err(Reason::HardLink { links: info.links.into() });
-    }
+    Reason::require_single_link(info.links)?;
     if child_path(&path, &file)?.file_name() != Some(leaf.as_os_str()) {
         return Err(Reason::OutsideRoots);
     }

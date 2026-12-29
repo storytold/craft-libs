@@ -1,4 +1,4 @@
-//! Lexical normalization and Unix path resolution. Link text is checked before following it.
+//! Lexical normalization before Unix path resolution. Link text is checked before following it.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -42,8 +42,8 @@ mod unix {
     }
 
     /// Resolves an access path, retaining missing components for create.
-    pub(crate) fn resolve(path: &Path, link_allowed: &dyn Fn(&Path) -> bool) -> Result<PathBuf, Reason> {
-        resolve_path(path, false, link_allowed).map(|(path, _)| path)
+    pub(crate) fn resolve(path: &Path, directory: bool, link_allowed: &dyn Fn(&Path) -> bool) -> Result<PathBuf, Reason> {
+        resolve_path(path, directory, link_allowed).map(|(path, _)| path)
     }
 
     /// Resolves a root and returns its held directory descriptor.
@@ -67,7 +67,11 @@ mod unix {
 
     /// Uses only single-component, no-follow operations while examining an absolute path.
     fn walk(path: &Path, directory: bool) -> Result<Walk, Reason> {
-        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        #[cfg(target_os = "linux")]
+        let lookup = OFlags::PATH;
+        #[cfg(not(target_os = "linux"))]
+        let lookup = OFlags::RDONLY;
+        let flags = lookup | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let mut dir = openat(CWD, "/", flags, Mode::empty()).map_err(io_reason)?;
         let mut parent = PathBuf::from("/");
         let suffix = path.strip_prefix("/").map_err(|_| Reason::OutsideRoots)?;

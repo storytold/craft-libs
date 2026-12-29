@@ -151,6 +151,8 @@ impl Root {
             Reason::Io(source) => root_io(path, source),
             reason => RootError::Refused { path: path.into(), reason },
         })?;
+        #[cfg(target_os = "linux")]
+        open::check_available(&dir).map_err(|reason| RootError::Refused { path: path.into(), reason })?;
         Ok(Self { path: canonical, alias: path.into(), dir })
     }
 
@@ -256,14 +258,7 @@ impl Confinement {
             return Err(refuse(Reason::OutsideRoots));
         };
         let requested = if path.is_absolute() { path.to_path_buf() } else { base.path.join(path) };
-        #[cfg(any(unix, windows))]
-        let link_allowed = |link: &Path| self.allowed(access).any(|root| root.contains_link(link));
-        #[cfg(windows)]
-        let target = windows::resolve(&requested, &link_allowed).map_err(refuse)?;
-        #[cfg(unix)]
-        let target = resolve::resolve(&requested, &link_allowed).map_err(refuse)?;
-        #[cfg(not(any(unix, windows)))]
-        let target = requested;
+        let target = self.resolve_access(&requested, access).map_err(refuse)?;
         let Some(root) = self.pick_root(access, &target) else {
             return Err(refuse(Reason::OutsideRoots));
         };
@@ -272,6 +267,30 @@ impl Confinement {
         };
         let file = open_in(root, relative, access).map_err(refuse)?;
         Ok(OpenFile { file, access })
+    }
+
+    /// Resolves links for existing files and only parent-directory links for exclusive creation.
+    #[cfg(any(unix, windows))]
+    fn resolve_access(&self, requested: &Path, access: Access) -> Result<PathBuf, Reason> {
+        let link_allowed = |link: &Path| self.allowed(access).any(|root| root.contains_link(link));
+        #[cfg(unix)]
+        let resolve = resolve::resolve;
+        #[cfg(windows)]
+        let resolve = windows::resolve;
+        if access == Access::Create {
+            let requested = resolve::collapse(requested).ok_or(Reason::OutsideRoots)?;
+            let name = requested.file_name().ok_or(Reason::NotRegularFile)?;
+            let parent = requested.parent().ok_or(Reason::OutsideRoots)?;
+            Ok(resolve(parent, true, &link_allowed)?.join(name))
+        } else {
+            resolve(requested, false, &link_allowed)
+        }
+    }
+
+    /// Refuses access on platforms without a confined backend.
+    #[cfg(not(any(unix, windows)))]
+    fn resolve_access(&self, _: &Path, _: Access) -> Result<PathBuf, Reason> {
+        Err(Reason::Unsupported)
     }
 
     /// The roots an access may use: read roots and write roots for a read, write roots otherwise.
@@ -394,6 +413,15 @@ pub enum Reason {
     Unsupported,
     /// The file system reported an error.
     Io(io::Error),
+}
+
+#[cfg(any(unix, windows))]
+impl Reason {
+    /// Accepts the platform's link count only when it identifies a single name.
+    fn require_single_link(count: impl Into<u64>) -> Result<(), Self> {
+        let links = count.into();
+        if links == 1 { Ok(()) } else { Err(Self::HardLink { links }) }
+    }
 }
 
 impl fmt::Display for Reason {
