@@ -515,3 +515,26 @@ fn a_link_to_a_bare_fragment_stays_an_internal_fragment_and_a_web_link_stays_ext
     assert!(links.contains(&("#_ftn1", false)), "{links:?}");
     assert!(links.contains(&("https://example.com/", true)), "{links:?}");
 }
+
+/// LibreOffice reads the charts of Office 2007 by other defaults, and tells them by these two.
+#[test]
+fn a_file_of_office_2007_still_says_so_and_later_ones_do_not() {
+    let saved = |version: &str| {
+        let pptx = common::rewrite(
+            &common::export(&deck()),
+            |n, d| {
+                Some(if n == "docProps/app.xml" {
+                    format!(r#"<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Application>Microsoft Office PowerPoint</Application><AppVersion>{version}</AppVersion></Properties>"#).into_bytes()
+                } else {
+                    d.to_vec()
+                })
+            },
+            &[],
+        );
+        part(&common::export(&common::import(&common::export(&common::import(&pptx)))), "docProps/app.xml")
+    };
+    let old = saved("12.0000");
+    assert!(old.contains("<Application>Microsoft Office PowerPoint</Application>") && old.contains("<AppVersion>12.0000</AppVersion>"), "{old}");
+    let new = saved("16.0000");
+    assert!(!new.contains("Microsoft") && !new.contains("AppVersion"), "{new}");
+}

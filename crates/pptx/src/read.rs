@@ -296,6 +296,25 @@ fn keepable(name: &str) -> bool {
         && !n.starts_with("[content_types]")
 }
 
+/// The program that wrote a file of the 2007 version, as `<version> <name>` in a kept
+/// `docProps/app.xml`. LibreOffice goes by both: Office 2007 left out chart settings (which data
+/// labels show, minor tick marks, the axis crossing) that later versions write, and the ones
+/// missing from a chart by any other program get other defaults.
+fn office_2007(pkg: &Package) -> Option<crate::KeptPart> {
+    let props = pkg.xml(APP_PART)?.root;
+    let text = |n: &str| Some(props.child(Local(n))?.text().trim().to_string());
+    let (name, version) = (text("Application")?, text("AppVersion")?);
+    let ok = name.starts_with("Microsoft") && name.len() <= 64 && version.len() <= 16 && version.starts_with("12.");
+    (ok && version.bytes().all(|c| c.is_ascii_digit() || c == b'.')).then(|| crate::KeptPart {
+        name: APP_PART.into(),
+        xml: format!("{version} {name}"),
+        ..Default::default()
+    })
+}
+
+/// The extended properties part. As a kept part it only holds what [`office_2007`] says.
+pub(crate) const APP_PART: &str = "docProps/app.xml";
+
 /// Custom XML data, sensitivity labels and custom properties, with the parts they relate to
 /// (`itemProps`) and their relationships parts, as written.
 fn kept_parts(pkg: &Package, pres_path: &str) -> Vec<crate::KeptPart> {
@@ -468,6 +487,7 @@ fn import_report_with_chart_points(
     read_document_properties(&mut p, &pkg, &root_rels);
 
     p.kept_parts = kept_parts(&pkg, &pres_path);
+    p.kept_parts.extend(office_2007(&pkg));
 
     inherit_placeholder_geometry(&mut p);
     default_text_anchor(&mut p);
