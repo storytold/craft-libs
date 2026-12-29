@@ -77,6 +77,32 @@ fn a_picture_placed_from_where_the_lines_start_is_placed_from_the_column() {
 }
 
 #[test]
+fn a_picture_is_placed_from_the_lines_of_an_unnumbered_or_split_paragraph() {
+    let frame = r#"<draw:frame draw:style-name="fr1" text:anchor-type="paragraph" svg:x="10pt" svg:y="0pt" svg:width="20pt" svg:height="20pt"><draw:image xlink:href="Pictures/a.png"/></draw:frame>"#;
+    // How far from the column each picture is.
+    let places = |level: &str, body: &str| {
+        let content = format!(
+            r##"<office:document-content {NS_T} {NS_D} xmlns:dc="http://purl.org/dc/elements/1.1/"><office:automatic-styles><style:style style:name="P" style:family="paragraph"><style:paragraph-properties fo:margin-left="72pt" fo:text-indent="-36pt"/></style:style><style:style style:name="fr1" style:family="graphic"><style:graphic-properties style:wrap="run-through" style:horizontal-pos="from-left" style:horizontal-rel="paragraph-content" style:vertical-pos="from-top" style:vertical-rel="paragraph"/></style:style><text:list-style style:name="L"><text:list-level-style-number text:level="1" style:num-format="1">{level}</text:list-level-style-number></text:list-style></office:automatic-styles><office:body><office:text>{body}</office:text></office:body></office:document-content>"##
+        );
+        let png = [b"\x89PNG\r\n\x1a\n".as_slice(), &[7u8; 64]].concat();
+        let d = import(&zip_of(&[("content.xml", content.as_bytes()), ("Pictures/a.png", &png)])).unwrap();
+        let objects = d.body.iter().filter_map(|b| b.as_para()).flat_map(|p| p.objects.iter());
+        objects.filter_map(|o| if let InlineObject::Image { float, .. } = o { Some(float.x) } else { None }).collect::<Vec<_>>()
+    };
+    // An item's second paragraph has no number, so no hanging first line.
+    let list = format!(
+        r#"<text:list text:style-name="L"><text:list-item><text:p>{frame}one</text:p><text:p>{frame}two</text:p></text:list-item></text:list>"#
+    );
+    let level = r#"<style:list-level-properties text:list-level-position-and-space-mode="label-alignment"><style:list-level-label-alignment fo:margin-left="50pt" fo:text-indent="-20pt"/></style:list-level-properties>"#;
+    assert_eq!(places(level, &list), [40.0, 60.0]);
+    // A deleted paragraph mark splits the paragraph: both parts' pictures keep their place.
+    let split = format!(
+        r#"<text:tracked-changes><text:changed-region text:id="d1"><text:deletion><office:change-info><dc:creator>A</dc:creator><dc:date>2026-01-02T03:04:05</dc:date></office:change-info><text:p>x</text:p><text:p>y</text:p></text:deletion></text:changed-region></text:tracked-changes><text:p text:style-name="P">{frame}one<text:change text:change-id="d1"/>{frame}two</text:p>"#
+    );
+    assert_eq!(places("", &split), [46.0, 46.0]);
+}
+
+#[test]
 fn an_inline_frame_placed_against_the_text_is_raised_from_its_size() {
     // LibreOffice's style templates: a logo centred on the text (`middle` relative to `text`)
     // stands with its middle at the text's (measured: half the text's ascent less its descent

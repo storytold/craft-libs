@@ -170,6 +170,8 @@ impl Body<'_> {
         // The host paragraph now ends at the first deleted paragraph's mark.
         cur.mark_del = Some(Box::new(mark.clone()));
         cur.mark_ins = first_mark_ins;
+        // `end_para` does this for the rest, which has the same start.
+        crate::text::frames::from_column(&mut cur.inlines, self.para_starts.last().copied().unwrap_or(0.0));
         self.finish_para(cur);
         for (k, mut p) in it.enumerate() {
             if k + 2 == n {

@@ -450,12 +450,16 @@ pub(super) struct Body<'a> {
     next_comment: u32,
 }
 
+/// The left indent, points, of a paragraph without a number in list `li`, where no style states one.
+fn unnumbered_indent(li: &ListInfo) -> f32 {
+    li.label.and_then(|l| l.indent).map_or((f32::from(li.level) + 1.0) * 36.0, |i| f32::from(i) / 20.0)
+}
+
 /// `p`, read as a list's paragraph, as one the list doesn't number (a list item's second paragraph,
 /// a list header's): a paragraph of its own at the level's text indent.
 fn unnumbered(p: &mut Para) {
     let Some(li) = p.list.take() else { return };
-    let indent = li.label.and_then(|l| l.indent).map_or((f32::from(li.level) + 1.0) * 36.0, |i| f32::from(i) / 20.0);
-    p.spacing.left = p.spacing.left.or(Some(indent));
+    p.spacing.left = p.spacing.left.or(Some(unnumbered_indent(&li)));
     p.spacing.first = p.spacing.first.or(Some(0.0));
     p.item = Some(li.level.min(8));
 }
@@ -1229,7 +1233,10 @@ impl Body<'_> {
         }
         // Its list level's indents hold where no style states any.
         let (left, first) = look.indents;
-        let (level_left, hanging) = p.list.as_ref().and_then(|l| l.label?.position()).unwrap_or_default();
+        let (level_left, hanging) = match &p.list {
+            Some(li) if self.para_cont => (unnumbered_indent(li), 0.0),
+            list => list.as_ref().and_then(|l| l.label?.position()).unwrap_or_default(),
+        };
         self.para_starts.push(left.unwrap_or(level_left) + first.unwrap_or(-hanging).min(0.0));
         let kind_size = matches!(kind, Kind::Code | Kind::Heading(_) | Kind::Title).then(|| style.and_then(|s| self.styles.named_size(s))).flatten();
         self.para_sizes.push((kind_size, style.is_some_and(|s| self.styles.states_size(s))));
