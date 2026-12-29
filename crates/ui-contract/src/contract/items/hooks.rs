@@ -396,6 +396,11 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         if self.offset != offset {
             focus::note_body_scroll(&cx.core.ctx, cx.core.id);
         }
+        // A capped collection is the scroll owner of what its rows hold: a body in a row learns of a scroll move around
+        // the collection from it.
+        if let Some(around) = cx.core.env.scroll_owner() {
+            focus::note_scroll_around(&cx.core.ctx, cx.core.id, around);
+        }
         // A move of the bar, a page key, a reveal or the middle button leaves the end.
         self.follows_end &= self.offset == before;
         self.offset = self.in_range(self.offset, view);

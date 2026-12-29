@@ -2613,18 +2613,21 @@ enum Unit<'a> {
 }
 
 impl Unit<'_> {
+    /// Whether the unit has a check box beside other rows, shown or hidden: the answer stays the same as rows show and
+    /// hide, so the ids of its line do too.
     fn has_check(self) -> bool {
         match self {
-            Self::One(row) => is_check(row),
+            Self::One(row) | Self::WithNested(row, _) => is_check(row),
             Self::Pair(first, second) => is_check(first) || is_check(second),
-            Self::WithNested(..) => false,
         }
     }
 
+    /// Whether the unit now shows check boxes alone, or `None` while it shows nothing. A check box with a row nested
+    /// under it counts once that row is hidden.
     fn visible_checks(self, fields: &DialogFields) -> Option<bool> {
         match self {
             Self::One(row) => row.visible(fields).then(|| is_check(row)),
-            Self::WithNested(row, _) => row.visible(fields).then_some(false),
+            Self::WithNested(row, nested) => row.visible(fields).then(|| is_check(row) && !nested.iter().any(|nested| nested.visible(fields))),
             Self::Pair(first, second) => match (first.visible(fields), second.visible(fields)) {
                 (true, true) => Some(is_check(first) && is_check(second)),
                 (true, false) => Some(is_check(first)),

@@ -113,6 +113,29 @@ fn a_wrapped_check_line_uses_the_control_column_when_its_number_is_hidden() {
     }
 }
 
+/// A line of check boxes wraps in the control column while the row nested under its first one is hidden, and keeps its
+/// ids when that row shows.
+#[trial]
+fn a_check_box_whose_nested_row_is_hidden_counts_as_a_check_box() {
+    let nested = Param::number("count", "Count", 1.0, 1.0, 0).under_row("one").visible_when("alone", true);
+    let last = "a second box with a long name";
+    let (mut fixture, values) = form(vec![check("one"), nested, check(last).beside_previous()], 290.0, Direction::Ltr);
+    let nodes = |fixture: &Fixture| ["one", last].map(|name| fixture.by_label(name).expect("the check box shows").node);
+    let ids = nodes(&fixture);
+    for visible in [false, true, false] {
+        values.borrow_mut().set("alone", FieldValue::Bool(visible));
+        fixture.settle();
+        assert_eq!(fixture.by_label("Count").is_some(), visible);
+        assert_eq!(nodes(&fixture), ids, "the check boxes keep their ids");
+        let (alone, one, last) = (row(&fixture, "alone"), row(&fixture, "one"), row(&fixture, last));
+        assert!((one.left() - alone.left()).abs() < SNAP, "the line starts in the control column: {one:?} under {alone:?}");
+        if !visible {
+            assert!(last.top() > one.bottom() - SNAP, "the last check box wraps: {last:?} after {one:?}");
+            assert!((last.left() - one.left()).abs() < SNAP, "it starts under the first: {last:?} under {one:?}");
+        }
+    }
+}
+
 /// A check box or a field without a caption that follows another row stands right after it, whatever the line's first row
 /// is.
 #[trial]
