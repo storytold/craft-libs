@@ -9,9 +9,9 @@
 use std::path::{Path, PathBuf};
 
 use craft_design_lint::{
-    COMMITTED_TEXT, CONTROL_CLICK, COPIED_SAMPLES, HELD_FOLDER, LOGGED_CREDENTIAL, NAME_COUNT, NO_ASSERTION, PRIVATE_MODE, RANDOM_SEED,
-    RANDOM_SOURCE, ROOT_UNCHECKED, SAVE_KEY, SLEEP, SYSTEM_UNWRAP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS, THREAD_SPAWN,
-    UNFLUSHED, VISIBLE_CENTER, WAITING_PLACES, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
+    COMMITTED_TEXT, CONTROL_CLICK, COPIED_SAMPLES, Error, FREEBSD_LINT, HELD_FOLDER, LOGGED_CREDENTIAL, NAME_COUNT, NO_ASSERTION, PRIVATE_MODE,
+    RANDOM_SEED, RANDOM_SOURCE, ROOT_UNCHECKED, SAVE_KEY, SLEEP, SYSTEM_UNWRAP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS,
+    THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER, WAITING_PLACES, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
 };
 
 /// Each rule, its fixture's name, and the lines it reports in the reject fixture.
@@ -426,7 +426,7 @@ fn a_file_that_is_private_on_unix_alone_is_checked() {
         assert_eq!(found(&reject, path), [], "{path}");
     }
     assert_eq!(hits(&reject, &[]), []);
-    // A file that only a `cfg(unix)` elsewhere declares calls `mode` without a `cfg` of its own.
+    // A file alone does not tell that its module is declared under a `cfg(unix)`.
     let unix = "fn f(p: &Path) {\n    OpenOptions::new().mode(0o600).open(p);\n}\n";
     assert_eq!(found(unix, "crates/x/src/unix.rs"), []);
     let marked = "fn f(p: &Path) {\n    #[cfg(unix)]\n    // file/private-mode: allow(the file is empty)\n    options.mode(0o600);\n}\n";
@@ -460,6 +460,72 @@ fn a_private_file_that_keeps_an_access_control_list_on_macos_is_checked() {
     let marked =
         "#[cfg(unix)]\nfn f(m: &Metadata) -> bool {\n    // file/private-mode: allow(the caller has the path)\n    m.mode() & 0o077 == 0\n}\n";
     assert_eq!(lines(marked), []);
+}
+
+/// The `cfg` attributes of the declarations that lead to a file count as if they were around its code.
+#[test]
+fn a_private_file_in_a_module_for_one_system_is_checked() {
+    let private = "pub fn f(p: &Path) {\n    OpenOptions::new().mode(0o600).open(p);\n}\n";
+    let guarded =
+        "pub fn g(p: &Path) {\n    let file = OpenOptions::new().mode(0o600).open(p);\n    craft_owner_only::replace_if_listed(CWD, p, file);\n}\n";
+    let tree = Tree::new(
+        "module-cfg",
+        &[
+            (
+                "crates/a/src/lib.rs",
+                "#[cfg(unix)]\nmod unix;\n#[cfg(target_os = \"macos\")]\nmod storage;\n#[cfg(target_os = \"linux\")]\nmod linux;\n\
+                 #[cfg(windows)]\nmod windows;\nmod plain;\nmod inner;\n#[cfg(unix)]\nmod inline {\n    mod deep;\n    #[cfg_attr(target_os = \"macos\", path = \"on_macos.rs\")]\n    mod child;\n}\n\
+                 #[cfg(windows)]\n#[path = \"both.rs\"]\nmod one;\n#[cfg(unix)]\n#[path = \"both.rs\"]\nmod other;\n\
+                 #[cfg(unix)]\n#[path = \"bin/tool.rs\"]\nmod tool;\n\
+                 #[cfg(unix)]\n#[cfg_attr(target_os = \"macos\", path = \"on_macos.rs\")]\nmod by_path;\n\
+                 #[cfg(unix)]\n#[cfg_attr(target_os = \"macos\", path = \"first.rs\")]\n#[path = \"second.rs\"]\nmod by_order;\n\
+                 #[cfg(unix)]\n#[cfg_attr(windows, path = \"windows_default.rs\")]\nmod default_path;\n\
+                 #[cfg(unix)]\n#[cfg_attr(windows, path = \"windows_override.rs\")]\n#[path = \"plain_path.rs\"]\nmod by_plain_path;\n",
+            ),
+            ("crates/a/src/first.rs", private),
+            ("crates/a/src/second.rs", private),
+            ("crates/a/src/on_macos.rs", private),
+            ("crates/a/src/by_path.rs", private),
+            ("crates/a/src/default_path.rs", private),
+            ("crates/a/src/plain_path.rs", private),
+            ("crates/a/src/unix.rs", &format!("mod child;\n{private}")),
+            ("crates/a/src/unix/child.rs", private),
+            ("crates/a/src/storage.rs", &format!("{private}{guarded}")),
+            ("crates/a/src/linux.rs", private),
+            ("crates/a/src/windows.rs", private),
+            ("crates/a/src/plain.rs", private),
+            ("crates/a/src/inner.rs", "#![cfg(unix)]\nmod child;\n"),
+            ("crates/a/src/inner/child.rs", private),
+            ("crates/a/src/inline/deep.rs", private),
+            ("crates/a/src/inline/on_macos.rs", private),
+            // Two declarations load this file, and together they are for every system.
+            ("crates/a/src/both.rs", &format!("mod nested;\n{private}")),
+            ("crates/a/src/nested.rs", private),
+            // A program of its own besides the module.
+            ("crates/a/src/bin/tool.rs", private),
+            // This crate has the functions that the rule asks for.
+            ("crates/owner-only/src/lib.rs", "#[cfg(target_os = \"macos\")]\nmod macos;\n"),
+            ("crates/owner-only/src/macos.rs", private),
+        ],
+    );
+    let findings = check_tests(&tree.0).unwrap().findings;
+    let mut found: Vec<_> = findings.iter().map(|f| (f.path.to_string_lossy().replace('\\', "/"), f.rule, f.line)).collect();
+    found.sort();
+    let expected = [
+        ("default_path", 2),
+        ("first", 2),
+        ("inline/deep", 2),
+        ("inline/on_macos", 2),
+        ("inner/child", 2),
+        ("on_macos", 2),
+        ("plain_path", 2),
+        ("storage", 2),
+        ("unix", 3),
+        ("unix/child", 2),
+    ]
+    .map(|(name, line)| (format!("crates/a/src/{name}.rs"), PRIVATE_MODE, line));
+    assert_eq!(found, expected);
+    assert!(findings.iter().all(|f| f.message.contains("on macOS") && !f.message.contains("on Windows")), "{findings:?}");
 }
 
 /// A function that `Option`, `Result` or `Iterator` calls before it returns has the helper of its caller, in every form of
@@ -1463,6 +1529,203 @@ fn helpers_of_the_crates_tests_and_of_test_kits_count_as_assertions() {
     let silent = ["a/tests/it/own", "b/tests/it/far", "b/tests/it/free", "b/tests/it/other_type", "b/tests/it/product"]
         .map(|name| (format!("crates/{name}.rs"), NO_ASSERTION));
     assert_eq!(found, silent);
+}
+
+/// A workflow that lints `crates/{folder}` in `paths` and `{package}` in the clippy command, beside a command for one
+/// package.
+fn freebsd_workflow(folder: &str, package: &str) -> String {
+    format!(
+        "on:
+  push:
+    paths: &paths
+      # - 'crates/commented/**'
+      - 'crates/{folder}/**'
+      - 'Cargo.toml'
+jobs:
+  lint:
+    with:
+      command: |
+        cargo clippy -p craft-single --locked --target x86_64-unknown-freebsd -- -D warnings
+        cargo clippy --all-targets --all-features --locked --target x86_64-unknown-freebsd \\
+          -p {package} -- -D warnings
+"
+    )
+}
+
+/// The path, line and message of each `ci/freebsd-lint` finding in a tree with `workflow` and `files`. The files hold
+/// nothing else to find. `crates/b` is the package `other-b`, and each other crate has the usual name.
+fn freebsd_findings(name: &str, workflow: &str, files: &[(&str, &str)]) -> Vec<(String, usize, String)> {
+    let manifests = [("a", "craft-a"), ("b", "other-b"), ("craft", "craft"), ("pkcs7", "craft-pkcs7"), ("testkit", "craft-testkit")]
+        .map(|(folder, package)| (format!("crates/{folder}/Cargo.toml"), format!("[package]\nname = \"{package}\"\n")));
+    let mut files = files.to_vec();
+    files.extend(manifests.iter().map(|(path, text)| (path.as_str(), text.as_str())));
+    files.push((".github/workflows/freebsd.yml", workflow));
+    let tree = Tree::new(name, &files);
+    let report = check_tests(&tree.0).unwrap();
+    let found = report.findings.into_iter().map(|f| {
+        assert_eq!(f.rule, FREEBSD_LINT, "{f}");
+        (f.path.to_string_lossy().replace('\\', "/"), f.line, f.message)
+    });
+    found.collect()
+}
+
+#[test]
+fn code_that_differs_on_freebsd_needs_the_freebsd_lint() {
+    let differ = [
+        "#[cfg(target_os = \"linux\")]\nfn f() {}\n",
+        "#[cfg(not(any(windows, target_os = \"macos\", target_os = \"linux\")))]\nmod other;\n",
+        "#[cfg(any(test, all(target_os = \"freebsd\", feature = \"a\")))]\nfn f() {}\n",
+        "#![cfg_attr(target_os = \"linux\", allow(dead_code))]\n",
+        "fn f() -> bool { cfg!(target_env = \"gnu\") }\n",
+        "cfg_if! { if #[cfg(target_os = \"linux\")] { fn f() {} } }\n",
+        "struct S { #[cfg(target_os = \"linux\")] fd: i32 }\n",
+    ];
+    let agree = [
+        "#[cfg(any(target_os = \"linux\", target_os = \"freebsd\"))]\nfn f() {}\n",
+        "#[cfg(any(all(target_os = \"linux\", feature = \"a\"), all(target_os = \"freebsd\", feature = \"a\")))]\nfn f() {}\n",
+        "#[cfg(any(all(target_os = \"linux\", feature = \"a\"), all(target_os = \"freebsd\", feature = r\"a\")))]\nfn f() {}\n",
+        "#[cfg(all(unix, not(target_os = \"macos\"), target_arch = \"x86_64\"))]\nfn f() {}\n",
+        "#[cfg(all(test, target_os = \"linux\"))]\nfn f() {}\n",
+        "#[cfg(test)]\nmod tests {\n    #[cfg(target_os = \"linux\")]\n    fn f() {}\n}\n",
+        "impl S {\n    #[cfg(test)]\n    fn f() -> bool { cfg!(target_os = \"linux\") }\n}\n",
+        "cfg_if! { if #[cfg(test)] { fn f() -> bool { cfg!(target_os = \"linux\") } } }\n",
+        "const TEXT: &str = stringify!(cfg!(target_os = \"linux\"));\n",
+        "#![cfg(test)]\n#[cfg(target_os = \"linux\")]\nfn f() {}\n",
+        r#"
+trait T {
+    #[cfg(windows)]
+    fn f() -> bool { cfg!(target_os = "linux") }
+    #[cfg(windows)]
+    const FLAG: bool = cfg!(target_os = "linux");
+}
+impl S {
+    #[cfg(test)]
+    const FLAG: bool = cfg!(target_os = "linux");
+}
+enum E {
+    #[cfg(windows)]
+    V = cfg!(target_os = "linux") as isize,
+}
+fn f() {
+    match true {
+        #[cfg(windows)]
+        true => cfg!(target_os = "linux"),
+        _ => false,
+    };
+    S {
+        #[cfg(windows)]
+        flag: cfg!(target_os = "linux"),
+    };
+}
+"#,
+        "// target_os\n#[cfg(all(feature = \"a\", feature = \"b\", feature = \"c\", feature = \"d\", feature = \"e\", feature = \"f\", \
+         feature = \"g\", feature = \"h\", feature = \"i\", feature = \"j\", feature = \"k\", feature = \"l\", feature = \"m\"))]\nfn f() {}\n",
+        "#[cfg(windows)]\nmod windows {\n    #[cfg(target_os = \"linux\")]\n    fn f() {}\n}\n",
+        "/// `#[cfg(target_os = \"linux\")]`\nfn f() -> &'static str { \"cfg(target_os = \\\"linux\\\")\" }\n",
+    ];
+    let workflow = freebsd_workflow("a", "craft-a");
+    let found = |src: &str| freebsd_findings("freebsd-code", &workflow, &[("crates/a/src/lib.rs", ""), ("crates/b/src/lib.rs", src)]);
+    for src in differ {
+        let found = found(src);
+        assert!(matches!(found.as_slice(), [(path, 1, _)] if path == "crates/b/src/lib.rs"), "{src}: {found:?}");
+    }
+    for src in agree {
+        assert_eq!(found(src), [], "{src}");
+    }
+}
+
+#[test]
+fn a_crate_without_the_freebsd_lint_gets_one_finding_in_its_first_file() {
+    let src = "#[cfg(target_os = \"linux\")]\nfn f() {}\n";
+    let names: Vec<String> = (0..40).map(|n| format!("crates/b/src/m{n:02}.rs")).collect();
+    let mut files: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), src)).collect();
+    files.push(("crates/a/src/lib.rs", ""));
+    let found = freebsd_findings("freebsd-first", &freebsd_workflow("a", "craft-a"), &files);
+    assert!(matches!(found.as_slice(), [(path, 1, _)] if path == "crates/b/src/m00.rs"), "{found:?}");
+}
+
+#[test]
+fn the_freebsd_lint_leaves_out_tests_and_the_crates_it_cannot_compile() {
+    let src = "#[cfg(target_os = \"linux\")]\nfn f() {}\n";
+    let files = [
+        ("crates/a/src/lib.rs", src),
+        ("crates/b/src/lib.rs", "#[cfg(test)]\nmod tests;\n"),
+        ("crates/b/src/tests.rs", src),
+        ("crates/b/tests/it/main.rs", src),
+        ("crates/b/build.rs", src),
+        ("crates/b/examples/show.rs", src),
+        ("crates/testkit/src/lib.rs", src),
+        ("crates/pkcs7/src/lib.rs", src),
+        ("crates/no-package/src/lib.rs", src),
+        ("crates/craft/src/lib.rs", src),
+    ];
+    assert_eq!(freebsd_findings("freebsd-left-out", &freebsd_workflow("a", "craft-a"), &files), []);
+}
+
+#[test]
+fn a_root_without_the_freebsd_workflow_has_no_finding() {
+    let tree = Tree::new(
+        "freebsd-no-workflow",
+        &[("crates/a/Cargo.toml", "[package]\nname = \"craft-a\"\n"), ("crates/a/src/lib.rs", "#[cfg(target_os = \"linux\")]\nfn f() {}\n")],
+    );
+    assert!(check_tests(&tree.0).unwrap().findings.is_empty());
+}
+
+#[test]
+fn the_freebsd_workflow_must_fit_the_source_limit() {
+    let workflow = ".github/workflows/freebsd.yml";
+    let tree = Tree::new("freebsd-oversized", &[("crates/a/src/lib.rs", ""), (workflow, "")]);
+    std::fs::File::create(tree.0.join(workflow)).unwrap().set_len(16 * 1024 * 1024 + 1).unwrap();
+    let report = check_tests(&tree.0).unwrap();
+    let found: Vec<_> = report.findings.iter().map(|f| (f.path.as_path(), f.rule)).collect();
+    assert_eq!(found, [(Path::new(workflow), "parse")]);
+    assert!(report.findings[0].message.contains("16 MiB limit"));
+}
+
+#[test]
+fn the_two_lists_of_the_freebsd_lint_name_the_same_crates() {
+    let files = [("crates/a/src/lib.rs", ""), ("crates/b/src/lib.rs", ""), ("crates/c/Cargo.toml", "[package]\nname = \"craft-c\"\n")];
+    let found = |workflow: &str| freebsd_findings("freebsd-lists", workflow, &files);
+    assert_eq!(found(&freebsd_workflow("b", "other-b")), [], "the package has the name of its manifest");
+    assert_eq!(found(&freebsd_workflow("c", "craft-c")), []);
+    let commented = freebsd_workflow("a", "craft-a").replace("'crates/a/**'", "'crates/a/**' # filesystem checks");
+    assert_eq!(found(&commented), []);
+
+    let both = found(&freebsd_workflow("a", "other-b"));
+    let [(_, path, no_package), (_, command, no_path)] = both.as_slice() else { panic!("{both:?}") };
+    assert!(path < command && no_package.contains("`-p craft-a`") && no_path.contains("'crates/b/**'"), "{both:?}");
+
+    let equals = freebsd_workflow("a", "craft-a").replace("--target ", "--target=").replace("-p craft-a", "--package=craft-a");
+    assert_eq!(found(&equals), []);
+
+    let gone = found(&freebsd_workflow("gone", "craft-gone"));
+    let [(_, _, no_folder), (_, _, no_name)] = gone.as_slice() else { panic!("{gone:?}") };
+    assert!(no_folder.contains("'crates/gone/**'") && no_name.contains("`-p craft-gone`"), "{gone:?}");
+
+    let own_list =
+        |key: &str| freebsd_workflow("a", "craft-a").replace("jobs:", &format!("  pull_request:\n    {key}\n      - 'crates/b/**'\njobs:"));
+    let missing = found(&own_list("paths:"));
+    let [(_, _, no_package), (_, _, no_path)] = missing.as_slice() else { panic!("{missing:?}") };
+    assert!(no_package.contains("`-p other-b`") && no_path.contains("'crates/a/**'"), "{missing:?}");
+    assert_eq!(found(&own_list("branches:")), []);
+
+    for (part, other) in [("--all-features ", ""), ("--locked --target", "# --target")] {
+        let no_command = found(&freebsd_workflow("a", "craft-a").replace(part, other));
+        assert!(matches!(no_command.as_slice(), [(path, 1, _)] if path == ".github/workflows/freebsd.yml"), "{no_command:?}");
+    }
+}
+
+#[test]
+fn the_freebsd_workflow_must_be_utf8() {
+    let workflow = ".github/workflows/freebsd.yml";
+    let tree = Tree::new("freebsd-encoding", &[("crates/a/src/lib.rs", ""), (workflow, "")]);
+    let path = tree.0.join(workflow);
+    std::fs::write(&path, [0xff]).unwrap();
+    let error = check_tests(&tree.0).unwrap_err();
+    assert!(
+        matches!(error, Error::Io { path: ref found, ref source } if *found == path && source.kind() == std::io::ErrorKind::InvalidData),
+        "{error:?}"
+    );
 }
 
 /// The repository's own test code stays within `design/test-lint.toml`. CI runs the same check on every pull request

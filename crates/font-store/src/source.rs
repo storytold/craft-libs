@@ -318,9 +318,49 @@ pub(crate) fn https_host(url: &str) -> Option<String> {
     ok.then_some(host)
 }
 
-/// Whether `url` is an https URL a user may add as a source.
+/// Whether `url` is an https URL with a host and without spaces, of a length an index may hold.
 pub(crate) fn is_source_url(url: &str) -> bool {
     url.len() <= MAX_STR && https_host(url).is_some() && !url.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\\')
+}
+
+/// Whether the store accepts the already trimmed `url` as a source address. It must be an https URL with a valid
+/// host, port and percent escapes. The add and replace calls trim the new address before checking it.
+pub fn is_source_address(url: &str) -> bool {
+    let escaped = |rest: &str| rest.as_bytes().get(..2).is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit));
+    is_source_url(url) && https_host_port(url).is_some() && url.split('%').skip(1).all(escaped) && url.parse::<::http::Uri>().is_ok()
+}
+
+/// Whether downloading `a` and `b` sends the same request, so the two are one source: they are equal, or differ only in
+/// the `#fragment`, the case of the host, a written default port or the `/` of an empty path.
+/// This only compares requests. Use [`is_source_address`] to check whether either address can be added.
+pub fn same_source_address(a: &str, b: &str) -> bool {
+    a == b || request_target(a).is_some_and(|target| request_target(b) == Some(target))
+}
+
+/// What a request to an https URL is sent to: its host, its port, and its path with the query.
+fn request_target(url: &str) -> Option<(String, u16, String)> {
+    let (host, port) = https_host_port(url)?;
+    let sent = url.split('#').next()?;
+    let rest = sent.strip_prefix("https://")?.find(['/', '?']).and_then(|at| sent.get("https://".len() + at..)).unwrap_or_default();
+    let path = if rest.starts_with('/') { rest.to_owned() } else { format!("/{rest}") };
+    Some((host, port, path))
+}
+
+/// The lowercased host of an https URL and its port: 443 for an empty one or none. `None` for a bad host or port.
+fn https_host_port(url: &str) -> Option<(String, u16)> {
+    let authority = https_host(url)?;
+    let (host, port) = if let Some(rest) = authority.strip_prefix('[') {
+        let (ip, rest) = rest.split_once(']')?;
+        ip.parse::<std::net::Ipv6Addr>().ok()?;
+        (format!("[{ip}]"), if rest.is_empty() { "" } else { rest.strip_prefix(':')? })
+    } else {
+        let (host, port) = authority.split_once(':').unwrap_or((&authority, ""));
+        if host.is_empty() || host.contains(['[', ']']) {
+            return None;
+        }
+        (host.to_owned(), port)
+    };
+    Some((host, if port.is_empty() { 443 } else { port.parse().ok()? }))
 }
 
 /// What [`check_family`] needs to know about the source.

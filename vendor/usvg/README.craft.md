@@ -7,9 +7,10 @@ This is the crates.io usvg 0.48.1 package (Apache-2.0 OR MIT) with the local pat
 
 The patched files are `src/lib.rs`, `src/main.rs`, `src/parser/converter.rs`, `src/parser/mod.rs`,
 `src/parser/filter.rs`, `src/parser/options.rs`, `src/parser/svgtree/mod.rs`,
-`src/parser/svgtree/parse.rs`, `src/parser/svgtree/text.rs`, `src/tree/mod.rs`, `Cargo.toml` and
-`Cargo.lock`. `src/tree/unique.rs`, `src/parser/svgtree/styles.rs` and `src/craft_tests.rs` are new. The last holds the tests of the
-patches, and `styles.rs` two of its own.
+`src/parser/svgtree/parse.rs`, `src/parser/svgtree/text.rs`, `src/tree/filter.rs`,
+`src/tree/mod.rs`, `src/writer.rs`, `docs/spec.adoc`, `Cargo.toml` and `Cargo.lock`.
+`src/tree/unique.rs`, `src/parser/svgtree/styles.rs` and `src/craft_tests.rs` are new. The last
+holds the tests of the patches, and `styles.rs` two of its own.
 
 Every file here except this one, `SOURCE.json`, the patched files and the new ones is byte for byte
 the file in the `.crate` archive. `SOURCE.json` records the hash of the `.crate` download
@@ -25,7 +26,8 @@ of the package is left out.
 | `src/parser/options.rs`, `src/parser/mod.rs`, `src/parser/svgtree/mod.rs`, `src/parser/svgtree/parse.rs`, `src/main.rs` | The new field `Options::max_elements` sets the most elements a drawing may have, those that `use` elements copy included. Its default is the 1,000,000 that was fixed before. An SVG image in the drawing gets the same number. Code comments label the change `Craft patch (limit of a drawing)`. |
 | `src/parser/options.rs`, `src/parser/mod.rs`, `src/parser/converter.rs`, `src/parser/svgtree/mod.rs`, `src/parser/svgtree/parse.rs`, `src/tree/mod.rs`, `Cargo.toml`, `Cargo.lock` | The new field `Options::max_style_parts` sets the most rules and declarations the style sheets of a drawing keep together, each declaration counted once for every selector of its rule. Its default is the 4,000,000 that `vendor/simplecss` keeps. An SVG image in the drawing gets the same number. The new method `Tree::styles_truncated` tells whether rules are missing. simplecss is taken from `../simplecss`, because the crates.io package has no such limit. Code comments label the change `Craft patch (limit of a drawing)`. |
 | `src/parser/svgtree/styles.rs`, `src/parser/svgtree/mod.rs`, `src/parser/svgtree/parse.rs`, `src/parser/svgtree/text.rs` | An element is matched only with the style sheet rules that `StyleSheet::index` of `vendor/simplecss` finds for it, where it was matched with every rule. The rules of an element are found once, also when `use` elements copy it many times, as long as no more than 4,000,000 are kept for this over the drawing. When several rules have the same selector, the declarations that others of them override are left out before. The styles are the same. Code comments label the change `Craft patch (work on styles)`. |
-| `src/parser/filter.rs` | With `primitiveUnits="objectBoundingBox"`, each of `x`, `y`, `width` and `height` that a filter primitive has is a part of the object's bounding box, and each that it lacks has the value of the filter region. Before, `feFlood` and `feImage` took a missing one from the object's box, and the other primitives took parts of the filter region. Code comments label the change `Craft patch (default subregion)`. |
+| `src/parser/filter.rs`, `src/tree/filter.rs`, `src/writer.rs`, `docs/spec.adoc` | With `primitiveUnits="objectBoundingBox"`, each of `x`, `y`, `width` and `height` that a filter primitive has is a part of the object's bounding box. Before, `feFlood` and `feImage` took a missing one from the object's box, and the other primitives took parts of the filter region. In both units, each one that a primitive lacks comes from the union of the subregions of the results it reads, or from the filter region when it reads a standard input or nothing, and for `feTile`. Before, it came from the filter region for every primitive. A primitive whose subregion has no area is a transparent `feFlood` that covers the filter region, where it and all primitives after it were left out. An `feTile` of a result with no area in the filter region is such a flood too, because `resvg` clears the whole filter for it. The writer always writes the subregion of a primitive, and the documents say so. Code comments label the change `Craft patch (default subregion)`. |
+| `src/parser/filter.rs`, `src/tree/filter.rs` | An `feConvolveMatrix` whose `order` has a product over 32 bits gives a transparent result. Before, reading it panicked in a debug build, and a release build kept a matrix without values. Code comments label the change `Craft patch (order of a convolution)`. |
 | `src/main.rs` | The command line fails when `--stylesheet` or `--resources-dir` has no value, where it went on without the option. Code comments label the change `Craft patch (options without a value)`. |
 
 `Options::max_elements`, `Options::max_style_parts` and `Tree::styles_truncated` are not in the
@@ -47,8 +49,8 @@ Cargo ignores a dependency's patches, so a consuming workspace adds its own entr
 usvg = { git = "https://github.com/storytold/craft-libs", rev = "<rev>" }
 ```
 
-The entry applies to usvg 0.48 only. A dependency on another usvg version, such as the 0.47 that
-`krilla-svg` uses, still resolves to crates.io.
+The entry applies to usvg 0.48 only. A dependency on another usvg version still resolves to
+crates.io. `vendor/krilla-svg`, which craft-pdf draws SVG with, uses 0.48 and so this copy.
 
 ## Tests
 
