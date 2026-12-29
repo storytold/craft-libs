@@ -22,6 +22,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   merges. What is left of one of 510 crossing strips takes about 0.06 s to find instead of about 1 s. The outlines are
   the same.
 - A region whose source index is past the shapes no longer matches a face by its position. It is united as it is given.
+- When one of the `merged` regions of `FaceMerger::merge_rest` has a source index past the shapes or no point inside it,
+  the rest of a shape among open paths takes the thin overlaps between the regions, because the merge of `merged` leaves
+  them out. Before, a gap as wide as the overlap was left.
+- A merge takes in the thin overlap between two of its faces also when another of its faces lies under the same shapes as
+  the overlap. Before, that left a gap as wide as the overlap, less than 0.01 pt.
 
 ### craft-font-store: no font is deleted without proof after an install or a removal that was cut short
 

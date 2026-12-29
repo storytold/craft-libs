@@ -870,7 +870,8 @@ impl FaceMerger {
     /// points in one face of the map show in the area of the result. `known` are the places of `faces`
     /// ([`Known::find_all`]).
     fn planar(&self, faces: &[&Region], known: &[usize], rest: Option<(usize, &[&Region])>) -> Option<PathData> {
-        if faces.iter().any(|r| r.sources.iter().any(|&s| s >= self.shapes)) {
+        let past = |r: &&Region| r.sources.iter().any(|&s| s >= self.shapes);
+        if faces.iter().any(past) {
             return None;
         }
         let (shapes, map) = self.lines.as_ref()?;
@@ -883,10 +884,12 @@ impl FaceMerger {
         };
         let mut all = self.known.borrow_mut();
         let inside: Vec<Point> = known.iter().map(|&at| all.point(at)).collect::<Option<_>>()?;
-        let rest = rest.map(|(shape, merged)| crate::planar::Rest {
-            shape,
-            merged: all.find_all(merged).into_iter().filter_map(|at| all.point(at)).collect(),
-            cover: cover(merged, shapes.len()),
+        let rest = rest.map(|(shape, merged)| {
+            // With a region that has a source past the shapes or no inside point, the merge of `merged`
+            // is the union of their outlines, which leaves out the slivers between the faces.
+            let points: Option<Vec<Point>> =
+                if merged.iter().any(past) { None } else { all.find_all(merged).into_iter().map(|at| all.point(at)).collect() };
+            crate::planar::Rest { shape, merged: points.unwrap_or_default(), cover: cover(merged, shapes.len()) }
         });
         map.merge(&inside, &cover(faces, shapes.len()), rest.as_ref())
     }
@@ -946,14 +949,15 @@ pub(crate) fn cover(faces: &[&Region], shapes: usize) -> Vec<bool> {
     cover
 }
 
-/// The area of those `slivers` that share an edge with the faces whose contours are `faces`: the
-/// ones the planar map merges with them. One that reaches them only through another sliver would
+/// For each of `slivers`, whether it shares an edge with the faces whose contours are `faces`: the
+/// planar map merges those with them. One that reaches them only through another sliver would
 /// leave a spike along faces that don't merge.
-fn area_beside(faces: &BezPath, slivers: &[BezPath]) -> f64 {
+fn beside(faces: &BezPath, slivers: &[BezPath]) -> Vec<bool> {
+    let mut beside = vec![false; slivers.len()];
     if slivers.is_empty() {
-        return 0.0;
+        return beside;
     }
-    let Ok(eps) = eps_for(slivers.iter().chain([faces])) else { return 0.0 };
+    let Ok(eps) = eps_for(slivers.iter().chain([faces])) else { return beside };
     // How far apart the points of two faces' copies of an edge can lie, as in `unite_faces`.
     let tol = (16.0 * eps).min(DEFAULT_PRECISION);
     let cell = |p: Point| ((p.x / tol).floor() as i64, (p.y / tol).floor() as i64);
@@ -969,8 +973,6 @@ fn area_beside(faces: &BezPath, slivers: &[BezPath]) -> f64 {
             }
         }
     }
-    let mut left = vec![true; slivers.len()];
-    let mut area = 0.0;
     for s in faces.segments() {
         // The copy of the face on the other side runs back.
         let back = to_seg(s.reverse()).c;
@@ -978,12 +980,12 @@ fn area_beside(faces: &BezPath, slivers: &[BezPath]) -> f64 {
         let cells = (cx - 1..=cx + 1).flat_map(|x| (cy - 1..=cy + 1).map(move |y| (x, y)));
         for (c, i) in cells.filter_map(|k| edges.get(&k)).flatten() {
             let copies = near(c.p0, back.p0) && near(c.p1, back.p1) && near(c.p2, back.p2) && near(c.p3, back.p3);
-            if copies && left.get_mut(*i).is_some_and(std::mem::take) {
-                area += slivers.get(*i).map_or(0.0, |s| s.area().abs());
+            if copies && let Some(b) = beside.get_mut(*i) {
+                *b = true;
             }
         }
     }
-    area
+    beside
 }
 
 /// The union of the faces whose contours are `raw`, tidied with `tidy`. The points at one crossing
@@ -1912,6 +1914,83 @@ mod tests {
             assert!(merger.exact(&picked, &known, None).is_none(), "{:?}", odd.sources);
             assert!(merger.planar(&picked, &known, None).is_none(), "{:?}", odd.sources);
             assert_eq!(merger.merge(&picked), merge_regions(&picked), "{:?}", odd.sources);
+        }
+    }
+
+    /// A straight line, on its own or there and back.
+    fn line(x: f64, closed: bool) -> PathData {
+        PathData::single(SubPath::polyline(&[Point::new(x, 0.0), Point::new(x + 10.0, 0.0)], closed))
+    }
+
+    /// Two shapes, each a block and two squares. The blocks overlap by a sliver of 0.9 square points,
+    /// and the squares by half. In the second list an open path sends the merges to the planar map.
+    fn blocks_over_a_sliver() -> [Vec<Shape>; 2] {
+        let block = |y0: f64, y1: f64, x: f64| {
+            let parts = [rect(0.0, y0, 100.0, y1), rect(x, 0.0, x + 10.0, 10.0), rect(x + 50.0, 0.0, x + 60.0, 10.0)];
+            PathData::new(parts.into_iter().flat_map(|p| p.subpaths).collect())
+        };
+        let closed = [block(0.0, 10.0, 200.0), block(-10.0, 0.009, 205.0)].map(|p| Shape::new(p, FillRule::NonZero, 1)).to_vec();
+        let mut open = closed.clone();
+        open.push(Shape::new(line(400.0, false), FillRule::NonZero, 1));
+        [closed, open]
+    }
+
+    /// The sliver between two merged blocks goes in with them, also when a region with the sliver's
+    /// coverage merges with them.
+    #[test]
+    fn a_sliver_joins_a_merge_that_has_a_region_of_its_coverage() {
+        for shapes in blocks_over_a_sliver() {
+            let faces = crate::shape_builder(&shapes, true).regions;
+            let at = |x: f64, y: f64| faces.iter().find(|r| r.contains(Point::new(x, y))).expect("a face");
+            let merged = FaceMerger::new(&shapes).merge(&[at(50.0, 5.0), at(50.0, -5.0), at(207.0, 5.0)]);
+            assert_eq!(merged.subpaths.len(), 2, "{} shapes: {merged:?}", shapes.len());
+            let area = crate::area(&merged, FillRule::NonZero);
+            assert!((area - 2050.0).abs() < 1e-3, "{} shapes: {area}", shapes.len());
+        }
+    }
+
+    /// Two slivers side by side, away from the merged faces and with the same coverages as them, are
+    /// 0.018 wide together, which is wide enough to stay in a merge that took both in.
+    #[test]
+    fn slivers_away_from_the_merged_faces_stay_out() {
+        let join = |parts: [PathData; 2]| PathData::new(parts.into_iter().flat_map(|p| p.subpaths).collect());
+        let shapes = [
+            join([rect(0.0, 0.0, 100.0, 100.0), rect(300.0, 0.0, 400.0, 0.018)]),
+            join([rect(50.0, 0.0, 150.0, 100.0), rect(300.0, 0.009, 400.0, 0.018)]),
+        ]
+        .map(|p| Shape::new(p, FillRule::NonZero, 1));
+        let faces = regions(&shapes);
+        let picked: Vec<&Region> = faces.iter().filter(|r| r.sources.contains(&0)).collect();
+        assert_eq!(picked.len(), 2, "{faces:?}");
+        let merged = FaceMerger::new(&shapes).merge(&picked);
+        assert_eq!(merged.subpaths.len(), 1, "{merged:?}");
+        let area = crate::area(&merged, FillRule::NonZero);
+        assert!((area - 1e4).abs() < 1e-3, "{area}");
+    }
+
+    /// When a region that is no face merges with the lower block, their merge is the union of the
+    /// outlines, which leaves the sliver out, so the rest of the upper block takes it.
+    #[test]
+    fn the_rest_takes_the_sliver_that_a_union_of_outlines_leaves_out() {
+        for shapes in blocks_over_a_sliver() {
+            let faces = crate::shape_builder(&shapes, true).regions;
+            let at = |x: f64, y: f64| faces.iter().find(|r| r.contains(Point::new(x, y))).expect("a face");
+            let kept = [at(50.0, 5.0), at(207.0, 5.0)];
+            let merged = [at(50.0, -5.0), at(257.0, 5.0)];
+            let merger = FaceMerger::new(&shapes);
+            let area = |merged: &[&Region]| crate::area(&merger.merge_rest(0, &kept, merged), FillRule::NonZero);
+            let without = 100.0 * 9.991 + 5.0 * 10.0;
+            let got = area(&merged);
+            assert!((got - without).abs() < 1e-3, "{} shapes: {got}, not {without}", shapes.len());
+            let theirs = crate::area(&merger.merge(&merged), FillRule::NonZero);
+            assert!((theirs - 1050.9).abs() < 1e-3, "{} shapes: {theirs} with the sliver", shapes.len());
+            for (path, sources) in [(rect(500.0, 0.0, 510.0, 10.0), vec![7]), (merged[0].path.clone(), vec![1, 7]), (line(500.0, true), vec![0])] {
+                let odd = Region { path, sources };
+                let picked = [merged[0], merged[1], &odd];
+                assert_eq!(merger.merge(&picked), merge_regions(&picked), "{} shapes, {:?}", shapes.len(), odd.sources);
+                let got = area(&picked);
+                assert!((got - without - 0.9).abs() < 1e-3, "{} shapes, {:?}: {got} without the sliver", shapes.len(), odd.sources);
+            }
         }
     }
 

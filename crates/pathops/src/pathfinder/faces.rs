@@ -233,23 +233,20 @@ impl Faces {
     /// the coverage of one of the regions that are `picked`, and only shapes that cover those cover
     /// them, such as the overlap of two shapes that overlap by less than the precision. Without them,
     /// merging the faces on both sides of a sliver leaves a hairline gap between them. A sliver that
-    /// touches none of `picked` stays a contour of its own in the merge, which drops it.
+    /// touches none of `picked` stays a contour of its own in the merge, which drops it. A sliver with
+    /// the coverage of a picked region goes in only when it shares an edge with one of `picked`.
     ///
     /// With `rest`, the merge is what is left of an input when other faces merge on their own: a
     /// sliver goes in only when that input covers it, and not when it has a corner on an edge between
     /// one of those faces and a face that only shapes that cover them cover, as it goes to their merge.
     ///
-    /// Also returns the area of the slivers that share an edge with one of `picked` ([`area_beside`]).
+    /// Also returns the area of the slivers that share an edge with one of `picked` ([`beside`]).
     ///
     /// [`is_sliver`]: crate::boolean::is_sliver
     pub(super) fn slivers(&self, arr: &Arrangement, picked: &Picked, rest: Option<&Rest>) -> (Vec<usize>, f64) {
         let is_picked = |c: usize| picked.covers.get(c) == Some(&true);
-        let mut next_to: Vec<(usize, usize)> = self
-            .thin
-            .iter()
-            .filter(|t| !is_picked(t.cover))
-            .filter_map(|t| t.beside.iter().find(|(_, other)| is_picked(*other)).map(|(at, _)| (*at, t.cover)))
-            .collect();
+        let mut next_to: Vec<(usize, usize)> =
+            self.thin.iter().filter_map(|t| t.beside.iter().find(|(_, other)| is_picked(*other)).map(|(at, _)| (*at, t.cover))).collect();
         if next_to.is_empty() {
             return (Vec::new(), 0.0);
         }
@@ -289,12 +286,26 @@ impl Faces {
         }
         let along_merged = |path: &BezPath| path.elements().iter().any(|el| el.end_point().is_some_and(|p| taken.contains(&vertex_key(p))));
         let ours = |i: &usize| self.faces.get(*i).is_some_and(|f| f.sliver && !along_merged(&f.path));
-        let found: Vec<usize> = next_to.iter().filter_map(|(_, c)| self.of_cover.get(*c).cloned()).flatten().filter(ours).collect();
+        let mut found: Vec<usize> = next_to.iter().filter_map(|(_, c)| self.of_cover.get(*c).cloned()).flatten().filter(ours).collect();
+        // A picked region can be one of the slivers itself.
+        for faces in [Some(picked), rest.and_then(|r| r.picked.as_ref())].into_iter().flatten().map(|p| &p.faces) {
+            if found.is_empty() {
+                break;
+            }
+            let regions: HashSet<usize> = faces.iter().copied().collect();
+            found.retain(|i| !regions.contains(i));
+        }
         if found.is_empty() {
             return (found, 0.0);
         }
         let paths: Vec<BezPath> = found.iter().filter_map(|&i| self.faces.get(i)).map(|f| f.path.clone()).collect();
-        let area = area_beside(&self.contours(&picked.faces), &paths);
+        let beside = beside(&self.contours(&picked.faces), &paths);
+        let area = paths.iter().zip(&beside).filter(|(_, b)| **b).map(|(p, _)| p.area().abs()).sum();
+        // Slivers of a picked coverage and of one beside it can lie side by side away from the picked
+        // faces, and together be wide enough to stay in the merge.
+        let of_picked = |i: usize| is_picked(self.of_cover.partition_point(|range| range.end <= i));
+        let mut touches = beside.into_iter();
+        found.retain(|&i| touches.next() == Some(true) || !of_picked(i));
         (found, area)
     }
 
@@ -534,15 +545,39 @@ impl Known {
 mod tests {
     use super::*;
 
+    /// Two pairs of squares that overlap, which make six coverages.
+    fn pairs_of_squares() -> [Shape; 4] {
+        [(0.0, 0.0), (15.0, 5.0), (60.0, 0.0), (70.0, 10.0)].map(|(x, y)| {
+            let path = craft_geom::shapes::rectangle(craft_geom::Rect::new(x, y, x + 20.0, y + 20.0));
+            Shape::new(path, FillRule::NonZero, 1)
+        })
+    }
+
+    /// Every coverage of a batch whose contour pass fails gets its faces from a pass of its own.
+    #[test]
+    fn a_batch_that_fails_leaves_no_coverage_without_faces() {
+        use crate::boolean::{CONTOUR_PASSES, FAILING_PASSES};
+        let arr = arrangement(&pairs_of_squares(), DEFAULT_PRECISION).unwrap();
+        let found = |failing: usize| {
+            CONTOUR_PASSES.with(|n| n.set(0));
+            FAILING_PASSES.with(|n| n.set(failing));
+            let all = Faces::new(&arr);
+            assert_eq!(FAILING_PASSES.with(std::cell::Cell::get), 0);
+            let paths: Vec<BezPath> = all.faces.into_iter().map(|f| f.path).collect();
+            (all.of_cover, paths, CONTOUR_PASSES.with(std::cell::Cell::get))
+        };
+        let (of_cover, paths, passes) = found(0);
+        assert!(of_cover.len() == 6 && of_cover.iter().all(|r| !r.is_empty()), "{of_cover:?}");
+        let again = found(1);
+        assert_eq!((&again.0, &again.1), (&of_cover, &paths));
+        assert!(again.2 > passes + 1, "the batch that failed has more than one coverage: {} passes", again.2);
+    }
+
     /// A pass for one coverage finds the faces that the pass for its batch finds, so it can stand in
     /// for a batch that failed.
     #[test]
     fn a_pass_for_one_coverage_finds_its_faces() {
-        let shapes = [(0.0, 0.0), (15.0, 5.0), (60.0, 0.0), (70.0, 10.0)].map(|(x, y)| {
-            let path = craft_geom::shapes::rectangle(craft_geom::Rect::new(x, y, x + 20.0, y + 20.0));
-            Shape::new(path, FillRule::NonZero, 1)
-        });
-        let arr = arrangement(&shapes, DEFAULT_PRECISION).unwrap();
+        let arr = arrangement(&pairs_of_squares(), DEFAULT_PRECISION).unwrap();
         let all = Faces::new(&arr);
         let (lists, sides) = coverages(&arr);
         assert_eq!(lists.len(), 6);
