@@ -8,6 +8,7 @@ use crate::runtime::egui::{alloc, child, pass};
 use crate::runtime::env::{ColumnSweep, Env, RowLine, Scoped, Shrink, ViewCell, ViewLine};
 use crate::runtime::frame::{PerViewport, Stamped, Stored};
 use crate::runtime::layout_memory;
+use crate::runtime::lazy::AskedWidth;
 use crate::runtime::measure;
 use crate::runtime::memory::sub;
 use crate::runtime::pass_state;
@@ -194,10 +195,15 @@ struct ViewChildCount {
     facts: crate::runtime::lazy::ContentFacts,
     /// The tallest slot a child took.
     height: f32,
+    /// The widest child, at its slot or at the content that ran past it (`report_overhang`).
+    width: f32,
     /// The tallest child at its own height, without the height of the line it took.
     own: f32,
     /// Whether a child was counted.
     counted: bool,
+    /// The width of the next child's content, where that child fills the content column the view is in
+    /// (`fills_next_cell`).
+    next_fills: Option<f32>,
 }
 
 /// What makes a child of a content-sized `Stack` column a held child: it measures at its own width while the column
@@ -2353,7 +2359,7 @@ fn run_column<R>(ui: &mut Ui, env: &Env, id: Id, layout: egui::Layout, mut body:
 
 /// What places the children in flow of a body that places them itself.
 enum Cursor {
-    Grid(GridCursor),
+    Grid(Box<GridCursor>),
     Spread(Spread),
 }
 
@@ -2751,17 +2757,22 @@ pub(crate) fn next_grid_row(ctx: &egui::Context, env: &Env) -> Option<egui::Rang
 }
 
 /// The width, content sizing, and row of the `Grid` cell the memoized view `id` takes at the extent its last run
-/// took (`lazy::last_extent`), at no extent before a run measured it; a view that is a direct child of the content of a
-/// view in a cell takes that view's (`Scoped::view_cell`). `None` outside a grid.
+/// took (`lazy::last_extent`), at no extent before a run measured it or where its content fills the column; a view that
+/// is a direct child of the content of a view in a cell takes that view's (`Scoped::view_cell`). `None` outside a grid.
 pub(crate) fn view_cell(ui: &Ui, env: &Env, id: Id) -> Option<ViewCell> {
     if env.grid.is_none() && env.view_cell.is_none() {
         return None;
     }
     let ctx = ui.ctx();
-    let size = crate::runtime::lazy::last_extent(ctx, id).unwrap_or(Vec2::ZERO);
+    let mut size = crate::runtime::lazy::last_extent(ctx, id).unwrap_or(Vec2::ZERO);
+    let facts = crate::runtime::lazy::content_facts(ctx, id, ui.is_sizing_pass());
+    if facts.fills_cell.is_some() {
+        // Content that fills its column takes the column's width and does not widen it (`flow_fill_room`).
+        size.x = 0.0;
+    }
     next_grid_cell(ctx, env, size)
         .map(|cell| {
-            let fill = crate::runtime::lazy::content_facts(ctx, id, ui.is_sizing_pass()).single_grid_fill;
+            let fill = facts.single_grid_fill;
             let row = fill.then(|| next_grid_row(ctx, env)).flatten();
             ViewCell { view: id, width: cell.width(), content: in_grid_content_column(ctx, env), fill, row }
         })
@@ -2799,8 +2810,11 @@ pub(crate) fn close_view_children(
     placed_height: Option<f32>,
     stretched: bool,
 ) -> crate::runtime::lazy::ContentFacts {
-    let ViewChildCount { mut facts, height, own, counted } =
+    let ViewChildCount { mut facts, height, width, own, counted, .. } =
         pass_state::with::<ViewChildren, _>(ctx, |children| children.0.remove(&view)).unwrap_or_default();
+    // A direct egui allocation wider than every child and than what the children need is content that does not fill the
+    // column: an ordinary cell.
+    facts.fills_cell = facts.fills_cell.filter(|fills| content.width() <= width.max(*fills) + ONE_LINE_SLACK);
     // A direct egui allocation can wrap without placing a tracked child on another line.
     if counted {
         facts.one_line &= placed_height.unwrap_or_else(|| content.height()) <= height + ONE_LINE_SLACK;
@@ -2831,9 +2845,13 @@ fn count_view_child(ui: &Ui, env: &Env, rect: Rect, own: f32, (fill, centered): 
                 }
                 count.facts.centered = Some(centered);
             }
+            // One child that does not fill the column makes the view an ordinary cell.
+            let fills = count.next_fills.take();
+            count.facts.fills_cell = if count.counted { count.facts.fills_cell.zip(fills).map(|(before, width)| before.max(width)) } else { fills };
             count.counted = true;
             count.facts.one_line &= rect.top() <= ui.max_rect().top() + ONE_LINE_SLACK;
             count.height = count.height.max(rect.height());
+            count.width = count.width.max(rect.width());
             count.own = count.own.max(own.min(rect.height()));
         }
     });
@@ -2873,6 +2891,12 @@ fn cell_in(ui: &mut Ui, grid: Option<Id>, size: Vec2) -> Option<Rect> {
 pub(crate) fn flow_region(ui: &Ui, env: &Env) -> Rect {
     let cell = env.grid.and_then(|body| pass_state::with::<Cursors, _>(ui.ctx(), |cursors| cursors.0.get(&body).map(Cursor::region)));
     cell.unwrap_or_else(|| ui.available_rect_before_wrap())
+}
+
+/// `room` moved by `offset`, edge by edge: `Rect::translate` adds the width to the left edge, which is NaN for a room
+/// open to the left (`alloc::corner_of`).
+pub(crate) fn room_moved(room: Rect, offset: Vec2) -> Rect {
+    Rect::from_min_max(room.min + offset, room.max + offset)
 }
 
 /// Fresh Grid sweeps measure rows at a provisional origin. A lazy cell can still use the heights
@@ -2931,10 +2955,20 @@ fn open_room(ui: &Ui, env: &Env) -> Vec2 {
 }
 
 /// The room a child that fills its width fills in `ui`: `flow_room`, except that in a `Content` column of a `Grid` it
-/// is the column's width, so the child never measures as the room and pushes the next column out of it.
+/// is the column's width, so the child never measures as the room and pushes the next column out of it. A direct child of
+/// a memoized view in such a column takes the same width.
 pub(crate) fn flow_fill_room(ui: &Ui, env: &Env) -> Vec2 {
     let cell = env.grid.and_then(|body| pass_state::with::<Cursors, _>(ui.ctx(), |cursors| cursors.0.get(&body).map(Cursor::fill_room)));
-    cell.unwrap_or_else(|| open_room(ui, env))
+    cell.unwrap_or_else(|| {
+        let room = open_room(ui, env);
+        view_content_cell(env).map_or(room, |cell| Vec2::new(cell.width, room.y))
+    })
+}
+
+/// The cell of a `Content` column that a memoized view takes, when the next child placed under `env` is a direct child
+/// of the view's content.
+fn view_content_cell(env: &Env) -> Option<ViewCell> {
+    env.view_cell.filter(|cell| cell.content && env.grid.is_none() && env.flow_body.is_none())
 }
 
 /// `flow_fill_room` for a leaf that fills: along x in a body that scrolls along x it is what the view shows from the
@@ -2954,9 +2988,31 @@ pub(crate) fn shares_y(env: &Env) -> bool {
 }
 
 /// Whether the next child placed under `env` goes in a `Content` column of the `Grid` body that places it: like a
-/// content-sized column, a child that fills its width is placed at its measured width there.
+/// content-sized column, a child that fills its width is placed at its measured width there. A direct child of a memoized
+/// view in such a column goes in it too.
 pub(crate) fn in_grid_content_column(ctx: &egui::Context, env: &Env) -> bool {
-    env.grid.is_some_and(|body| pass_state::with::<Cursors, _>(ctx, |cursors| cursors.0.get(&body).is_some_and(Cursor::in_content_column)))
+    view_content_cell(env).is_some()
+        || env.grid.is_some_and(|body| pass_state::with::<Cursors, _>(ctx, |cursors| cursors.0.get(&body).is_some_and(Cursor::in_content_column)))
+}
+
+/// Tells the `Grid` body that places the next child under `env` that the child fills its `Content` column and that its
+/// content is `width` wide (`GridCursor::fills_next`). A direct child of a memoized view in such a column tells the view,
+/// which fills its cell once every such child does (`lazy::ContentFacts::fills_cell`).
+pub(crate) fn fills_next_cell(ctx: &egui::Context, env: &Env, width: f32) {
+    if let Some(view) = view_content_cell(env).and(env.memo_child_owner) {
+        pass_state::with::<ViewChildren, _>(ctx, |children| {
+            if let Some(count) = children.0.get_mut(&view) {
+                count.next_fills = Some(width);
+            }
+        });
+        return;
+    }
+    let Some(grid) = env.grid else { return };
+    pass_state::with::<Cursors, _>(ctx, |cursors| {
+        if let Some(Cursor::Grid(cursor)) = cursors.0.get_mut(&grid) {
+            cursor.fills_next(width);
+        }
+    });
 }
 
 /// The cell the next child placed under `env` takes, when the body that places it is a `Grid`: the grid's body, the
@@ -2971,14 +3027,71 @@ pub(crate) fn grid_cell(ctx: &egui::Context, env: &Env) -> Option<(Id, usize, bo
 
 /// The child last placed under `env` ran past its cell of the `Grid` body that placed it: `content` is the cell's rect
 /// widened to where the child's content ends. Returns whether the grid counts it (`GridCursor::overhang`), so the `Ui` the
-/// child was placed in must not; false outside a grid.
+/// child was placed in must not; false outside a grid. A direct child of a memoized view's content counts there at
+/// `content`, so the view tells it from an ordinary egui allocation (`close_view_children`).
 pub(crate) fn report_overhang(ctx: &egui::Context, env: &Env, content: Rect) -> bool {
+    if let Some(view) = env.memo_child_owner.filter(|_| env.flow_body.is_none() && env.grid.is_none()) {
+        pass_state::with::<ViewChildren, _>(ctx, |children| {
+            if let Some(count) = children.0.get_mut(&view) {
+                count.width = count.width.max(content.width());
+            }
+        });
+    }
     env.grid.is_some_and(|grid| {
         pass_state::with::<Cursors, _>(ctx, |cursors| match cursors.0.get_mut(&grid) {
             Some(Cursor::Grid(cursor)) => cursor.overhang(content),
             _ => false,
         })
     })
+}
+
+/// What the children of each `Stack` or `Row` body asked for past their room in the body's sweep under way, by body id.
+/// A body none of whose children asked for more has no entry.
+#[derive(Default)]
+pub(crate) struct AskedWidths(IdMap<AskedWidth>);
+
+/// How much wider than it is the body `id`, laid out as `layout`, would be with each child at the width it asked for in
+/// the measuring sweep that just ended: the most one child of a column or a wrapping row asked for, or what the children
+/// of an unwrapped row asked for together.
+pub(crate) fn take_asked_width(ctx: &egui::Context, id: Id, layout: &BodyLayout) -> f32 {
+    let asked = pass_state::with::<AskedWidths, _>(ctx, |bodies| bodies.0.remove(&id)).unwrap_or_default();
+    match layout {
+        BodyLayout::Row { wrap: false, .. } | BodyLayout::TopRow => asked.past_in_row,
+        _ => asked.past,
+    }
+}
+
+/// Reports what the child just placed under `env` asked for past its room. A grid counts the full width when checking
+/// whether its columns fit (`GridCursor::asks`). A `Stack` or `Row` body keeps what the child asked for past the width
+/// it took, for its container's own request (`take_asked_width`), and a memoized view the requests of its direct
+/// children. Ignores a request that is not finite or not above zero.
+pub(crate) fn report_asked_width(ctx: &egui::Context, env: &Env, asked: AskedWidth) {
+    if !asked.asks() {
+        return;
+    }
+    if let Some(grid) = env.grid {
+        let counted = pass_state::with::<Cursors, _>(ctx, |cursors| match cursors.0.get_mut(&grid) {
+            Some(Cursor::Grid(cursor)) => {
+                cursor.asks(asked.whole);
+                true
+            }
+            _ => false,
+        });
+        if counted {
+            return;
+        }
+    }
+    if let Some(body) = env.flow_body {
+        if asked.past_in_row > 0.0 && measure::active(ctx) {
+            pass_state::with::<AskedWidths, _>(ctx, |bodies| bodies.0.entry(body).or_default().join(asked));
+        }
+    } else if let Some(view) = env.memo_child_owner {
+        pass_state::with::<ViewChildren, _>(ctx, |children| {
+            if let Some(count) = children.0.get_mut(&view) {
+                count.facts.asked_width.join(asked);
+            }
+        });
+    }
 }
 
 fn column_id(grid: Id, index: usize) -> Id {
@@ -3064,7 +3177,7 @@ fn run_grid<R>(
         let top = ui.available_rect_before_wrap().top();
         let cursor = make(Flow::new(ui.available_rect_before_wrap(), rtl));
         let count = columns.len();
-        pass_state::with::<Cursors, _>(&ctx, |cursors| cursors.0.insert(id, Cursor::Grid(cursor)));
+        pass_state::with::<Cursors, _>(&ctx, |cursors| cursors.0.insert(id, Cursor::Grid(Box::new(cursor))));
         let installed = Env::install_for(
             ui,
             scoped.derive_local(|scoped| {
@@ -3076,7 +3189,7 @@ fn run_grid<R>(
         let (inner, unsettled) = ColumnGroup::grid(ui, id, count, seed, &mut body);
         Env::restore(&ctx, installed);
         let cursor = match pass_state::with::<Cursors, _>(&ctx, |cursors| cursors.0.remove(&id)) {
-            Some(Cursor::Grid(cursor)) => Some(cursor),
+            Some(Cursor::Grid(cursor)) => Some(*cursor),
             _ => None,
         };
         let short = cursor.as_ref().is_some_and(GridCursor::short);
@@ -3477,6 +3590,9 @@ pub(crate) fn run_body_measured<R>(
         pass_state::with::<FlowStarts, _>(&ctx, |starts| starts.0.insert(id, after_rule));
         if bracket {
             pass_state::with::<Brackets, _>(&ctx, |brackets| brackets.0.insert(id, BracketTook::default()));
+        }
+        if sizing {
+            pass_state::with::<AskedWidths, _>(&ctx, |bodies| bodies.0.remove(&id));
         }
         body(ui)
     };
