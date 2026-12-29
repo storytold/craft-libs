@@ -39,7 +39,7 @@ use craft_color_ui::ui::{ColorSamplerMarks, ColorSamplerTool, ColorSamplers, Sam
 use craft_host::target::WindowChrome;
 use craft_theme::{ControlSize, TypeRole};
 use craft_ui::buttons::ToggleButton;
-use craft_ui::canvas::{NavigationOptions, PixelRect, RasterSource, ViewCommands, ZoomTool};
+use craft_ui::canvas::{NavigationOptions, PixelRect, RasterSource, ViewCommands, ZoomTool, easing_view};
 use craft_ui::contract::{Bind, Pattern, Politeness, Props as _, Remember as _, Scroll, Show as _, ShowContainer as _, announce};
 use craft_ui::dialog::{
     DialogResult, FieldRefusal, FullWindowCanvas, FullWindowDialog, FullWindowSide, FullWindowStatus, FullWindowTitle, FullWindowView,
@@ -1546,17 +1546,17 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                                 RawTool::Sampler => false,
                             };
                             if toggles && let Some(at) = out.response.interact_pointer_pos() {
-                                zoom_at = Some((found, at));
+                                let shown = easing_view(ui.ctx(), out.response.id);
+                                zoom_at = Some((found, shown, at));
                             }
                             canvas_id = Some(out.response.id);
                             hover = out.hover.map(|point| [point.x, point.y]);
                         });
                     });
                 });
-                if let Some((found, at)) = zoom_at {
+                if let Some((found, shown, at)) = zoom_at {
                     // From the view the click found: it takes the place of the Zoom tool's own step.
-                    view = found;
-                    view.toggle_fit(at);
+                    view.toggle_fit_from(&found, shown, at);
                 }
                 w.view = view;
                 w.canvas = canvas_id;

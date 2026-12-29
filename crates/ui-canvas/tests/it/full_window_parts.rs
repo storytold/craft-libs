@@ -633,4 +633,23 @@ pub(crate) mod toggle_fit {
             assert!((view.zoom_percent() - 200.0).abs() < 1e-6, "the zoom last left for the fit");
         }
     }
+
+    /// A click in the pass that resizes the canvas, or moves it to a screen of another density, zooms at the point that
+    /// pass shows under the pointer.
+    #[trial]
+    fn a_click_in_the_pass_of_a_resize_zooms_on_the_new_canvas() {
+        let (size, scheme) = (PixelSize::new(6000, 4000), ZoomScheme::PHOTOSHOP);
+        let fitted = |rect, ppp| {
+            let mut view = FullWindowView::new().settled(rect, size, ppp, &scheme);
+            view.apply(craft_ui::canvas::ViewCommands::FitOnScreen);
+            view
+        };
+        let found = fitted(Rect::from_min_size(pos2(20.0, 40.0), Vec2::new(900.0, 600.0)), 1.0);
+        let shown = fitted(Rect::from_min_size(pos2(20.0, 40.0), Vec2::new(500.0, 700.0)), 2.0);
+        let (mut view, at) = (shown, pos2(300.0, 250.0));
+        view.toggle_fit_from(&found, None, at);
+        assert_eq!(view.view().rect, shown.view().rect);
+        assert!((view.zoom_percent() - 100.0).abs() < 1e-6, "100 % at the new density: {}", view.zoom_percent());
+        assert!((view.view().to_doc(at) - shown.view().to_doc(at)).hypot() < 1.0, "the point shown stays under the pointer");
+    }
 }

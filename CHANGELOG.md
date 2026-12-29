@@ -8,7 +8,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - A click with the Zoom tool, or a double click with the Hand tool, shows the detail at the point clicked, at 100 % or
   the zoom last used; the next one shows the whole picture. Alt+click still goes one level out, and a drag still zooms.
-- New `FullWindowView::toggle_fit` does the switch for any full-window workspace.
+- A click while the zoom still moves keeps the detail on screen at the pointer.
+- New `FullWindowView::toggle_fit` does the switch for any full-window workspace, and `toggle_fit_from` does it for a
+  click its canvas took in the same pass.
+
 ### craft-font-store: no font is deleted without proof after an install or a removal that was cut short
 
 - The fonts of a removal that was cut short are deleted only when the removal was saved. Before, a `manifest.json` that

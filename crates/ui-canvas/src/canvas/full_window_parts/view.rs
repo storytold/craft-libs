@@ -144,9 +144,29 @@ impl FullWindowView {
     /// keeps the image point under it: what a click of a Zoom tool or a double click on the image does. A view at any
     /// other zoom, or panned, goes back to the fitted image.
     pub fn toggle_fit(&mut self, at: Pos2) {
+        self.toggle_fit_showing(None, at);
+    }
+
+    /// [`toggle_fit`](Self::toggle_fit) for a click this pass's canvas took: the view the canvas found switches, in
+    /// place of what the canvas made of the click (the Zoom tool's own step), on the rect, image size and pixel scale
+    /// the canvas settled this view on. `shown` is the view on screen while a zoom eases
+    /// ([`easing_view`](crate::canvas::easing_view)): the image point it shows at `at` stays there.
+    pub fn toggle_fit_from(&mut self, found: &FullWindowView, shown: Option<CanvasView>, at: Pos2) {
+        let settled = *self;
+        *self = FullWindowView { size: settled.size, pixels_per_point: settled.pixels_per_point, scheme: settled.scheme, ..*found };
+        self.view.rect = settled.view.rect;
         if self.fit {
+            let target = self.target();
+            ViewCommands::FitOnScreen.apply(&mut self.view, &target, None, self.pixels_per_point, &self.scheme);
+        }
+        self.toggle_fit_showing(shown, at);
+    }
+
+    fn toggle_fit_showing(&mut self, shown: Option<CanvasView>, at: Pos2) {
+        if self.fit {
+            let point = shown.unwrap_or(self.view).to_doc(at);
             let device = self.scheme.clamp(self.level, self.size);
-            zoom::about(&mut self.view, at, device, false, self.pixels_per_point);
+            zoom::anchor(&mut self.view, at, point, device, self.pixels_per_point);
             self.fit = false;
         } else {
             self.apply(ViewCommands::FitOnScreen);

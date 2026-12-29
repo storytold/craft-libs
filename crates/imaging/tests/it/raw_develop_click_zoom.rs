@@ -1,6 +1,9 @@
 //! A click on RAW Develop's picture switches between the whole picture and a close view (photocraft#28712).
 
+use craft_behavior::kurbo::Point;
 use craft_imaging::ui::raw_develop::RawFilmItem;
+use craft_ui::canvas::{ToolHost, easing_view};
+use craft_ui::dialog::StackDialog as _;
 use craft_ui::runtime::access::Role;
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::{pointer, trial};
@@ -33,6 +36,30 @@ fn a_click_with_the_zoom_tool_switches_between_fit_and_the_last_zoom() {
     assert_eq!(click(&mut harness, at, Modifiers::NONE), json!("fit"), "from any other zoom the whole picture shows");
     assert_eq!(click(&mut harness, at, Modifiers::NONE), json!(300.0), "and the next click goes back to that zoom");
     assert_eq!(click(&mut harness, at, Modifiers::ALT), json!(200.0), "Alt goes one level out");
+}
+
+/// The picture point on screen at `at`, and whether a zoom still moves there.
+fn shown_at(harness: &Harness, at: Pos2) -> (Point, bool) {
+    let canvas = harness.with(|hosted| hosted.canvas()).expect("the workspace shows a canvas");
+    let ctx = harness.fixture.ctx();
+    let space = ToolHost::shown_space(ctx, canvas).expect("the canvas has shown");
+    (space.view.to_doc(at), easing_view(ctx, canvas).is_some())
+}
+
+#[trial]
+fn a_click_while_the_zoom_still_moves_keeps_the_detail_on_screen_under_the_pointer() {
+    let (mut harness, at) = open();
+    harness.key(Key::Z, Modifiers::NONE);
+    harness.set("view", json!(1600.0)).expect("a zoom");
+    harness.fixture.idle(24).click_at(at);
+    assert_eq!(harness.fields()["view"], json!("fit"), "the picture is on its way back to the fit");
+    harness.fixture.frame(vec![pointer::press(at)]);
+    let (clicked, moving) = shown_at(&harness, at);
+    assert!(moving, "the zoom still moves");
+    harness.fixture.frame(vec![pointer::release(at)]).idle(24);
+    assert_eq!(harness.fields()["view"], json!(1600.0));
+    let (after, _) = shown_at(&harness, at);
+    assert!((after - clicked).hypot() < 1.0, "{clicked:?} was clicked, and {after:?} is there now");
 }
 
 #[trial]
