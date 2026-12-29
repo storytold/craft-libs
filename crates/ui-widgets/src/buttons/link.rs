@@ -1,7 +1,7 @@
 //! `Link`: text in the accent colour, underlined unless the app's `LinkLook` says not, that reports a click.
 
 use super::ButtonOutput;
-use crate::contract::{Access, Common, Component, Cx, MeasureCx, Name, PaintUi, PartsCx, Pointer as _, PopupKind, Role, Styled as _};
+use crate::contract::{Access, Common, Component, Cx, InBar, MeasureCx, Name, PaintUi, PartsCx, Pointer as _, PopupKind, Role, Styled as _};
 use crate::display::Shade;
 use crate::primitives::{Span, TextLayout, TextRun, Wrap};
 use crate::runtime::env::Label;
@@ -230,6 +230,10 @@ impl Component for Link {
         matches!(self.wrap, Wrap::Elide | Wrap::ElideStart | Wrap::ElideMiddle | Wrap::ElidePath)
     }
 
+    fn wraps_whole(&self) -> bool {
+        self.wrap == Wrap::Wrap
+    }
+
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let around = self.around(|label| cx.env.resolve(label));
         let run = self.run(cx.style, cx.resolved.enabled, cx.resolved.label, stretches(&around));
@@ -237,6 +241,11 @@ impl Component for Link {
         if cx.proposal == Proposal::Min && self.cut_first() {
             let least = cx.least(&run);
             return Vec2::new(least.width, painted_height(&least.whole));
+        }
+        // A bar is one line tall, and a link that wraps keeps its line there.
+        if cx.proposal == Proposal::Min && self.wraps_whole() && !cx.env.get::<InBar>().0 {
+            let widest = cx.widest_word(&run);
+            return Vec2::new(widest, painted_height(&cx.layout_at(&run, widest)));
         }
         let layout = cx.layout_at(&run, cx.room.unwrap_or(f32::INFINITY));
         Vec2::new(layout.size().x, painted_height(&layout))
