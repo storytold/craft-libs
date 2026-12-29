@@ -432,9 +432,10 @@ impl<K: TextureKey> Component for FreeBin<'_, K> {
 
     /// A foreign drag released in the view off the cards that take it.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
-        let Some((payload, _)) = cx.dragging::<ListDrag<K>>() else { return };
         let target = Background { own: cx.id, view: cx.rect, takers: self.takers.clone() };
-        if cx.drop_target::<ListDrag<K>, _>(&target).is_some() {
+        if cx.drop_target::<ListDrag<K>, _>(&target).is_some()
+            && let Some((payload, _)) = cx.dragging::<ListDrag<K>>()
+        {
             self.background = Some((*payload).clone());
         }
     }

@@ -1,6 +1,6 @@
 //! `NativeWindow`: the operating system's window behind an app window, for what egui has no command for: the
 //! Windows hit test of an app-drawn frame (snap layouts, native move and resize), keeping an app-drawn frame's window
-//! borderless on Windows, and a window's opacity.
+//! borderless on Windows, a window's opacity, and the order the app's windows lie in.
 //!
 //! The hit test is answered by [`Hits`], which the app side implements from the exclusive parts of its last pass.
 //! The pure part (which zone is which `WM_NCHITTEST` value) is here and runs everywhere; the Win32 calls are in
@@ -135,20 +135,48 @@ pub(crate) fn stated_opengl() -> Option<bool> {
     }
 }
 
+/// How far, in physical pixels, a window's client origin may lie from the one the app reported.
+#[cfg(any(windows, target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+pub(crate) const ORIGIN_SLOP: u32 = 2;
+
 /// Whether a window's client origin lies within `slop` physical pixels of the one the app reported, on both axes.
 /// Any pair of `i32` points is compared without overflow, so a reported origin far off screen is simply not near.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, test, target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
 pub(crate) fn near_origin(origin: [i32; 2], reported: [i32; 2], slop: u32) -> bool {
     origin[0].abs_diff(reported[0]) <= slop && origin[1].abs_diff(reported[1]) <= slop
 }
 
+/// The places in `windows` of those that `ordered`, a list from front to back, holds, in its order. A window that is in either
+/// list twice cannot be told from its double and is left out.
+pub(crate) fn front_to_back(ordered: &[NativeWindow], windows: &[NativeWindow]) -> Vec<usize> {
+    let once = |list: &[NativeWindow], window: &NativeWindow| list.iter().filter(|listed| *listed == window).count() == 1;
+    ordered
+        .iter()
+        .filter(|window| once(ordered, window) && once(windows, window))
+        .filter_map(|window| windows.iter().position(|given| given == window))
+        .collect()
+}
+
+pub use crate::x11::X11Window;
+pub use crate::x11_search::X11Search;
+
 /// The operating system window of an app window.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeWindow {
     #[cfg(windows)]
     hwnd: crate::win32::Hwnd,
     #[cfg(not(windows))]
-    title: String,
+    known: Known,
+}
+
+/// What tells a window apart from the app's others.
+#[cfg(not(windows))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Known {
+    Title(String),
+    /// The id of an X11 window.
+    #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+    Id(u32),
 }
 
 impl NativeWindow {
@@ -169,8 +197,85 @@ impl NativeWindow {
         #[cfg(not(windows))]
         {
             let _ = client_origin;
-            cfg!(all(feature = "appkit", target_os = "macos")).then(|| NativeWindow { title: title.to_owned() })
+            cfg!(all(feature = "appkit", target_os = "macos")).then(|| NativeWindow::by_title(title.to_owned()))
         }
+    }
+
+    #[cfg(not(windows))]
+    fn by_title(title: String) -> Self {
+        NativeWindow { known: Known::Title(title) }
+    }
+
+    /// This process's window titled `title` on the X server, by which
+    /// [`WindowSystem::window_order`](crate::system::WindowSystem::window_order) places it. It serves for nothing else: what
+    /// is set on it has no effect. `None` for an empty title, and where craft-window does not support X11. A window whose id
+    /// is known is better found by that ([`of_x11_id`](Self::of_x11_id)).
+    pub fn on_x11(title: &str) -> Option<Self> {
+        #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+        {
+            (!title.is_empty()).then(|| NativeWindow::by_title(title.to_owned()))
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd")))]
+        {
+            let _ = title;
+            None
+        }
+    }
+
+    /// The window with the id `window` on the X server ([`X11Window::in_order`]), for the same use as one of
+    /// [`on_x11`](Self::on_x11). No other
+    /// window's title can be confused with it. `None` where craft-window does not support X11.
+    pub fn of_x11_id(window: u32) -> Option<Self> {
+        #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+        {
+            Some(NativeWindow { known: Known::Id(window) })
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd")))]
+        {
+            let _ = window;
+            None
+        }
+    }
+
+    /// A window for tests with a [`FakeSystem`](crate::system::FakeSystem), the same one for the same `number`: no
+    /// window of the operating system is behind it.
+    #[doc(hidden)]
+    pub fn stand_in(number: u8) -> Self {
+        #[cfg(windows)]
+        {
+            NativeWindow { hwnd: crate::win32::Hwnd::new(number.into()) }
+        }
+        #[cfg(not(windows))]
+        {
+            NativeWindow::by_title(format!("stand-in {number}"))
+        }
+    }
+
+    /// Those of `windows` that are open, each once, as the Z order has them from the top.
+    #[cfg(windows)]
+    pub(crate) fn met_from_the_top(windows: &[NativeWindow]) -> Vec<NativeWindow> {
+        let handles: Vec<_> = windows.iter().map(|window| window.hwnd).collect();
+        crate::win32::met_from_the_top(&handles).into_iter().map(|hwnd| NativeWindow { hwnd }).collect()
+    }
+
+    /// The app's shown windows from front to back, by their titles; `None` off the main thread.
+    #[cfg(all(feature = "appkit", target_os = "macos"))]
+    pub(crate) fn shown_front_to_back() -> Option<Vec<NativeWindow>> {
+        // eframe runs the app on the main thread; anywhere else AppKit is out of reach.
+        let mtm = objc2::MainThreadMarker::new()?;
+        let ordered = objc2_app_kit::NSApplication::sharedApplication(mtm).orderedWindows();
+        Some(ordered.iter().map(|window| NativeWindow::by_title(window.title().to_string())).collect())
+    }
+
+    /// The app's windows on the X server from front to back, those of `windows` known by their id by that and the others by
+    /// their titles; `None` where the window manager tells no order.
+    #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+    pub(crate) fn managed_front_to_back(windows: &[NativeWindow]) -> Option<Vec<NativeWindow>> {
+        let known = |(id, title): (u32, Option<String>)| {
+            let by_id = NativeWindow { known: Known::Id(id) };
+            if windows.contains(&by_id) { Some(by_id) } else { title.map(NativeWindow::by_title) }
+        };
+        Some(crate::x11::listed_front_to_back()?.into_iter().filter_map(known).collect())
     }
 
     /// The window `handle` names (the root window's handle from eframe's `Frame`). `None` for a handle of another
@@ -204,7 +309,29 @@ impl NativeWindow {
         }
         #[cfg(not(windows))]
         {
-            crate::mac::set_opacity(&self.title, opacity)
+            match &self.known {
+                Known::Title(title) => crate::mac::set_opacity(title, opacity),
+                #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+                Known::Id(_) => false,
+            }
+        }
+    }
+
+    /// Puts the window in front of the others at its level, without giving it the focus. Returns whether it did: on macOS,
+    /// for a shown window whose title no other shown one has. Nothing elsewhere, where a window that leaves its level and
+    /// comes back to it is put in front.
+    pub fn order_front(&self) -> bool {
+        #[cfg(windows)]
+        {
+            false
+        }
+        #[cfg(not(windows))]
+        {
+            match &self.known {
+                Known::Title(title) => crate::mac::order_front(title),
+                #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+                Known::Id(_) => false,
+            }
         }
     }
 
@@ -257,6 +384,22 @@ mod opengl_tests {
         assert_eq!(stated_opengl(), Some(false));
         set_draws_through_opengl(None);
         assert_eq!(stated_opengl(), None, "back to an unknown renderer");
+    }
+}
+
+#[cfg(test)]
+mod order_tests {
+    use super::{NativeWindow, front_to_back};
+
+    /// The system lists windows nobody asked for, and a given one may be closed or share its title with another.
+    #[test]
+    fn windows_take_the_order_of_the_system_and_one_it_cannot_tell_apart_is_left_out() {
+        let of = |numbers: &[u8]| numbers.iter().copied().map(NativeWindow::stand_in).collect::<Vec<_>>();
+        assert_eq!(front_to_back(&of(&[9, 3, 8, 1, 2]), &of(&[1, 2, 3])), [2, 0, 1]);
+        assert_eq!(front_to_back(&of(&[3, 1]), &of(&[1, 2, 3])), [2, 0], "2 is closed");
+        assert_eq!(front_to_back(&of(&[3, 1, 2, 3]), &of(&[1, 2, 3])), [0, 1], "two shown windows are titled as 3");
+        assert_eq!(front_to_back(&of(&[2, 1, 3]), &of(&[1, 2, 1])), [1], "two given windows are titled as 1");
+        assert_eq!(front_to_back(&[], &of(&[1])), [0; 0]);
     }
 }
 

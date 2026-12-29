@@ -77,6 +77,35 @@ fn a_content_sized_select_fits_its_widest_entry() {
     assert_eq!(shown, Some(false), "the content-sized select shows its widest entry whole inside its box");
 }
 
+/// A select sized to its content has room for the picked entry's icon beside the widest entry's whole name. A field has
+/// it whichever entry is picked, with or without an icon of its own.
+#[trial]
+fn a_content_sized_select_fits_its_widest_entry_with_its_icon() {
+    let icon = craft_ui::primitives::IconSpec::disc;
+    for look in [SelectLook::default(), SelectLook::Quiet] {
+        let rects = Rc::new(Cell::new([egui::Rect::NOTHING; 3]));
+        let seen = rects.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let plain = [Entry::new(0u8, "One"), Entry::new(1u8, "Twelve and more")];
+            // Only the widest entry has an icon, so the short pick shows none: a box sized by the picked entry's icon alone
+            // would be narrower there.
+            let with_icons = [Entry::new(0u8, "One"), Entry::new(1u8, "Twelve and more").icon(icon())];
+            let show = |ui: &mut egui::Ui, name: &'static str, entries: &[Entry<u8>], held: u8| {
+                Select::new(name, Bind::given(held), entries).look(look).sizing(Sizing::Content).show(ui).response.rect
+            };
+            seen.set([show(ui, "Plain", &plain, 1), show(ui, "Icons", &with_icons, 1), show(ui, "Short", &with_icons, 0)]);
+        });
+        fixture.settle();
+        let [plain, icons, short] = rects.get();
+        assert!(icons.width() > plain.width(), "{look:?}: the icon has its own room: {icons:?} {plain:?}");
+        if look == SelectLook::default() {
+            assert_eq!(short.width(), icons.width(), "{look:?}: the box keeps its width whichever entry is picked");
+        }
+        let shown = fixture.texts().iter().find(|run| run.text == "Twelve and more" && icons.contains_rect(run.rect)).map(|run| run.elided);
+        assert_eq!(shown, Some(false), "{look:?}: the name beside the icon is whole");
+    }
+}
+
 #[trial]
 fn a_content_sized_select_ignores_a_placeholder_replaced_by_an_unlisted_label() {
     let widths = Rc::new(Cell::new([0.0; 2]));

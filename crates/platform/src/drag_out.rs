@@ -61,7 +61,8 @@ pub enum DragError {
     NotSupported,
     /// An earlier drag has not ended.
     Busy,
-    /// The primary button is not held down, so there is no press for the system to go on from.
+    /// The primary button is not held down, or was released since the drag was asked for, so there is no press for the
+    /// system to go on from.
     NoPress,
     /// The window has no native window of the platform's kind, or the call was not on the UI thread.
     NoWindow,
@@ -108,7 +109,7 @@ pub const DRAG_NOT_SUPPORTED: PlatformText = PlatformText { id: "dragOut.notSupp
 /// [`DragError::Busy`] as the `{error}` of [`DRAG_FAILED`].
 pub const DRAG_BUSY: PlatformText = PlatformText { id: "dragOut.busy", english: "another drag has not ended" };
 /// [`DragError::NoPress`] as the `{error}` of [`DRAG_FAILED`].
-pub const DRAG_NO_PRESS: PlatformText = PlatformText { id: "dragOut.noPress", english: "the mouse button is not held down" };
+pub const DRAG_NO_PRESS: PlatformText = PlatformText { id: "dragOut.noPress", english: "the mouse button is no longer held down" };
 /// [`DragError::NoWindow`] as the `{error}` of [`DRAG_FAILED`].
 pub const DRAG_NO_WINDOW: PlatformText = PlatformText { id: "dragOut.noWindow", english: "the window can't start a drag" };
 /// [`DragError::NoFormat`] as the `{error}` of [`DRAG_FAILED`].

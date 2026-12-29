@@ -284,6 +284,10 @@ fn automation_selects_shows_and_edits_the_selection() {
     assert_eq!(harness.selected(), vec![0, 1, 2, 3]);
     harness.set("show", json!(2)).expect("show");
     assert!(harness.events().contains(&RawDevelopEvent::Show(2)));
+    harness.set("select", json!([1.0])).expect("a place written with a zero fraction");
+    assert_eq!(harness.selected(), vec![0, 1]);
+    harness.set("show", json!(3.0)).expect("a place written with a zero fraction");
+    assert!(harness.events().contains(&RawDevelopEvent::Show(3)));
 
     let filter = RawDevelopOpen::new("Layer 1", PixelSize::new(IMAGE[0], IMAGE[1]), RawTarget::Filter, RawDevelopSettings::default());
     let mut harness = Harness::new(filter);
