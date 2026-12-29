@@ -260,6 +260,12 @@ pub(crate) trait ShapeHooks<C: Component> {
         0.0
     }
 
+    /// How much wider than the size it measured to the shape would be with everything in it at the width it asks for:
+    /// `overflow`, and what the children of a body that fill its width asked for past their own room.
+    fn asked_past(&self) -> f32 {
+        self.overflow()
+    }
+
     /// What the shape lays out before the component's `parts` runs, from its rect and content rect: a collection's
     /// rows this pass, for `PartsCx::rect_of`; a container's header slots, for `PartsCx::header_slot`.
     fn geometry(
@@ -577,6 +583,8 @@ pub(crate) trait Erased {
     fn fill_most(&self) -> Option<f32>;
     fn height_follows_width(&self) -> bool;
     fn cut_first(&self) -> bool;
+    /// Whether the component's own sense includes clicks.
+    fn senses_click(&self) -> bool;
     /// What `C::measure` gives for the shown value.
     fn measure_content(&mut self, input: &MeasureIn<'_>, resolved: &Resolved<'_>) -> (Vec2, Inputs);
     fn measured_extent(&mut self, at: &Measuring<'_, '_>, stage: &mut MemoryStage) -> Vec2;
@@ -693,6 +701,7 @@ pub(crate) trait ErasedPass<'a> {
     fn position(&self) -> Option<SetPosition>;
     fn scrolls(&self) -> (bool, bool);
     fn overflow(&self) -> f32;
+    fn asked_past(&self) -> f32;
     fn sensed(&mut self);
     fn updated(&mut self);
     fn apply(&mut self);
@@ -775,16 +784,17 @@ struct Pass<'p, 'r, 'a> {
     injected: Option<commands::FireSource>,
 }
 
-/// Tells the grid that places the component under `place` the width its content wants, where that is past its room: the
-/// grid asks its columns for their least then, whether or not the component fills its column. A root of a `size` that
-/// `place_root` replaces with zero reports nothing. What a body scrolls along x is no overflow: its measuring run takes
-/// at most the view.
+/// Tells the body that places the component under `place` the width its content wants, where that is past its room: a
+/// grid asks its columns for their least then, whether or not the component fills its column, and the container of a
+/// `Stack` or `Row` passes the request on. `counted` is what the parent already counts of it (`expand_for_overflow`).
+/// A root of a `size` that `place_root` replaces with zero reports nothing. What a body scrolls along x is no
+/// overflow: its measuring run takes at most the view.
 #[inline(never)]
-fn report_wanted_width(p: &Pass<'_, '_, '_>, ctx: &Context, (at, place): (ShowAt, &Env), size: Vec2) {
-    let past = p.p.overflow();
+fn report_wanted_width(p: &Pass<'_, '_, '_>, ctx: &Context, (at, place): (ShowAt, &Env), size: Vec2, counted: f32) {
+    let past = p.p.asked_past();
     let rejected = p.inert && !steps::guard(size, ShapeKind::Body, false);
     if past > 0.0 && !p.dropped && !rejected && matches!(at, ShowAt::Flow) {
-        crate::layout::report_asked_width(ctx, place, p.measured.x + past);
+        crate::layout::report_asked_width(ctx, place, crate::runtime::lazy::AskedWidth::of(p.measured.x + past, (past - counted).max(0.0)));
     }
 }
 
@@ -1025,16 +1035,18 @@ fn place_root(p: &Pass<'_, '_, '_>, ui: &mut Ui, (at, place): (ShowAt, &Env), en
         return (rect, false);
     }
     let first = |height: f32| p.p.first_line(&ctx, id, height);
-    // In a content-sized column a fill-width child takes its measured width in the flow and shows across the width
-    // the column settles on, so it never sets that width.
-    let held = !inert
-        && matches!(at, ShowAt::Flow)
-        && ((env.content_column && p.p.fills_width()) || (crate::layout::in_grid_content_column(&ctx, place) && p.p.fills_width_only()));
+    // A fill-width child takes its measured width in flow and shows across the settled content column. The grid
+    // counts its content only where no other cell sets the column's width.
+    let fills_cell = !inert && matches!(at, ShowAt::Flow) && p.p.fills_width_only() && crate::layout::in_grid_content_column(&ctx, place);
+    let held = fills_cell || (!inert && matches!(at, ShowAt::Flow) && env.content_column && p.p.fills_width());
+    if fills_cell {
+        crate::layout::fills_next_cell(&ctx, place, p.measured.x);
+    }
     let rect = if held {
         // The column's settled width, read before the child takes its place in it. A sizing or measuring run has no
         // settled width yet: there the child shows at its own size.
         let column = (!ui.is_sizing_pass() && !crate::runtime::measure::active(ui.ctx()))
-            .then(|| crate::layout::flow_room(ui, place).x)
+            .then(|| crate::layout::flow_fill_room(ui, place).x)
             .filter(|width| width.is_finite())
             .unwrap_or(0.0);
         let line = p.p.first_is_row_line();
@@ -1298,7 +1310,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     // root, or a fill-width one held at its measured width. A root that fills the flow keeps to the room it fills, and
     // a unit its row dropped takes no place.
     let overflow = if !p.dropped && (held || !p.p.fills_width()) { p.p.overflow() } else { 0.0 };
-    report_wanted_width(p, &ctx, (at, place), size);
+    report_wanted_width(p, &ctx, (at, place), size, overflow);
     expand_for_overflow(ui, (host_at.unwrap_or(p.at), place), rect, overflow, rtl);
     // The component sits where the interface puts it; a component whose axis keeps its order flows its content left to right.
     let rtl = rtl && !resolved.ltr_axis;
@@ -2105,6 +2117,8 @@ fn room_step(t: &mut dyn Erased, ui: &Ui, at: ShowAt, begun: &Begun) -> Room {
     let dropped = begun.inert || given.is_some_and(|given| given.dropped) || leading_rule || stack_dropped;
     // A body takes its width from its own size step; the cap only tells it whether it was dropped.
     let cap = given.filter(|_| shape == ShapeKind::Leaf).map(|given| given.width);
+    let spreads = shape == ShapeKind::Leaf && matches!(at, ShowAt::Flow) && t.in_flow();
+    let cap = cap.or_else(|| spreads.then(|| crate::layout::spread_cap(ctx, &begun.place)).flatten());
     let room = match cap {
         Some(cap) => Some(room.map_or(cap, |room| room.min(cap))),
         None => room,
@@ -2143,19 +2157,19 @@ fn extent_step(
 }
 
 /// Step 5's `Ideal` call: in `room`, or in its own `Ideal` width for a leaf that takes the room it is offered in a row
-/// sized from its content. For a leaf that a row counts, also what it asks for in no room: its `Ideal` width, and the
-/// least width at which its content shows whole.
+/// sized from its content. For a leaf that a row counts (`counted`), also what it asks for in no room: its `Ideal` width,
+/// and the least width at which its content shows whole.
 fn ideal_call(
     t: &mut dyn Erased,
     ui: &Ui,
-    (begun, resolved, shrink): (&Begun, &Resolved<'_>, Option<crate::layout::Shrink>),
+    (begun, resolved, counted): (&Begun, &Resolved<'_>, bool),
     room: Option<f32>,
     extent: Vec2,
 ) -> (Call, Option<(f32, f32)>) {
     let (env, style, proposal) = (begun.env(), &*begun.style, Proposal::Ideal);
     let (took, inputs) = measured(t, &MeasureIn { ui, env, proposal, room }, style, resolved, extent);
     let call = Call { proposal, room, inputs, took };
-    if !matches!(shrink, Some(crate::layout::Shrink::Count(_))) || begun.shape != ShapeKind::Leaf {
+    if !counted || begun.shape != ShapeKind::Leaf {
         return (call, None);
     }
     let input = MeasureIn { ui, env, proposal, room: None };
@@ -2204,6 +2218,63 @@ fn report_unit(
     }
 }
 
+/// Tells a `SpaceBetween` row, in the sweep of its measuring run that `asks` says (`layout::spread_asks`), what it reads
+/// of a child that took `took` in `room`. Where the row asks, a leaf says the least width its content shows whole at
+/// (`asked` from `ideal_call`) and whether it narrows without losing a label: its content is cut first, or it does not
+/// sense a click and is taller at its least. Where the row places its children, a child says when it takes less than
+/// it asks for: a leaf narrower than in no room, or a body that took all its room and does not fill the row. What a leaf
+/// asks for joins the row's transcript (`leaf_call`, with the leaf's `extent`), so a label that grows but is cut to the
+/// width it had makes the row share its width again. Where the row holds widths, the leaf's `Min` call in no room
+/// joins the transcript too, so a change to its least makes the row share its width again.
+// Kept out of the recursive frame around it, as `measure_step` is.
+#[inline(never)]
+fn note_spread(
+    t: &mut dyn Erased,
+    ui: &Ui,
+    (begun, resolved, asks): (&Begun, &Resolved<'_>, bool),
+    (room, took, extent): (Option<f32>, Vec2, Vec2),
+    asked: Option<(f32, f32)>,
+) {
+    let (ctx, leaf) = (&begun.ctx, begun.shape == ShapeKind::Leaf);
+    let env = begun.env();
+    // Half a point: less than a pixel shows at any scale the box runs.
+    if asks {
+        if let Some((_, whole)) = asked.filter(|_| leaf) {
+            let least = MeasureIn { ui, env, proposal: Proposal::Min, room: None };
+            let wraps = measured(t, &least, &*begun.style, resolved, Vec2::ZERO).0.y > took.y + 0.5;
+            let first = t.cut_first() || (wraps && !t.senses_click());
+            crate::layout::note_spread_child(ctx, &begun.place, crate::layout::SpreadNote { whole, first });
+        }
+        return;
+    }
+    let Some(room) = room else { return };
+    let cut = if leaf {
+        let mut ask =
+            |proposal: Proposal, room: Option<f32>| measured(&mut *t, &MeasureIn { ui, env, proposal, room }, &*begun.style, resolved, extent);
+        let proposal = Proposal::Ideal;
+        let (ideal, inputs) = ask(proposal, None);
+        let call = Call { proposal, room: None, inputs, took: ideal };
+        let mut one;
+        let mut both;
+        let calls: &mut [Call] = if crate::layout::spread_holds(ctx, &begun.place) {
+            let proposal = Proposal::Min;
+            let (took, inputs) = ask(proposal, None);
+            both = [call, Call { proposal, room: None, inputs, took }];
+            &mut both
+        } else {
+            one = [call];
+            &mut one
+        };
+        crate::runtime::layout_memory::leaf_call(ctx, begun.id, calls, |proposal, room| ask(proposal, room).0);
+        ideal.x > took.x + 0.5
+    } else {
+        !t.fills_width() && took.x > room - 0.5
+    };
+    if cut {
+        crate::layout::note_spread_cut(ctx, &begun.place);
+    }
+}
+
 /// Step 5's sizes from the `extent`, and what the rows and bodies around the component take from it.
 // Kept out of the recursive frame above it: opt-level 2 inlines it there, so its locals stay on the stack while children run.
 #[inline(never)]
@@ -2226,9 +2297,14 @@ fn measure_step(
     let ask = |t: &mut dyn Erased, proposal: Proposal, room: Option<f32>, extent: Vec2| {
         measured(t, &MeasureIn { ui: &*ui, env, proposal, room }, style, resolved, extent)
     };
-    let (ideal, asked) = ideal_call(&mut *t, ui, (begun, resolved, shrink), room, extent);
+    let spread = (matches!(at, ShowAt::Flow) && t.in_flow()).then(|| crate::layout::spread_asks(ctx, &begun.place)).flatten();
+    let counted = matches!(shrink, Some(crate::layout::Shrink::Count(_))) || spread == Some(true);
+    let (ideal, asked) = ideal_call(&mut *t, ui, (begun, resolved, counted), room, extent);
     let (room, size) = (ideal.room, ideal.took);
     let uncapped = size;
+    if let Some(asks) = spread {
+        note_spread(&mut *t, ui, (begun, resolved, asks), (room, uncapped, extent), asked);
+    }
     // A control in a label scope reports its narrowest width, in a measuring run too: the real run's label step reads
     // it to decide whether the row fits the label beside it.
     let in_label = shape == ShapeKind::Leaf && scope::in_label(ctx);
@@ -2288,11 +2364,11 @@ fn measure_step(
             None => reads::note(ctx, key, id, measuring, &[ideal]),
         }
     }
-    // In the least measure of a body every leaf in flow takes its least. In a stack a leaf wider than the stack's room
-    // takes the room, down to its least.
+    // In the least measure of a body every leaf in flow takes its least, one that fills its room too. In a stack a leaf
+    // wider than the stack's room takes the room, down to its least.
     let leaf_in_flow = shape == ShapeKind::Leaf && in_flow;
     let least = |t: &mut dyn Erased| ask(t, Proposal::Min, None, Vec2::ZERO).0.x;
-    let cap = match leaf_in_flow && env.least {
+    let cap = match shape == ShapeKind::Leaf && matches!(at, ShowAt::Flow) && env.least {
         true => {
             let least = least(&mut *t);
             Some(cap.map_or(least, |cap| cap.min(least)))

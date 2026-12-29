@@ -1352,6 +1352,7 @@ Item geometry: where each item of a collection sits for a scroll offset and view
   - `fn row_len(&self, _row: usize) -> Option<usize>`. `NavShape::RaggedGrid`: the number of items in `row`, rows holding consecutive items and a run of hidden items counting as a row of its own; `None` past the last row.
   - `fn column_shift(&self, _from: usize, _to: usize) -> isize`. `NavShape::RaggedGrid`: the columns a vertical move from row `from` to row `to` shifts the column by, when the rows are offset against each other; 0 when they line up.
   - `fn shown(&self, _at: usize) -> bool`. Whether item `at` takes a place in the layout; a hidden item (in a closed group) cannot take the lead.
+  - `fn item_count(&self, len: usize) -> usize`. How many of the source's `len` entries, from the first, are items: fewer for a layout that cuts the rest off (a table with a row cap), whose `shown` is false for the rest.
   - `fn cells(&self, _at: usize, _offset: ScrollPos, _out: &mut Vec<(ColumnKey, Rect)>)`. The cells of item `at`, with their rects.
   - `fn grid(&self) -> Option<&GridView>`. Column virtualisation and sections of a sheet.
   - `fn frozen_band(&self, _at: usize) -> f32`. The height at the top of the view that item `at` must not paint into: the zoomed frozen-row band for a scrolled row, zero for a frozen row and for a layout without frozen rows.
@@ -4452,7 +4453,7 @@ The drag session (8.4): one per context.
   - `pub const fn region_at(area: Rect, from: Pos2, to: Pos2) -> Self`. The payload will occupy `area` and goes in at the line from `from` to `to`.
 - `craft_ui::runtime::drag::DropTarget`: `pub trait DropTarget<P: ?Sized>`. What a component registers with `Pointer::drop_target`.
   - `type Drop`. What a drop on this target carries to the component's caller.
-  - `fn accept(&self, payload: &P, at: Pos2, op: DropOperation) -> Option<Self::Drop>`. `None` rejects. `at` is the pointer in the component's egui layer space, so a target picks its sub-area (a port, a split side) from it; `op` is the operation the held modifiers pick, which a target may refuse.
+  - `fn accept(&self, payload: &P, at: Pos2, op: DropOperation) -> Option<Self::Drop>`. `None` rejects. `at` is the pointer in the component's egui layer space, so a target picks its sub-area (a port, a split side) from it; `op` is the operation the held modifiers pick, which a target may refuse. It is also asked while another window of the app covers the target, so it only answers: what it would show goes in [`mark`](Self::mark), or shows only while `Pointer::dragging` gives the payload.
   - `fn mark(&self, drop: &Self::Drop) -> DropMark`. Where `drop` would land, a value the ghost layer paints.
   - `fn name_beside(&self, _drop: &Self::Drop) -> Option<NameBeside>`. Where the name of a [`DragPreview::Named`] payload shows for `drop`, when it must stay off what the target shows at its mark (a strip of icons). `None`, the default, shows it inside a region mark.
   - `fn mark_node(&self, _drop: &Self::Drop) -> Option<(Arc<str>, Label)>`. The script key and the name of the mark of `drop` as an access node: a target registered with [`zone_target`] reports the mark it shows as a read-only node keyed so at the mark's rect, so automation reads where the drop would land in the access tree. `None`, the default, reports no node.
@@ -4469,7 +4470,7 @@ The drag session (8.4): one per context.
 - `craft_ui::runtime::drag::WindowDropTarget`: `pub trait WindowDropTarget<P>`. What a component registers with `Pointer::window_drop_target`: a target over the whole window, optionally waiting for a pointer position before it accepts.
   - `type Drop`. What a drop on this target carries to the component's caller.
   - `fn requires_pointer(&self) -> bool`. Whether this target waits for a pointer position before taking a drop.
-  - `fn accept(&self, payload: &P, op: DropOperation) -> Option<Self::Drop>`. `None` rejects. `op` is the operation the held modifiers pick, which a target may refuse.
+  - `fn accept(&self, payload: &P, op: DropOperation) -> Option<Self::Drop>`. `None` rejects. `op` is the operation the held modifiers pick, which a target may refuse. As with [`DropTarget::accept`], it is also asked while another window covers the target, and only answers.
   - `fn mark(&self, drop: &Self::Drop) -> DropMark`. Where `drop` would land, a value the ghost layer paints.
   - `fn under_modal(&self) -> bool`. Whether the target takes OS file drops (`OsFiles`) while a modal layer holds input, as [`DropTarget::under_modal`] says.
 - `craft_ui::runtime::drag::active`: `pub fn active<P: Send + Sync + 'static>(ctx: &Context) -> Option<Arc<P>>`. The active drag payload of type `P`, from any viewport.
@@ -6499,18 +6500,22 @@ The window host's fixtures: install inputs that open no OS windows, and the scri
 
 - `craft_ui::testing::windows::applied_actions`: `pub fn applied_actions(ctx: &egui::Context) -> Vec<(egui::ViewportId, crate::runtime::windows::WindowAction)>`. The window actions the platform applies out of reach of egui's commands (`SetOpacity`) since the last call.
 - `craft_ui::testing::windows::begin_window_drag`: `pub fn begin_window_drag(ctx: &egui::Context, source: egui::Id)`. Starts the drag of the window container `source` (what the title row of a dock window does), with the pointer released by the caller's events as in a real drag.
+- `craft_ui::testing::windows::corrected_window_order`: `pub fn corrected_window_order(order: &[egui::ViewportId], told: &[egui::ViewportId], owners: impl Fn(egui::ViewportId) -> Vec<egui::ViewportId>,) -> Vec<egui::ViewportId>`. The stacking order of the app's windows once the window system told that of `told`, some of them, all from the back to the front: the order a drag that crosses windows goes by. `owners` gives the windows that one is kept above.
 - `craft_ui::testing::windows::first_route_while_hidden`: `pub fn first_route_while_hidden(ctx: &egui::Context, viewport: egui::ViewportId) -> Option<bool>`. Whether the first hit-test routing attempt happened before the viewport revealed, if routing was attempted.
+- `craft_ui::testing::windows::fronted_windows`: `pub fn fronted_windows(ctx: &egui::Context) -> Vec<egui::ViewportId>`. The windows the runtime put in front of the others at their level since the last call, in order, where AppKit does it and no command of egui's: on macOS.
 - `craft_ui::testing::windows::has_lift_state`: `pub fn has_lift_state(ctx: &egui::Context, owner: egui::ViewportId) -> bool`. Whether any lifted-layer state belongs to `owner`.
 - `craft_ui::testing::windows::install_spec`: `pub fn install_spec() -> InstallSpec`. An install spec for the running build's shell and a system with no OS services, with the stories' command sets.
-- `craft_ui::testing::windows::is_lifted`: `pub fn is_lifted(ctx: &egui::Context, viewport: egui::ViewportId) -> bool`. Whether `viewport` was opened to show a lifted layer of its opener.
+- `craft_ui::testing::windows::is_lifted`: `pub fn is_lifted(ctx: &egui::Context, viewport: egui::ViewportId) -> bool`. Whether `viewport` was opened to show a lifted layer of its opener or a drop mark above the palettes.
 - `craft_ui::testing::windows::moved_by_app`: `pub fn moved_by_app(ctx: &egui::Context, viewport: egui::ViewportId) -> bool`. Whether the app runs the move of `viewport`'s window from its move band (`Overlay::moved_by_app`), as the window host knows it in the running pass.
 - `craft_ui::testing::windows::own_windows_on_x11`: `pub fn own_windows_on_x11(ctx: &egui::Context)`. Makes the main window of `ctx` one of X11 whose window manager keeps the app's floating document windows above it, with no X server: from the next pass of such a window on, it is marked as belonging to the main window.
+- `craft_ui::testing::windows::set_native_window`: `pub fn set_native_window(ctx: &egui::Context, viewport: egui::ViewportId, native: Option<NativeWindow>)`. Gives `viewport`'s window an OS window ([`NativeWindow::stand_in`]) that the system's window order finds it by ([`FakeSystem::set_window_order`]); `None` for a window not found, as every window is before.
 - `craft_ui::testing::windows::set_os`: `pub fn set_os(ctx: &egui::Context, os: craft_host::target::Os)`. Makes the shell of `ctx` run on `os`, for a test of the OS matrix: the key table, the chords shown, the chrome, the capabilities of a native build and egui's own OS all follow it.
 - `craft_ui::testing::windows::show_drop_mark`: `pub fn show_drop_mark(ctx: &egui::Context, over: Option<egui::Rect>)`. Shows (or removes) the mark of a drop target in another window over the running drag.
 - `craft_ui::testing::windows::DesktopPointer`: re-export of `craft_window::system::DesktopPointer` (outside these crates).
 - `craft_ui::testing::windows::FakeSystem`: re-export of `craft_window::system::FakeSystem` (outside these crates).
 - `craft_ui::testing::windows::FullOutput`: re-export of `craft_ui::runtime::egui::fixture::FullOutput` (defined outside these crates).
 - `craft_ui::testing::windows::HeldButtons`: re-export of `craft_window::system::HeldButtons` (outside these crates).
+- `craft_ui::testing::windows::NativeWindow`: re-export of `craft_window::native::NativeWindow` (outside these crates).
 - `craft_ui::testing::windows::NoWindows`: re-export of `craft_window::system::NoWindows` (outside these crates).
 - `craft_ui::testing::windows::RawInput`: re-export of `craft_ui::runtime::egui::fixture::RawInput` (defined outside these crates).
 - `craft_ui::testing::windows::dragged_id`: `pub fn dragged_id(ctx: &Context) -> Option<egui::Id>`. The id of the widget egui is dragging.

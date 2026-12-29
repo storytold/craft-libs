@@ -10,7 +10,8 @@
 //! The crash log is `<dir>/crash-<days since 1970>.log`, appended to, one entry per panic:
 //! `=== <App> <version> (unix <secs>)`, the summary, the backtrace. On the web there is no file;
 //! the previous hook still prints to the browser console. Text a panic message quotes between
-//! backticks is left out everywhere the message goes: it can be the user's writing.
+//! backticks is left out everywhere the message goes: it can be the user's writing. The app can
+//! install `craft-native-crash` itself with the same directory to add native crash entries to this log.
 //!
 //! ```ignore
 //! crash::install("PhotoCraft", env!("CARGO_PKG_VERSION"), Some(log_dir));

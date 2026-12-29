@@ -155,7 +155,8 @@ impl FontStore {
         let mut parts = vec![builtin];
         for user in self.user_sources() {
             match self.fetch_user(&user, cancel) {
-                Ok(index) => parts.push(index),
+                Ok(Some(index)) => parts.push(index),
+                Ok(None) => {}
                 Err(Error::Cancelled) => return Err(Error::Cancelled),
                 Err(e) => {
                     problems.push(SourceProblem { source: user.url.clone(), name: user.url.clone(), error: e.to_string(), kind: ProblemKind::Source })
