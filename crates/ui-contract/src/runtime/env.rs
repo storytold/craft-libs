@@ -1234,6 +1234,12 @@ impl Env {
     pub fn of(ui: &Ui) -> Env {
         #[cfg(feature = "testing")]
         WALKS.with(|walks| walks.set(walks.get() + 1));
+        // Outside every component the walk's reads share one hold of the pass state, as a component's run does.
+        crate::runtime::pass_state::in_tree(ui.ctx(), || Env::walk(ui))
+    }
+
+    /// The body of [`Env::of`].
+    fn walk(ui: &Ui) -> Env {
         let ctx = ui.ctx();
         let viewport = pass::current_viewport(ctx);
         // The root env stands for an entry above the whole stack.

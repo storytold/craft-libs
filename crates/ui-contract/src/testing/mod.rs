@@ -81,7 +81,7 @@ pub use crate::runtime::measure::{
     run as measuring_run, take_effects, widest_runs,
 };
 #[cfg(feature = "testing")]
-pub use crate::runtime::pass_state::unbound_reads as unbound_pass_state_reads;
+pub use crate::runtime::pass_state::{acquisitions as pass_state_acquisitions, unbound_reads as unbound_pass_state_reads};
 pub use craft_ui_macros::{story, trial};
 pub use fixture::{Fixture, Impure, Room, Target};
 pub use frames::Frames;
