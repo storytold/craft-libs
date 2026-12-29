@@ -4,6 +4,7 @@ pub(crate) mod overrides;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -24,9 +25,11 @@ pub const MAX_BINDING_TEXT: usize = 128;
 /// Most entries [`Keymap::conflicts`] returns.
 pub const MAX_CONFLICTS: usize = 4096;
 
+mod basis;
 mod binding;
 mod command;
 
+pub use basis::KeymapBasis;
 pub use binding::{Binding, BindingError};
 pub use command::{CommandDef, CommandKind, DeleteKeys, Dispatch, ModalRule, TypingRule};
 
@@ -258,7 +261,8 @@ type Pair<'a> = (usize, usize, bool, (usize, &'a Bound), (usize, &'a Bound));
 /// The catalog, the scope registry, the platform and the user's overrides.
 #[derive(Clone, Debug)]
 pub struct Keymap {
-    catalog: Vec<CommandDef>,
+    /// Never changes once the keymap is built; a [`KeymapBasis`] shares it.
+    catalog: Arc<Vec<CommandDef>>,
     keys: Vec<String>,
     index: HashMap<String, usize>,
     defaults: Vec<Vec<Bound>>,
@@ -294,7 +298,7 @@ impl Keymap {
     /// [`MAX_KEY`] bytes, or repeating an earlier key are left out.
     pub fn new(catalog: Vec<CommandDef>, scopes: Scopes, platform: Platform) -> Keymap {
         let mut km = Keymap {
-            catalog: Vec::new(),
+            catalog: Arc::default(),
             keys: Vec::new(),
             index: HashMap::new(),
             defaults: Vec::new(),
@@ -314,21 +318,23 @@ impl Keymap {
             shared_tool_keys: false,
             holds: false,
         };
+        let mut kept = Vec::with_capacity(catalog.len().min(MAX_COMMANDS));
         for b in catalog {
             let key = b.command.key();
-            if km.catalog.len() >= MAX_COMMANDS || key.len() > MAX_KEY || km.index.contains_key(&key) {
+            if kept.len() >= MAX_COMMANDS || key.len() > MAX_KEY || km.index.contains_key(&key) {
                 continue;
             }
             let defaults = km.normalize(b.defaults.iter().cloned(), &b.scope);
             km.catalog_scopes.insert(b.scope.clone());
             km.catalog_scopes.extend(defaults.iter().map(|(_, s)| s.clone()));
-            km.index.insert(key.clone(), km.catalog.len());
+            km.index.insert(key.clone(), kept.len());
             km.keys.push(key);
             km.current.push(defaults.clone());
             km.defaults.push(defaults);
             km.stored.push(None);
-            km.catalog.push(b);
+            kept.push(b);
         }
+        km.catalog = Arc::new(kept);
         km.rebuild_index();
         km
     }
@@ -346,19 +352,23 @@ impl Keymap {
     }
 
     /// Chords that cannot be assigned or bound, e.g. [`reserved::system`](crate::reserved::system).
-    /// Without this call the keymap reserves no chord. A default binding on a reserved chord is dropped.
+    /// Without this call the keymap reserves no chord. A default binding on a reserved chord is dropped; a later call
+    /// replaces the chords and brings back the defaults only the earlier ones dropped.
     pub fn with_reserved(mut self, chords: Vec<Chord>) -> Keymap {
         self.reserved = chords;
-        let mut defaults = std::mem::take(&mut self.defaults);
-        let mut dropped = false;
-        for list in &mut defaults {
-            let bound = list.len();
-            list.retain(|(trigger, _)| !self.reserves(trigger));
-            dropped |= list.len() != bound;
-        }
+        let defaults: Vec<Vec<Bound>> = self
+            .catalog
+            .iter()
+            .map(|b| {
+                let mut list = self.normalize(b.defaults.iter().cloned(), &b.scope);
+                list.retain(|(trigger, _)| !self.reserves(trigger));
+                list
+            })
+            .collect();
+        let changed = defaults != self.defaults;
         self.defaults = defaults;
-        // Without overrides the bindings are the defaults: they and their index are current when none was dropped.
-        if dropped || !self.overrides.is_empty() {
+        // Without overrides the bindings are the defaults: they and their index are current when none changed.
+        if changed || !self.overrides.is_empty() {
             self.reload();
         }
         self
@@ -863,8 +873,11 @@ impl Keymap {
     fn normalize(&self, bindings: impl IntoIterator<Item = Binding>, home: &Scope) -> Vec<Bound> {
         let mut out: Vec<Bound> = Vec::new();
         for b in bindings {
+            if out.len() >= MAX_BINDINGS {
+                break;
+            }
             let bound = (b.trigger, b.scope_or(home).clone());
-            if out.len() < MAX_BINDINGS && !out.contains(&bound) {
+            if !out.contains(&bound) {
                 out.push(bound);
             }
         }

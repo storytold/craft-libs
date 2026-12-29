@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-geom: the compiler warns when the answer of a smoothing call is dropped
+
+- `SubPath::smooth_anchor` and `Anchor::smooth_between` are `#[must_use]`. They return `false` and change nothing when
+  the neighbors give no direction. Code that ignores the result now gets the `unused_must_use` warning, which is an
+  error in a build that denies warnings. Handle `false`, or write `let _ =` where the result does not matter. An anchor
+  that is already smooth with both handles still gives `true`.
+- When computing new handles, both return `false` if a neighbor is non-finite or a new handle would be.
+- For a subpath with anchors, `usize::MAX` no longer panics with overflow checks. `smooth_anchor` returns `false`,
+  and `segment` and `segment_is_line` wrap the index around the anchor count.
+
 ### craft-ui-shell, craft-ui-contract, craft-ui-widgets: a window drop target around `AppShell` gets the dropped files
 
 - An app that put a `DropVeil`, or a window drop target of its own, around `AppShell` lost the files dropped on the
@@ -11,6 +21,43 @@ All crates share the workspace version. See [the versioning policy](docs/version
   target now ranks below every window target that is not a fallback.
 - Added `WindowDropTarget::fallback` (`false` by default) and `WholeWindow::fallback` for a target that takes only what
   no other target took.
+
+### craft-keymap, craft-menu: an open Keyboard Shortcuts dialog follows a replaced keymap
+
+- When an app replaces the keymap while the dialog is open, the table shows the new names, menu paths and icons of
+  commands that keep their ids and places, and the keyboard pane shows new default shortcuts. Before, both kept the old
+  content until the view or the user's shortcuts changed.
+- New `Keymap::basis` and `Keymap::has_basis` tell a cache built from a keymap whether the catalog, the scopes, the
+  platform, the reserved chords or the shared tool keys are still the same.
+- A second `Keymap::with_reserved` brings back the default shortcuts that only the first call's chords dropped. Before,
+  they stayed dropped.
+
+### craft-pathops: Pathfinder operations can report shapes they cannot combine
+
+- New `try_pathfinder_woven` and `try_regions_woven` return a `PathOpsError` when the edges of the shapes cross too often
+  or the shapes are not valid. `pathfinder_woven` and `regions_woven` still give no shapes then, which looks the same as
+  an operation that leaves nothing. For Unite, `try_pathfinder_woven` also fails when only one of the shapes is refused,
+  which `pathfinder_woven` leaves out of the union.
+
+### craft-ui-widgets, craft-ui-contract, craft-behavior: a slider bound to NaN or infinity has no value
+
+- `Slider`, `SliderField`'s slider, `RangeSlider`, `AngleDial` and `PointPicker` treat a bound NaN or infinity as a mixed
+  value: they show no thumb, fill or needle where a mixed value shows none, and the first step counts from the same place.
+  Before, an arrow key on a slider bound to NaN went to the start of its range. `ThumbRow` already did this.
+- A `Fader` bound to infinity shows no cap, and its value does not read `floor_text`; the marks on its scale stay. Bind a
+  silent fader to the start of its range.
+- Assistive technology gets no number for a `Numeric` whose value is NaN or infinite. `Slider`, `RangeSlider`,
+  `ThumbRow` and `NumberField` ignore NaN or infinity in a `SetValue` request.
+- A drag that starts at NaN can commit even when the app keeps NaN until release.
+- A drag of one end of a `RangeSlider` goes on when the other end is NaN, and when the app stores the ends in `f32`.
+  Dragging the body requires two finite ends.
+- `same_in_f32` and `same_in_f32_at` treat two NaNs as the same value and match infinity only to itself.
+
+### craft-dwg: the unpacked size of a DWG section follows the DWG limit
+
+- With `StreamLimits::max_dwg_bytes` or `Limits::max_dwg_bytes` over 512 MiB, one section of the drawing may unpack to
+  twice that limit. Before, a drawing whose objects unpack to more than 1 GiB was refused whatever limits the caller
+  set. With the default limits a section still unpacks to at most 1 GiB.
 
 ### craft-svg, `vendor/usvg`: a filter primitive in box units covers the filter region by default
 
