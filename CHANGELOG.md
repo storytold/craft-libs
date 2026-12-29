@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-patterns: Save for Web tells the app which preset was picked
+
+- Picking a preset in Save for Web files a `ColorTableEdit::Preset(name)` event after any `Restore` from the pick's
+  settings. An app that keeps color table edits with its presets replaces its table with the preset's table, or
+  restores the generated table when the preset has none. Other apps can ignore the event.
+- A preset pick requests fresh encodes with a new revision even when the settings stay the same.
+- `SaveForWebResult::table_events` contains the table events still pending when a hosted dialog confirms the settings.
+  Apply them before using the result's options.
+
 ### craft-font-catalog, craft-ui-contract: a Linux or FreeBSD system without installed fonts causes no panic
 
 - When fontconfig has no font, `system::collection()` holds the font store's fonts, and the catalog lists the store's
