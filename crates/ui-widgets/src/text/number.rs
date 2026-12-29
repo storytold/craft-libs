@@ -727,6 +727,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     step_ran: bool,
     /// The popup slider made this pass's edit ([`NumberOutput::slid`]).
     slid: bool,
+    /// A drag of the popup slider's arrow, which went with the slider, was committed in this pass
+    /// ([`NumberOutput::arrow_dragged`]).
+    arrow_dragged: bool,
     /// The text a step of this pass put in, in the shown unit, for a field that applies on commit: the next step of
     /// the same pass starts from it, as the draft changes only in the next pass.
     drafted: Option<f64>,
@@ -888,6 +891,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             stepped: false,
             step_ran: false,
             slid: false,
+            arrow_dragged: false,
             drafted: None,
             leading: Vec::new(),
             trailing: Vec::new(),
@@ -2259,8 +2263,13 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         Some(self.value.reborrow())
     }
 
-    /// A write-back equal to the proposal at the gesture's precision is the gesture's own write.
+    /// A write-back equal to the proposal at the gesture's precision is the gesture's own write. A NaN is the same as
+    /// another NaN, so a binding that keeps one does not end the gesture.
     fn same_value(&self, proposed: &V, host: &V) -> bool {
+        let nan = |value: &V| value.number().is_some_and(f64::is_nan);
+        if nan(proposed) && nan(host) {
+            return proposed.named() == host.named();
+        }
         if self.round_trip_f32 {
             return proposed.named() == host.named() && proposed.number().map(|v| v as f32) == host.number().map(|v| v as f32);
         }
@@ -2274,9 +2283,10 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         proposed == host || (proposed.named() == host.named() && at_precision(proposed) == at_precision(host))
     }
 
-    /// A drag on the body of a field not in edit (not with `label_scrub_only`), or on its side label with
-    /// `scrub_by_label`, moves by the scrub step per point;
-    /// a drag on the popup slider's chevron moves the value as far as the same drag on the slider.
+    /// Dragging the field body outside edit mode moves by the scrub step per point unless `label_scrub_only` is set.
+    /// With `scrub_by_label`, dragging the side label uses the same step.
+    /// Dragging the popup slider's chevron moves the value as far as the same drag on the slider.
+    /// A stored NaN or infinity scrubs from 0, as a blank field does.
     fn scrub(&self) -> Option<Scrub<V>> {
         let rule = self.rule();
         let field_rule = rule.clone();
@@ -2311,7 +2321,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // The cut goes toward where the scrub started, so a fine drag away from the start in either direction, from a
         // positive or a negative value, drops the fraction of a step instead of moving a whole one.
         let write = Arc::new(move |start: f64, number: f64| {
-            V::of_number(if exact {
+            if exact {
                 in_f32_range(number / scale, range.as_ref()).unwrap_or(fallback)
             } else if let OffsetPrecision::Stored(places) = offset_precision {
                 let from = truncate.then_some(start);
@@ -2330,15 +2340,19 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             } else {
                 let shown = field_rule.settle(if truncate { truncate_toward(start, number, decimals) } else { round_to(number, decimals) });
                 stored_rule.store_shown(shown, scale)
-            })
+            }
         });
-        let plain = Arc::clone(&write);
+        let (plain, part_write) = (Arc::clone(&write), Arc::clone(&write));
         let mut scrub = Scrub::new(
             drag,
-            move |value: &V| shown_rule.displayed(value.number().unwrap_or(0.0) * scale, clamp_display),
-            move |number| plain(number, number),
+            // A blank field or a stored NaN or infinity starts the scrub at 0.
+            move |value: &V| {
+                let number = value.number().filter(|number| number.is_finite()).map(|number| number * scale);
+                shown_rule.displayed(number.unwrap_or(0.0), clamp_display)
+            },
+            move |number| V::of_number(plain(number, number)),
         )
-        .write_from_start(move |start, number| write(start, number));
+        .write_from_start(move |start, number| V::of_number(write(start, number)));
         if !self.label_scrub_only {
             scrub = scrub.on_field();
         }
@@ -2357,6 +2371,16 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             }
             let rate = (shown.end() - shown.start()) / f64::from(self.track);
             scrub = scrub.part(SLIDER, ValueDrag::relative(rate, shown).modifiers(self.pointer_modifiers));
+            // The field can hold a wider range than the slider's track: rounding a drag of the arrow stops at the track's end.
+            // A whole track is cut to whole numbers above, and an exact f32 is not rounded to decimals. A track outside the
+            // field's range holds nothing, as the range comes first. The stored bounds decide that: two that differ can be the
+            // same number in the shown unit.
+            let (low, high) = (range.start().min(*range.end()), range.start().max(*range.end()));
+            let stored = Rule::new(self.range.as_ref(), None);
+            let on_track = low <= stored.high && high >= stored.low;
+            if !whole_only && !exact && on_track {
+                scrub = scrub.part_write(move |start, number| V::of_number(part_write(start, number).max(low).min(high)));
+            }
         }
         Some(scrub)
     }
@@ -2586,9 +2610,15 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             .then(|| edit.events.iter().find_map(emptied_from))
             .flatten()
             .map(|before| self.range_alert(before, Some(before)));
+        // A step or text committed beside a drag of the arrow is not the drag's.
+        let arrow_moves =
+            |phase: PressPhase| matches!(phase, PressPhase::DragStart { .. } | PressPhase::Drag { .. } | PressPhase::Release { click: false, .. });
+        let arrow_dragged = self.arrow_dragged
+            || (committed.is_none() && !self.stepped && cx.part_if_declared(SLIDER).is_some_and(|arrow| arrow_moves(arrow.press.phase)));
         NumberOutput {
             // The slider's gesture can stay open over passes in which it edits nothing.
             slid: self.slid && !edit.events.is_empty(),
+            arrow_dragged: arrow_dragged && !edit.events.is_empty(),
             edit,
             stepped: self.step_ran,
             preset: self.picked,

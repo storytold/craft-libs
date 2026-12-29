@@ -47,7 +47,7 @@ pub use crate::bind_tracked;
 pub use crate::layout::{BodyLayout, RowAlign};
 pub use crate::primitives::FacesCx;
 pub use crate::runtime::access::{
-    Access, FieldLabel, GridPlace, Name, Numeric, Politeness, PopupKind, Role, RunDirection, SetPosition, SubNode, announce,
+    Access, FieldLabel, GridPlace, Name, Numeric, OutlineLevel, Politeness, PopupKind, Role, RunDirection, SetPosition, SubNode, announce,
 };
 pub use crate::runtime::commands::{CommandSet, Commands};
 pub use crate::runtime::keys::MenuKey;
@@ -374,6 +374,11 @@ pub enum EscapeEdit {
 pub trait Component: Meta + Sized {
     /// The AccessKit role.
     const ROLE: Role;
+    /// The role used only for control feedback timing. A row shown as a list-box
+    /// option can request immediate paint without changing its component type.
+    fn feedback_role(&self) -> Role {
+        Self::ROLE
+    }
     /// Roles `access` may pick per instance.
     const ALT_ROLES: &'static [Role] = &[];
     /// How input reaches the component.

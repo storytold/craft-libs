@@ -768,7 +768,7 @@ impl Component for Slider<'_> {
         // run the wheel began holds nothing back; a key or SetValue commits it first, so no one-shot change lands
         // beside its open proposal.
         // The press check reads the gesture slot, which holds for the whole press whatever this pass's press phase is.
-        let pressing = cx.gesture().is_some() && !cx.in_wheel_run();
+        let pressing = cx.in_press_gesture();
         let wheel = if pressing {
             let _ = cx.take_wheel();
             None
