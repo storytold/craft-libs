@@ -89,7 +89,12 @@ fn publish(client_json: &[u8], path: &str, meta: &VideoMetadata, control: &mut d
   - `Loopback::wait` waits for the browser's return, which it checks against the state. It
     answers other requests (`/favicon.ico`) with 404 and stops on cancel or timeout. The page the
     browser shows calls the app by the name it passed, and escapes that name and everything that
-    came from the request.
+    came from the request. Up to 16 connections stay open while their request heads are read side
+    by side. If more than 16 are still unfinished, the oldest is answered with what it has sent,
+    or closed if its request line hasn't arrived in full.
+  - `Loopback::bind_at` listens for a redirect address with a path, and `Loopback::receive` hands
+    each request there to the caller, for a sign-in with a service other than Google. `Pkce`,
+    `random_text`, `form` and `parse_query` name no service either.
   - `SignIn::exchange` trades the code for tokens, and `refresh` gets a new access token.
     - A revoked or expired refresh token (`invalid_grant`) is `Unauthorized`: the user signs in
       again.
@@ -128,7 +133,8 @@ the session address, which authorizes the upload.
 - `tests/it/sign_in.rs` runs the whole sign-in on real sockets:
   - A fake browser follows the address to the loopback listener.
   - A fake token server checks the PKCE verifier against the challenge the browser carried.
-  - It also covers denial, an escaped hostile answer, cancel and timeout.
+  - It also covers denial, an escaped hostile answer, silent connections, an unfinished request
+    head, cancel and timeout.
 - `tests/it/fake_server.rs` runs the real `UreqTransport` against a local fake upload server. The
   server cuts the connection in the middle of a chunk, answers `503 Retry-After: 1`, and a new
   uploader resumes from a saved session. Progress rises while one large chunk goes out, and a

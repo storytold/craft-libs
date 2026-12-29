@@ -2,8 +2,8 @@
 //! Legacy ImageResolver entry points retain their existing behavior.
 use super::draw::{RasterValidationFailure, decode_raster, probe_raster_pixels};
 use super::{
-    ChildRefusal, Error, ImageUsage, Limits, Preflight, check_styles, child_total_depth, declared_raster, embedded_text, image_href, preflight,
-    preflight_child, preflight_within, text_limits, usvg,
+    ChildRefusal, Error, ImageUsage, Limits, Preflight, Styles, check_styles, child_total_depth, declared_raster, embedded_text, image_href,
+    preflight, preflight_child, preflight_within, text_limits, usvg,
 };
 use crate::preflight::{Allowance, Refusal};
 use crate::svgz;
@@ -317,7 +317,7 @@ impl ValidatedImageResolver {
             state.svg_bytes_left = left;
         }
         // The state is locked for this check alone: an image inside this child takes from the same allowance.
-        let checked = preflight_child(text, &self.limits, &mut self.state.lock().unwrap_or_else(PoisonError::into_inner).allowance);
+        let checked = preflight_child(text, &self.limits, options, &mut self.state.lock().unwrap_or_else(PoisonError::into_inner).allowance);
         let checked = match checked {
             Ok(checked) => checked,
             Err(error) => {
@@ -407,7 +407,7 @@ impl ValidatedImageResolver {
         check_styles(
             &checked.xml,
             options.style_sheet.as_deref(),
-            Some(&mut self.state.lock().unwrap_or_else(PoisonError::into_inner).allowance.styles),
+            Styles::Shared(&mut self.state.lock().unwrap_or_else(PoisonError::into_inner).allowance.styles),
         )?;
         checked.convert(options)
     }

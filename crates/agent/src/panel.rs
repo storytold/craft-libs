@@ -82,6 +82,10 @@ craft_ui::words! {
         read_only: "agent.readOnly" = "The agent only reads now: it does not change the document.";
         try_again: "agent.tryAgain" = "Try again";
         clear_failed: template "agent.clearFailed" = "The chat could not be cleared: {error}";
+        save_failed: template "agent.saveFailed" = "The chat could not be saved: {error}";
+        last_save_failed: template "agent.lastSaveFailed" = "The last chat could not be saved: {error}";
+        memory_save_failed: template "agent.memorySaveFailed" = "The agent may not remember all of this chat when it is opened again: {error}";
+        earlier_memory_save_failed: template "agent.earlierMemorySaveFailed" = "The agent may not remember all of an earlier chat when it is opened again: {error}";
         thread_ended: "agent.threadEnded" = "The agent stopped unexpectedly. Start a new chat to go on.";
         usage: template "agent.usage" = "{input} tokens in, {output} out";
     }
@@ -172,9 +176,10 @@ pub struct AgentPanelState {
     say: Vec<(String, Politeness)>,
     /// The agent thread ended on its own (a panic): said once.
     thread_ended: bool,
-    /// Why the last New chat could not clear the saved chat: shown under the conversation until
+    /// Why the last New chat could not clear the saved chat, or why this chat could not be saved when
+    /// a turn ended or the one before it when the person left it: shown under the conversation until
     /// the next request or chat, without the Try again of a failed request.
-    clear_failed: Option<String>,
+    chat_file_failed: Vec<String>,
 }
 
 impl AgentPanelState {
@@ -204,7 +209,7 @@ impl AgentPanelState {
             cards: Vec::new(),
             say: Vec::new(),
             thread_ended: false,
-            clear_failed: None,
+            chat_file_failed: Vec::new(),
         }
     }
 
@@ -262,26 +267,38 @@ impl AgentPanelState {
 
     /// Save the conversation in `folder` from now on (the document's chat), reading back the one
     /// saved there with the program and model it ran; `None` keeps it in memory only. A running
-    /// turn is stopped.
+    /// turn is stopped. When the chat left behind can't be saved, the panel says so under the next one.
+    ///
+    /// On macOS a transcript whose mode lets only its owner use it loses its access control list.
+    /// The transcript is still restored if the list can't be removed.
     pub fn set_folder(&mut self, folder: Option<PathBuf>) {
+        let earlier = self.take_queued();
         self.leave_turn();
-        self.save();
+        // An empty chat in memory is only passed through when one document closes and the next one
+        // opens: what is said there of the chat before it still counts.
+        if self.folder.is_some() || !self.entries.is_empty() {
+            self.chat_file_failed.clear();
+        }
+        for event in earlier {
+            self.take(event);
+        }
+        if let Err(e) = self.write_transcript() {
+            log::warn!("{e}");
+            if !self.entries.is_empty() && !self.transcript_is_saved() {
+                let line = self.words.last_save_failed.fill(&[("error", &e)]);
+                self.show_file_error(line);
+            }
+        }
         self.folder = folder;
         self.entries.clear();
-        self.clear_failed = None;
         self.usage = Usage::default();
         let mut connection = None;
         if let Some(path) = self.transcript_path()
-            && let Ok(bytes) = std::fs::read(&path)
+            && let Some((saved, file)) = read_transcript(&path)
         {
-            match serde_json::from_slice::<TranscriptFile>(&bytes) {
-                Ok(file) if file.version == 1 => {
-                    self.entries = file.entries;
-                    connection = Some(file.connection);
-                }
-                Ok(_) => log::warn!("the saved chat was written by another version"),
-                Err(e) => log::warn!("the saved chat is damaged: {e}"),
-            }
+            crate::drop_access_list(&path, &saved);
+            self.entries = file.entries;
+            connection = Some(file.connection);
         }
         if let Some(w) = &self.worker {
             let _ = w.set_history(self.session_path());
@@ -317,6 +334,21 @@ impl AgentPanelState {
         let file = TranscriptFile { version: 1, entries: self.entries.clone(), connection: self.connection.clone() };
         let bytes = serde_json::to_vec(&file).map_err(|e| format!("can't encode the chat: {e}"))?;
         crate::write_private(&path, &bytes)
+    }
+
+    /// Whether the saved transcript already holds the conversation as it is now.
+    fn transcript_is_saved(&self) -> bool {
+        self.transcript_path()
+            .and_then(|path| read_transcript(&path))
+            .is_some_and(|(_, file)| file.entries == self.entries && file.connection == self.connection)
+    }
+
+    /// Show `line` under the conversation and announce it.
+    fn show_file_error(&mut self, line: String) {
+        self.say.push((line.clone(), Politeness::Assertive));
+        if !self.chat_file_failed.contains(&line) {
+            self.chat_file_failed.push(line);
+        }
     }
 
     /// Look for the programs again (off the UI thread); the panel shows what it finds.
@@ -402,6 +434,7 @@ impl AgentPanelState {
             self.running = false;
             self.discarding = 0;
             self.deny_all();
+            unfinished_tools_failed(&mut self.entries);
         }
         for (text, politeness) in self.say.drain(..) {
             announce(ctx, text, politeness);
@@ -409,9 +442,10 @@ impl AgentPanelState {
     }
 
     /// Take one event from the agent thread: the ones of the turns the person left are dropped (an
-    /// Allow they ask for is refused) up to their ends.
+    /// Allow they ask for is refused) up to their ends. What it says of a chat it moved away from always
+    /// counts.
     fn take(&mut self, event: ChatEvent) {
-        if self.discarding == 0 {
+        if self.discarding == 0 || matches!(event, ChatEvent::Unsaved { left: true, .. }) {
             self.apply(event);
             return;
         }
@@ -475,6 +509,10 @@ impl AgentPanelState {
                 self.say.push((words.failed.fill(&[("error", &e)]), Politeness::Assertive));
                 self.entries.push(Entry::Error(e));
             }
+            ChatEvent::Unsaved { error, left } => {
+                let text = if left { &words.earlier_memory_save_failed } else { &words.memory_save_failed };
+                self.show_file_error(text.fill(&[("error", &error)]));
+            }
             ChatEvent::Done { stopped } => {
                 let failed = matches!(self.entries.last(), Some(Entry::Error(_)));
                 self.running = false;
@@ -489,7 +527,10 @@ impl AgentPanelState {
                 } else if !failed {
                     self.say.push((words.finished.as_str().to_owned(), Politeness::Polite));
                 }
-                self.save();
+                if let Err(e) = self.write_transcript() {
+                    log::warn!("{e}");
+                    self.show_file_error(words.save_failed.fill(&[("error", &e)]));
+                }
             }
         }
     }
@@ -518,7 +559,7 @@ impl AgentPanelState {
         self.entries.push(Entry::User(text.to_string()));
         self.running = true;
         self.thread_ended = false;
-        self.clear_failed = None;
+        self.chat_file_failed.clear();
         Ok(())
     }
 
@@ -557,26 +598,46 @@ impl AgentPanelState {
         if self.running {
             self.running = false;
             self.discarding += 1;
+            // The left turn's end is dropped, so its cards are closed here.
+            unfinished_tools_failed(&mut self.entries);
         }
     }
 
-    /// Start a new conversation: the transcript and the program's conversation are forgotten. When
-    /// the saved transcript can't be cleared, the old one stays on screen with the error under it.
+    /// Take in what the agent thread has already reported of the chat the person leaves, so that chat
+    /// is saved with it. It is not announced, and its cards are not shown: another chat comes on screen.
+    /// Returned are the events about chats left before this one.
+    fn take_queued(&mut self) -> Vec<ChatEvent> {
+        let queued: Vec<ChatEvent> = self.worker.iter().flat_map(|w| w.events.try_iter()).collect();
+        let (said, cards) = (self.say.len(), self.cards.len());
+        let mut earlier = Vec::new();
+        for event in queued {
+            if matches!(event, ChatEvent::Unsaved { left: true, .. }) {
+                earlier.push(event);
+            } else {
+                self.take(event);
+            }
+        }
+        self.say.truncate(said);
+        self.cards.truncate(cards);
+        earlier
+    }
+
+    /// Start a new conversation; a running turn is stopped. If the transcript can't be cleared, it
+    /// stays on screen with the error, a running turn goes on, and the program's conversation and token
+    /// counts are kept.
     pub fn new_chat(&mut self) {
+        let old = std::mem::take(&mut self.entries);
+        if let Err(e) = self.write_transcript() {
+            self.entries = old;
+            let line = self.words.clear_failed.fill(&[("error", &e)]);
+            self.show_file_error(line);
+            return;
+        }
+        self.chat_file_failed.clear();
         self.leave_turn();
         self.usage = Usage::default();
         if let Some(w) = &self.worker {
             let _ = w.clear();
-        }
-        let old = std::mem::take(&mut self.entries);
-        self.clear_failed = None;
-        if let Err(e) = self.write_transcript() {
-            self.entries = old;
-            // The left turn's end is dropped, so its cards are closed here.
-            unfinished_tools_failed(&mut self.entries);
-            let line = self.words.clear_failed.fill(&[("error", &e)]);
-            self.say.push((line.clone(), Politeness::Assertive));
-            self.clear_failed = Some(line);
         }
     }
 
@@ -614,7 +675,8 @@ impl AgentPanelState {
 
 impl Drop for AgentPanelState {
     fn drop(&mut self) {
-        self.deny_all();
+        self.take_queued();
+        self.leave_turn();
         self.save();
     }
 }
@@ -799,7 +861,7 @@ fn conversation(ui: &mut Ui, state: &mut AgentPanelState, words: &AgentWords) {
     if state.thread_ended {
         Notice::new(Tone::Bad, words.thread_ended.clone()).layout(NoticeLayout::Inline).show(ui);
     }
-    if let Some(line) = &state.clear_failed {
+    for line in &state.chat_file_failed {
         Notice::new(Tone::Bad, Label::from(line.clone())).layout(NoticeLayout::Inline).show(ui);
     }
     if state.usage != Usage::default() {
@@ -811,6 +873,26 @@ fn conversation(ui: &mut Ui, state: &mut AgentPanelState, words: &AgentWords) {
     }
     if let Some(text) = retry {
         state.draft = text;
+    }
+}
+
+/// The saved chat at `path` with the open file it came from, if there is one this version reads. A card
+/// that was saved as running is read back as failed.
+fn read_transcript(path: &std::path::Path) -> Option<(std::fs::File, TranscriptFile)> {
+    let (saved, bytes) = crate::open_and_read(path).ok()?;
+    match serde_json::from_slice::<TranscriptFile>(&bytes) {
+        Ok(mut file) if file.version == 1 => {
+            unfinished_tools_failed(&mut file.entries);
+            Some((saved, file))
+        }
+        Ok(_) => {
+            log::warn!("the saved chat was written by another version");
+            None
+        }
+        Err(e) => {
+            log::warn!("the saved chat is damaged: {e}");
+            None
+        }
     }
 }
 
@@ -909,6 +991,11 @@ mod tests {
         AgentPanelState::new(Arc::new(App))
     }
 
+    /// Whether a line that starts with `text` is shown under the conversation.
+    fn shows(s: &AgentPanelState, text: &str) -> bool {
+        s.chat_file_failed.iter().any(|line| line.starts_with(text))
+    }
+
     #[test]
     fn a_turn_reads_as_answer_cards_and_an_end() {
         let mut s = state();
@@ -963,13 +1050,41 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         s.set_folder(Some(dir.clone()));
         s.entries.push(Entry::User("hello".into()));
-        s.connection = Connection::new(CliKind::Codex, "");
+        s.connection = Connection::new(CliKind::Codex, "saved-model");
         s.save();
         let mut t = state();
+        #[cfg(target_os = "macos")]
+        {
+            let path = dir.join("transcript.json");
+            crate::tests::share_file(&path);
+            let flag = |flag: &str| std::process::Command::new("/usr/bin/chflags").arg(flag).arg(&path).status().expect("chflags").success();
+            let mut locked = state();
+            assert!(flag("uchg"));
+            locked.set_folder(Some(dir.clone()));
+            assert!(flag("nouchg"));
+            assert_eq!(locked.entries(), s.entries());
+            assert_eq!(locked.connection(), s.connection());
+            // Dropping the panel would save the chat to a new file without a list.
+            locked.folder = None;
+            drop(locked);
+            assert!(craft_owner_only::has_access_list(&path).expect("access control list"));
+        }
         t.set_folder(Some(dir.clone()));
+        #[cfg(target_os = "macos")]
+        crate::tests::assert_private(&dir.join("transcript.json"));
         assert_eq!(t.entries(), s.entries());
-        assert_eq!(t.connection().kind, CliKind::Codex);
+        assert_eq!(t.connection(), s.connection());
         assert_ne!(t.models, state().models, "the models offered are the restored program's");
+        #[cfg(target_os = "macos")]
+        for text in ["{", r#"{"version":9,"entries":[{"User":"hello"}]}"#] {
+            let path = dir.join("transcript.json");
+            std::fs::write(&path, text).expect("write");
+            crate::tests::share_file(&path);
+            let mut rejected = state();
+            rejected.set_folder(Some(dir.clone()));
+            assert!(rejected.entries().is_empty());
+            assert!(craft_owner_only::has_access_list(&path).expect("access control list"));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1021,15 +1136,258 @@ mod tests {
         s.entries.push(Entry::User("old request".into()));
         s.entries.push(Entry::Tool { title: "Run fill".into(), summary: String::new(), state: ToolState::Running });
         s.running = true;
+        s.take(ChatEvent::Unsaved { error: "no room".into(), left: false });
         s.new_chat();
         assert_eq!(s.entries().first(), Some(&Entry::User("old request".into())), "{:?}", s.entries());
-        assert!(s.clear_failed.is_some(), "the failure is shown");
+        assert!(shows(&s, "The chat could not be cleared: "), "the failure is shown");
+        assert!(shows(&s, "The agent may not remember all of this chat"), "the earlier warning still applies: {:?}", s.chat_file_failed);
         // Not as a failed request: its Try again would offer the old request again.
         assert!(!s.entries().iter().any(|e| matches!(e, Entry::Error(_))), "{:?}", s.entries());
-        assert!(matches!(s.entries().last(), Some(Entry::Tool { state: ToolState::Failed, .. })), "the left turn's card still runs");
+        assert!(s.running(), "the turn of the chat that stays was left");
+        s.take(ChatEvent::ToolEnd { id: "1".into(), name: "fill".into(), ok: true, title: String::new(), text: "Filled".into() });
+        assert!(matches!(s.entries().last(), Some(Entry::Tool { state: ToolState::Ok, .. })), "the turn's events are dropped");
         s.set_folder(None);
-        assert!(s.clear_failed.is_none(), "the old chat's error shows under another one");
+        assert!(shows(&s, "The last chat could not be saved: "), "{:?}", s.chat_file_failed);
+        assert_eq!(s.chat_file_failed.len(), 1, "the failed New chat shows under another chat");
         let _ = std::fs::remove_file(&blocked);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_new_chat_clears_the_program_conversation_and_usage_only_after_saving() {
+        let blocked = craft_testkit::temp::TempDir::new("agent-new-chat-blocked").expect("dir");
+        std::fs::create_dir_all(blocked.path().join("transcript.json").join("full")).expect("block transcript");
+        let writable = craft_testkit::temp::TempDir::new("agent-new-chat-writable").expect("dir");
+        let blocked_session = blocked.path().join("session.json");
+        let writable_session = writable.path().join("session.json");
+        let session = br#"{"version":1,"cli_kind":"claudeCode","cli_session":"s-1"}"#;
+        for path in [&blocked_session, &writable_session] {
+            std::fs::write(path, session).expect("write session");
+            assert!(crate::session::resumes(path));
+        }
+
+        let ctx = egui::Context::default();
+        let new_chat = |s: &mut AgentPanelState| {
+            s.start(&ctx);
+            s.new_chat();
+            let worker = s.worker.as_mut().expect("worker");
+            worker.commands.send(crate::Command::Shutdown).expect("send shutdown");
+            worker.handle.take().expect("worker thread").join().expect("join worker thread");
+        };
+        let mut s = state();
+        let entry = Entry::User("old request".into());
+        let usage = Usage { input: 12, output: 3 };
+        s.folder = Some(blocked.path().to_path_buf());
+        s.entries.push(entry.clone());
+        s.usage = usage;
+        new_chat(&mut s);
+        assert!(crate::session::resumes(&blocked_session));
+        assert_eq!(s.entries(), &[entry]);
+        assert_eq!(s.usage, usage);
+
+        s.folder = Some(writable.path().to_path_buf());
+        new_chat(&mut s);
+        assert!(s.entries().is_empty());
+        assert_eq!(s.usage, Usage::default());
+        assert!(!crate::session::resumes(&writable_session));
+    }
+
+    #[test]
+    fn a_chat_left_unsaved_is_named_under_the_next_one() {
+        let dir = std::env::temp_dir().join(format!("craft-agent-left-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // A folder in the transcript's place: the transcript can be neither written nor read.
+        std::fs::create_dir_all(dir.join("transcript.json").join("full")).expect("dir");
+        let lost = |s: &AgentPanelState| shows(s, "The last chat could not be saved: ");
+        let mut s = state();
+        s.set_folder(Some(dir.clone()));
+        s.set_folder(None);
+        assert!(s.chat_file_failed.is_empty(), "an empty chat loses nothing");
+        s.set_folder(Some(dir.clone()));
+        s.entries.push(Entry::User("request".into()));
+        s.set_folder(None);
+        assert!(s.entries().is_empty() && lost(&s), "{:?}", s.chat_file_failed);
+        assert!(s.say.iter().any(|(line, p)| line.starts_with("The last chat") && *p == Politeness::Assertive), "the loss is announced");
+        // The next document opens in the same pass, with a chat of its own.
+        let next = dir.join("next");
+        s.set_folder(Some(next.clone()));
+        assert!(lost(&s), "the document closed in between hid the loss");
+        s.entries.push(Entry::User("another request".into()));
+        s.set_folder(None);
+        assert!(s.chat_file_failed.is_empty(), "this chat was saved");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_saved_running_tool_is_restored_as_failed() {
+        let dir = craft_testkit::temp::TempDir::new("agent-running-tool").expect("dir");
+        let mut s = state();
+        let file = TranscriptFile {
+            version: 1,
+            entries: vec![Entry::Tool { title: "Run fill".into(), summary: String::new(), state: ToolState::Running }],
+            connection: s.connection.clone(),
+        };
+        let bytes = serde_json::to_vec(&file).expect("encode transcript");
+        std::fs::write(dir.path().join("transcript.json"), bytes).expect("write transcript");
+
+        s.set_folder(Some(dir.path().to_path_buf()));
+        assert!(matches!(s.entries(), [Entry::Tool { state: ToolState::Failed, .. }]));
+        assert!(s.transcript_is_saved());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unchanged_chat_in_a_folder_that_cant_be_written_is_not_called_lost() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("craft-agent-readonly-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut s = state();
+        s.set_folder(Some(dir.clone()));
+        s.entries.push(Entry::User("request".into()));
+        s.save();
+        let mode = |mode| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).expect("mode");
+        mode(0o500);
+        // Root writes there all the same, and then nothing fails.
+        let can_write = std::fs::write(dir.join("probe"), b"").is_ok();
+        s.set_folder(None);
+        let unchanged = s.chat_file_failed.clone();
+        s.set_folder(Some(dir.clone()));
+        s.set_connection(Connection::new(s.connection.kind, "another-model"));
+        s.set_folder(None);
+        let model = shows(&s, "The last chat could not be saved: ");
+        s.set_folder(Some(dir.clone()));
+        s.entries.push(Entry::User("another request".into()));
+        s.set_folder(None);
+        mode(0o700);
+        assert!(unchanged.is_empty(), "the saved chat is whole: {unchanged:?}");
+        assert!(can_write || model, "the model picked for it is lost");
+        assert!(can_write || shows(&s, "The last chat could not be saved: "), "the request after it is lost");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_program_conversation_that_cant_be_saved_is_named() {
+        let error = || "no room".to_string();
+        let mut s = state();
+        s.entries.push(Entry::User("request".into()));
+        s.running = true;
+        s.take(ChatEvent::Unsaved { error: error(), left: false });
+        s.take(ChatEvent::Done { stopped: false });
+        assert!(shows(&s, "The agent may not remember all of this chat when it is opened again: no room"), "{:?}", s.chat_file_failed);
+        // Left while a turn runs: that turn's own events are dropped, but not what the move says.
+        s.running = true;
+        s.set_folder(None);
+        s.take(ChatEvent::Unsaved { error: error(), left: false });
+        assert!(s.chat_file_failed.is_empty(), "an event of the left turn counts for the next chat");
+        s.show_file_error("the transcript is lost".into());
+        s.take(ChatEvent::Unsaved { error: error(), left: true });
+        s.take(ChatEvent::Unsaved { error: error(), left: true });
+        assert_eq!(
+            s.chat_file_failed,
+            ["the transcript is lost", "The agent may not remember all of an earlier chat when it is opened again: no room"],
+            "both losses are shown, each once"
+        );
+    }
+
+    #[test]
+    fn a_chat_left_while_a_tool_runs_is_saved_with_the_tool_as_failed() {
+        let dir = std::env::temp_dir().join(format!("craft-agent-left-tool-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("transcript.json");
+        let running = |s: &mut AgentPanelState| {
+            s.entries = vec![Entry::Tool { title: "Run fill".into(), summary: String::new(), state: ToolState::Running }];
+            s.running = true;
+        };
+        let read_back = || {
+            let bytes = std::fs::read(&path).expect("read transcript");
+            let file: TranscriptFile = serde_json::from_slice(&bytes).expect("parse transcript");
+            matches!(file.entries.as_slice(), [Entry::Tool { state: ToolState::Failed, .. }])
+        };
+        let mut s = state();
+        s.set_folder(Some(dir.clone()));
+        running(&mut s);
+        s.set_folder(None);
+        assert!(read_back(), "another document");
+        std::fs::remove_file(&path).expect("remove the first transcript");
+        s.set_folder(Some(dir.clone()));
+        running(&mut s);
+        drop(s);
+        assert!(read_back(), "the window closed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_chat_is_left_with_what_its_turn_had_already_reported() {
+        let dir = craft_testkit::temp::TempDir::new("agent-left-queued").expect("dir");
+        let ctx = egui::Context::default();
+        let left = || {
+            let mut s = state();
+            s.set_folder(Some(dir.path().to_path_buf()));
+            s.entries = vec![Entry::Tool { title: "Run fill".into(), summary: String::new(), state: ToolState::Running }];
+            s.running = true;
+            s.start(&ctx);
+            let (tx, rx) = std::sync::mpsc::channel();
+            s.worker.as_mut().expect("worker").events = rx;
+            for e in [
+                ChatEvent::Unsaved { error: "no room".into(), left: true },
+                ChatEvent::ToolEnd { id: "1".into(), name: "fill".into(), ok: true, title: String::new(), text: "Filled".into() },
+                ChatEvent::Shown(Shown::App(json!({}))),
+                ChatEvent::Error("offline".into()),
+                ChatEvent::Unsaved { error: "no room".into(), left: false },
+                ChatEvent::Done { stopped: false },
+            ] {
+                tx.send(e).expect("queue");
+            }
+            s
+        };
+        let saved = || {
+            let (_, file) = read_transcript(&dir.path().join("transcript.json")).expect("transcript");
+            file.entries
+        };
+        let whole = [Entry::Tool { title: "Run fill".into(), summary: "Filled".into(), state: ToolState::Ok }, Entry::Error("offline".into())];
+
+        let mut s = left();
+        s.set_folder(None);
+        assert_eq!(saved(), whole, "another document");
+        let earlier = "The agent may not remember all of an earlier chat when it is opened again: no room";
+        assert_eq!(s.chat_file_failed, [earlier], "only the line about an earlier chat stays");
+        assert_eq!(s.say.len(), 1, "the chat left is announced: {:?}", s.say.iter().map(|(t, _)| t).collect::<Vec<_>>());
+        assert!(s.take_cards().is_empty(), "a card of the chat left is shown");
+        assert_eq!(s.discarding, 0, "the end of the turn was already taken in");
+
+        std::fs::remove_file(dir.path().join("transcript.json")).expect("remove the first transcript");
+        drop(left());
+        assert_eq!(saved(), whole, "the window closed");
+    }
+
+    #[test]
+    fn a_saved_chat_larger_than_the_limit_of_other_files_counts_as_saved() {
+        let dir = craft_testkit::temp::TempDir::new("agent-large-chat").expect("dir");
+        let mut s = state();
+        s.folder = Some(dir.path().to_path_buf());
+        s.entries.push(Entry::User("a".repeat(64 * 1024 * 1024 + 1)));
+        s.save();
+        assert!(s.transcript_is_saved());
+        // The panel saves as it is dropped: without the large entry that is quick.
+        s.entries.clear();
+    }
+
+    #[test]
+    fn a_chat_that_cant_be_saved_after_a_turn_says_so_under_the_conversation() {
+        let mut s = state();
+        // A folder path that is a file: nothing can be written in it.
+        let blocked = std::env::temp_dir().join(format!("craft-agent-unsaved-{}", std::process::id()));
+        std::fs::write(&blocked, b"").expect("file");
+        s.folder = Some(blocked.clone());
+        s.entries.push(Entry::User("request".into()));
+        s.running = true;
+        s.apply(ChatEvent::Text("answer".into()));
+        s.apply(ChatEvent::Done { stopped: false });
+        assert!(shows(&s, "The chat could not be saved: "), "{:?}", s.chat_file_failed);
+        assert_eq!(s.entries().last(), Some(&Entry::Assistant("answer".into())), "the answer stays, without an error to try again");
+        let _ = std::fs::remove_file(&blocked);
+        s.folder = None;
     }
 
     #[test]
@@ -1079,6 +1437,24 @@ mod tests {
         fn call(&mut self, _name: &str, _args: &Value, _roots: &Roots) -> crate::ToolResult {
             crate::ToolResult::error("no tools here")
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_ended_worker_fails_the_running_tool_card() {
+        let mut s = state();
+        s.entries.push(Entry::Tool { title: "Run fill".into(), summary: String::new(), state: ToolState::Running });
+        s.running = true;
+        let ctx = egui::Context::default();
+        s.start(&ctx);
+        let worker = s.worker.as_mut().expect("worker");
+        worker.commands.send(crate::Command::Shutdown).expect("send shutdown");
+        worker.handle.take().expect("worker thread").join().expect("join worker thread");
+
+        s.serve(&ctx, &mut NoTools, &Roots::default());
+
+        assert!(matches!(s.entries(), [Entry::Tool { state: ToolState::Failed, .. }]));
+        assert!(!s.running());
     }
 
     #[test]

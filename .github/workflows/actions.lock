@@ -3,11 +3,17 @@
 # Docs: https://gh.io/actions-lockfile
 version: 'v0.0.3'
 workflows:
+    '.github/workflows/advisories.yml':
+        - 'actions/checkout@v7.0.1'
+        - 'step-security/dtolnay-rust-toolchain@v1.0.0'
+        - 'step-security/harden-runner@v2.24.0'
+        - 'step-security/taiki-e-install-action@v2.90.11'
     '.github/workflows/atomic.yml':
         - 'actions/checkout@v7.0.1'
         - 'dtolnay/rust-toolchain@stable'
         - 'step-security/dtolnay-rust-toolchain@v1.0.0'
         - 'step-security/harden-runner@v2.24.0'
+        - 'storytold/craft-common-actions@18fba6c22626f6eab1745e9059375e57a446eb45'
     '.github/workflows/audio.yml':
         - 'actions/cache@v6.1.0'
         - 'actions/checkout@v7.0.1'
@@ -38,6 +44,7 @@ workflows:
     '.github/workflows/freebsd.yml': []
     '.github/workflows/full-validation.yml': []
     '.github/workflows/house-rules.yml': []
+    '.github/workflows/jxl.yml': []
     '.github/workflows/keymap.yml':
         - 'actions/checkout@v7.0.1'
         - 'step-security/dtolnay-rust-toolchain@v1.0.0'
@@ -49,6 +56,7 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'step-security/dtolnay-rust-toolchain@v1.0.0'
         - 'step-security/harden-runner@v2.24.0'
+        - 'storytold/craft-common-actions@18fba6c22626f6eab1745e9059375e57a446eb45'
     '.github/workflows/menu.yml':
         - 'actions/checkout@v7.0.1'
         - 'dtolnay/rust-toolchain@stable'
@@ -81,6 +89,7 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'step-security/dtolnay-rust-toolchain@v1.0.0'
         - 'step-security/harden-runner@v2.24.0'
+        - 'storytold/craft-common-actions@18fba6c22626f6eab1745e9059375e57a446eb45'
     '.github/workflows/wasm-checks.yml':
         - 'actions/checkout@v7.0.1'
         - 'step-security/dtolnay-rust-toolchain@v1.0.0'

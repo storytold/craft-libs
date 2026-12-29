@@ -1,3 +1,4 @@
+use super::graph::nearest_for;
 use super::index::segment_footprint;
 use super::map::build;
 use super::touch::{Turning, can_be_parallel, gap_contact};
@@ -537,7 +538,6 @@ fn gap_from(
     (max_gap, eps): (f64, f64),
     left: &mut usize,
 ) -> Result<Option<Point>, TooManyPieces> {
-    use kurbo::ParamCurveNearest;
     let Some(o) = tracks.get(own) else { return Ok(None) };
     let reach = GAP_DETOUR * max_gap;
     // Every way below is compared with at most `limit`; a longer one counts as infinite.
@@ -556,7 +556,7 @@ fn gap_from(
         if e.x < b.x0 - max_gap || e.x > b.x1 + max_gap || e.y < b.y0 - max_gap || e.y > b.y1 + max_gap {
             continue;
         }
-        let near = s.nearest(e, 1e-9);
+        let near = nearest_for(s, e, eps);
         let d = near.distance_sq.sqrt();
         if d > max_gap {
             continue;
@@ -920,6 +920,9 @@ fn segments_touch(a: PathSeg, b: PathSeg, eps: f64, left: &mut usize) -> Result<
             continue;
         }
         let (sa, sb) = (aa.width().max(aa.height()), bb.width().max(bb.height()));
+        if apart_across(a, b, eps) {
+            continue;
+        }
         if sa <= eps && sb <= eps {
             return Ok(true);
         }
@@ -932,6 +935,138 @@ fn segments_touch(a: PathSeg, b: PathSeg, eps: f64, left: &mut usize) -> Result<
         }
     }
     Ok(false)
+}
+
+/// Does a strip along the chord of `a` or of `b` show the two to be more than `distance` apart?
+/// Each curve stays within the reach of its control points across the chord. Upright boxes round
+/// two curves that run side by side at a slant overlap until they are as small as the space
+/// between the curves; the strips are apart as soon as the curves bend less than that.
+fn apart_across(a: PathSeg, b: PathSeg, distance: f64) -> bool {
+    let points = |s: PathSeg| {
+        let c = s.to_cubic();
+        [c.p0, c.p1, c.p2, c.p3]
+    };
+    let (pa, pb) = (points(a), points(b));
+    // Offsets from the start of a chord are rounded in proportion to the largest coordinate.
+    let rounding = 16.0 * f64::EPSILON * pa.iter().chain(&pb).fold(0.0, |most: f64, p| most.max(p.x.abs()).max(p.y.abs()));
+    [(pa, pb), (pb, pa)].into_iter().any(|(s, t)| {
+        let chord = s[3] - s[0];
+        // `Vec2::hypot` squares the components, which loses digits of a very short chord.
+        let length = chord.x.hypot(chord.y);
+        if length <= 0.0 || !length.is_finite() {
+            return false;
+        }
+        let along = chord / length;
+        let [of_s, of_t] = [s, t].map(|points| points.map(|p| along.cross(p - s[0])));
+        if of_s.iter().chain(&of_t).any(|d| !d.is_finite()) {
+            return false;
+        }
+        let reach = |offsets: [f64; 4]| offsets.into_iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), d| (lo.min(d), hi.max(d)));
+        let (s, t) = (reach(of_s), reach(of_t));
+        (t.0 - s.1).max(s.0 - t.1) > distance + rounding
+    })
+}
+
+/// A diagonal that starts 1e12 pt away ends on a short line. Offsets from its far end round by more
+/// than the contact distance, which rules out no contact.
+#[test]
+fn a_far_away_start_does_not_hide_a_contact_of_curves() {
+    let d = 2.0_f64.powi(-16);
+    let long = kurbo::CubicBez::new((-1e12, -1e12), (-6e11, -6e11), (-3e11, -3e11), (0.0, d));
+    let short = kurbo::Line::new((-5.0 * d, -4.0 * d), (11.0 * d, 12.0 * d));
+    let (long, short) = (PathSeg::Cubic(long), PathSeg::Line(short));
+    assert!(!apart_across(long, short, 1.4e-5));
+    assert!(!apart_across(short, long, 1.4e-5));
+}
+
+/// A curve on a longer line, at coordinates whose products overflow, and a line that crosses a curve
+/// from a point beside it to one whose difference from the start of the curve overflows.
+#[test]
+fn coordinates_that_overflow_do_not_part_a_curve_from_a_line_that_meets_it() {
+    let on = |v: f64| Point::new(v, v);
+    let curve = |start: f64, end: f64| PathSeg::Cubic(kurbo::CubicBez::new(on(start), on(start), on(end), on(end)));
+    let along = kurbo::Line::new(on(-1e156), on(1e156));
+    let through = kurbo::Line::new((-9.765e307, -9.76e307), (1.7e308, 1.65e308));
+    for (curve, line) in [(curve(0.0, 1e153), along), (curve(-1e308, -9e307), through)] {
+        let line = PathSeg::Line(line);
+        assert!(!apart_across(curve, line, 1.0), "{line:?}");
+        assert!(!apart_across(line, curve, 1.0), "{line:?}");
+    }
+}
+
+/// The line supplies the axis beside the round loop. For the two flat curves, only the short
+/// chord supplies an axis. Squaring its length rounds enough to overstate the gap.
+#[test]
+fn a_loop_and_the_line_beside_it_are_as_far_apart_as_the_line_shows() {
+    let line = PathSeg::Line(kurbo::Line::new((-1.0, 1.0), (19.0, 21.0)));
+    let round = PathSeg::Cubic(kurbo::CubicBez::new((0.0, 0.0), (20.0, 10.0), (10.0, 0.0), (0.0, 0.0)));
+    let flat = PathSeg::Cubic(kurbo::CubicBez::new((0.0, 0.9), (1.0, 0.9), (-1.0, 0.9), (0.0, 0.9)));
+    let nearly_round = PathSeg::Cubic(kurbo::CubicBez::new((0.0, 0.0), (1.0, 0.0), (-1.0, 0.0), (2.6e-162, 0.0)));
+    for (first, second, below, above) in [(line, round, 1.4, 1.5), (flat, nearly_round, 0.8, 1.0)] {
+        for (a, b) in [(first, second), (second, first)] {
+            assert!(apart_across(a, b, below) && !apart_across(a, b, above), "{above}");
+        }
+    }
+}
+
+/// Two nearly flat curves end in corners 0.8 pt apart both ways, 1.13 pt in all. The way from one
+/// corner to the other curve is not square to it, so only a reach that joins the corners counts.
+#[test]
+fn corners_out_of_reach_of_each_other_hold_no_nearest_place() {
+    let track = |p: [(f64, f64); 5]| {
+        let mut path = BezPath::new();
+        path.move_to(p[0]);
+        path.curve_to(p[1], p[2], p[3]);
+        path.line_to(p[4]);
+        path.close_path();
+        Track::new(&PathData::from_bezpath(&path).subpaths[0]).unwrap()
+    };
+    let a = track([(0.0, 0.0), (3.0, -0.1), (7.0, -0.1), (10.0, 0.0), (5.0, -20.0)]);
+    let b = track([(10.8, 0.8), (13.8, 0.9), (17.8, 0.9), (20.8, 0.8), (15.8, 20.8)]);
+    let pieces = (a.segs[0], b.segs[0], (0, 0.0, 1.0), (0, 0.0, 1.0));
+    assert!(!can_stay_nearest((&a, &b), &pieces, 1.0));
+    assert!(can_stay_nearest((&a, &b), &pieces, 1.2));
+}
+
+/// A curve runs beside a slanted bank at gaps on both sides of the contact tolerance.
+#[test]
+fn a_curve_beside_a_bank_costs_the_contact_search_little() {
+    // The full chord strips overlap, but splitting one cubic lets the strips show the gap.
+    let beside = |d: f64| PathSeg::Cubic(kurbo::CubicBez::new((d, -d), (d + 33.0, 33.022 - d), (d + 67.0, 67.022 - d), (d + 100.0, 100.0 - d)));
+    let slope = |d: f64| PathSeg::Line(kurbo::Line::new((d, -d), (d + 100.0, 100.0 - d)));
+    let bent = PathSeg::Quad(kurbo::QuadBez::new((0.0, 0.0), (49.0, 51.0), (100.0, 100.0)));
+    for (bank, open) in [(beside(0.0), beside(0.01)), (slope(0.01), bent), (bent, slope(0.01))] {
+        assert_eq!(bank_contacts(bank, open, 0.001, &mut 64), Ok(vec![]));
+        assert_eq!(bank_contacts(bank, open, 0.001, &mut 1), Err(TooManyPieces));
+    }
+    // The pairs stay disjoint but come close enough for the nearest-point search.
+    for (bank, open) in [(beside(0.0), beside(0.0005)), (slope(0.0005), bent), (bent, slope(0.0005))] {
+        assert_eq!(bank_contacts(bank, open, 0.001, &mut 511), Err(TooManyPieces));
+        let contacts = bank_contacts(bank, open, 0.001, &mut 513).unwrap();
+        assert_eq!(contacts.len(), 1);
+        let [on_bank, on_open] = contacts[0];
+        assert!(point_distance(bank, on_bank) < 1e-6 && point_distance(open, on_open) < 1e-6);
+    }
+}
+
+/// Curves that bend side by side take more pairs to tell apart the nearer they are, up to the limit.
+#[test]
+fn telling_curves_apart_stops_at_its_limit() {
+    let bent = |d: f64| PathSeg::Cubic(kurbo::CubicBez::new((d, -d), (d + 30.0, 40.0 - d), (d + 60.0, 50.0 - d), (d + 100.0, 100.0 - d)));
+    let looked: Vec<_> = (1..=400).map(|i| stay_apart(bent(0.0), bent(f64::from(i) * 0.01), 0.001)).collect();
+    assert_eq!(looked[0], None);
+    assert!(looked.iter().flatten().all(|&n| n <= 32), "{looked:?}");
+    assert!(looked.iter().flatten().any(|&n| n > 16), "{looked:?}");
+}
+
+/// Far from the origin, the box round a curve can lie farther from a line than the curve does.
+#[test]
+fn boxes_that_round_do_not_part_a_curve_from_a_line() {
+    let (far, ulp) = (2.0_f64.powi(43), 2.0_f64.powi(-9));
+    let up = |n: f64| far + n * ulp;
+    let curve = PathSeg::Cubic(kurbo::CubicBez::new((0.0, up(1.0)), (30.0, up(-2.0)), (70.0, up(3.0)), (100.0, up(5.0))));
+    let line = PathSeg::Line(kurbo::Line::new((-10.0, far), (110.0, far)));
+    assert_eq!(stay_apart(curve, line, 0.0012), None);
 }
 
 /// Refine a nearby stationary distance. Alternating projections converge very
@@ -1049,19 +1184,23 @@ fn near_approach(s: PathSeg, t: PathSeg, (max_gap, eps): (f64, f64), exact_lines
     })
 }
 
-/// How many pairs of boxes round halves of `s` and `t` it takes to show them to be farther apart
-/// than `max_gap`. `None` when 32 don't show it.
+/// How many pairs of pieces it takes to show `s` and `t` to be farther apart than `max_gap`, by the
+/// boxes round each pair or by strips along it ([`apart_across`]). The first pair is `s` and `t`
+/// whole, and the others are halves. `None` when it would take more than 32.
 fn stay_apart(s: PathSeg, t: PathSeg, max_gap: f64) -> Option<usize> {
+    let [a, b] = [s, t].map(|s| s.bounding_box());
+    // The boxes are rounded in proportion to the largest coordinate.
+    let rounding = 16.0 * f64::EPSILON * [a.x0, a.y0, a.x1, a.y1, b.x0, b.y0, b.x1, b.y1].into_iter().map(f64::abs).fold(0.0, f64::max);
     let mut pending = vec![(s, t)];
     let mut looked = 0;
     while let Some((s, t)) = pending.pop() {
         looked += 1;
         let (a, b) = (s.bounding_box(), t.bounding_box());
         let across = kurbo::Vec2::new((a.x0 - b.x1).max(b.x0 - a.x1).max(0.0), (a.y0 - b.y1).max(b.y0 - a.y1).max(0.0));
-        if across.hypot() > max_gap {
+        if across.hypot() > max_gap + rounding || apart_across(s, t, max_gap) {
             continue;
         }
-        if looked + pending.len() >= 32 {
+        if looked + pending.len() + 2 > 32 {
             return None;
         }
         if a.width().max(a.height()) >= b.width().max(b.height()) {
@@ -1076,7 +1215,8 @@ fn stay_apart(s: PathSeg, t: PathSeg, max_gap: f64) -> Option<usize> {
 /// Can the nearest points of two pieces of the closed contours `a` and `b`, which touch each other,
 /// be a place where [`stays_nearest`] holds? The way across is square to both contours there, so
 /// the pieces run parallel somewhere and lie side by side, or one of them ends in a corner of its
-/// contour within `max_gap` of the other. Halves of a piece that can't hold such a place can't either.
+/// contour within `max_gap` of a corner of the other, or of a place the way across is square to.
+/// Halves of a piece that can't hold such a place can't either.
 fn can_stay_nearest((a, b): (&Track, &Track), &(s, t, sa, sb): &Apart, max_gap: f64) -> bool {
     // As wide as the angles that `ends_in_corner` takes for smooth, on both contours.
     let slack = 4.0 * SMOOTH_ANGLE;
@@ -1085,12 +1225,20 @@ fn can_stay_nearest((a, b): (&Track, &Track), &(s, t, sa, sb): &Apart, max_gap: 
     if can_be_parallel(along_s, along_t, slack) && can_be_parallel(square, along_s, slack) && can_be_parallel(square, along_t, slack) {
         return true;
     }
-    [(a, s, sa, t), (b, t, sb, s)].into_iter().any(|(o, piece, (k, from, to), other)| {
+    let corners = |o: &Track, piece: PathSeg, (k, from, to): Span, other: PathSeg| {
         let near = other.bounding_box().inflate(max_gap, max_gap);
         [(from, piece.start()), (to, piece.end())]
-            .into_iter()
-            .any(|(at, p)| boxes_meet(near, kurbo::Rect::from_points(p, p)) && ends_in_corner(o, k, at))
-    })
+            .map(|(at, p)| Some(p).filter(|&p| boxes_meet(near, kurbo::Rect::from_points(p, p)) && ends_in_corner(o, k, at)))
+    };
+    let (of_s, of_t) = (corners(a, s, sa, t), corners(b, t, sb, s));
+    if of_s.iter().flatten().any(|p| of_t.iter().flatten().any(|q| p.distance(*q) <= max_gap)) {
+        return true;
+    }
+    // The way from a corner to a point that is no corner is square to the piece there.
+    let square_from = |p: Point, along: Option<Turning>, other: PathSeg| {
+        can_be_parallel(Turning::across(kurbo::Rect::from_points(p, p), other.bounding_box()), along, slack)
+    };
+    of_s.into_iter().flatten().any(|p| square_from(p, along_t, t)) || of_t.into_iter().flatten().any(|q| square_from(q, along_s, s))
 }
 
 /// The widest angle, in radians, between two segments that join smoothly.
@@ -1502,12 +1650,8 @@ fn halve_span((k, start, end): Span) -> [Span; 2] {
 }
 
 /// Checks whether both ends and the midpoint of `s` are within `eps` of `t`.
-fn lies_along(s: PathSeg, t: PathSeg, eps: f64) -> bool {
-    use kurbo::ParamCurveNearest;
-    let limit = eps * eps;
-    t.nearest(s.start(), 1e-9).distance_sq <= limit
-        && t.nearest(s.end(), 1e-9).distance_sq <= limit
-        && t.nearest(s.eval(0.5), 1e-9).distance_sq <= limit
+pub(super) fn lies_along(s: PathSeg, t: PathSeg, eps: f64) -> bool {
+    [s.start(), s.end(), s.eval(0.5)].into_iter().all(|p| nearest_for(&t, p, eps).distance_sq <= eps * eps)
 }
 
 /// Does the distance from closed contour `o` to the other contour stop falling at `p` (on segment
@@ -1941,15 +2085,19 @@ fn reaches_bank(
 }
 
 /// Finds contacts between a bank piece and an open segment. Line intersections give
-/// interior contacts directly. Nearest points also find contacts within the joining tolerance.
+/// interior contacts directly. If none are found, nearest points can find contacts within the
+/// joining tolerance. For pairs that include a curve, [`stay_apart`] can rule out a contact
+/// before the nearest-point search.
 fn bank_contacts(bank: PathSeg, open: PathSeg, eps: f64, left: &mut usize) -> Result<Vec<[Point; 2]>, TooManyPieces> {
     let (line, seg, reverse) = match (bank, open) {
         (PathSeg::Line(line), _) => (line, open, false),
         (_, PathSeg::Line(line)) => (line, bank, true),
         _ => {
-            gap_work(left, 512)?;
-            let (distance, pair) = nearest_pair(bank, open);
-            return Ok((distance <= eps).then_some(pair).into_iter().collect());
+            return Ok(bank_nearest_pair(bank, open, eps, left)?
+                .filter(|(distance, _)| *distance <= eps)
+                .map(|(_, pair)| pair)
+                .into_iter()
+                .collect());
         }
     };
     let order = |a, b| if reverse { [b, a] } else { [a, b] };
@@ -1967,14 +2115,26 @@ fn bank_contacts(bank: PathSeg, open: PathSeg, eps: f64, left: &mut usize) -> Re
         let [a, b] = if let PathSeg::Line(other) = seg {
             nearest_of_lines(line, other)
         } else {
-            gap_work(left, 512)?;
-            nearest_pair(PathSeg::Line(line), seg).1
+            let Some((_, pair)) = bank_nearest_pair(PathSeg::Line(line), seg, eps, left)? else {
+                return Ok(contacts);
+            };
+            pair
         };
         if a.distance(b) <= eps {
             contacts.push(order(a, b));
         }
     }
     Ok(contacts)
+}
+
+/// Charges for ruling out a contact due to distance or for measuring the nearest pair.
+fn bank_nearest_pair(a: PathSeg, b: PathSeg, eps: f64, left: &mut usize) -> Result<Option<(f64, [Point; 2])>, TooManyPieces> {
+    if let Some(work) = stay_apart(a, b, eps) {
+        gap_work(left, work)?;
+        return Ok(None);
+    }
+    gap_work(left, 512)?;
+    Ok(Some(nearest_pair(a, b)))
 }
 
 /// The distance from `p` to its nearest point on `s`.
@@ -2094,7 +2254,7 @@ fn contacts(tracks: &[Track], grid: &SegGrid, p: Point, eps: f64, left: &mut usi
                 pending.push((t0, mid, depth + 1));
                 continue;
             }
-            let near = piece.nearest(p, 1e-9);
+            let near = nearest_for(&PathSeg::Cubic(piece), p, eps);
             if near.distance_sq <= eps * eps {
                 gap_work(left, 16)?;
                 out.push((j, Contact::new((k, t0 + near.t * (t1 - t0)))));

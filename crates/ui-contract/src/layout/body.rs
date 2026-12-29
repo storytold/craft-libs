@@ -8,6 +8,7 @@ use crate::runtime::egui::{alloc, child, pass};
 use crate::runtime::env::{ColumnSweep, Env, RowLine, Scoped, Shrink, ViewCell, ViewLine};
 use crate::runtime::frame::{PerViewport, Stamped, Stored};
 use crate::runtime::layout_memory;
+use crate::runtime::lazy::AskedWidth;
 use crate::runtime::measure;
 use crate::runtime::memory::sub;
 use crate::runtime::pass_state;
@@ -67,8 +68,9 @@ pub enum GridFit {
     /// The cells go one under another across the room, so no column is cut: a form that reflows in a narrow panel.
     #[default]
     Stack,
-    /// The columns stay beside each other at their least widths and the grid overflows its room: a component whose
-    /// arrangement is fixed (the Color Picker's channel groups), which a narrow room must not rearrange.
+    /// The columns stay beside each other and are no narrower than their cells' own widths (a `Fixed` column keeps
+    /// the width the app gave it). The grid overflows its room when the columns need more. Use this for a component
+    /// whose arrangement a narrow room must not change, such as the Color Picker's channel groups.
     Fixed,
 }
 
@@ -193,10 +195,15 @@ struct ViewChildCount {
     facts: crate::runtime::lazy::ContentFacts,
     /// The tallest slot a child took.
     height: f32,
+    /// The widest child, at its slot or at the content that ran past it (`report_overhang`).
+    width: f32,
     /// The tallest child at its own height, without the height of the line it took.
     own: f32,
     /// Whether a child was counted.
     counted: bool,
+    /// The width of the next child's content, where that child fills the content column the view is in
+    /// (`fills_next_cell`).
+    next_fills: Option<f32>,
 }
 
 /// What makes a child of a content-sized `Stack` column a held child: it measures at its own width while the column
@@ -2352,7 +2359,7 @@ fn run_column<R>(ui: &mut Ui, env: &Env, id: Id, layout: egui::Layout, mut body:
 
 /// What places the children in flow of a body that places them itself.
 enum Cursor {
-    Grid(GridCursor),
+    Grid(Box<GridCursor>),
     Spread(Spread),
 }
 
@@ -2750,17 +2757,22 @@ pub(crate) fn next_grid_row(ctx: &egui::Context, env: &Env) -> Option<egui::Rang
 }
 
 /// The width, content sizing, and row of the `Grid` cell the memoized view `id` takes at the extent its last run
-/// took (`lazy::last_extent`), at no extent before a run measured it; a view that is a direct child of the content of a
-/// view in a cell takes that view's (`Scoped::view_cell`). `None` outside a grid.
+/// took (`lazy::last_extent`), at no extent before a run measured it or where its content fills the column; a view that
+/// is a direct child of the content of a view in a cell takes that view's (`Scoped::view_cell`). `None` outside a grid.
 pub(crate) fn view_cell(ui: &Ui, env: &Env, id: Id) -> Option<ViewCell> {
     if env.grid.is_none() && env.view_cell.is_none() {
         return None;
     }
     let ctx = ui.ctx();
-    let size = crate::runtime::lazy::last_extent(ctx, id).unwrap_or(Vec2::ZERO);
+    let mut size = crate::runtime::lazy::last_extent(ctx, id).unwrap_or(Vec2::ZERO);
+    let facts = crate::runtime::lazy::content_facts(ctx, id, ui.is_sizing_pass());
+    if facts.fills_cell.is_some() {
+        // Content that fills its column takes the column's width and does not widen it (`flow_fill_room`).
+        size.x = 0.0;
+    }
     next_grid_cell(ctx, env, size)
         .map(|cell| {
-            let fill = crate::runtime::lazy::content_facts(ctx, id, ui.is_sizing_pass()).single_grid_fill;
+            let fill = facts.single_grid_fill;
             let row = fill.then(|| next_grid_row(ctx, env)).flatten();
             ViewCell { view: id, width: cell.width(), content: in_grid_content_column(ctx, env), fill, row }
         })
@@ -2798,8 +2810,11 @@ pub(crate) fn close_view_children(
     placed_height: Option<f32>,
     stretched: bool,
 ) -> crate::runtime::lazy::ContentFacts {
-    let ViewChildCount { mut facts, height, own, counted } =
+    let ViewChildCount { mut facts, height, width, own, counted, .. } =
         pass_state::with::<ViewChildren, _>(ctx, |children| children.0.remove(&view)).unwrap_or_default();
+    // A direct egui allocation wider than every child and than what the children need is content that does not fill the
+    // column: an ordinary cell.
+    facts.fills_cell = facts.fills_cell.filter(|fills| content.width() <= width.max(*fills) + ONE_LINE_SLACK);
     // A direct egui allocation can wrap without placing a tracked child on another line.
     if counted {
         facts.one_line &= placed_height.unwrap_or_else(|| content.height()) <= height + ONE_LINE_SLACK;
@@ -2830,9 +2845,13 @@ fn count_view_child(ui: &Ui, env: &Env, rect: Rect, own: f32, (fill, centered): 
                 }
                 count.facts.centered = Some(centered);
             }
+            // One child that does not fill the column makes the view an ordinary cell.
+            let fills = count.next_fills.take();
+            count.facts.fills_cell = if count.counted { count.facts.fills_cell.zip(fills).map(|(before, width)| before.max(width)) } else { fills };
             count.counted = true;
             count.facts.one_line &= rect.top() <= ui.max_rect().top() + ONE_LINE_SLACK;
             count.height = count.height.max(rect.height());
+            count.width = count.width.max(rect.width());
             count.own = count.own.max(own.min(rect.height()));
         }
     });
@@ -2872,6 +2891,12 @@ fn cell_in(ui: &mut Ui, grid: Option<Id>, size: Vec2) -> Option<Rect> {
 pub(crate) fn flow_region(ui: &Ui, env: &Env) -> Rect {
     let cell = env.grid.and_then(|body| pass_state::with::<Cursors, _>(ui.ctx(), |cursors| cursors.0.get(&body).map(Cursor::region)));
     cell.unwrap_or_else(|| ui.available_rect_before_wrap())
+}
+
+/// `room` moved by `offset`, edge by edge: `Rect::translate` adds the width to the left edge, which is NaN for a room
+/// open to the left (`alloc::corner_of`).
+pub(crate) fn room_moved(room: Rect, offset: Vec2) -> Rect {
+    Rect::from_min_max(room.min + offset, room.max + offset)
 }
 
 /// Fresh Grid sweeps measure rows at a provisional origin. A lazy cell can still use the heights
@@ -2930,10 +2955,20 @@ fn open_room(ui: &Ui, env: &Env) -> Vec2 {
 }
 
 /// The room a child that fills its width fills in `ui`: `flow_room`, except that in a `Content` column of a `Grid` it
-/// is the column's width, so the child never measures as the room and pushes the next column out of it.
+/// is the column's width, so the child never measures as the room and pushes the next column out of it. A direct child of
+/// a memoized view in such a column takes the same width.
 pub(crate) fn flow_fill_room(ui: &Ui, env: &Env) -> Vec2 {
     let cell = env.grid.and_then(|body| pass_state::with::<Cursors, _>(ui.ctx(), |cursors| cursors.0.get(&body).map(Cursor::fill_room)));
-    cell.unwrap_or_else(|| open_room(ui, env))
+    cell.unwrap_or_else(|| {
+        let room = open_room(ui, env);
+        view_content_cell(env).map_or(room, |cell| Vec2::new(cell.width, room.y))
+    })
+}
+
+/// The cell of a `Content` column that a memoized view takes, when the next child placed under `env` is a direct child
+/// of the view's content.
+fn view_content_cell(env: &Env) -> Option<ViewCell> {
+    env.view_cell.filter(|cell| cell.content && env.grid.is_none() && env.flow_body.is_none())
 }
 
 /// `flow_fill_room` for a leaf that fills: along x in a body that scrolls along x it is what the view shows from the
@@ -2953,9 +2988,31 @@ pub(crate) fn shares_y(env: &Env) -> bool {
 }
 
 /// Whether the next child placed under `env` goes in a `Content` column of the `Grid` body that places it: like a
-/// content-sized column, a child that fills its width is placed at its measured width there.
+/// content-sized column, a child that fills its width is placed at its measured width there. A direct child of a memoized
+/// view in such a column goes in it too.
 pub(crate) fn in_grid_content_column(ctx: &egui::Context, env: &Env) -> bool {
-    env.grid.is_some_and(|body| pass_state::with::<Cursors, _>(ctx, |cursors| cursors.0.get(&body).is_some_and(Cursor::in_content_column)))
+    view_content_cell(env).is_some()
+        || env.grid.is_some_and(|body| pass_state::with::<Cursors, _>(ctx, |cursors| cursors.0.get(&body).is_some_and(Cursor::in_content_column)))
+}
+
+/// Tells the `Grid` body that places the next child under `env` that the child fills its `Content` column and that its
+/// content is `width` wide (`GridCursor::fills_next`). A direct child of a memoized view in such a column tells the view,
+/// which fills its cell once every such child does (`lazy::ContentFacts::fills_cell`).
+pub(crate) fn fills_next_cell(ctx: &egui::Context, env: &Env, width: f32) {
+    if let Some(view) = view_content_cell(env).and(env.memo_child_owner) {
+        pass_state::with::<ViewChildren, _>(ctx, |children| {
+            if let Some(count) = children.0.get_mut(&view) {
+                count.next_fills = Some(width);
+            }
+        });
+        return;
+    }
+    let Some(grid) = env.grid else { return };
+    pass_state::with::<Cursors, _>(ctx, |cursors| {
+        if let Some(Cursor::Grid(cursor)) = cursors.0.get_mut(&grid) {
+            cursor.fills_next(width);
+        }
+    });
 }
 
 /// The cell the next child placed under `env` takes, when the body that places it is a `Grid`: the grid's body, the
@@ -2970,14 +3027,71 @@ pub(crate) fn grid_cell(ctx: &egui::Context, env: &Env) -> Option<(Id, usize, bo
 
 /// The child last placed under `env` ran past its cell of the `Grid` body that placed it: `content` is the cell's rect
 /// widened to where the child's content ends. Returns whether the grid counts it (`GridCursor::overhang`), so the `Ui` the
-/// child was placed in must not; false outside a grid.
+/// child was placed in must not; false outside a grid. A direct child of a memoized view's content counts there at
+/// `content`, so the view tells it from an ordinary egui allocation (`close_view_children`).
 pub(crate) fn report_overhang(ctx: &egui::Context, env: &Env, content: Rect) -> bool {
+    if let Some(view) = env.memo_child_owner.filter(|_| env.flow_body.is_none() && env.grid.is_none()) {
+        pass_state::with::<ViewChildren, _>(ctx, |children| {
+            if let Some(count) = children.0.get_mut(&view) {
+                count.width = count.width.max(content.width());
+            }
+        });
+    }
     env.grid.is_some_and(|grid| {
         pass_state::with::<Cursors, _>(ctx, |cursors| match cursors.0.get_mut(&grid) {
             Some(Cursor::Grid(cursor)) => cursor.overhang(content),
             _ => false,
         })
     })
+}
+
+/// What the children of each `Stack` or `Row` body asked for past their room in the body's sweep under way, by body id.
+/// A body none of whose children asked for more has no entry.
+#[derive(Default)]
+pub(crate) struct AskedWidths(IdMap<AskedWidth>);
+
+/// How much wider than it is the body `id`, laid out as `layout`, would be with each child at the width it asked for in
+/// the measuring sweep that just ended: the most one child of a column or a wrapping row asked for, or what the children
+/// of an unwrapped row asked for together.
+pub(crate) fn take_asked_width(ctx: &egui::Context, id: Id, layout: &BodyLayout) -> f32 {
+    let asked = pass_state::with::<AskedWidths, _>(ctx, |bodies| bodies.0.remove(&id)).unwrap_or_default();
+    match layout {
+        BodyLayout::Row { wrap: false, .. } | BodyLayout::TopRow => asked.past_in_row,
+        _ => asked.past,
+    }
+}
+
+/// Reports what the child just placed under `env` asked for past its room. A grid counts the full width when checking
+/// whether its columns fit (`GridCursor::asks`). A `Stack` or `Row` body keeps what the child asked for past the width
+/// it took, for its container's own request (`take_asked_width`), and a memoized view the requests of its direct
+/// children. Ignores a request that is not finite or not above zero.
+pub(crate) fn report_asked_width(ctx: &egui::Context, env: &Env, asked: AskedWidth) {
+    if !asked.asks() {
+        return;
+    }
+    if let Some(grid) = env.grid {
+        let counted = pass_state::with::<Cursors, _>(ctx, |cursors| match cursors.0.get_mut(&grid) {
+            Some(Cursor::Grid(cursor)) => {
+                cursor.asks(asked.whole);
+                true
+            }
+            _ => false,
+        });
+        if counted {
+            return;
+        }
+    }
+    if let Some(body) = env.flow_body {
+        if asked.past_in_row > 0.0 && measure::active(ctx) {
+            pass_state::with::<AskedWidths, _>(ctx, |bodies| bodies.0.entry(body).or_default().join(asked));
+        }
+    } else if let Some(view) = env.memo_child_owner {
+        pass_state::with::<ViewChildren, _>(ctx, |children| {
+            if let Some(count) = children.0.get_mut(&view) {
+                count.facts.asked_width.join(asked);
+            }
+        });
+    }
 }
 
 fn column_id(grid: Id, index: usize) -> Id {
@@ -3009,16 +3123,24 @@ const STACKED: &[ColumnWidth] = &[ColumnWidth::fill(1.0)];
 /// Runs `body`, the cells of the `Grid` body `id` over `columns`, in `ui`. Each column is a column group
 /// (`ColumnGroup::grid`): the labels beside the controls of one column share a width.
 ///
-/// A measuring run sweeps the cells once, each `Content` column in the room the other columns leave at their least
-/// (`GridCursor::each_alone`). When the columns do not fit beside each other (`GridCursor::short`), it sweeps them again
-/// as a probe, every leaf at its least and no column bounded, which gives each column its least, and then once more:
+/// A `GridFit::Fixed` grid finds its cells' own widths in a probe with unbounded room. The probe runs again when its
+/// column groups have to settle. Its placement sweep runs once and overflows the room only when the columns need
+/// more width.
+///
+/// With any other fit, a measuring run sweeps the cells once, each `Content` column in the room the others leave at
+/// their least (`GridCursor::each_alone`). When the columns do not fit beside each other (`GridCursor::short`), it
+/// sweeps them again as a probe, every leaf at its least and no column bounded, and then once more:
 /// each column keeps at least its least, a `Content` column measuring in the room the others leave at theirs. When
 /// the leasts do not fit beside each other, that last sweep lays the cells out one under another across the room
-/// instead, so no column is cut. A `GridFit::Fixed` grid sweeps its cells once at their own sizes in unbounded room,
-/// whatever the room and the probe, and overflows the room. Under a body sized from its content, a grid whose width
-/// shared by weight would lay a fill column out narrower than its cells took (`squeezes`) sweeps the probe and the last
-/// sweep as a short grid does, so the real run keeps each column at its least. The real run places the cells from the
-/// widths, leasts and layout the measuring run recorded.
+/// instead, so no column is cut. Under a body sized from its content, a grid whose width shared by weight would lay
+/// a fill column out narrower than its cells took (`squeezes`) sweeps the probe and the last sweep as a short grid
+/// does, so the real run keeps each column at its least. When the first sweep of a grid that is not short, or the
+/// last sweep, leaves a fill, content, or even column less room than a cell of it took (`GridCursor::narrows`), the
+/// cells are swept once more at the widths the real run gives the columns. Each sweep but the least-width probe runs
+/// again when its column groups have to settle (`settle_groups`). A sweep that another sweep replaces is taken back.
+///
+/// The rows take their heights from the kept sweep. The real run places the cells from the widths, leasts and layout
+/// the measuring run recorded.
 #[inline(never)]
 fn run_grid<R>(
     ui: &mut Ui,
@@ -3055,7 +3177,7 @@ fn run_grid<R>(
         let top = ui.available_rect_before_wrap().top();
         let cursor = make(Flow::new(ui.available_rect_before_wrap(), rtl));
         let count = columns.len();
-        pass_state::with::<Cursors, _>(&ctx, |cursors| cursors.0.insert(id, Cursor::Grid(cursor)));
+        pass_state::with::<Cursors, _>(&ctx, |cursors| cursors.0.insert(id, Cursor::Grid(Box::new(cursor))));
         let installed = Env::install_for(
             ui,
             scoped.derive_local(|scoped| {
@@ -3067,7 +3189,7 @@ fn run_grid<R>(
         let (inner, unsettled) = ColumnGroup::grid(ui, id, count, seed, &mut body);
         Env::restore(&ctx, installed);
         let cursor = match pass_state::with::<Cursors, _>(&ctx, |cursors| cursors.0.remove(&id)) {
-            Some(Cursor::Grid(cursor)) => Some(cursor),
+            Some(Cursor::Grid(cursor)) => Some(*cursor),
             _ => None,
         };
         let short = cursor.as_ref().is_some_and(GridCursor::short);
@@ -3139,35 +3261,48 @@ fn run_grid<R>(
         true => GridCursor::sized_by_content(flow, columns, gap, last),
         false => GridCursor::new(flow, columns, gap, last),
     };
-    let none = GridMeasure::default();
-    // The first sweep, each column alone. When a cell read a label column narrower than its group settled on, the
-    // sweep is taken back and runs once more with the groups opened at the widths it found.
-    let mut alone = |ui: &mut Ui, seed: Option<Vec<Columns>>| {
-        let seeded = seed.is_some();
-        crate::contract::keeping_ids(&ctx, || {
-            let (mut out, kept) = layout_memory::draft(
-                &ctx,
-                || {
-                    let mut first = laid_out_child(ui, layout);
-                    let (inner, measured, short, unsettled) =
-                        sweep(&mut first, env, seed, columns, &|flow| cursor(columns, &none, flow).each_alone().settling());
-                    (inner, measured, first.min_rect(), short, unsettled)
-                },
-                |out| !out.3 && (seeded || out.4.is_none()),
-            );
-            // Under a body sized from its content, a grid whose width shared by weight would lay a fill column out
-            // narrower than its cells took asks its columns for their least as a short grid does, unless every leaf
-            // already measures at its least inside an enclosing probe.
-            out.3 = out.3 || (content_run && !env.least && craft_behavior::grid::squeezes(columns, &out.1.columns));
-            let restore = !kept || out.3;
-            (out, restore)
-        })
+    // Where the real run lays the cells out and what places them there, when it leaves a column less room than its cells
+    // took at `measured`, with each column kept at its `least`, or at the app's where that is empty. A body sized from
+    // its content is as wide as the columns, or as what it holds outside its cells where that is wider (`took` is the
+    // width the sweep reached), at least the width its container shows it at (`Scoped::shown_least`) and at most its
+    // room. Any other body has its room. An enclosing probe reads widths alone.
+    let room = ui.available_rect_before_wrap();
+    let narrowed = |columns: &[ColumnWidth], least: &[f32], measured: &GridMeasure, took: f32| {
+        if env.least {
+            return None;
+        }
+        let width = if content_run {
+            let tracks = tracks_width(columns, &measured.columns, gap.x, |i| least.get(i).copied().unwrap_or_else(|| columns[i].least()));
+            tracks.max(took).max(env.shown_least.unwrap_or(0.0)).min(room.width())
+        } else {
+            room.width()
+        };
+        let at = from_start(room, width, rtl);
+        let placed = GridMeasure::new(measured.columns.clone(), Vec::new()).with_least(least.to_vec());
+        GridCursor::new(Flow::new(at, rtl), columns, gap, &placed).narrows(&measured.columns).then_some((at, placed))
     };
-    let mut first = alone(ui, None);
-    if let Some(widths) = first.4.take() {
-        first = alone(ui, Some(widths));
-    }
-    let (inner, measured, rect, short, _) = first;
+    let none = GridMeasure::default();
+    // The first sweep, each column alone. It is taken back when another sweep replaces it, so no cell of that sweep
+    // takes a record this one left.
+    let (inner, measured, rect, short, again) = settle_groups(|seed, retry| {
+        let ((swept, unsettled), _) = crate::contract::draft(
+            &ctx,
+            || {
+                let mut first = laid_out_child(ui, layout);
+                let (inner, measured, short, unsettled) =
+                    sweep(&mut first, env, seed, columns, &|flow| cursor(columns, &none, flow).each_alone().settling());
+                let rect = first.min_rect();
+                // Under a body sized from its content, a grid whose width shared by weight would lay a fill column out
+                // narrower than its cells took asks its columns for their least as a short grid does, unless every leaf
+                // already measures at its least inside an enclosing probe.
+                let short = short || (content_run && !env.least && craft_behavior::grid::squeezes(columns, &measured.columns));
+                let again = if short { None } else { narrowed(columns, &[], &measured, rect.width()) };
+                ((inner, measured, rect, short, again), unsettled)
+            },
+            |((.., short, again), unsettled)| !short && again.is_none() && (retry || unsettled.is_none()),
+        );
+        (swept, unsettled)
+    });
     let record = |measured: &GridMeasure, least: &[f32], stacked: bool, room: Vec2| {
         for (i, width) in measured.columns.iter().enumerate() {
             found(&ctx, true, column_id(id, i), room, Vec2::new(*width, 0.0));
@@ -3181,16 +3316,12 @@ fn run_grid<R>(
         found(&ctx, true, sub(id, "rows"), room, Vec2::new(measured.rows.len() as f32, 0.0));
         found(&ctx, true, sub(id, "stacked"), room, Vec2::new(f32::from(u8::from(stacked)), 0.0));
     };
-    if !short {
+    if !short && again.is_none() {
         // The first rows were placed before a later row widened a column, so the cells of this sweep reach less far
         // than the columns they are placed in: the grid takes its columns' widths, or its last column is cut. A fixed
         // column is as wide as the app made it (`rect` holds what runs past it), and any other no narrower than the
         // app's least for it.
-        let tracks = measured.columns.iter().zip(columns).map(|(took, kind)| match kind {
-            ColumnWidth::Fixed(width) => *width,
-            kind => took.max(kind.least()),
-        });
-        let width = tracks.sum::<f32>() + gap.x * measured.columns.len().saturating_sub(1) as f32;
+        let width = tracks_width(columns, &measured.columns, gap.x, |i| columns[i].least());
         let mut rect = rect;
         match rtl {
             true => rect.min.x = rect.min.x.min(rect.max.x - width),
@@ -3200,37 +3331,88 @@ fn run_grid<R>(
         record(&measured, &[], false, ui.available_rect_before_wrap().size());
         return inner;
     }
-    #[cfg(feature = "testing")]
-    measure::count_least(&ctx, id);
-    let probe = env.derive_local(|scoped| {
-        scoped.unbounded.0 = true;
-        scoped.least = true;
-    });
-    let least = crate::contract::keeping_ids(&ctx, || {
-        let least = layout_memory::probing(&ctx, || {
-            let mut least = laid_out_child(ui, layout);
-            sweep(&mut least, &probe, None, columns, &|flow| GridCursor::unbounded(flow, columns, gap).with_cull_rows(&measured.rows)).1.columns
+    let (columns, least, stacked, (mut inner, mut measured, mut rect, again)) = if short {
+        #[cfg(feature = "testing")]
+        measure::count_least(&ctx, id);
+        let probe = env.derive_local(|scoped| {
+            scoped.unbounded.0 = true;
+            scoped.least = true;
         });
-        (least, true)
-    });
-    // A fixed column is as wide as the app made it, whatever its cells take, a column that gives way goes down to the
-    // app's least for it, and any other column keeps its cells' least and the app's.
-    let least: Vec<f32> = (columns.iter().enumerate())
-        .map(|(i, kind)| match kind {
-            ColumnWidth::Fixed(width) => *width,
-            kind if kind.gives_way() => kind.least(),
-            kind => least.get(i).copied().unwrap_or(0.0).max(kind.least()),
-        })
-        .collect();
-    let gaps = gap.x * columns.len().saturating_sub(1) as f32;
-    let stacked = least.iter().sum::<f32>() + gaps > ui.available_rect_before_wrap().width() + 0.5;
-    let (columns, last) = match stacked {
-        true => (STACKED, GridMeasure::default()),
-        false => (columns, GridMeasure::default().with_least(least.clone())),
+        let least = crate::contract::keeping_ids(&ctx, || {
+            let least = layout_memory::probing(&ctx, || {
+                let mut least = laid_out_child(ui, layout);
+                sweep(&mut least, &probe, None, columns, &|flow| GridCursor::unbounded(flow, columns, gap).with_cull_rows(&measured.rows)).1.columns
+            });
+            (least, true)
+        });
+        // A fixed column is as wide as the app made it, whatever its cells take, a column that gives way goes down to
+        // the app's least for it, and any other column keeps its cells' least and the app's.
+        let least: Vec<f32> = (columns.iter().enumerate())
+            .map(|(i, kind)| match kind {
+                ColumnWidth::Fixed(width) => *width,
+                kind if kind.gives_way() => kind.least(),
+                kind => least.get(i).copied().unwrap_or(0.0).max(kind.least()),
+            })
+            .collect();
+        let gaps = gap.x * columns.len().saturating_sub(1) as f32;
+        let stacked = least.iter().sum::<f32>() + gaps > room.width() + 0.5;
+        let (columns, last) = match stacked {
+            true => (STACKED, GridMeasure::default()),
+            false => (columns, GridMeasure::default().with_least(least)),
+        };
+        let swept = settle_groups(|seed, retry| {
+            let ((swept, unsettled), _) = crate::contract::draft(
+                &ctx,
+                || {
+                    let mut child = laid_out_child(ui, layout);
+                    let (inner, measured, _, unsettled) = sweep(&mut child, env, seed, columns, &|flow| cursor(columns, &last, flow).settling());
+                    let rect = child.min_rect();
+                    // Cells under one another take the whole room.
+                    let again = if stacked { None } else { narrowed(columns, &last.least, &measured, rect.width()) };
+                    ((inner, measured, rect, again), unsettled)
+                },
+                |((.., again), unsettled)| again.is_none() && (retry || unsettled.is_none()),
+            );
+            (swept, unsettled)
+        });
+        (columns, last.least, stacked, swept)
+    } else {
+        (columns, Vec::new(), false, (inner, measured, rect, again))
     };
-    let (inner, measured, ..) = child::block(ui, None, layout, |ui| sweep(ui, env, None, columns, &|flow| cursor(columns, &last, flow).settling())).0;
-    record(&measured, &last.least, stacked, ui.available_rect_before_wrap().size());
+    if let Some((at, placed)) = again {
+        let (swept, rows, reach) = settle_groups(|seed, retry| {
+            let ((swept, unsettled), _) = crate::contract::draft(
+                &ctx,
+                || {
+                    let mut child = alloc::child(ui, egui::UiBuilder::new().layout(layout).max_rect(at));
+                    let (inner, measured, _, unsettled) =
+                        sweep(&mut child, env, seed, columns, &|flow| GridCursor::new(flow, columns, gap, &placed).settling());
+                    // The body takes the width these heights were measured at.
+                    if content_run {
+                        child.expand_to_include_x(if rtl { at.left() } else { at.right() });
+                    }
+                    ((inner, measured.rows, child.min_rect()), unsettled)
+                },
+                |(_, unsettled)| retry || unsettled.is_none(),
+            );
+            (swept, unsettled)
+        });
+        (inner, rect) = (swept, reach);
+        // The real run shares the room out from the widths that gave these heights.
+        measured = GridMeasure::new(placed.columns, rows);
+    }
+    ui.advance_cursor_after_rect(rect);
+    record(&measured, &least, stacked, ui.available_rect_before_wrap().size());
     inner
+}
+
+/// Runs `sweep` with fresh column groups. If a cell read a column narrower than its group settled on, `sweep` returns
+/// the groups' widths alongside its result. Runs `sweep` once more with those widths and returns its result. The
+/// caller's draft can still take back that retry.
+fn settle_groups<T>(mut sweep: impl FnMut(Option<Vec<Columns>>, bool) -> (T, Option<Vec<Columns>>)) -> T {
+    let (swept, unsettled) = sweep(None, false);
+    let Some(widths) = unsettled else { return swept };
+    sweep(Some(widths), true).0
 }
 
 /// The room a fixed grid of columns `widths` lays its cells out over in `ui`: the room `ui` offers, widened to the
@@ -3238,6 +3420,21 @@ fn run_grid<R>(
 fn fixed_room(ui: &Ui, widths: &[f32], gap: f32, rtl: bool) -> Rect {
     let room = ui.available_rect_before_wrap();
     let width = room.width().max(widths.iter().sum::<f32>() + gap * widths.len().saturating_sub(1) as f32);
+    from_start(room, width, rtl)
+}
+
+/// The width of `columns`, whose cells took `took`, and the gaps between them: a fixed column is as wide as the app made
+/// it, and any other no narrower than its `least`.
+fn tracks_width(columns: &[ColumnWidth], took: &[f32], gap: f32, least: impl Fn(usize) -> f32) -> f32 {
+    let tracks = took.iter().zip(columns).enumerate().map(|(i, (took, kind))| match kind {
+        ColumnWidth::Fixed(width) => *width,
+        _ => took.max(least(i)),
+    });
+    tracks.sum::<f32>() + gap * took.len().saturating_sub(1) as f32
+}
+
+/// `room` made `width` wide at the reading start.
+fn from_start(room: Rect, width: f32, rtl: bool) -> Rect {
     if rtl {
         Rect::from_min_max(egui::pos2(room.max.x - width, room.min.y), room.max)
     } else {
@@ -3393,6 +3590,9 @@ pub(crate) fn run_body_measured<R>(
         pass_state::with::<FlowStarts, _>(&ctx, |starts| starts.0.insert(id, after_rule));
         if bracket {
             pass_state::with::<Brackets, _>(&ctx, |brackets| brackets.0.insert(id, BracketTook::default()));
+        }
+        if sizing {
+            pass_state::with::<AskedWidths, _>(&ctx, |bodies| bodies.0.remove(&id));
         }
         body(ui)
     };

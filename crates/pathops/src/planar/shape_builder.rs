@@ -1,6 +1,7 @@
 use super::index::{RectIndex, segment_footprint};
 use super::map::{build, filled_faces};
 use super::*;
+use crate::FilledSweep;
 
 /// Most segments the Shape Builder sweeps into its planar map (open paths as edges, the gaps closed
 /// paths enclose, outline edges); past this only the filled areas count. The map costs about what
@@ -89,6 +90,14 @@ fn gap_report(shapes: &[Shape], gap: f64) -> GapSearchReport {
     gap_distance(shapes, gap).map(|gap| find_gaps_with_report(shapes, gap)).unwrap_or_default()
 }
 
+/// [`gap_report`], failing when either gap search exceeds its work budget.
+fn try_gap_report(shapes: &[Shape], gap: f64) -> Result<GapSearchReport, TooManyPieces> {
+    Ok(match gap_distance(shapes, gap) {
+        Some(gap) => GapSearchReport { searched: true, gaps: try_find_gaps(shapes, gap)?, ..Default::default() },
+        None => GapSearchReport::default(),
+    })
+}
+
 /// Original inputs and the shared detector's temporary, unfilled bridges. Keep the originals'
 /// order and keys so only their split pieces can be returned as art.
 pub(crate) fn inputs_with_gaps(shapes: &[Shape], gaps: &[[Point; 2]]) -> Vec<Shape> {
@@ -128,19 +137,43 @@ pub fn shape_builder_with_gap_report(shapes: &[Shape], edges: bool, gap: f64) ->
 /// face sources and piece keys still index the original input slice. Callers can process both
 /// the faces and the line pieces for a mixed input.
 pub fn shape_builder_with_mixed_lines(shapes: &[Shape], edges: bool, gap: f64) -> (BuilderArrangement, GapSearchReport) {
-    mixed_line_arrangement(shapes, edges, gap_report(shapes, gap))
+    let (arrangement, report, _) = mixed_line_arrangement(shapes, edges, gap_report(shapes, gap), false);
+    (arrangement, report)
 }
 
 /// The mixed-line arrangement, failing when the gap search exceeds its work budget.
 pub fn try_shape_builder_with_mixed_lines(shapes: &[Shape], edges: bool, gap: f64) -> Result<(BuilderArrangement, GapSearchReport), TooManyPieces> {
-    let report = match gap_distance(shapes, gap) {
-        Some(gap) => GapSearchReport { searched: true, gaps: try_find_gaps(shapes, gap)?, ..Default::default() },
-        None => GapSearchReport::default(),
-    };
-    Ok(mixed_line_arrangement(shapes, edges, report))
+    let (arrangement, report, _) = mixed_line_arrangement(shapes, edges, try_gap_report(shapes, gap)?, false);
+    Ok((arrangement, report))
 }
 
-fn mixed_line_arrangement(shapes: &[Shape], edges: bool, report: GapSearchReport) -> (BuilderArrangement, GapSearchReport) {
+/// [`shape_builder_with_mixed_lines`] and the sweep of the filled areas it was made from, which
+/// [`FaceMerger::with_sweep`](crate::FaceMerger::with_sweep) takes to merge the regions.
+/// The gap search is skipped when `gap` is zero, negative, or non-finite, or when the inputs exceed
+/// [`SHAPE_BUILDER_MAX_SEGMENTS`]. Otherwise, the search distance is capped at [`SHAPE_BUILDER_MAX_GAP`].
+pub fn shape_builder_with_sweep(shapes: &[Shape], edges: bool, gap: f64) -> (BuilderArrangement, GapSearchReport, FilledSweep) {
+    mixed_line_arrangement(shapes, edges, gap_report(shapes, gap), true)
+}
+
+/// [`shape_builder_with_sweep`], failing when the gap search exceeds its work budget.
+/// The gap search is skipped when `gap` is zero, negative, or non-finite, or when the inputs exceed
+/// [`SHAPE_BUILDER_MAX_SEGMENTS`]. Otherwise, the search distance is capped at [`SHAPE_BUILDER_MAX_GAP`].
+pub fn try_shape_builder_with_sweep(
+    shapes: &[Shape],
+    edges: bool,
+    gap: f64,
+) -> Result<(BuilderArrangement, GapSearchReport, FilledSweep), TooManyPieces> {
+    Ok(mixed_line_arrangement(shapes, edges, try_gap_report(shapes, gap)?, true))
+}
+
+/// The arrangement of `shapes` cut by the open contours of each and bridged as `report` says. The
+/// sweep is empty unless `keep_sweep` is set: it is dropped early, before another one is made.
+fn mixed_line_arrangement(
+    shapes: &[Shape],
+    edges: bool,
+    report: GapSearchReport,
+    keep_sweep: bool,
+) -> (BuilderArrangement, GapSearchReport, FilledSweep) {
     let mut owners = Vec::new();
     let mut contours = Vec::new();
     for (i, shape) in shapes.iter().enumerate() {
@@ -152,9 +185,16 @@ fn mixed_line_arrangement(shapes: &[Shape], edges: bool, report: GapSearchReport
             }
         }
     }
-    let (mut result, _, used_fallback) = builder_from_gaps_impl(&contours, edges, &report.gaps, DEFAULT_PRECISION, Some(shapes));
+    let mut sweep = FilledSweep::default();
+    let kept = keep_sweep.then_some(&mut sweep);
+    let (mut result, _, used_fallback) = builder_from_gaps_impl(&contours, edges, &report.gaps, DEFAULT_PRECISION, Some(shapes), kept);
     if used_fallback {
-        return (result, report);
+        return (result, report, sweep);
+    }
+    // The sweep numbers its inputs as `contours` does: a shape with no subpaths is not among them,
+    // and one with closed and open subpaths is among them twice.
+    if !owners.iter().copied().eq(0..shapes.len()) {
+        sweep = FilledSweep::default();
     }
     for face in &mut result.regions {
         for source in &mut face.sources {
@@ -165,16 +205,13 @@ fn mixed_line_arrangement(shapes: &[Shape], edges: bool, report: GapSearchReport
     for piece in result.lines.iter_mut().chain(&mut result.lines_under).chain(&mut result.edges) {
         piece.key = owners[piece.key as usize] as u64;
     }
-    (result, report)
+    (result, report, sweep)
 }
 
 /// [`shape_builder_with_gap_report`], failing before building the map if either gap search
 /// exceeds its work budget. The planar map retains its normal fallback and segment cap.
 pub fn try_shape_builder_with_gap_report(shapes: &[Shape], edges: bool, gap: f64) -> Result<(BuilderArrangement, GapSearchReport), TooManyPieces> {
-    let report = match gap_distance(shapes, gap) {
-        Some(gap) => GapSearchReport { searched: true, gaps: try_find_gaps(shapes, gap)?, ..Default::default() },
-        None => GapSearchReport::default(),
-    };
+    let report = try_gap_report(shapes, gap)?;
     let arrangement = builder_from_gaps(shapes, edges, &report.gaps, DEFAULT_PRECISION, true).0;
     Ok((arrangement, report))
 }
@@ -194,7 +231,7 @@ pub(crate) fn builder_capped(shapes: &[Shape], edges: bool, gap: f64, precision:
 }
 
 fn builder_from_gaps(shapes: &[Shape], edges: bool, gaps: &[[Point; 2]], precision: f64, fallback: bool) -> (BuilderArrangement, bool) {
-    let (arrangement, capped, _) = builder_from_gaps_impl(shapes, edges, gaps, precision, fallback.then_some(shapes));
+    let (arrangement, capped, _) = builder_from_gaps_impl(shapes, edges, gaps, precision, fallback.then_some(shapes), None);
     (arrangement, capped)
 }
 
@@ -204,6 +241,7 @@ fn builder_from_gaps_impl(
     gaps: &[[Point; 2]],
     precision: f64,
     fallback: Option<&[Shape]>,
+    sweep: Option<&mut FilledSweep>,
 ) -> (BuilderArrangement, bool, bool) {
     let has_open = has_open_path(shapes);
     let segments: usize = shapes.iter().flat_map(|s| &s.path.subpaths).map(|sp| sp.segment_count()).sum();
@@ -231,7 +269,7 @@ fn builder_from_gaps_impl(
         if capped && fallback.is_none() {
             return (BuilderArrangement::default(), true, true);
         }
-        let regions = filled_regions(fallback.unwrap_or(shapes), precision);
+        let regions = filled_regions(fallback.unwrap_or(shapes), precision, sweep);
         return (BuilderArrangement { regions, ..Default::default() }, capped, true);
     };
     let is_line = |i: u64| shapes.get(i as usize).is_some_and(|s| !s.path.subpaths.iter().any(|sp| sp.closed));
@@ -253,7 +291,7 @@ fn builder_from_gaps_impl(
             }
             spare.values().any(|&n| n < 0)
         };
-        crate::pathfinder::undivided_regions(shapes, precision, SHAPE_BUILDER_MAX_MAP_EDGES)
+        crate::pathfinder::undivided_regions(shapes, precision, SHAPE_BUILDER_MAX_MAP_EDGES, sweep)
             .filter(|r| !parted(r))
             .or_else(|| filled_faces(&inputs, precision))
     };
@@ -278,10 +316,11 @@ fn builder_from_gaps_impl(
 
 /// The regions of the shapes' filled areas. Open cutting edges are left out, including those
 /// belonging to an input with closed contours, and the regions keep the original indices.
+/// The sweep is saved when it uses every input in its original order.
 /// There are none when the sweep cuts the filled shapes into more than [`SHAPE_BUILDER_MAX_MAP_EDGES`] pieces.
-fn filled_regions(shapes: &[Shape], precision: f64) -> Vec<crate::Region> {
+fn filled_regions(shapes: &[Shape], precision: f64, sweep: Option<&mut FilledSweep>) -> Vec<crate::Region> {
     if shapes.iter().all(|s| s.path.subpaths.iter().all(|sp| sp.closed)) {
-        return crate::pathfinder::regions_capped(shapes, precision, SHAPE_BUILDER_MAX_MAP_EDGES).unwrap_or_default();
+        return crate::pathfinder::regions_capped_with_sweep(shapes, precision, SHAPE_BUILDER_MAX_MAP_EDGES, sweep).unwrap_or_default();
     }
     let mut keep = Vec::new();
     let mut kept = Vec::new();
@@ -313,10 +352,27 @@ fn filled_regions_omit_open_contours_and_keep_source_indices() {
     let closed = SubPath::polyline(&[Point::new(0.0, 0.0), Point::new(10.0, 0.0), Point::new(10.0, 10.0), Point::new(0.0, 10.0)], true);
     let shapes =
         [Shape::new(PathData::single(open.clone()), FillRule::NonZero, 0), Shape::new(PathData::new(vec![closed, open]), FillRule::NonZero, 1)];
-    let regions = filled_regions(&shapes, DEFAULT_PRECISION);
+    let mut sweep = FilledSweep::default();
+    let regions = filled_regions(&shapes, DEFAULT_PRECISION, Some(&mut sweep));
+    assert!(sweep.arr.is_none());
     assert_eq!(regions.len(), 1);
     assert_eq!(regions[0].sources, vec![1]);
     assert_eq!(regions[0].path.bounds(), Some(kurbo::Rect::new(0.0, 0.0, 10.0, 10.0)));
+    // Without open contours the sweep is of every shape, and is kept.
+    let whole = [Shape::new(regions[0].path.clone(), FillRule::EvenOdd, 0)];
+    assert_eq!(filled_regions(&whole, DEFAULT_PRECISION, Some(&mut sweep)).len(), 1);
+    assert_eq!(sweep.arr.map(|a| a.rules.clone()), Some(vec![FillRule::EvenOdd]));
+}
+
+/// The map is the same with and without its sweep, which is kept only for the callers that take it.
+#[cfg(test)]
+#[test]
+fn the_sweep_of_a_map_is_kept_when_asked_for() {
+    let square = |x: f64| Shape::new(craft_geom::shapes::rectangle(kurbo::Rect::new(x, 0.0, x + 10.0, 10.0)), FillRule::NonZero, 0);
+    let shapes = [square(0.0), square(5.0)];
+    let [with, without] = [true, false].map(|keep| mixed_line_arrangement(&shapes, true, GapSearchReport::default(), keep));
+    assert_eq!(with.0, without.0);
+    assert!(with.2.arr.is_some() && without.2.arr.is_none());
 }
 
 /// Does `sp`, closed, enclose an area (rather than retrace itself)? The Shape Builder closes the

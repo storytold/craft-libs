@@ -27,6 +27,20 @@ pub trait ReadAt {
     /// Fills `out` with the bytes at `offset`. The reader asks only for ranges inside
     /// [`ReadAt::len`], and asks for nothing more after an error.
     fn read_at(&self, offset: u64, out: &mut [u8]) -> io::Result<()>;
+
+    /// Called before the reader allocates `bytes` bytes for a range of the file, for what a
+    /// compressed list or package member inflates to, or for a decoded picture. An error ends the
+    /// read, as one of [`ReadAt::read_at`] does, so a caller can stop a read that the free memory
+    /// has no room for. A buffer that inflated bytes outgrow is replaced by a bigger one, and
+    /// `bytes` is then the whole size of the new one. The tables of chunks and objects, which
+    /// [`Limits`](crate::Limits) bounds, and the decoders' working buffers of a fixed size are not
+    /// announced.
+    ///
+    /// By default every allocation may go ahead.
+    fn check_memory(&self, bytes: usize) -> io::Result<()> {
+        let _ = bytes;
+        Ok(())
+    }
 }
 
 /// A [`ReadAt`] with its size, and the error that ended its reads.
@@ -70,8 +84,19 @@ impl<'a> File<'a> {
         Some(out)
     }
 
+    /// Whether the source lets the reader allocate `bytes` bytes. A refusal becomes the file's error.
+    fn has_room(&self, bytes: usize) -> bool {
+        if self.failed.borrow().is_some() {
+            return false;
+        }
+        self.source.check_memory(bytes).map_err(|e| self.failed.replace(Some(e))).is_ok()
+    }
+
     /// The bytes of `at`, a range inside the file.
     fn read(&self, at: Range<usize>) -> Option<Vec<u8>> {
+        if !self.has_room(at.len()) {
+            return None;
+        }
         let mut out = self.reserve(at.len())?;
         out.resize(at.len(), 0);
         self.fill(at.start, &mut out)?;
@@ -84,6 +109,17 @@ impl<'a> File<'a> {
 pub(crate) enum Bytes<'a> {
     Memory(&'a [u8]),
     File(&'a File<'a>),
+    /// Bytes unpacked from a file that is read in ranges.
+    Unpacked(&'a [u8], &'a File<'a>),
+}
+
+/// Why [`Bytes::unpack`] stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stop {
+    /// The compressed bytes are damaged or can't be read.
+    Damaged,
+    /// There is no memory for what they unpack to.
+    Memory,
 }
 
 impl<'a> From<&'a [u8]> for Bytes<'a> {
@@ -113,15 +149,89 @@ impl std::fmt::Debug for Bytes<'_> {
 impl<'a> Bytes<'a> {
     pub(crate) fn len(self) -> usize {
         match self {
-            Bytes::Memory(bytes) => bytes.len(),
+            Bytes::Memory(bytes) | Bytes::Unpacked(bytes, _) => bytes.len(),
             Bytes::File(file) => file.len,
         }
+    }
+
+    /// `bytes`, unpacked from these.
+    pub(crate) fn unpacked<'b>(self, bytes: &'b [u8]) -> Bytes<'b>
+    where
+        'a: 'b,
+    {
+        match self {
+            Bytes::Memory(_) => Bytes::Memory(bytes),
+            Bytes::File(file) | Bytes::Unpacked(_, file) => Bytes::Unpacked(bytes, file),
+        }
+    }
+
+    /// Whether the source of a file that is read in ranges gave an error.
+    pub(crate) fn has_failed(self) -> bool {
+        match self {
+            Bytes::Memory(_) => false,
+            Bytes::File(file) | Bytes::Unpacked(_, file) => file.failed.borrow().is_some(),
+        }
+    }
+
+    /// Whether `bytes` bytes may be allocated for what is made of these, which the source of a
+    /// file that is read in ranges decides ([`ReadAt::check_memory`]).
+    pub(crate) fn has_room(self, bytes: usize) -> bool {
+        match self {
+            Bytes::Memory(_) => true,
+            Bytes::File(file) | Bytes::Unpacked(_, file) => file.has_room(bytes),
+        }
+    }
+
+    /// Makes room for `more` bytes in `out`, or gives `false` when there is no memory for them. That
+    /// becomes the error of a file that is read in ranges.
+    fn grow(self, out: &mut Vec<u8>, more: usize) -> bool {
+        if !self.has_room(out.len().saturating_add(more)) {
+            return false;
+        }
+        let grown = out.try_reserve_exact(more).is_ok();
+        if let Bytes::File(file) | Bytes::Unpacked(_, file) = self
+            && !grown
+        {
+            file.failed.replace(Some(io::ErrorKind::OutOfMemory.into()));
+        }
+        grown
+    }
+
+    /// Appends what `data` holds, at most `most` bytes of it, to `out` → how many bytes that is.
+    /// `data` unpacks a part of these bytes. The buffer doubles as it fills, and each new size is
+    /// checked first. After an error `out` holds what was unpacked until then.
+    pub(crate) fn unpack(self, mut data: impl io::Read, out: &mut Vec<u8>, most: usize) -> Result<usize, Stop> {
+        let mut got = 0;
+        let mut next = Vec::new();
+        while got < most {
+            if out.len() == out.capacity() {
+                // A buffer that holds all there is does not grow.
+                next.clear();
+                io::Read::read_to_end(&mut io::Read::take(&mut data, 1), &mut next).map_err(|_| Stop::Damaged)?;
+                if next.is_empty() {
+                    break;
+                }
+                let more = out.len().max(BLOCK).min(most - got);
+                if !self.grow(out, more) {
+                    return Err(Stop::Memory);
+                }
+                out.append(&mut next);
+                got += 1;
+            }
+            let room = (out.capacity() - out.len()).min(most - got);
+            let n = io::Read::read_to_end(&mut io::Read::take(&mut data, room as u64), out).map_err(|_| Stop::Damaged)?;
+            got += n;
+            if n < room {
+                break;
+            }
+        }
+        Ok(got)
     }
 
     /// The bytes of `at`, or `None` when the file ends before them or they can't be read.
     pub(crate) fn read(self, at: Range<usize>) -> Option<Cow<'a, [u8]>> {
         match self {
-            Bytes::Memory(bytes) => bytes.get(at).map(Cow::Borrowed),
+            Bytes::Memory(bytes) | Bytes::Unpacked(bytes, _) => bytes.get(at).map(Cow::Borrowed),
             Bytes::File(file) if at.start <= at.end && at.end <= file.len => file.read(at).map(Cow::Owned),
             Bytes::File(_) => None,
         }
@@ -150,7 +260,9 @@ impl io::Read for Part<'_> {
         let Some(out) = out.get_mut(..n).filter(|out| !out.is_empty()) else { return Ok(0) };
         let start = self.at.start;
         match self.bytes {
-            Bytes::Memory(bytes) => out.copy_from_slice(bytes.get(start..start + n).ok_or(io::ErrorKind::UnexpectedEof)?),
+            Bytes::Memory(bytes) | Bytes::Unpacked(bytes, _) => {
+                out.copy_from_slice(bytes.get(start..start + n).ok_or(io::ErrorKind::UnexpectedEof)?);
+            }
             // The file keeps the error itself.
             Bytes::File(file) => file.fill(start, out).ok_or(io::ErrorKind::Other)?,
         }
@@ -225,10 +337,13 @@ impl<'a> Cached<'a> {
         self.bytes
     }
 
-    /// The bytes of `at`, or `None` when the file ends before them or they can't be read.
+    /// Returns the bytes of `at` if the range can be read and the source has no recorded error.
     pub(crate) fn get(&self, at: Range<usize>) -> Option<&[u8]> {
+        if self.bytes.has_failed() {
+            return None;
+        }
         let file = match self.bytes {
-            Bytes::Memory(bytes) => return bytes.get(at),
+            Bytes::Memory(bytes) | Bytes::Unpacked(bytes, _) => return bytes.get(at),
             Bytes::File(file) => file,
         };
         if at.start > at.end || at.end > file.len {
@@ -409,11 +524,46 @@ mod tests {
         assert_eq!(cached.get(BLOCK..BLOCK + 8), None);
         let read = source.read.get();
         assert_eq!((cached.get(2 * BLOCK..2 * BLOCK + 8), cached.get(5..3 * BLOCK)), (None, None));
-        assert_eq!(cached.get(0..8), source.bytes.get(0..8));
+        assert_eq!(cached.get(0..8), None);
         let mut part = Bytes::File(&file).part(0..100).unwrap();
         assert!(io::Read::read(&mut part, &mut [0; 10]).is_err());
         assert_eq!(source.read.get(), read);
         assert_eq!(file.into_error().unwrap().to_string(), "no more");
+    }
+
+    #[test]
+    fn unpacked_bytes_are_added_up_to_the_most_allowed() {
+        let data: Vec<u8> = (0..3 * BLOCK + 5).map(|i| (i % 251) as u8).collect();
+        for most in [0, 1, BLOCK, 3 * BLOCK, data.len(), data.len() + 1, usize::MAX] {
+            let mut out = b"before".to_vec();
+            let got = Bytes::Memory(&[]).unpack(data.as_slice(), &mut out, most);
+            assert_eq!(got, Ok(data.len().min(most)), "{most}");
+            assert_eq!(out, [&b"before"[..], &data[..data.len().min(most)]].concat(), "{most}");
+        }
+        // A full buffer grows only for bytes that are there.
+        let mut out = Vec::with_capacity(BLOCK);
+        let room = out.capacity();
+        assert_eq!(Bytes::Memory(&[]).unpack(&data[..room], &mut out, data.len()), Ok(room));
+        assert_eq!(out.capacity(), room);
+        struct Broken;
+        impl io::Read for Broken {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::InvalidData.into())
+            }
+        }
+        let mut out = Vec::new();
+        assert_eq!(Bytes::Memory(&[]).unpack(io::Read::chain(&data[..9], Broken), &mut out, 100), Err(Stop::Damaged));
+        assert_eq!(out, &data[..9]);
+    }
+
+    #[test]
+    fn a_buffer_that_can_not_be_allocated_is_the_error_of_the_file() {
+        let source = Counted::new(1, 1);
+        let file = File::new(&source, source.bytes.len());
+        let mut out = vec![0; 8];
+        assert!(!Bytes::Unpacked(&[], &file).grow(&mut out, usize::MAX));
+        assert_eq!(file.into_error().unwrap().kind(), io::ErrorKind::OutOfMemory);
+        assert!(!Bytes::Memory(&[]).grow(&mut out, usize::MAX));
     }
 
     #[test]
