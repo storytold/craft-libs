@@ -247,30 +247,14 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
     let src = chunk_bytes(bytes, &chunk).ok_or_else(|| RawError::Corrupt("raw strip outside file".into()))?;
     let (fw, fh, nc, prec) = ljpeg::frame_info(src)?;
     let tagged_cfa = cfa_from_tag(raw.u64(CR2_CFA_PATTERN));
+    let total =
+        fw.checked_mul(fh).and_then(|v| v.checked_mul(nc)).filter(|t| *t > 0).ok_or_else(|| RawError::Corrupt("bad CR2 frame size".into()))?;
+    if total > limits.samples() {
+        return Err(RawError::Limit("lossless JPEG frame larger than expected"));
+    }
     let frame = match mode {
-        Mode::Full => {
-            let total = (fw as u64)
-                .checked_mul(fh as u64)
-                .and_then(|v| v.checked_mul(nc as u64))
-                .filter(|t| *t > 0 && *t <= limits.samples() as u64)
-                .ok_or_else(|| RawError::Corrupt("bad CR2 frame size".into()))?;
-            Some(ljpeg::decode(src, total as usize)?)
-        }
+        Mode::Full => Some(ljpeg::decode(src, total)?),
         Mode::Header => None,
-    };
-    let total = match &frame {
-        Some(f) => f.data.len(),
-        None => {
-            let total = fw
-                .checked_mul(fh)
-                .and_then(|v| v.checked_mul(nc))
-                .filter(|t| *t > 0)
-                .ok_or_else(|| RawError::Corrupt("bad CR2 frame size".into()))?;
-            if total > limits.samples() {
-                return Err(RawError::Limit("lossless JPEG frame larger than expected"));
-            }
-            total
-        }
     };
     let slices = raw.u64s(CR2_SLICE).filter(|s| s.len() == 3 && s[1] > 0 && s[2] > 0);
     let widths: Vec<usize> = match &slices {
@@ -528,6 +512,18 @@ pub(crate) mod tests {
             assert!(header.notices.assumed_cfa);
             assert!(matches!(header.data, RawData::U16(ref v) if v.is_empty()));
             assert_eq!(full.data, RawData::U16(samples));
+        }
+    }
+
+    #[test]
+    fn a_frame_over_the_callers_sample_limit_is_not_called_corrupt() {
+        let (w, h) = (64, 32);
+        let bytes = synthetic_cr2_of(&vec![512; w * h], w, h, None, None);
+        let limits = |max_samples| Limits { max_samples, ..Limits::default() };
+        for mode in [Mode::Header, Mode::Full] {
+            assert!(decode(&bytes, mode, &limits(w * h)).is_ok(), "{mode:?}");
+            let err = decode(&bytes, mode, &limits(w * h - 1)).unwrap_err();
+            assert!(matches!(err, RawError::Limit(_)), "{mode:?}: {err:?}");
         }
     }
 
