@@ -17,9 +17,16 @@ pub(crate) struct JobWake(Arc<WakeState>);
 
 #[derive(Default)]
 struct WakeState {
-    armed: Mutex<Option<Context>>,
+    armed: Mutex<Armed>,
     /// The jobs whose [`JobLive`] has not been dropped yet.
     live: AtomicUsize,
+}
+
+#[derive(Default)]
+struct Armed {
+    ctx: Option<Context>,
+    /// How many times the wake was armed, so that a caller can disarm its own arming only.
+    times: u64,
 }
 
 impl JobWake {
@@ -47,39 +54,54 @@ impl JobWake {
 
     /// When armed, disarms and asks the context for a pass.
     pub(crate) fn fire(&self) {
-        let ctx = lock(&self.0.armed).take();
+        let ctx = lock(&self.0.armed).ctx.take();
         if let Some(ctx) = ctx {
             request(&ctx);
         }
     }
 
-    /// The next call of the wake asks `ctx` for a pass.
+    /// The next call of the wake asks `ctx` for a pass. Where another thread can call [`Self::arm_while`], make the
+    /// job's handle ([`Self::job`]) before this call: that thread then sees the handle or leaves this arming alone.
     pub(crate) fn arm(&self, ctx: &Context) {
-        *lock(&self.0.armed) = Some(ctx.clone());
+        self.arm_counted(ctx);
     }
 
-    /// Arms the wake while the queue holds jobs (`in_queue` returns how many are queued or running), and disarms it
+    /// Arms the wake, and returns the count of this arming.
+    fn arm_counted(&self, ctx: &Context) -> u64 {
+        let ctx = ctx.clone();
+        let mut armed = lock(&self.0.armed);
+        let before = armed.ctx.replace(ctx);
+        armed.times += 1;
+        let times = armed.times;
+        drop(armed);
+        drop(before);
+        times
+    }
+
+    /// Arms the wake while jobs have not ended, the ones another thread is about to queue included, and disarms it
     /// otherwise. Call it before taking the queue's results: a job that ends after the call wakes the context, and one
-    /// that ended before it has its result taken in this pass. When every job the queue still holds has already ended
-    /// but has not left the queue yet, no later call is sure to come, so the wake is disarmed and this pass asks for
-    /// the next one, which looks again. It does the same when another thread has made the handle of a job
-    /// ([`Self::job`]) that is not in the queue yet: the disarming can have taken the wake which that thread armed.
+    /// that ended before it has its result taken in this pass. When every job has ended but `in_queue` (how many are
+    /// queued or running) finds one that has not left the queue yet, no later call is sure to come, so the wake is
+    /// disarmed and this pass asks for the next one, which looks again. An arming another thread makes meanwhile stays.
     pub(crate) fn arm_while(&self, ctx: &Context, in_queue: impl FnOnce() -> usize) {
-        self.arm(ctx);
-        let live = self.0.live.load(Ordering::SeqCst);
-        let in_queue = in_queue();
-        if in_queue > 0 && live > 0 {
+        let own = self.arm_counted(ctx);
+        if self.0.live.load(Ordering::SeqCst) > 0 {
             return;
         }
-        self.disarm();
-        if in_queue > 0 || self.0.live.load(Ordering::SeqCst) > 0 {
+        let in_queue = in_queue();
+        let disarmed = {
+            let mut armed = lock(&self.0.armed);
+            if armed.times == own { armed.ctx.take() } else { None }
+        };
+        drop(disarmed);
+        if in_queue > 0 {
             request(ctx);
         }
     }
 
     /// The wake asks for nothing until it is armed again.
     pub(crate) fn disarm(&self) {
-        let ctx = lock(&self.0.armed).take();
+        let ctx = lock(&self.0.armed).ctx.take();
         drop(ctx);
     }
 }
@@ -175,7 +197,7 @@ impl Drop for Holding {
     }
 }
 
-fn lock(armed: &Mutex<Option<Context>>) -> MutexGuard<'_, Option<Context>> {
+fn lock(armed: &Mutex<Armed>) -> MutexGuard<'_, Armed> {
     armed.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
