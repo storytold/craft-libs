@@ -282,8 +282,19 @@ pub(super) fn editor_group<R>(
     context: AdjustContext,
     body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R,
 ) -> Inner<Response, R> {
+    editor_group_of(ui, FieldGroup::new(label), context, body)
+}
+
+/// [`editor_group`] around `body` with the editor's own `group`: one whose rows show their labels in a scheme of the
+/// editor's.
+pub(super) fn editor_group_of<R>(
+    ui: &mut Ui,
+    group: FieldGroup,
+    context: AdjustContext,
+    body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R,
+) -> Inner<Response, R> {
     let wheel = if context.is_dialog() { WheelScope::Free } else { WheelScope::Plain };
-    with_env(ui, |scope| scope.wheel = Some(wheel), |ui| FieldGroup::new(label).show(ui, body))
+    with_env(ui, |scope| scope.wheel = Some(wheel), |ui| group.show(ui, body))
 }
 
 /// The value of `bind` a body starts its pass from; `None` while it is mixed.
@@ -343,7 +354,14 @@ impl<'b, 'a, V: Value> Run<'b, 'a, V> {
                 self.events.push(event);
             }
         }
-        if self.scaffold.is_none() {
+        if let Some(response) = &mut self.scaffold {
+            response.rejected |= edit.rejected;
+            response.text_lost_focus |= edit.text_lost_focus;
+            response.left_by_tab = edit.left_by_tab.or(response.left_by_tab);
+            if edit.submitted {
+                response.submit_mods = edit.submit_mods;
+            }
+        } else {
             let now = self.now.clone();
             self.scaffold = Some(edit.map(move |_| now.clone()));
         }

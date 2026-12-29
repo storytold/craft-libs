@@ -1209,9 +1209,11 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
     }
 
     /// The vertical wheel only while focused or armed (`Sense::WHEEL_Y_FOCUSED`), which no scope frees, since a wheel
-    /// over the track has no one thumb to step: it steps the focused one.
+    /// over the track has no one thumb to step: it steps the focused one. A row of one thumb has that one thumb, so it
+    /// senses the wheel as a slider does (`Sense::WHEEL_Y`): a `WheelScope::Free` scope lets it step without focus.
+    /// Unless that thumb is locked: the wheel has nothing to step there, and stays with the panel under the row.
     fn sense(&self) -> Sense {
-        Sense::WHEEL_Y_FOCUSED
+        if N == 1 && self.thumbs.iter().all(|thumb| !thumb.locked) { Sense::WHEEL_Y } else { Sense::WHEEL_Y_FOCUSED }
     }
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
@@ -1374,14 +1376,16 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
             .and_then(|part| part.index)
             .map(|i| i as usize)
             .filter(|i| *i < N && !rules.thumbs[*i].locked);
-        let Some(thumb) = focused else {
+        // The wheel the pass gives an unfocused row (a free scope's, over a row of one thumb) steps that one thumb;
+        // keys and Enter need the focus.
+        let Some(thumb) = focused.or_else(|| (N == 1 && !rules.thumbs[0].locked).then_some(0)) else {
             self.opened = opened;
             self.pressed = pressed;
             return;
         };
         let falling = rules.thumbs[thumb].falling;
         let direction = |mv: NavMove| if falling { against(mv) } else { mv };
-        while let Some((mv, mods)) = cx.intents().take_move() {
+        while let Some((mv, mods)) = focused.and_then(|_| cx.intents().take_move()) {
             if !running {
                 cx.set(rules.apply(&RowOp::new(thumb, ThumbOp::Move(direction(mv), mods)), &current(&*cx)));
                 pressed = Some(Press::Grab(thumb));
@@ -1405,7 +1409,7 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
         }
         // Enter reaches the row only on an `opens` thumb, whose part declares it; on any other thumb it stays for the
         // host. The pass has already turned its `Activate` intent into the keyed activation.
-        if rules.thumbs[thumb].opens && !running && cx.activation().is_some_and(|activation| activation.by_key) {
+        if focused.is_some() && rules.thumbs[thumb].opens && !running && cx.activation().is_some_and(|activation| activation.by_key) {
             opened = Some(thumb);
         }
         self.opened = opened;
