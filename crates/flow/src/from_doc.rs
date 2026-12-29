@@ -1184,6 +1184,11 @@ fn kept_index(doc: &Document, bl: &Blocks, i: usize) -> Option<(usize, std::sync
 /// Where the text of each level's last numbered paragraph starts, points.
 type ItemText = [Option<f32>; 9];
 
+/// Forgets the items deeper than `level`: a paragraph at `level` closes their lists.
+fn end_sublists(at: &mut ItemText, level: u8) {
+    at.iter_mut().skip(usize::from(level) + 1).for_each(|t| *t = None);
+}
+
 /// The flow paragraphs of `p`, a list item's further paragraph only while it still sits at its
 /// item's text: one moved out of it (Enter, then Decrease Indent to the margin, the ruler, the
 /// Paragraph dialog…) is body text after the list. Asked of the paragraph itself, so whichever
@@ -1204,16 +1209,19 @@ fn flow_paras_at(doc: &Document, p: &Paragraph, opts: FlowOpts, at: &mut ItemTex
             // A bullet that shows nothing places a further paragraph of the item before it
             // (pandoc writes them so). A list of its own there would end the item's list, and
             // the next item would start again at 1.
-            if at.get(usize::from(n.level)).is_some_and(Option::is_some) {
-                for q in paras.iter_mut().filter(|q| q.list.is_some() && !matches!(q.kind, Kind::Heading(_))) {
+            if at.get(usize::from(n.level)).is_some_and(Option::is_some) && paras.iter().any(|q| q.list.is_some()) {
+                // Every piece of a paragraph with page breaks in it, though only one has the list.
+                for q in paras.iter_mut().filter(|q| !matches!(q.kind, Kind::Heading(_))) {
                     q.list = None;
                     q.item = Some(n.level);
                     q.spacing.left = Some(text);
                     q.spacing.first = Some(q.spacing.first.unwrap_or(0.0).max(0.0));
                 }
+                end_sublists(at, n.level);
             }
         } else if let Some(t) = at.get_mut(usize::from(n.level)) {
             *t = Some(text);
+            end_sublists(at, n.level);
         }
     } else if let Some(l) = p.props.list_item {
         // Before any numbered paragraph, an explicit header has no prior baseline to outdent from.

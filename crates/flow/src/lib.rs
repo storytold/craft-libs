@@ -300,6 +300,21 @@ mod tests {
         // With no item before it, it stays the list paragraph it is.
         let expected = [("Alone", true, None), ("One", true, None), ("More", false, Some(0)), ("Again", false, Some(0)), ("Two", true, None)];
         assert_eq!(got, expected.map(|(text, list, item)| (text.to_string(), list, item)));
+
+        // Every piece of one with a page break in it stays in the item.
+        let paged = format!("More{}after", craft_wordmodel::para::PAGE_BREAK);
+        doc.body = doc_of(&[("One", &item), (&paged, &more), ("Two", &item)]).body;
+        let items: Vec<Option<u8>> = from_doc(&doc).blocks.iter().filter_map(|b| if let FBlock::Para(p) = b { Some(p.item) } else { None }).collect();
+        assert_eq!(items, [None, Some(0), Some(0), None]);
+
+        // An item, or a further paragraph of one, closes the deeper items before it.
+        let sub_item = move |p: &mut craft_wordmodel::ParaProps| p.numbering = Some(NumRef { num, level: 1 });
+        let sub_more = move |p: &mut craft_wordmodel::ParaProps| p.numbering = Some(NumRef { num: blank, level: 1 });
+        for between in [&item as &dyn Fn(&mut craft_wordmodel::ParaProps), &more] {
+            doc.body = doc_of(&[("One", &item), ("Sub", &sub_item), ("Next", between), ("Late", &sub_more)]).body;
+            let FBlock::Para(late) = from_doc(&doc).blocks.remove(3) else { panic!("a paragraph") };
+            assert_eq!((late.list.is_some(), late.item), (true, None));
+        }
     }
 
     #[test]
