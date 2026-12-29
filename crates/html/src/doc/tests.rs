@@ -395,6 +395,12 @@ fn a_word_note_without_its_other_half_keeps_what_it_has() {
     let f = parse("<p>Alpha<a style='mso-footnote-id:ftn1' href=\"#_ftn1\">[1]</p><p>Bravo</p><p>Charlie</a></p>");
     assert_eq!(texts(&f), ["NormalNone:Alpha[1]", "NormalNone:Bravo", "NormalNone:Charlie"]);
     assert!(notes_of(paras(&f)[0]).is_empty());
+    // A rule ends the paragraph too, though it is no block element: the text after it stays.
+    let f = parse("<p>Alpha<a style=\"mso-footnote-id:ftn1\" href=\"#x\">[1]<hr>Bravo</a></p>");
+    let kept = texts(&f);
+    assert!(kept.first().is_some_and(|t| t.ends_with("Alpha[1]")), "{kept:?}");
+    assert!(kept.last().is_some_and(|t| t.ends_with("Bravo")), "{kept:?}");
+    assert!(notes_of(paras(&f)[0]).is_empty());
 }
 
 #[test]

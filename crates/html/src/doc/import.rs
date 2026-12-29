@@ -83,7 +83,7 @@ pub(super) fn parse_in(s: &str, images: ImageLoader, page: bool) -> Flow {
                                 ended = true;
                                 break;
                             }
-                            Some(Tok::Start { name, .. }) if name == "a" || block_kind(&name).is_some() => break,
+                            Some(Tok::Start { name, .. }) if name == "a" || name == "hr" || block_kind(&name).is_some() => break,
                             Some(Tok::End(n)) if block_kind(&n).is_some() => break,
                             None => break,
                             _ => {}
