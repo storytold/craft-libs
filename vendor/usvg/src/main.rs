@@ -173,9 +173,8 @@ fn collect_args() -> Result<Args, pico_args::Error> {
         image_rendering: input
             .opt_value_from_str("--image-rendering")?
             .unwrap_or_default(),
-        resources_dir: input
-            .opt_value_from_str("--resources-dir")
-            .unwrap_or_default(),
+        // Craft patch (options without a value)
+        resources_dir: input.opt_value_from_str("--resources-dir")?,
 
         font_family: input.opt_value_from_str("--font-family")?,
         font_size: input
@@ -208,7 +207,8 @@ fn collect_args() -> Result<Args, pico_args::Error> {
         coordinates_precision: input
             .opt_value_from_fn("--coordinates-precision", parse_precision)?,
         transforms_precision: input.opt_value_from_fn("--transforms-precision", parse_precision)?,
-        style_sheet: input.opt_value_from_str("--stylesheet").unwrap_or_default(),
+        // Craft patch (options without a value)
+        style_sheet: input.opt_value_from_str("--stylesheet")?,
 
         quiet: input.contains("--quiet"),
 
@@ -432,6 +432,8 @@ fn process(args: Args) -> Result<(), String> {
         font_resolver: usvg::FontResolver::default(),
         fontdb: Arc::new(fontdb),
         style_sheet,
+        // Craft patch (limit of a drawing)
+        ..usvg::Options::default()
     };
 
     let input_svg = match in_svg {

@@ -213,9 +213,30 @@ impl Anchor {
         Self { p: self.p, h_in: self.h_out, h_out: self.h_in, kind: self.kind }
     }
     /// Make the anchor smooth between the points `prev` and `next` (its own point for a missing
-    /// one): handles in line with them, each a third of the way to that side's point. A smooth
-    /// anchor with both handles keeps them. False, with no change, when the two points give no
-    /// direction. [`SubPath::smooth_anchor`] calls it with the anchor's neighbors.
+    /// one). The handles lie on the line through the anchor parallel to the line from `prev` to
+    /// `next`, each a third as long as the distance to its side's point. A smooth anchor with both
+    /// handles keeps them and gives true, whatever the points are. Otherwise, false with no change
+    /// unless the direction length is finite and over 1e-9 and both handle ends are finite.
+    /// [`SubPath::smooth_anchor`] calls it with the anchor's neighbors.
+    ///
+    /// ```
+    /// #![deny(unused_must_use)]
+    /// # use craft_geom::{Anchor, Point};
+    /// let mut a = Anchor::corner(Point::new(3.0, 3.0));
+    /// let p = Point::new(0.0, 0.0);
+    /// assert!(!a.smooth_between(Some(p), Some(p)));
+    /// ```
+    ///
+    /// The compiler warns about a call that drops the answer:
+    ///
+    /// ```compile_fail
+    /// #![deny(unused_must_use)]
+    /// # use craft_geom::{Anchor, Point};
+    /// let mut a = Anchor::corner(Point::new(3.0, 3.0));
+    /// let p = Point::new(0.0, 0.0);
+    /// a.smooth_between(Some(p), Some(p));
+    /// ```
+    #[must_use = "false means that the anchor was not made smooth and nothing changed"]
     pub fn smooth_between(&mut self, prev: Option<Point>, next: Option<Point>) -> bool {
         if self.kind == AnchorKind::Smooth && self.has_in() && self.has_out() {
             return true;
@@ -223,12 +244,17 @@ impl Anchor {
         let (pp, nn) = (prev.unwrap_or(self.p), next.unwrap_or(self.p));
         let dir = nn - pp;
         let l = dir.hypot();
-        if l <= 1e-9 {
+        if !(l > 1e-9 && l.is_finite()) {
             return false;
         }
         let u = dir / l;
-        self.h_in = self.p - u * (self.p.distance(pp) / 3.0);
-        self.h_out = self.p + u * (self.p.distance(nn) / 3.0);
+        let h_in = self.p - u * (self.p.distance(pp) / 3.0);
+        let h_out = self.p + u * (self.p.distance(nn) / 3.0);
+        if !h_in.is_finite() || !h_out.is_finite() {
+            return false;
+        }
+        self.h_in = h_in;
+        self.h_out = h_out;
         self.kind = AnchorKind::Smooth;
         true
     }
@@ -368,17 +394,21 @@ impl SubPath {
         }
     }
     /// Segment `i` as a cubic (lines are cubics with handles on the anchors).
+    /// The index wraps around the anchor count. Panics if the subpath has no anchors.
     pub fn segment(&self, i: usize) -> CubicBez {
         let n = self.anchors.len();
         let a = &self.anchors[i % n];
-        let b = &self.anchors[(i + 1) % n];
+        let b = &self.anchors[(i % n + 1) % n];
         CubicBez::new(a.p, a.h_out, b.h_in, b.p)
     }
-    /// True if segment `i` is a straight line.
+    /// True if neither end of segment `i` has a handle on its side of the segment
+    /// (the start's outgoing handle and the end's incoming handle). A straight cubic
+    /// with an extended handle gives false.
+    /// The index wraps around the anchor count. Panics if the subpath has no anchors.
     pub fn segment_is_line(&self, i: usize) -> bool {
         let n = self.anchors.len();
         let a = &self.anchors[i % n];
-        let b = &self.anchors[(i + 1) % n];
+        let b = &self.anchors[(i % n + 1) % n];
         !a.has_out() && !b.has_in()
     }
     /// Arc-length at each anchor from the start of this subpath (one entry per anchor).
@@ -614,11 +644,34 @@ impl SubPath {
         self.anchors.insert(seg + 1, mid);
         seg + 1
     }
-    /// Make anchor `i` smooth: handles in line with its neighbours (its one neighbour at an open
-    /// end), each a third of the way to that side's neighbour. A smooth anchor with both handles
-    /// keeps them. False when there is no such anchor or no direction (the neighbours coincide).
+    /// Make anchor `i` smooth between its neighbors, as [`Anchor::smooth_between`] does. A missing
+    /// neighbor counts as the anchor's own point. Each end anchor of an open path of two or more
+    /// anchors has one neighbor, and a lone open anchor has none. A smooth anchor with both handles
+    /// keeps them and gives true. A missing anchor gives false without changing the path.
+    /// When computing new handles, this also gives false without changing the path if the
+    /// direction is too short or non-finite, or a new handle would be non-finite.
+    ///
+    /// ```
+    /// #![deny(unused_must_use)]
+    /// # use craft_geom::{Anchor, Point, SubPath};
+    /// let mut sp = SubPath::new(vec![Anchor::corner(Point::new(3.0, 3.0))], false);
+    /// assert!(!sp.smooth_anchor(0));
+    /// ```
+    ///
+    /// The compiler warns about a call that drops the answer:
+    ///
+    /// ```compile_fail
+    /// #![deny(unused_must_use)]
+    /// # use craft_geom::{Anchor, Point, SubPath};
+    /// let mut sp = SubPath::new(vec![Anchor::corner(Point::new(3.0, 3.0))], false);
+    /// sp.smooth_anchor(0);
+    /// ```
+    #[must_use = "false means that the anchor was not made smooth and nothing changed"]
     pub fn smooth_anchor(&mut self, i: usize) -> bool {
         let n = self.anchors.len();
+        if i >= n {
+            return false;
+        }
         let prev = if i > 0 {
             Some(i - 1)
         } else if self.closed {
@@ -1653,6 +1706,93 @@ mod tests {
         let closed = SubPath::polyline(&pts, true);
         assert!(closed.has_segment(0, false) && closed.has_segment(2, true));
         assert!(!SubPath::polyline(&pts[..1], true).has_segment(0, true));
+    }
+
+    /// Segment lookup wraps by the anchor count even at the largest index.
+    #[test]
+    fn segment_lookup_wraps_the_largest_index() {
+        let first = Point::ZERO;
+        let last = Point::new(0.0, 10.0);
+        let outgoing = Point::new(0.0, 7.0);
+        let incoming = Point::new(0.0, 3.0);
+        let mut sp = SubPath::polyline(&[first, Point::new(10.0, 0.0), Point::new(10.0, 10.0), last], true);
+        sp.anchors[3].h_out = outgoing;
+        sp.anchors[0].h_in = incoming;
+        assert_eq!(sp.segment(usize::MAX), CubicBez::new(last, outgoing, incoming, first));
+        assert!(!sp.segment_is_line(usize::MAX));
+    }
+
+    /// Non-finite neighbors, direction lengths and handle ends leave the anchor as it was.
+    #[test]
+    fn smoothing_with_non_finite_geometry_changes_nothing() {
+        let before = Anchor::corner(Point::ZERO);
+        for (prev, next) in [
+            (Point::ZERO, Point::new(f64::NAN, 0.0)),
+            (Point::ZERO, Point::new(f64::INFINITY, 0.0)),
+            (Point::ZERO, Point::new(f64::MAX, f64::MAX)),
+            // The squared direction length is about 1e306, which is finite.
+            // Of the squared distances, 1.69e308 is finite and 1.96e308 overflows,
+            // leaving only the outgoing handle non-finite in the first case and the incoming in the second.
+            (Point::new(1.3e154, 0.0), Point::new(1.4e154, 0.0)),
+            (Point::new(1.4e154, 0.0), Point::new(1.3e154, 0.0)),
+        ] {
+            let mut anchor = before;
+            assert!(!anchor.smooth_between(Some(prev), Some(next)), "{prev:?}, {next:?}");
+            assert_eq!(anchor, before);
+        }
+    }
+
+    #[test]
+    fn smoothing_a_corner_sets_handles_and_kind() {
+        let [prev, point, next] = [Point::ZERO, Point::new(2.0, 5.0), Point::new(9.0, 3.0)];
+        let mut sp = SubPath::polyline(&[prev, point, next], false);
+        let tolerance = 1e-9;
+
+        assert!(sp.smooth_anchor(1));
+        let anchor = &sp.anchors[1];
+        let direction = handle_direction(prev, next);
+        let incoming = anchor.h_in - anchor.p;
+        let outgoing = anchor.h_out - anchor.p;
+        assert_eq!(anchor.kind, AnchorKind::Smooth);
+        assert!((incoming + direction * (point.distance(prev) / 3.0)).hypot() < tolerance);
+        assert!((outgoing - direction * (point.distance(next) / 3.0)).hypot() < tolerance);
+
+        assert!(sp.smooth_anchor(0));
+        let end = &sp.anchors[0];
+        assert_eq!(end.kind, AnchorKind::Smooth);
+        assert!(end.h_in.distance(end.p) < tolerance);
+        assert!(((end.h_out - end.p) - (point - prev) / 3.0).hypot() < tolerance);
+    }
+
+    /// An anchor whose neighbors coincide or are under 1e-9 apart, a lone anchor and a missing one (the largest index too)
+    /// give false and leave the path as it was. A smooth anchor with both handles gives true even
+    /// between coincident neighbors.
+    #[test]
+    fn smoothing_without_a_direction_or_an_anchor_changes_nothing() {
+        let mut bent = Anchor::corner(Point::new(5.0, 5.0));
+        bent.h_out = Point::new(9.0, 2.0);
+        let end = Anchor::corner(Point::new(0.0, 0.0));
+        let near = Anchor::corner(Point::new(5e-10, 0.0));
+        let smooth = Anchor::smooth(bent.p, bent.h_out);
+        for closed in [false, true] {
+            for (anchors, i) in [
+                (vec![], 0),
+                (vec![end, bent, end], 1),
+                (vec![end, bent, near], 1),
+                (vec![bent], 0),
+                (vec![end, bent, end], 3),
+                (vec![end, bent, end], usize::MAX),
+            ] {
+                let before = SubPath::new(anchors, closed);
+                let mut sp = before.clone();
+                assert!(!sp.smooth_anchor(i), "anchor {i}, closed {closed}");
+                assert_eq!(sp, before, "anchor {i}, closed {closed}");
+            }
+            let before = SubPath::new(vec![end, smooth, end], closed);
+            let mut sp = before.clone();
+            assert!(sp.smooth_anchor(1));
+            assert_eq!(sp, before);
+        }
     }
 
     /// A curve from (0, 0) to (300, 0) with handles to (60, -90) and (260, -40), between smooth

@@ -2,9 +2,10 @@
 use crate::{
     account::{Account, Credits, SessionCheck},
     clock::Clock,
+    craft_id::SignInWay,
     error::{Error, ErrorKind},
     http::{Fail, Http},
-    session::Session,
+    session::{Kind, Session},
 };
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
@@ -21,6 +22,8 @@ pub(crate) struct Core {
     pub clock: Arc<dyn Clock>,
     /// The service is on this computer, so its approval page is too.
     pub local: bool,
+    /// How the next sign-in goes.
+    pub sign_in: SignInWay,
 }
 
 impl Core {
@@ -29,6 +32,8 @@ impl Core {
     pub fn check(&self, session: &Session) -> Result<SessionCheck, Fail> {
         let body = match self.http.get("/v1/session", session) {
             Ok(reply) => reply.body,
+            // Craft ID gave no new token, so ArtCraft was not asked.
+            Err(fail) if fail.error.kind == ErrorKind::Auth && fail.status.is_none() => return Ok(SessionCheck::SignedOut),
             Err(fail) if fail.error.kind == ErrorKind::Auth => return Ok(SessionCheck::NotAccepted),
             Err(fail) => return Err(fail),
         };
@@ -73,6 +78,9 @@ impl Core {
 
     /// One attempt to end the session. Ending a session that has already ended succeeds.
     pub fn end_once(&self, session: &Session) -> Result<(), Error> {
+        if let Kind::CraftId(grant) = session.kind() {
+            return self.http.craft_id().and_then(|craft_id| craft_id.end(&self.http, grant)).map_err(|fail| fail.error);
+        }
         let Err(fail) = self.logout(session) else {
             return Ok(());
         };

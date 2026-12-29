@@ -17,7 +17,7 @@ use craft_pcraft_format::TileRef;
 use serde::de::{self, IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
-use crate::zip::Zip;
+use crate::zip::{Index, Zip};
 use crate::{Budget, Document, Error, Limits, cancel, counted, malformed, pcraft, recognize};
 
 /// The side of a tile, in pixels.
@@ -189,9 +189,18 @@ impl<'a> PcraftLayers<'a> {
     /// callback also covers every later read. Once a read has given [`Error::Cancelled`], the
     /// later ones give it without calling the callback.
     pub fn open_with_cancel(bytes: &'a [u8], limits: &Limits, cancelled: &'a dyn Fn() -> bool) -> Result<Self, Error> {
+        Self::opened(limits, cancelled, |budget| Bundle::open(bytes, budget))
+    }
+
+    /// The layers of the opened archive `zip`, as [`PcraftLayers::open_with_cancel`] opens them.
+    pub(crate) fn of(zip: Zip<'a>, limits: &Limits, cancelled: &'a dyn Fn() -> bool) -> Result<Self, Error> {
+        Self::opened(limits, cancelled, |budget| Bundle::of(zip, budget))
+    }
+
+    fn opened(limits: &Limits, cancelled: &'a dyn Fn() -> bool, open: impl FnOnce(&mut Budget) -> Result<Bundle<'a>, Error>) -> Result<Self, Error> {
         let (bundle, left) = cancel::run(cancelled, |control| {
             let mut budget = Budget::controlled(limits, control);
-            let bundle = Bundle::open(bytes, &mut budget)?;
+            let bundle = open(&mut budget)?;
             Ok((bundle, budget.left()))
         })?;
         Ok(PcraftLayers { bundle, limits: *limits, left, cancelled: Some(cancelled), stopped: false })
@@ -218,7 +227,7 @@ impl<'a> PcraftLayers<'a> {
 struct Archive<'a> {
     zip: Zip<'a>,
     /// [`Zip::index`], built by the first [`Archive::read`] and kept.
-    index: Option<HashMap<&'a [u8], usize>>,
+    index: Option<Index>,
 }
 
 impl Archive<'_> {
@@ -228,7 +237,7 @@ impl Archive<'_> {
             Some(index) => index,
             none => none.insert(self.zip.index(budget.control)?),
         };
-        let entry = index.get(name.as_bytes()).and_then(|&place| self.zip.entry(place));
+        let entry = self.zip.indexed(index, name, budget.control)?;
         let entry = entry.ok_or_else(|| malformed(format!("the manifest names `{name}`, which the bundle does not have")))?;
         self.zip.read(entry, max, budget, name)
     }
@@ -247,6 +256,11 @@ impl<'a> Bundle<'a> {
             Document::Photo(zip) => zip,
             other => return Err(Error::Unsupported(format!("layer pixels are read from .pcraft bundles, not .{}", other.kind().extension()))),
         };
+        Self::of(zip, budget)
+    }
+
+    /// The bundle of the opened archive `zip`.
+    fn of(zip: Zip<'a>, budget: &mut Budget) -> Result<Self, Error> {
         let doc = pcraft::document::<DocP>(&zip, budget)?;
         if doc.size.width == 0 || doc.size.height == 0 {
             return Err(malformed(format!("canvas size {}x{} is empty", doc.size.width, doc.size.height)));
@@ -320,7 +334,12 @@ fn read_icc_profile(bytes: &[u8], budget: &mut Budget) -> Result<Option<Vec<u8>>
         Document::Photo(zip) => zip,
         other => return Err(Error::Unsupported(format!("ICC payloads are read from .pcraft bundles, not .{}", other.kind().extension()))),
     };
-    let head = pcraft::document_with_items::<ProfileHead>(&zip, budget)?;
+    icc_profile(&zip, budget)
+}
+
+/// The profile of the bundle `zip`, as [`pcraft_icc_profile`] gives it.
+pub(crate) fn icc_profile(zip: &Zip, budget: &mut Budget) -> Result<Option<Vec<u8>>, Error> {
+    let head = pcraft::document_with_items::<ProfileHead>(zip, budget)?;
     let Some(ProfileHash(hash)) = head.profile else { return Ok(None) };
     let path = craft_pcraft_format::blob_path(&hash).ok_or_else(|| malformed("invalid ICC blob hash"))?;
     let entry = zip.find(&path, budget.control)?.ok_or_else(|| malformed(format!("the manifest names `{path}`, which the bundle does not have")))?;

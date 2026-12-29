@@ -971,7 +971,7 @@ impl Component for PlotHandle<'_> {
                 }
             }
         }
-        if let Some(x) = cx.intents().take_set_value().filter(|x| x.is_finite())
+        if let Some(x) = cx.intents().take_set_value()
             && cx.gesture().is_none()
         {
             let mut now = cx.value().copied().unwrap_or(ALL_MIXED);
