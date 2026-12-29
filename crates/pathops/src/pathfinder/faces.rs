@@ -247,7 +247,7 @@ impl Faces {
             let left = found.iter().zip(taken).map(|(&i, taken)| !(taken && goes(cover_of(i)))).collect();
             keep(&mut found, left);
         }
-        let area = found.iter().filter_map(|&i| self.faces.get(i)).map(|f| f.path.area().abs()).sum();
+        let area = found.iter().filter_map(|&i| self.faces.get(i)).map(|f| signed_area(&f.path).abs()).sum();
         (found, area)
     }
 
@@ -592,7 +592,7 @@ mod tests {
         for left in [x, x + side] {
             assert_ne!(outline.winding(Point::new(left + side / 2.0, side / 2.0)), 0);
         }
-        assert!((outline.area().abs() - 2.0 * side * side).abs() < 1.0);
+        assert!((signed_area(&outline).abs() - 2.0 * side * side).abs() < 1.0);
     }
 
     /// A point is crowded when any point lies within the tolerance, also one that shares its cell of

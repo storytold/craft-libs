@@ -19,7 +19,7 @@
 
 use std::collections::HashMap;
 
-use craft_geom::{FillRule, PathData, SubPath};
+use craft_geom::{FillRule, PathData, SubPath, signed_area};
 use kurbo::{Affine, BezPath, CubicBez, ParamCurve, ParamCurveArclen, PathSeg, Point, Shape as _};
 use linesweeper::topology::{Topology, WindingNumber};
 

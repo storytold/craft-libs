@@ -2840,6 +2840,7 @@ dependencies = [
 name = "craft-drawingml"
 version = "0.1.0"
 dependencies = [
+ "craft-geom",
  "craft-testkit",
  "craft-xml",
  "jiff",
@@ -4628,6 +4629,7 @@ name = "craft-prepress"
 version = "0.1.0"
 dependencies = [
  "craft-cms",
+ "craft-geom",
  "craft-pdf 0.1.0",
  "craft-plate-test",
  "craft-testkit",

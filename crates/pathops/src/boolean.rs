@@ -7,7 +7,7 @@
 
 use std::cell::RefCell;
 
-use craft_geom::{Anchor, FillRule, PathData, SubPath};
+use craft_geom::{Anchor, FillRule, PathData, SubPath, signed_area};
 use kurbo::{BezPath, CubicBez, PathSeg, Point, Shape as _};
 use linesweeper::topology::{ContourIdx, Contours, HalfOutputSegIdx, Topology, WindingNumber};
 
@@ -574,11 +574,16 @@ pub(crate) fn all_contours_to_path(c: &Contours, tidy: &Tidy) -> PathData {
     contours_to_path(c, (0..c.contours().count()).map(ContourIdx), tidy)
 }
 
+/// The area `c` fills: outer contours and holes turn opposite ways.
+fn filled_area(c: &Contours) -> f64 {
+    c.contours().map(|ct| signed_area(&ct.path)).sum::<f64>().abs()
+}
+
 /// Contours whose mean width (2·area / perimeter) is below `precision` are numerical debris
 /// (e.g. the lens left between two coincident curves) and are dropped, like Illustrator's
 /// Pathfinder precision setting does.
 pub(crate) fn is_sliver(bp: &BezPath, precision: f64) -> bool {
-    let a = bp.area().abs();
+    let a = signed_area(bp).abs();
     let per = bp.perimeter(1e-6);
     per <= 0.0 || 2.0 * a / per < precision
 }
@@ -1154,7 +1159,7 @@ fn windings_add_up<W: WindingNumber>(top: &Topology<W>, winding: impl Fn(&W) -> 
     }
     let region = |pred: &dyn Fn(i32) -> bool| -> Option<Result<f64, PathOpsError>> {
         let c = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| contours_of(top, |w| pred(winding(w))))).ok()?;
-        Some(c.map(|c| c.contours().map(|ct| ct.path.area()).sum::<f64>().abs()))
+        Some(c.map(|c| filled_area(&c)))
     };
     let mut integral = 0.0;
     for k in 1..=hi {
@@ -1165,7 +1170,7 @@ fn windings_add_up<W: WindingNumber>(top: &Topology<W>, winding: impl Fn(&W) -> 
         let Ok(area) = region(&|w| w <= -k)? else { return Some(false) };
         integral -= area;
     }
-    let want = input.area();
+    let want = signed_area(input);
     // The sweep moves points by up to its tolerance, which moves an area by about that much along
     // each edge; a misplaced face is far larger.
     let bounds = input.bounding_box();
@@ -1496,8 +1501,7 @@ pub fn try_area(path: &PathData, rule: FillRule) -> Result<f64, PathOpsError> {
     if let Some(area) = rectangle_area(&bp) {
         return Ok(area);
     }
-    let c = normalize_bez(&bp, rule)?;
-    Ok(c.contours().map(|ct| ct.path.area()).sum::<f64>().abs())
+    Ok(filled_area(&normalize_bez(&bp, rule)?))
 }
 
 /// Unsigned filled area of a path under a fill rule. Normalization finds the exact filled area
@@ -1518,7 +1522,7 @@ mod tests {
 
     fn swept_area(path: &PathData, rule: FillRule) -> Result<f64, PathOpsError> {
         let contours = normalize_bez(&fill_bezpath(path), rule)?;
-        Ok(contours.contours().map(|ct| ct.path.area()).sum::<f64>().abs())
+        Ok(filled_area(&contours))
     }
 
     #[test]
@@ -1607,8 +1611,11 @@ mod tests {
             for rule in [FillRule::NonZero, FillRule::EvenOdd] {
                 let expected = swept_area(&path, rule);
                 NORMALIZE_SWEEPS.with(|n| n.set(0));
-                assert_eq!(try_area(&path, rule), expected, "{label}: {rule:?}");
-                assert_eq!(area(&path, rule), expected.unwrap_or_default(), "{label}: {rule:?}");
+                let measured = try_area(&path, rule);
+                assert_eq!(measured.as_ref().err(), expected.as_ref().err(), "{label}: {rule:?}");
+                let (measured, expected) = (measured.unwrap_or_default(), expected.unwrap_or_default());
+                assert!((measured - expected).abs() < 1e-9, "{label}: {rule:?}: {measured} and {expected}");
+                assert_eq!(area(&path, rule), measured, "{label}: {rule:?}");
                 assert_eq!(NORMALIZE_SWEEPS.with(std::cell::Cell::get), 2, "{label}: {rule:?}");
             }
         }
@@ -1720,7 +1727,7 @@ mod tests {
         let c = CubicBez::new((0.0, 0.0), (100.0, 0.0), (0.0, 100.0), (0.0, f64::EPSILON));
         let outline = BezPath::from_vec(vec![kurbo::PathEl::MoveTo(c.p0), kurbo::PathEl::CurveTo(c.p1, c.p2, c.p3), kurbo::PathEl::ClosePath]);
         let sp = segs_to_subpath(&[Seg { c, line: false }], true).expect("a loop");
-        assert!((PathData::single(sp).to_bezpath().area() - outline.area()).abs() < 1e-9);
+        assert!((sp.signed_area() - signed_area(&outline)).abs() < 1e-9);
     }
 
     #[test]
@@ -1961,6 +1968,20 @@ mod tests {
     }
 
     #[test]
+    fn small_contours_far_from_the_origin_are_kept() {
+        // The products of coordinates of 1e9 are rounded to multiples of 128, so an area of 25 was read as 0.
+        for (x, y) in [(1e9, 1e9), (-1e9, 1e9)] {
+            let small = square(x, y, 5.0);
+            let beside = square(x + 20.0, y, 5.0);
+            let united = try_unite_all(&[(&small, FillRule::NonZero), (&beside, FillRule::NonZero)]).unwrap();
+            assert_eq!(united.subpaths.len(), 2, "at {x}, {y}");
+            let kept = try_normalize(&small, FillRule::NonZero).unwrap();
+            assert_eq!(kept.subpaths.len(), 1, "at {x}, {y}");
+            assert_eq!(try_area(&small, FillRule::NonZero).map(f64::round), Ok(25.0), "at {x}, {y}");
+        }
+    }
+
+    #[test]
     fn the_coordinate_limit_sits_where_the_tolerance_passes_a_unit() {
         // 100 unit squares: tolerance 0.7 at 5e13 (kept), 1.4 at 1e14 (refused).
         assert!(try_area(&square(5e13, 5e13, 100.0), FillRule::NonZero).is_ok());
@@ -1987,6 +2008,11 @@ mod tests {
         assert!(arrangement_adds_up(&arr, [&a, &b], false));
         // Every face of the triangle counted twice is off by the triangle's area.
         assert_eq!(windings_add_up(&arr.top, |w: &Multi| 2 * w.get(0), &a), Some(false));
+        // Also when the triangle is far from the origin.
+        let at = 1e9;
+        let far = poly(&[(at + 3.0, at + 1.0), (at + 3.0, at + 3.0), (at, at + 1.0)]);
+        let top = Arrangement::new(vec![(far.clone(), FillRule::NonZero)]).unwrap().top;
+        assert_eq!([1, 2].map(|n| windings_add_up(&top, |w: &Multi| n * w.get(0), &far)), [Some(true), Some(false)]);
         let (ra, rb) = (resolved(&a, FillRule::NonZero).unwrap(), resolved(&b, FillRule::NonZero).unwrap());
         let arr = Arrangement::new(vec![(ra.clone(), FillRule::NonZero), (rb.clone(), FillRule::NonZero)]).unwrap();
         assert!(arrangement_adds_up(&arr, [&ra, &rb], false));
@@ -2272,7 +2298,7 @@ mod tests {
             assert_eq!(windings_add_up(&top, |w| *w, path), Some(true));
             assert_eq!(with_failing_passes(0..1, || windings_add_up(&top, |w| *w, path)), Some(false));
         }
-        assert!(resolved(&bp, FillRule::NonZero).is_some_and(|r| (r.area().abs() - 100.0).abs() < 1e-6));
+        assert!(resolved(&bp, FillRule::NonZero).is_some_and(|r| (signed_area(&r).abs() - 100.0).abs() < 1e-6));
         // The pass that checks the windings, and then the one for the contours.
         for pass in 0..2 {
             assert_eq!(with_failing_passes(pass..pass + 1, || resolved(&bp, FillRule::NonZero)), None, "{pass}");

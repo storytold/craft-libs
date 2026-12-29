@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
-use craft_geom::{FillRule, PathData};
+use craft_geom::{FillRule, PathData, signed_area};
 use kurbo::{BezPath, CubicBez, Line, ParamCurve, ParamCurveNearest, PathSeg, Point, Shape as _};
 use linesweeper::topology::{ContourIdx, Contours, HalfOutputSegVec};
 
@@ -635,7 +635,7 @@ impl CoverIds {
 /// its flag ([`Contour::outer`](linesweeper::topology::Contour::outer)), and the pass is then
 /// grouped by where the contours lie instead ([`face_groups_by_winding`]).
 fn face_groups(c: &Contours, owner: &[usize]) -> Vec<(usize, Vec<ContourIdx>)> {
-    let areas: Vec<f64> = c.contours().map(|ct| ct.path.area()).collect();
+    let areas: Vec<f64> = c.contours().map(|ct| signed_area(&ct.path)).collect();
     if c.contours().zip(&areas).any(|(ct, &a)| ct.outer != (a > 0.0)) {
         return face_groups_by_winding(c, owner, &areas);
     }
@@ -1910,7 +1910,7 @@ mod tests {
         let left = without_shared_edges(&raw, 16e-6).expect("a shared edge");
         assert_eq!(left.elements().iter().filter(|el| matches!(el, kurbo::PathEl::MoveTo(_))).count(), 1, "{left:?}");
         assert!((left.perimeter(1e-9) - 600.0).abs() < 1e-9, "{left:?}");
-        assert!((left.area() - raw.area()).abs() < 1e-3, "{left:?}");
+        assert!((signed_area(&left) - signed_area(&raw)).abs() < 1e-3, "{left:?}");
         assert!(left.segments().all(|s| s.eval(0.5).distance(edge.eval(0.5)) > 1.0), "{left:?}");
         let apart = faces_apart(0.0, 0.0, 32e-6);
         assert_eq!(without_shared_edges(&apart, 16e-6), None);
@@ -2471,7 +2471,7 @@ mod tests {
     fn the_loops_of_curves_that_cross_themselves_are_faces() {
         for turn in [0.0, 7.0, 15.0, 30.0, 45.0] {
             let path = petals(turn);
-            let signed = path.to_bezpath().area().abs();
+            let signed = signed_area(&path.to_bezpath()).abs();
             let shapes = [Shape::new(path.clone(), FillRule::NonZero, 0)];
             for faces in [regions(&shapes), crate::shape_builder(&shapes, false).regions] {
                 let mut areas: Vec<f64> = faces.iter().map(|f| crate::area(&f.path, FillRule::NonZero)).collect();
@@ -2722,6 +2722,22 @@ mod tests {
         assert!((slivers - 0.54).abs() < 1e-4, "{slivers}, not the first two parts");
     }
 
+    /// The area of a sliver is not lost to rounding far from the origin.
+    #[test]
+    fn a_sliver_far_from_the_origin_keeps_its_area() {
+        for at in [0.0, 1e9] {
+            let block = |y0: f64, y1: f64| Shape::new(rect(at, at + y0, at + 10.0, at + y1), FillRule::NonZero, 0);
+            let shapes = [block(0.0, 10.0), block(-10.0, 0.009)];
+            let faces = regions(&shapes);
+            let picked: Vec<&Region> = faces.iter().collect();
+            assert_eq!(picked.len(), 2, "at {at}: {faces:?}");
+            let merger = FaceMerger::new(&shapes);
+            let known = merger.known.borrow_mut().find_all(&picked);
+            let slivers = merger.exact(&picked, &known, None).expect("faces of the arrangement").1;
+            assert!((slivers - 0.09).abs() < 1e-3, "at {at}: {slivers}");
+        }
+    }
+
     /// One sweep gives the area that is compared with the faces' both with the slivers and without.
     #[test]
     fn a_merge_is_measured_with_and_without_its_slivers_in_one_sweep() {
@@ -2786,7 +2802,7 @@ mod tests {
         let merged = FaceMerger::new(&shapes).merge(&picked);
         let alone = crate::shape_builder(&shapes[..1], false).regions;
         let want = alone.iter().find(|r| r.path.to_bezpath().winding(Point::ORIGIN) != 0).expect("the middle of the ring");
-        let [got, want] = [&merged, &want.path].map(|p| p.to_bezpath().area().abs());
+        let [got, want] = [&merged, &want.path].map(|p| signed_area(&p.to_bezpath()).abs());
         assert!((got - want).abs() < 10.0, "{got}, not {want}, as near as refitting lets it be");
     }
 

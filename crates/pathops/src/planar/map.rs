@@ -165,7 +165,7 @@ fn map_capped(shapes: &[Shape], cover: bool, precision: f64, max_edges: usize, f
             continue;
         }
         let bp = cycle_bezpath(&edges, &cycle);
-        let area = bp.area();
+        let area = signed_area(&bp);
         if area > 0.0 && !is_sliver(&bp, tidy.precision) {
             faces.push((cycle, bp, area));
         } else if area > 0.0 {
@@ -764,7 +764,7 @@ pub fn interior_point(path: &PathData) -> Option<Point> {
             .iter()
             .filter_map(|sp| {
                 let piece = PathData::single(sp.clone());
-                Some((close_all(&piece.to_bezpath()).area().abs(), piece.bounds()?))
+                Some((signed_area(&piece.to_bezpath()).abs(), piece.bounds()?))
             })
             .filter(|(_, bb)| bb.height() > 0.0)
             .collect();

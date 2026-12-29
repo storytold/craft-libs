@@ -337,6 +337,16 @@ fn perspective_box_and_corner_modifiers_and_clicks() {
 }
 
 #[trial]
+fn a_small_quad_far_from_the_origin_is_valid_in_either_winding() {
+    for at in [0.0, 1e9] {
+        let quad = |side: f64| [(0.0, 0.0), (side, 0.0), (side, side), (0.0, side)].map(|(x, y)| Point::new(at + x, at + y));
+        let [a, b, c, d] = quad(5.0);
+        assert!(is_valid(&[a, b, c, d]) && is_valid(&[a, d, c, b]), "5 by 5 at {at}");
+        assert!(!is_valid(&quad(0.5)), "under one unit^2 at {at}");
+    }
+}
+
+#[trial]
 fn a_bounded_quad_stays_inside_its_bounds_whatever_moves_it() {
     let upright = [(100.0, 80.0), (300.0, 80.0), (300.0, 220.0), (100.0, 220.0)].map(|(x, y)| Point::new(x, y));
     let (mut fixture, quad) = bounded(upright);

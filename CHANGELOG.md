@@ -451,6 +451,39 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A second `Keymap::with_reserved` brings back the default shortcuts that only the first call's chords dropped. Before,
   they stayed dropped.
 
+### craft-pathops: small shapes far from the origin are kept
+
+- Boolean and Pathfinder operations, `regions`, `live_paint` and the Shape Builder no longer drop a small shape as debris
+  when it is far from the origin. A 5 by 5 square at (1e9, 1e9) measured as empty.
+- `area`, `adjacency`, `encloses_area`, `circle_of`, `bridge_many`, `interior_point` and `inspect` measure such shapes to
+  their own scale as well, and so does `stencil_bridges` within its coordinate limit of 1e7.
+
+### craft-geom, craft-prepress, craft-stencilcraft-document: small shapes far from the origin keep their area
+
+- New `craft_geom::signed_area` gives the signed area of a `BezPath` and measures each subpath from its own start.
+  `kurbo::Shape::area` measures from the origin, so a 5 by 5 square at (1e9, 1e9) has an area of 0.
+- `SubPath::signed_area` and `SubPath::area` measure from the first anchor. `SubPath::area` now closes an open subpath with
+  a line to its start, as `signed_area` does; before, its value depended on where the subpath was.
+- The transparency flattener of craft-prepress keeps small regions far from the origin and gives them their area, and
+  all faces of one look turn the same way there.
+- `signed_area` of craft-stencilcraft-document measures from the first point.
+- craft-libs' own `clippy.toml` disallows `kurbo::Shape::area`. An app can add the same entry.
+
+### craft-draw, craft-behavior, craft-imaging, craft-mesh, craft-svg, craft-material-graph: small outlines far from the origin keep their area and direction
+
+- craft-draw: `OffsetHandles` places a handle with a positive offset outside a small outline far from the origin,
+  whichever way the outline runs. `is_valid` accepts a small perspective crop quad there, so it can be applied.
+- craft-behavior: `outside_pieces` gives all pieces of a small canvas far from the origin. Before, some or all
+  of them were missing.
+- craft-imaging: `cell_order` finds the turned-over cells of a warp far from the origin, and never takes a cell with a
+  corner at infinity for one. `PreviewMesh::clipped_to_quad` keeps the part of the picture in a small quad there.
+- craft-mesh: `Part::triangles_in` cuts a small concave face far from the origin along its outline. Before, the
+  triangles could cover its notch.
+- craft-svg: the primitive check recognizes a small rectangle or ellipse from segments far from the origin. A path with a
+  point that is not finite is no primitive. Before, one with a NaN on an edge could be a rectangle.
+- craft-material-graph: `stroke` builds segment quads with the same winding as the joint discs, so overlapping pieces
+  of thin strokes in large images no longer cancel each other out.
+
 ### craft-pathops: Pathfinder operations can report shapes they cannot combine
 
 - New `try_pathfinder_woven` and `try_regions_woven` return a `PathOpsError` when the edges of the shapes cross too often
