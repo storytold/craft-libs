@@ -304,13 +304,29 @@ fn glyphshow_draws_the_named_glyph() {
         assert_eq!(named.iter().filter(|l| *l == "f").count(), 3, "{named:?}");
     }
     assert_eq!(painted(&type42, "/A.alt glyphshow"), painted(&type42, "(A) show"));
-    assert_ne!(painted(&by_name, "/small glyphshow"), painted(&by_name, "/A glyphshow"));
+    let small = type3("/BuildGlyph { pop pop 300 0 0 0 200 200 setcachedevice 0 0 200 200 rectfill } def");
+    assert_eq!(painted(&by_name, "/small glyphshow"), painted(&small, "(A) show"));
     // The glyphs of a CIDFont have numbers.
     let cid = format!(
         "/F 9 dict dup begin /FontType 11 def /CIDFontType 2 def /FontMatrix [1 0 0 1 0 0] def /FontBBox [0 0 1 1] def
          /CIDCount 2 def /GDBytes 2 def /CIDMap 0 def /sfnts [ {sfnts} ] def end definefont pop"
     );
     assert_eq!(painted(&cid, "1 glyphshow"), painted(&type42, "(A) show"));
+    // They keep their own widths in a font whose Metrics says nothing about them.
+    let with_metrics = cid.replace("/CIDMap 0 def", "/CIDMap 0 def /Metrics 1 dict def").replace("/F 9 dict", "/F 10 dict");
+    assert_eq!(painted(&with_metrics, "1 glyphshow"), painted(&cid, "1 glyphshow"));
+}
+
+#[test]
+fn glyphshow_charges_its_search_for_a_code() {
+    let body = "/long 60000 string def /name long cvn def long 59999 1 put
+        /F 9 dict dup begin /FontType 3 def /FontMatrix [0.001 0 0 0.001 0 0] def /FontBBox [0 0 1000 1000] def
+        /Encoding 256 array def 0 1 254 { Encoding exch name put } for Encoding 255 /.notdef put
+        /BuildChar { pop pop 0 0 setcharwidth } def end definefont pop
+        /F findfont 20 scalefont setfont 10 20 moveto /other long cvn def 20 { other glyphshow } repeat";
+    let limits = Limits { steps: 1_000_000, keep_unpainted: true, ..Limits::default() };
+    let converted = eps_to_pdf(&eps(&format!("10 20 5 5 rectfill {body}")), limits).unwrap();
+    assert!(converted.warnings.iter().any(|warning| warning == "the program runs too long"), "{:?}", converted.warnings);
 }
 
 #[test]

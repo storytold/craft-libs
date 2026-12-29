@@ -5,7 +5,7 @@
 use crate::read::composite::Key2;
 use crate::read::gstate::M;
 use crate::read::interp::{Interp, PsErr, R, err, matrix_obj};
-use crate::read::obj::{Key, Obj, PArr, PDict, PStr, name};
+use crate::read::obj::{Key, Name, Obj, PArr, PDict, PStr, name};
 
 fn font_matrix(d: &PDict) -> M {
     match d.get_name(b"FontMatrix") {
@@ -317,12 +317,17 @@ pub fn selectfont(ip: &mut Interp) -> R {
 
 /// The glyph name for a character code through the font's Encoding.
 fn glyph_name(font: &PDict, code: u8) -> Vec<u8> {
+    encoded_name(font, code).as_deref().unwrap_or(b".notdef").to_vec()
+}
+
+/// The name the Encoding gives a code, None where it gives none (which shows `.notdef`).
+fn encoded_name(font: &PDict, code: u8) -> Option<Name> {
     match font.get_name(b"Encoding") {
         Some(Obj::Array(a, _)) => match a.get(usize::from(code)) {
-            Some(Obj::Name(n, _)) => n.to_vec(),
-            _ => b".notdef".to_vec(),
+            Some(Obj::Name(n, _)) => Some(n.clone()),
+            _ => None,
         },
-        _ => b".notdef".to_vec(),
+        _ => None,
     }
 }
 
@@ -434,12 +439,15 @@ fn name_of(font: &PDict, glyph: &Key2) -> Vec<u8> {
 
 /// The character code of a glyph, for a Type 3 font that draws by code: the first one the
 /// Encoding gives the glyph's name, or else gives `.notdef`.
-fn code_of(font: &PDict, glyph: &Key2) -> R<i64> {
+fn code_of(ip: &mut Interp, font: &PDict, glyph: &Key2) -> R<i64> {
     if let Key2::Code(code) = glyph {
         return Ok(i64::from(*code));
     }
-    let find = |name: &[u8]| (0..=u8::MAX).find(|code| glyph_name(font, *code) == name);
-    find(&name_of(font, glyph)).or_else(|| find(b".notdef")).map(i64::from).ok_or(PsErr::Ps("invalidfont"))
+    let name = name_of(font, glyph);
+    // Each of the 256 names may have to be compared to its end.
+    ip.charge_bytes(name.len().saturating_mul(256))?;
+    let find = |name: &[u8]| (0..=u8::MAX).find(|code| encoded_name(font, *code).as_deref().unwrap_or(b".notdef") == name);
+    find(&name).or_else(|| find(b".notdef")).map(i64::from).ok_or(PsErr::Ps("invalidfont"))
 }
 
 /// Run one Type 3 glyph at the current point: its advance in glyph space.
@@ -459,7 +467,8 @@ fn type3_glyph(ip: &mut Interp, font: &PDict, glyph: &Key2) -> R<(f64, f64)> {
             ip.call(bg)?;
         } else if let Some(bc) = font.get_name(b"BuildChar") {
             ip.push(Obj::Dict(font.clone()))?;
-            ip.push(Obj::Int(code_of(font, glyph)?))?;
+            let code = code_of(ip, font, glyph)?;
+            ip.push(Obj::Int(code))?;
             ip.call(bc)?;
         }
         Ok(ip.gs.char_width.unwrap_or((0.0, 0.0)))
@@ -760,13 +769,22 @@ pub fn glyphshow(ip: &mut Interp) -> R {
     }
     // A CIDFont has numbers for its glyphs, other fonts have names.
     let (key, text) = match (glyph, font.get_name(b"CIDFontType").is_some()) {
-        (Obj::Name(n, _), false) => (Key2::Name(n.to_vec()), standard_glyph_char(&n)),
+        (Obj::Name(n, _), false) => {
+            ip.charge_bytes(n.len())?;
+            ip.alloc(n.len())?;
+            (Key2::Name(n.to_vec()), standard_glyph_char(&n))
+        }
         (Obj::Int(cid), true) => (Key2::Cid(u32::try_from(cid).map_err(|_| PsErr::Ps("rangecheck"))?), None),
         _ => return err("typecheck"),
     };
     let text = text.filter(|c| !ip.charpath && !c.is_whitespace()).map(String::from);
-    // The code only tells a space from the letters where a width has to be estimated.
-    let code = if matches!(&key, Key2::Name(n) if n == b"space") { u32::from(b' ') } else { 0 };
+    // The code only tells a space from the letters where a width has to be estimated. A CID gets
+    // one that is no character code, so that its glyph keeps its own width in a font with Metrics.
+    let code = match &key {
+        Key2::Name(n) if n == b"space" => u32::from(b' '),
+        Key2::Cid(_) => u32::MAX,
+        _ => 0,
+    };
     let job = (code, font.clone(), font_matrix(&font), key);
     show_jobs(ip, &font, vec![job], true, false, &mut |_, _, _| Ok((0.0, 0.0)), text.as_deref()).map(|_| ())
 }
