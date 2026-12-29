@@ -7,7 +7,7 @@ use std::rc::Rc;
 use craft_behavior::PixelSize;
 use craft_imaging::raw::{Demosaic, RawDevelopSettings};
 use craft_imaging::save_images::NameInput;
-use craft_imaging::ui::raw_develop::{RawDevelopOpen, RawDevelopWorkspace, RawFilmItem, RawFilmState, RawTarget};
+use craft_imaging::ui::raw_develop::{RawDevelopEvent, RawDevelopOpen, RawDevelopWorkspace, RawFilmItem, RawFilmState, RawTarget};
 use craft_ui::dialog::{DialogHost, FullWindowWorkspace as _, HostedWorkspace, dialog_id};
 use craft_ui::runtime::access::Role;
 use craft_ui::testing::{Fixture, trial};
@@ -85,4 +85,39 @@ fn a_raw_that_has_loaded_keeps_its_marks_and_edits_and_undo_leaves_its_opening_s
     focus_canvas(&mut fixture);
     fixture.key(Key::Z, Modifiers::COMMAND).idle(4);
     assert_eq!((held(1), held(2)), (Some(0.5), Some(0.5)), "undo takes the edit back and nothing else");
+}
+
+#[trial]
+fn undo_of_another_photos_edit_leaves_the_settings_a_raw_loaded_with() {
+    use RawFilmState::{Loading, Ready};
+    let (host, mut fixture) = opened([Loading, Ready, Ready]);
+    with(&host, |workspace| workspace.show_item(1, settings(0.0), settings(0.0), Some(Demosaic::Ahd)));
+    fixture.idle(4);
+    set(&host, &mut fixture, "contrast", json!(20.0));
+    set(&host, &mut fixture, "contrast", json!(30.0));
+    with(&host, |workspace| workspace.set_item(0, RawFilmItem::new("one.NEF").settings(settings(0.5)), NameInput::new("one.NEF")));
+    let exposure = || with(&host, |workspace| workspace.item_settings(0).map(|settings| settings.exposure));
+    assert_eq!(exposure(), Some(0.5));
+    let _ = host.borrow_mut().get_mut::<Hosted>().map(Hosted::take_events);
+    set(&host, &mut fixture, "undo", json!(true));
+    set(&host, &mut fixture, "undo", json!(true));
+    set(&host, &mut fixture, "redo", json!(true));
+    assert_eq!((with(&host, |workspace| workspace.session().contrast), exposure()), (20.0, Some(0.5)));
+    let events = host.borrow_mut().get_mut::<Hosted>().map(Hosted::take_events).unwrap_or_default();
+    assert!(!events.iter().any(|event| matches!(event, RawDevelopEvent::Item { .. })), "nothing is reported for the raw that loaded: {events:?}");
+}
+
+#[trial]
+fn a_raw_that_has_loaded_keeps_the_demosaic_chosen_meanwhile() {
+    use RawFilmState::{Loading, Ready};
+    let (host, mut fixture) = opened([Ready, Loading, Loading]);
+    set(&host, &mut fixture, "select", json!([1]));
+    set(&host, &mut fixture, "demosaic", json!("bilinear"));
+    with(&host, |workspace| {
+        for (index, name) in [(1, "two.NEF"), (2, "three.DNG")] {
+            workspace.set_item(index, RawFilmItem::new(name).demosaic(Demosaic::Mhc), NameInput::new(name));
+        }
+    });
+    let demosaics = with(&host, |workspace| workspace.items().iter().map(|item| item.demosaic).collect::<Vec<_>>());
+    assert_eq!(demosaics, [Some(Demosaic::Bilinear), Some(Demosaic::Bilinear), Some(Demosaic::Mhc)]);
 }

@@ -427,6 +427,8 @@ pub struct RawDevelopWorkspace {
     demosaic: Option<Demosaic>,
     history: EditHistory<Develop>,
     filmstrip: Vec<RawFilmItem>,
+    /// The demosaic each filmstrip raw came with: another one was chosen in the dialog.
+    came_demosaics: Vec<Option<Demosaic>>,
     current: usize,
     /// The filmstrip raws selected beside the current one, which always stays among them.
     selected: Selection<usize>,
@@ -524,6 +526,7 @@ impl RawDevelopWorkspace {
             settings: open.settings,
             original: open.original,
             demosaic: open.demosaic,
+            came_demosaics: open.filmstrip.iter().map(|item| item.demosaic).collect(),
             filmstrip: open.filmstrip,
             current: open.current,
             navigation: open.navigation,
@@ -702,6 +705,10 @@ impl RawDevelopWorkspace {
             item.demosaic = self.demosaic;
         }
         if let Some(item) = self.filmstrip.get_mut(current) {
+            // The app's own news about a raw still loading is no choice made in the dialog.
+            if let Some(came) = self.came_demosaics.get_mut(current).filter(|came| **came == item.demosaic) {
+                *came = demosaic;
+            }
             item.demosaic = demosaic;
         }
         self.history = EditHistory::new(&Develop { settings: settings.clone(), items: self.items.clone() });
@@ -809,16 +816,7 @@ impl RawDevelopWorkspace {
     }
 
     /// Gives the other raws the settings a history step holds, reporting each that changed.
-    fn restore_items(&mut self, mut items: Arc<Vec<Option<RawDevelopSettings>>>) -> Vec<RawDevelopEvent> {
-        // A step from before a raw had loaded holds no settings for it: it has the ones it came with (`set_item`).
-        for (index, item) in self.filmstrip.iter().enumerate() {
-            if item.settings.is_some()
-                && matches!(items.get(index), Some(None))
-                && let Some(slot) = Arc::make_mut(&mut items).get_mut(index)
-            {
-                slot.clone_from(&item.settings);
-            }
-        }
+    fn restore_items(&mut self, items: Arc<Vec<Option<RawDevelopSettings>>>) -> Vec<RawDevelopEvent> {
         let changed: Vec<usize> =
             (0..items.len().max(self.items.len())).filter(|index| *index != self.current && items.get(*index) != self.items.get(*index)).collect();
         self.items = items;
@@ -858,8 +856,8 @@ impl RawDevelopWorkspace {
     }
 
     /// Puts `item` in place of filmstrip tile `index`: the app's news about a raw that was [`RawFilmState::Loading`]. The
-    /// stars, label and marks given to the tile meanwhile stay, and so do its settings once an edit reached them;
-    /// otherwise it takes the settings and demosaic of `item`. The raw shown takes its own with
+    /// stars, label, marks and demosaic given to the tile meanwhile stay, and so do its settings once an edit reached them;
+    /// otherwise it takes those of `item`, and so do the steps of the history from before. The raw shown takes its own with
     /// [`show_item`](Self::show_item). `save_input` is what the file names of Save Images read from it.
     pub fn set_item(&mut self, index: usize, item: RawFilmItem, save_input: NameInput) {
         let (Some(tile), Some(held)) = (self.filmstrip.get_mut(index), self.items.get(index)) else { return };
@@ -867,18 +865,21 @@ impl RawDevelopWorkspace {
             *input = save_input;
         }
         let edited = *held != tile.settings;
-        if !edited && index != self.current && *held != item.settings {
-            let settings = item.settings.clone();
-            if let Some(slot) = Arc::make_mut(&mut self.items).get_mut(index) {
-                *slot = settings;
+        if tile.settings != item.settings {
+            let mut last = None;
+            self.history.rebase(|step| loaded(&mut step.items, index, &tile.settings, &item.settings, &mut last));
+            if !edited && index != self.current {
+                loaded(&mut self.items, index, &tile.settings, &item.settings, &mut last);
             }
         }
+        let came = self.came_demosaics.get_mut(index).map(|came| std::mem::replace(came, item.demosaic));
+        let chosen = came.is_some_and(|came| came != tile.demosaic);
         *tile = RawFilmItem {
             rating: tile.rating,
             label: tile.label,
             rejected: tile.rejected,
             delete: tile.delete,
-            demosaic: if edited { tile.demosaic.or(item.demosaic) } else { item.demosaic },
+            demosaic: if chosen { tile.demosaic } else { item.demosaic },
             ..item
         };
     }
@@ -1118,6 +1119,32 @@ struct Batch {
     copied: bool,
     /// The options a Save Images started in the batch leaves for the next save, written once the batch succeeds.
     save_options: Option<SaveImagesOptions>,
+}
+
+/// Every raw's settings before and after a raw had loaded, shared by the history's steps: `loaded` copies them once.
+type LoadedItems = Option<[Arc<Vec<Option<RawDevelopSettings>>>; 2]>;
+
+/// Gives raw `index` in `items` the settings `opens` it opens with where it still has `placeholder`, the ones it had while
+/// it was loading. `last` is what the call before changed.
+fn loaded(
+    items: &mut Arc<Vec<Option<RawDevelopSettings>>>,
+    index: usize,
+    placeholder: &Option<RawDevelopSettings>,
+    opens: &Option<RawDevelopSettings>,
+    last: &mut LoadedItems,
+) {
+    if let Some([_, after]) = last.as_ref().filter(|[before, _]| Arc::ptr_eq(before, items)) {
+        *items = after.clone();
+        return;
+    }
+    if items.get(index) != Some(placeholder) {
+        return;
+    }
+    let before = items.clone();
+    if let Some(slot) = Arc::make_mut(items).get_mut(index) {
+        slot.clone_from(opens);
+    }
+    *last = Some([before, items.clone()]);
 }
 
 /// What a batch of automation fields can change, kept so a refused batch puts it back.
