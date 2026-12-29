@@ -25,7 +25,7 @@ use windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 use windows_sys::Win32::System::Threading::{CreateEventW, GetCurrentThreadId, INFINITE, ResetEvent, SetEvent, WaitForSingleObject};
 
 use crate::entry::Text;
-use crate::slot::{Slot, value_or_wait};
+use crate::slot::{Slot, drop_when_run, value_or_wait};
 
 /// How long a crashed thread waits for the entry.
 const WAIT_MS: u32 = 2_000;
@@ -202,9 +202,9 @@ fn write_when_crashed(crashed: HANDLE, mut path: Vec<u16>) {
             free_slot();
         }
         // When this unloads the module, the module's own code runs and can take long. The crashed thread doesn't wait for it,
-        // and on a thread of its own it doesn't keep this one from the next crash. When none starts, it runs here.
+        // and on a thread of its own it doesn't keep this one from the next crash. When none starts, the module stays loaded.
         if let Some(module) = module {
-            let _ = std::thread::Builder::new().name("native-crash-module".into()).spawn(move || drop(module));
+            let _ = std::thread::Builder::new().name("native-crash-module".into()).spawn(drop_when_run(module));
         }
     }
 }
