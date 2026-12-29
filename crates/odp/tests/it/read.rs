@@ -1197,3 +1197,23 @@ fn overlong_sound_paths_are_reported() {
     assert_eq!(import(1_024), (true, true));
     assert_eq!(import(1_025), (false, false));
 }
+
+/// A slide whose own transition sound is left out doesn't play its parent style's.
+#[test]
+fn overlong_sound_paths_do_not_fall_back_to_the_parent() {
+    let import = |path: Option<&str>| {
+        let style = |name: &str, parent: &str, sound: &str| {
+            format!(
+                r#"<style:style style:name="{name}" style:family="drawing-page"{parent}><style:drawing-page-properties smil:type="fade">{sound}</style:drawing-page-properties></style:style>"#
+            )
+        };
+        let sound = |path: &str| format!(r#"<presentation:sound xlink:href="{path}"/>"#);
+        let own = path.map(sound).unwrap_or_default();
+        let styles = style("base", "", &sound("base.wav")) + &style("dp", r#" style:parent-style-name="base""#, &own);
+        let content = page(&styles, "").replace("<draw:page ", r#"<draw:page draw:style-name="dp" "#);
+        let (p, cut) = import_report(&package_with("<x/>", &content, &[("base.wav", "RIFF")])).expect("import");
+        (p.slides[0].transition.as_ref().expect("transition").sound.is_some(), cut.is_empty())
+    };
+    assert_eq!(import(None), (true, true), "the parent's sound");
+    assert_eq!(import(Some(&"s".repeat(1_025))), (false, false));
+}

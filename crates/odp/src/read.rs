@@ -200,10 +200,9 @@ impl Styles {
                     }
                 }
                 if let Some(h) = p.child(Local("sound")).and_then(|c| c.attr_local("href")) {
-                    match short(h) {
-                        Some(h) => _ = s.props.insert("sound-href".into(), h.to_string()),
-                        None => self.cut = true,
-                    }
+                    // One left out stays as an empty path, so that no parent's sound plays instead.
+                    self.cut |= short(h).is_none();
+                    s.props.insert("sound-href".into(), short(h).unwrap_or_default().to_string());
                 }
                 if let (Some(n), Some(l)) = (st.attr_local("name"), p.child(Local("list-style"))) {
                     let key = format!("{family}/{n}");
@@ -493,7 +492,7 @@ fn import_package(bytes: &[u8], defaults: &dyn Defaults, caps: Caps) -> Result<I
         cx.paras.clear();
         cx.sounds.clear();
         if let Some(t) = slide.transition.as_mut()
-            && let Some(h) = cx.styles.get("drawing-page", page.attr_local("style-name"), "sound-href")
+            && let Some(h) = cx.styles.get("drawing-page", page.attr_local("style-name"), "sound-href").filter(|h| !h.is_empty())
         {
             t.sound = load_media(&mut cx, &mut p, &h);
         }
