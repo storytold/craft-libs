@@ -140,7 +140,6 @@ pub use steps::scrub_press_blocked as edit_target_press_blocked;
 pub use text::{EDIT_MENU, drafts_parse, retire_drafts, selection_click_of, with_draft_owner};
 pub use values::{Bind, BindCheck, BindMut, EditResponse, Hover, ItemOutput, NoValue, Outcome, Validity, ValueOf, clicked, pressed, response_of};
 
-use crate::runtime::env::Env;
 use crate::runtime::memory::sub;
 use crate::runtime::overlay::CloseReason;
 use crate::style::{ComponentStyle, Flags, StyleCx, StyleKey};
@@ -1063,25 +1062,27 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
 pub trait Show: Component + Meta<Shape = shape::Leaf> + sealed::Show {
     /// Shows the component in the flow of `ui`.
     fn show(self, ui: &mut Ui) -> Self::Output {
-        label::show_leaf_in_flow(self, ui)
+        // The label scope is read between the environment walk and the run. Keep all three in the same tree.
+        if crate::runtime::pass_state::in_component_tree() {
+            return label::show_leaf_in_flow(self, ui);
+        }
+        let ctx = ui.ctx().clone();
+        crate::runtime::pass_state::with_component_tree(&ctx, || label::show_leaf_in_flow(self, ui))
     }
 
     /// Shows the component at `rect`, with no allocation.
     fn show_at(self, ui: &mut Ui, rect: Rect) -> Self::Output {
-        let place = Env::of(ui);
-        run::show_leaf(&mut Some(self), ui, (ShowAt::Rect(rect), place), None)
+        run::show_leaf_at(&mut Some(self), ui, ShowAt::Rect(rect), None)
     }
 
     /// Shows the component with rich tooltip content from the same call.
     fn show_with_tip(self, ui: &mut Ui, tip: impl FnOnce(&mut Ui)) -> Self::Output {
-        let place = Env::of(ui);
-        run::show_leaf(&mut Some(self), ui, (ShowAt::Flow, place), Some(Box::new(tip)))
+        run::show_leaf_at(&mut Some(self), ui, ShowAt::Flow, Some(Box::new(tip)))
     }
 
     /// Shows the component at `rect` with rich tooltip content.
     fn show_at_with_tip(self, ui: &mut Ui, rect: Rect, tip: impl FnOnce(&mut Ui)) -> Self::Output {
-        let place = Env::of(ui);
-        run::show_leaf(&mut Some(self), ui, (ShowAt::Rect(rect), place), Some(Box::new(tip)))
+        run::show_leaf_at(&mut Some(self), ui, ShowAt::Rect(rect), Some(Box::new(tip)))
     }
 
     /// Measures without allocating: steps 1 to 5 under the id `show` would use next. It registers no id, opens no
@@ -1095,14 +1096,12 @@ pub trait Show: Component + Meta<Shape = shape::Leaf> + sealed::Show {
 pub trait ShowContainer: Container + sealed::ShowContainer {
     /// Shows the container in the flow of `ui`.
     fn show<R>(self, ui: &mut Ui, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R) -> Inner<Self::Output, R> {
-        let place = Env::of(ui);
-        run::show_container(&mut run::container_slot(self), ui, (ShowAt::Flow, place), &mut body, None)
+        run::show_container_at(&mut run::container_slot(self), ui, ShowAt::Flow, &mut body, None)
     }
 
     /// Shows the container at `rect`, with no allocation: a frame over a split or a layer the parent places.
     fn show_at<R>(self, ui: &mut Ui, rect: Rect, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R) -> Inner<Self::Output, R> {
-        let place = Env::of(ui);
-        run::show_container(&mut run::container_slot(self), ui, (ShowAt::Rect(rect), place), &mut body, None)
+        run::show_container_at(&mut run::container_slot(self), ui, ShowAt::Rect(rect), &mut body, None)
     }
 
     /// Shows the container at `rect` and takes that rect's room in the flow of `ui`: what is shown after it lies
@@ -1148,8 +1147,7 @@ pub trait ShowContainer: Container + sealed::ShowContainer {
 
     /// Shows the container with rich tooltip content.
     fn show_with_tip<R>(self, ui: &mut Ui, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R, tip: impl FnOnce(&mut Ui)) -> Inner<Self::Output, R> {
-        let place = Env::of(ui);
-        run::show_container(&mut run::container_slot(self), ui, (ShowAt::Flow, place), &mut body, Some(Box::new(tip)))
+        run::show_container_at(&mut run::container_slot(self), ui, ShowAt::Flow, &mut body, Some(Box::new(tip)))
     }
 
     /// Shows the container at `rect` with rich tooltip content.
@@ -1160,8 +1158,7 @@ pub trait ShowContainer: Container + sealed::ShowContainer {
         mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R,
         tip: impl FnOnce(&mut Ui),
     ) -> Inner<Self::Output, R> {
-        let place = Env::of(ui);
-        run::show_container(&mut run::container_slot(self), ui, (ShowAt::Rect(rect), place), &mut body, Some(Box::new(tip)))
+        run::show_container_at(&mut run::container_slot(self), ui, ShowAt::Rect(rect), &mut body, Some(Box::new(tip)))
     }
 }
 

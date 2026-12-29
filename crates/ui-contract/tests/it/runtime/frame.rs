@@ -261,6 +261,63 @@ fn a_run_walks_its_ui_stack_for_its_env_at_most_once() {
     );
 }
 
+/// An egui UI the runtime plugin does not hook (an app that shows craft components in its own egui code): each
+/// component's run, and each `Env::of` walk outside a component, holds the pass state once and reads it through the
+/// binding, so a frame of eight leaves makes as many unbound pass-state reads as a frame of one.
+#[trial]
+fn components_in_an_unhooked_egui_ui_read_the_pass_state_through_a_binding() {
+    use craft_ui::testing::unbound_pass_state_reads;
+    let ctx = egui::Context::default();
+    let mut frames = Vec::new();
+    for leaves in [1, 8, 1, 8] {
+        let before = unbound_pass_state_reads();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for at in 0..leaves {
+                let seen = RefCell::new(Seen::default());
+                Probe::new(&seen).label(format!("Leaf {at}")).show(ui);
+            }
+        });
+        output.textures_delta.clear();
+        frames.push((leaves, unbound_pass_state_reads() - before));
+    }
+    let (one, eight) = (frames[2].1, frames[3].1);
+    assert_eq!(one, eight, "unbound pass-state reads grow with the leaves (leaves, reads per frame): {frames:?}");
+}
+
+/// In an egui UI the runtime plugin does not hook, each top-level show (a leaf's or a container's, at its flow or at a
+/// rect, with a tip or without, a popup layer's included) takes the pass state out of the context once for its
+/// environment lookup, setup, run and teardown together.
+#[trial]
+fn each_top_level_show_in_an_unhooked_egui_ui_acquires_the_pass_state_once() {
+    use craft_ui::testing::pass_state_acquisitions;
+    let acquisitions = |ui: &mut Ui, show: &dyn Fn(&mut Ui)| {
+        let before = pass_state_acquisitions();
+        show(ui);
+        pass_state_acquisitions() - before
+    };
+    let rect = Rect::from_min_size(AT, Vec2::new(80.0, 30.0));
+    let popup = || Modal { common: Common::new(), props: ContainerProps::new().mount(Mount::Layer(Overlay::menu())) };
+    let modal = || Modal { common: Common::new(), props: ContainerProps::new().mount(Mount::Layer(Overlay::modal())) };
+    let ctx = egui::Context::default();
+    let mut counts = Vec::new();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let seen = RefCell::new(Seen::default());
+        let leaf = || Probe::new(&seen).label("Leaf");
+        counts.push(("leaf show", acquisitions(ui, &|ui| drop(leaf().show(ui)))));
+        counts.push(("leaf show_at", acquisitions(ui, &|ui| drop(leaf().show_at(ui, rect)))));
+        counts.push(("leaf show_with_tip", acquisitions(ui, &|ui| drop(leaf().show_with_tip(ui, |_| {})))));
+        counts.push(("leaf show_at_with_tip", acquisitions(ui, &|ui| drop(leaf().show_at_with_tip(ui, rect, |_| {})))));
+        counts.push(("modal show", acquisitions(ui, &|ui| drop(modal().id_salt("a").show(ui, |_, _| {})))));
+        counts.push(("modal show_at", acquisitions(ui, &|ui| drop(modal().id_salt("b").show_at(ui, rect, |_, _| {})))));
+        counts.push(("modal show_at_taking_room", acquisitions(ui, &|ui| drop(modal().id_salt("c").show_at_taking_room(ui, rect, |_, _| {})))));
+        counts.push(("modal show_with_tip", acquisitions(ui, &|ui| drop(modal().id_salt("d").show_with_tip(ui, |_, _| {}, |_| {})))));
+        counts.push(("modal show_at_with_tip", acquisitions(ui, &|ui| drop(modal().id_salt("e").show_at_with_tip(ui, rect, |_, _| {}, |_| {})))));
+        counts.push(("popup show", acquisitions(ui, &|ui| drop(popup().id_salt("f").show(ui, |_, _| {})))));
+    });
+    output.textures_delta.clear();
+    assert!(counts.iter().all(|(_, taken)| *taken == 1), "pass-state acquisitions of one top-level show (name, count): {counts:?}");
+}
+
 /// The app command the settled view's probe is bound to; its modal rule is the default one, `Blocked`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, CommandSet)]
 #[command(prefix = "frameTrial")]
