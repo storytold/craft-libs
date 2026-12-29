@@ -2460,6 +2460,18 @@ fn a_border_keeps_its_distance_from_the_text() {
     assert_eq!(spaces(&import(export(&d).as_bytes()).unwrap()), read);
 }
 
+#[test]
+fn a_borders_old_distance_is_kept_in_a_tracked_change() {
+    let rtf = r"{\rtf1{\*\revtbl{Unknown;}{Ann;}}\pard\brdrt\brdrs\brsp80\prauth1\prdate0{\*\oldpprops\pard\brdrt\brdrs\brsp40}{\chbrdr\brdrs\brsp80\crauth1\crdate0{\*\oldcprops\brsp40}A}\par}";
+    let d = import(rtf.as_bytes()).unwrap();
+    let p = d.body[0].as_para().unwrap();
+    let run = p.props_of_char(0);
+    let old = &run.fmt_change.as_ref().unwrap().old;
+    assert_eq!([run.border, old.border].map(|b| b.unwrap().space), [4.0, 2.0]);
+    let old = &p.props.fmt_change.as_ref().unwrap().old;
+    assert_eq!([p.props.borders, old.borders].map(|b| b.unwrap().top.unwrap().space), [4.0, 2.0]);
+}
+
 /// storytold/wordcraft#5764: a DOCX cell border of width 0 (`w:sz="0"`, or no `w:sz`) is a line
 /// Word draws without giving it room. RTF has no such border, so it is written at the thinnest
 /// line rather than dropped.

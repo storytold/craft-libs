@@ -346,8 +346,9 @@ impl Reader {
     /// `\oldcprops` words applied (a `\plain` among them starts from none).
     fn old_fmt(&mut self, words: &[(String, Option<i32>)]) -> Fmt {
         let fmt = Fmt { link: None, ins: None, del: None, fmt_change: None, ..self.st.fmt.clone() };
-        let hidden = self.st.hidden;
-        let saved = std::mem::replace(&mut self.st, St { dest: Dest::OldProps(false), fmt, hidden, ..Default::default() });
+        // The words change the text's formatting as it is, its border with it.
+        let (hidden, ch_brdr) = (self.st.hidden, self.st.ch_brdr);
+        let saved = std::mem::replace(&mut self.st, St { dest: Dest::OldProps(false), fmt, hidden, ch_brdr, ..Default::default() });
         for (w, p) in words {
             self.word(w, *p, false, false);
         }

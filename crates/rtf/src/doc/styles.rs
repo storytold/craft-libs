@@ -244,6 +244,7 @@ pub(super) fn is_format_word(w: &str) -> bool {
             // A character border is character formatting: `\chbrdr` and the border words that
             // follow it are replayed from an `\oldcprops` group.
             | "chbrdr"
+            | "brsp"
     ) || (w.starts_with("ul") && w.len() <= 8)
         || w.starts_with("brdr")
 }
@@ -272,6 +273,7 @@ pub(super) fn is_char_format_word(w: &str) -> bool {
             // A character border is character formatting: `\chbrdr` and the border words that
             // follow it belong in an `\oldcprops` group's replay.
             | "chbrdr"
+            | "brsp"
     ) || (w.starts_with("ul") && w.len() <= 8)
         || w.starts_with("brdr")
 }
