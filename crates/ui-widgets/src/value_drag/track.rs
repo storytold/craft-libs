@@ -741,6 +741,11 @@ fn table_map(table: &[(f64, f64)], x: f64, inverse: bool) -> f64 {
     last.1
 }
 
+/// `value` as a number a track can show: `None` while it is mixed, and when it is NaN or infinite.
+pub fn finite(value: Option<&f64>) -> Option<f64> {
+    value.copied().filter(|value| value.is_finite())
+}
+
 /// One Page key's change along a log track: a tenth of the track.
 const LARGE_POSITION: f64 = 0.1;
 
