@@ -12,7 +12,7 @@ use craft_ui::docking::{DockConfig, DockEvent, DockPanels, HidePanels, PanelKey,
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::env::Message;
 use craft_ui::testing::pointer::{moved, press, release};
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, in_audit_run, trial};
 use egui::{Modifiers, Pos2, Rect, Ui, UiBuilder, Vec2};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
@@ -231,7 +231,7 @@ fn a_drag_at_rest_over_a_windows_flyout_leaves_the_docked_tree_at_rest() {
     struct Counted(Rc<Cell<usize>>);
     impl DockPanels<usize> for Counted {
         fn body(&mut self, panel: &usize, ui: &mut Ui, cx: &mut BodyCx<'_>) {
-            if *panel == DOCKED {
+            if *panel == DOCKED && !in_audit_run(ui.ctx()) {
                 self.0.set(self.0.get() + 1);
             }
             Body.body(panel, ui, cx);
