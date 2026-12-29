@@ -4,6 +4,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-widgets, craft-ui-contract, craft-behavior: a slider bound to NaN or infinity has no value
+
+- `Slider`, `SliderField`'s slider, `RangeSlider`, `AngleDial` and `PointPicker` treat a bound NaN or infinity as a mixed
+  value: they show no thumb, fill or needle where a mixed value shows none, and the first step counts from the same place.
+  Before, an arrow key on a slider bound to NaN went to the start of its range. `ThumbRow` already did this.
+- A `Fader` bound to infinity shows no cap and no `floor_text`. Bind a silent fader to the start of its range.
+- Assistive technology gets no number for a `Numeric` whose value is NaN or infinite.
+- A drag of one end of a `RangeSlider` goes on when the other end is NaN, and when the app stores the ends in `f32`.
+  Before, the first write-back canceled it.
+- `same_in_f32` and `same_in_f32_at` no longer take infinity for the same value as every other number. An app that writes
+  infinity during a drag now ends the drag, as any other change does.
+
 ### craft-ui-contract: a button keeps its label in a short `SpaceBetween` row
 
 - In a `RowAlign::SpaceBetween` row that does not wrap and is too short for its children, a text that elides or wraps,

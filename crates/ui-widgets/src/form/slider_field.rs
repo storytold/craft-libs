@@ -615,12 +615,13 @@ impl Look {
     }
 
     /// `shown` held to the track's range, in either order of its ends: a value typed past the track (inside
-    /// `typed_range`) puts the thumb at the nearer end, and the slider never holds a value it cannot show.
+    /// `typed_range`) puts the thumb at the nearer end, and the slider never holds a value it cannot show. NaN and
+    /// infinity are no value on the track, so they give it no thumb.
     fn on_track(&self, shown: Mixed<f64>) -> Mixed<f64> {
         let (start, end) = (*self.range.start(), *self.range.end());
         match shown {
-            Mixed::Same(value) => Mixed::Same(value.max(start.min(end)).min(start.max(end))),
-            Mixed::Mixed => Mixed::Mixed,
+            Mixed::Same(value) if value.is_finite() => Mixed::Same(value.max(start.min(end)).min(start.max(end))),
+            _ => Mixed::Mixed,
         }
     }
 

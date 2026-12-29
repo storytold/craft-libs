@@ -12,6 +12,7 @@ impl<T: Clone + PartialEq + Send + Sync + 'static> Value for T {}
 
 /// Whether `host`, a number an app wrote back, is the proposal `proposed` as a host that keeps it in `f32` stores it:
 /// within `f32` precision of it. Such a write-back is the gesture's own value, not a change of the document under it.
+/// Infinity is the same only as itself.
 pub fn same_in_f32(proposed: f64, host: f64) -> bool {
     same_in_f32_at(proposed, host, 0.0)
 }
@@ -19,7 +20,9 @@ pub fn same_in_f32(proposed: f64, host: f64) -> bool {
 /// [`same_in_f32`] for a number the host computes in `f32` from terms as large as `magnitude`: a corner of a box it
 /// transforms lies near zero while the terms it sums do not, and holds their precision, not its own.
 pub fn same_in_f32_at(proposed: f64, host: f64, magnitude: f64) -> bool {
-    proposed == host || (proposed - host).abs() <= 4.0 * f64::from(f32::EPSILON) * magnitude.max(proposed.abs()).max(host.abs()).max(1.0)
+    // With an infinite side both the distance and the tolerance are infinite, so the distance has to be a finite one.
+    let apart = (proposed - host).abs();
+    proposed == host || (apart.is_finite() && apart <= 4.0 * f64::from(f32::EPSILON) * magnitude.max(proposed.abs()).max(host.abs()).max(1.0))
 }
 
 /// A value that may differ across a multi-selection.
@@ -676,6 +679,19 @@ mod tests {
 
     fn fold(events: Vec<EditEvent<i32>>) -> Vec<EditEvent<i32>> {
         events.into_iter().collect::<EditEvents<_>>().into_iter().collect()
+    }
+
+    #[test]
+    fn a_number_is_the_same_as_its_f32_rounding_and_infinity_only_as_itself() {
+        assert!(same_in_f32(0.1, f64::from(0.1_f32)));
+        assert!(!same_in_f32(0.1, 0.2));
+        for infinity in [f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(same_in_f32(infinity, infinity));
+            for other in [40.0, -infinity, f64::NAN] {
+                assert!(!same_in_f32(infinity, other) && !same_in_f32(other, infinity), "{infinity} and {other}");
+            }
+        }
+        assert!(!same_in_f32(f64::NAN, f64::NAN), "a caller that keeps NaN compares it itself");
     }
 
     #[test]

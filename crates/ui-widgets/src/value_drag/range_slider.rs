@@ -83,15 +83,20 @@ struct Held {
     upper_last: bool,
 }
 
-/// The thumbs as drawn, in order and inside the range. A mixed end sits at its end of the range, so both thumbs stay
-/// free to move.
+/// The number of `end`: `None` while it is mixed or not finite.
+fn number(end: &Mixed<f64>) -> Option<f64> {
+    track::finite(end.same())
+}
+
+/// The thumbs as drawn, in order and inside the range. An end with no number sits at its end of the range, so both
+/// thumbs stay free to move.
 fn placed(scale: &Scale, (lower, upper): &Pair) -> (f64, f64) {
-    match (lower.same(), upper.same()) {
-        (Some(&a), Some(&b)) => {
+    match (number(lower), number(upper)) {
+        (Some(a), Some(b)) => {
             let (a, b) = (scale.place(a), scale.place(b));
             if a <= b { (a, b) } else { (b, a) }
         }
-        (a, b) => (a.map_or(scale.min, |&a| scale.place(a)), b.map_or(scale.max, |&b| scale.place(b))),
+        (a, b) => (a.map_or(scale.min, |a| scale.place(a)), b.map_or(scale.max, |b| scale.place(b))),
     }
 }
 
@@ -143,7 +148,8 @@ pub struct RangeSlider<'a> {
 
 impl<'a> RangeSlider<'a> {
     /// A range slider of `value`, lower end first, over `range`. An end that is mixed shows a blank thumb at its end of
-    /// the range; a key, the wheel or a drag on one thumb gives that end a number and leaves the other as it was.
+    /// the range; a key, the wheel or a drag on one thumb gives that end a number and leaves the other as it was. An end
+    /// bound to NaN or infinity has no number to show and is treated as a mixed one.
     pub fn new(value: Bind<'a, (Mixed<f64>, Mixed<f64>)>, range: RangeInclusive<f64>) -> Self {
         RangeSlider {
             common: Common::new(),
@@ -213,22 +219,23 @@ impl<'a> RangeSlider<'a> {
     /// Constrained ends keep their own identity even when their supplied ordering violates the minimum.
     fn shown(&self, scale: &Scale, pair: &Pair) -> (f64, f64) {
         if self.min_span.is_some() {
-            (pair.0.same().map_or(scale.min, |&value| scale.place(value)), pair.1.same().map_or(scale.max, |&value| scale.place(value)))
+            (number(&pair.0).map_or(scale.min, |value| scale.place(value)), number(&pair.1).map_or(scale.max, |value| scale.place(value)))
         } else {
             placed(scale, pair)
         }
     }
 
     /// A feasible interval for one end. The stationary end must itself be in range: editing one end cannot repair
-    /// the other. Without a requested minimum, mixed and unordered values keep the two-thumb placement policy.
+    /// the other. A stationary end with no number leaves the whole range free. Without a requested minimum, mixed and
+    /// unordered values keep the two-thumb placement policy.
     fn bounds(&self, scale: &Scale, pair: &Pair, upper: bool) -> Option<(f64, f64)> {
         let Some(minimum) = self.min_span else {
             let pair = placed(scale, pair);
             return Some(if upper { (pair.0, scale.max) } else { (scale.min, pair.1) });
         };
         let minimum = minimum.max(0.0);
-        let fixed = if upper { pair.0.same().copied().unwrap_or(scale.min) } else { pair.1.same().copied().unwrap_or(scale.max) };
-        if !fixed.is_finite() || fixed < scale.min || fixed > scale.max || minimum > scale.span() {
+        let fixed = if upper { number(&pair.0).unwrap_or(scale.min) } else { number(&pair.1).unwrap_or(scale.max) };
+        if fixed < scale.min || fixed > scale.max || minimum > scale.span() {
             return None;
         }
         let bounds = if upper { (fixed + minimum, scale.max) } else { (scale.min, fixed - minimum) };
@@ -249,7 +256,7 @@ impl<'a> RangeSlider<'a> {
     /// Whether a body may translate this pair without repairing it. End edits can still repair a short span.
     fn movable_span(&self, scale: &Scale, pair: &Pair) -> bool {
         let (lower, upper) = if self.min_span.is_some() {
-            let (Some(&lower), Some(&upper)) = (pair.0.same(), pair.1.same()) else { return false };
+            let (Some(lower), Some(upper)) = (number(&pair.0), number(&pair.1)) else { return false };
             (lower, upper)
         } else {
             placed(scale, pair)
@@ -338,6 +345,16 @@ impl Component for RangeSlider<'_> {
 
     fn bind(&mut self) -> Option<BindMut<'_, (Mixed<f64>, Mixed<f64>)>> {
         Some(self.value.reborrow())
+    }
+
+    /// A host that keeps the ends in `f32` writes the proposal back rounded to it: that is the gesture's own value. So is
+    /// a NaN end that the gesture left as it was, although it does not compare equal to itself.
+    fn same_value(&self, proposed: &Pair, host: &Pair) -> bool {
+        let same = |proposed: &Mixed<f64>, host: &Mixed<f64>| match (proposed, host) {
+            (Mixed::Same(proposed), Mixed::Same(host)) => craft_behavior::same_in_f32(*proposed, *host) || (proposed.is_nan() && host.is_nan()),
+            _ => proposed == host,
+        };
+        same(&proposed.0, &host.0) && same(&proposed.1, &host.1)
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
@@ -514,12 +531,11 @@ impl Component for RangeSlider<'_> {
         self.readout.as_ref().map(|readout| cx.env.resolve(readout).as_str().to_owned()).or_else(|| self.word_value(&Self::current(cx), cx))
     }
 
-    /// The pair as "from to to"; `None` while either end is mixed.
+    /// The pair as "from to to"; `None` while either end has no number.
     fn word_value(&self, pair: &Pair, cx: &Cx<'_, Self>) -> Option<String> {
-        pair.0.same()?;
-        pair.1.same()?;
+        let (lower, upper) = (number(&pair.0)?, number(&pair.1)?);
         let scale = self.track_scale();
-        let (from, to) = if self.min_span.is_some() { (*pair.0.same()?, *pair.1.same()?) } else { placed(&scale, pair) };
+        let (from, to) = if self.min_span.is_some() { (lower, upper) } else { placed(&scale, pair) };
         let units = cx.env.units();
         let words = cx.words::<ValueDragWords>();
         Some(words.range.fill(&[("from", scale.text(&units, from).as_str()), ("to", scale.text(&units, to).as_str())]))
@@ -548,8 +564,8 @@ impl Component for RangeSlider<'_> {
             let bounds = self.bounds(&scale, &pair, upper);
             let (low, high) = bounds.unwrap_or((scale.min, scale.max));
             let end = if upper { &pair.1 } else { &pair.0 };
-            let mut numeric = match end.same() {
-                Some(&value) => Numeric::new(
+            let mut numeric = match number(end) {
+                Some(value) => Numeric::new(
                     if self.min_span.is_some() {
                         value
                     } else if upper {
@@ -608,7 +624,7 @@ impl Component for RangeSlider<'_> {
         };
         let draw = ui.draw();
         let thumbs = [(LOWER, lower, &pair.0), (UPPER, upper, &pair.1)]
-            .map(|(key, value, end)| (key, along.centre(scale.position(value)), end.same().is_some()));
+            .map(|(key, value, end)| (key, along.centre(scale.position(value)), number(end).is_some()));
         if !faced {
             let reach = |centre: Pos2| (centre.x - flow.start_x()).abs();
             let both = thumbs[0].2 && thumbs[1].2;
