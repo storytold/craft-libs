@@ -8,7 +8,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - An app that put a `DropVeil`, or a window drop target of its own, around `AppShell` lost the files dropped on the
   window: the shell's own target won, the files went to `AppShellOutput::dropped_files` and no veil showed. The shell's
-  target now ranks below every other window target.
+  target now ranks below every window target that is not a fallback.
 - Added `WindowDropTarget::fallback` (`false` by default) and `WholeWindow::fallback` for a target that takes only what
   no other target took.
 

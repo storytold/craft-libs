@@ -400,8 +400,8 @@ pub trait WindowDropTarget<P> {
         false
     }
 
-    /// Whether this target only takes what no other target took: it ranks below every other window target, whatever
-    /// their layer or order.
+    /// Whether this target only takes what no other target took: it ranks below every window target that is not a fallback,
+    /// whatever their layer or order.
     fn fallback(&self) -> bool {
         false
     }
@@ -675,7 +675,7 @@ struct Registration {
 pub(crate) struct TargetReach {
     /// The target covers the whole window: any target over a component beats it.
     pub(crate) window: bool,
-    /// A window target that any other window target beats (`WindowDropTarget::fallback`).
+    /// A window target that any window target without this flag beats (`WindowDropTarget::fallback`).
     pub(crate) fallback: bool,
     /// The target takes OS files under a modal layer (`DropTarget::under_modal`).
     pub(crate) under_modal: bool,
@@ -2116,7 +2116,7 @@ pub(crate) fn end_pass(ctx: &Context) {
         .max_by_key(|(at, (position, _, _))| (*position, *at))
         .map(|(_, (position, _, refused))| (position, refused));
     let winner = PerViewport::<Targets>::with(ctx, viewport, |targets| {
-        // A component's target beats a window's, and a fallback target loses to every other. Then the topmost layer in the
+        // A component's target beats a window's, and a fallback window target loses to one that is not. Then the topmost layer in the
         // order the overlay host handed egui wins, then the target registered last: a target shown later lies over an
         // enclosing one.
         let best = targets
