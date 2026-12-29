@@ -209,7 +209,7 @@ fn a_link_title_is_kept() {
     assert!(html.contains("title=\"Inline title\"") && html.contains("title=\"Reference title\""), "{html}");
 
     // Whatever a title holds, what is written reads back as the same title and the same link.
-    for title in ["say \"hi\"", "it's \"so\"", "(it's)", "a\\b \\", "AT&amp;T &#38; co", "two\nlines"] {
+    for title in ["say \"hi\"", "it's \"so\"", "(it's)", "a\\b \\", "AT&amp;T &#38; co", "two\nlines", "a|b"] {
         let mut p = Para::default();
         p.push_text("x", &Fmt { link: Some("/u".into()), link_tooltip: Some(title.into()), ..Default::default() });
         let md = inlines_md(&p.inlines);
@@ -227,6 +227,63 @@ fn a_link_title_is_kept() {
     // A link without a title, or with an empty one, is written as it always was.
     assert_eq!(export(&import("[x](/u)\n")), export(&import("[x](/u \"\")\n")));
     assert!(export(&import("[x](/u)\n")).contains("[x](/u)"));
+}
+
+/// Each linked span of `blocks`, table cells included: its text, target and title.
+fn linked(blocks: &[FBlock]) -> Vec<(String, Option<String>, Option<String>)> {
+    let mut found = Vec::new();
+    for b in blocks {
+        match b {
+            FBlock::Para(p) => found.extend(p.inlines.iter().filter_map(|i| match i {
+                Inline::Text(t, f) if f.link.is_some() => {
+                    Some((t.clone(), f.link.as_deref().map(str::to_string), f.link_tooltip.as_deref().map(str::to_string)))
+                }
+                _ => None,
+            })),
+            FBlock::Table(t) => found.extend(t.rows.iter().flatten().flat_map(|c| linked(&c.blocks))),
+        }
+    }
+    found
+}
+
+/// A `|` in a link's title was written as it is, so in a table the title ended its cell: the
+/// row gained a cell and the link was text.
+#[test]
+fn a_pipe_in_a_link_title_does_not_split_a_table_cell() {
+    let flow = parse("| a | b |\n| --- | --- |\n| [x](/u \"p\\|q\") | y |\n");
+    let FBlock::Table(t) = &flow.blocks[0] else { panic!("expected table") };
+    let mut out = Vec::new();
+    table_md(t, &mut out);
+    let md = out.join("\n");
+    let back = parse(&md);
+    let FBlock::Table(t) = &back.blocks[0] else { panic!("{md}") };
+    assert_eq!(t.rows.iter().map(Vec::len).collect::<Vec<_>>(), [2, 2], "{md}");
+    assert_eq!(linked(&back.blocks), [("x".to_string(), Some("/u".to_string()), Some("p|q".to_string()))], "{md}");
+}
+
+/// A title has a longest length, as a target has: every link to one definition shares its
+/// title, and a document's runs each get it.
+#[test]
+fn a_long_link_title_is_cut_short_and_its_links_stay() {
+    // Two-byte letters after one byte, so the limit does not fall between characters.
+    let title = format!("a{}", "é".repeat(32 << 10));
+    let found = linked(&parse(&format!("[a][r] [b][r] [c][r]\n\n[r]: /u \"{title}\"\n")).blocks);
+    assert_eq!(found.len(), 3, "{:?}", found.iter().map(|f| &f.0).collect::<Vec<_>>());
+    for (text, link, tip) in &found {
+        assert_eq!(link.as_deref(), Some("/u"), "{text}");
+        let tip = tip.as_deref().unwrap_or_else(|| panic!("{text} has no title"));
+        assert!(!tip.is_empty() && tip.len() <= model::MAX_LINK_TITLE && title.starts_with(tip), "{text}: {} bytes", tip.len());
+    }
+}
+
+/// A title's entity references were left as written, unlike the text beside the link.
+#[test]
+fn a_link_title_decodes_entity_references_as_text_does() {
+    let tip = |md: &str| linked(&parse(md).blocks).first().and_then(|f| f.2.clone());
+    assert_eq!(tip("[x](/u \"AT&amp;T &#38; co\")\n").as_deref(), Some("AT&T & co"));
+    // One pass: an escaped `&` starts no reference, and what a reference gives is not read again.
+    assert_eq!(tip("[x](/u \"\\&amp; &amp;amp;\")\n").as_deref(), Some("&amp; &amp;"));
+    assert_eq!(tip("[x][r]\n\n[r]: /u 'AT&amp;T'\n").as_deref(), Some("AT&T"));
 }
 
 /// A definition has to start a block (CommonMark §4.7), and a fence opens and closes by the

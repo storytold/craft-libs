@@ -192,10 +192,53 @@ impl<'a> LinkScan<'a> {
     }
 }
 
-/// A link's title as it is meant, from the text between its quotes. An empty one is no title.
+/// A link's title as it is meant, from the text between its quotes: backslash escapes and
+/// entity references are read in one pass, as in the text around the link, so an escaped `&`
+/// starts no reference. An empty one is no title, and a long one is cut
+/// ([`model::kept_link_title`]).
 pub(super) fn link_title(raw: &str) -> Option<Arc<str>> {
-    let title = unescape(raw);
-    (!title.trim().is_empty()).then(|| Arc::from(title))
+    let mut title = String::with_capacity(raw.len());
+    let mut i = 0;
+    while let Some(c) = raw.get(i..).and_then(|rest| rest.chars().next()) {
+        let rest = raw.get(i..).unwrap_or("");
+        i += c.len_utf8();
+        match c {
+            '\\' => match raw.get(i..).and_then(|after| after.chars().next()).filter(char::is_ascii_punctuation) {
+                Some(n) => {
+                    title.push(n);
+                    i += n.len_utf8();
+                }
+                None => title.push(c),
+            },
+            '&' => match entity_at(rest) {
+                Some((text, k)) => {
+                    title.push_str(&text);
+                    i += k;
+                }
+                None => title.push(c),
+            },
+            _ => title.push(c),
+        }
+    }
+    model::kept_link_title(title)
+}
+
+/// The entity reference `rest` starts with, at its `&`: what it stands for, and the index of
+/// its `;`.
+fn entity_at(rest: &str) -> Option<(String, usize)> {
+    let k = within(rest, 33).find(';')?;
+    let name = rest.get(1..k)?;
+    // CommonMark limits numeric references to seven decimal or six hexadecimal digits.
+    if let Some(num) = name.strip_prefix('#') {
+        let (digits, max) = match num.strip_prefix(['x', 'X']) {
+            Some(hex) => (hex, 6),
+            None => (num, 7),
+        };
+        if digits.len() > max {
+            return None;
+        }
+    }
+    decode_entity(name).map(|ch| (ch, k))
 }
 
 /// Parse `(dest "title")` at byte `at` (which holds `(`): (destination, title, index after `)`).
@@ -423,31 +466,15 @@ fn tokenize(s: &str, base: &Fmt, depth: usize, refs: &Refs) -> Vec<Node> {
                     i += 1;
                 }
             }
-            b'&' => {
-                let rest = s.get(i..).unwrap_or("");
-                match within(rest, 33).find(';').and_then(|k| {
-                    let name = rest.get(1..k)?;
-                    // CommonMark limits numeric references to seven decimal or six hexadecimal digits.
-                    if let Some(num) = name.strip_prefix('#') {
-                        let (digits, max) = match num.strip_prefix(['x', 'X']) {
-                            Some(hex) => (hex, 6),
-                            None => (num, 7),
-                        };
-                        if digits.len() > max {
-                            return None;
-                        }
-                    }
-                    decode_entity(name).map(|ch| (ch, k))
-                }) {
-                    Some((ch, k)) => {
-                        flush!();
-                        push_text(&mut nodes, &ch, base);
-                        i += k + 1;
-                        text_start = i;
-                    }
-                    None => i += 1,
+            b'&' => match entity_at(s.get(i..).unwrap_or("")) {
+                Some((ch, k)) => {
+                    flush!();
+                    push_text(&mut nodes, &ch, base);
+                    i += k + 1;
+                    text_start = i;
                 }
-            }
+                None => i += 1,
+            },
             _ => i += 1,
         }
     }

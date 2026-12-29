@@ -87,7 +87,7 @@ fn fmt_of(styles: &craft_wordmodel::styles::StyleSheet, cp: &CharProps, in_code:
         sup: e.vert_align == Some(VertAlign::Superscript),
         sub: e.vert_align == Some(VertAlign::Subscript),
         link: e.link.as_deref().map(Arc::from),
-        link_tooltip: e.link_tooltip.clone().filter(|_| e.link.is_some()),
+        link_tooltip: e.link_tooltip.clone().filter(|_| e.link.is_some()).and_then(super::kept_link_title),
         color: match e.color {
             Some(TextColor::Rgb(c)) => Some(c),
             _ => None,

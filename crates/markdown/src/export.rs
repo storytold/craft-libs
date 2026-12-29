@@ -226,7 +226,8 @@ fn link_end(l: &str, title: Option<&str>) -> String {
         out.push(open);
         for (i, c) in t.char_indices() {
             // What a reader would decode is escaped, as in a destination; a line break is a space.
-            if c == '\\' || (c == '&' && entity_like(t.get(i + 1..).unwrap_or(""))) {
+            // So is `|`, which in a table cell would end the cell.
+            if matches!(c, '\\' | '|') || (c == '&' && entity_like(t.get(i + 1..).unwrap_or(""))) {
                 out.push('\\');
             }
             out.push(if c.is_control() { ' ' } else { c });

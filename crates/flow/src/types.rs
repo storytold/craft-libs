@@ -25,6 +25,10 @@ pub const MAX_FONT_NAME: usize = 256;
 /// kept (#3713).
 pub const MAX_LINK: usize = 8 << 10;
 
+/// Longest link title (tooltip) the importers keep, in bytes; a longer one is cut short at a
+/// character.
+pub const MAX_LINK_TITLE: usize = 4 << 10;
+
 /// Link and font bytes the document's runs may carry between them. A flow's spans share one
 /// copy of a name ([`Fmt`]), but every run of a document owns its own: past this budget, runs
 /// lose their link and font rather than multiply a small file into gigabytes (#3713).
@@ -48,6 +52,24 @@ pub fn kept_link(target: &str) -> Option<Arc<str>> {
         dropped(Dropped::Link);
     }
     kept
+}
+
+/// `title` as a span's link title: `None` when it is blank, and cut at a character to
+/// [`MAX_LINK_TITLE`] when it is longer. A title that fits is not copied when it is shared
+/// already.
+pub fn kept_link_title<T: AsRef<str> + Into<Arc<str>>>(title: T) -> Option<Arc<str>> {
+    let s = title.as_ref();
+    if s.trim().is_empty() {
+        return None;
+    }
+    if s.len() <= MAX_LINK_TITLE {
+        return Some(title.into());
+    }
+    let mut end = MAX_LINK_TITLE;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s.get(..end).filter(|cut| !cut.trim().is_empty()).map(Arc::from)
 }
 
 /// What an importer leaves out to stay within a limit (review of #3873: no limit drops data
