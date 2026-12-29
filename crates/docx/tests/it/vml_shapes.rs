@@ -119,6 +119,18 @@ fn a_freeforms_holes_stay_open_when_saved() {
     let moves: Vec<_> = xml.split("<a:path ").skip(1).map(|p| p.split("</a:path>").next().unwrap().matches("<a:moveTo>").count()).collect();
     assert_eq!(moves, [2, 1], "{xml}");
     assert_eq!(paths(&craft_docx::read(&bytes).unwrap()), paths(&d));
+
+    // No outline is lost for the length of those before it in the same path.
+    use craft_wordmodel::freeform::{FreePath, MAX_POINTS};
+    let outline = |n: usize| FreePath { pts: (0..n).map(|i| [(i % 100) as f32, (i / 100) as f32]).collect(), closed: true };
+    for outlines in [vec![outline(MAX_POINTS), outline(4)], vec![outline(MAX_POINTS - 1); 21]] {
+        let mut d = d.clone();
+        d.objects_mut(&|_| true, &mut |o| {
+            let InlineObject::Shape { freeform: Some(f), .. } = o else { panic!("{o:?}") };
+            std::sync::Arc::make_mut(f).paths = outlines.clone();
+        });
+        assert_eq!(paths(&craft_docx::read(&craft_docx::write(&d).unwrap()).unwrap()), paths(&d));
+    }
 }
 
 #[test]

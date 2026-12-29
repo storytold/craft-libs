@@ -478,7 +478,10 @@ fn cust_geom(w: &mut W, f: &craft_wordmodel::freeform::Freeform, sw: f32, sh: f3
         w.empty("a:pt", &[("x", &emu(x)), ("y", &emu(y))]);
         w.close(tag);
     };
-    let mut joined = false;
+    // How many elements the open `a:path` has: `craft-drawingml` reads the first 100,000 of one, so
+    // outlines past that go into the next.
+    const MAX_ELEMENTS: usize = 100_000;
+    let (mut joined, mut elements) = (false, 0);
     for p in f.paths.iter().take(craft_wordmodel::freeform::MAX_PATHS) {
         let mut attrs = vec![("w", emu(pw)), ("h", emu(ph))];
         if !p.closed || f.is_ink() {
@@ -488,12 +491,16 @@ fn cust_geom(w: &mut W, f: &craft_wordmodel::freeform::Freeform, sw: f32, sh: f3
         // Closed outlines in a row are one path, so that one inside another cuts a hole in it
         // (the inside of an O): with a path of its own it would be filled.
         let filled = p.closed && !f.is_ink();
-        if joined && !filled {
+        let own = p.pts.len().clamp(2, craft_wordmodel::freeform::MAX_POINTS) + 1;
+        let joins = joined && filled && elements + own <= MAX_ELEMENTS;
+        if joined && !joins {
             w.close("a:path");
         }
-        if !(joined && filled) {
+        if !joins {
             w.open("a:path", &attrs);
+            elements = 0;
         }
+        elements += own;
         joined = filled;
         for (i, xy) in p.pts.iter().take(craft_wordmodel::freeform::MAX_POINTS).enumerate() {
             pt(w, if i == 0 { "a:moveTo" } else { "a:lnTo" }, *xy);

@@ -34,8 +34,12 @@ pub fn cust_geom(sppr: &El, w: f32, h: f32) -> Option<Freeform> {
         let mut cur: Vec<[f64; 2]> = Vec::new();
         let mut done: Vec<(Vec<[f64; 2]>, bool)> = Vec::new();
         for (op, args) in craft_drawingml::custgeom::parse_path(&p.d) {
-            if cur.len() >= MAX_POINTS || done.len() >= MAX_PATHS {
+            if done.len() >= MAX_PATHS {
                 break;
+            }
+            // A subpath keeps its first points; the end of it and the subpaths after it are still read.
+            if cur.len() >= MAX_POINTS && matches!(op, 'L' | 'C' | 'Q') {
+                continue;
             }
             match op {
                 'M' => {
