@@ -63,18 +63,43 @@ fn open_relative(root: BorrowedFd<'_>, relative: &Path, access: Access) -> Resul
     openat2(root, relative, flags(access), mode, LINUX_RESOLVE).map_err(to_reason)
 }
 
+/// Darwin's `O_RESOLVE_BENEATH` from sys/fcntl.h, which rustix does not expose on macOS.
+#[cfg(target_os = "macos")]
+const BENEATH: OFlags = OFlags::from_bits_retain(0x0000_1000);
+
+/// Darwin's ENOTCAPABLE from sys/errno.h.
+#[cfg(target_os = "macos")]
+const NOT_CAPABLE: Errno = Errno::from_raw_os_error(107);
+
+/// FreeBSD's native beneath-root open flag.
+#[cfg(target_os = "freebsd")]
+const BENEATH: OFlags = OFlags::RESOLVE_BENEATH;
+
+/// FreeBSD's native error for a lookup outside the descriptor.
+#[cfg(target_os = "freebsd")]
+const NOT_CAPABLE: Errno = Errno::NOTCAPABLE;
+
+/// Requires the kernel to reject an absolute directory lookup with the beneath-root flag.
+#[cfg(any(target_os = "macos", target_os = "freebsd"))]
+pub(crate) fn check_available(root: &OwnedFd) -> Result<(), Reason> {
+    let probe = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC | BENEATH;
+    match openat(root, "/", probe, Mode::empty()) {
+        Err(NOT_CAPABLE) => Ok(()),
+        _ => Err(Reason::Unsupported),
+    }
+}
+
 /// Opens a resolved path using the kernel's beneath-root and no-symlink checks.
 #[cfg(target_os = "macos")]
 fn open_relative(root: BorrowedFd<'_>, relative: &Path, access: Access) -> Result<OwnedFd, Reason> {
-    // Darwin's sys/fcntl.h defines O_RESOLVE_BENEATH, which rustix does not expose on macOS.
-    const BENEATH: OFlags = OFlags::from_bits_retain(0x0000_1000);
-    openat(root, relative, flags(access) | BENEATH | OFlags::NOFOLLOW_ANY, Mode::from_raw_mode(0o666)).map_err(to_reason)
+    let checks = BENEATH | OFlags::NOFOLLOW_ANY;
+    openat(root, relative, flags(access) | checks, Mode::from_raw_mode(0o666)).map_err(to_reason)
 }
 
 /// Opens beneath the FreeBSD root with the kernel enforcing containment.
 #[cfg(target_os = "freebsd")]
 fn open_relative(root: BorrowedFd<'_>, relative: &Path, access: Access) -> Result<OwnedFd, Reason> {
-    openat(root, relative, flags(access) | OFlags::RESOLVE_BENEATH | OFlags::NOFOLLOW, Mode::from_raw_mode(0o666)).map_err(to_reason)
+    openat(root, relative, flags(access) | BENEATH | OFlags::NOFOLLOW, Mode::from_raw_mode(0o666)).map_err(to_reason)
 }
 
 /// Walks each directory beneath the root without following replacement links.
@@ -101,8 +126,12 @@ fn open_relative(root: BorrowedFd<'_>, relative: &Path, access: Access) -> Resul
 /// A link that leads outside the root, or that can't be followed, is `Link`. Anything else is an
 /// ordinary file system error.
 fn to_reason(error: Errno) -> Reason {
+    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
+    if error == NOT_CAPABLE {
+        return Reason::Link;
+    }
     #[cfg(target_os = "freebsd")]
-    if matches!(error, Errno::MLINK | Errno::NOTCAPABLE) {
+    if error == Errno::MLINK {
         return Reason::Link;
     }
     if error == Errno::LOOP || error == Errno::XDEV { Reason::Link } else { Reason::Io(io::Error::from(error)) }

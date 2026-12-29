@@ -151,7 +151,7 @@ impl Root {
             Reason::Io(source) => root_io(path, source),
             reason => RootError::Refused { path: path.into(), reason },
         })?;
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
         open::check_available(&dir).map_err(|reason| RootError::Refused { path: path.into(), reason })?;
         Ok(Self { path: canonical, alias: path.into(), dir })
     }
@@ -243,7 +243,8 @@ impl Confinement {
     /// # Errors
     ///
     /// Returns a [`Refusal`] for the same reasons as [`Confinement::open_write`], and when the name
-    /// already exists.
+    /// already exists. A failure during verification of a newly created handle can leave an empty
+    /// file at the requested name.
     pub fn create(&self, path: impl AsRef<Path>) -> Result<OpenFile, Refusal> {
         self.access(path.as_ref(), Access::Create)
     }

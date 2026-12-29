@@ -10,6 +10,7 @@ write roots, and every file it touches goes through one of three calls:
 
 Each returns an `OpenFile` handle, or a `Refusal` that names the path, the access, the roots and the
 reason. The caller uses the handle. It never receives a path to open later.
+A refusal during verification of a newly created handle can leave an empty file at the requested name.
 
 ## Rules
 
@@ -26,8 +27,8 @@ reason. The caller uses the handle. It never receives a path to open later.
 
 ## Platforms
 
-Linux requires kernel 5.6 or later and uses `openat2` beneath an open root descriptor. macOS and FreeBSD use their
-beneath-root open flags. Other Unix platforms walk one component at a time without following links.
+Linux requires kernel 5.6 or later and uses `openat2` beneath an open root descriptor. macOS and FreeBSD check that the running kernel honors their
+beneath-root open flags before accepting a root. Other Unix platforms walk one component at a time without following links.
 Windows opens each component relative to a held directory and compares the normalized names
 reported by the handles. It refuses mapped network drives, drive-relative paths and alternate
 data streams. Local Windows volumes must support hard links so the file's link count can be checked.
