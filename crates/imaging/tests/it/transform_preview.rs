@@ -9,8 +9,8 @@ use craft_behavior::kurbo::{Point, Rect as DocRect};
 use craft_host::{AppInfo, Host, ManualJobs};
 use craft_imaging::fold_order::cell_order;
 use craft_imaging::ui::transform_preview::{
-    PreviewDisplay, PreviewMap, PreviewPixels, PreviewTextures, StylePlan, StyledBudget, StyledContent, StyledFrame, StyledPreview, StyledSource,
-    TextureChoice, TransformPreview,
+    PreviewDisplay, PreviewMap, PreviewMesh, PreviewPixels, PreviewTextures, StylePlan, StyledBudget, StyledContent, StyledFrame, StyledPreview,
+    StyledSource, TextureChoice, TransformPreview,
 };
 use craft_imaging::ui::warp::WarpMesh;
 use craft_ui::canvas::{Canvas, PixelRect};
@@ -93,6 +93,30 @@ fn a_preview_clipped_to_a_frame_keeps_its_texture_coordinates() {
     }
 }
 
+/// A small frame far from the document's origin still cuts the picture under it.
+#[trial]
+fn a_small_clip_frame_far_from_the_origin_keeps_its_part_of_the_preview() {
+    let far = |x: f64, y: f64| pt(1e9 + x, 1e9 + y);
+    let picture = [far(0.0, 0.0), far(10.0, 0.0), far(10.0, 10.0), far(0.0, 10.0)];
+    let frame = [far(2.0, 2.0), far(7.0, 2.0), far(7.0, 7.0), far(2.0, 7.0)];
+    let mesh = PreviewMap::quad(picture).build(1.0, [1.0, 1.0]).clipped_to_quad(frame);
+    assert!(!mesh.indices.is_empty());
+    for p in &mesh.points {
+        assert!(p.x >= frame[0].x - 1e-3 && p.x <= frame[2].x + 1e-3 && p.y >= frame[0].y - 1e-3 && p.y <= frame[2].y + 1e-3, "{p:?}");
+    }
+}
+
+#[trial]
+fn a_clip_frame_with_one_distant_corner_keeps_an_inside_triangle() {
+    let frame = [pt(1e9, 1e9), pt(0.0, 1e-8), pt(0.0, 0.0), pt(1e-8, 0.0)];
+    let mut mesh = PreviewMesh::default();
+    mesh.points = vec![pt(0.0, 0.0), pt(5e-9, 0.0), pt(1.0, 1.0)];
+    mesh.rest = mesh.points.clone();
+    mesh.uv = vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
+    mesh.indices = vec![0, 1, 2];
+    assert_eq!(mesh.clone().clipped_to_quad(frame), mesh);
+}
+
 // A Distort dragged past the horizon leaves the cells with a corner on the far side out of the mesh; the cells in
 // front stay.
 #[trial]
@@ -173,18 +197,31 @@ fn a_turned_over_cell_draws_last_and_an_unbounded_cell_goes_under() {
     pos[2] = [f64::INFINITY, 0.0];
     pos[5] = [f64::NAN, 1.0];
     assert_eq!(cell_order(&pos, &rest, 3), vec![1, 0]);
+    // So does one whose other corners lie on both sides of the unbounded one: it counts as not turned over.
+    let pos = [[0.0, 0.0], [1.0, 0.0], [2.0, 1.5], [0.0, 1.0], [1.0, -1.0], [f64::INFINITY, 1.0]];
+    assert_eq!(cell_order(&pos, &rest, 3), vec![1, 0]);
 
     // Mirrored cells go on top even when they moved less than the cells around them; a mirrored placement as a whole
     // turns nothing over.
     let rest = [[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [3.0, 0.0], [0.0, 1.0], [1.0, 1.0], [2.0, 1.0], [3.0, 1.0]];
     let pos = [[-9.0, 0.0], [1.0, 0.0], [2.2, 0.0], [1.6, 0.0], [-9.0, 1.0], [1.0, 1.0], [2.2, 1.0], [1.6, 1.0]];
     assert_eq!(cell_order(&pos, &rest, 4), vec![1, 0, 2]);
+    // The order is the same far from the origin.
+    let far = |points: [[f64; 2]; 8]| points.map(|[x, y]| [x + 1e9, y + 1e9]);
+    assert_eq!(cell_order(&far(pos), &far(rest), 4), vec![1, 0, 2]);
     let mirrored = rest.map(|[x, y]| [-x, y]);
     assert_eq!(cell_order(&mirrored, &mirrored, 4), vec![0, 1, 2]);
 
     // Mismatched lengths and a row under 2 give no cells.
     assert!(cell_order(&pos, &rest[..5], 4).is_empty());
     assert!(cell_order(&pos, &rest, 1).is_empty());
+}
+
+#[trial]
+fn a_cell_with_one_distant_corner_still_draws_last_when_turned_over() {
+    let rest = [[0.0, 1.0], [1.0, 1.0], [2.0, 1.0], [0.0, 0.0], [1.0, 0.0], [2.0, 0.0]];
+    let pos = [[1e9, 1e9], [0.0, 1e-8], [3e9, 1e-8], [1e-8, 0.0], [0.0, 0.0], [3e9, 0.0]];
+    assert_eq!(cell_order(&pos, &rest, 3), vec![1, 0]);
 }
 
 // The work stays within its budget for any box, and a box that cannot be composited is refused.

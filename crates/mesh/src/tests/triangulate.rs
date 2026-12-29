@@ -87,6 +87,32 @@ fn concave_faces_are_not_fanned_across_their_notch() {
 }
 
 #[test]
+fn a_small_concave_face_far_from_the_origin_is_cut_as_at_the_origin() {
+    let notch = [[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [1.0, 0.5], [0.0, 2.0]];
+    let part = polygon(notch.len());
+    let at = |offset: f64| notch.map(|[x, y]| [x + offset, y + offset, offset]);
+    let near: Vec<[Corner; 3]> = part.triangles_in(&at(0.0)).collect();
+    assert_ne!(near, part.triangles().collect::<Vec<_>>(), "a fan covers the notch");
+    assert_eq!(part.triangles_in(&at(1e9)).collect::<Vec<_>>(), near);
+    // A notch narrower than the rounding of the distance to the first corner is still cut.
+    let narrow = [[1e9, 0.0], [0.0, 0.0], [1e-8, 3.0], [0.0, 3.0], [0.0, 5.0], [1e9, 5.0]].map(|[x, y]| [x, y, 0.0]);
+    let part = polygon(narrow.len());
+    assert_ne!(part.triangles_in(&narrow).collect::<Vec<_>>(), part.triangles().collect::<Vec<_>>());
+}
+
+#[test]
+fn a_concave_face_with_one_distant_corner_keeps_its_winding() {
+    let outline = [[1e9, 0.0], [0.0, 1e-26], [0.0, 1e-8], [-1e-8, 1e-8], [-5e-9, 5e-9], [-1e-8, 0.0], [0.0, 0.0]];
+    let positions = outline.map(|[x, y]| [x, y, 0.0]);
+    let part = polygon(outline.len());
+    let triangles: Vec<_> = part.triangles_in(&positions).collect();
+    assert_eq!(triangles.len(), outline.len() - 2);
+    for triangle in triangles {
+        assert!(area2(&triangle.map(|c| outline[c.position as usize])) > 0.0, "{triangle:?}");
+    }
+}
+
+#[test]
 fn convex_faces_keep_their_fan() {
     let hexagon: Vec<[f64; 2]> = (0..6).map(|k| [(k as f64).cos(), (k as f64).sin()]).collect();
     let positions = lift(&hexagon);

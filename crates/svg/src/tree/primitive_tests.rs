@@ -97,6 +97,16 @@ fn a_small_rectangle_far_from_the_origin_is_a_rectangle() {
 }
 
 #[test]
+fn a_path_with_a_point_that_is_not_a_number_is_no_primitive() {
+    for x in [f64::NAN, f64::INFINITY] {
+        let mut segments = vec![Segment::MoveTo([0.0, 0.0])];
+        segments.extend([[x, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]].map(Segment::LineTo));
+        segments.push(Segment::Close);
+        assert_eq!(recognize(&segments), None, "{x}");
+    }
+}
+
+#[test]
 fn hand_written_segments_are_recognised_too() {
     // Square corners written clockwise from the bottom left, closed by returning to the start.
     let square = [
