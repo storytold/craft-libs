@@ -71,6 +71,11 @@ impl<'a> EnvView<'a> {
         self.scoped.scroll_owner.map(|owner| owner.id)
     }
 
+    /// Whether the innermost scroll owner shows the component through a view of its own (`Scoped::in_view_body`).
+    pub(crate) fn in_view_body(&self) -> bool {
+        self.scoped.in_view_body()
+    }
+
     /// The height at the top of the scroll owner's view that covers the component (`ScrollOwner::covered`).
     pub(crate) fn scroll_covered(&self) -> f32 {
         self.scoped.scroll_owner.map_or(0.0, |owner| owner.covered)

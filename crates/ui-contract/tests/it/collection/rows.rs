@@ -14,6 +14,7 @@ use craft_ui::contract::{
 };
 use craft_ui::runtime::focus::{FocusTarget, request};
 use craft_ui::style::StyleCx;
+use craft_ui::testing::contract::take_reveal;
 use craft_ui::testing::focus::{AccessActionKind, access_request_on, is_focused};
 use craft_ui::testing::layout::{Block, in_region};
 use craft_ui::testing::{Frames, Target, input, pointer, trial};
@@ -1846,6 +1847,36 @@ impl Component for ViewBody {
 }
 
 impl craft_ui::contract::Container for ViewBody {}
+
+/// Focus that arrives on a list in a canvas-like body asks for no pan of that view, whether the list is capped or not.
+/// A key move in the list does.
+#[trial]
+fn focus_on_a_list_in_a_view_does_not_pan_the_view() {
+    for capped in [false, true] {
+        let (log, source) = (Log::new(), Count(30));
+        let view = Cell::new(None);
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| {
+            let body = ViewBody { common: Common::new(), props: ContainerProps::new().scroll_owner(true) };
+            let shown = body.show_at(ui, Rect::from_min_size(ORIGIN, VIEW), |ui, _| {
+                let mut list = Probe::new(SelectMode::Single).id_salt("list");
+                if capped {
+                    list.items = list.items.max_rows(5);
+                }
+                log.take(list.show_items(ui, &source, &mut |key, _| ProbeRow::new(*key, log)));
+            });
+            view.set(Some(shown.output.id));
+        };
+        frames.idle(3, &mut show);
+        let view = view.get().expect("the view ran");
+        request(&frames.ctx, FocusTarget::Id(log.id()));
+        frames.idle(3, &mut show);
+        assert!(is_focused(&frames.ctx, log.id()), "capped {capped}: the list has the focus");
+        assert_eq!(take_reveal(&frames.ctx, view), None, "capped {capped}: the focus asks for no pan");
+        press(&mut frames, Key::End, Modifiers::NONE, &mut show);
+        assert!(take_reveal(&frames.ctx, view).is_some(), "capped {capped}: the key move asks for its row");
+    }
+}
 
 /// An ordinary collection inside a canvas-like body leaves the wheel to that view; its shown rows keep
 /// the view owner so nested controls/collections remain in document scope. An explicitly capped list instead

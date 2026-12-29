@@ -112,10 +112,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     }
 
     /// What a focus that arrived on the collection shows in the scroll owner around it: what the collection shows of its
-    /// part `part`, moved by `moved_x`, or of its lead row, else its start (`start_shown`). `None` for a collection in a
-    /// view's body: the view stays where the user panned it.
+    /// part `part`, moved by `moved_x`, or of its lead row, else its start (`start_shown`). A lead row that its own rows
+    /// scrolled out stays out: the focus moves only what is around the collection. `None` for a collection in a view's
+    /// body, whether it scrolls its rows or not: the view stays where the user panned it.
     fn arrival_shown(&self, cx: &Cx<'_, C>, part: Option<PartRef>, moved_x: f32, rtl: bool) -> Option<Rect> {
-        if self.in_view {
+        if cx.core.env.in_view_body() {
             return None;
         }
         let shown = match part {
