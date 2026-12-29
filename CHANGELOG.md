@@ -6,7 +6,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-rtf: a table cell shaded by a percentage or pattern colour is filled
 
-- Table cells of RTF files shaded with a percentage (`\clshdng`) or a pattern colour (`\clcfpat`) show that shade. They were white, or had only their background colour.
+- Table cells of RTF files shaded with a percentage (`\clshdng`) show that shade, in their pattern colour (`\clcfpat`) if they have one. They were white, or had only their background colour.
 
 ### craft-pathops: a point inside a thin curved wall
 

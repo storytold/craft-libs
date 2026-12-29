@@ -506,6 +506,8 @@ fn a_cells_shading_percentage_mixes_with_its_color() {
         r"\clshdng2147483647\clcbpat1",
         r"\clcbpatraw2",
         r"\clcbpat1\clcbpatraw2",
+        r"\clcbpat0\clcbpatraw2",
+        r"\clcbpatraw2\clcbpat0",
     ]);
     let (red, blue) = (Rgb(200, 0, 0), Rgb(0, 100, 200));
     let want = [
@@ -518,6 +520,8 @@ fn a_cells_shading_percentage_mixes_with_its_color() {
         Some(Rgb::BLACK),
         Some(blue),
         Some(red),
+        None,
+        None,
     ];
     assert_eq!(got, want);
 }

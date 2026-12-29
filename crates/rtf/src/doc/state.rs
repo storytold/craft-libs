@@ -307,6 +307,8 @@ pub(super) struct CellDef {
     pub(super) vmerge: u8,
     pub(super) hmerge: u8,
     pub(super) shading: Option<Rgb>,
+    /// The cell has a `\clcbpat`, also when that is the automatic colour (no `shading`).
+    pub(super) has_background: bool,
     /// The pattern over that colour (`\clshdng`): the part of it covered, in hundredths of a
     /// percent, and its own colour (`\clcfpat`; black without one).
     pub(super) pattern: i32,
