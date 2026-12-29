@@ -87,6 +87,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
   or a link that elides, narrows before a button beside it, and a field gives its blank length first. Before, the first
   child kept its width and the button after it showed a cut label while the text still had room.
 
+### craft-mesh-ops: a UV remap and smooth normals can return an out-of-memory error
+
+- `Mesh::map_material_uvs`, `Mesh::map_material_uvs_with` and `Mesh::map_material_uvs_with_options` return
+  `GeomError::OutOfMemory` and leave the mesh's contents unchanged when memory for the vertex copies or the new tangents
+  cannot be reserved. The capacity of an array reserved before a later reservation failed can be larger. Before, the
+  process ended. A failed allocation inside MikkTSpace still ends the process. When a material has 16,384 triangles or
+  more, an allocation failure in Rayon's global thread pool can end the process or cause a panic.
+- New `Mesh::try_smooth_normals` and `Mesh::try_compute_smooth_normals` return the same error. `smooth_normals` and
+  `compute_smooth_normals` still end the process.
+
 ### craft-mesh-ops: normals and tangents can return an out-of-memory error
 
 - New `Mesh::try_compute_normals`, `Mesh::try_compute_tangents` and `Mesh::try_compute_tangents_split` return
