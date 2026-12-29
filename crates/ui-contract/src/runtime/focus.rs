@@ -1994,8 +1994,16 @@ pub(crate) fn reveal_again(ctx: &Context, owner: Id, layer: areas::Layer, view: 
         .or_else(|| widget_bounds(root))
         .and_then(|(from, rect, clip)| {
             let part = key.1.and_then(|part| crate::runtime::pointer::last_member_bounds(ctx, root, key.0, Some(part)));
-            match part.filter(|(layer, ..)| *layer == from) {
-                Some((_, part, clip)) => {
+            // A part of the rows' space of a zoomed collection is on the rows' layer, in the points of that layer.
+            let part = part.and_then(|(on, part, clip)| match on {
+                on if on == from => Some((part, clip)),
+                on if crate::runtime::pointer::in_body_on(ctx, on, from) => {
+                    Some((areas::between_layers(ctx, on, from, part), areas::between_layers(ctx, on, from, clip)))
+                }
+                _ => None,
+            });
+            match part {
+                Some((part, clip)) => {
                     // A part can reach past the component, as the text of a field does, or lie beside it, as an edge
                     // handle does.
                     let inside = part.intersect(rect);

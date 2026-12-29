@@ -65,16 +65,12 @@ pub(crate) fn cross(a: P, b: P, p: P) -> f64 {
     (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0)
 }
 
-/// The side of the edge that holds `p`, with only the error of the cross product treated as zero.
-fn side_of(a: P, b: P, p: P) -> Option<Ordering> {
+/// [`cross`] and the bound of its error where no product underflows, or None when it is too large for an `f64`.
+fn rounded_turn(a: P, b: P, p: P) -> Option<(f64, f64)> {
     let left = (b.0 - a.0) * (p.1 - a.1);
     let right = (b.1 - a.1) * (p.0 - a.0);
     let turn = left - right;
-    if !turn.is_finite() {
-        return None;
-    }
-    let roundoff = left.abs().max(right.abs()) * (8.0 * f64::EPSILON);
-    Some(if turn.abs() <= roundoff { Ordering::Equal } else { turn.total_cmp(&0.0) })
+    turn.is_finite().then(|| (turn, left.abs().max(right.abs()) * (8.0 * f64::EPSILON)))
 }
 
 /// A convex clip polygon with positive orientation, or None when its convexity is uncertain.
@@ -100,7 +96,8 @@ pub(crate) fn convex(pts: &[P]) -> Option<Vec<P>> {
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
         let (a, b, c) = (v[(i + n - 1) % n], v[i], v[(i + 1) % n]);
-        let side = side_of(a, b, c)?;
+        let (turn, roundoff) = rounded_turn(a, b, c)?;
+        let side = if turn.abs() <= roundoff { Ordering::Equal } else { exact_side(a, b, c)? };
         if side == Ordering::Equal {
             // Equal coordinates prove an axis-aligned straight edge. A diagonal within the
             // roundoff bound can still contain a real corner, so keep the original path there.
@@ -133,19 +130,20 @@ fn crosses_itself(pts: &[P]) -> bool {
     (0..n).map(turn).sum::<f64>() > 1.5 * std::f64::consts::TAU
 }
 
-/// `x + y` rounded, and what the rounding left out.
-fn sum_and_error(x: f64, y: f64) -> (f64, f64) {
-    let sum = x + y;
-    let added = sum - x;
-    (sum, (x - (sum - added)) + (y - added))
-}
-
-/// The side of the edge that holds `p`, without rounding: [`side_of`], and where that is too close to zero to tell,
-/// the sign of the exact cross product.
+/// The side of the edge that holds `p`, without rounding: the sign of the rounded cross product, and where that is too
+/// close to zero or too large to tell, of the exact one. `None` only when a coordinate is not finite.
 pub(crate) fn exact_side(a: P, b: P, p: P) -> Option<Ordering> {
-    let side = side_of(a, b, p)?;
-    if side != Ordering::Equal {
-        return Some(side);
+    // Products near the smallest `f64` round to a multiple of it, which the bound leaves out.
+    if let Some((turn, roundoff)) = rounded_turn(a, b, p)
+        && turn.abs() > roundoff + f64::from_bits(4)
+    {
+        return Some(turn.total_cmp(&0.0));
+    }
+    if ![a, b, p].iter().all(|q| q.0.is_finite() && q.1.is_finite()) {
+        return None;
+    }
+    if a == b {
+        return Some(Ordering::Equal);
     }
     // On the line of a horizontal or vertical edge the coordinates themselves tell the side.
     if a.0 == b.0 {
@@ -154,33 +152,49 @@ pub(crate) fn exact_side(a: P, b: P, p: P) -> Option<Ordering> {
     if a.1 == b.1 {
         return if b.0 > a.0 { p.1.partial_cmp(&a.1) } else { a.1.partial_cmp(&p.1) };
     }
-    // Products of very small coordinates would lose their errors; a power of two changes no digit.
-    let small = [a, b, p].iter().all(|q| q.0.abs().max(q.1.abs()) < 2f64.powi(-300));
-    let [a, b, p] = [a, b, p].map(|q| if small { (q.0 * 2f64.powi(600), q.1 * 2f64.powi(600)) } else { q });
-    let (dx, dy) = (sum_and_error(b.0, -a.0), sum_and_error(b.1, -a.1));
-    let (px, py) = (sum_and_error(p.0, -a.0), sum_and_error(p.1, -a.1));
-    // The exact cross product is the sum of 16 numbers: each product of two parts is its rounded value and its error.
-    // `parts` holds the exact sum so far, smallest part first, so its last part that is not zero has its sign
-    // (Shewchuk, "Adaptive Precision Floating-Point Arithmetic", 1997: https://doi.org/10.1007/PL00009321).
-    let mut parts = [0.0; 16];
-    let mut len = 0;
-    let mut add = |term: f64| {
-        let mut carry = term;
-        for part in &mut parts[..len] {
-            (carry, *part) = sum_and_error(carry, *part);
-        }
-        parts[len] = carry;
-        len += 1;
-    };
-    for (edge, offset) in [(dx, py), ((-dy.0, -dy.1), px)] {
-        for (u, v) in [(edge.1, offset.1), (edge.1, offset.0), (edge.0, offset.1), (edge.0, offset.0)] {
-            let product = u * v;
-            add(u.mul_add(v, -product));
-            add(product);
+    Some(exact_turn(a, b, p))
+}
+
+/// The digits of a finite `value`, a whole number below 2^53, and its exponent: `value` is, apart from its sign,
+/// `digits * 2^(exponent - 1074)`.
+fn digits(value: f64) -> (u128, usize) {
+    let bits = value.to_bits();
+    let (exponent, fraction) = ((bits >> 52) as usize & 0x7ff, u128::from(bits & ((1 << 52) - 1)));
+    if exponent == 0 { (fraction, 0) } else { (fraction | 1 << 52, exponent - 1) }
+}
+
+/// The sign of [`cross`] for finite points, from whole numbers only. Each product of two coordinates is a whole multiple
+/// of 2^-2148 and below 2^2048, so the sum of products fits a number of fixed size and no step rounds.
+fn exact_turn(a: P, b: P, p: P) -> Ordering {
+    // The cross product multiplied out, where `a.0 * a.1` cancels.
+    let products = [(b.0, p.1), (-b.0, a.1), (-a.0, p.1), (-b.1, p.0), (b.1, a.0), (a.1, p.0)];
+    // 64 bits to a place, lowest first. A place takes the parts of all products, with their signs, before any is carried.
+    let mut places = [0i128; 66];
+    for (u, v) in products {
+        let ((u_digits, u_exponent), (v_digits, v_exponent)) = (digits(u), digits(v));
+        let product = u_digits * v_digits;
+        let (place, shift) = ((u_exponent + v_exponent) / 64, (u_exponent + v_exponent) % 64);
+        let (low, high) = (u128::from(product as u64) << shift, (product >> 64) << shift);
+        let parts = [low as u64, (low >> 64) as u64, high as u64, (high >> 64) as u64].map(i128::from);
+        let sign = if u.is_sign_negative() == v.is_sign_negative() { 1 } else { -1 };
+        for (sum, part) in places[place..].iter_mut().zip([parts[0], parts[1] + parts[2], parts[3]]) {
+            *sum += sign * part;
         }
     }
-    let turn = parts.iter().rev().copied().find(|part| *part != 0.0).unwrap_or(0.0);
-    turn.is_finite().then(|| turn.total_cmp(&0.0))
+    let (mut carry, mut any) = (0i128, false);
+    for sum in places {
+        let total = sum + carry;
+        any |= total as u64 != 0;
+        carry = total >> 64;
+    }
+    // What is carried out of the last place is -1 for a negative sum and 0 for any other.
+    if carry < 0 {
+        Ordering::Less
+    } else if any {
+        Ordering::Greater
+    } else {
+        Ordering::Equal
+    }
 }
 
 fn inside_poly(clip: &[P], p: P) -> bool {
