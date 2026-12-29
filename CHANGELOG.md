@@ -114,6 +114,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `TexturesDelta::append` in the new pin no longer drops those images.
 - `testing::snapshot::Renderer::finish` frees the textures of the finished context before it returns. With the new pin,
   egui's test renderer keeps a freed texture until its next step.
+
 ### craft-ui-contract: a `Grid` row of tiles ends at the tiles it shows
 
 - In a `Grid` sized from its content or in an unbounded room, a collection such as `TileGrid` that fills a `Content`
@@ -141,12 +142,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the samples that `PngDecodeRows::step_stream` gives. Interlaced and animated files are refused.
 - A palette PNG whose palette is cut inside a color or has more than 256 colors is an error. It made the decoder panic.
 
-### craft-ui-contract: a `Grid` row of tiles ends at the tiles it shows
-
-- In a `Grid` sized from its content or in an unbounded room, a collection such as `TileGrid` that fills a `Content`
-  or `Even` column sets its row height from the items that fit across that column. This also applies to collections in
-  memoized views and to grids with `GridFit::Fixed`.
-- In a grid sized from its content, the collection keeps to its column beside a `Fill` column.
 ### craft-pathops: a stroke region that lacks an outline can be told from a complete one
 
 - New `try_stroke_region` returns a `PathOpsError` when an outline is too complex to sweep, on its own or together with
@@ -222,12 +217,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `live_paint`, `shape_builder`, `adjacency` and the other functions that map paths could lose the faces beside a line
   when a straight cubic lay over it, such as one with a handle at only one end. The cubic and the line are now one edge.
 
-### craft-pathops: a trap that cannot be made can be told from a trap that is not needed
-
-- New `try_trap_band` returns a `PathOpsError` when the shapes are too complex to combine, or when a size or a needed
-  coordinate is not finite. `trap_band` still gives an empty path then, which looks the same as two shapes that need no
-  trap.
-
 ### craft-svg, `vendor/usvg`: a filter primitive covers its inputs by default, and one without an area stays alone
 
 - In an SVG filter, a primitive that reads only the results of other primitives takes the `x`, `y`, `width` and `height`
@@ -278,14 +267,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
   and a glyph of a Type 3 font in any pattern. It no longer applies the nonzero overprint mode (`/OPM 1`) to gradients.
 - New in `hayro-interpret`: `Device::groups_text_fill_and_stroke`. A device that returns `true` gets the group. The
   default is `false`, and such a device gets the same calls as before.
-
-### craft-design-lint: `contract/dialog-id` finds a dialog whose automatic id depends on another dialog
-
-- The lint reports a `Dialog` with an automatic id that is shown after another one in the same scope, when the first one
-  is not shown in every pass, such as behind an `if`. The second dialog's id changes when the first one opens or closes,
-  and it loses its place, size and kept state.
-- To fix a finding, give the reported dialog an `.id_salt(..)` or an `.id(..)`, or show the first one in every pass with
-  `.opened(..)`.
 
 ### craft-platform: a picture copied by a program that offers only the picture pastes on X11
 
