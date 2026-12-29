@@ -711,6 +711,9 @@ fn letters_and_signs_written_as_commands_are_kept() {
         (r"\glqq Ja\grqq{} and/or \og oui\fg{}", "„Ja“ and/or «\u{A0}oui\u{A0}»"),
         (r"input\slash output", "input/output"),
         (r"\nicefrac{1}{2} and \sfrac{3}{4}", "1/2 and 3/4"),
+        (r"\og oui \fg{} non", "«\u{A0}oui\u{A0}» non"),
+        (r"\nicefrac12 cup, \sfrac1{12} \sfrac{1}23", "1/2 cup, 1/12 1/23"),
+        (r"\sfrac{7}[:]{12}", "7:12"),
     ] {
         assert_eq!(texts(src), [text], "{src}");
     }

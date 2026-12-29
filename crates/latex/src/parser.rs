@@ -600,6 +600,12 @@ impl<'a> Parser<'a> {
                 };
                 self.ctx.align = Some(a);
             } else {
+                if name == "fg"
+                    && let Some(Inline::Text(t, _)) = self.para.inlines.last_mut()
+                {
+                    // Its own no-break space takes the place of a space before it.
+                    t.truncate(t.trim_end_matches([' ', '\n']).len());
+                }
                 self.text(sym);
             }
             return;
@@ -783,9 +789,11 @@ impl<'a> Parser<'a> {
             }
             "nicefrac" | "sfrac" => {
                 let _ = self.opt_arg();
-                self.with_arg(|_| {});
-                self.text("/");
-                self.with_arg(|_| {});
+                self.fraction_part();
+                // `\sfrac{7}[:]{12}` names the sign between the two.
+                let sign = if name == "sfrac" { self.opt_arg() } else { None };
+                self.text(sign.as_deref().unwrap_or("/"));
+                self.fraction_part();
             }
             "footnote" | "footnotetext" | "marginpar" => {
                 let _ = self.opt_arg();
@@ -858,6 +866,24 @@ impl<'a> Parser<'a> {
                 let _ = self.opt_arg();
             }
         }
+    }
+
+    /// One of a fraction's two arguments. Without braces it is one character: `\nicefrac12`.
+    fn fraction_part(&mut self) {
+        let mut text = self.pending.take().filter(|p| !skip_blank(p).is_empty());
+        if text.is_none() {
+            self.skip_spaces();
+            if let Some(Tok::Text(s)) = self.t.get(self.pos) {
+                self.pos += 1;
+                text = Some(s);
+            }
+        }
+        let Some(text) = text else { return self.with_arg(|_| {}) };
+        let mut chars = skip_blank(text).chars();
+        if let Some(c) = chars.next() {
+            self.text(c.encode_utf8(&mut [0; 4]));
+        }
+        self.pending = Some(chars.as_str()).filter(|rest| !rest.is_empty());
     }
 
     fn with_arg(&mut self, f: impl FnOnce(&mut Fmt)) {

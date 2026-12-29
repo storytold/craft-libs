@@ -7,7 +7,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-latex: letters, signs and fractions written as commands are kept
 
 - Letters such as `\TH`, `\dh`, `\dj` and `\ng`, the signs of LaTeX's text symbol set (`\textdollar`, `\textperthousand`, `\texttwosuperior`, `\textrightarrow`…), `\slash`, and babel's German and French quotation marks are read as their characters. They were dropped.
-- `\nicefrac{1}{2}` and `\sfrac{1}{2}` are read as `1/2`, not `12`.
+- `\nicefrac{1}{2}` and `\sfrac{1}{2}` in text are read as `1/2`, not `12`.
 
 ### craft-pathops: a point inside a thin curved wall
 
