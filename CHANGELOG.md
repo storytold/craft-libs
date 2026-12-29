@@ -3210,6 +3210,14 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   counted the wrong number of columns and a collapsed window had the wrong height. `StyleCx::with_scoped` gives the style
   context of a scope inside the one a `Ui` is in, and `IconicSizes::of_scope` a collapsed column's sizes there.
 
+### craft-ui-panels: a right click on a tool of a rail can offer its settings
+
+- `RailTool::settings(label)` names a row for the tool's settings. A right click, or the Menu key, on the button that
+  shows the tool opens the flyout with that row under the tools and a rule, and a tool alone in its slot opens a menu of
+  the row alone. `ToolRailOutput::settings` is the tool whose row ran. A hold, a drag off the button and a double-click
+  open the flyout without the row, and a tool with no name set works as before.
+- `FlyoutButton` reports the row in `FlyoutOutput::settings_ran`.
+
 ### craft-ui-panels: a right click on a tool slot selects its tool
 
 - A right click, or the Menu key, on a `ToolRail` slot with a flyout selects the tool the slot shows as well as opening
