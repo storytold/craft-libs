@@ -133,7 +133,7 @@ enum RenderMode {
 
 struct LeasedThumb {
     revision: u64,
-    lease: Option<Arc<()>>,
+    lease: Option<Arc<dyn Any + Send + Sync>>,
     mode: RenderMode,
     runs: Arc<AtomicUsize>,
 }
@@ -152,7 +152,7 @@ impl LeasedThumb {
 
 impl ThumbSource<u32> for LeasedThumb {
     fn revision_guard(&self, _key: &u32, _request: &ThumbRequest) -> Option<Arc<dyn Any + Send + Sync>> {
-        self.lease.as_ref().map(|lease| Arc::clone(lease) as Arc<dyn Any + Send + Sync>)
+        self.lease.clone()
     }
 
     fn revision(&self, _key: &u32, _request: &ThumbRequest) -> Revision {
@@ -585,6 +585,38 @@ fn asset_inputs_survive_catalog_reload_and_retired_work_cannot_overwrite_the_new
     source.revision = old.revision().get();
     thumb_frame(&mut frames, &thumbs, &source, 0);
     assert_eq!(source.runs.load(Ordering::Relaxed), 2);
+}
+
+/// A lease that calls its thumbnails when it is dropped.
+struct ReentrantLease {
+    ctx: Context,
+    thumbnails: Thumbnails<u32>,
+    released: Arc<AtomicUsize>,
+}
+
+impl Drop for ReentrantLease {
+    fn drop(&mut self) {
+        self.thumbnails.retain(&self.ctx, |_| true);
+        self.released.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Retiring a finished result drops its lease with no lock held, so the lease's destructor may call the thumbnails.
+/// With a lock held this test never ends.
+#[trial]
+fn a_retired_lease_may_call_the_thumbnails_when_dropped() {
+    let mut frames = Frames::new();
+    let ctx = frames.ctx.clone();
+    let (thumbnails, jobs) = leased_thumbnails(&ctx, 1, 16, usize::MAX);
+    let released = Arc::new(AtomicUsize::new(0));
+    let (mut source, _) = LeasedThumb::new(1, RenderMode::Later);
+    source.lease = Some(Arc::new(ReentrantLease { ctx: ctx.clone(), thumbnails: thumbnails.clone(), released: Arc::clone(&released) }));
+    thumb_frame(&mut frames, &thumbnails, &source, 1);
+    drop(source);
+    jobs.run_all();
+    assert_eq!(released.load(Ordering::Relaxed), 0, "the finished result keeps the lease");
+    thumbnails.retain(&ctx, |_| false);
+    assert_eq!(released.load(Ordering::Relaxed), 1);
 }
 
 #[trial]

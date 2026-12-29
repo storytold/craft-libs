@@ -348,8 +348,10 @@ impl<K: TextureKey> TextureLoader<K> {
             let (revision, result, guard) = finished.result;
             waiting.push((finished.key, revision, result, guard));
         }
-        waiting.retain(|(k, _, _, _)| !removed.contains(k));
+        let retired: Vec<_> = waiting.extract_if(.., |(k, _, _, _)| removed.contains(k)).collect();
         drop(waiting);
+        // An app's lease may call the loader when it is dropped.
+        drop(retired);
         self.store.retain(ctx, keep);
     }
 
