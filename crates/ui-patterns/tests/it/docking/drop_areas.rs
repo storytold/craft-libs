@@ -409,6 +409,14 @@ fn the_target_stays_until_the_pointer_is_clear_of_its_border() {
         }
     }
 
+    // The corner of the middle, from below it to beside it.
+    let corner = Pos2::new(group.left() + 24.0, group.bottom() - 24.0);
+    for step in 0..=6 {
+        let past = corner + 3.7 * Vec2::angled(std::f32::consts::FRAC_PI_2 * (1.0 + step as f32 / 6.0));
+        assert_ne!(drop_along(&mut bed, Unit::Panel, &[past], 20), Joins, "{past:?} lies past the corner {corner:?}");
+        assert_eq!(drop_along(&mut bed, Unit::Panel, &[group.center(), past], 20), Joins, "{past:?} is near the corner {corner:?}");
+    }
+
     let before = bed.workspace.borrow().layout().clone();
     let from = handle(&bed, Unit::Panel);
     hold_at(&mut bed, from, band);

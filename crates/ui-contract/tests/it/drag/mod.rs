@@ -2657,6 +2657,52 @@ fn a_drag_for_the_front_window_drops_on_no_window_wide_target_behind_another_win
     }
 }
 
+/// A window whose target names a refusal keeps the drop from the window-wide target of the window behind it while the drag is
+/// let go over it. Let go beside it, the window-wide target takes the drop, also in the frame the pointer leaves it.
+#[trial]
+fn a_refusal_in_another_window_ends_as_the_pointer_leaves_that_window() {
+    let main = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+    let front = Rect::from_min_size(Pos2::new(400.0, 300.0), Vec2::new(200.0, 100.0));
+    let (over, beside, outside) = (front.center(), Pos2::new(700.0, 500.0), Pos2::new(900.0, 700.0));
+    let mut wrong = Vec::new();
+    for (to, caught) in [(over + Vec2::new(5.0, 0.0), 0), (beside, 1), (outside, 1)] {
+        for at_once in [true, false] {
+            let seen = RefCell::new(Seen::default());
+            let windows = Windows::new();
+            let other = ViewportId::from_hash_of("other");
+            let at = |rect: Rect, focused: bool| ViewportInfo { inner_rect: Some(rect), focused: Some(focused), ..ViewportInfo::default() };
+            windows.root_info(at(main, false));
+            windows.child_info(at(front, true));
+            let frame = |events: Vec<egui::Event>| {
+                windows.frame(events, vec![], |ui| {
+                    Chip { common: Common::new(), seen: &seen, preview: DragPreview::None }.id_salt("chip").show_at(ui, CHIP);
+                    Catch { common: Common::new(), seen: &seen }.id_salt("catch").show_at(ui, SLOT);
+                    ui.ctx().show_viewport_immediate(other, ViewportBuilder::default(), |other_ui, _| {
+                        Full { common: Common::new() }.id_salt("full").show_at(other_ui, Rect::from_min_size(Pos2::ZERO, front.size()));
+                    });
+                });
+            };
+            let from = CHIP.center();
+            for events in [vec![], vec![], vec![moved(from)], vec![press(from)], vec![moved(from + Vec2::new(0.0, 30.0))]] {
+                frame(events);
+            }
+            for events in [vec![moved(over)], vec![], vec![], vec![]] {
+                frame(events);
+            }
+            let end = if at_once { vec![vec![moved(to), release(to)]] } else { vec![vec![moved(to)], vec![], vec![release(to)]] };
+            // A release no target takes ends the drag once the other window had its passes to look for one.
+            for events in end.into_iter().chain([vec![], vec![], vec![], vec![], vec![]]) {
+                frame(events);
+            }
+            let seen = seen.borrow();
+            if (seen.caught, seen.ended.len()) != (caught, 1) {
+                wrong.push(format!("to {to:?}, in one frame {at_once}: {} drops, {} ends", seen.caught, seen.ended.len()));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+}
+
 /// A drop released on a target in the frontmost window is delivered though another window comes to the front there before
 /// the delivery, over a component's target and a window-wide one.
 #[trial]

@@ -616,6 +616,9 @@ impl<P: Clone + Hash> Landing<P> {
 /// between two.
 const HOLD: f32 = 4.0;
 
+/// How many places around the pointer tell whether the held spot is within [`HOLD`].
+const AROUND: usize = 64;
+
 /// What a dock lays out under its drop spots, as the ground a drop that no spot takes falls on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, crate::contract::MemoProps)]
 #[non_exhaustive]
@@ -810,9 +813,10 @@ impl<P: Clone + Send + 'static> DockTargets<P> {
             let landing = |at: Pos2| targets.at(at).map(|target| Landing::of(dock, target));
             let here = landing(at);
             let held = held.filter(|held| here.as_ref().is_none_or(|here| here.place != *held));
-            // The held spot is within reach where a place that far from the pointer lands on it.
+            // The held spot is within reach where a place that far from the pointer lands on it. Another spot may lie over part
+            // of it, so its rect does not tell. Past a corner, this many places let go of it at most 0.2 early.
             let near = held.and_then(|held| {
-                let around = (0..8).map(|step| at + HOLD * Vec2::angled(step as f32 * std::f32::consts::FRAC_PI_4));
+                let around = (0..AROUND).map(|step| at + HOLD * Vec2::angled(step as f32 * std::f32::consts::TAU / AROUND as f32));
                 around.filter_map(landing).find(|landing| landing.place == held)
             });
             near.or(here)

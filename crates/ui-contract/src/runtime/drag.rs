@@ -2466,19 +2466,41 @@ fn note_queued_release(ctx: &Context, viewport: ViewportId, raw: &pointer::Point
     }
 }
 
+/// Where the running drag's pointer is on the desktop: at its release once one is kept or the running pass of the source window
+/// has it, else where the windows know the pointer ([`WindowHost::drag_point`]). `None` where the desktop tells no places.
+fn desktop_pointer(ctx: &Context) -> Option<DesktopPoint> {
+    let viewport = pass::current_viewport(ctx);
+    let (released, button) = board(ctx, |board| {
+        let session = board.session.as_ref()?;
+        Some((session.released_at(), (session.viewport == viewport && !session.os).then_some(session.button)))
+    })?;
+    let host = WindowHost::of(ctx);
+    let raw = pointer::frame_raw(ctx);
+    let own = raw.releases.iter().rev().find(|released| Some(released.button) == button && !released.synthesized);
+    let own = own.zip(host.place(viewport)).map(|(released, place)| place.to_desktop(released.pos));
+    released.unwrap_or_else(|| own.or_else(|| host.drag_point()))
+}
+
 /// What a component's target in another viewport than the running one, under the pointer, does with the drop: one that had
 /// it in that viewport's last pass, or one its running pass registered. The main window's pass runs around the passes of
 /// its OS windows, so what it registered in this frame, at the pointer the source window saw last, comes before their end
-/// hooks: a release in an OS window right as the pointer reaches the main window's target still drops there.
+/// hooks: a release in an OS window right as the pointer reaches the main window's target still drops there. A refusal of the
+/// last pass ends as the pointer leaves that window, so a release beside it in the same frame reaches the window-wide targets.
 pub(crate) fn held_elsewhere(ctx: &Context) -> Option<Holds> {
     let viewport = pass::current_viewport(ctx);
+    let at = desktop_pointer(ctx);
+    let left = |window: ViewportId| {
+        let host = WindowHost::of(ctx);
+        at.zip(host.place(window)).is_some_and(|(at, place)| place.inside(at).is_none() && !host.lies_at(window, at))
+    };
     let others = pass::live_viewports(ctx).into_iter().filter(|other| *other != viewport);
     others
         .filter_map(|other| {
-            PerViewport::<Targets>::with(ctx, other, |targets| {
+            let (running, last) = PerViewport::<Targets>::with(ctx, other, |targets| {
                 let running = targets.this.iter().filter(|registration| !registration.reach.covered).filter_map(Registration::holds);
-                running.chain(targets.component).max()
-            })
+                (running.max(), targets.component)
+            });
+            running.max(last.filter(|holds| *holds == Holds::Takes || !left(other)))
         })
         .max()
 }

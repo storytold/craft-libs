@@ -55,6 +55,8 @@ type Held = Rc<RefCell<Arc<Workspace<usize>>>>;
 type Events = Rc<RefCell<Vec<DockEvent<usize>>>>;
 /// What the host says of a workspace the dock writes.
 type Check = fn(&Arc<Workspace<usize>>) -> Validity<Arc<Workspace<usize>>>;
+/// Where a drag starts in what the fixture shows.
+type Place<'a> = &'a dyn Fn(&Fixture) -> Pos2;
 
 /// An End dock column collapsed to icons that holds a group of each of `panels`, with [`PANEL`]'s flyout open: the
 /// fixture, the workspace it edits and the events it reports from there on. The dock leaves the Float button off.
@@ -137,7 +139,7 @@ fn a_drop_over_an_open_flyout_floats_only_with_the_key() {
         Pos2::new(tab.right() + 20.0, tab.center().y)
     };
     let from_icon = |fixture: &Fixture| rect_of(fixture, Role::BUTTON, &format!("Panel {OTHER}")).center();
-    let sources: [(&str, &dyn Fn(&Fixture) -> Pos2); 3] = [("tab", &from_tab), ("group", &from_group), ("icon", &from_icon)];
+    let sources: [(&str, Place<'_>); 3] = [("tab", &from_tab), ("group", &from_group), ("icon", &from_icon)];
     let mut wrong = Vec::new();
     for (what, from) in sources {
         for (modifiers, on_empty, floats) in [(Modifiers::NONE, true, 0), (Modifiers::COMMAND, true, 1), (Modifiers::COMMAND, false, 1)] {
