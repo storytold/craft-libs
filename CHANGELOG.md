@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-metafile: TIFF images with fax or JPEG compression are read
+
+- EMF+ and QuickDraw pictures show TIFF images with fax compression (modified Huffman, Group 3 and Group 4) and JPEG
+  compression (7), in strips or tiles. Before, these images were left out.
+- The cost of such an image is known before a pixel is decoded, and counts in the decode budget of the file. A JPEG strip
+  is charged for the size in its own header. The limits are in the README of the crate.
+- The crate now depends on `craft-tiff`, `craft-stream-codecs` and `craft-jpeg`. The API does not change.
+
 ### craft-svg: the depth check follows inherited paint and loops of references
 
 - `tree::height`, and with it `tree::parse` and `tree::preflight`, counts a pattern or marker that a shape in a pattern,
