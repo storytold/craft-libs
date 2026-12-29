@@ -33,8 +33,9 @@ fn run(cmd: &mut Command) -> Vec<u8> {
 /// PCM, both from ffmpeg.
 fn sources(ff: &Path, dir: &Path) -> (Vec<u8>, Vec<u8>) {
     let m4v = dir.join("video.m4v");
+    // testsrc2 leaves this unset. State the same input location FFmpeg 9.1 assumes with a warning.
     run(Command::new(ff)
-        .args(["-v", "warning", "-y", "-f", "lavfi", "-i", "testsrc2=s=160x120:r=25"])
+        .args(["-v", "warning", "-y", "-f", "lavfi", "-chroma_sample_location", "left", "-i", "testsrc2=s=160x120:r=25"])
         .args(["-frames:v", &FRAMES.to_string(), "-c:v", "mpeg4", "-threads", "1", "-q:v", "5", "-g", "12", "-bf", "0", "-f", "m4v"])
         .arg(&m4v));
     let pcm = run(Command::new(ff)
