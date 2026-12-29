@@ -144,6 +144,16 @@ mod session_io_tests {
         assert_eq!(written(&session), Some(4), "a basic folder with MXF raises the bounded writer to v4");
         session.group_attribute_defaults = Some(vec!["volume".into()]);
         assert_eq!(written(&session), Some(5), "group defaults raise the bounded writer to v5");
+        let track = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, None);
+        let mut plugin = Insert::new("clap:x");
+        plugin.set_state_bytes(b"captured");
+        plugin.own_params.insert("gain".into(), 0.25);
+        session.track_mut(track).unwrap().instrument = Some(plugin);
+        assert_eq!(written(&session), Some(6), "plugin-owned values need v6 through the bounded writer");
+        let len = session_json_len(&session).unwrap();
+        assert!(write_session(&session, len - 1).is_err());
+        session.track_mut(track).unwrap().instrument.as_mut().unwrap().set_state_bytes(&[]);
+        assert_eq!(written(&session), Some(5), "clearing the new feature preserves the existing version floor");
     }
 
     /// Following groups with stale attributes are written with the defaults by every writer, and
