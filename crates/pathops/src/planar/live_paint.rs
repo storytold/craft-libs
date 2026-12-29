@@ -951,7 +951,8 @@ fn apart_across(a: PathSeg, b: PathSeg, distance: f64) -> bool {
     let rounding = 16.0 * f64::EPSILON * pa.iter().chain(&pb).fold(0.0, |most: f64, p| most.max(p.x.abs()).max(p.y.abs()));
     [(pa, pb), (pb, pa)].into_iter().any(|(s, t)| {
         let chord = s[3] - s[0];
-        let length = chord.hypot();
+        // `Vec2::hypot` squares the components, which loses digits of a very short chord.
+        let length = chord.x.hypot(chord.y);
         if length <= 0.0 || !length.is_finite() {
             return false;
         }
@@ -972,21 +973,68 @@ fn apart_across(a: PathSeg, b: PathSeg, distance: f64) -> bool {
 fn a_far_away_start_does_not_hide_a_contact_of_curves() {
     let d = 2.0_f64.powi(-16);
     let long = kurbo::CubicBez::new((-1e12, -1e12), (-6e11, -6e11), (-3e11, -3e11), (0.0, d));
-    let short = kurbo::Line::new((-5.0 * d, -4.0 * d), (4.0 * d, 5.0 * d));
+    let short = kurbo::Line::new((-5.0 * d, -4.0 * d), (11.0 * d, 12.0 * d));
     let (long, short) = (PathSeg::Cubic(long), PathSeg::Line(short));
     assert!(!apart_across(long, short, 1.4e-5));
     assert!(!apart_across(short, long, 1.4e-5));
 }
 
-/// A curve on a longer line, at coordinates whose products overflow or whose differences do.
+/// A curve on a longer line, at coordinates whose products overflow or whose differences from the
+/// start of the curve do.
 #[test]
 fn coordinates_that_overflow_do_not_part_a_curve_from_the_line_it_lies_on() {
-    for (near, far) in [(1e153, 1e156), (1e307, 1.7e308)] {
+    for (start, end, far) in [(0.0, 1e153, 1e156), (-1e308, -9e307, 1.7e308)] {
         let on = |v: f64| Point::new(v, v);
-        let curve = PathSeg::Cubic(kurbo::CubicBez::new(on(0.0), on(near * 0.25), on(near * 0.75), on(near)));
+        let curve = PathSeg::Cubic(kurbo::CubicBez::new(on(start), on(start), on(end), on(end)));
         let line = PathSeg::Line(kurbo::Line::new(on(-far), on(far)));
         assert!(!apart_across(curve, line, 1.0), "{far}");
         assert!(!apart_across(line, curve, 1.0), "{far}");
+    }
+}
+
+/// A loop has no chord, and one that ends a hair from its start has a chord whose squared length
+/// rounds. The line beside each of them still measures the space between the two.
+#[test]
+fn a_loop_and_the_line_beside_it_are_as_far_apart_as_the_line_shows() {
+    let line = PathSeg::Line(kurbo::Line::new((-1.0, 1.0), (19.0, 21.0)));
+    let round = PathSeg::Cubic(kurbo::CubicBez::new((0.0, 0.0), (20.0, 10.0), (10.0, 0.0), (0.0, 0.0)));
+    let flat = PathSeg::Line(kurbo::Line::new((-1.0, 0.9), (1.0, 0.9)));
+    let nearly_round = PathSeg::Cubic(kurbo::CubicBez::new((0.0, 0.0), (1.0, 0.0), (-1.0, 0.0), (2.6e-162, 0.0)));
+    for (line, curve, below, above) in [(line, round, 1.4, 1.5), (flat, nearly_round, 0.8, 1.0)] {
+        for (a, b) in [(line, curve), (curve, line)] {
+            assert!(apart_across(a, b, below) && !apart_across(a, b, above), "{above}");
+        }
+    }
+}
+
+/// Two nearly flat curves end in corners 0.8 pt apart both ways, 1.13 pt in all. The way from one
+/// corner to the other curve is not square to it, so only a reach that joins the corners counts.
+#[test]
+fn corners_out_of_reach_of_each_other_hold_no_nearest_place() {
+    let track = |p: [(f64, f64); 5]| {
+        let mut path = BezPath::new();
+        path.move_to(p[0]);
+        path.curve_to(p[1], p[2], p[3]);
+        path.line_to(p[4]);
+        path.close_path();
+        Track::new(&PathData::from_bezpath(&path).subpaths[0]).unwrap()
+    };
+    let a = track([(0.0, 0.0), (3.0, -0.1), (7.0, -0.1), (10.0, 0.0), (5.0, -20.0)]);
+    let b = track([(10.8, 0.8), (13.8, 0.9), (17.8, 0.9), (20.8, 0.8), (15.8, 20.8)]);
+    let pieces = (a.segs[0], b.segs[0], (0, 0.0, 1.0), (0, 0.0, 1.0));
+    assert!(!can_stay_nearest((&a, &b), &pieces, 1.0));
+    assert!(can_stay_nearest((&a, &b), &pieces, 1.2));
+}
+
+/// An open curve that runs beside a slanted bank, farther from it than the contact distance.
+#[test]
+fn a_curve_beside_a_bank_costs_the_contact_search_little() {
+    // The full chord strips overlap, but splitting one cubic lets the strips show the gap.
+    let beside = |d: f64| PathSeg::Cubic(kurbo::CubicBez::new((d, -d), (d + 33.0, 33.022 - d), (d + 67.0, 67.022 - d), (d + 100.0, 100.0 - d)));
+    let slope = |d: f64| PathSeg::Line(kurbo::Line::new((d, -d), (d + 100.0, 100.0 - d)));
+    let bent = PathSeg::Quad(kurbo::QuadBez::new((0.0, 0.0), (49.0, 51.0), (100.0, 100.0)));
+    for (bank, open) in [(beside(0.0), beside(0.01)), (slope(0.01), bent), (bent, slope(0.01))] {
+        assert_eq!(bank_contacts(bank, open, 0.001, &mut 64), Ok(vec![]));
     }
 }
 
@@ -1105,8 +1153,9 @@ fn near_approach(s: PathSeg, t: PathSeg, (max_gap, eps): (f64, f64), exact_lines
     })
 }
 
-/// How many pairs of boxes round halves of `s` and `t` it takes to show them to be farther apart
-/// than `max_gap`. `None` when 32 don't show it.
+/// How many pairs of halves of `s` and `t` it takes to show them to be farther apart than
+/// `max_gap`, by the boxes round each pair or by strips along it ([`apart_across`]). `None` when 32
+/// don't show it.
 fn stay_apart(s: PathSeg, t: PathSeg, max_gap: f64) -> Option<usize> {
     let mut pending = vec![(s, t)];
     let mut looked = 0;
@@ -2002,15 +2051,19 @@ fn reaches_bank(
 }
 
 /// Finds contacts between a bank piece and an open segment. Line intersections give
-/// interior contacts directly. Nearest points also find contacts within the joining tolerance.
+/// interior contacts directly. If none are found, nearest points can find contacts within the
+/// joining tolerance. For pairs that include a curve, [`stay_apart`] can rule out a contact
+/// before the nearest-point search.
 fn bank_contacts(bank: PathSeg, open: PathSeg, eps: f64, left: &mut usize) -> Result<Vec<[Point; 2]>, TooManyPieces> {
     let (line, seg, reverse) = match (bank, open) {
         (PathSeg::Line(line), _) => (line, open, false),
         (_, PathSeg::Line(line)) => (line, bank, true),
         _ => {
-            gap_work(left, 512)?;
-            let (distance, pair) = nearest_pair(bank, open);
-            return Ok((distance <= eps).then_some(pair).into_iter().collect());
+            return Ok(bank_nearest_pair(bank, open, eps, left)?
+                .filter(|(distance, _)| *distance <= eps)
+                .map(|(_, pair)| pair)
+                .into_iter()
+                .collect());
         }
     };
     let order = |a, b| if reverse { [b, a] } else { [a, b] };
@@ -2028,14 +2081,26 @@ fn bank_contacts(bank: PathSeg, open: PathSeg, eps: f64, left: &mut usize) -> Re
         let [a, b] = if let PathSeg::Line(other) = seg {
             nearest_of_lines(line, other)
         } else {
-            gap_work(left, 512)?;
-            nearest_pair(PathSeg::Line(line), seg).1
+            let Some((_, pair)) = bank_nearest_pair(PathSeg::Line(line), seg, eps, left)? else {
+                return Ok(contacts);
+            };
+            pair
         };
         if a.distance(b) <= eps {
             contacts.push(order(a, b));
         }
     }
     Ok(contacts)
+}
+
+/// Charges for ruling out a contact due to distance or for measuring the nearest pair.
+fn bank_nearest_pair(a: PathSeg, b: PathSeg, eps: f64, left: &mut usize) -> Result<Option<(f64, [Point; 2])>, TooManyPieces> {
+    if let Some(work) = stay_apart(a, b, eps) {
+        gap_work(left, work)?;
+        return Ok(None);
+    }
+    gap_work(left, 512)?;
+    Ok(Some(nearest_pair(a, b)))
 }
 
 /// The distance from `p` to its nearest point on `s`.
