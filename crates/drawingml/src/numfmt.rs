@@ -506,15 +506,14 @@ fn around_text(int_part: &[Tok], digits: &str, sep: Option<char>) -> String {
         match tok {
             Tok::Digit(_) => {
                 for d in digits.by_ref().take(if i == 0 { usize::MAX } else { 1 }) {
-                    if placed > 0 && placed.is_multiple_of(3) {
+                    if d != PAD && placed > 0 && placed.is_multiple_of(3) {
                         out.extend(sep);
                     }
                     out.push(d);
                     placed += 1;
                 }
             }
-            Tok::Lit(s) => out.extend(s.chars().rev()),
-            _ => {}
+            _ => out.extend(lits(std::slice::from_ref(tok)).chars().rev()),
         }
     }
     out.iter().rev().collect()
@@ -531,7 +530,7 @@ fn fixed_with(toks: &[Tok], first: usize, last: usize, sep: char, dec: char, rou
     };
     // Grouping: a comma (or the locale's space, written literally) between integer digits. Beside
     // other text, as in `(000) 000-0000`, a space is text too.
-    let text_inside = int_part.iter().any(|t| matches!(t, Tok::Lit(s) if !s.trim().is_empty()));
+    let text_inside = int_part.iter().any(|t| !lits(std::slice::from_ref(t)).trim().is_empty());
     let grouping = int_part.iter().any(|t| *t == Tok::Comma || matches!(t, Tok::Lit(s) if !text_inside && s.trim().is_empty()));
     let int_kinds: Vec<char> = int_part.iter().filter_map(|t| if let Tok::Digit(c) = t { Some(*c) } else { None }).collect();
     let (ip, fp) = round(frac_part.iter().filter(|t| matches!(t, Tok::Digit(_))).count());
@@ -539,9 +538,9 @@ fn fixed_with(toks: &[Tok], first: usize, last: usize, sep: char, dec: char, rou
     // Placeholders left of the number's digits: `0` shows a zero, `?` a space, `#` nothing.
     let missing = int_kinds.iter().rev().skip(ip.len());
     // The missing placeholders keep their order: `0???` shows 25 as `0 25`. Spaces before the first
-    // zero stay outside the grouping.
+    // zero stay outside the grouping; with text inside, they keep their place around it.
     let missing: Vec<char> = missing.rev().copied().collect();
-    let lead = missing.iter().take_while(|c| **c == '?').count();
+    let lead = if text_inside { 0 } else { missing.iter().take_while(|c| **c == '?').count() };
     let rest: String = missing
         .iter()
         .skip(lead)
@@ -1467,6 +1466,9 @@ mod tests {
             ("0\\-00", -1234.0, "-12-34"),
             ("0\\-0.00", 12.5, "1-2.50"),
             ("0.000\" \"000", 2.502_416_8, "2.502 417"),
+            ("0%0", 0.25, "2%5"),
+            // A `?` without a digit shows its space on its own side of the text.
+            ("\"x\"?\\-?0", 5.0, "x - 5"),
             // Only a space: the locale's grouping.
             ("# ##0", 1_234_567.0, "1,234,567"),
         ] {
