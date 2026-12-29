@@ -519,6 +519,10 @@ impl<'a> HueSaturationEditor<'a> {
                         .edit;
                     if context.is_dialog() {
                         run.push(cx, row, move |now: &HueSaturation, row: &[Mixed<f64>; 4]| {
+                            // ThumbRow emits its gesture-start row, and Run lifts it onto the same start value.
+                            // Recompute the projection from that value rather than a later frame's edited model.
+                            let bounds = now.thumbs(r);
+                            let displayed = bounds.map(|degrees| (degrees - origin).rem_euclid(TURN));
                             let canonical = std::array::from_fn(|i| match row[i] {
                                 // Keep untouched endpoints exact; adding/subtracting an origin can lose low bits.
                                 Mixed::Same(degrees) if degrees == displayed[i] => Mixed::Same(bounds[i]),

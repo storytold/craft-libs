@@ -425,7 +425,8 @@ fn hue_dialog_samples_rotate_both_bars_without_rotating_stored_values() {
     let start = HueSaturation { hue: 25.0, lightness: 10.0, ..HueSaturation::default() };
     for dialog in [true, false] {
         let context = if dialog { AdjustContext::dialog(true) } else { AdjustContext::properties(true) };
-        let (_, host) = hue_saturation_in(start, context);
+        let (mut fixture, host) = hue_saturation_in(start, context);
+        let shapes = fixture.frame_shapes();
         let host = host.borrow();
         let samples: Vec<_> = host
             .asked
@@ -439,6 +440,26 @@ fn hue_dialog_samples_rotate_both_bars_without_rotating_stored_values() {
             })
             .collect();
         assert_eq!(samples.len(), 37);
+        // The unchanged host paints both spectrum ramps. Inspect the real gradient meshes, not just the
+        // samples delivered to the adjustment callback (which only drives the After ramp).
+        let painted: Vec<_> = shapes
+            .into_iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Mesh(mesh) if mesh.vertices.len() == 74 && mesh.calc_bounds().width() > 200.0 => {
+                    Some([mesh.vertices[0].color, mesh.vertices[36].color, mesh.vertices[72].color])
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(painted.len(), 2, "both full-width spectrum bars are drawn");
+        let expected = if dialog {
+            [egui::Color32::from_rgb(0, 255, 255), egui::Color32::RED, egui::Color32::from_rgb(0, 255, 255)]
+        } else {
+            [egui::Color32::RED, egui::Color32::from_rgb(0, 255, 255), egui::Color32::RED]
+        };
+        for ramp in painted {
+            assert_eq!(ramp, expected, "the painted spectrum starts, centres and ends at the expected hues");
+        }
         let red = |c: Srgba| c.r > 0.99 && c.g < 0.01 && c.b < 0.01;
         let cyan = |c: Srgba| c.r < 0.01 && c.g > 0.99 && c.b > 0.99;
         assert_eq!(cyan(samples[0]) && red(samples[18]) && cyan(samples[36]), dialog);
@@ -509,12 +530,53 @@ fn hue_dialog_thumb_drag_retains_unedited_fractions_through_release_and_cancel()
     }
 }
 
+/// A later update of an inner thumb must not use the already-updated model as the unchanged-endpoint baseline.
+#[trial]
+fn hue_dialog_inner_thumb_preserves_fractions_across_multiple_updates() {
+    let mut start = HueSaturation::default();
+    start.ranges[0].bounds = [-44.1, -14.2, 15.3, 45.4];
+    for cancel in [false, true] {
+        let (mut fixture, host) = hue_saturation(start);
+        click(&mut fixture, "Reds");
+        let target = hue_range_thumb(&fixture, "Fully affected start");
+        let end = hue_range_thumb(&fixture, "Fully affected end");
+        let distance = end.center().x - target.center().x;
+        let at = target.center();
+        let check = |value: HueSaturation| {
+            assert!(value.ranges[0].bounds[1] > start.ranges[0].bounds[1], "the inner thumb actually moved");
+            for index in [0, 2, 3] {
+                assert_eq!(value.ranges[0].bounds[index].to_bits(), start.ranges[0].bounds[index].to_bits(), "untouched thumb {index}");
+            }
+            assert_eq!(&value.ranges[1..], &start.ranges[1..]);
+        };
+        fixture.drag_hold_at(at, vec2(distance / 4.0, 0.0)).settle();
+        let first = host.borrow().value;
+        check(first);
+        let last = at + vec2(distance / 2.0, 0.0);
+        fixture.frame(vec![Event::PointerMoved(last)]).settle();
+        let second = host.borrow().value;
+        check(second);
+        assert!(second.ranges[0].bounds[1] > first.ranges[0].bounds[1], "a second held update moved the inner thumb further");
+        if cancel {
+            fixture.key(Key::Escape, Modifiers::NONE);
+        }
+        fixture.release_at(last).settle();
+        let after = host.borrow().value;
+        if cancel {
+            assert_eq!(after, start, "Escape restores the gesture-start adjustment");
+        } else {
+            check(after);
+            assert_eq!(after, second, "release commits the last held update");
+        }
+    }
+}
+
 /// The first thumb still follows the row's wrap and span constraints after its edited value is rounded.
 #[trial]
 fn hue_dialog_start_thumb_wrap_keeps_neighbours_and_maximum_span() {
     use craft_ui::testing::focus::AccessActionKind;
 
-    for (bounds, home) in [([-178.7, -10.5, 10.3, 180.2], true), ([170.1, 200.2, 220.3, 250.4], false)] {
+    for (bounds, home) in [([-150.1, -10.5, 10.3, 180.2], true), ([170.1, 200.2, 220.3, 250.4], false)] {
         let mut start = HueSaturation::default();
         start.ranges[0].bounds = bounds;
         let (mut fixture, host) = hue_saturation(start);
@@ -532,7 +594,10 @@ fn hue_dialog_start_thumb_wrap_keeps_neighbours_and_maximum_span() {
         assert_eq!(&after[1..], &bounds[1..], "moving the start never rewrites its neighbours");
         assert!(after[0] <= after[1] && after[0] >= after[1] - 180.0);
         assert!(after[3] - after[0] <= 359.0, "rounding cannot exceed the row's maximum span: {after:?}");
-        if !home {
+        if home {
+            assert!(after[0] < bounds[0], "Home actually moves the first thumb");
+            assert!((after[3] - after[0] - 359.0).abs() < 1e-9, "Home reaches the maximum-span bound");
+        } else {
             assert!(after[0] > 180.0, "the actual first-thumb edit crossed the displayed cyan seam");
         }
     }
