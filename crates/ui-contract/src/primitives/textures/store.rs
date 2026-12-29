@@ -429,6 +429,8 @@ struct Inner<K> {
     entries: HashMap<K, Entry>,
     /// The shared pages of a packed store; none for an unpacked one.
     pages: Vec<Page>,
+    /// A page has opened at least once. Eviction can leave the store with no pages.
+    packing_started: bool,
     bytes: usize,
     /// The frame the upload counters are for, and the counters.
     upload_frame: u64,
@@ -685,7 +687,7 @@ impl<K: TextureKey> TextureStore<K> {
         }
         let spot = self.with(ctx, |inner| {
             let limit = self.options.pack_after;
-            if limit > 0 && inner.pages.is_empty() {
+            if limit > 0 && !inner.packing_started {
                 let entries = inner.entries.len();
                 if entries < limit || (entries == limit && inner.entries.contains_key(key)) {
                     return None;
@@ -928,6 +930,7 @@ impl<K: TextureKey> Inner<K> {
             options,
             entries: HashMap::new(),
             pages: Vec::new(),
+            packing_started: false,
             bytes: 0,
             upload_frame: 0,
             uploads: 0,
@@ -1010,6 +1013,7 @@ impl<K: TextureKey> Inner<K> {
         let origin = page.place(size)?;
         self.bytes += byte_size(PixelSize::new(side, side));
         self.pages.push(page);
+        self.packing_started = true;
         Some((self.pages.len() - 1, origin))
     }
 

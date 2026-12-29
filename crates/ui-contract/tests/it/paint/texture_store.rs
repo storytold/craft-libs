@@ -252,6 +252,27 @@ fn a_packed_store_can_delay_the_first_page_until_it_grows() {
     assert_ne!(plain.put(ctx, 0, Revision::new(1), square(SMALL, shade(40))).uv(), unit, "by default the first picture opens a page");
 }
 
+/// Packing remembers that the store grew, even when the last page is evicted and only a standalone entry remains.
+#[trial]
+fn a_store_keeps_packing_after_evicting_its_last_page() {
+    let mut frames = Frames::new();
+    let ctx = &frames.ctx.clone();
+    let budget = TextureBudget::new(SMALL * SMALL * 4, usize::MAX);
+    let options = TextureStoreOptions::thumbnails().packed_small().pack_after(2).budget(budget);
+    let store = TextureStore::<u32>::in_context(ctx, "keep-packing", options);
+    let revision = Revision::new(1);
+    let put = |key| store.put(ctx, key, revision, square(SMALL, shade(40)));
+    let first = put(0);
+    put(1);
+    assert_ne!(put(2).page, first.size, "the third picture opened a page");
+
+    frames.idle(QUIET_FRAMES, |_| {});
+    assert!(ready(&store.state(ctx, &0, revision)));
+    assert_eq!(store.statistics(ctx).entries, 1, "only the refreshed standalone texture fits the budget");
+    assert_eq!(store.state(ctx, &2, revision), TextureState::Missing);
+    assert_ne!(put(3).page, first.size, "evicting the last page must not restart the packing delay");
+}
+
 fn loader_with(ctx: &Context, lanes: usize, uploads: usize) -> (TextureLoader<u32>, Arc<ManualJobs>) {
     let jobs = Arc::new(ManualJobs::new());
     let budget = TextureBudget::new(usize::MAX, usize::MAX).uploads(uploads, usize::MAX);
