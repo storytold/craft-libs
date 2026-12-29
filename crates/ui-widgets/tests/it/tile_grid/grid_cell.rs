@@ -1,9 +1,10 @@
 //! A tile grid, also one in a stack, shows across the column of a `Grid` that takes its width from the grid's cells, so
 //! its row is as high as the lines of tiles it shows there.
 
-use craft_behavior::{ColumnWidth, DisplayOrder, ItemSource, SizeHint, keyed};
+use craft_behavior::{ColumnWidth, DisplayOrder, ItemSource, Sense, SizeHint, keyed};
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, BodyCx, Gap, LeastWidth, MemoView, Pad, Scroll, Sizing};
+use craft_ui::contract::{Bind, BodyCx, Common, Component, Container, ContainerProps, Cx, EndRegion, Role};
+use craft_ui::contract::{Gap, LeastWidth, MemoView, Pad, Scroll, Sizing};
 use craft_ui::contract::{Props as _, Show as _, ShowCollection as _, ShowContainer as _};
 use craft_ui::display::Text;
 use craft_ui::layout::GridFit;
@@ -14,6 +15,7 @@ use craft_ui::runtime::env::Env;
 use craft_ui::style::{StyleCx, SurfaceKind};
 use craft_ui::testing::{Fixture, is_measuring, last_pass_measuring_runs, pointer, trial};
 use craft_ui::tile_grid::{Tile, TileGrid};
+use craft_ui_test_kit::contract::PlainStyle;
 use egui::{Rect, Ui, Vec2};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -373,6 +375,62 @@ fn tiles_below_a_wide_button_in_a_header_lie_across_it() {
             })
             .inner
     });
+}
+
+/// A container that fills its width, with tiles in its end region.
+#[derive(Component)]
+#[component(container)]
+struct TilesAtEnd {
+    #[common]
+    common: Common,
+    #[container]
+    props: ContainerProps,
+}
+
+impl Component for TilesAtEnd {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Rect;
+
+    fn style(_: &StyleCx<'_>, _: TilesAtEndStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::empty()
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Rect {
+        cx.response.rect
+    }
+}
+
+impl Container for TilesAtEnd {
+    fn end(&mut self, ui: &mut Ui, _: &mut BodyCx<'_>) {
+        two_tiles(&mut false, ui);
+    }
+}
+
+/// The row of a container with tiles in its end region is as high as the lines of tiles it shows.
+#[trial]
+fn tiles_in_an_end_region_keep_the_row_to_their_lines() {
+    let ([around, wide, next], fixture) = settled("tiles in the end region", ROOM, |ui| {
+        Grid::new(&[ColumnWidth::Content])
+            .gap(Gap::Tight)
+            .show(ui, |ui, _| {
+                let props = ContainerProps::new().sizing(Sizing::FillWidth).end(EndRegion::new());
+                let around = TilesAtEnd { common: Common::new(), props };
+                let around = around.show(ui, |ui, _| _ = Button::new("Body").show(ui)).output;
+                [around, Button::new(WIDE).show(ui).rect, Button::new("After").show(ui).rect]
+            })
+            .inner
+    });
+    let last = fixture.by_label("Tile 1").expect("the tile shows").rect;
+    assert!((0.0..MOST_GAP).contains(&(around.bottom() - last.bottom())), "the container ends at its tiles: {around:?} {last:?}");
+    for (above, below) in [(around, wide), (wide, next)] {
+        let gap = below.top() - above.bottom();
+        assert!((0.0..MOST_GAP).contains(&gap), "a row follows the one before it a gap apart, not {gap}");
+    }
 }
 
 /// Tiles in a column at the end of a stack keep the width they ask for, and the stack is as high as their lines.

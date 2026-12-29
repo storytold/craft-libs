@@ -687,6 +687,19 @@ mod tests {
             let room = flow(rtl).rect();
             assert!(cell.left() >= room.left() && cell.right() <= room.right(), "rtl {rtl}: {cell:?} lies in {room:?}");
         }
+        let last = GridMeasure::new(vec![200.0; 3], vec![20.0]);
+        let mut cursor = GridCursor::new(flow(false), &[ColumnWidth::Even; 3], Vec2::ZERO, &last);
+        cursor.cell(Vec2::ZERO);
+        let second = cursor.cell(Vec2::ZERO);
+        assert_eq!(second.left(), last.columns[0], "the second cell starts after the first column");
+        let third_start = second.left() + last.columns[1];
+        assert_eq!(cursor.fill_room().x, 0.0, "a column that starts past the room has no width to fill");
+        let next = cursor.next_cell(Vec2::ZERO);
+        assert_eq!(next.width(), 0.0, "the next cell has no width past the room");
+        assert_eq!(next.left(), third_start, "the next cell starts after the columns before it");
+        let third = cursor.cell(Vec2::ZERO);
+        assert_eq!(third.width(), 0.0, "the placed cell has no width past the room");
+        assert_eq!(third.left(), third_start, "the placed cell starts after the columns before it");
         let last = GridMeasure::new(vec![0.0, 400.0], vec![20.0]);
         let mut cursor = GridCursor::new(flow(false), &[ColumnWidth::Content; 2], Vec2::ZERO, &last);
         cursor.cell(Vec2::ZERO);
