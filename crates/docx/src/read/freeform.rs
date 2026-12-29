@@ -434,8 +434,6 @@ mod tests {
         assert!(f.paths[0].pts.len() >= 2 && f.paths[0].pts.len() <= 1 + CURVE_STEPS);
     }
 
-    /// Arcs and guide-named points are read (craft-drawingml); they were drawn straight, and a
-    /// point given by a guide was lost.
     #[test]
     fn preset_outlines_stay_bounded_whatever_the_adjust_values() {
         let mut outlines = 0;
@@ -456,6 +454,8 @@ mod tests {
         assert!(outlines > 1000, "{outlines}");
     }
 
+    /// Arcs and guide-named points are read (craft-drawingml); they were drawn straight, and a
+    /// point given by a guide was lost.
     #[test]
     fn arcs_and_guides_are_read() {
         let sppr = sppr("<a:arcTo wR=\"50\" hR=\"50\" stAng=\"10800000\" swAng=\"10800000\"/><a:close/>");

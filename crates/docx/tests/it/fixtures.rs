@@ -3243,10 +3243,16 @@ fn presets_without_a_shape_kind_keep_their_outline() {
     // A brace has a path to fill and one to outline: each shape has only the one it's painted with.
     assert_eq!([&read[5], &read[6]].map(|b| b.2.iter().map(|p| p.1).collect::<Vec<_>>()), [vec![true], vec![false]]);
     let saved = craft_docx::read(&craft_docx::write(&d).unwrap()).unwrap();
-    let shape = |l: Vec<Look>| -> Vec<(ShapeKind, bool, Vec<(usize, bool)>)> {
-        l.into_iter().map(|(kind, text, paths)| (kind, text, paths.iter().map(|(pts, filled)| (pts.len(), *filled)).collect())).collect()
-    };
-    assert_eq!(shape(looks(&saved)), shape(read));
+    let saved = looks(&saved);
+    assert_eq!(saved.len(), read.len());
+    for (s, r) in saved.iter().zip(&read) {
+        assert_eq!((s.0, s.1, s.2.len()), (r.0, r.1, r.2.len()));
+        for ((sp, sf), (rp, rf)) in s.2.iter().zip(&r.2) {
+            // Saved in whole EMUs, so not to the last digit.
+            let same = sp.len() == rp.len() && sp.iter().flatten().zip(rp.iter().flatten()).all(|(a, b)| (a - b).abs() < 0.01);
+            assert!(same && sf == rf, "{sp:?} {rp:?}");
+        }
+    }
 }
 
 /// A rounded rectangle's corner is its `adj` (100000ths of the shorter side), read, capped and
