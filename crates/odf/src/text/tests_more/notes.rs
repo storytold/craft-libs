@@ -152,6 +152,40 @@ fn a_notes_number_keeps_its_look_beside_the_notes_text() {
     assert_eq!(styles.matches("text:citation-style-name").count(), 1);
 }
 
+/// The look is that of the first note in the text, whatever its story's id, and of its style over
+/// the one that is based on; a style without a look needs none.
+#[test]
+fn a_notes_number_looks_as_the_first_in_the_text() {
+    use craft_wordmodel::styles::{Style, StyleKind};
+    let note = |id: u32| {
+        format!(
+            r#"<text:p>{id}<text:note text:id="ftn{id}" text:note-class="footnote"><text:note-citation>{id}</text:note-citation><text:note-body><text:p>Note</text:p></text:note-body></text:note></text:p>"#
+        )
+    };
+    let mut d = import(&body(&(note(1) + &note(2)))).unwrap();
+    let sheet = std::sync::Arc::make_mut(&mut d.styles);
+    let looks = [("Base", Some(true), None), ("Derived", Some(false), Some(true)), ("Plain", None, None)];
+    for (id, bold, italic) in looks {
+        let based_on = (id == "Derived").then(|| "Base".to_string());
+        let chr = CharProps { bold, italic, ..Default::default() };
+        sheet.styles.push(Style { id: id.into(), name: id.into(), kind: StyleKind::Character, based_on, chr, ..Default::default() });
+    }
+    for (part, style) in d.parts.values_mut().filter(|p| p.kind == PartKind::Footnote).zip(["Plain", "Derived"]) {
+        let Block::Para(p) = std::sync::Arc::make_mut(&mut part.blocks[0]) else { panic!("a paragraph") };
+        p.runs[0].props = CharProps { style: Some(style.into()), ..Default::default() };
+    }
+    let look = |d: &Document| {
+        let styles = crate::text::tests::styles_of(&crate::text::tests::export_model(d).unwrap());
+        let name = styles.split("text:citation-style-name=\"").nth(1)?.split('"').next()?.to_string();
+        styles.split(&format!("<style:style style:name=\"{name}\"")).nth(1)?.split("</style:style>").next().map(String::from)
+    };
+    assert_eq!(look(&d), None);
+    // The second note's paragraph goes first.
+    d.body.swap(0, 1);
+    let look = look(&d).unwrap();
+    assert!(look.contains("fo:font-style=\"italic\"") && !look.contains("\"bold\""), "{look}");
+}
+
 #[test]
 fn citations_number_footnotes_and_endnotes_apart() {
     let d = import(&body(NOTES)).unwrap();
