@@ -195,3 +195,40 @@ fn a_readout_can_hold_a_wider_target_with_a_larger_value_at_the_reading_end() {
         assert!(if direction == Direction::Ltr { left > right } else { right > left });
     }
 }
+
+/// Extra digits fit inside the cell at rest and stay available when editing.
+#[trial]
+fn extra_display_places_keep_the_padding_and_the_edit_value() {
+    for (value, extra) in [(12.345678912_f64, true), (0.00025, false)] {
+        let field = Rc::new(Cell::new((egui::Id::NULL, Rect::NOTHING)));
+        let seen = field.clone();
+        let stored = Rc::new(Cell::new(Some(value)));
+        let saved = stored.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut scale = saved.get();
+            let out = NumberField::new("Scale", Bind::bound(&mut scale)).display_max_decimals(9).fit_display_decimals(true).id_salt("scale").show(ui);
+            seen.set((out.response.id, out.response.rect));
+            saved.set(scale);
+        });
+        fixture.root_value(NumberLook::Plain);
+        fixture.settle();
+        let (id, rect) = field.get();
+        let visible = fixture.texts().iter().find(|run| run.text.contains('.')).expect("the scale");
+        let full = value.to_string();
+        assert_eq!(fixture.tree().value(id), Some(visible.text.as_str()), "the text matches the visible reading");
+        assert_eq!(fixture.tree().numeric(id).and_then(|n| n.value), Some(value), "the numeric value keeps every place");
+        if extra {
+            assert!(visible.text.starts_with("12.34") && visible.text != full, "the fitted reading: {}", visible.text);
+        } else {
+            assert_eq!(visible.text, full, "keep significant places on a small scale");
+        }
+        assert!(rect.shrink2(egui::vec2(1.0, 0.0)).contains_rect(visible.rect), "the reading {:?} in {rect:?}", visible.rect);
+        fixture.key(egui::Key::Tab, egui::Modifiers::NONE);
+        fixture.settle();
+        assert_eq!(fixture.tree().value(id), Some(full.as_str()), "editing reveals the full draft");
+        assert!(fixture.texts().iter().any(|r| r.text == full), "editing reveals {full}");
+        fixture.key(egui::Key::Enter, egui::Modifiers::NONE);
+        fixture.settle();
+        assert_eq!(stored.get(), Some(value), "accepting the edit keeps the number");
+    }
+}

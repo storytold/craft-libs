@@ -690,6 +690,10 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// The most decimals shown without trailing zeros, capped at 12. Steps keep using the field's regular precision.
     #[prop]
     display_max_decimals: Option<usize>,
+    /// Fit the extra places of [`display_max_decimals`](Self::display_max_decimals) inside a plain field's padding
+    /// at rest. Editing and assistive technology keep the full number. The regular precision is the lower limit.
+    #[prop]
+    fit_display_decimals: bool,
     /// The lengths a length field keeps and shows (`NumberField::length`).
     lengths: Option<LengthUnits>,
     /// How many shown units make one stored unit, read from the env in measure and parts; 1 for a plain field.
@@ -870,6 +874,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             name_number: None,
             max_decimals: None,
             display_max_decimals: None,
+            fit_display_decimals: false,
             lengths: None,
             scale: 1.0,
             fallback_length_unit: None,
@@ -2178,16 +2183,44 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let chevrons = self.chevrons(&cx.words::<TextWords>(), cx.resolved.label);
         self.leading = Self::before_text(cx, self.arrows());
         self.trailing = self.after_text(cx, &chevrons);
-        let names = self.names(|row| cx.env.resolve(&row.label().clone()));
-        // A derived value is measured as it shows at rest, in parentheses with its unit, so its reading takes the
-        // padding it needs as a longer number does.
+        let mut fitted = None;
+        // A derived value is measured as it shows at rest, in parentheses with its unit.
         self.value_width = cx.value().map_or(0.0, |value| {
-            let text = self.rest_text(value, &self.ruled(&cx.env, false, names), &cx.env);
-            // Measured in the role and face the text part paints it in.
-            let span = Span::new(text.as_str());
-            let span = if self.options.tabular { span.tabular() } else { span };
-            let span = if self.options.mono { span.mono() } else { span };
-            cx.field_text(&TextRun::spans(vec![span]).role(self.options.role)).x
+            let names = self.names(|row| cx.env.resolve(&row.label().clone()));
+            let mut ruled = self.ruled(&cx.env, false, names);
+            let measure = |text: &str| {
+                let span = Span::new(text);
+                let span = if self.options.tabular { span.tabular() } else { span };
+                let span = if self.options.mono { span.mono() } else { span };
+                cx.field_text(&TextRun::spans(vec![span]).role(self.options.role)).x
+            };
+            let width = measure(&self.rest_text(value, &ruled, &cx.env));
+            if self.fit_display_decimals
+                && self.face == NumberFace::Plain
+                && self.display_max_decimals.is_some()
+                && self.fixed_decimals.is_none()
+                && self.custom_codec().is_none()
+                && !self.rests_apart(value, &cx.env)
+            {
+                let room = place(cx.content_rect, &cx.style.field, &self.leading, &self.trailing, rtl).text.width();
+                if width > room {
+                    // Try only the extra places. A nonzero value must never shrink to a visible zero.
+                    let number = self.shown_number(Some(value)).unwrap_or_default();
+                    for places in (self.decimals()..ruled.inner.decimals()).rev() {
+                        if number != 0.0 && number.abs() * 10_f64.powi(places as i32) < 0.5 {
+                            break;
+                        }
+                        ruled.inner = ruled.inner.at_most(places);
+                        let text = ruled.format(value);
+                        let shorter = measure(&text);
+                        if shorter <= room {
+                            fitted = Some(text);
+                            return shorter;
+                        }
+                    }
+                }
+            }
+            width
         });
         let placed = self.laid_out(cx.style, cx.content_rect, rtl);
         if let Some((_, slot)) = self.leading_at(&placed, false) {
@@ -2220,7 +2253,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         }
         // A floor text, a derived value's reading and a caller's format show until the field is edited; the text part
         // keeps the plain number for the edit to start from.
-        self.options.resting = shown.filter(|value| self.rests_apart(value, &cx.env)).map(|value| self.rest_text(value, &ruled, &cx.env));
+        self.options.resting =
+            fitted.or_else(|| shown.filter(|value| self.rests_apart(value, &cx.env)).map(|value| self.rest_text(value, &ruled, &cx.env)));
         let mut options = self.options.clone();
         if options.placeholder.is_none() {
             if self.mixed_word && shown.is_none() {
