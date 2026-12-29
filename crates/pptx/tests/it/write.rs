@@ -515,3 +515,22 @@ fn a_link_to_a_bare_fragment_stays_an_internal_fragment_and_a_web_link_stays_ext
     assert!(links.contains(&("#_ftn1", false)), "{links:?}");
     assert!(links.contains(&("https://example.com/", true)), "{links:?}");
 }
+
+/// A picture with clear parts can show another picture behind it.
+#[test]
+fn a_picture_filled_with_a_picture_keeps_both() {
+    let mut p = deck();
+    let mut fill = |name: &str| {
+        let media = p.add_media(name, "image/png", name.as_bytes().to_vec()).unwrap();
+        craft_pptx::style::PictureFill { media, ..Default::default() }
+    };
+    let (front, behind) = (fill("front.png"), fill("behind.png"));
+    add(&mut p, Shape { kind: ShapeKind::Picture { fill: front }, fill: Some(craft_pptx::Fill::Picture(behind)), ..Default::default() });
+    let p = common::import(&common::export(&p));
+    let s = &p.slides[0].shapes[0];
+    let (ShapeKind::Picture { fill: front }, Some(craft_pptx::Fill::Picture(behind))) = (&s.kind, &s.fill) else {
+        panic!("{:?} {:?}", s.kind, s.fill)
+    };
+    let data = |f: &craft_pptx::style::PictureFill| p.media(f.media).unwrap().data.to_vec();
+    assert_eq!((data(front), data(behind)), (b"front.png".to_vec(), b"behind.png".to_vec()));
+}

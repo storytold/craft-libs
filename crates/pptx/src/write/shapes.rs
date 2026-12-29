@@ -321,7 +321,7 @@ pub fn shape(w: &mut Writer, x: &mut Exp, o: &mut Out, cx: &mut Ctx, s: &Shape, 
             w.close();
             dml::blip_fill(w, &mut Snk(x, o), "p:blipFill", fill);
             let mut s2 = s.clone();
-            if matches!(s2.fill, Some(Fill::Picture(_) | Fill::Background | Fill::Group)) {
+            if matches!(s2.fill, Some(Fill::Background | Fill::Group)) {
                 s2.fill = None;
             }
             sp_pr(w, x, o, &s2, true);
@@ -962,7 +962,7 @@ fn shape_with_id(w: &mut Writer, x: &mut Exp, o: &mut Out, cx: &mut Ctx, s: &Sha
         // As for any picture, a colour or pattern fill shows behind the image (an object's preview
         // keeps its fallback picture's fill).
         let mut s2 = s.clone();
-        if matches!(s2.fill, Some(Fill::Picture(_) | Fill::Background | Fill::Group)) {
+        if matches!(s2.fill, Some(Fill::Background | Fill::Group)) {
             s2.fill = None;
         }
         sp_pr(w, x, o, &s2, true);
