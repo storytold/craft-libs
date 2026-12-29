@@ -4,6 +4,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-affinity, craft-media: an app can end a read when memory runs out
+
+- New `craft_media::ByteSource::check_memory`. `craft_affinity::read_from`, `preview_from` and `Archive::open_from` ask
+  it before they allocate memory for a range of the file, the tables of the archive, an unpacked entry, the objects of a
+  stream, or the pixels of a layer or an embedded image. An error from it ends the read with `Error::Io` and the kind
+  of that error. By default every allocation may go ahead, so other implementations of `ByteSource` compile unchanged.
+- When one of these allocations fails, the read ends with `Error::Io(ErrorKind::OutOfMemory)`. Before, most of them ended
+  the process, and a list of values gave `Error::Limit("not enough memory for the document stream")`.
+- `craft-affinity` has a text of its own for each pixel limit. `Error::Limit("embedded image pixels")` is now "embedded
+  images beyond the pixels one document may hold" when `max_pixel_bytes` runs out, and "an embedded image of more than 64
+  megapixels" for one image. A layer that is too large even at the lowest resolution has the warning "pixel layers too
+  large to read at any resolution (left out)". The warning "pixel layers too large to read (left out)" stays for a layer
+  whose stored tiles don't fit in what is left of `max_total`.
+
 ### craft-svg, `vendor/usvg`: a filter primitive covers its inputs by default, and one without an area stays alone
 
 - In an SVG filter, a primitive that reads only the results of other primitives takes the `x`, `y`, `width` and `height`
