@@ -44,6 +44,7 @@ mod plusclip;
 mod rop;
 mod size;
 mod text;
+mod tiff;
 mod units;
 mod wmf;
 

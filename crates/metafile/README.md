@@ -29,9 +29,10 @@ CGM, and writers for EMF, WMF and QuickDraw pictures (PICT).
   several chunks, each with the limits of a whole file (see [Files of several
   chunks](#files-of-several-chunks)). `PartReader::with_limits` takes it too.
 
-The crate depends on `kurbo`, `thiserror`, `encoding_rs` (the code pages of 8-bit text) and `image`
+The crate depends on `kurbo`, `thiserror`, `encoding_rs` (the code pages of 8-bit text), `image`
 (PNG, JPEG, GIF, TIFF and BMP decoders, for the image files that EMF+ and `BI_JPEG`/`BI_PNG`
-bitmaps carry). It knows no fonts, no file system
+bitmaps carry), and `craft-tiff`, `craft-stream-codecs` and `craft-jpeg` for TIFF images with fax
+(compression 2, 3 and 4) or JPEG (7) compression. It knows no fonts, no file system
 and no application.
 
 The feature `clip-ops` adds `craft-geom` and `craft-pathops`, which merge the outlines of clip shapes
@@ -306,9 +307,11 @@ it never panics and never allocates from an unchecked count. Each limit has a te
 | Pixels of a `MASKBLT` that only fills with the brush | 4,000,000 | The mask is drawn coarser. |
 | Bitmap side drawn | 30,000 | The bitmap is left out before it is decoded. |
 | JPEG or PNG side | 32,768 | The image is left out before it is decoded. |
-| Pixels of compressed images (QuickTime images included) decoded in one file, counting a GIF's first frame when it is wider or taller than the image, the full width of a TIFF's tiles, one pixel for every byte of an LZW or deflated TIFF and 4096 for each of its strips or tiles, and a JPEG's pixels again for every 8 scans after its first | 2^28 | Further images are left out before they are decoded. An image that costs more than this alone takes nothing from the budget. |
-| Bytes a TIFF's decoder reads | four times the file, 65,536, and 512 for each strip or tile | The image is left out. |
-| TIFF with JPEG or fax compression, 64-bit offsets, more than 8 samples a pixel, tiles with samples that are neither color nor alpha, a tile side over 32,768, strips or tiles of more bytes than the file, or one of the fields that give these twice | none | The image is left out before it is decoded. |
+| Pixels of compressed images (QuickTime images included) decoded in one file, counting a GIF's first frame when it is wider or taller than the image, the full width of a TIFF's tiles, one pixel for every byte of an LZW or deflated TIFF and 4096 for each of its strips or tiles, what a TIFF with fax or JPEG compression costs (see the next row), and a JPEG's pixels again for every 8 scans after its first | 2^28 | Further images are left out before they are decoded. An image that costs more than this alone takes nothing from the budget. |
+| Pixels a TIFF with fax or JPEG compression costs: those of the image, 4096 for each strip or tile, and for each its own pixels. Fax adds 4 for each byte of code. JPEG takes the size in the JPEG's own header, counts it again for every 8 scans after the first, and adds 1 for each byte and 64 for each byte of a Huffman table | 2^28 | The image is left out before it is decoded. |
+| Memory the decoder of one JPEG strip or tile of a TIFF may take, about 27 bytes a pixel with full color and 15 with halved color | 512 MiB | The image is left out before it is decoded. |
+| Bytes the decoder of a TIFF with another compression reads | four times the file, 65,536, and 512 for each strip or tile | The image is left out. |
+| TIFF with the uncompressed mode of fax compression, old-style JPEG compression (6), shared JPEG tables of more than 65,536 bytes, JPEG samples that are not 8 bits, are in separate planes or are inks other than CMYK, a JPEG that does not cover its strip or tile, fax or JPEG data that is damaged or cut short (left out once it is decoded), 64-bit offsets, more than 8 samples a pixel, tiles with samples that are neither color nor alpha, a tile side over 32,768, strips or tiles of more bytes than the file, or one of the fields that give these twice | none | The image is left out before it is decoded. |
 | Pixels of all images and pixel patterns in one QuickDraw picture | 40,000,000 | Further images are left out before they are decoded. A QuickTime image that fails to decode takes nothing from this limit. |
 | Pattern tile side | 256 | The brush is not made. |
 | Cells of a `GRADIENTFILL` shape, across and down | 128 | The colors between cells come from smoothing the tile. A diagonal triangle thinner than a cell does not keep the colors across it apart. |
