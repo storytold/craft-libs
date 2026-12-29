@@ -2829,7 +2829,8 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `pub fn layout_at(&self, run: &TextRun<'_>, width: f32) -> TextLayout`. Lays `run` out `width` wide, for a text that paints in a band narrower than the room.
   - `pub fn least(&self, run: &TextRun<'_>) -> LeastLayout`. `run`, a run that elides, laid out whole and its width at its readable least ([`TextRun::READABLE_CHARACTERS`]): what an elidable text reports at `Proposal::Min`.
   - `pub fn widest_word(&self, run: &TextRun<'_>) -> f32`. The width of the widest word of `run`, up to the reading-width cap ([`wrap_limit`](Self::wrap_limit)): a line breaks between words, so a run that wraps is no narrower.
-  - `pub fn least_wrapped(&self, run: &TextRun<'_>) -> Vec2`. The size of `run`, a run that wraps, at the width of its widest word: what a wrapping text reports at `Proposal::Min`.
+  - `pub fn least_band(&self, widest: f32) -> f32`. The width at which a text that wraps breaks its lines at `Proposal::Min`, where `widest` is its least width.
+  - `pub fn least_wrapped(&self, run: &TextRun<'_>) -> Vec2`. The least size of `run`, a run that wraps: what a wrapping text reports at `Proposal::Min`.
   - `pub fn least_doc(&self, text: &crate::primitives::DocText<'_>) -> Vec2`. The size document `text` takes at its least: a text that wraps is as wide as its widest word, and one that elides is at its readable least.
   - `pub fn field_text(&self, run: &TextRun<'_>) -> Vec2`. The room an editable text in a control sized by its text needs for `run`: the laid-out text and the caret the editor draws past its last letter, so the caret stays inside the control and the text never scrolls.
   - `pub fn layout_doc(&self, text: &crate::primitives::DocText<'_>) -> TextLayout`. Lays document `text` out `text.wrap` wide, as `ContentPainterCx::layout` will paint it: the galley a content painter's measure sizes its band by is the one its paint draws.
