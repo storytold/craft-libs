@@ -3616,6 +3616,7 @@ dependencies = [
  "image-webp",
  "jpeg-encoder 0.7.1",
  "jxl-oxide",
+ "miniz_oxide 0.8.9",
  "png 0.18.1",
  "proptest",
  "rav1e",
@@ -4089,7 +4090,10 @@ name = "craft-metafile"
 version = "0.1.0"
 dependencies = [
  "craft-geom",
+ "craft-jpeg",
  "craft-pathops",
+ "craft-stream-codecs",
+ "craft-tiff",
  "encoding_rs",
  "image",
  "kurbo",
@@ -5491,6 +5495,7 @@ dependencies = [
  "craft-behavior",
  "craft-codepage",
  "craft-font-catalog",
+ "craft-font-os-fontconfig",
  "craft-fonts-build",
  "craft-host",
  "craft-i18n",

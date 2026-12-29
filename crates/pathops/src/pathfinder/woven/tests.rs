@@ -136,6 +136,17 @@ fn shapes_that_can_be_combined_report_no_error() {
     assert_eq!(try_pathfinder_woven(Op::Divide, &[], &[], 0.01), Ok(vec![]));
 }
 
+/// The operations that give one shape report a sweep whose windings contradict each other, which
+/// leaves them without contours.
+#[test]
+fn contradicting_windings_are_reported() {
+    use crate::boolean::with_failing_passes;
+    let shapes = two().0;
+    for op in [Op::Unite, Op::MinusFront, Op::MinusBack, Op::Intersect, Op::Exclude] {
+        assert_eq!(with_failing_passes(0..1, || try_pathfinder_woven(op, &shapes, &[], 0.01)), Err(PathOpsError::Degenerate), "{op:?}");
+    }
+}
+
 #[test]
 fn divide_with_open_paths_reports_refusals_and_keeps_the_complexity_fallback() {
     let square = shape(rect(0.0, 0.0, 10.0, 10.0), 1);

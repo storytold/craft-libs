@@ -132,6 +132,8 @@ pub(super) struct Asked {
     /// The matte or palette colour request.
     pub(super) color: Option<ColorRequest>,
     pub(super) presets: Vec<WebPresetEvent>,
+    /// The picked preset's name. Its table event follows any restore from the pick's settings.
+    pub(super) picked_preset: Option<String>,
     pub(super) table: Vec<ColorTableEvent>,
     /// The Optimize rows opened: the host answers the opening size.
     pub(super) optimize_open: bool,
@@ -206,8 +208,10 @@ fn preset_rows(names: &&[String], _: &Env) -> Vec<PresetRow<String>> {
 fn preset_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, live: &mut Live, asked: &mut Asked) {
     let Kit { words, presets, .. } = *kit;
     let names: Vec<String> = presets.iter().map(|preset| preset.name.clone()).collect();
+    live.follow_pick(&names);
     let rows = PresetSource::new(names.as_slice(), PresetFns::new(preset_rows));
-    let held = presets.iter().find(|preset| preset.is_set_in(options)).map(|preset| preset.name.clone());
+    let picked = presets.iter().find(|preset| live.picked_preset.as_ref() == Some(&preset.name) && preset.is_set_in(options));
+    let held = picked.or_else(|| presets.iter().find(|preset| preset.is_set_in(options))).map(|preset| preset.name.clone());
     let picker = PresetPicker::new(words.preset.clone(), Bind::given(held), &rows, Bind::bound(&mut live.preset))
         .field(PickerField::Name)
         .placeholder(words.unnamed.clone());
@@ -223,12 +227,18 @@ fn preset_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, live:
             NamedPresetEvent::Apply(key) => {
                 if let Some(preset) = presets.iter().find(|preset| preset.name == key) {
                     apply_preset(options, preset);
+                    asked.picked_preset = Some(key);
                 }
             }
             NamedPresetEvent::Create { name, .. } => {
                 asked.presets.push(WebPresetEvent::Saved(WebPreset::new(name, options.without_document_fields())));
             }
-            NamedPresetEvent::Rename { key, text, .. } => asked.presets.push(WebPresetEvent::Renamed { from: key, to: text }),
+            NamedPresetEvent::Rename { key, text, .. } => {
+                if live.picked_preset.as_ref() == Some(&key) {
+                    live.renamed_preset = Some(text.clone());
+                }
+                asked.presets.push(WebPresetEvent::Renamed { from: key, to: text });
+            }
             NamedPresetEvent::Delete(key) => asked.presets.push(WebPresetEvent::Deleted(key)),
             _ => {}
         }
