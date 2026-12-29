@@ -323,6 +323,51 @@ ported.
   `filter::jpx::tests::a_tile_size_that_cannot_be_read_is_not_measured`,
   `filter::jpx::tests::a_tile_that_ends_past_the_reference_grid_is_refused` and
   `filter::jpx::tests::the_last_codestream_of_a_jp2_file_is_the_one_checked` in hayro-syntax.
+- A JPEG 2000 image is refused before decoding when the decoder would need far more memory than its
+  samples to keep track of its tiles, precincts, code blocks and layers. The estimate
+  (`Bookkeeping`) is read from the marker segments of the main header and of every tile-part header.
+  The most it may be is 16 bytes for each sample of all components, or 64 MiB when that is more.
+  With 32-bit pointers the budget is also at most half of `isize::MAX` bytes.
+  An image with more than 255 components is refused, and so is one whose components, or the
+  channels its palette's component mapping box gives, have more samples than the output limit. Tests:
+  `filter::jpx::tests::an_image_with_far_more_tiles_layers_or_precincts_than_samples_is_refused`,
+  `filter::jpx::tests::a_small_image_of_one_sample_tiles_is_decoded`,
+  `filter::jpx::tests::coding_parameters_are_read_wherever_the_decoder_reads_them`,
+  `filter::jpx::tests::tile_part_coding_counts_at_the_size_of_its_tile`,
+  `filter::jpx::tests::long_quantization_segments_count_for_every_tile`,
+  `filter::jpx::tests::more_components_than_the_decoder_can_count_are_refused`,
+  `filter::jpx::tests::a_truncated_palette_does_not_hide_an_earlier_palette` and
+  `filter::jpx::tests::planes_past_the_output_limit_are_refused` in hayro-syntax.
+- A JPEG 2000 image drawn at a smaller size skips no more resolutions than every tile has. The
+  decoder chooses how many to skip from the main header alone, and panicked when a tile-part header
+  gives fewer decomposition levels. Test:
+  `filter::jpx::tests::a_size_hint_skips_no_more_resolutions_than_every_tile_has` in hayro-syntax.
+- A JPEG 2000 image is refused before decoding when a precinct of the largest size in its headers
+  would end past the 32-bit reference grid. Only an image area that ends within one precinct of
+  2^32 can do that. The decoder computes those ends in 32 bits, and a wrapped one is a panic in
+  debug builds and can mean billions of code blocks in release builds. Test:
+  `filter::jpx::tests::an_image_whose_precincts_pass_the_end_of_the_reference_grid_is_refused` in
+  hayro-syntax.
+- A JPEG 2000 file with a palette no longer panics when it has more channels than its color space.
+  With a `/ColorSpace`, the full-size codestream supplies the indices alone or the matching color
+  components, with at most four components. Otherwise the palette output uses the channel count
+  when the header color space is unknown or does not fit. A channel definition box can mark the
+  last written channel as opacity. The decoder needs at least three channels for sYCC or CIELab
+  conversion. Unsupported channel layouts and palette columns of 31 bits or more used by written
+  channels are refused. Tests:
+  `filter::jpx::tests::indexed_palette_keeps_full_resolution_with_a_size_hint`,
+  `filter::jpx::tests::palette_indices_are_drawn_without_the_other_components`,
+  `filter::jpx::tests::palette_indices_are_not_converted_from_the_header_color_space`,
+  `filter::jpx::tests::a_color_space_of_several_components_takes_those_of_a_file_with_a_palette`,
+  `filter::jpx::tests::repacked_palette_indices_are_counted_without_the_other_components`,
+  `filter::jpx::tests::palette_channels_that_do_not_match_the_color_space_give_their_own`,
+  `filter::jpx::tests::palette_channels_without_a_color_space_are_refused`,
+  `filter::jpx::tests::palette_with_unknown_color_space_uses_the_channel_count`,
+  `filter::jpx::tests::a_palette_column_of_31_bits_is_refused_when_a_channel_uses_it`,
+  `filter::jpx::tests::a_fourth_color_channel_of_an_rgb_image_is_opacity`,
+  `filter::jpx::tests::components_past_the_channel_definition_box_are_left_out`,
+  `filter::jpx::tests::a_palette_box_the_decoder_ignores_gives_no_channels` and
+  `filter::jpx::tests::a_channel_definition_box_the_decoder_ignores_gives_no_count` in hayro-syntax.
 
 Paint fixes from the [PdfCraft revision 0b670caf4a090e9d83a7f41a84b4cb2144a2d33e ledger](https://github.com/storytold/pdfcraft/blob/0b670caf4a090e9d83a7f41a84b4cb2144a2d33e/vendor/README.md),
 each marked `PdfCraft patch` in the source: hayro-interpret (46) with its hayro counterpart
@@ -736,4 +781,4 @@ If the grayscale buffer cannot be reserved, the interpreter reports an image dec
 
 ## Images the renderer leaves out
 
-A craft-libs patch, labeled `Craft patch (skipped images)` in code comments. `hayro`'s renderer draws images of at most 2^28 pixels (`MAX_IMAGE_PIXELS`), whatever `DecodeLimits` allows, and its pixmaps hold at most 65,535 pixels a side. An image past the pixel limit, one that does not fit a pixmap at the size it is drawn, or one whose buffers can't be allocated is left out and reported as `InterpreterWarning::ImageDecodeFailure`; before, it was only logged. `Renderer` holds the page's `warning_sink` and passes it to the renderers of alpha masks, soft masks, tiling cells and ink passes. A stencil's color buffer and the staging image of an alpha mask are allocated only when the stencil or mask passes the limits at the size it is drawn (`raster_plan`). An image that is skipped before it is decoded, because it lies off the canvas or is collapsed to no area, is not reported. The collapse test (`is_flat`) allows for the rounding of dividing the image's matrix by the image's size. The off-canvas test has a margin of a few pixels, so an image just outside the canvas can be reported, as one that fails to decode there already was. Tests: the `skipped_image_tests` modules in `hayro/src/lib.rs` and `hayro/src/renderer.rs`.
+A craft-libs patch, labeled `Craft patch (skipped images)` in code comments. `hayro`'s renderer draws images of at most 2^28 pixels (`MAX_IMAGE_PIXELS`), whatever `DecodeLimits` allows, and its pixmaps hold at most 65,535 pixels a side. An image past the pixel limit, one that does not fit a pixmap at the size it is drawn, or one whose sample buffers can't be allocated is left out and reported as `InterpreterWarning::ImageDecodeFailure`; before, it was only logged. `Renderer` holds the page's `warning_sink` and passes it to the renderers of alpha masks, soft masks, tiling cells and ink passes. A stencil's color buffer and the staging image of an alpha mask are allocated only when the stencil or mask passes the limits at the size it is drawn (`raster_plan`). An image that is skipped before it is decoded, because it lies off the canvas or is collapsed to no area, is not reported. The collapse test (`is_flat`) allows for the rounding of dividing the image's matrix by the image's size. The off-canvas test has a margin of a few pixels, so an image just outside the canvas can be reported, as one that fails to decode there already was. In a knockout group an image left out because it exceeds a limit or its sample buffers can't be allocated does not clear the artwork under it: `knockout_image` prepares the image's pixels (`Renderer::prepare_image`), clears the rectangle they are drawn in only when that succeeds, and `draw_image` draws the prepared pixels. The clear covers the device pixels the image paints: those of its snapped rectangle when it is snapped, and every pixel its edges touch otherwise. The image of a Type 3 glyph has a transparent frame, which is not cleared, and its edges are cleared with the page's own edges, as a path's are. The images of a nested group are prepared for the clear, and the group is then drawn with the same pixels. The renderer notes what the clear did for each drawing of an image (`ErasedImages`), so an image drawn twice in one place under different clips is left out only where its clear was. A non-isolated knockout group is drawn once per blend mode, and the later passes use the outcomes and pixels of the first one (`PassImages`), so an image left out of the first pass is left out of all of them. The page's budget for nested content can run out between two times a group's content is drawn, and a form or Type 3 glyph is then skipped the second time. `draw_form_xobject` in hayro-interpret calls `Device::begin_nested_content` and `Device::end_nested_content` around every form, also a refused one, and the renderer calls them around every Type 3 glyph; after each, the outcomes go on behind the images the first time met in it (`ErasedImages::end_nested`). Kept pixels and their alpha masks take at most 64 MiB (`MAX_KEPT_IMAGE_BYTES`), and an image past that is prepared again for each draw. A clear can remain without its image if the canvas runs out of `max_coverage` between clearing and drawing, or if a later preparation can't allocate its buffers. Tests: the `skipped_image_tests` modules in `hayro/src/lib.rs` and `hayro/src/renderer.rs`.

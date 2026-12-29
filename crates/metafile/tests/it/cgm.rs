@@ -399,17 +399,38 @@ fn characters_widen_by_vectors_of_any_length() {
     // VDC and real numbers of 64 bits.
     let float64 = be(&[0, 12, 52]);
     let descriptor = [el(1, 3, &be(&[1])), el(1, 5, &float64)];
-    let picture = [el(3, 2, &float64), el(2, 6, &real(&[0.0, 0.0, 1000.0, 500.0]))];
-    // Powers of two: the base vector's length, the up vector's, the expansion factor and the width.
-    for (base, up, expansion, width) in [(600, -476, -1074, 2), (600, -470, -1074, -4), (-500, 600, 1023, -77), (-1074, -1074, 0, 0)] {
-        // The smallest number is 2^-1074, which powi reaches in two steps.
-        let two = |e: i32| 2f64.powi(e / 2) * 2f64.powi(e - e / 2);
-        let text = el(4, 4, &[real(&[100.0, 200.0]), be(&[1]), s("A")].concat());
+    // The smallest number is 2^-1074, which powi reaches in two steps.
+    let two = |e: i32| 2f64.powi(e / 2) * 2f64.powi(e - e / 2);
+    // Text in a picture `size` units wide, for a base vector, an up vector and an expansion factor
+    // given as powers of two.
+    let text = |size: f64, base: i32, up: i32, expansion: i32| {
+        let picture = [el(3, 2, &float64), el(2, 6, &real(&[0.0, 0.0, size, size / 2.0]))];
+        let text = el(4, 4, &[real(&[size / 10.0, size / 5.0]), be(&[1]), s("A")].concat());
         let body = [el(5, 16, &real(&[0.0, two(up), two(base), 0.0])), el(5, 12, &real(&[two(expansion)])), text];
-        let c = read(&cgm(&descriptor, &picture, &body));
+        read(&cgm(&descriptor, &picture, &body))
+    };
+    // The last number is the width, also as a power of two. The last two rows have vectors whose
+    // lengths in points are too large and too small for a number.
+    for (size, base, up, expansion, width) in [
+        (1000.0, 600, -476, -1074, 2),
+        (1000.0, 600, -470, -1074, -4),
+        (1000.0, -500, 600, 1023, -77),
+        (1000.0, -1074, -1074, 0, 0),
+        (1.0, 1023, 1022, 0, 1),
+        (1e6, -1073, -1074, 0, 1),
+    ] {
+        let c = text(size, base, up, expansion);
         assert_eq!(c.notes.damaged_elements, 0, "base 2^{base}, up 2^{up}");
         let [Item::Text(t)] = &c.picture.items[..] else { panic!("one string: {:?}", c.picture.items) };
         assert!((t.transform[0] / two(width) - 1.0).abs() < 1e-9, "base 2^{base}, up 2^{up}: {:?}", t.transform);
+        assert!((t.transform[3] - 1.0).abs() < 1e-9, "base 2^{base}, up 2^{up}: {:?}", t.transform);
+    }
+    // A width past the largest number, or one that rounds to 0, cannot be drawn: the text is
+    // dropped and counted.
+    for (base, up, expansion) in [(1000, -1000, 0), (1023, 0, 1), (-1000, 1000, 0), (-1074, 0, -1)] {
+        let c = text(1000.0, base, up, expansion);
+        assert_eq!(c.notes.damaged_elements, 1, "base 2^{base}, up 2^{up}");
+        assert!(c.picture.items.is_empty(), "base 2^{base}, up 2^{up}: {:?}", c.picture.items);
     }
 }
 

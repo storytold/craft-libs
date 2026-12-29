@@ -93,6 +93,9 @@ pub(crate) struct Txsm {
     pub(crate) paras: Vec<Para>,
     /// The paragraphs of version 16 and later text, which `paras` does not hold (R108).
     pub(crate) styled: Vec<crate::text16::Para>,
+    /// The frame sets what is not read: several columns in version 7 to 15 text (R81), columns or a
+    /// vertical alignment in later text (R118).
+    pub(crate) frame_unread: bool,
     pub(crate) on_path: bool,
     /// Where it lies along the path; `None` for text whose header and frame name no path.
     pub(crate) along: Option<Along>,
@@ -118,6 +121,8 @@ struct Walk {
     along: Option<Along>,
     /// The frames passed over.
     frames: usize,
+    /// A frame counts more columns than one.
+    several: bool,
     /// Paragraphs, characters and character styles the read may still take.
     left: usize,
     /// A count went past `left`.
@@ -148,10 +153,16 @@ struct Variant {
     /// From version 13, in artistic text, the second byte after a paragraph's style id (the one
     /// after the byte every paragraph has there), when it is 1, has 64 bytes after it.
     extra_64: bool,
+    /// A paragraph frame is as long as one of one column, whatever it counts. Tried last, so that
+    /// a chunk with another value in the place of the count reads.
+    one_size: bool,
 }
 
-const VARIANTS: [Variant; 3] =
-    [Variant { frame_34: false, extra_64: false }, Variant { frame_34: true, extra_64: false }, Variant { frame_34: false, extra_64: true }];
+const VARIANTS: [Variant; 3] = [
+    Variant { frame_34: false, extra_64: false, one_size: false },
+    Variant { frame_34: true, extra_64: false, one_size: false },
+    Variant { frame_34: false, extra_64: true, one_size: false },
+];
 
 /// The `txsm` chunk `b` of a drawing of `version` (7 and later), as [`txsm`] or, from version 16,
 /// `text16.rs` reads it, and what a refused chunk takes of `left`: from version 16 what was read of
@@ -163,7 +174,10 @@ pub(crate) fn read(b: &[u8], version: u16, left: usize) -> (Result<Txsm, Refused
     let (read, taken) = crate::text16::txsm(b, left);
     match read {
         // A chunk with any other count of frames is refused.
-        Ok(t) => (Ok(Txsm { paras: Vec::new(), styled: t.paras, on_path: t.on_path, along: t.along, taken, frames: 1 }), 0),
+        Ok(t) => {
+            let (on_path, along, frame_unread) = (t.on_path, t.along, t.frame_unread);
+            (Ok(Txsm { paras: Vec::new(), styled: t.paras, frame_unread, on_path, along, taken, frames: 1 }), 0)
+        }
         Err(e) => (Err(e), taken),
     }
 }
@@ -173,18 +187,26 @@ pub(crate) fn read(b: &[u8], version: u16, left: usize) -> (Result<Txsm, Refused
 /// counts go past it is refused at the limit when no other layout reads the chunk.
 pub(crate) fn txsm(b: &[u8], version: u16, left: usize) -> Result<Txsm, Refused> {
     let mut refused = Refused::Damaged;
-    for var in VARIANTS {
-        let mut walk = Walk { on_path: false, along: None, frames: 0, left, over: false };
-        let read = parse(b, version, var, &mut walk);
-        if walk.over {
-            refused = Refused::Limit;
-            continue;
+    for one_size in [false, true] {
+        let mut several = false;
+        for var in VARIANTS {
+            let mut walk = Walk { on_path: false, along: None, frames: 0, several: false, left, over: false };
+            let read = parse(b, version, Variant { one_size, ..var }, &mut walk);
+            several |= walk.several;
+            if walk.over {
+                refused = Refused::Limit;
+                continue;
+            }
+            if let Some((paras, end)) = read
+                && end == b.len()
+            {
+                let (on_path, along, frames, frame_unread) = (walk.on_path, walk.along, walk.frames, walk.several);
+                return Ok(Txsm { paras, styled: Vec::new(), frame_unread, on_path, along, taken: left - walk.left, frames });
+            }
         }
-        if let Some((paras, end)) = read
-            && end == b.len()
-        {
-            let (on_path, along, frames) = (walk.on_path, walk.along, walk.frames);
-            return Ok(Txsm { paras, styled: Vec::new(), on_path, along, taken: left - walk.left, frames });
+        // Without several columns both sizes of a frame are the same.
+        if !several {
+            break;
         }
     }
     Err(refused)
@@ -194,7 +216,7 @@ fn parse(b: &[u8], version: u16, var: Variant, walk: &mut Walk) -> Option<(Vec<P
     let mut r = Rd::new(b);
     // A frame flag that is set marks artistic text.
     let frame_flag = r.u32()? != 0;
-    let (along, count) = frames(&mut r, version, var, frame_flag)?;
+    let (along, count) = frames(&mut r, version, var, frame_flag, walk)?;
     walk.on_path = along.is_some();
     walk.along = along;
     walk.frames = count;
@@ -212,8 +234,10 @@ fn parse(b: &[u8], version: u16, var: Variant, walk: &mut Walk) -> Option<(Vec<P
 }
 
 /// The header and frames before the paragraphs (R81), passed over: where the first of them that
-/// puts the text on a path places it there (R114), and how many frames there are.
-fn frames(r: &mut Rd, version: u16, var: Variant, frame_flag: bool) -> Option<(Option<Along>, usize)> {
+/// puts the text on a path places it there (R114), and how many frames there are. The frame of
+/// paragraph text counts its columns and holds 8 more bytes for each after the first; `walk` keeps
+/// whether one has several.
+fn frames(r: &mut Rd, version: u16, var: Variant, frame_flag: bool, walk: &mut Walk) -> Option<(Option<Along>, usize)> {
     r.skip(32)?;
     if version >= 1500 {
         r.skip(1)?;
@@ -238,7 +262,7 @@ fn frames(r: &mut Rd, version: u16, var: Variant, frame_flag: bool) -> Option<(O
             }
         }
         if !frame_flag {
-            r.skip(match version {
+            let block = r.bytes(match version {
                 1500.. => 40,
                 1400.. => 36,
                 801.. => 34,
@@ -246,6 +270,17 @@ fn frames(r: &mut Rd, version: u16, var: Variant, frame_flag: bool) -> Option<(O
                 800 => 32,
                 _ => 36,
             })?;
+            let columns = Rd::new(block.get(if version >= 1500 { 8 } else { 4 }..)?).u32()?;
+            if columns > 1 {
+                walk.several = true;
+                if !var.one_size {
+                    let further = columns as usize - 1;
+                    if further > r.left() / 8 {
+                        return None;
+                    }
+                    r.skip(further * 8)?;
+                }
+            }
         } else if version >= 1500 {
             r.skip(4)?;
         }
@@ -470,6 +505,32 @@ mod tests {
         let mut cut = b.clone();
         cut.pop();
         assert_eq!(txsm(&cut, 1100, 6).err(), Some(Refused::Damaged));
+    }
+
+    /// A count of columns that the chunk is too short for, and a frame of several columns cut short,
+    /// are damaged. A frame as long as one of one column reads whatever it counts, and tells it.
+    #[test]
+    fn a_frame_shorter_than_its_columns_is_damaged() {
+        let t =
+            crate::synth::TxText { frame: 1, artistic: false, on_path: false, frame_34: false, paras: vec![crate::synth::TxPara::plain(1, "abc")] };
+        for (version, start) in [(700, 96), (801, 96), (1500, 105)] {
+            let v = crate::synth::V(version);
+            let count = start + if version >= 1500 { 8 } else { 4 };
+            let two = crate::synth::txsm_columns(v, &t, &[(400, 100), (300, 0)]);
+            assert_eq!(two[count..count + 4], [2, 0, 0, 0], "{version}");
+            assert_eq!(txsm(&two, version, usize::MAX).map(|t| (t.paras.len(), t.frame_unread)), Ok((1, true)), "{version}");
+            let mut cut = two.clone();
+            cut.pop();
+            assert_eq!(txsm(&cut, version, usize::MAX).err(), Some(Refused::Damaged), "{version}");
+            let mut many = two;
+            many[count..count + 4].copy_from_slice(&[0xff; 4]);
+            assert_eq!(txsm(&many, version, usize::MAX).err(), Some(Refused::Damaged), "{version}");
+
+            let mut one = crate::synth::txsm(v, &t);
+            assert_eq!(txsm(&one, version, usize::MAX).map(|t| t.frame_unread), Ok(false), "{version}");
+            one[count..count + 4].copy_from_slice(&[0xff; 4]);
+            assert_eq!(txsm(&one, version, usize::MAX).map(|t| (t.paras.len(), t.frame_unread)), Ok((1, true)), "{version}");
+        }
     }
 
     /// Paragraphs without character styles or characters count toward the limit too.

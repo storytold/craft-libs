@@ -8,6 +8,18 @@ use std::io::{BufRead, BufReader};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 
+#[cfg(unix)]
+#[trial]
+fn a_named_pipe_has_no_checksum() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("download");
+    std::fs::write(&path, "text").unwrap();
+    let sum = sha256_file(&path).unwrap();
+    assert!(matches_published(&path, &sum));
+    std::fs::remove_file(&path).unwrap();
+    assert!(!crate::paths::tests::with_pipe(&path, "text", || matches_published(&path, &sum)));
+}
+
 /// How the fake server answers one request.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Reply {
