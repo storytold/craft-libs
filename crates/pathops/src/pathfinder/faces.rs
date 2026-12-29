@@ -17,8 +17,6 @@ pub(super) struct Faces {
     of_cover: Vec<Range<usize>>,
     /// The coverages with a face that is a sliver.
     thin: Vec<Thin>,
-    /// The sides of the edges at the slivers' corners.
-    rims: Vec<Rim>,
     /// How the faces' contours share their edges, when [`Seams::new`] can tell.
     seams: Option<Seams>,
 }
@@ -37,15 +35,6 @@ struct Thin {
     /// The coverages on the other side of the edges of its faces, each once, with the place of the
     /// first such edge in the order of the arrangement's edges.
     beside: Vec<(usize, usize)>,
-}
-
-/// One side of an edge that ends at a corner of a sliver.
-struct Rim {
-    /// The coverages on this side and on the other.
-    cover: usize,
-    other: usize,
-    /// The edge's two ends ([`vertex_key`]).
-    ends: [(u64, u64); 2],
 }
 
 /// The faces of an arrangement that a merge takes.
@@ -91,9 +80,8 @@ impl Faces {
         }
         let covers = CoverIds::new(lists);
         let thin = Self::thin(arr, &sides, &faces, &of_cover);
-        let rims = Self::rims(arr, &sides, &faces);
         let seams = Seams::new(&faces, &arr.tidy);
-        Self { covers, faces, of_cover, thin, rims, seams }
+        Self { covers, faces, of_cover, thin, seams }
     }
 
     /// Calls `f` with each face that `sides` puts in one of the classes `0..classes`, and its class.
@@ -146,28 +134,6 @@ impl Faces {
             }
         }
         thin
-    }
-
-    /// The edges of `arr` that end at a corner of one of the slivers among `faces`.
-    fn rims(arr: &Arrangement, sides: &Sides, faces: &[Face]) -> Vec<Rim> {
-        let slivers = faces.iter().filter(|f| f.sliver);
-        let corners: HashSet<(u64, u64)> = slivers.flat_map(|f| f.path.elements()).filter_map(|el| el.end_point()).map(vertex_key).collect();
-        let mut rims = Vec::new();
-        if corners.is_empty() {
-            return rims;
-        }
-        for s in arr.top.segment_indices() {
-            let (a, b) = (s.first_half(), s.second_half());
-            let ends = [a, b].map(|e| vertex_key(arr.top.point(e).to_kurbo()));
-            if ends.iter().any(|k| corners.contains(k)) {
-                for (cover, other) in [(sides[a], sides[b]), (sides[b], sides[a])] {
-                    if let (Some(cover), Some(other)) = (cover, other) {
-                        rims.push(Rim { cover, other, ends });
-                    }
-                }
-            }
-        }
-        rims
     }
 
     /// Finds each region's faces by coverage and an inside point. `places` are their indices in
@@ -233,9 +199,8 @@ impl Faces {
     /// `picked` faces is not given again. Also returns the area of the slivers.
     ///
     /// With `rest`, the merge is what is left of an input when other faces merge on their own: a
-    /// sliver goes in only when that input covers it, and not when it is one of those faces or has a
-    /// corner on an edge between one of them and a face that only shapes that cover them cover, as it
-    /// goes to their merge.
+    /// sliver goes in only when that input covers it, and not when it is one of those faces or goes to
+    /// their merge by the same rule.
     ///
     /// [`is_sliver`]: crate::boolean::is_sliver
     pub(super) fn slivers(&self, arr: &Arrangement, picked: &Picked, rest: Option<&Rest>) -> (Vec<usize>, f64) {
@@ -266,21 +231,8 @@ impl Faces {
             return (Vec::new(), 0.0);
         }
         next_to.sort_unstable();
-        // The ends of the edges along faces of `rest` whose slivers would go to their merge.
-        let mut taken: HashSet<(u64, u64)> = HashSet::new();
-        if let Some((merged, theirs)) = rest.and_then(|r| Some((&r.merged, r.picked.as_ref()?))) {
-            let by = cover(merged, arr.rules.len());
-            let corners: HashSet<(u64, u64)> =
-                self.contours(&theirs.faces).elements().iter().filter_map(|el| el.end_point()).map(vertex_key).collect();
-            for Rim { cover: c, other, ends } in &self.rims {
-                if theirs.covers.get(*other) == Some(&true) && ends.iter().all(|k| corners.contains(k)) && within(*c, &by) {
-                    taken.extend(ends);
-                }
-            }
-        }
-        let along_merged = |path: &BezPath| path.elements().iter().any(|el| el.end_point().is_some_and(|p| taken.contains(&vertex_key(p))));
-        let ours = |i: &usize| self.faces.get(*i).is_some_and(|f| f.sliver && !along_merged(&f.path));
-        let mut found: Vec<usize> = next_to.iter().filter_map(|(_, c)| self.of_cover.get(*c).cloned()).flatten().filter(ours).collect();
+        let sliver = |i: &usize| self.faces.get(*i).is_some_and(|f| f.sliver);
+        let mut found: Vec<usize> = next_to.iter().filter_map(|(_, c)| self.of_cover.get(*c).cloned()).flatten().filter(sliver).collect();
         // A picked region can be one of the slivers itself.
         for faces in [Some(picked), rest.and_then(|r| r.picked.as_ref())].into_iter().flatten().map(|p| &p.faces) {
             if found.is_empty() {
@@ -292,11 +244,25 @@ impl Faces {
         if found.is_empty() {
             return (found, 0.0);
         }
-        let paths: Vec<BezPath> = found.iter().filter_map(|&i| self.faces.get(i)).map(|f| f.path.clone()).collect();
-        let beside = beside(&self.contours(&picked.faces), &paths);
-        let area = paths.iter().zip(&beside).filter(|(_, b)| **b).map(|(p, _)| p.area().abs()).sum();
-        let mut touches = beside.into_iter();
-        found.retain(|_| touches.next() == Some(true));
+        let keep = |found: &mut Vec<usize>, kept: Vec<bool>| {
+            let mut kept = kept.into_iter();
+            found.retain(|_| kept.next() == Some(true));
+        };
+        let touch = |found: &[usize], faces: &[usize]| {
+            let paths: Vec<BezPath> = found.iter().filter_map(|&i| self.faces.get(i)).map(|f| f.path.clone()).collect();
+            beside(&self.contours(faces), &paths)
+        };
+        let ours = touch(&found, &picked.faces);
+        keep(&mut found, ours);
+        // The slivers that go to the merge of the faces of `rest`.
+        if let Some((merged, theirs)) = rest.and_then(|r| Some((&r.merged, r.picked.as_ref()?))) {
+            let by = cover(merged, arr.rules.len());
+            let cover_of = |i: usize| self.of_cover.partition_point(|range| range.end <= i);
+            let taken = touch(&found, &theirs.faces);
+            let left = found.iter().zip(taken).map(|(&i, taken)| !(taken && within(cover_of(i), &by))).collect();
+            keep(&mut found, left);
+        }
+        let area = found.iter().filter_map(|&i| self.faces.get(i)).map(|f| f.path.area().abs()).sum();
         (found, area)
     }
 
@@ -562,6 +528,32 @@ mod tests {
         let again = found(1);
         assert_eq!((&again.0, &again.1), (&of_cover, &paths));
         assert!(again.2 > passes + 1, "the batch that failed has more than one coverage: {} passes", again.2);
+    }
+
+    /// When a coverage has no faces because its own pass fails too, a merge keeps its region.
+    #[test]
+    fn a_merge_keeps_a_region_whose_contour_passes_all_failed() {
+        use crate::boolean::FAILING_PASSES;
+        let shapes = pairs_of_squares();
+        let faces = regions(&shapes);
+        let picked: Vec<&Region> = faces.iter().filter(|r| r.sources.contains(&0)).collect();
+        assert_eq!(picked.len(), 2);
+        let merger = FaceMerger::new(&shapes);
+        FAILING_PASSES.with(|n| n.set(usize::MAX));
+        let mut lost = Faces::new(merger.arr.as_ref().unwrap());
+        FAILING_PASSES.with(|n| n.set(0));
+        assert!(lost.faces.is_empty());
+        // Only the coverage of the first square alone keeps its faces.
+        let alone = lost.covers.find(&[0]).unwrap();
+        let (lists, sides) = coverages(merger.arr.as_ref().unwrap());
+        lost.faces = Faces::of_one_cover(merger.arr.as_ref().unwrap(), &sides, alone, lists.len());
+        for (cover, range) in lost.of_cover.iter_mut().enumerate() {
+            *range = if cover < alone { 0..0 } else { usize::from(cover > alone)..1 };
+        }
+        lost.seams = None;
+        assert!(merger.faces.set(lost).is_ok());
+        let area = crate::area(&merger.merge(&picked), FillRule::NonZero);
+        assert!((area - 400.0).abs() < 1e-3, "{area}");
     }
 
     /// A pass for one coverage finds the faces that the pass for its batch finds, so it can stand in

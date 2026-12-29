@@ -1919,6 +1919,7 @@ mod tests {
         }
     }
 
+    /// The arrangement can't place a region far from the shapes, so the merge unites the outlines.
     #[test]
     fn a_merge_of_crossing_shapes_keeps_an_unplaced_region() {
         let shapes = [rect(0.0, 10.0, 30.0, 20.0), rect(10.0, 0.0, 20.0, 30.0)].map(|p| Shape::new(p, FillRule::NonZero, 1));
@@ -2087,8 +2088,8 @@ mod tests {
     }
 
     /// Two blocks overlap by a sliver that a post cuts in three. The faces left of the post merge on
-    /// their own and take the first part, so what is left of the upper block takes only the part
-    /// right of the post: the middle one has corners on the first.
+    /// their own and take the first part, so what is left of the upper block takes the other two: the
+    /// middle one lies along the post there and has only corners in common with the merged faces.
     #[test]
     fn a_sliver_beside_the_faces_merged_on_their_own_stays_out_of_the_rest() {
         let mut lower = rect(0.0, -10.0, 100.0, 0.009);
@@ -2110,14 +2111,14 @@ mod tests {
         let kept: Vec<&Region> = faces.iter().filter(|r| r.sources.contains(&0) && !left(r)).collect();
         let (picked, theirs) = (pick(&kept), pick(&merged));
         let rest = Rest { shape: 0, merged, picked: Some(theirs) };
-        let ends = |rest: Option<&Rest>| {
-            let found = all.slivers(&arr, &picked, rest).0;
+        let ends = |picked: &faces::Picked, rest: Option<&Rest>| {
+            let found = all.slivers(&arr, picked, rest).0;
             let mut ends: Vec<f64> = found.iter().map(|&f| all.contours(&[f]).control_box().x1.round()).collect();
             ends.sort_by(f64::total_cmp);
             ends
         };
-        assert_eq!(ends(None), [60.0, 100.0], "the parts that share an edge with a kept face");
-        assert_eq!(ends(Some(&rest)), [100.0]);
+        assert_eq!(ends(&picked, Some(&rest)), [60.0, 100.0], "the parts that share an edge with a kept face");
+        assert_eq!(ends(rest.picked.as_ref().unwrap(), None), [50.0], "the part between the merged faces");
     }
 
     /// The merger forgets the regions of earlier merges once it holds more than the limit.
