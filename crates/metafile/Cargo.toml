@@ -21,6 +21,8 @@ clip-ops = ["dep:craft-geom", "dep:craft-pathops"]
 [dependencies]
 craft-geom = { workspace = true, optional = true }
 craft-pathops = { workspace = true, optional = true }
+# The Cinepak images of QuickDraw pictures.
+craft-video = { workspace = true, features = ["cinepak-decode"] }
 kurbo = { workspace = true }
 thiserror = { workspace = true }
 # The Windows code pages of 8-bit text.

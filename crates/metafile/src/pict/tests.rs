@@ -97,6 +97,35 @@ fn a_quicktime_image_that_fails_to_decode_leaves_the_pictures_pixels_alone() {
 }
 
 #[test]
+fn a_matte_takes_its_pixels_from_the_pictures_budget() {
+    let red = red_blocks();
+    // The description and the data of the image, as its own matte.
+    let coded = red[72..].to_vec();
+    let mut data = red;
+    data[42..46].copy_from_slice(&(coded.len() as u32 - 86).to_be_bytes());
+    data.splice(72..72, coded);
+    let size = data.len() as u32 - 4;
+    data[..4].copy_from_slice(&size.to_be_bytes());
+    let mut q = picture();
+    q.pixels_left = 48;
+    play(&mut q, 0x8200, &data);
+    assert_eq!((q.items.len(), q.ignored_clips, q.pixels_left), (1, 0, 16));
+    // The image fits what is left and its matte does not.
+    play(&mut q, 0x8200, &data);
+    assert_eq!((q.items.len(), q.ignored_clips, q.pixels_left), (2, 1, 0));
+    // A source rectangle that shows nothing of the image.
+    data[56..64].fill(0);
+    q.pixels_left = 48;
+    play(&mut q, 0x8200, &data);
+    assert_eq!((q.items.len(), q.ignored_clips, q.pixels_left), (2, 1, 32));
+    // The decoded matte does not cover the source, so only the image takes picture pixels.
+    data[46..54].copy_from_slice(&[0, 0, 0, 0, 0, 1, 0, 1]);
+    data[56..64].copy_from_slice(&[0, 0, 0, 0, 0, 4, 0, 4]);
+    play(&mut q, 0x8200, &data);
+    assert_eq!((q.items.len(), q.ignored_clips, q.pixels_left), (3, 2, 16));
+}
+
+#[test]
 fn quicktime_images_draw_on_the_files_decode_budget() {
     let mut q = picture();
     dib::set_decode_budget(20);
@@ -148,7 +177,7 @@ fn a_quicktime_image_past_the_pixel_cap_is_not_read_whatever_the_picture_may_tak
         let mut data = red_blocks();
         let at = data.windows(4).position(|b| b == b"rpza").unwrap() + 28;
         data[at..at + 4].copy_from_slice(&[w.to_be_bytes(), h.to_be_bytes()].concat());
-        quicktime::compressed(&data[4..]).unwrap().image().is_some()
+        quicktime::compressed(&data[4..]).unwrap().coded.image().is_some()
     };
     assert!(read(8000, 5000));
     assert!(!read(8000, 5001));

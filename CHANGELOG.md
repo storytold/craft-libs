@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-metafile: QuickTime mattes, Cinepak and Planar RGB images in QuickDraw pictures are read
+
+- A matte of a `CompressedQuickTime` or `UncompressedQuickTime` image becomes the alpha of its pixels. Before, the image
+  was drawn without it and `ignored_clips` counted it. That count now holds only the mattes that cannot be read or do
+  not fit their image.
+- Images in the Cinepak (`cvid`) and Planar RGB (`8BPS`) formats are drawn. Before, `dropped_images` counted them.
+- `craft-metafile` depends on `craft-video` with its `cinepak-decode` feature.
+
 ### craft-svg, `vendor/usvg`: a filter primitive in box units covers the filter region by default
 
 - In an SVG filter with `primitiveUnits="objectBoundingBox"`, a primitive without `x`, `y`, `width` and `height` covers

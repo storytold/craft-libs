@@ -4089,6 +4089,7 @@ version = "0.1.0"
 dependencies = [
  "craft-geom",
  "craft-pathops",
+ "craft-video",
  "encoding_rs",
  "image",
  "kurbo",
