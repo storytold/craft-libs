@@ -94,6 +94,13 @@ fn picked(palette: &[[u8; 3]], pick: TablePick) -> Selection<usize> {
     Selection::new(cells, last, last)
 }
 
+craft_ui::words! {
+    /// The optional button that opens the host's output settings.
+    struct OutputSettingsWords {
+        open: "saveForWeb.outputSettings" = "Output Settings…";
+    }
+}
+
 /// The range of a percent slider.
 const PERCENT: RangeInclusive<f64> = 0.0..=100.0;
 /// The range of Quality.
@@ -161,6 +168,8 @@ pub(super) struct Kit<'k> {
     pub(super) optimize: bool,
     /// The table menu has Save Color Table… and Load Color Table….
     pub(super) table_files: bool,
+    /// "Output Settings…" shows.
+    pub(super) output_settings: bool,
     /// The document has slices: the Slices choice shows.
     pub(super) has_slices: bool,
 }
@@ -175,6 +184,8 @@ pub(super) struct Asked {
     /// The Optimize rows opened: the host answers the opening size.
     pub(super) optimize_open: bool,
     pub(super) optimize_request: Option<OptimizeRequest>,
+    /// Output Settings… was pressed: the host opens its settings.
+    pub(super) output_settings: bool,
 }
 
 /// The settings column over `options`; the Output size `live.link`, the Color Table's selection, the Preset row's
@@ -209,6 +220,10 @@ pub(super) fn show(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, 
             }
             if has_slices {
                 slices_rows(ui, words, options, vector);
+            }
+            if kit.output_settings {
+                let words = Env::of(ui).words::<OutputSettingsWords>();
+                asked.output_settings |= clicked(&Button::new(words.open.clone()).id_salt("output-settings").show(ui));
             }
         });
         size_section(ui, words, sizing, units, &mut live.link, options, document);
