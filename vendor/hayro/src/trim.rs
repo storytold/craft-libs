@@ -51,8 +51,9 @@ struct Trimmed {
     elements: Vec<PathEl>,
     start: Point,
     cut: bool,
-    /// Which segments of the subpath may reach the area.
+    /// Which segments of the subpath may reach the area, and which are kept: those and one more at each end.
     near: Vec<bool>,
+    keep: Vec<bool>,
 }
 
 impl Trimmed {
@@ -74,11 +75,28 @@ impl Trimmed {
             self.elements.extend_from_slice(subpath);
             return;
         }
+        // What has no length is no segment to the stroker, which goes on from the one before it.
+        self.keep.clear();
+        self.keep.extend_from_slice(&self.near);
+        let mut beside = false;
+        from = start;
+        for ((el, near), keep) in subpath.iter().zip(&self.near).zip(&mut self.keep) {
+            *keep |= beside;
+            beside = *near || (beside && has_no_length(from, el, start));
+            from = el.end_point().unwrap_or(start);
+        }
+        beside = false;
+        for (i, (el, near)) in subpath.iter().zip(&self.near).enumerate().rev() {
+            let from = i.checked_sub(1).and_then(|i| subpath.get(i)).and_then(|el| el.end_point()).unwrap_or(start);
+            if let Some(keep) = self.keep.get_mut(i) {
+                *keep |= beside;
+            }
+            beside = *near || (beside && has_no_length(from, el, start));
+        }
         // Whether what is kept so far runs on to `from`.
         let mut runs_on = false;
         from = start;
-        for (i, el) in subpath.iter().enumerate() {
-            let keep = near(i.checked_sub(1)) || near(Some(i)) || near(i.checked_add(1));
+        for (el, &keep) in subpath.iter().zip(&self.keep) {
             if keep {
                 if !runs_on {
                     self.elements.push(PathEl::MoveTo(from));
@@ -89,6 +107,16 @@ impl Trimmed {
             runs_on = keep;
             from = el.end_point().unwrap_or(start);
         }
+    }
+}
+
+/// Whether all of `el` is at `from`.
+fn has_no_length(from: Point, el: &PathEl, start: Point) -> bool {
+    match *el {
+        PathEl::MoveTo(p) | PathEl::LineTo(p) => p == from,
+        PathEl::QuadTo(a, p) => a == from && p == from,
+        PathEl::CurveTo(a, b, p) => a == from && b == from && p == from,
+        PathEl::ClosePath => start == from,
     }
 }
 
@@ -147,7 +175,7 @@ mod tests {
         use kurbo::{Affine, Cap, Join, Stroke};
         use vello_cpu::{Pixmap, RenderContext, Resources, color::palette::css::BLACK};
         const SIDE: u16 = 64;
-        const ROUNDS: usize = 4_000;
+        const ROUNDS: usize = 6_000;
         let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
         let mut next = |n: u64| {
             seed ^= seed << 13;
@@ -169,6 +197,14 @@ mod tests {
                         1 => path.curve_to(a, b, c),
                         _ => path.line_to(a),
                     }
+                    // The stroker skips what has no length.
+                    if (b.x as i64) % 4 == 0 {
+                        let end = path.elements().last().and_then(|el| el.end_point()).unwrap();
+                        path.line_to(end);
+                        if (b.y as i64) % 2 == 0 {
+                            path.curve_to(end, end, end);
+                        }
+                    }
                 }
                 if start.x as i64 % 2 == 0 {
                     path.close_path();
@@ -182,7 +218,8 @@ mod tests {
             if next(4) == 0 {
                 stroke.dash_pattern = [7.0, 4.0].into_iter().collect();
             }
-            let transform = Affine::rotate([0.0, 0.0, 0.7, std::f64::consts::FRAC_PI_2][next(4) as usize]) * Affine::scale([0.6, 1.0, 2.5][next(3) as usize]);
+            let transform =
+                Affine::rotate([0.0, 0.0, 0.7, std::f64::consts::FRAC_PI_2][next(4) as usize]) * Affine::scale([0.6, 1.0, 2.5][next(3) as usize]);
             let reach = crate::renderer::stroke_reach(&stroke);
             let area = crate::renderer::canvas_reach(transform, reach, SIDE, SIDE);
             let Some(trimmed) = within(&path, area, !stroke.dash_pattern.is_empty()) else { continue };
