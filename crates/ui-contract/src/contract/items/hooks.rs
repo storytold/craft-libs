@@ -19,7 +19,7 @@ use crate::primitives::{AutoScrollMark, HiddenContent, ScrollBar, SurfaceSlot};
 use crate::runtime::access::{self, Role};
 use crate::runtime::egui::{alloc, areas, child, pass, response};
 use crate::runtime::env::WheelScope;
-use crate::runtime::env::{AppValues, ArenaId, Env, ItemFacts, ThemeScope};
+use crate::runtime::env::{AppValues, ArenaId, ColumnSweep, Env, ItemFacts, ThemeScope};
 use crate::runtime::memory::{MemoryStage, sub};
 use crate::runtime::{focus, keys, layout_memory, lazy, overlay, wheel};
 use crate::style::auto_scroll_mark_look;
@@ -2095,7 +2095,27 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         // Under a body that does not give the width, the measuring run lays the rows out at the width the collection
         // asks for, so the height it reports is the one it has at that width (a grid's rows at its columns).
         let from_content = self.from_content.0 && !self.content_sized(comp);
-        let asked = from_content.then(|| self.width_from_content(comp, rows_in, id, room, item, scx));
+        let mut asked = from_content.then(|| self.width_from_content(comp, rows_in, id, room, item, scx));
+        // A collection that fills a content-sized column shows across the width the column settles on. The column's
+        // first sweep learns the width the collection asks for, and the second lays the rows out across the column:
+        // tiles take fewer lines there than at the width they ask for.
+        if let Some(asked) = asked.as_mut()
+            && matches!(measuring.at, ShowAt::Flow)
+            && env.content_column
+            && comp.props(Internal::new()).sizing.fills_width()
+        {
+            match env.column {
+                Some(ColumnSweep::Count(column)) => {
+                    let width = *asked + 2.0 * Self::props_pad(comp, scx.tokens);
+                    crate::layout::report_held(ui.ctx(), column, id, crate::layout::HeldKind::Fill, width);
+                }
+                Some(ColumnSweep::Column(_, width)) => {
+                    let across = Self::inner_room(comp, scx.tokens, Vec2::new(width, 0.0)).x;
+                    *asked = asked.max(across).min(room.x);
+                }
+                None => {}
+            }
+        }
         let width = match (bounded, self.content_sized(comp)) {
             // Unwrapped rows are as wide as the widest row (`record_largest` measures it for them), so a long row runs
             // past the room and the collection scrolls sideways to it.
