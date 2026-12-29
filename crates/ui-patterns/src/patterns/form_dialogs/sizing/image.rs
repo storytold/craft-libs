@@ -3,11 +3,10 @@
 use super::{Kit, LENGTH_UNITS, LinkedSize, Resample, SizeForm, SizingOutput, set_size_json, show_form, size_json, size_valid};
 use crate::choice::Checkbox;
 use crate::contract::{Bind, Props as _, Show as _, ShowContainer as _};
-use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, StackDialog, dialog_id};
+use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, StackDialog, dialog_id, whole_number};
 use crate::form::{Field, SliderField, SliderFieldLayout};
 use crate::layout_components::Row;
 use crate::patterns::form_dialogs::TypedSide;
-use crate::patterns::form_dialogs::fields::whole_number;
 use crate::pickers::Select;
 use crate::runtime::env::{ColumnSize, Env, Label, UnitKind};
 use crate::runtime::focus::{self, Initial};
@@ -555,7 +554,7 @@ impl StackDialog for HostedImageSize {
                 if values.active_noise().is_none() {
                     return Err(FieldRefusal::Inactive.message(field));
                 }
-                let percent = whole_number(&value).and_then(|percent| u8::try_from(percent).ok()).filter(|percent| *percent <= 100);
+                let percent = whole_number::<u8>(&value).filter(|percent| *percent <= 100);
                 values.noise = Some(percent.ok_or_else(rejects)?);
             }
             "resolution" => {

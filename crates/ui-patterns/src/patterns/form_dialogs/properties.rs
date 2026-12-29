@@ -2,7 +2,6 @@
 //! edit and read-only rows to read.
 
 use super::dialog::{FooterToggles, ResetFooter, ResetPick, apply_answers, footer_toggle, set_param_field};
-use super::fields::whole_number;
 use super::form::{read_bind, write_bind};
 use super::param::fill_defaults;
 use super::{
@@ -11,7 +10,9 @@ use super::{
 };
 use crate::buttons::Button;
 use crate::contract::{Bind, CollectionEvent, NoValue, Outcome, Props as _, Remember as _, Sampler as _, Show as _, ShowCollection as _, clicked};
-use crate::dialog::{DialogId, DialogResult, DialogStack, DrawnColors, FieldRefusal, HeldAnswer, HeldOk, HoldsOk, StackDialog, dialog_id};
+use crate::dialog::{
+    DialogId, DialogResult, DialogStack, DrawnColors, FieldRefusal, HeldAnswer, HeldOk, HoldsOk, StackDialog, dialog_id, whole_number,
+};
 use crate::display::Text;
 use crate::form::AfterSlider;
 use crate::list::ListRow;
@@ -761,7 +762,7 @@ impl HostedPropertiesDialog {
                 let tabs = self.tabs();
                 let at = match value {
                     Value::String(key) => tabs.iter().position(|tab| tab.key.as_deref() == Some(key.as_str())),
-                    Value::Number(_) => whole_number(value).and_then(|at| usize::try_from(at).ok()).filter(|at| *at < tabs.len()),
+                    Value::Number(_) => whole_number::<usize>(value).filter(|at| *at < tabs.len()),
                     _ => None,
                 };
                 self.tab = at.ok_or_else(rejects)?;
