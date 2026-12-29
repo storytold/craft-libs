@@ -4,6 +4,107 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: a button keeps its label in a short `SpaceBetween` row
+
+- In a `RowAlign::SpaceBetween` row that does not wrap and is too short for its children, a text that elides or wraps,
+  or a link that elides, narrows before a button beside it, and a field gives its blank length first. Before, the first
+  child kept its width and the button after it showed a cut label while the text still had room.
+
+### craft-mesh-ops: normals and tangents can return an out-of-memory error
+
+- New `Mesh::try_compute_normals`, `Mesh::try_compute_tangents` and `Mesh::try_compute_tangents_split` return
+  `GeomError::OutOfMemory` and leave the mesh unchanged when memory cannot be reserved. `compute_normals`,
+  `compute_tangents` and `compute_tangents_split` still end the process. MikkTSpace allocates its own working buffers,
+  and a failed allocation there ends the process in both forms.
+- `unwrap::auto_unwrap`, `Mesh::try_flat_normals`, `Mesh::append`, `Mesh::append_all`, `Mesh::from_parts` and their
+  `_with_limit(s)` forms return the same error when memory for the normals or tangents they compute cannot be reserved.
+
+### craft-color-ui: a swatch picked in the color picker keeps its CMYK or Lab values
+
+- `ColorPickerDialog::swatch_values` takes the model values of each swatch in the Color Swatches view. After a pick, the
+  CMYK or Lab fields show those values, an edit of one field leaves the others as they are, and `ColorPickerResult::picked`
+  has them. Without it, a swatch is picked as its sRGB color alone, as before. With Only Web Colors on, an edit that
+  snaps the color to a web color drops the values.
+- The values given with `kept` and `set_color` stay in the fields also when the dialog's own converter gives them another
+  sRGB color, as it does when the app converted them through another profile. Before, the fields showed values converted
+  from the sRGB color, and an edit of one field changed the others.
+
+### craft-ui-widgets, craft-behavior: a `SwatchTable` with a row cap counts only the cells it shows
+
+- Each cell of a `SwatchTable` with `max_rows` tells assistive technology its place among the cells the table shows.
+  Before, the size of the set was the number of all entries, also of those that the row cap cuts off.
+- Page Down in such a table goes to the last shown row. Before, it could stay where it was.
+- `ItemLayout::item_count` is how many of the source's entries a layout keeps as items. By default it is all of them.
+
+### craft-pathops: a Shape Builder map of many areas that share edges takes less time
+
+- A Shape Builder map of 510 strips in two crossing stacks, 20,325 areas in all, takes about 8 s instead of about 18 s.
+  The areas and edges are the same. Other path operations on shapes whose edges run along each other take less time too.
+- `shape_builder_with_sweep` and `try_shape_builder_with_sweep` give the arrangement that `shape_builder_with_mixed_lines`
+  gives, and a `FilledSweep`. `FaceMerger::with_sweep` takes it and does not sweep the shapes again when the sweep
+  is of the same shapes. It is empty for some inputs, such as open paths and closed gaps. For the same strips the merger
+  takes about 0.06 s to make instead of about 2 s.
+- `start_nearest` and the refits that keep a closed path's start (such as Simplify) start a path that crosses itself at
+  the start point on the way through the crossing that comes first along the old path. Before, a figure eight could
+  start on the later one.
+
+### craft-design-lint, craft-platform: `file/private-mode` follows more calls, and a FIFO does not stop a recovery move
+
+- `file/private-mode` counts a check as called at once in `Result::is_ok_and(found, check)` and the other calls by path
+  of `Iterator`, `Option` and `Result`, as in the method call. A check or a called function can have `&` or parentheses
+  around it. Before, such a check was reported although its caller removes the access control list.
+- A comparison by order with more bits than those of the group and others, such as `meta.mode() & 0o7777 >= 0o4000`, is
+  no longer reported. It asks for a special bit.
+- `adopt_legacy_recovery` no longer opens a FIFO that has the name of a recovery copy set aside. Before, the start of the
+  app waited until something wrote to it.
+
+### craft-pdf: an image past the pixel limit is refused before its data is read
+
+- An image with JPEG 2000 data and `/SMaskInData` 1 or 2 whose dictionary gives more pixels than the limit is refused
+  before its data is read. Before, under a soft mask or in a knockout group, the filters ahead of the JPEG 2000 data ran
+  first, and a device could be told that the image replaces what is under it, though it is not drawn.
+
+### craft-proof: a capital I with a combining dot above finds its breaks
+
+- `hyphen::installed_run_breaks` reads `I` with a combining dot above as it reads `İ`, in a word that ends in a capital
+  sigma and in the patterns of a Language pack that do not know the dot. Before, it missed the exception word `iος` and
+  the Turkish patterns.
+- In a word that ends in a capital sigma, an I with a mark below finds the same exception word with and without a dot
+  above. An exception word that keeps the dot comes first, for `İ` too.
+
+### craft-keymap, craft-menu: menu names of the user's own are not translated in the Keyboard Shortcuts dialog
+
+- `CommandDef::with_named_path` adds a menu path and says which of its parts are names of the user's own, such as a
+  folder of scripts. `CommandDef::own_names` holds them and `CommandDef::is_own_name` asks for one.
+- The Keyboard Shortcuts dialog and its summary show those parts as written. Before, a folder named File was shown as
+  Fichier in French. The same holds for the command's own name when the path ends in it and marks it. A path added with
+  `with_path` is translated as before.
+- In an area listed as a tree, a folder the user named like an app's submenu beside it is a menu of its own.
+- `CommandDef` has a new public field, so code that builds one with a struct literal adds `own_names: Vec::new()`. Code
+  that uses `CommandDef::new` does not change.
+
+### craft-ui-contract: a list shows its row in the scroll body around it, and below its frozen rows
+
+- A list or table that scrolls its own rows inside a scroll body also scrolls the body to the row that a key move, type
+  to select, a rename or `Collection::reveal` brings into view. Before, only its own rows scrolled, and the row could
+  stay outside the body's view.
+- Focus that arrives on a list by Tab or a request scrolls the body around it to its lead row, or to its first row when
+  it has no lead. Focus on a header cell scrolls the body to the cell. A collection in the body of a view, such as a node
+  canvas, does not pan the view for this.
+- A row brought into view shows below the frozen rows of a sheet, not behind them. The same goes for a row whose control
+  takes the focus.
+- A scroll body that gets shorter keeps a focused part of a zoomed collection in view also when the body showed only a
+  piece of the collection.
+
+### craft-mesh-ops: apps can set the size limits of an unwrap
+
+- New `unwrap::auto_unwrap_with_limits` takes `unwrap::UnwrapLimits`: the most vertices, before and after the unwrap, and
+  the most triangles. `UnwrapLimits::UNLIMITED` allows at most `u32::MAX` vertices and `MAX_NUMBERED_TRIANGLES`
+  triangles in the mesh. `auto_unwrap` keeps its limits of 20 million vertices and 4 million triangles.
+- `unwrap::auto_unwrap` returns `GeomError::OutOfMemory` and leaves the mesh unchanged when the memory for the layout
+  cannot be reserved. It already returned this error when it could not reserve memory for welding or additional UV
+  layouts. Before this change, the process ended if it could not allocate the rest of the layout's memory.
+
 ### craft-pathops: merges of a drawing with many areas take less time
 
 - `FaceMerger` finds the faces of its shapes, the size of each region and the edges that faces share once for all of its
@@ -29,11 +130,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `craft-image-codecs`: the JPEG-LS, AVIF, HEIF, OpenEXR, deep OpenEXR and Radiance HDR decoders no longer copy the
   finished 16-bit or float picture into the image. JPEG-LS writes each decoded line into the image instead of keeping
   whole planes, so an 8-bit JPEG-LS image is limited by its own size: `Limits::max_alloc` no longer has to allow two
-  bytes a pixel. An OpenEXR image that opens on a larger display window needs one buffer of the window's size. The
-  channels of a flat file are freed before that buffer is allocated. `cicp::linearize`, which turns PQ and HLG pictures
-  into linear light, writes the new image directly.
-- These buffers still exist beside the image: the channels of an OpenEXR file, the coded pictures of AVIF and HEIF, and
-  the 16-bit picture that an 8-bit or linear-light AVIF or HEIF image is made from.
+  bytes a pixel. A flat OpenEXR file writes each decompressed block into the image, at its place in the display window
+  when the image opens on one. It no longer holds whole channels, or an image of the data window's size, beside it. The
+  same goes for `decode_exr_part` and `decode_exr_channels`. `cicp::linearize`, which turns PQ and HLG pictures into
+  linear light, writes the new image directly.
+- These buffers still exist beside the image: the blocks of an OpenEXR file that are being decompressed, the samples of
+  a deep OpenEXR file, the coded pictures of AVIF and HEIF, and the 16-bit picture that an 8-bit or linear-light AVIF or
+  HEIF image is made from.
 - `craft-heif`: `decode_ne_bytes` returns the picture as bytes, two for each 16-bit sample, in native order. The decoder
   returns `Error::Limit` when there is no memory for the RGB picture or for a crop, rotation or mirror of it. Before, the
   process ended.
@@ -156,9 +259,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
   wait up to 2 s each. A clear whose clipboard does not open fails with `ClipboardError::Unavailable`, as before. The
   copy can still reach the clipboard later, so further writes fail at once until it has ended, on X11 too, and
   `holds_write` no longer answers for the copy before it.
+- A Copy through data control ends once the compositor has it, within the same 2 s. Before, a clear or another Copy right
+  after it could reach the compositor first, and the older copy then replaced it. A paste whose reader stops holds
+  neither the other pastes of the copy nor its connection to the compositor.
+  `craft_wayland::data_control_copy::publish` is new, on Linux and the BSDs.
 - A deferred bitmap read of a data-control owner ends after 30 s, the limit of the other deferred reads, with
   `ClipboardError::TimedOut`, and closes the owner's pipe. It had no time limit. It takes at most 128 MiB of PNG, as a read
   through an attached Wayland display does. When the compositor has no seat, the bitmap still comes from X11.
+- A deferred bitmap read from X11 ends after 30 s too, with `ClipboardError::TimedOut`. Before, an owner that kept sending
+  small pieces could hold it for good. Until such an owner stops, further deferred reads of text, HTML and X11 bitmaps
+  fail at once. The questions to the compositor before a deferred bitmap or file list read falls back to X11 count
+  toward the 30 s.
 - The questions to the compositor in a read of a type's data from the data-control clipboard count toward the read's
   deadline. Each one could add up to 2 s before. Text, HTML and bitmaps outside a deferred read keep their own limits.
   The question to an attached display for its formats, which could add 3 s, counts too. A deferred bitmap read that is
@@ -167,7 +278,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `craft_wayland::clipboard` still exports them.
 - A read through an attached Wayland display whose owner does not send everything in time fails with
   `ClipboardError::TimedOut` instead of `ClipboardError::Other`, for a bitmap, text, HTML and every other type. So does
-  a deferred read that is over before the display lists its formats, which counted as nothing on offer.
+  a deferred read that is over before the display lists its formats, which counted as nothing on offer, also when the
+  compositor has not answered whether it has data control.
   `craft_wayland::pipe::ReadError` has a new variant for it, `TimedOut`, so a `match` on it needs one more arm.
 
 ### craft-ui-contract, craft-ui-widgets, craft-ui-patterns: content stays whole and in reach in a narrow window
@@ -197,6 +309,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
   the table needs.
 - The radio buttons of New Guide, Color Range, Selective Color, Color Balance, the layer styles and Page Setup wrap
   instead of squeezing the last label.
+
+### craft-ui-contract, craft-ui-patterns: a column ends at its tiles, and a form's line takes one indent
+
+- A `TileGrid`, or another collection that fills its width, in a `Stack` as wide as its content is as high as its rows
+  are at the width it shows at. Before, it kept the height of the rows in the narrower width it asks for, and the space
+  stayed empty under it.
+- In a form with a caption column, only the first row of a line leaves that column free. Before, each check box and each
+  row with a hidden caption that followed another row on its line left it free again.
+- A pair of rows (`Param::beside_next`) that starts with a check box starts in the control column. Before, it started
+  at the left edge of the form. A line of check boxes alone wraps in the control column, also while the rows nested
+  under one of them (`Param::under_row`) are hidden.
+- The wheel over a view keeps its scroll position when a scrolling body in a row of a capped list in that view gets
+  shorter in the same pass. Before, the view scrolled back to the focused control in the body.
 
 ### craft-design-lint: the contract rules leave a test file out, and `layout/radio-row` counts match guards
 
@@ -261,6 +386,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A tool that runs when the person leaves the chat or closes the window is saved as failed. Before, it was still shown as
   running when the chat was opened again. One that an earlier version saved as running is shown as failed too.
 - New words: `agent.lastSaveFailed`, `agent.memorySaveFailed` and `agent.earlierMemorySaveFailed`.
+
+### craft-agent: a saved chat that can't be read back is named and kept
+
+- When the saved chat is damaged, written by another version or refused by the system, the panel says why under the
+  conversation. Before, the chat was shown as empty and the empty chat was saved over the file.
+- The file stays as it is until a new request is saved or New chat is pressed. It is then renamed to a free name
+  beside it, such as `transcript.unread-1.json`, together with the program's conversation (`session.unread-1.json`).
+  When New chat can't rename one of the two, both stay and the panel says so.
+- `transcript.json` and `session.json` carry the same new `chat` id. A conversation that could not be renamed at the end
+  of a turn has another one, so it is kept and not resumed when the chat is opened again. Files without an id are read
+  as before.
+- `Agent::save_history` keeps a file that `Agent::load_history` could not read in the same way. `Worker` reports such a
+  conversation with the new `ChatEvent::Unread`, and the panel says that the agent does not remember the chat.
+- A saved chat over 64 MiB is not read, and a chat that would be larger is not saved; the panel says so.
+- New words: `agent.readFailed` and `agent.memoryReadFailed`.
 
 ### craft-aaf: OMF files are written in the layout of the Bento specification, and clips in nested scopes are read
 
@@ -3768,7 +3908,8 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   patch winit set `rev` to this revision.
 - On X11, a window created hidden, or hidden and shown again, gets its window level when it is shown, so an
   always-on-top window stays above the ordinary windows (storytold/winit#81).
-- Wayland and X11 gain an API to start a drag out of a window (storytold/winit#78).
+- On Wayland, `platform::wayland::Clipboard::start_drag` starts a drag out of a window. On X11,
+  `WindowExtX11::release_pointer_grab` lets the app's own drag source take the pointer (storytold/winit#78).
 - On Windows, deleting the last character of an input method composition ends the composition (storytold/winit#41).
 - On macOS, Apple Korean key text that was dropped is committed (storytold/winit#87).
 - On macOS, the Space key types the character the keyboard layout gives, such as the zero-width non-joiner of
@@ -3808,6 +3949,49 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   longer counts as a use of another account.
 - `Error::InvalidAccount` is new: a service address no token may be sent to, or an empty user. `update_token` answers it,
   and stores nothing, for a row on the list whose token `shared` never hands out.
+
+### craft-ui-contract, craft-window, craft-win32: the drop mark under a dragged floating panel stays in place
+
+- While a floating panel in a window of its own is dragged over a drop target, the target's mark shows in a click-through
+  window above the panel, which stays over the target's window however the panel moves. Before, the panel painted a copy
+  of the mark, which slid along with the panel between its frames.
+- On macOS that window is transparent and shows the whole mark. On Windows and X11 (XWayland included) the window system
+  fills a window outside egui with the mark's opaque lines, and the target's window paints only a region's wash or a tab
+  strip's tint, under the panel. If the system does not give the window, the target's window paints the whole mark. On Wayland a floating panel is
+  part of the main window, so no window opens.
+- The window opens with the first mark and closes when the drag ends. It shows nothing while the drag is over no target. A
+  drag over targets in several windows opens one for each on macOS, and moves the one on Windows and X11.
+- `craft_window::system::WindowSystem::open_rects` opens a `RectsWindow`, a window of filled rects above the others, on
+  Windows and X11. An implementation of the trait that leaves it out gets the running platform's window, so one for tests
+  overrides it. `FakeSystem` tells what its windows show, and `NoWindows` opens none.
+- Where floating panels overlap, the one the desktop shows in front alone gets the drag, shows the mark and takes the drop.
+  `craft_window::system::WindowSystem::window_order` tells the order of the app's windows on Windows, macOS and X11
+  (XWayland included), and is read only during a drag. An implementation of the trait that wraps `SystemWindows` passes the
+  call on; one that leaves it out tells no order. Without one, as on X11 without a running window manager that lists its
+  windows (`_NET_CLIENT_LIST_STACKING`) and says so in `_NET_SUPPORTED`, the panel in front is the one that last opened, was
+  pressed, got the focus, was raised, was shown again or took its level back.
+- A tab let go over a floating panel that covers another window's tab strip no longer joins that strip: where the panel takes
+  no drop, the tab tears off.
+- Once the button went up over a target, a loss of the focus no longer takes the drop away before the target gets it, as an
+  Escape did not. That holds for every framework drag.
+- A window that comes over the place of the release before the drop is delivered neither takes the drop nor keeps it from the
+  window under it.
+- In a drag from another window a target of the whole window (`window_drop_target`) takes no drop let go where another window
+  of the app lies over its own. It still takes one let go beside its window. Files dragged from the system are not affected.
+- On X11 the main window is found in that order by its id (`X11Window::in_order`, `NativeWindow::of_x11_id`). The other
+  windows are found by their titles (`NativeWindow::on_x11`), so two of them with one title keep the place the app knows,
+  as does one the app titles through egui itself.
+- On macOS a menu, tooltip or drop mark shown above the panels comes in front of a panel that opens or is shown again
+  after it, and of one that takes the focus back from it. A level change moves no window there. `NativeWindow::order_front`
+  and `craft_window::mac::order_front` do it, without giving the window the focus.
+- A drag that marks targets in two windows keeps the windows that show the marks above the dragged panel, also when it
+  comes back to the first target.
+- `WindowAction::SetTitle` sends a title again after a new title of the window's builder replaced it.
+- `WindowHost::viewport_at` and the lists beside it go by that order during a drag. Without one, of windows at one level
+  that do not have the focus, one that opened, was pressed, was shown again or took its level since the others came to the
+  front is listed before them.
+- `craft_win32::picture_window` opens the Windows window, and its `testing` feature adds
+  `screen_color`, which reads a pixel of the screen.
 
 ### craft-ui-contract: Shift+Enter in a rename selects the committed name
 
@@ -6852,6 +7036,19 @@ Breaking (migrate as shown):
 - `Mesh::validate` adds a submesh's start and count as `u64`, so on 32-bit targets such as
   `wasm32` a range whose sum overflows `usize` is reported as out of range instead of
   overflowing. The remaps rely on this check.
+
+### craft-scraft-format: a plugin's own values of driven parameters
+
+- `Insert::own_params: BTreeMap<String, f32>`: the plugin's own values of parameters the host was driving when `state`
+  was captured, so an app can return a parameter to what the user set once no automation lane drives it, also after
+  reopening. This only stores the values: SoundCraft fills and applies them in its own change
+  (storytold/soundcraft#2917). `Insert::set_state_bytes` clears them, since they belong to the state it replaces.
+- It is skipped when empty, and sessions without it load and keep their previous required version. A nonempty map
+  declares format version 6, preventing an older reader from silently dropping these user settings on save. Clearing
+  the last map restores the previous content-driven minimum version.
+- Breaking: `Insert` gains a public field, so struct literals and exhaustive patterns of it need the new field.
+  Affected app: SoundCraft (the literal in `window_view`, `crates/ui-egui/src/panels/plugins.rs`). There is no additive
+  form: the file is this struct's serde form.
 
 ### craft-behavior, craft-ui-canvas, craft-draw: a guide drawn across one board pulls only there
 

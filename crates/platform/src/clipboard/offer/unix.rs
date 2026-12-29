@@ -18,7 +18,6 @@ use craft_wayland::clipboard::{OfferRead, OfferReceipt, WaylandClipboard, WriteE
 use craft_wayland::pipe::{READ_STALL_TIMEOUT, ReadError as WaylandReadError, read_pipe};
 #[cfg(target_os = "linux")]
 use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
-use wl_clipboard_rs::copy::{self, MimeSource, Options, Source};
 use wl_clipboard_rs::paste::{self, ClipboardType, Seat, get_contents, get_mime_types_ordered};
 use wl_clipboard_rs::utils::is_text;
 
@@ -393,13 +392,13 @@ impl State {
     }
 
     /// Opens arboard's clipboard. On Wayland arboard asks the compositor for data control first, so this waits for it as
-    /// long as any other question does.
-    pub(super) fn open_arboard(&self) -> Result<arboard::Clipboard, String> {
+    /// long as any other question of a read that ends at `end` does ([`State::question_wait`]).
+    pub(super) fn open_arboard(&self, end: Option<Instant>) -> Result<arboard::Clipboard, String> {
         let open = || arboard::Clipboard::new().map_err(|error| error.to_string());
         if std::env::var_os("WAYLAND_DISPLAY").is_none() {
             return open();
         }
-        questions::ask(self.compositor_wait, open).unwrap_or_else(|| Err(NO_ANSWER.to_owned()))
+        self.question_wait(end).and_then(|wait| questions::ask(wait, open)).unwrap_or_else(|| Err(NO_ANSWER.to_owned()))
     }
 
     pub(super) fn begin_read(&mut self) {
@@ -415,6 +414,11 @@ impl State {
     /// one, [`State::pieces_wait`] from now.
     pub(super) fn read_deadline(&self) -> Instant {
         self.read_end.unwrap_or_else(|| Instant::now() + self.pieces_wait())
+    }
+
+    /// [`State::read_deadline`] of a deferred read, which arboard's part of it shares; `None` in any other read.
+    pub(super) fn deferred_end(&self) -> Option<Instant> {
+        self.deferred.then(|| self.read_deadline())
     }
 
     /// How long a question to the compositor waits in a read that ends at `end`: [`State::compositor_wait`], or what is
@@ -1041,9 +1045,9 @@ fn resolve_wayland_until(state: &mut State, asker: Asker, end: Option<Instant>) 
 
 /// Whether the compositor owes the answer to an earlier question ([`questions::silent`]), unless it is known to have no
 /// data control: arboard's open handle is then X11's. Waits for a question another thread asks now as long as for one of
-/// its own.
-pub(super) fn compositor_silent(state: &State) -> bool {
-    state.data_control != Some(false) && questions::silent(state.compositor_wait)
+/// its own in a read that ends at `end`.
+pub(super) fn compositor_silent(state: &State, end: Option<Instant>) -> bool {
+    state.data_control != Some(false) && questions::silent(state.question_wait(end).unwrap_or_default())
 }
 
 /// Whether a read that ends at `end` is over while a display is attached, so no other clipboard answers in its place.
@@ -1052,12 +1056,13 @@ fn attached_read_over(state: &mut State, end: Option<Instant>) -> bool {
     state.question_wait(end).is_none() && state.wayland_clipboard().is_some()
 }
 
-/// Whether a deferred read is over while only the attached display can answer it.
+/// Whether a deferred read is over while a display is attached and data control is not known to be the clipboard. The
+/// attached display was then not asked, or did not answer, so what it has is not known.
 pub(super) fn attached_read_ran_out(state: &mut State) -> bool {
     #[cfg(target_os = "linux")]
     {
         let end = state.read_end.filter(|_| state.deferred);
-        (state.data_control == Some(false) || std::env::var_os("WAYLAND_DISPLAY").is_none()) && attached_read_over(state, end)
+        state.data_control != Some(true) && attached_read_over(state, end)
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -1339,7 +1344,7 @@ pub(super) fn clear_wayland_data_device(state: &mut State) -> Option<Result<(), 
     None
 }
 
-/// Writes `plan` via `wl-clipboard-rs` (`data-control`) or `wl_data_device` when active.
+/// Writes `plan` via `data-control` or `wl_data_device` when active.
 /// Returns `None` when X11 should handle the write.
 pub(super) fn try_wayland_write(state: &mut State, plan: &Plan<'_>, owner: &[u8]) -> Option<Result<usize, ClipboardError>> {
     let backend = resolve_wayland(state)?.0;
@@ -1350,16 +1355,12 @@ pub(super) fn try_wayland_write(state: &mut State, plan: &Plan<'_>, owner: &[u8]
     };
     match backend {
         WaylandBackend::DataControl => {
-            let sources = offer
-                .into_iter()
-                .map(|(mime, data)| MimeSource { source: Source::Bytes(data.into()), mime_type: copy::MimeType::Specific(mime.into()) })
-                .collect();
-            let mut options = Options::new();
-            options.omit_additional_text_mime_types(true);
-            // Its own connection asks the compositor again, without a time limit, before the copy is published.
-            match state.publish(move || options.copy_multi(sources)) {
+            let items = offer.into_iter().map(|(mime, data)| (mime.to_owned(), data)).collect();
+            // Its own connection waits for the compositor without a time limit, and ends once the compositor has the copy,
+            // so that a clear or a copy after this one, on another connection, can't arrive before it.
+            match state.publish(move || craft_wayland::data_control_copy::publish(items)) {
                 Ok(Ok(())) => {}
-                Ok(Err(error)) => return Some(Err(ClipboardError::Other(error.to_string()))),
+                Ok(Err(reason)) => return Some(Err(ClipboardError::Other(reason))),
                 Err(error) => return Some(Err(error)),
             }
         }
@@ -1468,7 +1469,7 @@ pub(super) fn decode_html_bytes(bytes: Vec<u8>) -> String {
 
 /// Reads a bitmap directly from `wl_data_device` when that backend is active (`None` otherwise). In a deferred read the
 /// questions end with the read. Once that is over, [`read_deferred_image`] answers, or this one with
-/// [`ClipboardError::TimedOut`] when only the attached display can.
+/// [`ClipboardError::TimedOut`] when the attached display may have the bitmap ([`attached_read_ran_out`]).
 pub(super) fn read_wayland_image(state: &mut State, limit: u64) -> Option<Result<Option<ClipboardImage>, ClipboardError>> {
     #[cfg(target_os = "linux")]
     let end = state.read_end.filter(|_| state.deferred);
