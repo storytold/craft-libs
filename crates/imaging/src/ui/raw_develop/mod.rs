@@ -73,7 +73,7 @@ pub use crate::raw::Demosaic;
 use crate::raw::RawDevelopSettings;
 use crate::save_images::{NameInput, SaveDestination, SaveFormat, SaveImagesOptions, SavePreset};
 use crate::ui::live_preview::settings_hash;
-use crate::ui::scopes::{ClippingDiagnostic, ClippingMode, ScopeCommand, ScopePanel, ScopePanelState, ScopeSettings};
+use crate::ui::scopes::{COLORS_CHANNEL, ClippingDiagnostic, ClippingMode, ScopeCommand, ScopePanel, ScopePanelState, ScopeSettings};
 use grid::Mark;
 
 /// The saved slot of the scope's settings, shared by every open of the workspace.
@@ -995,7 +995,7 @@ impl RawDevelopWorkspace {
             return;
         }
         let saved: ScopeSettings = saved_value(ctx, &SCOPE_KEY);
-        let mut settings = saved.clone();
+        let mut settings = with_channel(saved.clone());
         settings.vectorscope = false;
         settings.selected_region = settings.selected_region && source.has_selection();
         self.scope = Some(ScopePanelState { settings, range: None });
@@ -1034,6 +1034,15 @@ impl RawDevelopWorkspace {
             _ => Err(FieldRefusal::Rejects(value).message("view")),
         }
     }
+}
+
+/// `settings` with the histogram in red, green and blue where no channel was chosen: RAW Develop's default. A source
+/// that offers no such overlay shows its first channel.
+fn with_channel(mut settings: ScopeSettings) -> ScopeSettings {
+    if settings.channel.is_empty() {
+        settings.channel = COLORS_CHANNEL.to_owned();
+    }
+    settings
 }
 
 /// The clipping overlay an Alt-drag of a tone control shows: Exposure and Whites the highlights, Blacks the shadows.
@@ -1874,7 +1883,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
             }
             "scope" => {
                 let settings: ScopeSettings = serde_json::from_value(value.clone()).map_err(|_| FieldRefusal::Rejects(&value).message(field))?;
-                self.scope.get_or_insert_with(ScopePanelState::default).settings = settings;
+                self.scope.get_or_insert_with(ScopePanelState::default).settings = with_channel(settings);
                 // In a batch the saved slot is written once the batch succeeds.
                 if self.batch.is_none() {
                     self.save_scope(ctx);
