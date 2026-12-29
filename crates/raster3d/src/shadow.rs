@@ -262,10 +262,34 @@ fn caster_uv(tri: &[MapCorner; 3], l: [f32; 3], z: f32, i: usize, ortho: bool) -
     (sum * z).clamp(f64::from(f32::MIN), f64::from(f32::MAX)) as f32
 }
 
-impl AlphaTest<'_> {
-    fn discards(&self, a: f32) -> bool {
-        a < self.cutoff
+impl<'a> AlphaTest<'a> {
+    /// The test of a caster of material `mat`, or `None` when no texel decides whether it casts.
+    fn new(s: &'a Scene, mat: &Material) -> Option<Self> {
+        let (opacity, cutoff) = caster_alpha(mat);
+        (mat.alpha_mode != 0 && mat.tex_base >= 0).then(|| AlphaTest {
+            tex: &s.textures[mat.tex_base as usize],
+            factor: mat.base[3] * opacity,
+            cutoff,
+        })
     }
+
+    /// Whether the caster has a hole at a texture coordinate.
+    fn discards(&self, s: &Scene, uv: [f32; 2]) -> bool {
+        sample(self.tex, &s.texels, uv[0], uv[1])[3] * self.factor < self.cutoff
+    }
+}
+
+/// Whether material `mat` casts shadows at some texel at least.
+#[cfg(feature = "ray-trace")]
+pub(crate) fn casts(mat: &Material) -> bool {
+    mat.casts_shadows && !casts_nothing(mat)
+}
+
+/// Whether a caster of material `mat`, for which [`casts`] holds, blocks light at a texture
+/// coordinate: the test its shadow map applies to each texel.
+#[cfg(feature = "ray-trace")]
+pub(crate) fn blocks_light(s: &Scene, mat: &Material, uv: impl FnOnce() -> [f32; 2]) -> bool {
+    AlphaTest::new(s, mat).is_none_or(|t| !t.discards(s, uv()))
 }
 
 /// A map triangle's signed area and the texels of `m` inside its bounding box (`x0..x1`,
@@ -313,7 +337,7 @@ fn raster_triangle(s: &Scene, m: &ShadowMap, tri: [MapCorner; 3], alpha: Option<
             }
             let uv = [0, 1].map(|i| caster_uv(&tri, l, z, i, m.ortho));
             if let Some(t) = alpha
-                && t.discards(sample(t.tex, &s.texels, uv[0], uv[1])[3] * t.factor)
+                && t.discards(s, uv)
             {
                 continue;
             }
@@ -379,12 +403,7 @@ fn shadow_raster(s: &Scene, m: &ShadowMap, casters: &[usize]) -> Result<Vec<f32>
         if casts_nothing(mat) {
             continue;
         }
-        let (opacity, cutoff) = caster_alpha(mat);
-        let alpha = (mat.alpha_mode != 0 && mat.tex_base >= 0).then(|| AlphaTest {
-            tex: &s.textures[mat.tex_base as usize],
-            factor: mat.base[3] * opacity,
-            cutoff,
-        });
+        let alpha = AlphaTest::new(s, mat);
         let poly = light_poly(s, m, ids);
         if poly.len() < 3 {
             continue;

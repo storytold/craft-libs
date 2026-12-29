@@ -16,8 +16,8 @@ use craft_ui::text::TextField;
 use egui::Ui;
 
 use super::Titles;
-use super::detail::{binding_text, label_of, new_shortcut};
-use super::table::{row_keys, stamp_of};
+use super::detail::{binding_text, new_shortcut};
+use super::table::{areas_stamp, row_keys, stamp_of};
 use crate::shortcuts::rows::Line;
 use crate::shortcuts::state::{DialogState, Env};
 
@@ -67,7 +67,7 @@ fn categories(ui: &mut Ui, env: &Env<'_>, state: &mut DialogState) {
     let words = env.text.words();
     Text::new(words.categories.clone()).show(ui);
     // lean: rows are counted at the control height; the cap follows the room, so a taller dialog shows more categories.
-    let row = craft_ui::style::StyleCx::with_root(ui.ctx(), |style| style.control().height);
+    let row = craft_ui::style::StyleCx::of_env(ui.ctx(), &craft_ui::runtime::env::Env::of(ui)).control().height;
     let rows = ((ui.available_height() * CATEGORY_SHARE / row.max(1.0)).floor() as u16).max(CATEGORY_ROWS);
     let labels: Vec<String> = state.areas.iter().map(|area| area.label.clone()).collect();
     let at = state.areas.iter().position(|area| area.id == state.area);
@@ -78,6 +78,7 @@ fn categories(ui: &mut Ui, env: &Env<'_>, state: &mut DialogState) {
         .max_rows(rows)
         .select(SelectMode::Single)
         .selection(Bind::bound(&mut selection))
+        .rows_stamp(areas_stamp(&state.areas))
         .show_items(ui, &Titles(&labels), &mut |key, _| ListRow::new(labels[*key].clone()));
     for event in out.events {
         if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
@@ -173,9 +174,10 @@ fn detail(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogState) {
 
     new_shortcut(ui, now, env, state, &command, &home);
     if let Some(field) = &state.field {
-        let line = match field.holders.first() {
-            Some(holder) => words.now_used_by_command.fill(&[("command", &label_of(env, &holder.command))]),
-            None => words.not_used_by_any_command.as_str().to_owned(),
+        let line = if field.holders.is_empty() {
+            words.not_used_by_any_command.as_str().to_owned()
+        } else {
+            words.now_used_by_command.fill(&[("command", &env.holder_labels(&field.holders, false))])
         };
         Text::new(line).shade(Shade::Muted).show(ui);
     }

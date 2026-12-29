@@ -86,6 +86,7 @@ pass_state! {
         measuring: crate::runtime::measure::Measuring,
         registry: crate::runtime::memory::Registry,
         closes: crate::runtime::overlay::Closes,
+        running_popups: crate::runtime::overlay::RunningPopups,
         scopes: crate::runtime::access::scope::Stack,
         root_tokens: crate::runtime::env::tokens::RootTokenCache,
         styles: crate::style::cache::StyleCache,
@@ -106,6 +107,7 @@ pass_state! {
         surface_limits: crate::primitives::SurfaceLimits,
         held_over: crate::primitives::sensing::HeldOver,
         fill_counts: crate::layout::body::FillCounts,
+        stack_ranks: crate::layout::body::StackRanks,
         content_fills: crate::layout::body::ContentFills,
         view_fills: crate::layout::body::ViewFills,
         view_content_fills: crate::layout::body::ViewContentFills,
@@ -113,12 +115,14 @@ pass_state! {
         held_widths: crate::layout::body::HeldWidths,
         line_breaks: crate::layout::body::LineBreaks,
         counted_rows: crate::layout::body::CountedRows,
+        cut_labels: crate::layout::body::CutLabels,
         rows_extents: crate::layout::body::RowsExtents,
         first_lines: crate::layout::body::FirstLines,
         row_lines: crate::layout::body::RowLines,
         wrap_rows: crate::layout::body::WrapRows,
         flow_starts: crate::layout::body::FlowStarts,
         brackets: crate::layout::body::Brackets,
+        asked_widths: crate::layout::body::AskedWidths,
         cursors: crate::layout::body::Cursors,
         footer_slots: crate::contract::footer_slot::Slots,
         column_groups: crate::layout::column_group::Open,
@@ -397,8 +401,16 @@ fn with_state<R>(ctx: &Context, f: impl FnOnce(&PassState) -> R) -> R {
             out = Some(f(state));
         }
     });
-    #[expect(clippy::expect_used, reason = "with_state_dyn calls its callback once on the bound, held and parked paths")]
-    out.expect("the pass state was visited")
+    out.unwrap_or_else(|| unvisited())
+}
+
+/// The panic of a `with_state` whose callback did not run. Every service call holds this path, so it is a call to one
+/// function.
+#[cold]
+#[inline(never)]
+#[expect(clippy::panic, reason = "with_state_dyn calls its callback once on the bound, held and parked paths")]
+fn unvisited() -> ! {
+    panic!("the pass state was not visited")
 }
 
 /// The body of `with_state` over a callback that is not generic, so it compiles once: calls `f` once on the context's
