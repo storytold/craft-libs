@@ -140,6 +140,19 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(WORKFLOWS[CALLER]["name"], "Run CI")
         self.assertEqual([name for name, workflow in WORKFLOWS.items() if workflow.get("name") == "Run CI"], [CALLER])
 
+    def test_a_push_cancels_the_run_that_starts_tests(self):
+        # A push cancels a run that is still choosing workflows. An unrelated label cancels nothing.
+        workflow = WORKFLOWS[CALLER]
+        self.assertEqual(run_ci.triggers(workflow)["pull_request"]["types"], ["synchronize", "labeled"])
+        concurrency = workflow["concurrency"]
+        self.assertEqual(
+            concurrency["group"],
+            "run-ci-${{ github.event.label.name == 'full-validation' && 'full-validation' || "
+            "(github.event.action == 'synchronize' || contains(fromJSON('[\"run-ci\",\"full-ci\"]'), "
+            "github.event.label.name)) && 'tests' || github.run_id }}-${{ github.ref }}",
+        )
+        self.assertIs(concurrency["cancel-in-progress"], True)
+
     def test_every_path_filter_is_supported(self):
         # `selected` reads every filter, also when no file changed. The two without one always run.
         self.assertEqual(run_ci.selected(WORKFLOWS, []), ["sonarcloud.yml", "workspace.yml"])
@@ -152,13 +165,17 @@ class WorkflowTests(unittest.TestCase):
 
     def test_the_skipped_run_of_a_label_does_not_cancel_the_called_one(self):
         # The label starts full-validation.yml itself, with its jobs skipped, beside the call from run-ci.yml.
-        group = WORKFLOWS["full-validation.yml"]["concurrency"]["group"]
+        workflow = WORKFLOWS["full-validation.yml"]
+        group = workflow["concurrency"]["group"]
         self.assertEqual(
             group,
             "full-validation-${{ github.event.action == 'labeled' && "
             f"(github.event.label.name != 'full-validation' || {PUSH_LINT}) && "
             "github.run_id || github.event.pull_request.number || github.run_id }}",
         )
+        native = condition(workflow["jobs"]["native"])
+        self.assertEqual(native, condition(workflow["jobs"]["pdf-contracts"]))
+        self.assertIn("contains(github.event.pull_request.labels.*.name, 'full-validation')", native)
 
 
 class PathTests(unittest.TestCase):
@@ -181,7 +198,7 @@ class PathTests(unittest.TestCase):
         for pattern in ("!crates/a/**", "crates/[ab]/**", "a?", "a+", 1):
             with self.subTest(pattern), self.assertRaises(run_ci.ReadError):
                 run_ci.path_pattern(pattern)
-        for event in ({"paths-ignore": ["a"]}, {"paths": "crates/a/**"}, {"paths": None}, False, []):
+        for event in ({"paths-ignore": ["a"]}, {"branches": ["main"]}, {"paths": "crates/a/**"}, {"paths": None}, False, []):
             with self.subTest(event), self.assertRaises(run_ci.ReadError):
                 run_ci.selected({"a.yml": {True: {"pull_request": event, "workflow_call": None}}}, ["b"])
 
@@ -283,6 +300,8 @@ class ReviewThreadTests(unittest.TestCase):
     def test_a_failed_read_starts_nothing(self):
         no_list = page()
         no_list["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"] = {}
+        invalid_next_page = page(after="1")
+        invalid_next_page["data"]["repository"]["pullRequest"]["reviewThreads"]["pageInfo"]["hasNextPage"] = "true"
         for name, pages in {
             "an error": {None: run_ci.ReadError("HTTP 502\nbad gateway")},
             "an error on the second page": {None: page(after="1"), "1": run_ci.ReadError("HTTP 502")},
@@ -295,6 +314,7 @@ class ReviewThreadTests(unittest.TestCase):
             "comments that are no list": {None: page({"isResolved": False, "comments": {"nodes": None}})},
             "threads that are no list": {None: no_list},
             "a cursor that is no text": {None: page(after=1)},
+            "a next-page flag that is no boolean": {None: invalid_next_page, "1": page()},
         }.items():
             with self.subTest(name):
                 code, lines, output = self.check(pages)

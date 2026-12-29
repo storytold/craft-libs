@@ -151,7 +151,7 @@ def selected(workflows, files):
         if name == FULL_VALIDATION[1] or "pull_request" not in events or "workflow_call" not in events:
             continue
         event = {} if events["pull_request"] is None else events["pull_request"]
-        if not isinstance(event, dict) or not isinstance(event.get("paths", []), list) or "paths-ignore" in event:
+        if not isinstance(event, dict) or not isinstance(event.get("paths", []), list) or event.keys() - {"paths", "types"}:
             raise ReadError(f"the `pull_request` filter of {name} is not supported here: {event!r}")
         patterns = [path_pattern(pattern) for pattern in event.get("paths", [])]
         if "paths" not in event or any(pattern.fullmatch(file) for pattern in patterns for file in files):

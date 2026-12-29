@@ -340,8 +340,8 @@ def on_pull_requests(lines):
         elif value[:1] not in ("|", ">"):
             value = joined(first, [re.sub(r"\s#.*", "", text) for text in rest])
         condition = re.match(r"""\s*(?:[>|][-+\d]*\s)?\s*["']?(?:\$\{\{)?\s*(.*?)\s*(?:\}\})?["']?\s*$""", value)
-        # The match above leaves out a quote at the end.
-        if condition[1] == STARTED.rstrip("'") or not re.search(r"(?<!!)\bfalse\b|\bgithub\s*(\.\s*|\[\s*['\"]+)(event|event_name|(base_|head_)?ref)\b", condition[1]) or re.fullmatch(
+        # The match above can leave out a quote at the end.
+        if condition[1].rstrip("'") == STARTED.rstrip("'") or not re.search(r"(?<!!)\bfalse\b|\bgithub\s*(\.\s*|\[\s*['\"]+)(event|event_name|(base_|head_)?ref)\b", condition[1]) or re.fullmatch(
                 r"github\.event_name *(== *'pull_request|!= *'(push|schedule|workflow_dispatch))'?", condition[1]):
             continue
         indent, first, last = indent_of(line), index, index + 1
@@ -614,6 +614,7 @@ class WasmTestTargets(unittest.TestCase):
             f"{self.RUN}\n        if: ${{{{ !cancelled() }}}}\n      - run: true\n        if: false",
             f"{self.RUN}\n        if: github.event_name == 'pull_request'",
             f"{self.RUN}\n        if: {STARTED}",
+            f"{self.RUN}\n        if: ${{{{ {STARTED} }}}}",
             f"{self.RUN}\n        if: ${{{{ !false }}}}",
             f"{self.RUN}\n        if: ${{{{ github.event_name != 'push' }}}}",
             f"{self.RUN}\n        if: >-  # Not on main.\n          github.event_name\n          != 'push'",
