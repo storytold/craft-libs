@@ -233,6 +233,12 @@ pub struct Bar {
     /// Changes when the set of menus, submenus, items, their kinds, shortcuts, or any menu,
     /// submenu or platform-item title changes; a changed value rebuilds the bar. Only an
     /// [`Item`]'s `label`, `enabled` and `checked` state are updated in place.
+    ///
+    /// The items that open a document in the [`MenuKind::Windows`] menu are the exception: they
+    /// count in [`windows`](Self::windows) only. The menu's other items count here.
+    ///
+    /// A caller that builds a `Bar` itself must change this value with every such title too, a
+    /// change of the app's language included: a bar with the old value keeps the old titles.
     pub structure: u64,
     /// Changes when the [`MenuKind::Windows`] menu's items change; a changed value rebuilds only
     /// that menu.
