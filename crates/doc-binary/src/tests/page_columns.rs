@@ -38,7 +38,8 @@ fn columns_without_a_width_each_share_the_width_out() {
         &[(0x500B, &[1u8, 0][..]), (0x3005, &[0]), (0xF203, &[0, 0xD0, 7])][..],
         &[(0x500B, &[1, 0]), (0x3005, &[0]), (0xF203, &[0, 0xD0, 7]), (0xF203, &[1, 0, 0])],
         &[(0x500B, &[1, 0]), (0x3005, &[0]), (0xF203, &[0, 0xD0, 7]), (0xF203, &[1, 0xD0, 7]), (0xF203, &[255, 0xD0, 7]), (0xF203, &[2, 0xD0, 7])],
-        // Evenly spaced after all.
+        // Evenly spaced, stated before the widths and after them.
+        &[(0x500B, &[1, 0]), (0x3005, &[1]), (0xF203, &[0, 0xD0, 7]), (0xF203, &[1, 0xD0, 7])],
         &[(0x500B, &[1, 0]), (0xF203, &[0, 0xD0, 7]), (0xF203, &[1, 0xD0, 7]), (0x3005, &[1])],
     ] {
         let columns = columns(sepx);

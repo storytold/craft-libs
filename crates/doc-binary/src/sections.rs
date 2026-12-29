@@ -65,7 +65,9 @@ pub(crate) fn parse(word: &[u8], table: &[u8], fib: &Fib, revs: &Revisions) -> V
         let mut page_num_start = 0;
         // Sepx: cb u16, then a grpprl of section sprms.
         let mut explicit_orient = false;
-        let mut old_snap: Option<(SectionProps, bool, bool, u32)> = None;
+        // Columns of equal width have no widths of their own, whatever is stated before or after.
+        let mut evenly_spaced = false;
+        let mut old_snap: Option<(SectionProps, bool, bool, u32, bool)> = None;
         let mut prop_rmark = PropRMark::default();
         if let Some(grpprl) =
             word.get(fc_sepx as usize..).and_then(|sepx| sepx.get(..2).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize)).and_then(|cb| {
@@ -76,7 +78,11 @@ pub(crate) fn parse(word: &[u8], table: &[u8], fib: &Fib, revs: &Revisions) -> V
             for prl in sprm::iter(grpprl) {
                 match prl.op {
                     rmark::S_WALL => {
-                        old_snap = if rmark::wall_on(prl.operand) { Some((props.clone(), explicit_orient, restart, page_num_start)) } else { None };
+                        old_snap = if rmark::wall_on(prl.operand) {
+                            Some((props.clone(), explicit_orient, restart, page_num_start, evenly_spaced))
+                        } else {
+                            None
+                        };
                     }
                     rmark::S_PROP_RMARK | rmark::S_PROP_RMARK_90 => prop_rmark.apply(prl.operand),
                     _ => {
@@ -88,6 +94,7 @@ pub(crate) fn parse(word: &[u8], table: &[u8], fib: &Fib, revs: &Revisions) -> V
                         // Property storage (2.2.5) applies records in order. Retain the last
                         // valid start, including the full-width form after its legacy form.
                         match prl.op {
+                            S_EVENLY_SPACED => evenly_spaced = prl.operand.first().is_some_and(|&v| v != 0),
                             S_PGN_RESTART => match prl.operand.first() {
                                 Some(0) => restart = false,
                                 Some(1) => restart = true,
@@ -124,13 +131,13 @@ pub(crate) fn parse(word: &[u8], table: &[u8], fib: &Fib, revs: &Revisions) -> V
         };
         // Without an explicit orientation sprm, infer it from the page shape.
         infer_orient(&mut props, explicit_orient);
-        keep_whole_widths(&mut props.columns);
-        if let Some((mut old, old_explicit, old_restart, old_page_num_start)) = old_snap
+        keep_whole_widths(&mut props.columns, evenly_spaced);
+        if let Some((mut old, old_explicit, old_restart, old_page_num_start, old_evenly_spaced)) = old_snap
             && let Some(rev) = prop_rmark.revision(revs)
         {
             old.page_num_start = old_restart.then_some(old_page_num_start);
             infer_orient(&mut old, old_explicit);
-            keep_whole_widths(&mut old.columns);
+            keep_whole_widths(&mut old.columns, old_evenly_spaced);
             old.fmt_change = None;
             props.fmt_change = PropChange::boxed(rev, old);
         }
@@ -139,9 +146,9 @@ pub(crate) fn parse(word: &[u8], table: &[u8], fib: &Fib, revs: &Revisions) -> V
     out
 }
 
-/// Columns are of unequal width only when each has one of its own.
-fn keep_whole_widths(columns: &mut Columns) {
-    if columns.count < 2 || columns.widths.len() != columns.count as usize || columns.widths.iter().any(|(width, _)| *width <= 0.0) {
+/// Columns are of unequal width only when each has one of its own and they are not evenly spaced.
+fn keep_whole_widths(columns: &mut Columns, evenly_spaced: bool) {
+    if evenly_spaced || columns.count < 2 || columns.widths.len() != columns.count as usize || columns.widths.iter().any(|(width, _)| *width <= 0.0) {
         columns.widths.clear();
     }
 }
@@ -195,8 +202,6 @@ fn apply_section(s: &mut SectionProps, prl: &Prl) {
                 }
             }
         }
-        // Columns of equal width have no widths of their own, whatever is stated.
-        S_EVENLY_SPACED if prl.operand.first().is_some_and(|&v| v != 0) => s.columns.widths.clear(),
         S_NFC_PGN => {
             if let Some(&format) = prl.operand.first() {
                 s.page_num_format = crate::list::num_format(format);
