@@ -738,6 +738,18 @@ mod resource_limit_usage {
         ] {
             assert_counts_with(&images, with(limit), expected, &format!("{limit}"));
         }
+        // An allowance of the caller's own takes the limit and the style sheet from the options too: four parts for
+        // each document, and two more for the sheet.
+        let document = svg("<style>a{b:c}a{b:c}</style><rect width='1' height='1'/>");
+        let read = |max_style_parts: usize, own: Option<&str>| {
+            let options = usvg::Options { max_style_parts, style_sheet: own.map(str::to_owned), ..Default::default() };
+            let mut allowance = EmbeddedAllowance::new(shallow());
+            [(); 3].map(|()| allowance.check_text_for(&document, &options).is_ok())
+        };
+        assert_eq!(read(3, None), [false, false, false]);
+        assert_eq!(read(8, None), [true, true, false]);
+        assert_eq!(read(12, None), [true, true, true]);
+        assert_eq!(read(12, Some("a{b:c}")), [true, true, false]);
     }
 
     #[test]

@@ -46,8 +46,8 @@ Cargo ignores a dependency's patches, so a consuming workspace adds its own entr
 usvg = { git = "https://github.com/storytold/craft-libs", rev = "<rev>" }
 ```
 
-The entry applies to usvg 0.48 only. A dependency on another usvg version, such as the 0.47 that
-`krilla-svg` uses, still resolves to crates.io.
+The entry applies to usvg 0.48 only. A dependency on another usvg version still resolves to
+crates.io. `vendor/krilla-svg`, which craft-pdf draws SVG with, uses 0.48 and so this copy.
 
 ## Tests
 
