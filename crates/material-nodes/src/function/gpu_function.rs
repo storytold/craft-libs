@@ -48,8 +48,8 @@ pub struct GpuFunction {
     /// pixel function, which includes a normalized vector whose squared length rounds to 0. The CPU gives an
     /// infinity or NaN there, and WGSL does not define how a shader compares one.
     pub magnitude: f32,
-    /// The function reads an entry in [`EvaluationContext::variables`] that is not a literal input.
-    /// The read counts even if the value is in `resident` or does not change the result.
+    /// The function reads an entry in [`EvaluationContext::variables`] or in `resident` that is not a literal input.
+    /// The read counts even if the value does not change the result.
     pub reads_graph_parameter: bool,
     /// Fixed colors average their channels before scaling to gray
     pub fixed_uniform_color: bool,
