@@ -25,7 +25,7 @@ use craft_ui::runtime::env::{AppValues, EnvValue, EnvView, Label};
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::runtime::motion::{Animate as _, spec};
 use craft_ui::style::{ComponentStyle, ScrollBarKind, ScrollBarLook, StyleColor, StyleCx, TypeRole, UiTokens};
-use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
+use egui::{CornerRadius, Pos2, Rangef, Rect, Response, Vec2};
 use std::cell::{Cell, RefCell};
 use std::ops::Deref;
 use std::sync::Arc;
@@ -228,6 +228,11 @@ pub(crate) fn wheel_zoom_factor(dy: f32) -> f64 {
     (1.0 + f64::from(dy) * WHEEL_ZOOM_PER_POINT).clamp(0.5, 2.0)
 }
 
+/// Whether `wheel` is a pinch, which zooms wherever it is.
+fn pinched(wheel: &Wheel) -> bool {
+    (f64::from(wheel.zoom) - 1.0).abs() > PINCH_EPSILON
+}
+
 const WHEEL_ZOOM_PER_POINT: f64 = 0.01;
 /// The factor one `=` or `-` press zooms by, about the playhead (FilmCraft `menus.rs:421`).
 const KEY_ZOOM: f64 = 1.6;
@@ -420,6 +425,10 @@ pub struct Overlay {
     drop: RefCell<DropDrawn>,
     /// The playhead's head where it reaches past the ruler's ends, drawn whole over the headers.
     head: RefCell<Option<super::ruler::RulerHead>>,
+    /// The top and bottom of each pane that has a track row: beside them the header wheel is the panel's.
+    rows_span: Cell<PaneSpans>,
+    /// The view's header wheel of this pass, for the panel's body.
+    header_wheel: Cell<Option<HeaderWheel>>,
     key: Option<Arc<str>>,
 }
 
@@ -434,6 +443,16 @@ impl Overlay {
     /// The panes fill `rect`, their lanes beginning at `lane_left`.
     pub fn panes(&self, rect: Rect, lane_left: f32) {
         self.panes.set(Some((rect, lane_left)));
+    }
+
+    /// The panes with a track row are as tall as `spans`.
+    pub(super) fn rows_beside(&self, spans: PaneSpans) {
+        self.rows_span.set(spans);
+    }
+
+    /// The header wheel of this pass, once.
+    pub(super) fn take_header_wheel(&self) -> Option<HeaderWheel> {
+        self.header_wheel.take()
     }
 
     /// The ruler's playhead head reaches past its ends as `head` ([`TimelineRulerResponse::head`](super::ruler::TimelineRulerResponse::head)):
@@ -475,7 +494,8 @@ impl Overlay {
 /// Tab stop and an F6 pane; its keys are Premiere's, each an exact chord: Left and Right step the playhead a frame
 /// (Shift: five), Home and End go to the start and the end, Up and Down to the previous and next edit point, and the
 /// [`TimeCommand`]s zoom and fit. The Menu key and Shift+F10 report [`TimelineViewOutput::context_menu`]. Alt+wheel,
-/// a pinch, and a plain vertical wheel over a zoom zone (the ruler) zoom about the pointer.
+/// a pinch, and a plain vertical wheel over a zoom zone (the ruler) zoom about the pointer; over the headers beside the
+/// tracks of a [`Timeline`](super::Timeline) Alt+wheel changes a track's height instead.
 #[derive(Component, Props)]
 #[component(container, content_painter)]
 pub struct TimelineView<'a> {
@@ -502,6 +522,10 @@ pub struct TimelineView<'a> {
     edit_points: &'a [Tick],
     playhead_edit: Option<EditEvent<Tick>>,
     context_menu: bool,
+    /// The Alt wheel over the headers goes to the panel ([`hand_header_wheel`](Self::hand_header_wheel)).
+    hands_header_wheel: bool,
+    /// The headers have a track, which a new turn of that wheel needs.
+    header_tracks: bool,
     anim: Anim,
     /// What the body reports for the view to draw over it, in the pass the body reports it: the playhead's line, the
     /// snap line and the marquee.
@@ -764,6 +788,26 @@ pub enum PressView {
 #[derive(Clone, Copy, Debug, Default)]
 struct HeldAtPress(Option<TimeView>);
 
+/// The top and bottom of each pane with a track row, as the body reported them in the latest pass. The header wheel is
+/// the panel's only beside one: beside the ruler, the strips between panes and the Mix row it stays the view's.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct PaneSpans(pub(super) [Option<Rangef>; 3]);
+
+/// Whether the running Alt wheel turn began over the headers, and so sizes a track.
+#[derive(Clone, Copy, Debug, Default)]
+struct HeaderTurn(bool);
+
+/// A step of an Alt wheel turn over the headers.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct HeaderWheel {
+    /// Where the pointer is.
+    pub(super) at: Pos2,
+    /// The scroll of this step, in points.
+    pub(super) points: f32,
+    /// The first step of its turn, which picks the track.
+    pub(super) first: bool,
+}
+
 /// What a plain wheel over the time area scrolls.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -806,6 +850,8 @@ impl<'a> TimelineView<'a> {
             edit_points: &[],
             playhead_edit: None,
             context_menu: false,
+            hands_header_wheel: false,
+            header_tracks: false,
             anim: Anim::default(),
             overlay: None,
             chrome: Chrome::Full,
@@ -851,6 +897,15 @@ impl<'a> TimelineView<'a> {
     /// The full panel owns clip-move captures even when embedded in another arena.
     pub(super) fn capture_clip_moves(mut self) -> Self {
         self.props.arena = true;
+        self
+    }
+
+    /// Hands the Alt wheel over the headers to the body, through the overlay, in place of zooming with it: the full
+    /// panel sizes the track there. Without `tracks` in this pass it zooms; the rows the body reported are those
+    /// of the pass before.
+    pub(super) fn hand_header_wheel(mut self, tracks: bool) -> Self {
+        self.hands_header_wheel = true;
+        self.header_tracks = tracks;
         self
     }
 
@@ -1066,7 +1121,7 @@ impl<'a> TimelineView<'a> {
 
     /// Reads this pass's wheel into `next`.
     fn wheel(&mut self, wheel: Wheel, next: &mut TimeView, at: Tick, width: f32) {
-        let pinched = (f64::from(wheel.zoom) - 1.0).abs() > PINCH_EPSILON;
+        let pinched = pinched(&wheel);
         // Under `AltWheel::Pane` the Alt wheel belongs to the pane under the pointer (a row's height steps); a pinch and
         // the zoom zone still zoom.
         let alt_zooms = wheel.mods.alt && self.alt_wheel == AltWheel::Zoom;
@@ -1361,8 +1416,24 @@ impl Component for TimelineView<'_> {
         if let Some(wheel) = cx.take_wheel() {
             // The wheel's own point: over a child (the ruler) the view itself has no hover.
             let pointer = wheel.at.unwrap_or_else(|| cx.rect.center());
-            let at = next.time_at(pointer.x.max(left), left);
-            self.wheel(wheel, &mut next, at, width);
+            let beside_rows = cx.memory::<PaneSpans>().0.iter().flatten().any(|pane| pane.contains(pointer.y));
+            let headers = cx.flow.span(0.0, self.inset()).x_range();
+            // The line between the two is the time area's.
+            let over_headers = self.header_tracks && beside_rows && headers.contains(pointer.x) && !(left..span.right()).contains(&pointer.x);
+            let steps = self.hands_header_wheel && wheel.mods.alt && !pinched(&wheel) && wheel.scroll.y != 0.0;
+            // The first step of an Alt turn says what the whole turn does: begun on a header it stays the panel's, begun
+            // elsewhere it stays the view's, wherever the pointer and the rows have gone. Without tracks every turn zooms.
+            let turning = wheel.moved;
+            if steps && !turning {
+                *cx.memory::<HeaderTurn>() = HeaderTurn(over_headers);
+                cx.mark_wheel_moved();
+            }
+            if let Some(overlay) = self.overlay.filter(|_| steps && self.header_tracks && cx.memory::<HeaderTurn>().0) {
+                overlay.header_wheel.set(Some(HeaderWheel { at: pointer, points: wheel.scroll.y, first: !turning }));
+            } else {
+                let at = next.time_at(pointer.x.max(left), left);
+                self.wheel(wheel, &mut next, at, width);
+            }
         }
         self.keys(cx, &mut next, width);
         if let Some(range) = cx.scroll_moved(BAR) {
@@ -1577,8 +1648,11 @@ impl Component for TimelineView<'_> {
         }
     }
 
-    fn finish(self, cx: Cx<'_, Self>) -> TimelineViewOutput {
-        // The body has run by now: the overlay holds this pass's drop.
+    fn finish(self, mut cx: Cx<'_, Self>) -> TimelineViewOutput {
+        // The body has run by now: the overlay holds this pass's panes and drop.
+        if let Some(overlay) = self.overlay.filter(|_| self.hands_header_wheel) {
+            *cx.memory::<PaneSpans>() = overlay.rows_span.get();
+        }
         let drop_parts = self.overlay.map(Overlay::drop_parts).unwrap_or_default();
         TimelineViewOutput { view: cx.edit_response(), playhead: self.playhead_edit, context_menu: self.context_menu, drop_parts }
     }

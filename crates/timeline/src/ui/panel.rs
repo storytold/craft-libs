@@ -17,7 +17,7 @@ use super::stack::{
 };
 use super::transition::{TransitionContent, TransitionEdit, TransitionInfo};
 use super::value_line::ValueLineEdit;
-use super::view::{MOVE_CAPTURE, Overlay, TimeAxis, TimelineLook, TimelineView, TimelineWords, WheelScroll, time_axis};
+use super::view::{HeaderWheel, MOVE_CAPTURE, Overlay, PaneSpans, TimeAxis, TimelineLook, TimelineView, TimelineWords, WheelScroll, time_axis};
 use super::{DragEvent, LabelPalette, TimecodeField, label_palette, marked_edges, marked_range};
 use crate::clips::{ClipEdit, EdgeZones, SnapTargets};
 use crate::clock::FollowMode;
@@ -107,8 +107,9 @@ pub enum TimelineEdit {
         /// The new label, or `None` to clear it.
         label: Option<MarkerColor>,
     },
-    /// A row's edge dragged, or a double click on its header: the new height in points, within the least and most
-    /// of the track sizes, as one gesture (Esc cancels).
+    /// A row's edge dragged, a double click on its header, or the Alt wheel turned over the headers: the new height in
+    /// points, within the least and most of the track sizes. A drag is one gesture (Esc cancels); the other two report
+    /// `DragEvent::Set`, the wheel one for each step of its turn.
     #[non_exhaustive]
     TrackHeight {
         /// The track that is resized.
@@ -568,6 +569,8 @@ fn empty_room(pane: Rect, shown: &[ShownRow<TrackId>], left: f32, right: f32) ->
 /// What the panel keeps between passes, in its root container's slot.
 #[derive(Clone, Debug, Default)]
 struct Memory {
+    /// The track the running Alt wheel turn over the headers sizes.
+    wheeled: Option<TrackId>,
     /// The track whose label menu is open.
     label_menu: Option<TrackId>,
     /// Whether that menu shows.
@@ -716,6 +719,9 @@ fn pane_index(side: Side) -> usize {
 
 /// What a Zoom tool click multiplies the zoom by, or divides it by with Alt (FilmCraft `interact.rs:456-459`).
 const ZOOM_TOOL_FACTOR: f64 = 2.0;
+
+/// How much of an Alt wheel turn over the headers goes into the track's height, so that one notch is a small step.
+const HEIGHT_PER_WHEEL_POINT: f32 = 0.25;
 
 /// A track's row in the time area.
 struct PlacedRow {
@@ -1236,6 +1242,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
             let area = TimelineView::new(label, Bind::given(view), format, duration)
                 .default_stop()
                 .capture_clip_moves()
+                .hand_header_wheel(!tracks.is_empty())
                 .header_extent(header.extent())
                 .follow(follow, playing, playhead)
                 .playhead_scope(playhead_scope)
@@ -1556,6 +1563,13 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     show_bands(&gesture_bands, pointer, area, &shown_rows, &axis, targets, &overlay);
                 }
                 shown_axis = axis;
+                overlay.rows_beside(spans_with_rows(&shown_rows, &pane_rects));
+                let wheel = overlay.take_header_wheel();
+                edits.extend(wheel.and_then(|wheel| {
+                    let track = wheeled_track(&mut memory.wheeled, wheel, &shown_rows, &pane_rects);
+                    let track = tracks.iter().find(|info| Some(info.id) == track)?;
+                    wheeled_height(track, &TrackSizes::of(&env.tokens), wheel.points)
+                }));
                 zoom = reports.zoom;
                 pan = reports.pan;
                 scroll_panes(&mut scrolls, &reports.scroll, &mut memory.pane_scrolls, model_keeps);
@@ -1620,6 +1634,39 @@ impl<M: TimelineModel> Timeline<'_, M> {
             drop_parts: output.drop_parts,
         }
     }
+}
+
+/// The top and bottom of each pane that shows a track row.
+fn spans_with_rows(rows: &[TimelineRow], panes: &[(Side, Rect)]) -> PaneSpans {
+    let mut spans = [None; 3];
+    let with_rows = panes.iter().filter(|(side, pane)| pane.is_positive() && rows.iter().any(|row| Side::of(row.kind) == *side));
+    for (span, (_, pane)) in spans.iter_mut().zip(with_rows) {
+        *span = Some(pane.y_range());
+    }
+    PaneSpans(spans)
+}
+
+/// The track this step of an Alt wheel turn over the headers sizes, `held` over the turn: its first step picks it.
+fn wheeled_track(held: &mut Option<TrackId>, wheel: HeaderWheel, rows: &[TimelineRow], panes: &[(Side, Rect)]) -> Option<TrackId> {
+    if wheel.first {
+        *held = track_beside(rows, panes, wheel.at);
+    }
+    *held
+}
+
+/// The track an Alt wheel turn over the headers at `at` sizes: the one whose row is there, or in the empty part of a
+/// pane the one nearest to it.
+fn track_beside(rows: &[TimelineRow], panes: &[(Side, Rect)], at: Pos2) -> Option<TrackId> {
+    let side = panes.iter().find(|(_, pane)| pane.is_positive() && pane.y_range().contains(at.y)).map(|(side, _)| *side)?;
+    let away = |row: &TimelineRow| (row.rect.top() - at.y).max(at.y - row.rect.bottom()).max(0.0);
+    rows.iter().filter(|row| Side::of(row.kind) == side).min_by(|a, b| away(a).total_cmp(&away(b))).map(|row| row.track)
+}
+
+/// The height a step of `points` of that turn gives `track`: taller for a turn that would zoom in over the clips.
+fn wheeled_height(track: &TrackInfo<'_>, sizes: &TrackSizes, points: f32) -> Option<TimelineEdit> {
+    let from = sizes.height_of(track);
+    let height = (from + points * HEIGHT_PER_WHEEL_POINT).clamp(sizes.least, sizes.most);
+    (height != from).then_some(TimelineEdit::TrackHeight { track: track.id, height: DragEvent::Set(height), from })
 }
 
 /// Where each pane's rows are, as the collections laid them out, cut to their pane (`pane_rects`): the part of a row

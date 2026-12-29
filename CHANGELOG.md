@@ -7039,6 +7039,14 @@ Breaking (migrate as shown):
 - The line of a tab dropped on the free room of a tab strip shows after the last tab, where the tab goes in. It used to
   show at the start of the strip.
 
+### craft-timeline: Alt + wheel over the track headers changes a track's height
+
+- In a `Timeline` an Alt wheel turn over the track headers makes the track there taller or shorter and reports
+  `TimelineEdit::TrackHeight` with `DragEvent::Set`, as a double click on a header does. One turn sizes the track it
+  began on, also once that track has moved from under the pointer. In the empty part of a pane it sizes the nearest
+  track. Everywhere else the Alt wheel and a pinch zoom as before. A host that does not apply `TrackHeight` gets no zoom
+  from the Alt wheel over the headers any more.
+
 ### craft-draw: a transform box can read out its drags in whole pixels
 
 - `BoxReadout`, set once at the app's root, picks how a `TransformBox` writes the readout beside the pointer. `Compact`
