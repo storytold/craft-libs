@@ -210,6 +210,13 @@ fn before_of<V: Value>(shown: &Option<Arc<V>>, mixed: bool) -> Mixed<V> {
     }
 }
 
+impl CxCore<'_> {
+    /// Whether this component is read-only or disabled.
+    pub(super) fn refuses_edits(&self) -> bool {
+        self.resolved.read_only || !self.resolved.enabled
+    }
+}
+
 impl<V: Value> ValueCx<'_, '_, V> {
     /// Notes the shown value and mixed flag before the first edit queued since the last apply step.
     fn record_shown_before_edits(&mut self) {
@@ -243,7 +250,7 @@ impl<V: Value> ValueCx<'_, '_, V> {
     /// the gesture was cancelled under its press.
     #[inline(never)]
     pub(crate) fn take_proposal(&mut self, v: V) -> bool {
-        if self.refuses_edits() {
+        if self.core.refuses_edits() {
             return false;
         }
         let before = self.before();
@@ -279,11 +286,6 @@ impl<V: Value> ValueCx<'_, '_, V> {
     /// The value before an edit: the shown value, or mixed.
     fn before(&self) -> Mixed<V> {
         before_of(self.shown, *self.mixed)
-    }
-
-    /// An edit of a read-only or disabled component reaches nothing.
-    fn refuses_edits(&self) -> bool {
-        self.core.resolved.read_only || !self.core.resolved.enabled
     }
 
     /// Turns an adopted child event into the composite's own and records its gesture, as `begin`, `propose`, `commit`
@@ -379,7 +381,7 @@ impl<V: Value> ValueCx<'_, '_, V> {
     /// [`Edit::set`].
     #[inline(never)]
     pub(crate) fn set(&mut self, v: V) {
-        if self.refuses_edits() {
+        if self.core.refuses_edits() {
             return;
         }
         let before = self.before();
@@ -392,7 +394,7 @@ impl<V: Value> ValueCx<'_, '_, V> {
     /// [`Edit::begin`].
     #[inline(never)]
     pub(crate) fn begin(&mut self) {
-        if self.refuses_edits() {
+        if self.core.refuses_edits() {
             return;
         }
         let before = self.before();

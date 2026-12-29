@@ -3999,8 +3999,8 @@ fn every_visit_draws_its_own_random_numbers() {
     let mut graph = PatternGraph::with_root(PatternNodeKind::Quadrant);
     graph.nodes[0].parameters.insert("patterntype".into(), Value::Int(0));
     let child = graph.add(PatternNodeKind::Quadrant).unwrap();
-    for slot in 0..4 {
-        graph.nodes[0].children[slot] = Some(child);
+    for slot in &mut graph.nodes[0].children[..4] {
+        *slot = Some(child);
     }
     square(&mut graph, 1);
     let mut function = FunctionGraph::default();
