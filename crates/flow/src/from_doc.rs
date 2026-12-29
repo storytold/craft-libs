@@ -1086,8 +1086,9 @@ fn graphic_group(
     Some(Inline::Group { w, h, float: kept_float(float), members: all, link: None })
 }
 
-/// Steps a curve of a graphic's path is followed by (a freeform has straight lines only).
-const CURVE_STEPS: u8 = 16;
+/// Steps a curve of a graphic's path is followed by (a freeform has straight lines only), fewer in
+/// a path of so many that a freeform would not hold its end.
+const CURVE_STEPS: usize = 16;
 
 /// The lines through `segs`, scaled by `scale`: its curves by short steps, a part closed when it
 /// says so or is filled.
@@ -1095,6 +1096,7 @@ fn path_lines(segs: &[craft_wordmodel::graphic::PathSeg], scale: (f32, f32), fil
     use craft_wordmodel::freeform::{FreePath, MAX_POINTS};
     use craft_wordmodel::graphic::PathSeg;
     let at = |x: f32, y: f32| [x * scale.0, y * scale.1];
+    let steps = (MAX_POINTS / segs.len().max(1)).clamp(1, CURVE_STEPS);
     let mut paths: Vec<FreePath> = Vec::new();
     // Where the next line starts: a part closed goes on from its first point.
     let mut from: Option<[f32; 2]> = None;
@@ -1115,13 +1117,13 @@ fn path_lines(segs: &[craft_wordmodel::graphic::PathSeg], scale: (f32, f32), fil
             PathSeg::Cubic(x1, y1, x2, y2, x, y) => {
                 let start = from.or_else(|| paths.last().and_then(|p| p.pts.last().copied())).unwrap_or(at(x1, y1));
                 let (c1, c2, end) = (at(x1, y1), at(x2, y2), at(x, y));
-                let point = |k: u8| {
-                    let t = f32::from(k) / f32::from(CURVE_STEPS);
+                let point = |k: usize| {
+                    let t = k as f32 / steps as f32;
                     let u = 1.0 - t;
                     let along = |a: f32, b: f32, c: f32, d: f32| u * u * u * a + 3.0 * u * u * t * b + 3.0 * u * t * t * c + t * t * t * d;
                     [along(start[0], c1[0], c2[0], end[0]), along(start[1], c1[1], c2[1], end[1])]
                 };
-                (1..=CURVE_STEPS).map(point).collect()
+                (1..=steps).map(point).collect()
             }
         };
         if from.is_some() || paths.is_empty() {
@@ -1148,6 +1150,10 @@ fn path_member(segs: &[craft_wordmodel::graphic::PathSeg], scale: (f32, f32), lo
     let [x0, y0] = all().fold(first, |[a, b], [x, y]| [a.min(*x), b.min(*y)]);
     let [x1, y1] = all().fold(first, |[a, b], [x, y]| [a.max(*x), b.max(*y)]);
     let (w, h) = (x1 - x0, y1 - y0);
+    // Points too far apart for a size.
+    if !w.is_finite() || !h.is_finite() {
+        return None;
+    }
     let (kind, float, path) = match paths.as_slice() {
         [line]
             if !line.closed

@@ -179,6 +179,9 @@ fn a_drawn_charts_bars_and_lines_are_saved() {
         stroke_width: 1.0,
     };
     let red = Some(Rgb(200, 0, 0));
+    // A smooth series of many points.
+    let mut series = vec![Move(0.0, 50.0)];
+    series.extend((1..400u16).map(|k| f32::from(k) / 4.0).map(|x| Cubic(x - 0.2, 40.0, x - 0.1, 60.0, x, 50.0)));
     let graphic = Graphic {
         kind: GraphicKind::Chart,
         items: vec![
@@ -189,6 +192,11 @@ fn a_drawn_charts_bars_and_lines_are_saved() {
             // A quarter of a pie.
             path(&[Move(50.0, 50.0), Line(50.0, 0.0), Cubic(77.6, 0.0, 100.0, 22.4, 100.0, 50.0), Close], red),
             path(&[Move(f32::NAN, 0.0), Line(1.0, 1.0)], None),
+            // Its ends are finite, but not the way between them.
+            path(&[Move(-1e38, 0.0), Line(1e38, 1.0)], None),
+            // A bar thinner than a point.
+            path(&[Move(10.0, 10.0), Line(10.2, 10.0), Line(10.2, 90.0), Line(10.0, 90.0), Close], red),
+            path(&series, None),
         ],
         w: 100.0,
         h: 100.0,
@@ -203,7 +211,8 @@ fn a_drawn_charts_bars_and_lines_are_saved() {
     let c = content_of(&saved);
     assert!(c.contains(r#"svg:x1="20pt" svg:y1="80pt" svg:x2="180pt" svg:y2="20pt""#), "the rising line: {c}");
     let g = groups(&import(&saved).unwrap());
-    let drawn: Vec<_> = g[0].3.iter().skip(1).map(|m| (m.0, m.1, m.2)).collect();
+    let mut drawn: Vec<_> = g[0].3.iter().skip(1).map(|m| (m.0, m.1, m.2)).collect();
+    let series_drawn = drawn.pop();
     assert_eq!(
         drawn,
         [
@@ -212,9 +221,17 @@ fn a_drawn_charts_bars_and_lines_are_saved() {
             (ShapeKind::Freeform, (40.0, 30.0), (40.0, 60.0)),
             (ShapeKind::Freeform, (100.0, 40.0), (80.0, 20.0)),
             (ShapeKind::Freeform, (100.0, 0.0), (100.0, 50.0)),
+            (ShapeKind::Freeform, (20.0, 10.0), (1.0, 80.0)),
         ],
         "each where the chart draws it, twice as wide"
     );
+    // The thin bar is as thin in the file (the reader makes a shape at least a point wide).
+    assert!(c.contains(r#"svg:width="0.4pt""#), "{c}");
+    // The bars and the slice are closed.
+    assert_eq!(c.matches(" Z\"").count(), 3, "{c}");
+    let (_, _, (across, _)) = series_drawn.unwrap();
+    // The last of its lines ends at its right edge (in hundredths of a point).
+    assert!(c.contains(&format!(" L{} ", across * 100.0)), "the whole series: {across}");
 }
 
 /// A group anchored to a page stays on that page, and a number on another anchor says nothing.

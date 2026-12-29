@@ -491,7 +491,10 @@ impl Writer {
                 format!(" svg:x1=\"{}\" svg:y1=\"{}\" svg:x2=\"{}\" svg:y2=\"{}\"", pt(x1), pt(y1), pt(x2), pt(y2))
             }
         } else {
-            let (w, h) = (len(size.0, 1.0), len(size.1, 1.0));
+            // Paths fill their frame, so one thinner than a point keeps its size: wider, a chart's
+            // narrow bar would be too.
+            let least = |v: f32| if path.is_some() && v > 0.0 { 0.01 } else { 1.0 };
+            let (w, h) = (len(size.0, least(size.0)), len(size.1, least(size.1)));
             let mut at = format!(" svg:width=\"{}\" svg:height=\"{}\"{xy}", pt(w), pt(h));
             if let Some(f) = path.filter(|_| element == "draw:path") {
                 // Its paths in a view box of hundredths of a point (whole numbers, §19.570).
