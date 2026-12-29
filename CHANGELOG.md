@@ -56,7 +56,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   copy can still reach the clipboard later, so further writes fail at once until it has ended, on X11 too, and
   `holds_write` no longer answers for the copy before it.
 - A Copy through data control ends once the compositor has it, within the same 2 s. Before, a clear or another Copy right
-  after it could reach the compositor first, and the older copy then replaced it.
+  after it could reach the compositor first, and the older copy then replaced it. A paste whose reader stops holds
+  neither the other pastes of the copy nor its connection to the compositor.
   `craft_wayland::data_control_copy::publish` is new, on Linux and the BSDs.
 - A deferred bitmap read of a data-control owner ends after 30 s, the limit of the other deferred reads, with
   `ClipboardError::TimedOut`, and closes the owner's pipe. It had no time limit. It takes at most 128 MiB of PNG, as a read
