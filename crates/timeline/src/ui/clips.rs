@@ -36,7 +36,7 @@ use super::{TimeAxis, label_palette};
 use crate::clips::{ClipEdge, ClipEdit, EdgeHit, EdgeZones, SnapTargets, TrimKind, edge_at, edge_zone, selection_trim, snap_floor, snap_time_except};
 use crate::markers::MarkerColor;
 use crate::model::{ClipHandles, ClipId, ClipInfo, EditPointInfo, TrackId, ValueLineInfo};
-use crate::time::{Tick, TimeRange};
+use crate::time::{FrameRate, Tick, TimeRange};
 use crate::timecode::append_time;
 
 /// The locked hatch's line spacing, as a share of the control height.
@@ -1058,6 +1058,8 @@ pub(super) struct MoveStart {
     pressed: Pressed,
     pub origin: Pos2,
     tool: TimelineTool,
+    /// The grid of the lane the move began in: the move lands on it whatever rows the pointer crosses.
+    grid: Option<FrameRate>,
 }
 
 impl MoveStart {
@@ -1074,7 +1076,7 @@ impl MoveStart {
         x: f32,
         mods: craft_keymap::Mods,
     ) -> Option<(ClipEdit, Option<Tick>)> {
-        let clip_lane = ClipLane::new(&[]).tool(self.tool).snap(snap);
+        let clip_lane = ClipLane::new(&[]).tool(self.tool).snap(snap).grid(self.grid);
         clip_lane.geometry(axis, lane, look).edit(&self.pressed, x, mods)
     }
 }
@@ -1107,9 +1109,9 @@ pub enum ClipFill {
 ///   the content through [`content`](Self::content) before the outline.
 /// - A press with the [`TimelineTool`] on an edge ([`edge_at`] with the look's edge and roll zones) starts a trim of the
 ///   kind the tool and modifiers give; on a body it moves (Selection), slips or slides; the Razor cuts at the
-///   pointer (snapped to frames). The drag is the host's gesture of [`ClipEdit`]; moves snap to the
-///   [`snap`](Self::snap) targets within the snap reach ([`snap_time_except`]). Esc during the drag cancels it, and the
-///   release after an Esc does nothing (FilmCraft #580).
+///   pointer, at the time [`ClipEdit::Cut`] describes. The drag is the host's gesture of [`ClipEdit`]; moves snap to
+///   the [`snap`](Self::snap) targets within the snap reach ([`snap_time_except`]). Esc during the drag cancels it, and
+///   the release after an Esc does nothing (FilmCraft #580).
 /// - A press acts on what it pressed, worked out on the press pass, not when the drag threshold passes (FilmCraft
 ///   `Pressed`, #259).
 /// - A click picks a clip: a click replaces, Shift toggles, Cmd/Ctrl toggles without linked partners (Premiere's),
@@ -1157,6 +1159,12 @@ pub struct ClipLane<'a> {
     /// Premiere's Trim setting "Allow Selection tool to choose Roll and Ripple trims without modifier key".
     #[prop]
     no_modifier_trims: bool,
+    /// The grid the lane's clip drags and its Razor cuts without Shift land on, in place of the view's frames
+    /// ([`TimelineModel::edit_grid`]).
+    ///
+    /// [`TimelineModel::edit_grid`]: crate::TimelineModel::edit_grid
+    #[prop(optional)]
+    grid: Option<FrameRate>,
     /// Keep gain and fade handles editable with the Mute, Delete and Razor tools. By default a sweep
     /// takes the clip even over its handles. An enabled handle reports its press in [`ClipLaneEvents::handle_press`].
     #[prop]
@@ -1329,6 +1337,7 @@ impl<'a> ClipLane<'a> {
             tool: TimelineTool::Selection,
             backdrop_cursor: None,
             no_modifier_trims: false,
+            grid: None,
             sweep_handles: false,
             live_moves: false,
             stretch_edges: None,
@@ -1450,6 +1459,7 @@ impl<'a> ClipLane<'a> {
             lane,
             zones: look.zones,
             no_modifier_trims: self.no_modifier_trims,
+            grid: self.grid,
             stretch_edges: self.stretch_edges,
             tool: self.tool,
             snap: self.snap,
@@ -2062,14 +2072,16 @@ impl<'a> ClipLane<'a> {
             let from = geometry.axis.tick_at(start.origin.x, geometry.lane.left());
             if self.tool == TimelineTool::Razor {
                 let Some(clip) = clip else { return };
-                let (at, snapped) = geometry.snapped(geometry.rate_snap(from), &[]);
+                let (at, snapped) = geometry.snapped(geometry.razor_snap(from, mods.shift), &[]);
                 events.snapped_at = snapped;
                 events.step = Some(LaneStep::Set(ClipEdit::Cut { clip, at, all_tracks: mods.shift }));
                 return;
             }
             let grab = match track_select {
                 Some(backward) => {
-                    events.track_select = Some((geometry.rate_snap(from), backward));
+                    // The press's own time: one snapped to a frame can land on the pressed clip's edge and leave it
+                    // out of the picks.
+                    events.track_select = Some((from, backward));
                     Grab::Track
                 }
                 None => geometry.grab(start.origin.x, mods),
@@ -2098,7 +2110,7 @@ impl<'a> ClipLane<'a> {
         match phase {
             PressPhase::DragStart { .. } => {
                 if matches!(rest, ClipEdit::Move { .. }) {
-                    events.move_start = Some(MoveStart { pressed: pressed.clone(), origin: start.origin, tool: self.tool });
+                    events.move_start = Some(MoveStart { pressed: pressed.clone(), origin: start.origin, tool: self.tool, grid: self.grid });
                 }
                 // With Shift held a drag leaves the selection alone: only a click changes it.
                 if let Grab::Body(clip) = pressed.grab
@@ -2511,8 +2523,8 @@ impl<'a> ClipLane<'a> {
         self.paint_cut_line(&draw, &geometry, look, cx);
     }
 
-    /// The Razor's line across the track at the time a press on the clip under the pointer would cut (the frame its
-    /// press snaps to), while no press runs.
+    /// The Razor's line across the track at the time a press on the clip under the pointer would cut (the `at` of its
+    /// [`ClipEdit::Cut`], which can lie between frames), while no press runs.
     fn paint_cut_line<C: Component>(&self, draw: &Draw<'_>, geometry: &Lane<'_>, look: &ClipLook, cx: &Cx<'_, C>) {
         if self.tool != TimelineTool::Razor {
             return;
@@ -2525,7 +2537,7 @@ impl<'a> ClipLane<'a> {
                 }
                 let Some(pos) = cx.hover_pos(key.at(clip.id.0)) else { continue };
                 let left = geometry.lane.left();
-                let (at, _) = geometry.snapped(geometry.rate_snap(geometry.axis.tick_at(pos.x, left)), &[]);
+                let (at, _) = geometry.snapped(geometry.razor_snap(geometry.axis.tick_at(pos.x, left), result.press.mods.shift), &[]);
                 let x = geometry.axis.x_of(at, left);
                 let line = PaintShape::Path(vec![pos2(x, geometry.lane.top()), pos2(x, geometry.lane.bottom())]);
                 draw.stroke(&line, StrokeWidth::Hairline, look.cut);
@@ -2861,6 +2873,8 @@ struct Lane<'a> {
     lane: Rect,
     zones: EdgeZones,
     no_modifier_trims: bool,
+    /// The grid drags land on, when not the view's frames.
+    grid: Option<FrameRate>,
     stretch_edges: Option<&'a dyn Fn(ClipId) -> bool>,
     tool: TimelineTool,
     snap: Option<&'a SnapTargets>,
@@ -2978,7 +2992,8 @@ impl Lane<'_> {
             ClipEdge::In => corner.x,
             ClipEdge::Out => corner.x + self.glyph,
         };
-        let on_frame = self.rate_snap(self.axis.tick_at(x, self.lane.left()));
+        // A fade's end goes to a frame of the view, not to the lane's own grid; under `Targets` a snap target near it wins.
+        let on_frame = self.axis.format.rate.snap_nearest(self.axis.tick_at(x, self.lane.left()));
         let (at, hit) = match self.fade_snap {
             FadeSnap::Targets => self.snapped(on_frame, &[clip.id]),
             FadeSnap::Frames => (on_frame, None),
@@ -3041,7 +3056,13 @@ impl Lane<'_> {
     }
 
     fn rate_snap(&self, t: Tick) -> Tick {
-        self.axis.format.rate.snap_nearest(t)
+        self.grid.unwrap_or(self.axis.format.rate).snap_nearest(t)
+    }
+
+    /// Where the Razor cuts for the pointer at `t`, and where its line shows before the press: with Shift, which cuts
+    /// every track at one time, a frame of the view, which every track can be cut at; else the lane's own grid.
+    fn razor_snap(&self, t: Tick, shift: bool) -> Tick {
+        if shift { self.axis.format.rate.snap_nearest(t) } else { self.rate_snap(t) }
     }
 
     /// A clip's block over the lane's full height, whole.
@@ -3253,7 +3274,8 @@ impl Lane<'_> {
         if moved == Tick::ZERO && matches!(pressed.grab, Grab::Edge { kind: TrimKind::Stretch, .. }) {
             return self.rest(pressed).map(|edit| (edit, None));
         }
-        let frame = self.axis.frame();
+        // The shortest a clip gets: one step of the grid the lane's drags land on (a frame, or the track's own grid).
+        let frame = self.grid.unwrap_or(self.axis.format.rate).tick_of(1);
         // A clip as it stood at the press: the edit's deltas are from there, whatever the preview shows now.
         let held = |id: ClipId| {
             pressed
@@ -3322,8 +3344,9 @@ impl Lane<'_> {
                 let (left, right) = if edge == ClipEdge::Out { (held(clip)?, held(other)?) } else { (held(other)?, held(clip)?) };
                 let cut = left.range.end();
                 let (target, hit) = self.snapped(self.rate_snap(cut + moved), &[left.id, right.id]);
-                let mut lowest = -(left.range.duration - frame);
-                let mut highest = right.range.duration - frame;
+                // (A clip already shorter than that step, cut between frames, does not shrink.)
+                let mut lowest = -(left.range.duration - frame).max(Tick::ZERO);
+                let mut highest = (right.range.duration - frame).max(Tick::ZERO);
                 if let Some(source) = left.source {
                     highest = highest.min(source.end() - cut);
                 }
@@ -3341,9 +3364,9 @@ impl Lane<'_> {
                     ClipEdge::Out => info.range.end(),
                 };
                 let (target, hit) = self.snapped(self.rate_snap(base + moved), &[clip]);
-                // A clip keeps one frame, and a trim stops at the media's ends (a stretch changes the speed and a remix
-                // re-plans the music, so neither has one).
-                let shortest = info.range.duration - frame;
+                // A clip keeps one step of the grid, and a trim stops at the media's ends (a stretch changes the speed and a
+                // remix re-plans the music, so neither has one).
+                let shortest = (info.range.duration - frame).max(Tick::ZERO);
                 let (mut lowest, mut highest) = match edge {
                     ClipEdge::In => (Tick::MIN, shortest),
                     ClipEdge::Out => (-shortest, Tick::MAX),

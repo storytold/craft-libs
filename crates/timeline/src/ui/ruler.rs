@@ -463,7 +463,7 @@ fn rows(rect: Rect, style: &TimelineRulerStyle) -> (Rect, Rect, Rect) {
 /// - [`RulerLook::Lane`]: the label line over the ticks, In and Out shading, no work, render or split rows: the header
 ///   of an inspector's keyframe lanes.
 /// - Keyboard: one Tab stop. Left and Right step the playhead one frame (Shift: five), Home and End go to the start
-///   and the end; each a `Set`.
+///   and the end; each a `Set`, inside [`scrub_limits`](Self::scrub_limits) when given.
 /// - A secondary click reports the time under it in [`TimelineRulerResponse::context`]; the Menu key, Shift+F10 or
 ///   AccessKit's `ShowContextMenu` on the ruler's node report the playhead there.
 /// - A vertical wheel over the ruler zooms the enclosing `TimelineView` about the pointer, focused or not.
@@ -528,6 +528,14 @@ pub struct TimelineRuler<'a> {
     /// How the ruler looks.
     #[prop]
     look: RulerLook,
+    /// The earliest and latest times a scrub or the ruler's keys propose for the playhead, both included: a host that
+    /// keeps its playhead inside a span (a monitor's clip, which stops on its last frame) gets no time it would change,
+    /// so a scrub that reaches past an end stops there and still follows the pointer back. From a playhead that already
+    /// stands outside the span an arrow key steps toward it or stays, a step at a time; Home and End go to its ends. The
+    /// ruler proposes a limit as it is given, also between two frames, so both must be times the host's playhead can stand
+    /// on: whole frames for a playhead that only stands on frames. `None` proposes any time.
+    #[prop]
+    scrub_limits: Option<(Tick, Tick)>,
     /// The spans a press sweeps instead of scrubbing: a press with exactly a listed `Mods` (`Mods::NONE` makes a plain
     /// drag sweep) sweeps its span from the press to the pointer, snapped as a scrub by default. A `WorkArea` sweep
     /// reports through [`TimelineRulerResponse::work_area`], an `InOut` one through
@@ -583,6 +591,7 @@ impl<'a> TimelineRuler<'a> {
             range_keys: None,
             range_body_key: None,
             look: RulerLook::Timeline,
+            scrub_limits: None,
             sweeps: &[],
             sweep_snap: SweepSnap::default(),
             sweep_click: None,
@@ -794,7 +803,11 @@ impl<'a> TimelineRuler<'a> {
                 let targets = self.targets(press.mods.shift, playhead, Moving::Playhead, axis);
                 let (to, hit) = self.settled(targets.as_deref(), t, tolerance, axis, SweepSnap::CellStart);
                 self.snapped = hit;
-                cx.propose(to);
+                // The playhead stands on frames, so a target between two frames takes it to the frame nearest to the
+                // target. A host that keeps its playhead on frames would move any other time, and the scrub would end
+                // there as a change of the value by the app. A quantising snap's cell start stays as the host gave it.
+                let to = hit.map_or(to, |hit| axis.format.rate.snap_nearest(hit));
+                cx.propose(self.scrub_limits.map_or(to, |(lo, hi)| to.clamp(lo, hi.max(lo))));
             }
             if matches!(press.phase, PressPhase::Release { .. }) {
                 cx.commit();
@@ -830,11 +843,12 @@ impl<'a> TimelineRuler<'a> {
 
     /// The keys: a frame (Shift: five) either way, or the start or the end. The ruler keeps its axis (`ltr_axis`), so
     /// Forward is Right Arrow, a later time, in either direction.
-    fn step_keys(cx: &mut Cx<'_, Self>, axis: &TimeAxis) {
+    fn step_keys(cx: &mut Cx<'_, Self>, axis: &TimeAxis, limits: Option<(Tick, Tick)>) {
         let rate = axis.format.rate;
         while let Some((mv, mods)) = cx.intents().take_move() {
             let frames = if mods.extend { SHIFT_STEP_FRAMES } else { STEP_FRAMES };
-            let from = rate.frame_at(cx.value().copied().unwrap_or(Tick::ZERO));
+            let current = cx.value().copied().unwrap_or(Tick::ZERO);
+            let from = rate.frame_at(current);
             let to = match mv {
                 NavMove::Back => Some(rate.tick_of(from.saturating_sub(frames))),
                 NavMove::Forward => Some(rate.tick_of(from.saturating_add(frames))),
@@ -843,7 +857,13 @@ impl<'a> TimelineRuler<'a> {
                 _ => None,
             };
             if let Some(to) = to {
-                cx.set(to.max(Tick::ZERO));
+                let to = to.max(Tick::ZERO);
+                // The keys stay in the span a scrub stays in. An arrow pressed outside it goes no further out, and comes
+                // back a step at a time.
+                cx.set(limits.map_or(to, |(lo, hi)| {
+                    let hi = hi.max(lo);
+                    if matches!(mv, NavMove::Start | NavMove::End) { to.clamp(lo, hi) } else { to.clamp(lo.min(current), hi.max(current)) }
+                }));
             }
         }
     }
@@ -1339,7 +1359,8 @@ impl Component for TimelineRuler<'_> {
                     && start.button == PointerButton::Primary
                     && grab == RangeGrab::Move
                 {
-                    cx.set(rate.snap_nearest(time_at(&axis, pos.x, left)));
+                    let t = rate.snap_nearest(time_at(&axis, pos.x, left));
+                    cx.set(self.scrub_limits.map_or(t, |(lo, hi)| t.clamp(lo, hi.max(lo))));
                 }
                 if let Some((held, event)) = self.range_drag(cx, key, grab, range, &axis, Moving::InOut) {
                     self.in_out_drag = Some(in_out_event(held, event));
@@ -1349,7 +1370,7 @@ impl Component for TimelineRuler<'_> {
         self.cancel_disabled_holds(cx, live, in_out_live);
         // The keys: a frame (Shift: five) either way, or the start or the end.
         if cx.gesture().is_none() {
-            Self::step_keys(cx, &axis);
+            Self::step_keys(cx, &axis, self.scrub_limits);
         }
     }
 

@@ -235,6 +235,8 @@ struct Setup {
     snap: Option<Tick>,
     /// A time the playhead alone snaps to ([`TimelineRuler::scrub_snap`]): its list holds no entry for the playhead.
     scrub_snap: Option<Tick>,
+    /// The earliest and latest times a scrub proposes ([`TimelineRuler::scrub_limits`]).
+    scrub_limits: Option<(Tick, Tick)>,
     /// The view's points a second, [`POINTS_PER_SECOND`] when not given.
     zoom: Option<f64>,
     /// The spans a press with these mods sweeps.
@@ -309,6 +311,10 @@ fn ruler_with(setup: Setup) -> Ruler {
                 Some(area) => ruler.work_area(area),
                 None => ruler,
             };
+            let ruler = match setup.scrub_limits {
+                Some(limits) => ruler.scrub_limits(limits),
+                None => ruler,
+            };
             let out = ruler.show(ui);
             let mut seen = report.borrow_mut();
             seen.context.extend(out.context);
@@ -320,6 +326,36 @@ fn ruler_with(setup: Setup) -> Ruler {
     fixture.room(vec2(600.0, 120.0));
     fixture.settle();
     Ruler { fixture, playhead, seen, rerun, in_out_body_movable }
+}
+
+/// The ruler's keys stay inside [`TimelineRuler::scrub_limits`]: Home and End go to its ends and an arrow stops there.
+/// From a playhead outside them (playback ran on) an arrow steps a frame toward them, or stays; it never jumps.
+#[trial]
+fn the_rulers_keys_stay_inside_the_scrub_limits() {
+    let (first, last) = (secs(4.0), secs(8.0));
+    let frame = FrameRate::FPS_30.tick_of(1);
+    let mut ruler = ruler_with(Setup { playhead: secs(6.0), scrub_limits: Some((first, last)), ..Setup::default() });
+    ruler.fixture.click_at(ruler.at(secs(6.0), ruler.rect().height() / 2.0));
+    let mut press = |from: Option<Tick>, key: Key| {
+        if let Some(from) = from {
+            *ruler.playhead.borrow_mut() = from;
+            ruler.fixture.settle();
+        }
+        ruler.fixture.key(key, Modifiers::NONE);
+        ruler.playhead()
+    };
+    assert_eq!(press(None, Key::Home), first);
+    assert_eq!(press(None, Key::ArrowLeft), first, "no further than the first time");
+    assert_eq!(press(None, Key::ArrowRight), first + frame, "a frame at a time inside");
+    assert_eq!(press(None, Key::End), last);
+    assert_eq!(press(None, Key::ArrowRight), last, "no further than the last time");
+
+    let (before, after) = (secs(2.0), secs(18.0));
+    assert_eq!(press(Some(after), Key::ArrowRight), after, "past the end: not further out");
+    assert_eq!(press(Some(after), Key::ArrowLeft), after - frame, "past the end: one frame back toward it");
+    assert_eq!(press(Some(before), Key::ArrowLeft), before, "before the start: not further out");
+    assert_eq!(press(Some(before), Key::ArrowRight), before + frame, "before the start: one frame on toward it");
+    assert_eq!(press(Some(after), Key::End), last, "End goes to the last time from outside too");
 }
 
 #[trial]
@@ -460,6 +496,42 @@ fn a_scrub_snaps_to_a_target_in_reach_and_moves_freely_away_from_it() {
     assert!(ruler.playhead() < secs(14.0) && ruler.playhead() > cut, "a scrub far from every target follows the pointer: {:?}", ruler.playhead());
 }
 
+/// A scrub proposes no time outside [`TimelineRuler::scrub_limits`]: past an end it stops on that end, so a host that
+/// keeps its playhead inside a span (a monitor's clip) never has to move the time, which would end the scrub.
+#[trial]
+fn a_scrub_past_its_limits_stays_inside_them() {
+    let (first, last) = (secs(4.0), secs(8.0));
+    let mut ruler = ruler_with(Setup { playhead: secs(6.0), scrub_limits: Some((first, last)), ..Setup::default() });
+    let y = ruler.rect().height() / 2.0;
+    let from = ruler.at(secs(5.0), y);
+    ruler.fixture.drag_hold_at(from, ruler.at(secs(12.0), y) - from);
+    ruler.fixture.release_at(ruler.at(secs(12.0), y));
+    assert!(ruler.playhead() <= last && ruler.playhead() > secs(6.0), "a scrub past the last time stops inside: {:?}", ruler.playhead());
+    let from = ruler.at(secs(7.0), y);
+    ruler.fixture.drag_hold_at(from, ruler.at(secs(1.0), y) - from);
+    ruler.fixture.release_at(ruler.at(secs(1.0), y));
+    assert!(ruler.playhead() >= first && ruler.playhead() < secs(6.0), "a scrub past the first time stops inside: {:?}", ruler.playhead());
+}
+
+/// A click on the monitor's In/Out band seeks inside [`TimelineRuler::scrub_limits`] too, as a scrub does.
+#[trial]
+fn a_click_on_the_monitor_band_stays_inside_the_scrub_limits() {
+    let (first, last) = (secs(4.0), secs(8.0));
+    let setup = Setup {
+        look: RulerLook::Monitor,
+        in_out: (Some(secs(4.0)), Some(secs(12.0))),
+        playhead: secs(6.0),
+        scrub_limits: Some((first, last)),
+        ..Setup::default()
+    };
+    let mut ruler = ruler_with(setup);
+    ruler.fixture.click_at(ruler.at(secs(10.0), 2.0));
+    assert_eq!(ruler.playhead(), last, "a click past the last time seeks to it");
+    ruler.fixture.advance(1.0);
+    ruler.fixture.click_at(ruler.at(secs(5.0), 2.0));
+    assert!(ruler.playhead() > first && ruler.playhead() < secs(6.0), "a click inside seeks there: {:?}", ruler.playhead());
+}
+
 /// A sweep can round both ends to the nearest beat while a point target still wins in reach.
 #[trial]
 fn grid_sweeps_can_choose_nearest_edges_while_scrubs_keep_the_cell_start() {
@@ -553,6 +625,21 @@ fn a_scrub_stays_on_a_target_of_its_own_it_has_reached() {
     assert_eq!(ruler.playhead(), cut, "a scrub that comes to rest just past the target is on it");
     ruler.fixture.release_at(ruler.at(cut, y) + vec2(2.0, 0.0));
     assert_eq!(ruler.playhead(), cut, "one more move near the target leaves the playhead on it");
+}
+
+/// The playhead stands on frames. A scrub that snaps to a target between two frames ends on the frame nearest to the
+/// target, not on the target: a host that keeps its playhead on frames would move a time between two of them, which
+/// ends the scrub as a change of the value by the app.
+#[trial]
+fn a_scrub_that_snaps_to_a_target_between_two_frames_ends_on_the_frame_nearest_to_it() {
+    let rate = FrameRate::FPS_30;
+    let cut = secs(10.0) + Tick(rate.frame_duration().0 / 3);
+    let mut ruler = ruler_with(Setup { playhead: secs(5.0), snap: Some(cut), ..Setup::default() });
+    let y = ruler.rect().height() / 2.0;
+    let from = ruler.at(secs(12.0), y);
+    ruler.fixture.drag_hold_at(from, ruler.at(cut, y) - from + vec2(1.0, 0.0));
+    ruler.fixture.release_at(ruler.at(cut, y) + vec2(1.0, 0.0));
+    assert_eq!(ruler.playhead(), rate.snap_nearest(cut), "the scrub ends on the frame nearest to the target at {cut:?}");
 }
 
 /// A secondary click on the work-area bar reports the time under it for the ruler's menu, as one on the strip does; a

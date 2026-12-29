@@ -6,7 +6,7 @@ use std::ops::RangeInclusive;
 
 use crate::clips::{ClipEdge, ClipEdit, TrimKind};
 use crate::markers::{Marker, MarkerColor, Srgb8};
-use crate::time::{Tick, TimeRange, TimeView};
+use crate::time::{FrameRate, Tick, TimeRange, TimeView};
 use crate::timecode::TimeFormat;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
@@ -488,6 +488,16 @@ pub trait TimelineModel {
     fn transitions(&self, track: TrackId, visible: TimeRange) -> Vec<crate::ui::TransitionInfo> {
         let _ = (track, visible);
         Vec::new()
+    }
+
+    /// The grid the clips of `track` land on when they are dragged, and a Razor cut without Shift, when that is not the
+    /// view's frames: an audio track edited in audio time units gives its sample rate, so its clips move, trim and are cut
+    /// between frames (a fade's end goes to a frame of the view, unless a snap target near it wins). A move or trim begun on such a lane reports one delta, between
+    /// frames too, also for the linked and selected clips that go with it on other tracks: a host that keeps those on
+    /// frames puts them back itself. `None`, the default, keeps the frames.
+    fn edit_grid(&self, track: TrackId) -> Option<FrameRate> {
+        let _ = track;
+        None
     }
 
     /// The clips of `track` in `visible` whose start is a through edit, a cut between continuous pieces of one clip: the

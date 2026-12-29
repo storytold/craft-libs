@@ -36,6 +36,8 @@ struct Seen {
     menus: Vec<(ContextTarget, Rect, Option<Pos2>)>,
     /// Every frame runs two passes: the second gets none of the frame's input.
     twice: bool,
+    /// The lane's edit grid ([`ClipLane::grid`]).
+    grid: Option<FrameRate>,
 }
 
 /// `clips` on a lane keyed under `timeline` that works with `tool`, with a snap target at `snap`, and the name band's
@@ -66,6 +68,7 @@ fn reaching_lane(
         let timeline = if menu { timeline.plain() } else { timeline.strip() };
         let shown = timeline.show(ui, |ui, _| {
             let lane = ClipLane::new(&clips).panel_key(Some("timeline")).snap(Some(&targets)).tool(tool).gain_reach(gain_reach).fade_snap(fade_snap);
+            let lane = lane.grid(captured.borrow().grid);
             let lane = if menu { lane.clip_menu(ClipMenu::NameBand).sizing(Sizing::Fill) } else { lane };
             lane.show(ui)
         });
@@ -283,6 +286,34 @@ fn a_fade_left_off_the_snap_targets_ends_where_it_is_dropped() {
     let on_target = target - seconds(1.0);
     assert_eq!(committed(FadeSnap::Targets), on_target, "by default the fade's end snaps onto the target");
     assert!(committed(FadeSnap::Frames) > on_target, "left off the targets, the fade's end stays past the target: dropped there");
+}
+
+/// A lane edited on a grid of its own still ends a fade on a frame of the view, not on that grid. A snap target between
+/// two frames near the end still wins under `FadeSnap::Targets`, and not under `FadeSnap::Frames`.
+#[trial]
+fn a_fade_on_a_lane_with_an_edit_grid_ends_on_a_frame_unless_a_snap_target_wins() {
+    let faded = ClipInfo { handles: Some(ClipHandles::new(0.5, seconds(1.0), seconds(1.0))), ..clip(1, "Audio", 1.0, 5.0) };
+    // 42 points at 80 a second put the fade's end at 2.525 s, between two frames at 24 fps and about a point from this
+    // target, which lies between two frames too.
+    let between = seconds(2.51);
+    assert_ne!(FrameRate::FPS_24.snap(between), between, "premise: the target is between two frames");
+    for (target, fade_snap) in [(None, FadeSnap::Targets), (Some(between), FadeSnap::Targets), (Some(between), FadeSnap::Frames)] {
+        let (mut fixture, seen) = reaching_lane(vec![faded.clone()], target, false, TimelineTool::Selection, (None, fade_snap));
+        seen.borrow_mut().grid = Some(FrameRate::new(48_000, 1));
+        fixture.settle();
+        let fade_in = keyed(&fixture, "timeline.clip.1.fadeIn").expect("the fade-in handle is shown");
+        fixture.drag_at(fade_in.center(), vec2(42.0, 0.0));
+        let events = std::mem::take(&mut seen.borrow_mut().handles);
+        let length = events.iter().find_map(|(_, event)| match event {
+            EditEvent::Commit { after: ClipHandleEdit::FadeLength { length, .. }, .. } => Some(*length),
+            _ => None,
+        });
+        let end = faded.range.start + length.unwrap_or_else(|| panic!("a drag of the fade commits a length: {events:?}"));
+        match target.filter(|_| fade_snap == FadeSnap::Targets) {
+            Some(target) => assert_eq!(end, target, "the fade's end is on the snap target"),
+            None => assert_eq!(FrameRate::FPS_24.snap(end), end, "{fade_snap:?}: the fade ends between two frames"),
+        }
+    }
 }
 
 /// The title and menu share the music clip's header above the note preview.

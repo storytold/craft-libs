@@ -1099,11 +1099,13 @@ impl Exp<'_, '_> {
         self.w.text("label2", it.label.name());
         self.w.close();
         self.w.open("media", &[]);
-        // Link table: ClipId -> (xml id, kind, track index, clip index).
+        let left_out = self.frameless_clips(seq);
+        // Link table: ClipId -> (xml id, kind, track index, clip index). A clip left out of the file
+        // takes no clip index and no id, so its partners' links point only at clip items that are written.
         let mut clip_xml: HashMap<ClipId, (String, TrackKind, usize, usize)> = HashMap::new();
         for kind in [TrackKind::Video, TrackKind::Audio] {
             for (ti, t) in seq.tracks(kind).iter().enumerate() {
-                for (ci, c) in t.items.iter().enumerate() {
+                for (ci, c) in t.items.iter().filter(|c| !left_out.contains(&c.id)).enumerate() {
                     let xid = format!("clipitem-{}", self.next_clip);
                     self.next_clip += 1;
                     clip_xml.insert(c.id, (xid, kind, ti + 1, ci + 1));
@@ -1147,7 +1149,8 @@ impl Exp<'_, '_> {
             for t in seq.tracks(kind) {
                 self.w.open("track", &[]);
                 // Clip and transition items in time order.
-                let mut order: Vec<(Tick, u8, usize)> = t.items.iter().enumerate().map(|(i, c)| (c.start, 1, i)).collect();
+                let mut order: Vec<(Tick, u8, usize)> =
+                    t.items.iter().enumerate().filter(|(_, c)| !left_out.contains(&c.id)).map(|(i, c)| (c.start, 1, i)).collect();
                 order.extend(t.transitions.iter().enumerate().map(|(i, tr)| (tr.start, 0, i)));
                 order.sort();
                 for (_, k, i) in order {
@@ -1177,6 +1180,32 @@ impl Exp<'_, '_> {
         self.w.close(); // sequence
         self.writing.remove(&id);
         self.written_seqs.insert(id);
+    }
+
+    /// The clips of `seq` whose two edges round to the same frame: written, they would be clip items with no length, which the
+    /// importer skips, so the clip is lost. They are left out, and the export report names each one. A nested sequence's clip
+    /// stays: the sequence is written inside its first clip item, and the importer still reads the sequence and its edits from
+    /// there, though it skips the clip item itself.
+    fn frameless_clips(&mut self, seq: &Sequence) -> HashSet<ClipId> {
+        let rate = seq.settings.frame_rate;
+        let mut left_out = HashSet::new();
+        for c in seq.all_tracks().flat_map(|t| &t.items) {
+            let Some(line) = crate::build::frameless_clip(rate, c) else { continue };
+            if matches!(self.p.item(base_item(self.p, c.item)).map(|i| &i.kind), Some(ItemKind::Sequence(_))) {
+                let at = frames_round(rate, c.start);
+                self.report.warn_limited(
+                    self.report_limit,
+                    format!(
+                        "clip \"{}\" at frame {at} is shorter than a frame: it is written for its nested sequence, and importers drop the clip",
+                        c.name
+                    ),
+                );
+                continue;
+            }
+            self.report.warn_limited(self.report_limit, line);
+            left_out.insert(c.id);
+        }
+        left_out
     }
 
     fn write_transition(&mut self, tr: &Transition, kind: TrackKind, rate: FrameRate, t: &crate::interchange::Track) {
@@ -1264,6 +1293,19 @@ impl Exp<'_, '_> {
         }
     }
 
+    /// The source time a clip at normal speed starts at in the file, whose record span rounded to frames is `span`. Where
+    /// the rounding made the clip longer than what its media has left, it starts that much (less than a frame) earlier:
+    /// its place and its speed stay, and it asks for nothing past the end of the file. As it is when the media is shorter
+    /// than the span, or the clip ran past its end already.
+    fn source_in_for(&self, c: &TrackItem, base: ItemId, span: Tick) -> Tick {
+        let end = match self.p.item(base).map(|i| &i.kind) {
+            Some(ItemKind::Media(m)) => m.info.duration,
+            _ => return c.source_in,
+        };
+        let past = c.source_in + span - end;
+        if c.speed.abs() == 1.0 && past > Tick::ZERO && c.source_out() <= end && past <= c.source_in { c.source_in - past } else { c.source_in }
+    }
+
     fn write_clip(&mut self, c: &TrackItem, kind: TrackKind, seq: &Sequence, xid: &str, links: &[(String, TrackKind, usize, usize)]) {
         let rate = seq.settings.frame_rate;
         if !on_frame(rate, c.start) || !on_frame(rate, c.duration) {
@@ -1280,13 +1322,21 @@ impl Exp<'_, '_> {
         let is_seq = matches!(self.p.item(base).map(|i| &i.kind), Some(ItemKind::Sequence(_)));
         let tag = if generator.is_some() { "generatoritem" } else { "clipitem" };
         let hold = c.frame_hold;
-        let src_in = hold.unwrap_or(c.source_in);
+        let (start_f, end_f) = (frames_round(rate, c.start), frames_round(rate, c.end()));
+        let src_in = match hold {
+            Some(at) => at,
+            None => self.source_in_for(c, base, rate.tick_of(end_f) - rate.tick_of(start_f)),
+        };
         let src_out = if hold.is_some() { src_in + c.duration } else { c.source_out() };
-        let (start_f, end_f, in_f) = (frames_round(rate, c.start), frames_round(rate, c.end()), frames_round(rate, src_in));
+        let in_f = frames_round(rate, src_in);
         // At normal speed (and on a freeze frame) the source span is the record span. Rounded on its own
         // it can come out a frame shorter or longer than `end - start` (filmcraft#340), so derive it from them.
-        let out_f =
-            if hold.is_some() || c.speed.abs() == 1.0 { in_f.saturating_add(end_f.saturating_sub(start_f)) } else { frames_round(rate, src_out) };
+        let same_span = hold.is_some() || c.speed.abs() == 1.0;
+        let out_f = if same_span { in_f.saturating_add(end_f.saturating_sub(start_f)) } else { frames_round(rate, src_out) };
+        // The tick-exact source span must match the rounded record span too: the importer reads a
+        // difference between them as a speed change, so a clip with an edge between frames came back
+        // at 99.7%.
+        let ppro_out = if same_span { src_in + (rate.tick_of(end_f) - rate.tick_of(start_f)) } else { src_out };
         self.w.open(tag, &[("id", xid)]);
         if generator.is_none() && !is_seq {
             let mid = self.master_id(base);
@@ -1302,7 +1352,7 @@ impl Exp<'_, '_> {
         self.w.text("in", in_f);
         self.w.text("out", out_f);
         self.w.text("pproTicksIn", src_in.0);
-        self.w.text("pproTicksOut", src_out.0);
+        self.w.text("pproTicksOut", ppro_out.0);
         if let Some(g) = &generator {
             self.write_generator(g);
         } else if is_seq {
