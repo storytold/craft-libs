@@ -83,6 +83,40 @@ fn a_failed_thumbnail_is_asked_again_only_after_its_revision_changes() {
     assert_eq!(runs.load(Ordering::Relaxed), 2, "a new revision is made once");
 }
 
+/// Recorded frames that nobody takes keep the images the last frame can draw, and only the ids of the textures freed
+/// before it.
+#[trial]
+fn recorded_frames_drop_the_images_of_textures_freed_before_the_last_frame() {
+    const FRAMES: usize = 500;
+    let load = |ui: &egui::Ui| ui.ctx().load_texture("replaced", ColorImage::filled([2, 2], Color32::WHITE), egui::TextureOptions::LINEAR);
+    let mut frames = Frames::new();
+    frames.record_paint();
+    let mut shown = None;
+    let mut ids = Vec::new();
+    for _ in 0..FRAMES {
+        frames.frame(Vec::new(), |ui| {
+            let texture = load(ui);
+            ids.push(texture.id());
+            shown = Some(texture);
+        });
+    }
+    let mut paint = frames.take_paint().expect("the frames record their paint");
+    let waiting: Vec<_> = ids.iter().filter(|id| paint.textures_delta.set.contains_key(*id)).collect();
+    let freed = ids.iter().filter(|id| paint.textures_delta.free.contains(*id)).count();
+    paint.textures_delta.clear();
+    assert_eq!(waiting, ids[ids.len() - 2..].iter().collect::<Vec<_>>(), "the last frame's texture and the one it replaced");
+    assert_eq!(freed, ids.len() - 1, "the renderer is told of every freed texture");
+
+    let mut dropped = None;
+    frames.frame(Vec::new(), |ui| dropped = Some(load(ui).id()));
+    let mut paint = frames.take_paint().expect("the frames record their paint");
+    let kept = dropped.is_some_and(|id| paint.textures_delta.set.contains_key(&id));
+    let freed = dropped.is_some_and(|id| paint.textures_delta.free.contains(&id));
+    paint.textures_delta.clear();
+    assert!(kept, "a texture freed in the last frame keeps its image, which that frame can draw");
+    assert!(freed, "the renderer is told to free the texture created and dropped in the last frame");
+}
+
 /// A source whose every picture is a `Later` job that counts its run.
 struct CountingLater(Arc<AtomicUsize>);
 
