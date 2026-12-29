@@ -459,6 +459,17 @@ impl GridCursor {
         self.columns.get(self.column()).is_some_and(|kind| kind.from_cells())
     }
 
+    /// Whether the next child goes in a column the app declared as `Fill`, also where this cursor sizes that column from
+    /// its cells ([`Self::sized_by_content`]).
+    pub fn in_fill_column(&self) -> bool {
+        self.fills.get(self.column()).copied().unwrap_or(false)
+    }
+
+    /// The width of each column, as wide as the cells placed so far made it.
+    pub fn widths(&self) -> &[f32] {
+        &self.widths
+    }
+
     /// The column the next child goes in.
     pub fn column(&self) -> usize {
         self.next % self.columns.len().max(1)
@@ -673,6 +684,18 @@ mod tests {
         assert_eq!(content.taken(cell), cell, "columns sized by their cells share no room");
         assert!(!content.overhang(cell.expand(10.0)), "the flow takes what runs past such a cell");
         assert_eq!(content.settled_end(), None, "such cells end where they are placed");
+    }
+
+    /// A cursor sized by its cells still names the `Fill` columns the app declared, and its widths follow the cells.
+    #[test]
+    fn a_fill_column_keeps_its_name_where_its_cells_size_it() {
+        let pair = [ColumnWidth::Content, ColumnWidth::fill(1.0)];
+        let mut cursor = GridCursor::sized_by_content(flow(false), &pair, Vec2::ZERO, &GridMeasure::default());
+        assert!(!cursor.in_fill_column(), "the first column is a content column");
+        cursor.cell(Vec2::new(40.0, 10.0));
+        assert!(cursor.in_fill_column() && cursor.in_content_column(), "the cells size the fill column");
+        cursor.cell(Vec2::new(72.0, 10.0));
+        assert_eq!(cursor.widths(), [40.0, 72.0], "each column is as wide as its cell");
     }
 
     /// A content column measures the widest content of the cells that fill it, where no other cell sets its width; an

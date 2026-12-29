@@ -10,6 +10,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   or `Even` column sets its row height from the items that fit across that column. This also applies to collections in
   memoized views and to grids with `GridFit::Fixed`.
 - In a grid sized from its content, the collection keeps to its column beside a `Fill` column.
+- In a `Fill` column of a grid sized from its content, the collection lays its items out across the column. Before, it
+  used the width it asks for.
+- A container that fills its width and holds such a collection, for example a `Stack` with a tile grid, lays its
+  content out across the column that the grid's cells give it, and the row is as high as that content. Before, its tiles
+  stayed at the width the container asks for, or the row kept the height of a wider layout.
+- `GridCursor::in_fill_column` tells whether the next child goes in a `Fill` column, and `GridCursor::widths` gives the
+  width of each column.
 
 ### craft-dialogs, craft-host: a file that appears after a Save panel closes is asked about
 

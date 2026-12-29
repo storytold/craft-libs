@@ -476,7 +476,10 @@ fn place_skipped(ui: &mut Ui, env: &Env, (id, memo): (egui::Id, bool), rect: Rec
     // The remembered minimum stands for the requested width, and for the content of a view that fills its column.
     content_facts.asked_width = lazy::AskedWidth::default();
     content_facts.fills_cell = content_facts.fills_cell.map(|_| rect.width());
-    content_facts.held_widths = None;
+    // A skipped view keeps its collection markers and leaves out its measured widths.
+    content_facts.held_widths = content_facts
+        .held_widths
+        .map(|widths| if widths.min == f32::NEG_INFINITY { egui::Rangef::new(f32::NEG_INFINITY, f32::NEG_INFINITY) } else { egui::Rangef::NOTHING });
     let took = place_view(ui, env, rect, (own, content_facts));
     if let Some(Shrink::Count(row)) = env.shrink {
         let width = rect.width();
