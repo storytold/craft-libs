@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-keymap, craft-menu: menu names of the user's own are not translated in the Keyboard Shortcuts dialog
+
+- `CommandDef::with_named_path` adds a menu path and says which of its parts are names of the user's own, such as a
+  folder of scripts. `CommandDef::own_names` holds them and `CommandDef::is_own_name` asks for one.
+- The Keyboard Shortcuts dialog and its summary show those parts as written. Before, a folder named File was shown as
+  Fichier in French. The same holds for the command's own name when the path ends in it and marks it. A path added with
+  `with_path` is translated as before.
+- In an area listed as a tree, a folder the user named like an app's submenu beside it is a menu of its own.
+- `CommandDef` has a new public field, so code that builds one with a struct literal adds `own_names: Vec::new()`. Code
+  that uses `CommandDef::new` does not change.
+
 ### craft-ui-contract: a list shows its row in the scroll body around it, and below its frozen rows
 
 - A list or table that scrolls its own rows inside a scroll body also scrolls the body to the row that a key move, type
