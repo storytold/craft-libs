@@ -316,7 +316,7 @@ impl Rows<'_> {
         section(ui, &words.orientation, |ui| {
             let after = SideLabel::new().layout(FieldLayout::After);
             let group = RadioGroup::new(words.orientation.clone(), Bind::given(setup.orientation)).show(ui, |ui, cx| {
-                Row::new().show(ui, |ui, _| {
+                Row::new().wrap(true).show(ui, |ui, _| {
                     cx.labelled(ui, "portrait", words.portrait.clone(), after.clone(), Radio::new(Orientation::Portrait));
                     cx.labelled(ui, "landscape", words.landscape.clone(), after.clone(), Radio::new(Orientation::Landscape));
                 });
@@ -553,7 +553,7 @@ impl Rows<'_> {
             self.caption(ui, &words.section_direction, true);
             let after = SideLabel::new().layout(FieldLayout::After);
             let group = RadioGroup::new(words.section_direction.clone(), Bind::given(setup.right_to_left)).show(ui, |ui, cx| {
-                Row::new().show(ui, |ui, _| {
+                Row::new().wrap(true).show(ui, |ui, _| {
                     cx.labelled(ui, "ltr", words.left_to_right.clone(), after.clone(), Radio::new(false));
                     cx.labelled(ui, "rtl", words.right_to_left.clone(), after.clone(), Radio::new(true));
                 });

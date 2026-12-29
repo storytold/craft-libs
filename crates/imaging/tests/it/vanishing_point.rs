@@ -581,6 +581,15 @@ fn the_command_writes_and_reads_the_engines_planes_and_strokes() {
         assert!(set("planes", planes.clone()).is_err(), "{planes} is refused");
     }
     assert_eq!(with_workspace(&app, |workspace| workspace.session().planes.len()), 2, "a refused write changes nothing");
+    // A plane's index can be written with a zero fraction.
+    let mut planes = drawn_and_torn();
+    planes[1]["from"] = serde_json::json!(0.0);
+    assert_eq!(set("planes", planes), Ok(()));
+    assert_eq!(set("select", serde_json::json!(0.0)), Ok(()));
+    assert_eq!(set("select", serde_json::json!(1.0)), Ok(()));
+    assert!(set("select", serde_json::json!(0.5)).is_err());
+    assert!(set("select", serde_json::json!(2.0)).is_err());
+    assert_eq!(with_workspace(&app, |workspace| workspace.editor().selected()), Some(1));
 
     let written = with_workspace(&app, |workspace| (workspace.command(false), workspace.command(true)));
     let without_clipboard = serde_json::to_value(&written.0).expect("the command serialises");
