@@ -103,8 +103,8 @@ pub struct ImageMetadata<'a> {
     pub has_modern_sample_points: bool,
     /// Nonempty `icc-profile` bytes only; ICC validity and color policy are not inferred.
     pub profile: Option<Evidence<&'a [u8]>>,
-    /// Where the raw parasite scan stopped. Typed conversion can stop earlier;
-    /// this remains the raw diagnostic even then. `stopped` identifies the outer property.
+    /// Where the first raw parasite scan that stopped did so. Typed conversion can stop
+    /// earlier; this remains the raw diagnostic even then. `stopped` identifies the outer property.
     pub parasite_stopped: Option<Diagnostic>,
     /// First parasite omitted by typed conversion, with its source offset and ordinal.
     /// None when conversion consumes the available raw prefix; `parasite_stopped`
@@ -113,6 +113,8 @@ pub struct ImageMetadata<'a> {
     pub packets: Vec<Evidence<Packet<'a>>>,
     pub issues: Vec<Issue>,
     pub source_stopped: Option<Diagnostic>,
+    /// The property that ended the read; without one, the first whose parasite tail was not read.
+    /// A malformed or over-limit parasite tail ends only its own property: the ones after it are still read.
     pub stopped: Option<Diagnostic>,
 }
 
@@ -215,7 +217,7 @@ impl Reader<'_> {
         self.retain(&mut output.packets, value, self.limits.packets)
     }
 
-    fn image_property<'a>(&mut self, property: &Property<'a>, output: &mut ImageMetadata<'a>) -> ReadResult<()> {
+    fn image_property<'a>(&mut self, ordinal: usize, property: &Property<'a>, output: &mut ImageMetadata<'a>) -> ReadResult<()> {
         // Parsing borrowed typed data is additional work after raw framing.
         // Parasites use their existing bounded scanner and its own work admission.
         self.charge(8)?;
@@ -314,20 +316,26 @@ impl Reader<'_> {
                     Error::Invalid(_) => Failure::Stop(StopReason::Malformed),
                 })?;
                 let scan_charge = retained - self.budget.retained_left;
-                output.parasite_stopped = scan.stopped;
+                output.parasite_stopped = output.parasite_stopped.or(scan.stopped);
                 let result: ReadResult<()> = (|| {
-                    for (ordinal, record) in scan.records.iter().enumerate() {
+                    for (record_ordinal, record) in scan.records.iter().enumerate() {
                         self.check()?;
                         let converted = self.image_parasite(property, record, output);
                         if let Err(Failure::Stop(reason)) = &converted {
-                            output.parasite_typed_stopped = Some(Diagnostic { offset: record.offset, ordinal, reason: *reason });
+                            output.parasite_typed_stopped = Some(Diagnostic { offset: record.offset, ordinal: record_ordinal, reason: *reason });
                         }
                         converted?;
                     }
-                    if let Some(stopped) = scan.stopped {
-                        return Err(stopped.reason.into());
+                    match scan.stopped.map(|stopped| stopped.reason) {
+                        // The caller's shared budget is spent: nothing after this is read either.
+                        Some(reason @ (StopReason::WorkLimit | StopReason::RetainedLimit | StopReason::AllocationFailure)) => Err(reason.into()),
+                        // The tail is this property's alone, and the outer scan has framed the ones after it.
+                        Some(reason) => {
+                            output.stopped.get_or_insert(Diagnostic { offset: property.offset, ordinal, reason });
+                            Ok(())
+                        }
+                        None => Ok(()),
                     }
-                    Ok(())
                 })();
                 // Only the temporary borrowed-record vector is dropped here;
                 // packets/issues already returned remain charged, as does all work.
@@ -364,7 +372,7 @@ fn image_read<'a>(properties: &Scan<Property<'a>>, limits: Limits, budget: &mut 
             output.stopped = Some(Diagnostic { offset: property.offset, ordinal, reason });
             break;
         }
-        match reader.image_property(property, &mut output) {
+        match reader.image_property(ordinal, property, &mut output) {
             Ok(()) => {}
             Err(Failure::Cancelled) => return Err(Error::Cancelled),
             Err(Failure::Stop(reason)) => {
