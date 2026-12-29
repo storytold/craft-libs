@@ -1064,8 +1064,9 @@ pub(crate) fn show_popup(ctx: &Context, open: &PopupOpen<'_>, body: impl FnMut(&
     opening
 }
 
-/// A popup that fades in needs an explicit focus request once its opener has checked for dismissal.
-pub(crate) fn popup_focus(ctx: &Context, viewport: ViewportId, opening: bool, takes_focus: bool) {
+/// A popup that fades in needs an explicit focus request once its opener has checked for dismissal. A layer that is
+/// exiting or dismissed leaves the focus return to [`close_popup`], rather than giving it back before its window closes.
+pub(crate) fn popup_focus(ctx: &Context, viewport: ViewportId, opening: bool, takes_focus: bool, return_focus: bool) {
     let took = PerViewport::<Record>::with(ctx, viewport, |record| {
         if takes_focus || !record.facts.is_some_and(|facts| facts.focus_reported) {
             record.popup_returned = false;
@@ -1076,7 +1077,9 @@ pub(crate) fn popup_focus(ctx: &Context, viewport: ViewportId, opening: bool, ta
         return;
     }
     if !takes_focus {
-        return_popup_focus(ctx, viewport, false);
+        if return_focus {
+            return_popup_focus(ctx, viewport, false);
+        }
         return;
     }
     if opening || reported_inactive(ctx) || crate::runtime::frame::external_modal_open(ctx) || active_now(ctx) == Some(false) {

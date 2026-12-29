@@ -535,8 +535,9 @@ fn host_in_popup(ctx: &Context, layer: &Layer<'_>, popup: PopupRoom, body: &mut 
     overlay::record(ctx, entry);
     let viewport = crate::runtime::egui::viewports::viewport_id(layer.id);
     let dismissed = if layer.exiting { None } else { dismissed.or_else(|| popup_dismissal(ctx, layer, rect, pressable, viewport)) };
-    windows::popup_focus(ctx, viewport, opening, spec.takes_focus && dismissed.is_none());
-    close_family(ctx, layer, layer.exiting || dismissed.is_some(), &mut memory);
+    let closing = layer.exiting || dismissed.is_some();
+    windows::popup_focus(ctx, viewport, opening, spec.takes_focus && dismissed.is_none(), !closing);
+    close_family(ctx, layer, closing, &mut memory);
     remember(layer, ctx, memory);
     LayerOut { dismissed }
 }
