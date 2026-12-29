@@ -4094,6 +4094,7 @@ dependencies = [
  "craft-pathops",
  "craft-stream-codecs",
  "craft-tiff",
+ "craft-video",
  "encoding_rs",
  "image",
  "kurbo",

@@ -25,6 +25,8 @@ craft-pathops = { workspace = true, optional = true }
 craft-jpeg = { workspace = true }
 craft-stream-codecs = { workspace = true }
 craft-tiff = { workspace = true }
+# The Cinepak images of QuickDraw pictures.
+craft-video = { workspace = true, features = ["cinepak-decode"] }
 kurbo = { workspace = true }
 thiserror = { workspace = true }
 # The Windows code pages of 8-bit text.

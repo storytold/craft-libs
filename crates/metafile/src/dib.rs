@@ -173,6 +173,11 @@ pub(crate) fn compressed_size(bytes: &[u8]) -> Option<(usize, usize)> {
 /// RGBA. The size comes from the file's header first, so an image over the side or pixel cap is
 /// refused before any pixel is decoded, and the decoder's own allocations are capped too.
 pub(crate) fn decode_compressed(bytes: &[u8]) -> Option<Rgba> {
+    decode_beside(bytes, 0)
+}
+
+/// [`decode_compressed`] while another image takes `beside` bytes.
+pub(crate) fn decode_beside(bytes: &[u8], beside: usize) -> Option<Rgba> {
     let file = image_file(bytes)?;
     let bytes = file.as_ref();
     if let Some(packed) = packed_tiff(bytes) {
@@ -200,7 +205,7 @@ pub(crate) fn decode_compressed(bytes: &[u8]) -> Option<Rgba> {
     // budgeted as a whole: an image past the budget is left out before it is decoded.
     let (cost, read, kept) = decode_work(bytes, w, h)?;
     charge_decode(cost)?;
-    if !limits::may_add(kept * 4) {
+    if !limits::may_add((kept * 4).saturating_add(beside)) {
         return None;
     }
     let img = reader(read)?.decode().ok()?.to_rgba8();

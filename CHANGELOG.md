@@ -32,6 +32,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   quarter, as `decode` and `probe_size` do. It gave them as stored.
 - `probe_size` turns a PNG whose orientation is in an `eXIf` chunk after the image data, as `decode` does. It gave the
   stored size.
+
 ### craft-design-lint: `contract/dialog-id` finds a dialog whose automatic id depends on another dialog
 
 - The lint reports a `Dialog` with an automatic id that is shown after another one in the same scope, when the first one
@@ -316,6 +317,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The cost of such an image is known before a pixel is decoded, and counts in the decode budget of the file. A JPEG strip
   is charged for the size in its own header. The limits are in the README of the crate.
 - The crate now depends on `craft-tiff`, `craft-stream-codecs` and `craft-jpeg`. The API does not change.
+
+### craft-metafile: QuickTime mattes, Cinepak and Planar RGB images in QuickDraw pictures are read
+
+- A matte of a `CompressedQuickTime` or `UncompressedQuickTime` image becomes the alpha of its pixels. Before, the image
+  was drawn without it and `ignored_clips` counted it. That count now holds only the mattes that cannot be read or do
+  not fit their image.
+- Images in the Cinepak (`cvid`) and Planar RGB (`8BPS`) formats are drawn. Before, `dropped_images` counted them.
+- `craft-metafile` depends on `craft-video` with its `cinepak-decode` feature.
 
 ### craft-svg: the checks and the path reader use a plain `href` before `xlink:href`
 
