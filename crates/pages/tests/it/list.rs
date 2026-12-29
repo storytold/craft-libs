@@ -387,6 +387,23 @@ fn a_name_ended_by_a_click_elsewhere_goes_to_the_rows_the_field_opened_for() {
     assert_eq!(host.renames(), [(2, vec![0, 1, 2], "abc".to_owned())]);
 }
 
+/// Shift+Enter applies the name and leaves the field open: the next name typed goes to the same rows, whose names the
+/// app has changed by then.
+#[trial]
+fn a_second_name_typed_in_the_same_field_goes_to_the_same_rows() {
+    let mut host = Host::new(false);
+    host.pick_three();
+    host.fixture.key(Key::F2, Modifiers::NONE);
+    host.type_name("abc");
+    host.fixture.key(Key::Enter, Modifiers::SHIFT);
+    *host.names.borrow_mut() = vec!["abc-1", "abc-2", "abc-3", "Flap"];
+    host.type_name("xyz");
+    host.fixture.key(Key::Enter, Modifiers::NONE);
+    host.fixture.idle(2);
+    let renames: Vec<_> = host.renames().into_iter().map(|(_, rows, _)| rows).collect();
+    assert_eq!(renames, [[0, 1, 2], [0, 1, 2]]);
+}
+
 /// A row the app removed while the name field was open moves the rows after it up: the name does not go to a row that
 /// was not picked and took the number of one that was.
 #[trial]

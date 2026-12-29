@@ -233,6 +233,9 @@ struct Session {
     second: bool,
     /// The rows the name in the open field goes to, in list order, with the names they had when it opened.
     renaming: Vec<(usize, String)>,
+    /// A name was reported for those rows, and the app gives them new ones. Shift+Enter reports a name and leaves the
+    /// field open for the next one.
+    named: bool,
 }
 
 impl Session {
@@ -269,12 +272,14 @@ impl Session {
     }
 
     /// The rows the name typed for `row` goes to. Another row whose name in `rows` is not the one it had when the field
-    /// opened is left out: the app may have removed or moved rows since.
-    fn renamed(&self, row: usize, rows: &[PageListRow]) -> Vec<usize> {
+    /// opened is left out: the app may have removed or moved rows since. After a first name from the same field the
+    /// names are the app's new ones, so only a row that is gone is left out.
+    fn renamed(&mut self, row: usize, rows: &[PageListRow]) -> Vec<usize> {
+        let named = std::mem::replace(&mut self.named, true);
         if !self.renaming.iter().any(|(at, _)| *at == row) {
             return vec![row];
         }
-        let same = |at: usize, name: &str| at == row || rows.get(at).is_some_and(|now| now.name == name);
+        let same = |at: usize, name: &str| at == row || rows.get(at).is_some_and(|now| named || now.name == name);
         self.renaming.iter().filter(|(at, name)| same(*at, name)).map(|(at, _)| *at).collect()
     }
 
@@ -413,7 +418,8 @@ impl<'a> PageList<'a> {
             })
             .show(ui, |ui, stack| {
                 let pointer = pointer::frame(ui.ctx());
-                let restored = stack.memory::<Session>().rows_to_restore(&pointer, &picked.items, rows.len());
+                let session = stack.memory::<Session>();
+                let restored = session.rows_to_restore(&pointer, &picked.items, rows.len());
                 let shown = Table::new(label.clone(), columns.clone())
                     .header(false)
                     .select(SelectMode::Multi)
