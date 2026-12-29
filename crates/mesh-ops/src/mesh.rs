@@ -2627,6 +2627,17 @@ fn unit(v: DVec3) -> Option<DVec3> {
     if largest > 0.0 && largest.is_finite() { (v / largest).try_normalize() } else { None }
 }
 
+/// Takes the first item queued at `key`, and drops the queue when that leaves it empty. It does not
+/// allocate; `HashMap::entry` would, because it can grow the map for a key that is missing.
+fn take_queued<K: Eq + Hash, T>(queues: &mut HashMap<K, VecDeque<T>>, key: &K) -> Option<T> {
+    let queue = queues.get_mut(key)?;
+    let item = queue.pop_front();
+    if queue.is_empty() {
+        queues.remove(key);
+    }
+    item
+}
+
 fn fill_simple_tangents(positions: &[Vec3], normals: &[Vec3], uvs: &[Vec2], indices: &[u32], corners: &mut [Vec4]) -> Result<()> {
     const WAITING_EDGES: &str = "unpaired edges";
     corners.fill(Vec4::ZERO);
@@ -2667,13 +2678,7 @@ fn fill_simple_tangents(positions: &[Vec3], normals: &[Vec3], uvs: &[Vec2], indi
             reserve_entry(&mut edges, &key, WAITING_EDGES)?;
             let pending: &mut [Option<(usize, usize)>; 2] = edges.entry(key).or_insert([None, None]);
             if let Some((previous_a, previous_b)) = pending[1 - reversed].take() {
-                if let Entry::Occupied(mut entry) = overflow.entry((key, 1 - reversed)) {
-                    let queue: &mut VecDeque<_> = entry.get_mut();
-                    pending[1 - reversed] = queue.pop_front();
-                    if queue.is_empty() {
-                        entry.remove();
-                    }
-                }
+                pending[1 - reversed] = take_queued(&mut overflow, &(key, 1 - reversed));
                 if pending.iter().all(Option::is_none) {
                     edges.remove(&key);
                 }

@@ -147,6 +147,28 @@ fn repeated_fallback_edges_report_map_and_queue_allocation_failures() {
 }
 
 #[test]
+fn taking_a_queued_edge_does_not_grow_the_map() {
+    let mut queues: HashMap<u32, VecDeque<u32>> = HashMap::new();
+    assert_eq!(take_queued(&mut queues, &0), None);
+    assert_eq!(queues.capacity(), 0, "a lookup in an empty map");
+
+    queues.insert(0, VecDeque::from([10, 11]));
+    // A full map would grow for a missing key.
+    while queues.len() < queues.capacity() {
+        queues.insert(queues.len() as u32, VecDeque::from([12]));
+    }
+    let full = queues.capacity();
+    assert_eq!(take_queued(&mut queues, &u32::MAX), None);
+    assert_eq!(queues.capacity(), full, "a lookup in a full map");
+
+    assert_eq!(take_queued(&mut queues, &0), Some(10));
+    assert_eq!(queues.len(), full, "a queue with items left stays");
+    assert_eq!(take_queued(&mut queues, &0), Some(11));
+    assert_eq!(queues.len(), full - 1, "an empty queue is dropped");
+    assert_eq!(take_queued(&mut queues, &0), None);
+}
+
+#[test]
 fn adding_a_safe_neighbor_to_fallback_faces_reports_allocation_failure() {
     let mesh = Mesh {
         positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y, -Vec3::Y],
