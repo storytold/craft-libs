@@ -1,13 +1,16 @@
 //! The `Pointer` trait: presses, hover, drags and cursors, on `CxCore` and `Cx`.
 
 use super::context::{Activation, Cx, CxCore};
+use super::scroll::{THUMB, THUMB_END, THUMB_START};
 use crate::contract::{Component, Hover};
 use crate::primitives::PartResult;
 pub use crate::runtime::drag::DragEnd;
 use crate::runtime::drag::{self, DragPreview, DropTarget, DropZone, Typed, WindowDropTarget};
 use crate::runtime::egui::areas;
 use crate::runtime::{cursor, frame, pointer, wheel};
-use craft_behavior::{Cursor, CursorPriority, MultiTap, PartKey, PartRef, PointerButton, PressCancel, PressState, Sense, Wheel, WheelPhase};
+use craft_behavior::{
+    Cursor, CursorPriority, MultiTap, PartKey, PartRef, PointerButton, PressCancel, PressState, ScrollSpan, Sense, Wheel, WheelPhase, scroll,
+};
 use egui::{Id, Pos2, Vec2};
 use std::any::{Any, TypeId};
 use std::ops::Range;
@@ -417,6 +420,29 @@ impl<C: Component> Pointer for Cx<'_, C> {
 }
 
 impl<C: Component> Cx<'_, C> {
+    /// Takes the AccessKit `SetValue` request on the node of the scroll bar `key`, whose value is where the visible range
+    /// of `span` starts past the start of its content, and gives the range it asks for, kept inside the content. `None`
+    /// without a request or for the place the bar already shows. It also takes the request and returns `None` if this
+    /// pass does not declare the bar, the component is read-only or disabled, or a press holds the bar.
+    /// The component must publish a numeric accessibility node that offers `SetValue` for the same part.
+    pub fn take_scroll_value(&mut self, key: PartKey, span: &ScrollSpan) -> Option<Range<f64>> {
+        let value = self.core.intents.take_set_value_at(key)?;
+        if self.core.refuses_edits() || self.core.part_if_declared(key).is_none() {
+            return None;
+        }
+        let parts = [PartRef::from(key), key.at(THUMB), key.at(THUMB_START), key.at(THUMB_END)];
+        if parts.into_iter().any(|part| self.core.part_if_declared(part).is_some_and(|result| result.press.phase.is_press())) {
+            return None;
+        }
+        let offset = span.visible.start - span.content.start;
+        let room = (span.content.end - span.content.start - (span.visible.end - span.visible.start)).max(0.0);
+        if value == offset.clamp(0.0, room) {
+            return None;
+        }
+        let range = scroll::shifted(span, value - offset);
+        (range.start != span.visible.start).then_some(range)
+    }
+
     /// Whether the primary press that goes down on one of this component's parts in this pass (`press` reads
     /// `PressPhase::Down`) is the component's alone: no other component wins its click or its drag, and egui gives it
     /// to no widget of the app's own. A part under controls that others show asks this, as a press whose drag a control
