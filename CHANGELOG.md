@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-svg: the checks and the path reader use a plain `href` before `xlink:href`
+
+- Of two references on one element the plain `href` counts, in either order, as in usvg 0.48. The depth check of
+  `craft_svg::tree` followed both, so it could refuse a drawing with `Error::TooDeep` over a reference that isn't used.
+  `ImageResolver::check_document` counted a damaged image in the reference that isn't used and missed one in the
+  reference that is.
+- `craft_svg::paths` took the first of the two on a `<use>`, so it could read another shape than the one that is drawn. An
+  `href` in a namespace other than that of XLink is no longer read as a reference.
+- An app that checks a drawing with `craft_svg::tree` and converts it with a usvg of its own needs usvg 0.48 or later:
+  0.47 takes `xlink:href` first, and the depth check no longer follows that one.
+
 ### craft-ui-contract, craft-ui-widgets, craft-ui-panels, craft-ui-canvas: `SetValue` for ratings and dividers
 
 - An AccessKit `SetValue` request with NaN or infinity does not reach a component and does not move the focus, so
