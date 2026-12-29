@@ -163,6 +163,33 @@ fn looking_at_another_photo_is_no_change_and_an_edit_of_it_is() {
 }
 
 #[trial]
+fn an_edit_of_a_photo_not_yet_shown_counts_alone_and_no_more_once_it_is_undone() {
+    // The app has the edit made beside the first photo, and what the photo came with.
+    let loaded = RawDevelopSettings { exposure: 1.0, contrast: 20.0, ..Default::default() };
+    for (exposure, asks) in [(0.0, false), (1.0, true), (2.0, true)] {
+        let mut window = Window::new(RawTarget::OpenRaw, true);
+        window.set("selectAll", json!(true));
+        window.set("exposure", json!(1.0));
+        window.show_photo(1, &loaded);
+        window.set("exposure", json!(exposure));
+        window.show_photo(0, &RawDevelopSettings::default());
+        window.click(Role::BUTTON, "Cancel");
+        assert_eq!(window.asks(), asks, "exposure {exposure}: what was loaded is no change");
+    }
+
+    // A field the photo came with, changed only after it was shown.
+    let mut later = Window::new(RawTarget::OpenRaw, true);
+    later.set("selectAll", json!(true));
+    later.set("exposure", json!(1.0));
+    later.show_photo(1, &loaded);
+    later.set("exposure", json!(0.0));
+    later.set("contrast", json!(0.0));
+    later.show_photo(0, &RawDevelopSettings::default());
+    later.click(Role::BUTTON, "Cancel");
+    assert!(later.asks(), "the loaded contrast was changed");
+}
+
+#[trial]
 fn yes_cancels_whatever_the_app_answers_to_a_done_it_still_holds() {
     let workspace = RawDevelopWorkspace::new(open(RawTarget::OpenRaw).ask_before_cancel(true));
     let mut window = Window::over(HostedWorkspace::new(workspace, Source::new()).held_ok());

@@ -11,7 +11,7 @@ use craft_ui::sections::{DialogRole, FooterButton};
 use egui::{Context, Ui};
 
 use super::words::RawDevelopWords;
-use super::{Demosaic, RawDevelopEvent, RawDevelopResult, RawDevelopWorkspace, RawFilmItem, RawLabel};
+use super::{Demosaic, RawDevelopEvent, RawDevelopResult, RawDevelopWorkspace, RawFilmItem, RawLabel, merge_changes};
 use crate::raw::RawDevelopSettings;
 
 /// What a photo opened with: what Cancel goes back to.
@@ -26,6 +26,16 @@ type Marks = (u8, Option<RawLabel>, bool, bool);
 
 fn marks(item: &RawFilmItem) -> Marks {
     (item.rating, item.label, item.rejected, item.delete)
+}
+
+/// `loaded`, but with the `opened` value of each field that is no longer at it `now`. `None` when that is no settings.
+fn loaded_but_for_edits(opened: &RawDevelopSettings, now: &RawDevelopSettings, loaded: &RawDevelopSettings) -> Option<RawDevelopSettings> {
+    if opened == now {
+        return Some(loaded.clone());
+    }
+    let [now, opened, mut merged] = [now, opened, loaded].map(|settings| serde_json::to_value(settings).ok());
+    merge_changes(now.as_ref()?, opened.as_ref()?, merged.as_mut()?);
+    serde_json::from_value(merged?).ok()
 }
 
 /// The answer given to the question.
@@ -62,12 +72,12 @@ impl CancelGuard {
         CancelGuard { asks, opened, demosaic, asking: false, skip: false, answer: None, closing: false, shut: false }
     }
 
-    /// The app loads photo `index`, which is at `now`, with `loaded`. What nobody changed since the window opened is only
-    /// known now, so it is what the photo opened with; a change made before stays one.
+    /// The app loads photo `index`, which is at `now`, with `loaded`. Each value nobody changed since the window opened is
+    /// only known now, so it is what the photo opened with; a value changed before keeps the one it opened with.
     pub(super) fn loads(&mut self, index: usize, now: (&RawDevelopSettings, Option<Demosaic>), loaded: (&RawDevelopSettings, Option<Demosaic>)) {
         let Some(opened) = self.opened.get_mut(index) else { return };
-        if opened.settings == *now.0 {
-            opened.settings = loaded.0.clone();
+        if let Some(settings) = loaded_but_for_edits(&opened.settings, now.0, loaded.0) {
+            opened.settings = settings;
         }
         if opened.demosaic == now.1 {
             opened.demosaic = loaded.1;
