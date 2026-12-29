@@ -2,7 +2,7 @@
 //! StencilCraft's page nesting.
 
 use craft_nest::Skyline;
-use craft_nest::voxel::{Options, Part, pack};
+use craft_nest::voxel::{Options, Part, PreparedParts, pack};
 use kurbo::{BezPath, Rect, Shape};
 
 /// An L 60 × 60 with 20-wide arms: along the top and down the left side.
@@ -247,4 +247,47 @@ fn a_curve_after_a_close_is_kept() {
     assert_eq!(out.placed.len(), 2);
     let (a, b) = (&out.placed[0], &out.placed[1]);
     assert!((b.y - a.y).abs() >= 29.0, "the second part overlaps the first's curve: {} and {}", a.y, b.y);
+}
+
+#[test]
+fn parts_prepared_once_fill_sheets_as_packing_the_rest_afresh_does() {
+    // Ls and squares of different sizes, turned and spaced, over several sheets that do not start
+    // at the origin: each sheet must come out as if only the parts left over had been passed.
+    let shapes: Vec<[BezPath; 1]> = (0..12)
+        .map(|i| {
+            let side = 30.0 + f64::from(i);
+            if i % 3 == 0 { [Rect::new(5.0, 5.0, 5.0 + side, 5.0 + side).to_path(0.1)] } else { [l_piece()] }
+        })
+        .collect();
+    let part = |i: usize| Part::new(&shapes[i], shapes[i][0].bounding_box());
+    let area = Rect::new(10.0, 20.0, 110.0, 130.0);
+    let options = Options::new(1.0).with_angles([0.0, 90.0, 180.0, 270.0]).with_spacing(2.0);
+
+    let all: Vec<Part<'_>> = (0..shapes.len()).map(part).collect();
+    let prepared = PreparedParts::new(&all, &options).expect("within the limits");
+    let mut left: Vec<usize> = (0..shapes.len()).collect();
+    let mut sheets = 0;
+    while !left.is_empty() {
+        let rest: Vec<Part<'_>> = left.iter().map(|&i| part(i)).collect();
+        let fresh = pack(&rest, area, &options).expect("within the limits");
+        let out = prepared.pack(&left, area).expect("within the limits");
+        assert!(!out.placed.is_empty(), "every part fits an empty sheet");
+        let got: Vec<_> = out.placed.iter().map(|p| (p.index, p.deg, p.x, p.y, p.affine)).collect();
+        let want: Vec<_> = fresh.placed.iter().map(|p| (left[p.index], p.deg, p.x, p.y, p.affine)).collect();
+        assert_eq!(got, want, "sheet {sheets}");
+        assert_eq!(out.unplaced, fresh.unplaced.iter().map(|&i| left[i]).collect::<Vec<_>>());
+        left = out.unplaced;
+        sheets += 1;
+    }
+    assert!(sheets > 1, "the parts need more than one sheet");
+}
+
+#[test]
+fn an_index_with_no_part_is_left_unplaced() {
+    let paths = [l_piece()];
+    let parts = [Part::new(&paths, paths[0].bounding_box())];
+    let prepared = PreparedParts::new(&parts, &Options::new(1.0)).expect("within the limits");
+    let out = prepared.pack(&[7, 0], Rect::new(0.0, 0.0, 60.0, 60.0)).expect("within the limits");
+    assert_eq!(out.placed.iter().map(|p| p.index).collect::<Vec<_>>(), [0]);
+    assert_eq!(out.unplaced, [7]);
 }
