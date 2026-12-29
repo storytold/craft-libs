@@ -156,17 +156,27 @@ pub struct Numeric {
     pub wraps: bool,
     /// The value as the component words it ("40.0", "50 %"); assistive technology reads it in place of the number.
     pub text: Option<String>,
+    /// Whether assistive technology may set the value: an enabled node that is not read-only declares `SetValue`. Clear
+    /// it for a number that is only shown (a meter, a progress bar).
+    pub settable: bool,
 }
 
 impl Numeric {
-    /// A value in a range.
+    /// A value in a range, which assistive technology may set.
     pub fn new(value: f64, range: RangeInclusive<f64>) -> Self {
-        Numeric { value: Some(value), range, step: None, wraps: false, text: None }
+        Numeric { value: Some(value), range, step: None, wraps: false, text: None, settable: true }
     }
 
-    /// A range with no value.
+    /// A range with no value, which assistive technology may set.
     pub fn empty(range: RangeInclusive<f64>) -> Self {
-        Numeric { value: None, range, step: None, wraps: false, text: None }
+        Numeric { value: None, range, step: None, wraps: false, text: None, settable: true }
+    }
+
+    /// Whether assistive technology may set the value. With `false` the node declares no `SetValue`.
+    #[must_use]
+    pub fn settable(mut self, settable: bool) -> Self {
+        self.settable = settable;
+        self
     }
 
     /// The value assistive technology gets: `None` also for NaN and infinity.
@@ -656,7 +666,7 @@ pub struct SubNode {
     /// A description.
     pub description: Option<String>,
     /// A numeric value: the value, its range and, with a step, the Increment and Decrement actions; SetValue is
-    /// declared with any numeric value. Increment and Decrement arrive as `take_access` requests naming the part,
+    /// declared with any numeric value that is [`settable`](Numeric::settable). Increment and Decrement arrive as `take_access` requests naming the part,
     /// including when it is focusable. Handle these before `take_move` or `take_move_where`, which convert untaken
     /// requests on focusable numeric parts to plain Forward or Back moves. SetValue arrives through `take_set_value_at(part)`.
     pub numeric: Option<Numeric>,

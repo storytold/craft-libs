@@ -245,7 +245,7 @@ impl Component for Link {
         // A bar is one line tall, and a link that wraps keeps its line there.
         if cx.proposal == Proposal::Min && self.wraps_whole() && !cx.env.get::<InBar>().0 {
             let widest = cx.widest_word(&run);
-            return Vec2::new(widest, painted_height(&cx.layout_at(&run, widest)));
+            return Vec2::new(widest, painted_height(&cx.layout_at(&run, cx.least_band(widest))));
         }
         let layout = cx.layout_at(&run, cx.room.unwrap_or(f32::INFINITY));
         Vec2::new(layout.size().x, painted_height(&layout))
