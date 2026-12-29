@@ -109,7 +109,8 @@ pub enum AssignError {
         /// The shortcut that cannot be saved.
         trigger: Trigger,
     },
-    /// A hold uses a letter, digit or punctuation key, with optional Shift and Alt. Space, Backtick, Cmd and Ctrl are excluded.
+    /// A hold uses a letter, digit or punctuation key, with optional Shift and Alt. Space, Backtick, Cmd and Ctrl are
+    /// excluded. The command's own default holds are accepted on any chord.
     NotHoldable(Trigger),
 }
 
@@ -180,6 +181,13 @@ pub enum Problem {
         /// The binding text.
         text: String,
     },
+    /// A hold on a chord that cannot be held ([`AssignError::NotHoldable`]); not bound.
+    NotHoldable {
+        /// The overrides key.
+        key: String,
+        /// The binding text.
+        text: String,
+    },
     /// Another entry names the same command; this one is ignored.
     DuplicateKey {
         /// The overrides key.
@@ -233,6 +241,7 @@ type BindingWrites = Vec<(usize, Vec<Bound>)>;
 type StoredBindingWrites = Vec<(usize, Vec<Bound>, Option<Vec<String>>)>;
 
 /// Presses can start any command. Holds need a letter, digit or punctuation key, with optional Shift and Alt.
+/// [`Keymap::accepts_hold`] also takes a command's default holds.
 fn holdable(trigger: &Trigger) -> bool {
     match *trigger {
         Trigger::Keys { chord: Chord { mods, key }, press: PressKind::Hold } => {
@@ -792,6 +801,7 @@ impl Keymap {
                 match Binding::parse(&text) {
                     Err(error) => out.push(Problem::BadBinding { key, text, error }),
                     Ok(b) if self.reserves(&b.trigger) => out.push(Problem::Reserved { key, text }),
+                    Ok(b) if !self.accepts_hold(i, &b.trigger, b.scope_or(home)) => out.push(Problem::NotHoldable { key, text }),
                     Ok(b) if !self.usable_scope(b.scope_or(home), home) => out.push(Problem::UnknownScope { key, text }),
                     Ok(_) => {}
                 }
@@ -978,7 +988,7 @@ impl Keymap {
         if let Some((t, _)) = new.iter().find(|(t, _)| self.reserves(t)) {
             return Err(AssignError::Reserved(*t));
         }
-        if let Some((t, _)) = new.iter().find(|(t, _)| !holdable(t)) {
+        if let Some((t, _)) = new.iter().find(|(t, s)| !self.accepts_hold(i, t, s)) {
             return Err(AssignError::NotHoldable(*t));
         }
         let home = &self.catalog[i].scope;
@@ -1089,9 +1099,18 @@ impl Keymap {
         list.len() == defaults.len() && list.iter().zip(defaults).all(|(a, b)| self.same(a, b))
     }
 
-    /// Whether a stored binding of a command with home scope `home` works here.
-    fn usable(&self, binding: &Binding, home: &Scope) -> bool {
-        holdable(&binding.trigger) && !self.reserves(&binding.trigger) && self.usable_scope(binding.scope_or(home), home)
+    /// Whether command `i` may have `trigger` in `scope`: a press, a hold that is [`holdable`], or one of the command's
+    /// default holds.
+    fn accepts_hold(&self, i: usize, trigger: &Trigger, scope: &Scope) -> bool {
+        let is = |(t, s): &Bound| s == scope && t.effective(self.platform) == trigger.effective(self.platform);
+        holdable(trigger) || self.defaults[i].iter().any(is)
+    }
+
+    /// Whether a stored binding of command `i` works here.
+    fn usable(&self, i: usize, binding: &Binding) -> bool {
+        let home = &self.catalog[i].scope;
+        let scope = binding.scope_or(home);
+        self.accepts_hold(i, &binding.trigger, scope) && !self.reserves(&binding.trigger) && self.usable_scope(scope, home)
     }
 
     /// The command's overrides texts as stored, when it has an entry.
@@ -1101,11 +1120,10 @@ impl Keymap {
     }
 
     /// The texts of a command's overrides entry this build cannot use: a key name from a newer
-    /// version, a scope this app lacks, a chord this platform reserves.
+    /// version, a scope this app lacks, a chord this platform reserves, a hold this command does not take.
     fn unusable_texts(&self, i: usize) -> Vec<String> {
         let Some(texts) = self.stored[i].as_deref().and_then(|key| self.overrides.get(key)) else { return Vec::new() };
-        let home = &self.catalog[i].scope;
-        texts.iter().filter(|t| !Binding::parse(t).is_ok_and(|b| self.usable(&b, home))).cloned().collect()
+        texts.iter().filter(|t| !Binding::parse(t).is_ok_and(|b| self.usable(i, &b))).cloned().collect()
     }
 
     fn set_current(&mut self, i: usize, list: Vec<Bound>) {
@@ -1168,7 +1186,7 @@ impl Keymap {
                 continue;
             }
             let home = &self.catalog[i].scope;
-            let usable = texts.iter().filter_map(|t| Binding::parse(t).ok()).filter(|b| self.usable(b, home));
+            let usable = texts.iter().filter_map(|t| Binding::parse(t).ok()).filter(|b| self.usable(i, b));
             let list = self.normalize(usable, home);
             // An entry none of whose texts is usable here (a key name from a newer version, a scope
             // this app lacks, a chord this platform reserves) keeps the defaults; `[]` means no

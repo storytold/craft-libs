@@ -509,6 +509,51 @@ fn hold_bindings_clash_only_with_holds() {
     ));
 }
 
+/// A default hold on a chord the user cannot assign (`Hold F1`, `Hold Cmd+Space`) stays through an edit of its command
+/// and the reload of that edit, and can be given back after it was removed.
+#[test]
+fn a_default_hold_on_any_chord_survives_an_edit_and_a_reload() {
+    use craft_keymap::AssignError;
+    let keymap = || {
+        let catalog = vec![app("view.peek", &["Hold F1", "Hold Cmd+Space"]), app("edit.a", &[])];
+        let mut km = Keymap::new(catalog, scopes(), Platform::Windows);
+        km.set_holds(true);
+        km
+    };
+    let (peek, f1) = (cmd("view.peek"), b("Hold F1"));
+    let mut km = keymap();
+    km.assign(&peek, b("K"), Policy::Steal).expect("assign");
+    let reloaded = keymap().with_overrides(km.overrides().clone());
+    assert_eq!(reloaded.bindings(&peek), [f1.clone(), b("Hold Cmd+Space"), b("K")]);
+    assert_eq!(reloaded.hold_of(&chord("F1"), &Active::NONE), Some(peek.clone()));
+    assert!(reloaded.problems().is_empty(), "{:?}", reloaded.problems());
+
+    // Cmd and Ctrl are one modifier on Windows, so either spelling is the default.
+    let mut o = Overrides::new();
+    o.insert("view.peek", vec!["Hold Ctrl+Space".into()]);
+    assert_eq!(keymap().with_overrides(o).hold_of(&chord("Cmd+Space"), &Active::NONE), Some(peek.clone()));
+
+    assert!(km.remove(&peek, &f1));
+    assert_eq!(km.hold_of(&chord("F1"), &Active::NONE), None);
+    km.assign(&peek, f1.clone(), Policy::Steal).expect("the command's own default can be given back");
+    assert_eq!(km.hold_of(&chord("F1"), &Active::NONE), Some(peek));
+    assert_eq!(km.assign(&cmd("edit.a"), f1.clone(), Policy::Keep), Err(AssignError::NotHoldable(f1.trigger)), "no default of this command");
+}
+
+/// A stored hold that is neither holdable nor a default of its command is not bound, stays in the overrides and is
+/// reported.
+#[test]
+fn a_stored_hold_that_cannot_be_held_is_reported() {
+    let mut o = Overrides::new();
+    o.insert("edit.a", vec!["Hold F1".into(), "Hold H".into()]);
+    let mut km = Keymap::new(vec![app("edit.a", &[])], scopes(), Platform::Mac).with_overrides(o);
+    km.set_holds(true);
+    assert_eq!(km.bindings(&cmd("edit.a")), [b("Hold H")]);
+    assert_eq!(km.problems(), [Problem::NotHoldable { key: "edit.a".into(), text: "Hold F1".into() }]);
+    km.assign(&cmd("edit.a"), b("K"), Policy::Steal).expect("assign");
+    assert!(km.overrides().get("edit.a").is_some_and(|texts| texts.contains(&"Hold F1".to_string())), "the text stays");
+}
+
 /// Two command references are equal when their binding keys are: no parameters and an empty object are the same
 /// command, other parameters tell commands apart. Guards against equality and the key disagreeing.
 #[test]

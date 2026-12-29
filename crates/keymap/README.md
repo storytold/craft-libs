@@ -82,7 +82,9 @@ the command modifier: ⌘ on macOS, Ctrl on Windows and Linux. `ctrl` is the Mac
 macOS it folds into `cmd` (`Chord::effective`).
 
 - Canonical text, as stored and sent: `Cmd+Ctrl+Alt+Shift+K`, `Cmd++` for Plus, `A A` for a
-  double press, `Hold H` for a hold (a chord that types a character, alone or with Shift).
+  double press, `Hold H` for a hold (a letter, digit or punctuation key except Backtick, with
+  optional Shift and Alt). A command's default hold may use any chord, such as `Hold F1`, and the
+  user's edits of that command keep it. Other holds that cannot be used are listed by `problems()`.
   Hold bindings count only after `Keymap::set_holds(true)`; while off they stay in the overrides
   and no lookup, binding list, conflict or summary shows them.
 - `Chord::parse` also reads common aliases (`⇧⌘Z`, `opt+left`, `Ctrl+Cmd+M`).
