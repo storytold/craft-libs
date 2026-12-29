@@ -1019,7 +1019,7 @@ impl TextRun<'_> {
                         Piece::Ellipsis => None,
                     });
                     if let Some(span) = self.spans.get(span_at(next.unwrap_or(full.len().saturating_sub(1)))) {
-                        parts.push((span, Cow::Borrowed(if rtl_text { RTL_ELLIPSIS } else { ELLIPSIS }), false));
+                        parts.push((span, ellipsis_between(full, pieces, index, rtl_text), false));
                     }
                 }
             }
@@ -1032,6 +1032,45 @@ impl TextRun<'_> {
 const ELLIPSIS: &str = "\u{2026}";
 /// The ellipsis followed by a right-to-left mark.
 const RTL_ELLIPSIS: &str = "\u{2026}\u{200f}";
+
+/// The ellipsis at `index` of `pieces` of `full`. One that stands for a line break first closes the direction marks left
+/// open before it, because the end of a paragraph closes them.
+fn ellipsis_between(full: &str, pieces: &[Piece], index: usize, rtl_text: bool) -> Cow<'static, str> {
+    let ellipsis = if rtl_text { RTL_ELLIPSIS } else { ELLIPSIS };
+    let kept = |at: Option<usize>| match pieces.get(at?)? {
+        Piece::Keep(range) => Some(range.clone()),
+        Piece::Ellipsis => None,
+    };
+    match (kept(index.checked_sub(1)), kept(index.checked_add(1))) {
+        (Some(head), Some(tail)) if full.get(head.end..tail.start).is_some_and(|cut| cut.contains('\n')) => {
+            Cow::Owned(closing_marks(full.get(head).unwrap_or_default()) + ellipsis)
+        }
+        _ => Cow::Borrowed(ellipsis),
+    }
+}
+
+/// The marks that close the embeddings, overrides and isolates `text` leaves open, the innermost first.
+fn closing_marks(text: &str) -> String {
+    let mut open = Vec::new();
+    for c in text.chars() {
+        match c {
+            '\u{202A}' | '\u{202B}' | '\u{202D}' | '\u{202E}' => open.push('\u{202C}'),
+            '\u{2066}'..='\u{2068}' => open.push('\u{2069}'),
+            // Ends the innermost embedding or override, but not one outside an open isolate.
+            '\u{202C}' if open.last() == Some(&c) => {
+                open.pop();
+            }
+            // Ends the innermost isolate and what is open inside it.
+            '\u{2069}' => {
+                if let Some(at) = open.iter().rposition(|&mark| mark == c) {
+                    open.truncate(at);
+                }
+            }
+            _ => {}
+        }
+    }
+    open.into_iter().rev().collect()
+}
 
 /// A laid-out cut of a text and the tone of each of its ranges.
 type Cut = (Arc<Galley>, Vec<(Range<usize>, Tone)>);
@@ -1634,6 +1673,13 @@ pub(crate) mod memo_tests {
             assert!(isolated.elided);
             let shown: String = on_screen(&isolated.galley.rows[0]).chars().filter(|&c| !super::is_direction_mark(c)).collect();
             assert_eq!(shown, "Hi\u{2026}name");
+
+            // A direction override left open in the first paragraph does not reach the last one.
+            let overridden = layout("Hi \u{202E}ab\nShow", Wrap::ElideMiddle, f32::INFINITY);
+            let shown: String = on_screen(&overridden.galley.rows[0]).chars().filter(|&c| !super::is_direction_mark(c)).collect();
+            assert!(shown.contains("Show") && shown.contains("ba"), "{shown:?}");
+            let marks = ["\u{202E}a\u{2067}b", "\u{2068}\u{202A}a\u{2069}b", "\u{202D}a\u{202C}b"].map(super::closing_marks);
+            assert_eq!(marks, ["\u{2069}\u{202C}", "", ""]);
 
             let room = layout("W\u{2026}i", Wrap::Line, f32::INFINITY).size().x + 0.5;
             let tabbed = TextRun::spans(vec![Span::new("W"), Span::new("\t").mono(), Span::new("\nabcdi")]);
