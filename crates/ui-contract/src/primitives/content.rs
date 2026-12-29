@@ -236,7 +236,8 @@ impl<'a> DocText<'a> {
             let part = |(at, range): (usize, Range<usize>)| {
                 let run = self.runs.get(at)?;
                 // The space before a run stays with its first word.
-                let indent = if range.start == 0 { run.indent } else { 0.0 };
+                let leading_space = run.text.len() - run.text.trim_start_matches(|c: char| c.is_whitespace() && c != '\u{a0}').len();
+                let indent = if range.start == leading_space { run.indent } else { 0.0 };
                 Some(run.with_text(run.text.get(range)?).indent(indent))
             };
             parts.into_iter().filter_map(part).collect()

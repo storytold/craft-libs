@@ -2175,14 +2175,15 @@ fn asks_in_no_room(t: &mut dyn Erased, ui: &Ui, begun: &Begun, resolved: &Resolv
 }
 
 /// How a leaf `ideal` tall in no room gives way in a row too short for its children, and the least width it takes there.
-/// One that says so breaks its content onto more lines (`Component::wraps_whole`), and so does one that takes no click or
-/// focus and is taller at its least.
+/// Outside a bar, a leaf that declares `Component::wraps_whole` breaks onto more lines. A leaf that takes no click or
+/// focus and is taller at its least also gives way by wrapping.
 fn gives_way(t: &mut dyn Erased, ui: &Ui, (begun, resolved): (&Begun, &Resolved<'_>), ideal: f32) -> (crate::layout::GivesWay, f32) {
     let input = MeasureIn { ui, env: begun.env(), proposal: Proposal::Min, room: None };
     let least = measured(t, &input, &*begun.style, resolved, Vec2::ZERO).0;
+    let in_bar = begun.place.values.get::<crate::contract::InBar>().0;
     let gives = if t.cut_first() {
         crate::layout::GivesWay::Cut
-    } else if t.wraps_whole() || (least.y > ideal + 0.5 && !t.takes_input()) {
+    } else if (!in_bar && t.wraps_whole()) || (least.y > ideal + 0.5 && !t.takes_input()) {
         crate::layout::GivesWay::Wraps
     } else {
         crate::layout::GivesWay::Last
@@ -2254,11 +2255,10 @@ fn report_unit(
 
 /// Tells a `SpaceBetween` row, in the sweep of its measuring run that `asks` says (`layout::spread_asks`), what it reads
 /// of a child that took `took` in `room`. Where the row asks, a leaf says the least width its content shows whole at
-/// (`asked` from `ideal_call`) and whether it narrows without losing a label (`gives_way`). Where the row places its children, a child says when it takes less than
-/// it asks for: a leaf narrower than in no room, or a body that took all its room and does not fill the row. What a leaf
-/// asks for joins the row's transcript (`leaf_call`, with the leaf's `extent`), so a label that grows but is cut to the
-/// width it had makes the row share its width again. Where the row holds widths, the leaf's `Min` call in no room
-/// joins the transcript too, so a change to its least makes the row share its width again.
+/// (`asked` from `ideal_call`) and whether it narrows without losing a label (`gives_way`). Where the row places its
+/// children, a leaf reports taking less than it asks for in no room and whether that cuts its content. A body reports
+/// taking all its room when it does not fill the row. The leaf's `Ideal` call joins the transcript (`leaf_call`), so a
+/// growing label can make the row share its width again. When the row holds widths, the leaf's `Min` call joins too.
 // Kept out of the recursive frame around it, as `measure_step` is.
 #[inline(never)]
 fn note_spread(
@@ -2297,7 +2297,10 @@ fn note_spread(
             &mut one
         };
         crate::runtime::layout_memory::leaf_call(ctx, begun.id, calls, |proposal, room| ask(proposal, room).0);
-        (ideal.x > took.x + 0.5).then(|| Some(gives_way(t, ui, (begun, resolved), ideal.y).0 == crate::layout::GivesWay::Last))
+        (ideal.x > took.x + 0.5).then(|| {
+            let whole = asks_in_no_room(t, ui, begun, resolved).whole;
+            (whole > took.x + 0.5).then(|| gives_way(t, ui, (begun, resolved), ideal.y).0 == crate::layout::GivesWay::Last)
+        })
     } else {
         (!t.fills_width() && took.x > room - 0.5).then_some(None)
     };

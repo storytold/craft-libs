@@ -2567,7 +2567,7 @@ struct Spread {
     noted: Option<SpreadNote>,
     /// A child of the row showed less than it asks for because its room ended (`note_spread_cut`).
     cut: bool,
-    /// The last leaf among those children: whether it lost a part of its label.
+    /// Whether the last leaf whose content was cut lost a part of its label.
     cut_leaf: Option<bool>,
     /// How the row gives its children room.
     rooms: SpreadRooms,
@@ -2715,8 +2715,8 @@ pub(crate) fn note_spread_child(ctx: &egui::Context, env: &Env, note: SpreadNote
     with_spread(ctx, env, |spread| spread.noted = Some(note));
 }
 
-/// Tells the `SpaceBetween` row that places the next child under `env` that the child takes less than it asks for, and
-/// of a `leaf` whether it loses a part of its label.
+/// Tells the `SpaceBetween` row under `env` that its next child takes less than it asks for. For a leaf whose content
+/// is cut, `leaf` is `Some` with whether it lost part of its label. For other children and cuts to blank width, it is `None`.
 pub(crate) fn note_spread_cut(ctx: &egui::Context, env: &Env, leaf: Option<bool>) {
     with_spread(ctx, env, |spread| {
         spread.cut = true;
@@ -2880,7 +2880,9 @@ fn run_spread<R>(
         };
         let (inner, spread) = child::block(ui, None, layout, |ui| run(ui, env, (None, held), SpreadSweep::Place, body)).0;
         // A row inside another one tells it of the labels it could not keep whole; a body in it told them itself.
-        if let Some(spread) = &spread {
+        if let Some(spread) = &spread
+            && spread.children.len() == asked.len()
+        {
             let cut = |(took, asked): &(&SpreadChild, &SpreadChild)| asked.leaf && asked.note.whole - took.width >= 0.5;
             report_cuts(&ctx, spread.children.iter().zip(&asked).filter(cut).map(|(_, asked)| !asked.note.first));
         }

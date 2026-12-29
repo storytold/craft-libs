@@ -210,9 +210,9 @@ impl Span<'_> {
 
 /// The words of the text that `pieces` join to, each as the parts of the pieces it covers (a piece's index and the bytes
 /// of it). A line breaks after white space other than a no-break space, so a word can go on into the next piece. Where it
-/// also breaks between two characters (Chinese and Japanese), a word is at least [`TextRun::READABLE_CHARACTERS`] of them,
-/// so a text does not narrow to a column of single characters. A break the layout only falls back on, as after a hyphen,
-/// ends no word. The breaks are those of the default line breaker: a `Context` does not tell of another one set on it.
+/// also breaks between two characters (Chinese and Japanese), a word between such breaks has at least four characters.
+/// The last word before white space or the end of the text can be shorter. A fallback break, as after a hyphen, ends
+/// no word. The breaks are those of the default line breaker: a `Context` does not tell of another one set on it.
 pub(super) fn words_of<'p>(pieces: impl Iterator<Item = &'p str>) -> Vec<Vec<(usize, Range<usize>)>> {
     let mut text = String::new();
     let starts: Vec<usize> = pieces

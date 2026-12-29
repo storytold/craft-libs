@@ -6,7 +6,7 @@
 
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::buttons::{Button, Link};
-use craft_ui::contract::{Bind, Entry, Props as _, RowAlign, Show as _, ShowContainer as _, Sizing};
+use craft_ui::contract::{Bind, Entry, Gap, Props as _, RowAlign, Show as _, ShowContainer as _, Sizing};
 use craft_ui::display::{Elide, Text};
 use craft_ui::fonts::FontRef;
 use craft_ui::form::Field;
@@ -77,6 +77,28 @@ fn spans(text: &'static str) -> Text {
     Text::spans(&[DocRun::new(text, FontRef::proportional(), 11.0, DataColor::new(Color32::GRAY))])
 }
 
+/// Shows the line `beside` and returns its rect.
+fn show_line(ui: &mut egui::Ui, beside: Beside) -> Rect {
+    match beside {
+        Beside::Elided => Text::new(FOLDER).elide(Elide::End).show(ui).rect,
+        Beside::Path => Link::new(FOLDER).wrap(Wrap::ElidePath).show(ui).rect,
+        Beside::ElidedSpans => spans(FOLDER).elide(Elide::End).show(ui).rect,
+        Beside::Wrapped => Text::new(SENTENCE).show(ui).rect,
+        Beside::Spans => spans(SENTENCE).show(ui).rect,
+        Beside::WrappedLink => Link::new(SENTENCE).wrap(Wrap::Wrap).show(ui).rect,
+        Beside::LinkInSentence => {
+            let (before, rest) = SENTENCE.split_at(SENTENCE.find("folder").expect("the sentence contains the link text 'folder'"));
+            let (link, after) = rest.split_at("folder".len());
+            Link::new(link).in_sentence(before, after).show(ui).rect
+        }
+        Beside::JapaneseLink => Link::new(JAPANESE).wrap(Wrap::Wrap).show(ui).rect,
+        Beside::Selectable => SelectableText::new("Note", SENTENCE).multiline().show(ui).rect,
+        Beside::Detail => DetailText::new(SENTENCE, "Details").wraps().show(ui).rect,
+        Beside::Field => TextField::search("Find", Bind::given(String::from("a"))).show(ui).response.rect,
+        Beside::FillingField => TextField::search("Find", Bind::given(String::from("a"))).sizing(Sizing::FillWidth).show(ui).response.rect,
+    }
+}
+
 /// `line_in_row` in a `SpaceBetween` row.
 fn spread_line(width: f32, beside: Beside, button_first: bool, fill_row: bool) -> (Rect, Rect, bool, bool) {
     line_in_row(RowAlign::SpaceBetween, width, beside, button_first, fill_row)
@@ -93,24 +115,7 @@ fn line_in_row(align: RowAlign, width: f32, beside: Beside, button_first: bool, 
         let rects = row.show(ui, |ui, _| {
             let button = |ui: &mut egui::Ui| Button::new(REMOVE).show(ui).rect;
             let before = button_first.then(|| button(ui));
-            let line = match beside {
-                Beside::Elided => Text::new(FOLDER).elide(Elide::End).show(ui).rect,
-                Beside::Path => Link::new(FOLDER).wrap(Wrap::ElidePath).show(ui).rect,
-                Beside::ElidedSpans => spans(FOLDER).elide(Elide::End).show(ui).rect,
-                Beside::Wrapped => Text::new(SENTENCE).show(ui).rect,
-                Beside::Spans => spans(SENTENCE).show(ui).rect,
-                Beside::WrappedLink => Link::new(SENTENCE).wrap(Wrap::Wrap).show(ui).rect,
-                Beside::LinkInSentence => {
-                    let (before, rest) = SENTENCE.split_at(SENTENCE.find("folder").unwrap_or_default());
-                    let (link, after) = rest.split_at("folder".len());
-                    Link::new(link).in_sentence(before, after).show(ui).rect
-                }
-                Beside::JapaneseLink => Link::new(JAPANESE).wrap(Wrap::Wrap).show(ui).rect,
-                Beside::Selectable => SelectableText::new("Note", SENTENCE).multiline().show(ui).rect,
-                Beside::Detail => DetailText::new(SENTENCE, "Details").wraps().show(ui).rect,
-                Beside::Field => TextField::search("Find", Bind::given(String::from("a"))).show(ui).response.rect,
-                Beside::FillingField => TextField::search("Find", Bind::given(String::from("a"))).sizing(Sizing::FillWidth).show(ui).response.rect,
-            };
+            let line = show_line(ui, beside);
             (line, before.unwrap_or_else(|| button(ui)))
         });
         if !ui.is_sizing_pass()
@@ -188,20 +193,14 @@ fn a_text_wraps_before_the_label_of_a_loading_button_is_cut() {
 /// These members keep one line in a short bar.
 #[trial]
 fn wrapping_members_keep_their_lines_in_a_short_bar() {
-    let members: [(&str, fn(&mut egui::Ui) -> Rect); 4] = [
-        ("link", |ui| Link::new(SENTENCE).wrap(Wrap::Wrap).show(ui).rect),
-        ("document text", |ui| spans(SENTENCE).show(ui).rect),
-        ("selectable text", |ui| SelectableText::new("Note", SENTENCE).multiline().show(ui).rect),
-        ("detail text", |ui| DetailText::new(SENTENCE, "Details").wraps().show(ui).rect),
-    ];
     for align in [RowAlign::Start, RowAlign::SpaceBetween] {
-        for (name, member) in members {
+        for member in [Beside::WrappedLink, Beside::Spans, Beside::Selectable, Beside::Detail] {
             let shown = |room: f32| {
                 let seen = Rc::new(Cell::new(Rect::NOTHING));
                 let out = Rc::clone(&seen);
                 let mut fixture = Fixture::new(move |ui| {
                     Bar::new("Tools", BarKind::Tool).align(align).show(ui, |ui, _| {
-                        out.set(member(ui));
+                        out.set(show_line(ui, member));
                         Button::new(REMOVE).show(ui);
                     });
                 });
@@ -209,8 +208,8 @@ fn wrapping_members_keep_their_lines_in_a_short_bar() {
                 seen.get()
             };
             let (wide, short) = (shown(ROOM.x), shown(320.0));
-            assert!(wide.height() > 0.0, "{align:?}: {name} shows in a wide bar");
-            assert!((short.height() - wide.height()).abs() <= SLACK, "{align:?}: {name} is {short:?} in a short bar, {wide:?} in a wide one");
+            assert!(wide.height() > 0.0, "{align:?}: {member:?} shows in a wide bar");
+            assert!((short.height() - wide.height()).abs() <= SLACK, "{align:?}: {member:?} is {short:?} in a short bar, {wide:?} in a wide one");
         }
     }
 }
@@ -465,6 +464,29 @@ fn a_field_gives_its_blank_length_to_an_elided_line_spread_from_it() {
     assert!(short.width() < field.width() - SLACK && !cut, "the line {line:?} is cut beside the field {short:?} in a row {width} wide");
 }
 
+#[trial]
+fn a_nested_search_field_gives_up_blank_width_before_the_line_elides() {
+    let shown = |width: f32| {
+        let mut fixture = Fixture::new(|ui| {
+            Row::new().fill_width().align(RowAlign::SpaceBetween).gap(Gap::None).show(ui, |ui, _| {
+                Text::new(FOLDER).elide(Elide::End).show(ui);
+                Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
+                    TextField::search("Find", Bind::given(String::from("a"))).show(ui);
+                });
+            });
+        });
+        fixture.room(Vec2::new(width, ROOM.y)).settle();
+        let field = fixture.by_label("Find").expect("the search field is shown").rect;
+        let line = fixture.texts().iter().find(|text| text.text == FOLDER).expect("the line is shown");
+        (field.width(), line.rect.width(), line.elided)
+    };
+    let (field, line, cut) = shown(ROOM.x);
+    assert!(field > 0.0 && line > 0.0 && !cut, "both children fit in the wide row");
+    let (short_field, short_line, cut) = shown(field + line - 4.0);
+    assert!(short_field > 0.0 && short_field < field - SLACK, "the field keeps its blank width");
+    assert!(!cut && (short_line - line).abs() <= SLACK, "the line loses width beside the field");
+}
+
 /// A sentence that wraps at the end of a `SpaceBetween` row leaves blank room, which goes between the children and not
 /// out of the slot of a button that fills it.
 #[trial]
@@ -639,4 +661,38 @@ fn a_row_drops_a_text_it_cannot_show_at_its_readable_least() {
         short_new.right() <= short_edit.left() && short_edit.right() <= width + SLACK,
         "the buttons {short_new:?} {short_edit:?} overlap or leave the room"
     );
+}
+
+/// In a row too short for the least widths of its children, only the text made to be cut leaves the row.
+#[trial]
+fn a_short_row_drops_its_eliding_text_and_keeps_its_wrapping_text_and_button() {
+    // Too short a label to be cut.
+    const SHORT: &str = "OK";
+    const WORD: &str = "Folder";
+    const WRAPPED: &str = "Folder Folder Folder Folder Folder";
+    let pair = rect_in_row(ROOM.x, SHORT, |ui| {
+        Text::new(WORD).show(ui);
+        Button::new(SHORT).show(ui);
+    });
+    assert!(pair.is_positive(), "the button is shown beside one word");
+    let mut fixture = Fixture::new(|ui| {
+        Row::new().show(ui, |ui, _| {
+            Text::new(WRAPPED).show(ui);
+            Text::new(FOLDER).elide(Elide::End).show(ui);
+            Button::new(SHORT).show(ui);
+        });
+    });
+    let wrapped_height = |fixture: &Fixture| {
+        let text = fixture.texts().iter().find(|text| text.text == WRAPPED).expect("the wrapping text is shown");
+        assert!(!text.elided, "the wrapping text is whole");
+        text.rect.height()
+    };
+    fixture.room(ROOM).settle();
+    let one_line = wrapped_height(&fixture);
+    assert!(fixture.texts().iter().any(|text| text.text == FOLDER && !text.elided), "the eliding text fits in the wide row");
+
+    fixture.room(Vec2::new(pair.right() + 2.0, ROOM.y)).settle();
+    assert!(!fixture.texts().iter().any(|text| text.text == FOLDER), "the eliding text is dropped");
+    assert!(wrapped_height(&fixture) > one_line + SLACK, "the wrapping text takes several lines");
+    assert!(fixture.texts().iter().any(|text| text.text == SHORT && !text.elided), "the button keeps its label");
 }
