@@ -224,7 +224,9 @@ impl<'a> FullWindowCanvas<'a> {
     pub fn show(self, ui: &mut Ui) -> FullWindowCanvasOutput {
         let FullWindowCanvas { mut view, source, checkerboard, overlays, mut tool, navigation, mut controls } = self;
         let ppp = ui.pixels_per_point();
-        let label: Label = Env::of(ui).words::<DialogWords>().full_window_canvas.clone();
+        let env = Env::of(ui);
+        let label: Label = env.words::<DialogWords>().full_window_canvas.clone();
+        let margin = f64::from(env.tokens.space.inset.fit);
         let name: Arc<str> = Arc::from(label.as_str());
         let size = source.size();
         // The root container is the stage the view's binding is read and written in, so a kept binding holds the view.
@@ -237,7 +239,7 @@ impl<'a> FullWindowCanvas<'a> {
             // side column) sizes from its other content instead of taking the whole room the canvas is offered.
             let rect = ui.available_rect_before_wrap();
             let scheme = cx.env.get::<craft_behavior::ZoomScheme>();
-            let shown = given.settled(rect, size, ppp, &scheme);
+            let shown = given.settled(rect, size, ppp, &scheme).with_margin(margin);
             // What the tool host did; none in a measuring run, where it does not run.
             let mut hosted = None;
             let canvas = Canvas::new(label.clone())
