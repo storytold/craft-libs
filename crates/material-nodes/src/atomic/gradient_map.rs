@@ -88,9 +88,27 @@ fn gradient_table(mut gradient: Gradient, strength: f32, format: OutputFormat, g
         let first = left.pos.ceil() as usize;
         let end = if gray { right.pos.floor() as usize + 1 } else { right.pos.ceil() as usize };
         let Some(segment) = entries.get_mut(first..end).filter(|s| !s.is_empty()) else { continue };
+        let delta: [f32; 4] = std::array::from_fn(|c| right.color[c] - left.color[c]);
+        if (0..4).any(|c| delta[c].is_infinite() && left.color[c].is_finite() && right.color[c].is_finite()) {
+            let start = f64::from(left.pos);
+            let span = f64::from(right.pos) - start;
+            let bias = 2.0 * f64::from(left.midpoint.clamp(0.0, 1.0)) - 1.0;
+            let color = left.color.map(f64::from);
+            let delta: [f64; 4] = std::array::from_fn(|c| f64::from(right.color[c]) - color[c]);
+            for (i, entry) in segment.iter_mut().enumerate() {
+                let t = ((first + i) as f64 - start) / span;
+                let weight = if smooth {
+                    let u = t * (1.0 - bias * (1.0 - t));
+                    t + f64::from(strength) * (u * u * (3.0 - 2.0 * u) - t)
+                } else {
+                    t
+                };
+                *entry = std::array::from_fn(|c| (color[c] + delta[c] * weight) as f32);
+            }
+            continue;
+        }
         let step = (right.pos - left.pos).recip();
         let mut t = (first as f32 - left.pos) * step;
-        let delta: [f32; 4] = std::array::from_fn(|c| right.color[c] - left.color[c]);
         if smooth {
             let bias = 2.0 * left.midpoint - 1.0;
             for entry in segment {
@@ -169,5 +187,20 @@ mod tests {
             assert!(smooth[0] < half[0] && half[0] < linear[0], "{smooth:?} {half:?} {linear:?}");
             assert!((half[0] - smooth[0].midpoint(linear[0])).abs() < 0.005);
         }
+    }
+
+    #[test]
+    fn finite_hdr_stops_with_an_overflowing_delta_form_finite_ramps() {
+        let mut gradient = Gradient::default();
+        gradient.keys[0].color = [-2e38; 4];
+        gradient.keys[1].color = [2e38; 4];
+        let [linear, partial, smooth] = [0.0, 0.5, 1.0].map(|strength| {
+            let table = gradient_table(gradient.clone(), strength, OutputFormat::F32, false).unwrap();
+            assert!(table.data().iter().all(|v| v.is_finite()));
+            assert_eq!(table.get(0, 0, false), gradient.keys[0].color);
+            assert_eq!(table.get(i64::from(table.width() - 1), 0, false), gradient.keys[1].color);
+            table.get(i64::from(table.width() / 4), 0, false)[0]
+        });
+        assert!(smooth < partial && partial < linear);
     }
 }

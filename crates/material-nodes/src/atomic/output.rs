@@ -63,8 +63,8 @@ fn output(context: &CookContext) -> CookResult {
     Ok(vec![context.sized(0).unwrap_or_else(|| Image::filled(context.w, context.h, Kind::Color, [0.0; 4]))])
 }
 
-/// The channels of an output port. A port that takes either kind follows the first connected input and is gray
-/// without one.
+/// The output kind declared by the catalog. A port that accepts either kind follows the first connected input
+/// and defaults to gray. Parameters such as `color_mode` can give a different kind when the node cooks.
 pub fn output_kind(def: &NodeDefinition, port: usize, inputs: &[Option<Image>]) -> Kind {
     match def.outputs.get(port).map(|p| p.kind) {
         Some(PortKind::Gray) => Kind::Gray,

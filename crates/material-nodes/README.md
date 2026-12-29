@@ -32,9 +32,11 @@ does not run shaders.
   `input_value`, `levels`, `normal`, `output`, `pixel_processor`, `sharpen`, `svg`, `text`, `transformation`,
   `uniform`, `value_processor` and `warp`.
 - `resolve_params` fills in the defaults and ignores unknown names. It also ignores values of another type, except that
-  `input_value` accepts any type of value and `grayscale_conversion` accepts its older `weights` parameter. It limits
-  most numbers to hard limits that are wider than the slider range in the catalog, and replaces a number that is not
-  finite with the default, or with 0 in a color. A few parameters, such as the `matrix` of `transformation`, have no limits.
+  `input_value` accepts the variants recognized by `craft_material_document::ValueType::of`: `Bool`, `Int`, `Enum`,
+  `Int2`, `Int3`, `Int4`, `Float`, `Float2`, `Float3`, `Float4`, `Color` and `Text`. `grayscale_conversion` accepts its
+  older `weights` parameter. It limits most numbers to hard limits that are wider than the slider range in the catalog,
+  and replaces a number that is not finite with the default, or with 0 in a color. A few parameters, such as the
+  `matrix` of `transformation`, have no limits.
 - `NodeDefinition::cook` evaluates a node for one `CookContext`: the output size and format, the seed, the tiling, the
   input images, the parameters and the variables of the graph. It returns floats. Pass each image to
   `output_precision::apply` to store it in the output format.

@@ -18,7 +18,7 @@ fn background(context: &CookContext) -> Image {
 
 pub(crate) fn text_background(context: &CookContext) -> Image {
     let background = background(context);
-    if (background.width(), background.height()) == (context.w, context.h) {
+    if (background.width(), background.height()) == craft_texture::clamp_size(context.w, context.h) {
         background
     } else {
         Image::filled(context.w, context.h, background.kind(), background.get(0, 0, false))
@@ -60,4 +60,32 @@ pub(crate) fn composite(context: &CookContext, foreground: impl Fn(u32, u32) -> 
         let pixel = [channel(0), channel(1), channel(2), alpha];
         if kind == Kind::Gray { [mean_rgb(pixel), 0.0, 0.0, 0.0] } else { pixel }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use craft_material_document::OutputFormat;
+    use craft_texture::MAX_SIDE;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn text_keeps_the_connected_background_at_the_clamped_width() {
+        let inputs = [Some(Image::gray(MAX_SIDE, 1, |x, _| x as f32))];
+        let context = CookContext {
+            w: MAX_SIDE + 1,
+            h: 1,
+            seed: 0,
+            format: OutputFormat::F32,
+            input_formats: &[],
+            tile: false,
+            inputs: &inputs,
+            params: &BTreeMap::new(),
+            resource: &|_| None,
+            vars: &BTreeMap::new(),
+        };
+        let image = text_background(&context);
+        assert_eq!(image.width(), MAX_SIDE);
+        assert!(image.get(i64::from(MAX_SIDE - 1), 0, false)[0] > image.get(0, 0, false)[0]);
+    }
 }

@@ -108,6 +108,9 @@ impl MaterialImage {
         cancel: Option<&AtomicBool>,
     ) -> Option<([f32; 4], u64)> {
         use crate::texture_sampler::{UniformSample, sample_uniform};
+        if self.size.contains(&0) {
+            return None;
+        }
         if let Some(host) = self.ready_host() {
             return Some((sample_uniform(host, uv, format, bilinear, repeat), 0));
         }
@@ -205,6 +208,17 @@ mod tests {
     use super::*;
     use delayed::Delayed;
     use std::sync::{Barrier, mpsc};
+
+    #[test]
+    fn uniform_sampling_rejects_zero_sides() {
+        for size in [[0, 1], [1, 0]] {
+            let plane = Arc::new(Delayed(Barrier::new(1)));
+            let image = MaterialImage::with_fallback(size, Kind::Gray, OutputFormat::F32, plane, None);
+            for repeat in [false, true] {
+                assert!(image.sample_uniform([0.5; 2], OutputFormat::F32, true, repeat, None).is_none());
+            }
+        }
+    }
 
     #[test]
     fn one_download_wakes_all_waiting_views() {
