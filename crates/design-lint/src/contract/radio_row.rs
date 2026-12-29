@@ -4,7 +4,7 @@
 //! `.wrap(false)` is reported, and an argument such as `.wrap(narrow)` is accepted.
 
 use syn::visit::{self, Visit};
-use syn::{Attribute, Block, Expr, ExprCall, ExprClosure, ExprForLoop, ExprIf, ExprLoop, ExprMatch, ExprMethodCall, ExprWhile, Lit};
+use syn::{Attribute, Block, Expr, ExprCall, ExprClosure, ExprForLoop, ExprIf, ExprLoop, ExprMatch, ExprMethodCall, ExprWhile, Item, Lit};
 
 use crate::report::Finding;
 use crate::rules::is_test_attr;
@@ -144,7 +144,8 @@ fn makes(call: &ExprCall, name: &str) -> bool {
 
 /// How many `Radio::new` the code `visit` walks makes side by side, at least: a loop counts as two rounds of its body
 /// and one of the list or condition it runs over, and of the branches of an `if` or a `match` only the one with the most
-/// counts. The body of a container inside is that container's to lay out.
+/// counts, a `match` arm with its guard. The body of a container inside is that container's to lay out, and a function
+/// declared inside shows nothing where it is declared.
 fn radios(visit: impl FnOnce(&mut Radios)) -> usize {
     let mut count = Radios(0);
     visit(&mut count);
@@ -160,6 +161,8 @@ impl Radios {
 }
 
 impl<'ast> Visit<'ast> for Radios {
+    fn visit_item(&mut self, _: &'ast Item) {}
+
     fn visit_expr_call(&mut self, call: &'ast ExprCall) {
         self.0 += usize::from(makes(call, "Radio"));
         visit::visit_expr_call(self, call);
@@ -194,6 +197,6 @@ impl<'ast> Visit<'ast> for Radios {
 
     fn visit_expr_match(&mut self, matched: &'ast ExprMatch) {
         self.visit_expr(&matched.expr);
-        self.0 += matched.arms.iter().map(|arm| radios(|count| count.visit_expr(&arm.body))).max().unwrap_or(0);
+        self.0 += matched.arms.iter().map(|arm| radios(|count| count.visit_arm(arm))).max().unwrap_or(0);
     }
 }
