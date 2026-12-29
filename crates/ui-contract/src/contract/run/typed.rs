@@ -236,6 +236,11 @@ impl<C: Component> Erased for Typed<'_, '_, C> {
     }
 
     #[inline(never)]
+    fn senses_click(&self) -> bool {
+        self.comp.get_ref().sense().contains(Sense::CLICK)
+    }
+
+    #[inline(never)]
     fn measure_content(&mut self, input: &MeasureIn<'_>, resolved: &Resolved<'_>) -> (Vec2, Inputs) {
         let style = step_style(&self.style);
         steps::measure_content(self.comp.get(), input, style, resolved, self.shown.as_deref())
