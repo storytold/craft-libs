@@ -531,7 +531,8 @@ impl Subsets {
                 return Some(fallback);
             }
         }
-        let subset = if covers_latin(family) && ordinary.chars().all(|c| matches!(c, ' '..='~')) { Subset::Ascii } else { text_subset(ordinary) };
+        let subset =
+            if covers_latin(family) && ordinary.chars().all(|c| matches!(c, ' '..='~')) { Subset::Ascii } else { text_subset(&[ordinary], true) };
         key_of(family, file, instance, subset)
     }
 
@@ -614,19 +615,22 @@ fn glyph_chars(text: &str) -> impl Iterator<Item = char> + '_ {
     text.chars().filter(|c| !c.is_whitespace() && !c.is_control())
 }
 
-/// The subset of `text`'s characters and the letters they compose with their marks, or of the characters alone where
-/// both are more than a request may name.
-fn text_subset(text: &str) -> Subset {
-    let expanded: Codepoints = text.chars().chain(composition_characters(text)).collect();
-    Subset::Codepoints(if expanded.len() <= MAX_CODEPOINTS { expanded } else { Codepoints::from_text(text) })
+/// The characters of `parts` plus the composition characters of each part, or the original
+/// characters alone if the expanded set exceeds the request limit. Includes spaces if `keep_space`.
+fn text_subset(parts: &[&str], keep_space: bool) -> Subset {
+    let chars = parts.iter().flat_map(|part| part.chars());
+    let composed = parts.iter().flat_map(|part| composition_characters(part));
+    let keep = |&c: &char| keep_space || c != ' ';
+    let expanded: Codepoints = chars.clone().chain(composed).filter(keep).collect();
+    Subset::Codepoints(if expanded.len() <= MAX_CODEPOINTS { expanded } else { chars.filter(keep).collect() })
 }
 
-/// The subset for the sample, family name, and ordinary text, including composed letters when they fit.
+/// The subset for the sample, family name, and ordinary text, omitting spaces unique to ordinary text
+/// from the request. Composition uses each part as written.
 fn sample_fallback(index: &Index, family: &Family, file: &FontFile, instance: Instance, ordinary: &str) -> Option<PreviewKey> {
     let sample = index.sample_text(family, file)?;
-    // Every subset holds the space.
-    let typed = ordinary.replace(' ', "");
-    key_of(family, file, instance, text_subset(&format!("{sample}{}{typed}", family.family)))
+    let name = &family.family;
+    key_of(family, file, instance, text_subset(&[sample, name, ordinary], sample.contains(' ') || name.contains(' ')))
 }
 
 #[cfg(feature = "suite")]
@@ -655,7 +659,7 @@ impl Subsets {
         let expected = |text: &str| key_of(family, file, Instance::List, Subset::Codepoints(Codepoints::from_text(text)));
 
         assert_eq!(ordinary("i\u{301}")?, expected("i\u{301}í")?);
-        assert_eq!(ordinary("è")?, expected("è")?);
+        assert_eq!(ordinary("è ")?, expected("è ")?);
         let jamo = "\u{1112}\u{1161}\u{11AB}";
         assert_eq!(ordinary(jamo)?, expected(&format!("{jamo}한"))?);
         let fallback = expected("o\u{301}óExample")?;
@@ -672,6 +676,9 @@ impl Subsets {
         assert_eq!(subsets.ordinary_key(&index, family, file, Instance::List, "Example")?, fallback);
         assert_eq!(subsets.ordinary_key(&index, family, file, Instance::List, "Example Example")?, fallback);
         assert_eq!(subsets.ordinary_key(&index, family, file, Instance::List, "e\u{301}")?, expected("o\u{301}óExampleé")?);
+        for text in ["\u{301}", "e \u{301}"] {
+            assert_eq!(subsets.ordinary_key(&index, family, file, Instance::List, text)?, fallback);
+        }
         Some(())
     }
 }
