@@ -74,6 +74,26 @@ fn a_link_that_looks_like_text_stays_so() {
     }
 }
 
+/// A file's own style by the name of the one plain links are in keeps its look, and gives it to no
+/// link.
+#[test]
+fn a_plain_link_does_not_take_the_look_of_a_style_of_the_files() {
+    let styles = format!(
+        r#"<office:document-styles {NS_T}><office:styles><style:style style:name="Plain_20_Link" style:display-name="Plain Link" style:family="text"><style:text-properties fo:font-weight="bold"/></style:style></office:styles></office:document-styles>"#
+    );
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:body><office:text><text:p>One <text:span text:style-name="Plain_20_Link">bold</text:span></text:p><text:p>Two</text:p></office:text></office:body></office:document-content>"#
+    );
+    let mut d = import(&package(&content, Some(&styles))).unwrap();
+    d.body[1] = linked(Default::default()).body[0].clone();
+    let saved = export(&d).unwrap();
+    let (content, styles) = (crate::text::tests::content_of(&saved), crate::text::tests::styles_of(&saved));
+    let look = |name: &str| styles.split(&format!(r#"style:name="{name}""#)).nth(1).and_then(|s| s.split("<style:style").next()).map(String::from);
+    let link = look(link_style(&content).unwrap()).expect("the link's style");
+    assert!(!link.contains("font-weight"), "{styles}");
+    assert!(look("Plain_20_Link").unwrap().contains("font-weight"), "{styles}");
+}
+
 #[test]
 fn paragraphs_keep_their_custom_style() {
     let d = open();

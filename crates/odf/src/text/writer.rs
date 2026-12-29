@@ -216,6 +216,9 @@ pub(super) struct Writer {
     pub(super) indexes: usize,
     /// Whether a link that doesn't look like one was written (see [`Writer::link_style`]).
     pub(super) plain_links: bool,
+    /// How many names for those links' style the file has given to styles of its own (see
+    /// [`plain_link_names_taken`]).
+    pub(super) plain_link_names_taken: usize,
     /// An index's entries are being written: their links are in LibreOffice's Index Link style.
     in_index: bool,
     /// The named dashes, gradients and arrowheads its graphic styles use.
@@ -349,12 +352,24 @@ pub(super) struct Writer {
     part: usize,
 }
 
+/// The `n`th name for the style of links that don't look like links.
+fn plain_link_name(n: usize) -> String {
+    if n == 0 { "Plain_20_Link".to_string() } else { format!("Plain_20_Link_20_{}", n + 1) }
+}
+
+/// How many of the names for the style of links that don't look like links `defs`, the file's
+/// definitions, use for a style that has a look, before the first they don't.
+pub(super) fn plain_link_names_taken(defs: &std::collections::BTreeMap<String, std::sync::Arc<str>>) -> usize {
+    let looks = |def: &std::sync::Arc<str>| def.contains("<style:text-properties") || def.contains("style:parent-style-name=");
+    (0..defs.len()).take_while(|n| defs.get(&format!("common:{}|text", plain_link_name(*n))).is_some_and(looks)).count()
+}
+
 /// The plain character styles `writers`' links are in: index entries' (LibreOffice's Index Link),
 /// and those of links that don't look like links.
 pub(super) fn link_styles(writers: [&Writer; 2]) -> String {
-    let index = writers.iter().any(|w| w.indexes > 0).then_some("Index_20_Link");
-    let plain = writers.iter().any(|w| w.plain_links).then_some("Plain_20_Link");
-    let style = |name: &str| {
+    let index = writers.iter().any(|w| w.indexes > 0).then(|| "Index_20_Link".to_string());
+    let plain = writers.iter().find(|w| w.plain_links).map(|w| plain_link_name(w.plain_link_names_taken));
+    let style = |name: String| {
         let shown = name.replace("_20_", " ");
         format!("<style:style style:name=\"{name}\" style:display-name=\"{shown}\" style:family=\"text\"/>")
     };
@@ -376,15 +391,16 @@ impl Writer {
     /// link that names none in its Internet Link style, underlined and blue: right for a link
     /// with both an underline and a colour of its own to put over that one. Any other shows no
     /// more than its text says, and an index entry's looks like the entry.
-    fn link_style(&mut self, f: &Fmt) -> &'static str {
-        if self.in_index {
-            " text:style-name=\"Index_20_Link\" text:visited-style-name=\"Index_20_Link\""
+    fn link_style(&mut self, f: &Fmt) -> String {
+        let name = if self.in_index {
+            "Index_20_Link".to_string()
         } else if underlined_link(f) && f.color.is_some() {
-            ""
+            return String::new();
         } else {
             self.plain_links = true;
-            " text:style-name=\"Plain_20_Link\" text:visited-style-name=\"Plain_20_Link\""
-        }
+            plain_link_name(self.plain_link_names_taken)
+        };
+        format!(" text:style-name=\"{name}\" text:visited-style-name=\"{name}\"")
     }
 
     pub(in crate::text) fn text_style(&mut self, f: &Fmt) -> Option<String> {
