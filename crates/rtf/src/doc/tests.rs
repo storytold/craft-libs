@@ -2413,6 +2413,14 @@ fn a_line_between_paragraphs_is_kept() {
     let craft_wordmodel::Block::Para(p) = std::sync::Arc::make_mut(&mut spaced.body[0]) else { panic!() };
     p.props.borders.as_mut().and_then(|b| b.between.as_mut()).unwrap().space = 4.0;
     assert!(export(&spaced).contains(r"\brdrbtw\brdrdb\brdrw40\brsp80"));
+    // One of width 0 is drawn too, also when it is what a tracked change replaced.
+    let craft_wordmodel::Block::Para(p) = std::sync::Arc::make_mut(&mut spaced.body[0]) else { panic!() };
+    p.props.borders.as_mut().and_then(|b| b.between.as_mut()).unwrap().width = 0.0;
+    let old = craft_wordmodel::props::ParaProps { borders: p.props.borders.take(), ..Default::default() };
+    p.props.fmt_change = craft_wordmodel::props::PropChange::boxed(0, old);
+    let again = import(export(&spaced).as_bytes()).unwrap();
+    let change = again.body[0].as_para().unwrap().props.fmt_change.as_ref().unwrap();
+    assert!(change.old.borders.and_then(|b| b.between).is_some_and(|b| b.is_visible()));
 }
 
 #[test]

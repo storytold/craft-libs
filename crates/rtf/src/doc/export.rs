@@ -759,8 +759,9 @@ impl Writer {
                     self.write_border("brdr", side, border, out);
                 }
             }
-            if let Some(border) = b.between.filter(|x| x.is_visible()) {
-                self.write_border("brdrbt", 'w', border, out);
+            // The borders before a tracked change may have a drawn line of width 0.
+            if let Some(border) = b.between.filter(|x| x.is_drawn()) {
+                self.write_border("brdrbt", 'w', border.as_drawn(), out);
             }
         }
     }
