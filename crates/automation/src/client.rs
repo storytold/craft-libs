@@ -41,8 +41,8 @@ impl std::error::Error for ConnectError {}
 
 /// One authenticated connection.
 pub struct ControlClient {
-    stream: std::net::TcpStream,
     broken: bool,
+    /// The connection's one socket, read through this buffer; see [`ControlClient::socket`].
     reader: BufReader<std::net::TcpStream>,
     next_id: u64,
     /// The most one call may take to be answered, however its reply arrives ([`CALL_TIMEOUT`]).
@@ -61,11 +61,11 @@ impl ControlClient {
     /// next call could be read from it. Every call checks this before it sends and, when false,
     /// closes the connection and fails with nothing sent; a caller reconnects instead.
     pub fn is_usable(&self) -> bool {
-        if self.broken || !self.reader.buffer().is_empty() || self.stream.set_nonblocking(true).is_err() {
+        if self.broken || !self.reader.buffer().is_empty() || self.socket().set_nonblocking(true).is_err() {
             return false;
         }
-        let probe = self.stream.peek(&mut [0]);
-        self.stream.set_nonblocking(false).is_ok() && probe.is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock)
+        let probe = self.socket().peek(&mut [0]);
+        self.socket().set_nonblocking(false).is_ok() && probe.is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock)
     }
 
     /// Connect (read timeout [`CALL_TIMEOUT`]), send
@@ -93,8 +93,14 @@ impl ControlClient {
     fn over(stream: std::net::TcpStream) -> std::io::Result<Self> {
         stream.set_read_timeout(Some(CALL_TIMEOUT))?;
         stream.set_write_timeout(Some(IO_TIMEOUT))?;
-        let reader = BufReader::new(stream.try_clone()?);
-        Ok(Self { stream, broken: false, reader, next_id: 2, call_timeout: CALL_TIMEOUT })
+        Ok(Self { broken: false, reader: BufReader::new(stream), next_id: 2, call_timeout: CALL_TIMEOUT })
+    }
+
+    /// The socket the reader reads, which requests are written to as well. A `try_clone` of it would be inheritable
+    /// on Windows (rust-lang/rust#70719), so a child process started while the client was connected would hold the
+    /// connection open after the client was dropped.
+    fn socket(&self) -> &std::net::TcpStream {
+        self.reader.get_ref()
     }
 
     /// Sends the sign-in and reads its answer. A server that refuses the connection at once (over its connection
@@ -194,13 +200,14 @@ impl ControlClient {
 
     fn close(&mut self) {
         self.broken = true;
-        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+        let _ = self.socket().shutdown(std::net::Shutdown::Both);
     }
 
     fn round_trip(&mut self, id: u64, method: &str, params: Value, cancelled: Option<&dyn Fn() -> bool>) -> Result<Value, Failure> {
         let io = |e: std::io::Error| Failure::Io(e.to_string());
-        writeln!(self.stream, "{}", json!({"id": id, "method": method, "params": params})).map_err(io)?;
-        self.stream.flush().map_err(io)?;
+        let mut out = self.socket();
+        writeln!(out, "{}", json!({"id": id, "method": method, "params": params})).map_err(io)?;
+        out.flush().map_err(io)?;
         self.read_reply(id, cancelled)
     }
 
@@ -243,7 +250,7 @@ impl ControlClient {
             if left.is_zero() {
                 break Err(Failure::Io("timed out waiting for the reply".into()));
             }
-            if let Err(e) = self.stream.set_read_timeout(Some(left)) {
+            if let Err(e) = self.socket().set_read_timeout(Some(left)) {
                 break Err(io(e));
             }
             let buffered = match self.reader.fill_buf() {
@@ -268,7 +275,7 @@ impl ControlClient {
             }
         };
         // Back to the connection's usual wait for the next read.
-        let _ = self.stream.set_read_timeout(Some(self.call_timeout));
+        let _ = self.socket().set_read_timeout(Some(self.call_timeout));
         outcome
     }
 
@@ -281,9 +288,9 @@ impl ControlClient {
             return Ok(());
         }
         let io = |e: std::io::Error| Failure::Io(e.to_string());
-        self.stream.set_read_timeout(Some(POLL)).map_err(io)?;
+        self.socket().set_read_timeout(Some(POLL)).map_err(io)?;
         let outcome = loop {
-            match self.stream.peek(&mut [0]) {
+            match self.socket().peek(&mut [0]) {
                 Ok(_) => break Ok(()),
                 Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
                     if cancelled() {
@@ -297,7 +304,7 @@ impl ControlClient {
                 Err(e) => break Err(io(e)),
             }
         };
-        self.stream.set_read_timeout(Some(self.call_timeout)).map_err(io)?;
+        self.socket().set_read_timeout(Some(self.call_timeout)).map_err(io)?;
         outcome
     }
 }

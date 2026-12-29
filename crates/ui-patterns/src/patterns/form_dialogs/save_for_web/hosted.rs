@@ -12,7 +12,7 @@ use super::{
     WebView, ZOOM_RANGE, hex, parse_hex, result_of, save_request,
 };
 use crate::contract::Bind;
-use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldOk, StackDialog, dialog_id, serde_fields, set_serde_field};
+use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldOk, StackDialog, dialog_id, serde_fields, set_serde_field, whole_number};
 use crate::patterns::form_dialogs::LinkedSize;
 use crate::patterns::form_dialogs::host_requests::HostRequests;
 use crate::runtime::env::{Env, Label};
@@ -76,12 +76,14 @@ pub struct HostedSaveForWeb {
     browser: BrowserPreview,
     optimize: bool,
     table_files: bool,
+    output_settings: bool,
     ok_label: Option<Label>,
     /// The next confirm answers Done: the settings with no path.
     done: bool,
     /// What automation set on the dialog's own state, handed to the next pass once.
     inputs: Vec<WebInput>,
     browser_pressed: bool,
+    output_settings_pressed: bool,
     preset_events: Vec<WebPresetEvent>,
     table_events: Vec<ColorTableEvent>,
     optimize_opened: bool,
@@ -154,6 +156,14 @@ impl HostedSaveForWeb {
         self
     }
 
+    /// Shows Output Settings… after the output rows; `take_output_settings` reports the press, and the host opens its
+    /// own settings. Automation presses it with the field `outputSettingsOpen: true`.
+    #[must_use]
+    pub fn output_settings(mut self) -> Self {
+        self.output_settings = true;
+        self
+    }
+
     /// The label of the confirming button; Save… unless named.
     #[must_use]
     pub fn ok_label(mut self, label: impl Into<Label>) -> Self {
@@ -164,6 +174,11 @@ impl HostedSaveForWeb {
     /// Preview in Browser was pressed since the last call, once; the host previews `current()`.
     pub fn take_browser_preview(&mut self) -> bool {
         std::mem::take(&mut self.browser_pressed)
+    }
+
+    /// Output Settings… was pressed since the last call, once; the host opens its own settings.
+    pub fn take_output_settings(&mut self) -> bool {
+        std::mem::take(&mut self.output_settings_pressed)
     }
 
     /// What the user did to the presets since the last call; the host stores them and gives the new list with
@@ -182,8 +197,13 @@ impl HostedSaveForWeb {
         self.marks = marks;
     }
 
-    /// The colour table edits since the last call.
+    /// The colour table edits since the last call. The result has those that are left when the dialog closes
+    /// ([`SaveForWebResult::table_events`]). While an accepted result waits to be collected there are none, as later
+    /// edits are not part of it.
     pub fn take_table_events(&mut self) -> Vec<ColorTableEvent> {
+        if self.accepted_after_variant.is_some() {
+            return Vec::new();
+        }
         std::mem::take(&mut self.table_events)
     }
 
@@ -250,10 +270,12 @@ impl HostedSaveForWeb {
             browser: BrowserPreview::default(),
             optimize: false,
             table_files: false,
+            output_settings: false,
             ok_label: None,
             done: false,
             inputs: Vec::new(),
             browser_pressed: false,
+            output_settings_pressed: false,
             preset_events: Vec::new(),
             table_events: Vec::new(),
             optimize_opened: false,
@@ -335,16 +357,21 @@ impl HostedSaveForWeb {
 
     /// The host cancelled its picker or file dialog: the requests not taken yet are dropped and Save… works again.
     pub fn cancel_requests(&mut self) {
-        self.accepted_after_variant = None;
+        if let Some((_, mut result)) = self.accepted_after_variant.take() {
+            // The dialog stays open, so the host takes the events from it again.
+            result.table_events.append(&mut self.table_events);
+            self.table_events = result.table_events;
+        }
         self.refused_after_variant = None;
         self.confirm_after_variant = None;
         self.saving = false;
         self.requests.cancel();
     }
 
-    /// Drops the edits of the generated table when the field's change moved the palette's reduction.
+    /// Drops the edits of the generated table when the field changes the palette's reduction.
     fn restore_if_reduced(&mut self, before: (WebFormat, ColorTable, u16)) {
         if self.options.reduction() != before {
+            self.inputs.push(WebInput::Preset(None));
             self.table_events.push(ColorTableEvent { edit: ColorTableEdit::Restore, colors: Vec::new() });
         }
     }
@@ -377,6 +404,12 @@ impl HostedSaveForWeb {
         };
         Some(result_of(self.options.clone(), path, self.options.output_size(self.size), self.view, self.remember.clone()))
     }
+
+    /// Adds the pending table events to `result`. Later events belong to later settings.
+    fn closing(&mut self, mut result: SaveForWebResult) -> SaveForWebResult {
+        result.table_events = self.take_table_events();
+        result
+    }
 }
 
 impl StackDialog for HostedSaveForWeb {
@@ -398,7 +431,8 @@ impl StackDialog for HostedSaveForWeb {
             self.confirm_after_variant = Some(action);
             return None;
         }
-        self.finish(action)
+        let result = self.finish(action)?;
+        Some(self.closing(result))
     }
 
     fn take_color_request(&mut self) -> Option<ColorRequest> {
@@ -458,7 +492,7 @@ impl StackDialog for HostedSaveForWeb {
             }
             // The panes show the frame from the next pass; one past the last frame is the last, as Play keeps it.
             "frame" => {
-                let frame = value.as_u64().ok_or_else(rejected)?;
+                let frame = whole_number::<u64>(&value).ok_or_else(rejected)?;
                 let last = self.animation.map_or(0, |animation| animation.frames.saturating_sub(1));
                 self.frame = u32::try_from(frame).unwrap_or(u32::MAX).min(last);
                 Ok(())
@@ -499,6 +533,15 @@ impl StackDialog for HostedSaveForWeb {
                 let preset = self.presets.iter().find(|preset| preset.name == name).ok_or_else(rejected)?;
                 apply_preset(&mut self.options, preset);
                 self.restore_if_reduced(before);
+                self.inputs.push(WebInput::Preset(Some(name.to_owned())));
+                self.table_events.push(ColorTableEvent { edit: ColorTableEdit::Preset(name.to_owned()), colors: Vec::new() });
+                Ok(())
+            }
+            "outputSettingsOpen" if self.output_settings => {
+                if value != Value::Bool(true) {
+                    return Err(rejected());
+                }
+                self.output_settings_pressed = true;
                 Ok(())
             }
             "optimizeOpen" => {
@@ -565,6 +608,21 @@ impl StackDialog for HostedSaveForWeb {
         }
     }
 
+    /// A refused batch also drops the presses, edits and inputs that its earlier fields filed, which
+    /// [`json_fields`](StackDialog::json_fields) does not list.
+    fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, Value)]) -> Result<(), String> {
+        let shown = (self.options.clone(), self.view, self.path.clone(), self.frame, self.speed, self.zoom, self.done);
+        let filed = (self.inputs.len(), self.table_events.len(), self.output_settings_pressed);
+        let set = fields.iter().try_for_each(|(field, value)| self.set_json_field(ctx, field, value.clone()));
+        if set.is_err() {
+            (self.options, self.view, self.path, self.frame, self.speed, self.zoom, self.done) = shown;
+            self.inputs.truncate(filed.0);
+            self.table_events.truncate(filed.1);
+            self.output_settings_pressed = filed.2;
+        }
+        set
+    }
+
     fn id(&self) -> DialogId {
         self.id
     }
@@ -599,6 +657,7 @@ impl StackDialog for HostedSaveForWeb {
                 marks: Some(&self.marks),
                 optimize: self.optimize,
                 table_files: self.table_files,
+                output_settings: self.output_settings,
                 browser_preview: self.browser.clone(),
                 optimize_start: if measuring { None } else { self.optimize_start.take() },
                 optimize_answer: if measuring { None } else { self.optimize_answer.take() },
@@ -623,6 +682,7 @@ impl StackDialog for HostedSaveForWeb {
         self.preset_events.extend(shown.preset_events);
         self.table_events.extend(shown.table);
         self.browser_pressed |= shown.browser_preview;
+        self.output_settings_pressed |= shown.output_settings;
         self.optimize_opened |= shown.optimize_open;
         if shown.optimize_request.is_some() {
             self.optimize_request = shown.optimize_request;
@@ -650,7 +710,7 @@ impl StackDialog for HostedSaveForWeb {
             };
             if let Some(result) = accepted {
                 // The automation control channel polls accepted answers before the next dialog pass closes them.
-                self.accepted_after_variant = Some((frame, result));
+                self.accepted_after_variant = Some((frame, self.closing(result)));
                 ui.ctx().request_repaint();
             }
         }
@@ -659,7 +719,7 @@ impl StackDialog for HostedSaveForWeb {
             self.saving = true;
         }
         match (shown.result, shown.closed) {
-            (Some(result), _) => Some(DialogResult::Ok(result)),
+            (Some(result), _) => Some(DialogResult::Ok(self.closing(result))),
             (None, Some(_)) => {
                 self.saving = false;
                 self.requests.cancel();

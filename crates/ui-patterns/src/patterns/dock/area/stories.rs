@@ -209,8 +209,8 @@ fn rail_with_fixed_controls(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     DockArea::new("Rail dock", workspace_at.bind(&mut *workspace), &*SPECS, &mut demo, config).rail_footer(LAYERS).show(ui).into()
 }
 
-/// A column collapsed to icons beside the canvas: an icon opens its panel's flyout, whose header's Float button floats
-/// the panel in a window where the flyout was and closes the flyout.
+/// A column collapsed to icons beside the canvas: an icon opens its panel's flyout, whose header's Float button
+/// (`DockConfig::flyout_float_button`) floats the panel in a window where the flyout was and closes the flyout.
 #[story(DockArea<'static, usize>, covers = [Default], drive = Drive::Never)]
 fn a_flyout_that_floats_its_panel(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let (workspace, workspace_at) = data.value_at("flyout float workspace", {
@@ -219,7 +219,8 @@ fn a_flyout_that_floats_its_panel(ui: &mut Ui, data: &mut StoryData) -> StoryOut
         Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))
     });
     let mut demo = Demo { canvas_view: false, host_rows: false };
-    DockArea::new("Flyout dock", workspace_at.bind(&mut *workspace), &*SPECS, &mut demo, DockConfig::default()).show(ui).into()
+    let config = DockConfig::default().flyout_float_button(true);
+    DockArea::new("Flyout dock", workspace_at.bind(&mut *workspace), &*SPECS, &mut demo, config).show(ui).into()
 }
 
 /// VectorCraft 0.24's dock frame: only the stepped tool column is a card (`ColumnCards::Stepped`); the docks stand flush
@@ -238,4 +239,19 @@ fn a_tool_card_beside_flush_panels(ui: &mut Ui, data: &mut StoryData) -> StoryOu
     let mut demo = Demo { canvas_view: false, host_rows: false };
     let config = DockConfig::default().column_cards(ColumnCards::Stepped).flush_docks(true).tab_look(PanelTabLook::Block);
     DockArea::new("Stepped cards dock", workspace_at.bind(&mut *workspace), &*SPECS, &mut demo, config).show(ui).into()
+}
+
+/// A workspace of frames, as in video apps (`DockConfig::side_edge_zones`): a panel dragged over a frame shows the frame's
+/// drop zones, and a drop on one splits the frame there.
+#[story(DockArea<'static, usize>, covers = [Default], drive = Drive::Never)]
+fn frames_with_drop_zones(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let (workspace, workspace_at) = data.value_at("frames workspace", {
+        let side = Node::split(Axis::Y, SplitSize::Ratio(0.5), Node::tabs(vec![PROPERTIES, LAYERS], 0), Node::tabs(vec![HISTORY], 0));
+        let below = Node::split(Axis::X, SplitSize::Ratio(0.4), Node::tabs(vec![SWATCHES, CHANNELS], 0), Node::tabs(vec![NAVIGATOR], 0));
+        let main = Node::split(Axis::Y, SplitSize::Ratio(0.6), Node::tabs(vec![CANVAS], 0), below);
+        Arc::new(Workspace::new(Layout::new(Some(Node::split(Axis::X, SplitSize::Ratio(0.7), main, side)), Vec::new())))
+    });
+    let mut demo = Demo { canvas_view: false, host_rows: false };
+    let config = DockConfig::default().side_edge_zones(true);
+    DockArea::new("Frames dock", workspace_at.bind(&mut *workspace), &*SPECS, &mut demo, config).show(ui).into()
 }

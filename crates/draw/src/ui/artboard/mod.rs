@@ -17,6 +17,10 @@ use std::sync::Arc;
 
 mod background;
 pub(crate) mod bar;
+#[cfg(test)]
+pub(crate) mod label_hit_area_tests;
+#[cfg(test)]
+pub(crate) mod label_selected_width_tests;
 pub(crate) mod overlay;
 pub(crate) mod properties;
 #[cfg(test)]
@@ -25,6 +29,9 @@ pub(crate) mod smart_guides_tests;
 pub(crate) mod stories;
 mod tool;
 mod words;
+
+#[cfg(test)]
+pub(crate) mod label_click_tests;
 
 pub use bar::{ArtboardBar, ArtboardBarOutput, ArtboardBarTarget, ArtboardCommand};
 pub use overlay::{ArtboardOverlay, ArtboardOverlayOutput};
@@ -113,12 +120,12 @@ pub struct ArtboardRules {
     /// A drag on a board's name label moves the board; a press inside a board off its
     /// [`content`](ArtboardItem::content) goes to the [`ArtboardTool`], which reports [`ArtboardEvent::HandOff`]
     /// instead of moving the board, with any modifier: the hand-over wins over [`multi_select`](Self::multi_select)'s
-    /// Shift-drag inside a board.
+    /// Shift-drag inside a board. A click outside the boards goes there too ([`ArtboardEvent::HandOffClick`]).
     pub move_by_label: bool,
 }
 
 impl ArtboardRules {
-    /// Photoshop's: "+" buttons, one board selected, a board moves by its name label.
+    /// Photoshop's: "+" buttons, a click selects one board, a board moves by its name label.
     pub const PHOTOSHOP: ArtboardRules = ArtboardRules {
         plus_buttons: true,
         multi_select: false,
@@ -235,6 +242,15 @@ pub enum ArtboardEvent {
         /// Index of the pressed board.
         index: usize,
         /// The pressed point, in document space.
+        at: Point,
+        /// The modifiers held at the press.
+        mods: Mods,
+    },
+    /// Under [`ArtboardRules::move_by_label`]: a click of the [`ArtboardTool`] on the pasteboard, with no drag and no
+    /// board being placed. The app makes its move tool current and answers the click at `at` as that tool's own.
+    #[non_exhaustive]
+    HandOffClick {
+        /// The pressed point, in document space, unsnapped.
         at: Point,
         /// The modifiers held at the press.
         mods: Mods,

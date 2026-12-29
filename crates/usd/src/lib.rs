@@ -14,7 +14,6 @@ pub mod compress;
 /// Bounded Crate integer delta arrays.
 pub mod integers;
 
-/// Neutral USDA/USDC scene, prim, and layer read/write.
 pub mod scene;
 
 /// Failure to read a bounded Crate LZ4 frame.

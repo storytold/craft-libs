@@ -359,6 +359,7 @@ fn segment(r: &Reader, shape: ObjId, cx: f64, cy: f64, rx: f64, ry: f64) -> SubP
     let p1 = num(r, shape, b"Pos1").unwrap_or(0.75).clamp(0.0, 1.0);
     let a0 = angle + (p0 - 0.5) * TAU;
     let mut a1 = angle + (p1 - 0.5) * TAU;
+    #[expect(clippy::while_float, reason = "both positions are 0 to 1, so the end is at most a turn behind the start")]
     while a1 < a0 {
         a1 += TAU;
     }

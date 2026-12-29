@@ -16,6 +16,10 @@
 //! secret   a bearer token for that account, minted by whatever deployment the handle names
 //! ```
 //!
+//! A portable folder has the user `<the folder's id>.<the account handle>`, so that it and the
+//! installed applications never write or remove each other's token for the same account. See
+//! [`crate::paths::keeps_own_entries`].
+//!
 //! On Windows that is a generic credential whose target name is
 //! `<handle>.ai.storyteller.artcraft.suite-account`, with machine-local persistence. A bearer token
 //! minted for this machine therefore stays on it. On macOS it is a generic password in the user's
@@ -28,6 +32,8 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use zeroize::Zeroizing;
+
 use crate::error::Error;
 use crate::secret::Secret;
 
@@ -35,6 +41,10 @@ use crate::secret::Secret;
 pub const KEYCHAIN_SERVICE: &str = "ai.storyteller.artcraft.suite-account";
 
 /// Reading and writing one token per account handle.
+///
+/// For a folder that keeps its own entries ([`crate::paths::keeps_own_entries`]) the `handle` these
+/// calls get is the folder's id, a dot and the account handle. A call with the account handle alone
+/// then reads an entry from before the folder had its own, and never writes or removes it.
 pub trait TokenStore {
     /// Whether this machine has a keychain this process can use.
     ///
@@ -43,6 +53,15 @@ pub trait TokenStore {
     fn available(&self) -> Result<(), String>;
     /// The token for `handle`, or `Ok(None)` when there is no entry.
     fn get(&self, handle: &str) -> Result<Option<Secret>, String>;
+    /// Whether there is an entry that reads as a token. A sign-in calls it before it takes the
+    /// accounts lock, so that a keychain that asks the person about the entry asks there. An error
+    /// refuses the sign-in.
+    ///
+    /// An entry whose bytes are not a token is `Ok(false)` here, although [`TokenStore::get`] fails
+    /// on it: [`TokenStore::put`] can replace it.
+    fn holds_token(&self, handle: &str) -> Result<bool, String> {
+        Ok(self.get(handle)?.is_some())
+    }
     fn put(&self, handle: &str, token: &Secret) -> Result<(), String>;
     /// Removes the entry. Already gone is success.
     fn remove(&self, handle: &str) -> Result<(), String>;
@@ -84,8 +103,13 @@ impl TokenStore for Keychain {
         match entry.get_password() {
             Ok(token) => Ok(Some(Secret::new(token))),
             Err(keyring::Error::NoEntry) => Ok(None),
-            Err(e) => Err(e.to_string()),
+            Err(e) => Err(describe(e)),
         }
+    }
+
+    fn holds_token(&self, handle: &str) -> Result<bool, String> {
+        let entry = Keychain::entry(handle).map_err(|e| e.to_string())?;
+        reads_as_token(entry.get_password().map(Secret::new))
     }
 
     fn put(&self, handle: &str, token: &Secret) -> Result<(), String> {
@@ -100,6 +124,30 @@ impl TokenStore for Keychain {
             Err(e) => Err(e.to_string()),
         }
     }
+}
+
+/// The answer of [`TokenStore::holds_token`] for a keychain read. No entry, and one whose bytes are
+/// not a token, hold none. A locked keychain or a refused read is an error: a token may be there.
+pub(crate) fn reads_as_token(read: Result<Secret, keyring::Error>) -> Result<bool, String> {
+    match read {
+        Ok(_) => Ok(true),
+        Err(keyring::Error::NoEntry) => Ok(false),
+        Err(e) => {
+            let not_a_token = matches!(e, keyring::Error::BadEncoding(_) | keyring::Error::BadDataFormat(..));
+            let why = describe(e);
+            if not_a_token { Ok(false) } else { Err(why) }
+        }
+    }
+}
+
+/// The text of a keychain error. The bytes of an entry that could not be read are overwritten, the
+/// way [`Secret`] does it for a token.
+fn describe(error: keyring::Error) -> String {
+    let text = error.to_string();
+    if let keyring::Error::BadEncoding(bytes) | keyring::Error::BadDataFormat(bytes, _) = error {
+        drop(Zeroizing::new(bytes));
+    }
+    text
 }
 
 /// A keychain stand-in that keeps entries in memory.

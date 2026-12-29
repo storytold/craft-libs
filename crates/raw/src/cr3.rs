@@ -199,7 +199,7 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
     let container = parse_cr3(bytes).ok_or(RawError::NotRaw)?;
     let track = main_track(&container.tracks).ok_or_else(|| RawError::Unsupported("CR3 without a Bayer raw track".into()))?;
     let coding = track.compression(bytes).ok_or_else(|| RawError::Corrupt("CR3 raw track has an invalid CMP1 descriptor".into()))?;
-    if coding.planes != 4 || coding.encoding != 0 {
+    if coding.planes != 4 || !matches!(coding.encoding, 0 | 3) {
         return Err(RawError::Unsupported(format!("Canon CR3 encoding {} with {} planes", coding.encoding, coding.planes)));
     }
     let (width, height) = (coding.width as usize, coding.height as usize);
@@ -210,6 +210,14 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
         offset.checked_add(len).and_then(|end| bytes.get(offset..end)).ok_or_else(|| RawError::Corrupt("CR3 raw sample outside file".into()))?;
     if coding.header_size as usize > sample.len() {
         return Err(RawError::Corrupt("CR3 coding header outside sample".into()));
+    }
+    if coding.encoding == 3 {
+        if track.raw_sample_count(bytes) != Some(1) {
+            return Err(RawError::Unsupported("Canon CR3 encoding 3 requires a single raw sample".into()));
+        }
+        if track.has_extended_compression(bytes) {
+            return Err(RawError::Unsupported("Canon CRX extended encoding 3 descriptor".into()));
+        }
     }
     crx::validate(sample, &coding)?;
     let data = match mode {
@@ -726,6 +734,133 @@ mod tests {
         entry[26..28].copy_from_slice(&4u16.to_be_bytes());
         entry.extend(box_bytes(b"CMP1", &coding));
         (box_bytes(b"CRAW", &entry), sample)
+    }
+
+    fn burst_frame() -> (Vec<u8>, Vec<u8>) {
+        // Synthetic 16x16 frame with constant transformed components: Y=-2, Cb=5,
+        // green difference=3 after quantization, Cr=-3. No captured bytes are used.
+        let mut entropy = vec![0, 0, 1, 0x2c, 0x94, 0, 0, 0];
+        let mut headers = Vec::new();
+        for (plane, ll) in [[0x10].as_slice(), &[0, 0x20], &[0x20], &[0x04]].into_iter().enumerate() {
+            let flags = ((plane as u32) << 28) | if plane == 2 { 0 } else { 0x0800_0000 };
+            headers.extend([0xff, 0x12, 0, 8]);
+            headers.extend((ll.len() as u32 + 12).to_be_bytes());
+            headers.extend(flags.to_be_bytes());
+            entropy.extend(ll);
+            entropy.extend([0x80; 3]);
+            entropy.extend([0xf0; 3]);
+            entropy.extend([0xff, 0xf8].repeat(3));
+            for band in 0..10u32 {
+                let size = match band {
+                    0 => ll.len() as u32,
+                    1..=6 => 1,
+                    _ => 2,
+                };
+                let (base, gain) = if plane == 2 && band == 0 { (-3i32, 4) } else { (1, 0) };
+                headers.extend([0xff, 0x13, 0, 16]);
+                headers.extend(size.to_be_bytes());
+                headers.extend(((band << 28) | gain).to_be_bytes());
+                headers.extend(base.to_be_bytes());
+                headers.extend([0; 4]);
+            }
+        }
+        let mut sample = vec![0xff, 0x11, 0, 16];
+        sample.extend((entropy.len() as u32).to_be_bytes());
+        sample.extend([0, 0, 0x40, 0, 0, 0, 0, 5, 0, 3, 0, 0]);
+        sample.extend(headers);
+        let mut coding = vec![0u8; 52];
+        coding[..6].copy_from_slice(&[0xff, 0x10, 0, 48, 2, 0]);
+        for (at, value) in [(8, 16u32), (12, 16), (16, 16), (20, 16), (28, sample.len() as u32)] {
+            coding[at..at + 4].copy_from_slice(&value.to_be_bytes());
+        }
+        coding[24..27].copy_from_slice(&[14, 0x40, 0x33]);
+        sample.extend(entropy);
+        (coding, sample)
+    }
+
+    fn burst_file(coding: &[u8], sample: &[u8], count: u32) -> Vec<u8> {
+        let mut entry = vec![0u8; 82];
+        entry[24..28].copy_from_slice(&[0, 16, 0, 16]);
+        entry.extend(box_bytes(b"CMP1", coding));
+        raw_file_with_samples(&box_bytes(b"CRAW", &entry), sample, count)
+    }
+
+    fn raw_file_with_samples(entry: &[u8], sample: &[u8], count: u32) -> Vec<u8> {
+        let mut track = track(entry, 4096, sample.len() as u32);
+        let stsc = track.windows(4).position(|tag| tag == b"stsc").unwrap();
+        let stsz = track.windows(4).position(|tag| tag == b"stsz").unwrap();
+        track[stsc + 16..stsc + 20].copy_from_slice(&count.to_be_bytes());
+        track[stsz + 12..stsz + 16].copy_from_slice(&count.to_be_bytes());
+        let mut bytes = box_bytes(b"ftyp", b"crx \0\0\0\x01crx isom");
+        bytes.extend(box_bytes(b"moov", &track));
+        bytes.resize(4096, 0);
+        bytes.extend(sample.repeat(count as usize));
+        bytes
+    }
+
+    fn assert_burst_rejected(bytes: &[u8], reason: &str) {
+        for mode in [Mode::Header, Mode::Full] {
+            assert_eq!(decode(bytes, mode, &Limits::default()).unwrap_err(), RawError::Unsupported(reason.into()));
+        }
+    }
+
+    #[test]
+    fn extracted_burst_frame_reconstructs_sensor_colors() {
+        let (coding, sample) = burst_frame();
+        let bytes = burst_file(&coding, &sample, 1);
+        let limits = Limits::default();
+        let info = decode(&bytes, Mode::Header, &limits).unwrap();
+        assert_eq!((info.width, info.height, info.bits), (16, 16, 14));
+        let image = decode(&bytes, Mode::Full, &limits).unwrap();
+        let expected = [[8186, 8193].repeat(8), [8190, 8199].repeat(8)].concat().repeat(8);
+        assert_eq!(image.data, RawData::U16(expected));
+    }
+
+    #[test]
+    fn encoding_three_requires_one_unambiguous_sample() {
+        let (coding, sample) = burst_frame();
+        let reason = "Canon CR3 encoding 3 requires a single raw sample";
+        assert_burst_rejected(&burst_file(&coding, &sample, 2), reason);
+        let mut ambiguous = burst_file(&coding, &sample, 1);
+        let sizes = ambiguous.windows(4).position(|tag| tag == b"stsz").unwrap();
+        ambiguous[sizes + 4] = 1;
+        assert_burst_rejected(&ambiguous, reason);
+    }
+
+    #[test]
+    fn encoding_zero_still_decodes_the_first_sample_of_a_multi_sample_track() {
+        let (entry, sample) = flat_raw_track(1);
+        let mut file = raw_file_with_samples(&entry, &sample, 2);
+        file[4096 + sample.len()..].fill(0);
+        let image = decode(&file, Mode::Full, &Limits::default()).unwrap();
+        assert_eq!(image.data, RawData::U16(vec![8193; 16]));
+    }
+
+    #[test]
+    fn encoding_three_rejects_unsupported_descriptors() {
+        let (coding, sample) = burst_frame();
+        let mut extended = coding.clone();
+        extended.resize(84, 0);
+        extended[32] = 0x80;
+        extended[52..56].copy_from_slice(&32u32.to_be_bytes());
+        assert_burst_rejected(&burst_file(&extended, &sample, 1), "Canon CRX extended encoding 3 descriptor");
+
+        for (field, value) in [(25, 0x41), (4, 1), (27, 0x80)] {
+            let mut variant = coding.clone();
+            variant[field] = value;
+            assert_burst_rejected(&burst_file(&variant, &sample, 1), "Canon CRX encoding 3 requires version 0x200 and a single RGGB tile");
+        }
+    }
+
+    #[test]
+    fn encoding_three_checks_plane_flags() {
+        let (coding, sample) = burst_frame();
+        let plane_two = sample.windows(4).enumerate().filter(|(_, marker)| *marker == [0xff, 0x12, 0, 8]).nth(2).unwrap().0;
+        for flag in [0x0800_0000u32, 1] {
+            let mut variant = sample.clone();
+            variant[plane_two + 8..plane_two + 12].copy_from_slice(&(0x2000_0000 | flag).to_be_bytes());
+            assert_burst_rejected(&burst_file(&coding, &variant, 1), "Canon CRX plane coding flags");
+        }
     }
 
     #[test]

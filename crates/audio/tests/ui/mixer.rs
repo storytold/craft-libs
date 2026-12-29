@@ -545,7 +545,7 @@ fn desk_row(count: usize, routes: Vec<StripRoute>) -> DeskRow {
 /// stops (journeys 3 and 14: `mixer.1.select` after the row scrolled to strip 6).
 #[trial]
 fn a_row_reports_its_reveal_until_the_revealed_strip_has_access_nodes() {
-    let DeskRow { mut fixture, reveal, revealing, scroll, .. } = desk_row(43, Vec::new());
+    let DeskRow { mut fixture, reveal, revealing, scroll, rects } = desk_row(43, Vec::new());
     let solo = |fixture: &Fixture| fixture.by_label("Solo 42").map(|node| node.rect);
     assert!(solo(&fixture).is_none() && !revealing.get(), "the far strip's control has no node, and nothing reveals");
     reveal.set(Some(42));
@@ -560,7 +560,9 @@ fn a_row_reports_its_reveal_until_the_revealed_strip_has_access_nodes() {
     assert!(!revealing.get(), "the reveal ends");
     let view = keyed(&fixture, "mixer.scroll").expect("the strips' view");
     let control = solo(&fixture).expect("the pass that ends the reveal gives the strip's control its node");
-    assert!(view.contains(control.center()), "and the control shows in the view: {control:?} in {view:?}");
+    let strip = rects.borrow()[42];
+    assert!(view.expand(0.5).contains_rect(strip), "and the whole strip shows in the view: {strip:?} in {view:?}");
+    assert!(strip.contains(control.center()), "with the control on it: {control:?} on {strip:?}");
 
     // Back the other way: a strip before the view (journey 14).
     let first = |fixture: &Fixture| fixture.by_label("Solo 1").map(|node| node.rect);
@@ -577,7 +579,9 @@ fn a_row_reports_its_reveal_until_the_revealed_strip_has_access_nodes() {
     }
     assert!(!revealing.get() && scroll.get() < far, "the row scrolls back: {far} then {}", scroll.get());
     let control = first(&fixture).expect("the strip before the view runs once revealed");
-    assert!(view.contains(control.center()), "and its control shows in the view: {control:?} in {view:?}");
+    let strip = rects.borrow()[1];
+    assert!(view.expand(0.5).contains_rect(strip), "and the whole strip shows in the view: {strip:?} in {view:?}");
+    assert!(strip.contains(control.center()), "with its control on it: {control:?} on {strip:?}");
 
     // A short way: the row scrolled just past strip 1 (journey 14's offset).
     fixture.frame(vec![pointer::moved(view.center()), sideways_wheel(-41.0)]).settle();
@@ -1216,7 +1220,7 @@ fn walk_faders(memo: bool) {
         } else {
             keyed(fixture, "mixer.scroll").expect("the strips' view")
         };
-        assert!(view.expand(0.5).contains(fader.center()), "{key} shows in the view: {fader:?} in {view:?}");
+        assert!(view.expand(0.5).contains_rect(fader), "{key} shows in the view: {fader:?} in {view:?}");
     };
     focused_in_view(&fixture, 0);
     for index in 1..STRIPS {

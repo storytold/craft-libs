@@ -11,7 +11,7 @@ use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Input, LabelScheme, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx,
     Pointer as _, Props as _, Remember as _, Role, Scroll, Show as _, ShowContainer as _, Validity, WordSetCx as _, clicked,
 };
-use craft_ui::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, HoldsOk, StackDialog, dialog_id};
+use craft_ui::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, HoldsOk, StackDialog, dialog_id, whole_number};
 use craft_ui::display::{Shade, Text};
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::layout::{RowAlign, SectionGroup};
@@ -1408,15 +1408,18 @@ impl<'a> PrintDialog<'a> {
                                 };
                                 let source = keyed(&titles, |title: &String| title.clone());
                                 // PLAN: assumes `SectionList::foot(self, impl FnOnce(&mut Ui) + 'a) -> Self` (type-w6 request on ty.X70).
-                                let picked = SectionList::new(words.sections.clone(), &source, current.clone()).foot(|ui| preview(ui)).show(
-                                    ui,
-                                    |title| ListRow::new(Label::from(title.clone())),
-                                    |ui| {
-                                        if let Some(section) = sections.iter().find(|section| section.title.as_str() == current) {
-                                            param_rows(ui, form.requests(), &section.title, &section.params, values);
-                                        }
-                                    },
-                                );
+                                let picked = SectionList::new(words.sections.clone(), &source, current.clone())
+                                    .foot(|ui| preview(ui))
+                                    .select_when_narrow(|title| Label::from(title.clone()))
+                                    .show(
+                                        ui,
+                                        |title| ListRow::new(Label::from(title.clone())),
+                                        |ui| {
+                                            if let Some(section) = sections.iter().find(|section| section.title.as_str() == current) {
+                                                param_rows(ui, form.requests(), &section.title, &section.params, values);
+                                            }
+                                        },
+                                    );
                                 if let Some(title) = picked {
                                     write(&mut section_bind, title);
                                 }
@@ -2113,7 +2116,7 @@ impl StackDialog for HostedPrint {
                 self.printer_chosen = Some(destination);
             }
             "copies" => {
-                let copies = value.as_u64().and_then(|copies| u32::try_from(copies).ok()).filter(|copies| (1..=MOST_COPIES).contains(copies));
+                let copies = whole_number::<u32>(&value).filter(|copies| (1..=MOST_COPIES).contains(copies));
                 self.state.settings.copies = copies.ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
             }
             "duplex" => self.state.settings.duplex = duplex_from_json(&value).ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?,
@@ -2138,8 +2141,7 @@ impl StackDialog for HostedPrint {
             "sheet" => {
                 let count = self.sheet.as_ref().map(|sheet| sheet.count).filter(|count| *count > 0);
                 let count = count.ok_or_else(|| FieldRefusal::Inactive.message(field))?;
-                let index = value.as_u64().and_then(|index| usize::try_from(index).ok());
-                self.sheet_index = index.ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?.min(count - 1);
+                self.sheet_index = whole_number::<usize>(&value).ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?.min(count - 1);
             }
             "name" => {
                 if self.mode != PrintMode::PresetEditor {
@@ -2165,6 +2167,24 @@ impl StackDialog for HostedPrint {
                     self.sections.iter().find(|section| section.params.iter().any(|param| param.key == field || param.unit_key() == Some(field)));
                 let section = section.ok_or_else(|| FieldRefusal::Unknown.message(field))?;
                 return self.requests.set_field(&section.params, &mut self.fields, field, value);
+            }
+        }
+        Ok(())
+    }
+
+    /// Sets the fields in turn, each over the values the ones before it left. A refusal puts back the settings, the
+    /// sections' values and the dialog's own fields as they were before the first, and drops what the list recorded: the
+    /// chosen printer, a preset to apply, the Done choice, the rows edited and what they asked of the app.
+    fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
+        let values = (self.state.settings.clone(), self.fields.clone(), self.section.clone(), self.sheet_index, self.preset_name.clone());
+        let recorded = (self.requests.clone(), self.printer_chosen.clone(), self.done_chosen);
+        let presets = self.preset_events.len();
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                (self.state.settings, self.fields, self.section, self.sheet_index, self.preset_name) = values;
+                (self.requests, self.printer_chosen, self.done_chosen) = recorded;
+                self.preset_events.truncate(presets);
+                return Err(refusal);
             }
         }
         Ok(())
