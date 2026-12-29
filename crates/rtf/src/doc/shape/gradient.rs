@@ -56,7 +56,8 @@ impl Props {
         // The file's angle (16.16 fixed point) turns counterclockwise from a gradient that runs
         // down the shape; the model's turns clockwise from one that runs to the right.
         let angle = (90.0 - self.angle as f64 / 65_536.0).rem_euclid(360.0) as f32;
-        let kind = GradientKind::Linear { angle, scaled: false };
+        // `msofillShadeScale` turns the angle with the shape's proportions.
+        let kind = GradientKind::Linear { angle, scaled: self.kind == Some(7) };
         Fill::Gradient(Arc::new(Gradient { stops, kind, tile: None, rot_with_shape: true, flip: GradientFlip::None })).sanitized()
     }
 }
@@ -110,6 +111,12 @@ mod tests {
             other => panic!("{other:?}"),
         };
         assert_eq!([0, 90, -45, -90, 180].map(angle), [90.0, 0.0, 135.0, 180.0, 270.0]);
+    }
+
+    #[test]
+    fn only_a_scaled_gradients_angle_follows_the_shapes_proportions() {
+        let scaled = |kind: &str| matches!(gradient(&format!("fillType={kind} fillAngle=2949120")).kind, GradientKind::Linear { scaled: true, .. });
+        assert_eq!(["4", "7"].map(scaled), [false, true]);
     }
 
     #[test]
