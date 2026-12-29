@@ -48,7 +48,7 @@ impl Renderer {
 
     /// Frees the textures of the context rendered last, before the renderer takes another context's frames.
     pub fn finish(&mut self) {
-        free_now(&mut self.inner, self.textures.drain().collect());
+        free_now(&mut self.inner, std::mem::take(&mut self.textures));
     }
 }
 
@@ -101,8 +101,10 @@ pub(crate) mod trials {
     #[trial]
     fn a_finished_context_leaves_no_texture_in_the_renderer() {
         let [used, freed] = [TextureId::Managed(1), TextureId::Managed(2)];
-        let mut renderer = Held { textures: HashSet::from([used, freed]), to_free: HashSet::from([freed]) };
-        free_now(&mut renderer, HashSet::from([used]));
-        assert!(renderer.textures.is_empty(), "still held: {:?}", renderer.textures);
+        for in_use in [HashSet::from([used]), HashSet::new()] {
+            let mut renderer = Held { textures: in_use.iter().copied().chain([freed]).collect(), to_free: HashSet::from([freed]) };
+            free_now(&mut renderer, in_use);
+            assert!(renderer.textures.is_empty(), "still held: {:?}", renderer.textures);
+        }
     }
 }
