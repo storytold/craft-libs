@@ -829,6 +829,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   process ended.
 - `craft-dpx`: `decode` returns `Error::LimitExceeded` when there is no memory for the picture. Before, the process ended.
 
+### craft-ui-widgets: a small tile keeps its flag and its colour label when its stars do not fit
+
+- The badge bar of `Tile` leaves out only the parts that have no room. A tile too narrow for its stars used to lose the
+  flag and the colour label as well, and showed an empty dark bar over the picture. RAW Develop's filmstrip and other
+  small grids now show the label and the reject mark of a rated photo.
+
 ### craft-font-store: no font is deleted without proof after an install or a removal that was cut short
 
 - The fonts of a removal that was cut short are deleted only when the removal was saved. Before, a `manifest.json` that
