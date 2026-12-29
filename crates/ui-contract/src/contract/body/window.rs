@@ -16,7 +16,7 @@ use crate::runtime::memory::sub;
 use crate::runtime::windows::{self, ResizeEdge, WindowAction, WindowHit};
 use crate::runtime::{keys, pointer};
 use crate::style::UiTokens;
-use craft_behavior::{CursorIcon, GesturePhase, HitLevel, HitPriority, PartKey, PointerEvent, PointerKind, PressPhase};
+use craft_behavior::{CursorIcon, GesturePhase, HitLevel, HitPriority, PartKey, PointerButton, PointerEvent, PointerKind, PressPhase};
 use craft_host::target::{Caps, Os, WindowChrome, WindowState};
 use craft_keymap::{Chord, Key, Mods};
 use egui::{Context, Id, Pos2, Rect, Vec2, ViewportId};
@@ -860,6 +860,9 @@ impl BodyHooks<'_> {
                 _ => return,
             }
             windows::note_moved_pointer(&ctx, viewport, Some(pointer_of(&moving)));
+            if moving.tracked {
+                windows::note_tracked_pointer(&ctx, viewport);
+            }
             self.mode.moving = Some(moving);
             return;
         };
@@ -903,6 +906,11 @@ impl BodyHooks<'_> {
             }
             if moving.begun {
                 self.reports.push(change(moving.at, ended));
+                // A finger's or pen's release tells its own place, and so does a mouse's after AppKit's drag. The release
+                // after the Windows move loop repeats the last pointer move before the loop.
+                if ended == GesturePhase::Commit && moving.mouse && !moving.from_press {
+                    windows::note_let_go(&ctx, viewport, if moving.tracked { None } else { last_move(&ctx) });
+                }
             }
             windows::note_moved_pointer(&ctx, viewport, None);
             windows::end_tracked_move(&ctx, viewport);
@@ -912,6 +920,7 @@ impl BodyHooks<'_> {
         let to = if moving.tracked {
             // The OS sends no pointer events while it moves the window: the next pass reads the system pointer again.
             crate::runtime::egui::repaint::request(&ctx);
+            windows::note_tracked_pointer(&ctx, viewport);
             host.desktop_pointer().map(|pointer| pointer - moving.grab - inset)
         } else if let Some(pointer) = moving.mouse.then(|| windows::system_pointer(&ctx)).flatten() {
             // The system pointer is in desktop points and does not depend on where the window is, so the window lands
@@ -922,12 +931,7 @@ impl BodyHooks<'_> {
         } else {
             // A platform that tells no system pointer: a pointer move of this pass is relative to where the window was
             // when the system sent it, taken as where the window reports itself now.
-            let moved = pointer::pass_pointer(&ctx)
-                .events
-                .iter()
-                .rev()
-                .find_map(|event| if let PointerEvent::Moved { at, .. } = event { Some(*at) } else { None });
-            moved.map(|at| facts.inner.min + (at.to_vec2() - moving.grab) - inset)
+            last_move(&ctx).map(|at| facts.inner.min + (at.to_vec2() - moving.grab) - inset)
         };
         let Some(to) = to.filter(|to| *to != moving.at.min) else { return };
         if !moving.begun {
@@ -940,8 +944,8 @@ impl BodyHooks<'_> {
         moving.at = Rect::from_min_size(to, moving.at.size());
         if !moving.tracked {
             windows::act(&ctx, viewport, WindowAction::SetOuterPosition(to));
+            windows::note_moved_pointer(&ctx, viewport, Some(pointer_of(&moving)));
         }
-        windows::note_moved_pointer(&ctx, viewport, Some(pointer_of(&moving)));
         self.reports.push(change(moving.at, GesturePhase::Update));
         self.mode.moving = Some(moving);
     }
@@ -1163,4 +1167,11 @@ fn move_band(props: &ContainerProps, regions: &Regions, rect: Rect, to_edges: bo
     let line = regions.header.union(regions.body);
     let line = if props.end.is_some() { line.union(regions.end) } else { line };
     line.intersect(rect)
+}
+
+/// The pass's last pointer move, in the window's coordinates, before the button that drags the window went up.
+fn last_move(ctx: &Context) -> Option<Pos2> {
+    let pass = pointer::pass_pointer(ctx);
+    let held = pass.events.iter().take_while(|event| !matches!(event, PointerEvent::Released { button: PointerButton::Primary, .. }));
+    held.filter_map(|event| if let PointerEvent::Moved { at, .. } = event { Some(*at) } else { None }).last()
 }

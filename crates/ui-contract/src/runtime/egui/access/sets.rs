@@ -97,6 +97,11 @@ fn without_size(
     parents: &HashMap<NodeId, NodeId>,
     hosted: &HashMap<NodeId, usize>,
 ) -> HashSet<NodeId> {
+    // The items of each holder that hold a set too, read once per holder below.
+    let mut nested: HashMap<NodeId, Vec<NodeId>> = HashMap::new();
+    for (item, holder) in holders.iter().filter(|(item, _)| agreed.contains_key(item)) {
+        nested.entry(*holder).or_default().push(*item);
+    }
     let mut bare = HashSet::new();
     let mut pending: Vec<NodeId> = agreed.iter().filter(|(_, size)| size.is_none()).map(|(holder, _)| *holder).collect();
     while let Some(holder) = pending.pop() {
@@ -104,9 +109,7 @@ fn without_size(
             if hosted.contains_key(&at) || !bare.insert(at) {
                 break;
             }
-            if agreed.contains_key(&at) {
-                pending.extend(holders.iter().filter(|(item, of)| **of == at && agreed.contains_key(item)).map(|(item, _)| *item));
-            }
+            pending.extend(nested.remove(&at).into_iter().flatten());
         }
     }
     bare
