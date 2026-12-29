@@ -496,7 +496,7 @@ fn cut_line_short(store: &FontStore) -> PathBuf {
     assert_eq!(stages.len(), 1);
     let stage = staging.join(&stages[0]);
     let mut record = std::fs::OpenOptions::new().append(true).open(stage.join(INSTALL_RECORD)).unwrap();
-    std::io::Write::write_all(&mut record, b"\n{\"name\":\"").unwrap();
+    std::io::Write::write_all(&mut record, b"\n").unwrap();
     stage
 }
 
@@ -542,7 +542,8 @@ fn a_replaced_font_that_cannot_be_deleted_does_not_go_back_after_a_later_install
     }
 }
 
-/// The same once the file can be deleted: the next call deletes it, and the record with it.
+/// The same once the file can be deleted: the next call deletes it, also when a file has the place of the family's
+/// folder. An app with an earlier version of the crate can read the record until then.
 #[cfg(unix)]
 #[test]
 fn a_replaced_font_is_deleted_once_that_is_possible() {
@@ -555,9 +556,19 @@ fn a_replaced_font_is_deleted_once_that_is_possible() {
     install_again(&f, &family);
     set_mode(&stage, 0o700);
     assert_eq!(entries(&stage), [INSTALL_RECORD.to_owned(), format!("{}.old", family.files[0].name)]);
+    let record: serde_json::Value = serde_json::from_slice(&std::fs::read(stage.join(INSTALL_RECORD)).unwrap()).unwrap();
+    assert_eq!(record["files"][0]["name"], family.files[0].name.as_str());
+
+    let (folder, away) = (f.folder(&family), f.root.join("away"));
+    std::fs::rename(&folder, &away).unwrap();
+    std::fs::write(&folder, b"mine").unwrap();
+    drop(f.store.lock().unwrap());
+    assert_eq!(entries(&stage), [INSTALL_RECORD]);
+    std::fs::remove_file(&folder).unwrap();
+    std::fs::rename(&away, &folder).unwrap();
     drop(f.store.lock().unwrap());
     assert_eq!(entries(&stage), [""; 0]);
-    assert!(!f.folder(&family).join(&family.files[0].name).exists());
+    assert!(!folder.join(&family.files[0].name).exists());
 }
 
 /// The folder of removals is renamed as the removal is saved, so nothing in it says later that the replaced font

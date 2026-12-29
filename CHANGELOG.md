@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-font-store: a removed or replaced font stays away when its old file can't be deleted
+
+- After an install that was cut short, the old file of a font could go back into the family's folder although the font
+  had been removed or replaced since. That happened when the file could not be deleted or moved, and when the folder of
+  removals was renamed during the removal. The install's record now says that the file doesn't go back, and later calls
+  try again to delete it. A file that is kept for the user stays in its temporary folder.
+- When the record of a removal is damaged and removed fonts are still beside it, an old file that `manifest.json` does
+  not list waits. Before, it went back.
+- `FontStore::remove_user_source` and `replace_user_source` return an error when the source's cached index can't be
+  removed, and the list stays as it was. Before, the old index could show up again under the same address.
+
 ### craft-font-store: no font is deleted without proof after an install or a removal that was cut short
 
 - The fonts of a removal that was cut short are deleted only when the removal was saved. Before, a `manifest.json` that

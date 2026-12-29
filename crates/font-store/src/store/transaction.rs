@@ -254,6 +254,13 @@ impl FontStore {
         }
         // What is at the path of a stage that was renamed isn't the store's.
         if result.is_err() || !taken.stage.in_place() {
+            // The record goes, and nothing else keeps the earlier files of the fonts from going back. After an
+            // error they are with the removed ones.
+            if result.is_ok()
+                && let Err(error) = record.delete_waiting(&self.dir)
+            {
+                log::warn!("cannot delete the earlier files of the removed fonts: {error}");
+            }
             forget(&taken.stage, &stage.dir);
             stage.keep_for_recovery();
             return result;

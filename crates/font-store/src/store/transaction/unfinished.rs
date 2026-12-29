@@ -46,6 +46,7 @@
 //!   lost the name, as when an app with an earlier version of this crate wrote it.
 //! - A record can't be read as another call removes the same files: nothing says later that they were removed,
 //!   so they go back.
+//! - A record is damaged and fonts are in its folder: the folder stays as it is, for the user.
 //! - A file can't be deleted: it stays with the record, and a later call deletes it.
 //! - A file can't go back: it stays with the record. A later call skips those that are back.
 //! - A file is back, but its name in the temporary folder can't be deleted: the ledger is restored all the
@@ -141,6 +142,11 @@ impl Record {
         keep_waiting(store, &self.waiting, stage);
     }
 
+    /// Deletes the earlier files that waited to go back, once the removal was saved.
+    pub(super) fn delete_waiting(&self, store: &Path) -> std::io::Result<()> {
+        delete_waiting(store, &self.waiting)
+    }
+
     /// Whether what was at `name` in the family's folder goes with the removal: anything in a folder or a link
     /// that goes whole. Else no folder with a file's name, any file of an app's family that goes, and the files
     /// that go, with other builds of the styles of an app's.
@@ -225,7 +231,7 @@ impl Record {
         }
         let whole = [WHOLE.to_owned()];
         let mut is_gone = true;
-        if let Err(error) = delete_waiting(store, &self.waiting) {
+        if let Err(error) = self.delete_waiting(store) {
             log::warn!("cannot delete the earlier files of the fonts removed in {}: {error}", dir.display());
             is_gone = false;
         }
@@ -373,7 +379,7 @@ pub(in crate::store) fn forget(stage: &Dir, dir: &Path) {
 
 /// Deletes the store's own file at `path` in the temporary folder open as `stage`, if it is there. One that
 /// can't be deleted is emptied, and no call acts on an empty one.
-fn remove_or_empty(stage: &Dir, path: &Path) -> std::io::Result<()> {
+pub(super) fn remove_or_empty(stage: &Dir, path: &Path) -> std::io::Result<()> {
     if remove_staged(stage, path).is_ok() || matches!(is_staged(stage, path), Ok(false)) {
         return Ok(());
     }
@@ -385,6 +391,17 @@ fn remove_or_empty(stage: &Dir, path: &Path) -> std::io::Result<()> {
 fn holds_nothing_kept(stage: &Dir) -> bool {
     let is_emptied = || find_staged(stage, Path::new(LEDGER_BACKUP)).is_ok_and(|backup| backup.is_file() && backup.len() == 0);
     stage.names().is_ok_and(|names| names.iter().all(|name| name == RECORD || (name == LEDGER_BACKUP && is_emptied())))
+}
+
+/// Whether the record in the temporary folder open as `stage`, which says nothing that can be used, was whole
+/// once: fonts are out, and the first one moves only after the record is on the disk. An emptied record is one
+/// that was deleted ([`remove_or_empty`]).
+fn has_damaged_record(stage: &Dir) -> bool {
+    let is_there = match find_staged(stage, Path::new(RECORD)) {
+        Ok(there) => !there.is_file() || there.len() > 0,
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    };
+    is_there && !holds_nothing_kept(stage)
 }
 
 impl FontStore {
@@ -436,7 +453,7 @@ impl FontStore {
     }
 
     /// The removals that have a record, each with its temporary folder's name, and whether each folder and
-    /// record there could be read. One that couldn't is left out.
+    /// record there could be read. One that couldn't, or is damaged, is left out.
     fn stopped_removals(&self) -> (Vec<(String, Record)>, bool) {
         let removing = self.dir.join(REMOVING);
         let names = match open_folder(&removing, STAGE_NAMES - 1).and_then(|stages| stages.names()) {
@@ -447,8 +464,16 @@ impl FontStore {
         for id in names {
             let Some(id) = id.into_string().ok().filter(|id| Stage::valid_name(id)) else { continue };
             let dir = removing.join(&id);
-            match open_stage(&dir).and_then(|stage| Record::read(&stage, &dir)) {
-                Ok(record) => stopped.extend(record.map(|record| (id, record))),
+            let read = open_stage(&dir).and_then(|stage| {
+                let record = Record::read(&stage, &dir)?;
+                let is_usable = record.is_some() || !has_damaged_record(&stage);
+                Ok((record, is_usable))
+            });
+            match read {
+                Ok((record, is_usable)) => {
+                    stopped.extend(record.map(|record| (id, record)));
+                    are_all_read &= is_usable;
+                }
                 Err(_) => are_all_read = false,
             }
         }
