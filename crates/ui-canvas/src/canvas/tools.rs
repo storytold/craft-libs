@@ -8,7 +8,7 @@
 
 use super::navigate::{BirdsEyeView, FlickPan, NavigationOptions, PanRest, pan, whole_device_pixels};
 use super::readout::angle_row;
-use super::rotate::ViewTurn;
+use super::rotate::{RotateViewOverlay, ViewTurn};
 use super::scrollbars::CanvasScrollbars;
 use super::zoom_motion::{EaseToken, HoldZoom, ZoomDrag};
 use super::{CanvasTool, CanvasWords, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer, ViewZoom};
@@ -1342,8 +1342,23 @@ impl CanvasTool for ZoomTool {
 /// no drag running) resets the angle to 0.
 #[derive(Clone, Debug, Default)]
 pub struct RotateViewTool {
-    drag: Option<(ViewTurn, CanvasView)>,
+    drag: Option<(ViewTurn, CanvasView, f64, f64)>,
     dragged: bool,
+    overlay: RotateViewOverlay,
+}
+
+impl RotateViewTool {
+    /// Sets what the tool paints over the canvas during a drag. Defaults to [`RotateViewOverlay::Compass`].
+    #[must_use]
+    pub fn overlay(mut self, overlay: RotateViewOverlay) -> Self {
+        self.overlay = overlay;
+        self
+    }
+
+    /// Changes what the tool paints over the canvas during a drag.
+    pub fn set_overlay(&mut self, overlay: RotateViewOverlay) {
+        self.overlay = overlay;
+    }
 }
 
 impl CanvasTool for RotateViewTool {
@@ -1358,28 +1373,41 @@ impl CanvasTool for RotateViewTool {
     }
 
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
-        self.drag = cx.space().map(|space| (ViewTurn::begin(&space.view, pointer.pos), space.view));
+        self.drag = cx.space().map(|space| {
+            let rot = space.view.rotation;
+            (ViewTurn::begin(&space.view, pointer.pos), space.view, rot, if rot < 0.0 { -1.0 } else { 1.0 })
+        });
         self.dragged = false;
         ToolAction::Claimed
     }
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
-        let Some((turn, start)) = &self.drag else { return };
+        let Some((turn, start, current, last_sign)) = &mut self.drag else { return };
         self.dragged = true;
         let mut view = *start;
         view.rotation = turn.drag(pointer.pos, pointer.mods.shift, start.flip_x);
-        let rows = angle_row(&cx.words::<CanvasWords>(), &cx.units(), view.rotation);
+        let mut norm = view.rotation.rem_euclid(360.0);
+        if norm > 180.0 {
+            norm -= 360.0;
+        }
+        if norm.abs() > 0.05 && (norm.abs() - 180.0).abs() > 0.05 {
+            *last_sign = norm.signum();
+        }
+        *current = view.rotation;
+        let rows = (self.overlay == RotateViewOverlay::Compass).then(|| angle_row(&cx.words::<CanvasWords>(), &cx.units(), view.rotation));
         // A second press resets only this view on release, so its interim turns stay local too.
         if pointer.clicks >= 2 {
             cx.set_view(view);
         } else {
             cx.rotate_view(view);
         }
-        cx.readout(rows);
+        if let Some(rows) = rows {
+            cx.readout(rows);
+        }
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
-        let Some((turn, start)) = self.drag.take() else { return };
+        let Some((turn, start, _, _)) = self.drag.take() else { return };
         let mut view = start;
         view.rotation = if pointer.clicks >= 2 { 0.0 } else { turn.drag(pointer.pos, pointer.mods.shift, start.flip_x) };
         if std::mem::take(&mut self.dragged) && pointer.clicks < 2 {
@@ -1403,14 +1431,20 @@ impl CanvasTool for RotateViewTool {
 
     fn cancel(&mut self, _reason: CancelReason, cx: &mut ToolContext<'_>) {
         self.dragged = false;
-        if let Some((_, view)) = self.drag.take() {
+        if let Some((_, view, _, _)) = self.drag.take() {
             cx.set_view(view);
         }
     }
 
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
-        let (Some(_), Some(space), Some(style)) = (self.drag, cx.space(), cx.style()) else { return };
-        super::rotate::paint_drag_compass(draw, style, &space.view);
+        let (Some((_, _, rotation, last_sign)), Some(space), Some(style)) = (self.drag, cx.space(), cx.style()) else { return };
+        match self.overlay {
+            RotateViewOverlay::Compass => super::rotate::paint_drag_compass(draw, style, &space.view),
+            RotateViewOverlay::AngleGuide => {
+                let units = cx.units();
+                super::rotate::paint_drag_angle_guide(draw, style, &units, &space.view, rotation, last_sign);
+            }
+        }
     }
 
     fn cursor(&self, _cx: &ToolContext<'_>) -> Cursor {
