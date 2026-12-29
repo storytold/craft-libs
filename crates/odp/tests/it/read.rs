@@ -538,10 +538,16 @@ fn slides_show_their_master_page_number_and_footer() {
 
 /// A package of these styles and content.
 fn package(styles: &str, content: &str) -> Vec<u8> {
+    package_with(styles, content, &[])
+}
+
+/// [`package`] with more files in it.
+fn package_with(styles: &str, content: &str, more: &[(&str, &str)]) -> Vec<u8> {
     let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let stored = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
-    for (name, data) in [("mimetype", "application/vnd.oasis.opendocument.presentation"), ("styles.xml", styles), ("content.xml", content)] {
-        z.start_file(name, stored).expect("start");
+    let own = [("mimetype", "application/vnd.oasis.opendocument.presentation"), ("styles.xml", styles), ("content.xml", content)];
+    for (name, data) in own.iter().chain(more) {
+        z.start_file(*name, stored).expect("start");
         z.write_all(data.as_bytes()).expect("write");
     }
     z.finish().expect("finish").into_inner()
@@ -1151,4 +1157,43 @@ fn overlong_style_values_are_left_out() {
     assert_eq!(import("Serif", "S"), (Some("Serif".into()), Some(10.0), true));
     assert_eq!(import(&long, "S"), (None, Some(10.0), false), "the style's other values stay");
     assert_eq!(import("Serif", &long), (None, None, false));
+}
+
+/// However many cells name a style, none of them copies its overlong value.
+#[test]
+fn many_cells_copy_no_overlong_style_value() {
+    const CELLS: usize = 2_000;
+    let fonts = |bytes: usize| {
+        let font = "x".repeat(bytes);
+        let style = format!(
+            r#"<style:style style:name="S" style:family="table-cell"><style:text-properties style:font-name="{font}" fo:font-size="10pt"/></style:style>"#
+        );
+        let row = r#"<table:table-row><table:table-cell table:style-name="S"><text:p>a</text:p></table:table-cell></table:table-row>"#;
+        let tables = format!("<draw:frame {FRAME}><table:table>{}</table:table></draw:frame>", row.repeat(CELLS / 4)).repeat(4);
+        let (p, cut) = import_report(&package("<x/>", &page(&style, &tables))).expect("import");
+        let tables = p.slides[0].shapes.iter().filter_map(|s| if let ShapeKind::Table(t) = &s.kind { Some(t) } else { None });
+        let runs: Vec<_> = tables.flat_map(|t| &t.rows).map(|r| r.cells[0].text.paragraphs[0].runs[0].clone()).collect();
+        assert_eq!(runs.len(), CELLS);
+        assert!(runs.iter().all(|r| r.text == "a" && r.props.size == Some(10.0)), "every cell keeps the rest of its style");
+        (runs.iter().filter_map(|r| r.props.font.as_ref()).map(|f| f.len()).sum::<usize>(), cut.is_empty())
+    };
+    assert_eq!(fonts(1_024), (CELLS * 1_024, true), "the longest value kept");
+    assert_eq!(fonts(1_025), (0, false));
+    assert_eq!(fonts(1_000_000), (0, false));
+}
+
+/// A transition sound left out for the length of its path is reported.
+#[test]
+fn overlong_sound_paths_are_reported() {
+    let import = |path_len: usize| {
+        let path = format!("{}.wav", "s".repeat(path_len - 4));
+        let style = format!(
+            r#"<style:style style:name="dp" style:family="drawing-page"><style:drawing-page-properties smil:type="fade"><presentation:sound xlink:href="{path}"/></style:drawing-page-properties></style:style>"#
+        );
+        let content = page(&style, "").replace("<draw:page ", r#"<draw:page draw:style-name="dp" "#);
+        let (p, cut) = import_report(&package_with("<x/>", &content, &[(&path, "RIFF")])).expect("import");
+        (p.slides[0].transition.as_ref().expect("transition").sound.is_some(), cut.is_empty())
+    };
+    assert_eq!(import(1_024), (true, true));
+    assert_eq!(import(1_025), (false, false));
 }

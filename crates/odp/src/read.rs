@@ -199,8 +199,11 @@ impl Styles {
                         None => self.cut = true,
                     }
                 }
-                if let Some(h) = p.child(Local("sound")).and_then(|c| c.attr_local("href")).and_then(short) {
-                    s.props.insert("sound-href".into(), h.to_string());
+                if let Some(h) = p.child(Local("sound")).and_then(|c| c.attr_local("href")) {
+                    match short(h) {
+                        Some(h) => _ = s.props.insert("sound-href".into(), h.to_string()),
+                        None => self.cut = true,
+                    }
                 }
                 if let (Some(n), Some(l)) = (st.attr_local("name"), p.child(Local("list-style"))) {
                     let key = format!("{family}/{n}");
