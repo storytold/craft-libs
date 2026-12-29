@@ -4,6 +4,26 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-font-catalog, craft-font-manager: hidden characters and combining marks do not decide the font
+
+- `cluster_face` keeps a font that lacks a character the shaper hides, such as a zero-width space, a word joiner, a
+  direction mark, a combining grapheme joiner or a Mongolian variation selector. Before, such a character moved its whole
+  cluster to a fallback font. A cluster of hidden characters alone needs glyphs for those characters or a font with a
+  space. A cluster made only of controls, joiners, or the variation selectors skipped by `drawable_characters` needs
+  no glyph.
+- New: `cluster_face_with_rules` is `cluster_face` with the `ShaperRules` of each face, which decide the few Bengali,
+  Devanagari, Hebrew and Tamil letters that compose only in some fonts. `ShaperRules::in_face` reads them from the
+  face's file data. `cluster_face` uses the default rules. In both functions, Hebrew, Arabic, Telugu, Thai and Tibetan
+  marks are now ordered as the shaper orders them.
+- New: `is_hidden`, `cluster_characters`, which gives the characters a font draws a cluster with, and
+  `composition_characters`, which gives the letters and parts a font cut to a text needs and can include characters
+  already in the text.
+- The font picker shows a sample typed with combining marks, such as `e` followed by U+0301, in a family that has the
+  letter and the composed letter and no glyph for the mark. Hidden characters in the sample no longer replace it with the
+  family's name. A sample cut from a large font file has the composed letters too.
+- On-demand font preview requests include composed letters when they fit within the request limit. A loaded preview also
+  shows selected document text whose marks it draws with composed letters.
+
 ### craft-dialogs, craft-host: a file that appears after a Save panel closes is asked about
 
 - `FilePanels` looks whether a file is at the answered name as the Save panel closes. When none was there and another
