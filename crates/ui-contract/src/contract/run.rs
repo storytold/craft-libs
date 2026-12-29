@@ -260,6 +260,12 @@ pub(crate) trait ShapeHooks<C: Component> {
         0.0
     }
 
+    /// How much wider than the size it measured to the shape would be with everything in it at the width it asks for:
+    /// `overflow`, and what the children of a body that fill its width asked for past their own room.
+    fn asked_past(&self) -> f32 {
+        self.overflow()
+    }
+
     /// What the shape lays out before the component's `parts` runs, from its rect and content rect: a collection's
     /// rows this pass, for `PartsCx::rect_of`; a container's header slots, for `PartsCx::header_slot`.
     fn geometry(
@@ -413,6 +419,7 @@ fn blank_core<'a>(
         visible: rect,
         clip: Rect::EVERYTHING,
         flow: Flow::new(rect, false),
+        flow_gap: None,
         response,
         command,
         state: StateSet::default(),
@@ -652,6 +659,7 @@ pub(crate) trait ErasedPass<'a> {
     fn apply_values(&mut self) -> steps::ValueEdit;
     fn register_reset(&mut self);
     fn value_flags(&self) -> crate::style::Flags;
+    fn feedback_role(&self) -> Role;
     /// The shown value when it is a `bool`.
     fn shown_bool(&self) -> Option<bool>;
     fn content_env(&self, values: &mut AppValues);
@@ -691,6 +699,7 @@ pub(crate) trait ErasedPass<'a> {
     fn position(&self) -> Option<SetPosition>;
     fn scrolls(&self) -> (bool, bool);
     fn overflow(&self) -> f32;
+    fn asked_past(&self) -> f32;
     fn sensed(&mut self);
     fn updated(&mut self);
     fn apply(&mut self);
@@ -700,7 +709,7 @@ pub(crate) trait ErasedPass<'a> {
 }
 
 /// The paint view of a component's pass.
-pub(super) fn paint_ui<'a>(ui: &'a mut Ui, env: &'a Env, core: &'a CxCore<'_>, style: &'a dyn StyleView) -> PaintUi<'a> {
+pub(super) fn paint_ui<'a>(ui: &'a mut Ui, env: &'a Env, core: &'a CxCore<'_>, style: &'a dyn StyleView, role: Role) -> PaintUi<'a> {
     let focus = core.active.map(|part| (part, core.state.flags.contains(crate::style::Flags::FOCUS_VISIBLE)));
     PaintUi {
         ui,
@@ -710,6 +719,8 @@ pub(super) fn paint_ui<'a>(ui: &'a mut Ui, env: &'a Env, core: &'a CxCore<'_>, s
         id: core.id,
         rect: core.rect,
         record: &core.paint,
+        // Button groups paint their individual controls as faces. Keep menus, list rows and preview faces immediate.
+        button_stage: matches!(role, Role::RADIO_GROUP | Role::GROUP).then_some(&*core.memory),
         results: &core.results,
         response: &core.response,
         active: focus.filter(|_| core.state.flags.contains(crate::style::Flags::FOCUSED)),
@@ -769,6 +780,20 @@ struct Pass<'p, 'r, 'a> {
     activated: bool,
     /// The source of the first activation `Cx::activate` injected in the passes.
     injected: Option<commands::FireSource>,
+}
+
+/// Tells the body that places the component under `place` the width its content wants, where that is past its room: a
+/// grid asks its columns for their least then, whether or not the component fills its column, and the container of a
+/// `Stack` or `Row` passes the request on. `counted` is what the parent already counts of it (`expand_for_overflow`).
+/// A root of a `size` that `place_root` replaces with zero reports nothing. What a body scrolls along x is no
+/// overflow: its measuring run takes at most the view.
+#[inline(never)]
+fn report_wanted_width(p: &Pass<'_, '_, '_>, ctx: &Context, (at, place): (ShowAt, &Env), size: Vec2, counted: f32) {
+    let past = p.p.asked_past();
+    let rejected = p.inert && !steps::guard(size, ShapeKind::Body, false);
+    if past > 0.0 && !p.dropped && !rejected && matches!(at, ShowAt::Flow) {
+        crate::layout::report_asked_width(ctx, place, crate::runtime::lazy::AskedWidth::of(p.measured.x + past, (past - counted).max(0.0)));
+    }
 }
 
 /// A component wider than its room widens the flow `Ui` it was placed in under `place`, toward the end of the line, or the
@@ -1008,16 +1033,18 @@ fn place_root(p: &Pass<'_, '_, '_>, ui: &mut Ui, (at, place): (ShowAt, &Env), en
         return (rect, false);
     }
     let first = |height: f32| p.p.first_line(&ctx, id, height);
-    // In a content-sized column a fill-width child takes its measured width in the flow and shows across the width
-    // the column settles on, so it never sets that width.
-    let held = !inert
-        && matches!(at, ShowAt::Flow)
-        && ((env.content_column && p.p.fills_width()) || (crate::layout::in_grid_content_column(&ctx, place) && p.p.fills_width_only()));
+    // A fill-width child takes its measured width in flow and shows across the settled content column. The grid
+    // counts its content only where no other cell sets the column's width.
+    let fills_cell = !inert && matches!(at, ShowAt::Flow) && p.p.fills_width_only() && crate::layout::in_grid_content_column(&ctx, place);
+    let held = fills_cell || (!inert && matches!(at, ShowAt::Flow) && env.content_column && p.p.fills_width());
+    if fills_cell {
+        crate::layout::fills_next_cell(&ctx, place, p.measured.x);
+    }
     let rect = if held {
         // The column's settled width, read before the child takes its place in it. A sizing or measuring run has no
         // settled width yet: there the child shows at its own size.
         let column = (!ui.is_sizing_pass() && !crate::runtime::measure::active(ui.ctx()))
-            .then(|| crate::layout::flow_room(ui, place).x)
+            .then(|| crate::layout::flow_fill_room(ui, place).x)
             .filter(|width| width.is_finite())
             .unwrap_or(0.0);
         let line = p.p.first_is_row_line();
@@ -1067,6 +1094,8 @@ fn run_in_host(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, host_at: Option<ShowAt>, h
     let env = host_env.unwrap_or(p.env);
     // A host that runs the pass in a `Ui` of its own installs the env it gives for it; else the pass runs in the parent.
     let place = host_env.unwrap_or(p.place);
+    // A host can place the pass at a rect or in a room of its own, away from the flow of the parent.
+    p.p.core().flow_gap = env.flow_gap().filter(|_| matches!(host_at.unwrap_or(p.at), ShowAt::Flow));
     let shown_clip = ui.clip_rect();
     if let Some(mut h) = sense_steps(p, ui, (host_at, place), env) {
         let strip_env = h.strip_row.map(|row| env.derive_local(|scoped| scoped.scroll_reveal_row = Some(row)));
@@ -1279,6 +1308,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     // root, or a fill-width one held at its measured width. A root that fills the flow keeps to the room it fills, and
     // a unit its row dropped takes no place.
     let overflow = if !p.dropped && (held || !p.p.fills_width()) { p.p.overflow() } else { 0.0 };
+    report_wanted_width(p, &ctx, (at, place), size, overflow);
     expand_for_overflow(ui, (host_at.unwrap_or(p.at), place), rect, overflow, rtl);
     // The component sits where the interface puts it; a component whose axis keeps its order flows its content left to right.
     let rtl = rtl && !resolved.ltr_axis;
@@ -1588,7 +1618,8 @@ fn state_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostStep) {
     // A control shows open while one of its own popups shows, or while a container hung from it is open.
     let open = (facts.overlays && overlay::popup_shown(&h.ctx, h.id)) || crate::contract::overlay::container_open::shows_open(&h.ctx, h.id);
     let expanded = e.expanded() == Some(true);
-    steps::state(e, style, open, expanded, env.ink);
+    let feedback_role = e.feedback_role();
+    steps::state(e, style, open, expanded, env.ink, feedback_role);
     if e.core_ref().state.flags.contains(crate::style::Flags::FOCUSED) {
         commands::note_focus(&h.ctx, h.id, &env.commands);
     }
@@ -1615,7 +1646,9 @@ fn paint_step(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &mut HostStep
         Some(line) => {
             let rect = e.core_ref().rect;
             let axis = e.fills().unwrap_or(craft_behavior::Axis::Y);
-            let look = crate::style::rule_look(&env.tokens, crate::primitives::RuleKind::Divider);
+            let menu = env.get::<super::InMenu>().0;
+            let rules = if menu { crate::style::BarRules::default() } else { env.get::<crate::style::BarRules>() };
+            let look = rules.look(&env.tokens, true, crate::style::PanelRules::Theme).line;
             let item = LineItem::Rule { layer: ui.layer_id(), rect, clip: crate::runtime::Clip::new(h.inside), axis, look };
             crate::runtime::lazy::note_line(&h.ctx, line, item);
         }
@@ -2265,11 +2298,11 @@ fn measure_step(
             None => reads::note(ctx, key, id, measuring, &[ideal]),
         }
     }
-    // In the least measure of a body every leaf in flow takes its least. In a stack a leaf wider than the stack's room
-    // takes the room, down to its least.
+    // In the least measure of a body every leaf in flow takes its least, one that fills its room too. In a stack a leaf
+    // wider than the stack's room takes the room, down to its least.
     let leaf_in_flow = shape == ShapeKind::Leaf && in_flow;
     let least = |t: &mut dyn Erased| ask(t, Proposal::Min, None, Vec2::ZERO).0.x;
-    let cap = match leaf_in_flow && env.least {
+    let cap = match shape == ShapeKind::Leaf && matches!(at, ShowAt::Flow) && env.least {
         true => {
             let least = least(&mut *t);
             Some(cap.map_or(least, |cap| cap.min(least)))
@@ -2507,7 +2540,7 @@ pub(super) fn measure_shape(
     let resolved = Resolved { pad: t.pad(&env.tokens), ..steps::resolved(id, &step1, &common) };
     let (at, width) = match proposal {
         Proposal::Width(width) => (ShowAt::Flow, Some(width)),
-        Proposal::Size(size) => (ShowAt::Rect(Rect::from_min_size(ui.available_rect_before_wrap().min, size)), None),
+        Proposal::Size(size) => (ShowAt::Rect(crate::layout::corner_of(ui.available_rect_before_wrap(), size)), None),
         _ => (ShowAt::Flow, None),
     };
     let leaf = t.shape() == ShapeKind::Leaf;
@@ -2538,6 +2571,7 @@ pub(crate) const HOST_FLAGS: crate::style::Flags = crate::style::Flags::INVALID.
 /// What a face reads of the composite that paints it.
 pub(crate) struct FaceSource<'a> {
     pub id: Id,
+    pub button_stage: Option<&'a MemoryStage>,
     pub result: &'a PartResult,
     /// `Some(keyboard visible)` when the part is the active part of the focused composite.
     pub focus: Option<bool>,

@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use super::{Access, GridPlace, Name, Numeric, PopupKind, Role, RunDirection, SetPosition, SubNode, scope};
+use super::{Access, GridPlace, Name, Numeric, OutlineLevel, PopupKind, Role, RunDirection, SetPosition, SubNode, scope};
 use crate::runtime::egui::access::{self as adapter, NodeAction, NodeRole, NodeSpec, Toggle, write_node};
 use crate::runtime::env::Label;
 use crate::runtime::inspect::{self, Finding};
@@ -55,6 +55,9 @@ pub(crate) struct Own<'a> {
     pub item: bool,
     pub focusable: bool,
     pub clickable: bool,
+    /// A click on the node can do something that is no edit, so a read-only component takes it too: its text reports the
+    /// click, or a part that takes the focus selects by it.
+    pub reads_click: bool,
     /// A `Trigger::Context` opener on the component this pass: the node declares the context menu action.
     pub context_menu: bool,
     pub keeps_name: bool,
@@ -189,7 +192,7 @@ fn write_states(spec: &mut NodeSpec, flags: Flags, selected: Option<bool>, enabl
     spec.read_only = read_only || flags.contains(Flags::READ_ONLY);
 }
 
-fn write_position(spec: &mut NodeSpec, position: Option<SetPosition>, level: Option<usize>) {
+fn write_position(spec: &mut NodeSpec, position: Option<SetPosition>, level: Option<OutlineLevel>) {
     spec.position = position.map(|position| (position.index, position.size));
     spec.level = level.or_else(|| position.and_then(|position| position.level));
     if let Some(position) = position.filter(|_| spec.role == adapter::NodeRole::Row) {
@@ -393,7 +396,9 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
     if let Some(expanded) = expanded.filter(|_| expands) {
         spec.actions.push(if expanded { NodeAction::Collapse } else { NodeAction::Expand });
     }
-    declare_actions(&mut spec, own.focusable, own.clickable, own.context_menu, numeric, access.variable_steps);
+    // So is Click, which a submenu row and a part that opens the popup do not get.
+    let clickable = own.clickable && (!own.read_only || own.item || own.reads_click);
+    declare_actions(&mut spec, own.focusable, clickable, own.context_menu, numeric, access.variable_steps);
     declare_scroll_actions(&mut spec, (own.scrolls.0 || access.pans.0, own.scrolls.1 || access.pans.1));
     custom_actions(&mut spec, &access.custom_actions);
     // Assistive technology passes over a generic container, so it offers no action: the parts under it carry theirs.

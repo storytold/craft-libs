@@ -8,8 +8,8 @@
 //! Typing into a control hides its tooltip too, also with the pointer elsewhere, so the card covers nothing beside the
 //! field while a value is typed. It stays hidden until neither the pointer nor the keyboard is on the control, or the
 //! pointer comes back to it once the typing has ended. A validity message still shows: it is about what is typed. So
-//! does the tooltip of a part the pointer rests on, such as a clear button, without lifting the hiding of the control's
-//! own.
+//! does the tooltip of a part the pointer rests on, such as a clear button. Neither lifts the hiding of the control's
+//! own. Keys sent to a dimmed or read-only field are no typing, so the tooltip that says why a field is dimmed stays.
 //! When the pointer goes from a part whose tooltip shows to another part of the component, that part's tooltip shows at
 //! once. A part that a scroll brings under a resting pointer waits for the whole delay. The tooltip of a part goes
 //! without a fade when the pointer leaves the part: the component then has only the text and the place of what the
@@ -73,9 +73,11 @@ struct TipState {
     /// A press on the subject hid the tooltip; it stays hidden until neither the pointer nor the keyboard is on it.
     dismissed: bool,
     /// Typing hid the tooltip; it stays hidden until neither the pointer nor the keyboard is on the component, or the
-    /// pointer comes to it with no typing open. It outlasts a change of subject, and does not hide the tooltip of a part
-    /// the pointer is on.
+    /// pointer comes to it with no typing open. It outlasts a change of subject, and hides neither a validity message nor
+    /// the tooltip of a part the pointer is on.
     typed: bool,
+    /// The text was the component's validity message in the last pass.
+    validity: bool,
     /// The pointer was on the component, its subject or the subject before, in the last pass.
     pointer_on: bool,
     /// Where the pointer was, on the screen, when it opened the tooltip; `None` for one the keyboard opened. Kept while
@@ -322,8 +324,7 @@ pub(crate) fn run(core: &super::CxCore<'_>, input: TipIn<'_>) {
             .unwrap_or_else(|| core.press.phase.is_press()),
         None => core.press.phase.is_press() || core.results.values().any(|result| result.press.phase.is_press()),
     };
-    // The validity message of the text shows while text is typed.
-    let typing = hovered && input.message.is_none() && super::text::run_open(core.memory, core.id);
+    let typing = hovered && super::text::run_open(core.memory, core.id);
     let call = TipCall {
         ctx: &core.ctx,
         owner: core.memory.owner(),
@@ -522,17 +523,28 @@ fn show_tip(call: TipCall<'_>) {
     } else if pressed && !at_pointer {
         state.dismissed = true;
     }
+    // A message that comes while typing hides the tooltip waits for the whole delay. A layer that fades draws the text of
+    // now, so the layer of a message that goes, or of the tooltip before it, ends without a fade. A layer that stays
+    // hidden is forgotten below.
+    if state.typed && validity != state.validity {
+        state.since = None;
+        let layer = tip_layer(id, subject);
+        if motion::layer_fading(ctx, layer) {
+            motion::end_layer(ctx, layer);
+        }
+    }
     if typing {
         state.typed = true;
-    } else if state.typed && (!wants_input || validity || (pointer_on && !state.pointer_on)) {
+    } else if state.typed && (!wants_input || (pointer_on && !state.pointer_on)) {
         state.typed = false;
         state.since = None;
     }
+    state.validity = validity;
     state.pointer_on = pointer_on;
     let suppressed = pressed
         || opened
         || state.dismissed
-        || (state.typed && !(subject.is_some() && pointer_on))
+        || (state.typed && !validity && !(subject.is_some() && pointer_on))
         || overlay_blocks(ctx, screen.center())
         || pointer::press_captured(ctx)
         || drag::running(ctx);

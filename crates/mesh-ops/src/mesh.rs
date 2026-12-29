@@ -5,6 +5,7 @@ use std::ops::Range;
 use glam::{DVec2, DVec3, Vec2, Vec3, Vec4};
 use rayon::prelude::*;
 
+use crate::exact::doubled_area;
 use crate::{GeomError, Result};
 
 mod welded_face;
@@ -248,49 +249,11 @@ pub(crate) fn face_cross(a: Vec3, b: Vec3, c: Vec3) -> DVec3 {
 }
 
 /// The component of the cross product of the triangle `corners` along the axis that follows the
-/// axes `i` and `j`, as `a × b + b × c + c × a`. Each product of two `f32` values is exact in
-/// `f64`, and their sum is kept exactly as an expansion of non-overlapping `f64` parts
-/// (Shewchuk's `grow_expansion`), so the result is the exact component rounded once more. `f32`
-/// products stay within `2^-298` and `2^256`, where `f64` neither underflows nor overflows.
+/// axes `i` and `j`, as the exact [`doubled_area`] of its projection along that axis, rounded once
+/// more. `f32` products stay within `2^-298` and `2^256`, where `f64` neither underflows nor
+/// overflows.
 fn exact_cross_component(corners: [[f32; 3]; 3], i: usize, j: usize) -> f64 {
-    let mut parts = [0.0f64; 6];
-    let mut len = 0;
-    let mut term = |x: f64| {
-        let mut carry = x;
-        let mut kept = 0;
-        for k in 0..len {
-            let Some(&part) = parts.get(k) else { break };
-            let (sum, err) = two_sum(carry, part);
-            if err != 0.0 {
-                if let Some(slot) = parts.get_mut(kept) {
-                    *slot = err;
-                }
-                kept += 1;
-            }
-            carry = sum;
-        }
-        if let Some(slot) = parts.get_mut(kept) {
-            *slot = carry;
-        }
-        len = kept + 1;
-    };
-    for k in 0..3 {
-        let (Some(p), Some(q)) = (corners.get(k), corners.get((k + 1) % 3)) else { continue };
-        let (Some(&pi), Some(&pj), Some(&qi), Some(&qj)) = (p.get(i), p.get(j), q.get(i), q.get(j)) else { continue };
-        term(f64::from(pi) * f64::from(qj));
-        term(-(f64::from(pj) * f64::from(qi)));
-    }
-    // The parts grow in magnitude, so the smaller ones are added first.
-    parts.iter().take(len).sum()
-}
-
-/// `a + b` rounded, and the error of that rounding: the two add up to `a + b` exactly (Knuth's
-/// two-sum).
-pub(crate) fn two_sum(a: f64, b: f64) -> (f64, f64) {
-    let sum = a + b;
-    let b_part = sum - a;
-    let a_part = sum - b_part;
-    (sum, (a - a_part) + (b - b_part))
+    doubled_area(corners.map(|p| [f64::from(p[i]), f64::from(p[j])]))
 }
 
 /// The cross product of the edges from corner `a` of the triangle `a, b, c` in `f64`, or
@@ -389,16 +352,28 @@ fn oom(what: &'static str) -> GeomError {
 }
 
 /// An empty array with room for `capacity` items, or an error naming `what`.
-fn try_with_capacity<T>(capacity: usize, what: &'static str) -> Result<Vec<T>> {
+pub(crate) fn try_with_capacity<T>(capacity: usize, what: &'static str) -> Result<Vec<T>> {
     #[cfg(test)]
-    tests::note_reservation(what, capacity);
+    {
+        tests::reservation(what)?;
+        tests::note_reservation(what, capacity);
+    }
     let mut v = Vec::new();
     v.try_reserve_exact(capacity).map_err(|_| oom(what))?;
     Ok(v)
 }
 
+/// Appends `value` to `v`, or returns an error naming `what` when `v` cannot grow.
+pub(crate) fn try_push<T>(v: &mut Vec<T>, value: T, what: &'static str) -> Result<()> {
+    #[cfg(test)]
+    tests::reservation(what)?;
+    v.try_reserve(1).map_err(|_| oom(what))?;
+    v.push(value);
+    Ok(())
+}
+
 /// A copy of `from` in a reserved array, or an error naming `what`.
-fn try_copy<T: Clone>(from: &[T], what: &'static str) -> Result<Vec<T>> {
+pub(crate) fn try_copy<T: Clone>(from: &[T], what: &'static str) -> Result<Vec<T>> {
     let mut v = try_with_capacity(from.len(), what)?;
     v.extend_from_slice(from);
     Ok(v)
@@ -430,7 +405,7 @@ struct Staged {
 }
 
 /// `len` copies of `value` in a reserved array, or an error naming `what`.
-fn try_filled<T: Clone>(len: usize, value: T, what: &'static str) -> Result<Vec<T>> {
+pub(crate) fn try_filled<T: Clone>(len: usize, value: T, what: &'static str) -> Result<Vec<T>> {
     let mut v = try_with_capacity(len, what)?;
     v.resize(len, value);
     Ok(v)
@@ -919,7 +894,8 @@ impl Mesh {
 
     /// Check that attribute arrays agree, every value is finite, no UV coordinate is beyond
     /// [`MAX_UV`], every index is in range and the mesh has at most [`MAX_TRIANGLES`] triangles.
-    /// The additional UV layouts are checked like `uvs`.
+    /// The additional UV layouts are checked like `uvs`. The check that no two materials share a
+    /// triangle reserves memory for the submeshes, and a reservation that fails is `OutOfMemory`.
     pub fn validate(&self) -> Result<()> {
         self.validate_with_limit(MAX_TRIANGLES)
     }
@@ -975,12 +951,10 @@ impl Mesh {
     /// Fails when two submeshes of different materials list the same triangle: a UV edit of one
     /// material would also change the other's triangle. Submeshes of one material may overlap.
     fn check_material_overlaps(&self) -> Result<()> {
-        let mut ranges: Vec<(u64, u64, &SubMesh)> = self
-            .submeshes
-            .iter()
-            .map(|s| (u64::from(s.start), u64::from(s.start) + u64::from(s.count), s))
-            .filter(|(start, end, _)| start < end)
-            .collect();
+        let mut ranges: Vec<(u64, u64, &SubMesh)> = Vec::new();
+        for s in self.submeshes.iter().filter(|s| s.count > 0) {
+            try_push(&mut ranges, (u64::from(s.start), u64::from(s.start) + u64::from(s.count), s), "submesh ranges")?;
+        }
         ranges.sort_unstable_by_key(|(start, _, _)| *start);
         // The furthest end seen so far and its material. While no two materials overlap, the
         // submesh reaching furthest is the only earlier one that can contain `start`.
@@ -1017,7 +991,7 @@ impl Mesh {
         self.normals = normals.into_iter().map(|v| v.try_normalize().map_or(Vec3::Y, |n| n.as_vec3())).collect();
     }
 
-    /// Area-weighted smooth normals over welded positions ([`crate::unwrap::weld_ids`]): vertices
+    /// Area-weighted smooth normals over welded positions ([`crate::unwrap::try_weld_ids`]): vertices
     /// that a UV, material or normal seam keeps apart get the normal of the whole surface around
     /// their position, so the seam does not show in the shading. One normal per vertex, +Y where
     /// no face gives one.
@@ -1030,7 +1004,7 @@ impl Mesh {
     ///
     /// Triangles with an index out of range or without area are left out.
     pub fn smooth_normals(&self) -> Vec<Vec3> {
-        let welded_vertices = crate::unwrap::weld_ids(&self.positions);
+        let welded_vertices = crate::unwrap::weld_ids_or_abort(&self.positions);
         let welded_count = welded_vertices.iter().max().map_or(0, |&last| last as usize + 1);
         let face_at = |triangle: [u32; 3]| {
             let corners = triangle.map(|index| index as usize);
@@ -2415,28 +2389,7 @@ fn simple_tangents(positions: &[Vec3], normals: &[Vec3], uvs: &[Vec2], indices: 
 fn wide_cross_difference(x: [f32; 3], y: [f32; 3]) -> f64 {
     #[cfg(test)]
     tests::EXACT_SUMS.with(|count| count.set(count.get() + 1));
-    let [ax, bx, cx] = x.map(f64::from);
-    let [ay, by, cy] = y.map(f64::from);
-    let products = [ax * by, -ay * bx, bx * cy, -by * cx, cx * ay, -cy * ax];
-    let mut expansion = [0.0; 6];
-    let mut length = 0;
-    for mut product in products {
-        let mut next = 0;
-        for index in 0..length {
-            let term = expansion[index];
-            let sum = product + term;
-            let rounded_term = sum - product;
-            let error = (product - (sum - rounded_term)) + (term - rounded_term);
-            if error != 0.0 {
-                expansion[next] = error;
-                next += 1;
-            }
-            product = sum;
-        }
-        expansion[next] = product;
-        length = next + 1;
-    }
-    expansion[..length].iter().sum()
+    doubled_area([0, 1, 2].map(|corner| [f64::from(x[corner]), f64::from(y[corner])]))
 }
 
 fn wide_uv_origin(uvs: [Vec2; 3]) -> (usize, f64) {
@@ -3116,7 +3069,7 @@ mod smooth_normal_tests;
 mod uv_set_tests;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #[test]
     fn removing_unsafe_uv_faces_rechecks_weld_work() {
         let next = f32::from_bits(1.0f32.to_bits() + 1);
@@ -3844,6 +3797,25 @@ mod tests {
     }
 
     #[test]
+    fn mirrored_triangles_around_a_vertex_past_the_valence_limit_are_split() {
+        // Two triangles on the edge 0-1 whose UVs run in opposite directions, listed until the
+        // edge's vertices have too many triangles for MikkTSpace.
+        let mut mesh = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::NEG_Y],
+            normals: vec![Vec3::Z; 4],
+            uvs: vec![Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::Y],
+            indices: [0, 1, 2, 1, 0, 3].repeat(MAX_MIKKTSPACE_VALENCE / 2 + 1),
+            ..Mesh::default()
+        };
+        assert_eq!(mesh.compute_tangents_split(), [1, 0]);
+        let signs = |t: usize| mesh.tri(t).unwrap().map(|v| mesh.tangents[v].w);
+        assert_eq!(signs(0)[0], -signs(1)[0]);
+        for t in 0..mesh.triangle_count() {
+            assert_eq!(signs(t), [signs(t % 2)[0]; 3], "triangle {t}");
+        }
+    }
+
+    #[test]
     fn same_handed_corner_frames_keep_distinct_directions() {
         let angle = 0.1f32;
         let x = Vec3::new(angle.cos(), angle.sin(), 0.0);
@@ -3868,6 +3840,8 @@ mod tests {
         /// Name copies that succeed before the next one fails as out of memory; `None` lets every
         /// copy succeed.
         static NAME_COPIES_LEFT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+        /// Reservations that succeed before the next one fails; `None` lets every one succeed.
+        static RESERVATIONS_LEFT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
         /// The arrays [`try_with_capacity`] gave room for on this thread, while a test notes them.
         static RESERVATIONS: std::cell::RefCell<Option<Vec<(&'static str, usize)>>> = const { std::cell::RefCell::new(None) };
         pub(super) static APPEND_INDICES_SCANNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -4028,6 +4002,19 @@ mod tests {
                 noted.push((what, capacity));
             }
         });
+    }
+
+    /// Let `reservations` calls of [`reservation`] on this thread succeed and fail the next one,
+    /// or fail none with `None`.
+    pub(crate) fn fail_reservation_after(reservations: Option<usize>) {
+        RESERVATIONS_LEFT.set(reservations);
+    }
+
+    /// The out-of-memory error of a reservation that [`fail_reservation_after`] says fails.
+    pub(crate) fn reservation(what: &'static str) -> Result<()> {
+        let left = RESERVATIONS_LEFT.get();
+        RESERVATIONS_LEFT.set(left.and_then(|left| left.checked_sub(1)));
+        if left == Some(0) { Err(oom(what)) } else { Ok(()) }
     }
 
     /// The names and sizes of the arrays that `f` reserves with [`try_with_capacity`], in order.

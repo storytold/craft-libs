@@ -175,6 +175,8 @@ fn times_keep_their_text_and_offset() {
         (1_709_251_199_000, 0, "2024-02-29 23:59"),
         (1_709_251_199_000, 1, "2024-03-01 00:00"),
         (253_402_300_799_000, 60, "10000-01-01 00:59"),
+        (u64::MAX, 60, "292278994-08-17 07:12"),
+        (u64::MAX, -60, "292278994-08-17 06:12"),
     ] {
         assert_eq!(time_text(at_ms, offset_minutes), text);
         assert_eq!(day_of(at_ms, offset_minutes).to_string(), text.split(' ').next().unwrap());

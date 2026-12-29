@@ -6,7 +6,7 @@ use crate::error::{Error, ErrorKind};
 use craft_atomic::{AtomicFs, NewFilePermissions, RealFs, RenameRetry, WriteOptions};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    fs::{self, DirBuilder, File, TryLockError},
+    fs::{self, File, TryLockError},
     io::{self, Read},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -930,18 +930,30 @@ fn read_up_to(file: &Path, limit: u64) -> io::Result<Option<Vec<u8>>> {
     Ok((u64::try_from(bytes.len()).unwrap_or(u64::MAX) <= limit).then_some(bytes))
 }
 
+/// Creates one folder for this person alone. On a Windows volume that keeps no access lists it is an ordinary one.
+fn create_one_private_folder(dir: &Path) -> io::Result<()> {
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        craft_owner_only::create_private_dir_where_kept(dir)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(dir)
+    }
+}
+
 /// Creates the folder, and those above it that are not there, for this person alone. Each new one is
 /// flushed into the folder that holds it, since a power failure could otherwise take the records too.
 fn create_private_folder(disk: &dyn AtomicFs, dir: &Path) -> io::Result<()> {
-    #[cfg_attr(not(unix), allow(unused_mut))]
-    let mut builder = DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     // A path that is not absolute ends in an empty one.
     let is_named = |dir: &Path| !dir.as_os_str().is_empty();
     let missing: Vec<&Path> = dir.ancestors().take_while(|dir| is_named(dir) && !dir.is_dir()).collect();
     for dir in missing.into_iter().rev() {
-        let created = match builder.create(dir) {
+        let created = match create_one_private_folder(dir) {
             Ok(()) => true,
             // Another window was faster.
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists && dir.is_dir() => false,

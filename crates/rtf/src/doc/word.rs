@@ -599,11 +599,13 @@ impl Reader {
                 self.font_cur = value;
                 self.font_name.clear();
                 self.font_cp_cur = None;
+                self.font_cpg_named = false;
             }
-            "fcharset" => self.font_cp_cur = crate::codepage::charset_code_page(value),
+            "fcharset" if !self.font_cpg_named => self.font_cp_cur = crate::codepage::charset_code_page(value),
             "cpg" => {
                 if let Some(cp) = u16::try_from(value).ok().filter(|cp| crate::codepage::is_text_code_page(*cp)) {
                     self.font_cp_cur = Some(cp);
+                    self.font_cpg_named = true;
                 }
             }
             _ => {}

@@ -5,6 +5,12 @@ Licensed under the MIT License or the Apache License, Version 2.0, at your optio
 
 Third-party material
 
+HTML named character references
+
+`craft-html` includes the WHATWG HTML named character reference table, adapted to Rust
+from https://html.spec.whatwg.org/entities.json. Copyright (c) WHATWG (Apple, Google,
+Mozilla, Microsoft). The BSD 3-Clause license is in `licenses/whatwg-html/LICENSE.txt`.
+
 QR Code symbols
 
 `craft-barcode` uses the unmodified `qrcodegen` 1.8.0 dependency (Copyright (c) Project Nayuki, MIT License,
@@ -436,6 +442,14 @@ src/lib.rs, src/parser/converter.rs and src/tree/mod.rs. Its source files carry 
 the Resvg Authors" lines (2018 to 2025), and its LICENSE-MIT reads "Copyright 2017 the Resvg
 Authors". See vendor/usvg/README.craft.md and vendor/usvg/SOURCE.json for provenance and the local
 patch.
+
+jxl-oxide
+
+jxl-color 0.11.0, jxl-frame 0.13.3, jxl-oxide 0.12.6 and jxl-render 0.12.4 (https://crates.io/crates/jxl-oxide,
+https://github.com/tirr-c/jxl-oxide) by Wonwoo Choi, MIT OR Apache-2.0, are stored in vendor/jxl-color,
+vendor/jxl-frame, vendor/jxl-oxide and vendor/jxl-render with their upstream license files and local
+patches. See vendor/README.craft-jxl.md and each crate's SOURCE.json for provenance and the local
+patches.
 
 Platform lifecycle source provenance
 

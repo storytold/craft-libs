@@ -4,6 +4,7 @@
 use super::{Act, BeginIn, DialogFocus, FocusOrigin, FocusTarget, Initial, PickedFocus, PickedIn, State, Stop, StopKey, StopRec, TabReach};
 use crate::runtime::egui::focus as egui_focus;
 use crate::runtime::egui::memory::FastMap;
+use crate::runtime::moment::Moment;
 use craft_behavior::nav::step;
 use craft_behavior::{Arrows, MoveMods, NavMove, NavOutline, NavShape, NavStep, ScopeKind};
 use egui::{Context, Id};
@@ -337,6 +338,13 @@ impl State {
             .or_else(|| self.stops.iter().chain(&self.last_stops).find(|rec| rec.stop.root == root).cloned())
     }
 
+    /// The scope `from` and the scopes around it, innermost first, as the running pass declared them, or the last one
+    /// where it has not yet.
+    pub(super) fn scopes_around(&self, from: Option<Id>) -> Vec<Id> {
+        let parent = |id: &Id| self.scopes.get(id).or_else(|| self.last_scopes.get(id)).and_then(|scope| scope.parent);
+        std::iter::successors(from, parent).collect()
+    }
+
     /// Whether `id`, holding egui focus, is an app's own widget: as `made` says, no widget a component made
     /// (`pointer::made_by_component`), and the root of no stop but the one every focusable egui widget of the app has
     /// (`Stop::automatic`). The app's canvas (`host_canvas`, `KeyUse::chrome_key`) is none: its declared
@@ -421,9 +429,17 @@ impl State {
         let key = rec.stop.key();
         let acts = self.enter_stop_from(rec, origin, source);
         if origin != FocusOrigin::Removal {
-            self.revealed = Some(key);
+            self.revealed = Some((key, Moment::now()));
         }
         acts
+    }
+
+    /// Makes the reveal of the focus move just made, and of the stop it awaits, as old as `asked`, when the move was
+    /// asked for: a scroll reset may have come between the request and the move.
+    pub(super) fn date_reveal(&mut self, asked: Moment) {
+        for at in self.revealed.iter_mut().chain(&mut self.awaited).map(|(_, at)| at) {
+            *at = asked.min(*at);
+        }
     }
 
     /// Moves focus to `rec` without a reveal: a press focuses a stop under the pointer, which is on screen already,
@@ -830,8 +846,9 @@ impl State {
             Some(rec) => self.focus_stop_from(rec, origin),
             // An app's own widget, or a stop that registers later in this pass, which then takes the focus.
             None => {
-                self.revealed = Some(key);
-                self.awaited = Some(key);
+                let asked = Moment::now();
+                self.revealed = Some((key, asked));
+                self.awaited = Some((key, asked));
                 self.focus_now = Some(key.0);
                 self.leave_openers(None);
                 vec![Act::Focus(key.0, Default::default())]
@@ -948,7 +965,7 @@ impl State {
         match step(group.roving.shape, &outline, &mut state, mv, mods) {
             NavStep::Moved(to) if to < skip => {
                 let (_, child, place) = unbuilt[to];
-                self.awaited_child = Some((child, place));
+                self.awaited_child = Some((child, place, Moment::now()));
                 Some(Vec::new())
             }
             NavStep::Moved(to) => {
@@ -1456,8 +1473,9 @@ pub(super) fn begin(state: &mut State, input: BeginIn) -> (Vec<Act>, Vec<String>
             state.tab_into = None;
         }
     }
-    if let Some((target, origin)) = state.pending.take() {
+    if let Some((target, origin, asked)) = state.pending.take() {
         acts.extend(state.apply_target(target, origin));
+        state.date_reveal(asked);
     }
     for forward in input.nav.tabs {
         // The stop the Tab leaves is the one focus is on now: a request this pass applied above may have moved it on
@@ -1522,6 +1540,7 @@ pub(super) fn end(state: &mut State, focused: Option<Id>, on_app_widget: bool, f
     state.record = super::FocusedRecord {
         claims: keys.map(|keys| keys.claims.to_vec()).unwrap_or_default(),
         focused: stop.as_ref().map(|stop| stop.id),
+        dialog: false,
         host: stop.as_ref().is_some_and(|stop| stop.host),
         root: stop.as_ref().filter(|stop| stop.root != stop.id && !stop.text).map(|stop| stop.root),
         menu: state.focused_menu_level(),
