@@ -686,14 +686,37 @@ fn push_text_runs(para: &mut Paragraph, props: RunProps, text: &str) {
     }
 }
 
+/// The text of the outermost `t` elements in `e`: a `t` nested in another is already part of
+/// the outer one's text, and taking it again would copy it once per nesting level.
+fn joined_math_text(e: &El) -> String {
+    fn outer_t(e: &El, depth: usize, text: &mut String) {
+        if depth > crate::xmlx::MAX_DEPTH {
+            return;
+        }
+        for c in e.elements() {
+            if c.is(Local("t")) {
+                text.push_str(&c.deep_text());
+            } else {
+                outer_t(c, depth + 1, text);
+            }
+        }
+    }
+    let mut text = String::new();
+    outer_t(e, 0, &mut text);
+    text
+}
+
 /// The equations in `kept`, the children of an `a14:m`, in linear format (`h=1/2gt^2`): joined
 /// `m:t` texts alone would read a fraction, root or script as other digits (`h=12gt2`). `None`
-/// when a child doesn't read as OMML.
+/// when a child doesn't read as OMML. An equation that converts to nothing keeps its joined text.
 fn linear_math_text(kept: &[String]) -> Option<String> {
     let mut equations = Vec::new();
     for xml in kept {
         let root = craft_math::omml::parse(xml)?;
-        let linear = |m: &El| craft_math::math::to_linear(&craft_math::omml::read_omath(m, Default::default()).nodes);
+        let linear = |m: &El| {
+            let text = craft_math::math::to_linear(&craft_math::omml::read_omath(m, Default::default()).nodes);
+            if text.trim().is_empty() { joined_math_text(m) } else { text }
+        };
         if root.name == "m:oMathPara" {
             equations.extend(root.children("m:oMath").map(linear));
         } else {
@@ -708,26 +731,8 @@ fn linear_math_text(kept: &[String]) -> Option<String> {
 /// Appends an Office Math (a14:m) run: its linear text and its OMML.
 fn push_math_run(para: &mut Paragraph, src: &dyn Source, e: &El) {
     if para.runs.len() < MAX_PARAGRAPH_RUNS {
-        // The text of the outermost `t` elements: a `t` nested in another is already part of
-        // the outer one's text, and taking it again would copy it once per nesting level.
-        fn outer_t(e: &El, depth: usize, text: &mut String) {
-            if depth > crate::xmlx::MAX_DEPTH {
-                return;
-            }
-            for c in e.elements() {
-                if c.is(Local("t")) {
-                    text.push_str(&c.deep_text());
-                } else {
-                    outer_t(c, depth + 1, text);
-                }
-            }
-        }
         let kept: Vec<String> = e.elements().map(|c| src.keep_inner(c)).collect();
-        let text = linear_math_text(&kept).unwrap_or_else(|| {
-            let mut text = String::new();
-            outer_t(e, 0, &mut text);
-            text
-        });
+        let text = linear_math_text(&kept).unwrap_or_else(|| joined_math_text(e));
         para.runs.push(Run { text, props: RunProps::default(), kind: RunKind::Math { omml: kept.concat() } });
     }
 }
@@ -782,6 +787,19 @@ mod tests {
         let text = &para.runs[0].text;
         for part in ["1/2", "t^2", "√(b^2-4ac)", "∫_0^1 x"] {
             assert!(text.contains(part), "{part} in {text}");
+        }
+    }
+
+    #[test]
+    fn an_unreadable_equation_keeps_its_text_beside_a_readable_one() {
+        // `m:t` outside a run is not OMML: the second equation converts to nothing.
+        let equations = "<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath><m:oMath><m:t>word</m:t></m:oMath><m:oMath/>";
+        for body in [equations.to_string(), format!("<m:oMathPara>{equations}</m:oMathPara>")] {
+            let ns = craft_math::omml::MATH_NS;
+            let d = parse(format!(r#"<a14:m xmlns:a14="a" xmlns:m="{ns}">{body}</a14:m>"#).as_bytes()).unwrap();
+            let mut para = Paragraph::default();
+            push_math_run(&mut para, &crate::part::NoSource, &d);
+            assert_eq!(para.runs[0].text, "x word");
         }
     }
 
