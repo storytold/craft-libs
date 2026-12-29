@@ -1,7 +1,11 @@
 #![allow(clippy::unwrap_used)]
 
+#[cfg(feature = "webp")]
+use super::file_resolution_with;
 use super::{MAX_PPI, file_resolution, usable};
 use crate::{ChannelLayout, EncodeOptions, Format, Image, SampleType};
+#[cfg(feature = "webp")]
+use crate::{DecodeOptions, Limits};
 
 /// A little- or big-endian classic TIFF whose IFD0 holds XResolution and YResolution
 /// (`x`/1, `y`/1) and, when given, ResolutionUnit.
@@ -357,6 +361,46 @@ fn webp_later_exif_resolution_uses_first_exif_orientation() {
         assert_eq!(decoded.dimensions(), dimensions);
         assert_eq!(decoded.meta.dpi, None);
         assert_eq!(file_resolution(&bytes), Some(dpi));
+    }
+}
+
+/// A decode whose limits leave the first `EXIF` chunk out keeps the stored axes, so the probe with these limits does too,
+/// also when a later chunk is within them.
+#[cfg(feature = "webp")]
+#[test]
+fn webp_exif_over_the_limit_turns_neither_the_image_nor_its_resolution() {
+    let mut img = Image::from_raw(2, 1, ChannelLayout::Rgb, SampleType::U8, vec![10, 20, 30, 40, 50, 60]).unwrap();
+    let mut exif = craft_metadata::edit::exif_with_resolution_adding_missing(&orientation_exif(1), (300.0, 150.0)).into_owned();
+    exif.resize(1000, 0);
+    img.meta.exif = Some(exif);
+    img.meta.dpi = Some((300.0, 150.0));
+    let mut bytes = crate::encode(&img, Format::WebP, &EncodeOptions::default()).unwrap();
+    // The encoder writes the image as upright, so the tag is changed in the file.
+    let entry = |o: u8| [0x12, 1, 3, 0, 1, 0, 0, 0, o, 0, 0, 0];
+    while let Some(at) = bytes.windows(12).position(|w| w == entry(1)) {
+        bytes[at..at + 12].copy_from_slice(&entry(6));
+    }
+    let chunk = bytes.windows(4).position(|w| w == b"EXIF").unwrap();
+    let size = u64::from(u32::from_le_bytes(bytes[chunk + 4..chunk + 8].try_into().unwrap()));
+    // The same file with the resolution in a second chunk, which is within the limits.
+    let mut two = bytes.clone();
+    let mut first = orientation_exif(6);
+    first.resize(usize::try_from(size).unwrap(), 0);
+    two[chunk + 8..chunk + 8 + first.len()].copy_from_slice(&first);
+    let second = craft_metadata::edit::exif_with_resolution_adding_missing(&orientation_exif(6), (300.0, 150.0)).into_owned();
+    assert!((second.len() as u64) < size - 1, "the second chunk is within both limits");
+    webp_chunk(&mut two, b"EXIF", &second);
+    let riff = u32::try_from(two.len() - 8).unwrap();
+    two[4..8].copy_from_slice(&riff.to_le_bytes());
+
+    for bytes in [bytes, two] {
+        for (max_alloc, dimensions, ppi) in [(size, (1, 2), (150.0, 300.0)), (size - 1, (2, 1), (300.0, 150.0))] {
+            let limits = Limits { max_alloc, ..Limits::default() };
+            let decoded = crate::decode_with(&bytes, &DecodeOptions { limits, ..Default::default() }).unwrap();
+            assert_eq!(decoded.dimensions(), dimensions, "max_alloc {max_alloc}");
+            assert_eq!(file_resolution_with(&bytes, &limits), Some(ppi), "max_alloc {max_alloc}");
+        }
+        assert_eq!(file_resolution(&bytes), Some((150.0, 300.0)), "the default limits");
     }
 }
 

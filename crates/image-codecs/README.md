@@ -316,7 +316,9 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
   PNG reads `pHYs` or falls back to `eXIf`, which it can also find after the image data. WebP
   reads `EXIF`. The probe skips XMP in both PNG and WebP. TIFF reads the page that `decode`
   opens, and BMP reads the info header's pixels per meter. The axes are those of the upright image. Values
-  outside 1–100 000 ppi count as none.
+  outside 1–100 000 ppi count as none. For an image decoded with your own `Limits`, call
+  `file_resolution_with(bytes, &limits)`: the WebP decoder leaves out an `EXIF` chunk over
+  `max_alloc` and does not turn the image by it.
 * **JPEG**
   * 8-bit only. Neither decoder backend supports 12-bit.
   * A file cut off inside its image data decodes leniently (a baseline JPEG's missing rows come

@@ -79,7 +79,7 @@ pub use crate::options::{
 };
 pub use crate::orientation::{OrientSteps, exif_orientation, upright_exif, upright_xmp};
 pub use crate::resolution::{exif_resolution, export_exif, export_xmp, photoshop_resolution, xmp_resolution};
-pub use crate::resolution_probe::file_resolution;
+pub use crate::resolution_probe::{file_resolution, file_resolution_with};
 pub use crate::source_settings::jpeg_quality;
 #[cfg(feature = "webp")]
 pub use crate::source_settings::{WebpEncoding, webp_encoding};

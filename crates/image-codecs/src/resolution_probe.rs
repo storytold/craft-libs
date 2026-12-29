@@ -8,7 +8,8 @@
 //!   start of scan): Photoshop ResolutionInfo, then XMP, then EXIF, then the JFIF density.
 //! - PNG: pixels per meter from `pHYs` before `IDAT`, or resolution from the first `eXIf` with a valid CRC.
 //! - WebP: the first usable IFD0 resolution across `EXIF` chunks, with orientation from the first chunk.
-//!   A file without a `VP8X` header opens as stored, so its values keep their order.
+//!   A file without a `VP8X` header, or whose first chunk is over the decode limits, opens as stored, so its values
+//!   keep their order.
 //! - BMP: pixels per meter from a `BITMAPINFOHEADER` or later header.
 //! - TIFF and BigTIFF: the resolution tags of the page [`crate::decode`] opens
 //!   ([`crate::tiff_default_page`]), read as [`crate::tiff_directory_resolution`] reads them.
@@ -20,6 +21,7 @@
 use ::png::chunk::{ChunkType, is_critical};
 
 use crate::codecs::{jpeg, png, tiff_ifd};
+use crate::options::Limits;
 use crate::orientation::exif_orientation;
 use crate::resolution::exif_resolution;
 
@@ -31,9 +33,18 @@ const MAX_CHUNKS: usize = 4096;
 
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
-/// Pixels per inch in the upright image's horizontal and vertical axes.
-/// Returns `None` when the format is unsupported or the resolution is unusable.
+/// Pixels per inch in the horizontal and vertical axes of the image [`crate::decode`] returns, which is upright.
+/// Returns `None` when the format is unsupported or the resolution is unusable. For a decode with other limits than
+/// the default ones, use [`file_resolution_with`].
 pub fn file_resolution(bytes: &[u8]) -> Option<(f32, f32)> {
+    file_resolution_with(bytes, &Limits::default())
+}
+
+/// [`file_resolution`] for an image decoded with `limits` and turned upright, so without
+/// [`crate::DecodeOptions::keep_orientation`]. The WebP decoder leaves out an `EXIF` chunk of more than
+/// [`Limits::max_alloc`] bytes and opens the image as stored, so the orientation in that chunk does not swap the axes.
+/// `limits` changes nothing else: a decoder refuses an image of another format that it cannot read within them.
+pub fn file_resolution_with(bytes: &[u8], limits: &Limits) -> Option<(f32, f32)> {
     let (ppi, orientation) = if bytes.starts_with(b"\xFF\xD8\xFF") {
         let meta = jpeg::scan_metadata(bytes);
         (meta.dpi?, meta.exif.as_deref().map_or(1, exif_orientation))
@@ -47,7 +58,7 @@ pub fn file_resolution(bytes: &[u8]) -> Option<(f32, f32)> {
             }
         }
     } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP".as_slice()) {
-        webp_exif(bytes)?
+        webp_exif(bytes, limits)?
     } else if bytes.starts_with(b"BM") {
         (bmp(bytes)?, 1)
     } else {
@@ -205,8 +216,9 @@ impl PngOrder {
     }
 }
 
-/// Finds WebP resolution and orientation within the declared RIFF size.
-fn webp_exif(bytes: &[u8]) -> Option<((f32, f32), u16)> {
+/// Finds WebP resolution and orientation within the declared RIFF size. The orientation is the one a decode with
+/// `limits` applies.
+fn webp_exif(bytes: &[u8], limits: &Limits) -> Option<((f32, f32), u16)> {
     let riff = usize::try_from(le_u32(bytes, 4)?).ok()?;
     let end = 8usize.checked_add(riff)?.min(bytes.len());
     let mut pos = 12usize;
@@ -222,7 +234,8 @@ fn webp_exif(bytes: &[u8]) -> Option<((f32, f32), u16)> {
         if kind == b"EXIF" {
             let exif = bytes.get(data..data + size)?;
             let tiff = exif.strip_prefix(b"Exif\0\0").unwrap_or(exif);
-            let orientation = *orientation.get_or_insert_with(|| exif_orientation(tiff));
+            // The decoder reads the first chunk only, and keeps none that is over its limit.
+            let orientation = *orientation.get_or_insert_with(|| if size <= limits.alloc_usize() { exif_orientation(tiff) } else { 1 });
             if let Some(dpi) = exif_resolution(tiff).filter(|&d| usable(d)) {
                 return Some((dpi, orientation));
             }

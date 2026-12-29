@@ -30,6 +30,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   read. Previously, `file_resolution` gave no resolution in that case.
 - `file_resolution` swaps the horizontal and vertical values of a JPEG, PNG, WebP or TIFF whose orientation turns it a
   quarter, as `decode` and `probe_size` do. It gave them as stored.
+- New `file_resolution_with(bytes, limits)` for an app that decodes with its own `Limits`. The WebP decoder leaves out
+  an `EXIF` chunk larger than `max_alloc` and does not turn the image, so the values then stay as stored.
 - `probe_size` turns a PNG whose orientation is in an `eXIf` chunk after the image data, as `decode` does. It gave the
   stored size.
 
