@@ -273,11 +273,17 @@ fn fake_sources_trim_addresses_and_keep_an_unchanged_download() {
     assert!(store.add_user_source(&format!("{FIRST}#top")).is_err(), "the request is the same");
     store.replace_user_source(FIRST, &format!(" {FIRST} ")).unwrap();
     assert!(store.indexes().unwrap().sources().iter().any(|source| source.user_url.as_deref() == Some(FIRST)));
+
+    let own_variant = format!("{FIRST}#top");
+    store.replace_user_source(FIRST, &own_variant).unwrap();
+    assert!(!store.indexes().unwrap().sources().iter().any(|source| source.user_url.as_deref() == Some(own_variant.as_str())));
+    assert!(store.fetch_indexes().unwrap().sources().iter().any(|source| source.user_url.as_deref() == Some(own_variant.as_str())));
+
     for n in 1..64 {
         store.add_user_source(&format!("https://example.com/{n}.json")).unwrap();
     }
     assert!(store.add_user_source(SECOND).is_err());
-    store.replace_user_source(FIRST, &format!(" {SECOND} ")).unwrap();
+    store.replace_user_source(&own_variant, &format!(" {SECOND} ")).unwrap();
     let sources = store.user_sources();
     assert_eq!(sources.len(), 64);
     assert_eq!(sources[0].url, SECOND);
@@ -285,10 +291,6 @@ fn fake_sources_trim_addresses_and_keep_an_unchanged_download() {
     let listed_variant = format!("{}#top", sources[1].url);
     assert!(store.replace_user_source(SECOND, &listed_variant).is_err());
     assert_eq!(store.user_sources(), sources);
-
-    let own_variant = format!("{SECOND}#top");
-    store.replace_user_source(SECOND, &own_variant).unwrap();
-    assert_eq!(store.user_sources()[0].url, own_variant);
 }
 
 #[trial]

@@ -1490,6 +1490,16 @@ mod store {
         assert!(store.fetch_user(&source, &Cancel::new()).unwrap().is_some());
         assert_eq!(saved(), 1);
         assert!(store.user_sources().remove(0).last_sha256.is_some());
+
+        let fragment = format!("{url}#top");
+        store.replace_user_source(url, &fragment).unwrap();
+        assert_eq!(saved(), 0);
+        let changed = store.user_sources().remove(0);
+        assert_eq!(changed.url, fragment);
+        assert_eq!(changed.last_sha256, None);
+
+        store.replace_user_source(&fragment, url).unwrap();
+        assert!(store.fetch_user(&source, &Cancel::new()).unwrap().is_some());
         store.remove_user_source(url).unwrap();
         assert!(store.fetch_user(&source, &Cancel::new()).unwrap().is_none());
         assert_eq!(saved(), 0);

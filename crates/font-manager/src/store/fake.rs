@@ -570,7 +570,8 @@ impl Installer for FakeStore {
                 problems.push(problem("not downloaded yet".into()));
                 continue;
             }
-            match self.served_indexes.get(&source.url).map(|bytes| Index::from_user_bytes(bytes, &source.url)) {
+            let served = self.served_indexes.iter().find(|(url, _)| same_source_address(url, &source.url));
+            match served.map(|(_, bytes)| Index::from_user_bytes(bytes, &source.url)) {
                 Some(Ok(mut index)) => {
                     if changed.contains(&source.url) {
                         index.mark_changed();

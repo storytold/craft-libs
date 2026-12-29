@@ -332,6 +332,7 @@ pub fn is_source_address(url: &str) -> bool {
 
 /// Whether downloading `a` and `b` sends the same request, so the two are one source: they are equal, or differ only in
 /// the `#fragment`, the case of the host, a written default port or the `/` of an empty path.
+/// This only compares requests. Use [`is_source_address`] to check whether either address can be added.
 pub fn same_source_address(a: &str, b: &str) -> bool {
     a == b || request_target(a).is_some_and(|target| request_target(b) == Some(target))
 }

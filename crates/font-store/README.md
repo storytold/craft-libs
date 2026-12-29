@@ -25,7 +25,7 @@ A source the user adds is an index file at an https URL (`.json` or `.json.gz`).
 - only an app's own interface can add one (`add_user_source`), change its address (`replace_user_source`) or remove it (`remove_user_source`); an agent gets `Error::NotAllowed`;
 - `is_source_address(url)` checks whether an already trimmed address can be added. The add and replace calls trim the new address first.
 - adding a listed address or replacing an address with one another source has returns `Error::SourceListed`. Two addresses are the same when they send the same request (`same_source_address(a, b)`), so one that differs only in its `#fragment` is already listed;
-- while `settings.json` can't be read, adding, changing and removing a source return `Error::Io` and leave the file as it is;
+- after checking the caller and any new address, adding, changing and removing a source return `Error::Io` if `settings.json` can't be read and leave the file as it is;
 - replacing an address with an exact match after trimming the new address changes nothing and returns `Ok(())`. A different spelling of the same request, such as a different `#fragment`, is accepted and treated as a newly added source. The cached index and `last_sha256` are dropped.
 - adding one more than the list holds (64) returns `Error::TooManySources`.
 
