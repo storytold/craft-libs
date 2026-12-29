@@ -342,7 +342,7 @@ pub fn row_bands<P: Clone + Eq + Hash>(
         // A rect contains its bottom line, so the band stops short of the line the strip starts on.
         let bottom = top.max(above.bottom()).next_down();
         let band = Rect::from_x_y_ranges(above.x_range(), (above.bottom() - depth)..=bottom);
-        let line = Rect::from_x_y_ranges(above.x_range(), egui::Rangef::point((above.bottom() + top) / 2.0));
+        let line = Rect::from_x_y_ranges(above.x_range(), egui::Rangef::point(above.bottom().midpoint(bottom)));
         Some(RowBand { canvas: shown.clone(), below, band, line })
     };
     tree_panels(root).into_iter().filter(|panel| canvas(panel) && accepts(panel)).filter_map(band_under).collect()

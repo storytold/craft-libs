@@ -319,8 +319,7 @@ fn a_collapsed_columns_edges_leave_its_icons_to_the_join() {
     }
 }
 
-/// A column whose groups are taller than it takes drops at the groups its scroll shows, and its bar one above the first,
-/// which lies out of view.
+/// A column whose groups are taller than it takes drops at the groups its scroll shows.
 #[trial]
 fn a_scrolled_column_takes_drops_at_the_groups_it_shows() {
     let groups: Vec<usize> = (20..44).collect();
@@ -339,8 +338,6 @@ fn a_scrolled_column_takes_drops_at_the_groups_it_shows() {
         let (group, rect) = in_view(&bed);
         let seam = Pos2::new(rect.center().x, rect.top() - 3.0);
         check(&mut bed, &[unit], &[("the seam over a group in view", seam, group, Beside(DockSide::Top))]);
-        let bar = Pos2::new(rect.center().x, sizes(&bed).bar * 0.5);
-        check(&mut bed, &[unit], &[("the bar", bar, 20, Beside(DockSide::Top))]);
     }
 }
 

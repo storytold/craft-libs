@@ -74,16 +74,26 @@ fn handle(bed: &Bed, unit: Unit) -> Pos2 {
     }
 }
 
-/// Drags from `from` to `at` and returns the mark there. The release goes with it, and the layout back to the one before.
-fn mark_at(bed: &mut Bed, from: Pos2, at: Pos2) -> Option<DropMark> {
+/// The marks at `places` in one drag from `from`, each far from the one before. The layout goes back to the one before.
+fn marks_at(bed: &mut Bed, from: Pos2, places: impl IntoIterator<Item = Pos2>) -> Vec<Option<DropMark>> {
     let before = bed.workspace.borrow().layout().clone();
-    hold_at(bed, from, at);
-    bed.fixture.idle(1);
-    let mark = drag::mark(bed.fixture.ctx());
-    bed.fixture.frame(vec![release(at)]).settle();
+    let (mut marks, mut last) = (Vec::new(), from);
+    for at in places {
+        if marks.is_empty() {
+            hold_at(bed, from, at);
+        }
+        bed.fixture.frame(vec![moved(at)]).idle(1);
+        marks.push(drag::mark(bed.fixture.ctx()));
+        last = at;
+    }
+    bed.fixture.frame(vec![release(last)]).settle();
     *bed.workspace.borrow_mut() = Arc::new(Workspace::new(before));
     bed.fixture.settle();
-    mark
+    marks
+}
+
+fn mark_at(bed: &mut Bed, from: Pos2, at: Pos2) -> Option<DropMark> {
+    marks_at(bed, from, [at]).pop().flatten()
 }
 
 /// Whether `mark` is what `shows` says. The room of a line's name starts at the line, in the direction of reading.
@@ -107,8 +117,8 @@ fn is(mark: Option<DropMark>, shows: Shows, rtl: bool) -> bool {
 /// Drags from `from` to every place and compares the mark with what the table says.
 fn check(bed: &mut Bed, what: &str, from: Pos2, rtl: bool, places: &[(&str, Pos2, Shows)]) {
     let mut wrong = Vec::new();
-    for (place, at, shows) in places {
-        let mark = mark_at(bed, from, *at);
+    let marks = marks_at(bed, from, places.iter().map(|(_, at, _)| *at));
+    for ((place, at, shows), mark) in places.iter().zip(marks) {
         if !is(mark, *shows, rtl) {
             wrong.push(format!("{what} at {place} ({at:?}): {mark:?}, not {shows:?}"));
         }
@@ -194,7 +204,7 @@ fn a_collapsed_column_marks_a_line_between_its_icons_and_at_its_edges() {
                 ("between the icons", first.center().lerp(second.center(), 0.5), Icon(first.bottom(), second.top())),
                 ("the edge at the canvas", toward(at_page, 8.0), Upright(at_page, if rtl { first.right() } else { first.left() })),
                 ("the edge at the open column", toward(at_open, 8.0), Upright(at_open, if rtl { first.left() } else { first.right() })),
-                ("the bar", Pos2::new(x, 6.0), Icon(first.top() - 10.0, first.top())),
+                ("the bar", Pos2::new(x, 6.0), Icon(first.top() - 12.0, first.top())),
                 ("the foot", Pos2::new(x, ROOM.y * 0.6), Icon(second.bottom(), second.bottom() + 10.0)),
                 ("an icon", first.center(), Area),
             ];
@@ -274,25 +284,23 @@ fn a_frame_window_shows_the_zones_of_the_group_with_the_one_under_the_pointer_fi
         let group = *bed.shown.borrow().get(&vec![30, 31]).expect("the group shows");
         let body = group.with_min_y(group.top() + sizes(&bed).strip);
         let from = handle(&bed, unit);
-        hold_at(&mut bed, from, body.center());
+        // A window that is not dragged stays over the group.
+        let covered = |at: Pos2| unit != Unit::Stack && SOURCE_AT.expand(HOLD * 2.0).contains(at);
+        let grid = (0..64).map(|at| body.shrink(3.0).lerp_inside(Vec2::new((at % 8) as f32 / 7.0, (at / 8) as f32 / 7.0)));
+        let points: Vec<Pos2> = grid.filter(|at| !covered(*at)).collect();
         let mut hits = Vec::new();
-        for row in 0..12 {
-            for step in 0..12 {
-                let at = body.shrink(3.0).lerp_inside(Vec2::new(step as f32 / 11.0, row as f32 / 11.0));
-                bed.fixture.frame(vec![moved(at)]).idle(1);
-                let (zones, outlined, _) = zones_of(drag::mark(bed.fixture.ctx()));
-                let shapes: Vec<_> = zones.shapes().collect();
-                // The middle with the tab row, and the four sides.
-                assert!(outlined && shapes.len() == 6, "{unit:?} at {at:?}: every zone and the area: {shapes:?}");
-                let filled: Vec<_> = shapes.iter().filter(|shape| shape.hit).collect();
-                assert!(filled.iter().any(|shape| off(shape.corners, at) <= HOLD), "{unit:?}: {at:?} lies in what is filled: {filled:?}");
-                if !hits.contains(&filled[0].side) {
-                    hits.push(filled[0].side);
-                }
+        for (at, mark) in points.iter().zip(marks_at(&mut bed, from, points.iter().copied())) {
+            let (zones, outlined, _) = zones_of(mark);
+            let shapes: Vec<_> = zones.shapes().collect();
+            // The middle with the tab row, and the four sides.
+            assert!(outlined && shapes.len() == 6, "{unit:?} at {at:?}: every zone and the area: {shapes:?}");
+            let filled: Vec<_> = shapes.iter().filter(|shape| shape.hit).collect();
+            assert!(filled.iter().any(|shape| off(shape.corners, *at) <= HOLD), "{unit:?}: {at:?} lies in what is filled: {filled:?}");
+            if !hits.contains(&filled[0].side) {
+                hits.push(filled[0].side);
             }
         }
         assert_eq!(hits.len(), 5, "{unit:?}: every zone takes a drop: {hits:?}");
-        bed.fixture.frame(vec![release(body.center())]).settle();
     }
 }
 
