@@ -1315,12 +1315,12 @@ struct Layout {
 /// The background fill picture and its fill-image name from `page-layout-properties`
 /// attributes `a` when modern `draw:fill="bitmap"` is declared (§16.42).
 fn page_layout_fill(a: &super::xml::Attrs, fill_images: &HashMap<String, String>) -> Option<((String, &'static str), String)> {
-    if get(a, "draw:fill") != Some("bitmap") {
+    if attr_in_ns(a, DRAW_NS, "fill", "draw") != Some("bitmap") {
         return None;
     }
-    let name = get(a, "draw:fill-image-name")?;
+    let name = attr_in_ns(a, DRAW_NS, "fill-image-name", "draw")?;
     let href = fill_images.get(name)?;
-    let fill = match get(a, "style:repeat").map(str::trim) {
+    let fill = match attr_in_ns(a, STYLE_NS, "repeat", "style").map(str::trim) {
         Some("no-repeat") => "center",
         Some("stretch") => "frame",
         _ => "tile",
@@ -1331,23 +1331,34 @@ fn page_layout_fill(a: &super::xml::Attrs, fill_images: &HashMap<String, String>
 /// The ODF namespaces whose attributes are read by name.
 const FO_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0";
 const DRAW_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0";
+const STYLE_NS: &str = "urn:oasis:names:tc:opendocument:xmlns:style:1.0";
+const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
 
 /// The value of the attribute `local_name` in namespace `ns`: the canonical prefix when the
 /// element uses it, or any prefix the element binds to that namespace (a retained layout may
 /// rebind the canonical prefix, in which case our writer declares a fresh one).
 fn attr_in_ns<'a>(a: &'a super::xml::Attrs, ns: &str, local_name: &str, canonical: &str) -> Option<&'a str> {
-    if let Some(v) = get(a, &format!("{canonical}:{local_name}")) {
-        return Some(v);
-    }
+    // The prefixes this element binds to `ns`: a retained layout may keep the canonical prefix
+    // for another namespace and carry ours under a fresh one.
+    let mut bound: Vec<&str> = Vec::new();
+    let mut canonical_foreign = false;
     for (name, value) in a.iter() {
         if let Some(prefix) = name.strip_prefix("xmlns:") {
             if value == ns {
-                let key = format!("{prefix}:{local_name}");
-                if let Some((_, v)) = a.iter().find(|(n, _)| n == &key) {
-                    return Some(v.as_str());
-                }
+                bound.push(prefix);
+            } else if prefix == canonical {
+                canonical_foreign = true;
             }
         }
+    }
+    for prefix in &bound {
+        let key = format!("{prefix}:{local_name}");
+        if let Some((_, v)) = a.iter().find(|(n, _)| n == &key) {
+            return Some(v.as_str());
+        }
+    }
+    if !canonical_foreign {
+        return get(a, &format!("{canonical}:{local_name}"));
     }
     None
 }
@@ -1361,8 +1372,8 @@ fn draw_opacity(a: &super::xml::Attrs) -> Option<f32> {
 
 /// The page background picture and fill from legacy `background-image` attributes `a` (§17.3).
 fn legacy_background_fill(a: &super::xml::Attrs) -> Option<(String, &'static str)> {
-    let href = get(a, "xlink:href").map(str::trim).filter(|h| !h.is_empty() && h.len() <= 1024)?;
-    let fill = match get(a, "style:repeat").map(str::trim) {
+    let href = attr_in_ns(a, XLINK_NS, "href", "xlink").map(str::trim).filter(|h| !h.is_empty() && h.len() <= 1024)?;
+    let fill = match attr_in_ns(a, STYLE_NS, "repeat", "style").map(str::trim) {
         Some("no-repeat") => "center",
         Some("stretch") => "frame",
         _ => "tile",

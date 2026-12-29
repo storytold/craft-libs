@@ -1726,6 +1726,15 @@ fn set_tag_attributes(open: &str, updates: &[(&str, Option<&str>)], scope: &NsSc
                     // The prefix is free: declare it here for the attribute we write.
                     decls.push((canonical.to_string(), uri.clone()));
                     format!("{canonical}:{local_name}")
+                } else if let Some(alias) = local
+                    .visible()
+                    .into_iter()
+                    .find(|(p, u)| !p.is_empty() && &**p != canonical && u.as_ref() == uri.as_str())
+                    .map(|(p, _)| p.to_string())
+                {
+                    // An alias for this namespace is already in scope: reuse it, so repeated
+                    // edits do not allocate a new prefix every time.
+                    format!("{alias}:{local_name}")
                 } else {
                     // The retained scope binds this prefix to another namespace: write under a
                     // fresh prefix declared here, so the retained binding (and the children
@@ -2529,6 +2538,10 @@ mod setting_tests {
         assert!(out.contains(r##"xmlns:fo1="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0""##), "{out}");
         assert!(out.contains(r##"fo1:background-color="#123456""##), "{out}");
         assert!(out.contains(r##"fo:note="keep""##), "{out}");
+        // A second edit reuses the alias instead of allocating another prefix.
+        let again = super::set_page_background_color(out.clone(), Some(craft_wordmodel::props::Rgb(0x12, 0x34, 0x56))).unwrap();
+        assert!(!again.contains("fo2"), "the alias is reused: {again}");
+        assert_eq!(again.matches("xmlns:fo1=").count(), 1, "one alias declaration: {again}");
     }
 
     #[test]
