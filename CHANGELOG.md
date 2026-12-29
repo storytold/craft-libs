@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-color-ui: a swatch picked in the color picker keeps its CMYK or Lab values
+
+- `ColorPickerDialog::swatch_values` takes the model values of each swatch in the Color Swatches view. After a pick, the
+  CMYK or Lab fields show those values, an edit of one field leaves the others as they are, and `ColorPickerResult::picked`
+  has them. Without it, a swatch is picked as its sRGB color alone, as before.
+- The values given with `kept` and `set_color` stay in the fields also when the dialog's own converter gives them another
+  sRGB color, as it does when the app converted them through another profile. Before, the fields showed values converted
+  from the sRGB color, and an edit of one field changed the others.
+
 ### craft-pathops: a Shape Builder map of many areas that share edges takes less time
 
 - A Shape Builder map of 510 strips in two crossing stacks, 20,325 areas in all, takes about 8 s instead of about 18 s.
