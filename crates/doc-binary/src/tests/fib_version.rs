@@ -25,3 +25,12 @@ fn the_newer_version_number_counts() {
     assert!(Fib::parse(&header(word_2002, None)).is_err());
     assert!(Fib::parse(&header(0x00C1, Some(word_2002))).is_err());
 }
+
+#[test]
+fn a_newer_version_number_cut_short_is_refused() {
+    let whole = header(0x0101, Some(0x00D9));
+    // The file ends after the count, and in the middle of the number.
+    for cut in [4, 3] {
+        assert!(Fib::parse(&whole[..whole.len() - cut]).is_err(), "{cut} bytes short");
+    }
+}

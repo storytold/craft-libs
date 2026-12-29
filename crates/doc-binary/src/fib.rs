@@ -174,7 +174,14 @@ impl Fib {
         }
         // The version: `nFibNew`, after the blob, supersedes the `nFib` at the start.
         let csw_new = blob_off + blob_len;
-        let nfib = if CSW_NEW.contains(&u16le(csw_new)) { u16le(csw_new + 2) } else { u16le(2) };
+        let nfib = if CSW_NEW.contains(&u16le(csw_new)) {
+            if word.len() < csw_new + 4 {
+                return Err(DocbinError::NotWord("truncated FibRgCswNew".into()));
+            }
+            u16le(csw_new + 2)
+        } else {
+            u16le(2)
+        };
         if let Some(&(_, expected)) = CB_RG_FCLCB.iter().find(|(n, _)| *n == nfib)
             && cb_rg_fclcb < expected as usize
         {
