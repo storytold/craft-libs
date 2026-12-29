@@ -8,12 +8,13 @@
 //! joined to their neighbors ([`bridge_many`]), the common tangents of two convex outlines
 //! ([`common_tangents`]), the Parametric Shape Tool's shapes ([`shapes`]), the circles that touch
 //! two or three shapes ([`tangent_circles`]) and the largest circle inside a shape
-//! ([`inscribed_circle`]).
+//! ([`inscribed_circle`]), and the shortest gap between two outlines ([`closest_points`]).
 
 mod bridge;
 mod crossings;
 mod dashes;
 mod extend;
+mod gap;
 mod inscribed;
 pub mod shapes;
 mod shared_edge;
@@ -32,11 +33,13 @@ use kurbo::{CubicBez, ParamCurve, ParamCurveArclen, ParamCurveNearest, Point, Ve
 pub use bridge::{
     ArcRadius, BridgeError, Bridged, Joined, MAX_BRIDGED_CIRCLES, MAX_BRIDGES, ManyError, bridge_many, bridges_any, circle_of, smooth_bridge,
 };
+pub(crate) use crossings::loop_ends;
 pub use crossings::{
     MAX_CROSSED_BY_SEGMENTS, MAX_CROSSING_SEGMENTS, Place, Work, crossings, crossings_on, crossings_on_within, insert_at, insert_at_mapped,
 };
 pub use dashes::{DashSpec, Piece, divide_dashes};
 pub use extend::{ExtendMode, extend_length_to, extend_open};
+pub use gap::{Gap, GapError, MAX_GAP_SEGMENTS, closest_points};
 pub use inscribed::{
     INSCRIBED_PRECISION, Inscribed, InscribedError, MAX_INSCRIBED_CELLS, MAX_INSCRIBED_EDGES, MAX_INSCRIBED_WORK, inscribed_circle,
     inscribed_circle_within,

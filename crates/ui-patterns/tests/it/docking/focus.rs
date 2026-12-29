@@ -3,10 +3,10 @@
 //! empty body does.
 
 use super::Numbered;
+use craft_behavior::Axis;
 use craft_behavior::dock::{Action, Column, Floating, Group, Layout, Node, SplitSize, Workspace};
-use craft_behavior::{Axis, PartKey};
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, BodyCx, Props as _, Show as _, Tracked, clicked};
+use craft_ui::contract::{Bind, BodyCx, Props as _, Role, Show as _, Tracked, clicked};
 use craft_ui::docking::{DockConfig, DockPanels};
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::testing::{Fixture, trial};
@@ -230,15 +230,18 @@ fn the_hosts_focus_request_leaves_a_text_entry_only_body_to_the_groups_stop() {
     assert!(search.borrow().is_empty(), "typed text does not reach the field: {:?}", search.borrow());
 }
 
-/// A titled header has no tab row: the request moves key focus to its drag band, the group's stop, and the group
-/// holds the focus. Guards against a request that a titled group dropped.
+/// A titled header has no tab row: the request moves key focus to the shown panel's title, the group's stop, not to the
+/// drag band, and the group holds the focus. Guards against a request that a titled group dropped, and against a stop
+/// on the band, which carries no panel's key (L-233).
 #[trial]
-fn the_hosts_focus_request_focuses_a_titled_groups_drag_band() {
+fn the_hosts_focus_request_focuses_a_titled_groups_shown_title() {
     let (mut fixture, request, seen) = two_groups(DockConfig::default().titled_headers(true));
     request.set(Some(2));
     fixture.idle(2);
-    let part = fixture.focused_stop().and_then(|(_, part)| part).map(|part| part.key);
-    assert_eq!(part, Some(PartKey::new("grip")), "the drag band holds key focus");
+    let tree = fixture.tree();
+    let focused = tree.focused_key();
+    assert_eq!(tree.role_of(focused), Some(Role::TAB), "a title holds key focus");
+    assert_eq!(craft_ui::testing::access::name(tree, focused), Some("Panel 2"), "the shown panel's title holds key focus");
     assert_eq!(seen.borrow().last().and_then(|pass| pass.focused), Some(2), "B holds the focus, with 2 shown");
 }
 

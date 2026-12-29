@@ -137,7 +137,11 @@ impl<'c> Placed<'c> {
 pub fn arrange(ui: &mut Ui, layout: &dyn Arrangement, children: &mut [Placed<'_>]) -> Rect {
     let env = Env::of(ui);
     let rtl = env.direction.is_rtl();
-    let room = ui.available_rect_before_wrap();
+    let rest = ui.available_rect_before_wrap();
+    // A right-to-left probe's room is open to the left (`GridCursor::region`): the layout places from its right edge on,
+    // and the placement is mirrored about that edge.
+    let open_left = !rest.min.x.is_finite();
+    let room = if open_left { Rect::from_x_y_ranges(rest.max.x..=f32::INFINITY, rest.y_range()) } else { rest };
     let base = ui.scope_id();
     let ids: Vec<Id> = children.iter().map(|placed| (placed.id)(base)).collect();
     let sizes: Vec<Vec2> = children.iter_mut().zip(&ids).map(|(placed, id)| placed.child.measure_in(ui, *id, Proposal::Ideal)).collect();
@@ -148,7 +152,8 @@ pub fn arrange(ui: &mut Ui, layout: &dyn Arrangement, children: &mut [Placed<'_>
         _ => Vec2::ZERO,
     };
     let taken = layout.place_fitting(room, &sizes, &mut fit, &mut rects);
-    let flow = if layout.mirrors() { Flow::new(room, rtl) } else { Flow::new(room, false) };
+    let about = if open_left { Rect::from_x_y_ranges(rest.max.x..=rest.max.x, rest.y_range()) } else { rest };
+    let flow = Flow::new(about, layout.mirrors() && rtl);
     for ((placed, id), rect) in children.iter_mut().zip(&ids).zip(&rects) {
         placed.response = Some(placed.child.show_at(ui, *id, flow.to_physical(*rect)));
     }

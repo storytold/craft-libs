@@ -316,7 +316,8 @@ pub(crate) fn fold_tones(pix: &[Px], mut palette: Vec<[u8; 3]>) -> Vec<[u8; 3]> 
         let mut thirds = vec![[0usize; 3]; close.len()];
         for p in pix.iter().filter(|p| p[3] > 0.9) {
             let c = rgb255(p);
-            let Some(near) = (0..palette.len()).min_by(|&i, &j| dist2(c, palette[i].map(f64::from)).total_cmp(&dist2(c, palette[j].map(f64::from))))
+            let Some((near, _)) =
+                palette.iter().enumerate().map(|(i, &color)| (i, dist2(c, color.map(f64::from)))).min_by(|a, b| a.1.total_cmp(&b.1))
             else {
                 continue;
             };
@@ -337,7 +338,8 @@ pub(crate) fn fold_tones(pix: &[Px], mut palette: Vec<[u8; 3]>) -> Vec<[u8; 3]> 
         // The pair with the most between it, if that is no fewer than a third of what the lesser
         // end has.
         let filled = |t: &[usize; 3]| t[1] as f64 / (t[0].min(t[2]).max(1)) as f64;
-        let Some((k, _)) = thirds.iter().enumerate().filter(|(_, t)| filled(t) >= 1.0 / 3.0).max_by(|a, b| filled(a.1).total_cmp(&filled(b.1)))
+        let Some((k, _)) =
+            thirds.iter().enumerate().map(|(i, t)| (i, filled(t))).filter(|(_, score)| *score >= 1.0 / 3.0).max_by(|a, b| a.1.total_cmp(&b.1))
         else {
             return palette;
         };

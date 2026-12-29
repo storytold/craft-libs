@@ -510,6 +510,7 @@ pub struct ColorPanel<'a> {
     layout: ColorPanelLayout,
     wells: Option<([PairWell; 2], Bind<'a, Well>)>,
     buttons: Option<[Label; 2]>,
+    default_colors: [Option<Srgba>; 2],
     edited: Option<Option<PickedColor>>,
     shown: Option<ColorPanelShown>,
     recent: Option<&'a [Srgba]>,
@@ -538,6 +539,7 @@ fn recent_setup<P: Send + Sync + 'static>(map: impl Fn(usize) -> Option<P> + Sen
 struct Inputs<'a> {
     wells: Option<&'a [PairWell; 2]>,
     buttons: Option<&'a [Label; 2]>,
+    default_colors: [Option<Srgba>; 2],
     edited: Option<&'a Option<PickedColor>>,
     shown: &'a ColorPanelShown,
     recent: Option<&'a [Srgba]>,
@@ -561,6 +563,7 @@ impl<'a> ColorPanel<'a> {
             layout: ColorPanelLayout::default(),
             wells: None,
             buttons: None,
+            default_colors: [Some(Srgba::WHITE), Some(Srgba::BLACK)],
             edited: None,
             shown: None,
             recent: None,
@@ -622,6 +625,13 @@ impl<'a> ColorPanel<'a> {
     /// words by default.
     pub fn buttons(mut self, swap: impl Into<Label>, default: impl Into<Label>) -> Self {
         self.buttons = Some([swap.into(), default.into()]);
+        self
+    }
+
+    /// The default fill and stroke that the glyph of the [`ColorPanelLayout::FillStroke`] layout's default button
+    /// shows, the fill in front; a missing colour draws a No Color mark. A white fill and a black stroke by default.
+    pub fn default_colors(mut self, fill_stroke: [Option<Srgba>; 2]) -> Self {
+        self.default_colors = fill_stroke;
         self
     }
 
@@ -711,6 +721,7 @@ impl<'a> ColorPanel<'a> {
             layout,
             wells,
             buttons,
+            default_colors,
             edited,
             shown: rows,
             recent,
@@ -758,6 +769,7 @@ impl<'a> ColorPanel<'a> {
                 inputs: Inputs {
                     wells: wells.as_ref(),
                     buttons: buttons.as_ref(),
+                    default_colors,
                     edited: edited.as_ref(),
                     shown: rows.as_ref().unwrap_or(&default_rows),
                     recent,
@@ -1207,7 +1219,7 @@ impl Body<'_> {
             ColorPanelLayout::FillStroke => {
                 let [swap, default] =
                     self.inputs.buttons.cloned().unwrap_or_else(|| [self.words.swap_colors.clone(), self.words.default_colors.clone()]);
-                pair.swap_button(swap).default_button(default)
+                pair.swap_button(swap).default_button(default).default_button_colors(self.inputs.default_colors)
             }
         };
         let pair = pair.show(ui);

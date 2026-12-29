@@ -188,6 +188,77 @@ fn binary_integer_writer_reports_error_unless_lossy_normalized() {
     assert_eq!(back[0].checked_i64(), Some(0));
 }
 
+/// The count checked up front stops where the reader stops: at group 0 `EOF`, however the 0 is spelled.
+#[test]
+fn text_after_the_end_does_not_count_against_the_tag_limit() {
+    for zero in ["0", "  0", "000", "+0"] {
+        let text = format!("0\nSECTION\n{zero}\nEOF\n{}", "999\nafter the end\n".repeat(5));
+        assert_eq!(parse_with_limit(text.as_bytes(), 2).map(|t| t.len()).ok(), Some(2), "{zero:?}");
+    }
+}
+
+/// An escape for a line break stays an escape in text that is no number, so the text is the same
+/// after it is written and read again.
+#[test]
+fn an_invalid_value_keeps_its_escaped_line_break() {
+    let t = parse(b"290\nyes\\U+000Ano\n70\nx\\U+000Dy\n0\nEOF\n").unwrap();
+    assert_eq!(t[..2], [Tag::invalid(290, "yes\\U+000Ano"), Tag::invalid(70, "x\\U+000Dy")]);
+    assert_eq!(parse(write_ascii(&t).as_bytes()).unwrap(), t);
+}
+
+/// Escaped whitespace at either end stays an escape, because reading trims plain whitespace there.
+/// Between other characters it is decoded.
+#[test]
+fn an_invalid_value_keeps_its_escaped_whitespace_at_the_ends() {
+    let t = parse(b"290\n\\U+0020yes\n290\nyes\\U+0009\n70\n\\U+00A0x\n40\nx\\U+0020\n290\nyes\\U+0020no\n0\nEOF\n").unwrap();
+    assert_eq!(
+        t[..5],
+        [
+            Tag::invalid(290, "\\U+0020yes"),
+            Tag::invalid(290, "yes\\U+0009"),
+            Tag::invalid(70, "\\U+00A0x"),
+            Tag::invalid(40, "x\\U+0020"),
+            Tag::invalid(290, "yes no"),
+        ]
+    );
+    assert_eq!(parse(write_ascii(&t).as_bytes()).unwrap(), t);
+}
+
+/// The digits of a boolean decide whether it is a whole number, not the `f64` nearest to it.
+#[test]
+fn a_boolean_is_checked_before_it_is_rounded() {
+    let read = |text: &str| parse(format!("290\n{text}\n0\nEOF\n").as_bytes()).unwrap()[0].value.clone();
+    for text in ["10e-1", "0.1e1", "1.50E+1", "-1.0", "5.", "1200e-2", "1e300"] {
+        assert_eq!(read(text), Value::Bool(true), "{text}");
+    }
+    for text in ["0.00", "-0", ".0", "0e-400", "0e99999999999999999999"] {
+        assert_eq!(read(text), Value::Bool(false), "{text}");
+    }
+    for text in ["1.0000000000000001", "9007199254740992.5", "1e-400", "1e-99999999999999999999", "0.01e1", "1200e-3", "1e400"] {
+        assert_eq!(read(text), Value::Invalid(text.into()), "{text}");
+    }
+}
+
+/// Boolean groups accept finite whole numbers and preserve other text as invalid.
+#[test]
+fn a_boolean_that_is_not_a_whole_number_is_invalid() {
+    let t = parse(b"290\n1\n290\n1.0\n290\n0\n290\nyes\n290\n\\U+0031\n290\nNaN\n290\n0.5\n0\nEOF\n").unwrap();
+    let values: Vec<_> = t.iter().take(7).map(|t| t.value.clone()).collect();
+    let invalid = |s: &str| Value::Invalid(s.into());
+    assert_eq!(
+        values,
+        [Value::Bool(true), Value::Bool(true), Value::Bool(false), invalid("yes"), invalid("\\U+0031"), invalid("NaN"), invalid("0.5")]
+    );
+    assert_eq!((t[3].checked_i64(), t[3].i64()), (None, 0), "the plain accessor still gives 0");
+    assert_eq!(parse(write_ascii(&t).as_bytes()).unwrap(), t, "the text is written back");
+
+    // Binary DXF has one byte for a boolean, with no value for an invalid one.
+    let tags = [t[3].clone(), Tag::s(0, "EOF")];
+    let refused = write_binary(&tags, true);
+    assert!(matches!(&refused, Err(craft_dxf::DxfError::InvalidInteger { code: 290, text }) if text == "yes"), "{refused:?}");
+    assert_eq!(parse(&craft_dxf::write_binary_lossy(&tags, true)).unwrap()[0].value, Value::Bool(false));
+}
+
 /// An unsigned value spelled as a float reads as the same spelled as an integer (#1026 review):
 /// `65535.0` is 65535 like `65535`, not 32767.
 #[test]

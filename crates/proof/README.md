@@ -19,7 +19,7 @@ craft-proof = { git = "https://github.com/storytold/craft-libs", rev = "<commit>
 | French (fr-FR, fr-CA and other French pack locales) | the installed Language pack or Hunspell dictionary; dictionary-driven elisions and accent-oriented suggestions | conservative typography and basic checks, with Quebec punctuation spacing in fr-CA | the Language pack (generic fr fallback) |
 | German | — | — | TeX patterns (embedded, or a Language pack) |
 | Bulgarian | — | — | syllable rules |
-| Gujarati, Hindi | the installed Hunspell dictionary (Gujarati: a word with a nukta also matches it without one; Hindi: nukta letters spelled either way) | generic checks | akshara rules (a Language pack's exception words first) |
+| Gujarati, Hindi | the installed Hunspell dictionary (Gujarati: a word with a nukta also matches it without one; Hindi: nukta letters spelled either way, and a loanword's nukta on क ख ग ज फ written or left out) | generic checks | akshara rules (a Language pack's exception words first) |
 | Marathi (mr), Nepali (ne), Sanskrit (sa), Maithili (mai), Bhojpuri (bho), Konkani (kok), Goan Konkani (gom), Kashmiri in Devanagari (ks-Deva), Bengali (bn), Assamese (as), Punjabi in Gurmukhi (pa), Odia (or), Tamil (ta), Telugu (te), Kannada (kn), Malayalam (ml) | its Language pack or Hunspell dictionary, as any pack language | — | akshara rules (a Language pack's exception words first) |
 
 Grammar rules, suggestion tuning and the rule-based hyphenation are code: they work in every

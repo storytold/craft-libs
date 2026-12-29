@@ -48,8 +48,9 @@ pub enum WebFormat {
 }
 
 impl WebFormat {
-    /// Every format, in the order of the format list.
-    pub const ALL: [WebFormat; 6] = [WebFormat::Gif, WebFormat::Png8, WebFormat::Png24, WebFormat::Jpeg, WebFormat::WebP, WebFormat::Wbmp];
+    /// Every format, in the order of the format list: the reference application's GIF, JPEG, PNG-8, PNG-24 and WBMP,
+    /// then WebP, which it does not offer. Settings name a format, not its place, so the order can change.
+    pub const ALL: [WebFormat; 6] = [WebFormat::Gif, WebFormat::Jpeg, WebFormat::Png8, WebFormat::Png24, WebFormat::Wbmp, WebFormat::WebP];
 
     /// The extension of a file in this format, without the dot.
     pub fn extension(self) -> &'static str {
@@ -201,6 +202,14 @@ pub enum ColorTableEdit {
     Sort(TableOrder),
     /// Restores the generated table.
     Restore,
+    /// The preset's name at the time of the pick. The host replaces the current table with the preset's table,
+    /// or restores the generated table if the preset has none. This event follows any [`ColorTableEdit::Restore`]
+    /// from the same pick. In every pass, the host takes and applies table events before applying preset events
+    /// so the name still resolves.
+    ///
+    /// The dialog requests the wanted variants with a new revision even if the settings stay equal. The host
+    /// applies the event before encoding those variants.
+    Preset(String),
     /// Save Color Table…: the host asks for a path and writes the shown table to a color table file.
     Save,
     /// Load Color Table…: the host asks for a color table file and makes its colors the table.
@@ -229,7 +238,8 @@ pub struct ColorTableEvent {
     /// The edit.
     pub edit: ColorTableEdit,
     /// The selected colors, so the host skips those the shown table no longer has.
-    /// Empty for [`ColorTableEdit::Save`] and [`ColorTableEdit::Load`], which apply to the whole table.
+    /// Empty for [`ColorTableEdit::Preset`], [`ColorTableEdit::Save`] and [`ColorTableEdit::Load`], which apply to the
+    /// whole table.
     pub colors: Vec<[u8; 3]>,
 }
 
@@ -261,13 +271,20 @@ pub enum WebDocument {
     Vector {
         /// The artboards' names.
         artboards: Vec<String>,
+        /// The host encodes artboard fills and offers the Include Artboard Fill checkbox.
+        artboard_fill_control: bool,
     },
 }
 
 impl WebDocument {
     /// A vector document with the artboards `artboards`.
     pub fn vector(artboards: Vec<String>) -> Self {
-        WebDocument::Vector { artboards }
+        WebDocument::Vector { artboards, artboard_fill_control: false }
+    }
+
+    /// A vector document whose host can include or omit artboard fills when clipped.
+    pub fn vector_with_artboard_fill(artboards: Vec<String>) -> Self {
+        WebDocument::Vector { artboards, artboard_fill_control: true }
     }
 }
 
@@ -397,6 +414,9 @@ pub struct SaveForWebOptions {
     /// A vector document's output is clipped to the artboard.
     #[serde(default)]
     pub clip_to_artboard: bool,
+    /// Includes the artboard's fill in the export when clipped to the artboard.
+    #[serde(default = "include_artboard_fill_default")]
+    pub include_artboard_fill: bool,
     /// The artboard a clipped vector document is written for.
     #[serde(default)]
     pub artboard: Option<usize>,
@@ -425,6 +445,11 @@ pub struct SaveForWebOptions {
 }
 
 fn constrain_default() -> bool {
+    true
+}
+
+/// Existing vector export settings include the artboard fill.
+fn include_artboard_fill_default() -> bool {
     true
 }
 
@@ -526,6 +551,7 @@ impl Default for SaveForWebOptions {
             lossy: 0,
             anti_alias: WebAntiAlias::default(),
             clip_to_artboard: false,
+            include_artboard_fill: include_artboard_fill_default(),
             artboard: None,
             matte: [255, 255, 255],
             convert_srgb: true,
@@ -720,6 +746,9 @@ pub struct SaveForWebResult {
     pub width: u32,
     /// The output height in pixels.
     pub height: u32,
+    /// The color table events still pending from [`HostedSaveForWeb`](super::HostedSaveForWeb) at confirmation,
+    /// in order. The host applies them before it uses `options`.
+    pub table_events: Vec<ColorTableEvent>,
     pub(super) remember: Option<(SaveKey, Last)>,
 }
 

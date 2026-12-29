@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use craft_timeline::Tick;
 
 use super::bento;
+use crate::grouped::Grouped;
 use crate::model::{CItem, CKind, Document, Gain, Source, ticks_to_units};
 use crate::{Error, Identity, Report, Result};
 
@@ -21,12 +22,13 @@ pub(crate) fn uid(prefix: u32, major: u32, minor: u32) -> Uid {
 
 struct W<'a> {
     b: bento::Writer,
-    refs: HashMap<u32, Vec<u32>>,
     ddefs: HashMap<&'static str, u32>,
     edefs: HashMap<&'static str, u32>,
     defs: Vec<u32>,
     report: &'a mut Report,
     inexact: bool,
+    /// Whether a list has more references than its 16-bit count can give.
+    list_too_long: bool,
 }
 
 fn rational(n: i64, d: i64) -> Vec<u8> {
@@ -57,16 +59,18 @@ impl W<'_> {
         self.b.set(o, p, ty, &(v.clamp(i32::MIN as i64, i32::MAX as i64) as i32).to_be_bytes());
     }
     fn r#ref(&mut self, o: u32, p: &str, target: u32) {
-        self.b.set(o, p, "omfi:ObjRef", &target.to_be_bytes());
-        self.refs.entry(o).or_default().push(target);
+        self.b.set_with_references(o, p, "omfi:ObjRef", &target.to_be_bytes(), &[target]);
     }
     fn refs(&mut self, o: u32, p: &str, targets: &[u32]) {
-        let mut v = (targets.len() as u16).to_be_bytes().to_vec();
+        let Ok(count) = u16::try_from(targets.len()) else {
+            self.list_too_long = true;
+            return;
+        };
+        let mut v = count.to_be_bytes().to_vec();
         for t in targets {
             v.extend_from_slice(&t.to_be_bytes());
         }
-        self.b.set(o, p, "omfi:ObjRefArray", &v);
-        self.refs.entry(o).or_default().extend_from_slice(targets);
+        self.b.set_with_references(o, p, "omfi:ObjRefArray", &v, targets);
     }
     fn u(&mut self, t: Tick, rate: (i64, i64)) -> i64 {
         let (n, exact) = ticks_to_units(t, rate.0, rate.1);
@@ -151,12 +155,14 @@ impl W<'_> {
             }
             Gain::Varying { linear, points } => {
                 let mut pts = Vec::new();
+                let kind = self.ddef("omfi:data:Rational");
                 for (off, a) in points {
                     let o = self.u(base + *off, rate) - self.u(base, rate);
                     let p = self.obj(b"CTLP");
+                    self.r#ref(p, "OMFI:CTLP:DataKind", kind);
                     self.b.set(p, "OMFI:CTLP:Time", "omfi:Rational", &rational(o, seg_len.max(1)));
                     self.b.set(p, "OMFI:CTLP:Value", "omfi:DataValue", &amp(*a));
-                    self.b.set(p, "OMFI:CTLP:EditHint", "omfi:EditHintType", &[0]);
+                    self.b.set(p, "OMFI:CTLP:EditHint", "omfi:EditHintType", &0u16.to_be_bytes());
                     pts.push(p);
                 }
                 let v = self.obj(b"VVAL");
@@ -185,9 +191,26 @@ fn rate_of(s: &Source) -> (i64, i64) {
 }
 
 pub(crate) fn write(doc: &Document, identity: &Identity<'_>, report: &mut Report) -> Result<Vec<u8>> {
+    // the offsets in a file have 32 bits
+    write_within(doc, identity, report, u32::MAX as usize)
+}
+
+/// The file, or an error when it would have more than `max` bytes.
+pub(super) fn write_within(doc: &Document, identity: &Identity<'_>, report: &mut Report, max: usize) -> Result<Vec<u8>> {
+    let too_large = || Error::Other("an OMF file cannot be larger than 4 GiB; link the audio instead of embedding it".into());
+    // before the audio is copied into the file
+    let audio = doc.sources.iter().filter(|s| s.kind == CKind::Sound).filter_map(|s| s.embedded.as_ref());
+    if audio.fold(0usize, |total, pcm| total.saturating_add(pcm.len())) > max {
+        return Err(too_large());
+    }
+    container(doc, identity, report)?.finish_within(max).ok_or_else(too_large)
+}
+
+/// The objects of the file.
+pub(super) fn container(doc: &Document, identity: &Identity<'_>, report: &mut Report) -> Result<bento::Writer> {
     let comp = doc.compositions.first().ok_or(Error::Empty)?;
     let mut w =
-        W { b: bento::Writer::new(), refs: HashMap::new(), ddefs: HashMap::new(), edefs: HashMap::new(), defs: Vec::new(), report, inexact: false };
+        W { b: bento::Writer::new(), ddefs: HashMap::new(), edefs: HashMap::new(), defs: Vec::new(), report, inexact: false, list_too_long: false };
     let mut seed = fnv(comp.name.as_bytes(), 0xCBF2_9CE4_8422_2325);
     for s in &doc.sources {
         seed = fnv(s.path.as_deref().unwrap_or("").as_bytes(), fnv(s.key.as_bytes(), seed));
@@ -202,17 +225,14 @@ pub(crate) fn write(doc: &Document, identity: &Identity<'_>, report: &mut Report
     let mut media_data = Vec::new();
     let mut master_ref: HashMap<usize, (Uid, u32)> = HashMap::new();
     // media
-    let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+    let mut groups = Grouped::new();
     for (i, s) in doc.sources.iter().enumerate() {
         if s.kind != CKind::Sound {
             continue;
         }
-        match groups.iter_mut().find(|(k, _)| *k == s.key) {
-            Some((_, v)) => v.push(i),
-            None => groups.push((s.key.clone(), vec![i])),
-        }
+        groups.entry(s.key.as_str(), Vec::new).push(i);
     }
-    for (_, members) in &groups {
+    for members in groups.into_values() {
         let first = &doc.sources[members[0]];
         let master = new_uid();
         let tc = members.iter().find_map(|&i| doc.sources[i].start_tc.map(|t| (t, doc.sources[i].tc_rate)));
@@ -245,7 +265,7 @@ pub(crate) fn write(doc: &Document, identity: &Identity<'_>, report: &mut Report
                 w.b.set(md, "OMFI:MDAT:MobID", "omfi:UID", &file);
                 w.b.set(
                     md,
-                    "OMFI:WAVE:Data",
+                    "OMFI:WAVE:AudioData",
                     "omfi:DataValue",
                     &craft_audio::pcm_wav_file(pcm, u16::try_from(s.file_channels.max(1)).unwrap_or(u16::MAX), s.sample_rate, s.bits),
                 );
@@ -358,7 +378,10 @@ pub(crate) fn write(doc: &Document, identity: &Identity<'_>, report: &mut Report
     w.str(ident, "OMFI:IDNT:ProductVersionString", identity.version);
     w.str(ident, "OMFI:IDNT:Platform", identity.platform);
     w.b.set(ident, "OMFI:IDNT:Date", "omfi:TimeStamp", &[0, 0, 0, 0, 1]);
-    let head = w.obj(b"HEAD");
+    w.b.set(ident, "OMFI:IDNT:IDByteOrder", "omfi:Int16", &0x4D4Di16.to_be_bytes());
+    // the header is the object that also describes the container
+    let head = bento::TOC_OBJECT;
+    w.b.set(head, "OMFI:OOBJ:ObjClass", "omfi:ClassID", b"HEAD");
     w.b.set(head, "OMFI:HEAD:ByteOrder", "omfi:Int16", &0x4D4Di16.to_be_bytes());
     w.b.set(head, "OMFI:HEAD:LastModified", "omfi:TimeStamp", &[0, 0, 0, 0, 1]);
     w.b.set(head, "OMFI:HEAD:Version", "omfi:VersionType", &[2, 0]);
@@ -368,16 +391,12 @@ pub(crate) fn write(doc: &Document, identity: &Identity<'_>, report: &mut Report
     let defs = w.defs.clone();
     w.refs(head, "OMFI:HEAD:DefinitionObjects", &defs);
     w.refs(head, "OMFI:HEAD:IdentificationList", &[ident]);
-    let refs = std::mem::take(&mut w.refs);
-    let mut keys: Vec<_> = refs.keys().copied().collect();
-    keys.sort_unstable();
-    for k in keys {
-        let mut t = refs[&k].clone();
-        t.sort_unstable();
-        t.dedup();
-        w.b.set_references(k, &t);
+    if w.list_too_long {
+        return Err(Error::Other(
+            "an OMF list cannot have more than 65,535 entries: use fewer items in a track, gain points in a clip or media files".into(),
+        ));
     }
-    Ok(w.b.finish())
+    Ok(w.b)
 }
 
 fn descriptor(w: &mut W, s: &Source, len: i64) -> u32 {

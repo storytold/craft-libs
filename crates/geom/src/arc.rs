@@ -25,7 +25,7 @@ impl ArcPath {
     pub fn new(path: &PathData) -> Self {
         let mut segs = Vec::new();
         let mut cum = 0.0;
-        for s in path.to_bezpath().segments() {
+        for s in path.path_segments() {
             let l = crate::path::measured_arclen(&s, ACCURACY);
             if l.is_finite() && l > 1e-9 {
                 segs.push((s, cum, l));
@@ -134,15 +134,17 @@ impl ArcPath {
             }
         }
         runs.sort_by(|a, b| a.0.total_cmp(&b.0));
-        // Stretches that meet or overlap are one.
-        let mut merged: Vec<(f64, f64)> = vec![];
-        for (a, z) in runs {
-            match merged.last_mut() {
-                Some(last) if a <= last.1 + near => last.1 = last.1.max(z),
-                _ => merged.push((a, z)),
+        // Merge stretches that meet or overlap in place. dedup_by passes the
+        // later run first and retains the earlier run when they are merged.
+        runs.dedup_by(|next, previous| {
+            if next.0 <= previous.1 + near {
+                previous.1 = previous.1.max(next.1);
+                true
+            } else {
+                false
             }
-        }
-        let (first, last) = (*merged.first()?, *merged.last()?);
+        });
+        let (first, last) = (*runs.first()?, *runs.last()?);
         if !self.closed {
             return Some((first.0 + last.1) * 0.5);
         }
@@ -151,7 +153,7 @@ impl ArcPath {
         // gap between two of them (the gap from the last round to the first included).
         let wrap = first.0 + len - last.1;
         let (mut gap, mut from, mut to) = (wrap, first.0, last.1);
-        for w in merged.windows(2) {
+        for w in runs.windows(2) {
             if let [a, b] = w
                 && b.0 - a.1 > gap
             {

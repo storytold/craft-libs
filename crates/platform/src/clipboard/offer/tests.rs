@@ -20,17 +20,17 @@ fn parts<'a>(plan: &'a Plan<'_>) -> Vec<(usize, &'a str)> {
 }
 
 /// A 2×1 bitmap with one half-transparent pixel.
-fn pixels() -> ClipboardImage {
+pub(super) fn pixels() -> ClipboardImage {
     ClipboardImage { width: 2, height: 1, rgba: vec![255, 0, 0, 255, 0, 0, 255, 128] }
 }
 
 /// The PNG of [`pixels`].
-fn png() -> Vec<u8> {
+pub(super) fn png() -> Vec<u8> {
     crate::clipboard::dib::png(&pixels()).expect("PNG")
 }
 
 /// A directory holding an empty file of each of `names`, and the files' paths as a plan holds them.
-fn files_in(names: &[&str]) -> (crate::temp::TempDir, Vec<std::path::PathBuf>, Vec<std::path::PathBuf>) {
+pub(super) fn files_in(names: &[&str]) -> (crate::temp::TempDir, Vec<std::path::PathBuf>, Vec<std::path::PathBuf>) {
     let dir = crate::temp::TempDir::new("craft-clipboard-files").unwrap();
     let paths: Vec<_> = names.iter().map(|name| dir.path().join(name)).collect();
     for path in &paths {
@@ -42,7 +42,7 @@ fn files_in(names: &[&str]) -> (crate::temp::TempDir, Vec<std::path::PathBuf>, V
 }
 
 /// The app's decoder for [`png`].
-fn decode(png: &[u8]) -> Option<ClipboardImage> {
+pub(super) fn decode(png: &[u8]) -> Option<ClipboardImage> {
     let image = image::load_from_memory_with_format(png, image::ImageFormat::Png).ok()?.into_rgba8();
     Some(ClipboardImage { width: image.width(), height: image.height(), rgba: image.into_raw() })
 }
@@ -128,6 +128,23 @@ fn a_file_list_is_written_as_files() {
     // Text put first stays first, with the files beside it.
     let flavors = [Flavor::text("names"), Flavor::files(&paths)];
     assert_eq!(parts(&Plan::new(&flavors, None)), [(0, TEXT), (1, "files")]);
+}
+
+// Cargo runs the tests in the crate's folder, so both names are files there. An empty path names no file and leaves the
+// others in the list.
+#[test]
+fn a_relative_path_is_the_same_file_as_its_absolute_one() {
+    let relative = ["Cargo.toml", "src/lib.rs"].map(std::path::PathBuf::from);
+    let absolute = relative.clone().map(|path| std::path::absolute(path).unwrap());
+    let mixed = [relative[0].clone(), std::path::PathBuf::new(), absolute[1].clone()];
+    let expected = Flavor::files(&absolute);
+    for paths in [&relative[..], &mixed] {
+        let list = Flavor::files(paths);
+        assert_eq!(list, expected, "{paths:?}");
+        let flavors = [list];
+        let plan = Plan::new(&flavors, None);
+        assert!(matches!(&plan.parts[..], [part] if matches!(&part.content, Content::Files(files) if files[..] == absolute)), "{paths:?}");
+    }
 }
 
 // A write keeps every flavour the platforms carry, in the caller's order, whichever comes first: text and a bitmap
@@ -730,7 +747,7 @@ fn synchronous_incr_wait_is_capped_shorter_than_deferred() {
 
 // A data-control owner that sends part of its data and then neither sends more nor closes the pipe would block a
 // synchronous paste forever; the read ends at the stall limit and the unfinished data counts as absent.
-#[cfg(target_os = "linux")]
+#[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn data_control_read_ends_when_the_owner_stops_sending() {
     use std::io::Write;
@@ -749,9 +766,26 @@ fn data_control_read_ends_when_the_owner_stops_sending() {
     assert_eq!(super::unix::data_control_bytes(&reader, 1024, Instant::now() + total, stall), Ok(Some(b"whole".to_vec())));
 }
 
+// The owner keeps the pipe open in both reads, so neither waits for its end: past the limit the read fails at once, and
+// past its deadline it starts no wait.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn data_control_read_of_an_open_pipe_ends_at_the_size_limit_and_at_the_deadline() {
+    use crate::clipboard::types::ClipboardError;
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+    let stall = Duration::from_secs(30);
+
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    writer.write_all(b"whole").unwrap();
+    assert_eq!(super::unix::data_control_bytes(&reader, 4, Instant::now() + stall, stall), Err(ClipboardError::TooLarge { limit: 4 }));
+    assert_eq!(super::unix::data_control_bytes(&reader, 1024, Instant::now(), stall), Ok(None));
+    drop(writer);
+}
+
 // Every type a read tries waits for the owner until the one end the read set, so an owner that stalls on each of
 // several types holds a paste for one read's limit, not one stall per type.
-#[cfg(target_os = "linux")]
+#[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn a_stalling_owner_holds_a_read_of_several_types_once() {
     use crate::clipboard::types::{EPS, PDF, PNG, SVG};
@@ -1241,6 +1275,91 @@ fn encoded_and_rtf_reads_list_the_offer_once() {
     assert_eq!(read_targets, vec!["Image/PNG"]);
 }
 
+#[cfg(all(unix, not(target_os = "macos"), feature = "clipboard-system"))]
+#[test]
+fn system_clipboard_read_lists_the_offer_once_across_requested_types() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::FakeOffer;
+    use crate::clipboard::backend::{ClipboardBackend, SystemClipboard};
+    use crate::clipboard::types::{HTML, PDF, PNG, RTF, SVG, TEXT};
+
+    let listed = Arc::new(AtomicUsize::new(0));
+    let fake = FakeOffer {
+        formats: vec!["TARGETS".to_owned(), "Image/PNG".to_owned()],
+        payloads: [("Image/PNG".to_owned(), b"png".to_vec())].into(),
+        listed: Arc::clone(&listed),
+    };
+    let mut clipboard = SystemClipboard::with_fake_offer(fake);
+
+    // Five types the offer lacks are tried before the one it holds; all six share one listing.
+    let types = [HTML, TEXT, SVG, PDF, RTF, PNG];
+    let flavor = clipboard.read(&types, 1024).unwrap().expect("the PNG is on offer");
+    assert_eq!(flavor.mime, PNG);
+    assert_eq!(flavor.data, b"png");
+    assert_eq!(listed.load(Ordering::SeqCst), 1, "one read lists the offer once, not once per requested type");
+
+    // The cache lasts one read: the clipboard may have changed before the next.
+    clipboard.read(&types, 1024).unwrap().expect("the PNG is on offer");
+    assert_eq!(listed.load(Ordering::SeqCst), 2);
+}
+
+/// The clipboard of an X11 owner that lists the names in `offer` and gives the bytes beside each.
+#[cfg(all(unix, not(target_os = "macos"), feature = "clipboard-system"))]
+fn x11_owner(offer: &[(&str, &[u8])]) -> crate::clipboard::backend::SystemClipboard {
+    crate::clipboard::backend::SystemClipboard::with_fake_offer(super::FakeOffer {
+        formats: offer.iter().map(|(name, _)| (*name).to_owned()).collect(),
+        payloads: offer.iter().map(|(name, bytes)| ((*name).to_owned(), bytes.to_vec())).collect(),
+        listed: std::sync::Arc::default(),
+    })
+}
+
+// These owners are never asked for a format they don't list, which some answer with the content they have.
+#[cfg(all(unix, not(target_os = "macos"), feature = "clipboard-system"))]
+#[test]
+fn an_x11_format_that_is_not_listed_reads_as_none() {
+    use crate::clipboard::backend::ClipboardBackend;
+    use crate::clipboard::types::{BITMAP, HTML, PNG, TEXT};
+
+    let mut picture = x11_owner(&[(PNG, b"png")]);
+    assert_eq!(picture.read(&[TEXT], 1024), Ok(None));
+    assert_eq!(picture.read(&[HTML], 1024), Ok(None));
+    let flavor = picture.read(&[HTML, TEXT, PNG], 1024).unwrap().expect("the picture after the text it lacks");
+    assert_eq!((&*flavor.mime, &*flavor.data), (PNG, &b"png"[..]));
+
+    let mut text = x11_owner(&[("UTF8_STRING", b"words")]);
+    assert_eq!(text.read(&[BITMAP], 1024), Ok(None));
+    assert_eq!(text.read(&[HTML], 1024), Ok(None));
+}
+
+#[cfg(all(unix, not(target_os = "macos"), feature = "clipboard-system"))]
+#[test]
+fn x11_text_and_html_are_read_by_the_name_the_owner_lists() {
+    use crate::clipboard::backend::ClipboardBackend;
+    use crate::clipboard::types::{ClipboardError, HTML, TEXT};
+
+    let read = |name, bytes, mime| x11_owner(&[(name, bytes)]).read(&[mime], 8).map(|flavor| flavor.map(|flavor| flavor.data));
+    assert_eq!(read("utf8_string", b"words", TEXT), Ok(Some(b"words".to_vec())));
+    assert_eq!(read("text/plain;charset=utf-8", b"words", TEXT), Ok(Some(b"words".to_vec())));
+    assert_eq!(read("text/plain", b"words", TEXT), Ok(Some(b"words".to_vec())));
+    assert_eq!(read("STRING", b"\xe9", TEXT), Ok(Some("é".as_bytes().to_vec())));
+    assert_eq!(read("text/plain", b"\xff", TEXT), Ok(None));
+    assert_eq!(read("text/plain", b"more words", TEXT), Err(ClipboardError::TooLarge { limit: 8 }));
+    assert_eq!(read("Text/HTML", b"<b>a</b>", HTML), Ok(Some(b"<b>a</b>".to_vec())));
+    assert_eq!(read("text/html;charset=utf-8", b"<b>a</b>", HTML), Ok(Some(b"<b>a</b>".to_vec())));
+}
+
+#[cfg(all(unix, not(target_os = "macos"), feature = "clipboard-system"))]
+#[test]
+fn ordinary_x11_text_reads_string_before_plain_text() {
+    use crate::clipboard::backend::ClipboardBackend;
+    use crate::clipboard::types::TEXT;
+
+    let mut clipboard = x11_owner(&[("text/plain", b"plain"), ("STRING", b"string")]);
+    assert_eq!(clipboard.read(&[TEXT], 8).unwrap().unwrap().data, b"string");
+}
+
 // A write reports the smallest index among the flavours it set and fails only when none was set.
 #[test]
 fn a_write_reports_its_first_flavour_written() {
@@ -1255,7 +1374,7 @@ fn a_write_reports_its_first_flavour_written() {
 }
 
 /// An app's format with names of its own on macOS and Windows, registered by the tests that use it.
-static TEST_FRAGMENT: crate::clipboard::types::ClipFormat =
+pub(super) static TEST_FRAGMENT: crate::clipboard::types::ClipFormat =
     crate::clipboard::types::ClipFormat { mime: "application/x-test-fragment", macos: "com.example.test-fragment", windows: "Test Fragment" };
 /// An app type nobody registers.
 const PRIVATE: &str = "application/x-test-private";

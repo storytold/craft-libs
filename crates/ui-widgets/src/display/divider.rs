@@ -1,7 +1,7 @@
 //! `Divider`: a separator line as wide as a divider rule, horizontal or vertical.
-use crate::contract::{Common, Component, Cx, InBar, InMenu, MeasureCx, PaintUi, Role};
+use crate::contract::{Common, Component, Cx, InBar, InMenu, MeasureCx, PaintUi, PanelRules, Role};
 use crate::primitives::RuleKind;
-use crate::style::{ComponentStyle, RuleWidth, StyleCx};
+use crate::style::{BarRules, ComponentStyle, PanelRuleLook, RULE_GLOW_REACH, RuleWidth, StyleCx, UiTokens};
 use craft_behavior::{Metrics, Sense};
 use egui::{Response, Vec2};
 
@@ -22,6 +22,8 @@ pub struct DividerStyle {
     length: f32,
     /// A horizontal line in a menu or with `DividerRoom::Separator`, with its room.
     separator: SeparatorRule,
+    /// The line outside a menu: the scope's `PanelRules`, and in a bar or a tool rail the look set for its rules.
+    panel: PanelRuleLook,
 }
 
 /// A line between groups of items, in a menu (a horizontal [`Divider`]) or a list (`ListRow::separator`): the divider
@@ -65,7 +67,8 @@ pub enum DividerRoom {
 
 /// A separator line in the divider colour, snapped to the pixel grid. A horizontal line takes the width it is
 /// offered (at least one control height; in a content-sized column it never widens the column) and a vertical one the height of its row, at least a control's height. In a bar it
-/// shows only with the member after it. Decoration: it is not in the AccessKit tree.
+/// shows only with the member after it. In a panel whose scope sets [`PanelRules`] it has that look, and in a bar or a tool rail the look the app
+/// gives its rules (`Bar::rules`, `ToolRail::rules`). Decoration: it is not in the AccessKit tree.
 #[derive(crate::contract::Component)]
 pub struct Divider {
     #[common]
@@ -119,7 +122,12 @@ impl Component for Divider {
             slot: cx.tokens.space.gap.item,
             length: cx.control().height,
             separator: SeparatorRule::of(cx),
+            panel: cx.env::<BarRules>().look(cx.tokens, cx.env::<InBar>().0, cx.env::<PanelRules>()),
         }
+    }
+
+    fn paint_outset(_: &UiTokens) -> f32 {
+        RULE_GLOW_REACH
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
@@ -152,7 +160,12 @@ impl Component for Divider {
             Axis::Horizontal => (rect.left_center(), rect.right_center()),
             Axis::Vertical => (rect.center_top(), rect.center_bottom()),
         };
-        ui.draw().rule(self.rule, from, to);
+        match self.rule {
+            RuleKind::Divider if !cx.env.get::<InMenu>().0 => {
+                ui.draw().panel_rule(&cx.style.panel, from, to, cx.flow_gap.unwrap_or(0.0));
+            }
+            rule => ui.draw().rule(rule, from, to),
+        }
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {

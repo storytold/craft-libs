@@ -200,10 +200,15 @@ fn a_recent_row_names_its_full_path_and_reveals_remove_on_hover_or_focus() {
     assert!(log.borrow().contains(&StartAction::ClearRecent), "Clear reports ClearRecent: {:?}", log.borrow());
 }
 
-/// `RecentRemove::Always` shows every row's remove part with the pointer away and nothing focused, where the default
-/// shows none, and the shown part removes its own row's file.
+/// `RecentRemove::Always` draws every row's remove part with the pointer away and nothing focused, where the default
+/// draws none, and the shown part removes its own row's file. Both lists expose every row's part: a hidden one keeps
+/// its node (L-200).
 #[trial]
 fn a_list_that_always_shows_remove_offers_it_on_every_row_at_rest() {
+    let drawn = |fixture: &mut Fixture, removes: &[Target]| {
+        let shapes = fixture.frame_shapes();
+        removes.iter().filter(|remove| shapes.iter().any(|shape| remove.rect.contains_rect(shape.visual_bounding_rect()))).count()
+    };
     let at_rest = |remove: RecentRemove| {
         let log: Log = Rc::default();
         let seen = Rc::clone(&log);
@@ -223,10 +228,11 @@ fn a_list_that_always_shows_remove_offers_it_on_every_row_at_rest() {
             .collect();
         (fixture, log, removes)
     };
-    let (_, _, hidden) = at_rest(RecentRemove::Revealed);
-    assert!(hidden.is_empty(), "the default list keeps its remove parts hidden at rest");
+    let (mut fixture, _, hidden) = at_rest(RecentRemove::Revealed);
+    assert_eq!(hidden.len(), 2, "the default list exposes one remove part per row");
+    assert_eq!(drawn(&mut fixture, &hidden), 0, "the default list keeps its remove parts hidden at rest");
     let (mut fixture, log, shown) = at_rest(RecentRemove::Always);
-    assert_eq!(shown.len(), 2, "the always list shows one remove part per row");
+    assert_eq!(drawn(&mut fixture, &shown), 2, "the always list shows one remove part per row");
     let flyer = recent_row(&fixture, "Flyer.psd").expect("the Flyer row shows");
     let remove = shown.iter().find(|button| flyer.rect.contains(button.center())).expect("the Flyer row has its remove part");
     fixture.click(remove).idle(2);
@@ -1281,7 +1287,7 @@ fn a_short_home_rail_scrolls_to_its_community_links() {
 
     fixture.frame(vec![moved(opening.center())]).frame(vec![craft_ui::testing::pointer::wheel(-400.0)]).settle();
     let link = fixture.by_label("GitHub").expect("the end of the rail can be scrolled into view");
-    assert!(fixture.shown().contains(link.center()), "the link sits inside the short rail: {:?}", link.rect);
+    assert!(fixture.shown().contains_rect(link.rect), "the link sits inside the short rail: {:?}", link.rect);
     assert_eq!(fixture.by_label("Recent").expect("the page stays visible").rect, recent);
 }
 

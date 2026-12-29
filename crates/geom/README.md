@@ -29,6 +29,7 @@ Serde reads of paths go through an anchor budget (`with_anchor_budget`, `anchors
 - `corners`: live corners (fillet and chamfer on anchors).
 - `recognize`: shape recognition (does this path draw a rectangle, an ellipse, a line).
 - `arc`: arc-length parameterisation (`ArcPath`), for text on a path and even spacing.
+- `curvature`: osculating circles, circular-arc recognition, and curvature combs for displaying the curvature along a path.
 - `bez`: Bézier utilities shared by stroke geometry and hit testing.
 - `snap`: grid and pixel snapping math (geometry only; interactive smart guides stay app work until RFC-0030 step 5).
 - `projective`: homographies (`Homography`), for perspective mapping.
@@ -37,4 +38,4 @@ The crate root carries `flatten`, angle constraints (`constrain_angle`, `constra
 
 ## Dependencies
 
-`kurbo`, `serde` and `thiserror` only: no UI, no I/O, no app types. Tests take `craft-testkit` with its `geom` feature from `tests/` only.
+The runtime depends on `kurbo` and `serde`. Tests use `craft-testkit` with its `geom` feature, `proptest` and `serde_json`.

@@ -46,6 +46,13 @@ craft_ui::words! {
     }
 }
 
+craft_ui::words! {
+    /// The optional button that opens the host's output settings.
+    struct OutputSettingsWords {
+        open: "saveForWeb.outputSettings" = "Output Settings…";
+    }
+}
+
 /// The range of a percent slider.
 const PERCENT: RangeInclusive<f64> = 0.0..=100.0;
 /// The range of Quality.
@@ -113,6 +120,8 @@ pub(super) struct Kit<'k> {
     pub(super) optimize: bool,
     /// The table menu has Save Color Table… and Load Color Table….
     pub(super) table_files: bool,
+    /// "Output Settings…" shows.
+    pub(super) output_settings: bool,
     /// The document has slices: the Slices choice shows.
     pub(super) has_slices: bool,
 }
@@ -123,10 +132,14 @@ pub(super) struct Asked {
     /// The matte or palette colour request.
     pub(super) color: Option<ColorRequest>,
     pub(super) presets: Vec<WebPresetEvent>,
+    /// The picked preset's name. Its table event follows any restore from the pick's settings.
+    pub(super) picked_preset: Option<String>,
     pub(super) table: Vec<ColorTableEvent>,
     /// The Optimize rows opened: the host answers the opening size.
     pub(super) optimize_open: bool,
     pub(super) optimize_request: Option<OptimizeRequest>,
+    /// Output Settings… was pressed: the host opens its settings.
+    pub(super) output_settings: bool,
 }
 
 /// The settings column over `options`; the Output size `live.link`, the Color Table's selection, the Preset row's
@@ -162,6 +175,10 @@ pub(super) fn show(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, 
             if has_slices {
                 slices_rows(ui, words, options, vector);
             }
+            if kit.output_settings {
+                let words = Env::of(ui).words::<OutputSettingsWords>();
+                asked.output_settings |= clicked(&Button::new(words.open.clone()).id_salt("output-settings").show(ui));
+            }
         });
         size_section(ui, words, sizing, units, &mut live.link, options, document);
     });
@@ -191,8 +208,10 @@ fn preset_rows(names: &&[String], _: &Env) -> Vec<PresetRow<String>> {
 fn preset_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, live: &mut Live, asked: &mut Asked) {
     let Kit { words, presets, .. } = *kit;
     let names: Vec<String> = presets.iter().map(|preset| preset.name.clone()).collect();
+    live.follow_pick(&names);
     let rows = PresetSource::new(names.as_slice(), PresetFns::new(preset_rows));
-    let held = presets.iter().find(|preset| preset.is_set_in(options)).map(|preset| preset.name.clone());
+    let picked = presets.iter().find(|preset| live.picked_preset.as_ref() == Some(&preset.name) && preset.is_set_in(options));
+    let held = picked.or_else(|| presets.iter().find(|preset| preset.is_set_in(options))).map(|preset| preset.name.clone());
     let picker = PresetPicker::new(words.preset.clone(), Bind::given(held), &rows, Bind::bound(&mut live.preset))
         .field(PickerField::Name)
         .placeholder(words.unnamed.clone());
@@ -208,12 +227,18 @@ fn preset_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, live:
             NamedPresetEvent::Apply(key) => {
                 if let Some(preset) = presets.iter().find(|preset| preset.name == key) {
                     apply_preset(options, preset);
+                    asked.picked_preset = Some(key);
                 }
             }
             NamedPresetEvent::Create { name, .. } => {
                 asked.presets.push(WebPresetEvent::Saved(WebPreset::new(name, options.without_document_fields())));
             }
-            NamedPresetEvent::Rename { key, text, .. } => asked.presets.push(WebPresetEvent::Renamed { from: key, to: text }),
+            NamedPresetEvent::Rename { key, text, .. } => {
+                if live.picked_preset.as_ref() == Some(&key) {
+                    live.renamed_preset = Some(text.clone());
+                }
+                asked.presets.push(WebPresetEvent::Renamed { from: key, to: text });
+            }
             NamedPresetEvent::Delete(key) => asked.presets.push(WebPresetEvent::Deleted(key)),
             _ => {}
         }
@@ -703,14 +728,14 @@ fn size_section(
                     }
                 });
             }
-            WebDocument::Vector { artboards } => vector_rows(ui, words, options, artboards),
+            WebDocument::Vector { artboards, artboard_fill_control } => vector_rows(ui, words, options, artboards, *artboard_fill_control),
         }
     });
 }
 
 /// A vector document's rows of Image Size: Anti-aliasing, Clip to Artboard and, while clipped with more than one
 /// artboard, the Artboard.
-fn vector_rows(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOptions, artboards: &[String]) {
+fn vector_rows(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOptions, artboards: &[String], artboard_fill_control: bool) {
     let entries = [
         Entry::new(WebAntiAlias::None, words.anti_alias_none.clone()),
         Entry::new(WebAntiAlias::Art, words.anti_alias_art.clone()),
@@ -723,6 +748,17 @@ fn vector_rows(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOpt
     });
     if let Some(on) = check(ui, &words.clip_to_artboard, "clip", options.clip_to_artboard) {
         options.clip_to_artboard = on;
+    }
+    if artboard_fill_control
+        && let Some(on) = Checkbox::new(Bind::given(options.include_artboard_fill))
+            .label(words.include_artboard_fill.clone())
+            .id_salt("include-artboard-fill")
+            .enabled(options.clip_to_artboard)
+            .show(ui)
+            .value()
+            .copied()
+    {
+        options.include_artboard_fill = on;
     }
     if options.clip_to_artboard && artboards.len() > 1 {
         let entries: Vec<Entry<usize>> = artboards.iter().enumerate().map(|(at, name)| Entry::new(at, Label::from(name.clone()))).collect();

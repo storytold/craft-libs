@@ -452,10 +452,10 @@ impl<P: Clone + Eq + Hash + Send + Sync + 'static> PaneDrop<'_, P> {
         let one_slot = self.policy == SidePolicy::OneSlot;
         let (edge, before, mark) = match self.zone {
             Zone::Edges { bounds, band } => {
-                let (edge, zone) = zones(bounds, ZoneSize::Depth(band), self.rtl)
-                    .into_iter()
-                    .find_map(|(side, zone)| zone.contains(at).then(|| pane_edge(side).map(|edge| (edge, zone))).flatten())?;
-                (edge, outermost(self.panes, self.policy, edge, dragged), DropMark::Into(zone))
+                let zones = zones(bounds, ZoneSize::Depth(band), self.rtl);
+                let side = zones.side_at(at)?;
+                let edge = pane_edge(side)?;
+                (edge, outermost(self.panes, self.policy, edge, dragged), DropMark::Into(zones.rect(side)))
             }
             Zone::Over { pane, edge, rect } => {
                 let side = Side::of(edge, self.rtl)?;
@@ -624,7 +624,7 @@ impl Container for PaneFrame<'_> {
         let shown = TitleRow::new(cx.label()).strength(HeaderStrength::Strong).actions(self.actions.iter().copied()).show(ui);
         self.taken = shown.action.or(self.taken);
         if let Some(rows) = self.menu.as_mut() {
-            self.menu_opener = rows.hang(ui, &shown, cx.words::<DockWords>().pane_menu.clone());
+            self.menu_opener = rows.hang(ui, &shown, cx.words::<DockWords>().pane_menu.clone(), None);
         }
     }
 

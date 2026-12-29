@@ -236,9 +236,12 @@ fn contours(region: &PathData, width: f64) -> Result<Vec<Contour>, PathOpsError>
 fn longest_edge_middle(points: &[Point]) -> Point {
     let n = points.len();
     (0..n)
-        .map(|i| (points[i], points[(i + 1) % n]))
-        .max_by(|(a, b), (c, d)| a.distance(*b).total_cmp(&c.distance(*d)))
-        .map_or(Point::ZERO, |(a, b)| a.midpoint(b))
+        .map(|i| {
+            let (a, b) = (points[i], points[(i + 1) % n]);
+            (a, b, a.distance(b))
+        })
+        .max_by(|a, b| a.2.total_cmp(&b.2))
+        .map_or(Point::ZERO, |(a, b, _)| a.midpoint(b))
 }
 
 /// Whether box `outer` holds box `inner`, edges included. Boxes are (min x, min y, max x, max y).
@@ -465,6 +468,7 @@ impl<'a> Picker<'a> {
                 let step = (width / 2.0).max(reach / each_side);
                 let mut ys = vec![middle];
                 let mut d = step;
+                #[expect(clippy::while_float, reason = "a step is at least `reach / each_side`, so there are about `each_side` turns at most")]
                 while d < reach {
                     ys.extend([middle - d, middle + d]);
                     d += step;
