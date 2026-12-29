@@ -54,7 +54,9 @@ fn format_time(t: Tick) -> String {
 fn is_on(letter: char, val: &str) -> bool {
     /// The weight from which text counts as bold: semi-bold.
     const BOLD: u32 = 600;
-    match val.parse::<u32>() {
+    // Players read the number and ignore what follows it.
+    let digits = val.split(|c: char| !c.is_ascii_digit()).next().unwrap_or("");
+    match digits.parse::<u32>() {
         Ok(weight) if letter == 'b' && weight > 1 => weight >= BOLD,
         value => value == Ok(1),
     }

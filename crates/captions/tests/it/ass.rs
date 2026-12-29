@@ -154,4 +154,5 @@ fn styles_end_where_the_line_goes_back_to_its_own() {
         assert_eq!(text(&format!("{{\\b1\\i1}}Loud{{{reset}}} and plain")), "<b><i>Loud</i></b> and plain", "{reset}");
     }
     assert_eq!(text("{\\b700}Loud{\\b0}"), "<b>Loud</b>");
+    assert_eq!(text("{\\i1 note}Loud{\\i0 note}"), "<i>Loud</i>");
 }
