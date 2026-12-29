@@ -2,8 +2,8 @@
 //! a type code and a four-character tag. Parsing needs no schema; unknown fields are kept, so the
 //! document mapping can name what it could not import.
 
-use crate::Error;
 use crate::container::Cursor;
+use crate::{Error, Limits};
 
 /// A four-character tag in its readable order (`Desc`, `Chld`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -93,23 +93,25 @@ pub struct Object {
 const INDEXED_FIELDS: usize = 16;
 
 impl Object {
+    /// Creates an object from fields in stream order, building a lookup index if it has many fields.
     pub fn new(class: Tag, kind: Kind, chain: Vec<Tag>, fields: Vec<(Tag, Value)>) -> Self {
         let mut o = Self { class, kind, chain, fields, index: Vec::new() };
-        o.index();
+        o.index(usize::try_from(u32::MAX).unwrap_or(usize::MAX));
         o
     }
 
     /// (Re)build the tag index after `fields` changed.
-    fn index(&mut self) {
+    fn index(&mut self, max_fields: usize) {
         self.index.clear();
-        if self.fields.len() <= INDEXED_FIELDS {
+        // Without an index the fields are searched one by one: a few of them, or more than a u32
+        // position can tell apart.
+        if self.fields.len() <= INDEXED_FIELDS || self.fields.len() > max_fields {
             return;
         }
         let mut index: Vec<(Tag, u32, u32)> = Vec::new();
         if index.try_reserve_exact(self.fields.len()).is_err() {
             return;
         }
-        // Fields beyond u32 positions are impossible: a stream holds at most MAX_VALUES values.
         index.extend(self.fields.iter().enumerate().filter_map(|(i, (t, _))| u32::try_from(i).ok().map(|i| (*t, i, i))));
         // Stable: equal tags stay in stream order, so the run of a tag starts at its first field.
         index.sort_by_key(|(t, _, _)| *t);
@@ -156,12 +158,8 @@ pub struct Stream {
 /// Deepest object nesting accepted; real documents stay well below (each layer level adds three).
 pub const MAX_DEPTH: usize = 384;
 
-const MAX_OBJECTS: usize = 8_000_000;
-
-/// Most values (fields and array elements) one stream may decode. A value takes about 40 bytes
-/// in memory however few it took in the file (a bool array packs eight in a byte), so the size
-/// of the input alone doesn't bound what parsing allocates: a small compressed entry could
-/// otherwise ask for tens of gigabytes. Real documents stay far below.
+/// Most values (fields and array elements) one stream may decode by default
+/// ([`Limits::max_values`]). Real documents stay far below.
 pub const MAX_VALUES: usize = 1 << 24;
 
 struct Parser<'a> {
@@ -170,12 +168,22 @@ struct Parser<'a> {
     /// Shared ids, defined at first use and referenced backwards.
     shared: std::collections::HashMap<u32, ObjId>,
     depth: usize,
-    /// Values decoded so far, against [`MAX_VALUES`].
+    /// Objects whose fields are being read and that are not in `objects` yet.
+    open: usize,
+    /// Values decoded so far, against [`Limits::max_values`].
     values: usize,
+    limits: &'a Limits,
 }
 
-/// Parse a stream (`00 FF 4B 53` header). Bytes after the root's terminator are ignored.
+/// Parse a stream (`00 FF 4B 53` header) within the default [`Limits`]. Bytes after the root's
+/// terminator are ignored.
 pub fn parse(bytes: &[u8]) -> Result<Stream, Error> {
+    parse_within(bytes, &Limits::default())
+}
+
+/// [`parse`] of a stream that may have [`Limits::max_objects`] objects and [`Limits::max_values`]
+/// values. The other limits don't apply to a stream.
+pub fn parse_within(bytes: &[u8], limits: &Limits) -> Result<Stream, Error> {
     let mut c = Cursor::new(bytes, 0);
     if c.take(4)? != b"\x00\xffKS" {
         return Err(Error::Malformed("document stream signature"));
@@ -189,28 +197,43 @@ pub fn parse(bytes: &[u8]) -> Result<Stream, Error> {
     if version == 2 {
         c.u32()?;
     }
-    let mut p = Parser { c, objects: Vec::new(), shared: std::collections::HashMap::new(), depth: 0, values: 0 };
+    let mut p = Parser { c, objects: Vec::new(), shared: std::collections::HashMap::new(), depth: 0, open: 0, values: 0, limits };
     let root = p.push(Object::new(class, Kind::Root, vec![class], Vec::new()))?;
     let fields = p.fields(true, class)?;
     if let Some(o) = p.objects.get_mut(root) {
         o.fields = fields;
-        o.index();
+        o.index(usize::try_from(u32::MAX).unwrap_or(usize::MAX));
     }
     Ok(Stream { root, objects: p.objects })
 }
 
 impl Parser<'_> {
+    /// Fails when the stream may have no more objects.
+    fn room(&self) -> Result<(), Error> {
+        let objects = self.objects.len().saturating_add(self.open);
+        if objects < self.limits.max_objects { Ok(()) } else { Err(Error::Limit("too many objects")) }
+    }
+
+    /// The fields of an object that is pushed after them. It takes its place among the objects
+    /// before they are read, so the objects inside it find that place taken.
+    fn object_fields(&mut self, tagged: bool, class: Tag) -> Result<Vec<(Tag, Value)>, Error> {
+        self.room()?;
+        self.open += 1;
+        let fields = self.fields(tagged, class)?;
+        self.open -= 1;
+        Ok(fields)
+    }
+
     fn push(&mut self, o: Object) -> Result<ObjId, Error> {
-        if self.objects.len() >= MAX_OBJECTS {
-            return Err(Error::Limit("too many objects"));
-        }
+        self.room()?;
         self.objects.push(o);
         Ok(self.objects.len() - 1)
     }
 
-    /// Counts `n` more values against [`MAX_VALUES`], before anything is allocated for them.
+    /// Counts `n` more values against [`Limits::max_values`], before anything is allocated for them.
     fn spend(&mut self, n: usize) -> Result<(), Error> {
-        self.values = self.values.checked_add(n).filter(|&v| v <= MAX_VALUES).ok_or(Error::Limit("too many values in the document stream"))?;
+        self.values =
+            self.values.checked_add(n).filter(|&v| v <= self.limits.max_values).ok_or(Error::Limit("too many values in the document stream"))?;
         Ok(())
     }
 
@@ -318,7 +341,7 @@ impl Parser<'_> {
                 Value::Flags(u64::from_le_bytes(b))
             }
             0x30 => {
-                let fields = self.fields(false, class)?;
+                let fields = self.object_fields(false, class)?;
                 let id = self.push(Object::new(class, Kind::Positional, Vec::new(), fields))?;
                 Value::Obj(Some(id))
             }
@@ -420,7 +443,7 @@ impl Parser<'_> {
                 c
             }
         };
-        let fields = self.fields(true, class)?;
+        let fields = self.object_fields(true, class)?;
         let id = self.push(Object::new(class, Kind::Inline, vec![class], fields))?;
         Ok(Value::Obj(Some(id)))
     }
@@ -481,18 +504,24 @@ mod tests {
         let tag = |i: u32| Tag(0x4100_0000 + i);
         let mut fields: Vec<(Tag, Value)> = (0..1000).map(|i| (tag(i % 300), Value::UInt(u64::from(i)))).collect();
         fields.push((tag(7), Value::Str("last".into())));
-        let o = Object::new(Tag::of(b"Grup"), Kind::Shared, Vec::new(), fields.clone());
+        let mut o = Object::new(Tag::of(b"Grup"), Kind::Shared, Vec::new(), fields.clone());
         assert!(!o.index.is_empty());
         // The index has one entry per distinct tag, not per field.
         assert_eq!(o.index.len(), 300);
-        for t in 0..300 {
-            let first = fields.iter().find(|(k, _)| *k == tag(t)).map(|(_, v)| v);
-            let last = fields.iter().rev().find(|(k, _)| *k == tag(t)).map(|(_, v)| v);
-            assert_eq!(o.get(tag(t)), first);
-            assert_eq!(o.get_last(tag(t)), last);
-        }
-        assert_eq!(o.get(tag(300)), None);
-        assert_eq!(o.get_last(tag(7)), Some(&Value::Str("last".into())));
+        let check = |o: &Object| {
+            for t in 0..300 {
+                let first = fields.iter().find(|(k, _)| *k == tag(t)).map(|(_, v)| v);
+                let last = fields.iter().rev().find(|(k, _)| *k == tag(t)).map(|(_, v)| v);
+                assert_eq!(o.get(tag(t)), first);
+                assert_eq!(o.get_last(tag(t)), last);
+            }
+            assert_eq!(o.get(tag(300)), None);
+            assert_eq!(o.get_last(tag(7)), Some(&Value::Str("last".into())));
+        };
+        check(&o);
+        o.index(fields.len() - 1);
+        assert!(o.index.is_empty());
+        check(&o);
         let small = Object::new(Tag::of(b"Grup"), Kind::Shared, Vec::new(), vec![(tag(1), Value::Bool(true)), (tag(1), Value::Bool(false))]);
         assert!(small.index.is_empty());
         assert_eq!(small.get(tag(1)), Some(&Value::Bool(true)));

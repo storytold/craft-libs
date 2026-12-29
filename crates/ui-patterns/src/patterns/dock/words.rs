@@ -7,6 +7,8 @@ craft_ui::words! {
         new_title: "newWorkspaceDialog.title" = "New Workspace";
         name: "newWorkspaceDialog.name" = "Name";
         built_in: "newWorkspaceDialog.builtIn" = "A built-in workspace has this name.";
+        special_characters: "newWorkspaceDialog.specialCharacters" = "These characters can't be used in a workspace name: & / : \\";
+        period: "newWorkspaceDialog.period" = "A workspace name can't contain a period.";
         replaces: "newWorkspaceDialog.replaces" = "A saved workspace has this name. OK replaces it.";
         capture: "newWorkspaceDialog.capture" = "Capture";
         capture_note: "newWorkspaceDialog.captureNote" = "Panel locations are always saved in the workspace.";

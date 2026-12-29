@@ -328,6 +328,10 @@ impl<K: Value + Eq + Hash + 'static> Component for TreePicker<'_, K> {
         Some(self.value.reborrow())
     }
 
+    fn flips_on_activation(&self, _: &Cx<'_, Self>, part: Option<craft_behavior::PartRef>) -> bool {
+        part.is_none()
+    }
+
     /// A press on the face and Alt+Down open the popup through the face's `toggles`; Enter and Space toggle it here.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let popup = cx.popup("tree");

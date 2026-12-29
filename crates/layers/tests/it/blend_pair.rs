@@ -4,7 +4,8 @@ use craft_layers::ui::blend_pair::{BlendArrangement, BlendPair, BlendPairWords};
 use craft_layers::ui::mock::FakeLayers;
 use craft_layers::ui::rows::LayerPropertyEdit;
 use craft_layers::ui::tree::LayerTree as _;
-use craft_ui::contract::Show as _;
+use craft_ui::contract::{Props as _, Show as _};
+use craft_ui::runtime::env::Direction;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Rect, vec2};
 use std::cell::{Cell, RefCell};
@@ -74,6 +75,32 @@ fn both_arrangements_keep_the_mode_and_the_opacity_apart_inside_the_cell() {
             "{arrangement:?}: the field's step leaves the mode alone: {seen:?}"
         );
         assert!(opacity.get() > START, "{arrangement:?}: the step raises the opacity: {}", opacity.get());
+    }
+}
+
+/// Under a right-to-left interface an inline pair shows its field left of its select and a stacked one its field at the
+/// right edge; a pair that keeps its axis left to right (`ltr_axis`) shows the select first, and the stacked field at
+/// the left edge.
+#[trial]
+fn a_pair_places_its_controls_along_its_own_axis() {
+    let words = BlendPairWords::default();
+    for (arrangement, kept) in [BlendArrangement::Inline, BlendArrangement::Stacked].into_iter().flat_map(|at| [(at, false), (at, true)]) {
+        let modes = FakeLayers::sample().blend_modes(false, "normal");
+        let mut fixture = Fixture::new(move |ui| {
+            ui.set_width(CELL);
+            let pair = BlendPair::new(modes.clone(), "normal", START).arrangement(arrangement).name(OWNER);
+            let _ = if kept { pair.ltr_axis() } else { pair }.show(ui);
+        });
+        fixture.direction(Direction::Rtl).settle();
+        let mode = fixture.by_label(&words.blend_mode_of.fill(&[("owner", OWNER)]).to_string()).expect("the select").rect;
+        let field = fixture.by_label(&words.opacity_of.fill(&[("owner", OWNER)]).to_string()).expect("the opacity field").rect;
+        let (left, right) = match arrangement {
+            // The select fills the cell, so the field stands toward one of its edges.
+            BlendArrangement::Stacked => (field, mode),
+            _ => (mode, field),
+        };
+        let (left, right) = if kept { (left, right) } else { (right, left) };
+        assert!(left.center().x + 1.0 < right.center().x, "{arrangement:?}, kept: {kept}: the select at {mode:?}, the field at {field:?}");
     }
 }
 

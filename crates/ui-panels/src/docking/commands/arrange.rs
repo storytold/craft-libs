@@ -174,7 +174,10 @@ impl<D> ArrangeSpace<D> {
 #[non_exhaustive]
 pub enum Arranged {
     /// The document windows changed: the host applies `DocumentWindows::to_actions`, and lays the docked groups out
-    /// with `arrange_rects` for an n-up, Tile All or Tile arrangement.
+    /// for an n-up, Tile All or Tile arrangement: with `arrange_rects` while `DocumentWindows::columns` is empty, and
+    /// once panes closed (`columns` not empty, as New Window for Document leaves it) with `SplitAt::window_panes`,
+    /// which gives one rect per docked group in those columns. With fewer than two docked groups one pane fills the
+    /// document area: a close then leaves `columns` empty, and `arrange_rects` and `SplitAt::window_panes` give `None`.
     Windows,
     /// Every document view takes the active view's zoom, location and rotation, as flagged.
     #[non_exhaustive]
