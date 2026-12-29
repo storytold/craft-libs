@@ -4,7 +4,7 @@
 //! one before it, except that an `!important` one stays. `inherit` stands for the value of the parent and is as
 //! important as that value, whatever its own declaration says.
 
-use simplecss::DeclarationTokenizer;
+use simplecss::{Declaration, DeclarationTokenizer};
 
 /// The properties, first those that descendants inherit.
 pub(crate) const PROPERTIES: [&str; 8] = ["fill", "stroke", "marker-start", "marker-mid", "marker-end", "clip-path", "mask", "filter"];
@@ -32,7 +32,7 @@ impl Inherits {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Declared<S> {
     value: S,
     important: bool,
@@ -41,7 +41,7 @@ struct Declared<S> {
 }
 
 /// What the declarations read so far leave for each of [`PROPERTIES`].
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Eq, Hash)]
 pub(crate) struct Cascade<S>([Option<Declared<S>>; PROPERTIES.len()]);
 
 impl<'a> Cascade<&'a str> {
@@ -52,16 +52,28 @@ impl<'a> Cascade<&'a str> {
         cascade
     }
 
-    /// Adds a presentation attribute. usvg does not read `marker` as one.
+    /// What `declarations` leave.
+    pub(crate) fn declaring(declarations: &[Declaration<'a>]) -> Self {
+        let mut cascade = Self::default();
+        cascade.add(declarations.iter().copied());
+        cascade
+    }
+
+    /// Adds a presentation attribute, before anything else. usvg does not read `marker` as one, and of those with one name
+    /// in several namespaces it takes the first.
     pub(crate) fn attribute(&mut self, name: &str, value: &'a str) {
-        if let Some(slot) = slot_of(name) {
-            self.declare(slot, Declared { value: value.trim(), important: false, may_inherit: false });
+        if let Some(held) = slot_of(name).and_then(|slot| self.0.get_mut(slot)) {
+            held.get_or_insert(Declared { value: value.trim(), important: false, may_inherit: false });
         }
     }
 
     /// Adds the declarations of a `style` attribute.
     pub(crate) fn read(&mut self, text: &'a str) {
-        for declaration in DeclarationTokenizer::from(text) {
+        self.add(DeclarationTokenizer::from(text));
+    }
+
+    fn add(&mut self, declarations: impl Iterator<Item = Declaration<'a>>) {
+        for declaration in declarations {
             let value = declaration.value;
             let declared = Declared { value, important: declaration.important && value != "inherit", may_inherit: false };
             if declaration.name == "marker" {
@@ -103,6 +115,20 @@ impl<'a> Cascade<&'a str> {
 }
 
 impl<S: AsRef<str>> Cascade<S> {
+    pub(crate) fn as_strs<'a>(&'a self) -> Cascade<&'a str> {
+        let view = |held: &'a Declared<S>| Declared { value: held.value.as_ref(), important: held.important, may_inherit: held.may_inherit };
+        Cascade(self.0.each_ref().map(|held| held.as_ref().map(view)))
+    }
+
+    /// The properties that can have the value of the parent or a context paint, each with the word for that.
+    pub(crate) fn borrowed(&self) -> impl Iterator<Item = (&'static str, &'static str)> {
+        self.values(0).flat_map(|(property, value, inherits)| {
+            let inherit = (inherits != Inherits::Never).then_some("inherit");
+            let context = ["context-fill", "context-stroke"].into_iter().filter(move |paint| value.contains(*paint));
+            inherit.into_iter().chain(context).map(move |word| (property, word))
+        })
+    }
+
     /// Each property that has a value, with its place in [`PROPERTIES`].
     fn declared(&self) -> impl Iterator<Item = (usize, &Declared<S>)> {
         self.0.iter().enumerate().filter_map(|(slot, declared)| Some((slot, declared.as_ref()?)))
@@ -140,6 +166,11 @@ impl<S: AsRef<str>> Cascade<S> {
     pub(crate) fn effects(&self) -> impl Iterator<Item = (usize, bool, bool)> {
         self.declared().map(|(slot, held)| (slot, held.important, held.may_inherit || held.value.as_ref() == "inherit"))
     }
+}
+
+/// Whether a declaration of `name` sets one of [`PROPERTIES`].
+pub(crate) fn is_tracked(name: &str) -> bool {
+    name == "marker" || slot_of(name).is_some()
 }
 
 fn slot_of(name: &str) -> Option<usize> {
@@ -192,6 +223,17 @@ mod tests {
             assert_eq!(fill(text, false), Some(("b".to_string(), below_normal)), "{text}");
             assert_eq!(fill(text, true), Some(("b".to_string(), below_important)), "{text}");
         }
+    }
+
+    #[test]
+    fn the_first_attribute_of_a_name_holds_until_a_style_replaces_it() {
+        let mut cascade = Cascade::default();
+        cascade.attribute("fill", "inherit");
+        cascade.attribute("fill", "a");
+        let held = |cascade: &Cascade<&str>| cascade.values(0).map(|(_, value, inherits)| (value.to_string(), inherits)).collect::<Vec<_>>();
+        assert_eq!(held(&cascade), [("inherit".to_string(), Inherits::Here)]);
+        cascade.read("fill:b");
+        assert_eq!(held(&cascade), [("b".to_string(), Inherits::InCopy)]);
     }
 
     #[test]

@@ -24,7 +24,7 @@
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Bound;
 #[cfg(feature = "tree")]
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -33,8 +33,8 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 pub use usvg;
 
-use crate::cascade::{Cascade, Inherits, Slots};
-use crate::paths::{CssRule, IndexedRules, MAX_CSS_SELECTOR_CHECKS, is_for_screen, parse_stylesheets};
+use crate::cascade::{Cascade, Inherits, Slots, is_tracked};
+use crate::paths::{CssRule, IndexedRules, MAX_CSS_SELECTOR_CHECKS, is_for_screen, missing_rules, parse_stylesheets};
 use crate::preflight::{Allowance, Refusal};
 use crate::selector_index::{Key, SelectorIndex};
 use crate::{guard, svgz};
@@ -889,12 +889,39 @@ pub fn rewrite_root_viewport(svg: &str, target: Viewport, limits: &Limits, outpu
     Ok(output)
 }
 
-/// The ids of the `url(#id)` references in a property value.
+/// The ids of the `url(#id)` references in a property value, as usvg reads them: one in quotes ends at the same quote and
+/// may have spaces around it, any other one ends at a space or a `)`. No part of the value is read twice.
 fn urls(value: &str) -> impl Iterator<Item = &str> {
-    value.split("url(").skip(1).filter_map(|rest| {
-        let id = rest.trim_start().trim_start_matches(['"', '\'']).strip_prefix('#')?;
-        id.split([')', '"', '\'']).next().map(str::trim).filter(|id| !id.is_empty())
+    let mut rest = value;
+    std::iter::from_fn(move || {
+        loop {
+            rest = rest.split_once("url(")?.1.trim_start();
+            let quote = rest.chars().next().filter(|ch| matches!(ch, '"' | '\''));
+            if let Some(quote) = quote {
+                rest = rest.strip_prefix(quote)?.trim_start();
+            }
+            let Some(link) = rest.strip_prefix('#') else { continue };
+            let ends = |ch: char| quote.map_or(matches!(ch, ' ' | ')'), |quote| ch == quote);
+            let (id, after) = link.split_at(link.find(ends).unwrap_or(link.len()));
+            rest = after;
+            let id = if quote.is_some() { id.trim_end() } else { id };
+            if !id.is_empty() {
+                return Some(id);
+            }
+        }
     })
+}
+
+/// The id that an `href` names, as usvg reads it: up to a space, with nothing after that.
+fn linked_id(href: &str) -> Option<&str> {
+    let link = href.trim_start().strip_prefix('#')?;
+    let (id, rest) = link.split_once(' ').unwrap_or((link, ""));
+    rest.trim_start().is_empty().then_some(id)
+}
+
+/// Whether usvg reads the attribute `a` of an element by its local name.
+fn is_read(a: &roxmltree::Attribute<'_, '_>) -> bool {
+    matches!(a.namespace(), None | Some("http://www.w3.org/2000/svg" | "http://www.w3.org/1999/xlink" | "http://www.w3.org/XML/1998/namespace"))
 }
 
 type XNode<'a, 'i> = roxmltree::Node<'a, 'i>;
@@ -917,8 +944,9 @@ type XNode<'a, 'i> = roxmltree::Node<'a, 'i>;
 /// with a long loop can be refused even when usvg would cut it short.
 ///
 /// An error when a style sheet names elements and cannot be read here as usvg reads it (a
-/// selector or at-rule this crate's cascade does not apply, a sheet for another medium, a sheet
-/// past its size or work limits): the nesting such a sheet makes cannot be measured.
+/// selector or at-rule this crate's cascade does not apply, a comment inside a name or a value, a
+/// sheet for another medium, a sheet past its size or work limits): the nesting such a sheet makes
+/// cannot be measured.
 pub fn height(xml: &roxmltree::Document<'_>, most: usize) -> Result<Option<usize>, Error> {
     height_within(xml, most, &mut StyleAllowance::new()).map_err(Error::from)
 }
@@ -959,7 +987,7 @@ fn height_rules(xml: &roxmltree::Document<'_>) -> Result<Vec<CssRule>, Error> {
     let sheets = style_elements(xml).filter(is_for_screen).filter_map(|n| n.text());
     let rules = parse_stylesheets(sheets, &[], "", &mut warnings).map_err(|e| Error::Stylesheet(e.0.trim_start_matches(": ").to_string()));
     let names_elements = style_texts(xml).any(|t| t.contains("url("));
-    let rules = match rules {
+    let mut rules = match rules {
         Ok(rules) => rules,
         // A sheet that names no element adds no nesting, whatever else is in it.
         Err(_) if !names_elements => Vec::new(),
@@ -973,7 +1001,53 @@ fn height_rules(xml: &roxmltree::Document<'_>) -> Result<Vec<CssRule>, Error> {
             return Err(Error::Stylesheet("a style sheet for another medium names elements".into()));
         }
     }
+    if names_elements || xml.descendants().flat_map(|n| n.attributes()).any(|a| a.value().contains("url(")) {
+        settle_rules(xml, &mut rules, names_elements)?;
+    }
     Ok(rules)
+}
+
+/// Compares `rules` with those that usvg reads in the style sheets of `xml`. An error when they differ and the sheets
+/// name elements. Else a rule that differs can only pass on a value of the parent or a context paint, or hide a value.
+/// So the first count at every element, and no rule replaces a value when one is left that usvg does not read.
+fn settle_rules(xml: &roxmltree::Document<'_>, rules: &mut Vec<CssRule>, names_elements: bool) -> Result<(), Error> {
+    let read = tracked_rules(xml);
+    let missing = missing_rules(rules, &read);
+    let is_named = |cascade: &Cascade<&str>| cascade.values(0).any(|(_, value, _)| value.contains("url("));
+    if names_elements && missing.as_ref().is_none_or(|missing| missing.iter().any(is_named)) {
+        return Err(Error::Stylesheet("it names elements, and a comment or a brace inside a name or a value leaves its rules unclear".into()));
+    }
+    let differs = missing.is_none();
+    let missing = missing.unwrap_or_else(|| read.iter().map(|rule| Cascade::declaring(&rule.declarations)).collect());
+    let borrowed: BTreeSet<_> = missing.iter().flat_map(Cascade::borrowed).collect();
+    if differs {
+        // The steps of a combinator count, whatever its rule sets.
+        rules.retain(CssRule::has_combinator);
+        rules.iter_mut().for_each(CssRule::make_unsure);
+    }
+    rules.extend(borrowed.into_iter().map(|(property, word)| {
+        let text = format!("{property}:{word}");
+        CssRule::for_any_element(Cascade::of(&text).into_owned())
+    }));
+    Ok(())
+}
+
+/// The rules that usvg reads in the style sheets of `xml` and that set a property of the cascade, in its order. Past
+/// [`MAX_STYLES`] rules and declarations it reads no more, and [`check_styles`] refuses the document.
+fn tracked_rules<'a>(xml: &'a roxmltree::Document<'_>) -> Vec<simplecss::Rule<'a>> {
+    let mut left = MAX_STYLES;
+    let mut rules = Vec::new();
+    for text in style_texts(xml).filter(|text| may_declare(text)) {
+        let sheet = parse_sheet(text, left);
+        let parts = sheet.rules.iter().fold(0usize, |sum, rule| sum.saturating_add(rule.declarations.len()).saturating_add(1));
+        rules.extend(sheet.rules.into_iter().filter(|rule| rule.declarations.iter().any(|declaration| is_tracked(declaration.name))));
+        left = left.saturating_sub(parts);
+        if left == 0 {
+            break;
+        }
+    }
+    rules.sort_by_key(|rule| rule.selector.specificity());
+    rules
 }
 
 /// [`height`] with `rules`, adding the steps that their combinators walk to `checks`: an error past
@@ -1005,12 +1079,12 @@ fn measure_height(xml: &roxmltree::Document<'_>, most: usize, rules: &[CssRule],
         references.clear();
         let targets = if n.tag_name().name() == "use" { &first } else { &ids };
         for a in n.attributes().filter(|a| a.name() == "href") {
-            if let Some(target) = a.value().trim().strip_prefix('#').and_then(|id| targets.get(id)) {
+            if let Some(target) = linked_id(a.value()).and_then(|id| targets.get(id)) {
                 references.link(*target);
             }
         }
         let mut style = Cascade::default();
-        for a in n.attributes().filter(|a| a.namespace().is_none()) {
+        for a in n.attributes().filter(is_read) {
             style.attribute(a.name(), a.value());
         }
         let matching = rules.matching(n, checks);
@@ -1030,13 +1104,9 @@ fn measure_height(xml: &roxmltree::Document<'_>, most: usize, rules: &[CssRule],
         for (name, value, inherits) in style.values(outer) {
             add(name, value, inherits, true);
         }
-        // usvg may leave these rules out, and it reads the attributes of some namespaces only. Their values count beside
-        // the others.
+        // usvg may leave these rules out. Their values count beside the others.
         for (name, value, inherits) in matching.unsure.iter().flat_map(|rule| rule.values(outer)) {
             add(name, value, inherits, false);
-        }
-        for a in n.attributes().filter(|a| a.namespace().is_some()) {
-            add(a.name(), a.value(), Inherits::of(a.value()), false);
         }
         if *checks > MAX_CSS_SELECTOR_CHECKS {
             return Err(too_large_for_elements());

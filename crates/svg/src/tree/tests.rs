@@ -578,6 +578,19 @@ fn the_measured_depth_covers_what_is_converted() {
     let marks: String = (0..3).map(|i| path(&format!("marker-end='url(#k{i})'"))).collect();
     let marked: String = (0..3).map(|i| format!("<marker id='k{i}'>{}</marker>", rect("fill='url(#p0)'"))).collect();
     let marked = marked + &pattern(0, &nested("", &marks));
+    let farther = (1..5).map(|i| format!(".a > .b .c{i}{{fill:url(#p{i})}}")).collect::<String>();
+    let farther = format!("<style>{farther}</style>")
+        + &chain(&|next| format!("<g class='a'><g class='b'>{}</g></g>", nested("class='b'", &rect(&format!("class='c{next}'")))));
+    let prefixed = chain(&|next| {
+        let shape = rect("fill='inherit' style='fill:red'");
+        let held = format!("<g xmlns:s='http://www.w3.org/2000/svg' s:fill='inherit' style='fill:red'>{shape}</g>");
+        nested(&format!("style='fill:url(#p{next}) !important'"), &held)
+    });
+    let styled = |css: &str, own: &str| {
+        let shape = |next: usize| nested(&format!("style='fill:url(#p{next}) !important'"), &rect(&own.replace("next", &format!("p{next}"))));
+        format!("<style{css}</style>") + &chain(&shape)
+    };
+    let quoted = chain(&|next| nested("", &rect(&format!("fill='url(\" #p{next}\")'"))));
 
     let mut wrong = Vec::new();
     for (name, held) in [
@@ -590,6 +603,13 @@ fn the_measured_depth_covers_what_is_converted() {
         ("loop beside a mask", looped("")),
         ("loop through a mask", looped(&rect("fill='url(#p4)'"))),
         ("marker in a pattern in a marker", marked),
+        ("rule of a farther ancestor", farther),
+        ("inherit under a prefix of the namespace", prefixed),
+        ("space after a quote", quoted),
+        ("comment in a class", styled(">.a/**/b{fill:red}", "class='ab' fill='url(#next)'")),
+        ("tab in a class", styled(">.a{fill:red}", "class='a&#9;b' fill='url(#next)'")),
+        ("inherit for another medium", styled(" media='print'>.a{fill:inherit}", "class='a' style='fill:red'")),
+        ("inherit for a letter that is not Latin", styled(">.ж{fill:inherit}", "class='ж' style='fill:red'")),
     ] {
         let text = svg(&format!("<defs>{held}</defs>{}", rect("fill='url(#p0)'")));
         let measured = height(&roxmltree::Document::parse(&text).unwrap(), usize::MAX).unwrap().unwrap();
@@ -600,6 +620,137 @@ fn the_measured_depth_covers_what_is_converted() {
         }
     }
     assert_eq!(wrong, [], "the levels measured and converted");
+}
+
+/// Whether a chain of patterns is too deep, each with one `held`, which names the next one as `next`.
+fn patterns_are_deep(css: &str, held: &str) -> bool {
+    let named =
+        |text: &str, i: usize| text.replace("next", &format!("p{}", i + 1)).replace(".c", &format!(".c{i}")).replace("'c'", &format!("'c{i}'"));
+    let css: String = (0..DEPTH).map(|i| named(css, i)).collect();
+    let patterns: String = (0..DEPTH).map(|i| format!("<pattern id='p{i}' width='1' height='1'>{}</pattern>", named(held, i))).collect();
+    deep(&svg(&format!("<style>{css}</style><defs xmlns:s='http://www.w3.org/2000/svg' xmlns:x='urn:foreign'>{patterns}</defs>")))
+}
+
+#[test]
+fn a_rule_counts_when_a_farther_ancestor_matches() {
+    let held = "<g class='a'><g class='b'><g><g class='b'><rect class='c'/></g></g></g></g>";
+    for (selector, expected) in [(".a > .b .c", true), (".a .b .c", true), (".a > .b > .c", false), (".b > .b .c", false)] {
+        assert_eq!(patterns_are_deep(&format!("{selector}{{fill:url(#next)}}"), held), expected, "{selector}");
+    }
+}
+
+#[test]
+fn an_attribute_with_a_prefix_counts_when_the_conversion_reads_it() {
+    for (own, expected) in [
+        ("s:fill='url(#next)'", true),
+        ("x:fill='url(#next)'", false),
+        // The first of two holds.
+        ("fill='url(#next)' s:fill='red'", true),
+        ("s:fill='red' fill='url(#next)'", false),
+        ("s:fill='red' style='fill:url(#next)'", true),
+        ("s:fill='url(#next)' style='fill:red'", false),
+        // The first `style` is read, and the first `class`, whatever its namespace.
+        ("x:style='fill:url(#next)' style='fill:red'", true),
+        ("style='fill:red' x:style='fill:url(#next)'", false),
+        ("x:class='c'", true),
+        ("class='d' x:class='c'", false),
+    ] {
+        assert_eq!(patterns_are_deep(".c{fill:url(#next)}", &format!("<rect {own}/>")), expected, "{own}");
+    }
+    for (property, resource) in [("stroke", "pattern"), ("marker-end", "marker"), ("clip-path", "clipPath"), ("mask", "mask"), ("filter", "filter")] {
+        let named = |prefix: &str| format!("xmlns:s='http://www.w3.org/2000/svg' xmlns:x='urn:foreign' {prefix}:{property}='url(#next)'");
+        let inherit = format!("style='{property}:inherit'");
+        assert!(chain_is_deep(resource, &named("s"), &inherit), "{property}");
+        assert!(!chain_is_deep(resource, &named("x"), &inherit), "{property}");
+    }
+}
+
+#[test]
+fn an_important_value_passes_through_an_inherit_with_a_prefix() {
+    let drawing = |prefix: &str| {
+        let link = |i: usize| {
+            format!(
+                "<g style='fill:url(#p{}) !important'><pattern id='p{i}' width='1' height='1'><g {prefix}:fill='inherit' style='fill:red'>
+                <rect width='1' height='1' fill='inherit' style='fill:red'/></g></pattern></g>",
+                i + 1
+            )
+        };
+        let links: String = (0..DEPTH).map(link).collect();
+        svg(&format!("<g xmlns:s='http://www.w3.org/2000/svg' xmlns:x='urn:foreign'>{links}</g>"))
+    };
+    assert!(deep(&drawing("s")));
+    assert!(!deep(&drawing("x")));
+}
+
+#[test]
+fn an_id_is_read_as_the_conversion_reads_it() {
+    for (value, expected) in [
+        ("url(#a)", &["a"][..]),
+        ("url( #a ) red", &["a"]),
+        ("url(\" #a \")", &["a"]),
+        ("url('#a)b')", &["a)b"]),
+        ("url(#a) url(\"#b\")", &["a", "b"]),
+        ("url(#) url(a)", &[]),
+        ("url(a) url(#b", &["b"]),
+        // What an id holds is not read again.
+        ("url(#url(#a) url('#url(#b)')", &["url(#a", "url(#b)"]),
+    ] {
+        assert_eq!(urls(value).collect::<Vec<_>>(), expected, "{value}");
+    }
+    for (value, expected) in [("#a", Some("a")), (" #a ", Some("a")), ("#a b", None), ("a", None)] {
+        assert_eq!(linked_id(value), expected, "{value}");
+    }
+}
+
+#[test]
+fn a_rule_that_is_read_in_another_way_hides_no_reference() {
+    // The conversion reads no rule for the element in the first two, and takes a tab as a part of the class.
+    let named = "fill='url(#next)'";
+    for (css, own, expected) in [
+        (".a/**/b{fill:red}", "class='ab'", true),
+        ("q{content:'} .d{fill:red} z{b:';b:c}", "class='d'", true),
+        (".a{fill:red}", "class='a&#9;b'", true),
+        (".a{fill:red}", "class='a b'", false),
+        ("[x~='a']{fill:red}", "x='a&#9;b'", true),
+        (".a{fill:red}", "class='c&#9;b a'", false),
+        (".a/**/.b{fill:/**/red/**/}/**/", "class='a b'", false),
+    ] {
+        let rule = |i: usize| if i == 0 { css } else { "" };
+        let link = |i: usize| format!("<pattern id='p{i}'><rect {own} {}/></pattern>", named.replace("next", &format!("p{}", i + 1)));
+        let drawing = svg(&format!("<style>{}</style>{}", rule(0), (0..DEPTH).map(link).collect::<String>()));
+        assert_eq!(deep(&drawing), expected, "{css} {own}");
+    }
+    // Beside such a rule, the steps of the others count.
+    let rects = "<rect fill='url(#p)'/>".repeat(1000);
+    let steps = |css: &str| {
+        let text = svg(&format!("{rects}<style>{}{{fill:red}}{css}</style>", ["q~rect"].repeat(11).join(",")));
+        height(&roxmltree::Document::parse(&text).unwrap(), DEPTH)
+    };
+    for css in ["", ".a/**/b{fill:red}"] {
+        assert_eq!(steps(css), Err(too_large_for_elements()), "{css}");
+    }
+    // Where the sheet names elements too, it is refused.
+    let height = |css: &str| height(&roxmltree::Document::parse(&svg(&format!("<style>{css}</style><rect/>"))).unwrap(), DEPTH);
+    for css in [".a/**/b{fill:url(#p)}", "q{content:'}{';fill:url(#p)}", ".a{fill:url(#p/**/q)}"] {
+        assert!(matches!(height(css), Err(Error::Stylesheet(_))), "{css}");
+    }
+    let plain = "/**/.a/**/ , .b/**/.c/**/{/**/fill/**/:/**/url(#p)/**/;stroke:red/**/!important}/**/@font-face{src:url(#p)}";
+    assert_eq!(height(plain), Ok(Some(2)));
+}
+
+#[test]
+fn a_rule_that_is_not_read_here_can_pass_on_an_important_value() {
+    let drawing = |css: &str, important: &str| {
+        let link =
+            |i: usize| format!("<g style='fill:url(#p{}){important}'><pattern id='p{i}'><rect class='ж' style='fill:red'/></pattern></g>", i + 1);
+        svg(&format!("<style{css}</style>{}", (0..DEPTH).map(link).collect::<String>()))
+    };
+    // The first two count at every element, also where the value of the parent is not important.
+    for (css, otherwise) in [(">.ж{fill:inherit}", true), (" media='print'>rect{fill:inherit}", true), (">rect{fill:inherit}a:hover{b:c}", false)] {
+        assert!(deep(&drawing(css, " !important")), "{css}");
+        assert_eq!(deep(&drawing(css, "")), otherwise, "{css}");
+    }
+    assert!(!deep(&drawing(">.ж{fill:blue}", " !important")));
 }
 
 #[test]
