@@ -582,19 +582,20 @@ fn the_measured_depth_covers_what_is_converted() {
         + &rect("id='r' mask='inherit'")
         + &chain(&|next| format!("<use href='#r' fill='url(#p{next})' mask='url(#m)'/>"));
     // usvg cuts the loop of each pattern and the one before it. The mask is outside the loop, or leads into it.
+    // It comes after the patterns, because usvg follows the references from the first element on and cuts the ones that
+    // lead back: from the mask, it would cut the patterns' references to each other.
     let looped = |leads: &str| {
         let content = |next: usize| {
-            let back = if next > 1 { rect(&format!("fill='url(#p{})'", next - 2)) } else { String::new() };
+            let back = if next > 1 { nested("", &rect(&format!("fill='url(#p{})'", next - 2))) } else { String::new() };
             format!("<use href='#r' fill='url(#p{next})' mask='url(#m)'/>{back}")
         };
-        let last = pattern(4, &rect("fill='url(#p3)'"));
+        let last = pattern(4, &nested("", &rect("fill='url(#p3)'")));
         let patterns: String = (0..4).map(|i| pattern(i, &content(i + 1))).collect();
-        format!("<mask id='m'>{}{leads}</mask>{}{patterns}{last}", nested("fill='context-fill'", &rect("")), rect("id='r'"))
+        format!("{}{patterns}{last}<mask id='m'>{}{leads}</mask>", rect("id='r'"), nested("fill='context-fill'", &rect("")))
     };
-    // A marker is left out inside itself, and the pattern in it is not.
-    let marks: String = (0..3).map(|i| path(&format!("marker-end='url(#k{i})'"))).collect();
-    let marked: String = (0..3).map(|i| format!("<marker id='k{i}'>{}</marker>", rect("fill='url(#p0)'"))).collect();
-    let marked = marked + &pattern(0, &nested("", &marks));
+    // The marker of each pattern leads to the next pattern.
+    let marked: String = (1..5).map(|i| format!("<marker id='k{i}'>{}</marker>", rect(&format!("fill='url(#p{i})'")))).collect();
+    let marked = marked + &chain(&|next| nested("", &path(&format!("marker-end='url(#k{next})'"))));
     let farther = (1..5).map(|i| format!(".a > .b .c{i}{{fill:url(#p{i})}}")).collect::<String>();
     let farther = format!("<style>{farther}</style>")
         + &chain(&|next| format!("<g class='a'><g class='b'>{}</g></g>", nested("class='b'", &rect(&format!("class='c{next}'")))));
