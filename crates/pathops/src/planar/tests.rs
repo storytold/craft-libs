@@ -10,7 +10,14 @@ fn crossings_are_sparse_counts() {
     c += Crossings::single(7, true);
     assert_eq!((c.get(14), c.get(5), c.get(15), c.get(0)), (2, 1, 0, 0));
     assert_eq!(c.0.len(), 2, "only the slots that aren't 0");
-    assert_eq!(c.of_tag(7), Crossings(vec![(14, 2)]));
+    assert_eq!(*c.of_tag(7).0, [(14, 2)]);
+    // Copies share one list until one of them changes.
+    let before = c.clone();
+    assert!(std::rc::Rc::ptr_eq(&before.0, &c.0));
+    c += Crossings::single(3, true);
+    assert_eq!((*before.0).as_slice(), [(5, 1), (14, 2)]);
+    assert_eq!((*c.0).as_slice(), [(5, 1), (6, 1), (14, 2)]);
+    let c = before;
     assert_eq!(Crossings::single(2, false) + Crossings::single(7, true) + Crossings::single(7, true), c);
     assert_eq!(Crossings::default() + Crossings::default(), Crossings::default());
 }
@@ -704,7 +711,10 @@ fn gap_detection_closes_between_closed_curves() {
     let s = [circle(0.0, 0.0, 10.0, 11), circle(side, 0.0, 10.0, 12), circle(side / 2.0, height, 10.0, 13)];
     let middle = Point::new(side / 2.0, height / 3.0);
     assert!(shape_builder_with_gap(&s, false, 0.005).regions.iter().all(|f| !f.contains(middle)));
-    let arr = shape_builder_with_gap(&s, true, 0.05);
+    let (arr, report, sweep) = try_shape_builder_with_sweep(&s, true, 0.05).expect("the gap search fits its budgets");
+    assert_eq!(arr, shape_builder_with_gap(&s, true, 0.05));
+    assert!(report.searched);
+    assert!(sweep.arr.is_none());
     let pocket = arr.regions.iter().find(|f| f.contains(middle)).expect("the closed gaps bound the pocket");
     assert!(pocket.sources.is_empty(), "a temporary bridge adds no filled source");
     assert!(arr.edges.iter().all(|e| e.key < s.len() as u64), "bridges are not returned as artwork");
@@ -712,6 +722,7 @@ fn gap_detection_closes_between_closed_curves() {
     assert_ne!(merged.to_bezpath().winding(middle), 0);
     let (paint, _, gaps) = live_paint_with_gaps(&s, 0.05);
     assert!(!gaps.is_empty());
+    assert_eq!(report.gaps, gaps);
     assert!(paint.iter().any(|f| f.contains(middle) && f.sources.is_empty()));
 }
 
@@ -756,6 +767,8 @@ fn closed_gap_search_reports_its_limit_without_partial_results() {
     assert_eq!(report.gaps, loose_gaps);
     assert!(report.closed_limited && !report.loose_limited && report.is_limited());
     assert_eq!(try_shape_builder_with_gap_report(&shapes, true, 0.05), Err(TooManyPieces));
+    assert!(matches!(try_shape_builder_with_sweep(&shapes, true, 0.05), Err(TooManyPieces)));
+    assert_eq!(try_shape_builder_with_mixed_lines(&shapes, true, 0.05), Err(TooManyPieces));
 
     let mut bridged = shapes.clone();
     let [from, to] = loose_gaps[0];
@@ -763,8 +776,8 @@ fn closed_gap_search_reports_its_limit_without_partial_results() {
     assert_eq!(gap_inputs(&shapes, 0.05), bridged);
     let mut expected = shape_builder(&bridged, true);
     expected.lines.retain(|p| p.key < shapes.len() as u64);
-    let (arr, capped) = builder_capped(&shapes, true, 0.05, DEFAULT_PRECISION, false);
-    assert!(!capped);
+    let (arr, outcome) = builder_capped(&shapes, true, 0.05, DEFAULT_PRECISION, false);
+    assert_eq!(outcome, Ok(()));
     assert!(!arr.lines.is_empty() && !arr.edges.is_empty());
     assert_eq!(arr, expected);
     assert_eq!(shape_builder_with_gap_report(&shapes, true, 0.05), (expected, report));
@@ -1581,9 +1594,9 @@ fn filled_areas_past_their_edge_cap_are_not_welded() {
     let (all, pieces) = welded(&|| Some(regions_with(&bars, DEFAULT_PRECISION)));
     assert!(pieces > 1000, "{pieces} pieces");
     assert_eq!(welded(&|| regions_capped(&bars, DEFAULT_PRECISION, pieces)), (all.clone(), pieces));
-    assert_eq!(welded(&|| undivided_regions(&bars, DEFAULT_PRECISION, pieces)), (all, pieces));
+    assert_eq!(welded(&|| undivided_regions(&bars, DEFAULT_PRECISION, pieces, None)), (all, pieces));
     assert_eq!(welded(&|| regions_capped(&bars, DEFAULT_PRECISION, pieces - 1)), (None, 0));
-    assert_eq!(welded(&|| undivided_regions(&bars, DEFAULT_PRECISION, pieces - 1)), (None, 0));
+    assert_eq!(welded(&|| undivided_regions(&bars, DEFAULT_PRECISION, pieces - 1, None)), (None, 0));
 }
 
 #[test]

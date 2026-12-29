@@ -935,6 +935,11 @@ impl FooterBar {
         }
     }
 
+    pub(crate) fn button_gap(mut self, gap: crate::contract::Gap) -> Self {
+        self.props = self.props.body_gap(gap);
+        self
+    }
+
     /// The members stay on one line in the bar and do not continue on a new line when they do not fit: a dialog's side
     /// buttons standing in a row in a short window, which measures the row at its one-line width to decide whether the
     /// row fits beside the body.

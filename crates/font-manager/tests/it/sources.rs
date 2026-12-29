@@ -581,6 +581,27 @@ fn a_failed_read_after_a_removal_can_be_repeated() {
     }
 }
 
+/// A view can consume a reread before another host poll sees it.
+#[trial]
+fn index_revision_exposes_a_reread_consumed_by_font_sources() {
+    let jobs = Arc::new(ManualJobs::new());
+    let mut rig = setup(store(&[]), jobs.clone());
+    let initial = rig.panel.borrow().index_revision();
+    rig.panel.borrow_mut().set_index(Err("the file is damaged".into()));
+    let damaged = rig.panel.borrow().index_revision();
+    assert_ne!(damaged, initial);
+    rig.fx.settle();
+    rig.click("Try Again");
+    assert!(!rig.panel.borrow_mut().poll_sources());
+    assert_eq!(rig.panel.borrow().index_revision(), damaged, "the read has not ended");
+
+    assert!(jobs.run_next());
+    rig.fx.settle();
+    assert!(!rig.panel.borrow_mut().poll_sources(), "the view already applied the read");
+    assert_ne!(rig.panel.borrow().index_revision(), damaged, "the host can still detect the new list");
+    assert!(!rig.says("the file is damaged"));
+}
+
 /// A host that closed both views takes the end of an update with `poll_sources`.
 #[trial]
 fn an_update_ends_without_a_view() {

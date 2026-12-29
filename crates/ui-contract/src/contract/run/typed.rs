@@ -236,6 +236,16 @@ impl<C: Component> Erased for Typed<'_, '_, C> {
     }
 
     #[inline(never)]
+    fn wraps_whole(&self) -> bool {
+        self.comp.get_ref().wraps_whole()
+    }
+
+    #[inline(never)]
+    fn takes_input(&self) -> bool {
+        self.comp.get_ref().sense().intersects(Sense::CLICK | Sense::FOCUS)
+    }
+
+    #[inline(never)]
     fn measure_content(&mut self, input: &MeasureIn<'_>, resolved: &Resolved<'_>) -> (Vec2, Inputs) {
         let style = step_style(&self.style);
         steps::measure_content(self.comp.get(), input, style, resolved, self.shown.as_deref())

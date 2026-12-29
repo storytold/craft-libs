@@ -20,7 +20,7 @@ use crate::primitives::{AutoScrollMark, HiddenContent, ScrollBar, SurfaceSlot};
 use crate::runtime::access::{self, Role};
 use crate::runtime::egui::{alloc, areas, child, pass, response};
 use crate::runtime::env::WheelScope;
-use crate::runtime::env::{AppValues, ArenaId, Env, ItemFacts, ListItemMotion, ThemeScope};
+use crate::runtime::env::{AppValues, ArenaId, ColumnSweep, Env, ItemFacts, ListItemMotion, ThemeScope};
 use crate::runtime::memory::{MemoryStage, sub};
 use crate::runtime::{focus, keys, layout_memory, lazy, overlay, wheel};
 use crate::style::auto_scroll_mark_look;
@@ -390,11 +390,16 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let rtl = cx.core.flow.is_rtl();
         self.xf = comp.props(Internal::new()).transform.map(|zoom| areas::body_map(rect.min, zoom.scale, zoom.offset));
         let before = self.offset;
-        let (offset, unpaged) = scroll_rows(cx.core, rect, self.scrolls, self.offset, (self.min_offset(view), self.max_offset(view)));
+        let (offset, unpaged) = scroll_rows(cx.core, (rect, self.xf), self.scrolls, self.offset, (self.min_offset(view), self.max_offset(view)));
         self.offset = self.bar_zoom(cx.core, rect, offset).unwrap_or(offset);
         let swallowed = self.scrolls && middle_scroll(cx.core, comp.items(), &mut self.offset);
         if self.offset != offset {
             focus::note_body_scroll(&cx.core.ctx, cx.core.id);
+        }
+        // A capped collection is the scroll owner of what its rows hold: a body in a row learns of a scroll move around
+        // the collection from it.
+        if let Some(around) = cx.core.env.scroll_owner() {
+            focus::note_scroll_around(&cx.core.ctx, cx.core.id, around);
         }
         // A move of the bar, a page key, a reveal or the middle button leaves the end.
         self.follows_end &= self.offset == before;
@@ -587,9 +592,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             crate::runtime::egui::repaint::request(&ctx);
         }
         let offset = ScrollPos { x: self.offset_x, y: self.offset };
-        if let Some(at) = self.reveal_around.take() {
+        if let Some((at, asked)) = self.reveal_around.take() {
             let row = self.page_reveal_rect(&layout, rect, at, rtl);
-            cx.core.reveal = row.map(|rect| AskedRect { rect, asked: self.input_at }).or(cx.core.reveal);
+            cx.core.reveal = row.map(|rect| AskedRect { rect, asked }).or(cx.core.reveal);
         }
         Arc::make_mut(&mut layout).set_view(rect.size(), offset);
         if self.scrolls {
@@ -744,7 +749,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 lead_child = lead_child.or(child);
                 flags.set(crate::style::Flags::DRAGGING, state.dragging);
                 flags.set(crate::style::Flags::DROP_TARGET, state.drop_target);
-                let position = self.row_position(at, columns.len(), tree);
+                let position = self.row_position(Some(&layout), at, columns.len(), tree);
                 let mut cells = Vec::new();
                 layout.cells(at, offset, &mut cells);
                 for (_, cell) in &mut cells {
@@ -854,7 +859,8 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                         menu_open: state.menu_open,
                         view: below_frozen,
                     };
-                    let installed = Env::install_for(&row_ui, row_env(&base_env, row_group, facts));
+                    let covered = (self.scrolls && !self.in_view).then(|| layout.frozen_band(at));
+                    let installed = Env::install_for(&row_ui, row_env(&base_env, row_group, facts, covered));
                     (row_ui, installed)
                 });
                 // The height of the leaf of a row with a detail body; the slot is the leaf and the body.
@@ -1400,9 +1406,13 @@ fn middle_mark(ui: &Ui, env: &Env, scroll: &MiddleScroll, rect: Rect) {
 #[derive(Clone, Copy, Default)]
 struct TailReveal(Option<super::TailSpan>);
 
-/// The env an item row shows under: the rows' env `base` with the row's item, its row group `row` and its item facts.
-fn row_env(base: &Env, row: Id, facts: ItemFacts) -> Env {
+/// The env an item row shows under: the rows' env `base` with the row's item, its row group `row`, its item facts and,
+/// for rows that scroll in the collection, the height `covered` that the frozen rows cover at the top of their view.
+fn row_env(base: &Env, row: Id, facts: ItemFacts, covered: Option<f32>) -> Env {
     base.derive_local(|scoped| {
+        if let (Some(owner), Some(covered)) = (&mut scoped.scroll_owner, covered) {
+            owner.covered = covered;
+        }
         scoped.item = Some(facts.item);
         scoped.row = Some(row);
         scoped.item_facts = Some(Arc::new(facts));
@@ -1905,8 +1915,15 @@ fn write_scroll(core: &mut CxCore<'_>, bound: Option<crate::contract::BindMut<'_
 }
 
 /// Apply the collection's wheel displacement, the page and end moves a descendant left untaken and any reveal left by
-/// a descendant. Returns the offset and the moves addressed to the collection that did not page its rows, in order.
-fn scroll_rows(core: &mut CxCore<'_>, rect: Rect, scrolls: bool, mut offset: f64, (least, most): (f64, f64)) -> (f64, Vec<(NavMove, MoveMods)>) {
+/// a descendant, which shows below the frozen rows. `rect` is the rows' view and `xf` the transform the rows show
+/// through. Returns the offset and the moves addressed to the collection that did not page its rows, in order.
+fn scroll_rows(
+    core: &mut CxCore<'_>,
+    (rect, xf): (Rect, Option<areas::LayerMap>),
+    scrolls: bool,
+    mut offset: f64,
+    (least, most): (f64, f64),
+) -> (f64, Vec<(NavMove, MoveMods)>) {
     let before = offset;
     if let Some(range) = core.scroll_moved(SCROLL) {
         offset = range.start;
@@ -1932,12 +1949,14 @@ fn scroll_rows(core: &mut CxCore<'_>, rect: Rect, scrolls: bool, mut offset: f64
     }
     if scrolls {
         // A descendant's reveal, left for this pass: taken against this pass's rows (peeked while measuring).
-        let into = Some(core.response.layer_id);
-        if let Some(asked) = if quiet { crate::contract::peek_reveal(&ctx, id, into) } else { crate::contract::take_reveal(&ctx, id, into) } {
+        if let Some((asked, covered)) = crate::contract::steps::row_reveal(&ctx, id, core.response.layer_id, quiet) {
+            // The frozen rows cover the top of the view, in the rows' space.
+            let covered = xf.map_or(covered, |map| map.to_screen(Pos2::new(0.0, covered)).y - map.to_screen(Pos2::ZERO).y);
             // The rows scroll along y only: the reveal moves them along it and passes the rest on.
-            let along = Rect::from_min_max(Pos2::new(f32::NEG_INFINITY, rect.min.y), Pos2::new(f32::INFINITY, rect.max.y));
+            let along = Rect::from_min_max(Pos2::new(f32::NEG_INFINITY, rect.min.y + covered), Pos2::new(f32::INFINITY, rect.max.y));
             let (by, shown) = crate::contract::steps::reveal_move(asked.rect, along);
-            offset += f64::from(by.y);
+            // The offset is in the rows' space.
+            offset += f64::from(xf.map_or(by, |map| map.delta_to_layer(by)).y);
             if !quiet {
                 core.reveal = Some(AskedRect { rect: shown, asked: asked.asked });
             }
@@ -2093,7 +2112,27 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         // Under a body that does not give the width, the measuring run lays the rows out at the width the collection
         // asks for, so the height it reports is the one it has at that width (a grid's rows at its columns).
         let from_content = self.from_content.0 && !self.content_sized(comp);
-        let asked = from_content.then(|| self.width_from_content(comp, rows_in, id, room, item, scx));
+        let mut asked = from_content.then(|| self.width_from_content(comp, rows_in, id, room, item, scx));
+        // A collection that fills a content-sized column shows across the width the column settles on. The column's
+        // first sweep learns the width the collection asks for, and the second lays the rows out across the column:
+        // tiles take fewer lines there than at the width they ask for.
+        if let Some(asked) = asked.as_mut()
+            && matches!(measuring.at, ShowAt::Flow)
+            && env.content_column
+            && comp.props(Internal::new()).sizing.fills_width()
+        {
+            match env.column {
+                Some(ColumnSweep::Count(column)) => {
+                    let width = *asked + 2.0 * Self::props_pad(comp, scx.tokens);
+                    crate::layout::report_held(ui.ctx(), column, id, crate::layout::HeldKind::Fill, width);
+                }
+                Some(ColumnSweep::Column(_, width)) => {
+                    let across = Self::inner_room(comp, scx.tokens, Vec2::new(width, 0.0)).x;
+                    *asked = asked.max(across).min(room.x);
+                }
+                None => {}
+            }
+        }
         let width = match (bounded, self.content_sized(comp)) {
             // Unwrapped rows are as wide as the widest row (`record_largest` measures it for them), so a long row runs
             // past the room and the collection scrolls sideways to it.

@@ -3174,6 +3174,7 @@ dependencies = [
  "serde_json",
  "skrifa 0.47.0",
  "tempfile",
+ "unicode-segmentation",
  "write-fonts 0.54.1",
 ]
 
@@ -5399,6 +5400,7 @@ dependencies = [
  "craft-theme",
  "craft-time",
  "craft-ui",
+ "craft-ui-test-kit",
  "craft-xml",
  "egui",
  "proptest",
@@ -15036,6 +15038,7 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "wayland-scanner",
+ "wayland-server",
 ]
 
 [[package]]
