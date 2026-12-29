@@ -60,12 +60,23 @@ pub(crate) fn fade(ui: &Ui, env: &Env, core: &mut CxCore<'_>) -> Option<Fade> {
 /// A range that painted nothing adds no veil; a later range of the same component moves the veil to its own end, so
 /// one veil covers all the component paints. The veil is a shape of the paint list, so a settled view's record,
 /// taken when the region closes, keeps it. A `Ui` egui disabled with its disabled alpha (`Ui::disable`,
-/// `add_enabled_ui`) already fades all it paints, the enabled look included, so there the component takes no veil:
-/// one on top would fade it a second time.
+/// `add_enabled_ui`) already fades the colours it paints. Only callbacks need a veil there:
+/// the renderer runs them without the painter’s opacity.
 pub(crate) fn unfade(ui: &Ui, core: &mut CxCore<'_>, fade: Option<Fade>) {
     core.fade = None;
     let Some(fade) = fade.filter(|fade| !fade.covered && fade.layer == ui.layer_id()) else { return };
-    if next_shape(ui) == fade.from || crate::runtime::egui::style::fades_disabled(ui) {
+    if crate::runtime::egui::style::fades_disabled(ui) {
+        let veil = fade.ground.gamma_multiply(1.0 - ui.opacity());
+        ui.ctx().graphics_mut(|layers| {
+            if let Some(list) = layers.get_mut(fade.layer) {
+                for at in fade.from..list.next_idx().0 {
+                    list.mutate_shape(egui::layers::ShapeIdx(at), |entry| veil_callbacks(&mut entry.shape, veil));
+                }
+            }
+        });
+        return;
+    }
+    if next_shape(ui) == fade.from {
         return;
     }
     let painter = ui.painter();
@@ -75,6 +86,23 @@ pub(crate) fn unfade(ui: &Ui, core: &mut CxCore<'_>, fade: Option<Fade>) {
     }
     let veil = Shape::rect_filled(ui.clip_rect(), record.surface_radius, fade.ground.gamma_multiply(1.0 - Opacity::DISABLED));
     record.veil = Some(painter.add(veil));
+}
+
+/// Cover only the callback, at its own place in the paint order and under its original clip.
+/// A later caption or border in the same picture already carries the host opacity.
+fn veil_callbacks(shape: &mut Shape, veil: Color32) {
+    match shape {
+        Shape::Vec(shapes) => {
+            for child in shapes {
+                veil_callbacks(child, veil);
+            }
+        }
+        Shape::Callback(callback) => {
+            let cover = Shape::rect_filled(callback.rect, CornerRadius::ZERO, veil);
+            *shape = Shape::Vec(vec![Shape::Callback(callback.clone()), cover]);
+        }
+        _ => {}
+    }
 }
 
 /// The index the next shape `ui` paints gets in its layer's paint list.

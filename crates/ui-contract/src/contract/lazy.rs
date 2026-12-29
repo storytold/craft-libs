@@ -392,6 +392,7 @@ fn build_place(
         access,
         access_map: access.then(|| crate::runtime::egui::areas::to_parent(ctx, layer)).flatten(),
         opacity: ui.opacity(),
+        fades_disabled: crate::runtime::egui::style::fades_disabled(ui),
         overlay_exiting: real && memo && crate::runtime::overlay::drawing_exiting(ctx),
         env: env.key,
         flow: flow_around(ui, env, memo, id, ui.is_sizing_pass(), real.then_some(room.top())).on_wrap_line(wrap_line),

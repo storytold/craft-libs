@@ -121,8 +121,67 @@ fn a_picture_in_an_egui_disabled_ui_takes_no_veil_of_its_own() {
     let shapes = fixture.frame_shapes();
     let drawn = pictures(&shapes);
     assert!(drawn.iter().any(|picture| in_disabled.expand(0.5).contains_rect(*picture)), "the picture in the disabled Ui draws: {drawn:?}");
+    assert!(drawn.iter().any(|picture| craft_disabled.expand(0.5).contains_rect(*picture)), "the picture disabled by Craft draws: {drawn:?}");
     assert!(!shapes.iter().any(|shape| covers(shape, in_disabled)), "egui's fade alone: no veil over the picture");
     assert!(shapes.iter().any(|shape| covers(shape, craft_disabled)), "a picture Craft UI disables keeps its veil");
+}
+
+/// egui dims colours in ordinary shapes but leaves GPU callbacks unchanged.
+#[trial]
+fn a_disabled_host_still_veils_the_callback_inside_a_picture() {
+    let area = Rect::from_min_size(pos2(10.0, 10.0), vec2(40.0, 40.0));
+    let preview = area.shrink(8.0);
+    let mut fixture = Fixture::new(move |ui| {
+        ui.add_enabled_ui(false, |ui| {
+            Picture::painter("Preview", ThumbAspect::new(1, 1), |cx, _| {
+                let callback = egui::PaintCallback { rect: preview, callback: std::sync::Arc::new(()) };
+                cx.painter.add(Shape::Vec(vec![Shape::Callback(callback)]));
+            })
+            .show_at(ui, area);
+        });
+    });
+    fixture.room(Vec2::new(200.0, 100.0)).settle();
+    let shapes = fixture.frame_shapes();
+    let at = shapes.iter().position(|s| matches!(s, Shape::Callback(c) if c.rect == preview)).expect("the preview draws");
+    assert!(shapes[at + 1..].iter().any(|s| covers(s, preview)), "the callback is dimmed");
+    assert!(!shapes.iter().any(|s| covers(s, area)), "the rest of the picture is already dimmed");
+}
+
+/// Two disabled hosts can have the same final opacity, but only one needs the picture's veil.
+#[trial]
+fn a_memoized_picture_tracks_whether_the_host_applies_the_disabled_fade() {
+    use craft_ui::contract::{MemoProps, MemoView};
+
+    #[derive(MemoProps)]
+    struct Preview {
+        side: u32,
+    }
+
+    fn picture(props: &mut Preview, ui: &mut egui::Ui) {
+        let area = Rect::from_min_size(ui.next_widget_position(), Vec2::splat(props.side as f32));
+        Picture::svg("Preview", MARK).show_at(ui, area);
+    }
+
+    let host = Rc::new(Cell::new(true));
+    let faded = host.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        ui.visuals_mut().disabled_alpha = if faded.get() { 0.5 } else { 1.0 };
+        if !faded.get() {
+            ui.set_opacity(0.5);
+        }
+        ui.disable();
+        assert_eq!(ui.opacity(), 0.5);
+        MemoView::new("preview", Preview { side: 40 }, picture).show(ui);
+    });
+    fixture.room(Vec2::new(200.0, 100.0)).settle();
+    for fades in [true, false, true] {
+        host.set(fades);
+        let shapes = fixture.frame_shapes();
+        let drawn = pictures(&shapes);
+        let rect = *drawn.first().expect("the picture draws");
+        assert_eq!(shapes.iter().any(|s| covers(s, rect)), !fades, "disabled fade from host: {fades}");
+        fixture.settle();
+    }
 }
 
 /// The side, in texels, of the picture's image.
