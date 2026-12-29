@@ -167,6 +167,11 @@ fn run_fmt(doc: &Document, para_style: Option<&str>, props: &CharProps, in_code:
             f.extra.get_or_insert_with(Default::default).size_cs = Some(cs);
         }
     }
+    // No highlight of its own takes away one of its styles', the paragraph's too, not a shading.
+    if opts.paras && f.background.is_none() && e.highlight == Some(craft_wordmodel::props::Highlight::None) {
+        f.background = doc.styles.resolve_char(para_style, props).shading;
+        f.extra.get_or_insert_with(Default::default).highlight = e.highlight;
+    }
     if f.code {
         f.code = false;
         f.font = e.shown_font().map(Arc::from);

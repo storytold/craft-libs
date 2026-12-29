@@ -209,8 +209,6 @@ impl Marker<'_> {
         // is dropped with its note, as a hidden picture is.
         let hidden_runs: Vec<std::ops::Range<usize>> =
             p.run_ranges().filter(|(_, props)| model::is_hidden(&self.doc.styles, props)).map(|(r, _)| r).collect();
-        // A deleted picture has no mark in the flow, which leaves it out: it stays for that.
-        let deleted = |off: usize| p.run_ranges().any(|(r, props)| r.contains(&off) && props.del.is_some());
         for off in p.object_offsets().into_iter().rev() {
             let Some(obj) = q.object_at(off).cloned() else { continue };
             let tok = match obj {
@@ -227,11 +225,6 @@ impl Marker<'_> {
                     let ann = if self.annotated.insert(id) { self.annotation(id) } else { None };
                     Some(self.token(Mark::RangeEnd { id, ann }))
                 }
-<<<<<<< Updated upstream
-=======
-                // A note has no floating pictures.
-                o if note.is_none() && !deleted(off) => floating::picture(self.doc, &o).map(|img| self.token(Mark::Picture(img))),
->>>>>>> Stashed changes
                 _ => None,
             };
             let Some(tok) = tok else { continue };

@@ -190,7 +190,7 @@ fn custom_styles(doc: &Document, named: &std::collections::BTreeSet<String>, on_
             "<style:style style:name=\"{}\" style:display-name=\"{}\" style:family=\"paragraph\" style:parent-style-name=\"{parent}\"{outline}><style:paragraph-properties{attrs}>{tabs}</style:paragraph-properties><style:text-properties{}/></style:style>",
             super::writer::odf_name(&id),
             x(&super::writer::generated_style(&id).map_or_else(|| st.name.clone(), |(_, d)| d)),
-            props_text(&with_complex_size(doc, &id, &st.chr))
+            props_text(&with_shading_shown(doc, &id, with_complex_size(doc, &id, &st.chr)))
         ));
     }
     s
@@ -204,6 +204,15 @@ fn with_complex_size(doc: &Document, id: &str, chr: &craft_wordmodel::props::Cha
     if chr.size.is_some() && chr.size_cs.is_none() {
         let cs = doc.styles.resolve_char(Some(id), &craft_wordmodel::props::CharProps::default()).size_cs;
         chr.size_cs = (chr.size != Some(cs)).then_some(cs);
+    }
+    chr
+}
+
+/// Style `id`'s own text formatting `chr`; where it takes away the highlight of the style it is
+/// based on, with the shading that shows then.
+fn with_shading_shown(doc: &Document, id: &str, mut chr: craft_wordmodel::props::CharProps) -> craft_wordmodel::props::CharProps {
+    if chr.highlight == Some(craft_wordmodel::props::Highlight::None) && chr.shading.is_none() {
+        chr.shading = doc.styles.chain(id).iter().rev().find_map(|s| s.chr.shading);
     }
     chr
 }
@@ -229,7 +238,7 @@ fn char_styles(doc: &Document, named: &std::collections::BTreeSet<String>) -> St
             "<style:style style:name=\"{}\" style:display-name=\"{}\" style:family=\"text\"{parent}><style:text-properties{}/></style:style>",
             super::writer::odf_name(&id),
             x(&st.name),
-            props_text(&st.chr)
+            props_text(&with_shading_shown(doc, &id, st.chr.clone()))
         ));
     }
     s
