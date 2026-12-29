@@ -7,7 +7,7 @@ use std::sync::Arc;
 use craft_behavior::ColumnWidth;
 use craft_behavior::nav::NavShape;
 use craft_behavior::{Metrics, PartKey, Roving, Sense};
-use craft_keymap::{Binding, Chord, CommandRef, Holder, Key, Keymap, Mods, Overrides, Platform, Scope, Trigger};
+use craft_keymap::{Binding, Chord, CommandRef, Holder, Key, Keymap, KeymapBasis, Mods, Overrides, Platform, Scope, Trigger};
 use craft_theme::Variant;
 use craft_theme::variant::{Emphasis, Tone};
 use craft_ui::buttons::{Button, ToggleButton};
@@ -273,13 +273,20 @@ pub(crate) struct KeyboardState {
     pub mods: Mods,
     /// The key whose shortcuts are listed.
     pub key: Option<Key>,
-    /// Every binding by effective chord, rebuilt when the overrides change.
-    index: Option<Arc<(Overrides, Index)>>,
+    /// Every binding by effective chord, rebuilt when the overrides change or the app shows another keymap.
+    index: Option<Arc<(IndexKey, Index)>>,
+}
+
+/// What the index was built from.
+#[derive(Clone, Debug)]
+struct IndexKey {
+    basis: KeymapBasis,
+    overrides: Overrides,
 }
 
 impl KeyboardState {
-    fn index(&mut self, keymap: &Keymap) -> Arc<(Overrides, Index)> {
-        if let Some(i) = self.index.as_ref().filter(|i| i.0 == *keymap.overrides()) {
+    fn index(&mut self, keymap: &Keymap) -> Arc<(IndexKey, Index)> {
+        if let Some(i) = self.index.as_ref().filter(|i| i.0.overrides == *keymap.overrides() && keymap.has_basis(&i.0.basis)) {
             return i.clone();
         }
         let platform = keymap.platform();
@@ -294,7 +301,7 @@ impl KeyboardState {
                 map.entry(chord.effective(platform)).or_default().push(KeyHolder { holder, scope });
             }
         }
-        let index = Arc::new((keymap.overrides().clone(), map));
+        let index = Arc::new((IndexKey { basis: keymap.basis(), overrides: keymap.overrides().clone() }, map));
         self.index = Some(index.clone());
         index
     }

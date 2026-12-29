@@ -130,9 +130,10 @@ pub enum GridEvent<K> {
         /// The destination counted without the moved group.
         to: usize,
     },
-    /// A tile's stars were clicked (the selected tiles when the tile is one of them, else that tile), or a rating key was
-    /// pressed (the selected tiles, or the lead when none is selected): the rating, 0 clears. The one route to a rating; the tile's own `TilePartEvent::Rate` does not
-    /// reach the collection's events.
+    /// A click on a tile's stars or an assistive technology `Increment`, `Decrement`, or `SetValue` request on them
+    /// rates the selected tiles when the tile is one of them, or that tile alone. A rating key rates the selected tiles,
+    /// or the lead when none is selected. A rating of 0 clears it. The grid reports ratings through this event and
+    /// consumes the tile's `TilePartEvent::Rate` before returning the collection's events.
     #[non_exhaustive]
     Rate {
         /// The tiles to rate.

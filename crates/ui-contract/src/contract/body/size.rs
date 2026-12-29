@@ -347,7 +347,8 @@ impl<'b> BodyHooks<'b> {
     /// container is not given that axis, took less than the recorded room (the room did not bound it) and fits in the
     /// room now. A `Stack` measured in an unbounded height and now given the height it took serves too when no child
     /// fills its height (`layout::content_fills`): it lays its children out as measured. A record that holds no share
-    /// for a run that shares the width (`lacks_share`) never serves.
+    /// for a run that shares the width (`lacks_share`) never serves, and one with a cut leaf in it (`Measured::cut`)
+    /// serves no wider room, where the leaf shows more.
     pub(super) fn reusable(&self, props: &ContainerProps, ctx: &Context, id: Id, pad: Vec2, tolerance: f32) -> Option<Vec2> {
         let body = layout_memory::measured(ctx, id)?;
         if self.lacks_share(props, ctx, id, body) {
@@ -360,6 +361,9 @@ impl<'b> BodyHooks<'b> {
         let fits = |now: f32, was: f32, given: bool, took: f32| layout_memory::Measured::serves(now, was, given, took, tolerance);
         let full = self.regions_size(props, body.took, header, footer, end) + pad;
         let room = self.keyed_room();
+        if body.cut && room.x > body.room.x + tolerance {
+            return None;
+        }
         let at_took = self.given.1
             && body.room.y.is_infinite()
             && (room.y - full.y).abs() <= tolerance

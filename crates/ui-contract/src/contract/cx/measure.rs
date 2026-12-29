@@ -78,18 +78,23 @@ impl<C: Component> MeasureCx<'_, C> {
     /// row's shrink step decides who gives way. A container that sets a wrap width (a dialog's) caps it there.
     /// `None` when the width is unbounded and no wrap width is set.
     pub fn column_room(&self) -> Option<f32> {
-        let room = self.room.or_else(|| {
-            // The column is an input of this measure call besides its room (step 5 opens the call), and of the calls
-            // around it that measure it.
-            let ctx = self.ui.ctx();
-            let width = crate::layout::row_alone_room(self.scope).unwrap_or_else(|| crate::layout::flow_room(self.ui, self.scope).x);
-            let width = layout_memory::read_input(ctx, layout_memory::calls_from(ctx), self.id.with("column_room"), width);
-            Some(width).filter(|width| width.is_finite())
-        });
+        let room = self.room.or_else(|| self.column_width());
         match (room, self.env.measure()) {
             (Some(room), Some(measure)) => Some(room.min(measure)),
             (room, measure) => room.or(measure),
         }
+    }
+
+    /// The width the column has, or in a row the width the row has, `None` when it is unbounded.
+    fn column_width(&self) -> Option<f32> {
+        // The column is an input of this measure call besides its room (step 5 opens the call), and of the calls
+        // around it that measure it.
+        let ctx = self.ui.ctx();
+        let width = crate::layout::row_alone_room(self.scope)
+            .or_else(|| crate::layout::spread_alone_room(ctx, self.scope))
+            .unwrap_or_else(|| crate::layout::flow_room(self.ui, self.scope).x);
+        let width = layout_memory::read_input(ctx, layout_memory::calls_from(ctx), self.id.with("column_room"), width);
+        Some(width).filter(|width| width.is_finite())
     }
 
     /// Whether the component is a direct child of a `Row` body, a bar's included. A component that could wrap into
@@ -176,6 +181,41 @@ impl<C: Component> MeasureCx<'_, C> {
     /// ([`TextRun::READABLE_CHARACTERS`]): what an elidable text reports at `Proposal::Min`. Each is laid out once.
     pub fn least(&self, run: &TextRun<'_>) -> LeastLayout {
         run.least(self.ui.ctx(), &self.text_env())
+    }
+
+    /// The width of the widest word of `run`, up to the reading-width cap ([`wrap_limit`](Self::wrap_limit)): a line
+    /// breaks between words, so a run that wraps is no narrower. A no-break space ends no word.
+    pub fn widest_word(&self, run: &TextRun<'_>) -> f32 {
+        let widest = run.words().iter().map(|word| self.layout_at(word, f32::INFINITY).size().x).fold(0.0, f32::max);
+        widest.min(self.wrap_limit().unwrap_or(f32::INFINITY))
+    }
+
+    /// The width at which a text that wraps breaks its lines at `Proposal::Min`, where `widest` is its least width.
+    /// A component that fills the height of a column (`Sizing::Fill`) breaks them at the column's width, less its
+    /// padding: the column gives it no less height than it reports. Any other, and one in a column of unbounded
+    /// width, breaks them at `widest`.
+    pub fn least_band(&self, widest: f32) -> f32 {
+        let along_y = self.scope.fill_body.is_some_and(|(_, along)| along == craft_behavior::Axis::Y);
+        if !along_y || self.resolved.sizing() != Some(crate::contract::Sizing::Fill) {
+            return widest;
+        }
+        let padding = crate::contract::steps::padding(self.style.metrics().padding, self.resolved.pad);
+        self.column_width().map_or(widest, |width| (width - padding.start - padding.end).max(0.0))
+    }
+
+    /// The least size of `run`, a run that wraps: what a wrapping text reports at `Proposal::Min`. It is as wide as its
+    /// [`widest_word`](Self::widest_word) and as tall as its lines are at [`least_band`](Self::least_band).
+    pub fn least_wrapped(&self, run: &TextRun<'_>) -> Vec2 {
+        let width = self.widest_word(run);
+        Vec2::new(width, self.layout_at(run, self.least_band(width)).size().y)
+    }
+
+    /// The size document `text` takes at its least: a text that wraps is as wide as its widest word, and one that elides
+    /// is at its readable least. Neither reads the text's own `wrap`. The first has the cap and the lines of
+    /// [`least_wrapped`](Self::least_wrapped).
+    pub fn least_doc(&self, text: &crate::primitives::DocText<'_>) -> Vec2 {
+        let band = |widest: f32| self.least_band(widest);
+        text.least(self.ui.ctx(), self.tokens, self.env.text_direction(), (self.wrap_limit(), &band))
     }
 
     fn text_env(&self) -> TextEnv<'_> {
