@@ -638,9 +638,13 @@ pub fn hex(bytes: &[u8]) -> String {
 
 /// SHA-256 of a regular file on disk; anything else at `path` is an error.
 pub fn sha256_file(path: &Path) -> Result<String, String> {
-    let mut file = crate::paths::open_regular(path).map_err(|e| format!("couldn't read {} ({e})", path.display()))?;
+    crate::paths::open_regular(path).and_then(|mut file| sha256_open(&mut file)).map_err(|e| format!("couldn't read {} ({e})", path.display()))
+}
+
+/// SHA-256 of `file` from its current position to its end.
+pub(crate) fn sha256_open(file: &mut std::fs::File) -> std::io::Result<String> {
     let mut hasher = Sha256::new();
-    std::io::copy(&mut file, &mut hasher).map_err(|e| format!("couldn't read {} ({e})", path.display()))?;
+    std::io::copy(file, &mut hasher)?;
     Ok(hex(&hasher.finalize()))
 }
 

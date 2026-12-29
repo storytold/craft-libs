@@ -6,8 +6,8 @@ use std::io::{BufRead, BufReader, ErrorKind, Read};
 
 use craft_media::ByteSource;
 
-use crate::Error;
 use crate::source::{Src, Walk};
+use crate::{Error, stream};
 
 pub const MAGIC: &[u8; 4] = b"\x00\xffKA";
 /// Oldest and newest container versions seen in real documents (Affinity 1.x writes 8,
@@ -18,18 +18,16 @@ const DOCUMENT_KIND: &[u8; 4] = b"nsrP";
 
 /// A save appends one table; real files have one to a few hundred.
 const MAX_TABLES: usize = 4096;
-/// Allocation records read over the whole table chain. Each save lists every entry again, so a
-/// document with a few hundred saves of a few thousand entries stays far below; tables whose
-/// record regions overlap (or a table chain of thousands of huge tables) can't multiply the work.
-const MAX_INDEX_RECORDS: usize = 1 << 22;
-/// Bytes of entry names kept by the index (after lossy UTF-8 decoding, which can triple a name).
-/// Real names (`doc.dat`, `d/12`) are a few bytes each.
-const MAX_INDEX_NAME_BYTES: usize = 16 << 20;
 /// zstd window ceiling: real documents use a few MiB; this stops a header from reserving gigabytes.
 const MAX_ZSTD_WINDOW: u64 = 64 << 20;
 
-/// Decompression budget for one import. Every entry declares its size, which is checked against
+/// What one import may take. Every entry declares its size, which is checked against
 /// these limits before anything is allocated, and the decoded length must match it exactly.
+///
+/// The limits of the document hold for the whole read, documents embedded in it included; the
+/// limits of an archive's tables and of a stream hold for each archive and each stream. A caller
+/// that opens large files raises them, for example with the size of the file and the free memory,
+/// and takes the rest from [`Limits::default`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     /// Largest single entry (`doc.dat` or one tile).
@@ -41,11 +39,64 @@ pub struct Limits {
     /// it cost: a layer of one flat colour needs no entry at all. A layer that alone is over 64
     /// megapixels is read at a lower resolution; layers past this allowance are left out and said.
     pub max_pixel_bytes: usize,
+    /// Allocation records read over the whole table chain of an archive. Each save lists every
+    /// entry again, so a document with a few hundred saves of a few thousand entries stays far
+    /// below the default; tables whose record regions overlap (or a table chain of thousands of
+    /// huge tables) can't multiply the work.
+    pub max_records: usize,
+    /// Bytes of entry names kept by the index of an archive (after lossy UTF-8 decoding, which can
+    /// triple a name). Real names (`doc.dat`, `d/12`) are a few bytes each.
+    pub max_record_name_bytes: usize,
+    /// Objects in one stream (`doc.dat`, or the block that holds an original image).
+    pub max_objects: usize,
+    /// Values (fields and array elements) decoded from one stream. A value takes about 40 bytes in
+    /// memory however few it took in the file (a bool array packs eight in a byte), so the size of
+    /// the input alone doesn't bound what parsing allocates: a small compressed entry could
+    /// otherwise ask for tens of gigabytes.
+    pub max_values: usize,
+    /// Visits to layers of the document, counting a shared layer once per link. Pixel mask
+    /// layers aren't counted.
+    pub max_layers: usize,
+    /// Nodes of one curve (anchors and handles), and the geometry work of one outline: its curve
+    /// nodes, contours and segments, those of a compound's operands included.
+    pub max_outline_nodes: usize,
+    /// Characters of all stories together (a story may be shared by many text layers).
+    pub max_chars: usize,
+    /// Table cells of all tables together (each becomes a text object with its edge lines).
+    pub max_cells: usize,
+    /// Points of all strokes' pressure curves together (a stroke style may be shared by many layers).
+    pub max_pressure_points: usize,
+    /// Slots of object lists inspected, page rectangles produced, and outline segments of shapes
+    /// retained, plus one unit per spread (including master spreads). Shared objects are visited
+    /// once per link, so each visit is charged. The document's own lists of spreads and master
+    /// spreads, the outlines of vector masks and artboards, and the rectangles of fill layers
+    /// aren't counted. Real documents stay within a few times their layers. The default is about
+    /// 30 times the default of [`Limits::max_layers`].
+    pub max_work: usize,
+    /// Characters of layer names kept in all (each visit of a shared object keeps its own copy).
+    /// Each name keeps at most 1,024 characters regardless of this limit. Only hitting the
+    /// document-wide limit gives a warning.
+    pub max_layer_name_chars: usize,
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { max_entry: 256 << 20, max_total: 1 << 30, max_pixel_bytes: 2 << 30 }
+        Self {
+            max_entry: 256 << 20,
+            max_total: 1 << 30,
+            max_pixel_bytes: 2 << 30,
+            max_records: 1 << 22,
+            max_record_name_bytes: 16 << 20,
+            max_objects: 8_000_000,
+            max_values: stream::MAX_VALUES,
+            max_layers: 500_000,
+            max_outline_nodes: 4_000_000,
+            max_chars: 16 << 20,
+            max_cells: 1 << 18,
+            max_pressure_points: 1 << 20,
+            max_work: 1 << 24,
+            max_layer_name_chars: 16 << 20,
+        }
     }
 }
 
@@ -187,15 +238,9 @@ impl<'a> Archive<'a> {
     }
 
     pub(crate) fn open_src(src: Src<'a>, limits: Limits) -> Result<Self, Error> {
-        Self::open_within(src, limits, MAX_INDEX_RECORDS, MAX_INDEX_NAME_BYTES)
-    }
-
-    /// [`Archive::open`] reading at most `max_records` allocation records and keeping at most
-    /// `max_name_bytes` bytes of entry names, both over the whole table chain.
-    pub(crate) fn open_within(src: Src<'a>, limits: Limits, max_records: usize, max_name_bytes: usize) -> Result<Self, Error> {
         let header = header(&src.head(HEADER_LEN)?)?;
-        let mut records_left = max_records;
-        let mut name_bytes_left = max_name_bytes;
+        let mut records_left = limits.max_records;
+        let mut name_bytes_left = limits.max_record_name_bytes;
         // Newest record per id: (table date, table index, record).
         let mut latest: HashMap<u32, (u64, usize, Option<Entry>)> = HashMap::new();
         let mut names: HashMap<u32, String> = HashMap::new();
@@ -312,6 +357,11 @@ impl<'a> Archive<'a> {
     /// Bytes extracted so far, counted against [`Limits::max_total`].
     pub fn extracted(&self) -> usize {
         self.extracted
+    }
+
+    /// The limits the archive was opened with.
+    pub(crate) fn limits(&self) -> &Limits {
+        &self.limits
     }
 
     /// What is left of the limits for documents embedded in this one.

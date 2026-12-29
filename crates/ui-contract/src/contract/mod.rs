@@ -47,7 +47,7 @@ pub use crate::bind_tracked;
 pub use crate::layout::{BodyLayout, RowAlign};
 pub use crate::primitives::FacesCx;
 pub use crate::runtime::access::{
-    Access, FieldLabel, GridPlace, Name, Numeric, Politeness, PopupKind, Role, RunDirection, SetPosition, SubNode, announce,
+    Access, FieldLabel, GridPlace, Name, Numeric, OutlineLevel, Politeness, PopupKind, Role, RunDirection, SetPosition, SubNode, announce,
 };
 pub use crate::runtime::commands::{CommandSet, Commands};
 pub use crate::runtime::keys::MenuKey;
@@ -79,8 +79,8 @@ pub use container::InMenu;
 pub use container::{
     BandFill, Bracket, Collapse, ContainerProps, ContentAlign, DragBand, EndRegion, EnterConfirms, FooterPlace, FooterRegion, Gap, HeaderEdge,
     HeaderParts, HeaderRegion, HeaderRoom, LeastHeight, LeastWidth, MostHeight, Mount, MoveBandCursor, Notch, POPOVER_PAD, POPUP_PAD, Pad, PadEdges,
-    PaneEdge, PastEnd, PressKeepsFocus, QuietHeader, Scroll, ScrollAnchor, ScrollAxes, ScrollIndicator, SectionRhythm, ShellPane, Sizing, ThemeScope,
-    WrapWidth,
+    PaneEdge, PanelRules, PastEnd, PressKeepsFocus, QuietHeader, Scroll, ScrollAnchor, ScrollAxes, ScrollIndicator, SectionRhythm, ShellPane, Sizing,
+    ThemeScope, WrapWidth,
 };
 pub use craft_tracked::{PlainData, Revision, Tracked};
 pub use craft_ui_macros::{CommandSet, Component, Pattern, PlainData, Props, register_contract};
@@ -148,6 +148,7 @@ pub use craft_behavior::Input;
 use craft_behavior::{CellSpace, ItemLayout, ItemSource, PartRef, Proposal, ScrollPos, SelectionModel, Sense};
 use egui::{Id, IdSalt, Pos2, Rect, Ui, Vec2};
 use run::ShowAt;
+use std::any::TypeId;
 use std::hash::Hash;
 use std::ops::Deref;
 
@@ -176,6 +177,8 @@ pub enum IdSource {
     /// Derived from the parent scope and the order of its siblings.
     #[default]
     Auto,
+    /// An automatic id whose sibling order is tracked under the enclosing pattern's type.
+    AutoFor(TypeId),
     /// A salt added to the parent scope's id.
     Salt(IdSalt),
     /// The caller's id.
@@ -371,6 +374,11 @@ pub enum EscapeEdit {
 pub trait Component: Meta + Sized {
     /// The AccessKit role.
     const ROLE: Role;
+    /// The role used only for control feedback timing. A row shown as a list-box
+    /// option can request immediate paint without changing its component type.
+    fn feedback_role(&self) -> Role {
+        Self::ROLE
+    }
     /// Roles `access` may pick per instance.
     const ALT_ROLES: &'static [Role] = &[];
     /// How input reaches the component.

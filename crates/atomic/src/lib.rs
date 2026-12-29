@@ -37,6 +37,13 @@
 //! Existing destinations always stage privately and retain their original Unix mode. Restoring
 //! an already-matching mode needs no chmod, including on fixed-mode network filesystems.
 //!
+//! On Windows a private file, a replacement included, has an access list of the user and SYSTEM
+//! only from the moment it is created. A volume that keeps no access lists (FAT32, exFAT) gets an
+//! ordinary file. Without `Private`, new files and replacements get the access list of their folder.
+//!
+//! On macOS a private file, a replacement included, gets no entries from the access control list of its
+//! folder. Other files do.
+//!
 //! ### Attributes
 //! A replaced file is the same document: its stage gets the file's extended attributes (macOS),
 //! its hidden and system attributes (Windows, at creation) and its creation date (macOS,
@@ -63,8 +70,10 @@
 //!   flushed beside the stage (extension `old`; on Windows in the system's temporary folder). If
 //!   that copy cannot be made, the destination is left as it was and the save fails. If the copy
 //!   into the destination fails, both copies stay and the error names them. A missing folder or a
-//!   full volume is still an error. On Windows the copies in the system's temporary folder take
-//!   that folder's access rules, which by default admit only the user.
+//!   full volume is still an error. On Windows the copy of the old content is for the user and
+//!   SYSTEM only, and so is a stage in the system's temporary folder. A newly created copy of the
+//!   new content uses the save's permissions. A hard link keeps the stage's permissions.
+//!   On Windows, a private save to an existing file fails when it would fall back to copying.
 //!   [`read_only_location`] tells a location that cannot be written from such a recovery error.
 //! - **Linux document portal**: a single-file grant can acknowledge a different name while keeping
 //!   the data in a hidden staging file. After writing, check the host name reported by the portal.
@@ -89,7 +98,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub trait AtomicFs {
     /// Exclusively create a payload file with the requested permission policy. On Unix,
     /// request mode `0600` for `Private` or `0666` for `PlatformDefault`; the OS applies its
-    /// umask/default ACL. Other platforms keep their native creation behavior.
+    /// umask/default ACL. On Windows, `Private` is an access list of the user and SYSTEM only, on
+    /// a volume that keeps access lists. Other platforms keep their native creation behavior.
+    /// On macOS, the caller replaces a file that stays private and got an access control list from its
+    /// folder with an empty one that has none.
     fn create_new(&self, path: &Path, permissions: NewFilePermissions) -> io::Result<File>;
     /// Create the stage like [`AtomicFs::create_new`], carrying over the attributes of the file it
     /// replaces that can only be given at creation (Windows: hidden and system). `keep` is the
@@ -106,6 +118,11 @@ pub trait AtomicFs {
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
     /// Give the file `from` the second name `to`; fails with `AlreadyExists` when `to` exists.
     fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()>;
+    /// Rename `from` to `to` in one step that fails with `AlreadyExists` when `to` exists. The default, and a system or
+    /// volume without such a rename, fails with `Unsupported`.
+    fn rename_exclusive(&self, _from: &Path, _to: &Path) -> io::Result<()> {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
     /// Host location reported by the Linux document portal for a file at `path`.
     /// The default treats the file as outside the portal.
     ///
@@ -131,6 +148,10 @@ pub struct RealFs;
 
 impl AtomicFs for RealFs {
     fn create_new(&self, path: &Path, permissions: NewFilePermissions) -> io::Result<File> {
+        #[cfg(windows)]
+        if permissions == NewFilePermissions::Private {
+            return craft_owner_only::open_new_private_file_where_kept(path, 0);
+        }
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -138,6 +159,7 @@ impl AtomicFs for RealFs {
             use std::os::unix::fs::OpenOptionsExt;
             // Apply the policy at creation: chmod afterward cannot revoke an already-open
             // handle to private payload, and ordinary new documents need no chmod at all.
+            // file/private-mode: allow(on macOS the callers replace a file that has to stay private and got an access control list)
             options.mode(match permissions {
                 NewFilePermissions::Private => 0o600,
                 NewFilePermissions::PlatformDefault => 0o666,
@@ -154,8 +176,12 @@ impl AtomicFs for RealFs {
         #[cfg(windows)]
         if let Some(keep) = keep {
             use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+            let attributes = keep.file_attributes() & KEPT_ATTRIBUTES;
+            if permissions == NewFilePermissions::Private {
+                return craft_owner_only::open_new_private_file_where_kept(path, attributes);
+            }
             let mut options = OpenOptions::new();
-            options.write(true).create_new(true).attributes(keep.file_attributes() & KEPT_ATTRIBUTES);
+            options.write(true).create_new(true).attributes(attributes);
             return options.open(path);
         }
         #[cfg(not(windows))]
@@ -173,6 +199,41 @@ impl AtomicFs for RealFs {
 
     fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
         std::fs::hard_link(from, to)
+    }
+
+    fn rename_exclusive(&self, from: &Path, to: &Path) -> io::Result<()> {
+        #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+        {
+            use rustix::fs::{CWD, RenameFlags, renameat_with};
+            use rustix::io::Errno;
+            // Linux's SMB client takes the flag, looks for the name itself and asks the server for a rename that replaces.
+            #[cfg(target_os = "linux")]
+            {
+                const CIFS_MAGIC_NUMBER: u32 = 0xFF53_4D42;
+                const SMB2_MAGIC_NUMBER: u32 = 0xFE53_4D42;
+                let parent = to.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+                // The field's type differs by architecture; both numbers are 32-bit.
+                if matches!(rustix::fs::statfs(parent)?.f_type as u32, CIFS_MAGIC_NUMBER | SMB2_MAGIC_NUMBER) {
+                    return Err(io::Error::from(io::ErrorKind::Unsupported));
+                }
+            }
+            renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE).map_err(|e| match e {
+                // Linux answers `EINVAL` for a file system that does not know the flag, and for a folder renamed into itself.
+                Errno::INVAL if cfg!(target_os = "linux") => io::Error::new(io::ErrorKind::Unsupported, io::Error::from(e)),
+                Errno::NOSYS | Errno::NOTSUP => io::Error::new(io::ErrorKind::Unsupported, io::Error::from(e)),
+                e => e.into(),
+            })
+        }
+        #[cfg(windows)]
+        {
+            craft_win32::security::rename_new(from, to)
+        }
+        // Android ends an app for a system call that its sandbox does not list.
+        #[cfg(not(any(target_os = "linux", target_vendor = "apple", windows)))]
+        {
+            let _ = (from, to);
+            Err(io::Error::from(io::ErrorKind::Unsupported))
+        }
     }
 
     fn remove(&self, path: &Path) -> io::Result<()> {
@@ -259,14 +320,26 @@ impl RenameRetry {
     }
 }
 
-/// Creation permissions for a new file on Unix. Existing destination modes are preserved.
-/// Other platforms keep their existing creation behavior. Streaming callbacks may change a
-/// new file's mode; choose `Private` up front when payload must not start with broader access.
+/// Creation permissions for a new file on Unix and Windows. On Unix, existing destination modes are
+/// preserved unless [`WriteOptions::private_replacement`] is set. On Windows a replacement gets
+/// the access list these permissions give a new file. With `private_replacement`, it gets the
+/// private list. Streaming callbacks may change a new file's mode. Choose `Private` up front
+/// when the payload needs private access from the start.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum NewFilePermissions {
-    /// Keep the private staging mode (`0600`, subject to umask/default ACL), unless the streaming
-    /// callback selects another mode. Use this for settings, credentials and recovery data.
+    /// Request mode `0600` for new files, subject to the umask and default ACL.
+    /// A streaming callback can select another mode.
+    /// A replacement keeps the existing Unix mode unless
+    /// [`WriteOptions::private_replacement`] is set.
+    ///
+    /// On Windows the file has an access list of the user and SYSTEM only, from the moment it is
+    /// created. On a volume that keeps no access lists (FAT32, exFAT) it is an ordinary file, so
+    /// a credential is written with `craft-owner-only`, whose other functions fail there. When any
+    /// other volume does not give the file that list, the write fails.
+    ///
+    /// On macOS the file, a replacement included, gets no entries from the access control list of its
+    /// folder. When no file without them can be made, the write fails.
     Private,
     /// Use the permissions normal creation with mode `0666` would receive in the destination
     /// directory. The OS applies its umask/default ACL; the library never changes process umask.
@@ -277,7 +350,8 @@ pub enum NewFilePermissions {
 
 /// Permission policy for document saves and exports. Defaults to normal new-file creation,
 /// matching [`atomic_write`] and [`write_new`]. Select [`NewFilePermissions::Private`] explicitly
-/// for settings and other private data. Existing files always stage privately before replacement.
+/// for settings and other private data. On Unix, existing files always stage privately before
+/// replacement.
 ///
 /// ```
 /// use craft_atomic::{NewFilePermissions, WriteOptions};
@@ -287,13 +361,23 @@ pub enum NewFilePermissions {
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WriteOptions {
-    /// Final permissions for new files; ignored when replacing an existing Unix file.
+    /// Permission policy for new files. Unix replacements keep the existing mode unless
+    /// `private_replacement` is set.
     pub new_file_permissions: NewFilePermissions,
     /// Where the destination's folder refuses the staging file or the rename, copy the content
     /// into the destination itself instead of failing (see the crate docs). Off by default:
     /// that copy is not atomic. Applies to the `atomic_write*` methods only, except
-    /// [`WriteOptions::atomic_write_checked`].
+    /// [`WriteOptions::atomic_write_checked`]. On Windows it does not apply to the replacement of a
+    /// file with `Private` content either, which the copy would give the old file's readers. On macOS
+    /// that is so for a file with an access control list.
     pub copy_when_refused: bool,
+    /// Make a file that replaces one that exists when the save starts private, as
+    /// [`NewFilePermissions::Private`] makes a new one. On Unix it requests mode `0600` and does not get the mode, group,
+    /// or access ACL of the file it replaces. A mode the streaming callback selects is kept when
+    /// the new file is renamed into place. If the old file disappears and `copy_when_refused`
+    /// creates a file in its place, that file can be owner-only instead. The fallback cannot copy
+    /// into an existing file with this option. Off by default.
+    pub private_replacement: bool,
 }
 
 impl WriteOptions {
@@ -315,13 +399,25 @@ impl WriteOptions {
         self
     }
 
+    /// Select whether a file that replaces an existing one is private instead of taking its mode.
+    ///
+    /// ```
+    /// use craft_atomic::{NewFilePermissions, WriteOptions};
+    /// let private = WriteOptions::default().with_new_file_permissions(NewFilePermissions::Private).with_private_replacement(true);
+    /// # let _ = private;
+    /// ```
+    pub const fn with_private_replacement(mut self, private: bool) -> Self {
+        self.private_replacement = private;
+        self
+    }
+
     /// [`atomic_write`] with this new-file permission policy.
     pub fn atomic_write(self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         self.atomic_write_custom(&RealFs, RenameRetry::platform(), path, bytes)
     }
 
     /// [`atomic_write_with`] with this policy. Existing modes are restored after the callback;
-    /// for new files, callback-selected modes are kept.
+    /// for new files, and with `private_replacement`, callback-selected modes are kept.
     pub fn atomic_write_with(self, path: &Path, write_fn: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
         self.atomic_write_with_custom(&RealFs, RenameRetry::platform(), path, write_fn)
     }
@@ -368,7 +464,7 @@ impl WriteOptions {
     ) -> io::Result<()> {
         #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple"))]
         {
-            anchored::replace_checked(path, self.new_file_permissions, write_fn, &check)
+            anchored::replace_checked(path, self, write_fn, &check)
         }
         #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_vendor = "apple")))]
         {
@@ -379,6 +475,14 @@ impl WriteOptions {
     /// [`write_new`] with this new-file permission policy; never replaces an existing file.
     pub fn write_new(self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         self.write_new_custom(&RealFs, path, bytes)
+    }
+
+    /// [`Self::write_new`] that does not follow a symbolic link at `path`. A link there, also one that leads to no file,
+    /// is an error of kind [`io::ErrorKind::AlreadyExists`] and stays. On a volume without hard links, the name is checked
+    /// right before the rename over the empty file, as [`write_new`] does.
+    pub fn write_new_no_follow(self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        refuse_unsaveable(path, path, cfg!(windows))?;
+        create_at(&RealFs, path, path.to_path_buf(), self.new_file_permissions, |f| write_bytes(f, bytes), None)
     }
 
     /// [`write_new_with`] with this policy. Callback-selected modes are kept.
@@ -493,7 +597,6 @@ fn replace_with_options(
     fill: impl FnOnce(&mut File) -> io::Result<()>,
     check: Option<Check<'_>>,
 ) -> io::Result<()> {
-    let new_permissions = options.new_file_permissions;
     let target = resolve_links(path)?;
     let (dir, name) = split(&target, path)?;
     let (dir, target, identity) = checked_target(check, dir, target, path)?;
@@ -501,6 +604,10 @@ fn replace_with_options(
     run_check(check, &dir, &target, identity)?;
     let existing = std::fs::metadata(&target).ok();
     let existed = existing.is_some();
+    let private_replacement = existed && options.private_replacement;
+    let new_permissions = if private_replacement { NewFilePermissions::Private } else { options.new_file_permissions };
+    let options = options.with_new_file_permissions(new_permissions);
+    let stays_private = new_permissions == NewFilePermissions::Private;
     if existing.as_ref().is_some_and(|m| m.is_file()) {
         check_writable(&target).map_err(|e| read_only_error(e, path))?;
     }
@@ -513,8 +620,10 @@ fn replace_with_options(
                 remove_stage(fs, &dir, &tmp, None);
                 return Err(e);
             }
-            let dest = Destination { target: &target, dir: &dir, path, before: existing.as_ref() };
-            return write_over(fs, &tmp.path, dest, NewFilePermissions::Private, refused);
+            let dest = Destination { target: &target, dir: &dir, path, before: existing.as_ref(), private_replacement, stays_private };
+            // On Windows no later step gives a private file the access list of its folder.
+            let creation = if cfg!(windows) { new_permissions } else { NewFilePermissions::Private };
+            return write_over(fs, &tmp.path, dest, creation, refused);
         }
     };
 
@@ -537,7 +646,7 @@ fn replace_with_options(
                 remove_stage(fs, &dir, &tmp, identity);
                 return Err(e);
             }
-            let dest = Destination { target: &target, dir: &dir, path, before: existing.as_ref() };
+            let dest = Destination { target: &target, dir: &dir, path, before: existing.as_ref(), private_replacement, stays_private };
             return write_over(fs, &tmp.path, dest, new_permissions, rename_error(e, path, existed));
         }
         remove_stage(fs, &dir, &tmp, identity);
@@ -771,20 +880,26 @@ fn stage(
     fill: impl FnOnce(&mut File) -> io::Result<()>,
 ) -> io::Result<(Stage, Option<io::Error>)> {
     let new_permissions = options.new_file_permissions;
+    let stays_private = new_permissions == NewFilePermissions::Private;
     let existed = replaced.is_some();
     // Windows files carry only a read-only flag, and a read-only file can't be replaced.
-    let perms = replaced.filter(|_| cfg!(unix)).map(|(_, m)| m.permissions());
+    // A private replacement keeps the mode its stage is created with.
+    let perms = replaced.filter(|_| cfg!(unix) && !options.private_replacement).map(|(_, m)| m.permissions());
     // A folder or other non-file at the target has no attributes a stage could carry.
     let keep = replaced.map(|(_, m)| m).filter(|m| m.is_file());
     // New documents inherit the directory's policy directly: no probe or chmod is needed.
-    // Existing destinations still stage privately, including when their final mode is shared.
-    let creation = if existed { NewFilePermissions::Private } else { new_permissions };
+    // Existing destinations still stage privately, including when their final mode is shared, except
+    // on Windows: there a private stage would leave a shared document readable by the user alone.
+    let creation = if existed && !cfg!(windows) { NewFilePermissions::Private } else { new_permissions };
     for _ in 0..8 {
         let mut tmp = dir.join(temp_name(name));
         let mut refused = None;
-        let mut file = match fs.create_new_keeping(&tmp, creation, keep) {
-            Ok(f) => f,
+        let created = match fs.create_new_keeping(&tmp, creation, keep) {
             Err(e) if name_taken(&e, &tmp) => continue,
+            created => created.and_then(|f| without_folder_entries(&tmp, f, stays_private)),
+        };
+        let mut file = match created {
+            Ok(f) => f,
             Err(e) => match stage_elsewhere(fs, options.copy_when_refused, &e, name, keep) {
                 Some((other, f)) => {
                     tmp = other;
@@ -852,6 +967,19 @@ fn stage(
     Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{}: could not create a temporary file", dir.display())))
 }
 
+/// The new, empty `file` at `path`. When it `stays_private` and its folder's access control list gave it entries (macOS),
+/// a new empty file without them replaces it. On failure `file` is removed. A file that is private only while it is
+/// written, as the stage of an ordinary replacement is, keeps them. Elsewhere a private file is private from the moment it
+/// is created: on Linux its mode limits the entries of an inherited ACL, and on Windows it is created with its own list.
+fn without_folder_entries(path: &Path, file: File, stays_private: bool) -> io::Result<File> {
+    #[cfg(target_os = "macos")]
+    if stays_private {
+        return acl::without_folder_entries(rustix::fs::CWD, path, file);
+    }
+    let _ = (path, stays_private);
+    Ok(file)
+}
+
 /// A flushed temporary file: its path and, on Unix, its device and inode.
 struct Stage {
     path: PathBuf,
@@ -916,13 +1044,17 @@ fn copy_may_follow(refused: &io::Error) -> bool {
 
 /// The destination of a save that falls back to copying: `target` with links resolved, the folder
 /// `dir` that holds it, the `path` the caller gave, and `before`, `target` as it was when the save
-/// started (`None` when it was missing).
+/// started (`None` when it was missing). With `private_replacement` nothing is copied into a file
+/// that is there. Each file that is created gets no access control list from its folder (macOS) when the saved file
+/// `stays_private`.
 #[derive(Clone, Copy)]
 struct Destination<'a> {
     target: &'a Path,
     dir: &'a Path,
     path: &'a Path,
     before: Option<&'a std::fs::Metadata>,
+    private_replacement: bool,
+    stays_private: bool,
 }
 
 /// The stage in the system's temporary folder, for a folder that refused it with `refused`. `None`
@@ -940,7 +1072,8 @@ fn stage_elsewhere(fs: &dyn AtomicFs, elsewhere: bool, refused: &io::Error, name
             return None;
         }
         let tmp = std::env::temp_dir().join(temp_name(name));
-        fs.create_new_keeping(&tmp, NewFilePermissions::Private, keep).ok().map(|f| (tmp, f))
+        let file = fs.create_new_keeping(&tmp, NewFilePermissions::Private, keep).and_then(|f| without_folder_entries(&tmp, f, true));
+        file.ok().map(|f| (tmp, f))
     }
 }
 
@@ -953,6 +1086,9 @@ fn stage_elsewhere(fs: &dyn AtomicFs, elsewhere: bool, refused: &io::Error, name
 ///
 /// - When `target` cannot be opened as the regular file at its name, it is unchanged: `tmp` is
 ///   removed and `refused` returned.
+/// - On Windows, a private save can copy only into a file it creates. Copying into an existing
+///   file would keep that file's access list. On macOS it can also copy into an existing file that
+///   has no access control list.
 /// - When the copy of `target` cannot be made and flushed with its folder (a file already has its
 ///   name, a failed flush), `target` is unchanged and the new content stays; the error names it.
 /// - When the copy into `target` fails, the new content and the copy of the old content stay, and
@@ -972,30 +1108,34 @@ fn stage_elsewhere(fs: &dyn AtomicFs, elsewhere: bool, refused: &io::Error, name
 ///
 /// A missing `target` is created as [`write_new`] creates a file where hard links and renames fail,
 /// never replacing a file that appeared in the meantime, and locked like an existing one before the
-/// copy. It takes the stage's mode where that differs, so a file staged in the system's folder
-/// starts owner-only. When a file appeared in the meantime,
-/// or another writer wrote into the created file first, the new content stays and the error names
-/// it; it also stays until the folder holding `target` is flushed. When the created file cannot be
+/// copy. On Unix it takes the stage's mode where that differs. On Windows it is created with
+/// `new_permissions`. When a file appeared in the meantime,
+/// another writer wrote into the created file first, or the created file disappears or can't be
+/// replaced with one without its folder's access list, the new content stays and the error names it. It also stays until
+/// the folder holding `target` is flushed. When the created file cannot be
 /// locked (a volume without file locks), it stays at the name, empty or as another writer left it.
 ///
-/// For an existing `target`, a copy of the new content that stays is owner-only (Unix); a hard
-/// link keeps the stage's mode and group.
+/// For an existing `target`, a copy of the new content uses owner-only mode on Unix. On macOS
+/// it can keep its folder's access list if removing it fails during an ordinary save.
+/// On Windows a newly created recovery copy uses `new_permissions`. A hard link keeps the stage's
+/// permissions.
 fn write_over(fs: &dyn AtomicFs, tmp: &Path, dest: Destination<'_>, new_permissions: NewFilePermissions, refused: io::Error) -> io::Result<()> {
     use std::io::{Seek as _, SeekFrom};
-    let Destination { target, dir, path, before } = dest;
+    let Destination { target, dir, path, before, private_replacement, stays_private } = dest;
+    let has_entries = || stays_private && acl::may_have_entries(target);
     let lookup = std::fs::symlink_metadata(target);
     let missing = matches!(&lookup, Err(e) if e.kind() == io::ErrorKind::NotFound);
     // A destination that was missing when the save started and has a file now got it from another
     // writer: that file stays as it is, and so does the new content.
     if before.is_none() && lookup.is_ok() {
-        let new = keep_new(fs, tmp, false);
+        let new = keep_new(fs, tmp, new_permissions, true, stays_private);
         let _ = sync_recovery_folder(fs, &new);
         let why = format!("cannot save {}: the file already exists (the new content is kept in {})", path.display(), new.display());
         return Err(io::Error::new(io::ErrorKind::AlreadyExists, RecoveryError(why)));
     }
     if missing {
-        // The stage's mode becomes the new file's: it stays as the caller chose it.
-        let new = keep_new(fs, tmp, false);
+        // On Unix the stage's mode becomes the new file's.
+        let new = keep_new(fs, tmp, new_permissions, true, stays_private);
         if new == tmp {
             let why = format!("{refused}; cannot keep a recovery copy before creating the file; the new content is kept in {}", tmp.display());
             return Err(io::Error::new(refused.kind(), RecoveryError(why)));
@@ -1004,12 +1144,19 @@ fn write_over(fs: &dyn AtomicFs, tmp: &Path, dest: Destination<'_>, new_permissi
             let why = format!("{refused}, and the folder of the new content cannot be flushed ({e}); the new content is kept in {}", new.display());
             return Err(io::Error::new(refused.kind(), RecoveryError(why)));
         }
-        let to = match fs.create_new(target, new_permissions) {
+        let created = fs.create_new(target, new_permissions);
+        let was_created = created.is_ok();
+        let to = match created.and_then(|to| without_folder_entries(target, to, stays_private)) {
             Ok(to) => to,
             // A file that appeared in the meantime is someone else's: it stays as it is, and so
             // does the new content.
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                 let why = format!("cannot save {}: the file already exists (the new content is kept in {})", path.display(), new.display());
+                return Err(io::Error::new(e.kind(), RecoveryError(why)));
+            }
+            // The created file is gone, or can't be replaced with one without the folder's list.
+            Err(e) if was_created => {
+                let why = format!("{} (the new content is kept in {})", cannot_save(&e, path), new.display());
                 return Err(io::Error::new(e.kind(), RecoveryError(why)));
             }
             Err(e) => {
@@ -1084,6 +1231,11 @@ fn write_over(fs: &dyn AtomicFs, tmp: &Path, dest: Destination<'_>, new_permissi
             }
         };
     }
+    // An existing file keeps its access list, on macOS when it has one.
+    if private_replacement || (cfg!(windows) && new_permissions == NewFilePermissions::Private) || has_entries() {
+        let _ = fs.remove(tmp);
+        return Err(refused);
+    }
     let Ok((mut from, mut to)) = File::open(tmp).and_then(|from| Ok((from, open_in_place(target)?))).and_then(|(from, to)| {
         lock_for_copy(&to)?;
         Ok((from, to))
@@ -1092,8 +1244,7 @@ fn write_over(fs: &dyn AtomicFs, tmp: &Path, dest: Destination<'_>, new_permissi
         return Err(refused);
     };
     let old = old_path(tmp);
-    // The file keeps its own mode, so the kept content can be owner-only.
-    let new = keep_new(fs, tmp, true);
+    let new = keep_new(fs, tmp, new_permissions, false, stays_private);
     if new == tmp {
         let why = format!("{refused}; cannot keep a recovery copy before overwriting the file; the new content is kept in {}", tmp.display());
         return Err(io::Error::new(refused.kind(), RecoveryError(why)));
@@ -1120,7 +1271,7 @@ fn write_over(fs: &dyn AtomicFs, tmp: &Path, dest: Destination<'_>, new_permissi
     }
     // An empty file has nothing to keep.
     let kept = to.metadata().map_or(true, |m| m.len() > 0);
-    if kept && let Err(e) = keep_old(fs, &mut to, &old) {
+    if kept && let Err(e) = keep_old(fs, &mut to, &old, NewFilePermissions::Private, stays_private) {
         #[allow(
             clippy::drop_non_drop,
             reason = "File has no drop glue on wasm32-unknown-unknown; on other targets the drop closes both before the next step"
@@ -1130,8 +1281,13 @@ fn write_over(fs: &dyn AtomicFs, tmp: &Path, dest: Destination<'_>, new_permissi
             format!("{refused}, and the file cannot be copied aside before it is overwritten ({e}); the new content is kept in {}", new.display());
         return Err(io::Error::new(refused.kind(), RecoveryError(why)));
     }
-    // The name may have been given to another file while the lock and the copy aside were made.
-    if let Err(e) = still_at_name(target, &to) {
+    // Check the access list and file name again before writing.
+    let ready = if has_entries() {
+        Err(io::Error::new(io::ErrorKind::PermissionDenied, "the file may have an access control list"))
+    } else {
+        still_at_name(target, &to)
+    };
+    if let Err(e) = ready {
         #[allow(
             clippy::drop_non_drop,
             reason = "File has no drop glue on wasm32-unknown-unknown; on other targets the drop closes both before the next step"
@@ -1236,6 +1392,42 @@ fn same_file_id(at_name: (u64, u64), opened: (u64, u64)) -> bool {
     at_name == opened
 }
 
+/// What tells the open `file` from every other file: its device and inode, or on Windows its volume serial number and
+/// file index. `None` when it can't be read.
+fn id_of(file: &File) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        file_identity(file.metadata().ok().as_ref())
+    }
+    #[cfg(windows)]
+    {
+        let info = winapi_util::file::information(winapi_util::HandleRef::from_file(file)).ok()?;
+        Some((info.volume_serial_number(), info.file_index()))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        file.metadata().ok().map(|_| (0, 0))
+    }
+}
+
+/// [`id_of`] for the file or link at `path`. A link is not followed.
+fn id_at(path: &Path) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        file_identity(std::fs::symlink_metadata(path).ok().as_ref())
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // As in `still_at_name`: a link is opened itself, and no access right is needed.
+        id_of(&OpenOptions::new().access_mode(0).custom_flags(0x0020_0000 | 0x0200_0000).open(path).ok()?)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        std::fs::symlink_metadata(path).ok().map(|_| (0, 0))
+    }
+}
+
 /// `Ok` when `to` is the file that was at the destination's name when the save started (Unix).
 /// Windows has no file identity to compare here.
 fn same_as_before(to: &File, before: &std::fs::Metadata) -> io::Result<()> {
@@ -1298,9 +1490,8 @@ fn sync_parent(fs: &dyn AtomicFs, file: &Path) -> io::Result<()> {
 }
 
 /// Where the copy of the file as it was goes for the stage at `tmp`: beside it, with the extension
-/// `old`. On Windows a file created beside the destination takes its folder's access rules, which
-/// can admit more users than the file did, so the copy goes in the system's temporary folder,
-/// which by default admits only the user.
+/// `old`. On Windows the copy goes in the system's temporary folder, which by default admits only
+/// the user, also where the destination's volume keeps no access lists.
 fn old_path(tmp: &Path) -> PathBuf {
     let old = tmp.with_extension("old");
     #[cfg(windows)]
@@ -1335,18 +1526,21 @@ fn lock_for_copy(to: &File) -> io::Result<()> {
 /// [`sweep_temp_files`] does not remove it. Neither replaces a file that already has the name.
 /// `tmp` itself when neither works.
 ///
-/// With `private`, the copy stays owner-only instead of taking the stage's mode, since it need not
-/// be in the stage's group. A hard link is the stage itself, with the stage's mode and group.
-fn keep_new(fs: &dyn AtomicFs, tmp: &Path, private: bool) -> PathBuf {
+/// On Windows, a copy uses the save's `permissions`. On Unix it starts private and takes the
+/// stage's mode if `keep_stage_mode` is set. A hard link keeps the stage's permissions.
+///
+/// On macOS a new copy can keep the folder's access list if removing it fails during an ordinary save.
+fn keep_new(fs: &dyn AtomicFs, tmp: &Path, permissions: NewFilePermissions, keep_stage_mode: bool, stays_private: bool) -> PathBuf {
     let new = tmp.with_extension("new");
     if fs.hard_link(tmp, &new).is_ok() {
         let _ = fs.remove(tmp);
         return new;
     }
-    let copied = if private {
-        File::open(tmp).and_then(|mut from| keep_old(fs, &mut from, &new))
+    let creation = if cfg!(windows) { permissions } else { NewFilePermissions::Private };
+    let copied = if keep_stage_mode {
+        create_recovery(fs, &new, creation, stays_private).and_then(|to| fill_new(fs, tmp, to, &new, creation, false, None))
     } else {
-        fs.create_new(&new, NewFilePermissions::Private).and_then(|to| fill_new(fs, tmp, to, &new, NewFilePermissions::Private, false, None))
+        File::open(tmp).and_then(|mut from| keep_old(fs, &mut from, &new, creation, stays_private))
     };
     if copied.is_ok() {
         let _ = fs.remove(tmp);
@@ -1355,13 +1549,12 @@ fn keep_new(fs: &dyn AtomicFs, tmp: &Path, private: bool) -> PathBuf {
     tmp.to_path_buf()
 }
 
-/// A flushed copy of what `target` holds in the new file `old`, for its owner only, with the
-/// folder that holds it flushed too, so the copy survives a power loss before `target` is
-/// overwritten. A folder that cannot be flushed (`Unsupported`, `InvalidInput`) is not an error,
-/// as in [`sync_recovery_folder`]. A copy this call made and could not finish is removed; a file
-/// already at `old` is left as it is.
-fn keep_old(fs: &dyn AtomicFs, target: &mut File, old: &Path) -> io::Result<()> {
-    let mut to = fs.create_new(old, NewFilePermissions::Private)?;
+/// Copy `target` into a new file at `old` with the requested `permissions` and flush the file
+/// and its folder. A folder that cannot be flushed (`Unsupported`, `InvalidInput`) is accepted,
+/// as in [`sync_recovery_folder`]. An unfinished copy is removed. An existing file at `old` is
+/// left as it is. See [`create_recovery`] for access lists on macOS.
+fn keep_old(fs: &dyn AtomicFs, target: &mut File, old: &Path, permissions: NewFilePermissions, stays_private: bool) -> io::Result<()> {
+    let mut to = create_recovery(fs, old, permissions, stays_private)?;
     let copied = io::copy(target, &mut to).and_then(|_| fs.sync(&to));
     #[allow(
         clippy::drop_non_drop,
@@ -1373,6 +1566,17 @@ fn keep_old(fs: &dyn AtomicFs, target: &mut File, old: &Path) -> io::Result<()> 
         let _ = fs.remove(old);
     }
     copied
+}
+
+/// Create a recovery file. On macOS, replace a file created with `Private` with one without
+/// the folder's access list. If replacement fails during an ordinary save, create the file
+/// again with the list if the name is free.
+fn create_recovery(fs: &dyn AtomicFs, path: &Path, permissions: NewFilePermissions, stays_private: bool) -> io::Result<File> {
+    let file = fs.create_new(path, permissions)?;
+    match without_folder_entries(path, file, permissions == NewFilePermissions::Private) {
+        Err(e) if !stays_private && e.kind() != io::ErrorKind::AlreadyExists => fs.create_new(path, permissions),
+        result => result,
+    }
 }
 
 /// An error that names where the new content (and the file as it was) were kept after the file
@@ -1644,6 +1848,56 @@ pub fn write_new_checked(path: &Path, write_fn: impl FnOnce(&mut File) -> io::Re
     create_with_options(&RealFs, path, NewFilePermissions::default(), write_fn, Some(&check))
 }
 
+/// Give the file `from` the name `to` on the same volume. An existing `to` is not replaced: it is an error of kind
+/// [`io::ErrorKind::AlreadyExists`], and `from` stays. A symbolic link gets the new name itself.
+///
+/// The file gets the new name with a hard link, and then loses the old one. An old name that can't be removed stays as a
+/// second name of the file. On a volume without hard links (FAT32, exFAT, some network shares), it is renamed in one step
+/// that fails when `to` exists.
+///
+/// Where the volume refuses that rename too, as exFAT and FAT32 do on macOS, an empty private file is created at `to`, and
+/// `from` is renamed over it. This is not one step: bytes that another program puts in the empty file right before the
+/// rename are replaced, and a process that ends between the two leaves the empty file at `to` and `from` in place. If
+/// that rename is refused as well, the empty file is removed and the call fails.
+///
+/// The old name and the empty file are checked right before they are removed, and one that holds another program's file
+/// stays. The check and the removal are two steps, so a file put there between them is lost.
+///
+/// Nothing is copied or flushed. Fails with [`io::ErrorKind::CrossesDevices`] for a `to` on another volume.
+///
+/// ```no_run
+/// # fn main() -> std::io::Result<()> {
+/// craft_atomic::rename_new("draft.old".as_ref(), "draft.txt".as_ref())
+/// # }
+/// ```
+pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    rename_new_custom(&RealFs, from, to)
+}
+
+/// [`rename_new`] through a custom [`AtomicFs`].
+pub fn rename_new_custom(fs: &dyn AtomicFs, from: &Path, to: &Path) -> io::Result<()> {
+    let final_answer = |e: &io::Error| e.kind() == io::ErrorKind::AlreadyExists || is_cross_device(e);
+    let meta = std::fs::symlink_metadata(from)?;
+    let source = id_at(from);
+    match fs.hard_link(from, to) {
+        Ok(()) => {
+            // Another file can have the old name by now.
+            if source.is_some() && id_at(from) == source {
+                let _ = fs.remove(from);
+            }
+            Ok(())
+        }
+        Err(e) if final_answer(&e) => Err(e),
+        Err(_) => match fs.rename_exclusive(from, to) {
+            Err(e) if !final_answer(&e) && meta.is_file() => {
+                let dir = to.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+                place_new(fs, from, dir, to, NewFilePermissions::Private, None, true)
+            }
+            renamed => renamed,
+        },
+    }
+}
+
 /// The create path behind every `write_new*` function: stage the content beside the target,
 /// then give it the target's name with a hard link, which fails rather than replace a file that
 /// appeared in the meantime. Volumes without hard links go through [`place_new`].
@@ -1659,12 +1913,23 @@ fn create_with_options(
     fill: impl FnOnce(&mut File) -> io::Result<()>,
     check: Option<Check<'_>>,
 ) -> io::Result<()> {
-    let target = resolve_links(path)?;
+    create_at(fs, path, resolve_links(path)?, new_permissions, fill, check)
+}
+
+/// [`create_with_options`] at `target`, the file that `path` leads to. A link at `target` is not followed.
+fn create_at(
+    fs: &dyn AtomicFs,
+    path: &Path,
+    target: PathBuf,
+    new_permissions: NewFilePermissions,
+    fill: impl FnOnce(&mut File) -> io::Result<()>,
+    check: Option<Check<'_>>,
+) -> io::Result<()> {
     let (dir, name) = split(&target, path)?;
     let (dir, target, identity) = checked_target(check, dir, target, path)?;
     let pin = pin_folder(check, &dir)?;
     run_check(check, &dir, &target, identity)?;
-    if target.exists() {
+    if std::fs::symlink_metadata(&target).is_ok() {
         return Err(write_error(io::Error::from(io::ErrorKind::AlreadyExists), path, &dir, true));
     }
 
@@ -1679,7 +1944,7 @@ fn create_with_options(
     let mut refused = None;
     let placed = match fs.hard_link(&tmp.path, &target) {
         Err(e) if e.kind() != io::ErrorKind::AlreadyExists => match run_check(check, &dir, &target, identity) {
-            Ok(()) => place_new(fs, &tmp.path, &dir, &target, new_permissions, identity),
+            Ok(()) => place_new(fs, &tmp.path, &dir, &target, new_permissions, identity, false),
             Err(e) => {
                 refused = Some(e);
                 Ok(())
@@ -1712,7 +1977,8 @@ fn create_with_options(
 ///
 /// Where the rename is refused too, `tmp` is copied into the empty file and flushed. A partly
 /// written `target` is removed as [`remove_stage`] removes a stage, so a file at `target` in a
-/// replacement of `dir` stays.
+/// replacement of `dir` stays. With `rename_only`, nothing is copied: the empty file is removed and
+/// the error of the rename returned.
 fn place_new(
     fs: &dyn AtomicFs,
     tmp: &Path,
@@ -1720,16 +1986,26 @@ fn place_new(
     target: &Path,
     permissions: NewFilePermissions,
     folder: Option<FolderIdentity>,
+    rename_only: bool,
 ) -> io::Result<()> {
-    let to = fs.create_new(target, permissions)?;
+    let create_empty = || {
+        let to = fs.create_new(target, permissions)?;
+        without_folder_entries(target, to, permissions == NewFilePermissions::Private)
+    };
+    let to = create_empty()?;
     #[cfg(windows)]
     let empty = to.metadata();
+    let created = id_of(&to);
+    let someone_elses = || {
+        let other_file = id_at(target).is_some_and(|held| created.is_some_and(|ours| ours != held));
+        other_file || std::fs::symlink_metadata(target).is_ok_and(|held| !held.is_file() || held.len() > 0)
+    };
     // Windows can refuse to rename over an open file.
     #[cfg(windows)]
     drop(to);
     let mut taken = false;
     let renamed = retry_rename(RenameRetry::platform(), || {
-        taken = std::fs::symlink_metadata(target).is_ok_and(|held| !held.is_file() || held.len() > 0);
+        taken = someone_elses();
         if taken { Err(io::Error::from(io::ErrorKind::AlreadyExists)) } else { fs.rename(tmp, target) }
     });
     if taken || renamed.is_ok() {
@@ -1742,15 +2018,21 @@ fn place_new(
         }
         return renamed;
     }
+    if rename_only {
+        if !someone_elses() {
+            let _ = fs.remove(target);
+        }
+        return renamed;
+    }
     #[cfg(windows)]
-    let to = reopen_empty(target);
+    let to = if someone_elses() { Err(io::Error::from(io::ErrorKind::AlreadyExists)) } else { reopen_empty(target, permissions) };
     // Another program can fill or replace the empty file.
     #[cfg(not(windows))]
     let to = still_empty(target, &to).map(|()| to);
     let to = match to {
         // A refused rename can remove the empty file. Both files are gone when the folder moved: the
         // file is not created in a replacement of it.
-        Err(e) if e.kind() == io::ErrorKind::NotFound && tmp.exists() && folder_still_here(dir, folder) => fs.create_new(target, permissions)?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound && tmp.exists() && folder_still_here(dir, folder) => create_empty()?,
         to => to?,
     };
     fill_new(fs, tmp, to, target, permissions, false, Some((dir, folder)))
@@ -1758,9 +2040,9 @@ fn place_new(
 
 /// The empty file [`place_new`] created at `target`, opened again to copy into it, with the retries
 /// of a rename. As in [`write_over`], it stays when it cannot be opened: another program can have it
-/// open to fill it.
+/// open to fill it. A private file is checked again, since another file can have its name by now.
 #[cfg(windows)]
-fn reopen_empty(target: &Path) -> io::Result<File> {
+fn reopen_empty(target: &Path, permissions: NewFilePermissions) -> io::Result<File> {
     let mut to = None;
     retry_rename(RenameRetry::platform(), || {
         to = Some(OpenOptions::new().read(true).write(true).open(target)?);
@@ -1768,6 +2050,9 @@ fn reopen_empty(target: &Path) -> io::Result<File> {
     })
     .map_err(|e| io::Error::new(e.kind(), format!("{e} (the file created at {} stays as it is)", target.display())))?;
     let to = to.ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+    if permissions == NewFilePermissions::Private {
+        craft_owner_only::check_private_where_kept(&to)?;
+    }
     still_empty(target, &to)?;
     Ok(to)
 }

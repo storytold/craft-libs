@@ -1,5 +1,7 @@
 //! Where recovery copies go and the folder of copies: sidecars, orphans and removal.
 
+#[cfg(not(target_arch = "wasm32"))]
+use craft_atomic::{AtomicFs, NewFilePermissions, RealFs, RenameRetry, WriteOptions, written_but_not_flushed};
 use serde::{Deserialize, Serialize};
 #[cfg(not(target_arch = "wasm32"))]
 use std::collections::HashMap;
@@ -60,7 +62,23 @@ pub fn recovery_dir(
 /// doesn't exist and nothing can be moving (the move failed, or its lock can't be made). Two
 /// launches at once are kept apart by `recovery-migration.lock` beside `dir`, waiting at most 5 s;
 /// with a link in place of that file, nothing moves and `dir` is returned. Entries move through
-/// `.moving` and `.held` names so a half-done move is finished by the next launch.
+/// `.moving` and `.held` names, and an empty file in the way through a `.checked` name, so a half-done
+/// move is finished by the next launch. What moves
+/// becomes private, whatever access the older folder gave: the copies, their sidecars and, when it
+/// moves as a whole, the folder. On macOS they also lose their access control list. On a Windows
+/// volume that keeps no access lists, it stays ordinary.
+/// On the same volume a symbolic link moves as a link, and the file it leads to keeps its access.
+/// A file or folder that another program makes at a new or old name during the move stays. On a volume
+/// without hard links, [`craft_atomic::rename_new`] first makes an empty file at the name, and its
+/// documentation says what another program can lose there. An empty file at the name of a copy that a
+/// move left unfinished is taken for that one and removed, unless it changed less than a minute ago:
+/// then another program can be about to write to it. While it stays, that copy stays in `legacy` for a
+/// later launch and the other copies move one by one. When another program wrote a newer copy at the
+/// old name meanwhile, the one that was moving gets the key `<key>-1`, or the next free number, and no sidecar. So does
+/// one that a later launch finds set aside beside a copy of its key with another extension, unless the sidecar is its own.
+/// A copy also stays in `legacy` while `dir` has one of the same key with another extension, and nothing moves one by one
+/// while the names in one of the folders can't be read. A copy left under a `.checked` name in `dir` is put back by a
+/// later launch, also when `legacy` is gone by then.
 // pc: apps/photocraft/src/app_dirs.rs:133 adopt_legacy_recovery, :138 adopt_legacy_recovery_waiting (MIGRATION_LOCK :115, MIGRATION_WAIT :118)
 #[cfg(not(target_arch = "wasm32"))]
 pub fn adopt_legacy_recovery(legacy: &Path, dir: &Path) -> PathBuf {
@@ -105,9 +123,10 @@ pub struct RecoveryEntry {
 /// before the next autosave loses nothing. Keys are sanitized ([`sanitize_key`]).
 ///
 /// Every method takes `&self`, so the app keeps one store in an `Arc` and shares it with its
-/// autosave jobs. The folder is created owner-only (0o700 on Unix). [`open`](Self::open) takes an exclusive
-/// `instance-<session>-<pid>-<n>.lock`, so [`leftovers`](Self::leftovers) offers only copies whose run is
-/// gone, never those of another instance still running (PdfCraft).
+/// autosave jobs. New folders and copies are private, also a copy that replaces one that others could
+/// read, and an existing folder keeps its permissions. On a Windows volume that keeps no access lists, new folders and copies are ordinary.
+/// [`open`](Self::open) takes an exclusive `instance-<session>-<pid>-<n>.lock`, so
+/// [`leftovers`](Self::leftovers) offers only copies whose run has ended.
 #[cfg(not(target_arch = "wasm32"))]
 pub struct RecoveryStore {
     dir: PathBuf,
@@ -152,19 +171,50 @@ impl RecoveryStore {
     }
 
     /// Writes a copy of document `id`; call from a job. Makes the folder again if it was removed
-    /// since the store opened.
-    // pdfcraft: crates/ui-egui/src/persist/recovery.rs:215 (create_dir before the write)
+    /// since the store opened. A copy that is in place counts as written when only the flush of the folder failed: the
+    /// log then warns that it may not survive a power loss. [`write_reported`](Self::write_reported) returns that instead.
     pub fn write(&self, id: u64, meta: &RecoveryMeta, bytes: &[u8]) -> std::io::Result<()> {
+        self.write_logged(&RealFs, id, meta, bytes)
+    }
+
+    /// [`write`](Self::write) through `fs`.
+    fn write_logged(&self, fs: &dyn AtomicFs, id: u64, meta: &RecoveryMeta, bytes: &[u8]) -> std::io::Result<()> {
+        if let Some(unflushed) = self.write_with(fs, id, meta, bytes)? {
+            // Not the error itself: its message has the path, and a home folder is named after its user.
+            let why = unflushed.get_ref().and_then(|error| error.source()).map_or_else(|| unflushed.kind().to_string(), ToString::to_string);
+            log::warn!("a recovery copy was written, but its folder could not be flushed, so it may not survive a power loss ({why})");
+        }
+        Ok(())
+    }
+
+    /// [`write`](Self::write) for a caller that tells its user when a copy may not survive a power loss, and logs nothing.
+    /// `Ok(None)` is a copy that is written with its sidecar and no flush failed. A file system that can't flush folders
+    /// at all counts as no failure, as in [`craft_atomic::atomic_write`]. `Ok(Some(error))` is a copy that is written
+    /// with its sidecar too, so a later run's [`leftovers`](Self::leftovers) offers it, but whose folder could not be
+    /// flushed. `error` is the first such failure, and its message has the path of the file.
+    pub fn write_reported(&self, id: u64, meta: &RecoveryMeta, bytes: &[u8]) -> std::io::Result<Option<std::io::Error>> {
+        self.write_with(&RealFs, id, meta, bytes)
+    }
+
+    /// [`write_reported`](Self::write_reported) through `fs`.
+    // pdfcraft: crates/ui-egui/src/persist/recovery.rs:215 (create_dir before the write)
+    fn write_with(&self, fs: &dyn AtomicFs, id: u64, meta: &RecoveryMeta, bytes: &[u8]) -> std::io::Result<Option<std::io::Error>> {
         create_private_dir(&self.dir)?;
         let key = self.key(id);
         let mut meta = meta.clone();
         meta.extension = sanitize_extension(&meta.extension);
         let copy = self.dir.join(format!("{key}.{}", meta.extension));
-        craft_atomic::atomic_write(&copy, bytes).or_else(|e| if craft_atomic::written_but_not_flushed(&e) { Ok(()) } else { Err(e) })?;
+        // An adopted copy can come from a folder where others could read it.
+        let private = WriteOptions::default().with_new_file_permissions(NewFilePermissions::Private).with_private_replacement(true);
+        let write = |path: &Path, bytes: &[u8]| match private.atomic_write_custom(fs, RenameRetry::platform(), path, bytes) {
+            Err(e) if written_but_not_flushed(&e) => Ok(Some(e)),
+            written => written.map(|()| None),
+        };
+        let unflushed = write(&copy, bytes)?;
         let sidecar = Sidecar { meta, instance: Some(self.instance.clone()) };
         let json = serde_json::to_vec(&sidecar).map_err(std::io::Error::other)?;
-        craft_atomic::atomic_write(&self.dir.join(format!("{key}.json")), &json)
-            .or_else(|e| if craft_atomic::written_but_not_flushed(&e) { Ok(()) } else { Err(e) })
+        let sidecar_unflushed = write(&self.dir.join(format!("{key}.json")), &json)?;
+        Ok(unflushed.or(sidecar_unflushed))
     }
 
     /// Removes document `id`'s copy (saved or closed). After an error the document keeps the copy it adopted, so
@@ -177,7 +227,7 @@ impl RecoveryStore {
     }
 
     /// Copies of runs that are gone, newest first; a copy without a readable sidecar is listed
-    /// under its key with what the file system knows.
+    /// under its key with what the file system knows, unless it is empty.
     // pc: crates/format/src/autosave.rs:361 recover
     pub fn leftovers(&self) -> Vec<RecoveryEntry> {
         let Ok(read) = std::fs::read_dir(&self.dir) else { return Vec::new() };
@@ -214,7 +264,8 @@ impl RecoveryStore {
                 // No sidecar: the copy may be a first write in progress. It is a leftover only
                 // when it is not this run's and no other instance is alive to be writing it.
                 None if self.owns_key(&key) || self.other_instance_alive() => None,
-                None => copies.first().map(|(ext, path)| {
+                // An empty file is no copy: `write` and `adopt_legacy_recovery` can leave one only when they are cut short.
+                None => copies.iter().find(|(_, path)| !migrate::is_empty_file(path)).map(|(ext, path)| {
                     let saved = std::fs::metadata(path).and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
                     let meta = RecoveryMeta { name: key.clone(), original: None, extension: ext.clone(), revision: 0, protected: false };
                     RecoveryEntry { key: key.clone(), meta, saved, path: path.clone() }
@@ -340,7 +391,7 @@ fn lock_instance(dir: &Path, mut opened: impl FnMut(&Path)) -> std::io::Result<I
 #[derive(Serialize, Deserialize)]
 pub(super) struct Sidecar {
     #[serde(flatten)]
-    meta: RecoveryMeta,
+    pub(super) meta: RecoveryMeta,
     #[serde(default)]
     instance: Option<String>,
 }
@@ -386,14 +437,40 @@ pub(super) fn remove_key(dir: &Path, key: &str) -> std::io::Result<()> {
     result
 }
 
-/// Creates `dir` readable by its owner only (0o700 on Unix).
+/// Creates `dir`, and the folders above it that are missing, readable by its owner only (0o700 on Unix, without an
+/// inherited access control list on macOS; on Windows an access list of the user and SYSTEM only, where the volume keeps
+/// access lists).
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn create_private_dir(dir: &Path) -> std::io::Result<()> {
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(dir)
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        crate::owner_only::create_private_dir_all_where_kept(dir)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(dir)
+    }
+}
+
+/// Creates the folder `dir`, which must not exist yet, readable by its owner only, as [`create_private_dir`] does.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn create_new_private_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        crate::owner_only::create_private_dir_where_kept(dir)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(dir)
+    }
 }
 
 /// Removes temp files of an interrupted atomic write that were last touched `min_age` ago.
@@ -433,6 +510,77 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("craft-recovery-{label}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
+    }
+
+    /// The real file system, where the folder flushes counted in `failing` fail; the first is number 1.
+    struct FailingFlush {
+        failing: std::ops::RangeInclusive<usize>,
+        flushes: std::cell::Cell<usize>,
+    }
+
+    impl AtomicFs for FailingFlush {
+        fn create_new(&self, path: &Path, permissions: NewFilePermissions) -> std::io::Result<std::fs::File> {
+            RealFs.create_new(path, permissions)
+        }
+        fn sync(&self, file: &std::fs::File) -> std::io::Result<()> {
+            RealFs.sync(file)
+        }
+        fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+            RealFs.rename(from, to)
+        }
+        fn hard_link(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+            RealFs.hard_link(from, to)
+        }
+        fn remove(&self, path: &Path) -> std::io::Result<()> {
+            RealFs.remove(path)
+        }
+        fn sync_dir(&self, _: &Path) -> std::io::Result<()> {
+            let flush = self.flushes.get() + 1;
+            self.flushes.set(flush);
+            if self.failing.contains(&flush) { Err(std::io::Error::other(format!("flush {flush} failed"))) } else { Ok(()) }
+        }
+        fn set_permissions(&self, file: &std::fs::File, perms: std::fs::Permissions) -> std::io::Result<()> {
+            RealFs.set_permissions(file, perms)
+        }
+        #[cfg(unix)]
+        fn set_group(&self, file: &std::fs::File, gid: u32) -> std::io::Result<()> {
+            RealFs.set_group(file, gid)
+        }
+    }
+
+    // The copy and its sidecar are each flushed once.
+    #[test]
+    fn a_written_copy_whose_folder_flush_fails_is_reported() {
+        let dir = scratch("unflushed");
+        let store = RecoveryStore::open(&dir).unwrap();
+        let meta = RecoveryMeta { name: "a.psd".into(), original: None, extension: "pcraft".into(), revision: 1, protected: false };
+        let key = store.key(1);
+        for (failing, reported) in [(1..=1, Some((1, "pcraft"))), (2..=2, Some((2, "json"))), (1..=2, Some((1, "pcraft"))), (3..=3, None)] {
+            let fs = FailingFlush { failing: failing.clone(), flushes: std::cell::Cell::new(0) };
+            let bytes = format!("{failing:?}");
+            let unflushed = store.write_with(&fs, 1, &meta, bytes.as_bytes()).unwrap();
+            assert_eq!(fs.flushes.get(), 2, "{failing:?}");
+            assert_eq!(unflushed.is_some(), reported.is_some(), "{failing:?}: {unflushed:?}");
+            if let (Some(error), Some((flush, extension))) = (unflushed, reported) {
+                let error = error.into_inner().unwrap().downcast::<craft_atomic::NotFlushed>().unwrap();
+                assert_eq!(error.path(), dir.join(format!("{key}.{extension}")), "{failing:?}");
+                assert_eq!(std::error::Error::source(&*error).unwrap().to_string(), format!("flush {flush} failed"));
+            }
+            assert_eq!(std::fs::read(dir.join(format!("{key}.pcraft"))).unwrap(), bytes.as_bytes());
+            assert_eq!(read_sidecar(&dir.join(format!("{key}.json"))).unwrap().0.meta, meta);
+        }
+        assert!(store.write_reported(1, &meta, b"work").unwrap().is_none());
+        // `write` gives the caller no error and logs it, without the path of the folder.
+        for (failing, logged) in [(2..=2, vec![true]), (3..=3, Vec::new())] {
+            let fs = FailingFlush { failing, flushes: std::cell::Cell::new(0) };
+            let (written, warnings) = craft_testkit::log::warnings(|| store.write_logged(&fs, 1, &meta, b"work")).unwrap();
+            written.unwrap();
+            let folder = dir.display().to_string();
+            let about: Vec<bool> = warnings.iter().map(|warning| warning.contains("(flush 2 failed)") && !warning.contains(&folder)).collect();
+            assert_eq!(about, logged, "{warnings:?}");
+        }
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // Another run lists leftovers between the creation of a starting run's lock file and its lock.

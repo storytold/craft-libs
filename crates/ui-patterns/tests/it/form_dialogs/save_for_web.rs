@@ -1,7 +1,7 @@
 //! Save for Web on a `DialogHost`: slice selection, palette edits and the animation clock.
 
 use craft_behavior::PixelSize;
-use craft_theme::Srgba;
+use craft_theme::{Size, Srgba};
 use craft_ui::contract::Bind;
 use craft_ui::dialog::{DialogHost, DialogResult, StackDialog};
 use craft_ui::patterns::form_dialogs::{
@@ -207,6 +207,28 @@ fn report_web_shifted(host: &Rc<RefCell<DialogHost>>, fixture: &mut Fixture, col
 fn select_table_colors(host: &Rc<RefCell<DialogHost>>, fixture: &mut Fixture, hexes: serde_json::Value) {
     host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "colorSelection", hexes).unwrap();
     fixture.settle();
+}
+
+/// Every color of a full palette can be reached in a window narrower than the table's sixteen cells: they wrap inside it.
+#[trial]
+fn the_color_table_wraps_a_full_palette_in_a_narrow_window() {
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(256)));
+    let palette: Vec<[u8; 3]> = (0..=255).map(|at| [at, 255 - at, 128]).collect();
+    show_palette_with(&host, &mut fixture, &palette);
+    let cell = |fixture: &Fixture, at: usize| {
+        let [r, g, b] = palette[at];
+        fixture.by_label(&format!("{at} #{r:02x}{g:02x}{b:02x}")).expect("a color cell").rect
+    };
+    let same_row = |a: Rect, b: Rect| (a.top() - b.top()).abs() < 0.5;
+    assert!(same_row(cell(&fixture, 0), cell(&fixture, 15)), "sixteen cells share a row in a wide window");
+    assert!(!same_row(cell(&fixture, 0), cell(&fixture, 16)), "and no more");
+
+    let width = (cell(&fixture, 15).right() - cell(&fixture, 0).left()) * 0.8;
+    fixture.window(Vec2::new(width, 1000.0)).settle();
+    for at in 0..16 {
+        let rect = cell(&fixture, at);
+        assert!(rect.left() >= 0.0 && rect.right() <= width, "color {at} is inside the window: {rect:?}");
+    }
 }
 
 #[trial]
@@ -743,6 +765,23 @@ fn advance_frame_keeps_time_across_slow_frames_pauses_and_bad_rates() {
         step(&mut fixture, 0.07);
         assert_eq!(frame_of(&host), 3, "a rate of {fps} runs at the default");
     }
+}
+
+/// Automation sets the animation's frame by a whole number, also one written with a zero fraction.
+#[trial]
+fn the_frame_field_takes_a_whole_number() {
+    let (host, fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).animation(Animation::new(4, 10.0)));
+    let set = |value: serde_json::Value| {
+        host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "frame", value).is_ok()
+    };
+    assert!(set(serde_json::json!(2.0)));
+    assert_eq!(frame_of(&host), 2);
+    for refused in [serde_json::json!(1.5), serde_json::json!(-1), serde_json::json!("1")] {
+        assert!(!set(refused.clone()), "{refused} is no frame");
+    }
+    assert_eq!(frame_of(&host), 2, "a refused frame changes nothing");
+    assert!(set(serde_json::json!(u64::MAX)));
+    assert_eq!(frame_of(&host), 3, "a frame past the last one is the last");
 }
 
 /// The textures a pass paints, other than the font atlas.
@@ -1448,6 +1487,121 @@ fn the_zoom_field_reads_the_fitted_scale() {
         let text = fixture.texts().iter().find(|run| field.contains(run.rect.center())).expect("the zoom shows").text.clone();
         let read: f32 = text.trim_end_matches('%').trim().parse().expect("a percentage");
         assert!((read - fitted).abs() < 1.0, "{kind}: the field reads {text} over a fit of {fitted}%");
+    }
+}
+
+/// The settings rows whose place the small-window trials read: the first, the widest and the last.
+const SETTINGS_ROWS: [&str; 5] = ["Format", "New…", "Width", "Unit", "Resample method"];
+
+fn row_rect(fixture: &Fixture, label: &str) -> Rect {
+    fixture.by_label(label).unwrap_or_else(|| panic!("{label} shows")).rect
+}
+
+/// Asserts that the first pane starts above the dialog's buttons, and that every pane and every settings row keeps
+/// within the width between the dialog's margin and the edge of its buttons, with the settings `below` or beside the
+/// panes.
+fn assert_columns(fixture: &Fixture, case: &str, below: bool, expected_panes: usize) {
+    let footer = row_rect(fixture, "Save…");
+    let right = footer.right().max(row_rect(fixture, "Cancel").right()).max(row_rect(fixture, "Done").right());
+    // The first view tab starts at the dialog's margin.
+    let left = row_rect(fixture, "Original").left();
+    let panes = pane_rects(fixture);
+    assert_eq!(panes.len(), expected_panes, "{case}: the view shows all its panes");
+    for pane in &panes {
+        assert!(pane.left() >= left - 0.5 && pane.right() <= right + 0.5, "{case}: pane {pane:?} lies within {left}..={right}");
+    }
+    let first = panes.iter().copied().reduce(|a, b| if b.top() < a.top() { b } else { a }).expect("a pane shows");
+    assert!(first.top() < footer.top(), "{case}: the first pane {first:?} starts above the buttons {footer:?}");
+    let all = panes.iter().copied().reduce(|a, b| a.union(b)).expect("a pane shows");
+    for label in SETTINGS_ROWS {
+        let row = row_rect(fixture, label);
+        assert!(row.left() >= left - 0.5 && row.right() <= right + 0.5, "{case}: {label} {row:?} is cut at the side");
+        if below {
+            assert!(row.top() >= all.bottom(), "{case}: {label} {row:?} is below the panes {all:?}");
+        } else {
+            assert!(row.left() >= all.right(), "{case}: {label} {row:?} is beside the panes {all:?}");
+        }
+    }
+}
+
+/// In a window too narrow for both columns the settings go below the panes in every view and one scroll reaches them
+/// all; with room again they return beside the panes, whichever view was shown before (photocraft#9965).
+#[trial]
+fn the_settings_go_below_the_panes_in_a_small_window() {
+    for room in [vec2(480.0, 360.0), vec2(640.0, 400.0)] {
+        for (view, count) in [("Original", 1), ("Optimized", 1), ("2-Up", 2), ("4-Up", 4)] {
+            let case = format!("{room:?} {view}");
+            let (_, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)));
+            fixture.window(room).idle(4);
+            // The zoom field, the dialog's first field, takes the wheel while it has the focus.
+            fixture.key(Key::Tab, Modifiers::NONE).idle(2);
+            let tab = fixture.by_label(view).expect("the view tab");
+            fixture.click(&tab).idle(4);
+            assert_columns(&fixture, &case, true, count);
+
+            let footer = row_rect(&fixture, "Save…");
+            let last = row_rect(&fixture, "Resample method");
+            assert!(last.top() > footer.top(), "{case}: the last row starts out of view");
+            let tabs = row_rect(&fixture, view);
+            // The tabs' line has no field that takes the wheel.
+            for _ in 0..8 {
+                wheel_at(&mut fixture, pos2(footer.right() - 40.0, tabs.center().y), -240.0);
+            }
+            let last = row_rect(&fixture, "Resample method");
+            assert!(last.bottom() < footer.top(), "{case}: the wheel brings the last row {last:?} above the buttons {footer:?}");
+
+            fixture.window(vec2(800.0, 500.0)).idle(4);
+            assert_columns(&fixture, &format!("{case}, then 800 by 500"), false, count);
+        }
+    }
+}
+
+/// Page Down on a settings button that has no use for it scrolls the body when the settings are below the panes.
+#[trial]
+fn page_down_scrolls_the_body_from_a_settings_button_in_a_small_window() {
+    let (_, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)));
+    fixture.window(vec2(640.0, 400.0)).idle(4);
+    let new = fixture.by_label("New…").expect("the New… button");
+    fixture.access(AccessActionKind::Focus, &new).settle();
+    assert_eq!(fixture.focused().map(NodeKey::of), Some(new.node), "New… has focus before Page Down");
+
+    let tops = |fixture: &Fixture| ["Format", "4-Up", "Save…"].map(|label| row_rect(fixture, label).top());
+    let before = tops(&fixture);
+    fixture.key(Key::PageDown, Modifiers::NONE).settle();
+    let after = tops(&fixture);
+    let [settings, tabs, footer] = [0, 1, 2].map(|at| before[at] - after[at]);
+    assert!(settings > 0.0, "Page Down moves the settings up");
+    assert!((tabs - settings).abs() < 0.5, "the previews move with them: {tabs} and {settings}");
+    assert_eq!(footer, 0.0, "the buttons stay");
+}
+
+/// The focused field keeps the focus when a change of the window's width moves the settings below the panes or back.
+#[trial]
+fn a_field_keeps_the_focus_when_the_settings_move() {
+    for label in ["Zoom", "Width"] {
+        let (_, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()));
+        let field = fixture.by_label(label).expect("the field");
+        fixture.click(&field).idle(2);
+        let focused = fixture.focused();
+        assert!(focused.is_some(), "a click focuses {label}");
+        for (room, below) in [(vec2(640.0, 400.0), true), (vec2(1000.0, 700.0), false)] {
+            fixture.window(room).idle(4);
+            let case = format!("{label} at {room:?}");
+            assert_columns(&fixture, &case, below, 2);
+            assert_eq!(fixture.focused(), focused, "{case}: the focus stays");
+            assert_eq!(fixture.by_label(label).map(|field| field.node), Some(field.node), "{case}: the field keeps its id");
+        }
+    }
+}
+
+/// The comfortable density has wider rows, so in the same window its settings go below the panes where the compact
+/// density keeps them beside.
+#[trial]
+fn the_width_that_moves_the_settings_follows_the_density() {
+    for (density, below) in [(Size::Compact, false), (Size::Comfortable, true)] {
+        let (_, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(gif(8)));
+        fixture.density(density).window(vec2(800.0, 500.0)).idle(4);
+        assert_columns(&fixture, &format!("{density:?}"), below, 2);
     }
 }
 

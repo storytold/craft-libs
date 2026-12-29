@@ -9,6 +9,7 @@ use crate::budget;
 use crate::canvas::Raw;
 use crate::dib::Rgba;
 use crate::geom::{Op, P};
+use std::cmp::Ordering;
 
 /// Line segments per Bézier when a crossing shape is flattened.
 const CURVE_STEPS: usize = 16;
@@ -64,38 +65,55 @@ pub(crate) fn cross(a: P, b: P, p: P) -> f64 {
     (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0)
 }
 
-/// A convex clip polygon with positive orientation, or None when `pts` is not convex (or
-/// degenerate); duplicate and collinear points are dropped.
+/// [`cross`] and the bound of its error where no product underflows, or None when it is too large for an `f64`.
+fn rounded_turn(a: P, b: P, p: P) -> Option<(f64, f64)> {
+    let left = (b.0 - a.0) * (p.1 - a.1);
+    let right = (b.1 - a.1) * (p.0 - a.0);
+    let turn = left - right;
+    turn.is_finite().then(|| (turn, left.abs().max(right.abs()) * (8.0 * f64::EPSILON)))
+}
+
+/// A convex clip polygon with positive orientation, or None when its convexity is uncertain.
+/// Duplicate points and collinear points along axis-aligned edges are dropped.
 pub(crate) fn convex(pts: &[P]) -> Option<Vec<P>> {
     let mut v: Vec<P> = Vec::with_capacity(pts.len());
     for &p in pts {
         if !(p.0.is_finite() && p.1.is_finite()) {
             return None;
         }
-        if v.last().is_none_or(|q: &P| (q.0 - p.0).abs() > 1e-9 || (q.1 - p.1).abs() > 1e-9) {
+        if v.last() != Some(&p) {
             v.push(p);
         }
     }
     while v.len() > 1 && v.first() == v.last() {
         v.pop();
     }
-    let area: f64 = (0..v.len()).map(|i| cross((0.0, 0.0), v[i], v[(i + 1) % v.len()])).sum();
-    if v.len() < 3 || area.abs() < 1e-12 {
+    let n = v.len();
+    if n < 3 {
         return None;
     }
-    if area < 0.0 {
-        v.reverse();
-    }
-    let n = v.len();
+    let mut orientation = None;
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
-        let c = cross(v[(i + n - 1) % n], v[i], v[(i + 1) % n]);
-        if c < -1e-9 * (1.0 + area.abs()) {
+        let (a, b, c) = (v[(i + n - 1) % n], v[i], v[(i + 1) % n]);
+        let (turn, roundoff) = rounded_turn(a, b, c)?;
+        let side = if turn.abs() <= roundoff { Ordering::Equal } else { exact_side(a, b, c)? };
+        if side == Ordering::Equal {
+            // Equal coordinates prove an axis-aligned straight edge. A diagonal within the
+            // roundoff bound can still contain a real corner, so keep the original path there.
+            if (a.0 == b.0 && b.0 == c.0) || (a.1 == b.1 && b.1 == c.1) {
+                continue;
+            }
             return None;
         }
-        if c.abs() > 1e-12 {
-            out.push(v[i]);
+        if orientation.is_some_and(|first| first != side) {
+            return None;
         }
+        orientation = Some(side);
+        out.push(v[i]);
+    }
+    if orientation == Some(Ordering::Less) {
+        out.reverse();
     }
     (out.len() >= 3 && !crosses_itself(&out)).then_some(out)
 }
@@ -112,8 +130,75 @@ fn crosses_itself(pts: &[P]) -> bool {
     (0..n).map(turn).sum::<f64>() > 1.5 * std::f64::consts::TAU
 }
 
+/// The side of the edge that holds `p`, without rounding: the sign of the rounded cross product, and where that is too
+/// close to zero or too large to tell, of the exact one. `None` only when a coordinate is not finite.
+pub(crate) fn exact_side(a: P, b: P, p: P) -> Option<Ordering> {
+    // Products near the smallest `f64` round to a multiple of it, which the bound leaves out.
+    if let Some((turn, roundoff)) = rounded_turn(a, b, p)
+        && turn.abs() > roundoff + f64::from_bits(4)
+    {
+        return Some(turn.total_cmp(&0.0));
+    }
+    if ![a, b, p].iter().all(|q| q.0.is_finite() && q.1.is_finite()) {
+        return None;
+    }
+    if a == b {
+        return Some(Ordering::Equal);
+    }
+    // On the line of a horizontal or vertical edge the coordinates themselves tell the side.
+    if a.0 == b.0 {
+        return if b.1 > a.1 { a.0.partial_cmp(&p.0) } else { p.0.partial_cmp(&a.0) };
+    }
+    if a.1 == b.1 {
+        return if b.0 > a.0 { p.1.partial_cmp(&a.1) } else { a.1.partial_cmp(&p.1) };
+    }
+    Some(exact_turn(a, b, p))
+}
+
+/// The digits of a finite `value`, a whole number below 2^53, and its exponent: `value` is, apart from its sign,
+/// `digits * 2^(exponent - 1074)`.
+fn digits(value: f64) -> (u128, usize) {
+    let bits = value.to_bits();
+    let (exponent, fraction) = ((bits >> 52) as usize & 0x7ff, u128::from(bits & ((1 << 52) - 1)));
+    if exponent == 0 { (fraction, 0) } else { (fraction | 1 << 52, exponent - 1) }
+}
+
+/// The sign of [`cross`] for finite points, from whole numbers only. Each product of two coordinates is a whole multiple
+/// of 2^-2148 and below 2^2048, so the sum of products fits a number of fixed size and no step rounds.
+fn exact_turn(a: P, b: P, p: P) -> Ordering {
+    // The cross product multiplied out, where `a.0 * a.1` cancels.
+    let products = [(b.0, p.1), (-b.0, a.1), (-a.0, p.1), (-b.1, p.0), (b.1, a.0), (a.1, p.0)];
+    // 64 bits to a place, lowest first. A place takes the parts of all products, with their signs, before any is carried.
+    let mut places = [0i128; 66];
+    for (u, v) in products {
+        let ((u_digits, u_exponent), (v_digits, v_exponent)) = (digits(u), digits(v));
+        let product = u_digits * v_digits;
+        let (place, shift) = ((u_exponent + v_exponent) / 64, (u_exponent + v_exponent) % 64);
+        let (low, high) = (u128::from(product as u64) << shift, (product >> 64) << shift);
+        let parts = [low as u64, (low >> 64) as u64, high as u64, (high >> 64) as u64].map(i128::from);
+        let sign = if u.is_sign_negative() == v.is_sign_negative() { 1 } else { -1 };
+        for (sum, part) in places[place..].iter_mut().zip([parts[0], parts[1] + parts[2], parts[3]]) {
+            *sum += sign * part;
+        }
+    }
+    let (mut carry, mut any) = (0i128, false);
+    for sum in places {
+        let total = sum + carry;
+        any |= total as u64 != 0;
+        carry = total >> 64;
+    }
+    // What is carried out of the last place is -1 for a negative sum and 0 for any other.
+    if carry < 0 {
+        Ordering::Less
+    } else if any {
+        Ordering::Greater
+    } else {
+        Ordering::Equal
+    }
+}
+
 fn inside_poly(clip: &[P], p: P) -> bool {
-    (0..clip.len()).all(|i| cross(clip[i], clip[(i + 1) % clip.len()], p) >= -1e-9)
+    (0..clip.len()).all(|i| exact_side(clip[i], clip[(i + 1) % clip.len()], p).is_some_and(Ordering::is_ge))
 }
 
 /// Whether the clip polygon is an axis-aligned rectangle.
@@ -138,8 +223,11 @@ pub(crate) fn clip_polygon_within(poly: &[P], clip: &[P], budget: &mut usize) ->
         let keep = |p: P| cross(a, b, p) >= 0.0;
         let cut = |p: P, q: P| {
             let (cp, cq) = (cross(a, b, p), cross(a, b, q));
-            let t = cp / (cp - cq);
-            (p.0 + (q.0 - p.0) * t, p.1 + (q.1 - p.1) * t)
+            // Interpolate from the closer endpoint. If it is on the edge, keep that point exactly.
+            // Starting from the farther endpoint can round a crossing past a near-edge vertex.
+            let (near, far, fnear, ffar) = if cp.abs() <= cq.abs() { (p, q, cp, cq) } else { (q, p, cq, cp) };
+            let t = fnear / (fnear - ffar);
+            (near.0 + (far.0 - near.0) * t, near.1 + (far.1 - near.1) * t)
         };
         let mut next = Vec::with_capacity(poly.len() + 4);
         for j in 0..poly.len() {
@@ -178,8 +266,9 @@ fn bbox_inside(b: [f64; 4], clip: &[P]) -> bool {
 /// Clips one drawn item to a convex device polygon; a shape that is both filled and stroked comes
 /// back as two items. An empty polygon clips everything away. An item whose cutting the file's work
 /// budget does not cover goes, and leaves the budget empty.
-pub(crate) fn clip_raw(raw: Raw, clip: &[P]) -> Vec<Raw> {
+pub(crate) fn clip_raw(mut raw: Raw, clip: &[P]) -> Vec<Raw> {
     let Some(cb) = pts_bbox(clip).filter(|_| clip.len() >= 3) else { return Vec::new() };
+    raw.lead_cubic();
     match raw {
         Raw::Path { ops, fill, stroke, line, even_odd, region } => {
             let Some(b) = ops_bbox(&ops) else { return Vec::new() };
@@ -220,16 +309,23 @@ pub(crate) fn clip_raw(raw: Raw, clip: &[P]) -> Vec<Raw> {
             let f = budget::within(MAX_CLIP_WORK, |left| clip_fill(&subs, clip, left)).unwrap_or_default();
             if f.is_empty() { Vec::new() } else { vec![Raw::Pattern { ops: f, even_odd, tile, region }] }
         }
-        Raw::Bitmap { rect, xf, img, region } => {
+        Raw::Bitmap { rect, xf, mapped_bounds, img, region } => {
             // A turned or skewed bitmap is not cut: it stays whole inside the clip and goes otherwise.
             if xf[1] != 0.0 || xf[2] != 0.0 {
-                let corners =
-                    [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].map(|(u, v)| (xf[0] * u + xf[2] * v + xf[4], xf[1] * u + xf[3] * v + xf[5]));
-                let whole = pts_bbox(&corners).is_some_and(|b| bbox_inside(b, clip));
-                return if whole { vec![Raw::Bitmap { rect, xf, img, region }] } else { Vec::new() };
+                // Adding a rounded affine delta back to its origin can lose the original edge.
+                let bounds = mapped_bounds.or_else(|| {
+                    let corners =
+                        [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].map(|(u, v)| (xf[0] * u + xf[2] * v + xf[4], xf[1] * u + xf[3] * v + xf[5]));
+                    pts_bbox(&corners)
+                });
+                return if bounds.is_some_and(|b| bbox_inside(b, clip)) {
+                    vec![Raw::Bitmap { rect, xf, mapped_bounds, img, region }]
+                } else {
+                    Vec::new()
+                };
             }
             crop(rect, img, clip)
-                .map(|(r, img)| vec![Raw::Bitmap { rect: r, xf: [r[2], 0.0, 0.0, r[3], r[0], r[1]], img, region }])
+                .map(|(r, img)| vec![Raw::Bitmap { rect: r, xf: [r[2], 0.0, 0.0, r[3], r[0], r[1]], mapped_bounds: None, img, region }])
                 .unwrap_or_default()
         }
         Raw::Text { text: mut t, region } => {
@@ -262,9 +358,14 @@ pub(crate) fn flatten(ops: &[Op]) -> Vec<(Vec<P>, bool)> {
                 None => subs.push((vec![p], false)),
             },
             Op::C(a, b, d) => {
-                let Some(s) = subs.last_mut() else { continue };
-                let Some(&p0) = s.0.last() else { continue };
-                s.0.extend(curve_points(p0, a, b, d));
+                if subs.is_empty() {
+                    subs.push((vec![a], false));
+                }
+                if let Some((points, _)) = subs.last_mut()
+                    && let Some(&start) = points.last()
+                {
+                    points.extend(curve_points(start, a, b, d));
+                }
             }
             Op::Z => {
                 if let Some(s) = subs.last_mut() {
@@ -329,6 +430,15 @@ fn segment(a: P, b: P, clip: &[P], budget: &mut usize) -> Option<Option<(P, P)>>
     for i in 0..clip.len() {
         *budget = budget.checked_sub(1)?;
         let (e0, e1) = (clip[i], clip[(i + 1) % clip.len()]);
+        // An end on the edge stays inside where the rounded crossing below would put it past the edge.
+        if let (Some(from), Some(to)) = (exact_side(e0, e1, a), exact_side(e0, e1, b)) {
+            if from.is_ge() && to.is_ge() {
+                continue;
+            }
+            if from.is_lt() && to.is_lt() {
+                return Some(None);
+            }
+        }
         // Inside is cross(e0, e1, p) >= 0, linear in t along the segment.
         let f0 = cross(e0, e1, a);
         let df = (e1.0 - e0.0) * d.1 - (e1.1 - e0.1) * d.0;

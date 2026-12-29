@@ -245,6 +245,36 @@ fn swapped_results(more: impl Iterator<Item = u64>) -> Result<u64, getrandom::Er
     Ok(a? ^ b?)
 }
 
+fn error_passed_on() -> Result<u64, getrandom::Error> {
+    let a = getrandom::u64().map_or_else(Err, Ok)?;
+    Ok(a)
+}
+
+fn names_inside_the_value(list: &[u32], mut rest: Vec<u32>, chosen: Option<u32>) {
+    let stamp = std::process::id();
+    let id = {
+        let stamp = 0_u32;
+        stamp
+    };
+    let key = list.iter().map(|stamp| stamp + 1).max();
+    let salt = match chosen {
+        Some(stamp) => stamp,
+        None => 0,
+    };
+    let nonce = if let Some(stamp) = chosen { stamp } else { 0 };
+    let seed = {
+        let mut sum = 0;
+        for stamp in list {
+            sum += stamp;
+        }
+        while let Some(stamp) = rest.pop() {
+            sum += stamp;
+        }
+        sum
+    };
+    eprintln!("{stamp}");
+}
+
 fn each_turn(more: impl Iterator<Item = u64>) {
     let mut stamp = 0;
     for next in more {

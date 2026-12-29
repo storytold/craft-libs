@@ -41,6 +41,7 @@ pub(crate) enum Reply {
 
 /// Serves `body` over plain HTTP following `script`, one reply per connection; records the
 /// `Range` header each request carried.
+#[expect(clippy::disallowed_methods, reason = "a test server that starts no child process")]
 pub(crate) fn serve(body: Vec<u8>, script: Vec<Reply>) -> (String, Arc<Mutex<Vec<Option<String>>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/file.bin", listener.local_addr().unwrap());
