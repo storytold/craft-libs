@@ -16,10 +16,6 @@ craft_ui::words! {
         open: "rawDevelop.open" = "Open";
         /// The footer's Done button.
         done: "rawDevelop.done" = "Done";
-        /// The footer's Save Settings button.
-        save_settings: "rawDevelop.saveSettings" = "Save Settings…";
-        /// The footer's Load Settings button.
-        load_settings: "rawDevelop.loadSettings" = "Load Settings…";
         /// The Before view's name and its history step's name.
         before: "rawDevelop.before" = "Before";
         /// The accessible name of the side column.
