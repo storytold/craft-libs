@@ -144,19 +144,22 @@ mod tests {
     #[test]
     fn feature_config_the_byte_budget_counts_padding_the_container_leaves_out() {
         use craft_heif::testdata::{Spec, build};
-        let mut bytes = build(&Spec::new(32, 32, &|x, y| [(x * 7 + y) as u16; 3]));
-        // Declare 32 x 24 for the picture coded as 32 x 32.
-        let ispe: Vec<u8> = b"ispe".iter().copied().chain([0; 4]).chain(32u32.to_be_bytes()).chain(32u32.to_be_bytes()).collect();
-        let at = bytes.windows(ispe.len()).position(|w| w == ispe).unwrap();
-        bytes[at + 12..at + 16].copy_from_slice(&24u32.to_be_bytes());
-        let within = |max_alloc| {
-            let limits = crate::Limits { max_alloc, ..Default::default() };
-            crate::decode_with(&bytes, &crate::DecodeOptions { limits, ..Default::default() })
-        };
-        let rgb16 = |height: u64| 32 * height * 6;
-        let refused = within(rgb16(24)).map(|_| ());
-        assert!(matches!(refused, Err(CodecError::LimitExceeded(_))), "the coded picture needs more: {refused:?}");
-        let image = within(rgb16(32)).unwrap();
-        assert_eq!((image.width(), image.height()), (32, 24));
+        // A single picture is refused by its coded size, a grid only by the canvas its payload declares.
+        for (coded, declared) in [(32u32, 24u32), (64, 40)] {
+            let mut bytes = build(&Spec::new(32, coded, &|x, y| [(x * 7 + y) as u16; 3]));
+            // Declare 32 x `declared` for the picture coded as 32 x `coded`.
+            let ispe: Vec<u8> = b"ispe".iter().copied().chain([0; 4]).chain(32u32.to_be_bytes()).chain(coded.to_be_bytes()).collect();
+            let at = bytes.windows(ispe.len()).position(|w| w == ispe).unwrap();
+            bytes[at + 12..at + 16].copy_from_slice(&declared.to_be_bytes());
+            let within = |max_alloc| {
+                let limits = crate::Limits { max_alloc, ..Default::default() };
+                crate::decode_with(&bytes, &crate::DecodeOptions { limits, ..Default::default() })
+            };
+            let rgb16 = |height: u32| u64::from(32 * height * 6);
+            let refused = within(rgb16(declared)).map(|_| ());
+            assert!(matches!(refused, Err(CodecError::LimitExceeded(_))), "the coded picture needs more: {refused:?}");
+            let image = within(rgb16(coded)).unwrap();
+            assert_eq!((image.width(), image.height()), (32, declared));
+        }
     }
 }
