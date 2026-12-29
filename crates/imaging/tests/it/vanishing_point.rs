@@ -588,6 +588,8 @@ fn the_command_writes_and_reads_the_engines_planes_and_strokes() {
     assert_eq!(set("select", serde_json::json!(0.0)), Ok(()));
     assert_eq!(set("select", serde_json::json!(1.0)), Ok(()));
     assert!(set("select", serde_json::json!(0.5)).is_err());
+    assert!(set("select", serde_json::json!(2.0)).is_err());
+    assert_eq!(with_workspace(&app, |workspace| workspace.editor().selected()), Some(1));
 
     let written = with_workspace(&app, |workspace| (workspace.command(false), workspace.command(true)));
     let without_clipboard = serde_json::to_value(&written.0).expect("the command serialises");

@@ -570,7 +570,11 @@ impl FullWindowWorkspace for VanishingPointWorkspace {
             "select" => {
                 let index = match &value {
                     Value::Null => None,
-                    other => Some(whole_number(other).ok_or_else(|| rejects(field, &value, "a plane index"))?),
+                    other => Some(
+                        whole_number::<usize>(other)
+                            .filter(|index| *index < self.session.planes.len())
+                            .ok_or_else(|| rejects(field, &value, "a plane index"))?,
+                    ),
                 };
                 self.editor.select(index, &self.session);
             }
