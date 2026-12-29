@@ -717,6 +717,9 @@ impl<'a> Builder<'a> {
                 }
             }
         }
+        if p.break_after {
+            append(&mut out, &craft_wordmodel::para::PAGE_BREAK.to_string(), &CharProps::default(), None);
+        }
         if let Some(m) = p.mark.as_deref().filter(|_| p.textless()) {
             out.mark = self.budget(CharProps { ins: None, del: None, fmt_change: None, ..m.clone() });
         }

@@ -85,6 +85,8 @@ pub(in crate::text) struct OpenNote {
     pub(in crate::text) fmt: Vec<Fmt>,
     pub(in crate::text) xml_space_end: bool,
     pub(in crate::text) para_cont: bool,
+    /// A page break follows the paragraph put aside, not one of the note's.
+    pub(in crate::text) break_next: bool,
     pub(in crate::text) lists: Vec<(Option<String>, bool)>,
     pub(in crate::text) item_used: Vec<bool>,
     pub(in crate::text) list_id: u32,
@@ -226,6 +228,7 @@ impl Body<'_> {
             fmt: std::mem::take(&mut self.fmt),
             xml_space_end: std::mem::take(&mut self.xml_space_end),
             para_cont: std::mem::take(&mut self.para_cont),
+            break_next: std::mem::take(&mut self.break_next),
             lists: std::mem::take(&mut self.lists),
             item_used: std::mem::take(&mut self.item_used),
             list_id: self.list_id,
@@ -262,6 +265,7 @@ impl Body<'_> {
         self.fmt = n.fmt;
         self.xml_space_end = n.xml_space_end;
         self.para_cont = n.para_cont;
+        self.break_next = n.break_next;
         self.lists = n.lists;
         self.item_used = n.item_used;
         self.list_id = n.list_id;

@@ -1267,8 +1267,11 @@ fn flow_blocks(doc: &Document, bl: &Blocks, depth: usize, tracked: FlowOpts, lin
         match &**b {
             Block::Para(p) => {
                 // Only the text's own paragraphs break pages, and a break with nothing after it is
-                // the empty page it leaves.
-                let opts = FlowOpts { break_after: tracked.break_after && depth == 0 && i + 1 < bl.len(), ..tracked };
+                // the empty page it leaves. One joined to the next or the last at a deleted mark
+                // shares its paragraph, and so its breaks, with text the break is not next to.
+                let joined = |b: Option<&std::sync::Arc<Block>>| b.and_then(|b| b.as_para()).is_some_and(|p| p.mark.del.is_some());
+                let apart = !joined(Some(b)) && !joined(i.checked_sub(1).and_then(|i| bl.get(i)));
+                let opts = FlowOpts { break_after: tracked.break_after && depth == 0 && i + 1 < bl.len() && apart, ..tracked };
                 out.extend(flow_paras_at(doc, p, opts, &mut at, links).into_iter().map(FBlock::Para));
             }
             Block::Table(t) if depth < MAX_DEPTH => out.push(FBlock::Table(flow_table(doc, t, depth, tracked, links))),

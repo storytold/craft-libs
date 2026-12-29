@@ -19,6 +19,18 @@ fn text(s: &str, f: Fmt) -> Inline {
     Inline::Text(s.into(), f)
 }
 
+#[test]
+fn a_page_break_ending_a_paragraph_goes_back_into_its_text() {
+    let mut doc = craft_wordmodel::Document::new();
+    doc.body = ["One.\u{C}", "Two."]
+        .iter()
+        .map(|t| std::sync::Arc::new(craft_wordmodel::Block::Para(craft_wordmodel::Paragraph::with_text(t, Default::default()))))
+        .collect();
+    let flow = craft_flow::from_doc_with(&doc, craft_flow::FlowOpts { break_after: true, ..Default::default() });
+    let texts = |d: &craft_wordmodel::Document| d.body.iter().filter_map(|b| b.as_para()).map(|p| p.text.to_string()).collect::<Vec<_>>();
+    assert_eq!(texts(&to_doc(&flow)), texts(&doc));
+}
+
 fn sample() -> Flow {
     let bold = Fmt { bold: true, ..Default::default() };
     let link = Fmt { link: Some("https://example.com/x".into()), ..Default::default() };
