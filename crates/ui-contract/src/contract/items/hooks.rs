@@ -2113,7 +2113,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         // Where the enclosing body does not give the width, the collection takes its width from its content, whether
         // it fills or fills the width, as a container does. Held in a content-sized column it measures so, and shows
         // across the width the column settles on.
-        let held = env.content_column || grid_sized;
+        let held = env.content_column || crate::layout::in_grid_content_column(ui.ctx(), env) || (fills_flow && grid_sized);
         self.from_content = (!gives_width && (crate::runtime::measure::active(ui.ctx()) || !held), env.content.1);
         self.header.measure(scx, comp.column_lead(scx));
         self.header.read_content(ui.ctx(), id);

@@ -1050,6 +1050,7 @@ fn place_root(p: &Pass<'_, '_, '_>, ui: &mut Ui, (at, place): (ShowAt, &Env), en
             .then(|| crate::layout::flow_fill_room(ui, place).x)
             .filter(|width| width.is_finite())
             .unwrap_or(0.0);
+        let column = if fills_cell { column.min(crate::layout::flow_room(ui, place).x) } else { column };
         let line = p.p.first_is_row_line();
         let flowed = steps::place(ui, place, at, Vec2::new(p.measured.x.min(size.x), size.y), InFlow { fill: false, first: first(size.y), line });
         // The column's first sweep learns which of its held children measured narrower than it settles on.

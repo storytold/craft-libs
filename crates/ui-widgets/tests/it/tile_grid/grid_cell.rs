@@ -12,7 +12,7 @@ use craft_ui::list::ThumbAspect;
 use craft_ui::popover::Popover;
 use craft_ui::runtime::env::Env;
 use craft_ui::style::{StyleCx, SurfaceKind};
-use craft_ui::testing::{Fixture, last_pass_measuring_runs, pointer, trial};
+use craft_ui::testing::{Fixture, is_measuring, last_pass_measuring_runs, pointer, trial};
 use craft_ui::tile_grid::{Tile, TileGrid};
 use egui::{Rect, Ui, Vec2};
 use std::cell::Cell;
@@ -156,31 +156,39 @@ fn tiles_take_the_width_of_the_other_even_column() {
 #[trial]
 fn a_stack_of_tiles_fits_the_room_left_in_an_even_column() {
     const WIDTH: f32 = 440.0;
-    let [direct, stacked] = [InStack::No, InStack::One].map(|stack| {
-        let ([lead, tiles, next], fixture) = settled("two even columns", WIDTH, move |ui| {
-            Grid::new(&[ColumnWidth::Even; 2])
-                .gap(Gap::Tight)
-                .show(ui, |ui, _| {
+    for fill_width in [false, true] {
+        let [direct, stacked] = [false, true].map(|stacked| {
+            let ([lead, tiles, frame, next], fixture) = settled("two even columns", WIDTH, move |ui| {
+                let grid = Grid::new(&[ColumnWidth::Even; 2]).gap(Gap::Tight);
+                let grid = if fill_width { grid.fill_width() } else { grid };
+                grid.show(ui, |ui, _| {
                     let lead = Text::new("The first column holds a line of text that wraps to the room it has beside the tiles").show(ui).rect;
-                    let tiles = held_tiles(ui, Case { stack, ..PLAIN });
-                    [lead, tiles, Button::new("Next").show(ui).rect]
+                    let (tiles, frame) = if stacked {
+                        let stack = Stack::new().fill_width().show(ui, |ui, _| two_tiles(&mut false, ui));
+                        (stack.inner.expect("the stack shows"), stack.output.rect)
+                    } else {
+                        let tiles = two_tiles(&mut false, ui);
+                        (tiles, tiles)
+                    };
+                    [lead, tiles, frame, Button::new("Next").show(ui).rect]
                 })
                 .inner
+            });
+            let [first, second] = ["Tile 0", "Tile 1"].map(|name| fixture.by_label(name).expect("the tile shows").rect);
+            assert!(lead.right() <= tiles.left() && lead.bottom() > tiles.top(), "the columns stand beside each other: {lead:?} {tiles:?}");
+            assert!(tiles.left() - lead.left() > WIDTH - tiles.left() + MOST_GAP, "the even column is wider than the room left: {lead:?} {tiles:?}");
+            assert!(first.bottom() <= second.top(), "the tiles wrap in the room left: {first:?} {second:?}");
+            for rect in [frame, tiles, first, second] {
+                assert!(rect.right() <= WIDTH + SNAP, "the frame and tiles stay within the grid's room: {rect:?}");
+            }
+            let gap = next.top() - tiles.bottom();
+            assert!((0.0..MOST_GAP).contains(&gap), "the next row follows the tiles with a gap of {gap}");
+            [first, second, next]
         });
-        let [first, second] = ["Tile 0", "Tile 1"].map(|name| fixture.by_label(name).expect("the tile shows").rect);
-        assert!(lead.right() <= tiles.left() && lead.bottom() > tiles.top(), "the columns stand beside each other: {lead:?} {tiles:?}");
-        assert!(tiles.left() - lead.left() > WIDTH - tiles.left() + MOST_GAP, "the even column is wider than the room left: {lead:?} {tiles:?}");
-        assert!(first.bottom() <= second.top(), "the tiles wrap in the room left: {first:?} {second:?}");
-        for rect in [first, second] {
-            assert!(rect.right() <= WIDTH + SNAP, "the tiles stay within the grid's room: {rect:?}");
+        for (direct, stacked) in direct.into_iter().zip(stacked) {
+            let apart = (direct.min - stacked.min).length().max((direct.max - stacked.max).length());
+            assert!(apart <= SNAP, "the tiles show in the same place: {direct:?} {stacked:?}");
         }
-        let gap = next.top() - tiles.bottom();
-        assert!((0.0..MOST_GAP).contains(&gap), "the next row follows the tiles with a gap of {gap}");
-        [first, second, next]
-    });
-    for (direct, stacked) in direct.into_iter().zip(stacked) {
-        let apart = (direct.min - stacked.min).length().max((direct.max - stacked.max).length());
-        assert!(apart <= SNAP, "the tiles show in the same place: {direct:?} {stacked:?}");
     }
 }
 
@@ -347,6 +355,73 @@ fn tiles_in_a_fill_column_of_a_content_sized_grid_lie_across_it() {
         Case { stack: InStack::InView, ..fill },
     ] {
         assert_case(case);
+    }
+}
+
+#[trial]
+fn tiles_with_a_role_width_stay_in_their_frame_in_a_fill_column() {
+    let ([wide, frame], fixture) = settled("tiles with a role width", ROOM, |ui| {
+        Grid::new(&[ColumnWidth::fill(1.0)])
+            .gap(Gap::Tight)
+            .show(ui, |ui, _| {
+                let wide = Button::new(WIDE).show(ui).rect;
+                let source = keyed(&[0_usize, 1], |key: &usize| *key);
+                let grid = TileGrid::new("Items").surface(SurfaceKind::Sunken).pad(Pad::Control).sizing(Sizing::RoleWidth(LeastWidth::Points(150)));
+                let shown = grid.show_items(ui, &source, &mut |key, _| Tile::new(format!("Tile {key}")).thumb(ThumbAspect::SQUARE, |_, _| {}));
+                [wide, shown.response.response.rect]
+            })
+            .inner
+    });
+    assert!(wide.width() > frame.width() && wide.bottom() <= frame.top(), "the wider button is above the tiles");
+    let [first, second] = ["Tile 0", "Tile 1"].map(|name| fixture.by_label(name).expect("the tile shows").rect);
+    assert!(first.bottom() <= second.top(), "the tiles wrap within their own width");
+    for tile in [first, second] {
+        assert!(frame.expand(SNAP).contains_rect(tile), "the tile stays inside its frame: {tile:?} in {frame:?}");
+    }
+}
+
+#[trial]
+fn a_grid_sweep_for_tiles_keeps_a_plain_stacks_layout() {
+    const CAP: u16 = 150;
+    let [(fixed, fixed_sweeps), (_, capped_sweeps), (tiles, tile_sweeps)] = [(false, true), (true, true), (true, false)].map(|(tiles, capped)| {
+        let (seen, sweeps) = (Rc::new(Cell::new(None)), Rc::new(Cell::new(0)));
+        let (held, counted) = (Rc::clone(&seen), Rc::clone(&sweeps));
+        let first_pass = Cell::new(None);
+        let mut fixture = Fixture::new(move |ui| {
+            let shown =
+                Grid::new(&[ColumnWidth::Content]).gap(Gap::Tight).show(ui, |ui, _| {
+                    let pass = ui.ctx().cumulative_pass_nr();
+                    if is_measuring(ui.ctx()) {
+                        if first_pass.get().is_none() {
+                            first_pass.set(Some(pass));
+                        }
+                        if first_pass.get() == Some(pass) {
+                            counted.set(counted.get() + 1);
+                        }
+                    }
+                    let plain = Stack::new().id_salt("plain").fill_width().show(ui, |ui, _| {
+                        let first = Button::new("First").sizing(Sizing::FillWidth).show(ui).rect;
+                        let second = Button::new("Second").show(ui).rect;
+                        [first, second]
+                    });
+                    Button::new(WIDE).show(ui);
+                    let stack = Stack::new().id_salt("tiles").fill_width();
+                    let stack = if capped { stack.width(LeastWidth::Points(CAP)) } else { stack };
+                    stack.show(ui, |ui, _| {
+                        if tiles { two_tiles(&mut false, ui) } else { craft_ui::layout::place_in_flow(ui, Vec2::new(f32::from(CAP), 20.0)) }
+                    });
+                    plain.inner.expect("the plain stack shows")
+                });
+            held.set(shown.inner);
+        });
+        fixture.room(Vec2::new(ROOM, 1200.0)).settle();
+        (seen.get().expect("the grid shows"), sweeps.get())
+    });
+    assert!(fixed_sweeps > 0 && tile_sweeps > fixed_sweeps, "uncapped tiles make the grid sweep again");
+    assert_eq!(capped_sweeps, fixed_sweeps, "tiles in a capped stack do not make the grid sweep again");
+    for (fixed, tiles) in fixed.into_iter().zip(tiles) {
+        let apart = (fixed.min - tiles.min).length().max((fixed.max - tiles.max).length());
+        assert!(apart <= SNAP, "the plain stack's children keep their places: {fixed:?} {tiles:?}");
     }
 }
 

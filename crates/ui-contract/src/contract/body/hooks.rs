@@ -500,7 +500,8 @@ impl BodyHooks<'_> {
             if fills_cell {
                 layout::keep_cell_width(&ctx, id, self.cell);
             }
-            let widths = if fills_cell || widths.min == f32::NEG_INFINITY { widths } else { egui::Rangef::NOTHING };
+            let narrow = widths.min == f32::NEG_INFINITY && self.sizing(&props).fills_width() && props.most_width.is_none();
+            let widths = if fills_cell || narrow { widths } else { egui::Rangef::NOTHING };
             layout::report_view_held_cell(&ctx, at.place, widths);
         }
         took
