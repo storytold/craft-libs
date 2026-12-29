@@ -171,7 +171,7 @@ pub fn check(nodes: &[usvg::Node], ts: Transform, width: u32, height: u32, held:
 
 /// Draws a complete tree onto a transparent pixmap after checking the peak RGBA allocation.
 /// `held` is caller-owned RGBA storage that remains live during the draw; the target itself is
-/// charged by this function. When resvg fails while it draws, this is an error too.
+/// charged by this function. A panic in resvg returns an error in builds where panics unwind.
 #[cfg(feature = "draw")]
 pub fn render(tree: &usvg::Tree, ts: Transform, width: u32, height: u32, held: u64, budget: u64) -> Result<tiny_skia::Pixmap, Refusal> {
     check_filter_cost(tree, ts, 2_000_000_000, 10_000_000, 200)?;
@@ -192,8 +192,8 @@ pub fn render(tree: &usvg::Tree, ts: Transform, width: u32, height: u32, held: u
 }
 
 /// Draws one node onto `target` after checking the peak RGBA allocation. The node remains in its
-/// parent's coordinate space, matching `resvg::render_node`. When resvg fails while it draws, this
-/// is an error too, and `target` may hold a part of the node.
+/// parent's coordinate space, matching `resvg::render_node`. A panic in resvg returns an error in
+/// builds where panics unwind, and `target` may hold a part of the drawing.
 #[cfg(feature = "draw")]
 pub fn render_node(node: &usvg::Node, ts: Transform, target: &mut tiny_skia::Pixmap, held: u64, budget: u64) -> Result<bool, Refusal> {
     check(std::slice::from_ref(node), ts, target.width(), target.height(), held, budget)?;

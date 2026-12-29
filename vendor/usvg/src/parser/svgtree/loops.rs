@@ -488,6 +488,20 @@ mod tests {
             ),
             ["gb filter"]
         );
+        // The first filter draws a group whose own filter draws that same group.
+        assert_eq!(
+            cut(
+                r##"<filter id="b"><feImage href="#g"/></filter><filter id="a"><feImage id="ia" href="#g"/></filter><g id="g" filter="url(#a)"><rect width="9" height="9"/></g><rect width="9" height="9" filter="url(#b)"/>"##
+            ),
+            ["ia href"]
+        );
+        // A filter takes its content from another one, whose image uses the first filter.
+        assert_eq!(
+            cut(
+                r##"<filter id="a" href="#b"/><filter id="b"><feImage href="#g"/></filter><g id="g" filter="url(#a)"><rect width="9" height="9"/></g><rect width="9" height="9" filter="url(#a)"/>"##
+            ),
+            ["g filter"]
+        );
         // A marker whose fill is a pattern that has the marker.
         assert_eq!(
             cut(
@@ -552,6 +566,15 @@ mod tests {
         );
         let tree = Tree::from_str(&svg, &Options::default()).unwrap();
         assert_eq!(tree.patterns().len(), 2);
+
+        // A shape in the loop sets the paint. The shape in the nested pattern still inherits it.
+        let content = r#"<pattern id="a" width="9" height="9"><rect id="set" width="5" height="5" fill="url(#a)" stroke="red"><pattern id="b" width="9" height="9"><rect width="5" height="5"/></pattern></rect></pattern><rect width="9" height="9" fill="url(#b)"/>"#;
+        assert_eq!(cut(content), ["set fill"]);
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9">{content}</svg>"#
+        );
+        let tree = Tree::from_str(&svg, &Options::default()).unwrap();
+        assert_eq!(tree.patterns().len(), 2);
     }
 
     #[test]
@@ -575,6 +598,8 @@ mod tests {
             r##"<filter id="a"><feFlood/><filter id="b"><feImage href="#g"/></filter></filter><g id="g" filter="url(#a)"><rect width="9" height="9"/></g>"##,
             // An `feImage` whose target is not displayed.
             r##"<filter id="a"><feImage href="#ga"/></filter><g id="ga" filter="url(#b)"><rect width="9" height="9"/></g><filter id="b"><feImage href="#gb"/></filter><g id="gb" display="none" filter="url(#a)"><rect width="9" height="9"/></g>"##,
+            // A filter's `href` names a pattern.
+            r##"<filter id="a" href="#b"/><pattern id="b" width="9" height="9"><rect width="9" height="9" filter="url(#a)"/></pattern><rect width="9" height="9" fill="url(#b)"/>"##,
             // A hidden shape does not draw its marker.
             r#"<pattern id="a" width="9" height="9"><rect width="9" height="9" fill="white"/><path d="M0 0H9" visibility="hidden" marker-start="url(#b)"/></pattern><marker id="b"><rect width="9" height="9" fill="url(#a)"/></marker><rect width="9" height="9" fill="url(#a)"/>"#,
             // A shape does not convert its children.

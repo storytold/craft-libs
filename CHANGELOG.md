@@ -13,7 +13,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Drawings with such a loop that did open can look different: a mask, pattern or marker outside the loop is drawn where it
   was left out.
 - An app gets this with the `usvg` entry in its `[patch.crates-io]`, at the same revision as craft-svg.
-- `tree::draw::render` and `render_node` return a `Refusal` when resvg fails while it draws, for example at a light on a
+- `tree::draw::render` and `render_node` return a `Refusal` when resvg panics while it draws, for example at a light on a
   filter region that is smaller than the layer of the shape. Before, the panic reached the caller. After such an error the
   target of `render_node` may hold a part of the node.
 

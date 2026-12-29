@@ -380,7 +380,8 @@ impl<'a, 'input: 'a> SvgNode<'a, 'input> {
         }
     }
 
-    /// Finds a [`Node`] that contains the required attribute.
+    /// Returns the value of an attribute this node has or inherits.
+    /// Returns `None` if the reference closes a loop at this node.
     ///
     /// For inheritable attributes walks over ancestors until a node with
     /// the specified attribute is found.
