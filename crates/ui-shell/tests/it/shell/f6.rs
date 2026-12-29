@@ -2,7 +2,7 @@
 //! slots replaying their last run.
 
 use craft_ui::buttons::Button;
-use craft_ui::contract::Show as _;
+use craft_ui::contract::{Props as _, Show as _};
 use craft_ui::runtime::env::WindowKey;
 use craft_ui::shell::{AppShell, Slot};
 use craft_ui::testing::focus::egui_focused;
@@ -86,4 +86,34 @@ fn f6_cycles_the_slots_the_panes_and_the_body_and_wraps() {
     // From the first slot Shift+F6 wraps to the body and walks back to the first slot.
     let reversed: Vec<Option<&'static str>> = cycle.iter().rev().copied().map(Some).collect();
     assert_eq!(backward, reversed, "Shift+F6 walks the cycle backwards, wrapping from the first slot to the body");
+}
+
+/// A shown slot can have no eligible stop, for example while all its commands are disabled.
+#[trial]
+fn f6_skips_a_shown_pane_with_no_eligible_stop_in_both_directions() {
+    let seen = Rc::new(RefCell::new(Seen::default()));
+    let mut show = |ui: &mut Ui| {
+        let button = |ui: &mut Ui, key: &'static str| {
+            let id = Button::new(key).show(ui).response.id;
+            let mut seen = seen.borrow_mut();
+            seen.buttons.retain(|(previous, _)| *previous != key);
+            seen.buttons.push((key, id));
+        };
+        AppShell::new(WindowKey::main())
+            .top(Slot::new("first"), |_| Some(0), |ui, _, _: &mut ()| button(ui, "first"))
+            .top(
+                Slot::new("disabled"),
+                |_| Some(0),
+                |ui, _, _| {
+                    Button::new("Unavailable").enabled(false).show(ui);
+                },
+            )
+            .body(|ui, _, _| button(ui, BODY))
+            .show(ui, &mut ());
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    assert_eq!(f6(&mut frames, &mut show, &seen, Modifiers::NONE), Some("first"));
+    assert_eq!(f6(&mut frames, &mut show, &seen, Modifiers::NONE), Some(BODY));
+    assert_eq!(f6(&mut frames, &mut show, &seen, Modifiers::SHIFT), Some("first"));
 }
