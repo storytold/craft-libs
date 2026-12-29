@@ -2,7 +2,7 @@
 use crate::{
     account::Account,
     error::{Error, ErrorKind},
-    session::Session,
+    session::{Session, hidden},
     store::{self, SavedSignIn, SignInStore, exclusively},
 };
 
@@ -33,7 +33,7 @@ pub(crate) struct Lost {
 pub(crate) fn save(session: &Session, account: &Account, store: &dyn SignInStore) -> Result<Option<Session>, NotSaved> {
     let saved = exclusively(store, || {
         let earlier = store::read(store).map_err(NotSaved::untouched)?;
-        let new = SavedSignIn::new(account.clone(), session.secret().clone());
+        let new = SavedSignIn::new(account.clone(), session.to_saved());
         Saving { new, store, earlier }.run()
     });
     saved.unwrap_or_else(|error| Err(NotSaved::untouched(error)))
@@ -53,7 +53,7 @@ impl Saving<'_> {
         let held = self.held();
         let error = match (&written, &held) {
             (Ok(()), Ok(now)) if self.is_new(now.as_ref()) => {
-                return Ok(self.earlier().filter(|e| e.secret() != &self.new.session));
+                return Ok(self.earlier().filter(|_| !self.is_new(self.earlier.as_ref())));
             }
             // A store made of several can save in one and read from another.
             (Ok(()), Ok(_)) => Error::new(ErrorKind::Storage, "another saved ArtCraft sign-in is in the way"),
@@ -120,9 +120,9 @@ impl Saving<'_> {
 
     /// A store writes its own message, which could repeat either value.
     fn hide(&self, error: Error) -> Error {
-        let error = error.hiding(&[&self.new.session]);
+        let error = hidden(error, &self.new.session);
         match &self.earlier {
-            Some(earlier) => error.hiding(&[&earlier.session]),
+            Some(earlier) => hidden(error, &earlier.session),
             None => error,
         }
     }

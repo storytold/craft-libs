@@ -290,6 +290,15 @@ pub(crate) fn open_and_read(path: &Path) -> std::io::Result<(std::fs::File, Vec<
     Ok((file, bytes))
 }
 
+const MAX_READ_FILE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Read a regular file at `path` up to 64 MiB. Metadata is checked before reading.
+/// Non-regular files, oversized files and errors count as none.
+pub(crate) fn read_file(path: &Path) -> Option<Vec<u8>> {
+    std::fs::metadata(path).ok().filter(|meta| meta.is_file() && meta.len() <= MAX_READ_FILE_BYTES)?;
+    std::fs::read(path).ok()
+}
+
 /// Remove the access control list that an earlier version could leave on the private `file`, opened at
 /// `path`, on macOS. When that fails, the log has a warning and the file stays in use.
 pub(crate) fn drop_access_list(path: &Path, file: &std::fs::File) {
@@ -419,17 +428,24 @@ impl Worker {
                             false
                         });
                         // The program's conversation is saved before the panel saves the transcript on
-                        // `Done`: a reopened chat never pairs this turn with an older conversation.
-                        save(&agent, history.as_deref());
+                        // `Done`: a reopened chat pairs this turn with an older conversation only when
+                        // `Unsaved` said so.
+                        if let Err(error) = save(&agent, history.as_deref()) {
+                            sink(ChatEvent::Unsaved { error, left: false });
+                        }
                         sink(ChatEvent::Done { stopped });
                     }
                     Command::Clear => {
                         agent.clear();
-                        save(&agent, history.as_deref());
+                        // Only logged: there is no conversation to lose, and the panel resumes none for
+                        // a chat it reads back empty.
+                        let _ = save(&agent, history.as_deref());
                     }
                     Command::SetConnection(c) => agent.set_connection(c),
                     Command::SetHistory(path) => {
-                        save(&agent, history.as_deref());
+                        if let Err(error) = save(&agent, history.as_deref()) {
+                            sink(ChatEvent::Unsaved { error, left: true });
+                        }
                         history = path;
                         // The next conversation starts empty unless its own file holds one.
                         agent.clear();
@@ -484,7 +500,8 @@ impl Worker {
         self.commands.send(Command::SetConnection(connection)).map_err(|_| STOPPED.to_string())
     }
 
-    /// Move the conversation to another file (the next document's chat).
+    /// Move the conversation to another file (the next document's chat). When the current one can't be
+    /// saved first, [`ChatEvent::Unsaved`] says so.
     pub fn set_history(&self, path: Option<PathBuf>) -> Result<(), String> {
         self.commands.send(Command::SetHistory(path)).map_err(|_| STOPPED.to_string())
     }
@@ -528,19 +545,28 @@ impl Drop for Worker {
     }
 }
 
-fn save(agent: &Agent, path: Option<&Path>) {
-    if let Some(path) = path
-        && let Err(e) = agent.save_history(path)
-    {
-        log::warn!("{e}");
-        // The file left would resume an older conversation than the transcript shows: without it,
-        // the chat goes on in a new one.
-        if let Err(e) = std::fs::remove_file(path)
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            log::warn!("can't remove the outdated conversation: {}", e.kind());
-        }
+/// Save the program's conversation to `path`, when the chat has one. The error is for a chat that would
+/// go on without all of its conversation once it is opened again.
+fn save(agent: &Agent, path: Option<&Path>) -> Result<(), String> {
+    let Some(path) = path else { return Ok(()) };
+    let Err(error) = agent.save_history(path) else { return Ok(()) };
+    log::warn!("{error}");
+    // An unchanged conversation in a place that can't be written now is still there to resume.
+    if agent.is_saved_in(path) {
+        return Ok(());
     }
+    // The file left would resume an older conversation than the transcript shows: without it,
+    // the chat goes on in a new one.
+    if let Err(e) = std::fs::remove_file(path)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        log::warn!("can't remove the outdated conversation: {}", e.kind());
+    }
+    // No conversation yet, and no older one that would be resumed in its place.
+    if agent.resume().is_none() && !session::resumes(path) {
+        return Ok(());
+    }
+    Err(error)
 }
 
 /// Whether a saved conversation exists at `path`. A missing file is the normal first-chat case and
@@ -559,6 +585,18 @@ fn present(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_file_refuses_an_oversized_file() {
+        let dir = craft_testkit::temp::TempDir::new("agent-read-file").expect("dir");
+        let large = dir.path().join("large");
+        std::fs::File::create(&large).expect("file").set_len(MAX_READ_FILE_BYTES + 1).expect("length");
+        assert!(read_file(&large).is_none());
+
+        let small = dir.path().join("small");
+        std::fs::write(&small, b"chat").expect("write");
+        assert_eq!(read_file(&small).as_deref(), Some(&b"chat"[..]));
+    }
 
     #[test]
     fn clipping_keeps_both_ends_and_stays_on_char_boundaries() {
