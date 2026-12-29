@@ -471,7 +471,7 @@ fn touching_pages_paint_no_shadow_or_page_over_their_neighbor() {
 }
 
 /// The ink `name` is painted in.
-fn ink_of(shapes: &[Shape], name: &str) -> Color32 {
+pub(super) fn ink_of(shapes: &[Shape], name: &str) -> Color32 {
     let found = shapes.iter().find_map(|shape| match shape {
         Shape::Text(text) if text.galley.text() == name => Some(text.override_text_color.unwrap_or_else(|| {
             text.galley.job.sections.first().map(|section| section.format.color).filter(|c| *c != Color32::PLACEHOLDER).unwrap_or(text.fallback_color)

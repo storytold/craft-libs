@@ -1132,3 +1132,148 @@ fn a_list_opened_with_the_keyboard_hides_its_selects_tooltip() {
     assert!(!fixture.by_role(Role::LIST_BOX).is_empty(), "Space opens the list");
     assert!(!shows(&fixture), "the select's tooltip hides while its list is open");
 }
+
+/// The tooltip card a rest on a mark with the tooltip `spec` shows, and the rect of each of `texts` painted on it.
+fn tip_card(spec: TooltipSpec, texts: &[&str]) -> (Rect, Vec<Rect>) {
+    let (fixture, card) = resting_tip(spec, true, |_| {});
+    let rect = |text: &&str| fixture.texts().iter().find(|run| run.text == *text).map(|run| run.rect);
+    (card, texts.iter().map(|text| rect(text).unwrap_or_else(|| panic!("{text:?} is painted"))).collect())
+}
+
+/// A fixture `setup` prepared, with the pointer at rest on a mark with the tooltip `spec`, and the tooltip's card.
+fn resting_tip(spec: TooltipSpec, enabled: bool, setup: impl FnOnce(&mut Fixture)) -> (Fixture, Rect) {
+    let at = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&at);
+    let mut fixture = Fixture::new(move |ui| seen.set(Mark { common: Common::new() }.tooltip(spec.clone()).enabled(enabled).show(ui).rect));
+    setup(&mut fixture);
+    fixture.settle();
+    fixture.frame(vec![moved(at.get().center())]);
+    fixture.advance(DELAY);
+    fixture.settle();
+    let card = fixture.by_role(Role::TOOLTIP).first().map(|tip| tip.rect).expect("the tooltip shows");
+    (fixture, card)
+}
+
+/// A text long enough to set a card's width, and a hint that is longer still.
+const LINK_TIP: &str = "https://example.org/a";
+const LINK_HINT: &str = "Hold the Control key and click to follow this link in a browser";
+/// A hint that fits on one line of a card.
+const FOLLOW_HINT: &str = "Ctrl+Click to follow link";
+
+/// A tooltip with no hint is the card it was: a hint that resolves to nothing adds no row and no gap, and a hint row
+/// adds to the card's height.
+#[trial]
+fn a_tooltip_without_a_hint_keeps_its_card_size() {
+    let (plain, plain_text) = tip_card(TooltipSpec::new(LINK_TIP), &[LINK_TIP]);
+    let (empty, empty_text) = tip_card(TooltipSpec::new(LINK_TIP).hint(""), &[LINK_TIP]);
+    assert_eq!((empty.size(), empty_text[0]), (plain.size(), plain_text[0]), "an empty hint leaves the card as it is with none");
+    let (hinted, runs) = tip_card(TooltipSpec::new(LINK_TIP).hint("Ctrl+Click"), &[LINK_TIP, "Ctrl+Click"]);
+    assert!(hinted.height() > plain.height(), "a hint row makes the card taller: {hinted:?} over {plain:?}");
+    assert!(hinted.height() > runs[0].height() + runs[1].height(), "the card holds both rows and a gap between them: {hinted:?} for {runs:?}");
+    assert_eq!(runs[0].min.x - hinted.min.x, plain_text[0].min.x - plain.min.x, "the text starts where it does with no hint");
+}
+
+/// The card is as wide as the wider of the text and the hint, each wrapped at the width a text alone wraps at: a hint
+/// that fits stays on one line under a short text, a longer one wraps at the cap, and under a text that fills the cap
+/// a hint adds no width.
+#[trial]
+fn a_tooltip_with_a_hint_keeps_its_card_width() {
+    // A text of several lines makes the card as wide as a card gets.
+    let long = [LINK_HINT; 4].join(" ");
+    let (cap, _) = tip_card(TooltipSpec::new(long.clone()), &[long.as_str()]);
+    let (line, line_text) = tip_card(TooltipSpec::new(FOLLOW_HINT), &[FOLLOW_HINT]);
+    assert!(line.width() < cap.width(), "the short hint fits a card on one line: {line:?} in {cap:?}");
+
+    for text in ["#a", "Current Document"] {
+        let (card, runs) = tip_card(TooltipSpec::new(text).hint(FOLLOW_HINT), &[text, FOLLOW_HINT]);
+        assert!(runs[1].width() > runs[0].width(), "{text}: the hint is the wider row: {runs:?}");
+        assert!(
+            (runs[1].height() - line_text[0].height()).abs() < 0.5,
+            "{text}: a hint that fits is on one line: {:?} against {line_text:?}",
+            runs[1]
+        );
+        assert!(card.contains_rect(runs[1]), "{text}: the card is wide enough for its hint: {:?} in {card:?}", runs[1]);
+        assert!(card.width() <= cap.width() + 0.5, "{text}: the card is no wider than the cap: {card:?} in {cap:?}");
+    }
+
+    let (wrapped, runs) = tip_card(TooltipSpec::new("#a").hint(long.clone()), &["#a", long.as_str()]);
+    assert!(wrapped.width() <= cap.width() + 0.5, "a long hint wraps at the cap: {wrapped:?} in {cap:?}");
+    assert!(wrapped.contains_rect(runs[1]) && runs[1].height() > runs[0].height(), "the long hint wraps inside the card: {runs:?} in {wrapped:?}");
+
+    let (hinted, _) = tip_card(TooltipSpec::new(long.clone()).hint(LINK_HINT), &[long.as_str(), LINK_HINT]);
+    assert!(hinted.width() <= cap.width() + 0.5, "a long text's card is no wider with a hint: {hinted:?} and {cap:?}");
+}
+
+/// The hint row belongs to the tooltip's text: a disabled mark shows its disabled text alone, and the reason a field
+/// refuses its text shows without the hint of the field's tooltip.
+#[trial]
+fn the_disabled_text_and_a_validity_message_show_no_hint_row() {
+    const REASON: &str = "Select a link to follow it";
+    let spec = TooltipSpec::new(LINK_TIP).disabled_text(REASON).hint(FOLLOW_HINT);
+    let shows = |fixture: &Fixture, text: &str| fixture.texts().iter().any(|run| run.text == text);
+    let (enabled, _) = resting_tip(spec.clone(), true, |_| {});
+    assert!(shows(&enabled, LINK_TIP) && shows(&enabled, FOLLOW_HINT), "the enabled mark shows its text and its hint");
+    let (disabled, _) = resting_tip(spec, false, |_| {});
+    assert!(shows(&disabled, REASON), "the disabled mark shows its disabled text");
+    assert!(!shows(&disabled, FOLLOW_HINT) && !shows(&disabled, LINK_TIP), "and neither the text nor its hint");
+
+    const WRONG: &str = "Digits only";
+    let text = RefCell::new(String::new());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut text = text.borrow_mut();
+        let check = |text: &String| if text.contains('x') { Validity::Error(Message::new(WRONG)) } else { Validity::Ok };
+        TextField::new("Code", Bind::bound(&mut *text).check(check)).tooltip(TooltipSpec::new(LINK_TIP).hint(FOLLOW_HINT)).show(ui);
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.advance(DELAY);
+    fixture.settle();
+    assert!(shows(&fixture, LINK_TIP) && shows(&fixture, FOLLOW_HINT), "the keyboard on the field shows its tooltip with the hint");
+    fixture.type_text("x");
+    fixture.advance(DELAY);
+    fixture.settle();
+    assert!(shows(&fixture, WRONG), "the message shows while the text is typed");
+    assert!(!shows(&fixture, FOLLOW_HINT), "the message has no hint row");
+}
+
+/// The hint reads as text on the card in a theme whose muted ink is too faint there, and keeps the muted ink where
+/// that reads.
+#[trial]
+fn a_hint_keeps_text_contrast_on_the_card() {
+    for (alpha, reads) in [(0x40, false), (0xe0, true)] {
+        let mut theme = craft_theme::builtins().iter().find(|theme| theme.id.as_str() == "craft.graphite").expect("a built-in theme").clone();
+        theme.id = craft_theme::ThemeId::parse("test.translucent-muted").expect("a theme id");
+        theme.pins.dark.colors.insert(craft_theme::ColorToken::TextMuted, craft_theme::Rgba::WHITE.with_alpha(alpha));
+        let colors = Rc::new(Cell::new(None));
+        let held = Rc::clone(&colors);
+        let at = Rc::new(Cell::new(Rect::NOTHING));
+        let seen = Rc::clone(&at);
+        let mut fixture = Fixture::new(move |ui| {
+            let color = craft_ui::runtime::env::Env::of(ui).tokens.tokens().color;
+            held.set(Some((color.text.muted, color.surface.panel)));
+            seen.set(Mark { common: Common::new() }.tooltip(TooltipSpec::new(LINK_TIP).hint(FOLLOW_HINT)).show(ui).rect);
+        });
+        let root = craft_ui::runtime::env::RootEnv::new().library_theme(std::sync::Arc::new(theme));
+        fixture.root(root).theme(craft_theme::Mode::Dark, craft_theme::Contrast::Standard).settle();
+        fixture.frame(vec![moved(at.get().center())]);
+        fixture.advance(DELAY);
+        fixture.settle();
+        let (muted, card) = colors.get().expect("the mark is shown");
+        assert_eq!(muted.a(), alpha, "the theme keeps its pinned muted ink");
+        let ink = fixture
+            .frame_shapes()
+            .iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Text(text) if text.galley.text() == FOLLOW_HINT => {
+                    text.galley.rows.iter().flat_map(|row| &row.row.visuals.mesh.vertices).map(|vertex| vertex.color).find(|color| color.a() > 0)
+                }
+                _ => None,
+            })
+            .expect("the hint is painted");
+        let ink = craft_theme::Rgba::from(ink);
+        let ratio = craft_theme::contrast_ratio(craft_theme::over(ink, card), card);
+        let least = craft_theme::text_contrast_min(craft_theme::Contrast::Standard);
+        assert!(ratio >= least, "alpha {alpha:#x}: the hint reads on the card: {ratio} of {least}");
+        assert_eq!(ink == muted, reads, "alpha {alpha:#x}: the hint keeps the muted ink only where it reads: {ink:?} for {muted:?}");
+    }
+}

@@ -3219,9 +3219,10 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
 - `craft_ui::contract::Tooltip`: `pub struct Tooltip`. A tooltip: one type for components and parts.
   - `pub fn spec(&self) -> &TooltipSpec`. What the tooltip shows and when.
 - `craft_ui::contract::TooltipAt`: `pub enum TooltipAt { Control, Pointer }`. Where a tooltip appears.
-- `craft_ui::contract::TooltipSpec`: `pub struct TooltipSpec { pub text: Label, pub disabled_text: Option<Label>, pub at: TooltipAt, pub when: TooltipWhen }`. What a tooltip shows and when.
+- `craft_ui::contract::TooltipSpec`: `pub struct TooltipSpec { pub text: Label, pub disabled_text: Option<Label>, pub hint: Option<Label>, pub at: TooltipAt, pub when: TooltipWhen }`. What a tooltip shows and when.
   - `pub fn new(text: impl Into<Label>) -> Self`. A tooltip of `text` under the control, after the hover delay.
   - `pub fn disabled_text(mut self, text: impl Into<Label>) -> Self`. The text shown while the control is disabled.
+  - `pub fn hint(mut self, text: impl Into<Label>) -> Self`. A second row under the text, set apart from it and in the secondary text colour: a link's address with "Ctrl+Click to follow link" under it.
   - `pub const fn at(mut self, at: TooltipAt) -> Self`. Where it appears.
   - `pub const fn when(mut self, when: TooltipWhen) -> Self`. When it appears.
   - `pub const fn independent_rich_content(mut self) -> Self`. Allows content from `show_with_tip` to appear even when the window disables tooltips.

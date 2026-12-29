@@ -35,6 +35,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
   Before, building it panicked.
 - New `has_fonts` in `craft-font-os-fontconfig` tells whether fontconfig has any font.
 
+### craft-ui-contract: a tooltip can show a hint row under its text
+
+- New: `TooltipSpec::hint` gives a tooltip a second row under its text, set apart by `space.gap.tight` and painted in
+  the secondary text colour: a link's address with "Ctrl+Click to follow link" under it. It shows on every tooltip
+  path, the pointer tip of a canvas tool (`ToolContext::tip`) included. It does not show while the disabled text or a
+  validity message shows. The colour moves where a theme needs it to keep text contrast on the card.
+- The card is as wide as the wider of the text and the hint, each wrapped at the card's wrap width as the text was, so
+  a short text does not force its hint into a narrow column and no card is wider than before. A tooltip with no hint,
+  or with one that resolves to no text, measures and paints as before. The delay, the grace and what hides a tooltip
+  are unchanged.
+- The hint shows on the card only. The frame's hovered hint (`hovered_hint`, a status bar's hint well) and
+  `ToolResponse::tip` carry the tooltip's text without it, as before.
+- The tooltip's accessible name is its text followed by its hint, and the hint row is also a label node of its own.
+
 ### craft-image-codecs: the rows of a PNG can be read from a saved place
 
 - New: `PngDecodeRows::seek_rows` gives a `PngSeekRows`, which reads rows one at a time from the last saved place at or

@@ -52,7 +52,7 @@ use crate::runtime::{drag, frame, pointer};
 use crate::style::{ComponentStyle, Flags, StyleColor, StyleCx, SurfaceKind, SurfaceLook};
 use craft_behavior::PartRef;
 use craft_behavior::overlay::{Align, Side};
-use craft_behavior::{Metrics, OwnerClass};
+use craft_behavior::{Metrics, OwnerClass, PartKey};
 use craft_theme::Stateful;
 use egui::{Rect, Ui, Vec2};
 
@@ -134,6 +134,15 @@ pub(crate) fn resolve_spec(env: &crate::runtime::env::EnvView<'_>, spec: &Toolti
         _ => &spec.text,
     };
     env.resolve(label).as_str().to_owned()
+}
+
+/// The hint row of `spec`, shown under its text: none while the disabled text shows, and none that is empty.
+fn spec_hint(env: &crate::runtime::env::EnvView<'_>, spec: &TooltipSpec, enabled: bool) -> Option<String> {
+    if !enabled && spec.disabled_text.is_some() {
+        return None;
+    }
+    let hint = env.resolve(spec.hint.as_ref()?);
+    (!hint.as_str().is_empty()).then(|| hint.as_str().to_owned())
 }
 
 /// The text the component's own tooltip shows, or `None` when it has none: its validity message when no container
@@ -316,6 +325,13 @@ pub(crate) fn run(core: &super::CxCore<'_>, input: TipIn<'_>) {
         (None, Some(field)) => Some(spec_text(&core.ctx, &core.env, field.spec(), core.resolved.enabled)),
         (None, None) => own(),
     };
+    // The hint row belongs to the tooltip whose text shows: a validity message and a cut text have none.
+    let hint = || match (&part, &field) {
+        (Some(part), _) => spec_hint(&core.env, part.spec, core.resolved.enabled),
+        (None, Some(field)) => spec_hint(&core.env, field.spec(), core.resolved.enabled),
+        (None, None) if message.is_some() => None,
+        (None, None) => core.resolved.tooltip.and_then(|tooltip| spec_hint(&core.env, tooltip.spec(), core.resolved.enabled)),
+    };
     // A part's tooltip is dismissed by a press on that part. The component's own tooltip is dismissed by a press on the
     // component or on any of its parts: a select's face is a part, and the press on it opens the list.
     let pressed = match subject {
@@ -334,6 +350,7 @@ pub(crate) fn run(core: &super::CxCore<'_>, input: TipIn<'_>) {
         rect,
         anchor: anchor.unwrap_or(rect),
         text: &text,
+        hint: &hint,
         rich: if part.is_some() { None } else { input.rich },
         spec,
         at_pointer: false,
@@ -359,6 +376,7 @@ pub fn attach(response: &egui::Response, tooltip: &Tooltip) {
     memory::register_owner(ctx, response.id);
     let spec = tooltip.spec();
     let text = || Some(spec_text(ctx, &env.view(), spec, response.enabled()));
+    let hint = || spec_hint(&env.view(), spec, response.enabled());
     let call = TipCall {
         ctx,
         owner: response.id,
@@ -368,6 +386,7 @@ pub fn attach(response: &egui::Response, tooltip: &Tooltip) {
         rect: response.rect,
         anchor: response.rect,
         text: &text,
+        hint: &hint,
         rich: None,
         spec: Some(spec),
         at_pointer: false,
@@ -393,6 +412,7 @@ pub fn at_pointer(ui: &Ui, owner: egui::Id, tip: Option<&Tooltip>, at: Option<eg
     let env = Env::of(ui);
     let spec = tip.map(Tooltip::spec);
     let text = || spec.map(|spec| spec_text(ctx, &env.view(), spec, true));
+    let hint = || spec.and_then(|spec| spec_hint(&env.view(), spec, true));
     let rect = Rect::from_center_size(at.unwrap_or_default(), Vec2::ZERO);
     let call = TipCall {
         ctx,
@@ -403,6 +423,7 @@ pub fn at_pointer(ui: &Ui, owner: egui::Id, tip: Option<&Tooltip>, at: Option<eg
         rect,
         anchor: rect,
         text: &text,
+        hint: &hint,
         rich: None,
         spec,
         at_pointer: true,
@@ -435,6 +456,8 @@ struct TipCall<'a> {
     anchor: Rect,
     /// Builds the text; `show_tip` calls it only for a tooltip that is wanted or shown.
     text: &'a dyn Fn() -> Option<String>,
+    /// Builds the hint row under the text; `show_tip` calls it only for a text it shows on a card.
+    hint: &'a dyn Fn() -> Option<String>,
     rich: Option<TipFn<'a>>,
     spec: Option<&'a TooltipSpec>,
     /// The tooltip shows at the pointer whatever its spec's `at` says. Such a tip has no subject a press could
@@ -467,6 +490,7 @@ fn show_tip(call: TipCall<'_>) {
         rect,
         anchor: hang,
         text: build,
+        hint: build_hint,
         rich,
         spec,
         at_pointer,
@@ -615,7 +639,8 @@ fn show_tip(call: TipCall<'_>) {
         None if !env.tooltips => {}
         None => {
             if let Some(text) = text() {
-                let tip = TipText { common: Common::default(), text }.id_salt(tip_id).show(ui);
+                let hint = build_hint();
+                let tip = TipText::new(text, hint.as_deref()).id_salt(tip_id).show(ui);
                 if let Some(node) = describes {
                     // The described control's node was written earlier in the pass; the relation joins it.
                     let patch = LabelPatch::DescribedBy { node, label: tip.id };
@@ -673,6 +698,11 @@ pub struct TipStyle {
     /// The least a card drawn at the pointer stands below or above it; it also clears the pointer's picture
     /// ([`PointerExtent`]).
     below: f32,
+    /// The colour of the hint row under the text ([`TooltipSpec::hint`]): the secondary text colour, moved where a
+    /// theme needs it to reach the text minimum on the card.
+    hint: StyleColor,
+    /// The space between the text and the hint row: `space.gap.tight`.
+    hint_gap: f32,
 }
 
 impl TipStyle {
@@ -696,7 +726,7 @@ impl TipStyle {
         let clip = ui.ui.clip_rect();
         let run = TextRun::new(text).wrap(Wrap::Wrap);
         let draw = ui.draw();
-        let size = self.card_size(clip.width(), |width| draw.layout(&run, width).size());
+        let size = self.card_size(clip.width(), |width| draw.layout(&run, width).size(), None);
         // The pointer keeps its size on the screen, whatever the scale of the layer the card is painted in.
         let to_screen = areas::layer_to_screen(ui.ui.ctx(), ui.ui.layer_id());
         let pointer = to_screen.inverse() * ui.env.get::<PointerExtent>().rect_at(ui.ui.ctx(), to_screen * at);
@@ -712,23 +742,33 @@ impl TipStyle {
         }
         let left = at.x.min(clip.right() - size.x).max(clip.left());
         let top = top.min(clip.bottom() - size.y).max(clip.top());
-        self.paint_card(ui, Rect::from_min_size(egui::pos2(left, top), size), &run);
+        self.paint_card(ui, Rect::from_min_size(egui::pos2(left, top), size), &run, None);
     }
 
     /// The size of the card for a text `room` points across: the text's size from `text_size` at the wrap width the
     /// card leaves it (the room less the padding, capped at the card's wrap width), plus the padding, and at least the
-    /// card's least size.
-    fn card_size(&self, room: f32, text_size: impl FnOnce(f32) -> Vec2) -> Vec2 {
+    /// card's least size. A hint row, sized by `hint_size` at the same wrap width, adds its height and the gap above it:
+    /// the card is as wide as the wider of the two, so a hint under a short text stays on one line where it fits the
+    /// wrap width, and a card is never wider than a text alone can make it.
+    fn card_size(&self, room: f32, text_size: impl FnOnce(f32) -> Vec2, hint_size: Option<&dyn Fn(f32) -> Vec2>) -> Vec2 {
         let pad = self.card.padding;
         let (across, down) = (pad.start + pad.end, pad.top + pad.bottom);
         let room = (room - across).max(0.0);
-        let text = text_size(self.card.max_width.map_or(room, |max| max.min(room)));
-        (text + Vec2::new(across, down)).max(self.card.min_size)
+        let wrap = self.card.max_width.map_or(room, |max| max.min(room));
+        let text = text_size(wrap);
+        let hint = hint_size.map_or(Vec2::ZERO, |size| size(wrap) + Vec2::new(0.0, self.hint_gap));
+        Vec2::new((text.x.max(hint.x) + across).max(self.card.min_size.x), (text.y + hint.y + down).max(self.card.min_size.y))
+    }
+
+    /// The hint row's run: wrapped as the text is, in the hint colour.
+    fn hint_run<'a>(&self, hint: &'a str) -> TextRun<'a> {
+        TextRun::new(hint).wrap(Wrap::Wrap).color(self.hint)
     }
 
     /// Paints the card over `rect`: its surface, and `run` inside its padding in the card's ink, not in that of the
-    /// surface under it.
-    fn paint_card(&self, ui: &super::PaintUi<'_>, rect: Rect, run: &TextRun<'_>) {
+    /// surface under it. A `hint` is painted in a row of its own at the foot of the padding, the gap under the text,
+    /// which keeps the room above it; the row's rect is returned.
+    fn paint_card(&self, ui: &super::PaintUi<'_>, rect: Rect, run: &TextRun<'_>, hint: Option<&str>) -> Option<Rect> {
         let state = crate::style::StateSet::default();
         ui.draw().surface_look(rect, &self.surface, &state);
         let ink = super::steps::surface_ink(Some(&self.surface), &state, ui.ink);
@@ -749,9 +789,20 @@ impl TipStyle {
             egui::pos2(rect.left() + pad.start, rect.top() + pad.top),
             egui::pos2(rect.right() - pad.end, rect.bottom() - pad.bottom),
         );
-        draw.text(inner, run);
+        let Some(hint) = hint else {
+            draw.text(inner, run);
+            return None;
+        };
+        let hint = self.hint_run(hint);
+        let row = Rect::from_min_max(egui::pos2(inner.left(), inner.bottom() - draw.layout(&hint, inner.width()).size().y), inner.max);
+        draw.text(Rect::from_min_max(inner.min, egui::pos2(inner.right(), row.top() - self.hint_gap)), run);
+        draw.text(row, &hint);
+        Some(row)
     }
 }
+
+/// The node of a tooltip's hint row.
+const HINT: PartKey = PartKey::new("tip_hint");
 
 /// The text of a tooltip, on a popup surface.
 #[derive(crate::contract::Component)]
@@ -760,11 +811,21 @@ pub(crate) struct TipText<'a> {
     #[common]
     common: Common,
     text: &'a str,
+    /// The row under the text ([`TooltipSpec::hint`]).
+    hint: Option<&'a str>,
+    /// Where the paint put the hint row.
+    hint_row: Option<Rect>,
+}
+
+impl<'a> TipText<'a> {
+    fn new(text: &'a str, hint: Option<&'a str>) -> Self {
+        TipText { common: Common::default(), text, hint, hint_row: None }
+    }
 }
 
 impl TipText<'static> {
     fn sample() -> Self {
-        TipText { common: Common::default(), text: "Hides the layer" }
+        TipText::new("Hides the layer", None)
     }
 }
 
@@ -777,30 +838,50 @@ impl Component for TipText<'_> {
 
     fn style(cx: &StyleCx<'_>, _: TipTextStyleKey) -> TipStyle {
         let fill = StyleColor(cx.surface(SurfaceKind::Popup).fill);
+        // The hint is text to read, so the muted ink keeps the text minimum on the card, as a menu's shortcut does on its
+        // popup (`craft_theme::MenuTint`).
+        let card = craft_theme::Rgba::from(fill.0);
+        let hint = craft_theme::ensure_contrast(cx.tokens.color.text.muted, card, craft_theme::text_contrast_min(cx.contrast()));
         TipStyle {
             surface: SurfaceLook::new(Stateful::new(fill)).kind(SurfaceKind::Popup),
             card: cx.control().metrics(),
             metrics: Metrics::new(),
             below: cx.tokens.size.hit.target,
+            hint: cx.color(hint),
+            hint_gap: cx.tokens.space.gap.tight,
         }
     }
 
     fn measure(&mut self, cx: &super::MeasureCx<'_, Self>) -> Vec2 {
         let run = TextRun::new(self.text).wrap(Wrap::Wrap);
-        cx.style.card_size(cx.room.unwrap_or(f32::INFINITY), |width| cx.layout_at(&run, width).size())
+        let hint = self.hint.map(|hint| cx.style.hint_run(hint));
+        let hint_size = |width: f32| hint.as_ref().map_or(Vec2::ZERO, |hint| cx.layout_at(hint, width).size());
+        let hint_size: Option<&dyn Fn(f32) -> Vec2> = if hint.is_some() { Some(&hint_size) } else { None };
+        cx.style.card_size(cx.room.unwrap_or(f32::INFINITY), |width| cx.layout_at(&run, width).size(), hint_size)
     }
 
     fn sense(&self) -> craft_behavior::Sense {
         craft_behavior::Sense::empty()
     }
 
+    /// The tooltip is named by its text and, on a line after it, its hint, as one string of the two was. The hint row
+    /// is also a node of its own, where the paint put it.
     fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
-        access.name(Name::Text(self.text.to_owned()));
+        let Some(hint) = self.hint else {
+            access.name(Name::Text(self.text.to_owned()));
+            return;
+        };
+        access.name(Name::Text(format!("{}\n{hint}", self.text)));
+        let node = access.node(HINT, super::Role::LABEL);
+        node.name = Name::Text(hint.to_owned());
+        if let Some(row) = self.hint_row {
+            node.bounds(row);
+        }
     }
 
     /// The card at the place the overlay gave the tip.
     fn paint(&mut self, ui: &mut super::PaintUi<'_>, cx: &Cx<'_, Self>) {
-        cx.style.paint_card(ui, cx.rect, &TextRun::new(self.text).wrap(Wrap::Wrap));
+        self.hint_row = cx.style.paint_card(ui, cx.rect, &TextRun::new(self.text).wrap(Wrap::Wrap), self.hint);
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> egui::Response {

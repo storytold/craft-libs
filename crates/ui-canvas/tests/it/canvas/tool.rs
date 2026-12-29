@@ -15,7 +15,7 @@ use craft_ui::canvas_controls::Measure;
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{
     Bind, Common, Component, Cx, DragPreview, DropMark, DropTarget, MeasureCx, MemoProps, MemoView, Pointer as _, Props as _, Sampler as _,
-    Show as _, ShowContainer as _,
+    Show as _, ShowContainer as _, TooltipSpec,
 };
 use craft_ui::dialog::Dialog;
 use craft_ui::display::Text;
@@ -4778,6 +4778,84 @@ fn a_pointer_resting_after_a_handled_press_gets_the_tip_again() {
     fixture.settle();
     assert!(reported.get(), "the host reports the tip again with the pointer resting where the press was");
     assert!(fixture.texts().iter().any(|run| run.text == TIP), "the tip shows again once the pointer rested for the tooltip delay");
+}
+
+/// The hint row [`Hinting`] asks for under [`TIP`].
+const TIP_HINT: &str = "Ctrl+Click to follow";
+
+/// A tool that asks for a tip with a hint row on every hover and claims every press.
+struct Hinting;
+
+impl CanvasTool for Hinting {
+    fn hover(&mut self, _: &ToolPointer, cx: &mut ToolContext<'_>) {
+        cx.tip(TooltipSpec::new(TIP).hint(TIP_HINT));
+    }
+
+    fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+        ToolAction::Claimed
+    }
+
+    fn drag(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+
+    fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Command("the Follow command")
+    }
+}
+
+/// A pointer tip takes no rich content, so a hint under its text is the tooltip's own row: a run of its own under the
+/// text, further down than a line of one text would be, in another ink, and a node of its own. A press hides the
+/// whole card, as it hides a tip of one text.
+#[trial]
+fn a_tools_tip_with_a_hint_shows_the_hint_as_a_row_under_the_text_and_a_press_hides_both() {
+    let tool = RefCell::new(Hinting);
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        let _ = Canvas::new("Document").document(DOCUMENT).view(CanvasView::new(room, Point::new(600.0, 450.0), 0.5)).show(ui, |ui, body| {
+            if let Some(pass) = tool_pass(&body.env) {
+                let _ = ToolHost::new().run(ui, &pass, &mut *tool.borrow_mut());
+            }
+        });
+    });
+    fixture.settle();
+    let centre = fixture.by_role(Role::CANVAS).into_iter().next().expect("a canvas").center();
+    fixture.frame(vec![pointer::moved(centre)]);
+    fixture.advance(DELAY);
+    fixture.settle();
+    let run = |fixture: &Fixture, text: &str| fixture.texts().iter().find(|run| run.text == text).cloned();
+    let text = run(&fixture, TIP).expect("the tip's text is a run of its own");
+    let hint = run(&fixture, TIP_HINT).expect("the hint is a run of its own");
+    assert!(hint.rect.min.y >= text.rect.max.y, "the hint lies under the text: {:?} under {:?}", hint.rect, text.rect);
+    let line = text.rect.height();
+    assert!(
+        hint.baseline - text.baseline > line,
+        "the hint stands further down than the next line would: {} over {line}",
+        hint.baseline - text.baseline
+    );
+    assert!((hint.rect.min.x - text.rect.min.x).abs() < 0.5, "the hint starts where the text does: {:?} and {:?}", hint.rect, text.rect);
+
+    let card = fixture.by_role(Role::TOOLTIP).into_iter().next().expect("the tooltip has a node");
+    let name = fixture.tree().name_of(card.node).unwrap_or_default().to_owned();
+    assert!(
+        name.starts_with(TIP) && name.ends_with(TIP_HINT) && name.len() > TIP.len() + TIP_HINT.len(),
+        "the tooltip is named by its text, then its hint: {name:?}"
+    );
+    let card = card.rect;
+    let node = fixture.by_label(TIP_HINT).expect("the hint is a node of its own").rect;
+    assert!(card.contains_rect(node) && node.contains_rect(hint.rect), "the hint's node is its row on the card: {node:?} in {card:?}");
+
+    let shapes = fixture.frame_shapes();
+    let (ink, hint_ink) = (super::pasteboard::ink_of(&shapes, TIP), super::pasteboard::ink_of(&shapes, TIP_HINT));
+    assert_ne!(ink, hint_ink, "the hint reads in another ink than the text");
+
+    fixture.frame(vec![pointer::press(centre)]);
+    fixture.settle();
+    assert!(run(&fixture, TIP).is_none() && run(&fixture, TIP_HINT).is_none(), "a press hides the text and the hint");
 }
 
 /// A tool that asks for a hud beside a fixed screen point on every drag step.
