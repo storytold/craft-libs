@@ -271,6 +271,9 @@ struct SlotRecord {
     remove: Remover,
 }
 
+/// Takes the owners whose shown lives ended (`register_ended_hook`).
+type EndedHook = fn(&Context, &IdSet);
+
 #[derive(Default)]
 pub(crate) struct Registry {
     owners: FastMap<Id, OwnerRecord>,
@@ -287,7 +290,7 @@ pub(crate) struct Registry {
     /// The newest generation `ended` has dropped records of, 0 while it has dropped none.
     ended_floor: u64,
     /// What the services above the runtime do when shown lives end (`register_ended_hook`).
-    ended_hooks: FastMap<TypeId, fn(&Context, &IdSet)>,
+    ended_hooks: FastMap<TypeId, EndedHook>,
     /// Writes of the saved value under each key's id made outside a component's edit (`set_saved_value`,
     /// `forget_saved`), which a saved binding in a memoized view's props feeds.
     saved_writes: FastMap<Id, u64>,
@@ -455,7 +458,7 @@ fn drop_old_ends(reg: &mut Registry) {
 
 /// Registers what a service of a layer above the runtime does when the shown lives of owners end, once per service
 /// type: it drops what it keeps by their ids.
-pub(crate) fn register_ended_hook(ctx: &Context, key: TypeId, hook: fn(&Context, &IdSet)) {
+pub(crate) fn register_ended_hook(ctx: &Context, key: TypeId, hook: EndedHook) {
     pass_state::with::<Registry, _>(ctx, |reg| {
         reg.ended_hooks.entry(key).or_insert(hook);
     });
@@ -464,7 +467,7 @@ pub(crate) fn register_ended_hook(ctx: &Context, key: TypeId, hook: fn(&Context,
 /// Drops what the services keep for each of `owners`, whose shown life ended.
 fn forget_owners(ctx: &Context, owners: &IdSet) {
     crate::runtime::access::text::forget_owners(ctx, owners.iter().copied());
-    let hooks: SmallVec<[fn(&Context, &IdSet); 2]> = pass_state::with::<Registry, _>(ctx, |reg| reg.ended_hooks.values().copied().collect());
+    let hooks: Vec<EndedHook> = pass_state::with::<Registry, _>(ctx, |reg| reg.ended_hooks.values().copied().collect());
     for hook in hooks {
         hook(ctx, owners);
     }
