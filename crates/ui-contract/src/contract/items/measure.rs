@@ -7,7 +7,7 @@ use crate::contract::body::EnvFacts;
 use crate::contract::collection::{CollectionProps, Line, RowState};
 use crate::contract::run::{Measuring, ShowAt};
 use crate::contract::{Collection, Internal, ItemCx, Props, Resolved, Show as _};
-use crate::runtime::access::SetPosition;
+use crate::runtime::access::{OutlineLevel, SetPosition};
 use crate::runtime::env::ArenaId;
 use crate::runtime::env::{Direction, Env, EnvView, ItemFacts, ScrollOwner};
 use crate::runtime::layout_memory;
@@ -53,7 +53,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             Some(_) if self.source.is_empty() => Self::measure_empty(at, scx, |ui, scx| comp.empty_width(ui, scx)),
             _ => 0.0,
         };
-        rows.max(empty).max(comp.ideal_width(item, Self::line(at.0.ctx(), id), scx)).min(room.x)
+        rows.max(empty).max(comp.ideal_width(item, self.line(at.0.ctx(), id), scx)).min(room.x)
     }
 
     /// The largest ideal size of the rows in this pass, the sum of their ideal widths, the widest cell each column's
@@ -143,6 +143,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
                 layout_memory::begin_measure(&ctx, key);
             }
             let (largest, line, cells, least) = self.largest_row(comp, (ui, env), id);
+            self.rows_measured = Some((largest, line));
             layout_memory::emit_record(&ctx, key, layout_memory::Measured::new(room, largest));
             // The run's record takes its length along x and the number of rows in it along y.
             layout_memory::emit_record(&ctx, run_id(id), layout_memory::Measured::new(room, Vec2::new(line.run, line.count as f32)));
@@ -169,15 +170,25 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             room,
             count: self.source.len(),
             content,
+            given: self.source.caller_positions_hash(),
             dress: comp.dress_inputs(),
             env: EnvFacts::of(env),
         })
     }
 
-    /// The rows side by side, their ideal widths added up and their count, as the last measure of the largest row
-    /// recorded them (`largest_in`), whatever room it was in. Empty where the items were not measured.
-    pub(super) fn line(ctx: &egui::Context, id: Id) -> Line {
-        layout_memory::measured(ctx, run_id(id)).map_or_else(Line::default, |measured| Line::new(measured.took.x, measured.took.y as usize))
+    /// The largest row as the last measure of it recorded it (`largest_in`), whatever room it was in, or as this run
+    /// measured it: a probe (`layout_memory::probing`) reads no record. `None` where the items were not measured.
+    pub(super) fn largest(&self, ctx: &egui::Context, id: Id) -> Option<Vec2> {
+        layout_memory::measured(ctx, sub(id, "largest")).map(|measured| measured.took).or(self.rows_measured.map(|(largest, _)| largest))
+    }
+
+    /// The rows side by side, their ideal widths added up and their count, found as [`largest`](Self::largest) is.
+    /// Empty where the items were not measured.
+    pub(super) fn line(&self, ctx: &egui::Context, id: Id) -> Line {
+        layout_memory::measured(ctx, run_id(id))
+            .map(|measured| Line::new(measured.took.x, measured.took.y as usize))
+            .or(self.rows_measured.map(|(_, line)| line))
+            .unwrap_or_default()
     }
 
     /// The length of the rows side by side at their ideal widths, as the last measure of the largest row in the room
@@ -246,8 +257,9 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         let columns: Vec<craft_behavior::ColumnKey> = cells.iter().map(|(key, _)| key.clone()).collect();
         let column_count = cells.len();
         let mut icx = ItemCx {
+            static_leaf: None,
             key: &key,
-            at,
+            at: self.source.caller_at(at, Some(&key)),
             rect,
             row: state.clone(),
             depth: self.source.depth(at),
@@ -436,7 +448,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     pub(super) fn row_position(&self, at: usize, columns: usize, tree: bool) -> SetPosition {
         let len = self.source.len();
         let position = SetPosition::new(at - self.source.section_stops_before(at)).of(len - self.source.section_stops_before(len)).columns(columns);
-        if tree { position.level(self.source.depth(at) + 1) } else { position }
+        if tree { position.level(OutlineLevel::from_zero(self.source.depth(at))) } else { position }
     }
 
     /// `env`, the env a collection is placed in, as what the collection lays out (its header labels, its rows, the body
@@ -591,6 +603,8 @@ struct ItemsInputs {
     count: usize,
     /// The rows stamp and the source's revision.
     content: (Option<u64>, Option<u64>),
+    /// A hash of the `ItemCx::at` positions of all rows in the view, or `None` when the source is shown as given.
+    given: Option<u64>,
     dress: u64,
     env: EnvFacts,
 }

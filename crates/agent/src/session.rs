@@ -342,13 +342,15 @@ impl Agent {
         crate::write_private(path, &bytes)
     }
 
-    /// Read back a conversation saved by [`save_history`](Self::save_history).
+    /// Read back a conversation saved by [`save_history`](Self::save_history). On macOS the file loses
+    /// its access control list, unless its mode lets others use it or the list can't be removed.
     pub fn load_history(&mut self, path: &Path) -> Result<(), String> {
-        let bytes = std::fs::read(path).map_err(|e| format!("can't read the conversation: {}", e.kind()))?;
+        let (saved, bytes) = crate::open_and_read(path).map_err(|e| format!("can't read the conversation: {}", e.kind()))?;
         let file: HistoryFile = serde_json::from_slice(&bytes).map_err(|e| format!("the conversation file is damaged: {e}"))?;
         if file.version != 1 {
             return Err("the conversation file was saved by another version".to_string());
         }
+        crate::drop_access_list(path, &saved);
         self.usage = file.usage;
         self.cli_session = file.cli_kind.zip(file.cli_session);
         self.cli_read_only = file.cli_read_only;
@@ -546,14 +548,32 @@ mod tests {
         let path = dir.join("chat.json");
         a.save_history(&path).expect("saved");
         let mut b = agent(CliKind::ClaudeCode);
+        #[cfg(target_os = "macos")]
+        {
+            crate::tests::share_file(&path);
+            let flag = |flag: &str| std::process::Command::new("/usr/bin/chflags").arg(flag).arg(&path).status().expect("chflags").success();
+            assert!(flag("uchg"));
+            let locked = b.load_history(&path);
+            assert!(flag("nouchg"));
+            locked.expect("a file that keeps its list is read back too");
+            assert!(craft_owner_only::has_access_list(&path).expect("access control list"));
+        }
         b.load_history(&path).expect("read back");
+        #[cfg(target_os = "macos")]
+        crate::tests::assert_private(&path);
         assert_eq!(b.cli_session, a.cli_session);
         assert_eq!(b.cli_read_only, Some(true));
         assert_eq!(b.usage(), a.usage());
         b.set_connection(Connection::new(CliKind::Codex, ""));
         assert_eq!(b.cli_session, None, "Codex can't resume Claude Code's conversation");
-        std::fs::write(&path, b"{\"version\": 9}").expect("write");
-        assert!(b.load_history(&path).is_err());
+        for text in ["{", r#"{"version":9}"#] {
+            std::fs::write(&path, text).expect("write");
+            #[cfg(target_os = "macos")]
+            crate::tests::share_file(&path);
+            assert!(b.load_history(&path).is_err());
+            #[cfg(target_os = "macos")]
+            assert!(craft_owner_only::has_access_list(&path).expect("access control list"));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

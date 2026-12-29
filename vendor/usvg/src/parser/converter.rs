@@ -407,6 +407,8 @@ pub(crate) fn convert_doc(svg_doc: &svgtree::Document, opt: &Options) -> Result<
         clip_paths: Vec::new(),
         masks: Vec::new(),
         filters: Vec::new(),
+        // Craft patch (limit of a drawing)
+        styles_truncated: svg_doc.styles_truncated,
         #[cfg(feature = "text")]
         fontdb: opt.fontdb.clone(),
     };

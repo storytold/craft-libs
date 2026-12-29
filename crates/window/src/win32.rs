@@ -80,6 +80,16 @@ pub(crate) fn find(title: &str, client_origin: Option<[i32; 2]>) -> Option<Hwnd>
     }
 }
 
+/// Whether the window in front, which has the keyboard, is one of this thread's and titled `title`. `None` while Windows
+/// names no window in front or this thread's one does not tell its title.
+pub(crate) fn is_foreground(title: &str) -> Option<bool> {
+    let front = w::HWND::GetForegroundWindow()?;
+    if front.GetWindowThreadProcessId().0 != w::GetCurrentThreadId() {
+        return Some(false);
+    }
+    front.GetWindowText().ok().map(|text| text == title)
+}
+
 /// The windows whose layered style this module added, so that making one opaque again removes only that.
 static LAYERED_BY_US: LazyLock<Mutex<HashSet<isize>>> = LazyLock::new(Default::default);
 

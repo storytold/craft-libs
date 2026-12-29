@@ -11,7 +11,7 @@ use super::{HandOff, Record, SEARCH_EVERY, shared};
 use crate::runtime::egui::{pass, repaint, viewports};
 use crate::runtime::frame::{PerViewport, Stored};
 use craft_host::target::{Caps, DoubleClick, Os, WindowState};
-use craft_window::native::{NativeWindow, X11Search};
+use craft_window::native::{NativeWindow, X11Search, X11Window};
 use craft_window::policy::Frame;
 use egui::{Context, Pos2, Rect, Vec2, ViewportId};
 use std::sync::Arc;
@@ -221,8 +221,13 @@ pub fn act(ctx: &Context, viewport: ViewportId, action: WindowAction) -> bool {
                 ctx.request_repaint_of(viewport);
             } else {
                 let level = standing(ctx, viewport, level).level;
-                PerViewport::<Record>::with(ctx, viewport, |record| record.sent_level = Some(level));
+                let before = applied_level(ctx, viewport);
+                PerViewport::<Record>::with(ctx, viewport, |record| {
+                    record.level_before_set.get_or_insert(before);
+                    record.sent_level = Some(level);
+                });
                 viewports::command(ctx, viewport, egui::ViewportCommand::WindowLevel(level));
+                super::note_levels(ctx, viewport, before, &[level]);
             }
         }
         WindowAction::SetTitle(title) => {
@@ -259,9 +264,9 @@ pub(super) fn stands_on_top(ctx: &Context, viewport: ViewportId) -> bool {
 /// How `viewport`'s window at `level` stands given its OS ownership and the app's current state.
 fn standing(ctx: &Context, viewport: ViewportId, level: WindowLevel) -> Standing {
     let os = os_of(ctx);
-    let kept_above_owner = PerViewport::<Record>::with(ctx, viewport, |record| record.kept_above_owner(os));
     let app = shared(ctx, |shared| shared.app);
-    level.standing(app.modal_lowers(ctx, viewport), app, os, kept_above_owner)
+    let at_owner_level = PerViewport::<Record>::with(ctx, viewport, |record| record.stands_at_owner_level(os, app.away));
+    level.standing(app.modal_lowers(ctx, viewport), app, os, at_owner_level)
 }
 
 /// Applies `opacity` to the OS window. A faded window is told again in every pass, because the window system's own
@@ -355,24 +360,63 @@ pub fn route_root(ctx: &Context, handle: impl FnOnce() -> Option<NativeWindow>) 
     }
 }
 
+/// The root window on X11, or a window marked as belonging to it ([`own_on_x11`]).
+#[derive(Clone, Copy)]
+pub(super) enum OnX11 {
+    /// A window of the X server.
+    Server(X11Window),
+    /// A window of a test without an X server, where each mark is taken.
+    #[cfg(feature = "testing")]
+    Scripted,
+}
+
+impl OnX11 {
+    /// Marks the window [`X11Window::own_titled`] finds as belonging to this one, and returns it.
+    fn own_titled(self, title: &str, client_origin: [i32; 2]) -> Option<Self> {
+        match self {
+            OnX11::Server(window) => window.own_titled(title, client_origin).map(OnX11::Server),
+            #[cfg(feature = "testing")]
+            OnX11::Scripted => Some(self),
+        }
+    }
+
+    /// Takes back the mark of [`Self::own_titled`].
+    pub(super) fn disown(self) {
+        match self {
+            OnX11::Server(window) => window.disown(),
+            #[cfg(feature = "testing")]
+            OnX11::Scripted => {}
+        }
+    }
+}
+
 /// Keeps the X11 window that owns the app's floating windows, the root window `window` names.
 #[doc(hidden)]
-pub fn note_x11_root(ctx: &Context, window: impl FnOnce() -> Option<craft_window::native::X11Window>) {
+pub fn note_x11_root(ctx: &Context, window: impl FnOnce() -> Option<X11Window>) {
     if shared(ctx, |shared| shared.x11_root.is_none()) {
-        let window = window();
+        let window = window().map(OnX11::Server);
         shared(ctx, |shared| shared.x11_root = window);
     }
 }
 
-/// Marks the owned document window or lifted modal `viewport` as belonging to the root window on X11, where egui's owner
-/// does nothing, so the window manager keeps it above the root. Runs after the window's pass until it succeeds: the
+/// Makes the root window one of X11 that every window takes as its owner, as [`note_x11_root`] does with an X server.
+#[cfg(feature = "testing")]
+pub(crate) fn script_x11_root(ctx: &Context) {
+    shared(ctx, |shared| shared.x11_root = Some(OnX11::Scripted));
+}
+
+/// Marks the owned document, tool window or lifted modal `viewport` as belonging to the root window on X11, where
+/// egui's owner does nothing, so the window manager keeps it above the root. Runs after the window's pass until it succeeds: the
 /// window is found by its title and place, which may just have changed ([`X11Search`]). The window manager does not list
 /// a hidden window, so the search waits until it shows.
 pub(super) fn own_on_x11(ctx: &Context, viewport: ViewportId) {
+    use craft_host::target::WindowKind;
+
     let Some(root) = shared(ctx, |shared| shared.x11_root) else { return };
     let now = pass::now(ctx);
     let target = PerViewport::<Record>::with(ctx, viewport, |record| {
-        let floats = record.kind == Some(craft_host::target::WindowKind::Document) || record.lifted;
+        let tool = record.kind == Some(WindowKind::Tool) && record.opener.is_none();
+        let floats = record.kind == Some(WindowKind::Document) || tool || record.lifted;
         let wanted = floats && record.has_os_owner && record.owner == Some(ViewportId::ROOT) && record.x11_owned.is_none();
         record.title.clone().zip(record.facts).filter(|_| wanted && !record.hidden)
     });

@@ -67,7 +67,8 @@ pub struct DesktopPointer {
 }
 
 /// OS services the multi-window driver reads. Every method runs on the UI thread, outside every egui lock:
-/// [`window_maximized`](Self::window_maximized) in the pass that asks, the others in the UI's `set_input`.
+/// [`window_maximized`](Self::window_maximized) and [`window_focused`](Self::window_focused) in the pass that asks,
+/// [`app_active`](Self::app_active) there and in the UI's `set_input`, the others in `set_input`.
 pub trait WindowSystem: Send + Sync {
     /// The system pointer in desktop points, or `None` where the platform does not tell (Wayland, the web).
     fn desktop_pointer(&self) -> Option<[f32; 2]>;
@@ -108,6 +109,14 @@ pub trait WindowSystem: Send + Sync {
     /// does not name one state. Read when an action turns on the state (a double click on the title bar), because on
     /// macOS egui reports the state the window was created with, or the last one the app set.
     fn window_maximized(&self, title: &str) -> Option<bool> {
+        let _ = title;
+        None
+    }
+
+    /// Whether the window that has the focus now is the app's and is titled `title`, or `None` where the platform does not
+    /// tell. Read before the focus goes from one window of the app to another: the first can have lost it since its last
+    /// pass.
+    fn window_focused(&self, title: &str) -> Option<bool> {
         let _ = title;
         None
     }
@@ -273,6 +282,19 @@ impl WindowSystem for SystemWindows {
     /// AppKit's `NSWindow.isZoomed` ([`crate::mac::is_zoomed`]); `None` elsewhere, where egui reports the state itself.
     fn window_maximized(&self, title: &str) -> Option<bool> {
         crate::mac::is_zoomed(title)
+    }
+
+    /// The Win32 `GetForegroundWindow`; `None` while no window is in front, as during a change, and on other platforms.
+    fn window_focused(&self, title: &str) -> Option<bool> {
+        #[cfg(windows)]
+        {
+            crate::win32::is_foreground(title)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = title;
+            None
+        }
     }
 
     fn monitors(&self) -> Vec<Monitor> {
@@ -492,6 +514,10 @@ impl WindowSystem for ListingWindows {
 
     fn window_maximized(&self, title: &str) -> Option<bool> {
         SystemWindows.window_maximized(title)
+    }
+
+    fn window_focused(&self, title: &str) -> Option<bool> {
+        SystemWindows.window_focused(title)
     }
 
     /// The monitors of the last listing that succeeded, listed again once [`RELIST_AFTER`] has passed since the last
@@ -750,6 +776,8 @@ struct FakeState {
     active: Option<bool>,
     /// The title of a window and whether it is maximized; `None` where the platform does not tell.
     maximized: Option<(String, bool)>,
+    /// The title of the window that has the focus; `None` where the platform does not tell.
+    focused: Option<String>,
     monitors: Vec<Monitor>,
 }
 
@@ -799,6 +827,11 @@ impl FakeSystem {
         self.with(|state| state.maximized = Some((title.to_owned(), maximized)));
     }
 
+    /// Sets the title of the window that the test system reports the focus in; `None` where the platform does not tell.
+    pub fn set_window_focused(&self, title: Option<&str>) {
+        self.with(|state| state.focused = title.map(str::to_owned));
+    }
+
     /// Sets the monitors.
     pub fn set_monitors(&self, monitors: Vec<Monitor>) {
         self.with(|state| state.monitors = monitors);
@@ -845,6 +878,10 @@ impl WindowSystem for FakeSystem {
         self.with(|state| state.maximized.as_ref().filter(|(window, _)| window == title).map(|(_, maximized)| *maximized))
     }
 
+    fn window_focused(&self, title: &str) -> Option<bool> {
+        self.with(|state| state.focused.as_ref().map(|window| window == title))
+    }
+
     fn monitors(&self) -> Vec<Monitor> {
         self.with(|state| state.monitors.clone())
     }
@@ -853,6 +890,15 @@ impl WindowSystem for FakeSystem {
 #[cfg(test)]
 mod tests {
     use super::{HeldButtons, combined_key_state, mac_key_code, mac_keypad_code, physical_buttons};
+
+    /// The system tells of no focus in a window the app does not have, and tells nothing where the platform does not.
+    #[test]
+    fn no_window_of_the_app_has_the_focus_under_an_unknown_title() {
+        use super::{SystemWindows, WindowSystem as _};
+        let told = SystemWindows.window_focused("a title no window has");
+        assert_ne!(told, Some(true));
+        assert!(cfg!(windows) || told.is_none(), "only Windows tells which window has the focus");
+    }
 
     /// A digit or Enter stays down while either its main key or its keypad key is down, and is up when both are up.
     /// Plus reads only its keypad key, and a name with no key has no state even if the reader reports keys down.

@@ -103,7 +103,8 @@ pub(crate) struct Measuring<'a, 's> {
 }
 
 /// What differs by shape. The item step grows through the defaulted hooks at steps 4, 7, 8, 9, 11 and 17 (F6), and
-/// the body step through `content` and `host` (F5).
+/// the body step through `content` and `host` (F5). The methods that reach the component are `#[inline(never)]`, so crates
+/// that show the same component can share them (see `typed`).
 pub(crate) trait ShapeHooks<C: Component> {
     fn shape(&self) -> ShapeKind;
 
@@ -143,12 +144,14 @@ pub(crate) trait ShapeHooks<C: Component> {
 
     /// Whether the root takes all the width the flow offers: in a content-sized column it then counts at its
     /// measured width and never sets the column's.
+    #[inline(never)]
     fn fills_width(&self, comp: &C) -> bool {
         comp.fills() == Some(craft_behavior::Axis::X)
     }
 
     /// Whether the root, shown in flow, fills its width and the body around it gives it that width: a container that
     /// fills takes its content's width in a body sized from its content. `place` is as in `sized`.
+    #[inline(never)]
     fn takes_given_width(&self, comp: &C, _place: &Env) -> bool {
         self.fills_width(comp)
     }
@@ -175,6 +178,7 @@ pub(crate) trait ShapeHooks<C: Component> {
 
     /// Whether the root fills the width alone: a root that fills both axes takes the room of a `Content` grid column
     /// and sets its width.
+    #[inline(never)]
     fn fills_width_only(&self, comp: &C) -> bool {
         comp.fills() == Some(craft_behavior::Axis::X)
     }
@@ -334,6 +338,7 @@ impl<C: Component> ShapeHooks<C> for LeafHooks {
 
     fn content(&mut self, _: &mut C, _: &mut Ui, _: &Env, _: &mut Cx<'_, C>, _: &AppValues) {}
 
+    #[inline(never)]
     fn read(&mut self, _: &mut C, stage: &mut MemoryStage, id: Id, _: &Env) {
         if let Some(scope) = self.scope.filter(|_| !stage.is_peek()) {
             commands::register_instance(stage.ctx(), scope, id);
@@ -344,11 +349,13 @@ impl<C: Component> ShapeHooks<C> for LeafHooks {
         self.scope
     }
 
+    #[inline(never)]
     fn focus(&self, comp: &C) -> Option<crate::runtime::focus::FocusPolicy> {
         let scope = comp.focus_scope();
         (scope != crate::runtime::focus::FocusPolicy::NONE).then_some(scope)
     }
 
+    #[inline(never)]
     fn sized(&self, comp: &C, ui: &Ui, place: &Env, id: Id, size: Vec2) -> Vec2 {
         use craft_behavior::Axis;
         let room = crate::layout::leaf_fill_room(ui, place);
@@ -406,6 +413,7 @@ fn blank_core<'a>(
         visible: rect,
         clip: Rect::EVERYTHING,
         flow: Flow::new(rect, false),
+        flow_gap: None,
         response,
         command,
         state: StateSet::default(),
@@ -470,6 +478,7 @@ fn blank_core<'a>(
         editor: None,
         editor_inputs: Vec::new(),
         text_invalid: false,
+        text_misread: false,
         text_unparsed: None,
         text_takes_pointer: false,
         grid: crate::runtime::access::GridPlace::default(),
@@ -638,11 +647,13 @@ pub(crate) trait ErasedPass<'a> {
     fn gesture_gate(&mut self);
     fn edit_intents(&mut self);
     fn scrub_by_label(&mut self);
+    fn expand_clicks(&mut self);
     fn update(&mut self);
     fn overlay(&mut self, overlays: &mut OverlayUi<'_>);
     fn apply_values(&mut self) -> steps::ValueEdit;
     fn register_reset(&mut self);
     fn value_flags(&self) -> crate::style::Flags;
+    fn feedback_role(&self) -> Role;
     /// The shown value when it is a `bool`.
     fn shown_bool(&self) -> Option<bool>;
     fn content_env(&self, values: &mut AppValues);
@@ -656,6 +667,8 @@ pub(crate) trait ErasedPass<'a> {
     fn shows_label(&self) -> bool;
     /// `Component::tooltip_anchor`.
     fn tooltip_anchor(&self) -> Option<Rect>;
+    /// `Component::flips_on_activation` at the focused part.
+    fn flips_on_activation(&self) -> bool;
     fn activated(&self) -> bool;
     /// Whether the pass's events moved the value.
     fn changed(&self) -> bool;
@@ -689,7 +702,7 @@ pub(crate) trait ErasedPass<'a> {
 }
 
 /// The paint view of a component's pass.
-pub(super) fn paint_ui<'a>(ui: &'a mut Ui, env: &'a Env, core: &'a CxCore<'_>, style: &'a dyn StyleView) -> PaintUi<'a> {
+pub(super) fn paint_ui<'a>(ui: &'a mut Ui, env: &'a Env, core: &'a CxCore<'_>, style: &'a dyn StyleView, role: Role) -> PaintUi<'a> {
     let focus = core.active.map(|part| (part, core.state.flags.contains(crate::style::Flags::FOCUS_VISIBLE)));
     PaintUi {
         ui,
@@ -699,6 +712,8 @@ pub(super) fn paint_ui<'a>(ui: &'a mut Ui, env: &'a Env, core: &'a CxCore<'_>, s
         id: core.id,
         rect: core.rect,
         record: &core.paint,
+        // Button groups paint their individual controls as faces. Keep menus, list rows and preview faces immediate.
+        button_stage: matches!(role, Role::RADIO_GROUP | Role::GROUP).then_some(&*core.memory),
         results: &core.results,
         response: &core.response,
         active: focus.filter(|_| core.state.flags.contains(crate::style::Flags::FOCUSED)),
@@ -760,10 +775,29 @@ struct Pass<'p, 'r, 'a> {
     injected: Option<commands::FireSource>,
 }
 
-/// A component wider than its room widens the flow `Ui` it was placed in, toward the end of the line.
-fn expand_for_overflow(ui: &mut Ui, at: ShowAt, rect: Rect, overflow: f32, rtl: bool) {
+/// Tells the grid that places the component under `place` the width its content wants, where that is past its room: the
+/// grid asks its columns for their least then, whether or not the component fills its column. A root of a `size` that
+/// `place_root` replaces with zero reports nothing. What a body scrolls along x is no overflow: its measuring run takes
+/// at most the view.
+#[inline(never)]
+fn report_wanted_width(p: &Pass<'_, '_, '_>, ctx: &Context, (at, place): (ShowAt, &Env), size: Vec2) {
+    let past = p.p.overflow();
+    let rejected = p.inert && !steps::guard(size, ShapeKind::Body, false);
+    if past > 0.0 && !p.dropped && !rejected && matches!(at, ShowAt::Flow) {
+        crate::layout::report_asked_width(ctx, place, p.measured.x + past);
+    }
+}
+
+/// A component wider than its room widens the flow `Ui` it was placed in under `place`, toward the end of the line, or the
+/// `Grid` that counts its cells itself (`layout::report_overhang`).
+fn expand_for_overflow(ui: &mut Ui, (at, place): (ShowAt, &Env), rect: Rect, overflow: f32, rtl: bool) {
     if overflow > 0.0 && matches!(at, ShowAt::Flow) {
-        ui.expand_to_include_x(if rtl { rect.min.x - overflow } else { rect.max.x + overflow });
+        let end = if rtl { rect.min.x - overflow } else { rect.max.x + overflow };
+        let mut content = rect;
+        content.extend_with_x(end);
+        if !crate::layout::report_overhang(ui.ctx(), place, content) {
+            ui.expand_to_include_x(end);
+        }
     }
 }
 
@@ -917,16 +951,24 @@ fn declared_with(parts: &PartsStep, has: impl Fn(&super::cx::PartExtras) -> bool
 }
 
 /// The activation this pass: none for a component that takes none; a key or AccessKit activation of a member
-/// (`keyed`); else the click, or the release of a press that opened a popup and ended over this row. A pointer
+/// (`keyed`, which tells whether auto-repeats of a held key alone gave it); else the click, or the release of a press that opened a popup and ended over this row. A pointer
 /// activation carries the modifiers of the release that ended the primary press (`PointerFrame::click_mods`), not the
 /// ones still held when the pass runs: an Alt-click whose Alt goes up in the same frame is an Alt-click, and another
 /// button's release later in that pass does not take its modifiers.
-fn activation_of(ctx: &Context, ui: &Ui, rect: Rect, resolved: &Resolved<'_>, keyed: bool, root_sense: Sense, clicked: bool) -> Option<Activation> {
+fn activation_of(
+    ctx: &Context,
+    ui: &Ui,
+    rect: Rect,
+    resolved: &Resolved<'_>,
+    keyed: Option<bool>,
+    root_sense: Sense,
+    clicked: bool,
+) -> Option<Activation> {
     if !steps::takes_activation(resolved) {
         return None;
     }
-    if keyed {
-        return Some(steps::key_activation(ctx));
+    if keyed == Some(false) {
+        return Some(steps::key_activation(ctx, false));
     }
     // A release over the part clipped out of a scroll view is on whatever lies there, not on the part.
     let released = root_sense.contains(Sense::CLICK)
@@ -935,11 +977,13 @@ fn activation_of(ctx: &Context, ui: &Ui, rect: Rect, resolved: &Resolved<'_>, ke
             ui.layer_id(),
             crate::runtime::egui::areas::layer_to_screen(ctx, ui.layer_id()) * rect.intersect(ui.clip_rect()),
         );
-    (clicked || released).then(|| Activation {
+    let pointer = (clicked || released).then(|| Activation {
         by_key: false,
         mods: crate::runtime::pointer::with_frame(ctx, |frame, _| frame.map_or(craft_keymap::Mods::NONE, |frame| frame.click_mods)),
         repeat: false,
-    })
+    });
+    // A click in the pass of a repeat counts: a component that flips leaves the repeat out.
+    pointer.or_else(|| keyed.map(|repeat| steps::key_activation(ctx, repeat)))
 }
 
 /// Step 8: the sense of a root, a member of an arena, or a component with nothing to sense.
@@ -1040,6 +1084,8 @@ fn run_in_host(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, host_at: Option<ShowAt>, h
     let env = host_env.unwrap_or(p.env);
     // A host that runs the pass in a `Ui` of its own installs the env it gives for it; else the pass runs in the parent.
     let place = host_env.unwrap_or(p.place);
+    // A host can place the pass at a rect or in a room of its own, away from the flow of the parent.
+    p.p.core().flow_gap = env.flow_gap().filter(|_| matches!(host_at.unwrap_or(p.at), ShowAt::Flow));
     let shown_clip = ui.clip_rect();
     if let Some(mut h) = sense_steps(p, ui, (host_at, place), env) {
         let strip_env = h.strip_row.map(|row| env.derive_local(|scoped| scoped.scroll_reveal_row = Some(row)));
@@ -1252,7 +1298,8 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     // root, or a fill-width one held at its measured width. A root that fills the flow keeps to the room it fills, and
     // a unit its row dropped takes no place.
     let overflow = if !p.dropped && (held || !p.p.fills_width()) { p.p.overflow() } else { 0.0 };
-    expand_for_overflow(ui, host_at.unwrap_or(p.at), rect, overflow, rtl);
+    report_wanted_width(p, &ctx, (at, place), size);
+    expand_for_overflow(ui, (host_at.unwrap_or(p.at), place), rect, overflow, rtl);
     // The component sits where the interface puts it; a component whose axis keeps its order flows its content left to right.
     let rtl = rtl && !resolved.ltr_axis;
     // A sizing pass of the parent or host `Ui` allocates the size and stops: no parts, no body, and the stage
@@ -1402,7 +1449,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     core.press = press;
     core.member_of = member.map(|arena| arena.0);
     // A key or AccessKit activation of a member reaches its arena root, which names the member.
-    let keyed = member.is_some_and(|arena| keys::activated_member(&ctx, arena.0) == Some(id));
+    let keyed = member.filter(|arena| keys::activated_member(&ctx, arena.0) == Some(id)).map(|arena| keys::member_repeats(&ctx, arena.0));
     core.activation = activation_of(&ctx, ui, hit, resolved, keyed, root_sense, activation);
     core.activated_member = activated_member.or_else(|| arena.then(|| keys::activated_member(&ctx, id)).flatten());
     // A session member with no focused part takes the canvas's and the window's Enter, Escape and arrows first.
@@ -1480,7 +1527,9 @@ fn update_steps(p: &mut Pass<'_, '_, '_>, env: &Env, h: &HostStep) {
     // 9 update
     p.trace.mark(Step::Update);
     e.gesture_gate();
-    steps::update_inputs(e.core());
+    e.expand_clicks();
+    let flips = e.flips_on_activation();
+    steps::update_inputs(e.core(), flips);
     overlay::drive_toggles(e.core(), facts.overlays, facts.name);
     e.edit_intents();
     e.scrub_by_label();
@@ -1559,7 +1608,8 @@ fn state_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostStep) {
     // A control shows open while one of its own popups shows, or while a container hung from it is open.
     let open = (facts.overlays && overlay::popup_shown(&h.ctx, h.id)) || crate::contract::overlay::container_open::shows_open(&h.ctx, h.id);
     let expanded = e.expanded() == Some(true);
-    steps::state(e, style, open, expanded, env.ink);
+    let feedback_role = e.feedback_role();
+    steps::state(e, style, open, expanded, env.ink, feedback_role);
     if e.core_ref().state.flags.contains(crate::style::Flags::FOCUSED) {
         commands::note_focus(&h.ctx, h.id, &env.commands);
     }
@@ -1586,7 +1636,9 @@ fn paint_step(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &mut HostStep
         Some(line) => {
             let rect = e.core_ref().rect;
             let axis = e.fills().unwrap_or(craft_behavior::Axis::Y);
-            let look = crate::style::rule_look(&env.tokens, crate::primitives::RuleKind::Divider);
+            let menu = env.get::<super::InMenu>().0;
+            let rules = if menu { crate::style::BarRules::default() } else { env.get::<crate::style::BarRules>() };
+            let look = rules.look(&env.tokens, true, crate::style::PanelRules::Theme).line;
             let item = LineItem::Rule { layer: ui.layer_id(), rect, clip: crate::runtime::Clip::new(h.inside), axis, look };
             crate::runtime::lazy::note_line(&h.ctx, line, item);
         }
@@ -1735,6 +1787,9 @@ fn report_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostStep) 
     let injected = e.core().injected.take().filter(|_| fires);
     if (natural || injected.is_some()) && !e.core_ref().keep_open {
         crate::runtime::overlay::note_activated(ctx, id);
+    }
+    if e.core_ref().activation.is_some_and(|activation| activation.repeat) {
+        crate::runtime::overlay::note_repeat(ctx, id);
     }
     p.activated |= natural || injected.is_some();
     p.injected = p.injected.or(injected);
@@ -2308,14 +2363,19 @@ fn measure_step(
         ShowAt::Flow => !steps::guard(size, shape, facts.caret()),
     };
     if inert && size != Vec2::ZERO {
-        let now = crate::runtime::frame::clock(ctx);
-        let log = stage.shown::<SizeLog>(sub(id, "size_log"));
-        if now - log.0 >= 1.0 || log.0 > now {
-            log.0 = now;
-            log::debug!("{} measured the size {size:?} and shows nothing", facts.name);
-        }
+        log_shows_nothing(begun, size, stage);
     }
     Sizes { room, measured, uncapped, size, inert, dropped }
+}
+
+/// Logs, at most once a second, that a component measured a size and shows nothing.
+fn log_shows_nothing(begun: &Begun, size: Vec2, stage: &mut MemoryStage) {
+    let now = crate::runtime::frame::clock(&begun.ctx);
+    let log = stage.shown::<SizeLog>(sub(begun.id, "size_log"));
+    if now - log.0 >= 1.0 || log.0 > now {
+        log.0 = now;
+        log::debug!("{} measured the size {size:?} and shows nothing", begun.facts.name);
+    }
 }
 
 /// Steps 6 to 17 under the run's one `CxCore`, which this frame owns: a sizing child that recurses inside step 5
@@ -2470,7 +2530,7 @@ pub(super) fn measure_shape(
     let resolved = Resolved { pad: t.pad(&env.tokens), ..steps::resolved(id, &step1, &common) };
     let (at, width) = match proposal {
         Proposal::Width(width) => (ShowAt::Flow, Some(width)),
-        Proposal::Size(size) => (ShowAt::Rect(Rect::from_min_size(ui.available_rect_before_wrap().min, size)), None),
+        Proposal::Size(size) => (ShowAt::Rect(crate::layout::corner_of(ui.available_rect_before_wrap(), size)), None),
         _ => (ShowAt::Flow, None),
     };
     let leaf = t.shape() == ShapeKind::Leaf;
@@ -2501,6 +2561,7 @@ pub(crate) const HOST_FLAGS: crate::style::Flags = crate::style::Flags::INVALID.
 /// What a face reads of the composite that paints it.
 pub(crate) struct FaceSource<'a> {
     pub id: Id,
+    pub button_stage: Option<&'a MemoryStage>,
     pub result: &'a PartResult,
     /// `Some(keyboard visible)` when the part is the active part of the focused composite.
     pub focus: Option<bool>,

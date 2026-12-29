@@ -24,7 +24,7 @@ use crate::contract::{
 use crate::controls::disclosure::Disclosure;
 use crate::list::{DropTest, ListRow, ListRowStyle, RowNameCheck, RowTest, ThumbSize, ToggleState};
 use crate::primitives::{IconSpec, PaintShape, RectSide, StrokeWidth};
-use crate::runtime::access::Name;
+use crate::runtime::access::{Name, OutlineLevel};
 use crate::runtime::commands::FireSource;
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, Flags, FocusLook, RuleKind, StyleColor, StyleCx};
@@ -40,7 +40,7 @@ use std::hash::Hash;
 use std::sync::Arc;
 
 /// The heading level of a group header: the grid's groups are its top-level sections.
-const GROUP_LEVEL: usize = 1;
+const GROUP_LEVEL: OutlineLevel = OutlineLevel::from_one(1);
 const TOGGLE: PartKey = PartKey::new("group_toggle");
 /// An insert gap, indexed by the display position it inserts before.
 const GAP: PartKey = PartKey::new("insert_gap");
@@ -1521,8 +1521,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
     }
 
     fn rename_editor(&mut self, ui: &mut Ui, draft: Bind<'_, String>, label: Rect, name: &str) -> Option<EditResponse<String>> {
-        let field = crate::text::rename_field(draft, name);
-        let field = if self.items.rename_selects_name { field.select_name_on_focus() } else { field };
+        let field = crate::text::collection_rename_field(draft, name, &self.items);
         Some(field.show_at(ui, label))
     }
 }

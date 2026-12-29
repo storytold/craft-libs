@@ -7,6 +7,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use wayland_protocols::ext::data_control::v1::server::{
     ext_data_control_device_v1::ExtDataControlDeviceV1,
@@ -20,9 +21,10 @@ use wayland_server::protocol::wl_seat::WlSeat;
 use wayland_server::{Client, DataInit, Dispatch, Display, DisplayHandle, GlobalDispatch, New, Resource};
 
 use super::x11_receipt::ReceiptTracker;
-use super::{ATTACHED_WAYLAND_CLIENT, State, WAYLAND_DISPLAY, WaylandClipboard};
-use crate::clipboard::backend::SystemClipboard;
-use crate::clipboard::types::{ClipboardError, GNOME_COPIED_FILES, SVG, TEXT, URI_LIST};
+use super::{ATTACHED_WAYLAND_CLIENT, DataControlRetry, State, WAYLAND_DISPLAY, WaylandClipboard, data_control, paste};
+use crate::clipboard::backend::{ClipboardBackend, SystemClipboard};
+use crate::clipboard::reopen::{Asker, FIRST_WAIT, MAX_WAIT};
+use crate::clipboard::types::{BITMAP, ClipboardError, GNOME_COPIED_FILES, HTML, SVG, TEXT, URI_LIST};
 
 const CHILD: &str = "CRAFT_DATA_CONTROL_OFFER_CHILD";
 const SVG_BYTES: &[u8] = b"<svg/>";
@@ -157,10 +159,14 @@ enum Session {
     Both,
     /// Data control alone.
     DataControl,
+    /// The core `wl_data_device_manager` without data control.
+    Core,
     /// Every connection closes before an answer.
     Closes,
     /// Every connection stays open without an answer until the client gives up and closes it.
     Silent,
+    /// [`Session::Both`] until the child makes the [`stop_file`], then [`Session::Silent`] for each new connection.
+    Stops,
     /// [`Session::Both`], where the process also inherited a `WAYLAND_SOCKET`.
     Inherited,
     /// [`Session::Both`] offering this format alone, where another copy replaces the selection during each transfer.
@@ -181,7 +187,9 @@ fn serve(mut stream: UnixStream, session: Session) {
     let mut display = Display::<Compositor>::new().unwrap();
     let mut handle = display.handle();
     handle.create_global::<Compositor, WlSeat, ()>(5, ());
-    handle.create_global::<Compositor, ExtDataControlManagerV1, ()>(1, ());
+    if session != Session::Core {
+        handle.create_global::<Compositor, ExtDataControlManagerV1, ()>(1, ());
+    }
     if session != Session::DataControl {
         handle.create_global::<Compositor, WlDataDeviceManager, ()>(3, ());
     }
@@ -197,6 +205,11 @@ fn serve(mut stream: UnixStream, session: Session) {
     }
 }
 
+/// The file that ends the answers of a [`Session::Stops`] on `socket`.
+fn stop_file(socket: &std::ffi::OsStr) -> std::path::PathBuf {
+    std::path::Path::new(socket).with_extension("stop")
+}
+
 /// Runs the test named `name` again in a child process whose Wayland session is the in-process compositor. The child
 /// has a `DISPLAY` too, as under XWayland, but no X server answers on it.
 fn run_in_session(name: &str, session: Session) {
@@ -205,9 +218,12 @@ fn run_in_session(name: &str, session: Session) {
     let socket = std::env::temp_dir().join(format!("craft-offer-{}-{}", std::process::id(), SESSIONS.fetch_add(1, Ordering::Relaxed)));
     let listener = UnixListener::bind(&socket).unwrap();
     // It accepts until this process ends: the clipboard opens as many connections as it needs.
+    let stop = stop_file(socket.as_os_str());
+    let stopped = stop.clone();
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let stream = stream.unwrap();
+            let session = if session == Session::Stops && stopped.exists() { Session::Silent } else { session };
             std::thread::spawn(move || serve(stream, session));
         }
     });
@@ -224,10 +240,46 @@ fn run_in_session(name: &str, session: Session) {
     }
     let output = command.output();
     std::fs::remove_file(&socket).unwrap();
+    let _ = std::fs::remove_file(&stop);
     let output = output.unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
     assert!(stdout.contains("1 passed"), "the child ran no test: {stdout}");
+}
+
+/// What a clipboard that made no read finds in this process's session: whether the compositor has data control, and
+/// whether reads use the X11 selection.
+fn probed() -> (Option<bool>, bool) {
+    let state = State::new();
+    assert!(!state.reads_x11(), "nothing asked the compositor yet");
+    state.probe_data_control();
+    data_control::wait();
+    assert_eq!(state.data_control, None, "no read has asked");
+    (state.found_data_control(), state.reads_x11())
+}
+
+#[test]
+fn a_probe_finds_a_compositor_without_data_control() {
+    if std::env::var_os(CHILD).is_none() {
+        return run_in_session("a_probe_finds_a_compositor_without_data_control", Session::Core);
+    }
+    assert_eq!(probed(), (Some(false), true));
+}
+
+#[test]
+fn a_probe_finds_a_compositor_with_data_control() {
+    if std::env::var_os(CHILD).is_none() {
+        return run_in_session("a_probe_finds_a_compositor_with_data_control", Session::Both);
+    }
+    assert_eq!(probed(), (Some(true), false), "the X11 selection can hold another copy");
+}
+
+#[test]
+fn a_probe_that_gets_no_answer_finds_nothing() {
+    if std::env::var_os(CHILD).is_none() {
+        return run_in_session("a_probe_that_gets_no_answer_finds_nothing", Session::Closes);
+    }
+    assert_eq!(probed(), (None, false), "the compositor may still have data control");
 }
 
 #[test]
@@ -338,4 +390,108 @@ fn x11_offers_are_not_tracked_when_the_compositor_gives_no_answer() {
     state.track_offers();
     assert!(state.offer_client.is_none(), "no client can observe this compositor's offers");
     assert!(state.receipt_tracker.is_none(), "the X11 selection can hold another copy");
+}
+
+#[test]
+fn the_paste_probe_asks_for_data_control_again_after_a_growing_wait() {
+    let start = Instant::now();
+    let at = |second| move || start + Duration::from_secs(second);
+    let unclear = || Err(paste::Error::SeatNotFound);
+    let mut retry = DataControlRetry::default();
+    let asked: Vec<u64> = (0..200).filter(|&second| retry.ask(Asker::Probe, at(second), unclear).is_some()).collect();
+    assert_eq!(asked, [0, 1, 3, 7, 15, 31, 63, 123, 183]);
+    // A paste asks during the wait, and the probe's next question comes when it would have come without it.
+    let mut retry = DataControlRetry::default();
+    for second in [0, 0, 1] {
+        assert!(retry.ask(Asker::User, at(second), unclear).is_some());
+        assert_eq!(retry.failed, Some((start, FIRST_WAIT)));
+    }
+    assert!(retry.ask(Asker::Probe, at(1), unclear).is_some());
+    // An answer ends the wait, also when nothing is copied or there is no data control.
+    let missing = paste::Error::MissingProtocol { name: "data control", version: 1 };
+    for answer in [Ok(Vec::new()), Err(paste::Error::ClipboardEmpty), Err(missing)] {
+        retry.failed = Some((start, MAX_WAIT));
+        assert!(retry.ask(Asker::User, at(1), || answer).is_some());
+        assert_eq!(retry.failed, None);
+    }
+}
+
+#[test]
+fn the_paste_probe_opens_no_connection_during_its_wait() {
+    if std::env::var_os(CHILD).is_none() {
+        return run_in_session("the_paste_probe_opens_no_connection_during_its_wait", Session::Closes);
+    }
+    let wait = |state: &State| state.data_control_retry.failed.map(|(_, wait)| wait);
+    let mut state = State::new();
+    assert!(!super::probe_offered(&mut state).wayland);
+    assert_eq!(wait(&state), Some(FIRST_WAIT), "the compositor gave no answer");
+    // The last question is an hour ahead, so the wait can't end meanwhile.
+    let waiting = Some((Instant::now() + Duration::from_secs(3600), MAX_WAIT));
+    state.data_control_retry.failed = waiting;
+    let asked = state.data_control_retry.asked;
+    assert!(asked > 0, "the first probe asked");
+    assert!(!super::probe_offered(&mut state).wayland);
+    assert_eq!(super::probe_holds_encoded(&mut state, URI_LIST), Some(false));
+    assert_eq!(state.data_control_retry.asked, asked, "the probe asks nothing during its wait");
+    assert_eq!(super::formats(&mut state), Vec::<String>::new());
+    assert!(state.data_control_retry.asked > asked, "a paste asks at once");
+    assert_eq!(state.data_control_retry.failed, waiting, "a paste leaves the probe's wait as it is");
+}
+
+#[test]
+fn a_question_that_gets_no_answer_ends_and_counts_as_failed() {
+    if std::env::var_os(CHILD).is_none() {
+        return run_in_session("a_question_that_gets_no_answer_ends_and_counts_as_failed", Session::Silent);
+    }
+    let mut state = State::new();
+    state.set_compositor_wait(Duration::ZERO);
+    assert!(!super::probe_offered(&mut state).wayland);
+    assert_eq!(state.data_control_retry.failed.map(|(_, wait)| wait), Some(FIRST_WAIT));
+    // The first question still waits, so a paste gives up at once, however long it may wait for one of its own.
+    state.set_compositor_wait(Duration::MAX);
+    assert_eq!(super::formats(&mut state), Vec::<String>::new());
+    assert_eq!(state.data_control, None, "the compositor may still have data control");
+    assert!(super::compositor_silent(&state));
+    state.data_control = Some(false);
+    assert!(!super::compositor_silent(&state), "an open handle is X11's, which needs no answer from the compositor");
+}
+
+#[test]
+fn a_transfer_that_gets_no_answer_ends() {
+    if std::env::var_os(CHILD).is_none() {
+        return run_in_session("a_transfer_that_gets_no_answer_ends", Session::Silent);
+    }
+    assert_eq!(super::data_control_pipe(TEXT, Duration::ZERO).err(), Some(ClipboardError::Unavailable));
+}
+
+/// The error of each read that needs the handle, and of clearing the clipboard.
+fn handle_errors(clipboard: &mut SystemClipboard) -> [Option<ClipboardError>; 5] {
+    let [text, html, bitmap, files] = [TEXT, HTML, BITMAP, URI_LIST].map(|mime| clipboard.read(&[mime], 1024).err());
+    [text, html, bitmap, files, clipboard.write(&[]).err()]
+}
+
+#[test]
+fn a_copy_or_paste_ends_when_the_compositor_gives_no_answer() {
+    if std::env::var_os(CHILD).is_none() {
+        return run_in_session("a_copy_or_paste_ends_when_the_compositor_gives_no_answer", Session::Silent);
+    }
+    let mut clipboard = SystemClipboard::new();
+    clipboard.set_compositor_wait(Duration::ZERO);
+    assert_eq!(handle_errors(&mut clipboard), [const { Some(ClipboardError::Unavailable) }; 5]);
+    assert!(clipboard.unreadable());
+}
+
+#[test]
+fn an_open_clipboard_ends_a_copy_or_paste_when_the_compositor_stops_answering() {
+    if std::env::var_os(CHILD).is_none() {
+        return run_in_session("an_open_clipboard_ends_a_copy_or_paste_when_the_compositor_stops_answering", Session::Stops);
+    }
+    let mut clipboard = SystemClipboard::new();
+    clipboard.set_compositor_wait(Duration::MAX);
+    // This opens the handle. The SVG is the first type on offer that arboard counts as text.
+    let text = clipboard.read(&[TEXT], 1024).unwrap().expect("a type that counts as text");
+    assert_eq!(text.data, SVG_BYTES);
+    std::fs::write(stop_file(&std::env::var_os("WAYLAND_DISPLAY").unwrap()), "").unwrap();
+    clipboard.set_compositor_wait(Duration::ZERO);
+    assert_eq!(handle_errors(&mut clipboard), [const { Some(ClipboardError::Unavailable) }; 5]);
 }

@@ -33,6 +33,10 @@ craft-flags = { workspace = true, optional = true }
 dirs = { version = "7", optional = true }
 log = { workspace = true, optional = true }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# The token file and its folder, without an inherited access control list (MIT OR Apache-2.0, ours).
+craft-owner-only = { workspace = true }
+
 [target.'cfg(windows)'.dependencies]
 # The token file, created with an access list of its user and SYSTEM only (MIT OR Apache-2.0, ours).
 craft-platform = { workspace = true }
@@ -45,6 +49,10 @@ tempfile = "3"
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 # Reserve an unused control port without opening a listener, including between assertions.
 socket2 = "0.6.5"
+
+[target.'cfg(windows)'.dev-dependencies]
+# Tells a test that a read waits on a socket (MIT OR Apache-2.0, ours).
+craft-win32 = { workspace = true }
 
 [[test]]
 name = "agents"
