@@ -18,6 +18,21 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - In a word that ends in a capital sigma, an I with a mark below finds the same exception word with and without a dot
   above. An exception word that keeps the dot comes first, for `İ` too.
 
+### craft-font-store: no font is deleted without proof after an install or a removal that was cut short
+
+- The fonts of a removal that was cut short are deleted only when the removal was saved. Before, a `manifest.json` that
+  was lost and started again counted as proof, because it did not list the family, and the fonts were deleted. They go
+  back now. A new list in `manifest.json`, `dropped`, says which of them another call removed since, and those still go.
+- When a process ended after a removal was saved and before the family's copies left the OS user font folder, the copies
+  stayed there. The user's next call that locks the store withdraws them. Copies of a font that is installed again stay.
+- When a process ended while an install replaced a font, the family could miss that font, and the old file was deleted
+  after an hour. The next call that locks the store puts it back when the new file is not in its place. A file that
+  can't go back yet waits, and goes when the font is removed or installed again.
+- When the user withdraws copies and one can't be deleted, the font catalog is scanned again if another one is gone.
+- The font catalog is no longer scanned while the store is locked after a removal was undone, and the first scan comes
+  before the lock when copies are made for other programs. Before, a `Catalog::notify_when_ready` callback that used the
+  store could wait forever.
+
 ### craft-font-manager: the address of a font source is edited in place
 
 - In `FontSources`, a click on the address of a source the user added, or Enter or Space on it, opens the address in a
@@ -95,6 +110,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A turned or skewed bitmap with a corner on a very long diagonal edge of the clip is kept, and one with a corner just
   past the edge is dropped. Before, rounding could decide either way.
 - A line along such an edge is kept too.
+- The side of a clip edge is exact for every finite coordinate. Before, a skewed bitmap with a corner past the edge was
+  kept when the clip had an ordinary width and almost no height.
 
 ### craft-proof: capitals with a special lowercase letter find their hyphenation exceptions
 

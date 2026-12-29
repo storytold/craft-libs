@@ -1086,7 +1086,8 @@ mod store {
         let index = index_of(&fixture.index).unwrap();
         let dir = temp("cancel-lock");
         let mut store = user_store(&server, &dir).with_preview_env(None);
-        let lock = store.lock().unwrap();
+        let holder = FontStore::new(dir.clone(), Caller::User);
+        let lock = holder.lock().unwrap();
         let cancel = Cancel::new();
         let flag = cancel.clone();
         let (contended, waiting) = std::sync::mpsc::channel();
