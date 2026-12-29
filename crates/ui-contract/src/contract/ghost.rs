@@ -316,13 +316,10 @@ fn paint_drag(ctx: &Context, env: &Env, painter: &egui::Painter, session: &drag:
                     };
                     chip.show_beside(beside.clear, line);
                 }
-                (
-                    None,
-                    DropMark::Region { area, line }
-                    | DropMark::Slot { area, line }
-                    | DropMark::Tabs { area, line, .. }
-                    | DropMark::Zones { area: Some(area), line, .. },
-                ) => chip.show_in(area, line),
+                (None, DropMark::Region { area, line } | DropMark::Slot { area, line } | DropMark::Tabs { area, line, .. }) => {
+                    chip.show_in(area, line)
+                }
+                (None, DropMark::Zones { zones, area: Some(_), line }) => chip.show_in(zones.target(), line),
                 (None, _) => {}
             }
         }

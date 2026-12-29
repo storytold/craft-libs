@@ -140,14 +140,15 @@ pub enum DropMark {
         line: Option<[Pos2; 2]>,
     },
     /// The payload goes into one of the zones a target divides into, such as the side of a frame a panel splits. The zones
-    /// show, each outlined and the one that takes the drop filled.
+    /// show, each outlined and the one that takes the drop filled, and the payload's name at the top of the target, in the
+    /// same place for every zone.
     #[non_exhaustive]
     Zones {
         /// The zones of the target under the pointer.
         zones: DropZones,
-        /// The rect the payload takes, which is not painted: the payload's name shows in it, and the mark's node has its
-        /// bounds. `None` for a payload that stays in its place in the target, such as a tab that moves among the tabs of
-        /// its own group.
+        /// The rect the payload takes, which is not painted: the mark's node has its bounds. `None` for a payload that
+        /// stays in its place in the target, such as a tab that moves among the tabs of its own group; its name does not
+        /// show.
         area: Option<Rect>,
         /// Where in the area the payload goes in, such as the tab position of a panel joining a group.
         line: Option<[Pos2; 2]>,
@@ -213,6 +214,13 @@ impl DropZones {
             let strip = strip.filter(|_| side == DockSide::Center);
             self.zones.shape(side).into_iter().chain(strip).map(move |corners| ZoneShape { side, corners, hit: side == self.hit })
         })
+    }
+
+    /// The part of the target that shows: the body its zones divide, with its tab strip.
+    pub(crate) fn target(&self) -> Rect {
+        let [body, _] = self.zones.rects();
+        let whole = self.strip.filter(|strip| strip.is_positive()).map_or(body, |strip| body.union(strip));
+        self.view.map_or(whole, |view| whole.intersect(view))
     }
 
     /// The view the shapes show in; `None` where all of each shows.
@@ -297,7 +305,7 @@ impl DropMark {
         DropMark::Tabs { area, strip, line }
     }
 
-    /// The payload goes into one of `zones`, at `line`; its name shows in `area`, the rect it takes.
+    /// The payload goes into one of `zones` and takes `area`, at `line`.
     pub const fn zones(zones: DropZones, area: Option<Rect>, line: Option<[Pos2; 2]>) -> Self {
         DropMark::Zones { zones, area, line }
     }

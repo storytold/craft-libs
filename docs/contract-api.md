@@ -4459,7 +4459,7 @@ The drag session (8.4): one per context.
   - `pub const fn region_at(area: Rect, from: Pos2, to: Pos2) -> Self`. The payload will occupy `area` and goes in at the line from `from` to `to`.
   - `pub const fn slot(area: Rect, line: Option<[Pos2; 2]>) -> Self`. The payload will occupy `area`, of which only `line` is painted.
   - `pub const fn tabs(area: Rect, strip: Rect, line: Option<[Pos2; 2]>) -> Self`. The payload joins the tabs of the group at `area`, whose tab strip is `strip`, at `line`.
-  - `pub const fn zones(zones: DropZones, area: Option<Rect>, line: Option<[Pos2; 2]>) -> Self`. The payload goes into one of `zones`, at `line`; its name shows in `area`, the rect it takes.
+  - `pub const fn zones(zones: DropZones, area: Option<Rect>, line: Option<[Pos2; 2]>) -> Self`. The payload goes into one of `zones` and takes `area`, at `line`.
 - `craft_ui::runtime::drag::DropTarget`: `pub trait DropTarget<P: ?Sized>`. What a component registers with `Pointer::drop_target`.
   - `type Drop`. What a drop on this target carries to the component's caller.
   - `fn accept(&self, payload: &P, at: Pos2, op: DropOperation) -> Option<Self::Drop>`. `None` rejects. `at` is the pointer in the component's egui layer space, so a target picks its sub-area (a port, a split side) from it; `op` is the operation the held modifiers pick, which a target may refuse. It is also asked while another window of the app covers the target, so it only answers: what it would show goes in [`mark`](Self::mark), or shows only while `Pointer::dragging` gives the payload.
