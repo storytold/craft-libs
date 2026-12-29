@@ -142,3 +142,16 @@ fn private_use_and_control_code_points_are_no_text() {
         assert_eq!(texts(&face, &[a], None, None), [expected], "{character:?}");
     }
 }
+
+/// The codes of a symbol `cmap` (platform 3, encoding 0) are not Unicode: one at the code of a
+/// letter gives no text either.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_symbol_cmap_gives_no_text() {
+    let a = glyph('A');
+    let mut table = cmap('B', a);
+    // The encoding of the one record, after the version, the count and the platform.
+    table[6..8].copy_from_slice(&0u16.to_be_bytes());
+    let face = with_table(TINY_GLYF, b"cmap", Some(&table));
+    assert_eq!(texts(&face, &[a], None, None), [None]);
+}

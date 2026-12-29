@@ -647,9 +647,15 @@ impl Type0Font {
         }
         let map = self.glyph_to_char.get_or_init(|| {
             let mut map: HashMap<GlyphId, char> = HashMap::new();
-            for (cp, glyph) in t.font_ref().charmap().mappings() {
-                // A symbol (3,0) `cmap` gives its glyphs Private Use Area code points, which are no
-                // text; nor are controls, which some fonts map to the space glyph.
+            let charmap = t.font_ref().charmap();
+            // The codes of a symbol (3,0) `cmap` are the font's own, not Unicode, also where they are
+            // below the Private Use Area.
+            if charmap.is_symbol() {
+                return map;
+            }
+            for (cp, glyph) in charmap.mappings() {
+                // Private Use Area code points are no text; nor are controls, which some fonts map
+                // to the space glyph.
                 let private_use = |c: char| matches!(c, '\u{E000}'..='\u{F8FF}' | '\u{F0000}'..='\u{FFFFD}' | '\u{100000}'..='\u{10FFFD}');
                 if let Some(c) = char::from_u32(cp).filter(|&c| !c.is_control() && !private_use(c)) {
                     // Several code points can share a glyph (space and no-break space): keep the lowest.
