@@ -4,6 +4,50 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract, craft-ui-patterns: inert controls, dialog heights, canceled drags and tool rails
+
+- An inert control that a side label names (`BodyCx::labelled`, `BodyCx::labelled_with`, `PaintUi::labelled` and its
+  variants) shows no label and takes no room. Before, its label stayed.
+- A dialog, or another layer, that turns inert while it is open closes the popups that were opened from inside it. Before,
+  they were open again when the layer came back.
+- A resizable dialog never opens taller in a shorter window. Before, it grew by about 40 points where the window became
+  too short for a gap above and below it.
+- A drag of a control that turns read-only while it runs puts the value back that the control had before the drag.
+  Before, the binding kept the preview, for example when `PaintChip` changed to `display_only`.
+- A floating tool rail keeps its measured height while other dock columns run. Before, the dock measured every rail again
+  after a run of any column.
+
+### craft-raster3d: a fit that shows the points from their edge is an error
+
+- `Camera::fit` and the fit of a scene return `BadCamera` where rounding turns the view edge-on to points far from the
+  origin. Before, an orthographic fit returned a camera that shows them as a line.
+
+### craft-mesh-ops: tiles, preview tangents and memory errors
+
+- The UV tile of a triangle is the same for every order of its corners, also where large UVs cancel.
+- The tangents of `preview_orb` at its poles and at the centers of its base follow U, as those of the vertices beside
+  them do.
+- The UV G-buffer reports memory that it cannot reserve as `GeomError::OutOfMemory`. Before, it was `Invalid`.
+
+### craft-media: an empty picture beyond the duration of an MXF track takes no frame
+
+- When a picture track holds one non-empty element for each frame of its duration, extra elements without data are
+  skipped. Before, each one moved the later pictures by a frame.
+
+### craft-platform: long file lists, x32 libraries and opened files
+
+- On Linux and the BSDs, a clipboard file limit above the default also reads a list that long, and a list may name
+  `localhost` in each of its URIs. Before, such a list could be refused as too large.
+- The library search of an x86-64 build with 32-bit pointers looks in the x32 folders. Before, it looked in those of
+  64-bit libraries.
+- `open_file` waits for the opener on its own thread outside Windows, so no ended process stays until the app exits.
+
+### craft-design-lint: `time-bound` reads typed clock locals and patterns with fields
+
+- `let start: Instant = helper();` is read as a parameter of that type is, so `start.elapsed()` under a limit is found.
+- A `let` pattern with fields, such as `let Report { took, .. } = report();`, hides an earlier clock reading of the same
+  name. Before, a comparison of the new local was reported.
+
 ### craft-geom, craft-pathops: small shapes on paths that go far away keep their area
 
 - New `polygon_area` in `craft-geom` gives the signed area of a polygon. It, `signed_area`, `SubPath::signed_area` and
