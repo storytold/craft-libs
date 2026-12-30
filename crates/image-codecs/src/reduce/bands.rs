@@ -163,7 +163,8 @@ pub(super) fn to_rgba8(data: &[u8], width: u32, rows: u32, from: (ChannelLayout,
 
 /// What converting a band of `pixels` in `layout` and `sample` to RGBA8 holds beside it: nothing
 /// for RGBA8, which [`to_rgba8`] borrows; otherwise the result, and where [`convert_samples`] has
-/// no integer path (CMYK, Lab, float samples) a float copy of the band and of the result.
+/// no integer path (CMYK, Lab, float samples) at most a float copy of the band and of the result
+/// (it makes them a few thousand pixels at a time).
 pub(super) fn conversion_bytes(pixels: u64, layout: ChannelLayout, sample: SampleType) -> u64 {
     let direct = matches!(sample, SampleType::U8 | SampleType::U16) && (layout.is_gray() || layout.is_rgb());
     let per_pixel = match (layout, sample) {

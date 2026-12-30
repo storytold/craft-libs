@@ -4,7 +4,9 @@ use super::BodyHooks;
 use super::scroll::scroll_of;
 use super::view::ContainerView;
 use crate::contract::cx::BodyCx;
-use crate::contract::{BandFill, ContainerProps, FooterPlace, Gap, HeaderParts, LeastWidth, Mount, Pad, PadEdges, SectionRhythm, Sizing};
+use crate::contract::{
+    BandFill, ContainerProps, FooterPlace, Gap, HeaderParts, InBar, InMenu, LeastWidth, Mount, Pad, PadEdges, PanelRules, SectionRhythm, Sizing,
+};
 use crate::layout::{ColumnGroup, Columns, Reached};
 use crate::primitives::{RectSide, Rule};
 use crate::runtime::access::{self};
@@ -12,7 +14,7 @@ use crate::runtime::egui::{alloc, child, style};
 use crate::runtime::env::{Env, RowLine};
 use crate::runtime::memory::sub;
 use crate::runtime::overlay::CloseReason;
-use crate::style::{RuleKind, RuleLook, RuleWidth, UiTokens, rule_look};
+use crate::style::{BarRules, RULE_GLOW_REACH, RuleKind, RuleLook, RuleWidth, UiTokens, rule_look};
 use egui::{Align, Id, Layout, Pos2, Rect, Ui, UiBuilder, Vec2};
 
 /// The slots of a container's own parts: at the edges of the header's line (`Container::header_parts`) and in the band
@@ -53,6 +55,7 @@ pub fn pad_of(tokens: &UiTokens, pad: Pad) -> f32 {
     let pads = &tokens.tokens().space.pad;
     match pad {
         Pad::Tight => tokens.tokens().space.gap.tight,
+        Pad::Chip => pads.chip,
         Pad::Control => pads.control,
         Pad::Regular => pads.regular,
         Pad::Dialog => pads.dialog,
@@ -311,11 +314,34 @@ pub(super) fn paint_edge_rule(ui: &mut Ui, props: &ContainerProps, env: &Env, re
     ui.painter().extend(Rule::edge(&rule, rect, side, ui.ctx().pixels_per_point()));
 }
 
-/// The divider rules above and under the header, beside the footer and beside the end region, each in its band.
-pub(super) fn paint_rules(ui: &mut Ui, env: &Env, regions: &Regions) {
-    let rule = rule_look(&env.tokens, RuleKind::Divider);
+/// The divider rules above and under the header, beside the footer and beside the end region, each in its band. The rule
+/// above the header separates two parts of a panel, so it has the look of the scope's [`PanelRules`], in a menu the
+/// theme's, and in a bar or a tool rail the look set for its rules ([`BarRules`]). Its glow keeps to the smaller of the
+/// rooms above and below the rule. The room above holds `flow_gap`, the gap the flow leaves before the container
+/// (`CxCore::flow_gap`), so the glow may paint that far above the container, within `clip`, the clip of the place it is
+/// in. The other rules are the theme's, and in a bar or a tool rail the look set for its rules, which `inner`, the env of
+/// the container's regions, holds for the bar or rail itself too.
+pub(super) fn paint_rules(ui: &mut Ui, env: &Env, inner: &Env, regions: &Regions, bands: &RuleBands, flow_gap: Option<f32>, clip: Rect) {
+    let bar_rules = |env: &Env| if env.get::<InMenu>().0 { BarRules::default() } else { env.get::<BarRules>() };
     let ppp = ui.ctx().pixels_per_point();
-    for (band, side) in regions.rules.iter().flatten() {
+    let [above, rest @ ..] = &regions.rules;
+    if let Some((band, _)) = above {
+        let themed = env.get::<InBar>().0 || env.get::<InMenu>().0;
+        let look = bar_rules(env).look(&env.tokens, themed, env.get::<PanelRules>());
+        let room = (bands.lead + flow_gap.unwrap_or(0.0)).min(bands.trail);
+        let mut painter = ui.painter().clone();
+        if look.glow.is_some() {
+            let mut own = painter.clip_rect();
+            own.min.y -= room.min(RULE_GLOW_REACH);
+            painter.set_clip_rect(own.intersect(clip));
+        }
+        painter.extend(Rule::panel(&look, band.left_center(), band.right_center(), room, ppp));
+    }
+    if rest.iter().all(Option::is_none) {
+        return;
+    }
+    let rule = bar_rules(inner).look(&inner.tokens, true, PanelRules::Theme).line;
+    for (band, side) in rest.iter().flatten() {
         ui.painter().extend(Rule::edge(&rule, *band, *side, ppp));
     }
 }
@@ -376,7 +402,9 @@ impl BodyHooks<'_> {
 
 impl<'b> BodyHooks<'b> {
     /// The header region (B1): the trailing controls take the end edge first (in call order, as a box at the edge)
-    /// and the header fills what they leave. Records the header's size and returns the close it asked for.
+    /// and the header fills what they leave. Records the header's size inside the container's padding, as the other
+    /// regions' sizes are, and returns the close it asked for. `bleed` is how far a stacked header with a band reaches
+    /// into the padding at each side (`regions`), 0 for any other.
     pub(super) fn header_region(
         &mut self,
         comp: &mut dyn ContainerView,
@@ -384,7 +412,7 @@ impl<'b> BodyHooks<'b> {
         bcx: &mut BodyCx<'_>,
         frame: &RegionFrame<'_>,
         header: Rect,
-        (trailing, inset, parts): (bool, f32, HeaderParts),
+        (trailing, inset, bleed, parts): (bool, f32, f32, HeaderParts),
     ) -> Option<CloseReason> {
         let ctx = ui.ctx().clone();
         let (id, rtl) = (frame.id, self.frame_rtl);
@@ -434,7 +462,7 @@ impl<'b> BodyHooks<'b> {
         // The end parts count at the width the line gave them: an end edge that narrowed (`HeaderParts::end_narrows`)
         // counts narrowed, so a header that fits its line measures no wider than it.
         let slot = |width: f32| if width > 0.0 { width + self.region_gap } else { 0.0 };
-        took.x += 2.0 * inset + slot(parts.start) + slot(end);
+        took.x = (took.x + 2.0 * (inset - bleed) + slot(parts.start) + slot(end)).max(0.0);
         self.header_size = Some(took);
         bcx.close_requested()
     }
@@ -513,6 +541,16 @@ impl<'b> BodyHooks<'b> {
     /// row that its measured size leaves out (`HeaderPlace::give`): none for an inline header or one that took no height.
     fn header_band_room(&self, header_h: f32, inline: bool) -> (f32, f32) {
         if header_h > 0.0 && !inline { (self.header_room.rise, self.header_room.give) } else { (0.0, 0.0) }
+    }
+
+    /// The room past an end region that follows the body's content (`EndRegion::after_body`): what the measured body
+    /// leaves of a line `line` wide less `cut`, the width the region and its gap take. None for a region at the line's
+    /// end edge, one that takes no width, and in a measuring run (not `real`), which offers the body the whole line.
+    fn end_spare(&self, props: &ContainerProps, line: f32, cut: f32, real: bool) -> f32 {
+        match (props.end, self.measured_body) {
+            (Some(end), Some(body)) if end.after_body && real && cut > 0.0 => (line - cut - body.x).max(0.0),
+            _ => 0.0,
+        }
     }
 
     /// The regions inside `inner` (the rect minus padding and the padding tier), placed from `sizes`, in a real run when
@@ -623,19 +661,20 @@ impl<'b> BodyHooks<'b> {
         });
         let taken = measured.unwrap_or(0.0);
         let cut = if taken > 0.0 { taken + self.end_gap + self.rules.end } else { 0.0 };
+        let spare = self.end_spare(props, body.width(), cut, real);
         let end_bottom = if full { footer_top + across_h } else { footer_top };
         // The line's own edges before the first measure: a line of unbounded room (a content-sized container measured
         // in an unbounded flow) has no finite width to take from its other edge.
         let (end_left, end_right) = match measured {
             None => (left, right),
-            Some(end_w) if rtl => (left, left + end_w),
-            Some(end_w) => (right - end_w, right),
+            Some(end_w) if rtl => (left + spare, left + spare + end_w),
+            Some(end_w) => (right - spare - end_w, right - spare),
         };
         let mut end = Rect::from_min_max(Pos2::new(end_left, top), Pos2::new(end_right, end_bottom.max(top)));
         if rtl {
-            body.min.x = (body.min.x + cut).min(body.max.x);
+            body.min.x = (body.min.x + cut + spare).min(body.max.x);
         } else {
-            body.max.x = (body.max.x - cut).max(body.min.x);
+            body.max.x = (body.max.x - cut - spare).max(body.min.x);
         }
         let parts_footer = Rect::from_min_max(Pos2::new(body.min.x, footer_top), Pos2::new(body.max.x, footer_top + parts_h));
         let footer_top = footer_top + parts_h;
@@ -675,7 +714,7 @@ impl<'b> BodyHooks<'b> {
             let x = if rtl { end.max.x } else { end.min.x - self.rules.end };
             (Rect::from_x_y_ranges(x..=x + self.rules.end, top..=bottom), RectSide::end(rtl))
         });
-        Regions { header, body, end, footer, parts_footer, beside: width - body.width(), rules: [above, under, footer_rule, end_rule] }
+        Regions { header, body, end, footer, parts_footer, beside: width - spare - body.width(), rules: [above, under, footer_rule, end_rule] }
     }
 }
 
@@ -777,6 +816,9 @@ pub(super) fn shared_labels<R>(
 }
 
 /// The body's rows in a label group of their own, offered `room` and opened at the `seed` widths.
+// Each kind of group keeps its own frame: opt-level 2 inlines them into `shared_labels`, under whose frame the rows
+// run. The same holds for `through_labels`.
+#[inline(never)]
 fn own_labels<R>(ui: &mut Ui, id: Id, (room, seed): (f32, Option<Columns>), found: &mut LabelsFound, body: impl FnOnce(&mut Ui) -> R) -> R {
     let (result, scoped) = ColumnGroup::scope_measured(ui, sub(id, "labels"), seed, |ui, group| {
         group.offer(room);
@@ -791,6 +833,7 @@ fn own_labels<R>(ui: &mut Ui, id: Id, (room, seed): (f32, Option<Columns>), foun
 }
 
 /// The body's rows in the label group around the container.
+#[inline(never)]
 fn through_labels<R>(ui: &mut Ui, id: Id, (room, sized): (f32, bool), found: &mut LabelsFound, body: impl FnOnce(&mut Ui) -> R) -> R {
     let (result, reached) = ColumnGroup::through(ui, sub(id, "through"), room, sized, body);
     found.reached = reached;

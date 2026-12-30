@@ -16,8 +16,8 @@ use craft_ui::form::SliderField;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::patterns::presets::{
-    CellShape, PickerField, PresetBrowser, PresetEvent, PresetFooterOptions, PresetPicker, PresetRow, PresetRowMenu, PresetSource, PresetState,
-    PresetView,
+    CellShape, DefaultOpen, PickerField, PresetBrowser, PresetEvent, PresetFooterOptions, PresetPicker, PresetRow, PresetRowMenu, PresetSource,
+    PresetState, PresetView,
 };
 use craft_ui::primitives::{FacePaint, IconSpec};
 use craft_ui::runtime::env::{Env, Label, UnitKind};
@@ -232,6 +232,8 @@ pub struct BrushPickerState<K> {
     /// The brushes used while `holding`, oldest first: they go to the front of `recent` in that order once the hold
     /// ends.
     held: Vec<RecentBrush<K>>,
+    /// The preset the open picker scrolls to at its next pass ([`reveal`](Self::reveal)).
+    reveal: Option<K>,
 }
 
 impl<K> Default for BrushPickerState<K> {
@@ -251,7 +253,17 @@ impl<K> BrushPickerState<K> {
             recent: Vec::new(),
             holding: false,
             held: Vec::new(),
+            reveal: None,
         }
+    }
+}
+
+impl<K> BrushPickerState<K> {
+    /// Asks the open picker to scroll the preset `key` into view, opening the groups it stands in: the host calls this
+    /// once for a preset the user just made while the picker is open. Taken once, by the picker that is open. A closed
+    /// picker shows its current preset as it opens anyway, so a request left from before then is dropped.
+    pub fn reveal(&mut self, key: K) {
+        self.reveal = Some(key);
     }
 }
 
@@ -335,6 +347,7 @@ impl<K: Eq + Hash> PartialEq for BrushPickerState<K> {
             && self.recent == other.recent
             && self.holding == other.holding
             && self.held == other.held
+            && self.reveal == other.reveal
     }
 }
 
@@ -408,6 +421,10 @@ struct Opened<K> {
     preset: Option<K>,
     picked: bool,
 }
+
+/// Whether the popover was open after the last pass.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct WasOpen(bool);
 
 impl<K> Default for Opened<K> {
     fn default() -> Self {
@@ -602,6 +619,14 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
             };
             let has_current = held.as_ref().is_some_and(|key| source.rows(ui.ctx(), &env).iter().any(|row| !row.is_group() && row.key == *key));
             let mut browser = before.browser.clone();
+            let measuring = ui.is_sizing_pass() || craft_ui::runtime::measure::active(ui.ctx());
+            // A request made while this picker was open; the opening pass reveals the current preset itself.
+            // A picker the host closed since then opens no groups and keeps the request.
+            let closed = opened_at.as_mut().is_some_and(|(_, open)| !matches!(open.reborrow().read(cx), Some(Mixed::Same(true))));
+            let reveal = before.reveal.clone().filter(|_| !closed && cx.memory::<WasOpen>().0);
+            if let Some(key) = &reveal {
+                browser.open_around(source.rows(ui.ctx(), &env).as_slice(), key, DefaultOpen::All);
+            }
             let next_parts = Cell::new(parts);
             let next_search = Cell::new(before.search);
             let next_recent_row = Cell::new(before.recent_row);
@@ -764,6 +789,9 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
             if let Some(paint) = tip_paint.clone() {
                 picker = picker.face_thumb(paint);
             }
+            if let Some(key) = reveal {
+                picker = picker.reveal(key);
+            }
             if let Some((at, open)) = opened_at.as_mut() {
                 picker = picker.at(*at).opened(open.reborrowed());
             }
@@ -784,6 +812,8 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
                 recent: before.recent.clone(),
                 holding: before.holding,
                 held: before.held.clone(),
+                // A closed picker leaves the request to the open one, and a measuring run leaves it to the real run.
+                reveal: before.reveal.clone().filter(|_| measuring || !out.open),
             };
             // The row holds its order while the pointer is on it in the open picker, then notes the preset picked.
             after.hold_recent(out.open && on_recent.get());
@@ -796,6 +826,9 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
                 let event = EditEvent::set(Mixed::Same(before.clone()), after.clone(), name.clone(), None);
                 state.reborrow().write(cx, &event);
                 settings = (after.settings() != before.settings()).then(|| after.settings());
+            }
+            if !measuring {
+                cx.memory::<WasOpen>().0 = out.open;
             }
             let (reverted, reverted_preset, first_pick) =
                 escape_revert(cx.memory::<Option<Opened<K>>>(), values, &held, &out, recent_picked.get(), [&diameter, &hardness], &tip);

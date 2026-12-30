@@ -11,6 +11,7 @@ use super::toggle::ToggleCell;
 use super::view::DocumentRows;
 use super::words::ListWords;
 use crate::contract::{Common, OpenChange, RowHeight, RowPressed, RowState, Show};
+use crate::display::Kbd;
 use crate::primitives::{ContentPainterCx, HAlign, IconSpec, Span, TextRun, Wrap};
 use crate::runtime::env::Label;
 use crate::style::StyleColor;
@@ -404,6 +405,8 @@ pub struct ListRow<'a> {
     pub(super) thumb_keys: Vec<(usize, Arc<str>)>,
     /// Whole automation keys of trailing items, by position in `trailing`.
     pub(super) trailing_keys: Vec<(usize, Arc<str>)>,
+    /// Each command shortcut's position in `trailing` and its spoken text for the row's accessible shortcut list.
+    pub(super) chord_items: Vec<(usize, String)>,
     /// Names the lead column for automation with `key`, a whole key the host supplies.
     #[prop(into)]
     pub(super) lead_key: Option<Arc<str>>,
@@ -449,6 +452,11 @@ pub struct ListRow<'a> {
     #[style_key]
     #[prop]
     pub(super) striped: bool,
+    /// The surface fill beneath the row's hover and pressed tints, without a surrounding frame.
+    /// In high contrast the list keeps its usual ground and stripe rules.
+    #[style_key]
+    #[prop(into)]
+    pub(super) row_surface: Option<crate::style::SurfaceKind>,
     /// The type role of the label and the text cells; the weight of `strong` when unset. A role taller
     /// than a control makes the row as tall as its line.
     #[style_key]
@@ -522,7 +530,7 @@ pub struct ListRow<'a> {
     #[prop]
     pub(super) highlight: bool,
     /// The row is clipped to the layer below: it is indented one step and shows the clipping mark before its icon
-    /// or thumbnail.
+    /// or thumbnail, or after it with `leading_first`, the mark's arm toward it either way.
     #[prop]
     pub(super) clipped: bool,
     /// The rename editor replaces the label; `state` sets it from the collection's row state.
@@ -571,6 +579,10 @@ pub struct ListRow<'a> {
     #[style_key]
     #[prop]
     pub(super) progress_layout: ProgressLayout,
+    /// The component at the end of the progress bar's line (`progress_field`).
+    pub(super) progress_field: Option<Hosted<'a>>,
+    /// Where the parts step placed that component this pass, for the paint step to show it there.
+    pub(super) progress_field_at: Option<Rect>,
     /// What a screen reader reads as the row's name when it differs from the drawn text.
     #[prop(into)]
     pub(super) accessible_name: Option<String>,
@@ -599,6 +611,12 @@ pub struct ListRow<'a> {
     pub(super) statuses: Vec<StatusCell>,
     /// The tooltips over text cells (`cell_tip`), one per column.
     pub(super) tips: Vec<(ColumnKey, Label)>,
+    /// A tooltip over the empty room between the end of the label and the trailing items, shown below the row. The
+    /// room starts past the label, a detail beside or under it and the lines below; on a heading it ends before the
+    /// detail. The label keeps its own, its whole text while it is cut; a row whose text leaves no room, and a row
+    /// with a progress line, shows no tooltip here.
+    #[prop(into)]
+    pub(super) room_tip: Option<Label>,
     /// An icon before the label. A thumbnail takes its place.
     #[prop]
     pub(super) icon: Option<IconSpec<'a>>,
@@ -633,6 +651,11 @@ pub struct ListRow<'a> {
     #[style_key]
     #[prop]
     pub(super) detail_tone: Tone,
+    /// The label's ink: `Neutral` keeps the row's ink (`ink`), other tones take the status ink, as `detail_tone` does
+    /// for the detail (a job that failed names itself in the failure ink); a selected row keeps the selection ink.
+    #[style_key]
+    #[prop]
+    pub(super) label_tone: Tone,
     /// Scales the row thumbnail and the row's least height; 1 is the size without it.
     #[prop(quantity = "scale factor")]
     pub(super) thumb_scale: f32,
@@ -665,6 +688,8 @@ pub struct ListRow<'a> {
     pub(super) thumb_outlines: Vec<(ThumbTarget, Tone)>,
     /// The names, each a pattern with `{row}`, and descriptions of thumbnails (`thumb_name`), each once.
     pub(super) thumb_names: Vec<(ThumbTarget, Label, Option<Label>)>,
+    /// The tooltips over thumbnails (`thumb_tip`), each once.
+    pub(super) thumb_tips: Vec<(ThumbTarget, Label)>,
     /// The thumbnails that act as buttons (`thumb_button`), each once, with the expanded state of what they open.
     pub(super) thumb_buttons: Vec<(ThumbTarget, Option<bool>)>,
     /// A tone badge at the first thumbnail's end-bottom corner with the tip `status.tip`; it does not change the row's
@@ -777,10 +802,12 @@ impl<'a> ListRow<'a> {
             trailing_tone: Tone::Neutral,
             layer: false,
             striped: false,
+            row_surface: None,
             role: None,
             rows: RowHeight::Control,
             thumb_keys: Vec::new(),
             trailing_keys: Vec::new(),
+            chord_items: Vec::new(),
             lead_key: None,
             sub_row: false,
             sub_steps: 0,
@@ -816,6 +843,8 @@ impl<'a> ListRow<'a> {
             document: None,
             progress: None,
             progress_layout: ProgressLayout::Line,
+            progress_field: None,
+            progress_field_at: None,
             accessible_name: None,
             spacer: false,
             separator: false,
@@ -830,6 +859,7 @@ impl<'a> ListRow<'a> {
             texts: Vec::new(),
             statuses: Vec::new(),
             tips: Vec::new(),
+            room_tip: None,
             icon: None,
             lead_paint: None,
             lead: None,
@@ -841,6 +871,7 @@ impl<'a> ListRow<'a> {
             cell_swatches: Vec::new(),
             detail_tabular: false,
             detail_tone: Tone::Neutral,
+            label_tone: Tone::Neutral,
             thumb_scale: 1.0,
             lead_role: TypeRole::Caption,
             thumb: ThumbSize::None,
@@ -853,6 +884,7 @@ impl<'a> ListRow<'a> {
             targets: ThumbTargets::default(),
             thumb_outlines: Vec::new(),
             thumb_names: Vec::new(),
+            thumb_tips: Vec::new(),
             thumb_buttons: Vec::new(),
             thumb_status: None,
             target_look: ThumbTargetLook::Brackets,
@@ -927,9 +959,11 @@ impl<'a> ListRow<'a> {
         self
     }
 
-    /// The sub-row form and the divider under the row, from the collection's row state.
+    /// The sub-row form, the rename editor in the label's place and the divider under the row, from the collection's row
+    /// state.
     #[must_use]
     pub(crate) fn sub_row(mut self, row: &RowState) -> Self {
+        self.renaming |= row.renaming;
         self.sub_row = row.sub_row.is_some();
         self.sub_steps = row.sub_row.unwrap_or(0);
         self.divider_below = !row.continued && !row.last;
@@ -1166,6 +1200,15 @@ impl<'a> ListRow<'a> {
         self
     }
 
+    /// A tooltip over the thumbnail `target`, which also describes the thumbnail to a screen reader when
+    /// [`thumb_name`](Self::thumb_name) gives it no description. Its clicks and drags stay as they are.
+    #[must_use]
+    pub fn thumb_tip(mut self, target: ThumbTarget, tip: impl Into<Label>) -> Self {
+        self.thumb_tips.retain(|(held, _)| *held != target);
+        self.thumb_tips.push((target, tip.into()));
+        self
+    }
+
     /// The thumbnail `target` acts as a button of its own (a layer's content or mask, which opens its effect stack): a
     /// focus stop among the row's parts, in reading order, that Enter and Space activate as a click does
     /// ([`RowEvent::ThumbClicked`], with no modifiers), and whose menu key asks for the row's menu with the thumbnail as
@@ -1180,8 +1223,8 @@ impl<'a> ListRow<'a> {
         self
     }
 
-    /// A text at the trailing end, in the caption role and `text.muted`, as wide as it measures, that always shows.
-    /// The first item added is the outermost.
+    /// A text at the trailing end, in the caption role and the row's muted cell ink, as wide as it measures,
+    /// that always shows. The first item added is the outermost.
     #[must_use]
     pub fn trailing(mut self, text: impl Into<Label>) -> Self {
         self.trailing.push(Trailing {
@@ -1225,13 +1268,43 @@ impl<'a> ListRow<'a> {
         self
     }
 
-    /// A text at the trailing end that drops out when the label would get narrower than its least width with it. A row
-    /// sized to its content makes room for it.
+    /// A text at the trailing end that drops out when it would leave the label less than its least width, or cut
+    /// the label beside a kept further shortcut. A row sized to its content makes room for it.
     #[must_use]
     pub fn optional(mut self, text: impl Into<Label>) -> Self {
         self.trailing
             .push(Trailing { item: TrailingItem::Text { text: text.into(), name: None, strong: false, short: None, accent: false }, optional: true });
         self
+    }
+
+    /// Shows the command's shortcuts as texts at the trailing end. The first is outermost and always shows. Further
+    /// shortcuts show only when the whole label fits beside them. The row's accessible shortcut includes shortcuts
+    /// that drop out for room. Each pair is `(drawn text, spoken text)`.
+    #[must_use]
+    pub fn trailing_chords(mut self, chords: impl IntoIterator<Item = (String, String)>) -> Self {
+        for (nth, (drawn, spoken)) in chords.into_iter().enumerate() {
+            self.chord_items.push((self.trailing.len(), spoken));
+            self = if nth == 0 { self.trailing(drawn) } else { self.optional(drawn) };
+        }
+        self
+    }
+
+    /// Shows the command's shortcuts as named keycaps, dimmed unless `enabled`. Uses the same placement and
+    /// accessible shortcut list as [`trailing_chords`](Self::trailing_chords). Each pair is `(drawn text, spoken text)`.
+    #[must_use]
+    pub fn trailing_keycaps(mut self, chords: impl IntoIterator<Item = (String, String)>, enabled: bool) -> Self {
+        use crate::contract::Props as _;
+        for (nth, (drawn, spoken)) in chords.into_iter().enumerate() {
+            self.chord_items.push((self.trailing.len(), spoken));
+            let key = Kbd::new(drawn).keycap(true).enabled(enabled);
+            self = if nth == 0 { self.trailing_field(key, |_| ()) } else { self.optional_field(key, |_| ()) };
+        }
+        self
+    }
+
+    /// Whether a further shortcut stands at the row's end, which drops out before the label is cut.
+    pub(super) fn has_further_chords(&self) -> bool {
+        self.chord_items.len() > 1
     }
 
     /// An icon at the trailing end, as wide as the row's icon, in the row's ink (its `trailing_tone` when set) unless the spec names a colour. It
@@ -1310,6 +1383,16 @@ impl<'a> ListRow<'a> {
     #[must_use]
     pub fn below<C: Show + 'a>(mut self, component: C, output: impl FnOnce(C::Output) + 'a) -> Self {
         self.below.push(Hosted { item: Some(Box::new(Hosting::new(component, output))), size: None });
+        self
+    }
+
+    /// A component at the end edge of the progress bar's line, as wide as it measures, and the bar ends a gap before it
+    /// (a running job's Cancel beside its bar). The line is as high as the taller of the bar's caption line and the
+    /// component. A row without `progress` does not show it. The row hands its output to `output` in the pass it is
+    /// shown.
+    #[must_use]
+    pub fn progress_field<C: Show + 'a>(mut self, field: C, output: impl FnOnce(C::Output) + 'a) -> Self {
+        self.progress_field = Some(Hosted { item: Some(Box::new(Hosting::new(field, output))), size: None });
         self
     }
 

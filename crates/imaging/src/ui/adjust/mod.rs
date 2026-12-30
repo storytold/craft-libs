@@ -35,7 +35,7 @@ pub use basic::{
     BrightnessContrast, BrightnessContrastEditor, ColorBalance, ColorBalanceEditor, ColorBalanceOutput, ColorBalanceTone, PhotoFilter,
     PhotoFilterEditor, PhotoFilterOutput, PhotoFilterPreset, ThresholdEditor,
 };
-pub use context::{AdjustContext, ToneChannel, ToneChannelCommands, ToneChannels, ToneSpace};
+pub use context::{AdjustContext, ToneAutoCommands, ToneChannel, ToneChannelCommands, ToneChannels, ToneSpace};
 pub use curves_panel::{CurvesMode, CurvesPanel, CurvesPanelOutput, ToneCurves};
 pub use hosted::{AdjustDialogCx, EditPhase, HostedAdjustDialog};
 pub use hue_saturation::{AdjustedFn, HueRangeValue, HueSaturation, HueSaturationEditor, HueSaturationOutput};

@@ -684,7 +684,8 @@ impl<P: Clone + Send + Sync + 'static> GradientBar<'_, P> {
             let by = dir.x.signum() * if mods.shift { STOP_STEP_FAR } else { STOP_STEP };
             let Some(m) = self.selected_marker.filter(|m| geo.valid(&stops, *m)).filter(|_| dir.x != 0.0) else { continue };
             let moved = match m {
-                StopRef::Midpoint(row, i) => stops::set_midpoint(&stops, row, i, midpoint(&stops, row, i) + by, &self.rules).map(|(s, _)| (s, m)),
+                // A press moves the diamond from where it is drawn.
+                StopRef::Midpoint(row, i) => stops::nudge_midpoint(&stops, row, i, by, &self.rules).map(|(s, _)| (s, m)),
                 _ => stops::move_to(&stops, m.row(), m.index(), location(&stops, m.row(), m.index()) + by, &self.rules)
                     .map(|(s, j)| (s, m.with_index(j))),
             };
@@ -847,7 +848,9 @@ impl<P: Clone + Send + Sync + 'static> Component for GradientBar<'_, P> {
         GradientRamp::paint(&ui.content_painter(cx), geo.ramp, egui::CornerRadius::ZERO, &GradientRamp::colors(stops, sampler));
         let dragging = cx.recall::<Held>().drag.is_some();
         let draw = ui.draw();
-        draw.stroke(&PaintShape::Rect(geo.ramp, CornerRadius::ZERO), StrokeWidth::Thin, cx.resolve(&style.ramp_edge));
+        if !draw.disabled_outline(geo.ramp, CornerRadius::ZERO, cx.state()) {
+            draw.stroke(&PaintShape::Rect(geo.ramp, CornerRadius::ZERO), StrokeWidth::Thin, cx.resolve(&style.ramp_edge));
+        }
         let edge_of = |m: StopRef| {
             if self.selected_marker == Some(m) {
                 style.selected

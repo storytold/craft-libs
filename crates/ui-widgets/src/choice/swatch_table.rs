@@ -379,6 +379,22 @@ impl ItemLayout for SwatchLayout {
             SwatchLayout::Honeycomb(cells) => cells.column_shift(from, to),
         }
     }
+
+    /// A cell past the row cap (`SwatchTable::max_rows`) has no place, so the keys do not reach it.
+    fn shown(&self, at: usize) -> bool {
+        match self {
+            SwatchLayout::Grid(tiles) => at < tiles.count,
+            SwatchLayout::Honeycomb(cells) => cells.shown(at),
+        }
+    }
+
+    /// The cells past the row cap are no items.
+    fn item_count(&self, len: usize) -> usize {
+        match self {
+            SwatchLayout::Grid(tiles) => tiles.count,
+            SwatchLayout::Honeycomb(cells) => cells.item_count(len),
+        }
+    }
 }
 
 /// A table of touching colour cells, one per entry, wrapping to the width or to a fixed count per row. Entries are
@@ -442,7 +458,8 @@ pub struct SwatchTable<'a> {
     /// The selection the caller owns.
     #[prop]
     selection: Option<Bind<'a, Selection<usize>>>,
-    /// A fixed number of cells to a row instead of wrapping to the width.
+    /// A fixed number of cells to a row instead of as many as the width holds. A width too narrow for that many holds
+    /// fewer and wraps the rest, unless the cells `span` it.
     #[prop]
     per_row: Option<usize>,
     /// With `per_row`, the cells of a row divide the table's width among them, at the cell height.
@@ -484,6 +501,10 @@ pub struct SwatchTable<'a> {
     arrangement: SwatchArrangement,
     /// The icon cell after the entries: its name and glyph.
     trailing: Option<(Label, IconId)>,
+    /// Keys each entry for automation as `prefix` followed by its index (`menu.color5` for a prefix `menu.color`), so
+    /// a script finds and picks a colour cell by key, as it does any other control.
+    #[prop(into, must_use)]
+    cell_keys: Option<std::sync::Arc<str>>,
 }
 
 impl<'a> SwatchTable<'a> {
@@ -519,6 +540,7 @@ impl<'a> SwatchTable<'a> {
             room_for: 0,
             arrangement: SwatchArrangement::default(),
             trailing: None,
+            cell_keys: None,
         }
         .label(label)
     }
@@ -555,8 +577,15 @@ impl<'a> SwatchTable<'a> {
             Some(columns) => {
                 let columns = columns.max(1);
                 let spans = self.span && width.is_finite() && width > 0.0;
-                let tile = if spans { Vec2::new((width - gap * (columns - 1) as f32) / columns as f32, cell) } else { Vec2::splat(cell) };
-                TileLayout::new(source, width, tile, gap).in_columns(columns)
+                if spans {
+                    let tile = Vec2::new((width - gap * (columns - 1) as f32) / columns as f32, cell);
+                    TileLayout::new(source, width, tile, gap).in_columns(columns)
+                } else {
+                    // Cells past the room's edge would be cut off and out of reach: a room for fewer takes more rows.
+                    let tiles = TileLayout::new(source, width, Vec2::splat(cell), gap);
+                    let fit = tiles.columns();
+                    tiles.in_columns(columns.min(fit))
+                }
             }
             None => TileLayout::new(source, width, Vec2::splat(cell), gap),
         };
@@ -573,6 +602,7 @@ impl<'a> SwatchTable<'a> {
     /// Shows the table.
     pub fn show_all(mut self, ui: &mut Ui) -> SwatchTableOutput {
         let (swatches, tips, wells) = (self.swatches, self.tips, self.wells);
+        let cell_keys = self.cell_keys.take();
         let shape = if self.arrangement == SwatchArrangement::Honeycomb { SwatchShape::Hexagon } else { SwatchShape::Square };
         let marks = self.marks.take();
         let drawn = self.drawn.take();
@@ -594,6 +624,10 @@ impl<'a> SwatchTable<'a> {
             let cell = match &marks {
                 Some(marks) => cell.marks(marks.of(key)),
                 None => cell,
+            };
+            let cell = match &cell_keys {
+                Some(prefix) if *key < swatches.len() => cell.automation_key(format!("{prefix}{key}")),
+                _ => cell,
             };
             let cell = match drawn.as_ref().filter(|_| *key < swatches.len()).and_then(|drawn| drawn.of(key)) {
                 Some(color) => cell.drawn(color),
@@ -770,7 +804,7 @@ impl Collection for SwatchTable<'_> {
     /// Where the table takes its width from its content it asks for every cell in one row, or its count per row: the
     /// room it is offered then wraps the cells, as it does where it is given the width. With `follow_width` it asks
     /// for one cell and wraps to the width the host's other content sets.
-    fn ideal_width(&self, _item: Option<Vec2>, _line: f32, cx: &StyleCx<'_>) -> f32 {
+    fn ideal_width(&self, _item: Option<Vec2>, _line: crate::contract::Line, cx: &StyleCx<'_>) -> f32 {
         let cells = self.cells();
         if self.arrangement == SwatchArrangement::Honeycomb {
             return HoneycombLayout::new(cells, self.cell(cx)).columns() as f32 * self.cell(cx) + 0.5;

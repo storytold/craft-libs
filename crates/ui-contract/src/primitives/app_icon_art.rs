@@ -196,7 +196,7 @@ fn png_at(bytes: &[u8], side: u32) -> Option<ColorImage> {
 }
 
 /// How many times `art`'s PNG master was decoded.
-#[cfg(feature = "testing")]
+#[cfg(feature = "suite")]
 pub(crate) fn master_decodes(art: &AppIconArt) -> usize {
     art.master_decodes.load(std::sync::atomic::Ordering::Relaxed)
 }

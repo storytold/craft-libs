@@ -205,7 +205,7 @@ impl CellGrid<'_> {
             let x = if rtl { header.left() } else { header.right() };
             let edge = Rect::from_min_max(Pos2::new(x - reach, top), Pos2::new(x + reach, bottom.max(top)));
             cx.part(COLUMN_EDGE.at(u64::from(column)), edge)
-                .sense(Sense::CLICK | Sense::DRAG)
+                .sense(Sense::CLICK | Sense::DRAG | Sense::HOLD_DRAGS)
                 .priority(HitPriority::new(HitLevel::Body, 1))
                 .cursor(CursorIcon::ResizeColumn)
                 .over()
@@ -242,7 +242,7 @@ impl CellGrid<'_> {
                     .pointer_only("Select the row is Shift+Space");
                 let edge = Rect::from_center_size(header.center_bottom(), Vec2::new(header.width(), reach * 2.0));
                 cx.part(ROW_EDGE.at(u64::from(row)), edge)
-                    .sense(Sense::CLICK | Sense::DRAG)
+                    .sense(Sense::CLICK | Sense::DRAG | Sense::HOLD_DRAGS)
                     .priority(HitPriority::new(HitLevel::Body, 1))
                     .cursor(CursorIcon::ResizeVertical)
                     .over()
@@ -395,7 +395,9 @@ impl CellGrid<'_> {
                 Some(cell) if open => self.paint_editor(&draw, cx, &editing, geometry.mirror_rect(geometry.cell_rect(cell))),
                 _ => {
                     let lead = selection.active().map_or(Rect::NOTHING, |cell| geometry.mirror_rect(geometry.cell_rect(*cell)));
-                    cx.editor_state(EditorState::new(Rect::from_min_size(lead.min, Vec2::new(0.0, lead.height())), &[], TextPos::new(0, 0)));
+                    let state = EditorState::new(Rect::from_min_size(lead.min, Vec2::new(0.0, lead.height())), &[], TextPos::new(0, 0));
+                    // Composing text opens a cell, so a composition that runs with none open has ended here.
+                    cx.editor_state(state.marked(false));
                 }
             }
         }
@@ -528,8 +530,7 @@ impl CellGrid<'_> {
         let lines = [EditorLine::new(&text, line, line.top() + layout.first_baseline, &runs)];
         let mut state = EditorState::new(Rect::from_min_size(top, Vec2::new(0.0, line.height())), &lines, at);
         state.selection = editing.draft.selection();
-        state.composing = editing.draft.composing();
-        cx.editor_state(state);
+        cx.editor_state(state.marked(editing.draft.composing()));
     }
 
     /// Shows the filter buttons, the error tag and the outline band over the sheet.
