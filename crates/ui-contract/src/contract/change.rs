@@ -165,10 +165,12 @@ fn run<C: Component>(mut comp: C, env: &Env) -> C {
         return comp;
     }
     debug_assert!(!taken.measured || !left.iter().any(|scoped| concerns::<C>(scoped)), "{}", unchanged::<C>());
+    let own = super::hooks::lift_own(&mut comp);
     for change in left.iter().map(|scoped| scoped.change.function()).filter(|change| C::takes_change(*change)) {
         let label = comp.common(Internal::new()).label.resolved(&env.words);
         comp = comp.changed(change, &ChangeCx { env, label: &label });
     }
+    super::hooks::set_down(&mut comp, own);
     comp.common_mut(Internal::new()).taken = Taken {
         ran: u16::try_from(changes.len()).unwrap_or(u16::MAX),
         #[cfg(debug_assertions)]

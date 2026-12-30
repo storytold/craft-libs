@@ -113,6 +113,32 @@ pub(crate) fn draft(memory: &mut MemoryStage, id: egui::Id) -> Option<String> {
     memory.shown::<TextMemory>(state_id(id)).text.draft.clone()
 }
 
+/// The egui widget of a component's declared text part.
+pub(crate) fn widget_of(id: egui::Id, decl: &TextDecl) -> egui::Id {
+    adapter::text_id(id, decl.part.key)
+}
+
+/// Whether this pass's text step reported a click on the text.
+pub(crate) fn clicked(core: &CxCore<'_>) -> bool {
+    core.texts.as_ref().is_some_and(|(_, text)| text.was_clicked())
+}
+
+/// Takes that click back, before the component reads it.
+pub(crate) fn drop_click(core: &mut CxCore<'_>) {
+    if let Some((_, text)) = &mut core.texts {
+        text.drop_click();
+    }
+}
+
+/// Notes `shown`, the value a `before_edit` hook gave for the typed one, as the value the open draft stands for: the
+/// next pass keeps the draft instead of reading a value set from outside.
+pub(crate) fn note_edited(memory: &mut MemoryStage, id: egui::Id, shown: Option<Shown>) {
+    let text = &mut memory.shown::<TextMemory>(state_id(id)).text;
+    if text.draft.is_some() {
+        text.seen = shown;
+    }
+}
+
 /// Whether a scrubbing field was in edit before the press that is now down: a press that becomes a drag scrubs and
 /// leaves edit as it found it, and only a click without travel enters it.
 #[derive(Clone, Default)]
@@ -1342,7 +1368,9 @@ pub(crate) fn run<C: Component>(
         line_break: done.line_break,
     };
     cx.core.texts = Some((part.key, Box::new(recorded)));
+    let cause = cx.core.cause.replace(crate::contract::EditCause::Typing);
     apply_events(cx, resolved.events);
+    cx.core.cause = cause;
     cx.core.memory.shown::<TextMemory>(done.state_id).text.seen = shown_copy(cx);
     end_pass(cx.core, part, keys, done.read_only, resolved.end);
 }

@@ -1904,6 +1904,49 @@ pub(crate) fn take_line_key(ctx: &Context, key: Key) -> bool {
     })
 }
 
+/// Removes the presses that gave `intent` from the events a text widget reads, for a hook that keeps it from the widget.
+pub(crate) fn take_press_of(ctx: &Context, intent: &craft_behavior::Intent) {
+    use craft_behavior::{Intent, NavMove};
+    let keys: &[Key] = match intent {
+        Intent::Submit | Intent::SubmitForce => &[Key::Enter],
+        Intent::Move(NavMove::Up, _) => &[Key::ArrowUp],
+        Intent::Move(NavMove::Down, _) => &[Key::ArrowDown],
+        Intent::Move(NavMove::Back | NavMove::Forward, _) => &[Key::ArrowLeft, Key::ArrowRight],
+        Intent::Move(NavMove::PageUp, _) => &[Key::PageUp],
+        Intent::Move(NavMove::PageDown, _) => &[Key::PageDown],
+        Intent::Move(NavMove::Start, _) => &[Key::Home],
+        Intent::Move(NavMove::End, _) => &[Key::End],
+        Intent::Delete { .. } => &[Key::Backspace, Key::Delete],
+        Intent::Tab | Intent::BackTab => &[Key::Tab],
+        _ => return,
+    };
+    ctx.input_mut(|input| input.events.retain(|event| !matches!(event, Event::Key { key, pressed: true, .. } if keys.contains(key))));
+}
+
+/// Puts `rewrite`'s answer in the place of each text typed this pass; `None` drops it. Paste and IME text are not typed.
+pub(crate) fn rewrite_text(ctx: &Context, mut rewrite: impl FnMut(&str) -> Option<String>) {
+    // The hook runs outside the input lock, since it may read the context.
+    let typed: Vec<String> =
+        ctx.input(|input| input.events.iter().filter_map(|event| if let Event::Text(text) = event { Some(text.clone()) } else { None }).collect());
+    if typed.is_empty() {
+        return;
+    }
+    let mut answers: Vec<Option<String>> = typed.iter().map(|text| rewrite(text)).collect();
+    answers.reverse();
+    ctx.input_mut(|input| {
+        input.events.retain_mut(|event| {
+            let Event::Text(text) = event else { return true };
+            match answers.pop().flatten() {
+                Some(answer) if !answer.is_empty() => {
+                    *text = answer;
+                    true
+                }
+                _ => false,
+            }
+        });
+    });
+}
+
 /// Removes this pass's Tab and Shift+Tab presses from the input events; returns the direction of one if there was
 /// one: `Some(true)` for Tab, `Some(false)` for Shift+Tab. A Tab with Ctrl, Cmd or Alt is the window's, not the
 /// field's, and stays.

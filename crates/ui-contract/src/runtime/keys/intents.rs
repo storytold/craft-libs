@@ -1,5 +1,6 @@
 //! The intents routed to a component and what it leaves untaken: Submit, Cancel, Escape and context requests.
 
+use super::hook::{EditCause, InputReply};
 use super::route::push;
 use super::{Nudge, Source, Stage, current, with};
 use crate::runtime::commands::EditOrigin;
@@ -66,9 +67,40 @@ pub struct Intents {
     /// The parts AccessKit's Expand and Collapse click (`SubNode::expands_by_click`).
     expand_clicks: Vec<PartRef>,
     whole_reset: bool,
+    /// What a `before_input` hook changed about each of `items`, read by index; empty without a hook.
+    verdicts: Vec<Verdict>,
+    /// What gave the last move, value or wheel share taken, for the edit it makes.
+    pub(crate) cause: EditCause,
+}
+
+/// How `settle` counts an item a hook decided on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Verdict {
+    /// As the component left it.
+    #[default]
+    Component,
+    /// Taken, whether the component took it or not.
+    Taken,
+    /// Left, though the component never saw it.
+    Left,
 }
 
 impl Intents {
+    /// Asks `hook` about each untaken item, in arrival order, and marks what it decides.
+    pub(crate) fn ask(&mut self, mut hook: impl FnMut(&Intent, Mods) -> InputReply) {
+        self.verdicts = vec![Verdict::Component; self.items.len()];
+        for (at, (item, taken)) in self.items.iter_mut().enumerate().filter(|(_, (_, taken))| !taken) {
+            let mods = self.sources.get(at).copied().flatten().map_or(Mods::NONE, |source| source.mods);
+            match hook(item, mods) {
+                InputReply::Control => {}
+                InputReply::ControlOnly => self.verdicts[at] = Verdict::Taken,
+                InputReply::App => (*taken, self.verdicts[at]) = (true, Verdict::Taken),
+                InputReply::Around => (*taken, self.verdicts[at]) = (true, Verdict::Left),
+                InputReply::Instead(intent) => (*item, self.verdicts[at]) = (intent, Verdict::Taken),
+            }
+        }
+    }
+
     /// Makes the first activation consumed by the component pipeline available in arrival order again.
     /// A component can then read it with navigation through [`take_where`](Self::take_where).
     pub fn restore_activation(&mut self) {
@@ -118,6 +150,11 @@ impl Intents {
             Intent::Digit(digit) => Some(digit),
             _ => None,
         }
+    }
+
+    /// Whether an AccessKit click on the component or a part of it activated it, not a key; reads without taking.
+    pub(crate) fn activated_by_access(&self) -> bool {
+        self.access_click.is_some()
     }
 
     /// Whether an AccessKit click names some part of the component; reads without taking.
@@ -284,6 +321,8 @@ impl Intents {
         if matches!(mv, NavMove::Back | NavMove::Forward | NavMove::Up | NavMove::Down) {
             self.took_arrows.push(mv);
         }
+        let assistive = matches!(self.items[at].0, Intent::Access(_)) || (!keyed && matches!(mv, NavMove::Back | NavMove::Forward));
+        self.cause = if assistive { EditCause::Assistive } else { EditCause::Key };
         let pressed = self.sources.get(at).and_then(|source| *source).map_or(Mods::NONE, |source| source.mods);
         Some((mv, mods, keyed, pressed))
     }
@@ -406,6 +445,7 @@ impl Intents {
         match self.set_value {
             Some((target, value)) if target == part => {
                 self.set_value = None;
+                self.cause = EditCause::Assistive;
                 Some(value)
             }
             _ => None,
@@ -542,6 +582,8 @@ pub fn intents_of(ctx: &Context, id: Option<Id>, rtl: bool) -> Intents {
         access_click: routed.access_click,
         expand_clicks: routed.expand_clicks,
         whole_reset: routed.whole_reset,
+        verdicts: Vec::new(),
+        cause: Default::default(),
     }
 }
 
@@ -805,7 +847,11 @@ pub fn settle(ctx: &Context, id: Option<Id>, intents: &Intents) {
     }
     current(ctx, |stage| {
         let Some(routed) = stage.routed.get_mut(&id) else { return };
-        let mut taken = intents.items.iter().map(|(_, taken)| *taken);
+        let mut taken = intents.items.iter().enumerate().map(|(at, (_, taken))| match intents.verdicts.get(at) {
+            Some(Verdict::Taken) => true,
+            Some(Verdict::Left) => false,
+            _ => *taken,
+        });
         routed.items.retain(|item| {
             let taken = taken.next().unwrap_or(false);
             !taken && !item.discarded

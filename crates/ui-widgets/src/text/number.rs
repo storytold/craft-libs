@@ -1751,10 +1751,21 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             if drafts {
                 self.put_draft(cx, next);
             } else {
+                cx.note_step(self.edit_step(&rule, scale));
                 cx.set(V::of_number(next));
+                cx.note_step(None);
             }
         }
         next.is_some()
+    }
+
+    /// The step of one key press or notch of `scale`, in the value's unit, for the app's edit hook. None on a field whose
+    /// steps lie on no grid.
+    fn edit_step(&self, rule: &Rule, scale: f64) -> Option<f64> {
+        let grid =
+            self.stepper.is_none() && !self.step_keeps_decimals && !self.round_trip_f32 && matches!(self.offset_precision, OffsetPrecision::Shown);
+        let whole_popup = self.whole_only && self.popup_slider.is_some();
+        grid.then(|| self.to_stored(if whole_popup { (whole_step(rule.step) * scale).round().max(1.0) } else { rule.step * scale }))
     }
 
     /// A field's explicit whole-step mode wins. A host may otherwise opt ordinary fields into grid landing
@@ -1868,6 +1879,10 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 }
             };
             self.stepper = stepper;
+            let notch = wheel_notches(&steps, ValueAxes::Both, &wheel, rtl, wheel_rule).filter(|_| !proportional).and_then(|turn| {
+                let scale = if self.whole_steps { turn.scale.max(1.0) } else { turn.scale };
+                self.edit_step(rule, scale)
+            });
             // A checked walk can return to its origin before the final binding correction; keep that proposal.
             self.stepped |= next.is_some();
             match (drafting, next) {
@@ -1879,7 +1894,9 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 }
                 (false, next) => {
                     let stepped = next.is_some();
+                    cx.note_step(notch);
                     cx.wheel_run(wheel.phase, next);
+                    cx.note_step(None);
                     // A notch during a drag on an options bar's label adds to the drag (photocraft#27194), from the
                     // value the binding's check leaves it, which the field shows from this pass on.
                     if self.label_scrub_focuses() && stepped {

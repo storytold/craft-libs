@@ -59,6 +59,20 @@ impl CxCore<'_> {
         same
     }
 
+    /// What makes an edit queued now.
+    fn edit_cause(&self) -> crate::contract::EditCause {
+        use crate::contract::EditCause;
+        let pressed = |press: craft_behavior::PressState| !matches!(press.phase, PressPhase::Idle | PressPhase::Hover);
+        match (self.cause, self.intents.cause) {
+            (Some(cause), _) => cause,
+            (None, EditCause::Other) if self.activation.as_ref().is_some_and(|activation| activation.by_key) => {
+                if self.intents.activated_by_access() { EditCause::Assistive } else { EditCause::Key }
+            }
+            (None, EditCause::Other) if pressed(self.press) || self.results.values().any(|part| pressed(part.press)) => EditCause::Pointer,
+            (None, taken) => taken,
+        }
+    }
+
     /// The resolved label as the name an edit event carries.
     #[doc(hidden)]
     pub fn label_arc(&self) -> Arc<str> {
@@ -233,6 +247,11 @@ impl<V: Value> ValueCx<'_, '_, V> {
     /// Queues `event` for the apply step, noting the shown value first if it is the first edit since the last apply.
     pub(crate) fn queue(&mut self, event: EditEvent<V>) {
         self.record_shown_before_edits();
+        if self.core.resolved.hooks.is_some_and(|hooks| hooks.asks_edit()) {
+            let cause = (self.core.edit_cause(), self.core.step);
+            self.core.causes.resize(self.events.len(), Default::default());
+            self.core.causes.push(cause);
+        }
         self.events.push(event);
     }
 
@@ -601,6 +620,12 @@ impl<C: Component> Cx<'_, C> {
         self.mixed = value.mixed;
     }
 
+    /// Notes `step`, in the value's unit, as the size of the key press or notch that makes the edits queued until the
+    /// next call, for the app's `before_edit` hook (`EditAsk::step`).
+    pub fn note_step(&mut self, step: Option<f64>) {
+        self.core.step = step;
+    }
+
     /// Advances the component's wheel run, one edit gesture through the gesture slot: a notch with `Some(next)`
     /// proposes it (the first notch begins the run), and a `WheelPhase::End` share, which the runtime hands a value
     /// control when the wheel gesture ends, commits a running run. A `WheelPhase::Start` share, which the runtime
@@ -619,7 +644,9 @@ impl<C: Component> Cx<'_, C> {
         }
         if let Some(next) = next {
             let pressed = self.core.press_held() || self.label_scrub_held();
+            let cause = self.core.cause.replace(crate::contract::EditCause::Wheel);
             self.propose(next);
+            self.core.cause = cause;
             let slot = self.gesture_slot();
             if slot.is_running() && !pressed {
                 slot.wheel = true;

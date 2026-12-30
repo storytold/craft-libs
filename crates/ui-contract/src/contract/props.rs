@@ -54,6 +54,8 @@ pub struct Common {
     pub(crate) adjust: Option<crate::style::Adjustments>,
     /// The changes of the scopes around it that ran on the component (`Change`).
     pub(crate) taken: super::Taken,
+    /// The app's hooks (`HookProps`); none costs nothing.
+    pub(crate) hooks: Option<std::rc::Rc<super::Hooks>>,
 }
 
 /// Whether a control's value is being written live, as it plays: a mixer's automation mode while its lane records.
@@ -98,6 +100,7 @@ impl Common {
             canvas_layer: super::CanvasLayer::Shown,
             adjust: None,
             taken: super::Taken::NONE,
+            hooks: None,
         }
     }
 }
@@ -361,6 +364,8 @@ pub struct Resolved<'p> {
     pub(crate) ltr_axis: bool,
     /// `Common.canvas_layer`.
     pub(crate) canvas_layer: super::CanvasLayer,
+    /// `Common.hooks`.
+    pub(crate) hooks: Option<&'p std::rc::Rc<super::Hooks>>,
     /// `Common.sizing`: a leaf's own sizing.
     pub(crate) sizing: Option<Sizing>,
     /// `Common.adjust`.

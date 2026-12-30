@@ -198,7 +198,9 @@ impl<'a, V: Value> ValueSteps<'a> for StepsOf<'_, 'a, V> {
         let Some(scrub) = &self.scrub else { return };
         let write = scrub.part_write.as_ref().filter(|_| super::label::part_pressed(&scrub.parts, self.vals.core)).unwrap_or(&scrub.write);
         let next = write(start, at);
+        let cause = self.vals.core.cause.replace(crate::contract::EditCause::Pointer);
         self.vals.take_proposal(next);
+        self.vals.core.cause = cause;
     }
 
     #[inline(never)]

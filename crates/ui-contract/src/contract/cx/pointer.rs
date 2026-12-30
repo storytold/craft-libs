@@ -169,6 +169,9 @@ impl Pointer for CxCore<'_> {
             wheel.touch_center = wheel.touch_center.map(|center| map.to_layer(center));
         }
         if !self.wheel_blocked() {
+            if wheel.scroll != Vec2::ZERO {
+                self.intents.cause = crate::contract::EditCause::Wheel;
+            }
             return Some(wheel);
         }
         // The notches of a blocked gesture are taken and dropped, so they neither step the component nor scroll what

@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 mod claims;
+mod hook;
 mod input;
 mod intents;
 mod nodes;
@@ -41,6 +42,8 @@ pub use claims::{claim_alt_tap, take_alt_tap};
 pub(crate) use claims::{fire_claimed, hold_escape};
 /// The types `Intents` reads and returns, for an app that reads the window's intents (`with_window_intents`).
 pub use craft_behavior::{AccessRequest, Intent, MoveMods, NavMove, PartRef};
+#[doc(hidden)]
+pub use hook::{EditCause, InputReply};
 #[doc(hidden)]
 pub use input::held_in;
 #[doc(hidden)]

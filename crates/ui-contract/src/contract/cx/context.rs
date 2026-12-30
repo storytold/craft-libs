@@ -39,6 +39,10 @@ pub struct Activation {
 /// The text part's result of a pass as the core holds it: `Cx::text` reads the typed outcome, the response reads
 /// the rest without the value type.
 pub(crate) trait TextResult {
+    /// The text was clicked this pass.
+    fn was_clicked(&self) -> bool;
+    /// Takes the click back.
+    fn drop_click(&mut self);
     /// The modifiers of the Enter that submitted the part this pass; none when it did not submit.
     fn submit_mods(&self) -> craft_keymap::Mods;
     /// Whether Tab (`Some(true)`) or Shift+Tab (`Some(false)`) moved focus off the part this pass.
@@ -68,6 +72,14 @@ pub(crate) struct RecordedText<V> {
 }
 
 impl<V: 'static> TextResult for RecordedText<V> {
+    fn was_clicked(&self) -> bool {
+        self.outcome.clicked
+    }
+
+    fn drop_click(&mut self) {
+        self.outcome.clicked = false;
+    }
+
     fn submit_mods(&self) -> craft_keymap::Mods {
         self.submit_mods
     }
@@ -149,6 +161,14 @@ pub struct CxCore<'a> {
     /// An owned copy of the intents routed to this id.
     #[doc(hidden)]
     pub intents: Intents,
+    /// What makes the edits queued now, when it is not the last intent taken: typing, the wheel or a scrub.
+    pub(crate) cause: Option<crate::contract::EditCause>,
+    /// The step of the key press or notch whose edits are queued now (`Cx::note_step`).
+    pub(crate) step: Option<f64>,
+    /// The cause and step of each event of the pass, by index; kept only with a `before_edit` hook.
+    pub(crate) causes: Vec<(crate::contract::EditCause, Option<f64>)>,
+    /// A `before_edit` hook replaced a value applied as it was typed: the open draft stands for the replacement.
+    pub(crate) retyped: bool,
     #[doc(hidden)]
     pub memory: &'a mut MemoryStage,
     #[doc(hidden)]
