@@ -324,6 +324,11 @@ fn use_targets(text: &str) -> HashMap<String, Range<usize>> {
     let mut reader = Reader::from_str(text);
     while let Ok(event) = reader.read_event() {
         match event {
+            XmlEvent::Start(e) if e.name().into_inner() == b"metadata" => {
+                if reader.read_to_end(e.name()).is_err() {
+                    break;
+                }
+            }
             XmlEvent::Start(e) | XmlEvent::Empty(e) if e.name().into_inner() == b"use" => {
                 wanted.extend(use_target(&e));
             }
@@ -338,6 +343,12 @@ fn use_targets(text: &str) -> HashMap<String, Range<usize>> {
     while !(wanted.is_empty() && open.is_empty()) {
         let start = reader.buffer_position() as usize;
         match reader.read_event() {
+            // A shape name inside application metadata is not a drawing definition.
+            Ok(XmlEvent::Start(e)) if e.name().into_inner() == b"metadata" => {
+                if reader.read_to_end(e.name()).is_err() {
+                    break;
+                }
+            }
             Ok(XmlEvent::Start(e)) => {
                 if let Some(id) = attr(&e, b"id").and_then(|id| wanted.take(&id)) {
                     open.push((depth, start, id));
@@ -595,11 +606,15 @@ impl Walker<'_> {
             }
             return Ok(());
         }
-        let p = |x, y| Point::new(num(e, x, 0.), num(e, y, 0.));
+        let (width, height) = self.viewport_size;
+        let coordinate = |name: &[u8], side| {
+            if self.drawing.is_empty() { num(e, name, 0.) } else { extent(e, name, side).unwrap_or(0.) }
+        };
+        let p = |x, y| Point::new(coordinate(x, width), coordinate(y, height));
         let primitive = match name {
             b"use" => return self.copy(e),
             b"rect" => {
-                let (x, y, w, h) = (num(e, b"x", 0.), num(e, b"y", 0.), num(e, b"width", 0.), num(e, b"height", 0.));
+                let (x, y, w, h) = (coordinate(b"x", width), coordinate(b"y", height), coordinate(b"width", width), coordinate(b"height", height));
                 if w <= 0. || h <= 0. {
                     return Ok(());
                 }
@@ -610,14 +625,16 @@ impl Walker<'_> {
                 Primitive::Rect { x, y, width: w, height: h, rx, ry }
             }
             b"circle" => {
-                let r = num(e, b"r", 0.);
+                // SVG percentage radii use the normalized viewport diagonal.
+                let diagonal = width.zip(height).map(|(w, h)| w.hypot(h) / std::f64::consts::SQRT_2);
+                let r = coordinate(b"r", diagonal);
                 if r <= 0. {
                     return Ok(());
                 }
                 Primitive::Circle { center: p(b"cx", b"cy"), radius: r }
             }
             b"ellipse" => {
-                let (rx, ry) = (num(e, b"rx", 0.), num(e, b"ry", 0.));
+                let (rx, ry) = (coordinate(b"rx", width), coordinate(b"ry", height));
                 if rx <= 0. || ry <= 0. {
                     return Ok(());
                 }
@@ -867,6 +884,37 @@ mod tests {
         assert_eq!(doc.shapes.iter().map(|s| s.layer.as_str()).collect::<Vec<_>>(), ["0", "valves", "valves"]);
         assert_eq!(doc.layers, ["valves"]);
         assert!(doc.skipped.is_empty(), "{:?}", doc.skipped);
+    }
+
+    #[test]
+    fn copies_skip_metadata_but_still_find_definitions() {
+        let (placed, doc) = circles(
+            r##"<metadata><data xmlns="urn:example"><circle id="data" r="8"/></data></metadata>
+            <defs><circle id="dot" r="1"/></defs><use href="#data"/><use href="#dot"/>"##,
+        );
+        assert_eq!(placed.len(), 1);
+        assert_eq!(doc.skipped.get(&Skipped::Use), Some(&1));
+    }
+
+    #[test]
+    fn copied_geometry_uses_the_inner_axes_and_normalized_diagonal() {
+        let copy = |shapes: &str| {
+            import(&format!(
+                r##"<svg viewBox="0 0 300 200"><symbol id="s" viewBox="0 0 70 10">{shapes}</symbol>
+                <use href="#s" width="140" height="20"/></svg>"##
+            ))
+            .unwrap()
+        };
+        let relative = copy(
+            r#"<rect x="10%" y="20%" width="50%" height="50%"/><circle cx="50%" cy="50%" r="10%"/>
+            <ellipse cx="20%" cy="10%" rx="10%" ry="20%"/><line x1="10%" y1="20%" x2="50%" y2="50%"/>"#,
+        );
+        let absolute = copy(
+            r#"<rect x="7" y="2" width="35" height="5"/><circle cx="35" cy="5" r="5"/>
+            <ellipse cx="14" cy="1" rx="7" ry="2"/><line x1="7" y1="2" x2="35" y2="5"/>"#,
+        );
+        assert_eq!(absolute.shapes.len(), 4);
+        assert_eq!(relative, absolute);
     }
 
     #[test]
