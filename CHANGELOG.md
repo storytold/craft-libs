@@ -4,11 +4,6 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-ui-canvas: a crop handle dragged past the opposite side snaps where it is
-
-- Once a crop edge or corner was dragged past the opposite side, snapping read the side that stays put instead of the
-  one under the pointer: a guide near the fixed side moved the frame, and a guide at the dragged side did nothing.
-
 ### craft-theme: a theme can colour each bar of a window
 
 - New colour roles `surface.menu_bar`, `surface.options_bar`, `surface.tool_bar` and `surface.status_bar`
@@ -970,6 +965,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   focused a canvas that nudges on that chord keeps it, as it keeps any other arrow chord of another panel.
 - The other checks for a bound Alt chord count the variant too: its press types no text, and it comes before a menu
   title's access key. In a text field, Alt chords that the typing rule leaves to the text still type.
+
+### craft-ui-canvas: a crop handle dragged past the opposite side snaps where it is
+
+- Once a crop edge or corner was dragged past the opposite side, snapping read the side that stays put instead of the
+  one under the pointer: a guide near the fixed side moved the frame, and a guide at the dragged side did nothing.
+- A resize step that would go under the smallest side takes no correction from a guide near the frame it keeps, which
+  could move the frame to the other side of the fixed one.
 
 ### craft-ui-panels: dialog buttons stay whole beside footer controls that wrap
 

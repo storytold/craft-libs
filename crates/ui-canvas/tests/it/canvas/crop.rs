@@ -1177,6 +1177,29 @@ fn an_edge_dragged_past_the_opposite_side_snaps_where_the_pointer_holds_it() {
     }
 }
 
+/// A step that would leave less than the smallest side keeps the last frame, and the pointer is then away from the
+/// frame's edge: a guide near either edge of that frame does not move the pointer to the other side.
+#[trial]
+fn a_guide_near_the_kept_frame_does_not_move_a_refused_resize() {
+    for guide in [43.0, 103.0] {
+        let mut setup = Setup::new();
+        setup.snap_x = Some(guide);
+        let mut rig = Rig::new(CropBox::upright(RECT), setup);
+        let (from, past, back) = (rig.at(300.0, 150.0), rig.at(40.0, 150.0), rig.at(99.5, 150.0));
+        rig.press(from);
+        // Control turns snapping off, so the frame goes past its left side without a guide.
+        rig.frames.hold(Modifiers::CTRL);
+        rig.move_to(from.lerp(past, 0.5));
+        rig.move_to(past);
+        assert_eq!((rig.rect().x0, rig.rect().x1), (40.0, 100.0), "the frame past its left side");
+        rig.frames.hold(Modifiers::NONE);
+        rig.move_to(back);
+        assert_eq!((rig.rect().x0, rig.rect().x1), (40.0, 100.0), "a guide at {guide}: half a unit is refused, the frame stays");
+        rig.release(back);
+        assert_eq!((rig.rect().x0, rig.rect().x1), (40.0, 100.0), "a guide at {guide}: after the release");
+    }
+}
+
 #[trial]
 fn a_corner_dragged_past_the_opposite_sides_snaps_where_the_pointer_holds_it() {
     let turned = |v: (f64, f64), angle| craft_behavior::geometry::crop::turn(Point::new(v.0, v.1), Point::ZERO, angle).to_vec2();
