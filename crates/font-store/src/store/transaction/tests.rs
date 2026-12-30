@@ -62,7 +62,28 @@ fn a_new_font_that_cannot_move_out_is_deleted_only_while_it_is_the_stores() {
     assert_eq!(std::fs::read(&theirs).unwrap(), b"mine");
 }
 
-/// Copies the folder `from` with what is in it.
+/// The record of an install that replaces its second font says when each of its fonts was written, also of the first one,
+/// which is in the folder by then.
+#[test]
+fn the_record_of_an_install_says_when_its_fonts_were_written() {
+    let root = Root(std::env::temp_dir().join(format!("craft-font-store-written-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&root.0);
+    let family = root.0.join("family");
+    std::fs::create_dir_all(&family).unwrap();
+    std::fs::write(family.join("B.ttf"), b"old").unwrap();
+    let stage = Stage::new(&root.0).unwrap();
+    let staged = ["A.ttf", "B.ttf", "C.ttf"].map(|name| stage.write(name, b"new").unwrap());
+    for (file, day) in staged.iter().zip(1..) {
+        let written = SystemTime::UNIX_EPOCH + Duration::from_secs(day * 86_400);
+        std::fs::File::options().write(true).open(&file.path).unwrap().set_modified(written).unwrap();
+    }
+    let _commit = Commit::apply(Folder::ByPath(family), &stage, &staged, &go_on).unwrap();
+    let record: serde_json::Value = serde_json::from_slice(&std::fs::read(stage.dir.join(".install.json")).unwrap()).unwrap();
+    let days = [0, 1, 2].map(|i| record["files"][i]["written"]["secs_since_epoch"].as_u64().map(|secs| secs / 86_400));
+    assert_eq!(days, [Some(1), Some(2), Some(3)]);
+}
+
+/// Copies the folder `from` with what is in it and when that was written.
 fn copy_folder(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     for entry in std::fs::read_dir(from).unwrap() {
@@ -71,7 +92,9 @@ fn copy_folder(from: &Path, to: &Path) {
         if entry.file_type().unwrap().is_dir() {
             copy_folder(&entry.path(), &copy);
         } else {
-            std::fs::copy(entry.path(), copy).unwrap();
+            std::fs::copy(entry.path(), &copy).unwrap();
+            let written = entry.metadata().unwrap().modified().unwrap();
+            std::fs::File::options().write(true).open(copy).unwrap().set_modified(written).unwrap();
         }
     }
 }
@@ -100,7 +123,7 @@ fn a_failed_install_records_its_fonts_before_it_takes_them_out() {
 }
 
 /// Another program puts its font in the place of a new one right before that one is taken out again, and the process ends
-/// then. Its font goes back, or stays for the user when something else has the place by now.
+/// then. Its font goes back, also one with the same bytes, or stays for the user when something else has the place by now.
 #[test]
 fn a_font_of_another_program_that_went_out_with_a_failed_install_is_not_lost() {
     let root = Root(std::env::temp_dir().join(format!("craft-font-store-theirs-{}", std::process::id())));
@@ -108,10 +131,16 @@ fn a_font_of_another_program_that_went_out_with_a_failed_install_is_not_lost() {
     let (running, family) = (root.0.join("running"), root.0.join("running/family"));
     std::fs::create_dir_all(&family).unwrap();
     let stage = Stage::new(&running).unwrap();
-    let staged = ["A.ttf", "B.ttf"].map(|name| stage.write(name, b"new").unwrap());
+    let staged = ["A.ttf", "B.ttf", "C.ttf"].map(|name| stage.write(name, b"new").unwrap());
     let mut commit = Commit::apply(Folder::ByPath(family.clone()), &stage, &staged, &go_on).unwrap();
     commit.note_new_files();
-    let theirs = family.join("A.ttf");
+    let (theirs, same) = (family.join("A.ttf"), family.join("C.ttf"));
+    let copy = || {
+        std::fs::remove_file(&same).unwrap();
+        std::fs::write(&same, b"new").unwrap();
+        std::fs::File::options().write(true).open(&same).unwrap().set_modified(SystemTime::UNIX_EPOCH).unwrap();
+    };
+    commit.take_new_out(&commit.moved[2], &copy, &|| {}).unwrap();
     let replace = || {
         std::fs::remove_file(&theirs).unwrap();
         std::fs::write(&theirs, b"mine").unwrap();
@@ -132,6 +161,7 @@ fn a_font_of_another_program_that_went_out_with_a_failed_install_is_not_lost() {
             drop(store.lock().unwrap());
             assert_eq!(std::fs::read_to_string(&first).unwrap(), place.unwrap_or("mine"));
             assert!(!store.dir.join("family/B.ttf").exists(), "the new font does not go back");
+            assert_eq!(std::fs::read(store.dir.join("family/C.ttf")).unwrap(), b"new");
             let staging = open_or_create_folder(&path).unwrap();
             assert_eq!(is_waiting(&staging, name), place.is_some(), "{place:?}");
         }

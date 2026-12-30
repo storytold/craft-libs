@@ -64,8 +64,8 @@ use super::super::folder::{append_staged, move_new_between, open_folder, rename_
 use super::super::own::regular_file_sha256;
 use super::unfinished::{is_staged, kept_by_removals, named_by_removals, put_file_back, remove_or_empty};
 use super::{
-    Dir, Error, Folder, FontStore, MAX_FILE_BYTES, MAX_MANIFEST_BYTES, Path, PathBuf, STAGE_NAMES, STAGING, Settled, Stage, Write, create_staged,
-    find_staged, io, open_stage, read_staged, remove_staged, safe_dir, safe_file_name, sha256_hex,
+    Dir, Error, Folder, FontStore, MAX_FILE_BYTES, MAX_MANIFEST_BYTES, Path, PathBuf, STAGE_NAMES, STAGING, Settled, Stage, SystemTime, Write,
+    create_staged, find_staged, io, open_stage, read_staged, remove_staged, safe_dir, safe_file_name, sha256_hex,
 };
 
 /// The record's name in an install's stage. Managed file names cannot start with a dot.
@@ -99,12 +99,29 @@ struct Record {
 }
 
 #[derive(Serialize, Deserialize)]
-struct NewFile {
+pub(super) struct NewFile {
     name: String,
     sha256: String,
+    /// When it was written, which tells it from a copy that another program puts in its place. Records of earlier
+    /// versions of this crate don't have it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    written: Option<SystemTime>,
     /// Set when the file that this one replaced doesn't go back any more.
     #[serde(skip)]
     out: Option<Out>,
+}
+
+impl NewFile {
+    pub(super) fn new(name: &str, sha256: &str, written: Option<SystemTime>) -> Self {
+        Self { name: name.to_owned(), sha256: sha256.to_owned(), written, out: None }
+    }
+
+    /// Whether the file at `path` in the temporary folder open as `stage` is this one.
+    fn is_at(&self, stage: &Dir, path: &Path) -> std::io::Result<bool> {
+        let written = find_staged(stage, path)?.modified().ok().map(|time| time.into_std());
+        Ok((self.written.is_none() || written == self.written)
+            && read_staged(stage, path, MAX_FILE_BYTES)?.is_some_and(|bytes| sha256_hex(&bytes) == self.sha256))
+    }
 }
 
 /// What becomes of an old file that doesn't go back. The record gets a line at its end for it: a line break, a space
@@ -221,7 +238,7 @@ impl Record {
 /// The new file itself stays in the temporary folder at `dir`, open as `stage`, and goes with it.
 fn put_theirs_back(folder: &mut Folder, stage: &Dir, dir: &Path, path: &Path, file: &NewFile) -> std::io::Result<bool> {
     let taken = dir.join(new_name(&file.name));
-    if !is_staged(stage, &taken)? || read_staged(stage, &taken, MAX_FILE_BYTES)?.is_some_and(|bytes| sha256_hex(&bytes) == file.sha256) {
+    if !is_staged(stage, &taken)? || file.is_at(stage, &taken)? {
         return Ok(false);
     }
     match put_file_back(folder, stage, &taken, &path.join(&file.name)) {
@@ -470,12 +487,11 @@ fn add_line(stage: &Dir, name: &str, out: Out) -> std::io::Result<()> {
     append_staged(stage, Path::new(RECORD), &line)
 }
 
-/// Records that `files`, each a name and a sha256, move into `folder`, in the temporary folder open as `stage`: before
-/// the first of them replaces something there, or before the first one that replaced nothing is taken out again.
-pub(super) fn note_install<'a>(store: &Path, folder: &Folder, files: impl Iterator<Item = (&'a str, &'a str)>, stage: &Dir) -> Result<(), Error> {
+/// Records that `files` move into `folder`, in the temporary folder open as `stage`: before the first of them replaces
+/// something there, or before the first one that replaced nothing is taken out again.
+pub(super) fn note_install(store: &Path, folder: &Folder, files: Vec<NewFile>, stage: &Dir) -> Result<(), Error> {
     let write = || -> std::io::Result<()> {
         let dir = dir_in(store, folder)?;
-        let files = files.map(|(name, sha256)| NewFile { name: name.to_owned(), sha256: sha256.to_owned(), out: None }).collect();
         let record = Record { dir, is_own: !matches!(folder, Folder::ByPath(_)), files };
         let mut file = create_staged(stage, Path::new(RECORD))?;
         file.write_all(&serde_json::to_vec(&record)?)?;

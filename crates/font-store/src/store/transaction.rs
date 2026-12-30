@@ -22,7 +22,7 @@ mod unfinished;
 mod unfinished_installs;
 use unfinished::{Record, forget};
 pub(super) use unfinished::{WHOLE, forget_failed};
-use unfinished_installs::{delete_superseded, forget_install, is_waiting, keep_for_user, new_name, note_install, old_name};
+use unfinished_installs::{NewFile, delete_superseded, forget_install, is_waiting, keep_for_user, new_name, note_install, old_name};
 
 const LOCK_POLL: Duration = Duration::from_millis(10);
 /// The ledger's name in a removal's stage. Managed file names cannot start with a dot.
@@ -676,7 +676,10 @@ impl<'a> Commit<'a> {
         if self.folder.find(&dest).is_ok() {
             // So that the replaced file goes back when the process ends before the new one is in.
             if !self.noted {
-                let files = staged.iter().map(|file| (file.name.as_str(), file.sha256.as_str()));
+                // The ones before this one are in the folder already.
+                let written = |file: &Staged| find_staged(&self.opened, &file.path).ok()?.modified().ok().map(|time| time.into_std());
+                let time = |i: usize, file| self.moved.get(i).map_or_else(|| written(file), |moved| moved.stamp.map(|(_, _, time)| time));
+                let files = staged.iter().enumerate().map(|(i, file)| NewFile::new(&file.name, &file.sha256, time(i, file))).collect();
                 note_install(store_of(self.stage), &self.folder, files, &self.opened)?;
                 self.noted = true;
             }
@@ -740,7 +743,8 @@ impl<'a> Commit<'a> {
         if self.noted || self.moved.is_empty() {
             return;
         }
-        let files = self.moved.iter().filter_map(|moved| Some((moved.dest.file_name()?.to_str()?, moved.sha256.as_str())));
+        let new_file = |moved: &MovedIn| Some(NewFile::new(moved.dest.file_name()?.to_str()?, &moved.sha256, moved.stamp.map(|(_, _, time)| time)));
+        let files = self.moved.iter().filter_map(new_file).collect();
         match note_install(store_of(self.stage), &self.folder, files, &self.opened) {
             Ok(()) => self.noted = true,
             Err(error) => log::warn!("the new fonts are deleted where they are: {error}"),
