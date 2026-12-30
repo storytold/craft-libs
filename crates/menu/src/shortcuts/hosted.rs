@@ -157,4 +157,18 @@ impl StackDialog for HostedShortcuts {
         let (dialog, state) = self.dialog();
         dialog.set_field_in(&say, state, field, &value)
     }
+
+    /// Sets the fields in turn, each over what the ones before it left. A refusal puts back the shortcuts, the sets and
+    /// the dialog's own state as they were before the first, so the undo steps and the message of the list go too; the
+    /// refusal returned says why.
+    fn set_json_fields(&mut self, ctx: &Context, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
+        let before = (self.keymap.clone(), self.sets.clone(), self.state.clone());
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                (self.keymap, self.sets, self.state) = before;
+                return Err(refusal);
+            }
+        }
+        Ok(())
+    }
 }

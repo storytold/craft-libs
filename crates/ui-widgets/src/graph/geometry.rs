@@ -1,6 +1,6 @@
 //! Unzoomed graph geometry survives pan, selection and frame boundaries. A wire's hull contains
-//! even a folded cubic with both endpoints outside the viewport.
-use super::{NodeGraph, NodeId, PortRef, Wire, sampled, wire_controls};
+//! even a folded cubic with both endpoints outside the viewport, and every corner of an orthogonal wire.
+use super::{NodeGraph, NodeId, PortRef, Wire, WireRoute, route_controls, route_points};
 use craft_behavior::SpatialLayout;
 use egui::{Pos2, Rect};
 use std::{
@@ -15,21 +15,31 @@ impl GeometryStore {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
+/// A wire's path: the four points its route builds it on (`route_controls`) and, once asked for, its polyline.
 #[derive(Debug, Default)]
 struct Curve {
+    route: WireRoute,
     controls: Option<[Pos2; 4]>,
     samples: OnceLock<Arc<[Pos2]>>,
 }
 impl Curve {
-    fn new(controls: Option<[Pos2; 4]>) -> Self {
-        Self { controls, samples: Default::default() }
+    fn new(route: WireRoute, controls: Option<[Pos2; 4]>) -> Self {
+        Self { route, controls, samples: Default::default() }
     }
+    /// The rect culling, hit-testing and the marquee find the wire by. A curve lies in its controls' hull, so its
+    /// samples wait until the wire is painted or hit; an orthogonal wire's corners may stand past its controls (the
+    /// detour of ends on one row), so they join it.
     fn bounds(&self) -> Rect {
-        self.controls.as_ref().map_or(Rect::NOTHING, |p| Rect::from_points(p))
+        let Some(controls) = self.controls.as_ref() else { return Rect::NOTHING };
+        let hull = Rect::from_points(controls);
+        match self.route {
+            WireRoute::Curve => hull,
+            WireRoute::Orthogonal => self.points().map_or(hull, |corners| hull.union(Rect::from_points(corners))),
+        }
     }
     fn points(&self) -> Option<&Arc<[Pos2]>> {
         let controls = self.controls?;
-        Some(self.samples.get_or_init(|| sampled(controls).into()))
+        Some(self.samples.get_or_init(|| route_points(self.route, controls).into()))
     }
 }
 pub(super) type IncomingPorts = Arc<HashMap<usize, (u64, PortRef)>>;
@@ -37,6 +47,7 @@ pub(super) type IncomingPorts = Arc<HashMap<usize, (u64, PortRef)>>;
 #[derive(Debug, Default)]
 pub(super) struct Geometry {
     revision: Option<u64>,
+    route: WireRoute,
     wires: Vec<Wire>,
     curves: Vec<Curve>,
     wire_bounds: SpatialLayout,
@@ -48,11 +59,15 @@ pub(super) struct Geometry {
 impl Geometry {
     pub(super) fn sync<E>(&mut self, graph: &NodeGraph<'_, E>) {
         let revision = graph.geometry_changes.map(|(r, _)| r);
+        // A wire's look changes no geometry, so a change of look alone (the app highlighting other wires) keeps it.
+        let same_ends = |a: &Wire, b: &Wire| a.id == b.id && a.from == b.from && a.to == b.to;
         let rebuild = self.nodes.rows().len() != graph.positions.len()
             || self.wires.len() != graph.wires.len()
-            || if revision.is_some() { revision != self.revision } else { self.wires != graph.wires };
+            || self.route != graph.wire_route
+            || if revision.is_some() { revision != self.revision } else { !self.wires.iter().zip(graph.wires).all(|(a, b)| same_ends(a, b)) };
         if rebuild {
             self.revision = revision;
+            self.route = graph.wire_route;
             self.wires = graph.wires.to_vec();
             self.incoming.clear();
             self.incident.clear();
@@ -68,7 +83,7 @@ impl Geometry {
                     if wire.to.node != wire.from.node {
                         self.incident.entry(wire.to.node).or_default().push(i);
                     }
-                    Curve::new(controls(graph, wire))
+                    Curve::new(graph.wire_route, controls(graph, wire))
                 })
                 .collect();
             self.wire_bounds = SpatialLayout::new(self.curves.iter().map(Curve::bounds).collect());
@@ -102,7 +117,7 @@ impl Geometry {
     }
     fn update(&mut self, i: usize, controls: Option<[Pos2; 4]>) {
         if self.curves[i].controls != controls {
-            self.curves[i] = Curve::new(controls);
+            self.curves[i] = Curve::new(self.route, controls);
             self.wire_bounds.set(i, self.curves[i].bounds());
         }
     }
@@ -118,5 +133,5 @@ impl Geometry {
 fn controls<E>(graph: &NodeGraph<'_, E>, wire: &Wire) -> Option<[Pos2; 4]> {
     let from = graph.port_in_body(Pos2::ZERO, wire.from)?;
     let to = graph.port_in_body(Pos2::ZERO, wire.to)?;
-    Some(wire_controls(from, graph.port_side(wire.from)?, to, graph.port_side(wire.to)?))
+    Some(route_controls(graph.wire_route, from, graph.port_side(wire.from)?, to, graph.port_side(wire.to)?))
 }

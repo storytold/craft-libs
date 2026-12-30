@@ -7,7 +7,8 @@ use craft_ui::primitives::{Checker, ContentPainterCx, PaintShape, StrokeWidth, r
 use craft_ui::style::{DataColor, StyleColor, StyleCx};
 use egui::{Color32, CornerRadius, Mesh, Pos2, Rect, Shape, pos2};
 
-use crate::gradient::{GradientStops, Sampler, StopRow};
+use crate::gradient::stops::half_mix;
+use crate::gradient::{GradientStops, Sampler};
 
 /// Even samples added to a stop bar's own, so a custom sampler's curve shows.
 const EVEN_SAMPLES: usize = 64;
@@ -27,20 +28,18 @@ impl GradientRamp {
     pub fn colors(stops: &GradientStops, sampler: &Sampler) -> Vec<(f32, Srgba)> {
         let mut at = vec![0.0, 1.0];
         at.extend((1..EVEN_SAMPLES).map(|k| k as f32 / EVEN_SAMPLES as f32));
-        let mut rows = vec![(StopRow::Color, stops.color.iter().map(|s| (s.location, s.midpoint)).collect::<Vec<_>>())];
-        rows.push((StopRow::Opacity, stops.opacity.iter().map(|s| (s.location, s.midpoint)).collect()));
-        for (_, list) in &rows {
-            for (k, &(a, m)) in list.iter().enumerate() {
-                at.push(a);
-                if let Some(&(b, _)) = list.get(k + 1) {
-                    at.push(a + m * (b - a));
-                }
-            }
-        }
+        append_stop_samples(&mut at, stops.color.iter().map(|s| (s.location, s.midpoint)));
+        append_stop_samples(&mut at, stops.opacity.iter().map(|s| (s.location, s.midpoint)));
         at.retain(|x| x.is_finite());
         at.iter_mut().for_each(|x| *x = x.clamp(0.0, 1.0));
         at.sort_by(f32::total_cmp);
         at.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+        // The default sampler turns at each half mix, even close to another sample.
+        let mut turns = half_mixes(stops.color.iter().map(|s| (s.location, s.midpoint)));
+        turns.extend(half_mixes(stops.opacity.iter().map(|s| (s.location, s.midpoint))));
+        at.extend(turns.into_iter().filter(|turn| (0.0..=1.0).contains(turn)));
+        at.sort_by(f32::total_cmp);
+        at.dedup();
         at.into_iter().map(|x| (x, sampler(stops, x))).collect()
     }
 
@@ -126,6 +125,22 @@ impl GradientRamp {
         }
         paint_chip_edge(cx, rect, radius, edge);
     }
+}
+
+fn append_stop_samples(at: &mut Vec<f32>, stops: impl Iterator<Item = (f32, f32)>) {
+    let mut stops = stops.peekable();
+    while let Some((a, m)) = stops.next() {
+        at.push(a);
+        if let Some(&(b, _)) = stops.peek() {
+            at.push(a + m * (b - a));
+        }
+    }
+}
+
+/// Where each segment of `stops` (location, midpoint) mixes half and half ([`half_mix`]).
+fn half_mixes(stops: impl Iterator<Item = (f32, f32)>) -> Vec<f32> {
+    let stops: Vec<_> = stops.collect();
+    stops.windows(2).filter_map(|pair| if let [(a, m), (b, _)] = pair { Some(a + half_mix(*m) * (b - a)) } else { None }).collect()
 }
 
 fn ramp_stops(colors: &[(f32, Srgba)]) -> Vec<(f32, DataColor)> {

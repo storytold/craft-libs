@@ -219,7 +219,7 @@ impl Component for TipEllipse<'_> {
             cross: states(colors.line.divider, colors.line.divider),
             outline: ink,
             wash: Stateful::new(wash),
-            accent: cx.accent_fill(),
+            accent: cx.accent_indicator(),
             dot_fill: states(colors.overlay.handle_fill, colors.state.disabled_fill),
             share: ELLIPSE_SHARE,
             dot: handle.sm / 2.0,
@@ -299,7 +299,7 @@ impl Component for TipEllipse<'_> {
                 now = next;
             }
         }
-        if let Some(degrees) = cx.intents().take_set_value().filter(|degrees| degrees.is_finite() && !running) {
+        if let Some(degrees) = cx.intents().take_set_value().filter(|_| !running) {
             cx.set(TipAngle { degrees: degrees.round().clamp(-180.0, 180.0), ..now });
         }
     }

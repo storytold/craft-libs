@@ -274,6 +274,13 @@ pub struct EyedropperRing {
 
 /// The pipette icon's tip, in the icon's own 24-unit box.
 pub(super) const HOTSPOT: [f32; 2] = [2.0, 22.0];
+
+/// The one eyedropper tool cursor, with its hotspot: the eyedropper tool, the dropper and the armed screen picker show
+/// it.
+pub fn eyedropper_cursor() -> PaintedCursor {
+    PaintedCursor::tool(IconId::new("eyedropper"), Vec2::from(HOTSPOT), None)
+}
+
 /// The radius of the ring's see-through centre in points.
 const RING_INNER_RADIUS: f32 = 71.0;
 /// Where the colour band ends and the grey band starts, in points.
@@ -489,18 +496,23 @@ impl CanvasTool for EyedropperTool<'_> {
         false
     }
 
-    fn paint(&self, draw: &Draw<'_>, _: &ToolContext<'_>) {
+    /// The ring around the pointer, cut at the edge of the image area: the part over the scroll bars is not drawn, and
+    /// the ring is never moved to the edge.
+    fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
         let (true, Some(EyedropperRing { center, color: new })) = (self.options.show_ring, self.held) else { return };
+        let Some(area) = self.image_area(cx) else { return };
         let center = center - Vec2::splat(RING_OFFSET);
-        band(draw, center, (RING_INNER_RADIUS, RING_MID_RADIUS), (PI, TAU), new);
-        band(draw, center, (RING_INNER_RADIUS, RING_MID_RADIUS), (0.0, PI), self.foreground);
-        // Two unfeathered halves: the grey band's edges are hard, with no seam where the halves meet.
-        let half = |from: f32, to: f32| {
-            let mut outline = arc(center, RING_MID_RADIUS, from, to);
-            outline.extend(arc(center, RING_OUTER_RADIUS, from, to).into_iter().rev());
-            outline
-        };
-        draw.data_fill_tiled(&[half(0.0, PI), half(PI, TAU)], DataColor::new(RING_GREY));
+        draw.clipped(area, |draw| {
+            band(draw, center, (RING_INNER_RADIUS, RING_MID_RADIUS), (PI, TAU), new);
+            band(draw, center, (RING_INNER_RADIUS, RING_MID_RADIUS), (0.0, PI), self.foreground);
+            // Two unfeathered halves: the grey band's edges are hard, with no seam where the halves meet.
+            let half = |from: f32, to: f32| {
+                let mut outline = arc(center, RING_MID_RADIUS, from, to);
+                outline.extend(arc(center, RING_OUTER_RADIUS, from, to).into_iter().rev());
+                outline
+            };
+            draw.data_fill_tiled(&[half(0.0, PI), half(PI, TAU)], DataColor::new(RING_GREY));
+        });
     }
 
     /// The pipette with its tip on the sampled pixel (the icon's lower left, in its 24-unit box); the crosshair with
@@ -509,7 +521,7 @@ impl CanvasTool for EyedropperTool<'_> {
         if self.crosshair || cx.precise() {
             return PaintedCursor::Crosshair.into();
         }
-        PaintedCursor::tool(IconId::new("eyedropper"), Vec2::from(HOTSPOT), None).into()
+        eyedropper_cursor().into()
     }
 
     /// The drag scrolls by itself, one step per pointer move ([`CanvasTool::drag`]), not by the host's timer.

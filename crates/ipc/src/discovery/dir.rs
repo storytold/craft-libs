@@ -28,7 +28,10 @@ impl RuntimeDir {
     }
 
     /// Use `path` as the runtime directory. Tests use this so they do not touch
-    /// the real `$XDG_RUNTIME_DIR/craft`.
+    /// the real `$XDG_RUNTIME_DIR/craft`. A missing directory is created for this user only. One that
+    /// exists is refused on Unix unless it is this user's with mode `0700`, and used as it is on
+    /// Windows, where the files written in it have an access list of their own. On macOS it also loses
+    /// an access control list that allows an account something, and is refused when that fails.
     pub fn at(path: impl Into<PathBuf>) -> Result<Self, LinkError> {
         let path = path.into();
         ensure_private_dir(&path)?;
@@ -65,6 +68,8 @@ impl RuntimeDir {
 /// Set `path` to `mode` (for example `0o600`) and refuse a different result.
 /// Unix socket mode cannot be set through `ListenerOptions::set_mode` (it is
 /// `pub(crate)` in interprocess 2.4.4). Call this after the socket file exists.
+/// On macOS a mode for the owner alone also removes the access control list that `path` got from
+/// its folder.
 #[cfg(unix)]
 pub fn enforce_mode(path: &Path, mode: u32) -> Result<(), LinkError> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -72,6 +77,10 @@ pub fn enforce_mode(path: &Path, mode: u32) -> Result<(), LinkError> {
     let got = std::fs::symlink_metadata(path)?.mode() & 0o777;
     if got != mode {
         return Err(LinkError::Refused { path: path.display().to_string(), reason: format!("mode is {got:o}, want {mode:o}") });
+    }
+    #[cfg(target_os = "macos")]
+    if mode & 0o077 == 0 {
+        craft_owner_only::remove_access_list(path)?;
     }
     Ok(())
 }
@@ -109,6 +118,7 @@ fn probe_euid(dir: &Path) -> Result<u32, LinkError> {
     let mut rand = [0u8; 8];
     getrandom::getrandom(&mut rand).map_err(LinkError::io)?;
     let path = dir.join(format!(".craft-uid-{}-{}", std::process::id(), crate::auth::encode_hex(&rand)));
+    // file/private-mode: allow(the file stays empty and is removed at once)
     let file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)?;
     let uid = file.metadata().map(|meta| meta.uid());
     drop(file);
@@ -169,6 +179,9 @@ fn macos_runtime_path(tmpdir: Option<&std::ffi::OsStr>, euid: u32) -> PathBuf {
     PathBuf::from(format!("/tmp/craft-{euid}"))
 }
 
+/// Create the directory `path` for this user only, or check the one that exists: on Unix it must be
+/// this user's with mode `0700`. On macOS one that exists loses an access control list that allows an
+/// account something, and is refused when that fails. The files in it keep theirs.
 pub(crate) fn ensure_private_dir(path: &Path) -> Result<(), LinkError> {
     if is_symlink(path) {
         return Err(LinkError::Refused { path: path.display().to_string(), reason: "runtime directory is a symlink".into() });
@@ -200,22 +213,94 @@ pub(crate) fn ensure_private_dir(path: &Path) -> Result<(), LinkError> {
     Ok(())
 }
 
-fn create_dir(path: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
+/// Create the directory `path`, which must not exist, for this user only: mode `0700` on Unix and
+/// no access control list on macOS, an access list of the user and SYSTEM only on Windows, which the
+/// files created in it inherit.
+pub(crate) fn create_dir(path: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        craft_owner_only::create_private_dir_where_kept(path)
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
     {
         use std::os::unix::fs::DirBuilderExt;
         std::fs::DirBuilder::new().mode(0o700).create(path)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use craft_platform::owner_only;
+        owner_only::create_private_dir(path, &owner_only::current_user_sid()?)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         std::fs::create_dir(path)
     }
+}
+
+/// Create the file `path`, which must not exist, for this user only, whatever its directory gives
+/// others, and open it for writing: mode `0600` on Unix and no access control list on macOS, an
+/// access list of the user and SYSTEM only on Windows. A symlink at `path` is not followed.
+pub(crate) fn create_file(path: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(target_os = "macos")]
+    {
+        craft_owner_only::open_new_file_without_list(path)
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)
+    }
+    #[cfg(windows)]
+    {
+        craft_platform::owner_only::open_new_private_file(path)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        std::fs::OpenOptions::new().write(true).create_new(true).open(path)
+    }
+}
+
+/// Why another account can use the open `file`, or `None` when only this user and SYSTEM can and the
+/// user owns it. The file handle needs `READ_CONTROL`.
+#[cfg(windows)]
+pub(crate) fn why_open_to_others(file: &std::fs::File) -> std::io::Result<Option<String>> {
+    use craft_platform::owner_only;
+    Ok(owner_only::foreign_access(&owner_only::sddl_of_file(file)?, &owner_only::current_user_sid()?))
+}
+
+/// Create the directory `path` and let the Users group read it and, by inheritance, all that is
+/// created in it.
+#[cfg(test)]
+#[cfg(windows)]
+pub(crate) fn create_shared_dir(path: &Path) {
+    std::fs::create_dir_all(path).unwrap();
+    share_with_users(path);
+}
+
+/// Let the Users group read an existing file or directory, with inheritance for a directory.
+#[cfg(test)]
+#[cfg(windows)]
+pub(crate) fn share_with_users(path: &Path) {
+    let grant = if path.is_dir() { "*S-1-5-32-545:(OI)(CI)R" } else { "*S-1-5-32-545:R" };
+    let _spawning = crate::SPAWN_GUARD.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let ok = std::process::Command::new("icacls").arg(path).arg("/grant").arg(grant).output().unwrap();
+    assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stderr));
+}
+
+/// Why another account can use the file or directory at `path`, or `None` when it is this user's alone.
+#[cfg(test)]
+#[cfg(windows)]
+pub(crate) fn open_to_others(path: &Path) -> Option<String> {
+    use craft_platform::owner_only;
+    owner_only::foreign_access(&owner_only::sddl_of(path).unwrap(), &owner_only::current_user_sid().unwrap())
 }
 
 fn is_symlink(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
 }
 
+/// Refuse `path` unless it is a directory of this user with mode `0700`. On macOS that directory
+/// loses an access control list that allows an account something, and is refused when that fails.
 #[cfg(unix)]
 fn verify_unix_dir(path: &Path) -> Result<(), LinkError> {
     use std::os::unix::fs::MetadataExt;
@@ -231,6 +316,11 @@ fn verify_unix_dir(path: &Path) -> Result<(), LinkError> {
     if mode != 0o700 {
         return Err(LinkError::Refused { path: path.display().to_string(), reason: format!("mode is {mode:o}, want 700") });
     }
+    #[cfg(target_os = "macos")]
+    craft_owner_only::remove_access_list_that_allows(path, &meta).map_err(|err| LinkError::Refused {
+        path: path.display().to_string(),
+        reason: format!("its access control list can't be removed ({err}); remove it with chmod -N"),
+    })?;
     Ok(())
 }
 
@@ -263,6 +353,33 @@ mod tests {
             let _ = std::fs::remove_dir_all(&loose);
         }
         let _ = std::fs::remove_dir_all(&path);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_existing_dir_loses_an_access_control_list_that_allows_something_or_is_refused() {
+        use craft_owner_only::has_access_list;
+        let path = scratch("listed");
+        RuntimeDir::at(&path).unwrap();
+        let run = |program: &str, args: &[&str]| {
+            let _no_lock = crate::SPAWN_GUARD.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert!(std::process::Command::new(program).args(args).arg(&path).status().unwrap().success(), "{program} {args:?}");
+        };
+        run("/bin/chmod", &["+a", "everyone deny delete"]);
+        RuntimeDir::at(&path).unwrap();
+        assert!(has_access_list(&path).unwrap(), "a list that only refuses stays");
+
+        run("/bin/chmod", &["+a", "everyone allow search,add_file,delete_child"]);
+        run("/usr/bin/chflags", &["uchg"]);
+        let refused = RuntimeDir::at(&path);
+        run("/usr/bin/chflags", &["nouchg"]);
+        let refused = refused.unwrap_err();
+        assert!(matches!(&refused, LinkError::Refused { reason, .. } if reason.contains("access control list")), "{refused}");
+        assert!(has_access_list(&path).unwrap());
+
+        RuntimeDir::at(&path).unwrap();
+        assert!(!has_access_list(&path).unwrap());
+        std::fs::remove_dir_all(&path).unwrap();
     }
 
     #[cfg(unix)]
@@ -335,6 +452,25 @@ mod tests {
         let dir = RuntimeDir::from_resolved_path(path.clone()).unwrap();
         assert_eq!(dir.path(), path);
         assert!(base.join("Craft").is_dir());
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_new_runtime_directory_in_a_shared_folder_is_the_users_alone() {
+        let base = scratch("shared-base");
+        create_shared_dir(&base);
+        let plain = base.join("plain");
+        std::fs::create_dir(&plain).unwrap();
+        assert!(open_to_others(&plain).is_some(), "the shared folder hands its access list down");
+        let path = base.join("Craft").join("run");
+        RuntimeDir::from_resolved_path(path.clone()).unwrap();
+        for dir in [&base.join("Craft"), &path] {
+            assert_eq!(open_to_others(dir), None, "{}", dir.display());
+        }
+        // A directory that is there already is used as it is.
+        assert_eq!(RuntimeDir::at(&plain).unwrap().path(), plain);
+        assert!(open_to_others(&plain).is_some());
         std::fs::remove_dir_all(base).unwrap();
     }
 

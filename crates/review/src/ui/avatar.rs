@@ -56,9 +56,9 @@ pub struct AvatarStyle {
     #[style(focus)]
     focus: FocusLook,
     /// The fill of an avatar without a colour of its own.
-    accent: StyleColor,
-    /// The initials on the accent fill.
-    on_accent: StyleColor,
+    fill: StyleColor,
+    /// The initials on `fill`.
+    letters: StyleColor,
     /// The ring of a selected or hovered avatar.
     ring: StyleColor,
     side: f32,
@@ -121,9 +121,9 @@ impl Component for Avatar {
         AvatarStyle {
             metrics: Metrics::new().min_size(Vec2::splat(control.height)),
             focus: cx.focus_look(),
-            accent: cx.color(colors.accent.solid),
-            on_accent: cx.color(colors.text.on_strong),
-            ring: cx.color(colors.accent.solid),
+            fill: cx.color(colors.accent.fill),
+            letters: cx.color(colors.text.on_accent_fill),
+            ring: cx.color(colors.accent.indicator),
             side: control.height,
         }
     }
@@ -152,7 +152,7 @@ impl Component for Avatar {
         };
         match self.fill {
             Some([r, g, b]) => paint_avatar_letters(ui, face, letters, DataColor::new(Color32::from_rgb(r, g, b))),
-            None => paint_face_letters(&ui.draw(), face, letters, style.accent, style.on_accent),
+            None => paint_face_letters(&ui.draw(), face, letters, style.fill, style.letters),
         }
         let draw = ui.draw();
         if cx.resolved.selected == Some(true) || (self.pressable && cx.response.hovered()) {

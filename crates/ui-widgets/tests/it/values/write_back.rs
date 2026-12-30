@@ -26,7 +26,7 @@ fn stored(value: f64) -> f64 {
 
 /// Scrubs a given-bound field by its label; the host applies each event after `host` changed what it stores.
 /// Returns the cancel reasons and whether a commit arrived.
-fn scrub(host: impl Fn(f64) -> f64) -> (Vec<CancelReason>, bool) {
+fn scrub(truncate: bool, host: impl Fn(f64) -> f64) -> (Vec<CancelReason>, bool) {
     let mut frames = Frames::new();
     let mut doc = Some(START);
     let cancels = RefCell::new(Vec::new());
@@ -34,7 +34,9 @@ fn scrub(host: impl Fn(f64) -> f64) -> (Vec<CancelReason>, bool) {
     let mut show = |ui: &mut Ui| {
         Field::new("Size", SideLabel::new()).id_salt("row").show_at(ui, ROW, |ui, _| {
             let codec = NumberCodec::new(Reader::new(), DECIMALS);
-            let out = NumberField::new("Size", Bind::given(doc)).codec(codec).scrub_by_label().id_salt("scrubbed").show(ui);
+            let field = NumberField::new("Size", Bind::given(doc)).codec(codec).scrub_by_label().id_salt("scrubbed");
+            let field = if truncate { field.truncate_display(0) } else { field };
+            let out = field.show(ui);
             for event in &out.events {
                 match event {
                     EditEvent::Update { value, .. } => doc = value.map(&host),
@@ -64,10 +66,18 @@ fn scrub(host: impl Fn(f64) -> f64) -> (Vec<CancelReason>, bool) {
 /// value cancels with `HostChanged`.
 #[trial]
 fn a_write_back_at_the_codecs_precision_is_the_gestures_own() {
-    let (cancels, committed) = scrub(stored);
+    let (cancels, committed) = scrub(false, stored);
     assert!(cancels.is_empty() && committed, "rounded write-back: cancels {cancels:?}, committed {committed}");
-    let (cancels, _) = scrub(|value| value + OVERWRITE);
+    let (cancels, _) = scrub(false, |value| value + OVERWRITE);
     assert_eq!(cancels, vec![CancelReason::HostChanged], "a different value is a host change");
+}
+
+#[trial]
+fn a_shortened_number_readout_does_not_hide_a_host_change_during_a_scrub() {
+    // Keep the rounded whole number the same but replace the value at the field's normal precision.
+    let (cancels, committed) = scrub(true, |value| value + if value >= value.round() { -0.1 } else { 0.1 });
+    assert_eq!(cancels, vec![CancelReason::HostChanged]);
+    assert!(!committed, "the scrub must not commit over the host's write");
 }
 
 /// A slider field whose host keeps the value in float32 (a percentage stored as a fraction) gets each proposal back
@@ -143,6 +153,30 @@ fn a_slider_reads_the_decimals_its_field_shows() {
             let control = fixture.by_role(role).into_iter().next().expect("the control");
             assert_eq!(fixture.tree().value_of(control.node), Some(read), "{decimals:?} {role:?}");
         }
+    }
+}
+
+/// `truncate_display` wins over `FieldDecimals::AtMost`: a percent cut at two decimals keeps the zeros it writes in full
+/// ("66.70%"), as it does with the default look.
+#[trial]
+fn a_cut_slider_field_keeps_its_zeros_with_a_most_of_its_own() {
+    use craft_ui::form::{FieldDecimals, SliderField};
+    use craft_ui::runtime::access::Role;
+    use craft_ui::runtime::env::UnitKind;
+    use craft_ui::testing::Fixture;
+    for decimals in [FieldDecimals::Look, FieldDecimals::AtMost(4)] {
+        let mut fixture = Fixture::new(move |ui| {
+            SliderField::new("Opacity", Bind::given(66.7), 0.0..=100.0)
+                .step(0.01)
+                .unit_kind(UnitKind::Percent)
+                .field_decimals(decimals)
+                .truncate_display(2)
+                .show(ui);
+        });
+        fixture.settle();
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the number field");
+        let read = fixture.tree().value_of(field.node).unwrap_or_default();
+        assert!(read.starts_with("66.70"), "{decimals:?} writes both decimals: {read:?}");
     }
 }
 

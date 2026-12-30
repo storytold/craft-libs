@@ -1,5 +1,6 @@
 //! The data of a tool rail: tools, slots and the tool each slot showed last.
 
+use crate::contract::{Props as _, Show, TooltipSpec};
 use crate::primitives::IconSpec;
 use crate::runtime::commands::CommandRef;
 use crate::runtime::env::Label;
@@ -24,12 +25,26 @@ pub struct RailTool<T> {
     /// have none.
     #[plain_data(assume = "an icon is a value: an SVG name, a colour or a 'static glyph compared by address, never written through")]
     pub icon: Option<IconSpec<'static>>,
+    /// The name of the row that a right click on the tool's button adds under the slot's tools.
+    pub settings: Option<Label>,
 }
 
 impl<T> RailTool<T> {
     /// A tool reported as `id` that runs `command`, showing its command's icon.
     pub fn new(id: T, command: impl Into<CommandRef>) -> Self {
-        RailTool { id, command: command.into(), key: None, icon: None }
+        RailTool { id, command: command.into(), key: None, icon: None, settings: None }
+    }
+
+    /// A right click or the Menu key on the button that shows the tool opens a menu that ends with a row named `label`,
+    /// for the tool's settings. Running the row reports the tool in [`ToolRailOutput::settings`]. The row comes after the
+    /// slot's tools and a rule; a slot with this tool alone shows only the row. A flyout opened any other way has no such
+    /// row, and the button of a tool alone in its slot keeps no corner triangle.
+    ///
+    /// [`ToolRailOutput::settings`]: super::ToolRailOutput::settings
+    #[must_use]
+    pub fn settings(mut self, label: impl Into<Label>) -> Self {
+        self.settings = Some(label.into());
+        self
     }
 
     /// The tool's script name: the slot button that shows it is `<rail key>.<key>` and its flyout row
@@ -97,11 +112,41 @@ pub trait ToolTips<T> {
     /// Shows the tip of `tool`.
     fn show(&self, tool: &T, ui: &mut Ui);
 
+    /// Whether these rich tips follow a separate host preference and may show when plain tooltips are disabled.
+    /// Only tools for which [`has`](Self::has) is true can show independently.
+    fn independent_of_plain_tooltips(&self) -> bool {
+        false
+    }
+
+    /// Seconds the pointer rests on a tool before its tip shows, in place of the delay every tooltip has. `None` keeps
+    /// that delay. A tip that follows another one still shows at once.
+    ///
+    /// Only tips [independent of plain tooltips](Self::independent_of_plain_tooltips) have a delay of their own: the
+    /// others stand in for the tool's plain tooltip and wait as it does.
+    fn delay(&self) -> Option<f64> {
+        None
+    }
+
     /// A number the host changes when a tip's body changes while the tip may show without the pointer over the rail.
     /// `0` unless the host sets one.
     fn revision(&self) -> u64 {
         0
     }
+}
+
+/// Shows a toolbar control with the host's rich tip for `tool`, or with its normal tooltip.
+pub(crate) fn show_tooltip<T, C: Show>(control: C, ui: &mut Ui, tips: Option<&dyn ToolTips<T>>, tool: &T) -> C::Output {
+    let Some(tips) = tips.filter(|tips| tips.has(tool)) else { return control.show(ui) };
+    let control = if tips.independent_of_plain_tooltips() {
+        let spec = TooltipSpec::new(Label::Empty).independent_rich_content();
+        control.tooltip(match tips.delay() {
+            Some(delay) => spec.delay(delay),
+            None => spec,
+        })
+    } else {
+        control
+    };
+    control.show_with_tip(ui, |ui| tips.show(tool, ui))
 }
 
 /// The tool each slot showed last. Plain data the host keeps with its workspace.

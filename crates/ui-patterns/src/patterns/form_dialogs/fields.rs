@@ -6,6 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::dialog::whole_number;
+
 /// One dialog value. The variants are the kinds a [`Param`](super::Param) produces; a dialog with
 /// its own body uses the same map with the kinds it needs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -41,6 +43,28 @@ pub enum FieldValue {
     /// above: an array of objects reads back as a `List` of `Json`, so a reader of the key takes that form as well as
     /// `Json` of an array.
     Json(serde_json::Value),
+}
+
+impl FieldValue {
+    /// Whether `self` and `other` are the same value: a whole number reads the same as an int or a number.
+    pub(crate) fn same_as(&self, other: &FieldValue) -> bool {
+        match (self, other) {
+            (FieldValue::Int(int), FieldValue::Number(number)) | (FieldValue::Number(number), FieldValue::Int(int)) => int_is_number(*int, *number),
+            _ => self == other,
+        }
+    }
+}
+
+/// Whether `number` is exactly `int`, with no rounding of a large int to the nearest float.
+fn int_is_number(int: i64, number: f64) -> bool {
+    let in_range = number >= i64::MIN as f64 && number < i64::MAX as f64;
+    number.fract() == 0.0 && in_range && number as i64 == int
+}
+
+/// `number` as an integer when it has no fraction and is small enough that every integer near it is a float too.
+fn whole(number: f64) -> Option<i64> {
+    const MOST: f64 = 9_007_199_254_740_991.0;
+    (number.fract() == 0.0 && number.abs() <= MOST).then_some(number as i64)
 }
 
 impl From<bool> for FieldValue {
@@ -186,13 +210,12 @@ impl DialogFields {
         }
     }
 
-    /// `Int`, or a whole `Number`.
+    /// `Int`, or a `Number` or JSON number without a fraction. One stored as a float reads as `None` past 2^53 - 1.
     pub fn int(&self, key: &str) -> Option<i64> {
-        let whole = |n: f64| (n.fract() == 0.0 && n.abs() < 9.0e15).then_some(n as i64);
         match self.values.get(key)? {
             FieldValue::Int(i) => Some(*i),
             FieldValue::Number(n) => whole(*n),
-            FieldValue::Json(value) => value.as_i64().or_else(|| value.as_f64().and_then(whole)),
+            FieldValue::Json(value) => whole_number(value),
             _ => None,
         }
     }
