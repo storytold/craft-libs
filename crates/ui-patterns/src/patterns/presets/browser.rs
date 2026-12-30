@@ -1015,12 +1015,34 @@ fn retain_present_selection<K: Eq>(selection: &mut Selection<K>, rows: &[PresetR
     }
 }
 
+/// The row the row menu acts on: its key, and the label it had when the menu was asked for. A host may key rows by
+/// position, so a key can come to name another row while the menu is open; its label then tells.
+#[derive(Clone, crate::contract::MemoProps)]
+struct MenuTarget<K> {
+    key: K,
+    label: String,
+}
+
+impl<K: Clone + Eq> MenuTarget<K> {
+    fn of(row: &PresetRow<K>) -> Self {
+        MenuTarget { key: row.key.clone(), label: row.label.clone() }
+    }
+
+    /// The index of the target in `rows`; `None` once it is gone or its key names a row with another label.
+    fn position(&self, rows: &[PresetRow<K>]) -> Option<usize> {
+        rows.iter().position(|row| row.key == self.key).filter(|&at| rows[at].label == self.label)
+    }
+}
+
 /// What the browser keeps in its container's memory: the row the open menu was asked for, and the state as read and
 /// as the pass changes it, which the body and the footer region share. The binding is written once, by the last
 /// region that runs.
 #[derive(Clone)]
 struct BrowserMemory<K> {
-    menu_target: Option<K>,
+    menu_target: Option<MenuTarget<K>>,
+    /// The root frame of the last run that showed no menu for the target. The target is dropped in the next frame, not
+    /// in a later pass of this one, where the menu of the lead would take its place.
+    menu_unshown: Option<u64>,
     before: PresetState<K>,
     local: PresetState<K>,
     host_selection: Selection<K>,
@@ -1034,6 +1056,7 @@ impl<K> Default for BrowserMemory<K> {
     fn default() -> Self {
         BrowserMemory {
             menu_target: None,
+            menu_unshown: None,
             before: PresetState::new(),
             local: PresetState::new(),
             host_selection: Selection::default(),
@@ -1212,12 +1235,18 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             } else {
                 crate::runtime::memory::with_session::<Rekeyed<K>, _>(ui.ctx(), rekeyed_id(list_id), |pending| std::mem::take(&mut pending.0))
             };
+            let root_frame = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
             let menu_target = {
                 let memory = cx.keep::<BrowserMemory<K>>();
                 if !moves.is_empty() {
                     rekey_selection(&mut memory.host_selection, &moves);
                     rekey_selection(&mut memory.view_selection, &moves);
-                    memory.menu_target = memory.menu_target.take().and_then(|key| rekeyed(&moves, key));
+                    memory.menu_target =
+                        memory.menu_target.take().and_then(|MenuTarget { key, label }| Some(MenuTarget { key: rekeyed(&moves, key)?, label }));
+                }
+                if memory.menu_unshown.is_some_and(|at| at < root_frame) {
+                    memory.menu_target = None;
+                    memory.menu_unshown = None;
                 }
                 memory.before = before;
                 memory.local = local.clone();
@@ -1384,7 +1413,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 sent: Outbox::new(&mut sent),
             };
             let _ = MemoView::new("presets", props, list_view::<K>).show(ui);
-            let mut menu_target = cx.keep::<BrowserMemory<K>>().menu_target.clone();
+            let (mut menu_target, mut menu_unshown) = {
+                let memory = cx.keep::<BrowserMemory<K>>();
+                (memory.menu_target.clone(), memory.menu_unshown)
+            };
             let mut shown_keys = None;
             for run in sent {
                 shown_keys = Some(run.shown_keys);
@@ -1409,11 +1441,13 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                     }
                 }
                 menu_target = run.menu_target;
+                menu_unshown = run.menu_unshown.then_some(root_frame);
             }
 
             let memory = cx.keep::<BrowserMemory<K>>();
             memory.local = local;
             memory.menu_target = menu_target;
+            memory.menu_unshown = menu_unshown;
             // A pass that does not run the view (its props are as they were) leaves the rows it showed.
             if let Some(shown_keys) = shown_keys {
                 memory.shown_keys = shown_keys;
@@ -1541,7 +1575,7 @@ struct ListProps<'p, 'a, K: 'static> {
     toggle_picked_groups: bool,
     reveal: Option<K>,
     lead_version: u64,
-    menu_target: Option<K>,
+    menu_target: Option<MenuTarget<K>>,
     cell_shape: CellShape,
     tiles: PresetTiles,
     list_style: PresetListStyle,
@@ -1581,7 +1615,9 @@ struct ListProps<'p, 'a, K: 'static> {
 /// which the browser applies to its state and to the host's selection), and the row the menu acts on after the run.
 struct ListRun<K> {
     events: Vec<PresetEvent<K>>,
-    menu_target: Option<K>,
+    menu_target: Option<MenuTarget<K>>,
+    /// The run showed no menu for `menu_target`.
+    menu_unshown: bool,
     /// The keys of the rows the view showed, which the browser's Delete keeps to; only under `view_selection`.
     shown_keys: Vec<K>,
 }
@@ -2009,7 +2045,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
             }
             GridEvent::GroupMenu { group, .. } => {
                 if let Some(&at) = grid_group_row(&shown, rows, group) {
-                    menu_target = Some(rows[at].key.clone());
+                    menu_target = Some(MenuTarget::of(&rows[at]));
                 }
             }
             GridEvent::GroupRenamed { group, title, .. } => {
@@ -2120,7 +2156,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
                             }
                             events.push(PresetEvent::Select { key: key.clone(), mods });
                         }
-                        menu_target = Some(key);
+                        menu_target = row_of(&key).map(|at| MenuTarget::of(&rows[at]));
                     }
                 }
                 Seen::Reorder(edit) => {
@@ -2173,7 +2209,10 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
     }
 
     let target = (row_menu != PresetRowMenu::Off)
-        .then(|| menu_target.clone().or_else(|| held.lead.clone().filter(|_| !row_menu_needs_row)).filter(|key| row_of(key).is_some()))
+        .then(|| match &menu_target {
+            Some(target) => target.position(rows).map(|_| target.key.clone()),
+            None => held.lead.clone().filter(|key| !row_menu_needs_row && row_of(key).is_some()),
+        })
         .flatten();
     // The host's rows show only when one of them is an item: separators and headings alone draw no row to pick. A
     // host-only menu with no item and no `row_body` for its target does not open, since it would show as an empty
@@ -2183,7 +2222,9 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         .and_then(|target| row_items.map(|items| items.items(target)))
         .filter(|entries| entries.iter().any(|entry| entry.value().is_some()))
         .unwrap_or_default();
-    if let Some(target) = target.filter(|_| row_menu == PresetRowMenu::Standard || !host_rows.is_empty() || row_body.is_some()) {
+    let target = target.filter(|_| row_menu == PresetRowMenu::Standard || !host_rows.is_empty() || row_body.is_some());
+    let menu_unshown = menu_target.is_some() && target.is_none();
+    if let Some(target) = target {
         let at = row_of(&target).unwrap_or_default();
         let group = rows[at].is_group();
         let deletable = source.can_delete(&target);
@@ -2246,7 +2287,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         }
         events.extend(ran);
     }
-    props.sent.send(ListRun { events, menu_target, shown_keys });
+    props.sent.send(ListRun { events, menu_target, menu_unshown, shown_keys });
 }
 
 /// A Delete for each preset of `held` that is among the `shown` keys and that `source` lets go, in the order of `rows`.
