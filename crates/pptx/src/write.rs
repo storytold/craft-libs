@@ -459,7 +459,7 @@ struct NotesMasterWrite {
 fn notes_master_write(p: &Presentation) -> Option<NotesMasterWrite> {
     let nm = p.notes_master.as_deref();
     let kept = nm.filter(|m| !m.shapes.is_empty());
-    let has_notes = p.slides.iter().any(|s| !s.notes.is_empty() || s.has_notes_slide);
+    let has_notes = p.slides.iter().any(|s| s.has_notes());
     if !has_notes && nm.is_none() {
         return None;
     }
@@ -696,7 +696,7 @@ pub fn export(p: &Presentation, defaults: &dyn Defaults, main_ct: &str, comment_
         if let Some(lp) = layout_parts.get(&s.layout) {
             so.rels.add("slideLayout", &craft_opc::relative(&sname, lp), false);
         }
-        if !s.notes.is_empty() || s.has_notes_slide {
+        if s.has_notes() {
             let nname = format!("ppt/notesSlides/notesSlide{}.xml", i + 1);
             so.rels.add("notesSlide", &craft_opc::relative(&sname, &nname), false);
             let mut no = Out::new(&nname);
@@ -873,7 +873,7 @@ fn notes_xml(x: &mut Exp, o: &mut Out, s: &Slide) -> Vec<u8> {
         }],
         ..Default::default()
     });
-    let mut text = TextBody { paragraphs: s.notes.paragraphs.clone(), ..Default::default() };
+    let mut text = TextBody { body: Default::default(), ..s.notes.clone() };
     if let Some(body) = page.body_mut() {
         if let Some(own) = body.text.take() {
             text.body = own.body;
@@ -1380,7 +1380,7 @@ fn app_xml(p: &Presentation, application: &str) -> Vec<u8> {
         .open();
     w.leaf("Application", &[], application);
     w.leaf("Slides", &[], &p.slides.len().to_string());
-    w.leaf("Notes", &[], &p.slides.iter().filter(|s| !s.notes.is_empty() || s.has_notes_slide).count().to_string());
+    w.leaf("Notes", &[], &p.slides.iter().filter(|s| s.has_notes()).count().to_string());
     w.leaf("HiddenSlides", &[], &p.slides.iter().filter(|s| s.hidden).count().to_string());
     if !p.props.company.is_empty() {
         w.leaf("Company", &[], &p.props.company);

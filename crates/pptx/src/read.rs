@@ -985,7 +985,19 @@ fn inherit_placeholder_geometry(p: &mut Presentation) {
             s.geom = g;
         }
     }
-    // Placeholders inside groups (rare), notes pages and anything still unset: rectangles.
+    // Notes pages follow the notes master.
+    let on_notes_master: Vec<(PhType, Geom)> =
+        p.notes_master.iter().flat_map(|m| &m.shapes).filter(|s| !unset(&s.geom)).filter_map(|s| Some((s.ph_type()?, s.geom.clone()))).collect();
+    for n in p.slides.iter_mut().filter_map(|s| Arc::make_mut(s).notes_page.as_mut()) {
+        walk_shapes_mut(&mut n.shapes, &mut |s| {
+            if unset(&s.geom)
+                && let Some((_, g)) = s.ph_type().and_then(|k| on_notes_master.iter().find(|(m, _)| *m == k))
+            {
+                s.geom = g.clone();
+            }
+        });
+    }
+    // Placeholders inside groups (rare) and anything still unset: rectangles.
     let mut rect = |s: &mut crate::Shape| {
         if unset(&s.geom) {
             s.geom = Geom::default();

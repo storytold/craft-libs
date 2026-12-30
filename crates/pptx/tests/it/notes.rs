@@ -130,3 +130,52 @@ fn notes_on_a_page_without_a_text_box_are_written() {
     Arc::make_mut(&mut p.slides[0]).notes = TextBody::from_text("New notes");
     assert_eq!(import(&export(&p)).slides[0].notes.text(), "New notes");
 }
+
+/// A slide made in memory, not read: its notes page alone is enough to write one, its shapes count
+/// for new ids, and notes without a page keep their list style.
+#[test]
+fn a_notes_page_made_in_memory_is_written() {
+    use craft_pptx::{NotesPage, Shape, ShapeId};
+    let mut p = import(&deck());
+    let slide = Arc::make_mut(&mut p.slides[0]);
+    let run = craft_pptx::text::RunProps { size: Some(31.0), ..Default::default() };
+    let levels = vec![Some(craft_pptx::text::LevelStyle { run, ..Default::default() })];
+    let list_style = craft_pptx::text::ListStyle { levels, ..Default::default() };
+    (slide.notes_page, slide.notes.list_style) = (None, list_style);
+    assert!(part(&export(&p), NOTES).contains(r#"sz="3100""#));
+
+    let id = p.next_id + 7;
+    let slide = Arc::make_mut(&mut p.slides[0]);
+    let text = Some(TextBody::from_text("A label"));
+    slide.notes = TextBody::default();
+    slide.has_notes_slide = false;
+    slide.notes_page = Some(Box::new(NotesPage { shapes: vec![Shape { id: ShapeId(id), text, ..Default::default() }], ..Default::default() }));
+    p.fix_next_id();
+    assert!(p.next_id >= id);
+    assert!(part(&export(&p), NOTES).contains("A label"));
+}
+
+/// A box with a place of its own and no outline has the outline of the notes master's.
+#[test]
+fn a_notes_box_takes_the_outline_of_the_notes_master() {
+    let own = r#"<p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1270000" cy="1270000"/></a:xfrm></p:spPr>"#;
+    let at = NOTES_XML.find(r#"type="body""#).unwrap();
+    let page = format!("{}{}", &NOTES_XML[..at], NOTES_XML[at..].replacen("<p:spPr/>", own, 1));
+    let src = rewrite(
+        &export(&import(&deck())),
+        |name, data| {
+            let s = String::from_utf8_lossy(data);
+            Some(match name {
+                NOTES => page.as_bytes().to_vec(),
+                "ppt/notesMasters/notesMaster1.xml" => {
+                    let at = s.find(r#"type="body""#).unwrap();
+                    format!("{}{}", &s[..at], s[at..].replacen(r#"prst="rect""#, r#"prst="ellipse""#, 1)).into_bytes()
+                }
+                _ => data.to_vec(),
+            })
+        },
+        &[],
+    );
+    let saved = part(&export(&import(&src)), NOTES);
+    assert!(saved.contains(r#"prst="ellipse""#), "{saved}");
+}

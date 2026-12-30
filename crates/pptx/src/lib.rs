@@ -759,6 +759,13 @@ pub struct Slide {
     pub raw_ext: Option<String>,
 }
 
+impl Slide {
+    /// Is there a notes slide to write for this one?
+    pub(crate) fn has_notes(&self) -> bool {
+        !self.notes.is_empty() || self.has_notes_slide || self.notes_page.is_some()
+    }
+}
+
 /// A slide's notes page around its text: the picture of the slide, the page number, header, footer
 /// and date, and whatever else was put on the page.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1225,7 +1232,9 @@ impl Presentation {
         let mut m = self.next_id;
         for s in &self.slides {
             m = m.max(s.id.0);
-            walk(&s.shapes, &mut |sh, _| m = m.max(sh.id.0));
+            for shapes in [Some(&s.shapes), s.notes_page.as_ref().map(|n| &n.shapes)].into_iter().flatten() {
+                walk(shapes, &mut |sh, _| m = m.max(sh.id.0));
+            }
         }
         for ma in &self.masters {
             m = m.max(ma.id.0);
