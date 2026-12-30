@@ -140,3 +140,14 @@ fn what_is_drawn_over_all_the_charts_has_one_limit() {
     assert!((9_000..=20_000).contains(&drawn.iter().sum::<usize>()), "{drawn:?}");
     assert_eq!(drawn[3], 0);
 }
+
+#[test]
+fn the_text_drawn_over_all_the_charts_has_one_limit() {
+    let long = "lorem ipsum ".repeat(60_000);
+    let p = import(&pptx_over(&OVER.replace("Best year", &long), 10));
+    let charts: Vec<_> = p.slides[0].shapes.iter().filter(|s| s.name == "Sales").collect();
+    assert!(charts.len() == 10 && charts.iter().all(|s| matches!(s.kind, ShapeKind::Chart(_))), "every chart is kept");
+    let texts = charts.iter().filter_map(|c| c.drawing.as_ref()).flat_map(|d| d.children()).filter_map(|c| c.text.as_ref());
+    let shown: usize = texts.flat_map(|t| &t.paragraphs).map(|p| p.text().len()).sum();
+    assert!((long.len()..=2 << 20).contains(&shown), "{shown}");
+}

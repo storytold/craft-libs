@@ -2,7 +2,7 @@
 
 use craft_xml::{El, Local, value};
 
-use super::{Drawn, MAX_COPIED, draw, number, weigh};
+use super::{Drawn, Room, draw, number};
 
 const EMU: f64 = 12_700.0;
 /// How far text with bullets is moved in for each level, in ems.
@@ -59,10 +59,10 @@ fn between(a: &El, b: &El, t: f64) -> Option<El> {
 }
 
 /// The `spTree` of the drawing, and for each of its shapes whether its text stays level.
-pub fn tree(data: &El, layout: &El, colours: Option<&El>, styles: Option<&El>, w: f64, h: f64) -> (El, Vec<bool>) {
+pub fn tree(data: &El, layout: &El, colours: Option<&El>, styles: Option<&El>, (w, h): (f64, f64), room: &Room) -> (El, Vec<bool>) {
     let mut out = el("dsp:spTree");
     let mut level = vec![];
-    let Some(shapes) = draw(data, layout, w, h) else { return (out, level) };
+    let Some(shapes) = draw(data, layout, w, h, room) else { return (out, level) };
     // What the author put behind the whole.
     if let Some(bg) = data.child(Local("bg")).filter(|b| b.elements().any(|e| e.local().ends_with("Fill") && e.local() != "noFill")) {
         let mut pr = el("dsp:spPr").with_child(xfrm(0.0, 0.0, w, h, 0.0)).with_child(preset("rect", &[]));
@@ -73,11 +73,11 @@ pub fn tree(data: &El, layout: &El, colours: Option<&El>, styles: Option<&El>, w
         out.push(sp().with_child(pr));
         level.push(false);
     }
-    let mut room = MAX_COPIED;
     for d in shapes {
         let s = shape(&d, colours, styles);
-        let Some(left) = weigh(&s, room) else { break };
-        room = left;
+        if !room.copy(&s) {
+            break;
+        }
         out.push(s);
         level.push(d.look.level && d.rot != 0.0);
     }

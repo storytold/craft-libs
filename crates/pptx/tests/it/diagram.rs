@@ -121,3 +121,31 @@ fn a_save_does_not_write_the_drawing() {
     assert!(find(&first).is_some());
     assert_eq!(find(&first), find(&again));
 }
+
+/// Many frames can show one diagram: the text of their drawings has one limit, whatever each frame
+/// repeats, and every frame stays.
+#[test]
+fn frames_that_repeat_a_large_diagram_have_one_limit() {
+    let long = "lorem ipsum ".repeat(60_000);
+    let bytes = rewrite(
+        &pptx(),
+        |name, data| {
+            let s = String::from_utf8_lossy(data);
+            Some(match name {
+                "ppt/diagrams/data1.xml" => s.replace("Plan", &long).into_bytes(),
+                "ppt/slides/slide1.xml" => {
+                    let (from, to) = (s.find("<p:graphicFrame>").unwrap(), s.find("</p:graphicFrame>").unwrap() + "</p:graphicFrame>".len());
+                    [&s[..to], &s[from..to].repeat(9), &s[to..]].concat().into_bytes()
+                }
+                _ => data.to_vec(),
+            })
+        },
+        &[],
+    );
+    let p = import(&bytes);
+    let frames: Vec<_> = p.slides[0].shapes.iter().filter(|s| s.name == "Steps").collect();
+    assert_eq!(frames.len(), 10);
+    let texts = frames.iter().filter_map(|f| f.drawing.as_ref()).flat_map(|d| d.children()).filter_map(|c| c.text.as_ref());
+    let shown: usize = texts.flat_map(|t| &t.paragraphs).map(|p| p.text().len()).sum();
+    assert!((long.len()..=2 << 20).contains(&shown), "{shown}");
+}

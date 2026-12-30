@@ -54,6 +54,8 @@ pub struct Imp<'a> {
     /// `shapes::drawn_on_chart`): many charts can point at one part.
     pub overlay_bytes: usize,
     pub overlay_shapes: usize,
+    /// Room left for the drawings made only to show what the file has no drawing of.
+    pub drawn: diagram::Room,
     /// Add-in tags parts, parsed once each, by normalized part name.
     pub tags_by_part: HashMap<String, Arc<[(String, String)]>>,
     /// Bytes of tags copied into the model so far (see [`MAX_TAG_BYTES`]).
@@ -93,6 +95,7 @@ impl<'a> Imp<'a> {
             rejected_kept: HashMap::new(),
             overlay_bytes: 0,
             overlay_shapes: 0,
+            drawn: diagram::Room::default(),
             chart_decode_bytes: 0,
             tags_by_part: HashMap::new(),
             tag_bytes: 0,
