@@ -3,6 +3,7 @@
 use craft_ui::testing::access::join_tree;
 use craft_ui::testing::{Frames, trial};
 use egui::accesskit::{Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
+use egui::{Context, FullOutput, Plugin};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 /// An update under the root 0 whose nodes list the given children.
@@ -66,6 +67,8 @@ fn the_report_describes_the_first_faults_and_counts_the_others() {
     };
     let ring = join_tree(&mut update(&[(0, &[]), (1, &[2]), (2, &[1])])).unwrap_or_default();
     assert!(ring.contains("only nodes below") && !ring.contains("no node lists"), "a ring is described as one: {ring}");
+    let back_edge = join_tree(&mut update(&[(0, &[1]), (1, &[0])]));
+    assert_eq!(back_edge.as_deref(), Some("Group (#1) lists Group (#0), which has a place already"));
     let (five, seven) = (reported(5), reported(7));
     assert!(five.contains("(#5)") && !five.contains("more"), "each of five faults is described: {five}");
     assert!(seven.contains("(#5)") && !seven.contains("(#6)") && seven.ends_with("; and 2 more"), "two of seven are counted: {seven}");
@@ -105,11 +108,25 @@ fn a_pass_whose_nodes_are_not_one_tree_fails_a_test_build() {
     }
 }
 
-/// The next pass of the frame can bring the parent of a node, so the one egui discards does not fail.
+/// The next pass of the frame can bring the parent of a node, so the one egui discards is repaired and does not fail.
 #[trial]
 fn a_discarded_pass_whose_nodes_are_not_one_tree_is_not_reported() {
+    #[derive(Default)]
+    struct PassUpdates(Vec<Option<TreeUpdate>>);
+
+    impl Plugin for PassUpdates {
+        fn debug_name(&self) -> &'static str {
+            "record accessibility updates"
+        }
+
+        fn output_hook(&mut self, _: &Context, output: &mut FullOutput) {
+            self.0.push(output.platform_output.accesskit_update.clone());
+        }
+    }
+
     let mut frames = Frames::new();
     frames.ctx.enable_accesskit();
+    frames.ctx.add_plugin(PassUpdates::default());
     let mut broken = true;
     let passes = frames.frame(vec![], |ui| {
         drop(ui.button("Named"));
@@ -119,4 +136,12 @@ fn a_discarded_pass_whose_nodes_are_not_one_tree_is_not_reported() {
         }
     });
     assert_eq!(passes, 2, "egui runs the pass again");
+    let recorded = frames.ctx.plugin::<PassUpdates>();
+    let mut recorded = recorded.lock();
+    assert_eq!(recorded.0.len(), passes);
+    let first = recorded.0[0].as_mut().expect("the discarded pass has an update");
+    let (named, _) =
+        first.nodes.iter().find(|(_, node)| node.role() == Role::Button && node.label() == Some("Named")).expect("the Named button has a node");
+    assert!(first.nodes.iter().any(|(_, node)| node.children().contains(named)), "the discarded pass gives the Named button a parent");
+    assert_eq!(join_tree(first), None, "the discarded pass is already one tree");
 }

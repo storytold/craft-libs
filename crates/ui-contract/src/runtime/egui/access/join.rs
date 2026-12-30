@@ -38,8 +38,8 @@ struct Walk {
     /// The nodes the walk has listed or started at.
     seen: Vec<bool>,
     count: usize,
-    /// The children to take out, each as its parent's place and its own index there: it has no node, or an earlier
-    /// node lists it.
+    /// The children to take out, each as its parent's place and its own index there. The child has no node or was
+    /// already seen.
     extra: Vec<(usize, usize)>,
     pending: Vec<usize>,
 }
@@ -70,9 +70,9 @@ impl Walk {
     }
 }
 
-/// Makes `update` one tree under its root: a node that no other node lists goes under the root with what it holds, as
-/// egui places a node without a parent, and a child that has no node or that another node lists already is taken out.
-/// Of the nodes with one id, the last stays, as an adapter would read them.
+/// Makes `update` one tree under its root. A node that no other node lists goes under the root with what it holds.
+/// A ring of nodes also goes under the root with one link removed. A child without a node or with a place already
+/// is taken out. Of the nodes with one id, the last stays.
 /// Returns what was wrong, the first [`SAID`] faults and the number of others, or `None` for an update that was one
 /// tree, which is not written. An update without tree info, or without its root's node, is not checked.
 /// The report includes node labels only with the `testing` feature.
@@ -133,7 +133,7 @@ pub(super) fn join(update: &mut TreeUpdate) -> Option<String> {
     let extra = walk.extra.iter().map(|&(parent, index)| {
         let child = update.nodes[parent].1.children()[index];
         match walk.places.get(&child) {
-            Some(&place) => format!("{} is listed again by {}", said(place), said(parent)),
+            Some(&place) => format!("{} lists {}, which has a place already", said(parent), said(place)),
             None => format!("{} lists #{}, which has no node", said(parent), child.0),
         }
     });
