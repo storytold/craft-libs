@@ -344,6 +344,40 @@ impl HoverTrial {
     }
 }
 
+/// A tooltip that only says the button's name, as it is read, shows without describing the button; one that says more
+/// describes it while it shows.
+#[trial]
+fn a_tooltip_describes_its_button_only_where_it_is_not_the_name() {
+    #[derive(Clone, Copy, Debug)]
+    enum Tip {
+        Name,
+        NameOnTwoLines,
+        UnpaintedLabel,
+        More,
+    }
+    for tip in [Tip::Name, Tip::NameOnTwoLines, Tip::UnpaintedLabel, Tip::More] {
+        let at = Rc::new(Cell::new(Id::NULL));
+        let id = Rc::clone(&at);
+        let mut fixture = Fixture::new(move |ui| {
+            let shown = match tip {
+                Tip::Name => Button::new("Save").tooltip("Save").show(ui),
+                Tip::NameOnTwoLines => Button::new("Page\nNumber").tooltip("Page\nNumber").show(ui),
+                Tip::UnpaintedLabel => IconButton::new(IconId::new("refresh")).label("Refresh").show(ui),
+                Tip::More => Button::new("Save").tooltip("Save the file").show(ui),
+            };
+            id.set(shown.response.id);
+        });
+        fixture.settle();
+        let button = fixture.node_of(at.get()).expect("the button is in the access tree").rect;
+        fixture.frame(vec![moved(button.center())]);
+        fixture.advance(DELAY).settle();
+        let described = fixture.tree().described_by(at.get());
+        let read: Vec<Option<&str>> = described.into_iter().map(|key| fixture.tree().name_of(key)).collect();
+        let expected: &[Option<&str>] = if matches!(tip, Tip::More) { &[Some("Save the file")] } else { &[] };
+        assert_eq!(read, expected, "{tip:?}");
+    }
+}
+
 /// An icon button whose work starts under the focus keeps its box and the focus, and takes no press until the work ends.
 #[trial]
 fn a_loading_icon_button_keeps_its_box_and_the_focus_and_takes_no_press() {

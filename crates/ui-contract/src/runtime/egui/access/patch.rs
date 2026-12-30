@@ -55,6 +55,11 @@ pub(crate) fn write_label_patch(ctx: &Context, patch: &LabelPatch) {
     }
 }
 
+/// The name of the node `id` as written so far in this pass; `None` for a node without one, and with AccessKit off.
+pub(crate) fn written_name(ctx: &Context, id: Id) -> Option<String> {
+    ctx.accesskit_node_builder(id, |node| node.label().map(str::to_owned)).flatten()
+}
+
 /// Writes a merged container's name, description and states into its child's node.
 pub(crate) fn write_merge_patch(ctx: &Context, patch: &MergePatch) {
     ctx.accesskit_node_builder(patch.child, |node| {

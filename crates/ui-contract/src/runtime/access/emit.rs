@@ -161,6 +161,13 @@ fn without_isolates(text: &str) -> Cow<'_, str> {
     if text.contains(|c| matches!(c, '\u{2066}'..='\u{2069}')) { Cow::Owned(strip_isolates(text)) } else { Cow::Borrowed(text) }
 }
 
+/// Whether the name of the node `id`, as written so far in this pass, already reads as `tip`: a tooltip of that text
+/// would only say the name again, so it does not describe the node.
+pub(crate) fn named_as(ctx: &Context, id: Id, tip: &str) -> bool {
+    let read = |text: &str| one_line(without_isolates(text).into_owned());
+    adapter::written_name(ctx, id).is_some_and(|name| read(&name) == read(tip))
+}
+
 /// The expanded state of a node: an explicit value, else open when `OPEN` or `EXPANDED` is shown this pass. A
 /// component that can be open and is closed says so with `Access::expanded`; a node with no state is not
 /// expandable, so `Expand` and `Collapse` are declared only where the state exists and the node is enabled.

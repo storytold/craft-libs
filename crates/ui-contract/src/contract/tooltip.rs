@@ -32,6 +32,8 @@
 //! neither side stays at the control. A tooltip the keyboard opened hangs at the control wherever the pointer is.
 //! A component that draws its content in one part of a wider hit area hangs its own tooltip from that part
 //! (`Component::tooltip_anchor`).
+//! While the component's own tooltip shows, it describes the component's node, except where its text is already the
+//! node's name: a screen reader would read that name twice.
 
 use super::cx::{Decls, PartExtras};
 use super::overlay::{self, Anchor, Layer, Overlay, Place};
@@ -39,7 +41,7 @@ use super::{Common, Component, Cx, Props as _, Show, TipFn, Tooltip, TooltipAt, 
 use crate::primitives::sensing::PartDecl;
 use crate::primitives::{TextRun, Wrap};
 use crate::runtime::access::scope::{self, LabelPatch};
-use crate::runtime::access::{Access, Name};
+use crate::runtime::access::{Access, Name, named_as};
 use crate::runtime::cursor::PointerExtent;
 use crate::runtime::egui::memory as store;
 use crate::runtime::egui::{areas, pass, repaint};
@@ -452,7 +454,7 @@ struct TipCall<'a> {
     /// A popup or container the owner opened shows: the tooltip hides while it does.
     opened: bool,
     subject: Option<PartRef>,
-    /// The node the tooltip describes; `None` for a part's tooltip.
+    /// The node the tooltip describes, unless its text is that node's name; `None` for a part's tooltip.
     describes: Option<egui::Id>,
 }
 
@@ -604,7 +606,7 @@ fn show_tip(call: TipCall<'_>) {
         None => {
             if let Some(text) = text() {
                 let tip = TipText { common: Common::default(), text }.id_salt(tip_id).show(ui);
-                if let Some(node) = describes {
+                if let Some(node) = describes.filter(|node| !named_as(ctx, *node, text)) {
                     // The described control's node was written earlier in the pass; the relation joins it.
                     let patch = LabelPatch::DescribedBy { node, label: tip.id };
                     crate::runtime::egui::access::write_label_patch(ctx, &patch);
