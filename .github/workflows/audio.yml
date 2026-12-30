@@ -137,7 +137,9 @@ jobs:
         with:
           key: audio-${{ hashFiles('.config/cargo-dev.toml', '.config/cargo-ci.toml') }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore the Opus vectors
+        id: opus
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/media-fixtures/opus/vectors
           # The archive's SHA-256 (scripts/fetch-opus-vectors.sh checks it).
@@ -155,6 +157,13 @@ jobs:
           cargo test -p craft-audio --all-features --locked --config .config/cargo-dev.toml --config .config/cargo-ci.toml --no-run
           wait "$fetch" || { cat "$RUNNER_TEMP/vectors.log"; exit 1; }
           ffmpeg -hide_banner -version | sed -n 1p
+      # Only main saves them. Every branch and pull request can restore main's entry.
+      - name: Save the Opus vectors
+        if: github.ref == 'refs/heads/main' && steps.opus.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/media-fixtures/opus/vectors
+          key: ${{ steps.opus.outputs.cache-primary-key }}
       - run: cargo test -p craft-audio --all-features --locked --config .config/cargo-dev.toml --config .config/cargo-ci.toml
         env:
           CRAFT_MEDIA_REQUIRE_ORACLES: "1"

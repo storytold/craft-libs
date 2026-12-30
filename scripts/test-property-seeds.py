@@ -42,7 +42,7 @@ SETS = re.compile(rf"\s*(?P<quote>[\"']?){NAME}(?P=quote)(?P<sign>:|(?<![\"'])=)
 SCRIPT = re.compile(r"scripts/[\w./-]+\.sh")
 # The arguments with which a script that runs tests only prints what it would run. Without one this script runs nothing,
 # as where a checkout lists its path.
-QUERIES = {"scripts/ci-workspace-tests.sh": {"", "audit", "codecs", "shards"}}
+QUERIES = {"scripts/ci-workspace-tests.sh": {"", "audit", "codecs", "shards", "profile"}}
 WASM = "wasm32-unknown-unknown"
 
 
