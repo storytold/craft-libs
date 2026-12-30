@@ -356,6 +356,126 @@ fn offset_rect_joins() {
     assert!(offset_path(&r, -6.0, Join::Miter, 4.0).is_empty());
 }
 
+/// The area of the polygon `corners` that is left when a strip `d` wide along each side and the
+/// triangle of a bevel join at each corner are cut from it.
+fn area_inset_by_strips(corners: &[Point], d: f64) -> f64 {
+    let polygon = |points: &[Point]| PathData::single(SubPath::polyline(points, true));
+    let side = |i: usize| (corners[i % corners.len()], corners[(i + 1) % corners.len()]);
+    let across = |(a, b): (Point, Point)| {
+        let along = (b - a).normalize() * d;
+        kurbo::Vec2::new(-along.y, along.x)
+    };
+    let mut parts = vec![polygon(corners)];
+    for i in 0..corners.len() {
+        let (this, next) = (side(i), side(i + 1));
+        let (n, m, (a, b)) = (across(this), across(next), this);
+        parts.push(polygon(&[a + n, b + n, b - n, a - n]));
+        parts.push(polygon(&[b, b + n, b + m]));
+        parts.push(polygon(&[b, b - n, b - m]));
+    }
+    let fills: Vec<_> = parts.iter().map(|p| (p, NZ)).collect();
+    ar(&boolean_n(&fills, |inside| inside == [0]))
+}
+
+/// An "M" whose top notch ends at the height `tip`.
+fn letter_m(tip: f64) -> Vec<Point> {
+    [
+        (0.0, 0.0),
+        (50.0, 0.0),
+        (100.0, tip),
+        (150.0, 0.0),
+        (200.0, 0.0),
+        (200.0, 200.0),
+        (150.0, 200.0),
+        (150.0, 130.0),
+        (100.0, 190.0),
+        (50.0, 130.0),
+        (50.0, 200.0),
+        (0.0, 200.0),
+    ]
+    .map(Point::from)
+    .to_vec()
+}
+
+/// A block with a narrow notch, whose corner is past a miter limit of 4.
+fn notched_block() -> Vec<Point> {
+    [(0.0, 0.0), (90.0, 0.0), (100.0, 90.0), (110.0, 0.0), (200.0, 0.0), (170.0, 200.0), (30.0, 200.0)].map(Point::from).to_vec()
+}
+
+/// vectorcraft#14834: a bevel leaves points at an inward corner that are closer to it than the
+/// inset, and the whole shape went when its middle fell there.
+#[test]
+fn an_inset_with_bevels_at_inward_corners_keeps_what_they_leave() {
+    let arms = [(0.0, 0.0), (100.0, 0.0), (100.0, 20.0), (20.0, 20.0), (20.0, 100.0), (0.0, 100.0)].map(Point::from).to_vec();
+    let cases = [
+        ("M", letter_m(97.0), Join::Bevel, vec![1.0, 4.0, 6.0]),
+        ("M", letter_m(90.0), Join::Bevel, vec![11.0, 15.0, 20.0, 23.0]),
+        // Past half the width of its arms only the piece at the corner is left.
+        ("L", arms, Join::Bevel, vec![5.0, 11.0, 12.0, 13.0]),
+        ("notched block", notched_block(), Join::Bevel, vec![12.0, 30.0, 50.0]),
+        ("notched block", notched_block(), Join::Miter, vec![12.0, 30.0, 50.0]),
+    ];
+    for (name, corners, join, insets) in cases {
+        let shape = PathData::single(SubPath::polyline(&corners, true));
+        for d in insets {
+            let (got, want) = (ar(&offset_path(&shape, -d, join, 4.0)), area_inset_by_strips(&corners, d));
+            assert!(want > 0.0 && close(got, want, 1e-3), "{name} inset by {d} with {join:?}: {got}, not {want}");
+        }
+    }
+}
+
+/// The same corners in a hole that a growing shape closes in on.
+#[test]
+fn a_grown_hole_keeps_what_bevels_at_its_corners_leave() {
+    let corners = letter_m(90.0);
+    let frame = rect(-100.0, -100.0, 400.0, 400.0);
+    let mut holed = frame.clone();
+    holed.subpaths.push(SubPath::polyline(&corners.iter().rev().copied().collect::<Vec<_>>(), true));
+    for d in [11.0, 20.0] {
+        let hole = ar(&offset_path(&frame, d, Join::Bevel, 4.0)) - ar(&offset_path(&holed, d, Join::Bevel, 4.0));
+        let want = area_inset_by_strips(&corners, d);
+        assert!(close(hole, want, 1e-3), "grown by {d}: a hole of {hole}, not {want}");
+    }
+}
+
+#[test]
+fn a_curved_inset_with_bevels_keeps_all_that_rounds_leave() {
+    let heart = PathData::from_bezpath(
+        &kurbo::BezPath::from_svg("M100,60 C100,0 0,0 0,70 C0,130 70,160 100,200 C130,160 200,130 200,70 C200,0 100,0 100,60 Z").unwrap(),
+    );
+    for d in [10.0, 20.0, 30.0, 40.0] {
+        let round = offset_path(&heart, -d, Join::Round, 4.0);
+        let bevel = offset_path(&heart, -d, Join::Bevel, 4.0);
+        let lost = ar(&boolean(&round, NZ, &bevel, NZ, BoolOp::Difference));
+        assert!(!round.is_empty() && lost < 1e-3 * ar(&round), "inset by {d}: {lost} of {} lost", ar(&round));
+    }
+}
+
+/// Past the radius the stroker's inner side turns inside out and leaves an island in the middle,
+/// which the strokes of the sides do cover.
+#[test]
+fn an_inset_past_the_radius_leaves_nothing_with_any_join() {
+    let sides: Vec<Point> = (0..24).map(|i| Point::ZERO + kurbo::Vec2::from_angle(f64::from(i) * PI / 12.0) * 10.0).collect();
+    for shape in [circle(0.0, 0.0, 10.0), PathData::single(SubPath::polyline(&sides, true))] {
+        for (join, miter_limit) in [(Join::Round, 4.0), (Join::Bevel, 4.0), (Join::Miter, 1.0)] {
+            let left = offset_path(&shape, -15.0, join, miter_limit);
+            assert!(left.is_empty(), "{join:?} left {} of {shape:?}", ar(&left));
+        }
+    }
+}
+
+/// The hole inside a line that turns back on itself stays open past the line's butt end.
+#[test]
+fn a_line_that_ends_inside_its_own_loop_keeps_the_loop_open() {
+    let corners = [(50.0, 28.0), (50.0, 0.0), (100.0, 0.0), (100.0, 60.0), (0.0, 60.0), (0.0, 0.0), (45.0, 0.0)].map(Point::from);
+    let line = PathData::single(SubPath::polyline(&corners, false));
+    for join in [Join::Round, Join::Miter, Join::Bevel] {
+        let outline = offset_path(&line, 6.0, join, 4.0).to_bezpath();
+        assert_ne!(outline.winding(Point::new(50.0, 27.0)), 0, "{join:?} lost the end of the line");
+        assert_eq!(outline.winding(Point::new(50.0, 31.0)), 0, "{join:?} filled the loop");
+    }
+}
+
 #[test]
 fn offset_of_an_open_path_whose_ends_meet_is_the_closed_shape_offset() {
     // Issue #3773: an open path whose last anchor sits on its first offsets like the closed shape,

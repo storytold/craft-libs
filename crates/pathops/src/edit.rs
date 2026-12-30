@@ -1,13 +1,15 @@
 //! Object → Path commands: Simplify, Smooth, Remove redundant points, Add Anchor Points, Average,
 //! Join, Split Into Grid.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::f64::consts::TAU;
 use std::ops::Range;
 
 use craft_geom::path::measured_arclen;
 use craft_geom::{Anchor, AnchorKind, Anchors, PathData, SubPath};
 use kurbo::{CubicBez, Line, ParamCurve, ParamCurveNearest, PathSeg, Point, Rect, Vec2};
 
+use crate::addons::pathtools::loop_ends;
 use crate::boolean::{Seg, segs_to_subpath};
 use crate::fit::{
     end_tangent, fit_cubics_with_origin, fit_single, fit_single_from, is_straight, largest_second_difference, sample, start_tangent, unit,
@@ -176,41 +178,211 @@ pub const START_SNAP: f64 = 1e-3;
 /// Distance (points) within which two points of a closed path count as equally near its old start.
 const START_TIE: f64 = 1e-6;
 
-/// Where `p` lies along the closed `orig` from its first anchor: the segment index and parameter of
-/// the point of `orig` nearest `p`, the first such point in its order. Sorts after every finite place
-/// when there is none.
-fn place_along(orig: &SubPath, p: Point) -> (usize, f64) {
-    #[cfg(test)]
-    tests::count_places();
-    let mut best: Option<(f64, usize, f64)> = None;
-    for j in 0..orig.anchors.len() {
-        let hit = orig.segment(j).nearest(p, 1e-9);
-        if hit.distance_sq.is_finite() && hit.t.is_finite() && best.is_none_or(|(d, ..)| hit.distance_sq < d) {
-            best = Some((hit.distance_sq, j, hit.t));
-        }
-    }
-    best.map_or((usize::MAX, f64::INFINITY), |(_, j, t)| (j, t))
+/// Distance (points) within which two places on the old path count as equally near one point: about
+/// how far off the nearest points found on a path that crosses itself there can be.
+const START_LEVEL: f64 = 1e-9;
+
+/// Parameter tolerance at the loop split, allowing for nearest-point accuracy and rounding.
+const VISIT_SPLIT_TOL: f64 = 2e-9;
+
+/// How far past the middle of a loop a second search for its other branch begins, as a part of the
+/// loop's parameter range. From a point on the axis of a mirrored loop, the distance has a critical
+/// point at the middle itself, and the root finder can miss the nearest point of a curve that ends there.
+const VISIT_SPLIT_GAP: f64 = 1e-5;
+
+/// A place on a closed path: a segment index and a parameter on that segment.
+type Place = (usize, f64);
+
+/// The unit directions in which a path arrives at a place and leaves it.
+type Pass = [Vec2; 2];
+
+/// A place on the old path with its distance, directions, and leaving angle in radians.
+struct AngledPlace {
+    distance: f64,
+    at: Place,
+    pass: Pass,
+    angle: f64,
 }
 
-/// Of the candidates (distance, point, value), the value of the nearest, with a finite distance:
-/// of those within [`START_TIE`] of each other, the one whose point is earliest along `orig` from
-/// its first anchor, then the first given. Each distinct point is placed along `orig` once.
-fn earliest_nearest<T>(candidates: impl IntoIterator<Item = (f64, Point, T)>, orig: &SubPath) -> Option<T> {
+impl AngledPlace {
+    /// Records a place and its leaving angle for the directional lookup.
+    fn new(distance: f64, at: Place, pass: Pass) -> Self {
+        Self { distance, at, pass, angle: pass[1].y.atan2(pass[1].x) }
+    }
+}
+
+/// The point of `c` nearest `p` as (distance, parameter), when both are finite.
+fn nearest_on(c: CubicBez, p: Point) -> Option<(f64, f64)> {
+    let hit = crate::planar::nearest_for(&PathSeg::Cubic(c), p, START_LEVEL);
+    (hit.distance_sq.is_finite() && hit.t.is_finite()).then(|| (hit.distance_sq.sqrt(), hit.t))
+}
+
+/// The visits of `c` nearest `p` as (distance, parameter), in order: two when `c` loops over itself
+/// and both of its branches come within [`START_TIE`] of the least distance to `p`.
+fn visits(c: CubicBez, p: Point) -> impl Iterator<Item = (f64, f64)> {
+    let near = nearest_on(c, p);
+    let again = near.and_then(|(d, t)| {
+        // The middle of the loop is where one branch becomes the other.
+        let (s, u) = loop_ends(&c)?;
+        let (middle, gap) = (f64::midpoint(s, u), (u - s) * VISIT_SPLIT_GAP);
+        let visit_beyond = |split: f64| {
+            if !(0.0 < split && split < 1.0) {
+                return None;
+            }
+            let (from, to) = if t < middle { (split, 1.0) } else { (0.0, split) };
+            let (away, part) = nearest_on(c.subsegment(from..to), p)?;
+            let other = from + (to - from) * part;
+            // At the split itself the other branch only leads away from the visit found.
+            ((other - split).abs() > VISIT_SPLIT_TOL && away <= d + START_TIE).then_some((away, other))
+        };
+        // From the middle on, a visit right beside it counts too.
+        let past = if t < middle { middle + gap } else { middle - gap };
+        [middle, past].into_iter().filter_map(visit_beyond).min_by(|a, b| a.0.total_cmp(&b.0))
+    });
+    let swapped = near.zip(again).is_some_and(|(near, again)| again.1 < near.1);
+    let order = if swapped { [again, near] } else { [near, again] };
+    order.into_iter().flatten()
+}
+
+/// How the closed `sp` passes the point at `t` on its segment `i`. Within [`START_TIE`] of an end of
+/// the segment, the next segment there that is not a single point gives the other direction, among the
+/// [`MAX_POINTS_PASSED`] next to it.
+fn pass_at(sp: &SubPath, (i, t): Place) -> Pass {
+    #[cfg(test)]
+    tests::count_passes();
+    let n = sp.anchors.len();
+    let c = sp.segment(i);
+    let at = c.eval(t);
+    // The first segment from `i` on, forward or backward, that has a direction.
+    let run = |from: usize, step: usize| {
+        let mut segments = (0..n.min(MAX_POINTS_PASSED)).map(|k| sp.segment((from + k * step) % n));
+        segments.find(|c| [c.p1, c.p2, c.p3].iter().any(|p| unit(*p - c.p0).is_some())).unwrap_or(c)
+    };
+    if at.distance(c.p0) <= START_TIE {
+        [end_tangent(&run(i + n - 1, n - 1)), start_tangent(&run(i, 1))]
+    } else if at.distance(c.p3) <= START_TIE {
+        [end_tangent(&c), start_tangent(&run(i + 1, 1))]
+    } else {
+        [end_tangent(&c.subsegment(0.0..t)), start_tangent(&c.subsegment(t..1.0))]
+    }
+}
+
+/// The places of the closed `orig` within [`START_TIE`] of the least distance to `p`, sorted by
+/// leaving angle. Of places passed alike at the same distance, only the first along the path is kept.
+fn places_along(orig: &SubPath, p: Point) -> Vec<AngledPlace> {
+    #[cfg(test)]
+    tests::count_places();
+    let hits: Vec<(f64, Place)> = (0..orig.anchors.len()).flat_map(|j| visits(orig.segment(j), p).map(move |(d, t)| (d, (j, t)))).collect();
+    let least = hits.iter().map(|(d, _)| *d).fold(f64::INFINITY, f64::min);
+    let mut seen = HashSet::new();
+    let mut places: Vec<_> = hits
+        .into_iter()
+        .filter(|(d, _)| *d <= least + START_TIE)
+        .map(|(d, at)| (d, at, pass_at(orig, at)))
+        .filter(|(d, _, pass)| seen.insert((d.to_bits(), pass_bits(pass))))
+        .map(|(d, at, pass)| AngledPlace::new(d, at, pass))
+        .collect();
+    places.sort_unstable_by(|a, b| a.angle.total_cmp(&b.angle));
+    places
+}
+
+/// The most places on the old path that [`earliest_nearest`] keeps for the points it looked for, unless
+/// one point has more.
+const MAX_PLACES_KEPT: usize = if cfg!(test) { 1 << 10 } else { 1 << 16 };
+
+/// The most segments [`pass_at`] looks through for one that is not a single point.
+const MAX_POINTS_PASSED: usize = 64;
+
+/// The bits of a pass, to look it up by.
+fn pass_bits(pass: &Pass) -> [u64; 4] {
+    [pass[0].x, pass[0].y, pass[1].x, pass[1].y].map(f64::to_bits)
+}
+
+/// Alignments within this difference count as equal.
+const ALIKE: f64 = 1e-6;
+
+/// Finds the first place along the path among those within [`START_LEVEL`] of the closest
+/// distance and [`ALIKE`] of the best alignment, applying the alignment filter first.
+fn place_of(places: &[AngledPlace], pass: &Pass) -> Place {
+    let angle = pass[1].y.atan2(pass[1].x);
+    let split = places.partition_point(|p| p.angle < angle);
+    let mut unseen = split..split + places.len();
+    let around = |i: usize| {
+        let place = &places[i % places.len()];
+        (place, (place.angle - angle) + if i < places.len() { 0.0 } else { TAU })
+    };
+    let mut most = f64::NEG_INFINITY;
+    let mut matches = Vec::new();
+    while !unseen.is_empty() {
+        // The interval wraps at the end of the angle list. Take its nearer end each time.
+        let (next, forward) = around(unseen.start);
+        let (prev, clockwise) = around(unseen.end - 1);
+        let backward = TAU - clockwise;
+        let (p, difference) = if forward <= backward {
+            unseen.start += 1;
+            (next, forward)
+        } else {
+            unseen.end -= 1;
+            (prev, backward)
+        };
+        // The arriving directions can contribute at most one. Leave room for rounding of the
+        // unit vectors, angles, and dot products so the bound cannot discard an alignment tie.
+        if 1.0 + difference.cos() + 32.0 * f64::EPSILON < most - ALIKE {
+            break;
+        }
+        #[cfg(test)]
+        tests::count_matches(1);
+        let alignment = p.pass[0].dot(pass[0]) + p.pass[1].dot(pass[1]);
+        most = most.max(alignment);
+        if alignment >= most - ALIKE {
+            matches.push((p, alignment));
+        }
+    }
+    let alike = || matches.iter().filter(|(_, alignment)| *alignment >= most - ALIKE).map(|(p, _)| *p);
+    let least = alike().map(|p| p.distance).fold(f64::INFINITY, f64::min);
+    let first = |a: &&AngledPlace, b: &&AngledPlace| a.at.0.cmp(&b.at.0).then(a.at.1.total_cmp(&b.at.1));
+    alike().filter(|p| p.distance <= least + START_LEVEL).min_by(first).map_or((usize::MAX, f64::INFINITY), |p| p.at)
+}
+
+/// Of the candidates (distance, point, value), the value of the nearest, with a finite distance: of
+/// those within [`START_TIE`] of each other, the one that is earliest along `orig` from its first
+/// anchor, then the first given. Only a tie asks `pass` how the path passes a candidate's point. A
+/// distinct point is looked for along `orig` once while the places kept stay within
+/// [`MAX_PLACES_KEPT`].
+fn earliest_nearest<T>(candidates: impl IntoIterator<Item = (f64, Point, T)>, pass: impl Fn(&T) -> Pass, orig: &SubPath) -> Option<T> {
     // (distance, place along `orig` once a tie needs it, point, value)
-    type Best<T> = (f64, Option<(usize, f64)>, Point, T);
+    type Best<T> = (f64, Option<Place>, Point, T);
     let mut best: Option<Best<T>> = None;
-    // Places along `orig` by the bits of the point, so many ties at one point search `orig` once.
-    let mut placed: HashMap<[u64; 2], (usize, f64)> = HashMap::new();
-    let mut place = |p: Point| *placed.entry([p.x.to_bits(), p.y.to_bits()]).or_insert_with(|| place_along(orig, p));
+    // Places along `orig` by the bits of the point, so many ties at one point search `orig` once,
+    // and each point's match by the bits of the pass, so a path that repeats itself matches once.
+    let mut near: HashMap<[u64; 2], Vec<AngledPlace>> = HashMap::new();
+    let mut placed = HashMap::new();
+    let mut kept = 0;
+    let mut place = |p: Point, pass: &Pass| {
+        let at = [p.x.to_bits(), p.y.to_bits()];
+        *placed.entry((at, pass_bits(pass))).or_insert_with(|| {
+            if !near.contains_key(&at) {
+                let places = places_along(orig, p);
+                // Where thousands of ways run side by side, each point is near all of them.
+                if kept + places.len() > MAX_PLACES_KEPT {
+                    near.clear();
+                    kept = 0;
+                }
+                kept += places.len();
+                near.insert(at, places);
+            }
+            place_of(near.get(&at).map_or(&[][..], Vec::as_slice), pass)
+        })
+    };
     for (d, p, x) in candidates {
         if !d.is_finite() {
             continue;
         }
         match &mut best {
             None => best = Some((d, None, p, x)),
-            Some((bd, bplace, bp, _)) if (d - *bd).abs() <= START_TIE => {
-                let held = *bplace.get_or_insert_with(|| place(*bp));
-                let at = place(p);
+            Some((bd, bplace, bp, bx)) if (d - *bd).abs() <= START_TIE => {
+                let held = *bplace.get_or_insert_with(|| place(*bp, &pass(bx)));
+                let at = place(p, &pass(&x));
                 if at.0 < held.0 || (at.0 == held.0 && at.1 < held.1) {
                     best = Some((d, Some(at), p, x));
                 }
@@ -226,8 +398,9 @@ fn earliest_nearest<T>(candidates: impl IntoIterator<Item = (f64, Point, T)>, or
 /// `start` when it has one, even where a segment crosses the path there, otherwise at the anchor at
 /// that point or at a new anchor split into the segment there, which leaves the outline as it is. Of
 /// points equally near `start`, the one earliest along `orig` (the path before it was refitted) from
-/// its first anchor is used, then the first in `sp`'s order. An open `sp`, or one with no segment or no finite nearest
-/// point, is returned as it is.
+/// its first anchor is used, then the first in `sp`'s order. Where `sp` crosses itself at `start`,
+/// that is the first of its ways through the crossing, told apart by their directions. An open `sp`,
+/// or one with no segment or no finite nearest point, is returned as it is.
 pub fn start_nearest(sp: SubPath, start: Point, orig: &SubPath) -> SubPath {
     let n = sp.anchors.len();
     start_near(sp, start, orig, true, 0..n).0
@@ -256,19 +429,18 @@ fn start_near(mut sp: SubPath, start: Point, orig: &SubPath, split: bool, within
     let within = within.start.min(n)..within.end.min(n);
     // The anchors of the segments `within`: each one's first, and the last one's end.
     let anchors = || (within.start..=within.end).map(|j| j % n).map(|j| (sp.anchors[j].p.distance(start), sp.anchors[j].p, j));
+    let leaving = |&j: &usize| pass_at(&sp, (j, 0.0));
     // An anchor within [`START_SNAP`] of `start` starts the path, before any segment through there.
-    let snapped = if within.is_empty() { None } else { earliest_nearest(anchors().filter(|(d, ..)| *d <= START_SNAP), orig) };
+    let snapped = if within.is_empty() { None } else { earliest_nearest(anchors().filter(|(d, ..)| *d <= START_SNAP), leaving, orig) };
     if let Some(first) = snapped {
         sp.anchors.rotate_left(first);
         return (sp, None, first);
     }
-    let hits = within.clone().map(|i| {
+    let hits = within.clone().flat_map(|i| {
         let c = sp.segment(i);
-        let hit = c.nearest(start, 1e-9);
-        let d = if hit.distance_sq.is_finite() && hit.t.is_finite() { hit.distance_sq.sqrt() } else { f64::NAN };
-        (d, c.eval(hit.t), (i, hit.t))
+        visits(c, start).map(move |(d, t)| (d, c.eval(t), (i, t)))
     });
-    let Some((i, t)) = earliest_nearest(hits, orig) else { return (sp, None, 0) };
+    let Some((i, t)) = earliest_nearest(hits, |&at| pass_at(&sp, at), orig) else { return (sp, None, 0) };
     let c = sp.segment(i);
     let at = c.eval(t);
     let (first, cut) = if at.distance(c.p0) <= START_SNAP {
@@ -287,7 +459,7 @@ fn start_near(mut sp: SubPath, start: Point, orig: &SubPath, split: bool, within
         sp.anchors.insert(i + 1, mid);
         (i + 1, Some(i))
     } else {
-        (earliest_nearest(anchors(), orig).unwrap_or(0), None)
+        (earliest_nearest(anchors(), leaving, orig).unwrap_or(0), None)
     };
     sp.anchors.rotate_left(first);
     (sp, cut, first)
@@ -1020,7 +1192,8 @@ fn flow_open(pts: &[Point], flow: f64) -> Option<(Vec<Point>, [Option<Vec2>; 2])
 /// of `flow` times its length all the way round, as [`flow_open`] smooths an open run. The part of
 /// the loop that goes once round its middle, the ellipse that fits it best, is kept at its size, so
 /// the loop rounds towards that ellipse instead of shrinking towards its middle. A loop of fewer
-/// than four samples or of zero length comes back as it is. Nonfinite results give `None`.
+/// than four samples or of zero length comes back as it is. Loops of few samples evaluate only the
+/// grid cells needed for their samples. Nonfinite results give `None`.
 fn flow_loop(pts: &[Point], flow: f64) -> Option<Vec<Point>> {
     let Some(&origin) = pts.first() else { return Some(Vec::new()) };
     if pts.len() < 4 || !flow.is_finite() || flow <= 0.0 {
@@ -1043,37 +1216,46 @@ fn flow_loop(pts: &[Point], flow: f64) -> Option<Vec<Point>> {
     if h == 0.0 {
         return None;
     }
-    let mean: Vec<Vec2> = (0..m).map(|k| (round((k as f64 + 0.5) * h) - round((k as f64 - 0.5) * h)) / h).collect();
-    if mean.iter().any(|v| !v.is_finite()) {
+    let mean_at = |k: usize| {
+        #[cfg(test)]
+        tests::count_flow_means();
+        (round((k as f64 + 0.5) * h) - round((k as f64 - 0.5) * h)) / h
+    };
+    // Each sample needs at most two cells.
+    let needed = pts.len().saturating_mul(2);
+    let taps = gaussian_taps(flow * m as f64);
+    let means: Vec<Vec2> = if needed.saturating_mul(2 * taps.len()) >= m { (0..m).map(mean_at).collect() } else { Vec::new() };
+    if means.iter().any(|v| !v.is_finite()) {
         return None;
     }
-    let at = |j: i64| mean.get(j.rem_euclid(m as i64) as usize).copied().unwrap_or(Vec2::ZERO);
-    let taps = gaussian_taps(flow * m as f64);
-    let mut smoothed: Vec<Vec2> = (0..m as i64)
-        .map(|k| {
-            let mut acc = at(k) * taps.first().copied().unwrap_or(1.0);
-            for (t, &w) in taps.iter().enumerate().skip(1) {
-                acc += (at(k - t as i64) + at(k + t as i64)) * w;
-            }
-            acc
-        })
-        .collect();
+    let mean = |j: i64| {
+        let k = j.rem_euclid(m as i64) as usize;
+        means.get(k).copied().unwrap_or_else(|| mean_at(k))
+    };
     // The smoothing scales the once-round part by `kept`; put back the rest of it.
     let angle = |k: usize| std::f64::consts::TAU * k as f64 / m as f64;
     let kept = taps.iter().enumerate().map(|(t, &w)| if t == 0 { w } else { 2.0 * w * angle(t).cos() }).sum::<f64>();
-    let (mut cos, mut sin) = (Vec2::ZERO, Vec2::ZERO);
-    for (k, &p) in mean.iter().enumerate() {
-        cos += p * angle(k).cos();
-        sin += p * angle(k).sin();
-    }
+    let (cos, sin) = if means.is_empty() {
+        once_round(&s, &v, h, m, mean_at)
+    } else {
+        means.iter().enumerate().fold((Vec2::ZERO, Vec2::ZERO), |(cos, sin), (k, &p)| (cos + p * angle(k).cos(), sin + p * angle(k).sin()))
+    };
     let scale = 2.0 / m as f64 * (1.0 - kept);
-    for (k, q) in smoothed.iter_mut().enumerate() {
-        *q += (cos * angle(k).cos() + sin * angle(k).sin()) * scale;
-    }
+    let smooth_at = |k: usize| {
+        #[cfg(test)]
+        tests::count_flow_cells();
+        let j = k as i64;
+        let mut acc = mean(j) * taps.first().copied().unwrap_or(1.0);
+        for (t, &w) in taps.iter().enumerate().skip(1) {
+            acc += (mean(j - t as i64) + mean(j + t as i64)) * w;
+        }
+        acc + (cos * angle(k).cos() + sin * angle(k).sin()) * scale
+    };
+    let smoothed: Vec<Vec2> = if needed >= m { (0..m).map(smooth_at).collect() } else { Vec::new() };
     if smoothed.iter().any(|v| !v.is_finite()) {
         return None;
     }
-    let at = |k: usize| smoothed.get(k % m).copied().unwrap_or(Vec2::ZERO);
+    let at = |k: usize| smoothed.get(k % m).copied().unwrap_or_else(|| smooth_at(k % m));
     let mut out: Vec<Point> = s
         .iter()
         .map(|&si| {
@@ -1091,6 +1273,51 @@ fn flow_loop(pts: &[Point], flow: f64) -> Option<Vec<Point>> {
         *end = start;
     }
     Some(out)
+}
+
+/// The sums, over the `m` grid cells of a loop, of the mean of `v` in each cell (`mean_at`) times the
+/// cosine and times the sine of the cell's angle round the loop. `v` has a value per sample, at arc
+/// lengths `s`, straight between samples, and cell `k` is `h` long with its middle at `k * h`. Only
+/// the cells with a sample in them are added one by one. A run of cells between two samples is added
+/// at once: the mean in each is the value at its middle, `a + b * j` for the `j`-th cell from the
+/// middle of the run.
+fn once_round(s: &[f64], v: &[Vec2], h: f64, m: usize, mean_at: impl Fn(usize) -> Vec2) -> (Vec2, Vec2) {
+    let step = std::f64::consts::TAU / m as f64;
+    let (sin_half, cos_half) = (0.5 * step).sin_cos();
+    let (mut cos, mut sin) = (Vec2::ZERO, Vec2::ZERO);
+    let mut next = 0;
+    for (ends, values) in s.windows(2).zip(v.windows(2)) {
+        let (&[s0, s1], &[v0, v1]) = (ends, values) else { continue };
+        // The cells wholly between the two samples, from `from` up to `to`.
+        let from = ((s0 / h + 0.5).ceil() as usize).max(next);
+        let to = ((s1 / h + 0.5).floor() as usize).min(m);
+        if from >= to {
+            continue;
+        }
+        for k in next..from {
+            let (p, (sk, ck)) = (mean_at(k), (step * k as f64).sin_cos());
+            cos += p * ck;
+            sin += p * sk;
+        }
+        next = to;
+        let n = (to - from) as f64;
+        let middle = 0.5 * (from + to - 1) as f64;
+        let slope = (v1 - v0) / (s1 - s0);
+        let (a, b) = (v0 + slope * (middle * h - s0), slope * h);
+        // Over the run, the sum of `cos(j * step)`, and of `-j * sin(j * step)`, its derivative by `step`.
+        let (sin_run, cos_run) = (0.5 * step * n).sin_cos();
+        let even = sin_run / sin_half;
+        let odd = (n * cos_run * sin_half - sin_run * cos_half) / (2.0 * sin_half * sin_half);
+        let (sm, cm) = (step * middle).sin_cos();
+        cos += a * (even * cm) + b * (odd * sm);
+        sin += a * (even * sm) - b * (odd * cm);
+    }
+    for k in next..m {
+        let (p, (sk, ck)) = (mean_at(k), (step * k as f64).sin_cos());
+        cos += p * ck;
+        sin += p * sk;
+    }
+    (cos, sin)
 }
 
 /// How far [`smooth_points`] moved the samples `pts` to `smoothed` (the same number of points, in
@@ -2237,11 +2464,16 @@ mod tests {
 
     thread_local! {
         static FLOW_CELLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        static FLOW_MEANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         static SEAM_INDICES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
     pub(super) fn count_flow_cells() {
         FLOW_CELLS.set(FLOW_CELLS.get() + 1);
+    }
+
+    pub(super) fn count_flow_means() {
+        FLOW_MEANS.set(FLOW_MEANS.get() + 1);
     }
 
     pub(super) fn count_seam_index() {
@@ -2289,6 +2521,100 @@ mod tests {
         assert_eq!(out, straight);
         assert_eq!(directions, [Some(Vec2::new(1.0, 0.0)); 2]);
         assert_eq!(FLOW_CELLS.get(), 0);
+    }
+
+    /// The samples of a closed 80 × 50 rectangle with `per_side` of them on each side, the first at a
+    /// corner and again at the end.
+    fn rectangle_samples(per_side: usize) -> Vec<Point> {
+        let corners = [Point::ZERO, Point::new(80.0, 0.0), Point::new(80.0, 50.0), Point::new(0.0, 50.0), Point::ZERO];
+        let mut pts = vec![Point::ZERO];
+        for side in corners.windows(2) {
+            pts.extend((1..=per_side).map(|k| side[0].lerp(side[1], k as f64 / per_side as f64)));
+        }
+        pts
+    }
+
+    #[test]
+    fn low_flow_only_visits_the_grid_cells_needed_by_a_short_closed_loop() {
+        // The grid has its most cells, 65,536. One sample a side reads the means one by one, and 256
+        // read them all.
+        let flow = smooth_flow(1.0);
+        assert_eq!(flow_steps(flow), FLOW_GRID_MAX);
+        for (per_side, most_means) in [(1, 640), (256, FLOW_GRID_MAX)] {
+            let points = rectangle_samples(per_side);
+            FLOW_CELLS.set(0);
+            FLOW_MEANS.set(0);
+            let out = flow_loop(&points, flow).unwrap();
+            assert!(out[0].x > 0.0 && out[0].y > 0.0, "the corner is still rounded: {:?}", out[0]);
+            let (cells, means) = (FLOW_CELLS.get(), FLOW_MEANS.get());
+            assert!(cells <= 2 * points.len(), "visited {cells} cells for {} samples", points.len());
+            assert!(means <= most_means, "found {means} means for {} samples", points.len());
+        }
+    }
+
+    /// [`flow_loop`] with every cell of its grid found and summed one by one.
+    fn flow_loop_cell_by_cell(pts: &[Point], flow: f64) -> Vec<Point> {
+        let (s, total) = arc_lengths(pts).unwrap();
+        let v: Vec<Vec2> = pts.iter().map(|&p| p - pts[0]).collect();
+        let integral = running_integral(&s, &v).unwrap();
+        let round = |x: f64| {
+            let turns = (x / total).floor();
+            integral[pts.len() - 1] * turns + integral_to(&s, &v, &integral, x - turns * total)
+        };
+        let m = flow_steps(flow);
+        let h = total / m as f64;
+        let mean: Vec<Vec2> = (0..m).map(|k| (round((k as f64 + 0.5) * h) - round((k as f64 - 0.5) * h)) / h).collect();
+        let taps = gaussian_taps(flow * m as f64);
+        let angle = |k: usize| std::f64::consts::TAU * k as f64 / m as f64;
+        let lost = 1.0 - taps[0] - taps.iter().enumerate().skip(1).map(|(t, w)| 2.0 * w * angle(t).cos()).sum::<f64>();
+        let cos: Vec2 = mean.iter().enumerate().map(|(k, &p)| p * angle(k).cos()).sum();
+        let sin: Vec2 = mean.iter().enumerate().map(|(k, &p)| p * angle(k).sin()).sum();
+        let at = |k: usize| {
+            let around = |t: usize| mean[(k + t) % m] + mean[(k + m * (1 + t / m) - t) % m];
+            let near = taps.iter().enumerate().skip(1).fold(mean[k % m] * taps[0], |acc, (t, &w)| acc + around(t) * w);
+            near + (cos * angle(k).cos() + sin * angle(k).sin()) * (2.0 / m as f64 * lost)
+        };
+        let mut out: Vec<Point> = s
+            .iter()
+            .map(|si| {
+                let k = ((si / h) as usize).min(m - 1);
+                pts[0] + at(k).lerp(at(k + 1), si / h - k as f64)
+            })
+            .collect();
+        out[pts.len() - 1] = out[0];
+        out
+    }
+
+    #[test]
+    fn loops_smoothed_on_the_cells_they_need_come_out_as_on_the_whole_grid() {
+        let mut seed = 3u64;
+        // Loops of random samples, some of them repeated or a tiny step apart.
+        let mut loops: Vec<Vec<Point>> = [3usize, 6, 30, 200]
+            .iter()
+            .map(|&n| {
+                let mut pts: Vec<Point> = Vec::new();
+                for k in 0..n {
+                    let step = [100.0, 1e-9, 0.0][if k % 5 == 3 { 1 + k % 2 } else { 0 }];
+                    let from = pts.last().copied().unwrap_or(Point::new(300.0, -200.0));
+                    pts.push(from + Vec2::new(next(&mut seed) - 0.5, next(&mut seed) - 0.5) * step);
+                }
+                pts.push(pts[0]);
+                pts
+            })
+            .collect();
+        loops.push(rectangle_samples(1));
+        loops.push(rectangle_samples(256));
+        for pts in &loops {
+            let (_, total) = arc_lengths(pts).unwrap();
+            for level in [0.5, 3.0, 20.0, 50.0, 100.0] {
+                let flow = smooth_flow(level);
+                let (got, want) = (flow_loop(pts, flow).unwrap(), flow_loop_cell_by_cell(pts, flow));
+                assert_eq!(got.len(), want.len());
+                for (i, (p, q)) in got.iter().zip(&want).enumerate() {
+                    assert!(p.distance(*q) <= 1e-11 * total, "{} samples, level {level}, sample {i}: {p:?} for {q:?}", pts.len());
+                }
+            }
+        }
     }
 
     #[test]
@@ -2491,8 +2817,128 @@ mod tests {
     }
 
     std::thread_local! {
-        /// Calls of [`place_along`], each a search of every segment of the path before the refit.
+        /// Calls of [`places_along`], each a search of every segment of the path before the refit.
         static PLACES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// Places that [`place_of`] compared with the way through a candidate.
+        static MATCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// Calls of [`pass_at`].
+        static PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    pub(super) fn count_passes() {
+        PASSES.set(PASSES.get() + 1);
+    }
+
+    /// Only places that tie for the start need their directions: a path of 1000 anchors restarted at
+    /// one of them, or on a side, looks at a few places and not at each anchor and side.
+    #[test]
+    fn directions_are_found_only_for_places_that_tie() {
+        let points: Vec<Point> = (0..1000).map(|i| (Vec2::from_angle(f64::from(i) * TAU / 1000.0) * 500.0).to_point()).collect();
+        let orig = SubPath::polyline(&points, true);
+        for start in [points[500], points[500].midpoint(points[501])] {
+            PASSES.set(0);
+            let got = start_nearest(orig.clone(), start, &orig);
+            let passes = PASSES.get();
+            assert!(got.anchors[0].p.distance(start) < 1e-9);
+            assert!(passes <= 8, "directions of {passes} places found");
+        }
+    }
+
+    pub(super) fn count_matches(n: usize) {
+        MATCHES.set(MATCHES.get() + n);
+    }
+
+    /// A square drawn 500 times over and restarted at its corner compares each way through the
+    /// corner once, not each of its 500 anchors there with all the others.
+    #[test]
+    fn a_path_that_repeats_itself_is_matched_once() {
+        let square = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
+        let points: Vec<Point> = std::iter::repeat_n(square, 500).flatten().map(|(x, y)| Point::new(x, y)).collect();
+        let orig = SubPath::polyline(&points, true);
+        MATCHES.set(0);
+        let got = start_nearest(orig.clone(), Point::new(10.0, 10.0), &orig);
+        assert_eq!(got.anchors[0].p, Point::new(10.0, 10.0));
+        assert!(MATCHES.get() <= 8, "{} places compared", MATCHES.get());
+    }
+
+    /// A refit rotated to another petal finds the first petal with only a few comparisons per visit.
+    #[test]
+    fn a_rosette_matches_only_nearby_directions_at_its_center() {
+        /// The number of distinct visits to the center.
+        const PETALS: u32 = 500;
+        let tips = |i| {
+            let angle = f64::from(i) * TAU / f64::from(PETALS);
+            [(Vec2::from_angle(angle) * 100.0).to_point(), (Vec2::from_angle(angle + 0.004) * 100.0).to_point()]
+        };
+        let orig: Vec<_> = (0..PETALS)
+            .flat_map(|i| {
+                let [out, back] = tips(i);
+                [Point::ZERO, Point::ZERO.lerp(out, 0.5), out, back]
+            })
+            .collect();
+        let orig = SubPath::polyline(&orig, true);
+        let fit: Vec<_> = (1..=PETALS)
+            .flat_map(|i| {
+                let [out, back] = tips(i % PETALS);
+                [Point::ZERO, out, back]
+            })
+            .collect();
+        let fit = SubPath::polyline(&fit, true);
+        MATCHES.set(0);
+        let got = start_nearest(fit, Point::ZERO, &orig);
+        assert_eq!([got.anchors[0].p, got.anchors[1].p, got.anchors[2].p], [Point::ZERO, tips(0)[0], tips(0)[1]]);
+        let compared = MATCHES.get();
+        assert!((PETALS as usize..=4 * PETALS as usize).contains(&compared), "{compared} places compared");
+    }
+
+    /// The angle search agrees with the path-order scan for repeated directions and near ties.
+    #[test]
+    fn angle_lookup_matches_a_plain_scan() {
+        let mut seed = 0x18af_7e09_4f67_cd21;
+        for n in 0..64 {
+            let mut random = || rnd(&mut seed);
+            let base = [random() * TAU / 2.0, if n % 2 == 0 { TAU / 2.0 } else { random() * TAU / 2.0 }];
+            let mut places: Vec<_> = (0..n)
+                .map(|i| {
+                    let pass = match i % 3 {
+                        0 => base.map(Vec2::from_angle),
+                        1 => base.map(|a| Vec2::from_angle(a + random() * 0.002)),
+                        _ => [Vec2::from_angle(random() * TAU / 2.0), Vec2::from_angle(random() * TAU / 2.0)],
+                    };
+                    AngledPlace::new((1.0 + random()) * 2.0 * START_LEVEL, (i, 0.5), pass)
+                })
+                .collect();
+            let queries = [base, base.map(|a| a + 0.001), base.map(|a| a + 0.01), [0.0, TAU / 2.0], [0.0, -TAU / 2.0]];
+            let expected = queries.map(|query| {
+                let [before, after] = query.map(Vec2::from_angle);
+                let score = |p: &AngledPlace| p.pass[0].dot(before) + p.pass[1].dot(after);
+                let best = places.iter().map(score).fold(f64::NEG_INFINITY, f64::max);
+                let aligned = || places.iter().filter(|p| score(p) >= best - ALIKE);
+                let nearest = aligned().map(|p| p.distance).fold(f64::INFINITY, f64::min);
+                aligned().find(|p| p.distance <= nearest + START_LEVEL).map_or((usize::MAX, f64::INFINITY), |p| p.at)
+            });
+            places.sort_unstable_by(|a, b| a.angle.total_cmp(&b.angle));
+            for (query, expected) in queries.into_iter().zip(expected) {
+                assert_eq!(place_of(&places, &query.map(Vec2::from_angle)), expected, "{n} places at {query:?}");
+            }
+        }
+    }
+
+    /// Two ways in one direction that run closer together than [`START_TIE`] keep their own places:
+    /// between them the path starts on the first, whichever comes first in the refit.
+    #[test]
+    fn ways_in_one_direction_close_together_keep_their_places() {
+        for y in [0.8, 1.0 / 32.0, 1.0 / 256.0].map(|part| part * START_TIE) {
+            let points =
+                [(-50.0, 0.0), (0.0, 0.0), (50.0, 0.0), (50.0, 40.0), (-50.0, 40.0), (-50.0, y), (0.0, y), (50.0, y), (60.0, -40.0), (-60.0, -40.0)];
+            let orig = SubPath::polyline(&points.map(|(x, y)| Point::new(x, y)), true);
+            for turn in 0..points.len() {
+                let mut sp = orig.clone();
+                sp.anchors.rotate_left(turn);
+                let got = start_nearest(sp, Point::new(0.0, y / 2.0), &orig);
+                assert_eq!(got.anchors[0].p, Point::new(0.0, 0.0), "{y} apart, turned by {turn}");
+            }
+        }
     }
 
     pub(super) fn count_places() {
@@ -2578,12 +3024,284 @@ mod tests {
             vec![Anchor::corner(Point::new(0.0, 0.0)), Anchor::corner(Point::new(100.0, 0.0)), Anchor::corner(Point::new(100.0, 100.0))],
             true,
         );
+        // Each passes the point in a direction of its own.
+        let pass = |i: i32| [Vec2::from_angle(f64::from(i) * 1e-6); 2];
         let candidates = (0..1000).map(|i| (0.0, Point::new(0.0, 0.0), i));
         PLACES.set(0);
-        let got = earliest_nearest(candidates, &orig);
+        let got = earliest_nearest(candidates, |&i| pass(i), &orig);
         let places = PLACES.get();
         assert_eq!(got, Some(0));
         assert_eq!(places, 1, "searches of the old path for 1000 candidates at one point");
+    }
+
+    /// A mirrored loop has both of its visits at its crossing, where the distance along the curve also
+    /// has a critical point at the middle of the loop.
+    #[test]
+    fn a_mirrored_loop_has_both_visits_at_its_crossing() {
+        // Half the distance between the ends, and the place of the first handle.
+        for (a, b, h) in [(10.0, 60.0, 20.0), (20.0, 50.0, 20.0), (20.0, 70.0, 30.0), (20.0, 80.0, 10.0), (30.0, 90.0, 10.0)] {
+            let c = CubicBez::new((-a, 0.0), (b, h), (-b, h), (a, 0.0));
+            let (s, u) = loop_ends(&c).unwrap();
+            for t in [s, u] {
+                let hits: Vec<_> = visits(c, c.eval(t)).map(|(_, t)| t).collect();
+                assert_eq!(hits.len(), 2, "{a} {b} {h} at {t}: {hits:?}");
+                assert!((hits[0] - s).abs() < 1e-9 && (hits[1] - u).abs() < 1e-9, "{a} {b} {h} at {t}: {hits:?}");
+            }
+        }
+    }
+
+    /// A closed path with a mirrored loop restarted at the loop's crossing starts on the first branch.
+    #[test]
+    fn a_mirrored_loop_starts_on_its_first_branch_at_its_crossing() {
+        for (a, b, h) in [(10.0, 60.0, 30.0), (20.0, 120.0, 30.0), (60.0, 110.0, 30.0), (70.0, 120.0, 40.0)] {
+            let c = CubicBez::new((-a, 0.0), (b, h), (-b, h), (a, 0.0));
+            let (s, _) = loop_ends(&c).unwrap();
+            let start = Point::new(0.0, c.eval(s).y);
+            let anchors = [Anchor::with_handles(c.p0, c.p0, c.p1), Anchor::with_handles(c.p3, c.p2, c.p3), Anchor::corner(Point::new(0.0, -80.0))];
+            let orig = SubPath::new(anchors.to_vec(), true);
+            let got = start_nearest(orig.clone(), start, &orig);
+            assert!(got.anchors[0].p.distance(start) < 1e-9, "{a} {b} {h}");
+            let (leaves, first) = (start_tangent(&got.segment(0)), start_tangent(&c.subsegment(s..0.5)));
+            assert!((leaves - first).hypot() < 1e-6, "{a} {b} {h}: on the second branch");
+        }
+    }
+
+    /// A segment that loops over itself has two visits only where both branches are as near, and one
+    /// at the middle of its loop.
+    #[test]
+    fn visits_are_ordered_and_skip_the_shared_split() {
+        // With z = t - 0.5, x = z³ - z/16 and y = height * (z² - 1/16).
+        let loop_with_height = |height: f64| {
+            let (x0, x1) = (-3.0 / 32.0, 13.0 / 96.0);
+            let (y0, y1) = (height * 3.0 / 16.0, -height * 7.0 / 48.0);
+            CubicBez::new((x0, y0), (x1, y1), (-x1, y1), (-x0, y0))
+        };
+        let c = loop_with_height(1.0);
+        let shallow = loop_with_height(0.00016);
+        // With z = t - 1/8, x = 12 z³ - 147/1024 z and y = 393216 z²: beside its middle the loop is so
+        // narrow that both branches are within the tolerance there.
+        let narrow =
+            CubicBez::new((-45.0 / 8192.0, 6144.0), (1099.0 / 8192.0, -26624.0), (-10045.0 / 8192.0, 71680.0), (64827.0 / 8192.0, 301_056.0));
+        let cases: [(CubicBez, Point, &[f64]); 8] = [
+            (narrow, narrow.eval(0.125 + 1.907e-6), &[0.125 - 1.87e-6, 0.125 + 1.907e-6]),
+            (c, Point::ZERO, &[0.25, 0.75]),
+            (c, c.eval(0.5), &[0.5]),
+            (c, c.eval(0.5 - 1e-7), &[0.5 - 1e-7]),
+            (c, c.eval(0.5 + 1e-7), &[0.5 + 1e-7]),
+            (c, c.eval(0.875), &[0.875]),
+            (c.subsegment(0.0..0.375), Point::ZERO, &[2.0 / 3.0]),
+            (shallow, Point::new(-1e-8, -4.9999e-6), &[0.25, 0.75]),
+        ];
+        for (curve, point, expected) in cases {
+            let hits: Vec<_> = visits(curve, point).map(|(_, t)| t).collect();
+            assert_eq!(hits.len(), expected.len(), "{point:?}: {hits:?}");
+            assert!(hits.iter().zip(expected).all(|(t, want)| (t - want).abs() < 1e-6), "{point:?}: {hits:?}");
+        }
+    }
+
+    /// A segment that loops over itself passes its crossing twice: a path with that segment, whole or
+    /// split at both visits, starts on the first of them.
+    #[test]
+    fn a_segment_that_crosses_itself_starts_on_its_first_visit() {
+        // It is mirrored about x = 50, so it crosses itself where it passes x = 50 before its middle.
+        let c = CubicBez::new((0.0, 0.0), (140.0, 90.0), (-40.0, 90.0), (100.0, 0.0));
+        let (mut lo, mut hi) = (0.0, 0.4);
+        assert!(c.eval(lo).x < 50.0 && c.eval(hi).x > 50.0);
+        for _ in 0..60 {
+            let mid = f64::midpoint(lo, hi);
+            if c.eval(mid).x < 50.0 { lo = mid } else { hi = mid }
+        }
+        let crossing = c.eval(lo);
+        assert!(crossing.distance(c.eval(1.0 - lo)) < 1e-9);
+        let [a, b] = [Anchor::with_handles(c.p0, c.p0, c.p1), Anchor::with_handles(c.p3, c.p2, c.p3)];
+        let orig = SubPath::new(vec![a, b, Anchor::corner(Point::new(50.0, -80.0))], true);
+        let parts = [c.subsegment(0.0..lo), c.subsegment(lo..1.0 - lo), c.subsegment(1.0 - lo..1.0)];
+        let split =
+            [(a.p, a.h_in, parts[0].p1), (crossing, parts[0].p2, parts[1].p1), (crossing, parts[1].p2, parts[2].p1), (b.p, parts[2].p2, b.h_out)];
+        let mut split: Vec<Anchor> = split.map(|(p, i, o)| Anchor::with_handles(p, i, o)).to_vec();
+        split.push(orig.anchors[2]);
+        let first = start_tangent(&parts[1]);
+        for anchors in [orig.anchors.to_vec(), split] {
+            for turn in 0..anchors.len() {
+                let mut sp = SubPath::new(anchors.clone(), true);
+                sp.anchors.rotate_left(turn);
+                let n = sp.anchors.len();
+                let got = start_nearest(sp, crossing, &orig);
+                assert!(got.anchors[0].p.distance(crossing) < 1e-9);
+                assert!(start_tangent(&got.segment(0)).dot(first) > 1.0 - 1e-6, "{n} anchors turned by {turn}");
+            }
+        }
+    }
+
+    /// Restarts a closed path at a point on the second branch of its first segment `c`, `off` points
+    /// along from where `c` crosses itself, and checks that it starts on the first branch. `c` is
+    /// mirrored about x = 0 and passes it upward in x before `before`, and again before its end.
+    fn assert_starts_on_the_first_branch(c: CubicBez, before: f64, off: f64) {
+        let (mut lo, mut hi) = (0.0, before);
+        assert!(c.eval(lo).x < 0.0 && c.eval(hi).x > 0.0);
+        for _ in 0..80 {
+            let mid = f64::midpoint(lo, hi);
+            if c.eval(mid).x < 0.0 { lo = mid } else { hi = mid }
+        }
+        let first = start_tangent(&c.subsegment(lo..0.5));
+        let start = c.eval(1.0 - lo) + end_tangent(&c.subsegment(0.5..1.0 - lo)) * off;
+        assert!(c.subsegment(0.0..0.5).nearest(start, 1e-15).distance_sq.sqrt() < START_TIE, "the first branch is as near");
+        assert!(c.p0.distance(start) > START_SNAP && c.p3.distance(start) > START_SNAP, "no anchor is near");
+        let anchors = [Anchor::with_handles(c.p0, c.p0, c.p1), Anchor::with_handles(c.p3, c.p2, c.p3), Anchor::corner(Point::new(0.0, -80.0))];
+        let orig = SubPath::new(anchors.to_vec(), true);
+        for turn in 0..3 {
+            let mut sp = orig.clone();
+            sp.anchors.rotate_left(turn);
+            let got = start_nearest(sp, start, &orig);
+            assert!(got.anchors[0].p.distance(start) < START_TIE, "turned by {turn}");
+            assert!(start_tangent(&got.segment(0)).dot(first) > 0.9, "turned by {turn}: on the second branch");
+        }
+    }
+
+    /// The branches of a loop smaller than [`START_TIE`] are still told apart by their directions,
+    /// though the far side of the loop is as near as they are.
+    #[test]
+    fn a_tiny_loop_starts_on_its_first_branch() {
+        // With z = t - 0.5 and r = 1/32, x is (z³ - r² z) / 64 and y is r (z² - r²) / 64.
+        let r = 1.0_f64 / 32.0;
+        let (x, dx) = ((r * r / 2.0 - 0.125) / 64.0, (0.75 - r * r) / 192.0);
+        let (y, dy) = (r * (0.25 - r * r) / 64.0, -r / 192.0);
+        let c = CubicBez::new((x, y), (x + dx, y + dy), (-x - dx, y + dy), (-x, y));
+        assert_starts_on_the_first_branch(c, 0.5 - r / 2.0, 9e-8);
+    }
+
+    /// Where a segment crosses itself at a small angle, its first branch is as near as the second one
+    /// also at a point hundreds of times farther from the crossing than that.
+    #[test]
+    fn a_shallow_self_crossing_starts_on_its_first_branch_beside_it() {
+        assert_starts_on_the_first_branch(CubicBez::new((-50.0, 0.0), (90.0, 1e5), (-90.0, 1e5), (50.0, 0.0)), 0.4, 4e-4);
+    }
+
+    /// A long segment can cross itself within a millionth of its parameter from its ends and still
+    /// some way from its anchors.
+    #[test]
+    fn a_self_crossing_beside_the_ends_of_a_long_segment_starts_on_its_first_branch() {
+        assert_starts_on_the_first_branch(CubicBez::new((-0.1, 0.0), (1e5, 1e5), (-1e5, 1e5), (0.1, 0.0)), 1e-3, 2e-7);
+    }
+
+    /// An anchor drawn twice at a crossing has a segment with no direction between its copies. The way
+    /// through the crossing there is still told from the other one when the refit drops the copy.
+    #[test]
+    fn a_doubled_anchor_at_a_crossing_keeps_its_direction() {
+        let at = |x: f64, y: f64| Anchor::corner(Point::new(x, y));
+        // North through the crossing first, and northeast later.
+        let north = [at(0.0, -50.0), at(0.0, 0.0)];
+        let rest = [at(0.0, 50.0), at(-90.0, 50.0), at(-50.0, -50.0), at(0.0, 0.0), at(50.0, 50.0), at(90.0, -50.0)];
+        let orig = SubPath::new([&north[..], &[at(0.0, 0.0)], &rest[..]].concat(), true);
+        let fit = [&north[..], &rest[..]].concat();
+        for turn in 0..fit.len() {
+            let mut sp = SubPath::new(fit.clone(), true);
+            sp.anchors.rotate_left(turn);
+            let got = start_nearest(sp, Point::ZERO, &orig);
+            assert_eq!([got.anchors[0].p, got.anchors[1].p], [Point::ZERO, Point::new(0.0, 50.0)], "turned by {turn}");
+        }
+    }
+
+    /// A revisited point whose places were dropped is searched again, with the same result.
+    #[test]
+    fn revisiting_an_evicted_point_searches_the_path_again() {
+        let (a, b) = (Point::ZERO, Point::new(100.0, 0.0));
+        let visits = 600;
+        // Each visit leaves in a different direction. Either point fits in the cache on its own.
+        let points: Vec<_> = (0..visits)
+            .flat_map(|i| {
+                let offset = Vec2::new(10.0, 10.0 + i as f64 / 50.0);
+                [a, a + offset, b, b + offset]
+            })
+            .collect();
+        let orig = SubPath::polyline(&points, true);
+        let candidate = |point, segment| (0.0, point, segment);
+        let pass = |&segment: &usize| pass_at(&orig, (segment, 0.0));
+        let last = 4 * (visits - 1);
+        let [first_a, first_b, last_a, last_b] = [candidate(a, 0), candidate(b, 2), candidate(a, last), candidate(b, last + 2)];
+
+        PLACES.set(0);
+        let grouped = earliest_nearest([last_a, first_a, last_b, first_b], pass, &orig);
+        assert_eq!(PLACES.get(), 2);
+        assert_eq!(grouped, Some(0));
+
+        PLACES.set(0);
+        let interleaved = earliest_nearest([last_a, last_b, first_a, first_b], pass, &orig);
+        assert_eq!(PLACES.get(), 4);
+        assert_eq!(interleaved, grouped);
+    }
+
+    /// Figure eights of four cubics, at three sizes, restarted at the point where they cross
+    /// themselves: whichever anchor the path came with first, it starts on the way through the
+    /// crossing that comes first along the path as it was.
+    #[test]
+    fn a_path_restarted_where_it_crosses_itself_starts_on_its_first_pass() {
+        let mut seed = 0x2545_f491_4f6c_dd1d;
+        let mut crossed = 0;
+        for k in 0..150 {
+            let size = [1.0, 100.0, 10_000.0][k % 3];
+            // The first and the third side cross: they run between opposite corners of a square.
+            let mut away = || Vec2::new(rnd(&mut seed), rnd(&mut seed)) * 0.1;
+            let corners = [Point::new(0.0, 0.0), Point::new(1.0, 1.0), Point::new(1.0, 0.0), Point::new(0.0, 1.0)].map(|p| p + away());
+            let runs = [Vec2::new(0.3, 0.3), Vec2::new(0.3, 0.3), Vec2::new(-0.3, 0.3), Vec2::new(-0.3, 0.3)].map(|v| v + away());
+            let scaled = |p: Point| (p.to_vec2() * size).to_point();
+            let anchors = corners.iter().zip(runs).map(|(&p, v)| Anchor::with_handles(scaled(p), scaled(p - v), scaled(p + v)));
+            let orig = SubPath::new(anchors.collect(), true);
+            let (first, third) = (orig.segment(0), orig.segment(2));
+            // Their crossing by bisection: how far the third side is to the left of the first one there.
+            let side = |t: f64| {
+                let p = third.eval(t);
+                let on = first.nearest(p, 1e-12).t;
+                (first.eval(on + 1e-6) - first.eval(on - 1e-6)).cross(p - first.eval(on))
+            };
+            let (mut lo, mut hi) = (0.0, 1.0);
+            assert!(side(lo) * side(hi) < 0.0, "drawing {k} crosses itself");
+            for _ in 0..60 {
+                let mid = f64::midpoint(lo, hi);
+                if side(lo) * side(mid) <= 0.0 { hi = mid } else { lo = mid }
+            }
+            let crossing = third.eval(lo);
+            let [along, other] = [first, third].map(|c| {
+                let t = c.nearest(crossing, 1e-12).t;
+                unit(c.eval(t + 1e-6) - c.eval(t - 1e-6)).unwrap()
+            });
+            for turn in 0..4 {
+                let mut sp = orig.clone();
+                sp.anchors.rotate_left(turn);
+                let got = start_nearest(sp, crossing, &orig);
+                assert!(got.anchors[0].p.distance(crossing) < 1e-6 * size.max(1.0));
+                let leaves = start_tangent(&got.segment(0));
+                assert!(leaves.dot(along) > leaves.dot(other), "drawing {k} turned by {turn}");
+                crossed += 1;
+            }
+        }
+        assert_eq!(crossed, 600);
+    }
+
+    /// Where a path has an anchor on both of its ways through one point, it starts at the one that
+    /// comes first along the path as it was.
+    #[test]
+    fn a_path_restarted_at_two_anchors_at_one_point_starts_at_the_first() {
+        let points = [(0.0, 0.0), (50.0, 50.0), (100.0, 100.0), (100.0, 0.0), (50.0, 50.0), (0.0, 100.0)];
+        let orig = SubPath::polyline(&points.map(|(x, y)| Point::new(x, y)), true);
+        for turn in 0..6 {
+            let mut sp = orig.clone();
+            sp.anchors.rotate_left(turn);
+            let got = start_nearest(sp, Point::new(50.0, 50.0), &orig);
+            assert_eq!(
+                (got.anchors.len(), got.anchors[0].p, got.anchors[1].p),
+                (6, Point::new(50.0, 50.0), Point::new(100.0, 100.0)),
+                "turned by {turn}"
+            );
+        }
+    }
+
+    /// The next number from `seed`, from -1 to 1.
+    fn rnd(seed: &mut u64) -> f64 {
+        *seed ^= *seed << 13;
+        *seed ^= *seed >> 7;
+        *seed ^= *seed << 17;
+        (*seed % 2001) as f64 / 1000.0 - 1.0
     }
 
     /// A subpath of `n` anchors from `seed`: corners, smooth points and points with one handle.

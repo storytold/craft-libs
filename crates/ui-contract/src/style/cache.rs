@@ -41,6 +41,7 @@ trait ErasedKey: Send + Sync {
 }
 
 impl<K: StyleKey> ErasedKey for K {
+    #[inline(never)]
     fn eq_dyn(&self, other: &dyn Any) -> bool {
         other.downcast_ref::<K>().is_some_and(|other| other == self)
     }
@@ -93,6 +94,7 @@ impl StyleCache {
 /// replacement or `default` run on a miss. A hit costs one lock, one hash lookup and one `Arc` clone; the style
 /// function runs outside the lock and its result is inserted after it returns.
 #[doc(hidden)]
+#[inline(never)]
 pub fn resolve_style<K: StyleKey, S: ComponentStyle>(
     cx: &StyleCx<'_>,
     key: K,

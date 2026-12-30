@@ -281,10 +281,10 @@ fn take_navigation(cx: &mut Cx<'_, Navigator<'_>>, next: &mut CanvasView, runnin
             next.center.y += by * visible.height();
         }
     }
-    if let Some(percent) = cx.intents().take_set_value_at(HORIZONTAL).filter(|percent| percent.is_finite() && !running) {
+    if let Some(percent) = cx.intents().take_set_value_at(HORIZONTAL).filter(|_| !running) {
         next.center.x = (percent / 100.0).clamp(0.0, 1.0) * document.width;
     }
-    if let Some(percent) = cx.intents().take_set_value_at(VERTICAL).filter(|percent| percent.is_finite() && !running) {
+    if let Some(percent) = cx.intents().take_set_value_at(VERTICAL).filter(|_| !running) {
         next.center.y = (percent / 100.0).clamp(0.0, 1.0) * document.height;
     }
 }

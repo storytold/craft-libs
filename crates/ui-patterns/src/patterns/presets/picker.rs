@@ -322,6 +322,10 @@ pub struct PresetPicker<'a, K: Value + Eq + Hash + MemoProps + 'static> {
     /// top of the presets, for a value that is a default the user rarely comes back to.
     #[prop]
     reveal_current: bool,
+    /// Scrolls this preset into view in the open popover, once: give it for one pass (a preset just made). A preset
+    /// inside a closed group or left out by the search does not show.
+    #[prop]
+    reveal: Option<K>,
     /// The one open-state binding: a host `true` opens the popover this pass and every close writes `false`; unbound,
     /// the picker keeps its own open state.
     #[prop]
@@ -417,6 +421,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             caption_place: self.caption_place,
             max_rows: self.max_rows,
             reveal_current: self.reveal_current,
+            reveal: self.reveal.clone(),
             opened: self.opened.as_mut().map(|open| open.reborrowed()),
             at: self.at,
             width: self.width,
@@ -484,6 +489,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             caption_place: None,
             max_rows: None,
             reveal_current: true,
+            reveal: None,
             opened: None,
             at: None,
             width: None,
@@ -552,6 +558,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             caption_place,
             max_rows,
             reveal_current,
+            reveal,
             mut opened,
             at,
             width,
@@ -637,7 +644,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                 fresh.filter.clear();
                 let _ = state.reborrow().write(cx, &EditEvent::set(Mixed::Same(held), fresh, Arc::clone(&name), None));
             }
-            let reveal = current.clone().filter(|_| opening && reveal_current);
+            let reveal = reveal.clone().or_else(|| current.clone().filter(|_| opening && reveal_current));
             let popover = Popover::new(label.clone(), Bind::bound(&mut open));
             // Hanging from its field, the popover is the field's dropdown: as tall as its presets up to the dropdown's
             // share of the window, as a select's list, and it scrolls beyond. Where its fixed parts (a head, the
@@ -1155,6 +1162,10 @@ impl<K: Value + Eq + Hash + 'static> Component for PickerFace<'_, K> {
 
     fn bind(&mut self) -> Option<BindMut<'_, Option<K>>> {
         Some(self.value.reborrow())
+    }
+
+    fn flips_on_activation(&self, _: &Cx<'_, Self>, part: Option<craft_behavior::PartRef>) -> bool {
+        part.is_none()
     }
 
     /// A click on the face, Enter and Space toggle the popover; Alt+Down opens it. A card's clear or reset part
