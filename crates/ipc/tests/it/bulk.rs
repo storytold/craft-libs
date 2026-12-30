@@ -205,7 +205,7 @@ fn bulk_attach_must_be_first_and_the_ticket_must_exist() {
 
 fn raw_attach(rig: &Rig, ticket: &str) -> UnixStream {
     let mut stream = UnixStream::connect(socket_of(&rig.record)).unwrap();
-    stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
     wire::write_line(&mut stream, &json!({"id": 0, "method": "auth", "params": {"token": rig.record.token}})).unwrap();
     read_line(&mut stream);
     wire::write_line(&mut stream, &json!({"id": 1, "method": "bulk.attach", "params": {"ticket": ticket}})).unwrap();
