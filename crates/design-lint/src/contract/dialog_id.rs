@@ -7,11 +7,17 @@
 //!
 //! The rule counts the dialogs shown before each one and reports it where the count is not the same on every way to it.
 //! It reads one function at a time and does not follow calls. Conditions are compared as text: those on one subject
-//! with different values are taken to exclude each other, also when the subject is written in between, when a `let`
-//! gives its name to another value, or when two patterns such as `Some(1..=5)` and `Some(3)` overlap. The last
-//! assignment to a dialog's local decides its id on every way, a dialog in the guard of a `match` arm counts for that
-//! arm alone, and a child made from a `Ui` counts as a scope of its own. A dialog is not compared with the ones that
-//! earlier rounds of a loop around it show. A labeled `break` out of an outer loop counts only the round that it ends.
+//! with different values are taken to exclude each other unless a value refers to a name bound in a loop round.
+//! The rule compares a subject across writes and treats some overlapping patterns, such as `Some(1..=5)` and
+//! `Some(3)`, as distinct. The last assignment to a dialog's local decides its id on every way. A dialog in a
+//! `match` guard counts for that arm alone, and a child made from a `Ui` counts as a scope of its own. The rule
+//! compares a dialog with earlier rounds only after their loop ends. It follows the rounds of a `for` over an array
+//! written in the loop one after the other. A labeled `break` out of any other outer loop counts only the round that
+//! it ends.
+
+use std::borrow::Cow;
+use std::collections::BTreeSet;
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 
 use proc_macro2::{Span, TokenStream, TokenTree};
 use quote::ToTokens;
@@ -19,9 +25,9 @@ use syn::parse::ParseStream;
 use syn::spanned::Spanned as _;
 use syn::visit::{self, Visit};
 use syn::{
-    Arm, Attribute, BinOp, Block, Expr, ExprAssign, ExprAsync, ExprBinary, ExprBlock, ExprBreak, ExprCall, ExprClosure, ExprContinue, ExprForLoop,
-    ExprIf, ExprLoop, ExprMatch, ExprMethodCall, ExprPath, ExprReturn, ExprWhile, ImplItem, Item, Label, Lifetime, Local, Macro, Pat, PatIdent,
-    TraitItem, UnOp,
+    Attribute, BinOp, Block, Expr, ExprAssign, ExprAsync, ExprBinary, ExprBlock, ExprBreak, ExprCall, ExprClosure, ExprContinue, ExprForLoop, ExprIf,
+    ExprLet, ExprLit, ExprLoop, ExprMatch, ExprMethodCall, ExprPath, ExprReturn, ExprWhile, ImplItem, Item, Label, Lifetime, Lit, Local, Macro, Pat,
+    PatIdent, TraitItem, UnOp,
 };
 
 use crate::report::Finding;
@@ -73,8 +79,8 @@ enum Node {
 enum Rounds {
     /// A block with a label.
     Block,
-    /// A `for` over an array of this many elements.
-    Written(usize),
+    /// A `for` over an array of `count` elements. The names bound for a round have ids from `first` on.
+    Written { count: usize, first: usize },
     /// Any number of times, or never.
     Any,
     /// `loop`, which only a jump leaves.
@@ -107,9 +113,12 @@ struct Place {
     source: String,
 }
 
+/// What holds together.
+type Case = Vec<Fact>;
+
 struct Way {
-    /// What holds when this way is taken.
-    facts: Vec<Fact>,
+    /// The cases in which this way is taken; without one it never is.
+    when: Vec<Case>,
     body: Vec<Node>,
 }
 
@@ -126,6 +135,9 @@ const TRUE: &str = "true";
 
 /// Starts the subject of a condition that the build decides: it is the same in every pass.
 const BUILD: &str = "build: ";
+
+/// Stands in the text of a condition before the id of each name in it that a round of a loop binds.
+const IN_ROUND: char = '\u{1}';
 
 impl Fact {
     fn new(subject: String, value: &str, holds: bool) -> Self {
@@ -146,6 +158,72 @@ impl Fact {
     fn not(&self) -> Self {
         Self { holds: !self.holds, ..self.clone() }
     }
+
+    /// The fact in `rounds` of loops over arrays, each given as the first id it binds and its number. The names that a
+    /// round binds are other ones in the next round.
+    fn in_rounds(&self, rounds: &[(usize, usize)]) -> Self {
+        let numbered = |written: &String| {
+            let mut parts = written.split(IN_ROUND);
+            let mut out = parts.next().unwrap_or_default().to_owned();
+            for part in parts {
+                let (id, rest) = part.split_at(part.find(|c: char| !c.is_ascii_digit()).unwrap_or(part.len()));
+                out.push(IN_ROUND);
+                out.push_str(id);
+                let id = id.parse().unwrap_or(0);
+                for (_, at) in rounds.iter().filter(|(first, _)| *first <= id) {
+                    out.push_str(&format!("@{at}"));
+                }
+                out.push_str(rest);
+            }
+            out
+        };
+        Self { subject: numbered(&self.subject), values: self.values.iter().map(numbered).collect(), holds: self.holds }
+    }
+}
+
+/// The most cases kept of one condition. A condition with more is compared as a whole.
+const CASES: usize = 64;
+
+/// The cases in which a condition is true, and those in which it is false.
+struct Sides {
+    holds: Vec<Case>,
+    fails: Vec<Case>,
+}
+
+impl Sides {
+    fn of(fact: Fact) -> Self {
+        Self { fails: vec![vec![fact.not()]], holds: vec![vec![fact]] }
+    }
+
+    fn not(self) -> Self {
+        Self { holds: self.fails, fails: self.holds }
+    }
+
+    /// `self && other`; `None` when it has too many cases.
+    fn and(&self, other: &Self) -> Option<Self> {
+        let mut fails = self.fails.clone();
+        fails.extend(cross(&self.holds, &other.fails)?);
+        (fails.len() <= CASES).then_some(Self { holds: cross(&self.holds, &other.holds)?, fails })
+    }
+}
+
+/// The cases in which one of `first` and one of `then` hold; `None` when there are too many.
+fn cross(first: &[Case], then: &[Case]) -> Option<Vec<Case>> {
+    let mut both = Vec::new();
+    for one in first {
+        for other in then.iter().filter(|other| taken(other, one) != Some(false)) {
+            if both.len() == CASES {
+                return None;
+            }
+            // `Some` says that it is not `None`.
+            let told = |known: &Fact| {
+                !known.holds && other.iter().any(|new| new.holds && new.subject == known.subject && !overlap(&known.values, &new.values))
+            };
+            let kept = one.iter().filter(|known| !told(known));
+            both.push(kept.chain(other.iter().filter(|new| truth(new, one) != Some(true))).cloned().collect());
+        }
+    }
+    Some(both)
 }
 
 /// A dialog before it is shown.
@@ -156,14 +234,20 @@ struct Built {
     at: Span,
 }
 
+#[derive(Clone, Default)]
 struct Binding {
     name: String,
     id: usize,
     dialog: Option<Built>,
     /// The text and root binding of the field this local refers to.
     field: Option<(String, usize)>,
-    /// Bound by a `for`, with another value in each round.
+    /// Bound by a `for`, or in a round of one over an array, with another value in each round.
     in_rounds: bool,
+    /// The [`origin`] of a name that a pattern in a condition binds.
+    origin: Option<String>,
+    /// The source gives its value, so it is the same in every pass.
+    fixed: bool,
+    mutable: bool,
 }
 
 /// A loop or a labeled block around the code that is read.
@@ -219,7 +303,17 @@ impl Reader {
 
     fn bind(&mut self, name: String, dialog: Option<Built>) {
         self.bound += 1;
-        self.names.push(Binding { name, id: self.bound, dialog, field: None, in_rounds: false });
+        self.names.push(Binding { name, id: self.bound, dialog, ..Binding::default() });
+    }
+
+    /// Binds the names of `pat`, which is matched with `subject`.
+    fn bind_to(&mut self, subject: &str, pat: &Pat) {
+        let outer = self.names.len();
+        self.visit_pat(pat);
+        let origin = origin(subject, pat);
+        for binding in self.names.iter_mut().skip(outer) {
+            binding.origin = Some(origin.clone());
+        }
     }
 
     /// The local that `path` names.
@@ -240,7 +334,7 @@ impl Reader {
         self.loops.push(Around { label: label.map(|label| label.name.ident.to_string()), rounds });
         let body = self.gather(read);
         self.loops.pop();
-        if !body.is_empty() && rounds != Rounds::Written(0) {
+        if !body.is_empty() && !matches!(rounds, Rounds::Written { count: 0, .. }) {
             self.nodes.push(Node::Loop { id, rounds, body });
         }
     }
@@ -361,6 +455,9 @@ impl<'ast> Visit<'ast> for Reader {
 
     fn visit_pat_ident(&mut self, pat: &'ast PatIdent) {
         self.bind(pat.ident.to_string(), None);
+        if let Some(binding) = self.names.last_mut() {
+            binding.mutable = pat.mutability.is_some();
+        }
         visit::visit_pat_ident(self, pat);
     }
 
@@ -372,9 +469,8 @@ impl<'ast> Visit<'ast> for Reader {
         self.visit_expr(&init.expr);
         if let Some((_, other)) = &init.diverge {
             let body = self.gather(|reader| reader.visit_expr(other));
-            let fits = pattern(&subject(&init.expr, &self.names), &local.pat);
-            let fails = fits.iter().map(Fact::not).collect();
-            self.branch(vec![Way { facts: fails, body }, Way { facts: fits.into_iter().collect(), body: Vec::new() }]);
+            let Sides { holds, fails } = matched(&init.expr, &local.pat, &self.names);
+            self.branch(vec![Way { when: fails, body }, Way { when: holds, body: Vec::new() }]);
         }
         let pat = match &local.pat {
             Pat::Type(typed) => &*typed.pat,
@@ -388,10 +484,12 @@ impl<'ast> Visit<'ast> for Reader {
                     expr @ Expr::Field(_) => (None, self.place(expr, String::new()).map(|place| (place.ui, place.binding))),
                     _ => (None, None),
                 };
+                let mutable = name.mutability.is_some();
+                let fixed = !mutable && fixed(&init.expr, &self.names);
+                let in_rounds = self.loops.iter().any(|around| matches!(around.rounds, Rounds::Written { .. }));
                 self.bind(name.ident.to_string(), dialog);
                 if let Some(binding) = self.names.last_mut() {
-                    binding.id = reborrowed.unwrap_or(binding.id);
-                    binding.field = field;
+                    *binding = Binding { id: reborrowed.unwrap_or(binding.id), field, in_rounds, fixed, mutable, ..std::mem::take(binding) };
                 }
             }
             pat => self.visit_pat(pat),
@@ -423,25 +521,22 @@ impl<'ast> Visit<'ast> for Reader {
 
     /// The right side of `&&` and `||` runs on one result of the left side only.
     fn visit_expr_binary(&mut self, binary: &'ast ExprBinary) {
-        let left = matches!(binary.op, BinOp::And(_) | BinOp::Or(_)).then(|| both_ways(&binary.left, &self.names));
+        let left = match binary.op {
+            BinOp::And(_) => Some(sides(&binary.left, &self.names)),
+            BinOp::Or(_) => Some(sides(&binary.left, &self.names).not()),
+            _ => None,
+        };
         self.visit_expr(&binary.left);
         let body = self.gather(|reader| reader.visit_expr(&binary.right));
-        if let Some((then, other)) = left {
-            let (runs, mut ways) = if matches!(binary.op, BinOp::And(_)) {
-                let skips = misses(&then);
-                (then, skips)
-            } else {
-                (other, vec![Way { facts: then, body: Vec::new() }])
-            };
-            ways.push(Way { facts: runs, body });
-            self.branch(ways);
+        if let Some(Sides { holds, fails }) = left {
+            self.branch(vec![Way { when: holds, body }, Way { when: fails, body: Vec::new() }]);
         } else {
             self.nodes.extend(body);
         }
     }
 
     fn visit_expr_if(&mut self, branch: &'ast ExprIf) {
-        let (holds, fails) = both_ways(&branch.cond, &self.names);
+        let Sides { holds, fails } = sides(&branch.cond, &self.names);
         let then = self.scoped(|reader| {
             reader.visit_expr(&branch.cond);
             reader.gather(|reader| reader.visit_block(&branch.then_branch))
@@ -451,33 +546,57 @@ impl<'ast> Visit<'ast> for Reader {
                 reader.visit_expr(other);
             }
         });
-        let mut ways = if other.is_empty() { misses(&holds) } else { vec![Way { facts: fails, body: other }] };
-        ways.insert(0, Way { facts: holds, body: then });
-        self.branch(ways);
+        self.branch(vec![Way { when: holds, body: then }, Way { when: fails, body: other }]);
     }
 
-    fn visit_expr_match(&mut self, matched: &'ast ExprMatch) {
-        self.visit_expr(&matched.expr);
-        let subject = subject(&matched.expr, &self.names);
-        let (mut ways, mut passed) = (Vec::new(), Vec::new());
-        for arm in &matched.arms {
-            let body = self.scoped(|reader| reader.gather(|reader| visit::visit_arm(reader, arm)));
-            ways.push(Way { facts: arm_facts(&subject, arm, &mut passed, &self.names), body });
+    fn visit_expr_let(&mut self, bound: &'ast ExprLet) {
+        self.visit_expr(&bound.expr);
+        self.bind_to(&subject(&bound.expr, &self.names), &bound.pat);
+    }
+
+    fn visit_expr_match(&mut self, looked: &'ast ExprMatch) {
+        self.visit_expr(&looked.expr);
+        let subject = subject(&looked.expr, &self.names);
+        // The cases in which none of the arms before is taken.
+        let mut passed: Vec<Case> = vec![Vec::new()];
+        let mut ways = Vec::new();
+        for arm in &looked.arms {
+            let mut fits = matched(&looked.expr, &arm.pat, &self.names);
+            let (guard, body) = self.scoped(|reader| {
+                reader.bind_to(&subject, &arm.pat);
+                let guard = arm.guard.as_ref().map(|(_, guard)| sides(guard, &reader.names));
+                let body = reader.gather(|reader| {
+                    if let Some((_, guard)) = &arm.guard {
+                        reader.visit_expr(guard);
+                    }
+                    reader.visit_expr(&arm.body);
+                });
+                (guard, body)
+            });
+            if let Some(guard) = guard {
+                // With too many cases, the guard says nothing.
+                fits = fits.and(&guard).unwrap_or(Sides { holds: fits.holds, fails: vec![Vec::new()] });
+            }
+            ways.push(Way { when: cross(&passed, &fits.holds).unwrap_or(fits.holds), body });
+            if let Some(rest) = cross(&passed, &fits.fails) {
+                passed = rest;
+            }
         }
         self.branch(ways);
     }
 
     fn visit_expr_for_loop(&mut self, looped: &'ast ExprForLoop) {
         self.visit_expr(&looped.expr);
-        let rounds = match plain(&looped.expr) {
-            Expr::Array(array) => Rounds::Written(array.elems.len()),
-            _ => Rounds::Any,
+        let (rounds, fixed) = match plain(&looped.expr) {
+            Expr::Array(written) => (Rounds::Written { count: written.elems.len(), first: self.bound + 1 }, fixed(&looped.expr, &self.names)),
+            _ => (Rounds::Any, false),
         };
         self.scoped(|reader| {
             let outer = reader.names.len();
             reader.visit_pat(&looped.pat);
             for binding in reader.names.iter_mut().skip(outer) {
                 binding.in_rounds = true;
+                binding.fixed = fixed && !binding.mutable;
             }
             reader.looped(looped.label.as_ref(), rounds, |reader| reader.visit_block(&looped.body));
         });
@@ -544,27 +663,26 @@ fn automatic_source(call: &ExprMethodCall) -> Option<String> {
 }
 
 /// Reports every dialog in `body` whose place changes with what the bodies in `before` and the nodes ahead of it show.
-/// `known` holds on the way to `body`.
-fn judge<'n>(body: &'n [Node], before: &mut Vec<&'n [Node]>, known: &mut Vec<Fact>, shifted: &mut Vec<Span>) {
+/// Each of `around` has a case that holds on the way to `body`.
+fn judge<'n>(body: &'n [Node], before: &mut Vec<&'n [Node]>, around: &mut Vec<&'n [Case]>, shifted: &mut Vec<Span>) {
     for (at, node) in body.iter().enumerate() {
         before.push(&body[..at]);
         match node {
             Node::Show(shown) => {
                 let mut tally = Tally { place: &shown.place, counts: Vec::new(), varies: false, left: STEPS, deeper: DEPTH };
-                tally.start(before, None, known);
+                tally.assume(around, before, &mut Vec::new());
                 if tally.varies {
                     shifted.push(shown.at);
                 }
             }
             Node::Branch(ways) => {
                 for way in ways {
-                    let outer = known.len();
-                    known.extend(way.facts.iter().cloned());
-                    judge(&way.body, before, known, shifted);
-                    known.truncate(outer);
+                    around.push(&way.when);
+                    judge(&way.body, before, around, shifted);
+                    around.pop();
                 }
             }
-            Node::Loop { body, .. } => judge(body, before, known, shifted),
+            Node::Loop { body, .. } => judge(body, before, around, shifted),
             Node::Jump(_) => {}
         }
         before.pop();
@@ -576,6 +694,9 @@ const STEPS: usize = 10_000;
 
 /// The branches and loops a [`Tally`] follows on one way. A dialog behind more is not reported.
 const DEPTH: usize = 256;
+
+/// The builds a [`Tally`] compares. A dialog whose count depends on more is not reported.
+const BUILDS: usize = 256;
 
 /// Follows every way to a dialog and compares how many dialogs of its place each one shows.
 struct Tally<'p> {
@@ -592,34 +713,38 @@ struct Tally<'p> {
 struct Rest<'n> {
     nodes: &'n [Node],
     /// Set where `nodes` is what is left of the body of a [`Node::Loop`].
-    round: Option<Round>,
+    round: Option<Round<'n>>,
     next: Option<&'n Rest<'n>>,
 }
 
-/// The body of the [`Node::Loop`] with this id, entered where `start` dialogs were shown.
+/// A round of the [`Node::Loop`] with this id and body, entered where `start` dialogs were shown.
 #[derive(Clone, Copy)]
-struct Round {
+struct Round<'n> {
     id: usize,
     rounds: Rounds,
+    body: &'n [Node],
+    /// The number of rounds before this one, in a loop over an array.
+    at: usize,
     start: usize,
     /// A `break` left the loop.
     left: bool,
 }
 
-impl Round {
-    /// The count after the loop, where this round ends at `sum`. `None` for a round of an open loop that shows nothing
-    /// and is not left: it adds no count to the ways that leave the loop.
+impl Round<'_> {
+    /// The round after this one, in a loop over an array that has one.
+    fn again(self) -> Option<Self> {
+        let more = matches!(self.rounds, Rounds::Written { count, .. } if self.at + 1 < count);
+        (more && !self.left).then_some(Self { at: self.at + 1, ..self })
+    }
+
+    /// The count after the loop, where its last round ends at `sum`. `None` for a round of an open loop that shows
+    /// nothing and is not left: it adds no count to the ways that leave the loop.
     fn total(self, sum: usize) -> Option<usize> {
-        if self.left {
+        if self.left || !matches!(self.rounds, Rounds::Any | Rounds::Endless) {
             return Some(sum);
         }
-        let shown = sum.saturating_sub(self.start);
-        match self.rounds {
-            Rounds::Block => Some(sum),
-            Rounds::Written(rounds) => Some(self.start.saturating_add(shown.saturating_mul(rounds))),
-            // Another round shows more.
-            Rounds::Any | Rounds::Endless => (shown > 0).then_some(sum.saturating_add(1)),
-        }
+        // Another round shows more.
+        (sum > self.start).then_some(sum.saturating_add(1))
     }
 }
 
@@ -639,9 +764,44 @@ impl<'n> Rest<'n> {
             }
         }
     }
+
+    /// The rounds of loops over arrays around what is left, as [`Fact::in_rounds`] takes them.
+    fn rounds(&self) -> Vec<(usize, usize)> {
+        std::iter::successors(Some(self), |rest| rest.next)
+            .filter_map(|rest| match rest.round? {
+                Round { rounds: Rounds::Written { first, .. }, at, .. } => Some((first, at)),
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 impl Tally<'_> {
+    /// Follows the bodies in `before` in each case that `around` allows, given from the outermost in.
+    fn assume(&mut self, around: &[&[Case]], before: &[&[Node]], known: &mut Vec<Fact>) {
+        let Some((when, inner)) = around.split_first() else {
+            self.start(before, None, known);
+            return;
+        };
+        for facts in *when {
+            if self.varies || self.left == 0 {
+                return;
+            }
+            self.left -= 1;
+            let taken = taken(facts, known);
+            if taken == Some(false) {
+                continue;
+            }
+            let outer = known.len();
+            known.extend(facts.iter().cloned());
+            self.assume(inner, before, known);
+            known.truncate(outer);
+            if taken == Some(true) {
+                break;
+            }
+        }
+    }
+
     /// Follows the bodies in `before`, one after the other, and then `next`.
     fn start(&mut self, before: &[&[Node]], next: Option<&Rest<'_>>, known: &mut Vec<Fact>) {
         match before.split_last() {
@@ -660,6 +820,10 @@ impl Tally<'_> {
                     return;
                 };
                 if let Some(round) = rest.round {
+                    if let Some(again) = round.again() {
+                        rest = Rest { nodes: again.body, round: Some(again), ..rest };
+                        continue;
+                    }
                     let Some(total) = round.total(sum) else { return };
                     sum = total;
                 }
@@ -677,7 +841,7 @@ impl Tally<'_> {
                     if *rounds == Rounds::Any {
                         self.enter(rest, sum, known);
                     }
-                    let round = Some(Round { id: *id, rounds: *rounds, start: sum, left: false });
+                    let round = Some(Round { id: *id, rounds: *rounds, body, at: 0, start: sum, left: false });
                     self.enter(Rest { nodes: body, round, next: Some(&rest) }, sum, known);
                     return;
                 }
@@ -692,14 +856,16 @@ impl Tally<'_> {
 
     /// Follows each of `ways` that `known` does not exclude, and then `after`.
     fn fork(&mut self, ways: &[Way], after: Rest<'_>, sum: usize, known: &mut Vec<Fact>) {
-        for way in ways {
-            let taken = taken(&way.facts, known);
+        let rounds = after.rounds();
+        for (body, facts) in ways.iter().flat_map(|way| way.when.iter().map(move |facts| (&way.body, facts))) {
+            let facts: Case = facts.iter().map(|fact| fact.in_rounds(&rounds)).collect();
+            let taken = taken(&facts, known);
             if taken == Some(false) {
                 continue;
             }
             let outer = known.len();
-            known.extend(way.facts.iter().cloned());
-            self.enter(Rest { nodes: &way.body, round: None, next: Some(&after) }, sum, known);
+            known.extend(facts);
+            self.enter(Rest { nodes: body, round: None, next: Some(&after) }, sum, known);
             known.truncate(outer);
             if taken == Some(true) {
                 break;
@@ -724,6 +890,9 @@ impl Tally<'_> {
         self.varies = self.counts.iter().any(|(other, count)| *count != sum && build.iter().all(|fact| truth(fact, other) != Some(false)));
         if !self.counts.iter().any(|(other, _)| *other == build) {
             self.counts.push((build, sum));
+        }
+        if self.counts.len() > BUILDS {
+            self.left = 0;
         }
     }
 
@@ -771,8 +940,7 @@ fn taken(facts: &[Fact], known: &[Fact]) -> Option<bool> {
     }
 }
 
-/// Whether `fact` is true where `known` holds. A subject with one value is taken to have none of the others, except
-/// that `Some` stands for every `Some(..)`.
+/// Whether `fact` is true where `known` holds.
 fn truth(fact: &Fact, known: &[Fact]) -> Option<bool> {
     known.iter().filter(|known| known.subject == fact.subject).find_map(|known| {
         let within = if known.holds {
@@ -799,74 +967,145 @@ fn all_covered(values: &[String], by: &[String]) -> bool {
     values.iter().all(|value| by.iter().any(|wide| covers(wide, value)))
 }
 
+/// Values that refer to names bound in a loop round may coincide with any value.
 fn overlap(one: &[String], other: &[String]) -> bool {
-    one.iter().any(|one| other.iter().any(|other| covers(one, other) || covers(other, one)))
+    one.iter().any(|one| other.iter().any(|other| one.contains(IN_ROUND) || other.contains(IN_ROUND) || covers(one, other) || covers(other, one)))
 }
 
-/// What holds where `cond` is true, and where it is false. A false `a && b` is a fact of its own and says nothing of
-/// either. `names` are the ones bound around `cond`.
-fn both_ways(cond: &Expr, names: &[Binding]) -> (Vec<Fact>, Vec<Fact>) {
-    let mut facts = Vec::new();
-    conjuncts(cond, names, &mut facts);
-    let whole = match facts.as_slice() {
-        [one] => one.clone(),
-        _ => {
-            let whole = opaque(cond, names);
-            facts.push(whole.clone());
-            whole
-        }
-    };
-    (facts, vec![whole.not()])
-}
-
-/// The ways on which nothing runs because a condition is false. `holds` is what [`both_ways`] gives where it is true: a
-/// way for each part of an `a && b` that is the first false one, so that the parts before it are known too.
-fn misses(holds: &[Fact]) -> Vec<Way> {
-    let Some((whole, parts)) = holds.split_last() else { return Vec::new() };
-    if parts.is_empty() {
-        return vec![Way { facts: vec![whole.not()], body: Vec::new() }];
-    }
-    let first_false = |(at, part): (usize, &Fact)| {
-        let facts = parts.iter().take(at).cloned().chain([part.not(), whole.not()]).collect();
-        Way { facts, body: Vec::new() }
-    };
-    parts.iter().enumerate().map(first_false).collect()
-}
-
-/// Adds what holds where `cond` is true.
-fn conjuncts(cond: &Expr, names: &[Binding], facts: &mut Vec<Fact>) {
-    match cond {
-        Expr::Paren(inner) => conjuncts(&inner.expr, names, facts),
-        Expr::Binary(both) if matches!(both.op, BinOp::And(_)) => {
-            conjuncts(&both.left, names, facts);
-            conjuncts(&both.right, names, facts);
+/// The cases in which `cond` is true, and those in which it is false. `names` are the ones bound around `cond`.
+fn sides(cond: &Expr, names: &[Binding]) -> Sides {
+    let of_parts = match cond {
+        Expr::Paren(inner) => return sides(&inner.expr, names),
+        Expr::Unary(not) if matches!(not.op, UnOp::Not(_)) => return sides(&not.expr, names).not(),
+        Expr::Binary(both) if matches!(both.op, BinOp::And(_)) => sides(&both.left, names).and(&sides(&both.right, &after(&both.left, names))),
+        Expr::Binary(either) if matches!(either.op, BinOp::Or(_)) => {
+            // `a || b` is false where `!a && !b`.
+            sides(&either.left, names).not().and(&sides(&either.right, names).not()).map(Sides::not)
         }
         Expr::MethodCall(call) if call.method == "is_some_and" || call.method == "is_ok_and" => {
             let value = if call.method == "is_some_and" { "Some" } else { "Ok" };
-            facts.extend([Fact::new(subject(&call.receiver, names), value, true), opaque(cond, names)]);
+            Sides::of(Fact::new(subject(&call.receiver, names), value, true)).and(&Sides::of(opaque(cond, names)))
         }
         Expr::Macro(called) if called.mac.path.is_ident("matches") => match called.mac.parse_body_with(matches_input) {
             Ok((looked, pat, guard)) => {
-                facts.push(pattern(&subject(&looked, names), &pat).unwrap_or_else(|| opaque(cond, names)));
-                if let Some(guard) = guard {
-                    conjuncts(&guard, names, facts);
+                let fits = matched(&looked, &pat, names);
+                match guard {
+                    Some(guard) => fits.and(&sides(&guard, &with(names, &subject(&looked, names), &pat))),
+                    None => Some(fits),
                 }
             }
-            Err(_) => facts.push(opaque(cond, names)),
+            Err(_) => None,
         },
-        cond => facts.push(fact(cond, names)),
+        Expr::Let(bound) => Some(matched(&bound.expr, &bound.pat, names)),
+        cond => match told(cond) {
+            Some((asked, true)) => return sides(asked, names),
+            Some((asked, false)) => return sides(asked, names).not(),
+            None => Some(Sides::of(fact(cond, names))),
+        },
+    };
+    of_parts.unwrap_or_else(|| Sides::of(opaque(cond, names)))
+}
+
+/// The names bound in a pattern.
+#[derive(Default)]
+struct Bound(Vec<String>);
+
+impl<'ast> Visit<'ast> for Bound {
+    fn visit_pat_ident(&mut self, pat: &'ast PatIdent) {
+        self.0.push(pat.ident.to_string());
+        visit::visit_pat_ident(self, pat);
     }
 }
 
-/// A condition without parts as a [`Fact`]: a comparison and a pattern name their subject.
+/// `names`, and those that `pat` binds where it matches `subject`.
+fn with(names: &[Binding], subject: &str, pat: &Pat) -> Vec<Binding> {
+    let mut bound = Bound::default();
+    bound.visit_pat(pat);
+    let origin = origin(subject, pat);
+    let bound = bound.0.into_iter().map(|name| Binding { name, origin: Some(origin.clone()), ..Binding::default() });
+    names.iter().cloned().chain(bound).collect()
+}
+
+/// The names in the code that runs where `cond` is true: `names`, and those that its `let`s bind.
+fn after<'n>(cond: &Expr, names: &'n [Binding]) -> Cow<'n, [Binding]> {
+    match cond {
+        Expr::Let(bound) => Cow::Owned(with(names, &subject(&bound.expr, names), &bound.pat)),
+        Expr::Binary(both) if matches!(both.op, BinOp::And(_)) => {
+            let left = after(&both.left, names);
+            let right = match after(&both.right, &left) {
+                Cow::Owned(all) => Some(all),
+                Cow::Borrowed(_) => None,
+            };
+            right.map_or(left, Cow::Owned)
+        }
+        _ => Cow::Borrowed(names),
+    }
+}
+
+/// Tells the names that `pat` binds from others with the same spelling, by what they are a part of. The names in
+/// `subject` that a round binds follow, so that these are other ones in the next round too.
+fn origin(subject: &str, pat: &Pat) -> String {
+    let mut hasher = DefaultHasher::new();
+    (subject, text(pat)).hash(&mut hasher);
+    let mut out = format!(" ={:x}", hasher.finish());
+    let digits = |part: &str| part.chars().take_while(char::is_ascii_digit).collect::<String>();
+    for id in subject.split(IN_ROUND).skip(1).map(digits).collect::<BTreeSet<_>>() {
+        out.push_str(&format!(" {IN_ROUND}{id}"));
+    }
+    out
+}
+
+/// The cases in which `looked` matches `pat`, and those in which it does not.
+fn matched(looked: &Expr, pat: &Pat, names: &[Binding]) -> Sides {
+    match pattern(&subject(looked, names), pat) {
+        // `true` and `false` ask for the condition itself.
+        Some(fact) if fact.values == [TRUE] => {
+            let asked = sides(plain(looked), names);
+            if fact.holds { asked } else { asked.not() }
+        }
+        Some(fact) => Sides::of(fact),
+        None => Sides { holds: vec![Vec::new()], fails: Vec::new() },
+    }
+}
+
+/// The condition that `cond` compares with `true` or `false`, and whether `cond` asks for it to hold.
+fn told(cond: &Expr) -> Option<(&Expr, bool)> {
+    let Expr::Binary(compared) = cond else { return None };
+    let equal = match compared.op {
+        BinOp::Eq(_) => true,
+        BinOp::Ne(_) => false,
+        _ => return None,
+    };
+    let value = |expr: &Expr| match plain(expr) {
+        Expr::Lit(ExprLit { lit: Lit::Bool(value), .. }) => Some(value.value),
+        _ => None,
+    };
+    let (asked, value) = match value(&compared.right) {
+        Some(value) => (&compared.left, value),
+        None => (&compared.right, value(&compared.left)?),
+    };
+    Some((plain(asked), value == equal))
+}
+
+/// A condition without parts as a [`Fact`]: a comparison names its subject.
 fn fact(cond: &Expr, names: &[Binding]) -> Fact {
-    let compared = |compared: &ExprBinary| Fact::one_of(subject(&compared.left, names), vec![named_text(plain(&compared.right), names)]);
+    let compared = |compared: &ExprBinary| {
+        let (left, right) = (plain(&compared.left), plain(&compared.right));
+        let (looked, value) = if !fixed(left, names) || fixed(right, names) {
+            (left, right)
+        } else if fixed(left, &[]) {
+            // `Tab::One == state.tab` looks at `state.tab`.
+            (right, left)
+        } else {
+            // A local can be another name of the value that `state.tab` is compared with elsewhere.
+            return Fact::new(format!("{} == {}", named_text(left, names), named_text(right, names)), TRUE, true);
+        };
+        Fact::one_of(subject(looked, names), vec![named_text(value, names)])
+    };
     let has = |call: &ExprMethodCall, value, holds| Fact::new(subject(&call.receiver, names), value, holds);
     match cond {
-        Expr::Unary(not) if matches!(not.op, UnOp::Not(_)) => both_ways(&not.expr, names).1.pop().unwrap_or_else(|| opaque(cond, names)),
         Expr::Binary(equal) if matches!(equal.op, BinOp::Eq(_)) => compared(equal),
         Expr::Binary(differs) if matches!(differs.op, BinOp::Ne(_)) => compared(differs).not(),
-        Expr::Let(bound) => pattern(&subject(&bound.expr, names), &bound.pat).unwrap_or_else(|| opaque(cond, names)),
         Expr::MethodCall(call) => match call.method.to_string().as_str() {
             "is_some" => has(call, "Some", true),
             "is_none" => has(call, "Some", false),
@@ -883,13 +1122,23 @@ fn opaque(cond: &Expr, names: &[Binding]) -> Fact {
     Fact::new(subject(cond, names), TRUE, true)
 }
 
-/// Whether `cond` is made of `cfg!(..)` alone, which the compiler decides.
-fn of_build(cond: &Expr) -> bool {
-    match cond {
-        Expr::Paren(inner) => of_build(&inner.expr),
-        Expr::Unary(not) if matches!(not.op, UnOp::Not(_)) => of_build(&not.expr),
-        Expr::Binary(both) if matches!(both.op, BinOp::And(_) | BinOp::Or(_)) => of_build(&both.left) && of_build(&both.right),
+/// Whether the build decides the value of `expr`: it is made of literals, `cfg!(..)`, constants and variants, which start
+/// with a capital, and names whose value is made of those.
+fn fixed(expr: &Expr, names: &[Binding]) -> bool {
+    match expr {
+        Expr::Lit(_) => true,
+        Expr::Paren(inner) => fixed(&inner.expr, names),
+        Expr::Reference(inner) => inner.mutability.is_none() && fixed(&inner.expr, names),
+        Expr::Unary(inner) => fixed(&inner.expr, names),
+        Expr::Field(inner) => fixed(&inner.base, names),
+        Expr::Binary(both) => fixed(&both.left, names) && fixed(&both.right, names),
+        Expr::Tuple(all) => all.elems.iter().all(|one| fixed(one, names)),
+        Expr::Array(all) => all.elems.iter().all(|one| fixed(one, names)),
         Expr::Macro(called) => called.mac.path.is_ident("cfg"),
+        Expr::Path(path) => match path.path.get_ident().and_then(|name| names.iter().rev().find(|binding| name == &binding.name)) {
+            Some(binding) => binding.fixed,
+            None => path.path.segments.last().is_some_and(|last| last.ident.to_string().starts_with(char::is_uppercase)),
+        },
         _ => false,
     }
 }
@@ -941,32 +1190,6 @@ fn fits_all(pat: &Pat) -> bool {
     }
 }
 
-/// What holds in `arm`. `passed` records facts that hold when earlier arms are skipped.
-fn arm_facts(subject: &str, arm: &Arm, passed: &mut Vec<Fact>, names: &[Binding]) -> Vec<Fact> {
-    let fits = pattern(subject, &arm.pat);
-    let mut facts: Vec<Fact> = match &fits {
-        Some(fact) => passed
-            .iter()
-            .filter(|passed| passed.subject != fact.subject || (!passed.holds && overlap(&passed.values, &fact.values)))
-            .chain([fact])
-            .cloned()
-            .collect(),
-        None => passed.clone(),
-    };
-    if let Some((_, guard)) = &arm.guard {
-        if fits.is_none() {
-            let (when_true, when_false) = both_ways(guard, names);
-            facts.extend(when_true);
-            passed.extend(when_false);
-        } else {
-            conjuncts(guard, names, &mut facts);
-        }
-    } else if let Some(fact) = fits {
-        passed.push(fact.not());
-    }
-    facts
-}
-
 /// The expression a condition looks at, without the calls that only borrow it.
 fn subject(expr: &Expr, names: &[Binding]) -> String {
     let mut expr = plain(expr);
@@ -975,13 +1198,14 @@ fn subject(expr: &Expr, names: &[Binding]) -> String {
     {
         expr = plain(&call.receiver);
     }
-    if of_build(expr) { format!("{BUILD}{}", text(expr)) } else { named_text(expr, names) }
+    let text = named_text(expr, names);
+    if fixed(expr, names) { format!("{BUILD}{text}") } else { text }
 }
 
-/// The text of `expr`, and the ids of the names in it that a `for` binds.
+/// The text of `expr`, the [`origin`]s of the names in it, and the ids of those that have another value in each round.
 fn named_text(expr: &Expr, names: &[Binding]) -> String {
     let mut out = text(expr);
-    if names.iter().any(|binding| binding.in_rounds) {
+    if names.iter().any(|binding| binding.in_rounds || binding.origin.is_some()) {
         add_rounds(expr.to_token_stream(), names, &mut out);
     }
     out
@@ -993,10 +1217,12 @@ fn add_rounds(tokens: TokenStream, names: &[Binding], out: &mut String) {
         match &token {
             TokenTree::Group(group) => add_rounds(group.stream(), names, out),
             TokenTree::Ident(name) if !field => {
-                if let Some(binding) = names.iter().rev().find(|binding| name == &binding.name)
-                    && binding.in_rounds
-                {
-                    out.push_str(&format!(" #{}", binding.id));
+                if let Some(binding) = names.iter().rev().find(|binding| name == &binding.name) {
+                    match &binding.origin {
+                        Some(origin) => out.push_str(origin),
+                        None if binding.in_rounds => out.push_str(&format!(" {IN_ROUND}{}", binding.id)),
+                        None => {}
+                    }
                 }
             }
             _ => {}

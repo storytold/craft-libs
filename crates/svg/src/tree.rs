@@ -1570,6 +1570,9 @@ fn image_resolver_for(limits: Limits, used: Arc<Used>) -> usvg::ImageHrefResolve
 #[cfg(all(test, feature = "tree"))]
 mod tests;
 
+#[cfg(all(test, feature = "tree-text"))]
+mod font_tests;
+
 #[cfg(test)]
 thread_local! {
     static PREFLIGHT_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };

@@ -33,6 +33,7 @@ if [ "$RUNNER_OS" = Linux ]; then
   python3 scripts/test-property-seeds.py
   python3 scripts/test-git-downloads.py
   python3 scripts/test-fetch-test-data.py
+  python3 scripts/test-pr-tests.py
   cargo run --locked -q -p craft-design-lint -- time-bounds
 fi
 if [ "$RUNNER_OS" != Windows ]; then
@@ -136,7 +137,7 @@ COMMON = [
 LINUX = ["run --locked -q -p craft-design-lint -- time-bounds"] + COMMON
 CONFIG = "--config .config/cargo-dev.toml --config .config/cargo-ci.toml"
 ALL = f"--workspace --all-features --locked --profile ci {CONFIG}"
-DEFAULT = f"-p craft-image-codecs -p craft-raster3d --locked --profile ci {CONFIG}"
+DEFAULT = f"-p craft-image-codecs -p craft-raster3d -p craft-zip --locked --profile ci {CONFIG}"
 NO_TIFF_FEATURES = "dds,dicom,dpx,exr,fits,iff,jp2,jpegls,jxl-encode,pnm,tga,webp,xpm"
 NO_TIFF = f"-p craft-image-codecs --no-default-features --features {NO_TIFF_FEATURES} --locked --profile ci {CONFIG}"
 TARGETS = "--lib --bins --tests"

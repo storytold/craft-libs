@@ -293,8 +293,8 @@ impl Fixture {
         self
     }
 
-    /// What the frames painted since the last call, as a renderer takes it: the latest frame's shapes and every texture
-    /// change since. `None` unless [`Fixture::record_paint`] was called.
+    /// The last frame's shapes and the texture changes since the last call, without the images of textures freed before
+    /// the last frame. The ids of all freed textures are kept. `None` unless [`Fixture::record_paint`] was called.
     pub fn take_paint(&mut self) -> Option<fixture::FullOutput> {
         self.frames.take_paint()
     }

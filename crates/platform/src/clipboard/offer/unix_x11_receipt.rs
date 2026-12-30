@@ -174,12 +174,15 @@ mod tests {
     use super::*;
     use x11rb::protocol::xproto::{CreateWindowAux, WindowClass};
 
+    /// Ends a test whose display does not answer. No answer here comes near it, also on a busy runner.
+    const HANG_GUARD: Duration = Duration::from_secs(60);
+
     #[test]
     #[ignore = "requires an isolated Xvfb display"]
     fn receipt_rejects_a_new_selection_from_the_same_owner() {
         let display = std::env::var("CRAFT_X11_TEST_DISPLAY").expect("an explicitly isolated Xvfb display");
         assert_eq!(std::env::var("DISPLAY").as_deref(), Ok(display.as_str()));
-        let (owner, screen, _) = connect(Instant::now() + SETUP_WAIT).unwrap();
+        let (owner, screen, _) = connect(Instant::now() + HANG_GUARD).unwrap();
         let root = owner.setup().roots[screen].root;
         let window = owner.generate_id().unwrap();
         owner
@@ -201,23 +204,23 @@ mod tests {
             .unwrap();
         let selection = owner.intern_atom(false, b"CLIPBOARD").unwrap().reply().unwrap().atom;
         let publish = || {
-            owner.stream().deadline(Instant::now() + SETUP_WAIT);
+            owner.stream().deadline(Instant::now() + HANG_GUARD);
             owner.set_selection_owner(window, selection, x11rb::CURRENT_TIME).unwrap().check().unwrap();
         };
         publish();
 
         let tracker = ReceiptTracker::start().unwrap();
         let (result, answer) = mpsc::sync_channel(1);
-        let end = Instant::now() + SETUP_WAIT;
+        let end = Instant::now() + HANG_GUARD;
         tracker.barriers.send(Barrier { end, result }).unwrap();
-        answer.recv_timeout(SETUP_WAIT).unwrap();
+        answer.recv_timeout(HANG_GUARD).unwrap();
         let first = tracker.snapshot().unwrap();
-        assert_eq!(tracker.validate(&first, Instant::now() + SETUP_WAIT), Ok(true));
+        assert_eq!(tracker.validate(&first, Instant::now() + HANG_GUARD), Ok(true));
 
         publish();
-        assert_eq!(tracker.validate(&first, Instant::now() + SETUP_WAIT), Ok(false));
+        assert_eq!(tracker.validate(&first, Instant::now() + HANG_GUARD), Ok(false));
         let second = tracker.snapshot().unwrap();
-        assert_eq!(tracker.validate(&second, Instant::now() + SETUP_WAIT), Ok(true));
+        assert_eq!(tracker.validate(&second, Instant::now() + HANG_GUARD), Ok(true));
     }
 
     #[test]

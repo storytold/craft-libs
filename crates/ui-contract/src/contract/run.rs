@@ -32,7 +32,7 @@ mod typed;
 
 pub(crate) use typed::{
     MemberNode, MemberPrep, MemberShown, container_slot, measure_container, measure_face, measure_under, measured_extent, member_prepare,
-    member_show, next_id, paint_face, show_container, show_container_taking, show_items, show_leaf,
+    member_show, next_id, paint_face, show_container_at, show_container_taking, show_items, show_leaf, show_leaf_at,
 };
 
 /// Where a component is placed.

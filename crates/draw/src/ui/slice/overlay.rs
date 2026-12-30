@@ -155,6 +155,10 @@ enum Held {
         rect: DocRect,
         run: Run<DocRect>,
         start: Point,
+        /// Alt was held at the press under [`SliceRules::move_modifiers`]: the move is a copy once the pointer drags.
+        copy: bool,
+        /// The press became a drag. A click that only snaps the slice onto a guide stays a plain move.
+        dragged: bool,
     },
     Resize {
         number: usize,
@@ -173,8 +177,10 @@ enum Held {
 /// - With [`pick`](Self::pick) each pickable slice is a part: stored slices over auto slices, the latest on top,
 ///   hidden auto slices none. The slices are one Tab stop. A click selects the slice (Shift adds or removes it under
 ///   [`SliceRules::multi_select`]); a drag on a user slice moves the whole slice, also when the press hit a covered
-///   piece of it, snapped by the canvas's snapping; auto and layer slices only select. A double click opens the
-///   slice's options. The selected user slice has eight handles that resize it; a click on a handle resizes nothing.
+///   piece of it, snapped by the canvas's snapping (under [`SliceRules::move_modifiers`] Shift keeps the move
+///   horizontal or vertical and Alt held at the press makes it a copy); auto and layer slices only select. A double
+///   click opens the slice's options. The selected user slice has eight handles that resize it; a click on a handle
+///   resizes nothing.
 /// - Keys on the focused slice: the arrows move a user slice one pixel (Shift ten), Delete and Backspace delete a
 ///   stored slice (the key is taken, so the app's Delete Layer never sees it; on an auto slice nothing), Enter opens
 ///   its options. Escape cancels a drag.
@@ -254,6 +260,15 @@ impl<'a> SliceOverlay<'a> {
         self.items.iter().find(|item| item.number == number)
     }
 
+    /// The offset `by` a move dragged by `raw` takes: with Shift held under [`SliceRules::move_modifiers`], only its
+    /// part along the axis the pointer travelled further along, so the move stays horizontal or vertical.
+    fn axis_locked(&self, raw: DocVec, by: DocVec, mods: Mods) -> DocVec {
+        if !(self.rules.move_modifiers && mods.shift) {
+            return by;
+        }
+        if raw.x.abs() >= raw.y.abs() { DocVec::new(by.x, 0.0) } else { DocVec::new(0.0, by.y) }
+    }
+
     /// The pointer on the slices and the handles.
     fn run_pointer(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, snap: Option<&Snap>) {
         let words = cx.words::<SliceToolWords>();
@@ -282,37 +297,44 @@ impl<'a> SliceOverlay<'a> {
                     }
                     let at = space.view.to_doc(start.origin);
                     held = Some(match item.origin {
-                        SliceOrigin::User => {
-                            Held::Move { number, rect: item.rect, run: Run::new(next_id(cx), words.move_slice.as_str().into(), item.rect), start: at }
-                        }
+                        SliceOrigin::User => Held::Move {
+                            number,
+                            rect: item.rect,
+                            run: Run::new(next_id(cx), words.move_slice.as_str().into(), item.rect),
+                            start: at,
+                            copy: self.rules.move_modifiers && press.mods.alt,
+                            dragged: false,
+                        },
                         _ => Held::Hold,
                     });
                 }
                 PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } => {
-                    if let Some(Held::Move { number, rect, run, start }) = held.as_mut() {
+                    if let Some(Held::Move { number, rect, run, start, copy, dragged }) = held.as_mut() {
+                        *dragged = true;
                         let raw = space.view.to_doc(pos) - *start;
-                        let by = whole(snapped_move(*rect, raw, &snapping(press.mods)));
+                        let by = self.axis_locked(raw, whole(snapped_move(*rect, raw, &snapping(press.mods))), press.mods);
                         if by != DocVec::ZERO || run.began() {
                             let events = run.follow(*rect + by);
-                            self.events.extend(events.into_iter().map(|event| SliceEvent::Move { number: *number, event }));
+                            self.events.extend(events.into_iter().map(|event| SliceEvent::Move { number: *number, event, copy: *copy }));
                         }
                     }
                 }
                 PressPhase::Release { pos, .. } => match held.take() {
-                    Some(Held::Move { number, rect, run, start }) => {
+                    Some(Held::Move { number, rect, run, start, copy, dragged }) => {
+                        let copy = copy && dragged;
                         let raw = space.view.to_doc(pos) - start;
-                        let by = whole(snapped_move(rect, raw, &snapping(press.mods)));
+                        let by = self.axis_locked(raw, whole(snapped_move(rect, raw, &snapping(press.mods))), press.mods);
                         if by != DocVec::ZERO || run.began() {
-                            self.events.extend(run.commit(rect + by).into_iter().map(|event| SliceEvent::Move { number, event }));
+                            self.events.extend(run.commit(rect + by).into_iter().map(|event| SliceEvent::Move { number, event, copy }));
                         }
                     }
                     Some(Held::Hold) | None => {}
                     other => held = other,
                 },
                 PressPhase::Cancel { reason, .. } => match held.take() {
-                    Some(Held::Move { number, run, .. }) => {
+                    Some(Held::Move { number, run, copy, .. }) => {
                         if let Some(event) = run.cancel(reason.into()) {
-                            self.events.push(SliceEvent::Move { number, event });
+                            self.events.push(SliceEvent::Move { number, event, copy });
                         }
                     }
                     other => held = other,
@@ -385,7 +407,7 @@ impl<'a> SliceOverlay<'a> {
             let doc = space.view.unmap_vec(direction);
             let rect = item.rect + whole(doc * (step / doc.hypot().max(f64::EPSILON)));
             let event = Run::set(words.move_slice.as_str().into(), item.rect, rect);
-            self.events.push(SliceEvent::Move { number: item.number, event });
+            self.events.push(SliceEvent::moved(item.number, event));
         }
         // Both intents are taken on every slice so the app's Delete Layer never sees the key; only a stored slice goes.
         let forward = cx.intents().take_exact(&Intent::delete(true, Granularity::Unit));

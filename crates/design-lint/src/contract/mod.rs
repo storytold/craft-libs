@@ -45,7 +45,7 @@ use crate::report::Finding;
 use sites::Site;
 
 /// Every rule id of this module, for the marker and exemption validation in [`crate::RULES`].
-pub(crate) const IDS: [&str; 44] = [
+pub(crate) const IDS: [&str; 43] = [
     egui_import::ID,
     runtime_egui::ID,
     text_edit::ID,
@@ -62,7 +62,6 @@ pub(crate) const IDS: [&str; 44] = [
     platform::ID,
     test_rules::LAYOUT,
     test_rules::KIT,
-    test_rules::HARNESS,
     test_rules::CFG_TEST,
     test_rules::LITERAL_SIZE,
     test_rules::IGNORED,

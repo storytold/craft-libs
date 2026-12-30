@@ -197,7 +197,10 @@ impl<'a> Picture<'a> {
     fn paint_source(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, rect: Rect) {
         match &self.source {
             Source::Image { key, image } => {
-                let texture = store(&cx.ctx).get_or_put(&cx.ctx, (cx.resolved.id, *key), self.revision, &**image);
+                let store = store(&cx.ctx);
+                let key = (cx.resolved.id, *key);
+                let texture = store.get_or_put(&cx.ctx, key, self.revision, &**image);
+                store.keep_for_replay(&cx.ctx, &key);
                 let target = fit_rect(rect, texture.size_vec2());
                 // The store packs, so the texture is the picture's part of a shared page.
                 ui.content_painter(cx).picture(texture.id, target, texture.uv(), 0.0);
@@ -209,7 +212,10 @@ impl<'a> Picture<'a> {
                 }
                 // The saturating cast keeps an absurd side finite; the image closure decides what it makes for it.
                 let side = side as usize;
-                let texture = store(&cx.ctx).get_or_put(&cx.ctx, (cx.resolved.id, sized_key(*key, side)), self.revision, || image(side));
+                let store = store(&cx.ctx);
+                let key = (cx.resolved.id, sized_key(*key, side));
+                let texture = store.get_or_put(&cx.ctx, key, self.revision, || image(side));
+                store.keep_for_replay(&cx.ctx, &key);
                 let target = fit_rect(rect, texture.size_vec2());
                 // The store packs, so the texture is the picture's part of a shared page.
                 ui.content_painter(cx).picture(texture.id, target, texture.uv(), 0.0);
@@ -241,6 +247,7 @@ impl<'a> Picture<'a> {
                         }
                     },
                 };
+                store.keep_for_replay(&cx.ctx, &key);
                 let target = fit_rect(rect, texture.size_vec2());
                 // The store packs, so the texture is the picture's part of a shared page.
                 ui.content_painter(cx).picture(texture.id, target, texture.uv(), 0.0);
@@ -376,7 +383,9 @@ impl Picture<'_> {
 /// The pictures' store of `ctx`: packed, so many small pictures (style tiles, font samples, SVG assets) share a few
 /// page textures; a larger picture takes a texture of its own.
 pub(super) fn store(ctx: &egui::Context) -> TextureStore<(Id, u64)> {
-    TextureStore::in_context(ctx, "picture", TextureStoreOptions::thumbnails().packed_small())
+    // A single icon at two display scales only needs two small textures. Keep the number
+    // of separate textures bounded even in a grid of very small icons.
+    TextureStore::in_context(ctx, "picture", TextureStoreOptions::thumbnails().packed_small().pack_after(2))
 }
 
 /// The widest and narrowest width-to-height ratio a view box gives a picture.

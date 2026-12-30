@@ -9,6 +9,7 @@
 use egui::Pos2;
 use kurbo::Point;
 
+use craft_color_ui::ui::gradient::stops::half_mix;
 use craft_color_ui::ui::gradient::{GradientStops, StopRef, StopRow};
 
 /// Midpoint diamonds show only between stops farther apart than this, as the stop bar's do.
@@ -116,12 +117,12 @@ pub fn project(line: &GradientLine, p: Point, reverse: bool) -> (f32, f64) {
     (along(u as f32, reverse), nearest.distance(p))
 }
 
-/// The location of the midpoint diamond after colour stop `i`: its stop's location plus the
-/// midpoint's share of the way to the next; `None` for the last stop and for stops no farther
+/// The location of the midpoint diamond after colour stop `i`: where the colours of the stop and the
+/// next one mix half and half ([`half_mix`]); `None` for the last stop and for stops no farther
 /// apart than [`MIN_MIDPOINT_GAP`].
 pub fn midpoint_location(stops: &GradientStops, i: usize) -> Option<f32> {
     let (a, b) = (stops.color.get(i)?, stops.color.get(i + 1)?);
-    (b.location - a.location > MIN_MIDPOINT_GAP).then_some(a.location + a.midpoint * (b.location - a.location))
+    (b.location - a.location > MIN_MIDPOINT_GAP).then_some(a.location + half_mix(a.midpoint) * (b.location - a.location))
 }
 
 /// The screen point where location `t` sits on the screen line `start` to `end`.
