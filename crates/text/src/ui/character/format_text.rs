@@ -352,8 +352,10 @@ impl<'a> FormatText<'a> {
             let widths = &env.tokens.size.length.number;
             let size_width = match character.size {
                 Some(size) if (0.0..100.0).contains(&size) && size.fract() == 0.0 => widths.sm,
-                Some(size) if size.abs() >= 10_000.0 => widths.md + 2.0 * (widths.md - widths.sm),
-                Some(size) if size.abs() >= 1_000.0 => widths.md + (widths.md - widths.sm),
+                Some(size) if size.abs() >= 1_000.0 => {
+                    let digits = (size.abs().trunc() as u64).to_string().len();
+                    widths.md + (digits - 3) as f32 * (widths.md - widths.sm)
+                }
                 _ => widths.md,
             };
             let columns = vec![craft_behavior::ColumnWidth::Fixed(size_width), craft_behavior::ColumnWidth::Content];

@@ -160,8 +160,8 @@ fn the_largest_fractional_size_fits_the_compact_edit_panel() {
     });
     fixture.room(egui::vec2(187.0, 600.0)).density(craft_theme::Size::Compact).idle(10);
     let field = fixture.by_label("Font size").expect("font size is shown").rect;
-    // The decimal separator is the locale's ("." or ","), so the run is found by its digits.
-    let value = fixture.texts().iter().find(|run| run.text.starts_with("1295")).expect("the full size is painted");
+    // The decimal separator is the locale's ("." or ","), so either form of the full value is accepted.
+    let value = fixture.texts().iter().find(|run| matches!(run.text.as_str(), "1295.5" | "1295,5")).expect("the full size is painted");
 
     let unit = fixture.texts().iter().find(|run| run.text == "pt" && field.contains(run.rect.center())).expect("the unit is in the field");
     assert!(value.clip.expand(0.5).contains_rect(value.rect) && field.contains_rect(value.rect), "the value is not clipped: {value:?} in {field:?}");
