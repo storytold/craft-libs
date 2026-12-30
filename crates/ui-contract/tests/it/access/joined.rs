@@ -64,6 +64,8 @@ fn the_report_describes_the_first_faults_and_counts_the_others() {
         let nodes: Vec<(u64, &[u64])> = (0..=last).map(|id| (id, &[][..])).collect();
         join_tree(&mut update(&nodes)).unwrap_or_default()
     };
+    let ring = join_tree(&mut update(&[(0, &[]), (1, &[2]), (2, &[1])])).unwrap_or_default();
+    assert!(ring.contains("only nodes below") && !ring.contains("no node lists"), "a ring is described as one: {ring}");
     let (five, seven) = (reported(5), reported(7));
     assert!(five.contains("(#5)") && !five.contains("more"), "each of five faults is described: {five}");
     assert!(seven.contains("(#5)") && !seven.contains("(#6)") && seven.ends_with("; and 2 more"), "two of seven are counted: {seven}");
@@ -81,19 +83,26 @@ fn an_update_without_its_root_is_left_as_it_is() {
     }
 }
 
-/// A test build reports the fault where it is made, so the tests of a component find it.
+/// A test build reports the fault where it is made, so the tests of a component find it. An ask for another pass that
+/// egui turns down leaves the pass the last one, which is reported too.
 #[trial]
 fn a_pass_whose_nodes_are_not_one_tree_fails_a_test_build() {
-    let mut frames = Frames::new();
-    frames.ctx.enable_accesskit();
-    let run = catch_unwind(AssertUnwindSafe(|| {
-        frames.frame(vec![], |ui| {
-            drop(ui.button("Named"));
-            ui.ctx().accesskit_node_builder(ui.unique_id(), Node::clear_children);
-        })
-    }));
-    let message = run.err().and_then(|panic| panic.downcast_ref::<String>().cloned()).unwrap_or_default();
-    assert!(message.contains("not one tree") && message.contains("Named"), "the message names the node: {message:?}");
+    for asks in [false, true] {
+        let mut frames = Frames::new();
+        frames.ctx.enable_accesskit();
+        frames.ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::MIN);
+        let run = catch_unwind(AssertUnwindSafe(|| {
+            frames.frame(vec![], |ui| {
+                drop(ui.button("Named"));
+                ui.ctx().accesskit_node_builder(ui.unique_id(), Node::clear_children);
+                if asks {
+                    ui.ctx().request_discard("the frame has no other pass");
+                }
+            })
+        }));
+        let message = run.err().and_then(|panic| panic.downcast_ref::<String>().cloned()).unwrap_or_default();
+        assert!(message.contains("not one tree") && message.contains("Named"), "the message names the node: {message:?}");
+    }
 }
 
 /// The next pass of the frame can bring the parent of a node, so the one egui discards does not fail.

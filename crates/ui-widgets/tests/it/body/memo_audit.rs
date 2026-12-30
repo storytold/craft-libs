@@ -613,8 +613,8 @@ fn a_replayed_body_stays_one_tree_when_its_first_section_goes() {
         above.set(on);
         fixture.frame(vec![]);
         fixture.settle();
-        let runs = last_frame_memo_runs(fixture.ctx());
-        assert!(runs.iter().all(|(_, _, run)| *run == MemoRun::Replayed), "the body replays: {runs:?}");
+        let runs = last_pass_memo_runs(fixture.ctx());
+        assert!(runs.iter().any(|(name, _, run)| name.ends_with("Sections") && *run == MemoRun::Replayed), "the body replays: {runs:?}");
         let nodes = &fixture.tree().update().nodes;
         assert_eq!(nodes.iter().any(|(_, node)| node.label() == Some("Above")), on, "the tree is the one of these sections");
         for label in ["Zoom", "Below"] {

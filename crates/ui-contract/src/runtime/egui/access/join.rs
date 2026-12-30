@@ -74,7 +74,7 @@ impl Walk {
 /// egui places a node without a parent, and a child that has no node or that another node lists already is taken out.
 /// Of the nodes with one id, the last stays, as an adapter would read them.
 /// Returns what was wrong, the first [`SAID`] faults and the number of others, or `None` for an update that was one
-/// tree, which is not written. An update without tree info, or without its root's node, is left as it is.
+/// tree, which is not written. An update without tree info, or without its root's node, is not checked.
 /// The report includes node labels only with the `testing` feature.
 pub(super) fn join(update: &mut TreeUpdate) -> Option<String> {
     let root = update.tree.as_ref()?.root;
@@ -108,6 +108,7 @@ pub(super) fn join(update: &mut TreeUpdate) -> Option<String> {
         }
     }
     // What is left hangs below rings of nodes that only list one another: one node of each ring goes under the root.
+    let unlisted = orphans.len();
     let mut climbed = vec![false; update.nodes.len()];
     for place in 0..update.nodes.len() {
         if walk.seen[place] {
@@ -126,7 +127,9 @@ pub(super) fn join(update: &mut TreeUpdate) -> Option<String> {
         format!("{:?}{label} (#{})", node.role(), id.0)
     };
     let shared = (repeated > 0).then(|| format!("{repeated} of the nodes have the id of a later one"));
-    let unlisted = orphans.iter().map(|&place| format!("no node lists {}", said(place)));
+    let apart = orphans.iter().enumerate().map(|(index, &place)| {
+        if index < unlisted { format!("no node lists {}", said(place)) } else { format!("only nodes below {} list it", said(place)) }
+    });
     let extra = walk.extra.iter().map(|&(parent, index)| {
         let child = update.nodes[parent].1.children()[index];
         match walk.places.get(&child) {
@@ -135,7 +138,7 @@ pub(super) fn join(update: &mut TreeUpdate) -> Option<String> {
         }
     });
     let faults = usize::from(repeated > 0) + orphans.len() + walk.extra.len();
-    let mut wrong = shared.into_iter().chain(unlisted).chain(extra).take(SAID).collect::<Vec<_>>().join("; ");
+    let mut wrong = shared.into_iter().chain(apart).chain(extra).take(SAID).collect::<Vec<_>>().join("; ");
     if faults > SAID {
         wrong.push_str(&format!("; and {} more", faults - SAID));
     }

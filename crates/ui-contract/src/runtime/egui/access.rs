@@ -709,7 +709,9 @@ pub(crate) fn tree_of(output: &mut FullOutput) -> Option<AccessTree> {
 /// which is not written. A node that no other node lists goes under the root with what it holds. A child that has no
 /// node, or that another node lists already, is taken out, and of the nodes with one id only the last stays. A platform
 /// adapter can panic on an update with any of these.
-/// An update without tree info, or without its root's node, is left as it is.
+///
+/// `update` must hold every node of the tree, as egui's update of a pass does: the children that an update with only the
+/// changed nodes leaves out would be taken out. An update without tree info, or without its root's node, is not checked.
 pub fn join_tree(update: &mut TreeUpdate) -> Option<String> {
     join::join(update)
 }
