@@ -127,9 +127,11 @@ pub fn write(doc: &AleDoc) -> String {
 }
 
 /// The fields of one heading line: a name, a tab and its value. Some programs put the whole heading
-/// on one line, name and value in turn.
+/// on one line, name and value in turn. Tabs may follow the last value, which may be empty.
 fn heading_fields(line: &str) -> Vec<(String, String)> {
-    let cells: Vec<&str> = line.trim_end().split('\t').map(str::trim).collect();
+    let all: Vec<&str> = line.split('\t').map(str::trim).collect();
+    let used = all.iter().rposition(|cell| !cell.is_empty()).map_or(0, |last| last + 1);
+    let cells = all.get(..used.next_multiple_of(2)).unwrap_or(&all);
     let (pairs, rest) = cells.as_chunks::<2>();
     if rest.is_empty() && pairs.iter().all(|[key, _]| !key.is_empty()) {
         return pairs.iter().map(|[key, value]| ((*key).to_string(), (*value).to_string())).collect();
@@ -210,6 +212,11 @@ pub(crate) mod tests {
         let each = parse(&format!("Heading\r\nFIELD_DELIM\tTABS\r\nVIDEO_FORMAT\t1080\r\nFPS\t23.98\r\n\r\n{clips}")).unwrap();
         assert_eq!(one, each);
         assert!(row_range(&one, 0).is_some_and(|(start, end)| start < end));
+        // An empty last value, and tabs after the last value.
+        for (line, lines) in [("FPS\t24\tCOMMENT\t", "FPS\t24\r\nCOMMENT\t"), ("FPS\t24\tCOMMENT\tx\t\t", "FPS\t24\r\nCOMMENT\tx")] {
+            let read = |heading: &str| parse(&format!("Heading\r\n{heading}\r\n\r\n{clips}")).unwrap();
+            assert_eq!(read(line), read(lines), "{line:?}");
+        }
     }
 
     /// A `;` label reads drop-frame, so a drop-frame clip's Start and End read back as the frames
