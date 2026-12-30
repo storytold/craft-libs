@@ -143,7 +143,8 @@ Each is off, or as before, unless the app sets it.
 - `drag_copies(false)`: Alt copies nothing, neither rows nor a mask by its thumbnail nor the effects by the `fx` badge.
 - `RenameOn::SlowClick`: a slow second click on the selected layer's name, or the free space after it, renames it, and a
   double click activates it. In every list and grid that renames this way, `TileGrid` included, a press or key focus
-  that goes elsewhere in the double-click interval now ends the wait; the rename used to open and take the focus back.
+  that goes elsewhere in the same window in the double-click interval now ends the wait, and so does hiding the list; the
+  rename used to open and take the focus back, or to open when the list was shown again.
 - `LayerInfo::rename_draft` is what the rename field opens with where that is not the shown name, and
   `LayerInfo::name_optional` lets an emptied field take the name off. A typed name is reported as it is, outer spaces included.
 - `primary_picks(true)`: a right-click opens the menu for its row and leaves the selection as it is, also for the keys

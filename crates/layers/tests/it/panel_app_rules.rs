@@ -435,21 +435,27 @@ enum Then {
     Press,
     SecondaryPress,
     Focus,
+    Hide,
+    HideBriefly,
+    HideAndPress,
 }
 
-/// A slow click renames nothing once the user went on elsewhere: the field would take key focus back. The panel's view is
-/// memoized, so it runs on that press only because it waits for one.
+/// A slow click renames nothing once the user went on elsewhere or the panel was hidden: the field would take key focus
+/// back. The panel's view is memoized, so it runs on that press only because it waits for one.
 #[trial]
 fn a_slow_click_renames_nothing_after_a_press_or_focus_elsewhere() {
-    for then in [Then::Nothing, Then::Press, Then::SecondaryPress, Then::Focus] {
+    for then in [Then::Nothing, Then::Press, Then::SecondaryPress, Then::Focus, Then::Hide, Then::HideBriefly, Then::HideAndPress] {
         let (mut tree, [_, a, ..]) = groups();
         select(&mut tree, &[a]);
-        let (tree, wants_focus) = (Tracked::new(tree), Rc::new(Cell::new(false)));
-        let asked = Rc::clone(&wants_focus);
+        let (tree, wants_focus, hidden) = (Tracked::new(tree), Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+        let (asked, hide) = (Rc::clone(&wants_focus), Rc::clone(&hidden));
         let mut fixture = Fixture::new(move |ui| {
             let button = Button::new("Elsewhere").show(ui).response.id;
             if asked.take() {
                 focus::request(ui.ctx(), FocusTarget::Id(button));
+            }
+            if hide.get() {
+                return;
             }
             let mut events = Vec::new();
             MemoView::new("layers", Picks { tree: &tree, events: Outbox::new(&mut events) }, slow_picks).show(ui);
@@ -467,10 +473,22 @@ fn a_slow_click_renames_nothing_after_a_press_or_focus_elsewhere() {
                 fixture.frame(vec![pointer::secondary(elsewhere, false)]);
             }
             Then::Focus => wants_focus.set(true),
+            Then::Hide => hidden.set(true),
+            Then::HideBriefly => {
+                hidden.set(true);
+                fixture.idle(1);
+                hidden.set(false);
+            }
+            Then::HideAndPress => {
+                hidden.set(true);
+                fixture.click_at(elsewhere);
+            }
         }
         fixture.idle(2);
         assert!(!field_open(&fixture), "{then:?}: the rename waits for the double-click interval");
         fixture.advance(1.0).idle(2);
+        hidden.set(false);
+        fixture.idle(2);
         assert_eq!(field_open(&fixture), then == Then::Nothing, "{then:?}");
     }
 }

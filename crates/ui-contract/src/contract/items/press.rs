@@ -137,8 +137,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             _ => None,
         };
         // A press anywhere in the window, slow or not, ends the wait of the click before it, also one a layer above absorbed.
+        // So does a pass without the rows: nothing watched for that press then.
         if self.drags.slow.is_some()
-            && (crate::runtime::pointer::frame_raw(&ctx).press.is_some() || crate::runtime::overlay::absorbed_press_raw(&ctx).is_some())
+            && (crate::runtime::pointer::frame_raw(&ctx).press.is_some()
+                || crate::runtime::overlay::absorbed_press_raw(&ctx).is_some()
+                || !crate::runtime::memory::shown_last_pass(&ctx, cx.core.id))
         {
             self.drags.slow = None;
         }
@@ -517,8 +520,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     }
 
     /// The rename a slow click waits for opens once the double-click interval has passed with the item still the only one
-    /// selected, no other press in the window and key focus not gone to another widget; until then the pass asks to run
-    /// again at that time.
+    /// selected, no other press in the window, key focus not gone to another widget and the rows shown throughout; until
+    /// then the pass asks to run again at that time.
     fn slow_click_due(&mut self, comp: &C, cx: &mut Cx<'_, C>) {
         let Some((key, (released, held_focus))) = self.drags.slow.as_ref().and_then(|slow| Some((slow.key.clone(), slow.released?))) else {
             return;
