@@ -2957,6 +2957,38 @@ fn a_clipped_pictures_percentage_margin_is_of_its_box() {
     assert_eq!(clipped_crop(200, 50, "margin-top:-10%"), clipped_crop(200, 50, "margin-top:-20px"));
 }
 
+/// A clipping box or a clipped picture sized or moved in the font's size (`em`) crops nothing:
+/// lengths are read with a 12 point font, so in text of another size the box was taken for a
+/// smaller one and the picture lost more than the page hides. The picture comes whole instead.
+#[test]
+fn a_clipping_box_sized_in_the_fonts_size_crops_nothing() {
+    let src = format!("data:image/png;base64,{}", base64_encode(&png_header(400, 200)));
+    let boxed = |style: &str, img: &str| {
+        let html = format!(
+            "<p><span style=\"display:inline-block;overflow:hidden;{style}\"><img src=\"{src}\" style=\"width:400px;height:200px;{img}\"></span></p>"
+        );
+        let picture = &pictures(&html)[0];
+        (picture.crop, picture.w, picture.h)
+    };
+    let (crop, w, h) = boxed("width:200px;height:100px", "");
+    assert!(crop[2] > 0.0 && crop[3] > 0.0, "{crop:?}");
+    let whole = boxed("", "");
+    assert!(whole.0.iter().all(|c| *c == 0.0) && whole.1 > w && whole.2 > h, "{whole:?}");
+    for (style, img) in [
+        ("font-size:20px;width:10em;height:5em", ""),
+        ("font-size:20px;width:200px;height:5em", ""),
+        ("font-size:20px;width:10rem;height:100px", ""),
+        ("font-size:20px;width:200px;height:100px", "margin-left:-2em"),
+        ("font-size:20px;width:200px;height:100px", "margin:-1em 0 0 0"),
+        ("font-size:20px;width:200px;height:100px", "width:20em"),
+    ] {
+        let got = boxed(style, img);
+        assert!(got.0.iter().all(|c| *c == 0.0) && got.1 > w, "{style} {img}: {got:?}");
+    }
+    // A later size in pixels is the one that counts.
+    assert_eq!(boxed("width:10em;width:200px;height:100px", "width:20em;width:400px"), (crop, w, h));
+}
+
 /// `!important` changes nothing of a clipped picture's margin: it made the margin none, or
 /// another side's in `margin`.
 #[test]

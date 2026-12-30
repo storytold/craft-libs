@@ -55,13 +55,23 @@ struct El {
     rtl: bool,
 }
 
+/// A length counted in the font's size (`em`, `rem`, `ex`, `ch` and their like). Lengths are read
+/// with a 12 point font, so in text of another size such a length is not the one the page shows.
+fn font_relative(v: &str) -> bool {
+    let v = v.trim().to_ascii_lowercase();
+    ["em", "ex", "ch", "cap", "ic", "lh"].iter().any(|unit| v.ends_with(unit))
+}
+
 /// The size (points) of the box `css` makes of an element that hides what sticks out of it:
 /// `overflow:hidden` both across and down with a width and a height, on an element that takes a
-/// size (a block, or `display:inline-block` or `block`).
+/// size (a block, or `display:inline-block` or `block`). A size counted in the font's size is
+/// not known ([`font_relative`]), so such a box crops nothing.
 fn clip_box(css: &str, kind: ElKind) -> Option<(f32, f32)> {
     let (mut across, mut down, mut sized, mut w, mut h) = (false, false, kind != ElKind::Inline, None, None);
     let hides = |v: &str| v.trim().eq_ignore_ascii_case("hidden");
-    let len = |v: &str| css_len_pt(v).filter(|x| *x > 0.0 && v.trim().starts_with(|c: char| c.is_ascii_digit() || c == '.') && !v.contains('%'));
+    let len = |v: &str| {
+        css_len_pt(v).filter(|x| *x > 0.0 && v.trim().starts_with(|c: char| c.is_ascii_digit() || c == '.') && !v.contains('%') && !font_relative(v))
+    };
     for (k, v) in decls(css) {
         match k.as_str() {
             "overflow" => (across, down) = (hides(v), hides(v)),
@@ -1195,24 +1205,33 @@ impl<'r> Builder<'r> {
                 let mut width = dim("width");
                 let mut height = dim("height");
                 // The picture's left and top margins: a clipping box shows the picture from there.
-                let (mut left, mut top) = (0.0, 0.0);
+                // `None` for one counted in the font's size, which is not known: then no crop is
+                // worked out, as for a clipping box of such a size.
+                let (mut left, mut top) = (Some(0.0), Some(0.0));
+                let (mut rel_width, mut rel_height) = (false, false);
                 let clip = self.stack.last().and_then(|e| e.clip);
                 // A percentage margin, the top one too, is of the width of the box the picture is in.
                 let margin = |v: &str| match v.trim().strip_suffix('%') {
-                    Some(pct) => pct.trim().parse::<f32>().ok().zip(clip).map_or(0.0, |(pct, clip)| pct / 100.0 * clip.0),
-                    None => css_len_pt(v).unwrap_or(0.0),
+                    Some(pct) => Some(pct.trim().parse::<f32>().ok().zip(clip).map_or(0.0, |(pct, clip)| pct / 100.0 * clip.0)),
+                    None => (!font_relative(v)).then(|| css_len_pt(v).unwrap_or(0.0)),
                 };
                 if let Some(style) = attr(attrs, "style") {
                     for (key, value) in decls(style) {
                         match key.as_str() {
-                            "width" => width = css_len_pt(value).or(width),
-                            "height" => height = css_len_pt(value).or(height),
+                            "width" => {
+                                rel_width = css_len_pt(value).map_or(rel_width, |_| font_relative(value));
+                                width = css_len_pt(value).or(width);
+                            }
+                            "height" => {
+                                rel_height = css_len_pt(value).map_or(rel_height, |_| font_relative(value));
+                                height = css_len_pt(value).or(height);
+                            }
                             "margin" => {
-                                let sides: Vec<f32> = value.split_whitespace().map(margin).collect();
+                                let sides: Vec<Option<f32>> = value.split_whitespace().map(margin).collect();
                                 (left, top) = match sides.as_slice() {
                                     [all] => (*all, *all),
                                     [top, left] | [top, left, _] | [top, _, _, left] => (*left, *top),
-                                    _ => (0.0, 0.0),
+                                    _ => (Some(0.0), Some(0.0)),
                                 };
                             }
                             "margin-left" => left = margin(value),
@@ -1225,7 +1244,9 @@ impl<'r> Builder<'r> {
                 // cropped picture this crate wrote comes back the size it was, not the whole
                 // picture's size.
                 let size = width.zip(height).filter(|(w, h)| w.is_finite() && h.is_finite() && *w > 0.0 && *h > 0.0);
-                let clipped = clip.zip(size).and_then(|(clip, size)| clip_crop(clip, size, (left, top)).map(|crop| (clip, crop)));
+                let size = size.filter(|_| !rel_width && !rel_height);
+                let clipped =
+                    clip.zip(size).zip(left.zip(top)).and_then(|((clip, size), margin)| clip_crop(clip, size, margin).map(|crop| (clip, crop)));
                 if let Some((clip, _)) = clipped {
                     (width, height) = (Some(clip.0), Some(clip.1));
                 }
