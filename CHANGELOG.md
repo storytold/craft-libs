@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-image-codecs: a TIFF's EXIF texts are ASCII
+
+- `encode` leaves an ASCII field of `Metadata::exif` out of a TIFF when it holds anything else, such as a caption with an
+  accent in UTF-8. TIFF 6.0 allows 7-bit text only, and strict readers refuse the field. The fields around it stay, and
+  so do other formats' EXIF blocks. Put such a text in the XMP packet, which holds any language.
+
 ### craft-ui-canvas: `RotateViewTool` and `Momentary` can draw an angle guide while rotating
 
 - New `RotateViewOverlay` enum (`Compass` default, `AngleGuide`) configures what `RotateViewTool` paints during a
