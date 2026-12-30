@@ -373,17 +373,16 @@ impl<'a> MarkerStrip<'a> {
         }
     }
 
-    /// An assistive technology `SetValue` request on a marker's end sets the marker's length. One during a drag, and one on
-    /// a fixed marker or a strip that is read-only or disabled, is dropped.
+    /// An assistive technology `SetValue` request on a marker's end sets the marker's length. One during a press, and one
+    /// on an end that does not show, a fixed marker or a strip that is read-only or disabled, is dropped.
     fn run_set_value(&self, cx: &mut Cx<'_, Self>, axis: &TimeAxis, report: &mut Report) {
-        let asked = self.markers.iter().filter(|marker| marker.duration > Tick::ZERO).find_map(|marker| {
-            let part = MARKER_END.at(marker.id.0);
-            cx.part_if_declared(part)?;
-            Some((marker, cx.intents().take_set_value_at(part)?))
-        });
+        let asked = self
+            .markers
+            .iter()
+            .filter(|marker| marker.duration > Tick::ZERO)
+            .find_map(|marker| Some((marker, cx.take_part_value(MARKER_END.at(marker.id.0))?)));
         let Some((marker, value)) = asked else { return };
-        let live = cx.resolved.enabled && !cx.resolved.read_only && !self.fixed.contains(&marker.id);
-        if !live || report.span.is_some() || cx.press_slot::<Grab>().is_some() {
+        if self.fixed.contains(&marker.id) || report.span.is_some() || cx.press_slot::<Grab>().is_some() {
             return;
         }
         let end = marker.start + marker.duration;
