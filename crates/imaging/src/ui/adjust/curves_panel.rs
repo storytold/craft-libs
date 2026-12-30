@@ -570,7 +570,7 @@ impl<'a> CurvesPanel<'a> {
                     _ => units.light.clone(),
                 };
                 let amount = RadioGroup::new(units.amount.clone(), Bind::given(ink)).show(ui, |ui, _| {
-                    Row::new().show(ui, |ui, _| {
+                    Row::new().wrap(true).show(ui, |ui, _| {
                         Text::new(units.amount.clone()).shade(Shade::Muted).role(TypeRole::Label).show(ui);
                         Radio::new(false).label(light.clone()).show(ui);
                         Radio::new(true).label(units.ink.clone()).show(ui);
