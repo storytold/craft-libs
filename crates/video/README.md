@@ -126,6 +126,11 @@ Settings not supported by the selected encoder are rejected at `TrackEncoder::ne
 silently clamped to another setting. A codec disabled at compile time is reported with the Cargo
 feature that enables it.
 
+Samples are never colour converted. `encode` refuses a frame whose explicit primaries, transfer or
+matrix differ from those the encoder signals, which are BT.709 for H.264, HEVC, AV1, VP9, ProRes,
+DNxHR (matrix only) and APV when `color` is left unspecified. An unspecified code in the frame, or
+one the stream leaves unspecified, is accepted.
+
 | Codec | Feature | Settings honoured by `TrackEncoder` |
 |---|---|---|
 | H.264 | `h264-encode` | auto/constant-quality, CBR and VBR bitrate, keyframe interval, up to 3 B-frames, profile, colour, Annex B packet format |

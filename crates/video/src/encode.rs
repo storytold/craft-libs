@@ -126,7 +126,7 @@ enum Inner {
     #[cfg(feature = "mpeg2-encode")]
     Mpeg2 { enc: Box<crate::mpeg2::encode::Encoder>, width: u32, height: u32 },
     #[cfg(feature = "mpeg4-encode")]
-    Mpeg4 { enc: Box<crate::mpeg4::Encoder>, full_range: bool },
+    Mpeg4 { enc: Box<crate::mpeg4::Encoder>, color: ColorTags },
     #[cfg(feature = "prores")]
     ProRes(Box<crate::prores::Encoder>),
     #[cfg(feature = "dnx")]
@@ -292,7 +292,7 @@ impl TrackEncoder {
                 if cfg.bitrate_kbps == Some(0) {
                     return Err(VideoError::Unsupported("VP9 bitrate_kbps must be non-zero".into()));
                 }
-                if !matches!(cfg.color.primaries, 0..=2) || !matches!(cfg.color.transfer, 0..=2) || !matches!(cfg.color.matrix, 0..=2) {
+                if !matches!(cfg.color.primaries, 1 | 2) || !matches!(cfg.color.transfer, 1 | 2) || !matches!(cfg.color.matrix, 1 | 2) {
                     return Err(VideoError::Unsupported(format!(
                         "VP9: encoder signals BT.709 only (requested primaries={}, transfer={}, matrix={})",
                         cfg.color.primaries, cfg.color.transfer, cfg.color.matrix
@@ -411,7 +411,7 @@ impl TrackEncoder {
                         full_range: cfg.color.full_range,
                     });
                 }
-                Inner::Mpeg4 { enc: Box::new(crate::mpeg4::Encoder::new(mcfg)?), full_range: cfg.color.full_range }
+                Inner::Mpeg4 { enc: Box::new(crate::mpeg4::Encoder::new(mcfg)?), color: cfg.color }
             }
             #[cfg(feature = "prores")]
             CodecId::ProRes => {
@@ -424,6 +424,9 @@ impl TrackEncoder {
                 }
                 if cfg.color.full_range {
                     return Err(VideoError::Unsupported("ProRes: full-range samples cannot be signalled".into()));
+                }
+                if cfg.color.matrix == 0 {
+                    return Err(VideoError::Unsupported("ProRes: the 4:2:2 profiles hold YCbCr, not identity-matrix samples".into()));
                 }
                 if width > u16::MAX.into() || height > u16::MAX.into() {
                     return Err(VideoError::Unsupported(format!("ProRes dimensions {width}x{height} exceed 65535")));
@@ -459,7 +462,7 @@ impl TrackEncoder {
                     return Err(VideoError::Unsupported("DNxHR: full-range samples cannot be signalled".into()));
                 }
                 let color_volume = match cfg.color.matrix {
-                    0..=2 => crate::dnx::ColorVolume::Bt709,
+                    1 | 2 => crate::dnx::ColorVolume::Bt709,
                     9 => crate::dnx::ColorVolume::Bt2020Ncl,
                     10 => crate::dnx::ColorVolume::Bt2020Cl,
                     other => {
@@ -716,6 +719,8 @@ impl TrackEncoder {
                 if frame.color.full_range != enc.config().color.full_range {
                     return Err(FrameError::Shape("frame colour range does not match encoder configuration").into());
                 }
+                let out = enc.config().color;
+                check_colour(frame, out.primaries, out.transfer, out.matrix)?;
                 let packets = if enc.config().bit_depth > 8 {
                     let planar = Planar16::try_from(frame)?;
                     let input = planar.h264()?;
@@ -735,6 +740,8 @@ impl TrackEncoder {
                 if frame.color.full_range != enc.config().full_range {
                     return Err(FrameError::Shape("frame colour range does not match encoder configuration").into());
                 }
+                let out = enc.config();
+                check_colour(frame, out.colour_primaries, out.transfer_characteristics, out.matrix_coeffs)?;
                 let planar = Planar16::try_from(frame)?;
                 let input = planar.hevc()?;
                 let pkt = enc.encode(&input)?;
@@ -748,6 +755,8 @@ impl TrackEncoder {
                 if frame.color.full_range != enc.config().full_range {
                     return Err(FrameError::Shape("frame colour range does not match encoder configuration").into());
                 }
+                let out = enc.config();
+                check_colour(frame, out.color_primaries, out.transfer_characteristics, out.matrix_coefficients)?;
                 let planar = Planar16::try_from(frame)?;
                 let input = planar.av1()?;
                 let pkt = enc.encode(&input)?;
@@ -758,9 +767,7 @@ impl TrackEncoder {
                 if frame.color.full_range != enc.config().full_range {
                     return Err(FrameError::Shape("frame colour range does not match encoder configuration").into());
                 }
-                if !matches!(frame.color.primaries, 0..=2) || !matches!(frame.color.transfer, 0..=2) || !matches!(frame.color.matrix, 0..=2) {
-                    return Err(FrameError::Shape("VP9: frame colour description must be BT.709 or unspecified").into());
-                }
+                check_colour(frame, 1, 1, 1)?; // the encoder signals BT.709
                 let planar = Planar8::try_from(frame)?;
                 let (y, u, v) = planar.vp9()?;
                 let pkt = enc.encode_frame(y, u, v, false);
@@ -789,10 +796,11 @@ impl TrackEncoder {
                 Ok(packets.into_iter().map(|p| EncodedPacket { data: p.data, pts: p.pts, dts: p.dts, keyframe: p.keyframe }).collect())
             }
             #[cfg(feature = "mpeg4-encode")]
-            Inner::Mpeg4 { enc, full_range } => {
-                if frame.color.full_range != *full_range {
+            Inner::Mpeg4 { enc, color } => {
+                if frame.color.full_range != color.full_range {
                     return Err(FrameError::Shape("frame colour range does not match encoder configuration").into());
                 }
+                check_colour(frame, color.primaries, color.transfer, color.matrix)?;
                 let planar = Planar8::try_from(frame)?;
                 let input = planar.mpeg4()?;
                 let pkt = enc.encode(&input)?;
@@ -803,6 +811,8 @@ impl TrackEncoder {
                 if frame.color.full_range {
                     return Err(FrameError::Shape("ProRes requires limited-range YCbCr").into());
                 }
+                let out = enc.config().color;
+                check_colour(frame, out.primaries, out.transfer, out.matrix)?;
                 let pframe = crate::prores::Frame::try_from(frame)?;
                 let data = enc.encode(&pframe)?;
                 Ok(vec![EncodedPacket { data, pts, dts: pts, keyframe: true }])
@@ -815,6 +825,14 @@ impl TrackEncoder {
                 if frame.color.full_range {
                     return Err(FrameError::Shape("DNxHR requires limited-range YCbCr").into());
                 }
+                // Only the matrix is signalled, as a colour volume.
+                let matrix = match enc.config().color_volume {
+                    crate::dnx::ColorVolume::Bt709 => 1,
+                    crate::dnx::ColorVolume::Bt2020Ncl => 9,
+                    crate::dnx::ColorVolume::Bt2020Cl => 10,
+                    crate::dnx::ColorVolume::OutOfBand => 2,
+                };
+                check_colour(frame, 2, 2, matrix)?;
                 let mut dframe = crate::dnx::Frame::try_from(frame)?;
                 dframe.cid = enc.config().profile.cid();
                 dframe.color_volume = enc.config().color_volume;
@@ -829,6 +847,8 @@ impl TrackEncoder {
                 if frame.color.full_range != enc.config().color.full_range {
                     return Err(FrameError::Shape("frame colour range does not match encoder configuration").into());
                 }
+                let out = enc.config().color;
+                check_colour(frame, out.primaries, out.transfer, out.matrix)?;
                 let mut aframe = crate::apv::Frame::try_from(frame)?;
                 aframe.profile_idc = enc.config().profile.idc();
                 let data = enc.encode(&aframe)?;
@@ -915,6 +935,30 @@ fn reduced_mpeg4_fps(fps_num: u32, fps_den: u32) -> Option<(u32, u32)> {
     let num = fps_num / g;
     let den = fps_den / g;
     (num <= u16::MAX.into()).then_some((num, den))
+}
+
+/// Refuses a frame whose explicit colour description differs from the one the encoder signals: the
+/// samples are passed through, so the stream would relabel them. An unspecified (2) code on either
+/// side claims nothing and is accepted. The matrix describes YCbCr samples only.
+#[cfg(any(
+    feature = "h264-encode",
+    feature = "hevc-encode",
+    feature = "av1-encode",
+    feature = "vp9-encode",
+    feature = "mpeg4-encode",
+    feature = "prores",
+    feature = "dnx",
+    feature = "apv-encode"
+))]
+fn check_colour(frame: &VideoFrame, primaries: u8, transfer: u8, matrix: u8) -> Result<(), crate::frame::FrameError> {
+    let differs = |input: u8, output: u8| input != 2 && output != 2 && input != output;
+    if differs(frame.color.primaries, primaries)
+        || differs(frame.color.transfer, transfer)
+        || (frame.family() == crate::frame::ColorFamily::YCbCr && differs(frame.color.matrix, matrix))
+    {
+        return Err(crate::frame::FrameError::Shape("frame colour description does not match the one the encoder signals"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1343,6 +1387,63 @@ mod tests {
         let unspecified = test_ycbcr_420_frame(64, 64);
         let mut enc = TrackEncoder::new(cfg).unwrap();
         assert!(!enc.encode(&unspecified, 0).unwrap().is_empty());
+    }
+
+    #[cfg(feature = "vp9-encode")]
+    #[test]
+    fn vp9_rejects_an_identity_matrix() {
+        let mut cfg = TrackEncoderConfig::new(CodecId::Vp9, 64, 64, 25, 1);
+        let mut frame = test_ycbcr_420_frame(64, 64);
+        frame.color.matrix = 0;
+        assert!(matches!(TrackEncoder::new(cfg.clone()).unwrap().encode(&frame, 0), Err(VideoError::Frame(_))));
+        cfg.color.matrix = 0;
+        assert!(matches!(TrackEncoder::new(cfg), Err(VideoError::Unsupported(_))));
+    }
+
+    #[cfg(feature = "h264-encode")]
+    #[test]
+    fn h264_rejects_a_frame_it_would_relabel() {
+        const BT601: ColorTags = ColorTags { primaries: 6, transfer: 6, matrix: 6, full_range: false };
+        const BT709: ColorTags = ColorTags { primaries: 1, transfer: 1, matrix: 1, full_range: false };
+        let encode = |config: ColorTags, input: ColorTags| {
+            let mut cfg = TrackEncoderConfig::new(CodecId::H264, 64, 64, 25, 1);
+            cfg.color = config;
+            let mut frame = test_ycbcr_420_frame(64, 64);
+            frame.color = input;
+            TrackEncoder::new(cfg).unwrap().encode(&frame, 0)
+        };
+        assert!(matches!(encode(BT709, BT601), Err(VideoError::Frame(_))));
+        assert!(matches!(encode(BT709, ColorTags { matrix: 6, ..BT709 }), Err(VideoError::Frame(_))));
+        assert!(matches!(encode(ColorTags::UNSPECIFIED, BT601), Err(VideoError::Frame(_))), "the default configuration signals BT.709");
+        for (config, input) in [(BT601, BT601), (BT709, ColorTags::UNSPECIFIED), (ColorTags::UNSPECIFIED, BT709)] {
+            assert!(encode(config, input).is_ok(), "{config:?} accepts {input:?}");
+        }
+    }
+
+    #[cfg(all(
+        feature = "hevc-encode",
+        feature = "av1-encode",
+        feature = "mpeg4-encode",
+        feature = "prores",
+        feature = "dnx",
+        feature = "apv-encode"
+    ))]
+    #[test]
+    fn every_colour_signalling_encoder_rejects_a_mismatched_matrix() {
+        for (codec, mut frame) in [
+            (CodecId::Hevc, test_ycbcr_420_frame(64, 64)),
+            (CodecId::Av1, test_ycbcr_420_frame(64, 64)),
+            (CodecId::Mpeg4Video, test_ycbcr_420_frame(64, 64)),
+            (CodecId::ProRes, test_ycbcr_422_frame(64, 64, 10)),
+            (CodecId::Dnxhd, test_ycbcr_422_frame(64, 64, 8)),
+            (CodecId::Apv, test_ycbcr_422_frame(64, 64, 10)),
+        ] {
+            let mut cfg = TrackEncoderConfig::new(codec, 64, 64, 25, 1);
+            cfg.color = ColorTags { primaries: 1, transfer: 1, matrix: 1, full_range: false };
+            assert!(TrackEncoder::new(cfg.clone()).unwrap().encode(&frame, 0).is_ok(), "{codec:?} accepts unspecified input");
+            frame.color.matrix = 6;
+            assert!(matches!(TrackEncoder::new(cfg).unwrap().encode(&frame, 0), Err(VideoError::Frame(_))), "{codec:?}");
+        }
     }
 
     #[cfg(feature = "vp9-encode")]
