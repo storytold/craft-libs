@@ -1189,6 +1189,8 @@ impl<'r> Builder<'r> {
     /// `css`: the element's declarations in cascade order ([`Builder::css_of`]).
     fn element_style(&self, name: &str, attrs: &[(String, String)], kind: ElKind, css: &str) -> ElementStyle {
         let mut fmt = self.fmt();
+        let inherited_bold = fmt.bold;
+        let inherited_italic = fmt.italic;
         let inherited_font_size = fmt.size;
         let mut align = None;
         let mut preserve = self.preserve();
@@ -1251,7 +1253,7 @@ impl<'r> Builder<'r> {
             // inside a `<mark>` inherits the mark's yellow as it did when it was a background.
             e.fmt.highlight.and_then(craft_wordmodel::props::Highlight::rgb).or(e.fmt.background).or(e.block_background)
         });
-        let parent = ParentStyle { font_size: inherited_font_size, background: parent_bg };
+        let parent = ParentStyle { bold: inherited_bold, italic: inherited_italic, font_size: inherited_font_size, background: parent_bg };
         let inherited_shading = fmt.background;
         let own = apply_style(css, &mut fmt, &mut align, &mut preserve, &mut page_break, &mut page_break_after, parent);
         if kind != ElKind::Inline {
