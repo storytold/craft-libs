@@ -337,6 +337,20 @@ fn a_page_break_line_break_marks_only_its_own_paragraph() {
     assert_eq!(read("<ul><li><p>A</p><p><br style='break-before:page'>B</p></li></ul>"), want(&[("A\u{000C}B", false)]));
 }
 
+/// A list item's paragraph that starts a page stays in its item when the document is written:
+/// written after the list, it ended the list, and the items after it were numbered from one.
+#[test]
+fn a_page_break_inside_a_list_item_does_not_end_the_list() {
+    let out = export(&import("<ol><li><p>A</p><p><br style='break-before:page'>B</p></li><li>C</li></ol>"));
+    assert_eq!(out.matches("<ol").count(), 1, "{out}");
+    let list = out.split_once("<ol").and_then(|(_, rest)| rest.split_once("</ol>")).map(|(list, _)| list).expect("a list");
+    assert_eq!(list.matches("<li").count(), 2, "{out}");
+    // B is in the list, between the two items' own text, and still starts a page.
+    let at = |s: &str| list.find(s).unwrap_or_else(|| panic!("{s} in the list: {out}"));
+    assert!(at(">A") < at("B<") && at("B<") < at(">C"), "{out}");
+    assert!(list.contains("break-before:page") || list.contains("page-break-before"), "{out}");
+}
+
 #[test]
 fn page_break_after_and_before() {
     let f = parse("<p style='page-break-after: always'>First</p><p>Second</p>");
