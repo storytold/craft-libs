@@ -26,6 +26,8 @@ ROOT = Path(__file__).resolve().parent.parent
 OWN_LIMIT = {"house-rules"}
 EXPRESSION = re.compile(r"\$\{\{.*\}\}")
 CACHE = re.compile(r"\s*(?:- )?(?P<quote>[\"']?)uses(?P=quote):\s*(?:&[\w-]+\s+)?[\"']?actions/cache(?P<part>/save)?@")
+# The same in a step written as `{key: value, ..}`, whose condition is not read. An alias there can stand for any action.
+FLOW_CACHE = re.compile(r"[{,]\s*(?P<quote>[\"']?)uses(?P=quote):\s*(?:\*|(?:&[\w-]+\s+)?[\"']?actions/cache(?:/save)?@)")
 SAVES_FOR = ("github.ref == 'refs/heads/main' && ", "github.event_name != 'pull_request' && ")
 
 
@@ -132,7 +134,12 @@ def file_findings(text):
     lines = [line for _, line in expanded]
     literal = SEEDS.literal_lines(lines)
     for index, (source, line) in enumerate(expanded):
-        match = None if index in literal else CACHE.match(line)
+        if index in literal or line.lstrip().startswith("#"):
+            continue
+        if FLOW_CACHE.search(line):
+            found.append((source + 1, "write each key of this step on its own line, so that its condition can be checked"))
+            continue
+        match = CACHE.match(line)
         if match is None:
             continue
         # A step starts at its dash, in a line indented two less than its other keys.
@@ -242,6 +249,15 @@ class WorkflowLimits(unittest.TestCase):
                 step = f"      - {key}: actions/cache/save@v6\n"
                 self.assertEqual([number for number, _ in file_findings(head + step)], [4])
                 self.assertEqual(file_findings(f"{head}{step}        if: {condition}\n"), [])
+
+    def test_a_cache_step_on_one_line_is_found(self):
+        head = "jobs:\n  a:\n    steps:\n"
+        for step, expected in (("{uses: actions/cache/save@v6, with: {path: a, key: b}}", [4]), ("{ name: Save, 'uses': \"actions/cache@v6\" }", [4]),
+                               ("&step {uses: &save actions/cache/save@v6}", [4]), ("{uses: *save}", [4]),
+                               ("{uses: actions/cache/restore@v6, with: {path: a, key: b}}", []), ("{uses: actions/checkout@v7}", [])):
+            with self.subTest(step):
+                self.assertEqual([number for number, _ in file_findings(f"{head}      - {step}\n")], expected)
+        self.assertEqual(file_findings(f"{head}      # - {{uses: actions/cache@v6}}\n      - run: |\n          {{uses: actions/cache@v6}}\n"), [])
 
     def test_cache_anchors_and_aliases_are_read(self):
         head = "jobs:\n  a:\n    steps:\n"
