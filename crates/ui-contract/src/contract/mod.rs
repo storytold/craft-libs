@@ -1003,6 +1003,30 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
         true
     }
 
+    /// Whether the dragged items lie only at the top level of a tree whose reorder rule lands `into_groups`, never inside
+    /// a root row. A drop anywhere over the rows then takes the nearest gap between two root rows, each with everything in
+    /// it, and a stacking key moves them past whole root rows. Items that [`top_level_takes`](Self::top_level_takes)
+    /// refuses there have no place at all. A `siblings_only` rule does not ask.
+    fn top_level_only(&self, _drag: &ListDrag<Self::Key>) -> bool {
+        false
+    }
+
+    /// Whether the items `a` and `b` share a parent, for [`DragScope::Siblings`]. `None`,
+    /// the default, reads it from the depths of the shown items. A collection that shows items without the groups that
+    /// hold them, as a filtered tree does, answers from its own tree.
+    fn siblings(&self, _a: &Self::Key, _b: &Self::Key) -> Option<bool> {
+        None
+    }
+
+    /// Whether the selected item `row` moves along when `grabbed`, another selected item, is dragged or moved by a stacking
+    /// key. A refused item stays where it is, unless an item that moves holds it: it counts for the landing place and not
+    /// for the drag's count. The grabbed item, or for a key the lead, always moves. By default the whole selection goes, or
+    /// the part of it that [`DragScope`] names, which is asked about after that choice. The free move of a spatial layout
+    /// (`CollectionEvent::Move`) does not ask.
+    fn drags_with(&self, _grabbed: &Self::Key, _row: &Self::Key) -> bool {
+        true
+    }
+
     /// What the collection takes from drags that did not start in it, in order: the first kind that takes the drag's
     /// payload at the place under the pointer gets the drop, reported as `CollectionEvent::Dropped`. None by default.
     fn drops(&self) -> &[DropKind<'_, Self::Key>] {
