@@ -25,6 +25,7 @@ mod empty_hyperlink_field;
 mod fixtures;
 mod font_table;
 mod glossary;
+mod graphic_input_work;
 mod heading_levels;
 mod kashida;
 mod kept_omml_check;
