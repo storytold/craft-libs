@@ -1114,17 +1114,19 @@ impl Drop for Session {
         // during the scan is asked again before it closes. A step that fails does not stop the next: an application out
         // of step with its Source sends each call on the way down whatever the earlier ones answer (TWAIN 2.4 chapter 3,
         // "Stepping Back Down the States"), and one sent out of turn is only refused.
-        let mut failed = self.disable().is_err();
+        // What they answer in the end is what counts: a Source that closed is not running, though it refused to disable.
+        let _ = self.disable();
+        let mut open = false;
         if let Some(mut source) = self.source {
-            failed |= self.entry(false, DG_CONTROL, DAT_IDENTITY, MSG_CLOSEDS, (&raw mut source).cast()) != TWRC_SUCCESS;
+            open |= self.entry(false, DG_CONTROL, DAT_IDENTITY, MSG_CLOSEDS, (&raw mut source).cast()) != TWRC_SUCCESS;
             self.source = None;
         }
         if self.dsm_open {
             let mut parent = self.window.0.0;
-            failed |= self.entry(false, DG_CONTROL, DAT_PARENT, MSG_CLOSEDSM, (&raw mut parent).cast()) != TWRC_SUCCESS;
+            open |= self.entry(false, DG_CONTROL, DAT_PARENT, MSG_CLOSEDSM, (&raw mut parent).cast()) != TWRC_SUCCESS;
         }
-        if failed {
-            // The manager did not confirm that every Source stopped, so their code may still run: the library stays
+        if open {
+            // The manager did not confirm that the Source and itself closed, so their code may still run: the library stays
             // loaded for the rest of the process rather than be unloaded under it, and nothing loads it again here.
             std::mem::forget(self._library.take());
             left_open_flag(|flag| flag.store(true, Ordering::Release));
@@ -2014,6 +2016,8 @@ mod tests {
             assert_eq!(session.enable().ok(), Some(false));
             // The Source went back to state 4 on its own, where it refuses MSG_DISABLEDS as out of sequence.
             fake().state = 4;
+            drop(session);
+            assert!(!left_open(), "TWAIN was closed to this run though its driver and manager had closed");
         })
         .join()
         .expect("the scan thread");
@@ -2172,10 +2176,10 @@ mod tests {
             let before = loads();
             // Refused before the marker is read: a restart is needed, not the person's agreement.
             assert_eq!(installed(&marker).err().map(|e| e.kind()), Some(ErrorKind::Busy));
-            // The person agrees to reload, which answers the marker for the next run and not the session still open.
+            // Nor can the person agree to it now: the session still open may yet stop the app, and the next run then asks.
             let shown = marker.left_over().unwrap().expect("the marker is kept");
-            marker.confirm_reload(&shown).unwrap();
-            assert_eq!(marker.left_over().unwrap(), None);
+            assert_eq!(marker.confirm_reload(&shown).err().map(|e| e.kind()), Some(ErrorKind::Busy));
+            assert_eq!(marker.left_over().unwrap(), Some(shown), "an answer given too early cleared the marker");
             assert_eq!(installed(&marker).err().map(|e| e.kind()), Some(ErrorKind::Busy));
             assert_eq!(TwainScanner::open("fake", &marker).err().map(|e| e.kind()), Some(ErrorKind::Busy));
             assert_eq!(loads(), before, "the manager was loaded with a session still open");

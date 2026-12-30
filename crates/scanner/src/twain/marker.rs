@@ -72,8 +72,9 @@ pub struct LeftOver {
 /// The markers of loads that did not close in this run, each with its file still open and locked. A driver that did
 /// not close stays loaded in the app, so its marker stays locked while the app runs: another instance that shares
 /// the marker finds TWAIN in use, not a load left over by a run that stopped, and cannot load the manager beside the
-/// session still open here. This run reads and answers its own marker through the file it kept. Tests keep them per
-/// thread, as they do the record of a session left open, and end the run themselves ([`end_run`]).
+/// session still open here. This run reads its own marker through the file it kept, and only a later run answers it: a
+/// driver still loaded may yet stop the app. Tests keep them per thread, as they do the record of a session left open,
+/// and end the run themselves ([`end_run`]).
 #[cfg(not(test))]
 static UNCLOSED: std::sync::Mutex<Vec<(PathBuf, File)>> = std::sync::Mutex::new(Vec::new());
 #[cfg(test)]
@@ -134,7 +135,8 @@ impl DriverMarker {
     /// What was loading when the app last stopped without closing it, read without loading anything: show the person
     /// why before calling [`DriverMarker::confirm_reload`]. `None` when nothing was left, or while TWAIN is in use by
     /// this app or another, as it is by an instance with a driver that did not close until that stops. A load of
-    /// this run that did not close is left over too.
+    /// this run that did not close is left over too, to show which driver it was; the person answers for it once the
+    /// app has been restarted.
     pub fn left_over(&self) -> Result<Option<LeftOver>, ScanError> {
         if let Some(own) = self.kept(|file| self.read(file)) {
             return own;
@@ -154,10 +156,11 @@ impl DriverMarker {
     /// The person agreed to load TWAIN again after being told why: `shown` is the [`DriverMarker::left_over`] they
     /// saw. Clears the marker only while it still records that load, the same occurrence of it; a marker another app
     /// or run has since changed, even by loading the same driver again, is not cleared, and `ConfirmReload` names
-    /// what it records now, for the person to see first.
+    /// what it records now, for the person to see first. While a driver that did not close is still loaded in this
+    /// run it is `Busy`: that driver may yet stop the app, and the next run must then ask.
     pub fn confirm_reload(&self, shown: &LeftOver) -> Result<(), ScanError> {
-        if let Some(own) = self.kept(|file| self.answer(file, shown)) {
-            return own;
+        if self.kept(|_| ()).is_some() {
+            return Err(still_loaded());
         }
         let mut file = match OpenOptions::new().read(true).write(true).open(&self.path) {
             Ok(file) => file,
@@ -189,9 +192,9 @@ impl DriverMarker {
 
     /// Record `load` before it starts, holding the marker until the returned guard ends. A marker left over refuses.
     pub(super) fn begin(&self, load: &DriverLoad) -> Result<InFlight, ScanError> {
-        // A load of this run that did not close: its marker asks first, and once answered its driver is still loaded.
-        if let Some(own) = self.kept(|file| self.read(file)) {
-            return Err(own?.map_or_else(still_loaded, |left| Self::refused(&left.load)));
+        // A load of this run that did not close: its driver is still loaded.
+        if self.kept(|_| ()).is_some() {
+            return Err(still_loaded());
         }
         let mut file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&self.path).map_err(|e| self.failed(&e))?;
         self.lock(&file)?;

@@ -368,8 +368,8 @@ copies the workspace lints with `unsafe_code = "deny"` instead of `"forbid"`, al
   reports both that its feeder senses paper and that it holds some: such a driver may scan the feeder's
   sheets for a glass scan. Opening a TWAIN driver, and every scan, turns off the settings by which it chooses the
   source or the colour mode itself, which it may remember from an earlier session. A scan is `Unsupported` when the
-  driver goes on choosing the colour mode, or goes on choosing the source, or fails to say whether it does, and does
-  not say whether its feeder holds paper.
+  driver goes on choosing the colour mode, or goes on choosing the source and does not say whether its feeder holds
+  paper. A driver that refuses to turn such a setting off and fails to say whether it is on counts as one that goes on.
   A jam or other fault is the scan's error. `Source::AutoDuplex`, offered when the feeder scans both sides, does the
   same with a two-sided feeder scan. Its resolutions are those both sources take; for a scanner that advertises
   very many resolution ranges, `Capabilities::resolutions_complete` says when that comparison hit its bound.
@@ -413,8 +413,8 @@ copies the workspace lints with `unsafe_code = "deny"` instead of `"forbid"`, al
   `ConfirmReload`. A driver that does not close after `TwainScanner::open` read what it offers leaves the same
   check, which the open's error names, on the driver and on the device it was opened under; no job was sent, so
   neither rests. A manager or driver left open stays loaded
-  in the app, so listing, opening and acquiring then return `Busy` until the app is restarted: agreeing to reload
-  answers the marker for the next run and does not let this one call the driver again. While the app runs with
+  in the app, so listing, opening and acquiring then return `Busy` until the app is restarted. So does
+  `confirm_reload`: a driver still loaded may yet stop the app, so the next run asks. While the app runs with
   a driver left open it keeps the marker locked: another instance that shares the marker gets `Busy`, not
   `ConfirmReload`, and loads nothing until this one has stopped.
 - `TwainScanner::open` takes a driver's product name, and opens the driver only when one installed driver has

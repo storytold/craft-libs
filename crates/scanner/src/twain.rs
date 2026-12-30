@@ -84,7 +84,7 @@ static SESSION: Mutex<()> = Mutex::new(());
 
 /// The process's one session slot. A session that did not close still has it: its manager stays loaded and its
 /// Source may still run, so nothing lists, opens or scans through TWAIN again until the app has been restarted.
-/// Agreeing to reload ([`DriverMarker::confirm_reload`]) answers the marker for the next run, and does not lift this.
+/// Agreeing to reload ([`DriverMarker::confirm_reload`]) is refused meanwhile too: the next run asks.
 fn exclusive() -> Result<MutexGuard<'static, ()>, ScanError> {
     let slot = match SESSION.try_lock() {
         Ok(guard) => Some(guard),
@@ -336,14 +336,29 @@ pub(crate) fn dib_len(head: &[u8], limit: usize) -> Result<usize, ScanError> {
     const UNREADABLE: &str = "The TWAIN driver sent a page in a form this cannot read.";
     let header = u32_at(head, 0).ok_or(UNREADABLE)? as u64;
     let width = i64::from(u32_at(head, 4).ok_or(UNREADABLE)? as i32);
-    let height = i64::from(u32_at(head, 8).ok_or(UNREADABLE)? as i32).unsigned_abs();
+    let rows = i64::from(u32_at(head, 8).ok_or(UNREADABLE)? as i32);
+    let height = rows.unsigned_abs();
+    let planes = u16_at(head, 12).ok_or(UNREADABLE)?;
     let bits = u64::from(u16_at(head, 14).ok_or(UNREADABLE)?);
     let compression = u32_at(head, 16).ok_or(UNREADABLE)?;
     let stated = u64::from(u32_at(head, 20).ok_or(UNREADABLE)?);
     let used = u64::from(u32_at(head, 32).ok_or(UNREADABLE)?);
     // The sizes of Windows' headers, BITMAPINFOHEADER to BITMAPV5HEADER. OS/2's 64-byte header is not one of them: its
     // compression codes mean other things.
-    if ![40, 52, 56, 108, 124].contains(&header) || width <= 0 || height == 0 || ![1, 4, 8, 16, 24, 32].contains(&bits) {
+    let known = [40, 52, 56, 108, 124].contains(&header);
+    // The bits a pixel may have in each compression, as Microsoft documents BITMAPINFOHEADER.
+    let depths: &[u64] = match compression {
+        // BI_RGB.
+        0 => &[1, 4, 8, 16, 24, 32],
+        // BI_RLE8 and BI_RLE4, whose rows are only ever stored from the bottom.
+        1 if rows > 0 => &[8],
+        2 if rows > 0 => &[4],
+        // BI_BITFIELDS and BI_ALPHABITFIELDS.
+        3 | 6 => &[16, 32],
+        // BI_JPEG and BI_PNG are for printers.
+        _ => &[],
+    };
+    if !known || planes != 1 || width <= 0 || height == 0 || !depths.contains(&bits) {
         return Err(UNREADABLE.into());
     }
     let pixels = match compression {
@@ -578,8 +593,15 @@ fn area(d: &mut impl Negotiate) -> Option<(f64, f64)> {
     Some((side(ICAP_PHYSICALWIDTH)?, side(ICAP_PHYSICALHEIGHT)?))
 }
 
+/// How much of a paper's edge, in inches, rounding may take off: one of the three-hundredths of an inch papers are given
+/// in, as for the Windows scanner API, and the last digit of two TW_FIX32 values. An A4 scanner may give 11.69 inches
+/// for its 297 mm, where the paper is 11.693 long.
+const ROUNDING: f64 = 1.0 / 300.0 + 2.0 / 65536.0;
+
+/// The largest paper a scan area takes, in three-hundredths of an inch: what `configure` accepts is what is offered.
 fn nominal((width, height): (f64, f64)) -> (u32, u32) {
-    ((width * 300.0).round() as u32, (height * 300.0).round() as u32)
+    let side = |inches: f64| ((inches + ROUNDING) * 300.0).floor() as u32;
+    (side(width), side(height))
 }
 
 fn glass_selected(d: &mut impl Negotiate) -> bool {
@@ -675,10 +697,20 @@ fn dpi_ranges(x: &Container, y: &Container) -> Vec<crate::capabilities::DpiRange
 }
 
 /// Have the driver stop choosing the source or the colour mode itself, whatever it is asked for: it may remember these
-/// settings from an earlier session (TWAIN 2.4 chapter 10). A driver without them has nothing to turn off.
-fn stop_choosing(d: &mut impl Negotiate) {
-    for cap in [CAP_AUTOMATICSENSEMEDIUM, ICAP_AUTOMATICCOLORENABLED] {
-        let _ = d.set(cap, TWTY_BOOL, 0);
+/// settings from an earlier session (TWAIN 2.4 chapter 10). Whether it took each request, the source's first; one that
+/// took neither may still have nothing to turn off ([`chooses`]).
+fn stop_choosing(d: &mut impl Negotiate) -> [bool; 2] {
+    [CAP_AUTOMATICSENSEMEDIUM, ICAP_AUTOMATICCOLORENABLED].map(|cap| d.set(cap, TWTY_BOOL, 0) == Ok(true))
+}
+
+/// Whether the driver now chooses `what` itself, whatever it is asked for: its setting `cap` reads on. A driver without
+/// the setting does not. A read that fails otherwise shows no change in one that `stopped` when asked
+/// ([`stop_choosing`]), and is an error for any other, which may be choosing.
+fn chooses(d: &mut impl Negotiate, cap: u16, what: &str, stopped: bool) -> Result<bool, ScanError> {
+    match d.get(cap, true).and_then(|c| c.current().ok_or_else(|| "The TWAIN driver gave no current value.".into())) {
+        Ok(on) => Ok(on != 0),
+        Err(e) if stopped || absent(&e) => Ok(false),
+        Err(e) => Err(ScanError::new(e.kind(), format!("The TWAIN driver did not say whether it chooses {what} itself: {e}"))),
     }
 }
 
@@ -777,16 +809,6 @@ fn deskew_on(d: &mut impl Negotiate) -> Result<bool, ScanError> {
     }
 }
 
-/// Whether the driver chooses between its feeder and its glass itself, whatever it is asked for
-/// (CAP_AUTOMATICSENSEMEDIUM). A driver without the setting does not; one that fails to read it may.
-fn chooses_source(d: &mut impl Negotiate) -> Result<bool, ScanError> {
-    match d.get(CAP_AUTOMATICSENSEMEDIUM, true) {
-        Ok(c) => c.current().map(|v| v != 0).ok_or_else(|| "The TWAIN driver did not report whether it chooses the source itself.".into()),
-        Err(e) if absent(&e) => Ok(false),
-        Err(e) => Err(ScanError::new(e.kind(), format!("The TWAIN driver did not say whether it chooses the source itself: {e}"))),
-    }
-}
-
 /// Ask a feeder's driver to straighten its pages. Only the value read back counts: a driver may answer
 /// TWRC_CHECKSTATUS, which leaves the application to read what it did (TWAIN 2.4 chapter 7). Some drivers take
 /// deskew only once the application accepts an undefined image size (ICAP_AUTOMATICDESKEW, chapter 10); that is safe
@@ -842,7 +864,7 @@ fn configure(d: &mut impl Negotiate, s: Settings) -> Result<Deskew, ScanError> {
             return Err(ScanError::new(ErrorKind::Unsupported, "The TWAIN driver kept two-sided scanning on for a one-sided scan."));
         }
     }
-    stop_choosing(d);
+    let [source_fixed, colour_fixed] = stop_choosing(d);
     // Automatic features go on before the scan area is set (ICAP_AUTOMATICCROPUSESFRAME, TWAIN 2.4 chapter 10).
     if feeder && s.straighten {
         straighten(d);
@@ -873,10 +895,10 @@ fn configure(d: &mut impl Negotiate, s: Settings) -> Result<Deskew, ScanError> {
         let (w, h) = s.paper.dimensions(nominal(maximum));
         (f64::from(w) / 300.0, f64::from(h) / 300.0)
     };
-    let taken = d.set_area(width, height).map_err(|e| refused("the scan area", &e))?;
+    // Never more than the driver's whole area: a driver may refuse a frame beyond it, if only by the paper's rounding.
+    let taken = d.set_area(width.min(maximum.0), height.min(maximum.1)).map_err(|e| refused("the scan area", &e))?;
     // A smaller area, or one moved off the top left, would cut the page off rather than scan it.
-    let slack = 1.0 / 300.0;
-    if taken.left > slack || taken.top > slack || taken.right + slack < width || taken.bottom + slack < height {
+    if taken.left > ROUNDING || taken.top > ROUNDING || taken.right + ROUNDING < width || taken.bottom + ROUNDING < height {
         return Err(ScanError::new(ErrorKind::Unsupported, "The TWAIN driver did not take the whole of the paper size chosen as its scan area."));
     }
     // A driver may turn deskew off again for the size or other settings chosen after it, on only once the frame is
@@ -885,19 +907,21 @@ fn configure(d: &mut impl Negotiate, s: Settings) -> Result<Deskew, ScanError> {
     // Setting the frame may move the resolution too, so both axes are read again once every write is done.
     resolution_kept(d, s.dpi)?;
     // So are the source, its sides and feeding, the page count and the colour, which a driver that ties its settings
-    // together may move with a later write, or keep choosing itself.
+    // together may move with a later write.
     let pages = if feeder { u32::MAX } else { 1 };
     let mut kept = vec![
         (CAP_FEEDERENABLED, TWTY_BOOL, u32::from(feeder)),
         (CAP_XFERCOUNT, TWTY_INT16, pages),
         (ICAP_PIXELTYPE, TWTY_UINT16, pixel_type(s.colour)),
-        (ICAP_AUTOMATICCOLORENABLED, TWTY_BOOL, 0),
     ];
     if feeder {
         kept.extend([(CAP_DUPLEXENABLED, TWTY_BOOL, u32::from(s.source == Source::Duplex)), (CAP_AUTOFEED, TWTY_BOOL, 1)]);
     }
     if kept.into_iter().any(|(cap, item_type, wanted)| moved(d, cap, item_type, wanted)) {
         return Err(ScanError::new(ErrorKind::Unsupported, "The TWAIN driver did not keep the selected source, sides, page count or colour mode."));
+    }
+    if chooses(d, ICAP_AUTOMATICCOLORENABLED, "the colour mode", colour_fixed).map_err(|e| refused("the colour mode", &e))? {
+        return Err(ScanError::new(ErrorKind::Unsupported, "The TWAIN driver chooses the colour mode of each page itself."));
     }
     // A feeder that cannot detect paper may report none loaded (CAP_PAPERDETECTABLE, TWAIN 2.4 chapter 10): only one
     // that can is taken at its word. Otherwise the scan starts, and the driver's own no-paper error is what counts.
@@ -906,7 +930,9 @@ fn configure(d: &mut impl Negotiate, s: Settings) -> Result<Deskew, ScanError> {
     // A driver that keeps choosing the source itself takes the feeder while it holds paper, and else the glass; one that
     // fails to say whether it does may do the same. Where it says whether paper is there, what follows refuses the source
     // it would not take.
-    if !(detects && loaded.is_some()) && chooses_source(d).map_err(|e| refused("the selected source", &e))? {
+    if !(detects && loaded.is_some())
+        && chooses(d, CAP_AUTOMATICSENSEMEDIUM, "the source", source_fixed).map_err(|e| refused("the selected source", &e))?
+    {
         return Err(ScanError::new(ErrorKind::Unsupported, "The TWAIN driver chooses between its feeder and its glass itself."));
     }
     if feeder && detects && loaded == Some(0) {
@@ -920,8 +946,8 @@ fn configure(d: &mut impl Negotiate, s: Settings) -> Result<Deskew, ScanError> {
     Ok(deskew)
 }
 
-/// Whether the driver now reads `cap` back as another value than the `wanted` one it was given. A driver that does not
-/// give the value has shown no change.
+/// Whether the driver now reads `cap` back as another value than the `wanted` one it was found to hold before. A driver
+/// that does not give the value has shown no change.
 fn moved(d: &mut impl Negotiate, cap: u16, item_type: u16, wanted: u32) -> bool {
     let mask = item_mask(item_type);
     d.get(cap, true).ok().and_then(|c| c.current()).is_some_and(|got| (got & mask) != (wanted & mask))
@@ -1250,7 +1276,7 @@ fn effective_source(d: &mut impl Negotiate, asked: Settings) -> Result<Source, S
         Err(_) => Err(unknown()),
     };
     // The person may have left the choice to the driver, which then says nothing of the one it made.
-    if chooses_source(d) != Ok(false) {
+    if chooses(d, CAP_AUTOMATICSENSEMEDIUM, "the source", false) != Ok(false) {
         return Err(unknown());
     }
     let source = match current(d, CAP_FEEDERENABLED)? {

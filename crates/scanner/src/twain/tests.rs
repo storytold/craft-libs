@@ -336,12 +336,15 @@ fn a_driver_that_would_choose_the_source_or_the_colour_itself_is_told_not_to() {
     }
     let mut loaded = choosing(sensing, &[(CAP_PAPERDETECTABLE, 1), (CAP_FEEDERLOADED, 1)]);
     assert!(configure(&mut loaded, feeder_scan()).is_ok(), "the driver takes the feeder that was chosen");
-    // One that fails to read the setting may be choosing, so it must say the same.
-    let mut unread = sheet_feeder();
-    unread.unreadable.push(CAP_AUTOMATICSENSEMEDIUM);
-    assert_eq!(configure(&mut unread, feeder_scan()).map_err(|e| e.kind()), Err(ErrorKind::Unsupported), "it may turn to its glass");
-    unread.values.extend([(CAP_PAPERDETECTABLE, Container::One(1)), (CAP_FEEDERLOADED, Container::One(1))]);
-    assert!(configure(&mut unread, feeder_scan()).is_ok(), "the feeder holds paper, so the driver takes it either way");
+    // One that refuses and then fails to read the setting may be choosing. One that took the request is not.
+    for (cap, refusing) in [(CAP_AUTOMATICSENSEMEDIUM, sensing), (ICAP_AUTOMATICCOLORENABLED, coloured.accepts)] {
+        for (accepts, offered) in [(refusing, false), (sheet_feeder().accepts, true)] {
+            let mut unread = choosing(accepts, &[]);
+            unread.unreadable.push(cap);
+            let answer = configure(&mut unread, feeder_scan());
+            assert_eq!(answer.is_ok(), offered, "{cap:#x}: {:?}", answer.err());
+        }
+    }
     // While it chooses, the driver gives its feeder's length for the glass, whose own is 11 inches.
     let caps = choosing(|cap, _| (cap != CAP_DUPLEXENABLED).then_some(true), &[]);
     let mut desk = Ruled {
@@ -1966,11 +1969,29 @@ fn a_page_becomes_a_bmp_whose_pixels_start_after_its_palette() {
     assert_eq!(starts(&few), 14 + 40 + 3 * 4);
     assert!(dib_len(&dib(40, 40, 24), 1024).is_err(), "a page over the limit is refused");
     assert!(dib_len(&dib(0, 4, 24), usize::MAX).is_err());
-    // A header of a size that is not a Windows header's leaves nothing to say where the pixels start.
+}
+
+#[test]
+fn a_page_whose_header_makes_no_sense_is_refused_and_not_saved_as_a_file_that_will_not_open() {
+    // Only a Windows header's size says where the pixels start.
     for (size, known) in [(41u32, false), (52, true), (56, true), (64, false), (108, true)] {
         let mut page = dib(9, 3, 24);
         page[..4].copy_from_slice(&size.to_le_bytes());
         assert_eq!(dib_len(&page, usize::MAX).is_ok(), known, "a {size}-byte header");
+    }
+    // One plane, and each compression with the bits a pixel it is for: none, RLE8, RLE4, bit fields, JPEG and PNG.
+    for (compression, depths) in [(0u32, &[1u16, 4, 8, 16, 24, 32][..]), (1, &[8]), (2, &[4]), (3, &[16, 32]), (4, &[]), (5, &[])] {
+        for bits in [1, 4, 8, 16, 24, 32] {
+            for (planes, height) in [(1u16, 3), (1, -3), (0, 3), (2, 3)] {
+                let mut page = dib(9, height, bits);
+                page[12..14].copy_from_slice(&planes.to_le_bytes());
+                page[16..20].copy_from_slice(&compression.to_le_bytes());
+                page[20..24].copy_from_slice(&4u32.to_le_bytes());
+                // Run-length rows are stored from the bottom.
+                let sound = planes == 1 && depths.contains(&bits) && (height > 0 || !matches!(compression, 1 | 2));
+                assert_eq!(dib_len(&page, usize::MAX).is_ok(), sound, "{planes} plane(s), {bits} bits, compression {compression}, {height} rows");
+            }
+        }
     }
 }
 
@@ -2039,6 +2060,23 @@ fn nominal_a4_fits_and_unreadable_deskew_is_not_off() {
     assert!(caps.supports(settings));
     d.unreadable.push(ICAP_AUTOMATICDESKEW);
     assert!(configure(&mut d, settings).is_err());
+}
+
+#[test]
+fn a_paper_the_area_falls_short_of_only_by_rounding_is_offered_and_scanned_within_the_area() {
+    // An A4 scanner whose driver gives 11.69 inches for 297 mm, rounded to a TW_FIX32 or cut down to one (its fraction is
+    // the high half), and one that is too short.
+    let rounded = fix32(11.69);
+    for (length, fits) in [(rounded, true), (rounded - (1 << 16), true), (fix32(11.68), false)] {
+        let mut d = sheet_feeder();
+        d.values.insert(ICAP_PHYSICALHEIGHT, Container::One(length));
+        d.area.1 = from_fix32(length);
+        let a4 = Settings::new(Source::Feeder, 200, Colour::Gray, Paper::A4);
+        let caps = Capabilities { model: "scanner".into(), profiles: probe(&mut d) };
+        assert_eq!(caps.supports(a4), fits, "{} inches", from_fix32(length));
+        assert_eq!(configure(&mut d, a4).is_ok(), fits, "{} inches", from_fix32(length));
+        assert!(d.requested.unwrap().1 <= from_fix32(length), "a driver may refuse a frame beyond its area");
+    }
 }
 
 #[test]
@@ -2174,8 +2212,9 @@ fn a_load_that_did_not_close_keeps_another_instance_out_until_this_run_ends() {
     };
     // While this run lives its driver is still loaded: the other instance finds TWAIN in use, not a run that stopped.
     assert_eq!(instance(&marker), (None, Some(ErrorKind::Busy)), "another instance could load TWAIN beside a driver still open");
-    // This run still reads its own marker, for the person to answer.
+    // This run still reads its own marker, but cannot answer it: its driver may yet stop the app.
     let shown = marker.left_over().unwrap().expect("this run's own load is left over");
+    assert_eq!(marker.confirm_reload(&shown).err().map(|e| e.kind()), Some(ErrorKind::Busy));
     // Once this run has ended, the next one is asked.
     marker::end_run();
     assert_eq!(instance(&marker), (Some(shown), Some(ErrorKind::ConfirmReload)));
