@@ -2,7 +2,7 @@
 //! `Adjust`.
 
 use super::{ContainerProps, Pad, SectionRhythm};
-use crate::style::{ComponentStyle, Metrics, RuleKind, RuleLook, StyleColor, StyleCx, StyleKey, shared_style};
+use crate::style::{ComponentStyle, Metrics, PanelRuleLook, RuleLook, StyleColor, StyleCx, StyleKey, shared_style};
 use egui::CornerRadius;
 use std::any::TypeId;
 use std::sync::Arc;
@@ -33,9 +33,16 @@ pub struct ContainerStyle {
     pub rule_lead: f32,
     /// The room between that rule and the header, in points.
     pub rule_trail: f32,
-    /// The colour and width of the rules between the regions and along a pane's edge. A rule takes its width from the
-    /// room of the regions.
-    pub rule: RuleLook,
+    /// The colour and width of the rules between the regions and along a pane's edge, but not of the one above a header
+    /// ([`rule_above_look`](Self::rule_above_look)): the theme's divider, or in a bar or a tool rail the look given for
+    /// its rules (`Bar::rules`, `ToolRail::rules`), for `None`. A rule takes its width from the room of the regions.
+    pub rule: Option<RuleLook>,
+    /// The line and the glow of the rule above a header, which separates two parts of a panel: for `None` what the area's
+    /// [`PanelRules`](crate::contract::PanelRules) gives it, in a bar or a tool rail the look given for its rules, in a menu the theme's divider.
+    /// [`panel_rule_look`](crate::style::panel_rule_look)
+    /// gives a look to start from. The line takes its width from the room of the regions, and the glow keeps to the room
+    /// around the line.
+    pub rule_above_look: Option<PanelRuleLook>,
     /// Whether the rule above a header is drawn where the container asks for one. Without it, it takes no room.
     pub rule_above: bool,
     /// Whether the rule under a header is drawn where the container asks for one (a dialog's title, a titled panel).
@@ -68,7 +75,7 @@ impl ComponentStyle for ContainerStyle {
         Metrics::new()
     }
 
-    crate::__open_style_fields!(rule_lead rule_trail rule rule_above header_rule footer_rule end_rule header_lead header_gap footer_gap end_gap header_fill header_radius);
+    crate::__open_style_fields!(rule_lead rule_trail rule rule_above_look rule_above header_rule footer_rule end_rule header_lead header_gap footer_gap end_gap header_fill header_radius);
 }
 
 /// The container's own style type.
@@ -87,7 +94,8 @@ fn container_style(cx: &StyleCx<'_>, ContainerStyleKey(of): ContainerStyleKey) -
         of,
         rule_lead,
         rule_trail,
-        rule: cx.rule(RuleKind::Divider),
+        rule: None,
+        rule_above_look: None,
         rule_above: true,
         header_rule: true,
         footer_rule: true,
@@ -103,8 +111,9 @@ fn container_style(cx: &StyleCx<'_>, ContainerStyleKey(of): ContainerStyleKey) -
 }
 
 impl ContainerStyle {
-    /// Whether this is the style of the containers whose own style is `S`: `SectionStyle` for sections, `DialogStyle`
-    /// for dialogs, `PanelStyle` for panels.
+    /// Whether this is the style of the containers whose own style is `S`, the `Style` of their component: `SectionStyle`
+    /// for a `Section`, `PanelStyle` for a `Panel`, `DialogStyle` for a `Dialog`. A `DialogFrame`, the same chrome in the
+    /// flow of its parent, has a style of its own, `DialogFrameStyle`: a change for every dialog asks for both.
     pub fn is_of<S: ComponentStyle>(&self) -> bool {
         self.of == TypeId::of::<S>()
     }

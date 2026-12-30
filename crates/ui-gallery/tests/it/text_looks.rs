@@ -145,7 +145,8 @@ macro_rules! row {
     };
 }
 
-fn rows() -> Vec<Row> {
+/// Buttons and labels.
+fn label_rows() -> Vec<Row> {
     vec![
         row!("Button", craft_ui::buttons::Button<'static>: [text]),
         row!("ToggleButton", craft_ui::buttons::ToggleButton<'static>: [text]),
@@ -159,6 +160,12 @@ fn rows() -> Vec<Row> {
         row!("DetailText", craft_ui::text::DetailText: [text]),
         row!("SelectableText", craft_ui::text::SelectableText<'static>: [text]).values(),
         row!("WordRun", craft_ui::text::WordRun<'static, usize>: [text, faint, accent]),
+    ]
+}
+
+/// Fields and pickers.
+fn field_rows() -> Vec<Row> {
+    vec![
         // The `#` is the side label of the field's row.
         row!("TextField", craft_ui::text::TextField<'static>: [text]).values().other(&["#"]),
         row!("NumberField", craft_ui::text::NumberField<'static>: [unit, text]).values(),
@@ -171,6 +178,12 @@ fn rows() -> Vec<Row> {
         row!("DatePicker", craft_ui::pickers::DatePicker<'static>: [text]).values(),
         row!("SelectFace", craft_ui::pickers::SelectFace<'static>: [text, placeholder, caption]),
         row!("Calendar", craft_ui::pickers::Calendar: [title, weekday, text, unavailable]),
+    ]
+}
+
+/// Bars, lists, menus and sliders.
+fn list_rows() -> Vec<Row> {
+    vec![
         row!("BreadcrumbBar", craft_ui::bars::BreadcrumbBar<'static, u8>: [crumb, current]),
         row!("Tab", craft_ui::tabs::Tab<'static>: [label, detail]),
         row!("ListRow", craft_ui::list::ListRow<'static>: [text, detail, cell, cell_muted]),
@@ -179,6 +192,12 @@ fn rows() -> Vec<Row> {
         row!("MenuItem", craft_ui::menu::MenuItem<'static>: [text, detail, heading]).other(&["Ctrl+Alt+1", "Ctrl+Alt+2"]),
         row!("Slider", craft_ui::value_drag::Slider<'static>: [mark_text]),
         row!("RangeSlider", craft_ui::value_drag::RangeSlider<'static>: [mark_text]).story("range_slider_labelled_marks"),
+    ]
+}
+
+/// Panels, and what is drawn over or beside a document.
+fn canvas_rows() -> Vec<Row> {
+    vec![
         // The nodes have their own style.
         row!("NodeGraph", craft_ui::graph::NodeGraph<'static>: [title, text, footer]).other(&["Step"]).fixed().unspaced(),
         // The panel's body is the story's own text.
@@ -274,11 +293,11 @@ fn faults(row: &Row, plain: &Fixture, big: &Fixture) -> Vec<String> {
     faults
 }
 
-/// Runs `check` on the story of every row and fails with all the faults it finds.
-fn every_row(check: impl Fn(&Row, &Story) -> Vec<String>) {
+/// Runs `check` on the story of each of `rows` and fails with all the faults it finds.
+fn every_row(rows: Vec<Row>, check: impl Fn(&Row, &Story) -> Vec<String>) {
     let registry = craft_ui_gallery::registry();
     let mut wrong = String::new();
-    for row in rows() {
+    for row in rows {
         let named = |story: &str| row.story.is_none_or(|name| name == story);
         let found = registry.stories().iter().find(|found| display_name((found.type_name)()) == row.name && named(found.story.name));
         let faults = found.map_or_else(|| vec!["no such story".to_owned()], |found| check(&row, &found.story));
@@ -289,23 +308,61 @@ fn every_row(check: impl Fn(&Row, &Story) -> Vec<String>) {
     assert!(wrong.is_empty(), "{wrong}");
 }
 
+fn check_whole_look(rows: Vec<Row>) {
+    every_row(rows, |row, story| faults(row, &row.settled(Fixture::story(story)), &row.settled(Fixture::story_scoped(story, row.scope))));
+}
+
 #[trial]
-fn a_text_takes_its_whole_look() {
-    every_row(|row, story| faults(row, &row.settled(Fixture::story(story)), &row.settled(Fixture::story_scoped(story, row.scope))));
+fn a_label_takes_its_whole_text_look() {
+    check_whole_look(label_rows());
+}
+
+#[trial]
+fn a_field_takes_its_whole_text_look() {
+    check_whole_look(field_rows());
+}
+
+#[trial]
+fn a_list_or_bar_takes_its_whole_text_look() {
+    check_whole_look(list_rows());
+}
+
+#[trial]
+fn a_canvas_or_panel_takes_its_whole_text_look() {
+    check_whole_look(canvas_rows());
 }
 
 /// A room most texts are cut in.
 const NARROW: Vec2 = Vec2::new(56.0, 300.0);
 
 /// What assistive technology hears of a cut text is the text as it is written, never the capitals it is painted in.
-#[trial]
-fn a_cut_text_is_named_as_it_is_written() {
-    every_row(|row, story| {
+fn check_names_of_cut_texts(rows: Vec<Row>) {
+    every_row(rows, |row, story| {
         let written = heard(Fixture::story(story).room(NARROW).settle());
         let heard = heard(Fixture::story_scoped(story, row.scope).room(NARROW).settle());
         let shouted = |name: &&String| name.chars().any(char::is_alphabetic) && **name == name.to_uppercase() && !written.contains(name);
         heard.iter().filter(shouted).map(|name| format!("{name:?} is heard in capitals")).collect()
     });
+}
+
+#[trial]
+fn a_label_names_a_cut_text_as_it_is_written() {
+    check_names_of_cut_texts(label_rows());
+}
+
+#[trial]
+fn a_field_names_a_cut_text_as_it_is_written() {
+    check_names_of_cut_texts(field_rows());
+}
+
+#[trial]
+fn a_list_or_bar_names_a_cut_text_as_it_is_written() {
+    check_names_of_cut_texts(list_rows());
+}
+
+#[trial]
+fn a_canvas_or_panel_names_a_cut_text_as_it_is_written() {
+    check_names_of_cut_texts(canvas_rows());
 }
 
 /// What is wrong with the typeset texts of `row`: each of its own texts is in the look's family, struck unless the
@@ -353,12 +410,31 @@ fn typeset_texts(shapes: &[Shape], struck: bool) -> Vec<String> {
     shapes.iter().filter_map(set).collect()
 }
 
-#[trial]
-fn a_text_takes_its_strike_face_and_line_spacing() {
-    every_row(|row, story| {
+fn check_typeset(rows: Vec<Row>) {
+    every_row(rows, |row, story| {
         let set = with_tall_family(Fixture::story_scoped(story, row.typeset));
         typeset_faults(row, &mut row.settled(Fixture::story(story)), &mut row.settled(set))
     });
+}
+
+#[trial]
+fn a_label_takes_its_strike_face_and_line_spacing() {
+    check_typeset(label_rows());
+}
+
+#[trial]
+fn a_field_takes_its_strike_face_and_line_spacing() {
+    check_typeset(field_rows());
+}
+
+#[trial]
+fn a_list_or_bar_takes_its_strike_face_and_line_spacing() {
+    check_typeset(list_rows());
+}
+
+#[trial]
+fn a_canvas_or_panel_takes_its_strike_face_and_line_spacing() {
+    check_typeset(canvas_rows());
 }
 
 /// A menu item with room to spare puts its label at the end its look names.

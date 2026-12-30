@@ -150,7 +150,7 @@ pub struct OverviewStyle {
     /// The overview's height.
     pub height: f32,
     /// The shortest the window box gets, the scroll part's least thumb, so the box and its hit zones agree.
-    #[style(closed = "the scroll part takes its presses by the same token; a `TokenAdjust` changes both")]
+    #[style(closed = "it is the least thumb of the scroll bars; an `Adjust` of `ScrollStyle` changes both")]
     min_thumb: f32,
 }
 
@@ -293,7 +293,7 @@ impl Component for TimelineOverview<'_> {
             return;
         }
         let Some(span) = self.span(&view, cx.press_slot::<Frozen>()) else { return };
-        cx.scroll(OVERVIEW, rect, Axis::X, span);
+        cx.scroll_with(OVERVIEW, rect, Axis::X, span, cx.style.min_thumb);
     }
 
     /// One edit gesture from a primary press's Down on the scroll part (the well, the window or either of its ends) to

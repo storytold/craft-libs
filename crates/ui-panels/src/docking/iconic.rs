@@ -864,9 +864,9 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
             .map(|panel| (self.spec)(panel))
             .filter(|spec| spec.flyout_height == FlyoutHeight::Docked)
             .filter_map(|spec| spec.heights.filter(|heights| heights.valid()))
-            .map(|heights| heights.default + sizes.strip)
-            .fold(sizes.strip + sizes.least, f32::max);
-        group.flyout_height.filter(|height| height.is_finite() && *height >= 0.0).unwrap_or(content).max(sizes.strip + sizes.least)
+            .map(|heights| heights.default + sizes.open_strip())
+            .fold(sizes.open_strip() + sizes.least, f32::max);
+        group.flyout_height.filter(|height| height.is_finite() && *height >= 0.0).unwrap_or(content).max(sizes.open_strip() + sizes.least)
     }
 
     /// The flyout of the cell `at`: the group with that cell's panel active.
@@ -1277,7 +1277,7 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         if !bounds.is_positive() {
             return;
         }
-        let least = Vec2::new(sizes.least_pane, sizes.strip + sizes.least).min(bounds.size());
+        let least = Vec2::new(sizes.least_pane, sizes.open_strip() + sizes.least).min(bounds.size());
         // A panel that asks for its flyout's width does not widen the flyouts of the column's other panels: its own
         // least width holds in its own flyout (`flyout_plan`). Its most width still caps the column's.
         let others = |panel: &P| {
