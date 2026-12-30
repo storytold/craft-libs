@@ -829,3 +829,12 @@ fn new_hwpx_exact_line_height_ignores_a_deleted_break() {
     let got = line_heights_back(&exact_para(&[("가", 10.0, false), (&pb, 10.0, true), ("나다라마", 20.0, false)], 24.0));
     assert!(got.len() == 1 && got.iter().all(|v| (v - 24.0).abs() < 0.5), "{got:?}");
 }
+
+/// A soft hyphen isn't written, so its size doesn't set the size a new package's line height is a
+/// percentage of.
+#[test]
+fn new_hwpx_exact_line_height_ignores_a_soft_hyphen() {
+    let sh = craft_wordmodel::para::SOFT_HYPHEN.to_string();
+    let got = line_heights_back(&exact_para(&[("가", 10.0, false), (&sh, 20.0, false)], 24.0));
+    assert!(!got.is_empty() && got.iter().all(|v| (v - 24.0).abs() < 0.5), "{got:?}");
+}

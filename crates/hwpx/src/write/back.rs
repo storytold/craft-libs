@@ -972,14 +972,23 @@ impl Job<'_> {
         }
     }
 
-    fn modify(&mut self, m: Mark, before: &str, after: &str) {
-        let Some(sec) = self.sections.get(m.1) else { return self.skip(m, "paragraph not found in the original") };
+    /// Whether the runs up to the paragraph's last text run were written again (so an empty
+    /// run at its end is gone).
+    fn modify(&mut self, m: Mark, before: &str, after: &str) -> bool {
+        let Some(sec) = self.sections.get(m.1) else {
+            self.skip(m, "paragraph not found in the original");
+            return false;
+        };
         let plain = match sec.plain(m.2) {
             Ok(p) => p,
-            Err(why) => return self.skip(m, &why),
+            Err(why) => {
+                self.skip(m, &why);
+                return false;
+            }
         };
         if plain.chars.iter().map(|c| c.0).collect::<String>() != before {
-            return self.skip(m, "the paragraph holds content the reader shows differently");
+            self.skip(m, "the paragraph holds content the reader shows differently");
+            return false;
         }
         let mut chars = rewrite(before, after, &plain.chars, &plain.key);
         if let Some(st) = self.style.as_mut() {
@@ -988,10 +997,11 @@ impl Job<'_> {
         let same = before == after && chars.iter().zip(&plain.chars).all(|(a, b)| a.1 == b.1);
         if same {
             self.report.unchanged += 1;
-            return;
+            return false;
         }
-        let Some(sec) = self.sections.get(m.1) else { return };
+        let Some(sec) = self.sections.get(m.1) else { return false };
         let mut edits: Vec<Edit> = Vec::new();
+        let mut end_written = plain.segments.is_empty();
         if plain.segments.is_empty() {
             let runs = sec.runs_xml(&chars, &plain.key, plain.tab_raw.as_deref(), plain.open_key.as_ref());
             edits.push((plain.region.0, plain.region.1, plain.lead.clone() + &runs + &plain.tail));
@@ -999,7 +1009,8 @@ impl Job<'_> {
             // objects or fields between text runs: each group rewritten on its own, the edit
             // inside groups (one that runs across an object is not written)
             let Some(spans) = segment_spans(before, after, &plain.segments) else {
-                return self.skip(m, "an edit across an object or field");
+                self.skip(m, "an edit across an object or field");
+                return false;
             };
             for (k, (&(region, (from, to)), (nf, nt))) in plain.segments.iter().zip(spans).enumerate() {
                 let old = plain.chars.get(from..to).unwrap_or(&[]);
@@ -1009,6 +1020,7 @@ impl Job<'_> {
                 }
                 let key = old.first().map(|c| c.1.clone()).unwrap_or_else(|| plain.key.clone());
                 let open = if k == 0 { plain.open_key.as_ref() } else { None };
+                end_written |= k + 1 == plain.segments.len();
                 edits.push((region.0, region.1, sec.runs_xml(new, &key, plain.tab_raw.as_deref(), open)));
             }
         }
@@ -1019,24 +1031,28 @@ impl Job<'_> {
             }
         }
         self.report.modified += 1;
+        end_written
     }
 
     /// A new paragraph shape for paragraph `m` when its alignment, indents or spacing changed.
-    fn restyle_para(&mut self, m: Mark) {
+    /// `rewritten`: its runs were written again by [`Job::modify`], so the line height is
+    /// measured from the runs of its characters only.
+    fn restyle_para(&mut self, m: Mark, rewritten: bool) {
         let Some(st) = self.style.as_mut() else { return };
         let (Some(b), Some(a)) = (st.before.paras.get(&m), st.after.paras.get(&m)) else { return };
+        let a_para = if rewritten { &a.para_rewritten } else { &a.para };
         if b.numbering != a.numbering {
             // a paragraph put in another list or at another level isn't written yet: said so
             self.report.skipped.push("a paragraph's list or list level: not written".into());
         }
-        if b.para == a.para {
+        if b.para == *a_para {
             return;
         }
         let Some(sec) = self.sections.get(m.1) else { return };
         let Some(node) = sec.paras.get(m.2).and_then(|&p| sec.node(p)) else { return };
         let tag = sec.slice(node.start, node.tag_end).to_string();
         let Some(id) = tag_attrs(&tag).get("paraPrIDRef").cloned() else { return };
-        let (bp, ap) = (b.para.clone(), a.para.clone());
+        let (bp, ap) = (b.para.clone(), a_para.clone());
         let Some((new, unwritten)) = st.header.para_variant(&id, &bp, &ap) else { return };
         // whichever quote the attribute stands in
         let new_tag = set_attr(&tag, "paraPrIDRef", &new);
@@ -1956,12 +1972,15 @@ pub(crate) fn plan(
             continue;
         }
         let refused_before = job.report.skipped.len();
-        match base_text.get(&m).cloned().flatten() {
+        let rewritten = match base_text.get(&m).cloned().flatten() {
             Some(b) if b != *text || restyled => job.modify(m, &b, text),
-            _ => job.report.unchanged += 1,
-        }
+            _ => {
+                job.report.unchanged += 1;
+                false
+            }
+        };
         job.merged(m, extra, job.report.skipped.len() > refused_before);
-        job.restyle_para(m);
+        job.restyle_para(m, rewritten);
         job.pictures(m);
     }
     // A table whose first row was deleted lost the mark of the paragraph holding it ("ht", read

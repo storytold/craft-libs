@@ -978,7 +978,10 @@ impl Builder<'_> {
         for r in &p.runs {
             let (start, end) = (at.max(from), (at + r.len).min(to));
             at += r.len;
-            let n = if r.props.del.is_some() || start >= end { 0 } else { p.text.get(start..end).map_or(0, |t| t.chars().count()) };
+            // only the characters written: a soft hyphen and other control characters are not
+            let written =
+                |c: &char| *c != craft_wordmodel::para::SOFT_HYPHEN && (*c >= ' ' || matches!(*c, '\t' | craft_wordmodel::para::LINE_BREAK));
+            let n = if r.props.del.is_some() || start >= end { 0 } else { p.text.get(start..end).map_or(0, |t| t.chars().filter(written).count()) };
             if n == 0 {
                 continue;
             }
