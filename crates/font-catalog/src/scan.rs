@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use skrifa::MetadataProvider;
 use skrifa::raw::tables::name::{Name, NameRecord};
@@ -82,7 +83,8 @@ pub struct FaceInfo {
     /// The legacy style (ID 2) that goes with [`FaceInfo::legacy_family`].
     pub legacy_style: Option<String>,
     /// The family's names in other languages (`ヒラギノ角ゴシック`), the typographic ones first. A name that two
-    /// languages share is listed for each.
+    /// languages share is listed for each, and so is a name equal to [`FaceInfo::family`] in a language other than
+    /// English.
     pub localized_families: Vec<LocalizedName>,
     /// The full name (ID 4) of the face itself; `None` for a named instance.
     pub full_name: Option<String>,
@@ -151,7 +153,7 @@ impl FaceInfo {
     /// [`FaceInfo::path`] again can give another file than the scan found. This gives the file only when what was opened
     /// is a regular file and, for a face found in a confined folder ([`crate::Catalog::set_confined_dirs`]), one inside a
     /// confined folder. It doesn't wait for a writer when the path names a FIFO. A Mac suitcase font's own data is empty:
-    /// its fonts are in the resource fork, which [`crate::Catalog::load`] reads.
+    /// its fonts are in the resource fork, which [`crate::Catalog::load`] and [`FaceInfo::read_suitcase_fonts`] read.
     ///
     /// # Errors
     ///
@@ -161,6 +163,30 @@ impl FaceInfo {
     pub fn open_file(&self) -> Result<std::fs::File, FontFileError> {
         let path = self.path.as_deref().filter(|_| self.blob.is_none()).ok_or(FontFileError::Gone)?;
         confined::open_font(path, self.confinement())
+    }
+
+    /// Every font of the Mac suitcase font the face is in, as [`crate::read_suitcase_fonts`] reads them: this face's is at
+    /// [`FaceInfo::index`]. The opened file and its resource fork are checked as [`FaceInfo::open_file`] checks a file.
+    /// Empty when the file isn't a suitcase, and off macOS.
+    ///
+    /// # Errors
+    ///
+    /// [`FaceInfo::open_file`]'s, and [`FontFileError::Io`] when the resource fork can't be read, or is outside the confined
+    /// folders (`PermissionDenied`).
+    pub fn read_suitcase_fonts(&self) -> Result<Vec<Vec<u8>>, FontFileError> {
+        let meta = self.open_file()?.metadata()?;
+        let path = self.path.as_deref().ok_or(FontFileError::Gone)?;
+        if !crate::suitcase::check_suitcase_of(path, &meta)? {
+            return Ok(Vec::new());
+        }
+        Ok(crate::suitcase::read_fonts(path, self.confinement())?)
+    }
+
+    /// Whether the scan found the face's file in a confined folder ([`crate::Catalog::set_confined_dirs`]). Such a face
+    /// and one of the same path that isn't confined, as [`crate::Catalog::add_file`] adds, can be of different files, so
+    /// a caller that keeps what it read by path keeps the two apart.
+    pub fn is_confined(&self) -> bool {
+        self.confinement().is_some()
     }
 
     pub(crate) fn confinement(&self) -> Option<&Confinement> {
@@ -215,13 +241,60 @@ pub(crate) struct Face {
     /// Whether it is in a font store file that the store's manifest doesn't list, such as an
     /// earlier build of a font that another program held open during the update.
     pub unlisted: bool,
-    /// Whether the system failed to read a part of its file, which can hold more faces then. Such a file isn't in the
-    /// saved font list.
-    pub partly_read: bool,
+    /// What was read of the font, when the system failed to read one of its tables, or its file's size, so the font can
+    /// have more faces and the face other properties. A later scan that reads more of the font replaces its faces.
+    pub partly_read: Option<Arc<PartRead>>,
+}
+
+/// What a read gave of a font that the system failed to read whole.
+#[derive(Debug)]
+pub(crate) struct PartRead {
+    outlines: Outlines,
+    tables: Vec<([u8; 4], Vec<u8>)>,
+    /// The tables that the system failed to read.
+    failed: Vec<[u8; 4]>,
+    /// The file's size, when the system gave it.
+    file_len: Option<u64>,
+}
+
+impl PartRead {
+    /// The faces of the font, the one at `index` in the file at `path`.
+    fn faces(self, index: u32, path: Option<&Path>, source: Source) -> Option<Vec<Face>> {
+        let tables: Vec<(&[u8; 4], &[u8])> = self.tables.iter().map(|(tag, data)| (tag, data.as_slice())).collect();
+        let font = sfnt_of(&tables)?;
+        let mut faces = font_faces(&skrifa::FontRef::new(&font).ok()?, self.outlines, index, path, source);
+        let file_len = self.file_len;
+        let partly_read = (file_len.is_none() || !self.failed.is_empty()).then(|| Arc::new(self));
+        for face in &mut faces {
+            face.info.file_bytes = Some(file_len.unwrap_or_default());
+            face.partly_read.clone_from(&partly_read);
+        }
+        Some(faces)
+    }
+
+    /// The faces of the font from this read and `later`, one of the same file that gave the face `like`; `None` when
+    /// `later` read nothing that this one failed to read.
+    pub fn joined(&self, later: &Self, like: &Face) -> Option<Vec<Face>> {
+        // Also a table that `later` skipped, as over the size a scan reads, stays failed.
+        let gives = |tag: &[u8; 4]| later.tables.iter().any(|(given, _)| given == tag);
+        let failed: Vec<_> = self.failed.iter().copied().filter(|tag| !gives(tag)).collect();
+        let file_len = self.file_len.or(later.file_len);
+        if failed.len() == self.failed.len() && file_len == self.file_len {
+            return None;
+        }
+        let mut tables = self.tables.clone();
+        tables.extend(later.tables.iter().filter(|(tag, _)| self.failed.contains(tag)).cloned());
+        let joined = Self { outlines: self.outlines, tables, failed, file_len };
+        let mut faces = joined.faces(like.info.index, like.info.path.as_deref(), like.info.source)?;
+        for face in &mut faces {
+            face.info.indexed_stamp = like.info.indexed_stamp;
+        }
+        Some(faces)
+    }
 }
 
 /// Every name a face answers to besides its family and style, normalized ([`norm`]).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct Keys {
     /// Its family in every language, typographic else legacy.
     pub families: Vec<String>,
@@ -509,6 +582,115 @@ fn sort_dedup(v: &mut Vec<String>) {
     v.dedup();
 }
 
+/// The language of a BCP 47 tag with the script it is written in, without the region: a font can tag its typographic
+/// and legacy names with different regions of one language (`de-DE`, `de-AT`). A tag without a script has the one its
+/// region writes (`sr-ME` is `latn`, `zh-HK` is `hant`), else the language's usual one, so `sr-RS` is the same as
+/// `sr-Cyrl-RS`. The scripts are those of `craft_i18n::scripts` and `craft_i18n::han`, which the font picker reads the
+/// interface language with.
+pub(crate) fn written_language(tag: &str) -> (String, String) {
+    let mut subtags = tag.split(['-', '_']).map(str::to_ascii_lowercase);
+    let language = subtags.next().unwrap_or_default();
+    // An extension or a private use (`zh-x-hant`) starts with a one-letter subtag and names no script or region.
+    let rest: Vec<String> = subtags.take_while(|s| s.len() != 1).collect();
+    let script = rest.iter().find(|s| s.len() == 4 && s.bytes().all(|b| b.is_ascii_alphabetic()));
+    // `Hani` names Chinese characters without saying which forms, so the region still decides.
+    let forms_open = |script: &str| script == "hani" && matches!(language.as_str(), "zh" | "yue" | "wuu");
+    if let Some(script) = script.filter(|s| !forms_open(s)) {
+        let script = script.clone();
+        return (language, script);
+    }
+    let region = rest.iter().find(|s| s.len() == 2).map_or("", String::as_str);
+    let script = match (language.as_str(), region) {
+        ("az", "iq" | "ir")
+        | ("ha", "cm" | "sd")
+        | ("kk", "af" | "cn" | "ir" | "mn")
+        | ("ku", "iq" | "ir" | "lb")
+        | ("ky", "cn")
+        | ("ms", "cc")
+        | ("pa" | "tg", "pk")
+        | ("uz", "af") => "arab",
+        ("az", "ru") | ("ku", "am" | "az" | "ge" | "tm") | ("ug", "kz" | "mn") | ("uz", "cn") => "cyrl",
+        ("ky", "tr") | ("sr", "me" | "ro" | "tr") => "latn",
+        ("sd", "in") => "deva",
+        ("zh", "au" | "bn" | "gb" | "gf" | "hk" | "id" | "mo" | "pa" | "pf" | "ph" | "sr" | "th" | "tw" | "us" | "vn") => "hant",
+        ("yue", "cn") => "hans",
+        _ => usual_script(&language),
+    };
+    (language, script.to_owned())
+}
+
+/// The script subtag a language is usually written in; Latin for a language not in the table.
+fn usual_script(language: &str) -> &'static str {
+    match language {
+        "ja" => "jpan",
+        "ko" => "kore",
+        "zh" | "wuu" => "hans",
+        "yue" => "hant",
+        "be" | "bg" | "ba" | "ce" | "cv" | "kk" | "ky" | "mk" | "mn" | "ru" | "sah" | "sr" | "tg" | "tt" | "uk" => "cyrl",
+        "el" => "grek",
+        "ar" | "ckb" | "fa" | "ks" | "ps" | "sd" | "ug" | "ur" => "arab",
+        "he" | "yi" => "hebr",
+        "syr" => "syrc",
+        "dv" => "thaa",
+        "ka" => "geor",
+        "hy" => "armn",
+        "hi" | "mr" | "ne" | "sa" | "kok" | "mai" | "bho" => "deva",
+        "bn" | "as" | "mni" => "beng",
+        "pa" => "guru",
+        "gu" => "gujr",
+        "or" => "orya",
+        "ta" => "taml",
+        "te" => "telu",
+        "kn" => "knda",
+        "ml" => "mlym",
+        "si" => "sinh",
+        "th" => "thai",
+        "lo" => "laoo",
+        "km" => "khmr",
+        "my" => "mymr",
+        "am" | "ti" => "ethi",
+        "bo" | "dz" => "tibt",
+        // Scripts `craft_i18n::Script` has no name for: `iu-Latn-CA` is another script than `iu`.
+        "iu" => "cans",
+        "ii" => "yiii",
+        "chr" => "cher",
+        _ => "latn",
+    }
+}
+
+/// The names of `family` in other languages: the typographic records, then the legacy ones of the languages those leave
+/// out (`宋体` beside an English-only typographic `SimSun`). Without a typographic family, the legacy records. Each name
+/// once in a language; the family's own name only where it is a name in a language other than English.
+pub(crate) fn localized_families(
+    family: &str,
+    typographic: Option<&[(Option<String>, String)]>,
+    legacy: &[(Option<String>, String)],
+) -> Vec<LocalizedName> {
+    let written = |language: &Option<String>| language.as_deref().map(written_language);
+    let english = |language: &Option<String>| written(language).is_some_and(|(l, _)| l == "en");
+    let (records, legacy_only) = typographic.map_or((legacy, &[][..]), |records| (records, legacy));
+    let named: HashSet<_> = records.iter().map(|(language, _)| written(language)).collect();
+    // Beside an English typographic family, the English legacy names are those of one weight (`Roboto Light`). Another
+    // language that repeats one has no name of its own for the family, so it has the family's.
+    let names_family = records.iter().any(|(language, _)| english(language));
+    let weight_names: HashSet<&str> = legacy_only.iter().filter(|(l, _)| names_family && english(l)).map(|(_, n)| n.as_str()).collect();
+    let legacy_only = legacy_only
+        .iter()
+        .filter(|(language, _)| !named.contains(&written(language)))
+        .map(|(language, n)| (language, if weight_names.contains(n.as_str()) { family } else { n.as_str() }));
+    let mut names: Vec<LocalizedName> = Vec::new();
+    for (language, name) in records.iter().map(|(language, n)| (language, n.as_str())).chain(legacy_only) {
+        if name == family && (language.is_none() || english(language)) {
+            continue;
+        }
+        let name = LocalizedName { language: language.clone(), name: name.to_owned() };
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
 /// The faces `font` (face `index` of its file) offers: the face itself, then the named instances
 /// of a variable font. Empty when it has no family name.
 pub(crate) fn font_faces(font: &skrifa::FontRef<'_>, outlines: Outlines, index: u32, path: Option<&Path>, source: Source) -> Vec<Face> {
@@ -522,20 +704,7 @@ pub(crate) fn font_faces(font: &skrifa::FontRef<'_>, outlines: Outlines, index: 
     // `name` read past the record cap `localized` keeps, so it decides whether a typographic family exists.
     let has_typo_family = name(font, &[StringId::TYPOGRAPHIC_FAMILY_NAME]).is_some();
     let family_records = if has_typo_family { &typo_family } else { &legacy_family };
-    // A language the typographic records leave out keeps its legacy name (`宋体` beside an English-only typographic `SimSun`).
-    let legacy_only = legacy_family.iter().filter(|(language, _)| has_typo_family && !typo_family.iter().any(|(l, _)| l == language));
-    // Beside an English typographic family, the English legacy names are those of one weight (`Roboto Light`), also in
-    // the other languages the font repeats them for: they are no names of the family there.
-    let english = |(language, _): &&(Option<String>, String)| language.as_deref().is_some_and(|l| l == "en" || l.starts_with("en-"));
-    let names_family = typo_family.iter().any(|record| english(&record));
-    let weight_names: HashSet<&str> = legacy_family.iter().filter(|r| names_family && english(r)).map(|(_, n)| n.as_str()).collect();
-    // `localized` lists a name once in a language, and the two lists share no language.
-    let localized_families: Vec<LocalizedName> = family_records
-        .iter()
-        .chain(legacy_only.filter(|(_, n)| !weight_names.contains(n.as_str())))
-        .filter(|(_, n)| *n != family)
-        .map(|(language, n)| LocalizedName { language: language.clone(), name: n.clone() })
-        .collect();
+    let localized_families = localized_families(&family, has_typo_family.then_some(typo_family.as_slice()), &legacy_family);
     let mut families: Vec<String> = std::iter::once(family.as_str()).chain(family_records.iter().map(|(_, f)| f.as_str())).map(norm).collect();
     // A legacy style names the face beside its legacy family only when the font has a
     // typographic style: every weight of `Hiragino Sans` is `Regular` in its own legacy family.
@@ -627,7 +796,7 @@ pub(crate) fn font_faces(font: &skrifa::FontRef<'_>, outlines: Outlines, index: 
     };
     let mut keys = Keys { families, styles, legacy, full_names, postscript };
     let instances = named_instances(font, &info, &mut keys);
-    std::iter::once(Face { info, keys, unlisted: false, partly_read: false }).chain(instances).collect()
+    std::iter::once(Face { info, keys, unlisted: false, partly_read: None }).chain(instances).collect()
 }
 
 /// The named instances of a variable face (its `fvar` table) as faces of its family, without the
@@ -691,7 +860,7 @@ fn named_instances(font: &skrifa::FontRef<'_>, face: &FaceInfo, keys: &mut Keys)
             ..face.clone()
         };
         let keys = Keys { families: keys.families.clone(), styles, legacy: vec![], full_names: vec![], postscript };
-        out.push(Face { info, keys, unlisted: false, partly_read: false });
+        out.push(Face { info, keys, unlisted: false, partly_read: None });
     }
     sort_dedup(&mut keys.styles);
     sort_dedup(&mut keys.postscript);
@@ -737,31 +906,82 @@ pub(crate) fn data_faces_with_color_bitmaps(data: &[u8], max_faces: u32, path: O
 
 /// The faces of the font file at `path`, reading only its table directories and `name`, `fvar`
 /// and `OS/2` tables, at most `max_read` bytes in all: a scan opens thousands of files, many of
-/// them megabytes long. A Mac suitcase font's `sfnt` resources are read instead.
-pub(crate) fn file_faces(path: &Path, max_read: u64, source: Source) -> Vec<Face> {
-    confined_faces(path, max_read, source, None, false).unwrap_or_default().0
+/// them megabytes long. A Mac suitcase font's `sfnt` resources are read instead. An error when the
+/// file can't be opened or the system fails to read one of those parts, also when it read others.
+pub(crate) fn file_faces(path: &Path, max_read: u64, source: Source) -> Result<Vec<Face>, FontFileError> {
+    let read = confined_faces(path, max_read, source, None, false)?;
+    match read.failed {
+        Some(error) => Err(error.into()),
+        None => Ok(read.faces),
+    }
 }
 
 /// Every font file the tests' catalogs read, on any thread, in order. A test counts the ones in its own folder.
 #[cfg(test)]
 pub(crate) static FILES_READ: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
-/// [`file_faces`] of a file found under `confinement`, and with `identify` which file was opened and its state after it
-/// was read (`path` can lead to another one before and later), where the system tells. An error when the file can't be
-/// opened or is outside its folders.
+/// The files the tests can't read whole, and the places where a read of them fails.
+#[cfg(test)]
+pub(crate) static FAILING_FILES: std::sync::Mutex<Vec<(PathBuf, std::ops::Range<u64>)>> = std::sync::Mutex::new(Vec::new());
+
+/// A file that the system fails to read at the places `failing`.
+#[cfg(test)]
+struct FailingFile<'a> {
+    file: &'a std::fs::File,
+    failing: std::ops::Range<u64>,
+}
+
+#[cfg(test)]
+impl<'a> FailingFile<'a> {
+    /// `file`, opened at `path`, failing where [`FAILING_FILES`] says.
+    fn of(file: &'a std::fs::File, path: &Path) -> Self {
+        let failing = FAILING_FILES.lock().unwrap().iter().find(|(failing, _)| failing == path).map(|(_, places)| places.clone());
+        Self { file, failing: failing.unwrap_or_default() }
+    }
+}
+
+#[cfg(test)]
+impl std::io::Read for FailingFile<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use std::io::Seek as _;
+        let at = self.file.stream_position()?;
+        if self.failing.contains(&at) { Err(std::io::Error::other("bad sector")) } else { std::io::Read::read(&mut self.file, buf) }
+    }
+}
+
+#[cfg(test)]
+impl std::io::Seek for FailingFile<'_> {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        std::io::Seek::seek(&mut self.file, to)
+    }
+}
+
+/// What [`confined_faces`] read of a file.
+#[derive(Default)]
+pub(crate) struct FileFaces {
+    pub faces: Vec<Face>,
+    /// Which file was opened and its state after it was read, where that was asked for and the system tells.
+    pub opened: Option<Identity>,
+    /// Why the system failed to read a part of the file, which can hold more faces then.
+    pub failed: Option<std::io::Error>,
+}
+
+/// The faces of a file found under `confinement`, read as [`file_faces`] does, and with `identify` which file was opened
+/// (`path` can lead to another one before and later). The faces read are also given when the system failed to read a part
+/// of the file ([`FileFaces::failed`]). An error when the file can't be opened or is outside its folders.
 pub(crate) fn confined_faces(
     path: &Path,
     max_read: u64,
     source: Source,
     confinement: Option<&Confinement>,
     identify: bool,
-) -> Result<(Vec<Face>, Option<Identity>), FontFileError> {
+) -> Result<FileFaces, FontFileError> {
     #[cfg(test)]
     FILES_READ.lock().unwrap().push(path.to_path_buf());
-    if crate::suitcase::is_suitcase(path) {
+    if crate::suitcase::check_suitcase(path)? {
         let size = crate::suitcase::fork_size(path)?;
         if size > max_read {
-            return Ok((vec![], None));
+            return Ok(FileFaces::default());
         }
         let mut faces = Vec::new();
         let (fonts, opened) = crate::suitcase::scan_fonts(path, confinement)?;
@@ -772,12 +992,16 @@ pub(crate) fn confined_faces(
                 faces.push(face);
             }
         }
-        return Ok((faces, opened.filter(|_| identify).map(|fork| Identity::of_suitcase(path, &fork))));
+        let opened = opened.filter(|_| identify).map(|fork| Identity::of_suitcase(path, &fork));
+        return Ok(FileFaces { faces, opened, failed: None });
     }
     let file = confined::open_font(path, confinement)?;
-    let faces = reader_faces(&file, MAX_FACES, max_read, path, source);
-    let opened = identify.then(|| file.metadata().ok()).flatten();
-    Ok((faces, opened.map(|meta| Identity::of(path, &meta))))
+    let reader = &file;
+    #[cfg(test)]
+    let reader = FailingFile::of(reader, path);
+    let (faces, failed) = reader_faces(reader, MAX_FACES, max_read, path, source);
+    let opened = identify.then(|| file.metadata().ok()).flatten().map(|meta| Identity::of(path, &meta));
+    Ok(FileFaces { faces, opened, failed })
 }
 
 /// Opens `path` for reading without blocking on a FIFO (`O_NONBLOCK`; it changes nothing for a regular file).
@@ -792,22 +1016,47 @@ pub(crate) fn open_nonblocking(path: &Path) -> std::io::Result<std::fs::File> {
     o.open(path)
 }
 
-pub(crate) fn reader_faces(mut file: impl std::io::Read + std::io::Seek, max_faces: u32, max_read: u64, path: &Path, source: Source) -> Vec<Face> {
+/// The faces of the font file that `file` reads, and the first error of the system failing to read a part that is in the
+/// file, which can hold more faces then. Reading past a damaged file's end is no such failure.
+pub(crate) fn reader_faces(
+    mut file: impl std::io::Read + std::io::Seek,
+    max_faces: u32,
+    max_read: u64,
+    path: &Path,
+    source: Source,
+) -> (Vec<Face>, Option<std::io::Error>) {
     use std::io::SeekFrom;
     let mut read = 0u64;
-    let end = file.seek(SeekFrom::End(0));
-    // The system failed to read a part that is in the file; reading past a damaged file's end is no such failure.
-    let failed = std::cell::Cell::new(end.is_err());
-    let file_len = end.unwrap_or(0);
+    let (file_len, mut failed) = match file.seek(SeekFrom::End(0)) {
+        Ok(len) => (len, None),
+        Err(error) => (0, Some(error)),
+    };
+    let sized = failed.is_none();
+    // How many reads failed, to tell which fonts of the file they were for.
+    let failures = std::cell::Cell::new(0usize);
     let mut read_at = |offset: u64, len: usize| -> Option<Vec<u8>> {
         read = read.checked_add(u64::try_from(len).ok()?).filter(|r| *r <= max_read)?;
         let mut buf = vec![0; len];
-        let done = file.seek(SeekFrom::Start(offset)).and_then(|_| file.read_exact(&mut buf));
-        done.inspect_err(|e| failed.set(failed.get() || e.kind() != std::io::ErrorKind::UnexpectedEof)).ok()?;
-        Some(buf)
+        match file.seek(SeekFrom::Start(offset)).and_then(|_| file.read_exact(&mut buf)) {
+            Ok(()) => Some(buf),
+            Err(error) => {
+                // A damaged file can point past its own end. A read that ended early inside the file as it was measured
+                // failed, and so did one that points past that end once the file has lost some of its bytes.
+                let past_end = error.kind() == std::io::ErrorKind::UnexpectedEof
+                    && offset.saturating_add(len as u64) > file_len
+                    && file.seek(SeekFrom::End(0)).is_ok_and(|now| now >= file_len);
+                if !past_end {
+                    failures.set(failures.get() + 1);
+                    if failed.is_none() {
+                        failed = Some(error);
+                    }
+                }
+                None
+            }
+        }
     };
     let be32 = |b: &[u8], at: usize| b.get(at..at + 4).and_then(|s| s.try_into().ok()).map(u32::from_be_bytes);
-    let Some(head) = read_at(0, 12) else { return vec![] };
+    let Some(head) = read_at(0, 12) else { return (vec![], failed) };
     let starts: Vec<u32> = if head.starts_with(b"ttcf") {
         // A damaged count is capped by what the file can hold.
         let fits = u32::try_from(file_len.saturating_sub(12) / 4).unwrap_or(u32::MAX);
@@ -816,7 +1065,7 @@ pub(crate) fn reader_faces(mut file: impl std::io::Read + std::io::Seek, max_fac
     } else {
         vec![0]
     };
-    let mut faces: Vec<Face> = (0u32..)
+    let faces: Vec<Face> = (0u32..)
         .zip(starts)
         .filter_map(|(index, start)| {
             let dir = read_at(start.into(), 12)?;
@@ -833,26 +1082,20 @@ pub(crate) fn reader_faces(mut file: impl std::io::Read + std::io::Seek, max_fac
                 read_at(offset.into(), len as usize)
             };
             let name = table(b"name")?;
-            let mut tables: Vec<(&[u8; 4], Vec<u8>)> = vec![(b"name", name)];
+            let mut font = PartRead { outlines, tables: vec![(*b"name", name)], failed: vec![], file_len: sized.then_some(file_len) };
             for tag in [b"fvar", b"OS/2"] {
-                if let Some(t) = table(tag) {
-                    tables.push((tag, t));
+                let before = failures.get();
+                match table(tag) {
+                    Some(t) => font.tables.push((*tag, t)),
+                    None if failures.get() > before => font.failed.push(*tag),
+                    None => {}
                 }
             }
-            let refs: Vec<(&[u8; 4], &[u8])> = tables.iter().map(|(t, d)| (*t, d.as_slice())).collect();
-            let font = sfnt_of(&refs)?;
-            Some(font_faces(&skrifa::FontRef::new(&font).ok()?, outlines, index, Some(path), source))
+            font.faces(index, Some(path), source)
         })
         .flatten()
-        .map(|mut face| {
-            face.info.file_bytes = Some(file_len);
-            face
-        })
         .collect();
-    for face in &mut faces {
-        face.partly_read = failed.get();
-    }
-    faces
+    (faces, failed)
 }
 
 /// A font file holding `tables` (tag, data), sorted by tag as table directories are.

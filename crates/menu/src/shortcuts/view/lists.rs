@@ -16,10 +16,10 @@ use craft_ui::text::TextField;
 use egui::Ui;
 
 use super::Titles;
-use super::detail::{binding_text, label_of, new_shortcut};
+use super::detail::{binding_text, new_shortcut};
 use super::table::{areas_stamp, row_keys, stamp_of};
 use crate::shortcuts::rows::Line;
-use crate::shortcuts::state::{DialogState, Env};
+use crate::shortcuts::state::{DialogState, Env, join_names, shared_labels};
 
 /// The lists' share of the width beside the command's keys.
 const LISTS_SHARE: f32 = 0.5;
@@ -104,6 +104,8 @@ fn commands(ui: &mut Ui, env: &Env<'_>, state: &mut DialogState) {
         })
         .unzip();
     let labels: Vec<String> = rows.iter().map(|(label, _)| label.clone()).collect();
+    // Rows of one label show their menus under it.
+    let shared = shared_labels(commands.iter().zip(labels.iter().map(String::as_str)));
     let at = state.selected.as_ref().and_then(|selected| commands.iter().position(|command| command == selected));
     let mut selection = Selection::new(at.into_iter().collect(), at, at);
     // The list shows the rows only, without the table's headers: a row's position is its place among the rows.
@@ -121,7 +123,13 @@ fn commands(ui: &mut Ui, env: &Env<'_>, state: &mut DialogState) {
         .show_items(ui, &Titles(&labels), &mut |key, _| {
             // An area that shows icons (`Area::with_icons`) puts the command's icon before its label, as the table does.
             let (label, icon) = &rows[*key];
-            let row = ListRow::new(label.clone());
+            let mut row = ListRow::new(label.clone());
+            if shared.contains(label.as_str()) {
+                let menus = env.menus(&commands[*key]);
+                if !menus.is_empty() {
+                    row = row.lines(menus.clone()).description(menus);
+                }
+            }
             match icon {
                 Some(icon) => row.icon(IconSpec::svg(craft_behavior::IconId::from(std::borrow::Cow::Owned(icon.clone())))),
                 None => row,
@@ -173,15 +181,21 @@ fn detail(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogState) {
     }
 
     new_shortcut(ui, now, env, state, &command, &home);
+    let already_assigned = state.field.as_ref().is_some_and(|field| env.field_already_assigned(field));
     if let Some(field) = &state.field {
-        let line = match field.holders.first() {
-            Some(holder) => words.now_used_by_command.fill(&[("command", &label_of(env, &holder.command))]),
-            None => words.not_used_by_any_command.as_str().to_owned(),
+        let (held, shadowed) = env.field_names(field);
+        let names = join_names(field.commands().zip(held.into_iter().chain(shadowed)));
+        let line = if !names.is_empty() {
+            words.now_used_by_command.fill(&[("command", &names)])
+        } else if already_assigned {
+            words.now_used_by_command.fill(&[("command", &env.text.label_of(env.keymap, &command))])
+        } else {
+            words.not_used_by_any_command.as_str().to_owned()
         };
         Text::new(line).shade(Shade::Muted).show(ui);
     }
     // A chord the command already holds is not assigned twice.
-    let assignable = state.field.as_ref().is_some_and(|field| !env.keymap.bindings(&command).contains(&field.binding));
+    let assignable = state.field.is_some() && !already_assigned;
     Row::new().show(ui, |ui, _| {
         if clicked(&Button::new(words.assign.clone()).id_salt("assign").enabled(assignable).show(ui)) {
             state.assign_field(env);

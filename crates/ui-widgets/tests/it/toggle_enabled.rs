@@ -76,10 +76,6 @@ fn a_switch_enabled_by_a_selection_does_not_flash_or_slide() {
 /// The thumb of a switch enabled while mixed starts from the middle, where it rests, when the switch is turned on.
 #[trial]
 fn a_switch_enabled_while_mixed_slides_from_the_middle() {
-    /// The middle of the last surface `shapes` hold: the thumb, over its track.
-    fn thumb(shapes: &[Shape]) -> f32 {
-        shapes.iter().rev().find_map(|shape| if let Shape::Rect(rect) = shape { Some(rect.rect.center().x) } else { None }).expect("a thumb")
-    }
     let at = Cell::new(EMPTY);
     let mut frames = Frames::new();
     let mut ui = |ui: &mut Ui| {
@@ -99,4 +95,42 @@ fn a_switch_enabled_while_mixed_slides_from_the_middle() {
     assert!(end > middle, "it rests at the on end: {middle} to {end}");
     assert!(path.iter().all(|x| *x >= middle) && path.is_sorted(), "from the middle at {middle} it does not go back: {path:?}");
     assert!(path.iter().any(|x| *x > middle && *x < end), "it passes through places between {middle} and {end}: {path:?}");
+}
+
+/// The middle of the last surface `shapes` hold: the thumb, over its track.
+fn thumb(shapes: &[Shape]) -> f32 {
+    shapes.iter().rev().find_map(|shape| if let Shape::Rect(rect) = shape { Some(rect.rect.center().x) } else { None }).expect("a thumb")
+}
+#[trial]
+fn profile_switch_thumb_uses_enter_and_exit_and_skips_both_with_reduced_motion() {
+    use craft_behavior::MotionMode;
+    use craft_ui::runtime::motion::{ControlMotion, Transition};
+    static PROFILE: ControlMotion = ControlMotion::new(Transition::new(200, [20, 0, 80, 100]), Transition::new(800, [20, 0, 80, 100]));
+    for mode in [MotionMode::Full, MotionMode::Reduced, MotionMode::Off] {
+        let mut frames = Frames::new();
+        let mut root = craft_ui::runtime::env::RootEnv::default().motion(mode);
+        root.control_motion = Some(&PROFILE);
+        frames.root(root);
+        frames.still_clock();
+        let mut sample = |on, elapsed| {
+            frames.advance(elapsed);
+            thumb(&frames.frame_shapes(|ui| {
+                let _ = Switch::new(Bind::given(on)).show(ui);
+            }))
+        };
+        let start = sample(false, 0.0);
+        let first = sample(true, 0.0);
+        let entering = sample(true, 0.1);
+        let end = sample(true, 0.2);
+        let leaving = sample(false, 0.0);
+        let exiting = sample(false, 0.4);
+        assert!(start < end);
+        if mode == MotionMode::Full {
+            assert!(start < entering && entering < end);
+            assert!(start < exiting && exiting < end);
+        } else {
+            assert_eq!(first, end);
+            assert_eq!(leaving, start);
+        }
+    }
 }

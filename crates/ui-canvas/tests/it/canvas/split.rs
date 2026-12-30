@@ -9,10 +9,11 @@ use craft_ui::canvas::{
     Canvas, CanvasTool, PanePress, SplitAt, SplitLayout, SplitViews, TabDrop, TabDropTarget, ToolAction, ToolContext, ToolHost, ToolPath,
     ToolPointer, tool_pass,
 };
-use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _};
 use craft_ui::primitives::Draw;
 use craft_ui::runtime::env::Direction;
 use craft_ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
+use craft_ui::testing::focus::{AccessActionKind, access_request_on};
 use craft_ui::testing::{Fixture, Story, StoryData, StoryOutput, pointer, trial};
 use egui::{Pos2, Rect, Vec2};
 use std::cell::{Cell, RefCell};
@@ -477,6 +478,48 @@ fn bodies_shorter_than_the_room_keep_the_full_height_pass_after_pass() {
         let (body, views) = *seen.borrow();
         assert!(near(views.height(), ROOM.y), "pass {pass}: the plain views fill the room's height: {views:?}");
         assert!(near(body.height(), views.height()), "pass {pass}: the plain body is the full height: {body:?} in {views:?}");
+    }
+}
+
+/// The last move of a quick drag can come in the frame of its release: the line goes to where the button went up.
+#[trial]
+fn a_divider_takes_the_move_that_comes_with_the_release() {
+    let mut fixture = Fixture::story(&Story::new("tiled", tiled));
+    fixture.room(ROOM).settle();
+    let (from, by) = (rect_of(&fixture, DIVIDER, 0).center(), Vec2::new(-40.0, 0.0));
+    fixture.drag_hold_at(from, by / 2.0);
+    let held = rect_of(&fixture, DIVIDER, 0).center().x;
+    assert!((held - from.x + 20.0).abs() <= 1.0, "the drag is half way: {held} from {from:?}");
+    fixture.frame(vec![pointer::moved(from + by), pointer::release(from + by), pointer::moved(from)]).settle();
+    let landed = rect_of(&fixture, DIVIDER, 0).center().x;
+    assert!((landed - from.x + 40.0).abs() <= 1.0, "the line is where the button went up: {landed} from {from:?}");
+}
+
+#[trial]
+fn set_value_moves_the_addressed_view_divider() {
+    let mut fixture = Fixture::story(&Story::new("tiled", tiled));
+    fixture.room(ROOM).settle();
+    let owner = fixture.root_id().expect("the split views were shown");
+    let target = fixture.part(owner, DIVIDER.at(1)).expect("the second column divider is shown");
+    let other = fixture.part(owner, DIVIDER.at(0)).expect("the first column divider is shown");
+    let number = fixture.tree().numeric_of(target.node).expect("the divider has a range");
+    let start = number.value.expect("the divider has a position");
+    let requested = start.midpoint(*number.range.start());
+    let position = |fixture: &Fixture, node| fixture.tree().numeric_of(node).and_then(|number| number.value).expect("the divider has a position");
+    let stationary: Vec<_> = fixture
+        .by_role(Role::SPLITTER)
+        .into_iter()
+        .filter(|divider| divider.node != target.node)
+        .map(|divider| (divider.node, position(&fixture, divider.node)))
+        .collect();
+    fixture
+        .frame(vec![access_request_on(AccessActionKind::SetValue(requested), &target), access_request_on(AccessActionKind::Focus, &other)])
+        .settle();
+    assert_eq!(fixture.focused_stop(), Some((owner, Some(DIVIDER.at(0)))), "focus goes to the first column divider");
+    let moved = position(&fixture, target.node);
+    assert!(moved < start && (moved - requested).abs() < f64::from(TOLERANCE));
+    for (node, before) in stationary {
+        assert!((position(&fixture, node) - before).abs() < f64::from(TOLERANCE), "divider {node:?} stays in place");
     }
 }
 

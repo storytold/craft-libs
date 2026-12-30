@@ -1,5 +1,6 @@
 //! The one request that costs credits, and everything that has to stop it.
 use super::*;
+use crate::craft_id::{Id, TOKEN};
 use crate::fake::{START, busy, cut_off, status};
 use craft_artcraft_account::generate::Failure;
 use craft_artcraft_account::{Clock, ErrorKind};
@@ -265,6 +266,58 @@ fn nothing_is_sent_without_a_price_a_balance_a_session_and_a_connection() {
 }
 
 #[test]
+fn a_picture_uses_the_renewed_craft_id_token_or_is_not_sent() {
+    for renewal_fails in [false, true] {
+        let id = Id::new();
+        let (_, session) = id.signed_in();
+        let studio = Studio::with(|config| config.craft_id = Some(id.client()));
+        studio.clock.pause(Duration::from_secs(360), None);
+        let approval = studio.approval();
+        let generator = studio.account.generator(&session, &studio.records);
+        studio.answer(|request| {
+            (request.path == CHECK && request.header("authorization") == Some("Bearer needle-access-1")).then(|| signed_in("mira"))
+        });
+        if renewal_fails {
+            id.next_answer(json("{}"));
+        }
+        let result = generator.submit(approval, &CancelToken::new());
+        assert_eq!(id.asked(TOKEN), 2);
+        if renewal_fails {
+            assert!(matches!(result, Err(NotSent::Unreachable(error)) if error.kind == ErrorKind::Provider));
+            assert_eq!(studio.paid(), 0);
+        } else {
+            assert!(matches!(result, Ok(Submitted::Started(_))));
+            let requests = studio.requests_to(GENERATE);
+            assert_eq!(requests.len(), 1);
+            assert_eq!(requests[0].header("authorization"), Some("Bearer needle-access-1"));
+        }
+    }
+}
+
+/// The access token ends after the last question, and Craft ID no longer renews it.
+#[test]
+fn a_craft_id_session_that_ends_right_before_the_request_is_signed_out() {
+    let id = Id::new();
+    let (_, session) = id.signed_in();
+    let studio = Studio::with(|config| config.craft_id = Some(id.client()));
+    studio.clock.pause(Duration::from_secs(230), None);
+    let approval = studio.approval();
+    let clock = studio.clock.clone();
+    studio.answer(move |request| match request.path.as_str() {
+        CHECK => Some(signed_in("mira")),
+        CREDITS => {
+            clock.pause(Duration::from_secs(50), None);
+            None
+        }
+        _ => None,
+    });
+    id.next_answer(Reply::Json(400, r#"{"error":"invalid_grant"}"#.to_owned()));
+    let result = studio.account.generator(&session, &studio.records).submit(approval, &CancelToken::new());
+    assert_eq!(result.unwrap_err(), NotSent::SignedOut);
+    assert_eq!((id.asked(TOKEN), studio.paid()), (2, 0));
+}
+
+#[test]
 fn a_free_picture_needs_no_credits() {
     let studio = Studio::new();
     studio.answer(|request| match request.path.as_str() {
@@ -277,18 +330,36 @@ fn a_free_picture_needs_no_credits() {
 
 #[test]
 fn a_dead_address_leaves_no_record() {
-    let studio = Studio::with(|config| config.base = Server::dead_url());
+    let closed = Server::closed();
+    let studio = Studio::with(|config| config.base = closed.url.clone());
     let kind = studio.generator.quote(&settings(), &CancelToken::new()).unwrap_err().kind;
     assert_eq!(kind, ErrorKind::Network);
     // The connection is there for the price and gone for the press.
     let online = Studio::new();
     let approval = online.approval();
-    let mut config = AccountConfig::new(Server::dead_url());
+    let mut config = AccountConfig::new(closed.url.as_str());
     config.clock = online.clock.clone();
     let offline = ArtCraftAccount::new(config).unwrap().generator(&session(), &online.records);
     let refused = offline.submit(approval, &CancelToken::new()).unwrap_err();
     assert!(matches!(&refused, NotSent::Unreachable(error) if error.kind == ErrorKind::Network), "{refused:?}");
     assert!(online.records.jobs().unwrap().jobs.is_empty());
+}
+
+#[test]
+fn a_connection_that_is_gone_for_the_request_itself_leaves_no_question() {
+    let studio = Studio::new();
+    let approval = studio.approval();
+    let close = studio.server.closer();
+    studio.answer(move |request| {
+        if request.path == CREDITS {
+            close();
+        }
+        None
+    });
+    let refused = studio.submit(approval).unwrap_err();
+    assert!(matches!(&refused, NotSent::Unreachable(error) if error.kind == ErrorKind::Network), "{refused:?}");
+    assert_eq!(studio.asked(CREDITS), 1, "the questions before it were answered");
+    assert!(studio.records.jobs().unwrap().jobs.is_empty());
 }
 
 #[test]
@@ -454,6 +525,73 @@ fn one_window_at_a_time_can_send() {
     lock.unlock().unwrap();
     assert_eq!(studio.paid(), 0);
     studio.started();
+}
+
+#[test]
+fn a_press_while_another_one_is_being_checked_sends_nothing() {
+    let studio = Studio::new();
+    let second = studio.restarted();
+    let (mine, theirs) = (studio.approval(), Mutex::new(Some(studio.approval())));
+    let refused = Arc::new(Mutex::new(None));
+    let result = Arc::clone(&refused);
+    // The first press has no record yet, so only the lock tells the second one about it.
+    studio.answer(move |request| {
+        if request.path == COST {
+            let approval = theirs.lock().unwrap().take();
+            if let Some(approval) = approval {
+                let submitted = second.submit(approval, &CancelToken::new());
+                *result.lock().unwrap() = Some(submitted);
+            }
+        }
+        None
+    });
+    assert!(matches!(studio.submit(mine).unwrap(), Submitted::Started(_)));
+    assert_eq!(studio.paid(), 1);
+    assert_eq!(refused.lock().unwrap().take(), Some(Err(NotSent::Busy)));
+}
+
+#[test]
+fn a_request_on_its_way_cannot_be_given_up() {
+    let studio = Studio::new();
+    let records = studio.records.clone();
+    let refused = Arc::new(Mutex::new(None));
+    let result = Arc::clone(&refused);
+    studio.answer(move |request| {
+        if request.path == GENERATE {
+            let id = JobId::parse(request.body_json()["idempotency_token"].as_str().unwrap()).unwrap();
+            *result.lock().unwrap() = Some(records.allow_new_try(&id, Actor::Person).map_err(|error| error.kind));
+        }
+        None
+    });
+    studio.started();
+    assert_eq!(refused.lock().unwrap().take(), Some(Err(ErrorKind::InvalidRequest)));
+    assert_eq!(studio.press().unwrap_err(), NotSent::Busy);
+}
+
+#[test]
+fn a_record_that_the_system_does_not_give_holds_up_the_next_picture() {
+    for (stage, expected) in [("sending", "asks"), ("started", "waits"), ("refused", "goes on")] {
+        let studio = Studio::new();
+        let id = studio.write(json!({ "stage": stage, "job": "needle_job" }));
+        let file = studio.dir().join(format!("{ID}.json"));
+        let aside = studio.folder.path().join("aside");
+        std::fs::rename(&file, &aside).unwrap();
+        // Reading a folder as a file is an error of the system on every platform.
+        std::fs::create_dir(&file).unwrap();
+        let refused = studio.press().unwrap_err();
+        assert!(matches!(&refused, NotSent::Record(error) if error.kind == ErrorKind::Storage && error.message.contains(ID)), "{stage}: {refused:?}");
+        assert_eq!(studio.paid(), 0, "{stage}");
+
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::rename(&aside, &file).unwrap();
+        let after = match studio.press() {
+            Ok(_) => "goes on",
+            Err(NotSent::Unanswered(theirs)) if theirs == id => "asks",
+            Err(NotSent::Busy) => "waits",
+            Err(other) => panic!("{stage}: {other:?}"),
+        };
+        assert_eq!(after, expected, "{stage}");
+    }
 }
 
 #[test]

@@ -747,7 +747,7 @@ fn synchronous_incr_wait_is_capped_shorter_than_deferred() {
 
 // A data-control owner that sends part of its data and then neither sends more nor closes the pipe would block a
 // synchronous paste forever; the read ends at the stall limit and the unfinished data counts as absent.
-#[cfg(target_os = "linux")]
+#[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn data_control_read_ends_when_the_owner_stops_sending() {
     use std::io::Write;
@@ -766,9 +766,26 @@ fn data_control_read_ends_when_the_owner_stops_sending() {
     assert_eq!(super::unix::data_control_bytes(&reader, 1024, Instant::now() + total, stall), Ok(Some(b"whole".to_vec())));
 }
 
+// The owner keeps the pipe open in both reads, so neither waits for its end: past the limit the read fails at once, and
+// past its deadline it starts no wait.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn data_control_read_of_an_open_pipe_ends_at_the_size_limit_and_at_the_deadline() {
+    use crate::clipboard::types::ClipboardError;
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+    let stall = Duration::from_secs(30);
+
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    writer.write_all(b"whole").unwrap();
+    assert_eq!(super::unix::data_control_bytes(&reader, 4, Instant::now() + stall, stall), Err(ClipboardError::TooLarge { limit: 4 }));
+    assert_eq!(super::unix::data_control_bytes(&reader, 1024, Instant::now(), stall), Ok(None));
+    drop(writer);
+}
+
 // Every type a read tries waits for the owner until the one end the read set, so an owner that stalls on each of
 // several types holds a paste for one read's limit, not one stall per type.
-#[cfg(target_os = "linux")]
+#[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn a_stalling_owner_holds_a_read_of_several_types_once() {
     use crate::clipboard::types::{EPS, PDF, PNG, SVG};
@@ -1141,6 +1158,17 @@ fn portal_key_validation_and_wayland_file_offer_and_limits() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn a_png_with_a_cut_palette_is_undecodable() {
+    use super::unix::{decode_image_bytes, image_matches};
+    use crate::clipboard::types::ClipboardError;
+
+    let png = craft_png::test_support::cut_palette_png(2, 1).unwrap();
+    assert_eq!(decode_image_bytes(&png, image::ImageFormat::Png, 64), Err(ClipboardError::Undecodable));
+    assert!(!image_matches(&png, 0, 2, 1, 8));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn wayland_html_bom_and_image_decoding_respect_limits() {
     use super::unix::{decode_html_bytes, decode_image_bytes};
     use crate::clipboard::types::ClipboardError;
@@ -1256,6 +1284,91 @@ fn encoded_and_rtf_reads_list_the_offer_once() {
     assert_eq!(read_with!(|formats| offered_name(formats, PNG).map(str::to_owned)).unwrap(), Some(b"png".to_vec()));
     assert_eq!(listed, 1);
     assert_eq!(read_targets, vec!["Image/PNG"]);
+}
+
+#[cfg(all(unix, not(target_os = "macos"), feature = "clipboard-system"))]
+#[test]
+fn system_clipboard_read_lists_the_offer_once_across_requested_types() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::FakeOffer;
+    use crate::clipboard::backend::{ClipboardBackend, SystemClipboard};
+    use crate::clipboard::types::{HTML, PDF, PNG, RTF, SVG, TEXT};
+
+    let listed = Arc::new(AtomicUsize::new(0));
+    let fake = FakeOffer {
+        formats: vec!["TARGETS".to_owned(), "Image/PNG".to_owned()],
+        payloads: [("Image/PNG".to_owned(), b"png".to_vec())].into(),
+        listed: Arc::clone(&listed),
+    };
+    let mut clipboard = SystemClipboard::with_fake_offer(fake);
+
+    // Five types the offer lacks are tried before the one it holds; all six share one listing.
+    let types = [HTML, TEXT, SVG, PDF, RTF, PNG];
+    let flavor = clipboard.read(&types, 1024).unwrap().expect("the PNG is on offer");
+    assert_eq!(flavor.mime, PNG);
+    assert_eq!(flavor.data, b"png");
+    assert_eq!(listed.load(Ordering::SeqCst), 1, "one read lists the offer once, not once per requested type");
+
+    // The cache lasts one read: the clipboard may have changed before the next.
+    clipboard.read(&types, 1024).unwrap().expect("the PNG is on offer");
+    assert_eq!(listed.load(Ordering::SeqCst), 2);
+}
+
+/// The clipboard of an X11 owner that lists the names in `offer` and gives the bytes beside each.
+#[cfg(all(unix, not(target_os = "macos"), feature = "clipboard-system"))]
+fn x11_owner(offer: &[(&str, &[u8])]) -> crate::clipboard::backend::SystemClipboard {
+    crate::clipboard::backend::SystemClipboard::with_fake_offer(super::FakeOffer {
+        formats: offer.iter().map(|(name, _)| (*name).to_owned()).collect(),
+        payloads: offer.iter().map(|(name, bytes)| ((*name).to_owned(), bytes.to_vec())).collect(),
+        listed: std::sync::Arc::default(),
+    })
+}
+
+// These owners are never asked for a format they don't list, which some answer with the content they have.
+#[cfg(all(unix, not(target_os = "macos"), feature = "clipboard-system"))]
+#[test]
+fn an_x11_format_that_is_not_listed_reads_as_none() {
+    use crate::clipboard::backend::ClipboardBackend;
+    use crate::clipboard::types::{BITMAP, HTML, PNG, TEXT};
+
+    let mut picture = x11_owner(&[(PNG, b"png")]);
+    assert_eq!(picture.read(&[TEXT], 1024), Ok(None));
+    assert_eq!(picture.read(&[HTML], 1024), Ok(None));
+    let flavor = picture.read(&[HTML, TEXT, PNG], 1024).unwrap().expect("the picture after the text it lacks");
+    assert_eq!((&*flavor.mime, &*flavor.data), (PNG, &b"png"[..]));
+
+    let mut text = x11_owner(&[("UTF8_STRING", b"words")]);
+    assert_eq!(text.read(&[BITMAP], 1024), Ok(None));
+    assert_eq!(text.read(&[HTML], 1024), Ok(None));
+}
+
+#[cfg(all(unix, not(target_os = "macos"), feature = "clipboard-system"))]
+#[test]
+fn x11_text_and_html_are_read_by_the_name_the_owner_lists() {
+    use crate::clipboard::backend::ClipboardBackend;
+    use crate::clipboard::types::{ClipboardError, HTML, TEXT};
+
+    let read = |name, bytes, mime| x11_owner(&[(name, bytes)]).read(&[mime], 8).map(|flavor| flavor.map(|flavor| flavor.data));
+    assert_eq!(read("utf8_string", b"words", TEXT), Ok(Some(b"words".to_vec())));
+    assert_eq!(read("text/plain;charset=utf-8", b"words", TEXT), Ok(Some(b"words".to_vec())));
+    assert_eq!(read("text/plain", b"words", TEXT), Ok(Some(b"words".to_vec())));
+    assert_eq!(read("STRING", b"\xe9", TEXT), Ok(Some("é".as_bytes().to_vec())));
+    assert_eq!(read("text/plain", b"\xff", TEXT), Ok(None));
+    assert_eq!(read("text/plain", b"more words", TEXT), Err(ClipboardError::TooLarge { limit: 8 }));
+    assert_eq!(read("Text/HTML", b"<b>a</b>", HTML), Ok(Some(b"<b>a</b>".to_vec())));
+    assert_eq!(read("text/html;charset=utf-8", b"<b>a</b>", HTML), Ok(Some(b"<b>a</b>".to_vec())));
+}
+
+#[cfg(all(unix, not(target_os = "macos"), feature = "clipboard-system"))]
+#[test]
+fn ordinary_x11_text_reads_string_before_plain_text() {
+    use crate::clipboard::backend::ClipboardBackend;
+    use crate::clipboard::types::TEXT;
+
+    let mut clipboard = x11_owner(&[("text/plain", b"plain"), ("STRING", b"string")]);
+    assert_eq!(clipboard.read(&[TEXT], 8).unwrap().unwrap().data, b"string");
 }
 
 // A write reports the smallest index among the flavours it set and fails only when none was set.

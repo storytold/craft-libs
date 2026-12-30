@@ -4,7 +4,7 @@ use super::opener::{Opener, Trigger};
 use super::place::{Anchor, DragBounds, FloatPlace, OverlayFit, Place, Resize, ResizeEdges, SizeLimits, ViewportShare};
 use crate::contract::{POPOVER_PAD, POPUP_PAD, Pad};
 use crate::runtime::access::PopupKind;
-use crate::runtime::env::EnclosingPanel;
+use crate::runtime::env::{EnclosingPanel, Env, Label};
 use crate::runtime::focus::{FocusPolicy, Initial};
 use crate::runtime::motion::{MotionSpec, spec};
 use crate::runtime::overlay::{Backdrop, LayerRole, Rank};
@@ -14,6 +14,7 @@ use craft_behavior::{GesturePhase, OwnerClass};
 use egui::emath::TSTransform;
 use egui::{Align2, Context, Id, Pos2, Rect, Response, Vec2};
 use std::borrow::Cow;
+use std::sync::Arc;
 
 /// What a press outside the layer and its anchor does.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -222,6 +223,7 @@ pub struct Overlay {
     pub keys: OwnerClass,
     /// Its focus scope.
     pub focus: FocusPolicy,
+    pub(super) pane_boundary_label: Option<Label>,
     /// Its dismissal rules.
     pub dismiss: Dismiss,
     /// Open and close motion.
@@ -343,6 +345,7 @@ impl Overlay {
             rank,
             keys,
             focus,
+            pane_boundary_label: None,
             dismiss: Dismiss::new(),
             motion: spec::OPEN_FADE,
             opener: None,
@@ -590,6 +593,13 @@ impl Overlay {
         self
     }
 
+    /// The corner grips show a mark ([`Resize::corner_marks`]). Call it after [`Self::resizable`] or
+    /// [`Self::resize_edges`], which set the grips afresh.
+    pub fn resize_corner_marks(mut self) -> Overlay {
+        self.resize.corner_marks = true;
+        self
+    }
+
     /// The caller sizes the layer or OS window from the resizes its grips report ([`Resize::by_caller`]).
     pub fn sized_by_caller(mut self) -> Overlay {
         self.resize.by_caller = true;
@@ -665,10 +675,24 @@ impl Overlay {
     }
 
     /// Fits a remembered resizable layer to its current limits and room for this pass, preserving the saved size so
-    /// the layer returns to its user-sized dimensions when the room grows again or a raised minimum drops.
+    /// the layer returns to its user-sized dimensions when the room grows again or a raised minimum drops. A layer
+    /// capped from its content that opted in and has no grips shows at its content's size instead.
     pub fn fit_saved_layer_size_to_room(mut self, on: bool) -> Overlay {
         self.fit_saved_layer_size_to_room = on;
         self
+    }
+
+    /// Whether a saved size is fitted to the current room: the layer opted in, and it sizes from a size the user can
+    /// keep (a resizable one, or one capped from its content).
+    pub(crate) fn fits_saved_size_to_room(&self) -> bool {
+        self.fit_saved_layer_size_to_room && matches!(self.fit, OverlayFit::Resizable | OverlayFit::ContentCapped(_))
+    }
+
+    /// Whether the layer shows at the size its content gives, not at one saved before: it opted into a saved size, is
+    /// capped from its content and has no grips (a `Dialog::new` that is `resizable(false)`), so the user could not change
+    /// the saved one. The saved size stays stored.
+    pub(crate) fn leaves_saved_size(&self) -> bool {
+        self.fit_saved_layer_size_to_room && matches!(self.fit, OverlayFit::ContentCapped(_)) && self.resize.edges == ResizeEdges::NONE
     }
 
     /// Places the layer at `rect` in its parent's space. The container reports the moves and resizes the user makes
@@ -859,6 +883,27 @@ impl Overlay {
     pub fn focus(mut self, focus: FocusPolicy) -> Overlay {
         self.focus = focus;
         self
+    }
+
+    /// Gives a floating pane its own F6 destination and the title announced on entry.
+    #[doc(hidden)]
+    pub fn pane_boundary(mut self, label: impl Into<Label>) -> Self {
+        self.pane_boundary_label = Some(label.into());
+        self
+    }
+
+    /// The title F6 announces on entry to the pane ([`Overlay::pane_boundary`]), in the words of `env`; `None` for a
+    /// layer that is no such pane or has an empty title.
+    pub(in crate::contract) fn pane_title(&self, env: &Env) -> Option<Arc<str>> {
+        let label = self.pane_boundary_label.as_ref()?.resolved(&env.words);
+        (!label.as_str().is_empty()).then(|| Arc::from(label.as_str()))
+    }
+
+    /// Marks the open scope `id` of this layer as a pane boundary when the layer is one ([`Overlay::pane_boundary`]).
+    pub(in crate::contract) fn mark_pane(&self, ctx: &Context, id: Id) {
+        if self.pane_boundary_label.is_some() {
+            crate::runtime::focus::mark_pane_boundary(ctx, id);
+        }
     }
 
     /// The collection in a dropdown that takes its opener's list keys (`FocusPolicy::list`). A dropdown that holds a

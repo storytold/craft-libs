@@ -16,8 +16,8 @@ use craft_theme::ControlSize;
 use craft_theme::variant::Tone;
 use egui::Rect;
 
-pub use crate::runtime::env::{InBar, PaneEdge, PressKeepsFocus, ThemeScope};
-pub use crate::style::BandFill;
+pub use crate::runtime::env::{EnterConfirms, InBar, PaneEdge, PressKeepsFocus, ThemeScope};
+pub use crate::style::{BandFill, PanelRules};
 
 /// Where a container lives.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -360,6 +360,7 @@ pub enum MostHeight {
 
 /// A size role that sets the line length of the paragraphs in a container whose width comes from its content: a
 /// wrapping text breaks its lines there when its room is wider, and content wider than it still widens the container.
+/// [`WrapWidth::Room`] also applies to containers that are given their width.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum WrapWidth {
@@ -369,9 +370,9 @@ pub enum WrapWidth {
     Message,
     /// `size.dock.column`: a page's column of settings beside a preview (a Print page), as wide as a dock column.
     Column,
-    /// No line length of its own: the content wraps at the room the container is offered, so it widens a container
-    /// with a line length around it while it fits that room (a form's line of controls that stand beside each other,
-    /// which holds together as one line where a paragraph or a row of options would break). Unbounded.
+    /// No line length of its own: the content wraps at the available width, whether the container takes its width
+    /// from its content or is given its width. A row of form controls can stay on one line past the surrounding
+    /// container's paragraph length while the row fits. Unbounded.
     Room,
 }
 
@@ -882,7 +883,8 @@ pub enum ScrollAxes {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ScrollIndicator {
-    /// A scroll bar over the view's end edge, and fades at the edges past which content is hidden.
+    /// A scroll bar over the view's end edge, and fades at the edges past which content is hidden, unless the scroll
+    /// turns them off ([`Scroll::unfaded`]).
     Bar,
     /// A strip with an arrow above the view and one below it while the content overflows along y, as a menu shows:
     /// resting the pointer on a strip scrolls toward it. The strips take their height from the view, never width.
@@ -925,6 +927,8 @@ pub struct Scroll {
     pub past_end: PastEnd,
     /// The distance a vertical overlay bar keeps from the container's end edge, in points ([`Scroll::clear`]).
     pub clear: f32,
+    /// Whether the content fades at the edges past which more of it is hidden ([`Scroll::unfaded`]).
+    pub fades: bool,
 }
 
 impl Scroll {
@@ -937,6 +941,7 @@ impl Scroll {
             at_rest: false,
             past_end: PastEnd::None,
             clear: 0.0,
+            fades: true,
         }
     }
 
@@ -981,6 +986,13 @@ impl Scroll {
     /// resizes its column. A bar of another indicator stays at the edge.
     pub const fn clear(mut self, clear: f32) -> Scroll {
         self.clear = clear;
+        self
+    }
+
+    /// Cuts the content off at the edges of the view without a fade, for content whose colors must show as they are,
+    /// such as color swatches. The bar still shows that more is hidden. Scroll strips have no fades in any case.
+    pub const fn unfaded(mut self) -> Scroll {
+        self.fades = false;
         self
     }
 
@@ -1049,7 +1061,8 @@ impl Collapse {
         self
     }
 
-    /// Whether opening and closing animate.
+    /// Whether opening and closing animate. During closing, the body callback keeps running
+    /// under a shrinking clip until the exit transition finishes.
     pub const fn animated(mut self, on: bool) -> Self {
         self.animated = on;
         self
@@ -1138,6 +1151,8 @@ pub enum Bracket {
 pub struct ContainerProps {
     /// Where the container lives.
     pub mount: Mount,
+    /// The layer's original sizing while a scope supplies the viewport. Explicit windows keep this empty.
+    pub(crate) implicit_viewport: Option<bool>,
     /// The surface the container paints; `None` for sections, stacks and rows.
     pub surface: Option<SurfaceKind>,
     /// Paint the surface's fill inside a theme frame instead of using its own edge, corners and shadow.
@@ -1206,6 +1221,7 @@ pub struct ContainerProps {
     /// ignore it.
     pub least_height: Option<LeastHeight>,
     /// The line length of the body's paragraphs while the container takes its width from its content, from a size role.
+    /// [`WrapWidth::Room`] also applies when the container is given its width.
     pub wrap_width: Option<WrapWidth>,
     /// A divider along the inner edge of a container mounted as an edge pane (`Mount::Pane` at an edge): the edge that
     /// faces the window's centre. Any other container draws nothing.
@@ -1323,6 +1339,7 @@ impl ContainerProps {
     pub const fn new() -> Self {
         ContainerProps {
             mount: Mount::Inline,
+            implicit_viewport: None,
             surface: None,
             framed_surface: false,
             pad: Pad::None,
@@ -1382,7 +1399,33 @@ impl ContainerProps {
     /// Where the container lives.
     pub fn mount(mut self, mount: Mount) -> Self {
         self.mount = mount;
+        self.implicit_viewport = None;
         self
+    }
+
+    /// In a scope that prefers windows, promote a layer and leave the caller's explicit window untouched.
+    #[doc(hidden)]
+    pub fn prefer_viewport(&mut self) {
+        self.mount = match std::mem::take(&mut self.mount) {
+            Mount::Layer(layer) => {
+                self.implicit_viewport = Some(layer.window_from_content);
+                Mount::viewport(layer.window_from_content())
+            }
+            mount => mount,
+        };
+    }
+
+    /// A previous measure may have used another scope. Recover its original layer before editing or showing it.
+    #[doc(hidden)]
+    pub fn restore_layer(&mut self) {
+        let Some(from_content) = self.implicit_viewport.take() else { return };
+        self.mount = match std::mem::take(&mut self.mount) {
+            Mount::Viewport { mut fallback, spec: None } => {
+                fallback.window_from_content = from_content;
+                Mount::Layer(fallback)
+            }
+            mount => mount,
+        };
     }
 
     /// Marks the container as fixed to its outer extent so `pass_extent` skips measuring children.
@@ -1569,6 +1612,7 @@ impl ContainerProps {
     }
 
     /// The line length of the body's paragraphs while the container takes its width from its content, from a size role.
+    /// [`WrapWidth::Room`] also applies when the container is given its width.
     pub const fn wrap_width(mut self, wrap: WrapWidth) -> Self {
         self.wrap_width = Some(wrap);
         self

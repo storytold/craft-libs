@@ -172,18 +172,12 @@ impl CropBox {
     /// [`resized`](Self::resized) for Auto Center Preview in image mode: `part` dragged by `by` grows or shrinks the
     /// frame about its centre, so the handle stays under the pointer while the frame stays centred on screen. The
     /// opposite edge stays put on the image (the centre with `alt`), so the frame's centre moves by the difference
-    /// and the view follows it. `None` when the result is not finite or `part` is not a corner or an edge.
+    /// and the view follows it. A handle dragged past the opposite edge flips the frame to that side of it. `None`
+    /// when the frame or the result is not finite, or `part` is not a corner or an edge.
     pub fn resized_centred(&self, part: BoxPart, by: Vec2, hold: AspectHold, alt: bool) -> Option<Self> {
-        let (hx, hy) = part_handle(part)?;
-        let r = self.rect.abs();
-        let (w0, h0) = (r.width(), r.height());
-        let local = turn(Point::new(by.x, by.y), Point::ZERO, -self.angle);
-        let n = resized(Rect::new(-w0 / 2.0, -h0 / 2.0, w0 / 2.0, h0 / 2.0), hx, hy, Vec2::new(local.x, local.y), hold, true);
-        let (w1, h1) = (n.width(), n.height());
-        let shift = if alt { Point::ZERO } else { Point::new(f64::from(hx) * (w1 - w0) / 2.0, f64::from(hy) * (h1 - h0) / 2.0) };
-        let s = turn(shift, Point::ZERO, self.angle);
-        let c = self.center() + Vec2::new(s.x, s.y);
-        let next = Self { rect: Rect::new(c.x - w1 / 2.0, c.y - h1 / 2.0, c.x + w1 / 2.0, c.y + h1 / 2.0), angle: self.angle };
+        part_handle(part).filter(|_| self.is_finite())?;
+        // The frame stays centred on screen, so both sides move there by the drag: the size changes by twice it.
+        let next = self.resized(part, if alt { by } else { by * 2.0 }, hold, alt);
         next.is_finite().then_some(next)
     }
 

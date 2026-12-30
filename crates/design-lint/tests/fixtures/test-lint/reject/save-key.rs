@@ -32,3 +32,32 @@ fn a_key_outlives_a_panic() {
 pub fn remembered() -> SaveKey {
     SaveKey::new("")
 }
+
+/// The first call is outside `catch_unwind`, so its panic ends the test.
+#[test]
+fn a_closure_also_runs_outside_the_catch() {
+    let bad = || SaveKey::new("place");
+    bad();
+    assert!(std::panic::catch_unwind(bad).is_err());
+}
+
+impl Rig {
+    fn remember(&self) {
+        let slot = || SaveKey::new("place");
+        self.run(slot);
+    }
+
+    fn remember_through_another_closure(&self) {
+        let slot = || SaveKey::new("place");
+        let run = || slot();
+        run();
+        assert!(std::panic::catch_unwind(slot).is_err());
+    }
+
+    fn remember_through_another_name(&self) {
+        let slot = || SaveKey::new("place");
+        let run = slot;
+        run();
+        assert!(std::panic::catch_unwind(slot).is_err());
+    }
+}
