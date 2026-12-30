@@ -834,6 +834,9 @@ fn a_deleted_paragraph_with_settings_and_a_picture_closes_its_first_run() {
     let out = zip_part(&bytes, "Contents/section0.xml");
     assert!(!out.contains("왼쪽") && !out.contains("오른쪽"), "{out}");
     assert!(out.contains("<hp:secPr/></hp:run>"), "{out}");
+    // every run opened is closed once (a run closed twice would also hold the text above)
+    let opened = out.matches("<hp:run>").count() + out.matches("<hp:run ").count();
+    assert_eq!(opened, out.matches("</hp:run>").count(), "{out}");
     assert_eq!(out.matches("<hp:secPr").count(), 1, "{out}");
     assert_eq!(out.matches("<hp:pic ").count(), 1, "{out}");
 }
