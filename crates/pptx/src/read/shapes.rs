@@ -27,11 +27,13 @@ pub struct DiagramBudget {
     pub bytes: usize,
     /// Shapes of the drawings.
     pub shapes: usize,
+    /// Whether a graphic was refused, which is warned of once.
+    pub refused: bool,
 }
 
 impl Default for DiagramBudget {
     fn default() -> Self {
-        DiagramBudget { bytes: 256 << 20, shapes: 100_000 }
+        DiagramBudget { bytes: 256 << 20, shapes: 100_000, refused: false }
     }
 }
 
@@ -40,12 +42,15 @@ impl DiagramBudget {
     fn spend(imp: &mut Imp, bytes: usize, shapes: usize) -> Option<()> {
         let left = &mut imp.diagrams;
         if let (Some(b), Some(s)) = (left.bytes.checked_sub(bytes), left.shapes.checked_sub(shapes)) {
-            *left = DiagramBudget { bytes: b, shapes: s };
+            (left.bytes, left.shapes) = (b, s);
             return Some(());
         }
-        if left.bytes > 0 || left.shapes > 0 {
-            *left = DiagramBudget { bytes: 0, shapes: 0 };
-            imp.warn("the presentation has more SmartArt than can be read; the rest is kept without its drawing".into());
+        (left.bytes, left.shapes) = (0, 0);
+        if !std::mem::replace(&mut left.refused, true) {
+            imp.warn(
+                "the presentation has more SmartArt than can be read; the rest is kept without its drawing, or as an empty shape if it has pictures"
+                    .into(),
+            );
         }
         None
     }
@@ -967,5 +972,8 @@ mod tests {
             assert!(read > 0 && read < 20, "{read}");
             assert_eq!((frames, warnings.len()), (20, 1), "{warnings:?}");
         }
+        // Graphics that took just what there was leave nothing, and gave no warning yet.
+        let (read, frames, warnings) = shared_diagram(20, DiagramBudget { bytes: 0, shapes: 0, ..full() });
+        assert_eq!((read, frames, warnings.len()), (0, 20, 1), "{warnings:?}");
     }
 }

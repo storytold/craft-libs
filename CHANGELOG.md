@@ -6,7 +6,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-pptx: SmartArt frames that share parts can't exhaust the memory
 
-- The SmartArt of one presentation is read within a budget of 256 MiB of parts and 100,000 drawing shapes. Each frame parsed the shared parts again and kept its own shapes and copies, so a few megabytes of slide XML could take gigabytes. Frames past the budget are kept without their drawing, and the import warns.
+- The SmartArt of one presentation is read within a budget of 256 MiB of parts and 100,000 drawing shapes. Each frame parsed the shared parts again and kept its own shapes and copies, so a few megabytes of slide XML could take gigabytes. Frames past the budget are kept without their drawing, or saved as an empty shape when the SmartArt has pictures, and the import warns.
 
 ### craft-pathops: a point inside a thin curved wall
 
