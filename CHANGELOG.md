@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-raw: a written DNG can carry rendered previews
+
+- `DngWriteOptions::previews` takes `DngPreview`s: baseline JPEGs of the developed photo, each stored in a directory of
+  its own with the DNG preview tags (colour space, application, date, settings digest). Programs that don't develop raws,
+  such as file browsers, show those. Without any, the file is byte for byte what it was. Code that builds
+  `DngWriteOptions` from all its fields needs `previews: Vec::new()`.
+
 ### craft-ui-canvas: `RotateViewTool` and `Momentary` can draw an angle guide while rotating
 
 - New `RotateViewOverlay` enum (`Compass` default, `AngleGuide`) configures what `RotateViewTool` paints during a

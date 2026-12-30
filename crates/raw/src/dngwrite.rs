@@ -2,7 +2,7 @@
 //! export and for bit-exact decoder round-trip tests. Lossy DNG and DNGs of rendered pictures start from a developed
 //! image, so the develop pipeline builds those on top of this writer. The raw image is stored in IFD0 (allowed by DNG 1.7 §"File Structure").
 
-use crate::{Matrix3, RawData, RawError, RawImage, Result, ljpeg, opcodes};
+use crate::{Matrix3, PreviewColorSpace, RawData, RawError, RawImage, Result, ljpeg, opcodes};
 use craft_tiff::tags::{self as t, compression, photometric};
 use craft_tiff::writer::{rational, srational};
 use craft_tiff::{ByteOrder, IfdBuilder, ImageData, TiffWriter, Value};
@@ -103,11 +103,77 @@ pub struct DngWriteOptions {
     /// The `Software` tag: the writing application. It must not be the bare string `LightCraft`, which the reader
     /// takes for that app's early files (their `CFAPattern` is anchored at the sensor origin, not the ActiveArea).
     pub software: String,
+    /// Rendered pictures of the photo, for programs that don't develop raws (file browsers, viewers, photo libraries).
+    pub previews: Vec<DngPreview>,
 }
 
 impl Default for DngWriteOptions {
     fn default() -> Self {
-        Self { compression: DngCompression::Lj92 { tile: 256 }, order: ByteOrder::Little, xmp: None, software: "craft-raw".into() }
+        Self {
+            compression: DngCompression::Lj92 { tile: 256 },
+            order: ByteOrder::Little,
+            xmp: None,
+            software: "craft-raw".into(),
+            previews: Vec::new(),
+        }
+    }
+}
+
+/// A rendered picture of the photo, stored beside the raw image in a directory of its own (a SubIFD).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DngPreview {
+    /// An 8-bit baseline JPEG, grey or YCbCr, stored as it is. It lies as the raw image does: readers turn both by the
+    /// file's `Orientation`, so a picture that is already upright has to be turned back first. What its directory states
+    /// is checked, and that it isn't cut short; that its tables and image data decode is up to the encoder that made it.
+    pub jpeg: Vec<u8>,
+    /// The colour space of `jpeg`.
+    pub color_space: PreviewColorSpace,
+    /// Name and version of the application that rendered it.
+    pub application: Option<(String, String)>,
+    /// When it was rendered, in ISO 8601.
+    pub date_time: Option<String>,
+    /// A digest of the settings it was rendered with, so the application can tell whether they have changed since.
+    pub settings_digest: Option<[u8; 16]>,
+}
+
+impl DngPreview {
+    fn directory(&self) -> Result<IfdBuilder> {
+        let frame = crate::preview::baseline_jpeg(&self.jpeg)
+            .ok_or_else(|| RawError::Unsupported("a DNG preview has to be an 8-bit baseline JPEG, grey or YCbCr, with its end".into()))?;
+        let mut ifd = IfdBuilder::new();
+        ifd.set(t::NEW_SUBFILE_TYPE, Value::Long(vec![1]));
+        ifd.set(t::IMAGE_WIDTH, Value::Long(vec![frame.width]));
+        ifd.set(t::IMAGE_LENGTH, Value::Long(vec![frame.height]));
+        ifd.set(t::SAMPLES_PER_PIXEL, Value::Short(vec![u16::from(frame.components)]));
+        ifd.set(t::BITS_PER_SAMPLE, Value::Short(vec![8; usize::from(frame.components)]));
+        ifd.set(t::PLANAR_CONFIGURATION, Value::Short(vec![1]));
+        ifd.set(t::COMPRESSION, Value::Short(vec![compression::JPEG]));
+        if frame.components == 1 {
+            ifd.set(t::PHOTOMETRIC, Value::Short(vec![photometric::BLACK_IS_ZERO]));
+        } else {
+            ifd.set(t::PHOTOMETRIC, Value::Short(vec![photometric::YCBCR]));
+            ifd.set(t::YCBCR_SUBSAMPLING, Value::Short(frame.subsampling.to_vec()));
+            // (a JPEG uses the whole range of its codes; TIFF's default is another)
+            ifd.set(t::REFERENCE_BLACK_WHITE, Value::Rational([0, 255, 128, 255, 128, 255].map(|v| (v, 1)).to_vec()));
+        }
+        let space = match self.color_space {
+            PreviewColorSpace::Srgb => 2,
+            PreviewColorSpace::AdobeRgb => 3,
+            PreviewColorSpace::ProPhoto => 4,
+        };
+        ifd.set(t::PREVIEW_COLOR_SPACE, Value::Long(vec![space]));
+        if let Some((name, version)) = &self.application {
+            ifd.set(t::PREVIEW_APPLICATION_NAME, Value::Ascii(name.clone()));
+            ifd.set(t::PREVIEW_APPLICATION_VERSION, Value::Ascii(version.clone()));
+        }
+        if let Some(at) = &self.date_time {
+            ifd.set(t::CURRENT_PREVIEW_DATE_TIME, Value::Ascii(at.clone()));
+        }
+        if let Some(digest) = self.settings_digest {
+            ifd.set(t::PREVIEW_SETTINGS_DIGEST, Value::Byte(digest.to_vec()));
+        }
+        ifd.set_image(ImageData::Strips { rows_per_strip: frame.height, strips: vec![self.jpeg.clone()] });
+        Ok(ifd)
     }
 }
 
@@ -255,7 +321,7 @@ pub fn write_dng_view(raw: &DngImage<'_>, opts: &DngWriteOptions) -> Result<Vec<
 /// The callback receives one bounded RGB tile and must return its JPEG encoding or an error.
 /// It can be invoked concurrently. The callback is a trusted encoder: it owns its output
 /// allocation and JPEG-validity contract; this API does not impose an aggregate output budget.
-/// Only the byte order, XMP and Software fields of `opts`
+/// Only the byte order, XMP, Software and previews of `opts`
 /// apply here; `tile` and `quality` select the compression instead of `opts.compression`.
 pub fn write_lossy_dng(
     raw: &DngImage<'_>,
@@ -335,6 +401,9 @@ fn write_image(raw: &DngImage<'_>, opts: &DngWriteOptions, lossy: Option<LossyTi
     ifd.set(t::DNG_VERSION, Value::Byte(vec![1, 4, 0, 0]));
     ifd.set(t::DNG_BACKWARD_VERSION, Value::Byte(vec![1, 3, 0, 0]));
     write_identity_tags(&mut ifd, raw, opts);
+    for preview in &opts.previews {
+        ifd.add_sub_ifd(preview.directory()?);
+    }
 
     if let Some(cfa) = raw.cfa {
         ifd.set(t::CFA_REPEAT_PATTERN_DIM, Value::Short(vec![cfa.height as u16, cfa.width as u16]));
@@ -696,7 +765,7 @@ mod tests {
                     (DngCompression::Deflate { tile: 16, half: true }, legacy::DngCompression::Deflate { tile: 16, half: true }),
                 ] {
                     let xmp = Some("<xmp>retained</xmp>".to_string());
-                    let options = DngWriteOptions { compression, order, xmp: xmp.clone(), software: "Test writer".into() };
+                    let options = DngWriteOptions { compression, order, xmp: xmp.clone(), software: "Test writer".into(), previews: Vec::new() };
                     let old_options = legacy::DngWriteOptions { compression: old_compression, order, xmp, software: "Test writer".into() };
                     let expected = legacy::write_dng(&raw, &old_options).unwrap();
                     assert_eq!(expected, write_dng_view(&DngImage::from(&raw), &options).unwrap());
@@ -704,6 +773,88 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A JPEG of `w` × `h` without real image data, whose components have the sampling factors `sampling`.
+    fn jpeg((w, h): (u16, u16), sampling: &[u8]) -> Vec<u8> {
+        let n = sampling.len() as u8;
+        let mut j = vec![0xff, 0xd8, 0xff, 0xc0, 0, 8 + 3 * n, 8];
+        j.extend(h.to_be_bytes().into_iter().chain(w.to_be_bytes()));
+        j.push(n);
+        j.extend(sampling.iter().zip(1..).flat_map(|(s, id)| [id, *s, 0]));
+        j.extend([0xff, 0xda, 0, 6 + 2 * n, n]);
+        j.extend((1..=n).flat_map(|id| [id, 0]));
+        j.extend([0, 63, 0, 0x55, 0xff, 0xd9]);
+        j
+    }
+
+    /// A preview is found by who looks for one, also when it is larger than the raw image, and a reader of the raw image
+    /// finds that as if there were none.
+    #[test]
+    fn previews_are_found_and_leave_the_raw_image_alone() {
+        let raw = tiny_raw();
+        let preview = |jpeg: Vec<u8>| DngPreview {
+            jpeg,
+            color_space: PreviewColorSpace::Srgb,
+            application: Some(("Test".into(), "1.2".into())),
+            date_time: Some("2026-12-30T10:00:00+01:00".into()),
+            settings_digest: Some([7; 16]),
+        };
+        let (small, large) = (jpeg((6, 4), &[0x11]), jpeg((600, 400), &[0x21, 0x11, 0x11]));
+        for order in [ByteOrder::Little, ByteOrder::Big] {
+            for compression in [DngCompression::Uncompressed, DngCompression::Lj92 { tile: 16 }, DngCompression::Deflate { tile: 16, half: false }] {
+                let plain = DngWriteOptions { compression, order, ..Default::default() };
+                let opts = DngWriteOptions { previews: vec![preview(small.clone()), preview(large.clone())], ..plain.clone() };
+                let (without, with) = (write_dng(&raw, &plain).unwrap(), write_dng(&raw, &opts).unwrap());
+                assert_eq!(crate::embedded_jpeg_preview(&without), None);
+                assert_eq!(crate::embedded_jpeg_preview(&with), Some(large.clone()));
+                assert_eq!(crate::decode(&with).unwrap(), crate::decode(&without).unwrap());
+                let tiff = craft_tiff::Tiff::parse(&with).unwrap();
+                let shown = tiff.all_ifds().into_iter().find(|ifd| ifd.u32(t::IMAGE_WIDTH) == Some(600)).unwrap();
+                assert_eq!(shown.get(t::YCBCR_SUBSAMPLING).map(|e| &e.value), Some(&Value::Short(vec![2, 1])));
+                assert_eq!(shown.u32(t::PREVIEW_COLOR_SPACE), Some(2));
+            }
+        }
+        // not a baseline JPEG, sampled as TIFF can't say, RGB, or cut short
+        let mut progressive = small.clone();
+        progressive[3] = 0xc2;
+        let cut = large[..large.len() - 2].to_vec();
+        let mut named_rgb = large.clone();
+        for (at, id) in [12, 15, 18].into_iter().zip(*b"RGB") {
+            named_rgb[at] = id;
+        }
+        // (the segment may lie before the frame header, which is at 2, or after it)
+        let adobe = |transform: u8, at: usize| {
+            let segment = [&[0xff, 0xee, 0, 14][..], b"Adobe", &[0, 100, 0, 0, 0, 0, transform]].concat();
+            [&large[..at], &segment, &large[at..]].concat()
+        };
+        let after_frame = 4 + usize::from(u16::from_be_bytes([large[4], large[5]]));
+        for at in [2, after_frame] {
+            let ycc = DngWriteOptions { previews: vec![preview(adobe(1, at))], ..Default::default() };
+            assert!(write_dng(&raw, &ycc).is_ok());
+        }
+        let sampled = [&[0x11; 4][..], &[0x12, 0x11, 0x11], &[0x11, 0, 0], &[0]].map(|s| jpeg((6, 4), s));
+        for bad in [Vec::new(), progressive, cut, named_rgb, adobe(0, 2), adobe(0, after_frame)].into_iter().chain(sampled) {
+            let opts = DngWriteOptions { previews: vec![preview(bad.clone())], ..Default::default() };
+            assert!(matches!(write_dng(&raw, &opts), Err(RawError::Unsupported(_))), "{bad:?}");
+        }
+    }
+
+    /// The raw image of a small lossy DNG is a single JPEG, which can hold more bytes than the preview.
+    #[test]
+    fn a_lossy_raw_image_is_not_taken_for_the_preview() {
+        let mut raw = tiny_raw();
+        (raw.width, raw.height, raw.cpp, raw.bits) = (2, 1, 3, 8);
+        raw.data = RawData::U16(vec![1, 2, 3, 250, 251, 252]);
+        raw.active_area = Rect::new(0, 0, 2, 1);
+        raw.crop = raw.active_area;
+        let (tile, shown) = (jpeg((600, 400), &[0x21, 0x11, 0x11]), jpeg((6, 4), &[0x11]));
+        assert!(tile.len() > shown.len());
+        let preview =
+            DngPreview { jpeg: shown.clone(), color_space: PreviewColorSpace::Srgb, application: None, date_time: None, settings_digest: None };
+        let opts = DngWriteOptions { previews: vec![preview], ..Default::default() };
+        let bytes = write_lossy_dng(&DngImage::from(&raw), &opts, 16, 90, &[0; 256], &|_, _, _| Ok(tile.clone())).unwrap();
+        assert_eq!(crate::embedded_jpeg_preview(&bytes), Some(shown));
     }
 
     #[test]
