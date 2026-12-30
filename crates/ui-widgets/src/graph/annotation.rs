@@ -173,10 +173,12 @@ fn grip_rect(frame: Rect, side: f32) -> Rect {
     Rect::from_min_max(frame.max - Vec2::splat(side), frame.max)
 }
 
-/// One run of annotation text in the letter case (by the rules of `folder`'s language) and weight of `look`, at `size`, in
-/// `ink`.
+/// One run of annotation text in the letter case (by the rules of `folder`'s language), weight, strike and family of
+/// `look`, at `size`, in `ink`. A run of document text takes no line spacing.
 fn run<'t>(text: &'t str, (look, folder): (&TextLook, Folder), size: f32, ink: StyleColor) -> [DocRun<'t>; 1] {
-    let run = DocRun::new(look.cased(text, folder), FontRef::proportional(), size, DataColor::new(ink.egui()));
+    let font = look.font.clone().unwrap_or_else(FontRef::proportional);
+    let mut run = DocRun::new(look.cased(text, folder), font, size, DataColor::new(ink.egui()));
+    run.strikethrough = look.strike;
     [if look.weight == Some(TextWeight::Semibold) { run.bold() } else { run }]
 }
 
