@@ -388,7 +388,7 @@ aep = ["dep:craft-aep"]
 affinity = ["dep:craft-affinity"]
 affinity-synth = ["affinity", "craft-affinity/synth"]
 
-agent = ["dep:craft-agent"]
+agent = ["dep:craft-agent", "atomic"]
 
 ai = ["dep:craft-ai"]
 ai-local = ["ai", "craft-ai/local"]
