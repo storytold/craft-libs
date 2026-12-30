@@ -337,7 +337,7 @@ pub(super) struct Widths {
     pub(super) items: Vec<ItemWidth>,
     /// The leading text's slot.
     pub(super) lead: Option<f32>,
-    /// The label's own text width, for a row whose trailing items follow its label (`ListRow::trailing_after_label`).
+    /// The label's own text width when trailing items follow the label or further shortcuts can show.
     pub(super) label_text: Option<f32>,
 }
 
@@ -917,16 +917,22 @@ impl ListRow<'_> {
         let required = required(items);
         let mut used = required;
         let mut kept: Vec<bool> = items.iter().map(|item| !item.optional).collect();
-        // An optional item stays while it fits at its least beside the required items at their widths; the shrink
-        // step below narrows it, so it drops only where even its least would take the label's least width.
+        let mut label_floor = sizes.min_label;
+        let whole_label = widths.label_text.unwrap_or(label_floor).max(label_floor);
+        // Optional items fit at their least beside the required items at their full widths.
+        // Keeping a further shortcut reserves room for the whole label from then on.
         for (at, item) in items.iter().enumerate() {
-            if item.optional && end - (used + item.least + sizes.gap) - (base + indent_full + column + leading_width) >= sizes.min_label {
+            if !item.optional {
+                continue;
+            }
+            let label = if self.chord_items.iter().any(|(index, _)| *index == at) { whole_label } else { label_floor };
+            if end - (used + item.least + sizes.gap) - (base + indent_full + column + leading_width) >= label {
                 kept[at] = true;
                 used += item.least + sizes.gap;
+                label_floor = label;
             }
         }
-        // A row that lacks room for the label's least width narrows its kept items and its indent by the shrink rule of
-        // every row: each toward its least (the indent's is none) by the same share of what it can give.
+        // Reserve the label's room while shrinking the kept items and indent by the same share of what each can give.
         let mut units: Vec<ShrinkUnit> =
             items.iter().zip(&kept).filter(|(_, kept)| **kept).map(|(item, _)| ShrinkUnit::new(item.width, item.least)).collect();
         let gaps = units.len() as f32 * sizes.gap;
@@ -938,9 +944,9 @@ impl ListRow<'_> {
             let room = end - before_label - gaps - items_least;
             let short = sizes.min_label.min(sizes.short_label);
             let indent = indent_full.min((room - short).max(0.0));
-            (ShrinkUnit::new(indent, indent), sizes.min_label.min((room - indent).max(short)))
+            (ShrinkUnit::new(indent, indent), label_floor.min((room - indent).max(short)))
         } else {
-            (ShrinkUnit::new(indent_full, 0.0), sizes.min_label)
+            (ShrinkUnit::new(indent_full, 0.0), label_floor)
         };
         units.push(indent_unit);
         let mut given = shrink_widths(&units, before_label + least_label + gaps, end, ShrinkOrder::Even);
@@ -1112,7 +1118,7 @@ pub fn placement_under_fixed_sizes(row: &ListRow<'_>, width: f32, rtl: bool) -> 
     };
     let detail = TextLook::new(TypeRole::Caption, craft_theme::Stateful::new(StyleColor(egui::Color32::PLACEHOLDER)));
     let mut widths = row.widths(&sizes, &detail, &|run| FIXED_ADVANCE * run.full_text().chars().count() as f32);
-    if row.trailing_after_label {
+    if row.trailing_after_label || row.has_further_chords() {
         widths.label_text = Some(FIXED_ADVANCE * row.common.label.as_str().chars().count() as f32);
     }
     let placed = row.place(&sizes, &widths, Rect::from_min_size(Pos2::ZERO, Vec2::new(width, sizes.row)), rtl);

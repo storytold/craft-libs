@@ -2079,6 +2079,30 @@ fn cut_out_splits_open_paths_and_keeps_closing_edges_invisible() {
     assert!((cut.length() - 160.0).abs() < 1e-6, "{}", cut.length());
 }
 
+/// The invisible closing edge of a bow tie passes the middle of a piece nearer than the line the piece is
+/// of. The piece does not lie along that edge, so it is cut from the line.
+#[test]
+fn a_piece_is_cut_from_the_subpath_that_it_lies_on() {
+    let line = poly(&[(-20.0, 50.0001), (20.0, 50.0001)], false);
+    let bow_tie = poly(&[(0.0, 0.0), (100.0, 100.0), (100.0, 0.0), (0.0, 100.0)], false);
+    let piece = poly(&[(-10.0, 50.0), (10.0, 50.0)], false);
+    for (at, subpaths) in [(0, [line.clone(), bow_tie.clone()]), (1, [bow_tie.clone(), line])] {
+        let cut = cut_out(&PathData::new(subpaths.to_vec()), &piece, true, 1e-3).expect("on the line");
+        assert_eq!(cut.subpaths.len(), 3);
+        assert_eq!(cut.subpaths[2 * (1 - at)], bow_tie);
+        let ends: Vec<_> = cut.subpaths[at..at + 2].iter().map(ends).map(|(a, b)| [a.x, b.x]).collect();
+        assert_eq!(ends, [[-20.0, -10.0], [10.0, 20.0]]);
+    }
+    assert_eq!(cut_out(&PathData::single(bow_tie), &piece, true, 1e-3), None);
+    // A line that joins the same ends and is beside the piece on its way is another one.
+    let piece = poly(&[(0.0, 0.0), (100.0, 0.0)], false);
+    let short = poly(&[(45.0, 0.0), (55.0, 0.0)], false);
+    for (off, is_cut) in [(1.5, false), (0.5, true)] {
+        let beside = poly(&[(0.0, 0.0), (10.0, off), (30.0, off), (40.0, 0.0), (100.0, 0.0)], false);
+        assert_eq!(cut_out(&PathData::new(vec![short.clone(), beside]), &piece, false, 1.0).is_some(), is_cut, "{off}");
+    }
+}
+
 /// Fill closing leaves a straight open path open, even if its closing curve would overshoot.
 #[test]
 fn cut_out_keeps_open_paths_without_area_open() {

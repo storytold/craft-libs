@@ -310,6 +310,7 @@ fn a_set_value_request_on_a_bar_scrolls_the_view_along_it() {
     let start = view.get();
     let bars = fixture.by_role(Role::SCROLL_BAR);
     let vertical = *bars.iter().find(|bar| bar.rect.height() > bar.rect.width()).expect("the vertical bar");
+    let horizontal = *bars.iter().find(|bar| bar.rect.width() > bar.rect.height()).expect("the horizontal bar");
     let shown = |fixture: &Fixture| fixture.tree().numeric_of(vertical.node).expect("the bar has a range");
     let most = *shown(&fixture).range.end();
     assert!(most > 100.0, "the document is longer than the view: {most}");
@@ -330,6 +331,10 @@ fn a_set_value_request_on_a_bar_scrolls_the_view_along_it() {
     let held = view.get();
     fixture.access(AccessActionKind::SetValue(most), &vertical).settle();
     assert_eq!(view.get(), held, "a request while the thumb is dragged is dropped");
+    let across = *fixture.tree().numeric_of(horizontal.node).expect("the horizontal bar has a range").range.end();
+    assert!(across > 100.0, "the document is wider than the view: {across}");
+    fixture.access(AccessActionKind::SetValue(across), &horizontal).settle();
+    assert_eq!(view.get(), held, "and so is one on the other bar");
 }
 
 /// Where a thumb at the start of the track `track` along `axis` is gripped: a little past the track's start.

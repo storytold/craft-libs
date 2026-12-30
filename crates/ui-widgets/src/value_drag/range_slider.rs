@@ -252,7 +252,16 @@ impl<'a> RangeSlider<'a> {
         if fixed < scale.min || fixed > scale.max || minimum > scale.span() {
             return None;
         }
-        let bounds = if upper { (fixed + minimum, scale.max) } else { (scale.min, fixed - minimum) };
+        // Among large values the sum can round back onto the fixed end or near it: the next number is the least span then.
+        // An error too small to matter stays, so a span of just the minimum is still one.
+        let short = |limit: f64| (limit - fixed).abs() < minimum * 0.99;
+        let bounds = if upper {
+            let low = fixed + minimum;
+            (if short(low) { low.next_up() } else { low }, scale.max)
+        } else {
+            let high = fixed - minimum;
+            (scale.min, if short(high) { high.next_down() } else { high })
+        };
         (bounds.0 <= bounds.1).then_some(bounds)
     }
 

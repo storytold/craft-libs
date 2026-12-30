@@ -467,6 +467,13 @@ enum Kept {
     Image,
     Sized,
     Svg,
+    /// From thumbnails, at a priority below a visible picture's.
+    Rendered,
+}
+
+/// The thumbnails `Kept::Rendered` draws from.
+fn kept_thumbnails(ctx: &egui::Context) -> craft_ui::primitives::textures::Thumbnails<u32> {
+    craft_ui::primitives::textures::Thumbnails::in_context(ctx, "kept", craft_ui::primitives::textures::ThumbnailOptions::new())
 }
 
 #[derive(MemoProps)]
@@ -477,7 +484,9 @@ struct KeptProps {
 }
 
 fn kept(props: &mut KeptProps, ui: &mut egui::Ui) {
+    let (thumbnails, source) = (kept_thumbnails(ui.ctx()), craft_ui::primitives::FakeThumbSource::new());
     let picture = match props.source {
+        Kept::Rendered => Picture::rendered("", 0, &thumbnails, &source).priority(craft_ui::primitives::Priority::NEAR),
         Kept::Image => Picture::new("", 0, image),
         Kept::Sized => Picture::sized("", 0, |side| ColorImage::filled([side, side], Color32::WHITE)),
         Kept::Svg => Picture::svg("", MARK),
@@ -488,20 +497,23 @@ fn kept(props: &mut KeptProps, ui: &mut egui::Ui) {
 }
 
 /// A settled view replays a picture's shapes without running it: the picture's own texture stays until that record goes,
-/// however many other pictures push its entry out of the store. So for every source the picture store holds.
+/// however many other pictures fill the store, and by a clear of the thumbnails it came from. So for every source a store
+/// holds.
 #[trial]
 fn a_replayed_picture_keeps_its_texture_through_eviction() {
     let room = Rect::from_min_size(pos2(10.0, 10.0), vec2(16.0, 16.0));
-    for source in [Kept::Image, Kept::Sized, Kept::Svg] {
-        let (pictured, crowded) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(false)));
+    for source in [Kept::Image, Kept::Sized, Kept::Svg, Kept::Rendered] {
+        // The first key of the crowd, once there is one.
+        let (pictured, crowded) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(None::<u64>)));
         let (show, crowd) = (Rc::clone(&pictured), Rc::clone(&crowded));
         let mut fixture = Fixture::new(move |ui| {
             MemoView::new("kept", KeptProps { source, pictured: show.get() }, kept).show(ui);
-            if crowd.get() {
+            if let Some(first) = crowd.get() {
                 // More pictures than the store's entry budget, all in view.
-                for key in 1..=600 {
+                for key in first..first + 600 {
                     Picture::new("", key, image).show_at(ui, room.translate(vec2(40.0, 0.0)));
                 }
+                kept_thumbnails(ui.ctx()).cache().clear(ui.ctx());
             }
         });
         audit_replays(fixture.ctx(), false);
@@ -514,13 +526,16 @@ fn a_replayed_picture_keeps_its_texture_through_eviction() {
         });
         let texture = drawn.expect("the recorded picture draws a textured mesh");
         fixture.idle(3);
-        crowded.set(true);
+        crowded.set(Some(1));
         fixture.idle(3);
         let runs = last_frame_memo_runs(fixture.ctx());
         assert!(runs.iter().any(|(_, _, run)| *run == MemoRun::Replayed), "{source:?}: the view replays: {runs:?}");
         let allocated = |ctx: &egui::Context| ctx.tex_manager().read().meta(texture).is_some();
         assert!(allocated(fixture.ctx()), "{source:?}: the replayed picture's texture is still allocated");
         pictured.set(false);
+        fixture.idle(3);
+        // Each replay marked the entry seen, so it goes with the next pictures past the budget.
+        crowded.set(Some(1000));
         fixture.idle(3);
         assert!(!allocated(fixture.ctx()), "{source:?}: the evicted texture is freed once the record is gone");
     }

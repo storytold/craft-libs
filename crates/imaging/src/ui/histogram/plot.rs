@@ -570,7 +570,7 @@ impl Component for Histogram<'_> {
             cx.set(Some(self.stepped(Self::current(cx), target.key == START, by, last)));
         }
         for start in [true, false] {
-            if let Some(value) = cx.intents().take_set_value_at(if start { START } else { END }) {
+            if let Some(value) = cx.take_part_value(if start { START } else { END }) {
                 let level = value as f32;
                 let range = Self::current(cx).unwrap_or(LevelRange::new(level, level));
                 cx.set(Some(Self::edge_to(range, start, level, last)));

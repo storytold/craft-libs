@@ -1515,7 +1515,7 @@ impl Component for Tile<'_> {
             };
             self.event = Some(TilePartEvent::Rate(rated.min(STARS)));
         }
-        if let Some(value) = cx.intents().take_set_value_at(RATING)
+        if let Some(value) = cx.take_part_value(RATING)
             && rating.is_some()
         {
             self.event = Some(TilePartEvent::Rate(value.round().clamp(0.0, f64::from(STARS)) as u8));
