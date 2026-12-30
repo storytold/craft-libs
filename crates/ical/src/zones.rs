@@ -36,11 +36,16 @@ pub const MAX_TZID: usize = 128;
 enum Yearly {
     /// The `nth` (1–5, or negative from the end) `weekday` of `month`.
     Nth { month: u32, nth: i8, weekday: Weekday },
-    /// The first `weekday` of `month` that falls on one of `days` (bit 1 is the 1st).
-    Among { month: u32, days: u32, weekday: Weekday },
+    /// The first `weekday` of `month` that falls on one of `days` (bit 1 is the 1st) or of
+    /// `from_end` (bit 1 is the last day). Some years may have none.
+    Among { month: u32, days: u32, from_end: u32, weekday: Weekday },
     /// Day `day` of `month`.
     Day { month: u32, day: u32 },
 }
+
+/// The most years between two dates of a [`Yearly::Among`]: a weekday on 29 February, around a
+/// century year that isn't a leap year.
+const MAX_GAP: i32 = 40;
 
 /// The `nth` (1–5, or negative from the end) `weekday` of a month, when the month has one.
 fn nth_weekday(year: i32, month: u32, weekday: Weekday, nth: i8) -> Option<NaiveDate> {
@@ -61,8 +66,11 @@ impl Yearly {
         match self {
             Yearly::Day { month, day } => NaiveDate::from_ymd_opt(year, month, day),
             Yearly::Nth { month, nth, weekday } => nth_weekday(year, month, weekday, nth),
-            Yearly::Among { month, days, weekday } => {
-                (1..=5).filter_map(|nth| nth_weekday(year, month, weekday, nth)).find(|date| days & (1 << date.day()) != 0)
+            Yearly::Among { month, days, from_end, weekday } => {
+                let first = nth_weekday(year, month, weekday, 1)?;
+                let length = u32::from(first.num_days_in_month());
+                let listed = |day: &u32| days & (1 << day) != 0 || from_end & (1 << (length + 1 - day)) != 0;
+                first.with_day((first.day()..=length).step_by(7).find(listed)?)
             }
         }
     }
@@ -119,6 +127,17 @@ impl Part {
         self.dates.iter().copied().for_each(&mut take);
         // The year of the time asked about and the years beside it; and where the rule ends.
         let last = self.until.map(|until| from_timestamp(until, 0).year());
+        if let Some(Yearly::Among { .. }) = self.yearly {
+            // Years may go by without a beginning, so look back to the last one.
+            let top = last.map_or(year, |last| last.min(year)).saturating_add(1);
+            for begins in (top.saturating_sub(MAX_GAP + 1)..=top).rev().filter_map(|year| self.in_year(year)) {
+                take(begins);
+                if key(self, begins) <= limit {
+                    break;
+                }
+            }
+            return best;
+        }
         let counted = self.count.map(|count| self.start.year().saturating_add(i32::try_from(count).unwrap_or(i32::MAX)).saturating_sub(1));
         for year in [Some(year.saturating_add(1)), Some(year), Some(year.saturating_sub(1)), last, last.map(|y| y.saturating_sub(1)), counted]
             .into_iter()
@@ -154,7 +173,8 @@ impl VTimezone {
 
     /// What one look at the definition costs, in units of [`WORK_BUDGET`].
     pub fn cost(&self) -> u64 {
-        self.parts.iter().fold(0u64, |sum, part| sum.saturating_add(8).saturating_add(part.dates.len() as u64))
+        let look = |part: &Part| if matches!(part.yearly, Some(Yearly::Among { .. })) { 8 + MAX_GAP as u64 } else { 8 };
+        self.parts.iter().fold(0u64, |sum, part| sum.saturating_add(look(part)).saturating_add(part.dates.len() as u64))
     }
 
     fn offset_by(&self, limit: i64, year: i32, key: &dyn Fn(&Part, NaiveDateTime) -> i64) -> i32 {
@@ -222,9 +242,9 @@ pub fn format_utc_offset(seconds: i32) -> String {
 
 /// The rule of a part: `FREQ=YEARLY;BYMONTH=3;BYDAY=2SU`, with the day of the month or the
 /// part's own day when no weekday is named, or a weekday among days of the month
-/// (`BYDAY=FR;BYMONTHDAY=23,24,25,26,27,28,29`). `None` for a rule that isn't yearly.
+/// (`BYDAY=FR;BYMONTHDAY=23,24,25,26,27,28,29`, or `-1` for the last day). `None` for a rule that isn't yearly.
 fn yearly(rule: &str, start: NaiveDateTime) -> Option<(Yearly, Option<i64>, Option<u32>)> {
-    let (mut yearly, mut month, mut by_day, mut month_day, mut days) = (false, None, None, None, 0u32);
+    let (mut yearly, mut month, mut by_day, mut month_day, mut days, mut from_end) = (false, None, None, None, 0u32, 0u32);
     let (mut until, mut count) = (None, None);
     for part in prefix(rule, 512).split(';').take(16) {
         let Some((key, value)) = part.split_once('=') else { continue };
@@ -237,6 +257,8 @@ fn yearly(rule: &str, start: NaiveDateTime) -> Option<(Yearly, Option<i64>, Opti
                 let listed = || value.split(',').take(31).filter_map(|day| day.trim().parse::<u32>().ok()).filter(|d| (1..=31).contains(d));
                 month_day = listed().next();
                 days = listed().fold(0, |days, day| days | 1 << day);
+                let back = value.split(',').take(31).filter_map(|day| day.trim().strip_prefix('-')?.parse::<u32>().ok());
+                from_end = back.filter(|d| (1..=31).contains(d)).fold(0, |days, day| days | 1 << day);
             }
             "BYDAY" => {
                 let split = value.len().checked_sub(2)?;
@@ -259,8 +281,8 @@ fn yearly(rule: &str, start: NaiveDateTime) -> Option<(Yearly, Option<i64>, Opti
     let rule = match (by_day, month_day) {
         (Some((Some(nth), weekday)), _) => Yearly::Nth { month, nth, weekday },
         // "The Friday from the 23rd to the 29th". Every such weekday of the month is no change of clocks.
-        (Some((None, weekday)), Some(_)) => Yearly::Among { month, days, weekday },
-        (Some((None, _)), None) => return None,
+        (Some((None, weekday)), _) if days | from_end != 0 => Yearly::Among { month, days, from_end, weekday },
+        (Some((None, _)), _) => return None,
         (None, day) => Yearly::Day { month, day: day.unwrap_or(start.day()) },
     };
     Some((rule, until, count))
@@ -279,10 +301,20 @@ struct PartBuilder {
 impl PartBuilder {
     fn finish(self) -> Option<Part> {
         let (start, from, to) = (self.start?, self.from?, self.to?);
-        let (yearly, until, count) = match self.rule.as_deref().and_then(|rule| yearly(rule, start)) {
+        let (yearly, mut until, mut count) = match self.rule.as_deref().and_then(|rule| yearly(rule, start)) {
             Some((rule, until, count)) => (Some(rule), until, count),
             None => (None, None, None),
         };
+        // `COUNT` counts beginnings, not years, and the start is the first. Dates come round every
+        // 400 years: a rule that isn't through by then has no end here.
+        if let (Some(rule @ Yearly::Among { .. }), Some(times)) = (yearly, count) {
+            let years = start.year()..=start.year().saturating_add(400);
+            let mut later = years.filter_map(|year| Some(rule.date(year)?.and_time(start.time()))).filter(|begins| *begins > start);
+            let last = if times < 2 { Some(start) } else { later.nth(times as usize - 2) };
+            let end = last.map(|last| civil_seconds(last).saturating_sub(i64::from(from)));
+            until = until.into_iter().chain(end).min();
+            count = None;
+        }
         Some(Part { start, from, to, yearly, until, count, dates: self.dates })
     }
 }
