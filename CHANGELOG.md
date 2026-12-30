@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-timeline: clips on a hidden track are no snap targets
+
+- With a video or caption track's eye off, drags, drops and the playhead no longer snap to that track's clips
+  (storytold/filmcraft#2243). Audio tracks and `TrackKind::Other` rows stay snap targets whatever their output says.
+
 ### craft-theme: a theme can colour each bar of a window
 
 - New colour roles `surface.menu_bar`, `surface.options_bar`, `surface.tool_bar` and `surface.status_bar`

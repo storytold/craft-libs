@@ -76,6 +76,8 @@ struct Sequence {
     media: Vec<(ClipId, TimeRange)>,
     /// The locked tracks.
     locked: Vec<TrackId>,
+    /// The tracks whose output is off.
+    output_off: Vec<TrackId>,
     /// Every track's height; the kind's default with `None`.
     height: Option<f32>,
     /// The height of each of these tracks, over `height`.
@@ -178,7 +180,7 @@ impl TimelineModel for Sequence {
                 locked: Some(self.locked.contains(id)),
                 targeted: Some(true),
                 sync_lock: None,
-                enabled: Some(true),
+                enabled: Some(!self.output_off.contains(id)),
                 muted: (*kind == TrackKind::Audio).then_some(false),
                 solo: (*kind == TrackKind::Audio).then_some(false),
                 source_patch: (self.source_patch == Some(*id)).then(|| SourcePatch::new(PATCHED_SOURCE, true)),
@@ -331,6 +333,7 @@ fn panel_with(tracks: Vec<(TrackId, TrackKind, String)>, master: Option<f32>) ->
         media: Vec::new(),
         picked: Vec::new(),
         locked: Vec::new(),
+        output_off: Vec::new(),
         height: None,
         heights: Vec::new(),
         sizes_tracks: false,
@@ -871,6 +874,27 @@ fn a_scrub_stops_at_a_clips_end_by_its_setting_or_with_shift() {
             stops || off <= frame,
             "snapping {snap}, the playhead's {snap_playhead}, {held:?}: {off} points from the pointer, a frame is {frame}"
         );
+    }
+}
+
+/// A clip on a video or caption track whose eye is off is no snap target, so a time beside it can be picked freely. Audio
+/// stays one: its output switch is a speaker, and silencing a track hides nothing.
+#[trial]
+fn a_clip_on_a_track_whose_eye_is_off_is_no_snap_target() {
+    const C1: TrackId = TrackId(4);
+    let end = RATE.snap_nearest(secs(7.0));
+    let tracks = [(C1, TrackKind::Caption, "C1"), (V2, TrackKind::Video, "V2"), (V1, TrackKind::Video, "V1"), (A1, TrackKind::Audio, "A1")];
+    let mut panel = panel_with(named(&tracks), None);
+    for (track, off, stops) in [(V2, false, true), (V2, true, false), (C1, false, true), (C1, true, false), (A1, true, true)] {
+        panel.set(|sequence| {
+            sequence.clips = vec![(ClipId(1), track, TimeRange::from_bounds(Tick::ZERO, end))];
+            sequence.output_off = if off { vec![track] } else { Vec::new() };
+            (sequence.snap, sequence.playhead) = (true, Tick::ZERO);
+        });
+        let to = Pos2::new(panel.at(track, end.seconds()).x + EDGE_INSET, panel.ruler().rect.center().y);
+        panel.fixture.drag_at(to + Vec2::new(SCRUB_TRAVEL, 0.0), Vec2::new(-SCRUB_TRAVEL, 0.0));
+        let at = panel.sequence.borrow().playhead;
+        assert_eq!(at == end, stops, "a clip on {track:?}, its output off: {off}: the playhead is at {at:?}, the clip ends at {end:?}");
     }
 }
 
