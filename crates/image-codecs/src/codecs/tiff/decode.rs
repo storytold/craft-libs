@@ -934,7 +934,8 @@ fn refuse_oversized_jpeg_chunks(
     expected: u64,
     (cw, ch): (u64, u64),
 ) -> Result<(), CodecError> {
-    if !matches!(compression, 6 | 7) {
+    // Old-style JPEG (6) never reaches a JPEG decoder: the `tiff` crate refuses it as unsupported.
+    if compression != 7 {
         return Ok(());
     }
     // Only chunks the tables hold: `expected` comes from the declared size and can be huge.
@@ -966,12 +967,13 @@ fn jpeg_frame_size(b: &[u8]) -> Option<(u32, u32, usize)> {
         return None;
     }
     let mut at = 2usize;
-    // Every iteration consumes a segment. A valid frame can follow a long metadata header.
-    while at < b.len() {
-        while b.get(at) == Some(&0xFF) && b.get(at + 1) == Some(&0xFF) {
+    // Every iteration consumes a segment or a byte. A valid frame can follow a long metadata header.
+    while let Some(&[prefix, marker]) = b.get(at..).and_then(|b| b.first_chunk::<2>()) {
+        // Step over stray bytes and `FF 00` or `FF FF` fill between segments, as zune-jpeg does.
+        if prefix != 0xFF || matches!(marker, 0xFF | 0) {
             at += 1;
+            continue;
         }
-        let [0xFF, marker] = *b.get(at..at + 2)?.first_chunk::<2>()? else { return None };
         let len = usize::from(u16::from_be_bytes(*b.get(at + 2..at + 4)?.first_chunk::<2>()?));
         if matches!(marker, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF) {
             let h = u16::from_be_bytes(*b.get(at + 5..at + 7)?.first_chunk::<2>()?);
@@ -997,6 +999,9 @@ mod tests {
         j.extend_from_slice(&[0xFF, 0xC0, 0x00, 0x0B, 8, 0x40, 0x00, 0x20, 0x00, 1, 1, 0x11, 0]);
         assert_eq!(jpeg_frame_size(&j), Some((0x2000, 0x4000, 17)));
         assert_eq!(jpeg_frame_size(&j[..10]), None);
+        let mut lenient = j.clone();
+        lenient.splice(8..8, [0x00, 0xFF, 0x00]);
+        assert_eq!(jpeg_frame_size(&lenient), Some((0x2000, 0x4000, 20)), "a stray byte and FF 00 fill before the frame");
         j.splice(2..2, [0xff, 0xe1, 0, 2].repeat(300));
         assert_eq!(jpeg_frame_size(&j), Some((0x2000, 0x4000, 1217)));
         assert_eq!(jpeg_frame_size(b"not a jpeg"), None);
