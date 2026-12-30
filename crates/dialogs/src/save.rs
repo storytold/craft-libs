@@ -143,6 +143,8 @@ enum Pending<D> {
         path: PathBuf,
         file_type: Option<usize>,
         check: DiskCheck,
+        /// [`Write::unasked`] of the write that follows when the file has not changed.
+        unasked: bool,
     },
     /// The changed-on-disk question, with the file type the save panel picked for the path, if any.
     Asking {
@@ -169,6 +171,8 @@ struct Write<D> {
     path: PathBuf,
     target: SaveTarget,
     compare: Compare,
+    /// Nobody was asked about replacing a file at the picked `path` ([`Files::take_answer_unasked`]).
+    unasked: bool,
     /// [`SaveFlow::running_write`] gave the app this write's id, so the app can report or abandon it by id.
     id_given: AtomicBool,
 }
@@ -266,14 +270,25 @@ impl<D: Clone + Eq + Hash + Send + 'static> SaveFlow<D> {
             }
             _ => return None,
         };
-        let picked = files.take_answer(ticket)?;
+        let (picked, unasked) = files.take_answer_unasked(ticket)?;
         let Some(Pending::Picking { document, target, compare, .. }) = self.pending.take() else { return None };
         let Picked::Saved { path, file_type } = picked else { return Some(SaveStep::Cancelled { key: document.key }) };
-        if document.path.as_deref() == Some(path.as_path()) {
-            return Some(self.confirm(watch, document, target, path, file_type, compare));
+        let step = if document.path.as_deref() == Some(path.as_path()) {
+            self.confirm(watch, document, target, path, file_type, compare)
+        } else {
+            self.writing(document.key.clone(), path.clone(), target, compare);
+            SaveStep::Write { key: document.key, path, target, file_type }
+        };
+        self.note_unasked(unasked);
+        Some(step)
+    }
+
+    /// Keeps `now` as [`Write::unasked`] with the write that runs, or with the comparison that comes before it. The
+    /// changed-on-disk question asks about the file, so the write after it is not unasked.
+    fn note_unasked(&mut self, now: bool) {
+        if let Some(Pending::Writing(Write { unasked, .. }) | Pending::Checking { unasked, .. }) = &mut self.pending {
+            *unasked = now;
         }
-        self.writing(document.key.clone(), path.clone(), target, compare);
-        Some(SaveStep::Write { key: document.key, path, target, file_type })
     }
 
     /// The changed-on-disk question's Replace: write over the changed file. [`SaveStep::Busy`]
@@ -338,9 +353,11 @@ impl<D: Clone + Eq + Hash + Send + 'static> SaveFlow<D> {
         if !matches!(self.pending, Some(Pending::Checking { .. })) {
             return None;
         }
-        let Some(Pending::Checking { document, target, path, file_type, check }) = self.pending.take() else { return None };
+        let Some(Pending::Checking { document, target, path, file_type, check, unasked }) = self.pending.take() else { return None };
         let differs = check.wait();
-        Some(self.decide(document, target, path, file_type, differs, Compare::Bytes))
+        let step = self.decide(document, target, path, file_type, differs, Compare::Bytes);
+        self.note_unasked(unasked);
+        Some(step)
     }
 
     /// The write the last [`SaveStep::Write`] asked for succeeded: the flow is free again (only for
@@ -376,6 +393,12 @@ impl<D: Clone + Eq + Hash + Send + 'static> SaveFlow<D> {
         }
         let compare = if stamp_only { Compare::StampOnly } else { Compare::Bytes };
         Self::record(watch, key, path, finished.as_ref(), compare);
+    }
+
+    /// Whether the running write goes to a picked path nobody was asked about ([`Files::take_answer_unasked`]). The
+    /// app creates that file without replacing one, and asks when one is there.
+    pub fn write_unasked(&self) -> bool {
+        matches!(&self.pending, Some(Pending::Writing(write)) if write.unasked)
     }
 
     /// The id of the write the last [`SaveStep::Write`] asked for, while it runs; `None` when no
@@ -505,7 +528,7 @@ impl<D: Clone + Eq + Hash + Send + 'static> SaveFlow<D> {
     fn writing(&mut self, key: D, path: PathBuf, target: SaveTarget, compare: Compare) {
         let id = WriteId(self.next_write);
         self.next_write = self.next_write.wrapping_add(1);
-        self.pending = Some(Pending::Writing(Write { id, key, path, target, compare, id_given: AtomicBool::new(false) }));
+        self.pending = Some(Pending::Writing(Write { id, key, path, target, compare, unasked: false, id_given: AtomicBool::new(false) }));
     }
 
     /// Removes and gives the write `id`, running or canceled.
@@ -568,7 +591,7 @@ impl<D: Clone + Eq + Hash + Send + 'static> SaveFlow<D> {
         match check.answer() {
             Some(differs) => self.decide(document, target, path, file_type, differs, compare),
             None => {
-                self.pending = Some(Pending::Checking { document, target, path, file_type, check });
+                self.pending = Some(Pending::Checking { document, target, path, file_type, check, unasked: false });
                 SaveStep::Picking
             }
         }
@@ -576,8 +599,10 @@ impl<D: Clone + Eq + Hash + Send + 'static> SaveFlow<D> {
 
     /// The comparison that was running has answered `differs`. Only [`Compare::Bytes`] runs one.
     fn checked(&mut self, differs: bool) -> Option<SaveStep<D>> {
-        let Some(Pending::Checking { document, target, path, file_type, .. }) = self.pending.take() else { return None };
-        Some(self.decide(document, target, path, file_type, differs, Compare::Bytes))
+        let Some(Pending::Checking { document, target, path, file_type, unasked, .. }) = self.pending.take() else { return None };
+        let step = self.decide(document, target, path, file_type, differs, Compare::Bytes);
+        self.note_unasked(unasked);
+        Some(step)
     }
 
     /// Asks about `path` when it `differs` from the version the document came from, else writes it.
@@ -664,3 +689,54 @@ pub const SAVE_IN_PROGRESS: PlatformText = PlatformText { id: "save.inProgress",
 pub const SAVED: PlatformText = PlatformText { id: "save.saved", english: "Saved “{name}”" };
 /// Every [`PlatformText`] of the save flow, for the missing-translation report.
 pub const TEXTS: &[PlatformText] = &[SAVE_FAILED, SAVE_IN_PROGRESS, SAVED];
+
+#[cfg(test)]
+pub(crate) mod comparing_tests {
+    //! The step after a comparison that still ran as the panel's answer was taken.
+
+    use craft_ui::testing::trial;
+
+    use super::*;
+
+    /// A flow whose picked path, the document's own file, is being compared, and that kept `unasked` from the answer. The
+    /// comparison answers `differs`.
+    fn comparing(unasked: bool, differs: bool) -> SaveFlow<u32> {
+        let path = PathBuf::from("/plans/own.pdf");
+        let document = SaveDocument {
+            key: 7,
+            name: "own.pdf".into(),
+            path: Some(path.clone()),
+            extension: "pdf".into(),
+            filters: Vec::new(),
+            purpose: "document".into(),
+            saved: None,
+            directory: None,
+        };
+        let check = DiskCheck::answered(differs);
+        let mut flow = SaveFlow::new();
+        flow.pending = Some(Pending::Checking { document, target: SaveTarget::As, path, file_type: None, check, unasked: false });
+        flow.note_unasked(unasked);
+        flow
+    }
+
+    // The write after an equal comparison tells the same as the panel's answer, whether the app waits for the comparison
+    // or takes its result in a later pass. The write after the changed-on-disk question's Replace is one that was asked
+    // about.
+    #[trial]
+    fn a_compared_own_file_keeps_that_nobody_was_asked_about_its_path() {
+        let files = craft_host::ScriptedFiles::default();
+        let watch = FileWatch::new(craft_host::Wake::none());
+        for (unasked, waits) in [(false, false), (true, false), (false, true), (true, true)] {
+            let step = |flow: &mut SaveFlow<u32>| if waits { flow.wait_check() } else { flow.take_pick(&files, &watch) };
+            let mut flow = comparing(unasked, false);
+            assert!(!flow.write_unasked(), "no write runs yet");
+            assert!(matches!(step(&mut flow), Some(SaveStep::Write { .. })), "waits: {waits}");
+            assert_eq!(flow.write_unasked(), unasked, "waits: {waits}");
+
+            let mut flow = comparing(unasked, true);
+            assert!(matches!(step(&mut flow), Some(SaveStep::AskChangedOnDisk { .. })), "waits: {waits}");
+            assert!(matches!(flow.replace(), SaveStep::Write { .. }));
+            assert!(!flow.write_unasked(), "the question asked about the file");
+        }
+    }
+}

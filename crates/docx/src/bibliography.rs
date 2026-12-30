@@ -92,18 +92,34 @@ pub(crate) fn parse(root: &El, seen: &mut Seen, room: usize) -> Sources {
         let tag = child_text(src_el, "Tag");
         let raw_kind = child_text(src_el, "SourceType");
         let kind = crate::write::from_source_type(&raw_kind);
+        // `b:Author` contributor containers and the roles in them may both repeat (ECMA-376
+        // `CT_SourceType` and `CT_AuthorType` are unbounded choices), so a role's names are
+        // gathered from every container and every element of that role.
+        let role_names = |role: &str| -> String {
+            src_el
+                .els()
+                .filter(|e| e.local() == "Author")
+                .flat_map(|a| a.els().filter(move |e| e.local() == role))
+                .map(parse_persons)
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join("; ")
+        };
         let (author, corporate, editor) = match src_el.els().find(|e| e.local() == "Author") {
             Some(a) => {
                 let role = a.els().find(|e| e.local() == "Author");
                 let auth = role.map(parse_persons).filter(|s| !s.is_empty()).unwrap_or_else(|| parse_persons(a));
                 // Word's Corporate Author: one name, kept whole (`b:Corporate`, #4848).
                 let corporate = role.map(|r| child_text(r, "Corporate").trim().to_string()).unwrap_or_default();
-                let ed = a.els().find(|e| e.local() == "Editor").map(parse_persons).unwrap_or_default();
-                (auth, corporate, ed)
+                (auth, corporate, role_names("Editor"))
             }
             None => (String::new(), String::new(), String::new()),
         };
         let editor = if editor.is_empty() { src_el.els().find(|e| e.local() == "Editor").map(parse_persons).unwrap_or_default() } else { editor };
+        // A translator is one more role inside `b:Author` (ECMA-376 `CT_AuthorType`), read like the editor.
+        let translator = role_names("Translator");
+        let translator =
+            if translator.is_empty() { src_el.els().find(|e| e.local() == "Translator").map(parse_persons).unwrap_or_default() } else { translator };
         let title = child_text(src_el, "Title");
         let year = child_text(src_el, "Year");
         let month = child_text(src_el, "Month");
@@ -136,12 +152,12 @@ pub(crate) fn parse(root: &El, seen: &mut Seen, room: usize) -> Sources {
             _ => child_text(src_el, "StandardNumber"),
         };
 
-        // Keep sources with some content, once each (by tag, or title and author untagged).
-        if tag.is_empty() && title.is_empty() && author.is_empty() && corporate.is_empty() && editor.is_empty() {
+        // Keep sources with some content, once each (by tag, or title and first contributor untagged).
+        if tag.is_empty() && title.is_empty() && author.is_empty() && corporate.is_empty() && editor.is_empty() && translator.is_empty() {
             continue;
         }
         let fresh = if tag.is_empty() {
-            let who = [&author, &corporate, &editor].into_iter().find(|w| !w.is_empty()).cloned().unwrap_or_default();
+            let who = [&author, &corporate, &editor, &translator].into_iter().find(|w| !w.is_empty()).cloned().unwrap_or_default();
             seen.untagged.insert((title.clone(), who))
         } else {
             seen.tags.insert(tag.clone())
@@ -163,6 +179,7 @@ pub(crate) fn parse(root: &El, seen: &mut Seen, room: usize) -> Sources {
             pages,
             url,
             editor,
+            translator,
             edition,
             issue,
             month,

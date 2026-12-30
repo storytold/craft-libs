@@ -26,6 +26,9 @@
 //! tape **SourceMob** carrying the media's start timecode. Clip and media markers become comment
 //! markers on the master mob.
 //!
+//! The meta-dictionary holds the class model the file uses: its classes, their properties and
+//! the types of those (see `meta`).
+//!
 //! Import reads the same structures (and the common variations: sequences inside sequences,
 //! selectors, operation groups around clips, legacy data definitions, essence groups, and Premiere
 //! Pro's one video slot holding a nested scope with a segment per video track) into the model:
@@ -36,8 +39,11 @@
 //! and keep their names so that existing files read back: `FilmCraft Effect` (a transition's
 //! name), `FilmCraft Frame Size` and `FilmCraft Audio Sample Rate` (on the composition).
 
+mod classes;
 mod ids;
 pub mod linked_audio;
+mod meta;
+mod mobs;
 pub mod preview;
 pub mod properties;
 mod read;
@@ -154,5 +160,9 @@ pub fn sniff(bytes: &[u8]) -> bool {
 
 #[cfg(test)]
 mod hostile_tests;
+#[cfg(test)]
+mod scan_tests;
+#[cfg(test)]
+mod sharing_tests;
 #[cfg(test)]
 mod tests;

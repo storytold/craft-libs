@@ -31,6 +31,8 @@ egui = { workspace = true }
 serde = { workspace = true }
 
 [dev-dependencies]
+# The app a test's host names, whose theme pins apply.
+craft-host = { workspace = true }
 egui = { workspace = true }
 serde_json = { workspace = true }
 

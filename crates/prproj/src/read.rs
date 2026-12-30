@@ -31,6 +31,8 @@ const MAX_COMPRESSED_BYTES: usize = 64 * 1024 * 1024;
 const MAX_NODES: u32 = 16_000_000;
 const MAX_TRACKS: usize = 256;
 const MAX_SEQUENCES: usize = 256;
+/// The last `VideoComponentParam` version whose `CurrentValue` is not the parameter's value.
+const OLD_VIDEO_PARAM: u32 = 8;
 /// The widest or tallest sequence frame accepted, in pixels.
 pub const MAX_FRAME_SIDE: u32 = 32_768;
 /// The most pixels a sequence frame may have (16,384 × 16,384).
@@ -105,6 +107,10 @@ pub struct ProjectEntry {
     /// Media only: its master clip's markers, when no kept timeline item took them first.
     #[serde(default)]
     pub markers: Vec<Marker>,
+    /// Its colour label in the project panel, as the index 0 to 15 into Premiere's sixteen label
+    /// colours (0 Violet, 1 Iris, 2 Caribbean, 3 Lavender ...); none when the item stores no label.
+    #[serde(default)]
+    pub color_label: Option<u8>,
 }
 /// A subclip's media ticks; `hard` is Restrict Trims To Subclip Boundaries (`BoundariesAreHard`).
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -181,6 +187,10 @@ pub struct Item {
     pub disabled: bool,
     /// Its name: the subclip's `Name`, else the item's element name.
     pub label: String,
+    /// The clip's own colour label index (0 to 15, as [`ProjectEntry::color_label`]): a clip keeps
+    /// the label its media had when it was placed, whatever the media has now. None when not stored.
+    #[serde(default)]
+    pub color_label: Option<u8>,
     /// Timeline start, in ticks.
     pub start: Tick,
     /// Timeline end, in ticks (exclusive).
@@ -481,8 +491,9 @@ fn source_target<'a, 'i>(
     Ok(Some(node))
 }
 
-/// The stored absolute path, or the project-relative `RelativePath` when the absolute path was
-/// saved on another system (a macOS project opened on Windows, or the reverse).
+/// The stored absolute path (`FilePath`, else `ActualMediaFilePath`), or the project-relative
+/// `RelativePath` when the absolute path was saved on another system (a macOS project opened on
+/// Windows, or the reverse).
 fn media_path(n: Node<'_, '_>, base_dir: Option<&str>) -> Option<String> {
     if synthetic_code(n).is_some() {
         return None;
@@ -496,10 +507,12 @@ fn media_path(n: Node<'_, '_>, base_dir: Option<&str>) -> Option<String> {
     Some(craft_timeline::path::resolve_path(&stored, base_dir))
 }
 
-/// A `Media` object's saved path: `ActualMediaFilePath`, else `FilePath`. An empty
-/// `ActualMediaFilePath` counts as absent.
+/// A `Media` object's saved path: `FilePath`, else `ActualMediaFilePath`. An empty `FilePath`
+/// counts as absent. Premiere opens the `FilePath` copy when that file exists; when it is missing,
+/// Premiere's choice follows its own media cache, not the stored order, so the order here is a
+/// static `FilePath` first.
 fn stored_media_path<'a>(n: Node<'a, '_>) -> Option<Cow<'a, str>> {
-    child_text(n, "ActualMediaFilePath").filter(|p| !p.is_empty()).or_else(|| child_text(n, "FilePath"))
+    child_text(n, "FilePath").filter(|p| !p.is_empty()).or_else(|| child_text(n, "ActualMediaFilePath"))
 }
 
 /// The four-character code generated media stores as its decimal "file path", if it has one.
@@ -546,8 +559,18 @@ fn motion_parameter(n: Node<'_, '_>) -> Option<&'static str> {
 }
 
 /// A parameter's static value: `CurrentValue`, else the value in its `StartKeyframe` record.
+///
+/// Old projects also write a `CurrentValue` that is not the parameter's value: `0,0` for every
+/// point (a point's value is `x:y`), and often 0 for a Scale that is 100 %. Theirs is used only
+/// without a `StartKeyframe`, and a point's never.
 fn static_parameter_value<'a>(n: Node<'a, '_>) -> Option<Cow<'a, str>> {
-    child_text(n, "CurrentValue").or_else(|| Some(Cow::Owned(child_text(n, "StartKeyframe")?.split(',').nth(1)?.trim().to_owned())))
+    let current = child_text(n, "CurrentValue").filter(|v| !v.contains(','));
+    let start = || Some(Cow::Owned(child_text(n, "StartKeyframe")?.split(',').nth(1)?.trim().to_owned()));
+    if n.has_tag_name("VideoComponentParam") && n.attribute("Version").and_then(|v| v.parse::<u32>().ok()).is_some_and(|v| v <= OLD_VIDEO_PARAM) {
+        start().or(current)
+    } else {
+        current.or_else(start)
+    }
 }
 
 /// Premiere stores ticks per frame, not frames per second. Compare rational fps distances
@@ -1054,8 +1077,10 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
 
     /// The tracks a track group lists, appended to the sequence's `tracks`.
     fn track_group(&mut self, group: Node<'a, 'i>, kind: &'static str, name: &str, tracks: &mut Vec<Track>) -> Result<()> {
-        for (fallback, pointer) in group.descendants().filter(|n| n.has_tag_name("Track") && n.attribute("ObjectURef").is_some()).enumerate() {
-            let Some(track) = referred(Some(pointer), &self.objects.uids, "ObjectURef") else {
+        // Old projects key their tracks by ObjectID, newer ones by ObjectUID.
+        let points = |n: &Node<'_, '_>| n.has_tag_name("Track") && (n.attribute("ObjectRef").is_some() || n.attribute("ObjectURef").is_some());
+        for (fallback, pointer) in group.descendants().filter(points).enumerate() {
+            let Some(track) = reference(Some(pointer), &self.objects.ids, &self.objects.uids) else {
                 warning(self.report, format!("{name}: unresolved {kind} track"));
                 continue;
             };
@@ -1133,6 +1158,12 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
         if let Some(clip) = clip {
             spend(self.work, clip)?;
         }
+        let color_label = clip
+            .and_then(|c| child(c, "Clip"))
+            .and_then(|c| child(c, "Node"))
+            .and_then(|n| child(n, "Properties"))
+            .and_then(|p| child_text(p, "asl.clip.label.name"))
+            .and_then(|stored| items::label_index(&stored));
         let mut source_in = signed_ticks(clip.and_then(|s| value(s, "InPoint")).as_deref(), Tick::ZERO)?;
         let mut source_out = match clip.and_then(|s| value(s, "OutPoint")) {
             Some(raw) => Some(signed_ticks(Some(&raw), Tick::ZERO)?),
@@ -1198,6 +1229,7 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
             media_markers: source.media_markers,
             nested_sequence: source.nested_sequence,
             label,
+            color_label,
             start,
             end,
             source_in,
@@ -1499,6 +1531,8 @@ mod fidelity_tests;
 mod hardening_tests;
 #[cfg(test)]
 mod limits_tests;
+#[cfg(test)]
+mod panel_path_tests;
 #[cfg(test)]
 mod picture_tests;
 #[cfg(test)]

@@ -41,13 +41,16 @@ pub enum ProfileError {
     ForbiddenEnvVar(&'static str),
     /// `FLATPAK_ID` is set to a value that does not match the app's nightly Flatpak ID.
     MismatchedFlatpakId { actual: String, expected: String },
-    /// A portable-mode marker was found next to the executable.
+    /// A portable-mode marker was found beside an application executable or bundle, or where a
+    /// `PortableLayoutPolicy` treats a marker as sufficient (in the profile root, an ancestor, or
+    /// the parent of a named portable-data directory) without an executable beside it.
     PortableModeUnsupported { marker: &'static str, path: PathBuf },
     /// A path component of the profile root is a symlink.
     SymlinkInProfilePath(PathBuf),
     /// A path component of the profile root exists and is not a directory.
     NotADirectory(PathBuf),
-    /// The profile root overlaps a forbidden directory (stable data, install dir, or extra root).
+    /// The profile root overlaps a forbidden directory (stable data, install dir, extra root, or a
+    /// portable-data directory reserved by a `PortableLayoutPolicy`).
     ForbiddenRootOverlap { profile_root: PathBuf, forbidden_root: PathBuf },
     /// A symlink was found inside the profile root.
     SymlinkEntry(PathBuf),

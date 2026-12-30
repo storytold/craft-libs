@@ -68,3 +68,13 @@ fn minor_version_compatibility_is_explicit_and_keeps_bounds() {
     assert!(matches!(parse_binary_with_options(&cycle, Limits::default(), compat), Err(FormatError::Malformed(_))));
     assert!(parse_binary_with_options(b"bplist01", Limits::default(), compat).is_err());
 }
+
+#[test]
+fn zero_extended_uids_keep_their_value() {
+    for width in 9..=16usize {
+        let mut object = vec![0x80 | (width as u8 - 1)];
+        object.extend(std::iter::repeat_n(0u8, width - 8));
+        object.extend_from_slice(&0x0102_0304_0506_0708u64.to_be_bytes());
+        assert!(matches!(parse_binary(&single_object(&object)), Ok(Value::Uid(v)) if v == 0x0102_0304_0506_0708), "width {width}");
+    }
+}

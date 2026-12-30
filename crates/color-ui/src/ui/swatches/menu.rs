@@ -194,7 +194,7 @@ fn new_group_edit(groups: &[SwatchGroup], st: &mut SwatchesState, words: &Swatch
 
 /// The edit that deletes the row `key` names, when the library has it.
 fn delete_edit(rows: &RowIndex<'_>, key: &SwatchKey) -> Option<SwatchEdit> {
-    rows.has(key).then(|| match key {
+    (rows.in_view(key) && rows.has(key)).then(|| match key {
         SwatchKey::Swatch(name) => SwatchEdit::Delete { swatch: name.clone() },
         SwatchKey::Group(name) => SwatchEdit::DeleteGroup { group: name.clone() },
     })
@@ -208,6 +208,7 @@ pub(super) fn event_edits(
     event: PresetEvent<SwatchKey>,
     foreground: Srgba,
     words: &SwatchesWords,
+    bulk_reorder_at: Option<usize>,
 ) -> Vec<SwatchEdit> {
     let groups = rows.groups();
     match event {
@@ -238,7 +239,14 @@ pub(super) fn event_edits(
             };
             vec![SwatchEdit::MoveTo { swatch: name, group: to.clone(), at: target.entries.len() }]
         }
-        PresetEvent::Reorder(EditEvent::Commit { after, .. } | EditEvent::Set { after, .. }) => reorder_edits(groups, &after),
+        PresetEvent::Reorder(EditEvent::Commit { after, .. } | EditEvent::Set { after, .. }) => {
+            let can_batch = |minimum| {
+                after.keys.len() >= minimum
+                    && !after.copy
+                    && after.keys.iter().all(|key| std::mem::discriminant(key) == std::mem::discriminant(&after.key))
+            };
+            if bulk_reorder_at.is_some_and(can_batch) { vec![SwatchEdit::Reorder(after)] } else { reorder_edits(groups, &after) }
+        }
         PresetEvent::Footer(footer) => footer_edits(rows, st, footer, foreground, words),
         _ => Vec::new(),
     }
@@ -258,8 +266,15 @@ fn footer_edits(
         PresetFooterEvent::NewGroup => new_group_edit(groups, st, words).into_iter().collect(),
         PresetFooterEvent::Delete => {
             // A swatch of a selected group goes with the group: deleting it after the group would find nothing.
-            let chosen: HashSet<&str> =
-                st.selection.items.iter().filter_map(|key| if let SwatchKey::Group(name) = key { Some(name.as_str()) } else { None }).collect();
+            let chosen: HashSet<&str> = st
+                .selection
+                .items
+                .iter()
+                .filter_map(|key| match key {
+                    SwatchKey::Group(name) if rows.in_view(key) => Some(name.as_str()),
+                    _ => None,
+                })
+                .collect();
             let with_group = |key: &SwatchKey| {
                 matches!(key, SwatchKey::Swatch(_))
                     && !chosen.is_empty()

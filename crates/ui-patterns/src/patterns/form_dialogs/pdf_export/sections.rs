@@ -4,7 +4,7 @@ use super::words::PdfExportWords;
 use super::{PdfExportMode, PdfSection, PresetDraft};
 use crate::buttons::Button;
 use crate::choice::{Checkbox, Radio, RadioGroup};
-use crate::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, clicked};
+use crate::contract::{Bind, Entry, Politeness, Props as _, Show as _, ShowContainer as _, clicked};
 use crate::display::{Shade, Text};
 use crate::form::{Field, FieldGroup};
 use crate::layout_components::{Row, Stack};
@@ -56,7 +56,7 @@ pub struct PasswordSwitches {
 pub(super) struct SectionPresses {
     /// Custom… beside the flattener preset.
     pub custom: bool,
-    /// Save Summary… under the Summary.
+    /// Save Summary… at the top of the Summary.
     pub save_summary: bool,
 }
 
@@ -93,11 +93,14 @@ pub(super) struct Sections<'a> {
     pub draft: Option<&'a mut PresetDraft>,
     /// The artboards are the art bounds: General has no Artboards group.
     pub art_bounds: bool,
+    /// The app writes tagged PDFs: General has the row that asks for one.
+    pub tagging: bool,
 }
 
 impl Sections<'_> {
     pub(super) fn show(&mut self, ui: &mut Ui, section: PdfSection) {
-        match section {
+        // Every group of the section lines its controls up at one edge.
+        FieldGroup::new(section.title(self.words).clone()).show(ui, |ui, _| match section {
             PdfSection::General => self.general(ui),
             PdfSection::Compression => self.compression(ui),
             PdfSection::Marks => self.marks_and_bleeds(ui),
@@ -105,7 +108,7 @@ impl Sections<'_> {
             PdfSection::Advanced => self.advanced(ui),
             PdfSection::Security => self.security(ui),
             PdfSection::Summary => self.summary(ui),
-        }
+        });
     }
 
     fn general(&mut self, ui: &mut Ui) {
@@ -113,6 +116,8 @@ impl Sections<'_> {
         let plain = enabled(self.work, "preserveEditing");
         let layers = enabled(self.work, "createLayers");
         let long_pages = enabled(self.work, "longPagesInPoints");
+        let tagged = enabled(self.work, "tagged");
+        let tagging = self.tagging;
         let work = &mut *self.work;
         group(ui, "options", &words.options, |ui| {
             flag(ui, "preserve", &words.preserve_editing, &mut work.preserve_editing, plain);
@@ -122,6 +127,9 @@ impl Sections<'_> {
             flag(ui, "layers", &words.create_layers, &mut work.create_layers, layers);
             flag(ui, "nonprinting", &words.include_non_printing, &mut work.include_non_printing, true);
             flag(ui, "longPages", &words.long_pages, &mut work.long_pages_in_points, long_pages);
+            if tagging {
+                flag(ui, "tagged", &words.tagged, &mut work.tagged, tagged);
+            }
         });
         if let Some(draft) = self.draft.as_deref_mut() {
             group(ui, "description", &words.description, |ui| {
@@ -285,14 +293,13 @@ impl Sections<'_> {
         let work = &mut *self.work;
         group(ui, "fonts", &words.fonts, |ui| {
             let advanced = &mut work.advanced;
-            number_row(
-                ui,
-                "subset",
-                &words.subset_below,
-                &mut advanced.font_subset_percent,
-                NumberSetup { kind: UnitKind::Percent, range: PERCENT, enabled: subset_on },
-            );
-            note(ui, &words.of_characters);
+            field(ui, "subset", &words.subset_below, subset_on, |ui| {
+                Row::new().show(ui, |ui, _| {
+                    let subset = &mut advanced.font_subset_percent;
+                    number(ui, &words.subset_below, subset, UnitKind::Percent, &PERCENT);
+                    note(ui, &words.of_characters);
+                });
+            });
             flag(ui, "outline", &words.outline_text, &mut advanced.outline_text, true);
         });
         group(ui, "overprint", &words.overprint_flattener, |ui| {
@@ -364,6 +371,13 @@ impl Sections<'_> {
             let name = Encryption::for_compatibility(compatibility).label();
             note_text(ui, words.encryption_note.fill(&[("name", name)]));
         });
+        // craft-pdf decides when the encryption is weak; the Summary lists the same warning. It is decided after
+        // the password fields above are edited, so it shows or clears in the same frame.
+        let weak = self.work.warnings(&()).into_iter().find(|warning| warning.id == "weakKey").map(|warning| words.warning_text(&warning));
+        // Beside the passwords, not only in the Summary: it appears as a password is typed, away from the focus.
+        if let Some(weak) = weak {
+            Notice::new(Tone::Warn, Label::from(weak)).layout(NoticeLayout::Inline).announce(Politeness::Polite).show(ui);
+        }
     }
 
     fn summary(&mut self, ui: &mut Ui) {
@@ -372,6 +386,11 @@ impl Sections<'_> {
         let standard = words.choice("standard", work.standard.id(), work.standard.label());
         let compatibility = words.choice("compatibility", work.compatibility.id(), work.compatibility.label());
         let encryption = work.encryption().map_or_else(|| words.no_encryption.clone(), |e| Label::from(e.label()));
+        // Above the lists: the host can change its warnings while the button is held down, and their height and the
+        // scroll bar they bring must not move it.
+        if clicked(&Button::new(words.save_summary.clone()).id_salt("save-summary").show(ui)) {
+            self.pressed.save_summary = true;
+        }
         group(ui, "summary", &words.options, |ui| {
             value_row(ui, "standard", &words.standard, &standard);
             value_row(ui, "compatibility", &words.compatibility, &compatibility);
@@ -397,9 +416,6 @@ impl Sections<'_> {
                 }
             });
         });
-        if clicked(&Button::new(words.save_summary.clone()).id_salt("save-summary").show(ui)) {
-            self.pressed.save_summary = true;
-        }
     }
 }
 
@@ -425,6 +441,8 @@ pub(super) fn enabled(settings: &PdfSettings, path: &str) -> bool {
         "createLayers" => standard.allows_layers() && settings.compatibility.has_layers(),
         // Only a file without a standard and above PDF 1.4 can carry a page over the limit at all.
         "longPagesInPoints" => plain && !matches!(settings.compatibility, Compatibility::Pdf13 | Compatibility::Pdf14),
+        // PDF 1.3 files (PDF/X-1a and PDF/X-3 ones too) have no tags.
+        "tagged" => !settings.pdf13(),
         // PDF/X-1a converts to CMYK even without a conversion.
         "output.destination" => settings.output.conversion != ColorConversion::None || standard.cmyk_only(),
         // A standard decides whether colours are tagged.
@@ -477,10 +495,10 @@ fn resample_rows(ui: &mut Ui, words: &PdfExportWords, downsample: &mut Downsampl
     }
 }
 
-/// A titled group of rows: a section under a quiet heading whose body is one field group.
+/// A titled group of rows: a section under a quiet heading whose body is a field group in the page's label column.
 fn group(ui: &mut Ui, id: &'static str, title: &Label, mut rows: impl FnMut(&mut Ui)) {
     Section::fixed(title.clone()).strength(HeaderStrength::Caption).id_salt(id).show(ui, |ui, _| {
-        FieldGroup::new(title.clone()).show(ui, |ui, _| rows(ui));
+        FieldGroup::new(title.clone()).joined(true).show(ui, |ui, _| rows(ui));
     });
 }
 
@@ -618,12 +636,15 @@ struct NumberSetup {
 /// A number of `setup.kind` in a field.
 fn number_row(ui: &mut Ui, id: &'static str, label: &Label, value: &mut f64, setup: NumberSetup) {
     let NumberSetup { kind, range, enabled } = setup;
-    field(ui, id, label, enabled, |ui| {
-        let number = NumberField::new(label.clone(), Bind::given(Some(*value))).unit_kind(kind).range(range.clone()).show(ui);
-        if let Some(typed) = number.edit.value().cloned().flatten() {
-            *value = typed;
-        }
-    });
+    field(ui, id, label, enabled, |ui| number(ui, label, value, kind, &range));
+}
+
+/// The field of a number of `kind`, without its row.
+fn number(ui: &mut Ui, label: &Label, value: &mut f64, kind: UnitKind, range: &RangeInclusive<f64>) {
+    let number = NumberField::new(label.clone(), Bind::given(Some(*value))).unit_kind(kind).range(range.clone()).show(ui);
+    if let Some(typed) = number.edit.value().cloned().flatten() {
+        *value = typed;
+    }
 }
 
 /// A length stored in points and shown in `unit`: a length kind, else points.

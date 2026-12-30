@@ -57,6 +57,31 @@ fn bounded_probes_prefer_signatures_and_resolve_extensions() {
     assert_eq!(super::detect("unknown", b""), None);
 }
 
+#[cfg(feature = "raster-codecs")]
+#[test]
+fn heif_signature_identifies_still_images_not_other_iso_bmff_formats() {
+    // An ordinary HEIC ftyp and a generic HEIF major brand with HEIC compatibility.
+    let heic = b"\0\0\0\x18ftypheic\0\0\0\0mif1heic";
+    let heif = b"\0\0\0\x18ftypmif1\0\0\0\0mif1heic";
+    for bytes in [heic, heif] {
+        assert_eq!(super::detect("artwork", bytes), Some(Format::Heif));
+        assert_eq!(super::detect("artwork.jpg", bytes), Some(Format::Heif));
+    }
+    let mp4 = b"\0\0\0\x18ftypisom\0\0\0\0isommp41";
+    let avif = b"\0\0\0\x18ftypavif\0\0\0\0mif1avif";
+    assert_ne!(super::detect("artwork", mp4), Some(Format::Heif));
+    assert_eq!(super::detect("artwork", avif), Some(Format::Avif));
+
+    let mut late_brand = [0; 68];
+    late_brand[..12].copy_from_slice(b"\0\0\0\x44ftypmif1");
+    late_brand[64..68].copy_from_slice(b"avif");
+    assert_eq!(super::detect("artwork.heic", &late_brand), Some(Format::Avif));
+
+    // An AVIF-looking brand beyond the declared box does not override HEIF.
+    late_brand[..4].copy_from_slice(&64u32.to_be_bytes());
+    assert_eq!(super::detect("artwork", &late_brand), Some(Format::Heif));
+}
+
 #[test]
 fn jpeg_ls_is_told_from_jpeg_and_resolves_its_extension() {
     assert_eq!(super::from_extension("JLS"), Some(Format::JpegLs));

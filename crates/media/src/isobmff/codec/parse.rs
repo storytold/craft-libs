@@ -48,6 +48,8 @@ fn is_video_fourcc(f: &[u8; 4]) -> bool {
             | b"AVdn"
             | b"AVdh"
             | b"mp4v"
+            | b"cvid"
+            | b"CVID"
             | b"encv"
             | b"raw "
             | b"2vuy"
@@ -128,11 +130,13 @@ pub(crate) fn parse_sample_entry(format: FourCc, payload: &[u8], handler: FourCc
         let n = (name[0] as usize).min(31);
         v.compressor_name = String::from_utf8_lossy(&name[1..1 + n]).into_owned();
         v.depth = c.u16()?;
-        let _ctab = c.i16()?;
+        let ctab = c.i16()?;
+        let color_table = parse_sample_entry_color_table(&mut c, f, ctab);
         let mut codec = None;
         let mut bitrate = None;
         let mut log_seen = false;
         let mut dolby_vision_seen = false;
+        let mut stereo_seen = false;
         let base = base_video_fourcc(f);
         for b in boxes(c.rest()).map_while(|b| b.ok()) {
             let p = b.payload;
@@ -150,6 +154,7 @@ pub(crate) fn parse_sample_entry(format: FourCc, payload: &[u8], handler: FourCc
                 _ if DolbyVisionConfig::BOX_KINDS.contains(&b.kind) => {
                     read_once(&mut v.dolby_vision, &mut dolby_vision_seen, DolbyVisionConfig::from_box(b.kind, p));
                 }
+                b"st3d" => read_once(&mut v.stereo_mode, &mut stereo_seen, st3d_stereo_mode(p)),
                 b"mdcv" => v.mastering_display = MasteringDisplay::parse(p),
                 b"clli" if p.len() >= 4 => v.content_light = Some((u16::from_be_bytes([p[0], p[1]]), u16::from_be_bytes([p[2], p[3]]))),
                 b"pasp" => {
@@ -181,6 +186,7 @@ pub(crate) fn parse_sample_entry(format: FourCc, payload: &[u8], handler: FourCc
                 b"jpeg" | b"mjpa" | b"mjpb" => CodecConfig::Jpeg { fourcc: format },
                 b"AVdn" | b"AVdh" => CodecConfig::Dnx { fourcc: format },
                 b"apv1" => CodecConfig::Apv(ApvConfig::default()),
+                b"cvid" | b"CVID" => CodecConfig::Cinepak { fourcc: format, color_table_id: ctab, color_table },
                 _ => unknown(),
             },
         };
@@ -281,6 +287,37 @@ pub(crate) fn parse_sample_entry(format: FourCc, payload: &[u8], handler: FourCc
 fn read_once<T>(slot: &mut Option<T>, seen: &mut bool, value: Option<T>) {
     *slot = if *seen { None } else { value };
     *seen = true;
+}
+
+fn parse_sample_entry_color_table(c: &mut Cur<'_>, fourcc: &[u8; 4], ctab: i16) -> Option<Vec<u8>> {
+    if matches!(fourcc, b"cvid" | b"CVID") && ctab == 0 { parse_qt_color_table(c) } else { None }
+}
+
+fn parse_qt_color_table(c: &mut Cur<'_>) -> Option<Vec<u8>> {
+    let mut probe = c.clone();
+    let seed = probe.u32().ok()?;
+    let flags = probe.u16().ok()?;
+    let size = probe.u16().ok()?;
+    let entries = (size as usize).checked_add(1)?;
+    let payload = probe.bytes(entries.checked_mul(8)?).ok()?;
+    *c = probe;
+    let mut table = Vec::with_capacity(8 + payload.len());
+    table.extend_from_slice(&seed.to_be_bytes());
+    table.extend_from_slice(&flags.to_be_bytes());
+    table.extend_from_slice(&size.to_be_bytes());
+    table.extend_from_slice(payload);
+    Some(table)
+}
+
+/// The `stereo_mode` of an `st3d` payload (Spherical Video V2 RFC: a version 0, flags 0 FullBox
+/// holding one byte). ISO/IEC 14496-12 4.2.2: a FullBox of an unrecognized version is ignored, a
+/// reader of a known version keeps parsing whatever the flags, and it skips the bytes it does not
+/// recognize at the end of the box. A payload too short for the byte holds no mode.
+fn st3d_stereo_mode(p: &[u8]) -> Option<u8> {
+    match p {
+        [0, _, _, _, mode, ..] => Some(*mode),
+        _ => None,
+    }
 }
 
 fn qt_pcm(f: &[u8; 4], a: &AudioParams) -> Result<PcmConfig> {

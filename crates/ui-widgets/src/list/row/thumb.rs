@@ -33,6 +33,11 @@ impl ThumbAspect {
         Self((f32::from(wide) / f32::from(high.max(1))).max(f32::EPSILON))
     }
 
+    /// The width as a multiple of the height.
+    pub fn ratio(self) -> f32 {
+        self.0
+    }
+
     pub(crate) fn high(self, width: f32) -> f32 {
         width / self.0
     }
@@ -280,6 +285,10 @@ pub enum ThumbTargetLook {
 
 /// Paints into a thumbnail's rect through the content painter, which is clipped to it.
 pub type ThumbPaint<'a> = Box<dyn FnOnce(&ContentPainterCx, Rect) + 'a>;
+
+/// Paints into a thumbnail's rect, given the ink of the row's icon; returns whether the row strokes its frame round the
+/// thumbnail's slot.
+pub(in crate::list) type InkedThumbPaint<'a> = Box<dyn FnOnce(&ContentPainterCx, Rect, crate::style::StyleColor) -> bool + 'a>;
 
 /// A thumbnail after the first: its painter and the link glyph before it.
 pub(in crate::list) struct Thumb<'a> {

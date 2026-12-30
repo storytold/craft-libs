@@ -1,0 +1,50 @@
+[package]
+name = "craft-native-crash"
+description = "Writes a crash that is not a Rust panic (a fatal signal, an unhandled Windows exception) to the app's crash log"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))'.dependencies]
+# The signal calls (MIT OR Apache-2.0).
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# The exception filter, the events it wakes the writing thread with, and the crash log file.
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_IO",
+    "Win32_System_Kernel",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+# The panic entries of the same crash log.
+craft-platform = { workspace = true }
+tempfile = "3"
+
+# Not `workspace = true`: the workspace forbids `unsafe`, and `forbid` can't be lifted for one crate. Signal handlers
+# and the exception filter need system calls that have only unsafe bindings, so this crate copies the workspace lints
+# with `unsafe_code = "deny"`, and allows it on the modules that make those calls (AGENTS.md). Keep these tables in
+# step with `[workspace.lints]` in the root Cargo.toml.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(craft_pdf_unicode_fixtures)"] }
+
+[lints.cargo]
+
+[lints.clippy]
+cognitive_complexity = "deny"
+too_many_arguments = "deny"
+wildcard_imports = "deny"
+while_float = "deny"
+dbg_macro = "warn"
+todo = "warn"

@@ -1,11 +1,13 @@
-//! The classic preferences window: OK, Cancel, Prev and Next in a column beside the page, Prev and Next stepping
-//! through the listed pages, OK and Cancel as before, the steps keyed under the window.
+//! The classic preferences window: OK, Cancel, Prev and Next in a column beside the page, Prev and Next clearing the
+//! search and stepping through every page, OK and Cancel as before, the steps keyed under the window. The page list
+//! of a short window scrolls on its own, in the classic layout and in the default paged one.
 
-use craft_ui::contract::Bind;
+use craft_ui::contract::{Bind, Role};
 use craft_ui::patterns::preferences::{
     GroupSpec, PageSpec, PrefValue, PreferencesDraft, PreferencesLayout, PreferencesModel, PreferencesState, PreferencesWindow, RowKind, RowSpec,
 };
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::runtime::env::Scale;
+use craft_ui::testing::{Fixture, pointer, trial};
 use egui::Ui;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -14,16 +16,49 @@ use std::rc::Rc;
 struct Model {
     draft: bool,
     saved: bool,
+    extra_pages: bool,
 }
 
 impl PreferencesModel for Model {
     fn pages(&self) -> Vec<PageSpec<'_>> {
-        vec![
+        let mut pages = vec![
             PageSpec::new("general", "General", vec![RowSpec::new("snap", "Snap", RowKind::Bool(self.draft))]),
             PageSpec::new("tools", "Tools", Vec::new())
                 .group(GroupSpec::new(Some("Options"), vec![RowSpec::new("tips", "Show Tips", RowKind::Bool(true))])),
             PageSpec::new("type", "Type", vec![RowSpec::new("fonts", "Font Previews", RowKind::Bool(true))]),
-        ]
+        ];
+        if self.extra_pages {
+            for title in [
+                "Interface",
+                "Workspace",
+                "Tools and Cursors",
+                "File Handling",
+                "Export",
+                "Performance",
+                "Scratch Disks",
+                "Transparency",
+                "Rulers",
+                "Guides",
+                "Grid",
+                "Slices",
+                "Plug-ins",
+                "History",
+                "Camera Raw",
+                "Color Management",
+                "Units",
+                "Accessibility",
+                "Language",
+                "Input",
+                "Shortcuts",
+                "Sync",
+                "Notifications",
+                "Network",
+            ] {
+                pages.push(PageSpec::new(title, title, Vec::new()));
+            }
+            pages.push(PageSpec::new("updates", "Updates", vec![RowSpec::new("check", "Check for updates", RowKind::Bool(true))]));
+        }
+        pages
     }
     fn set(&mut self, _: &str, value: PrefValue) {
         if let PrefValue::Bool(value) = value {
@@ -76,6 +111,82 @@ fn laid_out(page: &str, layout: PreferencesLayout) -> (Fixture, Rc<RefCell<Model
 fn press(fixture: &mut Fixture, label: &str) {
     let button = fixture.by_label(label).unwrap_or_else(|| panic!("the {label} button"));
     fixture.click(&button).settle();
+}
+
+#[trial]
+fn a_short_classic_window_scrolls_its_categories_without_scrolling_the_page() {
+    scrolls_its_categories(PreferencesLayout::Classic, Some(egui::vec2(650.0, 400.0)), 1.0, egui::vec2(700.0, 460.0));
+}
+
+#[trial]
+fn a_short_paged_window_scrolls_its_categories_without_scrolling_the_page() {
+    scrolls_its_categories(PreferencesLayout::Paged, Some(egui::vec2(650.0, 400.0)), 1.0, egui::vec2(700.0, 460.0));
+}
+
+/// With no window size given, the wheel reaches the last category at twice the interface scale on a 1440 by 900
+/// screen (720 by 450 points).
+#[trial]
+fn a_paged_window_at_twice_the_interface_scale_scrolls_its_categories() {
+    scrolls_its_categories(PreferencesLayout::Paged, None, 2.0, egui::vec2(720.0, 450.0));
+}
+
+/// On a screen too narrow for the page list beside the page, a select above the page lists the pages, and the arrow
+/// keys in the search field step it as they step the list.
+#[trial]
+fn a_narrow_window_lists_its_pages_in_a_select_the_search_field_steps() {
+    let (mut fixture, _, state) = laid_out("general", PreferencesLayout::Paged);
+    assert!(fixture.by_label("Tools").is_some(), "the list shows the pages in a wide window");
+    fixture.window(egui::vec2(360.0, 500.0)).settle();
+    assert!(fixture.by_label("Tools").is_none(), "the other pages wait in the select's menu");
+    let select = fixture.by_role(Role::COMBO_BOX).into_iter().next().expect("the page select");
+    let page = fixture.by_label("Snap").expect("the page's row").rect;
+    assert!(select.rect.bottom() <= page.top(), "the select stands above the page: {:?} {page:?}", select.rect);
+
+    let search = fixture.by_label("Search settings").expect("the search field");
+    fixture.click(&search).settle();
+    fixture.key(egui::Key::ArrowDown, egui::Modifiers::NONE).settle();
+    assert_eq!(state.borrow().selected, "tools", "the arrow key steps to the next page");
+    fixture.key(egui::Key::ArrowUp, egui::Modifiers::NONE).settle();
+    assert_eq!(state.borrow().selected, "general", "and back");
+
+    fixture.click(&select).settle();
+    let row = fixture.by_label("Type").expect("the menu lists the pages");
+    fixture.click(&row).settle();
+    assert_eq!(state.borrow().selected, "type", "a pick in the menu shows the page");
+}
+
+/// A window laid out as `layout`, opened at `size` (its own when `None`) at interface scale `scale` on a screen of
+/// `screen` points, over more categories than its list shows: the wheel over the list brings the last category into
+/// view without moving the shown page, and a click on it opens its page.
+fn scrolls_its_categories(layout: PreferencesLayout, size: Option<egui::Vec2>, scale: f32, screen: egui::Vec2) {
+    let mut state = PreferencesState::default();
+    state.selected = "general".to_owned();
+    let mut model = Model { extra_pages: true, ..Model::default() };
+    let mut fixture = Fixture::new(move |ui| {
+        let mut window = PreferencesWindow::new(Bind::bound(&mut state)).layout(layout).embedded();
+        if let Some(size) = size {
+            window = window.size(size);
+        }
+        let _ = window.show(ui, &mut model);
+    });
+    fixture.scale(Scale::new(scale)).window(screen).settle();
+
+    let over_categories = fixture.by_label("Tools").expect("an upper category is visible").center();
+    let snap = fixture.by_label("Snap").expect("the General page is shown").rect;
+    let updates_visible = |fixture: &Fixture| {
+        fixture.by_label("Updates").and_then(|target| fixture.platform_tree().bounds_of(target.node)).is_some_and(|rect| rect.is_positive())
+    };
+    assert!(!updates_visible(&fixture), "the last category starts below the visible list");
+    for _ in 0..8 {
+        fixture.frame(vec![pointer::moved(over_categories), pointer::wheel(-120.0)]);
+    }
+    fixture.settle();
+
+    assert_eq!(fixture.by_label("Snap").expect("scrolling the categories keeps the General page shown").rect, snap);
+    assert!(updates_visible(&fixture), "the last category is visible to assistive technology after scrolling");
+    let updates = fixture.by_label("Updates").expect("scrolling brings the last category into reach");
+    fixture.click(&updates).settle();
+    assert!(fixture.by_label("Check for updates").is_some(), "clicking the newly visible category opens its page");
 }
 
 #[trial]

@@ -1,9 +1,9 @@
 //! Collections for the trials, written with the derives and nothing else of the library.
 
-use craft_behavior::{DisplayOrder, ItemSource, ScrollPos, Selection, SpanLayout};
+use craft_behavior::{DisplayOrder, ItemSource, NavMove, ScrollPos, Selection, SpanLayout};
 use craft_ui::contract::{
-    Bind, BindMut, Collection, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, DropKind, ItemOutput, ListDrag, Outcome,
-    Role, SelectMode,
+    Bind, BindMut, Collection, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, DropKind, Focus as _, ItemOutput,
+    ListDrag, Outcome, Role, SelectMode,
 };
 use craft_ui::style::StyleCx;
 use craft_ui_test_kit::contract::PlainStyle;
@@ -135,6 +135,12 @@ impl Row {
         Row { common: Common::new(), seen: None, scroll_owner: None }
     }
 
+    /// The row records its rect in `seen` each run.
+    pub fn record_rect(mut self, seen: &'static Cell<Rect>) -> Self {
+        self.seen = Some(seen);
+        self
+    }
+
     pub fn record_scroll_owner(mut self, owner: &'static Cell<Option<Id>>) -> Self {
         self.scroll_owner = Some(owner);
         self
@@ -176,9 +182,11 @@ pub struct List<'a> {
     selection: Option<Bind<'a, Selection<usize>>>,
     scroll: Option<Bind<'a, ScrollPos>>,
     tree: bool,
+    nested_only: bool,
     sized: bool,
     on_empty: Option<&'a Cell<Rect>>,
     drops: Vec<DropKind<'a, usize>>,
+    cursor: Option<&'a RefCell<Vec<NavMove>>>,
 }
 
 impl<'a> List<'a> {
@@ -190,10 +198,24 @@ impl<'a> List<'a> {
             selection: None,
             scroll: None,
             tree: false,
+            nested_only: false,
             sized: false,
             on_empty: None,
             drops: Vec::new(),
+            cursor: None,
         }
+    }
+
+    pub fn docked(mut self) -> Self {
+        self.items = self.items.docked_bar(true);
+        self
+    }
+
+    /// The arrows move a cursor of the list's own (`ItemKeys::Cursor`): its `update` takes each arrow move into `moves`.
+    pub fn cursor(mut self, moves: &'a RefCell<Vec<NavMove>>) -> Self {
+        self.items = self.items.item_keys(craft_ui::contract::ItemKeys::Cursor);
+        self.cursor = Some(moves);
+        self
     }
 
     /// A row drag also carries `map` of it.
@@ -205,6 +227,12 @@ impl<'a> List<'a> {
     /// Takes the drops of `kind` from drags that did not start in the list.
     pub fn takes_drop(mut self, kind: DropKind<'a, usize>) -> Self {
         self.drops.push(kind);
+        self
+    }
+
+    /// A drag of another source selects the unselected row it rests on.
+    pub fn select_under_drag(mut self) -> Self {
+        self.items = self.items.select_under_drag(true);
         self
     }
 
@@ -232,6 +260,12 @@ impl<'a> List<'a> {
             Some(max) => self.items.max_rows(max),
             None => self.items.natural_height(true),
         };
+        self
+    }
+
+    /// Reset the list's unbound scroll when its containing overlay opens.
+    pub fn reset_scroll_on_open(mut self, on: bool) -> Self {
+        self.items.reset_scroll_on_open = on;
         self
     }
 
@@ -269,6 +303,24 @@ impl<'a> List<'a> {
     /// Reordering may land inside the groups of a tree.
     pub fn reorder_into_groups(mut self) -> Self {
         self.items = self.items.reorder(craft_ui::contract::ReorderRule::new().into_groups());
+        self
+    }
+
+    /// Reordering into the groups of a tree, where a drag with Alt held copies.
+    pub fn copy_into_groups(mut self) -> Self {
+        self.items = self.items.reorder(craft_ui::contract::ReorderRule::new().into_groups().copy_with(craft_behavior::CopyKeys::Alt));
+        self
+    }
+
+    /// Reordering between the siblings of the grabbed row, where a drag with Alt held copies.
+    pub fn copy_among_siblings(mut self) -> Self {
+        self.items = self.items.reorder(craft_ui::contract::ReorderRule::new().siblings_only().copy_with(craft_behavior::CopyKeys::Alt));
+        self
+    }
+
+    /// No dragged row may lie at the top level.
+    pub fn nested_only(mut self, on: bool) -> Self {
+        self.nested_only = on;
         self
     }
 
@@ -320,6 +372,14 @@ impl Component for List<'_> {
         self.scroll.as_mut().map(Bind::reborrow)
     }
 
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        let Some(moves) = self.cursor else { return };
+        let arrow = |mv: NavMove, _: craft_behavior::MoveMods| matches!(mv, NavMove::Back | NavMove::Forward | NavMove::Up | NavMove::Down);
+        while let Some((mv, _)) = cx.intents().take_move_where(arrow) {
+            moves.borrow_mut().push(mv);
+        }
+    }
+
     fn finish(self, mut cx: Cx<'_, Self>) -> Self::Output {
         cx.collection_response()
     }
@@ -343,6 +403,10 @@ impl Collection for List<'_> {
     fn item_layout(&self, source: &dyn ItemSource<usize>, width: f32, _: &StyleCx<'_>) -> SpanLayout {
         let layout = if self.sized { SpanLayout::sized(source, width, ROW_H) } else { SpanLayout::new(source, width, ROW_H) };
         if self.tree { layout.tree() } else { layout }
+    }
+
+    fn top_level_takes(&self, _: &ListDrag<usize>) -> bool {
+        !self.nested_only
     }
 
     fn drops(&self) -> &[DropKind<'_, usize>] {

@@ -3,8 +3,8 @@
 #![allow(clippy::panic, clippy::expect_used, reason = "trials assert by panicking")]
 
 use super::{
-    BlockingOverlay, ButtonPlace, Dialog, DialogHost, DialogResult, HostedUnsavedChangesDialog, PromptChoice, RecoveredDocument, RecoveryAnswer,
-    RecoveryDialog, StackDialog, StandardPrompt, UnsavedChangesDialog,
+    Alert, BlockingOverlay, ButtonPlace, Dialog, DialogHost, DialogResult, HostedAlert, HostedUnsavedChangesDialog, PromptChoice, RecoveredDocument,
+    RecoveryAnswer, RecoveryDialog, StackDialog, StandardPrompt, UnsavedChangesDialog,
 };
 use crate::buttons::Button;
 use crate::choice::Checkbox;
@@ -42,6 +42,41 @@ fn escape_closes_a_cancellable_overlay_with_nothing_to_focus() {
     frames.frame(vec![key_press(Key::Escape, Modifiers::NONE)], &mut ui);
     frames.idle(2, &mut ui);
     assert!(!open.get(), "Escape closed the overlay though nothing inside takes the focus");
+}
+
+/// A least size a caller gives a dialog, unlike the default one.
+const GIVEN_LEAST: Vec2 = Vec2::new(300.0, 200.0);
+
+/// The least size a `Dialog::new` has when its caller gives none.
+const DEFAULT_LEAST: Vec2 = Vec2::new(240.0, 120.0);
+
+#[trial]
+fn a_dialog_that_cannot_be_resized_has_no_least_size_but_one_it_is_given() {
+    let least = |dialog: Dialog<'static>| {
+        let mut min = None;
+        let _ = dialog.overlay(|overlay| {
+            min = Some(overlay.size_limits.min);
+            overlay
+        });
+        min
+    };
+    assert_eq!(least(Dialog::new("Fixed").resizable(false)), Some(Vec2::ZERO));
+    assert_eq!(least(Dialog::new("Fixed").overlay(|o| o.min_size(GIVEN_LEAST)).resizable(false)), Some(GIVEN_LEAST));
+}
+
+#[trial]
+fn a_dialog_made_resizable_on_every_edge_has_no_default_least_size_but_one_it_is_given() {
+    let least = |dialog: Dialog<'static>| {
+        let mut min = None;
+        let _ = dialog.overlay(|overlay| {
+            min = Some(overlay.size_limits.min);
+            overlay
+        });
+        min
+    };
+    assert_eq!(least(Dialog::new("Grown")), Some(DEFAULT_LEAST));
+    assert_eq!(least(Dialog::new("Grown").resizable(true)), Some(Vec2::ZERO));
+    assert_eq!(least(Dialog::new("Grown").overlay(|o| o.min_size(GIVEN_LEAST)).resizable(true)), Some(GIVEN_LEAST));
 }
 
 #[trial]
@@ -335,6 +370,34 @@ fn hosted<D: StackDialog>(dialog: D) -> (Rc<RefCell<DialogHost>>, Fixture) {
     (host, fixture)
 }
 
+#[trial]
+fn hosted_alert_can_keep_escape_without_taking_away_confirmation() {
+    for key in [Some(Key::Enter), Some(Key::Space), None] {
+        let alert = Alert::new("Import connection", "No device is available.").close_on_escape(false).show_close_button(false);
+        let (host, mut fixture) = hosted(HostedAlert::new(alert));
+        let ok = fixture.by_label("OK").expect("the acknowledgement is available");
+        assert!(fixture.by_label("Close").is_none(), "the alert has no title-bar close button");
+        assert_eq!(fixture.tree().focused_key(), ok.node);
+        for _ in 0..2 {
+            fixture.key(Key::Escape, Modifiers::NONE).idle(2);
+            assert!(host.borrow().get::<HostedAlert>().is_some(), "Escape keeps the alert open");
+            assert!(host.borrow_mut().take::<HostedAlert>().is_none(), "Escape does not acknowledge the alert");
+            assert_eq!(fixture.tree().focused_key(), ok.node);
+        }
+        if let Some(key) = key {
+            fixture.key(key, Modifiers::NONE).idle(2);
+        } else {
+            fixture.click(&ok).idle(2);
+        }
+        assert!(matches!(host.borrow_mut().take::<HostedAlert>(), Some(DialogResult::Ok(()))));
+    }
+    let alert = Alert::new("Default alert", "The ordinary alert still closes on Escape.");
+    let (host, mut fixture) = hosted(HostedAlert::new(alert));
+    assert!(fixture.by_label("Close").is_some(), "the ordinary alert keeps its title-bar close button");
+    fixture.key(Key::Escape, Modifiers::NONE).idle(2);
+    assert!(matches!(host.borrow_mut().take::<HostedAlert>(), Some(DialogResult::Ok(()))));
+}
+
 /// The choice a hosted `prompt` answers to `key`; Cancel when the host reports the dialog cancelled.
 fn prompt_answer_to(prompt: StandardPrompt, key: Key) -> Option<PromptChoice> {
     let (host, mut fixture) = hosted(prompt);
@@ -378,20 +441,18 @@ fn ticked_and_accepted<D: StackDialog>(dialog: D, tick: bool, accept: &[&str]) -
 #[trial]
 fn apply_to_all_shows_only_with_several_documents_and_rides_the_answer() {
     let save = ["Save"];
-    let unsaved = |remaining: usize, tick: bool| {
-        let (offered, result) = ticked_and_accepted(
-            HostedUnsavedChangesDialog::new(UnsavedChangesDialog::new(CloseScope::Close, "poster.pdf").remaining(remaining)),
-            tick,
-            &save,
-        );
+    let unsaved = |remaining: usize, closes_several: bool, tick: bool| {
+        let question = UnsavedChangesDialog::new(CloseScope::Close, "poster.pdf").remaining(remaining).closes_several(closes_several);
+        let (offered, result) = ticked_and_accepted(HostedUnsavedChangesDialog::new(question), tick, &save);
         match result {
             Some(DialogResult::Ok(answer)) => (offered, answer.answer, answer.apply_to_all),
             other => panic!("the dialog answers Save: {other:?}"),
         }
     };
-    assert_eq!(unsaved(1, true), (false, CloseAnswer::Save, false), "one document: no box, and the answer applies to it alone");
-    assert_eq!(unsaved(3, true), (true, CloseAnswer::Save, true), "several documents: the ticked box rides the answer");
-    assert_eq!(unsaved(3, false), (true, CloseAnswer::Save, false), "an unticked box leaves the answer to this document");
+    assert_eq!(unsaved(1, false, true), (false, CloseAnswer::Save, false), "one document: no box, and the answer applies to it alone");
+    assert_eq!(unsaved(3, false, true), (true, CloseAnswer::Save, true), "several documents: the ticked box rides the answer");
+    assert_eq!(unsaved(3, false, false), (true, CloseAnswer::Save, false), "an unticked box leaves the answer to this document");
+    assert_eq!(unsaved(1, true, true), (true, CloseAnswer::Save, true), "the last document of a command that closes several: the box still shows");
     let recovery = |remaining: usize, tick: bool| {
         let document = RecoveredDocument::new("poster", "poster.pdf", Duration::from_secs(300));
         let (offered, result) = ticked_and_accepted(RecoveryDialog::new(document).remaining(remaining), tick, &["Recover"]);
@@ -525,7 +586,8 @@ fn a_reopened_dialog_focuses_its_first_enabled_field_again() {
 
 /// The window of the title-band trial: room around the dialog to move it in.
 const BAND_ROOM: Vec2 = Vec2::new(900.0, 700.0);
-/// Where a drag in the body starts, from the middle of the dialog's bottom edge: inside the body, far from the title.
+/// Where a drag in the body starts, from the middle of the inner edge of the dialog's bottom grip: inside the body, far
+/// from the title.
 const IN_BODY: Vec2 = Vec2::new(0.0, -6.0);
 /// The drag that starts in the body.
 const BODY_DRAG: Vec2 = Vec2::new(60.0, 40.0);
@@ -562,6 +624,16 @@ const HALF_POINT: f32 = 0.5;
 /// How much narrower one-letter labels make a row of four side buttons, at least.
 const SHORTER_ROW: f32 = 12.0;
 
+/// How far the dialog's edge grips reach in from its edges.
+fn grip_reach(fixture: &Fixture) -> f32 {
+    crate::style::StyleCx::with_root(fixture.ctx(), |cx| crate::contract::grip_band(cx.tokens))
+}
+
+/// The point a drag in the body of `dialog` starts at, above its bottom grip.
+fn in_body(fixture: &Fixture, dialog: Rect) -> Pos2 {
+    dialog.center_bottom() - Vec2::new(0.0, grip_reach(fixture)) + IN_BODY
+}
+
 #[trial]
 fn a_dialog_moves_by_its_title_band_stays_on_screen_and_reopens_where_left() {
     let open = std::rc::Rc::new(Cell::new(true));
@@ -581,7 +653,7 @@ fn a_dialog_moves_by_its_title_band_stays_on_screen_and_reopens_where_left() {
     let start = dialog(&fixture);
     assert!(centred_across(start, fixture.ctx().content_rect()), "the dialog opens centred across the window");
 
-    let from = start.center_bottom() + IN_BODY;
+    let from = in_body(&fixture, start);
     fixture.drag_at(from, BODY_DRAG).settle();
     assert_eq!(dialog(&fixture), start, "a drag that starts in the body moves nothing");
 
@@ -629,10 +701,12 @@ fn a_dialog_moves_by_the_padding_around_its_title() {
     let line = title(&fixture);
     let padding = crate::runtime::env::Env::of_root(fixture.ctx()).tokens.space.pad.dialog;
     assert!(line.top() - start.top() >= padding, "the title lies inside the frame's padding: {line:?} in {start:?}");
+    // Beside the title, between the side grips and the title.
+    let grip = grip_reach(&fixture);
     let points = [
         ("above the title", Pos2::new(line.center().x, (start.top() + line.top()) / 2.0)),
-        ("before the title", Pos2::new((start.left() + line.left()) / 2.0, line.center().y)),
-        ("after the title", Pos2::new(start.right() - 3.0, line.center().y)),
+        ("before the title", Pos2::new((start.left() + grip + line.left()) / 2.0, line.center().y)),
+        ("after the title", Pos2::new((line.right() + start.right() - grip) / 2.0, line.center().y)),
     ];
     for (what, at) in points {
         let before = dialog(&fixture);
@@ -641,7 +715,7 @@ fn a_dialog_moves_by_the_padding_around_its_title() {
         assert_eq!(dialog(&fixture).min - before.min, BAND_DRAG, "a drag in the padding {what} moves the dialog");
     }
     let before = dialog(&fixture);
-    fixture.drag_at(before.center_bottom() + IN_BODY, BODY_DRAG).settle();
+    fixture.drag_at(in_body(&fixture, before), BODY_DRAG).settle();
     assert_eq!(dialog(&fixture), before, "a drag that starts in the body still moves nothing");
 }
 
@@ -1349,6 +1423,97 @@ fn unsaved_dialog_exposes_its_stable_automation_key() {
     fixture.settle();
     assert_eq!(fixture.tree().find_key("unsaved").len(), 1);
 }
+
+/// Horizontal title drag used to save a position without resizing the dialog.
+const OPENING_MOVE: Vec2 = Vec2::new(20.0, 0.0);
+
+/// A resizable dialog with no size of its own, whose content is taller than its window, opens at the share of the
+/// window's height every dialog is capped at. The user may resize it past that, and it reopens at the size it was left
+/// at.
+#[trial]
+fn a_resizable_dialog_opens_within_the_cap_of_every_dialog_and_resizes_past_it() {
+    let fixture_of = |open: &Rc<Cell<bool>>, resizable: bool| {
+        let mut fixture = dialog_fixture(
+            open,
+            move |dialog| {
+                let dialog = dialog.buttons([FooterButton::new("OK", DialogRole::Accept)]);
+                if resizable { dialog.resizable(true).remember(crate::contract::SaveKey::new("trial.dialog-cap")) } else { dialog }
+            },
+            |ui| {
+                for line in 0..60 {
+                    Text::new(format!("Line {line}")).show(ui);
+                }
+            },
+        );
+        fixture.window(TALL_WIDE).settle();
+        fixture
+    };
+    let dialog = |fixture: &Fixture| fixture.by_role(Role::DIALOG).into_iter().next().expect("the dialog is shown").rect;
+    let plain = dialog(&fixture_of(&Rc::new(Cell::new(true)), false));
+    let open = Rc::new(Cell::new(true));
+    let mut fixture = fixture_of(&open, true);
+    let window = fixture.ctx().content_rect();
+    let opened = dialog(&fixture);
+    assert!((opened.height() - plain.height()).abs() < HALF_POINT, "it opens as tall as a dialog of one size: {opened:?}, {plain:?}");
+    assert!(opened.top() > window.top() && opened.bottom() < window.bottom(), "the window shows above and below it: {opened:?} in {window:?}");
+
+    let title =
+        fixture.by_role(Role::HEADING).into_iter().find(|target| fixture.tree().name_of(target.node) == Some("Options")).expect("the title band");
+    fixture.drag(&title, OPENING_MOVE).settle();
+    reopen(&mut fixture, &open);
+    let moved = dialog(&fixture);
+    assert!((moved.height() - opened.height()).abs() < HALF_POINT, "a saved position alone keeps the cap: {opened:?} -> {moved:?}");
+    assert!(moved.left() > opened.left(), "the saved move took effect: {opened:?} -> {moved:?}");
+
+    fixture.drag_at(moved.center_bottom() - Vec2::new(0.0, 1.0), PAST_THE_EDGE).settle();
+    let resized = dialog(&fixture);
+    assert!(resized.height() > opened.height() + HALF_POINT, "its bottom edge resizes it past the cap: {opened:?} -> {resized:?}");
+    reopen(&mut fixture, &open);
+    assert_eq!(dialog(&fixture), resized, "it reopens at the size the user left it at");
+}
+
+/// Caller positions set through either public path bypass the opening cap. Returning to a centered placement
+/// restores the cap, regardless of which path previously supplied a position.
+#[trial]
+fn a_resizable_dialog_its_caller_places_opens_from_its_content() {
+    let dialog_of = |placement: u8| {
+        let open = Rc::new(Cell::new(true));
+        let mut fixture = dialog_fixture(
+            &open,
+            move |dialog| {
+                let dialog = dialog.buttons([FooterButton::new("OK", DialogRole::Accept)]).resizable(true);
+                let pos = Pos2::new(10.0, 10.0);
+                match placement {
+                    1 => dialog.first_place(pos, egui::Align2::LEFT_TOP),
+                    2 => dialog.overlay(|mut overlay| {
+                        overlay.place = crate::contract::overlay::Place::Float(crate::contract::overlay::FloatPlace::at(pos));
+                        overlay
+                    }),
+                    3 => dialog.first_place(pos, egui::Align2::LEFT_TOP).overlay(|mut overlay| {
+                        overlay.place = crate::contract::overlay::Place::Float(crate::contract::overlay::FloatPlace::centred());
+                        overlay
+                    }),
+                    _ => dialog,
+                }
+            },
+            |ui| {
+                for line in 0..60 {
+                    Text::new(format!("Line {line}")).show(ui);
+                }
+            },
+        );
+        fixture.window(TALL_WIDE).settle();
+        fixture.by_role(Role::DIALOG).into_iter().next().expect("the dialog is shown").rect
+    };
+    let centered = dialog_of(0);
+    for placement in [1, 2] {
+        let placed = dialog_of(placement);
+        assert!(placed.height() > centered.height() + HALF_POINT, "placement {placement} opens taller than a centered one: {placed:?}, {centered:?}");
+    }
+    let reset = dialog_of(3);
+    assert!((reset.height() - centered.height()).abs() < HALF_POINT, "centering restores the cap: {reset:?}, {centered:?}");
+}
+
 /// The default size of the dialog in the trial below.
 const OPTIONS_SIZE: Vec2 = Vec2::new(700.0, 400.0);
 

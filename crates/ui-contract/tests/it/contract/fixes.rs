@@ -3,7 +3,8 @@
 
 use craft_behavior::Sense;
 use craft_ui::contract::{
-    Common, Component, Container, ContainerProps, Cx, MeasureCx, OverlayUi, PaintUi, PartsCx, Props as _, Role, Show as _, ShowContainer as _, Sizing,
+    Common, Component, Container, ContainerProps, Cx, IdSource, MeasureCx, OverlayUi, PaintUi, PartsCx, Props as _, Role, Show as _,
+    ShowContainer as _, Sizing,
 };
 use craft_ui::runtime::env::{AppValues, EnvValue};
 use craft_ui::style::StyleCx;
@@ -13,9 +14,38 @@ use craft_ui::testing::memory::scoped;
 use craft_ui::testing::{Frames, is_measuring, trial};
 use craft_ui_test_kit::contract::{PlainStyle, Probe, Seen};
 use egui::{Rect, Response, UiBuilder, Vec2};
+use std::any::TypeId;
 use std::cell::{Cell, RefCell};
 
 type Log = RefCell<Vec<&'static str>>;
+
+#[trial]
+fn hiding_one_pattern_keeps_other_patterns_automatic_ids() {
+    struct FirstPattern;
+    struct SecondPattern;
+
+    let first = IdSource::AutoFor(TypeId::of::<FirstPattern>());
+    let second = IdSource::AutoFor(TypeId::of::<SecondPattern>());
+    let mut frames = Frames::new();
+    let seen = RefCell::new(Seen::default());
+    let mut previous = None;
+    for show_first in [true, false] {
+        frames.frame(vec![], |ui| {
+            if show_first {
+                Probe::new(&seen).id_source(first).show(ui);
+                ui.scope_builder(UiBuilder::new().id_salt(TypeId::of::<SecondPattern>()), |ui| Probe::new(&seen).show(ui));
+            }
+            let a = Probe::new(&seen).id_source(second).show(ui).id;
+            let b = Probe::new(&seen).id_source(second).show(ui).id;
+            let bare = Probe::new(&seen).show(ui).id;
+            assert!(a != b && a != bare && b != bare);
+            let current = (a, b, bare);
+            if let Some(previous) = previous.replace(current) {
+                assert_eq!(current, previous);
+            }
+        });
+    }
+}
 
 /// A style-affecting app value the body hands to its children.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, EnvValue, craft_ui::contract::MemoProps)]
@@ -165,6 +195,59 @@ impl Component for InertPointer {
     fn finish(self, cx: Cx<'_, Self>) -> Response {
         cx.response.clone()
     }
+}
+
+/// An inert leaf that keeps the `cx.rect` its `finish` sees.
+#[derive(Component)]
+struct InertRect<'a> {
+    #[common]
+    common: Common,
+    seen: &'a Cell<Option<Rect>>,
+}
+
+impl Component for InertRect<'_> {
+    const ROLE: Role = Role::BUTTON;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: InertRectStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        Vec2::new(80.0, 30.0)
+    }
+
+    fn inert(&self) -> bool {
+        true
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        self.seen.set(Some(cx.rect));
+        cx.response.clone()
+    }
+}
+
+#[trial]
+fn an_inert_component_has_a_finite_rect_in_every_layout_direction_and_keeps_a_given_rect() {
+    let mut frames = Frames::new();
+    let mut checked = [false; 2];
+    for (i, layout) in [egui::Layout::right_to_left(egui::Align::Center), egui::Layout::bottom_up(egui::Align::Center)].into_iter().enumerate() {
+        frames.frame(vec![], |ui| {
+            ui.with_layout(layout, |ui| {
+                let (flowed, given) = (Cell::new(None), Cell::new(None));
+                InertRect { common: Common::new(), seen: &flowed }.show(ui);
+                let at = Rect::from_min_size(ui.max_rect().center(), Vec2::new(40.0, 20.0));
+                InertRect { common: Common::new(), seen: &given }.show_at(ui, at);
+                if !is_measuring(ui.ctx()) && !ui.is_sizing_pass() {
+                    assert!(flowed.get().is_some_and(|rect| rect.is_finite()), "{layout:?}: {:?}", flowed.get());
+                    assert_eq!(given.get(), Some(at), "{layout:?}");
+                    checked[i] = true;
+                }
+            });
+        });
+    }
+    assert_eq!(checked, [true; 2]);
 }
 
 #[trial]

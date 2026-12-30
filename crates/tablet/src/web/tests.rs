@@ -94,3 +94,109 @@ fn a_mouse_and_a_finger_report_none() {
         }
     }
 }
+
+#[test]
+fn each_canvas_consumes_only_the_pressure_from_its_own_contact() {
+    let mut a = crate::web::CanvasPressure::default();
+    let mut b = crate::web::CanvasPressure::default();
+    a.event(1, "pen", Down, 0.25, true, 1);
+    b.event(2, "pen", Down, 0.65, true, 1);
+    for canvas in [&mut a, &mut b] {
+        canvas.event(1, "pen", Move, 0.4, false, 1);
+        canvas.event(2, "pen", Move, 0.8, false, 1);
+        canvas.event(1, "pen", End, 0.0, false, 1);
+        canvas.event(1, "pen", Move, 0.0, false, 1);
+    }
+    assert_eq!(b.take(), Some(0.8), "B repaints first without draining A");
+    assert_eq!(a.take(), Some(0.4), "A receives its last pressure even after release outside it");
+    assert_eq!(a.take(), None);
+    assert_eq!(b.take(), None);
+}
+
+#[test]
+fn only_canvas_local_takeover_clears_pressure_and_the_held_pen_can_resume() {
+    let mut canvas = crate::web::CanvasPressure::default();
+    canvas.event(1, "pen", Move, 0.8, false, 1);
+    assert_eq!(canvas.take(), None, "a pen starting elsewhere does not supply pressure");
+    canvas.event(2, "pen", Down, 0.8, true, 1);
+    canvas.event(3, "mouse", Move, 0.0, false, 1);
+    assert_eq!(canvas.take(), Some(0.8), "a mouse elsewhere cannot drain this canvas");
+
+    canvas.event(2, "pen", Move, 0.6, true, 1);
+    canvas.event(3, "mouse", Move, 0.0, true, 1);
+    assert_eq!(canvas.take(), None, "the mouse's frame cannot use stale pen pressure");
+
+    canvas.event(2, "pen", Move, 0.7, true, 1);
+    canvas.event(4, "touch", Down, 0.25, true, 1);
+    assert_eq!(canvas.take(), None, "a touch uses its own force");
+    canvas.event(2, "pen", Move, 0.4, false, 1);
+    assert_eq!(canvas.take(), Some(0.4), "the held pen resumes, also off-canvas");
+}
+
+#[test]
+fn another_pointer_on_the_canvas_drops_only_the_waiting_pressure_not_the_pens_sensitivity() {
+    let mut canvas = crate::web::CanvasPressure::default();
+    canvas.event(1, "pen", Down, 0.6, true, 1);
+    canvas.event(5, "touch", Move, 0.0, true, 1);
+    canvas.event(1, "pen", Move, 0.0, true, 1);
+    assert_eq!(canvas.take(), Some(0.0), "a taper to 0 is still a hairline");
+    canvas.event(5, "touch", Move, 0.0, true, 1);
+    canvas.event(1, "pen", Move, 0.5, true, 1);
+    assert_eq!(canvas.take(), Some(0.5), "and 0.5 is still a pressure of this press");
+}
+
+#[test]
+fn a_pen_that_moves_with_nothing_pressed_has_lifted_even_when_its_release_was_missed() {
+    let mut canvas = crate::web::CanvasPressure::default();
+    canvas.event(1, "pen", Down, 0.6, true, 1);
+    assert_eq!(canvas.take(), Some(0.6));
+    canvas.event(1, "pen", Move, 0.0, false, 0);
+    canvas.event(1, "pen", Move, 0.0, false, 0);
+    assert_eq!(canvas.take(), None, "a hovering pen has no pressure");
+    // The same pointer pressing again on the canvas is a new press.
+    canvas.event(1, "pen", Down, 0.5, true, 1);
+    assert_eq!(canvas.take(), None, "pressed with no pressure sensor");
+}
+
+#[test]
+fn a_held_pen_gives_every_frame_its_pressure_and_its_release_frame_once_more() {
+    let mut press = PenPressure::default();
+    press.event("pen", Down, 0.2);
+    assert_eq!(press.frame(), Some(0.2));
+    assert_eq!(press.frame(), Some(0.2), "held still");
+    press.event("pen", Move, 0.15);
+    assert_eq!(press.frame(), Some(0.15));
+    assert_eq!(press.frame(), Some(0.15), "held at the new pressure");
+    press.event("pen", End, 0.0);
+    assert_eq!(press.frame(), Some(0.15), "the release's own frame");
+    assert_eq!(press.frame(), None, "then the pen is up");
+    // A move and the release between two frames: the release's frame gets the move's pressure once.
+    press.event("pen", Down, 0.4);
+    press.event("pen", Move, 0.9);
+    press.event("pen", End, 0.0);
+    assert_eq!(press.frame(), Some(0.9));
+    assert_eq!(press.frame(), None);
+    // A taper to 0 is held as 0.
+    press.event("pen", Down, 0.4);
+    press.event("pen", Move, 0.0);
+    assert_eq!(press.frame(), Some(0.0));
+    assert_eq!(press.frame(), Some(0.0));
+}
+
+#[test]
+fn the_frame_of_another_pointer_gets_no_held_pressure_and_the_pen_resumes_after_it() {
+    let mut press = PenPressure::default();
+    press.event("pen", Down, 0.6);
+    assert_eq!(press.frame(), Some(0.6));
+    press.other_pointer();
+    assert_eq!(press.frame(), None, "the touch's frame");
+    assert_eq!(press.frame(), Some(0.6), "the held pen goes on");
+    press.other_pointer();
+    press.event("pen", Move, 0.3);
+    assert_eq!(press.frame(), Some(0.3), "a pen that reported after the other pointer");
+    // A pen that never pressed with pressure holds nothing.
+    let mut mouse_like = PenPressure::default();
+    mouse_like.event("pen", Down, 0.5);
+    assert_eq!(mouse_like.frame(), None);
+    assert_eq!(mouse_like.frame(), None);
+}
