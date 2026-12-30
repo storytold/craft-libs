@@ -109,6 +109,7 @@ impl<'a> BlendIfBar<'a> {
                 Some(Mixed::Same(range)) => range.row(),
                 _ => [Mixed::Mixed; 4],
             };
+            Text::new(label.clone()).role(TypeRole::Label).show(ui);
             if let Some(Mixed::Same(range)) = &held {
                 let side = |low: u8, high: u8| {
                     let text = |level: u8| units.number(f64::from(level), 0..=0);

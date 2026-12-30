@@ -84,6 +84,30 @@ fn assert_ramps_to(fixture: &mut Fixture, end: Color32, shown: &str) {
     assert_eq!(ramp_ends(fixture), [end, end], "with {shown} picked, both Blend If bars ramp from black to {end:?}");
 }
 
+/// Both Blend If bars name the layer visibly above their handles, not only in the accessibility tree.
+#[trial]
+fn blend_if_layer_names_are_painted_above_their_own_handles() {
+    let (mut fixture, _) = rig(&["Red", "Green", "Blue"], rgb_ends());
+    let shapes = fixture.frame_shapes();
+    for label in ["This Layer", "Underlying Layer"] {
+        let shown = named(&fixture, Role::LABEL, label).expect("the visible layer label");
+        let painted = shapes
+            .iter()
+            .find_map(|shape| match shape {
+                Shape::Text(text) if text.galley.text() == label => Some(text.visual_bounding_rect()),
+                _ => None,
+            })
+            .expect("the layer name is painted");
+        let handle = fixture
+            .by_role(Role::SLIDER)
+            .into_iter()
+            .find(|target| name(fixture.tree(), target.node).is_some_and(|text| text.contains("Black low") && text.contains(label)))
+            .expect("the bar's black handle");
+        assert!(shown.rect.contains(painted.center()), "the paint matches the accessible label");
+        assert!(painted.bottom() <= handle.rect.top(), "the label heads its own layer bar");
+    }
+}
+
 /// Done when: in RGB, Red, Green and Blue ramp both bars to pure red, green and blue; Gray stays black to white; the
 /// pick changes no range.
 #[trial]
