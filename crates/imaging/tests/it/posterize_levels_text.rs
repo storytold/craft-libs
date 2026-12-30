@@ -123,7 +123,7 @@ fn numbers_in_the_dialog_levels_field_are_held_in_range_and_rounded() {
     assert!(seen[..3].iter().all(|x| x == range.start()), "1, 0 and -5 hold at the row's lowest level: {seen:?}");
     assert!(seen[3] == *range.end() && range.end() > range.start(), "300 holds at the row's highest level: {seen:?}");
     assert!(seen[4] < 4.4 && seen[5] > 4.5, "4.4 rounds down and 4.5 up: {seen:?}");
-    assert!(seen.iter().all(|x| x.fract() == 0.0), "every committed level is a whole number: {seen:?}");
+    assert!(seen.iter().all(|x| range.contains(x) && x.fract() == 0.0), "every committed level is a whole number in range: {seen:?}");
 
     // Cleared text is not unreadable text: the value stays.
     let before = value.borrow()[0];
@@ -131,6 +131,23 @@ fn numbers_in_the_dialog_levels_field_are_held_in_range_and_rounded() {
     fixture.click(&field).settle();
     fixture.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).key(Key::Tab, Modifiers::NONE).settle();
     assert_eq!(value.borrow()[0], before, "an emptied field keeps its value");
+}
+
+#[trial]
+fn the_value_for_unreadable_text_stays_inside_an_end_that_rounding_would_pass() {
+    // The range's own step, 0.01, rounds its highest value, 0.125, up to 0.13.
+    let row = [AdjustField::new("levels", "Levels", 0.0..=0.125, 0.0).invalid_as(1.0)];
+    let end = *row[0].range.end();
+    let value = Rc::new(RefCell::new(vec![0.0]));
+    let held = Rc::clone(&value);
+    let mut fixture = Fixture::new(move |ui| {
+        AdjustSliders::new("Narrow", &row, Bind::bound(&mut *held.borrow_mut())).context(AdjustContext::dialog(true)).show(ui);
+    });
+    fixture.host(host("en-US")).room(vec2(420.0, 200.0)).settle();
+
+    enter(&mut fixture, "-", Key::Tab);
+    let now = value.borrow()[0];
+    assert!(now > 0.0 && now <= end, "the value for unreadable text is committed within the range: {now}");
 }
 
 #[trial]

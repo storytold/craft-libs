@@ -463,7 +463,9 @@ impl<'b, 'a, V: Value> Run<'b, 'a, V> {
             .collect();
         self.push(cx, edit, |now, x| set(now, *x));
         if let Some(x) = invalid {
-            let after = set(&self.landed(), field.round(field.clamp(x)));
+            // Rounded as a typed number is, then held in the range again: rounding can pass an end that has more places
+            // than the step.
+            let after = set(&self.landed(), field.clamp(field.round(field.clamp(x))));
             self.set(cx, &field.label, after);
         }
     }
