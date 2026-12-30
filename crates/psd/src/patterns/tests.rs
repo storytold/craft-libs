@@ -328,7 +328,7 @@ fn tiny_channels_in_a_huge_pattern_rect_are_not_zero_padded_without_bound() {
     let vma = pattern_vma_rect_offset(4, &p);
     set_i32(&mut global, vma + 8, 30_000);
     set_i32(&mut global, vma + 12, 30_000);
-    assert!(matches!(parse_pattern_block(&global), Err(PsdError::LimitExceeded("padded pattern channels exceed MAX_PADDED_PATTERN_BYTES"))));
+    assert!(matches!(parse_pattern_block(&global), Err(PsdError::LimitExceeded("padded pattern channels exceed the padding limit"))));
 }
 
 /// A one-channel gray pattern whose 5x3 channel is padded into a `size`x`size` rectangle.
@@ -341,6 +341,33 @@ fn padded_gray_block(size: i32) -> Vec<u8> {
     set_i32(&mut block, vma + 8, size);
     set_i32(&mut block, vma + 12, size);
     block
+}
+
+/// Both limits can be raised above their defaults. The patterns are only measured, so nothing of
+/// their size is allocated.
+#[test]
+fn a_caller_can_raise_the_padding_and_decoded_limits() {
+    const EACH: u64 = 30_000 * 30_000;
+    let one = padded_gray_block(30_000);
+    let count = usize::try_from(MAX_DECODED_BYTES / EACH).unwrap() + 1;
+    let many = one.repeat(count);
+    let read = |decoded, padded| pattern_block_memory(&many, &mut PatternBudget::with_limits(decoded, padded)).len();
+    let all = EACH * count as u64;
+    assert_eq!(pattern_block_memory(&one, &mut PatternBudget::default()).len(), 0);
+    assert_eq!(read(MAX_DECODED_BYTES, all), count - 1);
+    assert_eq!(read(all, all - 1), count - 1);
+    assert_eq!(read(all, all), count);
+}
+
+#[test]
+fn a_pat_file_is_read_within_the_callers_budget() {
+    let patterns = [pat(8, false), pat(8, false)];
+    let file = write_pat_file(&patterns).unwrap();
+    // Two patterns of three 5x3 planes.
+    let mut budget = PatternBudget::with_limits(90, 0);
+    assert_eq!(parse_pat_file_with(&file, &mut budget).unwrap(), patterns);
+    assert_eq!(budget.decoded_left(), 0);
+    assert!(matches!(parse_pat_file_with(&file, &mut PatternBudget::with_limits(89, 0)), Err(PsdError::LimitExceeded(_))));
 }
 
 #[test]

@@ -87,6 +87,7 @@ fn dashes(width: f32, thickness: f32) -> Vec<(f32, f32)> {
     let end = STILL_START + SEGMENT;
     let mut spans = Vec::new();
     let mut at = STILL_START;
+    #[expect(clippy::while_float, reason = "a dash and its gap are three times as long as the bar is thick")]
     while at < end {
         spans.push((at, (at + dash).min(end)));
         at += dash + gap;
@@ -173,10 +174,10 @@ impl Component for Progress {
         match self.fraction() {
             Some(fraction) => {
                 let text = cx.format().percent(f64::from(fraction), 0);
-                access.numeric(Numeric::new(f64::from(fraction), 0.0..=1.0).text(text));
+                access.numeric(Numeric::new(f64::from(fraction), 0.0..=1.0).settable(false).text(text));
             }
             None => {
-                access.numeric(Numeric::empty(0.0..=1.0));
+                access.numeric(Numeric::empty(0.0..=1.0).settable(false));
                 access.busy(true);
             }
         }

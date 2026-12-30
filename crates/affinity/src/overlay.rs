@@ -354,6 +354,7 @@ fn pixels(img: &mut Image, o: &Overlay) -> bool {
 
 /// An encoded original's RGBA pixels, decoded only if it is `width` × `height` as its layer says.
 fn decode(bytes: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
+    craft_png::check_palette(bytes).ok()?;
     let probe = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
     if probe.into_dimensions().ok()? != (width, height) {
         return None;
@@ -662,5 +663,12 @@ mod tests {
         assert!(matches!(apply(&n, &mut work, &mut |w| warnings.push(w.to_string())), Cow::Borrowed(_)));
         assert_eq!(work, 6);
         assert!(warnings.iter().any(|w| w.contains("beyond the work")), "{warnings:?}");
+    }
+
+    #[test]
+    fn a_png_with_a_cut_palette_is_not_decoded() {
+        use craft_png::test_support::{cut_palette_png, indexed_png};
+        assert_eq!(decode(&indexed_png(1, 1, &[10, 20, 30]).unwrap(), 1, 1), Some(vec![10, 20, 30, 128]));
+        assert_eq!(decode(&cut_palette_png(1, 1).unwrap(), 1, 1), None);
     }
 }

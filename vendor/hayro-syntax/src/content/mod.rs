@@ -147,6 +147,8 @@ pub struct UntypedIter<'a> {
     needs_more: bool,
     /// PdfCraft patch: the offset just after the instruction `next` returned last.
     committed: usize,
+    /// Craft patch: the decode limits of the inline images `next` returns, if they were set.
+    limits: Option<crate::DecodeLimits>,
 }
 
 impl<'a> UntypedIter<'a> {
@@ -166,12 +168,27 @@ impl<'a> UntypedIter<'a> {
             complete,
             needs_more: false,
             committed: 0,
+            limits: None,
         }
     }
 
     /// Create a new empty untyped iterator.
     pub fn empty() -> Self {
         Self::new_window(&[], true)
+    }
+
+    /// Craft patch: set the decode limits of the inline images that later calls to `next` return,
+    /// for example to those of the content's document
+    /// ([`Pdf::decode_limits`](crate::Pdf::decode_limits)). An iterator made from bytes gives them
+    /// the default limits until then.
+    pub fn set_decode_limits(&mut self, limits: crate::DecodeLimits) {
+        self.limits = Some(limits);
+    }
+
+    /// Craft patch: the limits set on this iterator, or `None` when none were set.
+    /// An iterator from [`Page::operations`](crate::page::Page::operations) starts with its document's limits.
+    pub fn decode_limits(&self) -> Option<crate::DecodeLimits> {
+        self.limits
     }
 
     /// Return the next instruction.
@@ -259,9 +276,11 @@ impl<'a> UntypedIter<'a> {
                 // Inline images need special casing...
                 if operator.as_ref() == b"BI" {
                     // The ID operator will already be consumed by this.
+                    // Craft patch: the image's stream takes its decode limits from this context.
+                    let ctx = ReaderContext::content_with_limits(self.limits.unwrap_or_default());
                     let Some(inline_dict) = self
                         .reader
-                        .read_without_context::<InlineImageDict<'_>>()
+                        .read_with_context::<InlineImageDict<'_>>(&ctx)
                     else {
                         self.undecided();
                         return None;
@@ -602,6 +621,19 @@ impl<'a> TypedIter<'a, UntypedIter<'a>> {
     /// PdfCraft patch: the offset in the window just after the last instruction `next` returned.
     pub fn committed(&self) -> usize {
         self.untyped.committed
+    }
+
+    /// Craft patch: set the decode limits of the inline images that later calls to `next` return
+    /// (see [`UntypedIter::set_decode_limits`]).
+    pub fn set_decode_limits(&mut self, limits: crate::DecodeLimits) {
+        self.untyped.set_decode_limits(limits);
+    }
+
+    /// Craft patch: the limits set on this iterator, or `None` when none were set.
+    /// An iterator from [`Page::typed_operations`](crate::page::Page::typed_operations) starts with
+    /// its document's limits.
+    pub fn decode_limits(&self) -> Option<crate::DecodeLimits> {
+        self.untyped.decode_limits()
     }
 
     pub(crate) fn from_untyped(untyped: UntypedIter<'a>) -> Self {

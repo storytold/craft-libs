@@ -15,6 +15,13 @@ fn texts(f: &Flow) -> Vec<String> {
 }
 
 #[test]
+fn a_png_with_a_cut_palette_is_not_re_encoded() {
+    use craft_png::test_support::{cut_palette_png, indexed_png};
+    assert!(super::export::to_png(&indexed_png(1, 1, &[10, 20, 30]).unwrap()).is_some());
+    assert_eq!(super::export::to_png(&cut_palette_png(1, 1).unwrap()), None);
+}
+
+#[test]
 fn basic_reader() {
     let rtf = br#"{\rtf1\ansi{\fonttbl{\f0 Arial;}{\f1 Courier New;}}{\colortbl;\red255\green0\blue0;}{\stylesheet{\s0 Normal;}{\s1 heading 1;}}
 {\info{\title My Doc}{\author Ann}}
@@ -718,7 +725,7 @@ fn code_pages_from_ansicpg_and_font_charsets() {
     assert_eq!(texts(&f), ["Normal:ÒÚÛ"]);
     let f = parse(br"{\rtf1\ansi\deff0{\fonttbl{\f0 Arial;}{\f1\fcharset77 Geneva;}}caf\'e9 {\f1 caf\'8e \'d2ok\'d3}\par}").unwrap();
     assert_eq!(texts(&f), ["Normal:café café “ok”"]);
-    // \fcharset255 is the standard OEM character set (CP437).
+    // \fcharset255 names the multilingual DOS character set (CP850).
     let f = parse(br"{\rtf1\ansi\deff0{\fonttbl{\f0 Arial;}{\f1\fcharset255 Terminal;}}caf\'e9 {\f1 caf\'82}\par}").unwrap();
     assert_eq!(texts(&f), ["Normal:café café"]);
     // DOS documents: `\pc` is code page 437, `\pca` 850; a font can name one with `\cpg`.
@@ -729,9 +736,8 @@ fn code_pages_from_ansicpg_and_font_charsets() {
     // A code page number out of range is ignored, not truncated to another one.
     let f = parse(br"{\rtf1\ansi\ansicpg65973 caf\'e9\par}").unwrap();
     assert_eq!(texts(&f), ["Normal:café"]);
-    // The OEM charset (255) is DOS code page 437, like 254.
-    let f = parse(br"{\rtf1\ansi\deff0{\fonttbl{\f0\fcharset255 Courier New;}}\f0 caf\'82\par}").unwrap();
-    assert_eq!(texts(&f), ["Normal:café"]);
+    let f = parse(br"{\rtf1\ansi\deff0{\fonttbl{\f0\fcharset255 OEM;}{\f1\fcharset254 PC;}{\f2\fcharset255\cpg437 Named;}{\f3\cpg437\fcharset255 Other;}}\'9b \f1\'9b \f2\'9b \f3\'9b\par}").unwrap();
+    assert_eq!(texts(&f), ["Normal:ø ¢ ¢ ¢"]);
 }
 
 /// #1653: the East Asian code pages (932 Shift-JIS, 936 GBK, 949 UHC, 950 Big5) decode their
