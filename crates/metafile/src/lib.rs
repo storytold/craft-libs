@@ -275,7 +275,8 @@ pub(crate) fn parse_nested(bytes: &[u8], depth: u8) -> Result<Picture, Error> {
     } else if wmf::is_wmf(b) {
         // A WMF converted from an EMF can carry the original in MFCOMMENT escapes; Office draws
         // the WMF's own records (its dx rounding shows), so the copy is used only when the outer
-        // WMF produces no drawing items of its own, or when the conversion lost a picture.
+        // WMF produces no drawing items of its own, or when the conversion lost a picture that
+        // the copy still has when read to its end.
         let mut parsed = wmf::parse(b)?;
         let nothing_drawn = parsed.cv.items.is_empty();
         if nothing_drawn || lost_a_blended_picture(&parsed) {
@@ -287,7 +288,7 @@ pub(crate) fn parse_nested(bytes: &[u8], depth: u8) -> Result<Picture, Error> {
                 if depth >= MAX_NESTED_DEPTH {
                     parsed.cv.truncated_inside = true;
                 } else if let Ok(mut pic) = parse_nested(emf_bytes, depth + 1)
-                    && (nothing_drawn || pic.items.iter().any(|item| matches!(item, Item::Bitmap { .. })))
+                    && (nothing_drawn || !pic.truncated && pic.items.iter().any(|item| matches!(item, Item::Bitmap { .. })))
                 {
                     pic.skipped_records = pic.skipped_records.saturating_add(parsed.cv.skipped);
                     pic.truncated |= parsed.cv.full() || parsed.cv.truncated_inside;

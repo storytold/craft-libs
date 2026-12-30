@@ -2307,6 +2307,32 @@ fn wmf_that_lost_a_blended_picture_plays_its_emf() {
     assert!(matches!(p.items[..], [Item::Path { .. }, Item::Bitmap { .. }]), "{:?}", p.items);
 }
 
+/// The WMF's own drawing stays when its EMF cannot give back the picture that was lost.
+#[test]
+fn wmf_with_drawing_is_not_replaced_by_an_emf_without_the_picture() {
+    let dib = dib24_bottom_up();
+    let blend = |info: &[u8]| dib_rec(114, &[(32, 2), (36, 2), (100, 2), (104, 2)], &[(40, &[0u8, 0, 255, 0][..])], info, &dib[40..]);
+    let icon = [blend(&dib[..40])];
+    let square = [wrec(0x041B, &cat(vec![h16(20), h16(20), h16(10), h16(10)]))];
+    let play = |inner: &[Vec<u8>], own: &[Vec<u8>]| {
+        let inner = emf(inner, [0; 4], [0, 0, 2500, 1250]);
+        parse(&wmf(&[&wmfc_chunks(&inner, &[inner.len()]), own].concat(), Some([0, 0, 100, 100]))).unwrap()
+    };
+    let has_picture = |p: &Picture| p.items.iter().any(|i| matches!(i, Item::Bitmap { .. }));
+    assert!(has_picture(&play(&icon, &square)));
+    // The EMF is read only up to its limit on saved states, before the last blended picture.
+    let saves = vec![erec(33, &[]); crate::MAX_STACK + 1];
+    let p = play(&[&icon[..], &saves, &icon].concat(), &square);
+    assert!(!has_picture(&p) && p.items.len() == 1, "{:?}", p.items);
+    // The EMF's picture is not readable either.
+    let p = play(&[blend(&[0; 40]), erec(43, &cat(vec![e32(1), e32(1), e32(9), e32(9)]))], &square);
+    assert_eq!(p.items, play(&[], &square).items);
+    // The WMF has a picture of its own that was left out.
+    let bad = wrec(0x0F43, &cat(vec![h32(0x00CC_0020), h16(0), h16(2), h16(2), h16(0), h16(0), h16(20), h16(20), h16(0), h16(0), vec![0; 40]]));
+    let p = play(&icon, &[&square[..], &[bad]].concat());
+    assert!(!has_picture(&p) && p.dropped_images == 1, "{:?}", p.items);
+}
+
 #[test]
 fn wmf_malformed_or_oversized_wmfc_is_rejected_without_panic() {
     let inner = sample_ole_emf();
