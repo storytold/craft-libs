@@ -176,6 +176,23 @@ fn a_rename_starts_with_the_translated_name() {
     }
 }
 
+/// Enter in the rename field of a snapshot whose name has spaces around it renames nothing while nothing was typed.
+#[trial]
+fn an_unedited_name_with_spaces_around_it_is_not_a_rename() {
+    for (typed, expected) in [("", Vec::new()), ("2", vec![HistoryEvent::rename(7, "Draft2")])] {
+        let seen: Seen = Rc::new(RefCell::new(Vec::new()));
+        let sink = seen.clone();
+        let rows = vec![HistoryRow::snapshot(7, " Draft")];
+        let mut fixture = Fixture::new(move |ui| sink.borrow_mut().extend(HistoryPanel::new(&rows, Some(HistoryKey::Snapshot(7))).show(ui).events));
+        fixture.record_paint().settle();
+        let name = fixture.texts().iter().find(|run| run.text.trim() == "Draft").expect("the name is painted").rect;
+        fixture.click_at(name.center()).click_at(name.center()).settle();
+        fixture.key(egui::Key::End, egui::Modifiers::NONE).type_text(typed).key(egui::Key::Enter, egui::Modifiers::NONE).settle();
+        let renames: Vec<HistoryEvent> = seen.borrow().iter().filter(|event| matches!(event, HistoryEvent::Rename { .. })).cloned().collect();
+        assert_eq!(renames, expected, "typed {typed:?}");
+    }
+}
+
 /// The format the panel painted the label `label` in: the style of the one run its galley holds. A label that came
 /// back as more than one run is not the label this panel draws, so the trial stops rather than read the first style.
 fn painted_label(shapes: &[egui::Shape], label: &str) -> egui::TextFormat {

@@ -215,6 +215,11 @@ impl CxCore<'_> {
     pub(super) fn refuses_edits(&self) -> bool {
         self.resolved.read_only || !self.resolved.enabled
     }
+
+    /// Whether a press of the component or one of its parts is down, or ended in this pass.
+    pub(super) fn press_busy(&self) -> bool {
+        self.press_held() || self.press_released() || self.press_cancelled().is_some()
+    }
 }
 
 impl<V: Value> ValueCx<'_, '_, V> {

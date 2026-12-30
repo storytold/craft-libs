@@ -845,7 +845,7 @@ impl<'a> TimelineRuler<'a> {
 
     /// The assistive technology `SetValue` requests: the playhead, or the range part a node stands for, goes to the frame
     /// nearest the time asked for, or to a limit of its node's range or of a range's shortest length, on a frame or not.
-    /// A request during a drag is dropped.
+    /// A request during a drag is dropped. A range part scrolled out of view keeps its node, and takes requests.
     fn run_set_value(&mut self, cx: &mut Cx<'_, Self>, axis: &TimeAxis, live: bool, in_out_live: bool) {
         let rate = axis.format.rate;
         let end = axis.end.max(Tick::ZERO);
