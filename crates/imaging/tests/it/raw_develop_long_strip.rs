@@ -290,3 +290,19 @@ fn the_wheel_the_scroll_bar_and_the_end_and_home_keys_move_along_a_filmstrip_of_
         assert_eq!(shown(&host, &mut fixture), was, "and showed no other photo ({case})");
     }
 }
+
+#[trial]
+fn the_photo_shown_stays_in_view_when_the_names_or_the_sort_move_the_tiles() {
+    for horizontal in [false, true] {
+        for browse in [json!({"showNames": false}), json!({"reverse": true}), json!({"sort": "fileName", "reverse": true})] {
+            let case = format!("under the preview: {horizontal}, {browse}");
+            let (host, mut fixture) = photos(500, 0, horizontal);
+            show(&host, 400);
+            fixture.idle(6);
+            assert!(strip_shows(&fixture).contains(&400), "{case}: {:?}", strip_shows(&fixture));
+            set(&host, &mut fixture, browse);
+            fixture.idle(6);
+            assert!(strip_shows(&fixture).contains(&400), "{case}: {:?}", strip_shows(&fixture));
+        }
+    }
+}

@@ -431,8 +431,8 @@ pub struct RawDevelopWorkspace {
     current: usize,
     /// The filmstrip tile to scroll into view on the next pass it is drawn.
     reveal_item: Option<usize>,
-    /// The orientation the filmstrip was drawn in on the last pass; `None` while it is not drawn.
-    strip_drawn: Option<StripOrientation>,
+    /// How the filmstrip was drawn on the last pass; `None` while it is not drawn.
+    strip_drawn: Option<StripDrawn>,
     /// The filmstrip raws selected beside the current one, which always stays among them.
     selected: Selection<usize>,
     /// The other filmstrip raws' settings, which an edit changes on the selected ones; the current raw's slot is unused.
@@ -1181,10 +1181,26 @@ fn flag(field: &str, value: &serde_json::Value) -> Result<bool, String> {
     value.as_bool().ok_or_else(|| FieldRefusal::Rejects(value).message(field))
 }
 
+/// What places the filmstrip's tiles: its orientation, whether they show the names under them, and their sort.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct StripDrawn {
+    orientation: StripOrientation,
+    names: bool,
+    sort: RawSortBy,
+    reverse: bool,
+}
+
+impl StripDrawn {
+    fn of(browse: &RawBrowse) -> Self {
+        StripDrawn { orientation: browse.orientation, names: browse.show_names, sort: browse.sort, reverse: browse.reverse }
+    }
+}
+
 /// The filmstrip tile to scroll into view, now or once it can be: the one asked for, `asked`, or `current`, the
-/// photograph shown, in a strip that was not drawn on the last pass or was drawn in the other orientation (`before`,
-/// against `drawn` now; `None` is not drawn), since such a strip starts scrolled to its first tile.
-fn pending_reveal(asked: Option<usize>, current: usize, before: Option<StripOrientation>, drawn: Option<StripOrientation>) -> Option<usize> {
+/// photograph shown, in a strip drawn in another way than on the last pass (`before`, against `drawn` now; `None` is not
+/// drawn). A strip that was not drawn, or was drawn in the other orientation, starts scrolled to its first tile, and
+/// tiles of another size or in another order move the photographs it showed.
+fn pending_reveal(asked: Option<usize>, current: usize, before: Option<StripDrawn>, drawn: Option<StripDrawn>) -> Option<usize> {
     asked.or((drawn.is_some() && drawn != before).then_some(current))
 }
 
@@ -1444,7 +1460,7 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 // The filmstrip: its tiles in the sort's order, the filter's ones only.
                 // Every run of the strip this pass gets the reveal. A run that measures the workspace (its first pass, and
                 // the first at another size) scrolls nothing, so it leaves the reveal to the run that shows it.
-                let drawn = strip_on.then(|| browse.borrow().orientation);
+                let drawn = strip_on.then(|| StripDrawn::of(&browse.borrow()));
                 let pending = pending_reveal(w.reveal_item, w.current, w.strip_drawn, drawn);
                 let reveal = due_reveal(pending, strip_on, &order);
                 if !craft_ui::runtime::measure::active(ui.ctx()) {
