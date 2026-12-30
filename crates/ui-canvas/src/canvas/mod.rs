@@ -85,7 +85,7 @@ pub use navigate::{
     Autoscroll, BirdsEyeView, FlickPan, MiddleAutoscrollFeel, MiddleButton, MiddlePress, NavigateBar, NavigateBarOutput, NavigationOptions, PageKey,
     TurnAxis, WheelAction, WheelInput, WheelNavigation, WheelScheme, pan, wheel_turn,
 };
-pub use rotate::{RotateView, RotateViewOutput, RotateViewStyle, ViewTurn};
+pub use rotate::{RotateView, RotateViewOutput, RotateViewOverlay, RotateViewStyle, ViewTurn};
 pub use tools::{CoveredEdges, HandTool, LayerBounds, RotateViewTool, ScrollBounds, ViewCommands, ViewFit, ViewRequest, ViewTarget, ZoomTool};
 pub use zoom_motion::{EaseToken, HoldZoom, ZoomAnimation, ZoomDrag, easing_view};
 
