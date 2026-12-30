@@ -167,6 +167,10 @@ impl<C: Component> Erased for Typed<'_, '_, C> {
         self.comp.get_ref().common(Internal::new())
     }
 
+    fn note_measured(&mut self, env: &Env) {
+        crate::contract::note_measured(self.comp.get(), env);
+    }
+
     #[inline(never)]
     fn take_common(&mut self) -> Common {
         let common = std::mem::take(self.comp.get().common_mut(Internal::new()));
@@ -775,6 +779,7 @@ pub(crate) fn show_leaf_at<C: Component + Meta<Shape = crate::contract::shape::L
         return bind_tree(ui, |ui| show_leaf_at(slot, ui, at, tip));
     }
     let place = Env::of(ui);
+    crate::contract::change_kept(slot, &place);
     show_leaf(slot, ui, (at, place), tip)
 }
 
@@ -791,6 +796,7 @@ pub(crate) fn show_container_at<C: Container, R>(
         return bind_tree(ui, |ui| show_container_at(slot, ui, at, body, tip));
     }
     let place = Env::of(ui);
+    crate::contract::change_kept(slot, &place);
     show_container(slot, ui, (at, place), body, tip)
 }
 
@@ -830,6 +836,7 @@ pub(crate) fn show_container_taking<C: Container, R>(
         return bind_tree(ui, |ui| show_container_taking(slot, ui, rect, body));
     }
     let place = Env::of(ui);
+    crate::contract::change_kept(slot, &place);
     let inert = {
         let comp = held(slot);
         let id = next_id(&*comp, ui);
@@ -955,9 +962,10 @@ pub(crate) fn show_items<'r, C: Collection>(
     if !crate::runtime::pass_state::in_component_tree() {
         return bind_tree(ui, |ui| show_items(slot, ui, source, item));
     }
+    let place = Env::of(ui);
+    crate::contract::change_kept(slot, &place);
     let mut hooks = crate::contract::items::ItemsHooks::<C>::new(source, item);
     let mut typed = Typed::owned(slot, &mut hooks);
-    let place = Env::of(ui);
     super::run(&mut typed, ui, ShowAt::Flow, None, place);
     typed.output()
 }

@@ -2,6 +2,7 @@
 
 pub(crate) mod body;
 mod canvas_layer;
+mod change;
 mod collection;
 mod container;
 mod cx;
@@ -50,6 +51,7 @@ pub use crate::runtime::access::{
     Access, FieldLabel, GridPlace, Name, Numeric, OutlineLevel, Politeness, PopupKind, Role, RunDirection, SetPosition, SubNode, announce,
 };
 pub use crate::runtime::commands::{CommandSet, Commands};
+pub use crate::runtime::env::changes::AnyChange;
 pub use crate::runtime::keys::MenuKey;
 pub use crate::runtime::memory::{Remember, Savable, SaveKey, Slot};
 pub use crate::runtime::motion::{Animate, Interpolate, MotionSpec, Presence, Tween, spec};
@@ -61,6 +63,10 @@ pub use body::grip_band;
 pub use body::keep_inside;
 pub(crate) use canvas_layer::CanvasUnderlay;
 pub use canvas_layer::{CanvasControl, CanvasLayer, publish_canvas_underlay};
+#[cfg(feature = "testing")]
+pub(crate) use change::PROBE;
+pub use change::{Change, ChangeCx, Changeable};
+pub(crate) use change::{Taken, change_kept, changed, note_measured};
 // PLAN: assumed body::scroll::scroll_position(ctx: &Context, owner: Id) -> ScrollPos (widgets-w2)
 pub use body::scroll::{reset_scroll, scroll_extent, scroll_position, scroll_revealing, scrolled_down_around};
 #[doc(hidden)]
@@ -104,7 +110,7 @@ pub use items::{ColumnCommands, SweepApply, SweepStep, cancel_rename, commit_ren
 pub use items::{EmptyTextStyle, HeaderTextStyle};
 #[doc(hidden)]
 pub use items::{RowToggle, put_toggle_names};
-pub use items::{measure_item, show_item, show_item_in_flow};
+pub use items::{measure_built_item, measure_item, show_item, show_item_in_flow};
 #[doc(hidden)]
 pub use label::colon_of;
 pub use label::{
@@ -278,6 +284,19 @@ pub trait Meta {
     #[doc(hidden)]
     fn set_sizing(&mut self, sizing: Sizing, _: Internal) {
         self.common_mut(Internal::new()).sizing = Some(sizing);
+    }
+    /// The component after `change`, when that is a `Changeable::Change` of its type; the derive writes it.
+    #[doc(hidden)]
+    fn changed(self, _change: &dyn std::any::Any, _cx: &ChangeCx<'_>) -> Self
+    where
+        Self: Sized,
+    {
+        self
+    }
+    /// Whether `change` is a `Changeable::Change` of the component's type; the derive writes it.
+    #[doc(hidden)]
+    fn takes_change(_change: &dyn std::any::Any) -> bool {
+        false
     }
 }
 
@@ -834,8 +853,9 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
 
     /// Whether the layout sizes its items from their own measure: the items step measures every item at its ideal
     /// size and hands the largest to `item_layout_in_room` and `ideal_width`. The measure is kept while the items' inputs
-    /// hold (the rows stamp or the source's revision, the item count, the room, the env, `dress_inputs` and, in a view
-    /// `filtered` made, the items' positions in the caller's source).
+    /// hold (the rows stamp or the source's revision, the item count, the room, the env, `dress_inputs`, in a view
+    /// `filtered` made the items' positions in the caller's source, and in a scope with a `Change` every value of the
+    /// scope).
     fn measures_items(&self) -> bool {
         false
     }
@@ -1105,7 +1125,8 @@ pub trait Show: Component + Meta<Shape = shape::Leaf> + sealed::Show {
     }
 
     /// Measures without allocating: steps 1 to 5 under the id `show` would use next. It registers no id, opens no
-    /// memory stage and reads memory through a peek that moves no slot.
+    /// memory stage and reads memory through a peek that moves no slot. In a scope an app may change components in
+    /// (`Change`), measure `with_changes(ui)`: the component as it is shown.
     fn measure_in(&mut self, ui: &Ui, proposal: Proposal) -> Vec2 {
         run::measure_under(self, ui, None, proposal, None)
     }
@@ -1132,12 +1153,14 @@ pub trait ShowContainer: Container + sealed::ShowContainer {
     /// Measures the container with `body` without allocating: steps 1 to 5 under the id `show` would use next, with
     /// the body, header, footer and end regions run once in an invisible sizing pass, laid out as `show` lays them
     /// out. The size comes from this pass's content alone; along an axis the body scrolls on it is at most the room.
+    /// In a scope an app may change components in (`Change`), measure `with_changes(ui)`: the container as it is shown.
     fn measure_in<R>(&mut self, ui: &Ui, proposal: Proposal, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R) -> Vec2 {
         run::measure_container(self, ui, proposal, &mut body, None, None)
     }
 
     /// Measures with the supplied environment when the caller has no parent `Ui`. The proposal supplies the room;
-    /// the body, header, footer and end regions use the same read-only sizing pipeline as [`Self::measure_in`].
+    /// the body, header, footer and end regions use the same read-only sizing pipeline as [`Self::measure_in`]. The
+    /// container takes the changes of `env` from `with_changes_of(env)`.
     fn measure_with_env<R>(
         &mut self,
         ctx: &egui::Context,

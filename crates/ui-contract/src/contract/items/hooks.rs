@@ -791,7 +791,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 #[cfg(feature = "testing")]
                 crate::runtime::measure::count_row_build(&ctx, item_id);
                 let item = (self.item)(&key, &mut icx);
-                let mut item = comp.dress(item, &state);
+                let mut item = crate::contract::changed(comp.dress(item, &state), &base_env);
                 let animated = animated_items && ListItemMotion::applies_to(crate::contract::Component::feedback_role(&item));
                 let show_lead = focused && (!animated || focus.visible);
                 // A popup list whose host forwards keys always shows its lead.
