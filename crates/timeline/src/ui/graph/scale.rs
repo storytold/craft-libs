@@ -6,7 +6,7 @@ use craft_theme::Stateful;
 use craft_ui::contract::{Bind, Common, Component, Cx, MeasureCx, Meta as _, PaintUi, Props as _, Role, Styled as _};
 use craft_ui::primitives::TextRun;
 use craft_ui::runtime::env::Label;
-use craft_ui::style::{ComponentStyle, StyleColor, StyleCx, TextLook, TypeRole, UiTokens, grown};
+use craft_ui::style::{ComponentStyle, StyleColor, StyleCx, TextLook, TypeRole, grown};
 use egui::{Pos2, Response, Vec2};
 
 use super::{GraphEditor, GraphLayout, GraphMode, GraphRange, VALUE_ROLE};
@@ -71,11 +71,10 @@ impl GraphScale {
         GraphScale::new("Value", GraphMode::Value, "1532.0").low("168.0").legend(["X", "Y"])
     }
 
-    /// The height the texts take in the roles `name` and `end`: an end of the range at the top and at the bottom, and
+    /// The height the texts take in lines `name` and `end` high: an end of the range at the top and at the bottom, and
     /// between them the name over the legend.
-    fn lines(tokens: &UiTokens, name: TypeRole, end: TypeRole) -> f32 {
-        let line = |role: TypeRole| tokens.typography.get(role).line_height;
-        (line(name) + line(end)).max(2.0 * line(end))
+    fn lines(name: f32, end: f32) -> f32 {
+        (name + end).max(2.0 * end)
     }
 
     fn name_run<'t>(name: &'t str, style: &GraphScaleStyle) -> TextRun<'t> {
@@ -126,7 +125,9 @@ impl Component for GraphScale {
         ]
         .into_iter()
         .fold(0.0, f32::max);
-        let lines = grown(Self::lines(cx.tokens, style.name.role, style.end.role), Self::lines(cx.tokens, TypeRole::Body, VALUE_ROLE));
+        let sizes = &cx.tokens.typography;
+        let own = Self::lines(sizes.get(TypeRole::Body).line_height, sizes.get(VALUE_ROLE).line_height);
+        let lines = grown(Self::lines(style.name.line_height(sizes), style.end.line_height(sizes)), own);
         Vec2::new(width, (style.control * super::inline_plot(self.mode).controls()).max(lines))
     }
 

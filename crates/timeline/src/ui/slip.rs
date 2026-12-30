@@ -100,10 +100,18 @@ pub struct SlipMonitorStyle {
     pub over_picture: StyleColor,
     /// The offset timecode in the offset bar: the accent tone.
     pub accent: StyleColor,
-    /// The height of a timecode, name or offset row, in points: the heading's line height.
+    /// The height of a timecode, name or offset row, in points: the heading's line height. A higher line of the captions
+    /// deepens the rows.
     pub line: f32,
     /// The room between the monitor's edge and its pictures and offset bar.
     pub inset: f32,
+}
+
+impl SlipMonitorStyle {
+    /// The height a line of text takes: the readouts', or a taller caption's.
+    fn line(&self, sizes: &craft_theme::TypeTokens) -> f32 {
+        self.line.max(self.caption.grown_line(TypeRole::Caption, sizes))
+    }
 }
 
 /// Display only, on a black plate across the monitor: the new In and Out large, the neighbours half size over the outer
@@ -169,7 +177,8 @@ impl Component for SlipMonitor<'_> {
         Vec2::new(cx.room.unwrap_or(0.0), 0.0)
     }
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let (slots, plate, bar) = self.rects(cx.rect.shrink(cx.style.inset), cx.style.line);
+        let line = cx.style.line(cx.env.type_sizes());
+        let (slots, plate, bar) = self.rects(cx.rect.shrink(cx.style.inset), line);
         let words = cx.words::<SlipWords>();
         let key = cx.resolved.automation_key.map(str::to_owned);
         // The slip shows as one composite picture: the four frames and their timecodes on a black plate the shape of the
@@ -195,7 +204,7 @@ impl Component for SlipMonitor<'_> {
                 let size = draw.layout(&run, slots[i].width()).size();
                 draw.text(Rect::from_center_size(slots[i].center(), size), &run);
             }
-            let r = self.time_rect(slots[i], cx.style.line);
+            let r = self.time_rect(slots[i], line);
             let align = match i {
                 0 => HAlign::Start,
                 3 => HAlign::End,
@@ -203,12 +212,13 @@ impl Component for SlipMonitor<'_> {
             };
             // The new In and Out read as the slip's result, large; the neighbours' as captions. All four stand over their
             // pictures, so they take the over-picture ink.
-            let role = if matches!(i, 1 | 2) { TypeRole::Heading } else { cx.style.caption.role };
-            let run = TextRun::new(frame.timecode.as_str()).role(role).color(cx.style.over_picture).align(align).elide();
+            let time = TextRun::new(frame.timecode.as_str());
+            let time = if matches!(i, 1 | 2) { time.role(TypeRole::Heading) } else { time.look(&cx.style.caption) };
+            let run = time.color(cx.style.over_picture).align(align).elide();
             ui.draw().text(r, &run);
         }
         let gap = Rect::from_min_max(pos2(slots[0].right(), slots[0].top()), pos2(slots[3].left(), slots[1].top()));
-        if gap.width() > 0.0 && gap.height() >= cx.style.line * 3.0 {
+        if gap.width() > 0.0 && gap.height() >= line * 3.0 {
             let previous = words.previous.fill(&[("name", self.frames[0].name.as_str())]);
             let next = words.next.fill(&[("name", self.frames[3].name.as_str())]);
             let names = [
@@ -216,9 +226,9 @@ impl Component for SlipMonitor<'_> {
                 if self.frames[0].name.as_str().is_empty() { "" } else { &previous },
                 if self.frames[3].name.as_str().is_empty() { "" } else { &next },
             ];
-            let top = gap.center().y - cx.style.line * 1.5;
+            let top = gap.center().y - line * 1.5;
             for (i, name) in names.iter().enumerate() {
-                let rect = Rect::from_min_size(pos2(gap.left(), top + i as f32 * cx.style.line), vec2(gap.width(), cx.style.line));
+                let rect = Rect::from_min_size(pos2(gap.left(), top + i as f32 * line), vec2(gap.width(), line));
                 // The clip's name leads; the neighbours under it are captions.
                 let run = if i == 0 {
                     TextRun::new(*name).role(TypeRole::BodyStrong).color(cx.style.strong)
@@ -238,12 +248,13 @@ impl Component for SlipMonitor<'_> {
         let time = TextRun::new(self.offset.0.as_str()).role(TypeRole::Heading).color(cx.style.accent).elide();
         let time_width = ui.draw().layout(&time, bar.width() / 2.0).size().x;
         let left = Rect::from_min_max(bar.min, pos2((bar.left() + time_width).min(bar.center().x), bar.bottom()));
-        let right = Rect::from_min_max(pos2(left.right() + cx.style.line, bar.top()), bar.max);
+        let right = Rect::from_min_max(pos2(left.right() + line, bar.top()), bar.max);
         ui.draw().text(left, &time);
         ui.draw().text(right, &TextRun::new(offset.as_str()).role(TypeRole::Heading).color(color).align(HAlign::End).elide());
     }
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
-        let (slots, _, bar) = self.rects(cx.rect.shrink(cx.style.inset), cx.style.line);
+        let line = cx.style.line(cx.env.type_sizes());
+        let (slots, _, bar) = self.rects(cx.rect.shrink(cx.style.inset), line);
         let words = cx.words::<SlipWords>();
         let captions = self
             .frames
@@ -257,7 +268,7 @@ impl Component for SlipMonitor<'_> {
         }
         for (i, frame) in self.frames.iter().enumerate() {
             let node = access.node(TIMECODE.at(i as u64), Role::LABEL);
-            node.automation_key(TIME_KEYS[i]).bounds(self.time_rect(slots[i], cx.style.line));
+            node.automation_key(TIME_KEYS[i]).bounds(self.time_rect(slots[i], line));
             node.name = Name::Text(frame.timecode.as_str().to_owned());
         }
         let node = access.node(OFFSET_TIMECODE, Role::LABEL);
