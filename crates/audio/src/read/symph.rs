@@ -410,7 +410,16 @@ impl Symph {
                 self.flac_next = Some(pts.saturating_add(packet.dur.get()));
             }
             let decoded = match &mut self.vorbis {
-                Some(vorbis) => vorbis.decode(&packet.data).map(|block| block.channels).map_err(|_| SymError::DecodeError("vorbis: damaged packet")),
+                Some(vorbis) => match vorbis.decode(&packet.data) {
+                    Ok(mut block) => {
+                        // A damaged setup header can hold values too large for a sample, as in `planes`.
+                        for s in block.channels.iter_mut().flatten().filter(|s| !s.is_finite()) {
+                            *s = 0.0;
+                        }
+                        Ok(block.channels)
+                    }
+                    Err(_) => Err(SymError::DecodeError("vorbis: damaged packet")),
+                },
                 None => match decoder.decode(&packet) {
                     Ok(decoded) => Ok(planes(&decoded, &mut self.interleaved)?),
                     Err(e) => Err(e),
