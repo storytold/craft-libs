@@ -7,6 +7,9 @@ license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 
+[features]
+ndof = ["dep:libloading"]
+
 # `NSMenuDidBeginTrackingNotification` and `NSMenuDidEndTrackingNotification`, observed through
 # `NSNotificationCenter` with a block. A Save panel made with `-init`, and the target of a pop-up menu's action.
 # The active display list and an image's pixel bytes from Core Graphics. A local `NSEvent` monitor for the tablet
@@ -14,6 +17,8 @@ repository.workspace = true
 # started from the view of a `raw-window-handle` window, and Core Graphics' count of button releases. `libc`: looking up an accessibility setting by name
 # (`accessibility`). CoreText's font list and its change notice (`fonts`).
 [target.'cfg(target_os = "macos")'.dependencies]
+# Load the optional system 3D mouse client only when a host requests it.
+libloading = { version = "0.8", optional = true }
 block2 = "0.6.2"
 libc = "0.2"
 objc2 = { version = "0.6.4", default-features = false, features = ["std"] }

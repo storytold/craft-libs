@@ -6,7 +6,7 @@
 
 use std::time::{Duration, Instant};
 
-#[cfg(any(target_os = "windows", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 mod client;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 pub mod hid;
@@ -16,7 +16,7 @@ mod linux;
 mod report;
 #[cfg(target_os = "windows")]
 mod windows;
-#[cfg(any(target_os = "windows", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 pub use client::{Client, Report};
 
 // Normalize desktop reader samples to the same full cap deflection

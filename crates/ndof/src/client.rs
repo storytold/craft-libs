@@ -5,6 +5,8 @@ use std::time::Instant;
 use super::linux as ndof;
 #[cfg(target_os = "windows")]
 use super::windows as ndof;
+#[cfg(target_os = "macos")]
+use craft_appkit::ndof;
 pub use ndof::Report;
 
 use super::{FocusedField, Input, NavigationTarget, PanelScroll, Step};
@@ -23,14 +25,14 @@ struct Receiver {
 
 impl Client {
     /// Connect once. An absent driver leaves the host fully usable.
-    pub fn open(app: &str) -> Option<Self> {
-        Self::connect(app, false, |_| {})
+    pub fn open(app: &str, signature: [u8; 4]) -> Option<Self> {
+        Self::connect(app, signature, false, |_| {})
     }
 
     /// Register a model viewport. The host gets device resets and button masks even while
     /// its bindings dialog is open. This callback runs on the driver thread.
-    pub fn open_spatial(app: &str, buttons: impl Fn(Report) + Send + Sync + 'static) -> Option<Self> {
-        Self::connect(app, true, buttons)
+    pub fn open_spatial(app: &str, signature: [u8; 4], buttons: impl Fn(Report) + Send + Sync + 'static) -> Option<Self> {
+        Self::connect(app, signature, true, buttons)
     }
 
     /// Device identifier reported at registration, or zero if the driver provides no ID.
@@ -44,11 +46,11 @@ impl Client {
         self.driver.calibrate();
     }
 
-    fn connect(app: &str, spatial: bool, buttons: impl Fn(Report) + Send + Sync + 'static) -> Option<Self> {
+    fn connect(app: &str, signature: [u8; 4], spatial: bool, buttons: impl Fn(Report) + Send + Sync + 'static) -> Option<Self> {
         let receiver = Arc::new(Mutex::new(None::<Receiver>));
         let events = receiver.clone();
         let mask = if spatial { u32::MAX } else { 3 };
-        let result = ndof::Client::open_with_buttons(mask, move |report| {
+        let result = ndof::Client::open_with_buttons(signature, app, mask, move |report| {
             if !matches!(report, Report::Axes(_)) {
                 buttons(report);
             }
@@ -67,6 +69,8 @@ impl Client {
                         NavigationTarget::Scroll { .. } if !spatial => receiver.input.scroll(Instant::now(), axes),
                         NavigationTarget::Scroll { .. } | NavigationTarget::EguiScroll { .. } => receiver.input.fine_scroll(Instant::now(), axes),
                     },
+                    #[cfg(target_os = "macos")]
+                    _ => return,
                 }
                 receiver.ctx.clone()
             };

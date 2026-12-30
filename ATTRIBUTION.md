@@ -350,6 +350,11 @@ The OP-Atom rename regression in `crates/aaf/src/aaf/tests.rs` generates its AAF
 
 The Samsung SRW tests in `crates/raw/tests/it/srw_corpus.rs` use external CC0-1.0 photographs contributed to [raw.pixls.us](https://raw.pixls.us/). The test lists their repository IDs and sensor hashes. The files were downloaded from the site's repository and verified against its published SHA-256 checksums. No photographs are bundled.
 
+## macOS 3D mouse support
+
+The optional ndof feature of craft-appkit uses [libloading 0.8.9](https://github.com/nagisa/rust_libloading/tree/f4ec9e702de2d0778bccff8525dc44e4cacac2d1) to load the optional driver framework.
+Copyright © 2015, Simonas Kazlauskas. The ISC license and copyright notice are in [NOTICE](NOTICE).
+
 ## Linux 3D mouse support
 
 The SpaceNav reader in `craft-ndof` uses the Rust standard library. Its implementation and

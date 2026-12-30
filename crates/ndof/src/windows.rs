@@ -27,7 +27,12 @@ pub(super) struct Client {
 }
 
 impl Client {
-    pub(super) fn open_with_buttons(mask: u32, receive: impl Fn(Report) + Send + 'static) -> io::Result<Option<Self>> {
+    pub(super) fn open_with_buttons(
+        _signature: [u8; 4],
+        _app: &str,
+        mask: u32,
+        receive: impl Fn(Report) + Send + 'static,
+    ) -> io::Result<Option<Self>> {
         let control = Arc::new(Control::default());
         let state = control.clone();
         let worker = thread::Builder::new().name("craft-ndof".into()).spawn(move || {

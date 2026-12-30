@@ -24,7 +24,12 @@ pub(super) struct Client {
 }
 
 impl Client {
-    pub(super) fn open_with_buttons(mask: u32, receive: impl Fn(Report) + Send + 'static) -> io::Result<Option<Self>> {
+    pub(super) fn open_with_buttons(
+        _signature: [u8; 4],
+        _app: &str,
+        mask: u32,
+        receive: impl Fn(Report) + Send + 'static,
+    ) -> io::Result<Option<Self>> {
         let mut stream = match UnixStream::connect(SOCKET) {
             Ok(stream) => stream,
             Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => return Ok(None),
