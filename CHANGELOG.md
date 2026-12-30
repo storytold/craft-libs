@@ -4731,9 +4731,10 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 
 ### craft-automation, craft-ui-contract: a busy window keeps an agent's request
 
-- A request to a window that is drawn but busy waits up to `REPLY_DEADLINE` (60 seconds) and then runs. The control server
-  used to give it back after 2 seconds with the message that the window isn't being drawn, for example while a first agent
-  ran a long command. A window that is not drawn still gives its requests back after 2 seconds.
+- A request to a window that is drawn but busy stays in the queue for up to `REPLY_DEADLINE` (60 seconds) and runs when the
+  window is free within that time. After it, the request is given back and never runs. The control server used to give it
+  back after 2 seconds with the message that the window isn't being drawn, for example while a first agent ran a long
+  command. A window that is not drawn still gives its requests back after 2 seconds.
 - `AgentLink::limits` serves agents under the app's own `ServerLimits`.
 - `control::undrawn_error_after` names the limit in use; the server's replies use it.
 - `WindowHost::drawing` is new: any thread may ask whether a pass runs and how many the root window has ended.

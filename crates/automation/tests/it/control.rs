@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use craft_automation::client::{ConnectError, ControlClient};
 use craft_automation::control::{
@@ -525,10 +525,25 @@ fn a_request_no_frame_picks_up_is_withdrawn_with_the_reason_and_one_picked_up_ke
     assert_eq!(answered, json!({"id": 2, "ok": true, "result": "done"}), "a picked-up request keeps its time past the pickup deadline");
 }
 
-/// Sends the test's request on the connection in `unsent`, which it takes.
-fn send_once(unsent: &RefCell<Option<TcpStream>>) {
-    if let Some(mut stream) = unsent.take() {
-        stream.write_all(b"{\"id\": 1, \"method\": \"engine.execute\", \"params\": {}}\n").expect("written");
+/// Sends the test's request on the connection in `unsent`, which it takes; answers whether it did.
+fn send_once(unsent: &RefCell<Option<TcpStream>>) -> bool {
+    let Some(mut stream) = unsent.take() else { return false };
+    stream.write_all(b"{\"id\": 1, \"method\": \"engine.execute\", \"params\": {}}\n").expect("written");
+    true
+}
+
+/// Waits until the server has queued the request just sent, and leaves it in the queue.
+fn wait_until_queued(channel: &mut ControlChannel) {
+    let queued = Cell::new(false);
+    let started = Instant::now();
+    while !queued.get() {
+        assert!(started.elapsed() < HANG, "the server queues the request");
+        let taken = channel.next_request_if(|_| {
+            queued.set(true);
+            false
+        });
+        assert!(taken.is_none(), "the request stays in the queue");
+        std::thread::yield_now();
     }
 }
 
@@ -549,7 +564,9 @@ fn reply_over_frames(pickup: Duration, frames: &[&'static [Step]]) -> Value {
     let request = Rc::new(RefCell::new(None::<TcpStream>));
     let (now, taken, unsent) = (step.clone(), channel.clone(), request.clone());
     let mut fx = Fixture::new(move |_| {
-        send_once(&unsent);
+        if send_once(&unsent) {
+            wait_until_queued(taken.borrow_mut().as_mut().expect("the server's channel"));
+        }
         for step in now.get() {
             match step {
                 Step::Works(deadlines) => std::thread::sleep(pickup * *deadlines),
