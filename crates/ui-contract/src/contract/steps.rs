@@ -42,20 +42,22 @@ pub(crate) use paint::{
 pub(crate) use parts::declares_none;
 pub(crate) use parts::{PartsStep, check_parts};
 pub(crate) use place::place;
-pub(crate) use report::{ReportIn, report, report_inert, report_parts, validity_of};
+pub(crate) use report::{ReportIn, item_share, report, report_inert, report_parts, validity_of};
 #[cfg(feature = "testing")]
 pub(crate) use scroll_owner::queue_reveal;
 pub use scroll_owner::scroll_step;
 pub(crate) use scroll_owner::{
-    child_reveal, peek_reveal, queue_child_reveal, rect_reveal_count, reveal_move, scroll_and_fallback_moves, scroll_moves, take_rect_reveals_from,
-    take_reveal,
+    child_reveal, peek_reveal, queue_child_reveal, rect_reveal_count, reveal_move, row_reveal, scroll_and_fallback_moves, scroll_moves,
+    take_rect_reveals_from, take_reveal,
 };
 pub(crate) use sense::{part_state, register_wheel};
 pub(crate) use settle::settle;
 pub(crate) use state::{register_reset, shown_bool, shows_two_states, state, value_flags};
 pub(crate) use stops::{StopsIn, body_group, parts_group, register_stops, takes_focus};
 pub(crate) use style::{style, style_cx};
-pub(crate) use update::{after_update, edit_intents, gesture_gate, key_activation, record_context, secondary_click, takes_activation, update_inputs};
+pub(crate) use update::{
+    after_update, edit_intents, expand_clicks, gesture_gate, key_activation, record_context, secondary_click, takes_activation, update_inputs,
+};
 pub(crate) use value::{Shown, ShownState, peek_value, value};
 
 /// The 17 steps of the pipeline, in order.

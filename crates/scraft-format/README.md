@@ -27,7 +27,9 @@ than a generic parse error. A source whose `format` is `Mxf` (audio read from an
 likewise unknown to v1 and v2 readers, so those files declare at least 3. A source linked in place
 (`reference.external`) also declares at least 3: a v1 or v2 reader would open it but drop the link on
 save, and the file would come back as managed media. Identities and digests alone keep the lower version,
-since losing them on an older build's save is harmless.
+since losing them on an older build's save is harmless. A session holding nonempty `Insert::own_params` (a plugin's own values of
+parameters the host drives) declares 6: readers through v5 would ignore those values and erase the user's pre-automation settings
+on save. Sessions without the new values retain their previous required version; an empty map is omitted.
 
 The application still maps sessions to UI state, engine state, media paths and audio pools. The
 session schema and its format-specific parsing, writing, sanitization and validation live here.

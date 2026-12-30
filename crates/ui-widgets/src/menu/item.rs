@@ -48,7 +48,7 @@ pub(crate) fn close_on_pick(ctx: &Context) {
 /// Registers the row `id` named `label` with its menu level for this pass: the level gives it its mnemonic (`own`, or
 /// its pick from the label) and runs it on a typed letter. Every row the level counts registers through here, in the
 /// measuring run of the menu body and in its real run.
-pub(super) fn register_row(ctx: &Context, level: &MenuLevel, id: Id, label: &str, own: Option<char>, enabled: bool) {
+pub(super) fn register_row(ctx: &Context, level: &MenuLevel, id: Id, label: &str, own: Option<mnemonic::Own>, enabled: bool) {
     level.register(ctx.cumulative_pass_nr(), id, label, own, enabled);
 }
 
@@ -498,9 +498,11 @@ pub struct MenuItem<'a> {
     #[prop]
     radio_mark: Option<bool>,
     /// The letter that runs the row, in place of the level's own pick. A letter the label lacks still runs the row,
-    /// with nothing underlined.
-    #[prop]
-    mnemonic: Option<char>,
+    /// with nothing underlined. [`Own::Shared`](craft_keymap::mnemonic::Own::Shared) rows may hold one letter together:
+    /// typing it moves to the next of them, and Enter runs that row.
+    /// [`Own::Unlettered`](craft_keymap::mnemonic::Own::Unlettered) is a row with no letter.
+    #[prop(into)]
+    mnemonic: Option<mnemonic::Own>,
     /// A muted second line under the label, in the caption role: the row is a line taller and as wide as the longer
     /// line. It is the row's accessible description unless the row has a tooltip.
     #[prop(into)]

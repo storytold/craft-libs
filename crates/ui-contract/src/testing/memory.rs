@@ -74,6 +74,35 @@ pub fn slot_records(ctx: &Context) -> usize {
     memory::slot_records(ctx)
 }
 
+/// What the runtime keeps by component id in `ctx`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct KeptById {
+    /// The memoized views, `Lazy` children and collection rows with an entry in the current viewport.
+    pub children: usize,
+    /// The scroll areas with an entry in the current viewport.
+    pub scroll_areas: usize,
+    /// The ended shown lives with a record.
+    pub ended: usize,
+    /// The popup owner, layer opener and pointer opening records.
+    pub popup_owners: usize,
+    /// The memory slots of every lifetime, including session and saved slots that stay when a component goes,
+    /// such as a scroll area's position.
+    pub slots: usize,
+}
+
+/// Counts what the runtime keeps by component id in `ctx`.
+pub fn kept_by_id(ctx: &Context) -> KeptById {
+    let (children, scroll_areas) = crate::runtime::lazy::kept_counts(ctx);
+    KeptById {
+        children,
+        scroll_areas,
+        ended: memory::ended_records(ctx),
+        popup_owners: crate::contract::overlay::popups::owner_records(ctx),
+        slots: slot_records(ctx),
+    }
+}
+
 /// How many slot records the registry holds under `id`.
 pub fn slot_records_at(ctx: &Context, id: Id) -> usize {
     memory::slot_records_at(ctx, id)

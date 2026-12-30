@@ -3,13 +3,13 @@
 /// The egui fork the library is built and tested with. Apps patch egui to exactly this.
 pub const GIT: &str = "https://github.com/storytold/egui.git";
 /// The commit of [`GIT`].
-pub const REV: &str = "3825167ffcd80f99c1c72993f084d7cd86c50ba9";
+pub const REV: &str = "45d00d3c4099ede1ba4ea4c9e4f97f3106422df7";
 
 /// The winit fork that egui-winit at [`REV`] is built with. Apps patch winit to exactly this.
 pub const WINIT_GIT: &str = "https://github.com/storytold/winit.git";
 /// The commit of [`WINIT_GIT`], including `with_tool_window` and the X11 `with_skip_taskbar` for egui-winit at
 /// [`REV`].
-pub const WINIT_REV: &str = "60d49bec0ab21a0f085dd0f89587771d42fdeda4";
+pub const WINIT_REV: &str = "b760984a9ed185e0ad3458b5f958f03a05a4cc61";
 
 /// The egui-family packages an app takes from the fork. The workspace's `[patch.crates-io]` names
 /// [`GIT`] for the ones its own crate graph uses.

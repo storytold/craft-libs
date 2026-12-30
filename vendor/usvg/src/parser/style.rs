@@ -61,8 +61,10 @@ pub(crate) fn resolve_fill(
 
     let mut sub_opacity = Opacity::ONE;
     let (paint, context_element) =
-        if let Some(n) = node.ancestors().find(|n| n.has_attribute(AId::Fill)) {
-            let value: &str = n.attribute(AId::Fill)?;
+        if node.ancestors().any(|n| n.has_attribute(AId::Fill)) {
+            // Craft patch (loops of references): read at `node`, which may be in a loop where the
+            // element that sets the paint is not.
+            let value: &str = node.find_attribute(AId::Fill)?;
             convert_paint(
                 node,
                 value,
@@ -101,8 +103,9 @@ pub(crate) fn resolve_stroke(
 
     let mut sub_opacity = Opacity::ONE;
     let (paint, context_element) =
-        if let Some(n) = node.ancestors().find(|n| n.has_attribute(AId::Stroke)) {
-            let value: &str = n.attribute(AId::Stroke)?;
+        if node.ancestors().any(|n| n.has_attribute(AId::Stroke)) {
+            // Craft patch (loops of references)
+            let value: &str = node.find_attribute(AId::Stroke)?;
 
             convert_paint(
                 node,

@@ -3,7 +3,7 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use crate::contract::{Access, Common, Component, Cx, MeasureCx, Name, PaintUi, Props as _, Role, Styled as _, TooltipSpec};
+use crate::contract::{Access, Common, Component, Cx, InBar, MeasureCx, Name, PaintUi, Props as _, Role, Styled as _, TooltipSpec};
 use crate::display::Shade;
 use crate::primitives::{HAlign, TextRun, Wrap};
 use crate::runtime::env::Label;
@@ -81,8 +81,13 @@ impl Component for DetailText {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let run = self.run(cx.style.text.role, cx.resolved.label);
-        if cx.proposal == Proposal::Min && !self.wraps {
-            return cx.least(&run).size();
+        if cx.proposal == Proposal::Min {
+            if !self.wraps {
+                return cx.least(&run).size();
+            }
+            if !cx.env.get::<InBar>().0 {
+                return cx.least_wrapped(&run);
+            }
         }
         let layout = cx.layout_at(&run, cx.column_room().unwrap_or(f32::INFINITY));
         // A cut line takes the whole room: its width must not follow where the last glyph happened to fit.
@@ -94,6 +99,10 @@ impl Component for DetailText {
 
     fn cut_first(&self) -> bool {
         !self.wraps
+    }
+
+    fn wraps_whole(&self) -> bool {
+        self.wraps
     }
 
     /// A Tab stop that the pointer rests on for the tooltip; no press acts on it or takes the focus.
