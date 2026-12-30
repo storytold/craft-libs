@@ -101,7 +101,13 @@ fn media_usable(path: &str) -> bool {
     let regular = |meta: std::io::Result<std::fs::Metadata>| meta.is_ok_and(|meta| meta.is_file());
     // The first check keeps a device from being opened. The peer can replace the file after it, so
     // the open does not wait and the handle is checked again.
-    regular(std::fs::metadata(path)) && crate::fsopen::open_read(path, true).is_ok_and(|file| regular(file.metadata()))
+    regular(std::fs::metadata(path))
+        && match crate::fsopen::open_read(path, true) {
+            Ok(file) => regular(file.metadata()),
+            // Another process holds a write lease on the file (Linux), after the kernel checked read access. It gives
+            // the lease up when the app opens the file. A FIFO opens for reading without this error.
+            Err(err) => err.kind() == std::io::ErrorKind::WouldBlock,
+        }
 }
 
 struct Walk {
