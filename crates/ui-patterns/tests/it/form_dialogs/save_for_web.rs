@@ -1544,6 +1544,37 @@ fn a_quality_set_under_the_open_jpeg_quality_name_list_stays() {
     }
 }
 
+/// The app may set the very quality the list previews, by itself or in a preset: a later Escape leaves it. Setting
+/// another field does not keep the preview.
+#[trial]
+fn escape_keeps_only_a_previewed_jpeg_quality_the_app_set() {
+    for field in ["quality", "preset", "blur"] {
+        let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()));
+        host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "quality", 45.into()).unwrap();
+        fixture.settle();
+        let name = fixture.by_label("Quality name").expect("the quality name list");
+        fixture.click(&name).settle();
+        fixture.key(Key::ArrowDown, Modifiers::NONE).idle(4);
+        let previewed = current(&host).quality;
+        assert_ne!(previewed, 45, "the arrow key previews the next name's quality");
+
+        let mut preset = SaveForWebOptions::default();
+        preset.quality = previewed;
+        preset.blur = 1.0;
+        host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_presets(vec![WebPreset::new("Soft", preset)]);
+        let value = match field {
+            "quality" => previewed.into(),
+            "preset" => "Soft".into(),
+            _ => 1.0.into(),
+        };
+        host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), field, value).unwrap();
+        fixture.idle(4);
+        fixture.key(Key::Escape, Modifiers::NONE).idle(4);
+        let kept = if field == "blur" { 45 } else { previewed };
+        assert_eq!(current(&host).quality, kept, "Escape after automation sets {field}");
+    }
+}
+
 /// Presets the app sets while the quality name list previews a quality take JPEG's rows away and bring them back: the
 /// list's gesture ends once it shows again, and the quality the last preset set stays.
 #[trial]

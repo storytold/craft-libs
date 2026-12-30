@@ -427,8 +427,9 @@ fn quality_name(quality: u8) -> u8 {
 /// JPEG's quality: the name list left of the Quality slider (a name sets its quality; the quality picks its name),
 /// then Blur, 0.00 to 2.00 in hundredths. `before` keeps the quality from before the name list's running gesture: a
 /// cancel (Escape, a press outside) puts it back, since the list's own value from before is only the name's quality.
-/// It also keeps the quality the gesture last left, so a quality the app set since is not taken back; nor is one put
-/// back when the rows were taken away under the open list (a preset of another format) and show again.
+/// It also keeps the quality the gesture last left, so a quality the app set since is not taken back (automation's
+/// Quality or preset also drops `before`, since it may set the very quality the list previews); nor is one put back when
+/// the rows were taken away under the open list (a preset of another format) and show again.
 fn jpeg_quality_rows(ui: &mut Ui, words: &SaveForWebWords, units: &Units, options: &mut SaveForWebOptions, before: &mut Option<(u8, u8)>) {
     let jpeg = Env::of(ui).words::<JpegWords>();
     let names = [&jpeg.low, &jpeg.medium, &jpeg.high, &jpeg.very_high, &jpeg.maximum];

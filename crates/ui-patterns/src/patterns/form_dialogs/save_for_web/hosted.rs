@@ -521,6 +521,7 @@ impl StackDialog for HostedSaveForWeb {
                 let preset = self.presets.iter().find(|preset| preset.name == name).ok_or_else(rejected)?;
                 apply_preset(&mut self.options, preset);
                 self.restore_if_reduced(before);
+                self.inputs.push(WebInput::QualitySet);
                 Ok(())
             }
             "outputSettingsOpen" if self.output_settings => {
@@ -589,6 +590,9 @@ impl StackDialog for HostedSaveForWeb {
                 set_serde_field(&mut self.options, field, value.clone())?;
                 self.options.clamp_exact_size(self.size);
                 self.restore_if_reduced(before);
+                if field == "quality" {
+                    self.inputs.push(WebInput::QualitySet);
+                }
                 Ok(())
             }
         }

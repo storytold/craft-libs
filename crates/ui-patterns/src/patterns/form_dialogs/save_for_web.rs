@@ -321,6 +321,8 @@ enum WebInput {
     OptimizeStart(OptimizeStart),
     OptimizeUse(OptimizeScope),
     OptimizeGo,
+    /// Quality or a preset was set: the quality is the app's, even where it equals the one the quality name list shows.
+    QualitySet,
 }
 
 /// What the dialog keeps in its root container's slot besides the settings.
@@ -352,7 +354,8 @@ struct Live {
     preset: PresetState<String>,
     optimize: OptimizeRows,
     /// JPEG's quality from before the quality name list's running gesture, which a cancel puts back, and the quality
-    /// that gesture last left: any other quality by then is the app's, and stays.
+    /// that gesture last left: any other quality by then is the app's, and stays. Automation setting Quality or a preset
+    /// drops it, whatever the quality.
     quality_before: Option<(u8, u8)>,
 }
 
@@ -447,6 +450,7 @@ impl Live {
                 WebInput::OptimizeStart(start) => self.optimize.start = *start,
                 WebInput::OptimizeUse(scope) => self.optimize.scope = *scope,
                 WebInput::OptimizeGo => asked.optimize_request = Some(self.optimize.request(options)),
+                WebInput::QualitySet => self.quality_before = None,
             }
         }
     }
