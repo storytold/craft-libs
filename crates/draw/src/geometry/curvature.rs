@@ -26,7 +26,7 @@ pub fn carried_handles(anchors: &[Point], corners: &[bool], closed: bool, kept: 
     let extended = anchors.len() > kept.len();
     if extended && !closed && !kept.is_empty() {
         // As in Photoshop, a path carried on is a new Curvature run from its end.
-        let run = curvature_handles(anchors.get(last..).unwrap_or_default(), corners.get(last..).unwrap_or_default(), false);
+        let run = solve_handles(anchors.get(last..).unwrap_or_default(), corners.get(last..).unwrap_or_default(), false);
         for (slot, fresh) in handles.iter_mut().skip(last).zip(run) {
             *slot = fresh;
         }
@@ -85,12 +85,17 @@ fn in_line(anchor: Point, kept: Point, bent: Point) -> Option<Point> {
 ///
 /// The result has one entry per anchor.
 pub fn curvature_handles(anchors: &[Point], corners: &[bool], closed: bool) -> Vec<(Point, Point)> {
+    solved::make_room(anchors.len());
+    solve_handles(anchors, corners, closed)
+}
+
+/// [`curvature_handles`] without dropping any kept answer: a short run solved with a long path must not drop the path's.
+fn solve_handles(anchors: &[Point], corners: &[bool], closed: bool) -> Vec<(Point, Point)> {
     let n = anchors.len();
     let mut handles: Vec<(Point, Point)> = anchors.iter().map(|&a| (a, a)).collect();
     if n < 3 {
         return handles;
     }
-    solved::make_room(n);
     let frames = frames(anchors, closed);
     let corner = |i: usize| corners.get(i).copied().unwrap_or(false);
     for i in 0..if closed { n } else { n - 1 } {
@@ -277,7 +282,13 @@ pub(crate) mod solved {
             *bits = [p.x.to_bits(), p.y.to_bits()];
         }
         let key = (bits, run.len(), slot);
-        SOLVED.with_borrow_mut(|solved| *solved.frames.entry(key).or_insert_with(|| super::frame(run, slot)))
+        SOLVED.with_borrow_mut(|solved| {
+            *solved.frames.entry(key).or_insert_with(|| {
+                #[cfg(test)]
+                count();
+                super::frame(run, slot)
+            })
+        })
     }
 
     /// [`super::segment_lengths`], solved once for each segment.
@@ -285,13 +296,29 @@ pub(crate) mod solved {
         let ends = [start, end].map(|f| [f.tangent.x, f.tangent.y, f.curvature]);
         let [[a, b, c], [d, e, f]] = ends;
         let key = [chord.x, chord.y, a, b, c, d, e, f].map(f64::to_bits);
-        SOLVED.with_borrow_mut(|solved| *solved.lengths.entry(key).or_insert_with(|| super::segment_lengths(chord, start, end)))
+        SOLVED.with_borrow_mut(|solved| {
+            *solved.lengths.entry(key).or_insert_with(|| {
+                #[cfg(test)]
+                count();
+                super::segment_lengths(chord, start, end)
+            })
+        })
     }
 
-    /// How many answers this thread keeps.
     #[cfg(test)]
-    pub(crate) fn kept() -> usize {
-        SOLVED.with_borrow(Solved::len)
+    thread_local! {
+        static SOLVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[cfg(test)]
+    fn count() {
+        SOLVES.set(SOLVES.get() + 1);
+    }
+
+    /// How many answers were solved on this thread since the last call, kept ones not counted.
+    #[cfg(test)]
+    pub(crate) fn take_solves() -> usize {
+        SOLVES.take()
     }
 
     /// Drops this thread's answers.

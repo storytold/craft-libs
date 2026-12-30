@@ -196,15 +196,32 @@ fn a_moved_anchor_solves_only_what_is_near_it() {
     for (closed, moved) in [(true, 150), (true, 0), (false, 150), (false, 0), (false, 3), (false, 299)] {
         let mut anchors = bumpy_ring(300);
         solved::forget();
+        solved::take_solves();
         curvature_handles(&anchors, &[], closed);
-        let path = solved::kept();
+        let path = solved::take_solves();
         assert!(path >= 2 * 299, "the first solve takes the whole path: {path}");
         for step in 1..=10 {
             anchors[moved].x += 1.5;
             curvature_handles(&anchors, &[], closed);
-            let near = solved::kept() - path;
-            assert!(near <= step * (6 + 6), "closed {closed}, anchor {moved}, move {step}: {near} solved again");
+            let near = solved::take_solves();
+            assert!(near <= 6 + 6, "closed {closed}, anchor {moved}, move {step}: {near} solved again");
         }
+    }
+}
+
+// A path carried on also solves its end as a short run, which must not drop the answers of a path longer than the
+// answers kept for short ones.
+#[trial]
+fn carrying_on_a_very_long_path_keeps_its_answers() {
+    let mut anchors = bumpy_ring(34_000);
+    let kept = curvature_handles(&anchors[..33_999], &[], false);
+    carried_handles(&anchors, &[], false, &kept);
+    for step in 1..=3 {
+        anchors[33_999].x += 1.5;
+        solved::take_solves();
+        carried_handles(&anchors, &[], false, &kept);
+        let near = solved::take_solves();
+        assert!(near <= 2 * (6 + 6), "move {step}: {near} solved again");
     }
 }
 
