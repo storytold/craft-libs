@@ -4,8 +4,8 @@
 use super::popup_registry::Holder;
 use crate::collection::kit::{List, Row, Words};
 use craft_ui::contract::{
-    Collapse, Common, ContainerProps, Lazy, MemoProps, MemoView, Mount, Overlay, Props as _, Scroll, SelectMode, Show as _, ShowCollection as _,
-    ShowContainer as _, Trigger, reset_scroll,
+    Collapse, Common, ContainerProps, ContentAlign, Lazy, MemoProps, MemoView, Mount, Overlay, Props as _, Scroll, ScrollAnchor, SelectMode,
+    Show as _, ShowCollection as _, ShowContainer as _, Trigger, reset_scroll,
 };
 use craft_ui::runtime::{RecordShift, Shift, measure};
 use craft_ui::testing::memory::{KeptById, kept_by_id};
@@ -26,7 +26,7 @@ enum Shown {
     PanelBesideViews(usize),
     /// A container that does not scroll, under the document's id.
     Plain(usize),
-    /// A list of rows under the document's id.
+    /// Two lists of rows under the document's id, the second one anchored to its end.
     List(usize),
     /// Many controls outside every scroll area, all under ids of the batch.
     Batch(usize),
@@ -80,6 +80,8 @@ fn app(shown: &Rc<Cell<Shown>>) -> Fixture {
         Shown::List(document) => {
             let rows = Words::flat(&["one", "two", "three"]);
             let _ = List::new(SelectMode::Single).id_salt(("list", document)).show_items(ui, &rows, &mut |_, _| Row::new());
+            let log = List::new(SelectMode::Single).placed(ScrollAnchor::End, ContentAlign::Start, false);
+            let _ = log.id_salt(("log", document)).show_items(ui, &rows, &mut |_, _| Row::new());
         }
         Shown::Batch(batch) => (0..BATCH).for_each(|index| holder((batch, index), ui)),
     });
@@ -184,7 +186,7 @@ fn a_list_leaves_no_slot_of_defaults() {
     let mut fixture = app(&shown);
     let early = most_kept(&mut fixture, &shown, Shown::List, 0..60);
     let late = most_kept(&mut fixture, &shown, Shown::List, 60..240);
-    assert!(late.slots <= early.slots + 180, "each closed list leaves its scroll position alone: {late:?} after {early:?}");
+    assert!(late.slots <= early.slots + 2 * 180, "each closed list leaves its scroll position alone: {late:?} after {early:?}");
 }
 
 /// A tab switched away keeps its children while others show, and loses them all once many have been left after it, also

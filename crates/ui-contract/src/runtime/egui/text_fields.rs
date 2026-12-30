@@ -11,8 +11,9 @@ use std::collections::VecDeque;
 /// (those of one tab) count as one place.
 const PLACES: usize = 32;
 
-/// How many fields that left the screen keep their state, however many places they were in: a list that scrolls its
-/// fields out of view one by one does not take the state of a tab that is not shown.
+/// The fewest fields that left the screen that keep their state, however many places they were in: a list that scrolls
+/// its fields out of view one by one takes the state of a tab that is not shown only after this many. The last
+/// [`PLACES`] can hold more.
 const FIELDS: usize = 256;
 
 /// The text widgets of a component whose shown life has not ended.
@@ -59,16 +60,22 @@ impl Fields {
         missing
     }
 
-    /// Adds `widgets`, which left the screen in `frame`. Takes out those of the places that left the longest ago and
-    /// are past the limits.
-    fn leave(&mut self, widgets: &[Id], frame: u64) -> Vec<Id> {
-        let mut gone = Vec::new();
+    /// Adds `widgets`, which left the screen in `frame`.
+    fn leave(&mut self, widgets: &[Id], frame: u64) {
         if widgets.is_empty() {
-            return gone;
+            return;
         }
         match self.left.back_mut() {
             Some((at, place)) if *at == frame => place.extend(widgets),
             _ => self.left.push_back((frame, widgets.iter().copied().collect())),
+        }
+    }
+
+    /// Takes out the widgets of the places that left the longest ago and are past the limits.
+    fn past_limits(&mut self) -> Vec<Id> {
+        let mut gone = Vec::new();
+        if self.left.len() <= PLACES {
+            return gone;
         }
         let mut fields = self.left_len();
         while self.left.len() > PLACES
@@ -94,33 +101,38 @@ pub(super) fn note(ctx: &Context, owner: Id, widget: Id) {
         return;
     }
     let frame = pass::frame_nr(ctx, pass::current_viewport(ctx));
-    let (left, gone) = pass_state::with::<Fields, _>(ctx, |fields| {
+    let left = pass_state::with::<Fields, _>(ctx, |fields| {
         let left = fields.show(owner, widget, frame);
-        let gone = fields.leave(&left, frame);
-        (left, gone)
+        fields.leave(&left, frame);
+        left
     });
-    forget(ctx, &left, &gone);
+    forget_idle_places(ctx, &left);
 }
 
 /// The shown lives of `owners` ended (`memory::evict`, `memory::end_shown`): their widgets keep their state while they
 /// are among the last to leave.
 pub(crate) fn owners_left(ctx: &Context, owners: &IdSet) {
     let frame = pass::frame_nr(ctx, pass::current_viewport(ctx));
-    let (left, gone) = pass_state::with::<Fields, _>(ctx, |fields| {
+    let left = pass_state::with::<Fields, _>(ctx, |fields| {
         let left: Vec<Id> = owners.iter().filter_map(|owner| fields.shown.remove(owner)).flat_map(|owned| owned.widgets.into_keys()).collect();
-        let gone = fields.leave(&left, frame);
-        (left, gone)
+        fields.leave(&left, frame);
+        left
     });
-    forget(ctx, &left, &gone);
+    forget_idle_places(ctx, &left);
 }
 
-/// Drops the idle places of the widgets that `left` the screen, and everything kept of those that are `gone`.
-fn forget(ctx: &Context, left: &[Id], gone: &[Id]) {
+/// Drops where the last idle runs of the widgets that `left` the screen put their lines.
+fn forget_idle_places(ctx: &Context, left: &[Id]) {
     for widget in left {
         super::text_edit::forget_idle_place(ctx, *widget);
     }
-    for widget in gone {
-        super::text_edit::forget(ctx, *widget);
+}
+
+/// Drops everything kept of the widgets that left the longest ago and are past the limits. The end hook runs it
+/// (`memory::evict`), so a widget that came back in the pass keeps its state wherever in the pass it was drawn.
+pub(crate) fn drop_past_limits(ctx: &Context) {
+    for widget in pass_state::with::<Fields, _>(ctx, Fields::past_limits) {
+        super::text_edit::forget(ctx, widget);
     }
 }
 

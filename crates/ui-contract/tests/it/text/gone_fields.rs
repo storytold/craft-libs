@@ -207,6 +207,48 @@ fn lines_that_leave_in_one_frame_are_one_place() {
     assert_eq!(kept[40..], [160 + 32 * 160; 10], "the lines that show and the last 32 places of 160 lines");
 }
 
+/// The oldest place that still has state comes back in the frame another place leaves in: it keeps its caret, although
+/// it is drawn after the component whose lines leave.
+#[trial]
+fn a_field_that_returns_as_others_leave_keeps_its_caret() {
+    let (first, tab) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(true)));
+    let (line, open) = (Rc::clone(&first), Rc::clone(&tab));
+    let id = Rc::new(Cell::new(None));
+    let seen = Rc::clone(&id);
+    let mut fixture = Fixture::new(move |ui| {
+        for log in 0..16 {
+            Lines { common: Common::new(), first: line.get() }.id_salt(log).show(ui);
+        }
+        if open.get() {
+            let mut text = String::from(VALUE);
+            let out = Field { common: Common::new(), value: Bind::bound(&mut text) }.id_salt("field").show(ui);
+            seen.set(Some(out.response.id));
+        }
+    });
+    fixture.settle();
+    let field = id.get().expect("the field showed");
+    request(fixture.ctx(), FocusTarget::Id(field));
+    fixture.idle(2);
+    let widget = widget_id(field, TEXT);
+    let at = caret(fixture.ctx(), widget);
+    assert!(at.is_some(), "the focused field has a caret");
+    tab.set(false);
+    fixture.idle(4);
+    fixture.advance(1.0);
+    fixture.idle(4);
+    for step in 1..32 {
+        first.set(step * 4);
+        fixture.idle(2);
+    }
+    assert_eq!(caret(fixture.ctx(), widget), at, "31 places left after the field");
+    // A component's lines count as gone in the first frame after one without them.
+    first.set(32 * 4);
+    fixture.idle(1);
+    tab.set(true);
+    fixture.idle(1);
+    assert_eq!(caret(fixture.ctx(), widget), at, "the field came back as the 32nd left");
+}
+
 /// A context that got a copy of another one's memory drops the copied fields too.
 #[trial]
 fn a_forked_context_drops_the_fields_it_copied() {

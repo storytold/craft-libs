@@ -1132,7 +1132,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         if self.end_anchor || self.end_align {
             let end = self.max_offset(view);
             let left = self.end_anchor && !self.follows_end && self.offset < end - AT_END;
-            cx.core.memory.keep_session(sub(id, "left_end"), LeftEnd { left, end: Some(end) });
+            // Only a bound distance from the end reads where the end was.
+            let end = self.from_end_at_read.map(|_| end);
+            cx.core.memory.keep_session(sub(id, "left_end"), LeftEnd { left, end });
         }
         cx.core.memory.keep_session(sub(id, "lead"), self.lead.clone());
         cx.core.memory.shown::<LastLayout<C::ItemLayout>>(sub(id, "item_layout")).0 = self.across.as_ref().or(self.layout.as_ref()).cloned();

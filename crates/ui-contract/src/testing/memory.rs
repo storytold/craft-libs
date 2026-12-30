@@ -61,7 +61,8 @@ impl Stage {
         self.stage.recall_session::<RestsAtZero>(self.base).0
     }
 
-    /// Writes every slot back to context data.
+    /// Writes every slot back to context data, but for an ended press and a session value at rest, whose slots go. A
+    /// stage of [`Self::open_peek`] writes nothing.
     pub fn finish(self) {
         WRITES_BACK.set(Some(self.stage.ctx().clone()));
         self.stage.write_back();
