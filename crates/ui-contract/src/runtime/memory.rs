@@ -132,7 +132,7 @@ struct Entry {
     value: Box<dyn Any + Send + Sync>,
     write_back: fn(Box<dyn Any + Send + Sync>, &mut Map, Id) -> Option<Removed>,
     remove: Remover,
-    /// A press entry whose press ended is dropped at write-back instead of kept.
+    /// A press entry whose press ended, or a session entry at rest, is dropped at write-back instead of kept.
     ended: Option<fn(&(dyn Any + Send + Sync)) -> bool>,
     /// The slot was in context data when the stage took it: the registry holds its record.
     recorded: bool,
@@ -467,6 +467,7 @@ pub(crate) fn register_ended_hook(ctx: &Context, key: TypeId, hook: EndedHook) {
 /// Drops what the services keep for each of `owners`, whose shown life ended.
 fn forget_owners(ctx: &Context, owners: &IdSet) {
     crate::runtime::access::text::forget_owners(ctx, owners.iter().copied());
+    crate::runtime::egui::text_fields::owners_left(ctx, owners);
     let hooks: Vec<EndedHook> = pass_state::with::<Registry, _>(ctx, |reg| reg.ended_hooks.values().copied().collect());
     for hook in hooks {
         hook(ctx, owners);
@@ -648,6 +649,7 @@ fn adopt_copied_slots(from: &Context, to: &Context, facts: frame::PassFacts) {
             reg.owners.insert(owner, OwnerRecord { stamp, batch: None });
         }
     });
+    crate::runtime::egui::text_fields::adopt_copied(from, to);
 }
 
 /// Registers a slot the motion service wrote straight into context data, so it goes with its owner's shown entries.
@@ -733,6 +735,18 @@ fn write_back<const TIER: u8, T: Slot>(value: Box<dyn Any + Send + Sync>, data: 
 #[inline(never)]
 fn press_ended<T: Slot>(value: &(dyn Any + Send + Sync)) -> bool {
     value.downcast_ref::<Wrapped<PRESS, Option<T>>>().is_some_and(|wrapped| wrapped.0.is_none())
+}
+
+#[inline(never)]
+fn session_at_rest<T: Slot + Resting>(value: &(dyn Any + Send + Sync)) -> bool {
+    value.downcast_ref::<Wrapped<SESSION, T>>().is_some_and(|wrapped| wrapped.0.at_rest())
+}
+
+/// A session value that can be at rest: it holds what `Default` gives, so its slot need not stay
+/// (`MemoryStage::resting_session`).
+pub(crate) trait Resting {
+    /// Whether reading the default in place of this value changes nothing.
+    fn at_rest(&self) -> bool;
 }
 
 /// The panic of a slot whose entry holds another type. Every read of a slot holds this path, so it is a call to one
@@ -931,6 +945,26 @@ impl MemoryStage {
         self.slot::<SESSION, T>(id)
     }
 
+    /// The session slot of `id`, which stays only while its value is not at rest: a component that did nothing leaves
+    /// no slot when it is gone. A component that only reads it calls `recall_session`.
+    pub(crate) fn resting_session<T: Slot + Resting>(&mut self, id: Id) -> &mut T {
+        self.slot::<SESSION, T>(id);
+        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.key == (SESSION, TypeId::of::<T>(), id)) {
+            entry.ended = Some(session_at_rest::<T>);
+        }
+        self.slot::<SESSION, T>(id)
+    }
+
+    /// Writes `value` to the session slot of `id` as `resting_session` keeps it: a value at rest makes no slot and
+    /// takes away the one there is.
+    pub(crate) fn keep_session<T: Slot + Resting>(&mut self, id: Id, value: T) {
+        let open = || self.entries.iter().any(|entry| entry.key == (SESSION, TypeId::of::<T>(), id));
+        if value.at_rest() && !open() && !store::exists::<Wrapped<SESSION, T>>(&self.ctx, id) {
+            return;
+        }
+        *self.resting_session(id) = value;
+    }
+
     pub(crate) fn press<T: Slot>(&mut self, id: Id) -> &mut Option<T> {
         self.slot::<PRESS, Option<T>>(id);
         if let Some(entry) = self.entries.iter_mut().find(|entry| entry.key == (PRESS, TypeId::of::<Option<T>>(), id)) {
@@ -1022,18 +1056,26 @@ impl MemoryStage {
         // A stage writes back a few slots: the lists stay inline.
         let mut ended: SmallVec<[SlotKey; 2]> = SmallVec::new();
         let mut records: SmallVec<[(SlotKey, Remover); 4]> = SmallVec::new();
-        // One data lock for every slot; the values they replace and the ended presses drop outside it.
-        let mut replaced: SmallVec<[Removed; 2]> = SmallVec::new();
         let mut dropped: SmallVec<[Box<dyn Any + Send + Sync>; 2]> = SmallVec::new();
-        store::locked(&ctx, |data| {
-            for entry in self.entries {
+        // An ended press and a session value at rest leave no entry behind. They are found and dropped outside the data
+        // lock: comparing a value with its default may run an app's code, which may read the context.
+        let mut entries = self.entries;
+        let mut at = 0;
+        while let Some(entry) = entries.get(at) {
+            if entry.ended.is_some_and(|is_ended| is_ended(&*entry.value)) {
+                let entry = entries.swap_remove(at);
                 let (tier, ty, id) = entry.key;
-                // An ended press leaves no entry behind; its value drops outside the lock.
-                if entry.ended.is_some_and(|is_ended| is_ended(&*entry.value)) {
-                    ended.push((id, tier, ty));
-                    dropped.push(entry.value);
-                    continue;
-                }
+                ended.push((id, tier, ty));
+                dropped.push(entry.value);
+            } else {
+                at += 1;
+            }
+        }
+        // One data lock for every slot; the values they replace drop outside it.
+        let mut replaced: SmallVec<[Removed; 2]> = SmallVec::new();
+        store::locked(&ctx, |data| {
+            for entry in entries {
+                let (tier, ty, id) = entry.key;
                 if retags || !entry.recorded {
                     records.push(((id, tier, ty), entry.remove));
                 }

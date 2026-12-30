@@ -4,6 +4,7 @@ pub(crate) mod cut_replay;
 pub(crate) mod direction;
 pub(crate) mod disabled_access;
 pub(crate) mod editor;
+pub(crate) mod gone_fields;
 pub(crate) mod idle;
 pub(crate) mod input_cap;
 pub(crate) mod line_bounds;

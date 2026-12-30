@@ -1,0 +1,138 @@
+//! How long the state of a text field outlives the field: the caret, the selection and the undo history egui keeps by
+//! widget id, and what the text part keeps beside them. egui never drops them, so an app that shows a field under a new
+//! id for each document would keep every one of them.
+
+use super::pass;
+use crate::runtime::pass_state;
+use egui::{Context, Id, IdMap, IdSet};
+use std::collections::VecDeque;
+
+/// How many places whose fields left the screen keep the state of those fields. The fields that leave in the same frame
+/// (those of one tab) count as one place.
+const PLACES: usize = 32;
+
+/// How many fields that left the screen keep their state, however many places they were in: a list that scrolls its
+/// fields out of view one by one does not take the state of a tab that is not shown.
+const FIELDS: usize = 256;
+
+/// The text widgets of a component whose shown life has not ended.
+#[derive(Clone)]
+struct Owned {
+    /// The last frame the component showed a text widget in.
+    frame: u64,
+    /// The last frame it showed each of them in.
+    widgets: IdMap<u64>,
+}
+
+/// The text widgets that have state.
+#[derive(Clone, Default)]
+pub(crate) struct Fields {
+    /// Those of the components whose shown life has not ended, by component. A component that stays while it shows no
+    /// text widget keeps those it showed last.
+    shown: IdMap<Owned>,
+    /// Those that left the screen, place by place, with the frame they left in, the longest ago first.
+    left: VecDeque<(u64, IdSet)>,
+}
+
+impl Fields {
+    /// Records that `owner` shows `widget` in `frame`, and gives the widgets `owner` no longer shows.
+    fn show(&mut self, owner: Id, widget: Id, frame: u64) -> Vec<Id> {
+        let owned = self.shown.entry(owner).or_insert_with(|| Owned { frame, widgets: IdMap::default() });
+        let mut missing = Vec::new();
+        if owned.frame != frame {
+            // The component's first text widget of this frame: the ones it did not show in its frame before are gone.
+            let before = std::mem::replace(&mut owned.frame, frame);
+            owned.widgets.retain(|&widget, &mut seen| {
+                if seen != before {
+                    missing.push(widget);
+                }
+                seen == before
+            });
+        }
+        if owned.widgets.insert(widget, frame).is_none() {
+            missing.retain(|gone| *gone != widget);
+            for (_, place) in &mut self.left {
+                place.remove(&widget);
+            }
+            self.left.retain(|(_, place)| !place.is_empty());
+        }
+        missing
+    }
+
+    /// Adds `widgets`, which left the screen in `frame`. Takes out those of the places that left the longest ago and
+    /// are past the limits.
+    fn leave(&mut self, widgets: &[Id], frame: u64) -> Vec<Id> {
+        let mut gone = Vec::new();
+        if widgets.is_empty() {
+            return gone;
+        }
+        match self.left.back_mut() {
+            Some((at, place)) if *at == frame => place.extend(widgets),
+            _ => self.left.push_back((frame, widgets.iter().copied().collect())),
+        }
+        let mut fields = self.left_len();
+        while self.left.len() > PLACES
+            && let Some(oldest) = self.left.front().map(|(_, place)| place.len())
+            && fields - oldest >= FIELDS
+        {
+            fields -= oldest;
+            gone.extend(self.left.pop_front().into_iter().flat_map(|(_, place)| place));
+        }
+        gone
+    }
+
+    /// How many widgets that left the screen have state.
+    fn left_len(&self) -> usize {
+        self.left.iter().map(|(_, place)| place.len()).sum()
+    }
+}
+
+/// Records that the component `owner` shows the text widget `widget` in this pass. A widget that comes back no longer
+/// counts as one that left.
+pub(super) fn note(ctx: &Context, owner: Id, widget: Id) {
+    if crate::runtime::measure::active(ctx) {
+        return;
+    }
+    let frame = pass::frame_nr(ctx, pass::current_viewport(ctx));
+    let (left, gone) = pass_state::with::<Fields, _>(ctx, |fields| {
+        let left = fields.show(owner, widget, frame);
+        let gone = fields.leave(&left, frame);
+        (left, gone)
+    });
+    forget(ctx, &left, &gone);
+}
+
+/// The shown lives of `owners` ended (`memory::evict`, `memory::end_shown`): their widgets keep their state while they
+/// are among the last to leave.
+pub(crate) fn owners_left(ctx: &Context, owners: &IdSet) {
+    let frame = pass::frame_nr(ctx, pass::current_viewport(ctx));
+    let (left, gone) = pass_state::with::<Fields, _>(ctx, |fields| {
+        let left: Vec<Id> = owners.iter().filter_map(|owner| fields.shown.remove(owner)).flat_map(|owned| owned.widgets.into_keys()).collect();
+        let gone = fields.leave(&left, frame);
+        (left, gone)
+    });
+    forget(ctx, &left, &gone);
+}
+
+/// Drops the idle places of the widgets that `left` the screen, and everything kept of those that are `gone`.
+fn forget(ctx: &Context, left: &[Id], gone: &[Id]) {
+    for widget in left {
+        super::text_edit::forget_idle_place(ctx, *widget);
+    }
+    for widget in gone {
+        super::text_edit::forget(ctx, *widget);
+    }
+}
+
+/// `to` got a copy of `from`'s memory in place of its own (`memory::fork_into`): the copied widgets' state goes there
+/// by the same limits.
+pub(crate) fn adopt_copied(from: &Context, to: &Context) {
+    let copied = pass_state::with::<Fields, _>(from, |fields| fields.clone());
+    pass_state::with::<Fields, _>(to, |fields| *fields = copied);
+}
+
+/// How many text widgets have state, those that left the screen included.
+#[cfg(feature = "testing")]
+pub(crate) fn kept(ctx: &Context) -> usize {
+    pass_state::with::<Fields, _>(ctx, |fields| fields.shown.values().map(|owned| owned.widgets.len()).sum::<usize>() + fields.left_len())
+}

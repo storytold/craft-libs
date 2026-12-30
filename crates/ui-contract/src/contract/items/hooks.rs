@@ -1,8 +1,7 @@
 //! The item step's `ShapeHooks`: the pipeline's calls into a collection's rows.
 
-use super::drag::Drags;
+use super::drag::{Drags, PaintedNames};
 use super::geometry::{OVERFLOW_TOLERANCE, bar_track};
-use super::header::HeaderMemory;
 use super::members::Member;
 use super::{Held, ITEM_NODE, ItemsHooks, LastLayout, Lead, LeftEnd, Placement, Renaming, Rows, SCROLL, SCROLL_X, Scrolled, Source, section_part};
 use super::{request, retained, rows};
@@ -21,7 +20,7 @@ use crate::runtime::access::{self, Role};
 use crate::runtime::egui::{alloc, areas, child, pass, response};
 use crate::runtime::env::WheelScope;
 use crate::runtime::env::{AppValues, ArenaId, ColumnSweep, Env, ItemFacts, ListItemMotion, ThemeScope};
-use crate::runtime::memory::{MemoryStage, sub};
+use crate::runtime::memory::{MemoryStage, Resting, sub};
 use crate::runtime::{focus, keys, layout_memory, lazy, overlay, wheel};
 use crate::style::auto_scroll_mark_look;
 use crate::style::{ComponentStyle as _, StyleCx, SurfaceKind, UiTokens, scroll_bar_look, scroll_bar_look_at, surface_style};
@@ -139,10 +138,10 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 Some(Mixed::Same(held)) => held,
                 _ => C::Selection::default(),
             },
-            None => stage.session::<Held<C::Selection>>(sub(id, "selection")).0.clone(),
+            None => stage.recall_session::<Held<C::Selection>>(sub(id, "selection")).0,
         };
         self.selection_at_read = self.selection.clone();
-        self.renaming = stage.session::<Renaming<C::Key>>(sub(id, "rename")).clone();
+        self.renaming = stage.recall_session::<Renaming<C::Key>>(sub(id, "rename"));
         // The pass walks the collection's view of the source. The view keeps the row whose rename runs, or is asked
         // for, whether or not it matches, so the row is named in place.
         // A Tab that stops at a row it only selects opens no field to keep in place: a row the filter excludes stays out
@@ -161,7 +160,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         {
             comp.renaming_section(key);
         }
-        self.previous = stage.session::<LastLayout<C::ItemLayout>>(sub(id, "item_layout")).0.take();
+        self.previous = stage.shown::<LastLayout<C::ItemLayout>>(sub(id, "item_layout")).0.take();
         let bound = comp.column_layout().map(|bind| match bind.get() {
             Some(Mixed::Same(layout)) => layout,
             _ => ColumnLayout::default(),
@@ -169,8 +168,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         self.column_layout_at_read = bound.clone();
         let hosted: Vec<_> = comp.items().columns.iter().map(|spec| spec.key.clone()).filter(|key| comp.hosts_header(key)).collect();
         self.header.read(stage, id, comp.items(), bound, hosted);
-        self.drags = stage.session::<Drags<C::Key>>(sub(id, "drags")).clone();
-        self.lead = stage.session::<Lead<C::Key>>(sub(id, "lead")).clone();
+        self.drags = stage.recall_session::<Drags<C::Key>>(sub(id, "drags"));
+        self.drags.names = stage.recall::<PaintedNames<C::Key>>(sub(id, "names")).0;
+        self.lead = stage.recall_session::<Lead<C::Key>>(sub(id, "lead"));
         // A collection in a layer starts from `lead_on_open` at every opening of the layer, not only the first.
         let opening = overlay::drawing_parent(&ctx).is_some_and(|layer| overlay::opening(&ctx, layer));
         if opening {
@@ -202,11 +202,11 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let scrolls = self.scrolls && !self.in_view;
         let reset_scroll_on_open = scrolls && opening && comp.items().reset_scroll_on_open && bound.is_none();
         if reset_scroll_on_open {
-            *stage.session::<Scrolled>(sub(id, "scroll")) = Scrolled::default();
+            stage.keep_session(sub(id, "scroll"), Scrolled::default());
         }
         self.end_anchor = scrolls && comp.items().scroll_anchor == crate::contract::ScrollAnchor::End;
         self.end_align = scrolls && comp.items().content_align == crate::contract::ContentAlign::End;
-        let end = stage.session::<LeftEnd>(sub(id, "left_end")).clone();
+        let end = stage.recall_session::<LeftEnd>(sub(id, "left_end"));
         // The binding of rows aligned to their end holds the distance from the end. Until `geometry` knows this pass's
         // view, the rows stand that far from the last pass's end.
         self.from_end = bound.as_ref().filter(|_| self.end_align).map(|scrolled| scrolled.y);
@@ -406,8 +406,9 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         self.offset = self.in_range(self.offset, view);
         // The span of the body below the rows a control in it asked to show in the last pass, taken once, in the real run.
         if self.scrolls && !self.in_view && !cx.core.memory.is_peek() && !crate::runtime::measure::active(&cx.core.ctx) {
-            let asked = cx.core.memory.session::<TailReveal>(sub(cx.core.id, "tail_reveal")).0.take();
-            if let Some(span) = asked {
+            let slot = sub(cx.core.id, "tail_reveal");
+            if let Some(span) = cx.core.memory.recall_session::<TailReveal>(slot).0 {
+                cx.core.memory.keep_session(slot, TailReveal::default());
                 self.revealing = Some(super::Revealing::Tail(span));
             }
         }
@@ -539,7 +540,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                     crate::runtime::egui::repaint::request(&cx.core.ctx);
                 }
             }
-            None => cx.core.memory.session::<Held<C::Selection>>(sub(id, "selection")).0 = self.selection.clone(),
+            None => cx.core.memory.keep_session(sub(id, "selection"), Held(self.selection.clone())),
         }
     }
 
@@ -1004,7 +1005,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             }
         });
         if let Some(asked) = tail_asked {
-            *cx.core.memory.session::<TailReveal>(sub(id, "tail_reveal")) = TailReveal(Some(asked));
+            cx.core.memory.keep_session(sub(id, "tail_reveal"), TailReveal(Some(asked)));
             crate::runtime::egui::repaint::request(&ctx);
         }
         if self.header.fit.is_some() {
@@ -1131,10 +1132,10 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         if self.end_anchor || self.end_align {
             let end = self.max_offset(view);
             let left = self.end_anchor && !self.follows_end && self.offset < end - AT_END;
-            *cx.core.memory.session::<LeftEnd>(sub(id, "left_end")) = LeftEnd { left, end: Some(end) };
+            cx.core.memory.keep_session(sub(id, "left_end"), LeftEnd { left, end: Some(end) });
         }
-        *cx.core.memory.session::<Lead<C::Key>>(sub(id, "lead")) = self.lead.clone();
-        cx.core.memory.session::<LastLayout<C::ItemLayout>>(sub(id, "item_layout")).0 = self.across.as_ref().or(self.layout.as_ref()).cloned();
+        cx.core.memory.keep_session(sub(id, "lead"), self.lead.clone());
+        cx.core.memory.shown::<LastLayout<C::ItemLayout>>(sub(id, "item_layout")).0 = self.across.as_ref().or(self.layout.as_ref()).cloned();
         let requests = std::mem::take(&mut cx.core.column_requests);
         if !requests.is_empty() {
             self.header.apply_requests(&cx.core.ctx, requests, cx.core.flow.is_rtl());
@@ -1147,16 +1148,20 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             let (label, doc_key) = (cx.core.label_arc(), cx.core.resolved.doc_key);
             bind.apply(&EditEvent::set(Mixed::Same(before), self.header.layout().clone(), label, doc_key));
         }
-        *cx.core.memory.session::<HeaderMemory>(sub(id, "columns")) = self.header.persist();
+        cx.core.memory.keep_session(sub(id, "columns"), self.header.persist());
         // The menu a request of this pass asks for opens after the collection shows, so it counts as open in this
         // pass; an older request goes once no menu hung from the collection is open.
         let asked = self.events.iter().any(|event| matches!(event, CollectionEvent::ContextMenu(_)));
         if !asked && !crate::contract::overlay::container_open::opened_from(&cx.core.ctx, id) {
             self.drags.menu = None;
         }
-        *cx.core.memory.session::<Drags<C::Key>>(sub(id, "drags")) = self.drags.clone();
+        let (names, slot) = (std::mem::take(&mut self.drags.names), sub(id, "names"));
+        if !names.is_empty() || cx.core.memory.recall_with(slot, |kept: Option<&PaintedNames<C::Key>>| kept.is_some()) {
+            cx.core.memory.shown::<PaintedNames<C::Key>>(slot).0 = names;
+        }
+        cx.core.memory.keep_session(sub(id, "drags"), self.drags.clone());
         self.header.report(&cx.core.ctx, id, cx.core);
-        *cx.core.memory.session::<Renaming<C::Key>>(sub(id, "rename")) = self.renaming.clone();
+        cx.core.memory.keep_session(sub(id, "rename"), self.renaming.clone());
         cx.core.collection_selection = Some(Box::new(self.selection.clone()));
         cx.core.collection_events = Some(Box::new(ItemsOut {
             events: std::mem::take(&mut self.events),
@@ -1165,7 +1170,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             pending_drop: self.drags.pending.clone(),
             hovered: self.hovered.take(),
             menu: self.drags.menu.clone().filter(|request| self.index_of(&request.key).is_some()),
-            auto_scrolling: cx.core.memory.session::<MiddleScroll>(sub(id, "middle")).active(),
+            auto_scrolling: cx.core.memory.recall_session::<MiddleScroll>(sub(id, "middle")).active(),
         }));
         cx.core.visible_rows = self.visible.clone();
         cx.core.gestures = Gestures::of(comp.items());
@@ -1407,6 +1412,12 @@ fn middle_mark(ui: &Ui, env: &Env, scroll: &MiddleScroll, rect: Rect) {
 #[derive(Clone, Copy, Default)]
 struct TailReveal(Option<super::TailSpan>);
 
+impl Resting for TailReveal {
+    fn at_rest(&self) -> bool {
+        self.0.is_none()
+    }
+}
+
 /// The env an item row shows under: the rows' env `base` with the row's item, its row group `row`, its item facts and,
 /// for rows that scroll in the collection, the height `covered` that the frozen rows cover at the top of their view.
 fn row_env(base: &Env, row: Id, facts: ItemFacts, covered: Option<f32>) -> Env {
@@ -1587,7 +1598,7 @@ fn paint_scroll_bar(ui: &Ui, env: &Env, core: &mut CxCore<'_>, frame: &RowsFrame
         ui.painter().extend(ScrollBar::shapes(&look, track, Axis::Y, rtl, &zoomable(span, frame.zooms), &state));
     }
     let id = core.id;
-    middle_mark(ui, env, core.memory.session::<MiddleScroll>(sub(id, "middle")), rect);
+    middle_mark(ui, env, &core.memory.recall_session::<MiddleScroll>(sub(id, "middle")), rect);
 }
 
 /// Middle-button auto-scroll (`MiddleButton::AutoScroll`) on the rows' offset `offset`, once per pass of the real run.
@@ -1619,7 +1630,7 @@ fn middle_scroll(core: &mut CxCore<'_>, props: &CollectionProps, offset: &mut f6
     });
     let wheeled = frame.scroll != Vec2::ZERO || frame.zoom != 1.0;
     let phase = core.press.phase;
-    let scroll = core.memory.session::<MiddleScroll>(sub(id, "middle"));
+    let scroll = core.memory.resting_session::<MiddleScroll>(sub(id, "middle"));
     let swallowed = scroll.swallows(phase);
     if scroll.active() && (escaped || blurred || wheeled) {
         scroll.cancel();
@@ -1871,7 +1882,7 @@ struct ReadScroll {
 fn read_scroll(stage: &mut MemoryStage, id: Id, bound: Option<Scrolled>, (scrolls, in_view): (bool, bool), own_wheel: bool) -> ReadScroll {
     let scrolled = match bound {
         Some(bound) => bound,
-        None => stage.session::<Scrolled>(sub(id, "scroll")).clone(),
+        None => stage.recall_session::<Scrolled>(sub(id, "scroll")),
     };
     let moves = scrolls && !in_view;
     let at_read = if moves { ScrollPos { x: scrolled.x, y: scrolled.y } } else { ScrollPos::default() };
@@ -1911,7 +1922,7 @@ fn write_scroll(core: &mut CxCore<'_>, bound: Option<crate::contract::BindMut<'_
             let (label, doc_key) = (core.label_arc(), core.resolved.doc_key);
             bind.apply(&EditEvent::set(Mixed::Same(before), ScrollPos { x: after.x, y: after.y }, label, doc_key));
         }
-        None => *core.memory.session::<Scrolled>(sub(core.id, "scroll")) = after,
+        None => core.memory.keep_session(sub(core.id, "scroll"), after),
     }
 }
 
