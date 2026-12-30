@@ -1,11 +1,12 @@
 //! `BlendPair`: its two controls share a narrow cell in either arrangement, and its opacity edits reach the host.
 
-use craft_layers::ui::blend_pair::{BlendArrangement, BlendPair, BlendPairWords};
+use craft_layers::ui::blend_pair::{BlendArrangement, BlendPair, BlendPairStyle, BlendPairWords};
 use craft_layers::ui::mock::FakeLayers;
 use craft_layers::ui::rows::LayerPropertyEdit;
 use craft_layers::ui::tree::LayerTree as _;
 use craft_ui::contract::{Props as _, Show as _};
 use craft_ui::runtime::env::Direction;
+use craft_ui::style::Adjust;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Rect, vec2};
 use std::cell::{Cell, RefCell};
@@ -223,4 +224,30 @@ fn a_wider_panel_gives_an_effect_rows_extra_width_to_its_name() {
     let (wide_span, wide_name) = at(700.0);
     assert!(wide_span <= narrow_span + 0.5, "the pair keeps its span in a wider panel: {wide_span} against {narrow_span}");
     assert!(wide_name > narrow_name + 0.5, "the name's room before the pair grows with the panel: {wide_name} against {narrow_name}");
+}
+
+/// Further apart and further in from the cell's edges than the shared look.
+static ROOMY: Adjust<BlendPairStyle> = Adjust::new("test.roomy-pair", |style, _| {
+    style.metrics.gap += 20.0;
+    style.metrics.padding.top += 10.0;
+});
+
+#[trial]
+fn the_pairs_padding_and_gap_move_its_controls() {
+    let places = |adjusted: bool| {
+        let modes = FakeLayers::sample().blend_modes(false, "normal");
+        let mut fixture = Fixture::new(move |ui| {
+            ui.set_width(CELL);
+            let pair = BlendPair::new(modes.clone(), "normal", START).name(OWNER);
+            let _ = if adjusted { pair.adjust(&ROOMY).show(ui) } else { pair.show(ui) };
+        });
+        fixture.settle();
+        let words = BlendPairWords::default();
+        let names = [words.blend_mode_of.fill(&[("owner", OWNER)]).to_string(), words.opacity_of.fill(&[("owner", OWNER)]).to_string()];
+        names.map(|name| fixture.by_label(&name).expect("the control is shown").rect)
+    };
+    let ([mode, field], [low, lower]) = (places(false), places(true));
+    assert!((low.top() - mode.top() - 10.0).abs() < 1.0, "the padding moves the select down: {mode:?} then {low:?}");
+    let (gap, wide) = (field.top() - mode.bottom(), lower.top() - low.bottom());
+    assert!((wide - gap - 20.0).abs() < 1.0, "the gap between the two grows: {gap} then {wide}");
 }

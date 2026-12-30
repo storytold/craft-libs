@@ -6,12 +6,13 @@ use std::rc::Rc;
 
 use craft_behavior::{CellSelection, EditEvent, Mixed, PartKey, PartRef, ScrollPos};
 use craft_table::ui::{
-    CellAt, CellEdit, CellGrid, CellProblem, CellRange, ColumnEdges, ColumnFilter, GridEdit, GridModel, GridState, LineIndex, SHEET_COLUMNS,
-    SHEET_ROWS, SheetGeometry,
+    CellAt, CellEdit, CellGrid, CellGridStyle, CellProblem, CellRange, ColumnEdges, ColumnFilter, GridEdit, GridModel, GridState, LineIndex,
+    OutlineAxis, OutlineBandStyle, OutlineGroup, SHEET_COLUMNS, SHEET_ROWS, SheetGeometry,
 };
 use craft_ui::contract::PaintUi;
 use craft_ui::primitives::TextRun;
-use craft_ui::runtime::env::Label;
+use craft_ui::runtime::env::{Label, with_env};
+use craft_ui::style::Adjust;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, pointer, trial};
@@ -703,6 +704,86 @@ fn a_sheet_with_the_natural_height_shows_every_row() {
     assert_eq!(painted.borrow().len(), 5, "every row is shown: {:?}", painted.borrow());
 }
 
+/// A header row higher than the shared one.
+static TALL_HEADER: Adjust<CellGridStyle> = Adjust::new("test.tall-header", |style, _| style.sheet.column_header += 10.0);
+
+/// A sheet sized from its rows grows with the header row, so an adjusted one takes no room from the cells.
+#[trial]
+fn a_natural_height_holds_an_adjusted_header_row() {
+    let heights = Rc::new(Cell::new([0.0; 2]));
+    let out = heights.clone();
+    let states = RefCell::new([GridState::new(a1(), 1.0), GridState::new(a1(), 1.0)]);
+    let mut fixture = Fixture::new(move |ui| {
+        let model = Short { rows: LineIndex::uniform(ROW, 5), columns: LineIndex::uniform(COLUMN, 2), painted: Rc::default() };
+        let mut states = states.borrow_mut();
+        let [plain, tall] = &mut *states;
+        let sheet = |ui: &mut egui::Ui, name: &str, state: &mut GridState| {
+            CellGrid::new(name.to_owned(), &model, state).natural_height(true).show_sheet(ui).collection.response.rect.height()
+        };
+        out.set([sheet(ui, "Plain", plain), with_env(ui, |scope| _ = scope.adjust(&TALL_HEADER), |ui| sheet(ui, "Tall", tall))]);
+    });
+    fixture.settle();
+    let [plain, tall] = heights.get();
+    assert!((tall - plain - 10.0).abs() < 0.5, "{tall} against {plain}");
+}
+
+/// The headers of a sheet are the padding of its style and count once in its size: a sheet in a room shorter or narrower
+/// than its cells, above a list that shares its height, and in a row sized from its content.
+#[trial]
+fn a_sheets_headers_count_once_in_its_size() {
+    use craft_ui::contract::{Props as _, ShowCollection as _, ShowContainer as _, Sizing};
+    use craft_ui::layout_components::{Row, Stack};
+    use craft_ui::list::{List, ListRow};
+    use egui::{UiBuilder, pos2, vec2};
+
+    #[derive(Clone, Copy, Debug)]
+    enum Host {
+        Stack,
+        AboveList,
+        ContentRow,
+    }
+    /// The room, the host, the sizing and the size of a sheet of five rows and four columns.
+    const CASES: [(Vec2, Host, Sizing, Vec2); 5] = [
+        (vec2(300.0, 110.0), Host::Stack, Sizing::Content, vec2(277.0, 110.0)),
+        (vec2(300.0, 115.0), Host::Stack, Sizing::FillWidth, vec2(300.0, 115.0)),
+        (vec2(300.0, 40.0), Host::AboveList, Sizing::Fill, vec2(300.0, 18.0)),
+        (vec2(150.0, 300.0), Host::ContentRow, Sizing::Fill, vec2(171.0, 120.0)),
+        (vec2(150.0, 300.0), Host::ContentRow, Sizing::FillWidth, vec2(171.0, 120.0)),
+    ];
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let out = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let shown = CASES.into_iter().enumerate().map(|(at, (room, host, sizing, _))| {
+            let sheet = |ui: &mut egui::Ui| {
+                let model = Short { rows: LineIndex::uniform(ROW, 5), columns: LineIndex::uniform(COLUMN, 4), painted: Rc::default() };
+                let mut state = GridState::new(a1(), 1.0);
+                CellGrid::new("Sheet", &model, &mut state).sizing(sizing).show_sheet(ui).collection.response.rect.size()
+            };
+            let builder = UiBuilder::new().max_rect(Rect::from_min_size(pos2(0.0, at as f32 * 320.0), room)).id_salt(at);
+            let size = ui.scope_builder(builder, |ui| match host {
+                Host::Stack => Stack::new().fill().show(ui, |ui, _| sheet(ui)).inner,
+                Host::ContentRow => Row::new().sizing(Sizing::Content).show(ui, |ui, _| sheet(ui)).inner,
+                Host::AboveList => {
+                    let both = |ui: &mut egui::Ui| {
+                        let size = sheet(ui);
+                        let keys = [0_usize, 1];
+                        let rows = craft_behavior::keyed(&keys, |key: &usize| *key);
+                        let _ = List::new("List").sizing(Sizing::Fill).show_items(ui, &rows, &mut |_, _| ListRow::new("Row"));
+                        size
+                    };
+                    Stack::new().fill().show(ui, |ui, _| both(ui)).inner
+                }
+            });
+            size.inner.expect("the sheet shows")
+        });
+        *seen.borrow_mut() = shown.collect();
+    });
+    fixture.room(vec2(400.0, 1700.0)).settle();
+    for ((room, host, sizing, size), got) in CASES.into_iter().zip(out.borrow().iter()) {
+        assert!((size - *got).abs().max_elem() < 0.01, "{sizing:?} in {room:?}, {host:?}: {got:?}, not {size:?}");
+    }
+}
+
 /// A sheet with the natural height in a form's custom row is measured at its full size: every row shows and a button
 /// under it stands inside the row, as in a chart's data dialog.
 #[trial]
@@ -915,6 +996,32 @@ fn row_headers_widen_for_the_rows_the_view_shows() {
     assert!(scrolled.width() > top.width(), "the header strip widens for three digits: {} > {}", scrolled.width(), top.width());
     let row = rig.cell_under(rig.geometry.borrow().as_ref().expect("the grid showed").cells().center());
     assert!(row.row >= 99, "the view shows row 100, not {row:?}");
+}
+
+/// Outline lanes wider than the shared ones.
+static WIDE_LANES: Adjust<OutlineBandStyle> = Adjust::new("test.wide-lanes", |style, _| style.lane += 10.0);
+
+/// The grid keeps the room its outline bands take from the bands' own style, so an adjustment of it moves the cells.
+#[trial]
+fn the_grid_makes_room_for_adjusted_outline_lanes() {
+    let bands = |adjusted: bool| {
+        let seen = Rc::new(Cell::new(Vec2::ZERO));
+        let out = seen.clone();
+        let state = RefCell::new(GridState::new(a1(), 1.0));
+        let mut fixture = Fixture::new(move |ui| {
+            let model = Sheet::new(None, Rc::new(Cell::new(1.0)));
+            let (rows, columns) = (OutlineAxis::new(1, vec![OutlineGroup::new(1, 2, 1)]), OutlineAxis::default());
+            let mut shown = state.borrow().clone();
+            let grid = CellGrid::new("Sheet", &model, &mut shown).outline(&rows, &columns);
+            let sheet = if adjusted { with_env(ui, |scope| _ = scope.adjust(&WIDE_LANES), |ui| grid.show_sheet(ui)) } else { grid.show_sheet(ui) };
+            out.set(sheet.geometry.bands());
+            *state.borrow_mut() = shown;
+        });
+        fixture.settle();
+        seen.get()
+    };
+    let (plain, wide) = (bands(false), bands(true));
+    assert!(plain.x > 0.0 && (wide.x - plain.x - 20.0).abs() < 0.01, "two lanes ten points wider each: {wide:?} against {plain:?}");
 }
 
 const PLAIN: Modifiers = Modifiers::NONE;

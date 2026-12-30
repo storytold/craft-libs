@@ -8,7 +8,8 @@ use egui::{CornerRadius, Rect, Response, Vec2};
 
 use super::{CellAt, GridModel, edges};
 
-/// The style of a grid row: the cell background and the tint of the selected cells, clear on the lead cell.
+/// The style of a grid row: the cell background and the tint of the selected cells, clear on the lead cell. The grid
+/// paints its merged cells by the same two.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct GridRowStyle {
@@ -24,7 +25,7 @@ pub struct GridRowStyle {
 
 /// The tint of a cell by its flags: the selection's tint on a selected cell, clear on the lead cell. A row's cells and
 /// the grid's merged cells resolve this one look.
-pub(super) fn cell_tint(cx: &StyleCx<'_>) -> Stateful<StyleColor> {
+fn cell_tint(cx: &StyleCx<'_>) -> Stateful<StyleColor> {
     let clear = cx.color(craft_theme::Rgba::TRANSPARENT);
     Stateful::new(clear).when(Flags::LEAD, clear).when(Flags::SELECTED, cx.color(cx.tokens.color.state.text_selection))
 }

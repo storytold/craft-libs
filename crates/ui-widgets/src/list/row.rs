@@ -40,6 +40,7 @@ pub use placement::indent_steps;
 #[cfg(feature = "testing")]
 #[doc(hidden)]
 pub use placement::placement_under_fixed_sizes;
+pub(super) use placement::sub_row_indent;
 pub use placement::{TreeLeaves, tree_steps};
 pub(crate) use placement::{chip_column_width, chip_strip_width};
 pub use style::{ChosenOption, CommandHighlight, HoverTint, ListRowStyle, RowStyleCx, SelectedTint, ThumbRows, TreeIndent};

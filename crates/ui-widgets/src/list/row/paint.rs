@@ -55,8 +55,8 @@ impl ListRow<'_> {
         })
     }
 
-    pub(super) fn paint_trailing(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed) {
-        let side = Vec2::splat(cx.style.sizes.icon);
+    pub(super) fn paint_trailing(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed, icon: f32) {
+        let side = Vec2::splat(icon);
         let selected = cx.resolved.selected == Some(true) || cx.env.facts_of(cx.id).is_some_and(|facts| facts.flags.contains(Flags::SELECTED));
         let on_fill = self.on_fill_ink(cx);
         let on_fill = on_fill.as_ref();
@@ -198,11 +198,16 @@ impl ListRow<'_> {
 
     /// Paints the thumbnails, their frames and the target marks in `ink`; an inked first thumbnail gets `icon_ink`, the
     /// ink the row's icon is drawn in unless the icon has a colour of its own.
-    pub(super) fn paint_thumbs(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed, ink: StyleColor, icon_ink: StyleColor) {
+    pub(super) fn paint_thumbs(
+        &mut self,
+        ui: &mut PaintUi<'_>,
+        cx: &Cx<'_, Self>,
+        (placed, sizes): (&Placed, &Sizes),
+        ink: StyleColor,
+        icon_ink: StyleColor,
+    ) {
         let style = cx.style;
-        let frame = style.sizes.thumb_frame;
-        let outset = style.sizes.tight;
-        let arm = style.sizes.gap;
+        let (frame, outset, arm) = (sizes.thumb_frame, sizes.tight, sizes.gap);
         let rects: Vec<Rect> = placed.first.into_iter().chain(placed.extras.iter().map(|(thumb, _)| *thumb)).collect();
         // Whether the first thumbnail's slot gets its frame: an inked painter says so.
         let first_framed = std::cell::Cell::new(true);
@@ -260,11 +265,11 @@ impl ListRow<'_> {
                 continue;
             }
             let id = IconId::new(if *linked { "link" } else { "unlink" });
-            let side = Rect::from_center_size(slot.center(), Vec2::splat(style.sizes.icon));
+            let side = Rect::from_center_size(slot.center(), Vec2::splat(sizes.icon));
             let color = glyph_ink(cx, LINK.at(at as u64), *linked);
             ui.draw().icon(side, &IconSpec::svg(id).color(color));
         }
-        if let (Some(status), Some(slot)) = (&self.thumb_status, self.badge_slot(placed, &style.sizes, cx.flow.is_rtl()))
+        if let (Some(status), Some(slot)) = (&self.thumb_status, self.badge_slot(placed, sizes, cx.flow.is_rtl()))
             && let Some(icon) = tone_icon(status.tone)
         {
             let form = RowForm::of(self.option, self.command);
@@ -358,12 +363,11 @@ impl ListRow<'_> {
         &self,
         draw: &Draw<'_>,
         cx: &Cx<'_, Self>,
-        label: Rect,
+        (label, sizes): (Rect, &Sizes),
         hue: Option<StyleColor>,
         document: Option<f32>,
     ) -> (f32, Rect, Rect) {
         let style = cx.style;
-        let sizes = &style.sizes;
         let rtl = cx.flow.is_rtl();
         let wrapped = self.lines.as_ref().map(|lines| {
             let run = lines.run().role(style.detail.role).color(cx.resolve(&style.detail.color)).wrap(self.lines_wrap());
@@ -404,7 +408,7 @@ impl ListRow<'_> {
                 }
                 _ => {
                     let cut = if self.elide_middle { Wrap::ElideMiddle } else { Wrap::Elide };
-                    let run = self.label_run(cx.resolved.label).role(look.role).color(ink).wrap(cut);
+                    let run = self.label_run(cx.resolved.label).role(style.text.role).color(ink).wrap(cut);
                     let room = Rect::from_min_size(Pos2::new(from, top), Vec2::new(width, sizes.label_line));
                     let after = self.detail_after_label();
                     if self.underline == LabelUnderline::Dashed || after.is_some() {
@@ -495,8 +499,7 @@ impl ListRow<'_> {
         text.wrap && self.selectable.contains(&text.column)
     }
 
-    pub(super) fn paint_cells(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed) {
-        let sizes = &cx.style.sizes;
+    pub(super) fn paint_cells(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed, sizes: &Sizes) {
         let rtl = cx.flow.is_rtl();
         for (column, color) in &self.cell_swatches {
             let room = if self.label_column(&self.cells) == Some(column) {
@@ -532,8 +535,12 @@ impl ListRow<'_> {
                 room = split_field_text(room, rtl, width, sizes.gap).1;
             }
             let layout = ui.draw().layout(&run, room.width());
-            let top =
-                if text.wrap { room.top() + ((room.height() - layout.size().y) / 2.0).max(0.0) } else { room.center().y - sizes.label_line / 2.0 };
+            let line = if look.role == cx.style.text.role {
+                sizes.label_line
+            } else {
+                ui.with_style(cx.resolved.variant, |scx| scx.tokens.typography.get(look.role).line_height)
+            };
+            let top = if text.wrap { room.top() + ((room.height() - layout.size().y) / 2.0).max(0.0) } else { room.center().y - line / 2.0 };
             let x = ui.draw().text_x(room, &run, &layout);
             if self.cell_selects(*at) {
                 ui.selectable_text(TEXT_CELL.at(*position as u64), Rect::from_min_size(Pos2::new(x, top), layout.size()), &run);
@@ -545,8 +552,7 @@ impl ListRow<'_> {
 
     /// The status cells, centred on the row's height: the tone icon and the text in the tone's ink (the selection's
     /// paired ink on a selected row), then the action link in the link look of its own part's state.
-    pub(super) fn paint_statuses(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed) {
-        let sizes = &cx.style.sizes;
+    pub(super) fn paint_statuses(&self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed, sizes: &Sizes) {
         let rtl = cx.flow.is_rtl();
         let role = cx.style.cell.role;
         let form = RowForm::of(self.option, self.command);
@@ -588,8 +594,7 @@ impl ListRow<'_> {
     /// Shows each cell field in its column's cell, or in the label's room in the label's column, at its own height up to
     /// the row's, centred on the row's band. A link is as wide as its text, at the room's start, as a text cell's text
     /// is: a press past it acts on the row.
-    pub(super) fn paint_cell_fields(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed) {
-        let sizes = &cx.style.sizes;
+    pub(super) fn paint_cell_fields(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed, sizes: &Sizes) {
         let rtl = cx.flow.is_rtl();
         let label = self.label_column(&self.cells).cloned();
         let band = placed.label.y_range();
@@ -598,7 +603,7 @@ impl ListRow<'_> {
             .iter()
             .filter(|text| self.field_suffixes.contains(&text.column))
             .map(|text| {
-                let run = TextRun::new(text.text.as_str()).role(cx.style.cell.role);
+                let run = TextRun::new(text.text.as_str()).role(self.cell_look(cx.style, &text.column).role);
                 (text.column.clone(), ui.draw().layout(&run, f32::INFINITY).size().x)
             })
             .collect();

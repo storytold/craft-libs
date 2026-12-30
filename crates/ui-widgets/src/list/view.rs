@@ -413,6 +413,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for List<'_, K> {
         self.center_reveal
     }
 
+    fn sub_row_indent(&self, cx: &StyleCx<'_>) -> f32 {
+        super::row::sub_row_indent(cx)
+    }
+
     fn item_layout(&self, source: &dyn ItemSource<K>, width: f32, cx: &StyleCx<'_>) -> SpanLayout {
         let layout = SpanLayout::sized(source, width, self.rows().of(cx));
         if self.tree { layout.tree() } else { layout }

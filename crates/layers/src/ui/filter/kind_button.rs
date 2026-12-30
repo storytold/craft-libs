@@ -84,7 +84,7 @@ impl Component for KindButton<'_> {
             // The root keeps its corners for the standard focus ring. The filter plate is painted
             // below, so an idle off button cannot retain an animated fill or edge after cancellation.
             surface: SurfaceLook::new(Stateful::new(clear)).radius(dropdown.radius),
-            plate: SurfaceLook::new(fill).radius(dropdown.radius).border(border, cx.tokens.stroke.thin),
+            plate: SurfaceLook::new(fill).border(border, cx.tokens.stroke.thin),
             plate_visible: Stateful::new(1.0).off(States::new(0.0, 1.0, 1.0, 1.0)).when(Flags::CHECKED, 1.0),
             press_preview: Stateful::new(0.0).off(States::new(0.0, 0.0, 1.0, 0.0)),
             // These dense filter slots touch at their pitch; the surrounding bar keeps its usual spacing.
@@ -118,7 +118,7 @@ impl Component for KindButton<'_> {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         if let Some(state) = plate_state(cx.state(), &cx.style.plate_visible, &cx.style.press_preview) {
-            ui.draw().surface_look(cx.rect, &cx.style.plate, &state);
+            ui.draw().surface_look(cx.rect, &cx.style.plate.clone().radius(cx.style.surface.radius), &state);
         }
         let side = Vec2::splat(cx.style.icon.side.min(cx.rect.width()).min(cx.rect.height()));
         // The slot is an odd number of points high: start the glyph on a whole pixel, or it paints a pixel short.

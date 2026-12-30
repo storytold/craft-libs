@@ -107,7 +107,7 @@ impl Component for ErrorTag<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::splat(cx.style.side)
+        Vec2::splat(cx.style.side.max(cx.style.glyph.side))
     }
 
     fn sense(&self) -> Sense {
@@ -149,7 +149,7 @@ impl Component for ErrorTag<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let glyph = Rect::from_center_size(cx.rect.center(), Vec2::splat(cx.style.glyph.side));
+        let glyph = Rect::from_center_size(cx.content_rect.center(), Vec2::splat(cx.style.glyph.side));
         ui.draw().icon(glyph, &IconSpec::svg(IconId::new("warning_diamond")).color(cx.resolve(&cx.style.glyph.color)));
     }
 
