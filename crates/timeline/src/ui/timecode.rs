@@ -706,12 +706,13 @@ impl<'a> TimecodePanel<'a> {
                 }
                 button.show(ui).response
             };
-            let add_height = Row::new().fill_width().align(RowAlign::End).measure_in(ui, Proposal::Min, |ui, _| add_button(ui)).y;
+            let add_height = Row::new().fill_width().align(RowAlign::End).with_changes(ui).measure_in(ui, Proposal::Min, |ui, _| add_button(ui)).y;
             // A filling first row leaves the room of the row under it, as production's short panel kept two rows.
             let second = texts.get(1).map_or(0.0, |shown| {
                 gap + TimecodeReadout::new(shown.spoken.clone(), &shown.value, &shown.caption)
                     .captions(before.captions)
                     .scale(scale)
+                    .with_changes(ui)
                     .measure_in(ui, Proposal::Min)
                     .y
             });
@@ -732,6 +733,7 @@ impl<'a> TimecodePanel<'a> {
                     if at == 0 && scale == TimecodeScale::FillWidth {
                         readout = readout.max_height(first_most);
                     }
+                    readout = readout.with_changes(ui);
                     // Under the video look the rows show while they fit the view, as production's: each row after the
                     // first shows only while its least height still fits under the rows before it (half a point of
                     // slack, as a filling first row leaves exactly the second row's room).

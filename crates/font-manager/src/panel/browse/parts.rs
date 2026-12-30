@@ -94,7 +94,7 @@ impl Component for FiltersButton {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        cx.child("button", &mut self.button(), Proposal::Ideal)
+        cx.built_child("button", self.button(), Proposal::Ideal)
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
@@ -171,8 +171,8 @@ impl ConsentAnswers {
     }
 
     fn sizes(&self, cx: &MeasureCx<'_, Self>) -> [Vec2; 2] {
-        let [mut not_now, mut allow] = self.buttons();
-        [cx.child("not-now", &mut not_now, Proposal::Ideal), cx.child("allow", &mut allow, Proposal::Ideal)]
+        let [not_now, allow] = self.buttons();
+        [cx.built_child("not-now", not_now, Proposal::Ideal), cx.built_child("allow", allow, Proposal::Ideal)]
     }
 
     /// Whether both answers fit side by side in `width`.

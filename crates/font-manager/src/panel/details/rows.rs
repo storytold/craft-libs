@@ -391,16 +391,16 @@ impl Component for StyleRow<'_> {
             .map(|piece| {
                 let id = ("end", piece as u8);
                 let size = match piece {
-                    Piece::Apply => cx.child(id, &mut self.apply_button(), Proposal::Ideal),
-                    Piece::Install => cx.child(id, &mut self.install_button(), Proposal::Ideal),
-                    Piece::Remove => cx.child(id, &mut self.remove_button(), Proposal::Ideal),
-                    Piece::Progress => cx.child(id, &mut self.progress(), Proposal::Ideal),
-                    Piece::Cancel => cx.child(id, &mut self.cancel_button(), Proposal::Ideal),
+                    Piece::Apply => cx.built_child(id, self.apply_button(), Proposal::Ideal),
+                    Piece::Install => cx.built_child(id, self.install_button(), Proposal::Ideal),
+                    Piece::Remove => cx.built_child(id, self.remove_button(), Proposal::Ideal),
+                    Piece::Progress => cx.built_child(id, self.progress(), Proposal::Ideal),
+                    Piece::Cancel => cx.built_child(id, self.cancel_button(), Proposal::Ideal),
                 };
                 (piece, size.x)
             })
             .collect();
-        let sample = cx.child("sample", &mut self.sample_leaf(), Proposal::Ideal);
+        let sample = cx.built_child("sample", self.sample_leaf(), Proposal::Ideal);
         let ideal = sample.x + style.gap + name + pieces.iter().map(|(_, width)| width + style.gap).sum::<f32>();
         let room = lines::given_width(cx.proposal, cx.room, Insets::default()).unwrap_or(ideal);
         for (piece, width) in &mut pieces {

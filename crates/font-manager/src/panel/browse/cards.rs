@@ -518,25 +518,24 @@ impl FamilyCard {
         let role = text_role(&style.meta);
         let caption = match self.caption(&words) {
             Caption::Meta => caption_run(self.data.meta.as_str()),
-            Caption::Running(text) => cx.child("caption", &mut running_text(text, style.meta.role, Shade::Muted), Proposal::Ideal),
-            Caption::Failed(reason) => cx.child("caption", &mut failed_text(reason, style.meta.role, self.row.selected), Proposal::Ideal),
+            Caption::Running(text) => cx.built_child("caption", running_text(text, role, Shade::Muted), Proposal::Ideal),
+            Caption::Failed(reason) => cx.built_child("caption", failed_text(reason, role, self.row.selected), Proposal::Ideal),
         };
         let caption = Vec2::new(caption.x, caption.y.max(caption_run(BETWEEN).y));
-        let notes =
-            self.notes(&words, style.meta.role).iter_mut().enumerate().map(|(at, note)| cx.child(("note", at), note, Proposal::Ideal)).collect();
+        let notes = self.notes(&words, role).into_iter().enumerate().map(|(at, note)| cx.built_child(("note", at), note, Proposal::Ideal)).collect();
         let slot = self
             .slot()
             .into_iter()
             .map(|slot| {
-                let size = with_slot!(self, words, style.quiet, slot, |child| cx.child(slot.key(), &mut { child }, Proposal::Ideal));
+                let size = with_slot!(self, words, style.quiet, slot, |child| cx.built_child(slot.key(), child, Proposal::Ideal));
                 let check = if slot == Slot::Installed { style.check + style.tight } else { 0.0 };
                 (slot, Vec2::new(size.x + check, size.y))
             })
             .collect();
         let header = (name.y + style.tight + caption.y).max(style.line);
         let progress = matches!(self.data.state, CardState::Running(..))
-            .then(|| cx.child("progress", &mut self.progress(Label::Empty), Proposal::Width(inner)).y);
-        let sample = (!self.data.bare).then(|| cx.child("sample", &mut self.sample(&words), Proposal::Width(inner)));
+            .then(|| cx.built_child("progress", self.progress(Label::Empty), Proposal::Width(inner)).y);
+        let sample = (!self.data.bare).then(|| cx.built_child("sample", self.sample(&words), Proposal::Width(inner)));
         Plan { sample, name, caption, separator: caption_run(BETWEEN), notes, slot, header, progress }
     }
 
@@ -806,8 +805,8 @@ impl CardPlaceholder {
     /// The heights of the sample, the name and the caption.
     fn heights(&self, cx: &MeasureCx<'_, Self>, width: f32) -> [f32; 3] {
         let line = |look: &TextLook| cx.layout(&TextRun::new(BETWEEN).look(look)).size().y;
-        let mut sample = FontSample::new(Label::Empty, "", HeldFace::sample(None), self.points);
-        [cx.child("sample", &mut sample, Proposal::Width(width)).y, line(&cx.style.name), line(&cx.style.caption)]
+        let sample = FontSample::new(Label::Empty, "", HeldFace::sample(None), self.points);
+        [cx.built_child("sample", sample, Proposal::Width(width)).y, line(&cx.style.name), line(&cx.style.caption)]
     }
 }
 

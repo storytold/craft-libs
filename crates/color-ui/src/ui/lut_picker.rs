@@ -271,8 +271,7 @@ impl Component for LutPicker<'_> {
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let words = cx.words::<LutWords>();
         let entries = self.entries(&words, cx.value(), &Vec::new(), cx.value() != Some(&LutChoice::None));
-        let mut select = self.select(&words, Mixed::Mixed, &entries);
-        cx.child("select", &mut select, Proposal::Ideal)
+        cx.built_child("select", self.select(&words, Mixed::Mixed, &entries), Proposal::Ideal)
     }
 
     fn bind(&mut self) -> Option<BindMut<'_, LutChoice>> {
