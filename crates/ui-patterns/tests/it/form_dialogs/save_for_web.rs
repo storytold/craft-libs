@@ -1842,6 +1842,7 @@ fn wbmp_offers_noise_and_a_dither_amount_greyed_without_dither() {
     assert_eq!(current(&host).dither_amount, 100, "the amount stops at 100");
     type_number(&mut fixture, "Amount", "-5");
     assert_eq!(current(&host).dither_amount, 0, "and at 0");
+}
 
 /// The key the Remember trials keep the settings under.
 const WEB_REMEMBERED: SaveKey = SaveKey::new("trial.web_remembered");
