@@ -9,9 +9,10 @@
 //! - Rational times (`1001/24000s`) map exactly onto ticks.
 //! - Standalone `video` elements reference the picture of an asset (including still images),
 //!   without importing that asset's audio. Effect-backed generators are reported as unsupported.
-//! - `adjust-transform` (position in percent of frame height, FCP y-up, counter-clockwise
-//!   rotation), `adjust-blend` (opacity), `adjust-volume` (dB) and their keyframes are mapped;
-//!   constant speed, reverse and freeze frames use a two-point `timeMap`.
+//! - `adjust-transform` (position in percent of frame height, anchor in percent of the clip's own
+//!   height from its own centre, FCP y-up, counter-clockwise rotation), `adjust-blend` (opacity),
+//!   `adjust-volume` (dB) and their keyframes are mapped; constant speed, reverse and freeze frames
+//!   use a two-point `timeMap`.
 //! - Markers on primary-storyline elements become sequence markers; markers on connected clips stay
 //!   clip markers. Transitions are supported on the primary storyline (and read from secondary
 //!   storylines); transitions elsewhere are reported.
@@ -88,6 +89,27 @@ pub(crate) fn fmt_time(t: Tick, rate: FrameRate) -> String {
     let g = gcd(t.0 as i128, TICKS_PER_SECOND as i128);
     let (a, b) = (t.0 as i128 / g, TICKS_PER_SECOND as i128 / g);
     if b == 1 { format!("{a}s") } else { format!("{a}/{b}s") }
+}
+
+/// A point in pixels of a picture `size` large as FCPXML writes one: from the picture's centre, in
+/// percent of its height, y up. An automatic (NaN) coordinate is the centre.
+fn point_xml(v: &ParamValue, (w, h): (f64, f64)) -> String {
+    let p = v.as_vec2().unwrap_or(Vec2::new(f64::NAN, f64::NAN));
+    let x = if p.x.is_nan() { 0.0 } else { (p.x - w / 2.0) / h * 100.0 };
+    let y = if p.y.is_nan() { 0.0 } else { -(p.y - h / 2.0) / h * 100.0 };
+    format!("{} {}", num(x), num(y))
+}
+
+/// The pixel of a picture `size` large that an FCPXML point names; see [`point_xml`].
+fn point_px(v: &str, (w, h): (f64, f64)) -> Vec2 {
+    let (x, y) = pair(v);
+    Vec2::new(w / 2.0 + x * h / 100.0, h / 2.0 - y * h / 100.0)
+}
+
+/// The size an anchor on a clip of `item` is measured in: the clip's own picture, or `frame` when
+/// the project has no size for it.
+fn anchor_size(p: &Project, item: ItemId, frame: (f64, f64)) -> (f64, f64) {
+    p.source_size(item).filter(|&(w, h)| w > 0 && h > 0).map_or(frame, |(w, h)| (f64::from(w), f64::from(h)))
 }
 
 fn attr_time(n: Node, name: &str) -> Option<Tick> {
@@ -1111,15 +1133,12 @@ impl<'a> Imp<'a, '_, '_> {
         // keyframe time (element-local) -> media time
         let kt = |t: Tick| src_in + scaled(t - local_start, speed);
         let (fw, fh) = (ctx.frame.0 as f64, ctx.frame.1 as f64);
+        let (aw, ah) = anchor_size(&self.b.p, ti.item, (fw, fh));
         let _ = ctx.seq_rate;
         for a in elements(el) {
             match (a.name(), kind) {
                 ("adjust-transform", TrackKind::Video) => {
-                    let to_px = move |v: &str| {
-                        let (x, y) = pair(v);
-                        Vec2::new(fw / 2.0 + x * fh / 100.0, fh / 2.0 - y * fh / 100.0)
-                    };
-                    if let Some(p) = self.kparam(a, "position", &kt, |v| ParamValue::Vec2(to_px(v)))
+                    if let Some(p) = self.kparam(a, "position", &kt, |v| ParamValue::Vec2(point_px(v, (fw, fh))))
                         && (p.is_animated() || p.value.as_vec2().is_some_and(|v| (v.x - fw / 2.0).abs() > 1e-9 || (v.y - fh / 2.0).abs() > 1e-9))
                     {
                         set_param(self.b.catalog, ti, "motion", "position", p);
@@ -1138,8 +1157,8 @@ impl<'a> Imp<'a, '_, '_> {
                     if let Some(p) = self.kparam(a, "rotation", &kt, |v| ParamValue::Float(-v.trim().parse::<f64>().unwrap_or(0.0))) {
                         set_param(self.b.catalog, ti, "motion", "rotation", p);
                     }
-                    if let Some(p) = self.kparam(a, "anchor", &kt, |v| ParamValue::Vec2(to_px(v)))
-                        && p.value.as_vec2().is_some_and(|v| (v.x - fw / 2.0).abs() > 1e-9 || (v.y - fh / 2.0).abs() > 1e-9)
+                    if let Some(p) = self.kparam(a, "anchor", &kt, |v| ParamValue::Vec2(point_px(v, (aw, ah))))
+                        && (p.is_animated() || p.value.as_vec2().is_some_and(|v| (v.x - aw / 2.0).abs() > 1e-9 || (v.y - ah / 2.0).abs() > 1e-9))
                     {
                         set_param(self.b.catalog, ti, "motion", "anchor", p);
                     }
@@ -1776,13 +1795,8 @@ impl Exp<'_, '_> {
 
     fn transform(&mut self, it: &TrackItem, seq: &Sequence, to_local: &dyn Fn(Tick) -> Tick, out: &mut Vec<String>) {
         let rate = seq.settings.frame_rate;
-        let (fw, fh) = (seq.settings.width as f64, seq.settings.height as f64);
-        let pos = |v: &ParamValue| {
-            let p = v.as_vec2().unwrap_or(Vec2::new(f64::NAN, f64::NAN));
-            let x = if p.x.is_nan() { 0.0 } else { (p.x - fw / 2.0) / fh * 100.0 };
-            let y = if p.y.is_nan() { 0.0 } else { -(p.y - fh / 2.0) / fh * 100.0 };
-            format!("{} {}", num(x), num(y))
-        };
+        let frame = (seq.settings.width as f64, seq.settings.height as f64);
+        let picture = anchor_size(self.p, base_item(self.p, it.item), frame);
         let changed = ["position", "scale", "rotation", "anchor"].iter().any(|p| param_modified(self.opts.catalog, it, "motion", p));
         if changed {
             if param_modified(self.opts.catalog, it, "motion", "scale_width")
@@ -1793,13 +1807,13 @@ impl Exp<'_, '_> {
             let mut attrs = Vec::new();
             let mut params = Vec::new();
             for (id, attr, f) in [
-                ("position", "position", &pos as &dyn Fn(&ParamValue) -> String),
+                ("position", "position", &(|v: &ParamValue| point_xml(v, frame)) as &dyn Fn(&ParamValue) -> String),
                 ("scale", "scale", &|v: &ParamValue| {
                     let s = v.as_f64().unwrap_or(100.0) / 100.0;
                     format!("{} {}", num(s), num(s))
                 }),
                 ("rotation", "rotation", &|v: &ParamValue| num(-v.as_f64().unwrap_or(0.0))),
-                ("anchor", "anchor", &pos),
+                ("anchor", "anchor", &|v: &ParamValue| point_xml(v, picture)),
             ] {
                 let Some(p) = param(it, "motion", id) else { continue };
                 if !param_modified(self.opts.catalog, it, "motion", id) {
