@@ -90,7 +90,6 @@ const FILLS: &[&str] = &[
     "SlipMonitorStyle",
     "StepLaneStyle",
     "StrokeButtonStyle",
-    "SwatchPairStyle",
     "SwatchStyle",
     "TextRulerStyle",
     "TimelineRulerStyle",

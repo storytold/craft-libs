@@ -355,7 +355,7 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
         // As a wrapping text: at a proposed width the lines that width holds, otherwise the column's room.
         let room = match cx.proposal {
             Proposal::Width(width) => (width - cx.style.metrics.padding.start - cx.style.metrics.padding.end).max(0.0),
-            _ => cx.column_room().unwrap_or(f32::INFINITY),
+            _ => cx.content_room().unwrap_or(f32::INFINITY),
         };
         let least_fold = cx.proposal == Proposal::Min && matches!(self.layout, SegmentedLayout::Fold { .. });
         if least_fold || self.folds(&self.widths(cx), room, self.segment_gap(cx.style)) {

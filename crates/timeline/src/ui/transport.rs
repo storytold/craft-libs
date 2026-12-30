@@ -321,7 +321,7 @@ const TRANSPORT_MORE: PartKey = PartKey::new("more");
 #[non_exhaustive]
 pub struct TransportItemsStyle {
     /// The least size, and the gap between two buttons while all of them fit: `space.pad.control` in the media
-    /// look, else `space.gap.inline`.
+    /// look, else `space.gap.inline`. The buttons take the row's whole rect: padding only makes it larger.
     #[style(metrics)]
     pub metrics: Metrics,
     /// The gap between two buttons once the roomy one leaves some out, never more than that one: the media look's.

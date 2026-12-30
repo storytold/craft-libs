@@ -81,8 +81,8 @@ impl<C: Component> MeasureCx<'_, C> {
         self.capped(self.room.or_else(|| self.column_width()))
     }
 
-    /// [`column_room`](Self::column_room) for content inside the style's padding. The two differ where the parent offers
-    /// no width: the column's own width is then less that padding, as a width the parent offers always is.
+    /// [`column_room`](Self::column_room), less the style's padding where the parent offers no width. A width the parent
+    /// offers is without the padding already; the padding a caller adds with `Props::pad` stays in the column's own width.
     pub fn content_room(&self) -> Option<f32> {
         let padding = self.style.metrics().padding;
         self.capped(self.room.or_else(|| self.column_width().map(|width| (width - padding.start - padding.end).max(0.0))))
@@ -322,7 +322,7 @@ impl<C: Component> MeasureCx<'_, C> {
     /// feeds what it reads into `key`. A scope whose key cannot follow its inputs (an item's facts, an inside label)
     /// keeps nothing, and `measure` runs on every call. Each component keeps the sizes of its last two keys, so a
     /// component asked at its least and its ideal in turn keeps both. A `measure` that reads the width of the column
-    /// around it (`column_room`, `picture_size`) is not kept: a kept size reads nothing.
+    /// around it (`column_room`, `content_room`, `picture_size`) is not kept: a kept size reads nothing.
     pub fn kept(&self, key: impl Hash, measure: impl FnOnce() -> Vec2) -> Vec2 {
         let (scope, follows) = self.scope.scope_key(self.ui.ctx());
         if !follows {

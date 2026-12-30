@@ -5,13 +5,13 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use craft_behavior::{Insets, Mixed, Proposal};
+use craft_behavior::{Flow, Insets, Mixed, Proposal};
 use craft_color_ui::ui::{PairWell, SwatchPair, SwatchPairOutput, SwatchPairStyle, Well};
 use craft_theme::{Size, Srgba, ThemeId};
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _};
 use craft_ui::primitives::MixedMark;
-use craft_ui::runtime::env::{Direction, with_env};
+use craft_ui::runtime::env::{Direction, Overrides, with_env};
 use craft_ui::style::Adjust;
 use craft_ui::testing::pointer::{moved, press};
 use craft_ui::testing::{Fixture, trial};
@@ -575,32 +575,43 @@ fn a_pair_in_a_narrow_column_fits_its_wells_and_buttons_inside_it() {
     }
 }
 
-static SIDES: Adjust<SwatchPairStyle> = Adjust::new("test.pair-sides", |style, _| style.metrics.padding = Insets::horizontal(10.0));
+/// The padding an app gives a pair, different on each side.
+const AROUND: Insets = Insets::new(14.0, 6.0, 5.0, 3.0);
+static SIDES: Adjust<SwatchPairStyle> = Adjust::new("test.pair-sides", |style, _| style.metrics.padding = AROUND);
 
-/// A pair whose padding an app made wider keeps its wells and buttons inside its rect, and its rect inside the column,
-/// whether it fills the column's width or not.
+/// A pair with a padding stands inside its column, and its wells and buttons inside the padding, whether it fills the
+/// column's width or not. In a column wider by the padding they stand as they do without it.
 #[trial]
 fn a_padded_pair_fits_its_wells_and_buttons_inside_its_column() {
-    for fill_width in [false, true] {
-        for width in [28.0, 36.0, 48.0, 90.0] {
-            let mut fixture = Fixture::new(move |ui| {
-                let wells = [PairWell::new("Fill", Srgba::rgb(0.1, 0.3, 0.8)), PairWell::new("Stroke", Srgba::rgb(1.0, 1.0, 1.0))];
-                with_env(
-                    ui,
-                    |scope| _ = scope.adjust(&SIDES),
-                    |ui| {
-                        ui.allocate_ui(vec2(width, 200.0), |ui| {
-                            let pair = SwatchPair::<()>::new("Fill and Stroke", wells, Bind::given(Well::Primary));
-                            pair.swap_button("Swap").default_button("Default").popover(false).fill_width(fill_width).show(ui);
-                        });
-                    },
-                );
+    fn shown(width: f32, fill_width: bool, direction: Direction, scope: fn(&mut Overrides)) -> (Rect, [Rect; 4]) {
+        let mut fixture = Fixture::new(move |ui| {
+            let wells = [PairWell::new("Fill", Srgba::rgb(0.1, 0.3, 0.8)), PairWell::new("Stroke", Srgba::rgb(1.0, 1.0, 1.0))];
+            with_env(ui, scope, |ui| {
+                ui.allocate_ui(vec2(width, 200.0), |ui| {
+                    let pair = SwatchPair::<()>::new("Fill and Stroke", wells, Bind::given(Well::Primary));
+                    pair.swap_button("Swap").default_button("Default").popover(false).fill_width(fill_width).show(ui);
+                });
             });
-            fixture.room(vec2(200.0, 200.0)).settle();
-            let (pair, parts) = pair_rects(&fixture);
-            assert!(pair.width() <= width + 0.01, "fill {fill_width}: the pair {pair:?} fits in {width}");
+        });
+        fixture.room(vec2(200.0, 200.0)).direction(direction).settle();
+        pair_rects(&fixture)
+    }
+    let padded = |scope: &mut Overrides| _ = scope.adjust(&SIDES);
+    for (direction, fill_width) in [(Direction::Ltr, false), (Direction::Ltr, true), (Direction::Rtl, false), (Direction::Rtl, true)] {
+        let inside = |pair: Rect| Flow::new(pair, direction == Direction::Rtl).inset(AROUND);
+        for width in [48.0, 90.0] {
+            let (pair, parts) = shown(width, fill_width, direction, padded);
+            assert!(pair.width() <= width + 0.01, "{direction:?}, fill {fill_width}: the pair {pair:?} fits in {width}");
             for part in parts {
-                assert!(pair.expand(0.01).contains_rect(part), "fill {fill_width} at {width}: the part {part:?} is inside the pair {pair:?}");
+                let place = inside(pair);
+                assert!(place.expand(0.01).contains_rect(part), "{direction:?}, fill {fill_width} at {width}: {part:?} is inside {place:?}");
+            }
+            let (pair, parts) = shown(width + 20.0, fill_width, direction, padded);
+            let (plain, unpadded) = shown(width, fill_width, direction, |_| ());
+            for (part, alone) in parts.into_iter().zip(unpadded) {
+                let (at, want) = (part.translate(-inside(pair).min.to_vec2()), alone.translate(-plain.min.to_vec2()));
+                let off = (at.min - want.min).abs().max((at.max - want.max).abs()).max_elem();
+                assert!(off < 1.0, "{direction:?}, fill {fill_width} at {width}: {at:?} in the padding, {want:?} without it");
             }
         }
     }

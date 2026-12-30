@@ -116,8 +116,8 @@ impl PairWell {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SwatchPairStyle {
-    /// The least size. The wells and the buttons stand at its start edge, spaced by `step`: padding only makes the
-    /// pair's rect larger, and `gap` is the front well's.
+    /// The least size and the padding. The wells and the buttons stand at the start edge inside the padding, spaced by
+    /// `step`, at the size the room the padding leaves gives them; `gap` is the front well's.
     #[style(metrics)]
     pub metrics: Metrics,
     /// The focus ring.
@@ -491,10 +491,16 @@ impl<'a, P: Clone + Send + Sync + 'static> SwatchPair<'a, P> {
         [primary, secondary]
     }
 
-    /// The wells' rects inside `rect` on screen, primary first.
+    /// The place of the wells and the buttons in the pair's `rect` on screen: what the style's padding leaves of it.
+    fn place(style: &SwatchPairStyle, rect: Rect, rtl: bool) -> Flow {
+        Flow::new(Flow::new(rect, rtl).inset(style.metrics.padding), rtl)
+    }
+
+    /// The wells' rects in the pair's `rect` on screen, primary first.
     fn placed(&self, style: &SwatchPairStyle, rect: Rect, rtl: bool) -> [Rect; 2] {
-        let flow = Flow::new(rect, rtl);
-        self.well_rects(style, Self::inside(style, rect.size())).map(|logical| flow.to_physical(logical.translate(rect.min.to_vec2())))
+        let flow = Self::place(style, rect, rtl);
+        let place = flow.rect();
+        self.well_rects(style, place.size()).map(|logical| flow.to_physical(logical.translate(place.min.to_vec2())))
     }
 }
 
@@ -579,7 +585,6 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
     }
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
-        let flow = Flow::new(rect, cx.flow.is_rtl());
         let rects = self.placed(cx.style, rect, cx.flow.is_rtl());
         let active = cx.value().copied().unwrap_or_default();
         let on_top = self.front(active);
@@ -604,10 +609,12 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
                 part.pointer_only("Enter opens the picker");
             }
         }
-        let buttons = self.button_rects(cx.style, Self::inside(cx.style, rect.size()));
+        let flow = Self::place(cx.style, rect, cx.flow.is_rtl());
+        let place = flow.rect();
+        let buttons = self.button_rects(cx.style, place.size());
         for (key, button, name) in [(DEFAULT, buttons[0], &self.default_button), (SWAP, buttons[1], &self.swap_button)] {
             if let Some(name) = name {
-                let at = flow.to_physical(button.translate(rect.min.to_vec2()));
+                let at = flow.to_physical(button.translate(place.min.to_vec2()));
                 cx.part(key, at).sense(Sense::CLICK).tooltip(name.clone()).pointer_only("The host's Default Colours and Swap Colours commands");
             }
         }
