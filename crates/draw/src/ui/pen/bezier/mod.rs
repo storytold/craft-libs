@@ -2051,7 +2051,10 @@ impl Component for BezierOverlay<'_> {
             let keyboard = item.kind != Kind::Segment && item.shown;
             let selected = item.kind == Kind::Anchor && scene.selected.has_anchor(item.key, item.knot);
             let part = cx.part(item.part(), item.shape.clone()).priority(item.priority());
-            let part = if press { part.sense(PRESS) } else { part };
+            // A click on a handle's end changes nothing and a drag moves it by the pointer's travel, so a long hold may
+            // start the drag; a click on an anchor or a segment selects or edits it.
+            let hold = if matches!(item.kind, Kind::Handle(_)) { Sense::HOLD_DRAGS } else { Sense::empty() };
+            let part = if press { part.sense(PRESS | hold) } else { part };
             // A press goes to the parts of the pass before it, so this one is declared before ⌥ is down: ⌥ and the button
             // can arrive in one pass. The open press on it goes on when ⌥ is let go.
             let part = if alt && !(held.is_some() && self.subpath_pass) { part.primary_modifiers(Mods::ALT) } else { part };
