@@ -4,6 +4,30 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-runner: an app can give jobs to an optional runner program
+
+- New crate, in `craft` as `craft::runner` with the feature `runner`. A runner is a program on the same computer.
+  `Runner` finds a running one or starts the installed one, sends it a picture, and returns a `Job` that the app looks at
+  when it draws. A computer without a runner is the ordinary state `Availability::NotInstalled`.
+- The first job type is `segment`: clicks or a short description select an object, and the result is an 8-bit mask with
+  the size of the picture. The result says which model or service did the work and whether anything left the computer.
+- `craft_runner::protocol` has the message types and builds for `wasm32`. `crates/runner/PROTOCOL.md` describes them.
+- The feature `runner-testing` adds `craft::runner::testing::StandInRunner`, a runner inside the test process.
+
+### craft-ipc: a client can send a picture to a server
+
+- `Client::picture_open` and `PictureClient` send a picture over a second connection and read the pictures that the
+  server made from it. A server takes pictures when it is started with `Server::start_with_pictures`, and it then lists
+  `pictures` in `caps`. Other servers and the frame transfer work as before.
+- `Client::call_reply` returns an error that the server sent as an `ErrorObject` with its code and data.
+- `Client::connect_within` sets how long the client waits for authentication and replies from methods such as
+  `Client::call` and `Client::hello`.
+- On Windows `launch::resolve` finds `<app>.exe` in a folder of `PATH`. Before, it looked only for `<app>`, and only when
+  the variable was spelled `PATH`.
+- `launch::resolve` no longer panics when an environment variable is not Unicode. `cache::private_cache_dir` no longer
+  panics either: it returns an error when `CRAFT_LINK_CACHE_DIR`, `XDG_CACHE_HOME` or `HOME` is not Unicode, and it does
+  not read the other variables.
+
 ### craft-ui-canvas: `RotateViewTool` and `Momentary` can draw an angle guide while rotating
 
 - New `RotateViewOverlay` enum (`Compass` default, `AngleGuide`) configures what `RotateViewTool` paints during a

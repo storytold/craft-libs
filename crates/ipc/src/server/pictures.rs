@@ -1,0 +1,271 @@
+//! Pictures from the client: `picture.open`, `picture.close`, and the bulk connections that are
+//! attached to a picture's ticket.
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use serde_json::{Map, Value, json};
+
+use super::listener::{Patient, error_header, idle_accept, send_picture_result, write_frame};
+use super::{Hub, lock};
+use crate::error::LinkError;
+use crate::picture::{Picture, PictureLayout, Pictures, transfer_time};
+use crate::wire::{self, MAX_PICTURES, PictureRecord};
+
+/// The app's side and the tickets that are open.
+pub(super) struct PictureDesk {
+    app: Arc<dyn Pictures>,
+    open: Mutex<HashMap<String, Ticket>>,
+}
+
+struct Ticket {
+    /// The control connection that opened it.
+    conn_id: u64,
+    layout: PictureLayout,
+    state: Arrival,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Arrival {
+    Awaited,
+    Arriving,
+    Arrived,
+}
+
+fn unknown_ticket() -> LinkError {
+    LinkError::BadParams("unknown or closed ticket".into())
+}
+
+impl PictureDesk {
+    pub(super) fn new(app: Arc<dyn Pictures>) -> Self {
+        Self { app, open: Mutex::new(HashMap::new()) }
+    }
+
+    pub(super) fn has(&self, ticket: &str) -> bool {
+        lock(&self.open).contains_key(ticket)
+    }
+
+    /// `picture.open`.
+    pub(super) fn open(&self, conn_id: u64, params: &Value) -> Result<Value, LinkError> {
+        let params = wire::params_object(params)?;
+        let layout = PictureLayout::from_object(params)?;
+        let len = params.get("len").and_then(Value::as_u64).ok_or_else(|| LinkError::BadParams("len must be an unsigned integer".into()))?;
+        if len != layout.byte_len() {
+            return Err(LinkError::PayloadInvalid("len is not stride * h".into()));
+        }
+        // Only this connection's thread adds tickets under `conn_id`, so the count cannot grow
+        // between here and the insert.
+        if lock(&self.open).values().filter(|ticket| ticket.conn_id == conn_id).count() >= MAX_PICTURES {
+            return Err(LinkError::Busy(format!("this connection already has {MAX_PICTURES} pictures open")));
+        }
+        let ticket = crate::bulk::new_ticket()?;
+        self.app.open(&ticket, &layout)?;
+        lock(&self.open).insert(ticket.clone(), Ticket { conn_id, layout, state: Arrival::Awaited });
+        Ok(json!({"ticket": ticket}))
+    }
+
+    /// `picture.close`. A connection closes only the tickets it opened.
+    pub(super) fn close(&self, conn_id: u64, params: &Value) -> Result<Value, LinkError> {
+        let ticket = wire::params_object(params)?.get("ticket").and_then(Value::as_str).ok_or_else(unknown_ticket)?;
+        {
+            let mut open = lock(&self.open);
+            if open.get(ticket).is_none_or(|entry| entry.conn_id != conn_id) {
+                return Err(unknown_ticket());
+            }
+            open.remove(ticket);
+        }
+        self.app.close(ticket);
+        Ok(json!({}))
+    }
+
+    /// The control connection ended: close everything it opened.
+    pub(super) fn release(&self, conn_id: u64) {
+        let owned: Vec<String> = {
+            let mut open = lock(&self.open);
+            let owned = open.iter().filter(|(_, entry)| entry.conn_id == conn_id).map(|(ticket, _)| ticket.clone()).collect::<Vec<_>>();
+            for ticket in &owned {
+                open.remove(ticket);
+            }
+            owned
+        };
+        for ticket in owned {
+            self.app.close(&ticket);
+        }
+    }
+
+    /// Check the header of a picture against the announcement, before memory is reserved for it.
+    fn begin<'a>(&'a self, ticket: &'a str, header: &Map<String, Value>, payload_len: u64) -> Result<Incoming<'a>, LinkError> {
+        let layout = PictureLayout::from_object(header)?;
+        let mut open = lock(&self.open);
+        let entry = open.get_mut(ticket).ok_or_else(unknown_ticket)?;
+        if entry.state != Arrival::Awaited {
+            return Err(LinkError::BadParams("the picture of this ticket was sent already".into()));
+        }
+        if layout != entry.layout || payload_len != layout.byte_len() {
+            return Err(LinkError::PayloadInvalid("the picture is not the one that picture.open announced".into()));
+        }
+        entry.state = Arrival::Arriving;
+        Ok(Incoming { desk: self, ticket, layout, delivered: false })
+    }
+
+    fn result(&self, ticket: &str, header: &Map<String, Value>) -> Result<Picture, LinkError> {
+        let id = header.get("id").and_then(Value::as_str).ok_or_else(|| LinkError::BadParams("id must be a string".into()))?;
+        if !self.has(ticket) {
+            return Err(unknown_ticket());
+        }
+        self.app.result(ticket, id)
+    }
+}
+
+/// A picture on its way. Dropped before it is delivered, it leaves the ticket as it was, so the
+/// client can send the picture again.
+struct Incoming<'a> {
+    desk: &'a PictureDesk,
+    ticket: &'a str,
+    layout: PictureLayout,
+    delivered: bool,
+}
+
+impl Incoming<'_> {
+    fn deliver(mut self, pixels: Vec<u8>) -> Result<(), LinkError> {
+        if !self.desk.has(self.ticket) {
+            return Err(unknown_ticket());
+        }
+        self.desk.app.receive(self.ticket, Picture::new(self.layout, pixels)?)?;
+        self.delivered = true;
+        Ok(())
+    }
+}
+
+impl Drop for Incoming<'_> {
+    fn drop(&mut self) {
+        let closed = match lock(&self.desk.open).get_mut(self.ticket) {
+            Some(entry) => {
+                entry.state = if self.delivered { Arrival::Arrived } else { Arrival::Awaited };
+                false
+            }
+            None => true,
+        };
+        // The app was told about the end of the ticket before it got this picture.
+        if closed && self.delivered {
+            self.desk.app.close(self.ticket);
+        }
+    }
+}
+
+type Writer = Arc<Mutex<Box<dyn Write + Send>>>;
+
+/// Serve a connection that is attached to a picture's ticket, until it ends.
+pub(super) fn picture_loop(reader: &mut BufReader<Box<dyn Read + Send>>, writer: &Writer, hub: &Hub, desk: &PictureDesk, ticket: &str) {
+    loop {
+        if hub.stop.load(Ordering::SeqCst) {
+            return;
+        }
+        // Wait for the first byte of a record. A timeout here loses nothing.
+        match reader.fill_buf() {
+            Ok([]) => return,
+            Ok(_) => {}
+            Err(err) if idle_accept(&err) => continue,
+            Err(_) => return,
+        }
+        let mut patient = Patient { inner: &mut *reader, deadline: Instant::now() + hub.limits.partial_line, stop: &hub.stop };
+        let served = match wire::read_picture_record(&mut patient) {
+            Ok(PictureRecord::Put { header, payload_len }) => put(reader, writer, hub, desk, ticket, &header, payload_len),
+            Ok(PictureRecord::Get { header }) => get(writer, hub, desk, ticket, &header),
+            Err(_) => return,
+        };
+        if served.is_err() {
+            return;
+        }
+    }
+}
+
+/// Take in one picture. `Err` ends the connection.
+fn put(
+    reader: &mut BufReader<Box<dyn Read + Send>>,
+    writer: &Writer,
+    hub: &Hub,
+    desk: &PictureDesk,
+    ticket: &str,
+    header: &Value,
+    payload_len: u64,
+) -> Result<(), LinkError> {
+    let incoming = match wire::params_object(header).and_then(|fields| desk.begin(ticket, fields, payload_len)) {
+        Ok(incoming) => incoming,
+        Err(err) => {
+            // The payload has not been read, so the connection cannot go on after the answer.
+            write_frame(writer, &error_header(header, &err.to_string()), &[])?;
+            return Err(err);
+        }
+    };
+    let deadline = Instant::now() + hub.limits.partial_line + transfer_time(payload_len);
+    let pixels = wire::read_payload(&mut Patient { inner: reader, deadline, stop: &hub.stop }, payload_len)?;
+    let answer = match incoming.deliver(pixels) {
+        Ok(()) => json!({"req": header.get("req").cloned().unwrap_or(Value::Null)}),
+        Err(err) => error_header(header, &err.to_string()),
+    };
+    write_frame(writer, &answer, &[])
+}
+
+/// Answer one request for a result. `Err` ends the connection.
+fn get(writer: &Writer, hub: &Hub, desk: &PictureDesk, ticket: &str, header: &Value) -> Result<(), LinkError> {
+    match wire::params_object(header).and_then(|fields| desk.result(ticket, fields)) {
+        Ok(picture) => {
+            let answer = picture.layout().to_header(header.get("req").unwrap_or(&Value::Null));
+            let deadline = Instant::now() + hub.limits.partial_line + transfer_time(picture.layout().byte_len());
+            send_picture_result(writer, header, &answer, picture.pixels(), deadline, &hub.stop)
+        }
+        Err(err) => write_frame(writer, &error_header(header, &err.to_string()), &[]),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Writes down which methods were called.
+    #[derive(Default)]
+    struct Diary(Mutex<Vec<&'static str>>);
+
+    impl Pictures for Diary {
+        fn open(&self, _ticket: &str, _layout: &PictureLayout) -> Result<(), LinkError> {
+            Ok(())
+        }
+
+        fn receive(&self, _ticket: &str, _picture: Picture) -> Result<(), LinkError> {
+            lock(&self.0).push("receive");
+            Ok(())
+        }
+
+        fn result(&self, _ticket: &str, _id: &str) -> Result<Picture, LinkError> {
+            Err(unknown_ticket())
+        }
+
+        fn close(&self, _ticket: &str) {
+            lock(&self.0).push("close");
+        }
+    }
+
+    #[test]
+    fn a_picture_that_was_closed_on_its_way_does_not_reach_the_app() {
+        let diary = Arc::new(Diary::default());
+        let desk = PictureDesk::new(Arc::clone(&diary) as Arc<dyn Pictures>);
+        let announced = json!({"w": 2, "h": 1, "stride": 8, "format": "rgba8_premul", "len": 8});
+        let header = announced.as_object().unwrap();
+        let ticket = |desk: &PictureDesk| desk.open(1, &announced).unwrap()["ticket"].as_str().unwrap().to_string();
+
+        let closed = ticket(&desk);
+        let incoming = desk.begin(&closed, header, 8).unwrap();
+        desk.close(1, &json!({"ticket": closed})).unwrap();
+        assert!(incoming.deliver(vec![0; 8]).is_err());
+        assert_eq!(*lock(&diary.0), ["close"]);
+
+        let open = ticket(&desk);
+        desk.begin(&open, header, 8).unwrap().deliver(vec![0; 8]).unwrap();
+        assert!(desk.begin(&open, header, 8).is_err(), "a ticket takes one picture");
+        assert_eq!(*lock(&diary.0), ["close", "receive"]);
+    }
+}

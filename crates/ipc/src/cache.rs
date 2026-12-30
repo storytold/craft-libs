@@ -20,8 +20,19 @@ pub const CACHE_DIR_ENV: &str = "CRAFT_LINK_CACHE_DIR";
 
 /// [`cache_dir_with`] for the process environment.
 pub fn private_cache_dir(sub: &str) -> Result<PathBuf, LinkError> {
-    let env = std::env::vars().collect::<BTreeMap<_, _>>();
-    cache_dir_with(&env, sub)
+    cache_dir_with(&cache_env(|key| std::env::var_os(key))?, sub)
+}
+
+/// The variables that [`cache_dir_with`] reads. One that is not Unicode is refused.
+fn cache_env(read: impl Fn(&str) -> Option<std::ffi::OsString>) -> Result<BTreeMap<String, String>, LinkError> {
+    let mut env = BTreeMap::new();
+    for key in [CACHE_DIR_ENV, "XDG_CACHE_HOME", "HOME"] {
+        if let Some(value) = read(key) {
+            let text = value.into_string().map_err(|value| refused(Path::new(&value), &format!("{key} is not Unicode")))?;
+            env.insert(key.to_string(), text);
+        }
+    }
+    Ok(env)
 }
 
 /// Pick, create and check the cache directory `sub` for `env`.
@@ -313,6 +324,14 @@ mod tests {
 
     fn mode(path: &Path) -> u32 {
         std::fs::symlink_metadata(path).unwrap().mode() & 0o777
+    }
+
+    #[test]
+    fn a_folder_name_that_is_not_unicode_is_refused_only_when_it_is_read() {
+        use std::os::unix::ffi::OsStringExt;
+        let bytes = || Some(std::ffi::OsString::from_vec(b"/caf\xe9".to_vec()));
+        assert!(matches!(cache_env(|key| (key == "XDG_CACHE_HOME").then(bytes).flatten()), Err(LinkError::Refused { .. })));
+        assert!(cache_env(|key| (key == "PATH").then(bytes).flatten()).unwrap().is_empty());
     }
 
     #[test]

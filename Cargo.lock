@@ -2011,6 +2011,7 @@ dependencies = [
  "craft-review",
  "craft-rfb",
  "craft-rtf",
+ "craft-runner",
  "craft-sbs",
  "craft-scanner",
  "craft-scopes",
@@ -4905,6 +4906,16 @@ dependencies = [
  "encoding_rs",
  "image",
  "proptest",
+]
+
+[[package]]
+name = "craft-runner"
+version = "0.1.0"
+dependencies = [
+ "craft-ipc",
+ "craft-runner",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

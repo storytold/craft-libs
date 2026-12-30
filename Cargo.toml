@@ -261,6 +261,7 @@ craft-qmp = { path = "crates/qmp" }
 craft-qcow2 = { path = "crates/qcow2" }
 craft-quit = { path = "crates/quit" }
 craft-rtf = { path = "crates/rtf" }
+craft-runner = { path = "crates/runner" }
 craft-raw = { path = "crates/raw" }
 craft-crop-geom = { path = "crates/crop-geom" }
 craft-develop = { path = "crates/develop" }

@@ -18,7 +18,7 @@ use serde_json::{Map, Value, json};
 
 use crate::InstanceRecord as Record;
 use crate::auth::{encode_hex, is_lower_hex};
-use crate::client::{Client, Transport, map_reply, open_reader, read_json, write_json};
+use crate::client::{Client, Transport, map_reply, open_reader, read_json, write_json_before};
 use crate::error::LinkError;
 use crate::server::{FrameOpen, Frames};
 use crate::wire;
@@ -201,7 +201,7 @@ impl FrameTickets {
     }
 }
 
-fn new_ticket() -> Result<String, LinkError> {
+pub(crate) fn new_ticket() -> Result<String, LinkError> {
     let mut bytes = [0u8; 16];
     getrandom::getrandom(&mut bytes).map_err(LinkError::io)?;
     Ok(encode_hex(&bytes))
@@ -301,6 +301,16 @@ pub struct Frame {
     pub pixels: Vec<u8>,
 }
 
+/// Open the second connection and use one deadline for authentication and `bulk.attach`.
+pub(crate) fn attach_bulk(record: &Record, ticket: &str, timeout: Duration) -> Result<BufReader<Transport>, LinkError> {
+    let deadline = std::time::Instant::now() + timeout;
+    let mut reader = open_reader(record, deadline)?;
+    write_json_before(&mut reader, &json!({"id": 1, "method": "bulk.attach", "params": {"ticket": ticket}}), deadline)?;
+    let reply = read_json(&mut reader, &mut Vec::new(), deadline)?.ok_or(LinkError::Closed)?;
+    map_reply(&reply)?;
+    Ok(reader)
+}
+
 /// The second connection of contract section 6. It is binary after the attach.
 pub struct BulkClient {
     reader: BufReader<Transport>,
@@ -311,12 +321,8 @@ pub struct BulkClient {
 impl BulkClient {
     /// Connect, authenticate, and `bulk.attach` with `ticket`.
     pub fn attach(record: &Record, ticket: &str) -> Result<Self, LinkError> {
-        let mut reader = open_reader(record)?;
-        write_json(&mut reader, &json!({"id": 1, "method": "bulk.attach", "params": {"ticket": ticket}}))?;
-        let deadline = std::time::Instant::now() + Duration::from_secs(wire::REPLY_DEADLINE_SECS);
-        let reply = read_json(&mut reader, &mut Vec::new(), deadline)?.ok_or(LinkError::Closed)?;
-        map_reply(&reply)?;
-        Ok(Self { reader, next_req: 1, io_timeout: Duration::from_secs(wire::REPLY_DEADLINE_SECS) })
+        let io_timeout = Duration::from_secs(wire::REPLY_DEADLINE_SECS);
+        Ok(Self { reader: attach_bulk(record, ticket, io_timeout)?, next_req: 1, io_timeout })
     }
 
     /// How long one request may wait for the socket to take the request or give the reply.
