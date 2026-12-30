@@ -107,7 +107,7 @@ pub use held::Held;
 pub(crate) use hooks::Hooks;
 #[doc(hidden)]
 pub use hooks::set_value_text;
-pub use hooks::{EditAsk, EditCause, EditReply, HookProps, InputAsk, InputReply, input_for_app};
+pub use hooks::{EditAsk, EditCause, EditReply, HookProps, InputAsk, InputReply, input_for_app, select_text};
 pub use hosted::{Hosted, HostedKey, Hosting, HostingBody};
 pub use items::{item_node, item_node_in};
 pub use items::{lead_position, lead_slack};

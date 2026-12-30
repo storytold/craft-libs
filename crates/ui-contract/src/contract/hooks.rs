@@ -2,7 +2,7 @@
 //! it is applied (`before_edit`). A control with no hook pays one `None` test per stage.
 //!
 //! A hook decides and has no side effects, since a pass can run twice. The app acts on what the control's response
-//! reports, or on [`input_for_app`].
+//! reports, or on [`input_for_app`], and can then have the control's text selected ([`select_text`]).
 
 use super::cx::CxCore;
 use super::{Component, Internal, ValueOf};
@@ -119,7 +119,11 @@ impl Hooks {
 
 /// The hooks every control takes.
 pub trait HookProps: Component {
-    /// Asks `hook` about each key, action, click and typed text before the control reads it.
+    /// Asks `hook` about each key, action, click and typed text before the control reads it. Pasted text and the text of
+    /// an input method are not asked about.
+    ///
+    /// A mouse click, a screen reader's click and the key that activates the control all arrive as
+    /// [`Intent::Activate`], and the hook can't tell them apart.
     ///
     /// ```ignore
     /// Slider::new(..).before_input(|input| match input.intent {
@@ -134,6 +138,19 @@ pub trait HookProps: Component {
     }
 
     /// Asks `hook` about each edit before it is applied. The control's own check (`Bind::check`) runs after it.
+    ///
+    /// This is how an app corrects a typed value: the text stays as typed until the edit ends, and then shows the
+    /// corrected value. A rule must accept its own corrections, so for a value it gave it gives that value again: it is
+    /// asked about the text once more when the edit ends.
+    ///
+    /// The control has to hold the text itself, as a `NumberField` does. In a control built around number fields
+    /// (`SliderField`, `UnitSelect`, `LinkedFields`) a value this hook corrects replaces the text while it is typed. There,
+    /// set the rule on the `NumberField` inside, with a `Change` for the area.
+    ///
+    /// ```ignore
+    /// // Multiples of five: typing 4 and 2 shows "42" over 40, and Enter shows "40".
+    /// NumberField::new(..).before_edit(|edit| EditReply::Use(edit.new.map(|new| (new / 5.0).round() * 5.0)))
+    /// ```
     #[must_use]
     fn before_edit(mut self, hook: impl Fn(&EditAsk<'_, ValueOf<Self>>) -> EditReply<ValueOf<Self>> + 'static) -> Self {
         let hook: EditHook<ValueOf<Self>> = Rc::new(hook);
@@ -186,6 +203,22 @@ pub fn input_for_app(response: &egui::Response) -> Vec<Intent> {
     store::peek_with(&response.ctx, for_app_id(response.id), |taken: Option<&ForApp>| {
         taken.filter(|taken| taken.0 == pass).map(|taken| taken.1.clone()).unwrap_or_default()
     })
+}
+
+/// Has a field's whole text selected at the start of its next pass, so what is typed then replaces it: an app that set
+/// the field's value itself, or opened its list. `response` is that of the control whose text it is, such as a
+/// `NumberField` or a `TextField`; a control that holds a field inside has no text of its own, and nothing happens. The
+/// field has the focus or takes it in this pass. While an input method composes text in it, the request is dropped.
+///
+/// ```ignore
+/// let out = NumberField::new("Opacity", Bind::bound(value)).before_input(takes_up_and_down).show(ui);
+/// if !input_for_app(&out.edit.response).is_empty() {
+///     *value = next_whole(*value);
+///     select_text(&out.edit.response);
+/// }
+/// ```
+pub fn select_text(response: &egui::Response) {
+    super::text::select_all(&response.ctx, response.id);
 }
 
 fn report(ctx: &Context, id: Id, taken: Vec<Intent>) {

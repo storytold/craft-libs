@@ -98,6 +98,13 @@ pub(crate) fn arrive_again(ctx: &egui::Context, id: egui::Id) {
     crate::runtime::egui::repaint::request(ctx);
 }
 
+/// Has the text part of the component `id` select its whole text at the start of its next pass, as
+/// `Cx::select_all_text` does. The component has run in this pass; one without a text part has nothing to select.
+pub(crate) fn select_all(ctx: &egui::Context, id: egui::Id) {
+    crate::runtime::memory::edit_shown::<TextMemory>(ctx, state_id(id), |memory| memory.text.select_all = true);
+    crate::runtime::egui::repaint::request(ctx);
+}
+
 /// The selection the text part of the component `id` held when its edit menu took the focus, while the menu is open.
 pub(crate) fn held_selection(memory: &mut MemoryStage, id: egui::Id) -> Option<(usize, usize)> {
     memory.shown::<TextMemory>(state_id(id)).text.held_selection

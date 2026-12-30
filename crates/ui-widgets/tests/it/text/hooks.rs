@@ -1,16 +1,23 @@
 //! `before_input` and `before_edit`: what an app writes, and what the control then does.
 
 use craft_behavior::{EditEvent, Intent, Mixed, NavMove};
+use craft_host::target::Os;
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{
-    Bind, Change, EditCause, EditReply, Entry, HookProps as _, InputReply, MemoProps, MemoView, Props as _, Show as _, Tracked, bind_tracked,
-    input_for_app,
+    Bind, Change, EditCause, EditReply, Entry, HookProps as _, InputReply, MemoProps, MemoView, Props as _, Role, Show as _, Tracked, bind_tracked,
+    input_for_app, select_text,
 };
-use craft_ui::runtime::env::{EnvValue, with_env};
+use craft_ui::form::{SliderField, SliderFieldLayout};
+use craft_ui::menu::MenuItem;
+use craft_ui::menu::bar::{MenuBar, MenuTitle};
+use craft_ui::pickers::UnitSelect;
+use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, Scope};
+use craft_ui::runtime::env::{EnvValue, Overrides, UnitKind, with_env};
+use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::focus::{AccessActionKind, set_value, take_submit};
 use craft_ui::testing::pointer::{moved, wheel_lines};
 use craft_ui::testing::{Fixture, trial};
-use craft_ui::text::{NumberField, NumberPick};
+use craft_ui::text::{LinkMode, LinkedFields, NamedOr, NumberField, NumberName, NumberPick, TextField};
 use craft_ui::value_drag::{RangeSlider, Slider};
 use egui::{Event, ImeEvent, Key, Modifiers, vec2};
 use std::cell::{Cell, RefCell};
@@ -74,6 +81,59 @@ fn a_hook_that_changes_a_typed_value_keeps_the_draft() {
     fixture.frame(press(Key::Enter));
     fixture.settle();
     assert_eq!((value.get(), shown_text(&mut fixture).as_str()), (Some(40.0), "40"));
+}
+
+/// Shows control `at` over the first of `values`: a number field, a slider field in each layout, a number with a unit, and
+/// linked fields with the link off and on.
+fn with_number_field(ui: &mut egui::Ui, at: usize, values: &mut [Mixed<Option<f64>>; 2]) {
+    let mut first = values[0].same().copied().flatten();
+    match at {
+        0 => _ = NumberField::new("Size", Bind::bound(&mut first)).show(ui),
+        1 | 2 => {
+            let mut now = first.unwrap_or_default();
+            let layout = if at == 1 { SliderFieldLayout::Inline } else { SliderFieldLayout::Stacked };
+            SliderField::new("Size", Bind::bound(&mut now), 0.0..=100.0).layout(layout).show(ui);
+            first = Some(now);
+        }
+        3 => {
+            let units = [Entry::new(UnitKind::Centimetres, "cm"), Entry::new(UnitKind::Inches, "in")];
+            UnitSelect::new("Size", Bind::bound(&mut first), Bind::given(UnitKind::Centimetres), &units).show(ui);
+        }
+        _ => {
+            LinkedFields::new("Size", Bind::bound(&mut *values), Bind::given(at == 5)).mode(LinkMode::Equal).range(0.0..=100.0).show(ui);
+            return;
+        }
+    }
+    values[0] = Mixed::Same(first);
+}
+
+static FIVES_HERE: Change<NumberField<'static, Option<f64>>> =
+    NumberField::change("trial.fives-here", |field, _| field.before_edit(|edit| EditReply::Use(to_fives(*edit.new))));
+
+/// A rule set on the number fields of an area leaves the text alone while it is typed, in every control that holds one: 4
+/// and 2 show "42" over 40, and Enter shows 40.
+#[trial]
+fn a_rule_that_rounds_keeps_the_typed_text_in_each_control() {
+    for at in 0..6 {
+        let values = Rc::new(RefCell::new(Mixed::each([Some(10.0), Some(20.0)])));
+        let held = values.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            with_env(ui, |over| _ = over.change(&FIVES_HERE), |ui| with_number_field(ui, at, &mut held.borrow_mut()));
+        });
+        fixture.settle();
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the number field");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).settle();
+        for (event, text, expected) in [(typed("4"), "4", 5.0), (typed("2"), "42", 40.0), (press(Key::Enter), "40", 40.0)] {
+            fixture.frame(event).settle();
+            let shown: String = fixture.texts().iter().filter(|run| field.rect.contains(run.rect.center())).map(|run| run.text.clone()).collect();
+            let digits: String = shown.chars().filter(char::is_ascii_digit).collect();
+            let value = values.borrow()[0].same().copied().flatten();
+            assert_eq!((digits.as_str(), value), (text, Some(expected)), "control {at}");
+        }
+        if at == 5 {
+            assert_eq!(values.borrow()[1], Mixed::Same(Some(40.0)), "the linked field takes the corrected number");
+        }
+    }
 }
 
 /// A wheel notch lands on a multiple of the step; typed values keep their decimals.
@@ -180,7 +240,7 @@ fn enter_stays_in_every_number_field_of_the_app() {
         let submits = Rc::new(Cell::new(0));
         let (held, heard) = (value.clone(), submits.clone());
         let mut fixture = Fixture::new(move |ui| {
-            let set = |over: &mut craft_ui::runtime::env::Overrides| {
+            let set = |over: &mut Overrides| {
                 over.values.set(EnterStays(stays));
                 over.change(&ENTER_STAYS);
             };
@@ -471,7 +531,7 @@ fn an_areas_hook_reaches_a_slider_in_a_popup() {
     let held = value.clone();
     let mut fixture = Fixture::new(move |ui| {
         let mut now = held.get();
-        let set = |over: &mut craft_ui::runtime::env::Overrides| {
+        let set = |over: &mut Overrides| {
             over.change(&POPUP_SLIDER);
         };
         with_env(ui, set, |ui| {
@@ -569,4 +629,209 @@ fn an_edit_says_its_step() {
         fixture.hold(held).frame(vec![turned(1.0, held)]).settle();
         assert!(seen.borrow().contains(&Some(expected)), "the wheel, whole: {whole}, {held:?}: {:?}", seen.borrow());
     }
+}
+
+/// The one name a kerning field takes beside its numbers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Metrics;
+
+impl NumberName for Metrics {
+    fn id(self) -> u32 {
+        METRICS_ROW
+    }
+
+    fn from_id(id: u32) -> Option<Self> {
+        (id == METRICS_ROW).then_some(Metrics)
+    }
+}
+
+const METRICS_ROW: u32 = 7;
+
+/// The same hooks for a field that takes a name or a number, set for an area: a typed number is rounded with its text
+/// kept, and a name passes.
+static KERNING_FIVES: Change<NumberField<'static, NamedOr<Metrics>>> = NumberField::change("trial.kerning-fives", |field, _| {
+    field
+        .before_input(|input| if matches!(input.intent, Intent::Text(text) if &**text == ".") { InputReply::App } else { InputReply::Control })
+        .before_edit(|edit| match edit.new {
+            NamedOr::Number(number) => EditReply::Use(NamedOr::Number((number / 5.0).round() * 5.0)),
+            _ => EditReply::Accept,
+        })
+});
+
+#[trial]
+fn a_field_of_names_and_numbers_takes_the_hooks() {
+    let value = Rc::new(Cell::new(NamedOr::Number(10.0)));
+    let held = value.clone();
+    let presets = [Entry::new(NumberPick::Choice(METRICS_ROW), "Metrics"), Entry::new(NumberPick::Number(23.0), "23")];
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = held.get();
+        let set = |over: &mut Overrides| {
+            over.change(&KERNING_FIVES);
+        };
+        with_env(ui, set, |ui| NumberField::named("Size", Bind::bound(&mut now)).presets(&presets).select_on_focus().id_salt("size").show(ui));
+        held.set(now);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Size").expect("the field");
+    fixture.click(&field).settle();
+    for text in ["4", ".", "2"] {
+        fixture.frame(typed(text)).settle();
+    }
+    assert_eq!((value.get(), shown_text(&mut fixture).as_str()), (NamedOr::Number(40.0), "42"));
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(shown_text(&mut fixture), "40");
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("metrics").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(value.get(), NamedOr::Named(Metrics));
+    fixture.key(Key::ArrowDown, Modifiers::ALT).settle();
+    let row = fixture.by_label("23").expect("the list is open");
+    fixture.click(&row).settle();
+    assert_eq!(value.get(), NamedOr::Number(25.0), "a preset passes the hook too");
+}
+
+/// A screen reader's click and its toggle by Enter or Space reach `before_input` as the same intent: a hook that takes
+/// one takes the other, and can't tell them apart.
+#[trial]
+fn a_screen_readers_click_is_asked_about_as_a_key_is() {
+    for takes in [false, true] {
+        let (on, asked) = (Rc::new(Cell::new(false)), Rc::new(RefCell::new(Vec::new())));
+        let (held, heard) = (on.clone(), asked.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.get();
+            let heard = heard.clone();
+            let out = Checkbox::new(Bind::bound(&mut now))
+                .label("On")
+                .before_input(move |input| if takes && *input.intent == Intent::Activate { InputReply::App } else { InputReply::Control });
+            let out = out.show(ui);
+            heard.borrow_mut().extend(input_for_app(&out.response));
+            held.set(now);
+        });
+        fixture.settle();
+        let node = fixture.by_label("On").expect("the box");
+        fixture.access(AccessActionKind::Click, &node).settle();
+        assert_eq!((on.get(), asked.borrow().len()), (!takes, usize::from(takes)), "a screen reader's click");
+        fixture.access(AccessActionKind::Focus, &node).settle();
+        fixture.key(Key::Space, Modifiers::NONE).settle();
+        assert_eq!((on.get(), asked.borrow().len()), (false, 2 * usize::from(takes)), "Space");
+        assert!(asked.borrow().iter().all(|intent| *intent == Intent::Activate), "{:?}", asked.borrow());
+    }
+}
+
+/// A value a screen reader sets while text is typed passes the rule, and goes on being editable.
+#[trial]
+fn a_screen_readers_value_over_typed_text_passes_the_rule() {
+    let (mut fixture, value) = focused(10.0, |field| field.before_edit(|edit| EditReply::Use(to_fives(*edit.new))));
+    fixture.frame(typed("4")).settle();
+    let id = fixture.focused_stop().expect("the field has the focus").0;
+    fixture.frame(vec![set_value(id, 23.0)]).settle();
+    assert_eq!((value.get(), shown_text(&mut fixture).as_str()), (Some(25.0), "25"));
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(value.get(), Some(25.0));
+}
+
+/// Composed text that ends as a number passes the rule as typed text does, and stays as composed until Enter.
+#[trial]
+fn a_composed_number_passes_the_rule_and_keeps_its_text() {
+    let (mut fixture, value) = focused(10.0, |field| field.before_edit(|edit| EditReply::Use(to_fives(*edit.new))));
+    fixture.frame(typed("4")).settle();
+    fixture.frame(vec![Event::Ime(ImeEvent::Preedit { text: "2".to_owned(), active_range_chars: None })]).settle();
+    fixture.frame(vec![Event::Ime(ImeEvent::Commit("2".to_owned()))]).settle();
+    assert_eq!((value.get(), shown_text(&mut fixture).as_str()), (Some(40.0), "42"));
+    fixture.frame(press(Key::Enter)).settle();
+    assert_eq!((value.get(), shown_text(&mut fixture).as_str()), (Some(40.0), "40"));
+}
+
+/// A menu's access key and an app command's shortcut work beside a slider whose hook takes all its input, and the hook
+/// is not asked about either. A key the slider would take goes to the hook, and is no shortcut in that pass.
+#[trial]
+fn access_keys_and_commands_come_before_a_hook() {
+    const RUN: &str = "hooksTrial.run";
+    for (chord, key, runs) in [("F7", Key::F7, true), ("Up", Key::ArrowUp, false)] {
+        let taken = Rc::new(RefCell::new(Vec::new()));
+        let heard = taken.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            MenuBar::new("Main menu", vec![MenuTitle::new("&File", |ui| _ = MenuItem::new("New").show(ui))]).show(ui);
+            let out = Slider::new(Bind::given(10.0), 0.0..=100.0).label("Size").before_input(|_| InputReply::App).show(ui);
+            heard.borrow_mut().extend(input_for_app(&out.response).into_iter().filter(|intent| !matches!(intent, Intent::Release { .. })));
+        });
+        fixture.os(Os::Linux);
+        let binding = Binding::parse(chord).expect("the trial's chord parses");
+        let catalog = AppCatalog::new(vec![CommandDef::new(RUN, "Run", Scope::app()).with_default(binding)], 1).expect("the trial's catalog");
+        fixture.commands(CommandInput::new().catalog(catalog)).settle();
+        let slider = fixture.by_label("Size").expect("the slider");
+        fixture.access(AccessActionKind::Focus, &slider).settle();
+        taken.borrow_mut().clear();
+        take_output(fixture.ctx());
+        fixture.key(key, Modifiers::NONE).settle();
+        let fired = take_output(fixture.ctx()).fired.iter().any(|fired| fired.command.id == RUN);
+        assert_eq!((fired, taken.borrow().is_empty()), (runs, runs), "{chord}: {:?}", taken.borrow());
+        taken.borrow_mut().clear();
+        fixture.key(Key::F, Modifiers::ALT).settle();
+        assert!(fixture.by_label("New").is_some(), "Alt+F opens the menu");
+        assert!(taken.borrow().is_empty(), "{:?}", taken.borrow());
+    }
+}
+
+/// A field in a memoized view whose app steps the number itself.
+#[derive(MemoProps)]
+struct Stepped<'a> {
+    value: &'a mut Tracked<Option<f64>>,
+}
+
+fn stepped(props: &mut Stepped<'_>, ui: &mut egui::Ui) {
+    let out = NumberField::new("Size", bind_tracked!(props.value))
+        .id_salt("size")
+        .before_input(|input| if matches!(input.intent, Intent::Move(NavMove::Up, _)) { InputReply::App } else { InputReply::Control })
+        .show(ui);
+    if !input_for_app(&out.edit.response).is_empty() {
+        props.value.edit(|value| *value = value.map(|value| value + 1.0));
+        select_text(&out.edit.response);
+    }
+}
+
+/// The text an app has selected after it set the number is replaced by the next digit: in a settled view, for a number
+/// that grows by a digit, and with an unread draft before it.
+#[trial]
+fn an_app_selects_the_text_after_it_set_the_number() {
+    for (start, typed_first, expected) in [(9.0, None, 10.0), (100.0, Some("9"), 10.0), (9.0, Some("99"), 100.0)] {
+        let value = Rc::new(RefCell::new(Tracked::new(Some(start))));
+        let held = value.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            MemoView::new("stepped", Stepped { value: &mut held.borrow_mut() }, stepped).show(ui);
+        });
+        fixture.settle();
+        let field = fixture.by_label("Size").expect("the field");
+        fixture.click(&field).settle();
+        if let Some(text) = typed_first {
+            fixture.key(Key::A, Modifiers::COMMAND).frame(typed(text));
+        }
+        fixture.idle(30);
+        fixture.frame(press(Key::ArrowUp));
+        fixture.idle(30);
+        assert_eq!((**value.borrow(), shown_text(&mut fixture)), (Some(expected), expected.to_string()));
+        fixture.frame(typed("5")).settle();
+        assert_eq!((**value.borrow(), shown_text(&mut fixture).as_str()), (Some(5.0), "5"), "from {start}, typed {typed_first:?}");
+    }
+}
+
+/// `select_text` works for a text field as for a number field.
+#[trial]
+fn an_app_selects_a_text_fields_text() {
+    let text = Rc::new(RefCell::new("abc".to_owned()));
+    let held = text.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let out = TextField::new("Name", Bind::bound(&mut *held.borrow_mut()))
+            .before_input(|input| if matches!(input.intent, Intent::Move(NavMove::Up, _)) { InputReply::App } else { InputReply::Control })
+            .show(ui);
+        if !input_for_app(&out.response).is_empty() {
+            select_text(&out.response);
+        }
+    });
+    fixture.settle();
+    let field = fixture.by_label("Name").expect("the field");
+    fixture.click(&field).key(Key::End, Modifiers::NONE).settle();
+    fixture.frame(typed("d")).settle();
+    assert_eq!(*text.borrow(), "abcd");
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    fixture.frame(typed("x")).settle();
+    assert_eq!(*text.borrow(), "x");
 }
