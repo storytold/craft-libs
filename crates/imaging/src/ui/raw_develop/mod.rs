@@ -119,18 +119,28 @@ struct Copied {
     fields: sync::Fields,
 }
 
-/// Store group names rather than borrowing field names from an earlier version of the application.
+/// A saved copy keeps whole groups and any individually checked Light sliders.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StoredCopy {
     version: u8,
     groups: Vec<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    light: Vec<String>,
     settings: serde_json::Value,
 }
 
 impl From<Copied> for StoredCopy {
     fn from(copy: Copied) -> Self {
-        Self { version: 1, groups: sync::group_names(&copy.fields), settings: serde_json::to_value(copy.settings).unwrap_or_default() }
+        let mut light: Vec<_> = sync::LIGHT_FIELDS.iter().filter(|name| copy.fields.contains(**name)).map(|name| (*name).to_string()).collect();
+        if light.len() == sync::LIGHT_FIELDS.len() {
+            light.clear();
+        }
+        let mut settings = serde_json::to_value(copy.settings).unwrap_or_default();
+        if let Some(values) = settings.as_object_mut() {
+            values.retain(|name, _| copy.fields.contains(name.as_str()));
+        }
+        Self { version: 1, groups: sync::group_names(&copy.fields), light, settings }
     }
 }
 
@@ -141,12 +151,34 @@ impl TryFrom<StoredCopy> for Copied {
         if stored.version != 1 {
             return Err("Unknown copied settings version".into());
         }
-        let fields = sync::requested_fields("groups", &serde_json::Value::Array(stored.groups))?;
-        // RawDevelopSettings has defaults for missing fields. A truncated group must not paste those defaults.
-        if fields.iter().any(|field| stored.settings.get(*field).is_none()) {
+        let mut fields = if stored.groups.is_empty() && !stored.light.is_empty() {
+            sync::Fields::new()
+        } else {
+            sync::requested_fields("groups", &serde_json::Value::Array(stored.groups))?
+        };
+        for name in stored.light {
+            let Some(&field) = sync::LIGHT_FIELDS.iter().find(|&&field| field == name) else {
+                return Err("Unknown copied Light setting".into());
+            };
+            if !fields.insert(field) {
+                return Err("Duplicate copied Light setting".into());
+            }
+        }
+        let serde_json::Value::Object(mut selected) = stored.settings else {
+            return Err("Invalid copied settings".into());
+        };
+        selected.retain(|name, _| fields.contains(name.as_str()));
+        if selected.len() != fields.len() {
             return Err("Incomplete copied settings".into());
         }
-        let settings: RawDevelopSettings = serde_json::from_value(stored.settings).map_err(|err| err.to_string())?;
+        for wheel in ["gradeShadows", "gradeMidtones", "gradeHighlights", "gradeGlobal"] {
+            if let Some(value) = selected.get(wheel)
+                && ["hue", "sat", "lum"].iter().any(|key| value.get(*key).is_none())
+            {
+                return Err("Incomplete copied grading wheel".into());
+            }
+        }
+        let settings: RawDevelopSettings = serde_json::from_value(serde_json::Value::Object(selected)).map_err(|err| err.to_string())?;
         settings.validate()?;
         Ok(Self { settings, fields })
     }

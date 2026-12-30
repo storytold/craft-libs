@@ -54,3 +54,45 @@ fn damaged_and_newer_copies_leave_paste_disabled() {
         assert!(!target.settings_enabled(RawDevelopCommands::PasteSettings));
     }
 }
+
+#[trial]
+fn a_partial_light_pick_survives_alone_or_with_a_whole_group() {
+    for with_color in [false, true] {
+        let mut fields = sync::Fields::from(["exposure"]);
+        if with_color {
+            fields.extend(sync::requested_fields("copy", &serde_json::json!(["color"])).unwrap());
+        }
+        let settings = RawDevelopSettings { exposure: 1.5, contrast: 21.0, saturation: 10.0, ..Default::default() };
+        let value = serde_json::to_value(Copied { settings, fields: fields.clone() }).unwrap();
+        let restored: Copied = serde_json::from_value(value).unwrap();
+        assert_eq!(restored.fields, fields);
+        let pasted = sync::copy_fields(&restored.settings, &RawDevelopSettings::default(), &restored.fields);
+        assert_eq!(pasted.exposure, 1.5);
+        assert_eq!(pasted.contrast, 0.0);
+        assert_eq!(pasted.saturation, if with_color { 10.0 } else { 0.0 });
+    }
+}
+
+#[trial]
+fn an_unselected_legacy_curve_does_not_discard_light_settings() {
+    let fields = sync::requested_fields("copy", &serde_json::json!(["light"])).unwrap();
+    let settings = RawDevelopSettings { exposure: 1.5, point_curve: vec![[128.0, 140.0]], ..Default::default() };
+    let value = serde_json::to_value(Copied { settings, fields }).unwrap();
+    let restored: Copied = serde_json::from_value(value).unwrap();
+    assert_eq!(restored.settings.exposure, 1.5);
+    assert!(!restored.fields.contains("pointCurve"));
+}
+
+#[trial]
+fn an_incomplete_grading_wheel_invalidates_the_copy() {
+    let fields = sync::requested_fields("copy", &serde_json::json!(["colorGrading"])).unwrap();
+    let valid = serde_json::to_value(Copied { settings: RawDevelopSettings::default(), fields }).unwrap();
+    assert!(serde_json::from_value::<Copied>(valid.clone()).is_ok());
+    for wheel in ["gradeShadows", "gradeMidtones", "gradeHighlights", "gradeGlobal"] {
+        for component in ["hue", "sat", "lum"] {
+            let mut broken = valid.clone();
+            broken["settings"][wheel].as_object_mut().unwrap().remove(component).unwrap();
+            assert!(serde_json::from_value::<Copied>(broken).is_err());
+        }
+    }
+}
