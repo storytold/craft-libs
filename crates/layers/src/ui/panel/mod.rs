@@ -388,7 +388,8 @@ pub enum LayerRowLook {
     EyeLabel,
     /// VectorCraft: each row shows `LayerInfo::color` as a stripe, `Heavy` on `LayerKind::Layer` rows and `Thick` on
     /// the others; the active layer's row gets a corner mark and no target brackets, the eye cell no label fill, and
-    /// empty top-level layers keep the disclosure column so their thumbnails and names line up with non-empty layers.
+    /// empty top-level layers keep the disclosure column so their thumbnails and names line up with non-empty layers,
+    /// unless [`LayersPanel::tree_leaves`] says otherwise.
     ColorBar,
 }
 

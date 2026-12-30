@@ -799,14 +799,17 @@ fn start(fixture: &Fixture, text: &str) -> f32 {
     fixture.texts().iter().find(|run| run.text == text).map(|run| run.rect.left()).unwrap_or_else(|| panic!("{text:?} is painted"))
 }
 
-/// `TreeLeaves::Aligned` starts the name of a top-level layer without rows where the names beside it start.
+/// `TreeLeaves::Aligned` starts the name of a top-level layer without rows where the names beside it start, in either row
+/// look: `LayerRowLook::ColorBar` aligns it by default, and the app's choice wins.
 #[trial]
 fn an_empty_top_level_layer_lines_up_with_the_others_when_the_app_asks() {
-    for leaves in [TreeLeaves::Compact, TreeLeaves::Aligned] {
-        let mut tree = groups().0;
-        tree.add(None, LayerInfo::new("Empty", LayerKind::Group), false);
-        let (fixture, _) = rig(tree, move |panel| panel.tree_leaves(leaves));
-        assert_eq!(start(&fixture, "Empty") == start(&fixture, "One"), leaves == TreeLeaves::Aligned, "{leaves:?}");
+    for look in [LayerRowLook::EyeLabel, LayerRowLook::ColorBar] {
+        for leaves in [TreeLeaves::Compact, TreeLeaves::Aligned] {
+            let mut tree = groups().0;
+            tree.add(None, LayerInfo::new("Empty", LayerKind::Group), false);
+            let (fixture, _) = rig(tree, move |panel| panel.row_look(look).tree_leaves(leaves));
+            assert_eq!(start(&fixture, "Empty") == start(&fixture, "One"), leaves == TreeLeaves::Aligned, "{look:?} {leaves:?}");
+        }
     }
 }
 
