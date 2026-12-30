@@ -20,32 +20,30 @@ pub fn start_part(root: &Part) -> Option<&Part> {
 /// compare scheme and host without regard to ASCII letter case and keep the rest as written.
 /// Other locations keep the legacy ASCII case-insensitive comparison.
 ///
-/// A location is looked up as written first, then as the URI its header field stands for: a
-/// long one is folded, and one with characters a header can't hold is written as encoded-words
-/// (RFC 2557 §4.4).
+/// Locations as written come first, then the URIs their header fields stand for: a long one is
+/// folded, and one with characters a header can't hold is written as encoded-words (RFC 2557
+/// §4.4).
 #[derive(Clone, Debug, Default)]
 pub struct Resources<'a> {
     by_id: HashMap<&'a str, &'a Part>,
     by_location: HashMap<String, &'a Part>,
+    /// The parts whose location stands for another URI than its header value, by that URI.
+    by_uri: HashMap<String, &'a Part>,
 }
 
 impl<'a> Resources<'a> {
     /// The index of every leaf of `root`.
     pub fn of(root: &'a Part) -> Self {
         let mut resources = Resources::default();
-        let leaves = root.leaves();
-        for &part in &leaves {
+        for part in root.leaves() {
             if let Some(id) = part.content_id() {
                 resources.by_id.entry(id).or_insert(part);
             }
             if let Some(location) = part.content_location() {
                 resources.by_location.entry(location_key(location)).or_insert(part);
-            }
-        }
-        // After every location as written, so that one that needs no decoding is never displaced.
-        for part in leaves {
-            if let Some(uri) = part.content_location().and_then(header_uri) {
-                resources.by_location.entry(location_key(&uri)).or_insert(part);
+                if let Some(uri) = header_uri(location) {
+                    resources.by_uri.entry(location_key(&uri)).or_insert(part);
+                }
             }
         }
         resources
@@ -56,9 +54,16 @@ impl<'a> Resources<'a> {
         self.by_id.get(id).copied()
     }
 
-    /// The part with this `Content-Location`, as written or as the URI it stands for.
+    /// The part with this `Content-Location`, as written, else as the URI it stands for.
     pub fn by_location(&self, location: &str) -> Option<&'a Part> {
-        self.by_location.get(&location_key(location)).copied()
+        self.first_at(&[location])
+    }
+
+    /// The part at the first of `locations` that one has as written, else at the first that one's
+    /// header field stands for.
+    fn first_at(&self, locations: &[&str]) -> Option<&'a Part> {
+        let keys: Vec<String> = locations.iter().map(|location| location_key(location)).collect();
+        [&self.by_location, &self.by_uri].into_iter().find_map(|parts| keys.iter().find_map(|key| parts.get(key).copied()))
     }
 
     /// The part a reference in a page names. A `cid:` URL is percent-decoded before the
@@ -72,8 +77,7 @@ impl<'a> Resources<'a> {
             Some(id) if id.contains('%') => self.by_content_id(&crate::mailto::percent_decode(id)).or_else(|| self.by_content_id(id)),
             Some(id) => self.by_content_id(id),
             None => self
-                .by_location(reference)
-                .or_else(|| self.by_location(&resolve_location(base, reference)))
+                .first_at(&[reference, &resolve_location(base, reference)])
                 .or_else(|| self.by_location(&resolve_location(&header_uri(base)?, reference))),
         }
     }
@@ -357,6 +361,11 @@ mod tests {
         let resources = Resources::of(&message.root);
         assert_eq!(resources.find("a b.png", "file:///C:/My Pictures/page.htm").and_then(Part::content_id), Some("spaced"));
         assert_eq!(resources.find("file:///C:/MyPictures/ab.png", "").and_then(Part::content_id), Some("plain"));
+        // Also when only the reference resolved against the page is written so.
+        let message = resource_archive(&[("spaced", "lo go.png"), ("plain", "https://example.test/logo.png")]);
+        let resources = Resources::of(&message.root);
+        assert_eq!(resources.find("logo.png", "https://example.test/page.html").and_then(Part::content_id), Some("plain"));
+        assert_eq!(resources.find("logo.png", "https://example.test/other/page.html").and_then(Part::content_id), Some("spaced"));
     }
 
     #[test]
