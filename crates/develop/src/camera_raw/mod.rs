@@ -542,6 +542,47 @@ pub(crate) fn hsl_neutral(p: &CameraRaw) -> bool {
 }
 
 /// Color Grading at rest.
+/// Point Color's samples that change something, for the colour stage: the shared develop's [`crate::colorops::PointK`]
+/// for each, over colours decoded from `enc` into linear light on sRGB's primaries (where the samples were measured).
+pub(crate) struct PointColors {
+    points: Vec<crate::colorops::PointK>,
+    enc: Encoding,
+}
+
+impl PointColors {
+    pub(crate) fn new(p: &CameraRaw, enc: Encoding) -> Self {
+        let points =
+            p.point_colors.iter().take(craft_develop_model::MAX_POINT_COLORS).filter(|s| !s.is_neutral()).map(crate::colorops::PointK::new).collect();
+        PointColors { points, enc }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.points.is_empty()
+    }
+
+    /// The colour `c` (display-encoded) with every sample's change that reaches it.
+    pub(crate) fn apply(&self, c: [f32; 3]) -> [f32; 3] {
+        let oklab = oklab_srgb();
+        let original = craft_color_transform::oklab::lab_to_lch(oklab.from_rgb(c.map(|v| self.enc.decode(v))));
+        let mut lch = original;
+        for k in &self.points {
+            lch = k.apply(lch);
+        }
+        // A colour no sample reaches stays exactly as it came: the round trip through linear light would clip a
+        // channel an earlier stage (Saturation) took below zero, where a power-law encoding's decode stops at zero.
+        if lch == original {
+            return c;
+        }
+        oklab.to_rgb(craft_color_transform::oklab::lch_to_lab(lch)).map(|v| self.enc.encode(v))
+    }
+}
+
+/// OkLab over sRGB's primaries, where Point Color measures and changes colours.
+fn oklab_srgb() -> &'static craft_color_transform::oklab::OkLab {
+    static M: std::sync::OnceLock<craft_color_transform::oklab::OkLab> = std::sync::OnceLock::new();
+    M.get_or_init(|| craft_color_transform::oklab::OkLab::for_space(&craft_color_transform::SRGB))
+}
+
 pub(crate) fn grade_neutral(p: &CameraRaw) -> bool {
     [&p.grade_shadows, &p.grade_midtones, &p.grade_highlights, &p.grade_global].iter().all(|w| w.sat == 0.0 && w.lum == 0.0)
 }
@@ -981,7 +1022,8 @@ fn develop_region_until(
         return false;
     }
     // 4–7: per-pixel colour stages.
-    let need_color = p.vibrance != 0.0 || p.saturation != 0.0 || !curves_neutral(p) || !hsl_neutral(p) || !grade_neutral(p);
+    let points = PointColors::new(p, Encoding::of(inputs.encoding_gamma));
+    let need_color = p.vibrance != 0.0 || p.saturation != 0.0 || !curves_neutral(p) || !hsl_neutral(p) || !grade_neutral(p) || !points.is_empty();
     if need_color {
         let par = (!(p.curve_highlights == 0.0 && p.curve_lights == 0.0 && p.curve_darks == 0.0 && p.curve_shadows == 0.0))
             .then(|| parametric_lut(p, 1024));
@@ -1035,6 +1077,10 @@ fn develop_region_until(
                         let k = 2f32.powf(dl / 100.0 * 1.0 * s);
                         c = out.map(|x| x * k);
                     }
+                }
+                // Point Color after the Color Mixer, as the shared develop applies it.
+                if !points.is_empty() {
+                    c = points.apply(c);
                 }
                 if grade {
                     let l = luma(c).clamp(0.0, 1.0);
@@ -1535,6 +1581,52 @@ fn vignette(px: &mut [[f32; 4]], region: DevelopRegion, p: &CameraRaw) {
 
 #[cfg(test)]
 mod tests {
+
+    /// A colour no Point Color sample reaches comes out exactly as it went in, a channel below zero included.
+    #[test]
+    fn point_color_leaves_a_colour_no_sample_reaches_exactly_as_it_came() {
+        // Gamma 1.8 decodes a negative channel to zero; Saturation can leave one below zero before Point Color.
+        let enc = Encoding::of(1.8);
+        let blue = craft_develop_model::PointColor { lum: 0.45, chroma: 0.3, hue: 265.0, hue_shift: 60.0, range: 0.0, ..Default::default() };
+        let p = CameraRaw { point_colors: vec![blue], ..CameraRaw::default() };
+        let points = PointColors::new(&p, enc);
+        assert!(!points.is_empty());
+        let green = [-0.2f32, 0.8, 0.2];
+        assert_eq!(points.apply(green), green, "a colour the sample doesn't reach keeps its negative channel");
+    }
+
+    /// Point Color changes the colours near its sample through the shared PointK and leaves far ones; a sample that
+    /// changes nothing leaves the stage off.
+    #[test]
+    fn point_color_changes_the_colours_near_its_sample() {
+        let enc = Encoding::of(0.0);
+        let red = [0.8f32, 0.1, 0.1];
+        let [l, c, h] = craft_color_transform::oklab::lab_to_lch(oklab_srgb().from_rgb(red.map(|v| enc.decode(v))));
+        let sample = craft_develop_model::PointColor {
+            lum: f64::from(l),
+            chroma: f64::from(c),
+            hue: f64::from(h.to_degrees()),
+            hue_shift: 100.0,
+            lum_shift: -50.0,
+            ..Default::default()
+        };
+        let p = CameraRaw { point_colors: vec![sample], ..CameraRaw::default() };
+        let points = PointColors::new(&p, enc);
+        let moved = points.apply(red);
+        assert!(moved.iter().zip(red).any(|(a, b)| (a - b).abs() > 0.02), "red moves: {moved:?}");
+        let blue = [0.1f32, 0.2, 0.8];
+        let kept = points.apply(blue);
+        assert!(kept.iter().zip(blue).all(|(a, b)| (a - b).abs() < 1e-3), "blue stays: {kept:?}");
+        let still =
+            CameraRaw { point_colors: vec![craft_develop_model::PointColor { hue_shift: 0.0, lum_shift: 0.0, ..sample }], ..CameraRaw::default() };
+        assert!(PointColors::new(&still, enc).is_empty() && still.is_identity());
+        assert!(!p.is_identity());
+        let mut px = vec![[red[0], red[1], red[2], 1.0]];
+        develop(&mut px, 1, 1, &p, false);
+        // The develop gives the same colour, held to 0..=1 as a document that isn't float keeps it.
+        let want = moved.map(|v| v.clamp(0.0, 1.0));
+        assert!(px[0].iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-4), "{:?} {want:?}", px[0]);
+    }
     use super::*;
 
     /// `CameraRaw` with the named fields set (the type is `#[non_exhaustive]`, so no struct expression), or a copy of a base with them set.
