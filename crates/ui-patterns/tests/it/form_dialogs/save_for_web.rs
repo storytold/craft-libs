@@ -706,6 +706,52 @@ fn the_transparency_dither_rows_follow_the_format_and_the_method() {
     assert_eq!((read.transparency_dither, read.transparency_dither_amount), (Dither::None, 100), "older settings take the defaults");
 }
 
+/// PNG-8 and PNG-24 show Embed Color Profile as JPEG and WebP do; GIF and WBMP don't. A host with no profile to write
+/// greys it in every format that shows it, and a click there leaves the setting (photocraft#26488).
+#[trial]
+fn embed_color_profile_shows_for_png_and_greys_without_a_profile() {
+    let shows = [
+        (WebFormat::Png8, true),
+        (WebFormat::Png24, true),
+        (WebFormat::Jpeg, true),
+        (WebFormat::WebP, true),
+        (WebFormat::Gif, false),
+        (WebFormat::Wbmp, false),
+    ];
+    for (format, shown) in shows {
+        let mut options = SaveForWebOptions::default();
+        options.format = format;
+        let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(options.clone()));
+        let check = fixture.by_label("Embed Color Profile");
+        assert_eq!(check.is_some(), shown, "{format:?}");
+        let Some(check) = check else { continue };
+        assert!(!fixture.tree().is_disabled_key(check.node), "{format:?}: enabled with a profile");
+        let before = current(&host).embed_profile;
+        fixture.click(&check).settle();
+        assert_ne!(current(&host).embed_profile, before, "{format:?}: a click changes the setting");
+
+        let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(options).profile_unavailable());
+        let check = fixture.by_label("Embed Color Profile").unwrap_or_else(|| panic!("{format:?}: still shown"));
+        assert!(fixture.tree().is_disabled_key(check.node), "{format:?}: greyed without a profile");
+        let before = current(&host).embed_profile;
+        fixture.click(&check).settle();
+        assert_eq!(current(&host).embed_profile, before, "{format:?}: a click on the greyed box changes nothing");
+
+        let mut on = SaveForWebOptions::default();
+        on.format = format;
+        on.embed_profile = true;
+        let ticked = |fixture: &Fixture| {
+            let check = fixture.by_label("Embed Color Profile").unwrap_or_else(|| panic!("{format:?}: still shown"));
+            fixture.tree().toggled_of(check.node)
+        };
+        let (_, fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(on.clone()));
+        let with_profile = ticked(&fixture);
+        let (host, fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(on).profile_unavailable());
+        assert_ne!(ticked(&fixture), with_profile, "{format:?}: greyed, a setting that is on does not show ticked");
+        assert!(current(&host).embed_profile, "{format:?}: the setting stays on for a document with a profile");
+    }
+}
+
 #[trial]
 fn the_opted_in_vector_dialog_picks_artboard_fill_and_dither_from_the_preset() {
     use craft_ui::patterns::form_dialogs::WebDocument;
@@ -1759,4 +1805,41 @@ fn the_dialog_keeps_its_size_across_views_and_resizes_by_its_edge() {
     fixture.drag_at(pos2(one_pane.right() - 1.0, one_pane.center().y), vec2(120.0, 0.0)).idle(4);
     let dragged = dialog_rect(&fixture);
     assert!(dragged.width() > one_pane.width() + 60.0, "the right edge widens the dialog: {dragged:?} from {one_pane:?}");
+}
+
+/// Types `text` in the number field named `label` and moves on with Tab.
+fn type_number(fixture: &mut Fixture, label: &str, text: &str) {
+    let field = fixture
+        .by_role(craft_ui::contract::Role::SPIN_BUTTON)
+        .into_iter()
+        .find(|target| fixture.tree().name_of(target.node) == Some(label))
+        .unwrap_or_else(|| panic!("the {label} field"));
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text(text);
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+}
+
+/// WBMP offers the Dither list of GIF and PNG-8, Noise included, and the Dither amount: 0 to 100, greyed with No
+/// Dither (photocraft#26490).
+#[trial]
+fn wbmp_offers_noise_and_a_dither_amount_greyed_without_dither() {
+    let mut start = SaveForWebOptions::default();
+    start.format = WebFormat::Wbmp;
+    start.dither = Dither::None;
+    let (host, mut fixture) = open(HostedSaveForWeb::new("poster.psd", IMAGE, texture()).options(start));
+    let amount = fixture.by_label("Amount").expect("WBMP shows the Dither amount");
+    assert!(fixture.tree().is_disabled_key(amount.node), "No Dither greys the amount");
+
+    let select = fixture.by_label("Dither").expect("the Dither list");
+    fixture.click(&select).settle();
+    let entry = fixture.by_label("Noise").expect("WBMP offers Noise");
+    fixture.click(&entry).settle();
+    assert_eq!(current(&host).dither, Dither::Noise, "the pick is the setting");
+    let amount = fixture.by_label("Amount").expect("the Dither amount");
+    assert!(!fixture.tree().is_disabled_key(amount.node), "a dither method takes an amount");
+
+    type_number(&mut fixture, "Amount", "150");
+    assert_eq!(current(&host).dither_amount, 100, "the amount stops at 100");
+    type_number(&mut fixture, "Amount", "-5");
+    assert_eq!(current(&host).dither_amount, 0, "and at 0");
 }

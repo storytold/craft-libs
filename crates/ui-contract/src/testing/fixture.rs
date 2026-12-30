@@ -792,6 +792,18 @@ impl Fixture {
         self.frame(Vec::new())
     }
 
+    /// A slow, small drag: press at `from`, hold still past the longest click ([`MAX_CLICK_TIME`]), move by `by` in one
+    /// step and release. With no movement it is a slow click.
+    ///
+    /// [`MAX_CLICK_TIME`]: craft_behavior::press::MAX_CLICK_TIME
+    pub fn drag_slowly_at(&mut self, from: Pos2, by: Vec2) -> &mut Self {
+        self.frame(vec![super::pointer::moved(from)]);
+        self.frame(vec![self.primary(from, true)]);
+        self.advance(craft_behavior::press::MAX_CLICK_TIME * 2.0).idle(1);
+        self.frame(vec![super::pointer::moved(from + by)]);
+        self.release_at(from + by)
+    }
+
     /// Releases the button at `at`, then a frame with no input.
     pub fn release_at(&mut self, at: Pos2) -> &mut Self {
         self.frame(vec![self.primary(at, false)]);

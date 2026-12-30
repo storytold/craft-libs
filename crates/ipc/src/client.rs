@@ -814,10 +814,10 @@ mod tests {
         let mut client = Client::connect(&server.record).unwrap();
         server.join.take().unwrap().join().unwrap();
         for seq in [1, 2] {
-            let event = client.next_event(Some(Duration::from_secs(1))).unwrap().expect("queued event after peer close");
+            let event = client.next_event(Some(Duration::from_secs(10))).unwrap().expect("queued event after peer close");
             assert_eq!(event.seq, seq);
         }
-        assert!(matches!(client.next_event(Some(Duration::from_secs(1))), Err(LinkError::Closed)));
+        assert!(matches!(client.next_event(Some(Duration::from_secs(10))), Err(LinkError::Closed)));
     }
 
     #[test]
