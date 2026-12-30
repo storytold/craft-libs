@@ -919,6 +919,39 @@ fn dropping_a_foreign_layer_block_does_not_fuse_the_padding_before_it_with_the_n
 }
 
 #[test]
+fn filtered_write_keeps_every_layer_and_channel_and_matches_the_consuming_write() {
+    let mut d = sample_layers();
+    let layers = d.layer_info.as_ref().expect("the sample has layers").layers.len();
+    assert!(layers >= 2, "the sample needs an untouched layer next to the filtered one");
+    let last = layers - 1;
+    d.layer_info.as_mut().expect("layers").layers[last].blocks.push(TaggedBlock {
+        signature: *b"MIB8",
+        key: *b"Zzzz",
+        data: vec![1, 2, 3, 4],
+        padding: None,
+        stored: None,
+    });
+    let original = d.layer_info.clone().expect("layers");
+    assert!(original.layers.iter().flat_map(|l| &l.channels).any(|c| !c.data.is_empty()), "the channels carry pixels");
+
+    let (borrowed, warnings) = d.to_bytes(ByteOrder::Big).unwrap();
+    assert_eq!(warnings.iter().filter(|w| w.starts_with("Zzzz block")).count(), 1, "{warnings:?}");
+    let (consumed, _) = d.into_bytes(ByteOrder::Big).unwrap();
+    assert_eq!(borrowed, consumed, "borrowing and consuming writes agree");
+
+    let (back, _) = ImageSourceData::from_bytes(&borrowed).unwrap();
+    let back = back.layer_info.expect("the layers survive");
+    assert_eq!(back.layers.len(), original.layers.len());
+    for (kept, before) in back.layers.iter().zip(&original.layers) {
+        assert_eq!(kept.channels.len(), before.channels.len());
+        for (a, b) in kept.channels.iter().zip(&before.channels) {
+            assert_eq!((a.id, a.compression, &a.data), (b.id, b.compression, &b.data), "channel {} is unchanged", b.id);
+        }
+        assert!(kept.blocks.iter().all(|b| &b.key != b"Zzzz"), "the foreign block is gone");
+    }
+}
+
+#[test]
 fn written_image_source_data_always_reparses_in_both_orders() {
     // 1. Little-endian input with only an unknown block: big-endian output drops it cleanly.
     let mut le_only_unknown = SIGNATURE.to_vec();

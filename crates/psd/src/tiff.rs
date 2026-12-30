@@ -25,8 +25,6 @@
 //! a byte-swapped block passed through unchanged would be read as garbage by every other
 //! application (and would end the block list for readers that stop at a bad signature).
 
-use std::borrow::Cow;
-
 use crate::descriptor::MAX_DEPTH;
 use crate::error::{PsdError, Result};
 use crate::file::{GlobalLayerMask, LayerInfoPlacement, PsdFile};
@@ -212,39 +210,28 @@ impl ImageSourceData {
                 b.encoded_data_len()
             )
         };
-        let layer_info = self.layer_info.as_ref().map(|info| {
-            if drop_foreign && info.layers.iter().any(|l| l.blocks.iter().any(TaggedBlock::is_foreign_order)) {
-                let mut filtered = info.clone();
-                for l in &mut filtered.layers {
-                    l.blocks.retain(|b| {
-                        let keep = !b.is_foreign_order();
-                        if !keep {
-                            warnings.push(drop_warning(b));
-                        }
-                        keep
-                    });
-                    // Padding that holds text (`MIB`) would fuse with the next `8BIM` signature once the
-                    // block before it is gone, so the retained blocks are padded with zeros.
-                    for b in &mut l.blocks {
-                        if let Some(p) = b.padding.as_mut() {
-                            p.fill(0);
-                        }
-                    }
-                }
-                Cow::Owned(filtered)
-            } else {
-                Cow::Borrowed(info)
+        // Foreign-order layer blocks are filtered while writing, borrowing the layers' pixels:
+        // a filtered copy of the layer info would hold them all a second time (photocraft#6607).
+        let drop_layer_blocks =
+            drop_foreign && self.layer_info.as_ref().is_some_and(|i| i.layers.iter().any(|l| l.blocks.iter().any(TaggedBlock::is_foreign_order)));
+        if drop_layer_blocks && let Some(info) = &self.layer_info {
+            for b in info.layers.iter().flat_map(|l| &l.blocks).filter(|b| b.is_foreign_order()) {
+                warnings.push(drop_warning(b));
             }
-        });
+        }
+        let layer_info = self.layer_info.as_ref();
         // Reserved at its exact length, as the buffer holds all the layers' pixels: one that is a
         // few bytes short doubles at its last append, copying them once more (photocraft#6607).
         const ZEROS: [u8; 4] = [0; 4];
         let mut last_pad: Option<&[u8]> = None;
         let mut len = signature.len() as u64;
-        let info_pad = match layer_info.as_deref() {
+        let info_pad = match layer_info {
             Some(info) => {
-                let pad = info.pad_len(version, 4)?;
-                len = len.saturating_add(8 + len_field(&self.layer_info_key)).saturating_add(info.unpadded_len(version)?).saturating_add(pad as u64);
+                let pad = info.pad_len_filtered(version, 4, drop_layer_blocks)?;
+                len = len
+                    .saturating_add(8 + len_field(&self.layer_info_key))
+                    .saturating_add(info.unpadded_len_filtered(version, false, drop_layer_blocks)?)
+                    .saturating_add(pad as u64);
                 last_pad = Some(&[]);
                 pad
             }
@@ -283,14 +270,14 @@ impl ImageSourceData {
         let mut body = Vec::new();
         body.try_reserve_exact(usize::try_from(len).map_err(|_| no_memory())?).map_err(|_| no_memory())?;
         body.put(signature);
-        if let Some(info) = layer_info.as_deref() {
+        if let Some(info) = layer_info {
             // Written straight into the body, padded to 4 inside its length (as a padded copy
             // would be): a separate buffer for it would hold all the pixels a second time.
             let long = uses_long_length(version, &self.layer_info_key);
             body.put(b"8BIM");
             body.put(&self.layer_info_key);
             let at = body.begin_len(long);
-            info.write_unpadded(&mut body, version)?;
+            info.write_unpadded_filtered(&mut body, version, drop_layer_blocks)?;
             body.resize(body.len() + info_pad, 0);
             body.end_len(at, long)?;
         }

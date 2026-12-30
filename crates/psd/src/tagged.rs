@@ -662,6 +662,24 @@ pub(crate) fn write_blocks(out: &mut Vec<u8>, blocks: &[TaggedBlock], version: V
     Ok(())
 }
 
+/// [`write_blocks`] without the blocks in the other byte order when `drop_foreign`; the padding of
+/// the blocks kept is zeroed then, as text there would fuse with the next signature.
+pub(crate) fn write_blocks_filtered(out: &mut Vec<u8>, blocks: &[TaggedBlock], version: Version, alignment: usize, drop_foreign: bool) -> Result<()> {
+    if !drop_foreign {
+        return write_blocks(out, blocks, version, alignment);
+    }
+    for b in blocks.iter().filter(|b| !b.is_foreign_order()) {
+        b.write(out, version, alignment)?;
+        if let Some(p) = b.padding.as_deref()
+            && p.iter().any(|&x| x != 0)
+        {
+            let start = out.len() - p.len();
+            out[start..].fill(0);
+        }
+    }
+    Ok(())
+}
+
 /// [`write_blocks`] to a streaming [`Sink`]: each block's data goes straight through, so a large
 /// opaque block (an embedded smart object) is never copied whole.
 pub(crate) fn write_blocks_to<W: std::io::Write + std::io::Seek + ?Sized>(
