@@ -4119,6 +4119,40 @@ fn document_rows_take_the_documents_size_and_alignment() {
     assert!((centred.center().x - centred_row.center().x).abs() < 1.0, "a centred label centres on the row: {centred:?} in {centred_row:?}");
 }
 
+/// A row of document text shows its further shortcuts only when its whole label fits beside them, measured at the
+/// document's size and where its alignment puts it. The first shortcut always shows.
+#[trial]
+fn a_document_row_keeps_its_whole_label_before_its_further_shortcuts() {
+    use craft_ui::fonts::FontRef;
+    use craft_ui::list::DocumentRows;
+    use craft_ui::primitives::HAlign;
+    const LABEL: &str = "Quarterly figures";
+    const KEYS: [&str; 3] = ["Ctrl+Shift+F1", "Ctrl+Shift+F2", "Ctrl+Shift+F3"];
+    for align in [HAlign::Start, HAlign::Center] {
+        // The shortcuts that show in a list `width` wide, and whether the whole label does.
+        let shown_in = |width: f32| {
+            let mut fixture = Fixture::new(move |ui| {
+                let keys = [0_usize];
+                let source = keyed(&keys, |key: &usize| *key);
+                let list = List::new("Fields").document_rows(DocumentRows::new(FontRef::proportional(), 32.0, align));
+                let chords = KEYS.map(|key| (key.to_owned(), key.to_owned()));
+                let _ = list.show_items(ui, &source, &mut |_, _| ListRow::new(LABEL).trailing_chords(chords.clone()));
+            });
+            fixture.room(Vec2::new(width, 300.0));
+            fixture.settle();
+            let shown = KEYS.iter().filter(|key| painted_at(&fixture.frame_shapes(), key).is_some()).count();
+            let label = fixture.texts().iter().find(|run| run.text == LABEL).expect("the label paints");
+            (shown, !label.elided && label.clip.expand(0.5).contains_rect(label.rect))
+        };
+        let seen: Vec<(usize, bool)> = (0..60).map(|at| shown_in(200.0 + 20.0 * at as f32)).collect();
+        assert_eq!(seen.first(), Some(&(1, false)), "{align:?}: a narrow row keeps the first shortcut");
+        assert_eq!(seen.last(), Some(&(3, true)), "{align:?}: a wide row shows everything");
+        let cut: Vec<_> = seen.iter().filter(|(shown, whole)| *shown > 1 && !whole).collect();
+        assert_eq!(cut, Vec::<&(usize, bool)>::new(), "{align:?}: {seen:?}");
+        assert!(seen.is_sorted_by_key(|(shown, _)| *shown), "{align:?}: {seen:?}");
+    }
+}
+
 /// The texts among `names` the latest frame painted, top to bottom.
 fn painted_rows(fixture: &Fixture, names: &[&str]) -> Vec<String> {
     let mut runs: Vec<(f32, String)> =
