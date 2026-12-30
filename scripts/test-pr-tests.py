@@ -473,6 +473,11 @@ wait"""
             with self.subTest(key):
                 self.assertEqual(block(WORKFLOW, setup, key), re.sub(r"(?m)^#.*\n", "", block_of_anchor(WORKSPACE, key)))
         self.assertEqual(value(WORKFLOW, "  lint:\n", "craft-fonts-ref"), value(WORKSPACE, gate, "craft-fonts-ref"))
+        # The entry's name has the hash that the script gives workspace.yml. In an assignment a failure stops the step.
+        script = (ROOT / "scripts/ci-workspace-tests.sh").read_text(encoding="utf-8")
+        command, = re.findall(r"^  profile\)\n    (.+)\n    ;;$", script, re.M)
+        self.assertIn(f'          set -euo pipefail\n          profile=$({command})\n          echo "version=v2-$profile" >> "$GITHUB_OUTPUT"\n',
+                      WORKFLOW)
         # A build of single crates links libwayland-client, which the build of the whole workspace opens when it runs.
         for job in ("  lint:\n", setup):
             with self.subTest(job):
