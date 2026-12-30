@@ -38,7 +38,7 @@ use craft_ui::runtime::pointer::{self, PointerFrame};
 use craft_ui::sections::{FooterAction, FooterBar, Panel};
 use craft_ui::style::DataColor;
 use craft_ui::table::Table;
-use egui::{Id, Response, Ui};
+use egui::{Event, Id, Response, Ui};
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -297,6 +297,24 @@ impl Session {
         }
     }
 
+    /// Whether a key went down in the pass's `events` before the second click ended. One after its release comes after the
+    /// double-click, which opened the name field already, and can be typing for it.
+    fn key_during_click(&self, pointer: &PointerFrame, events: &[(usize, Event)]) -> bool {
+        let second = match &pointer.press {
+            Some(press) => press.button == PointerButton::Primary && press.clicks == 2,
+            None => self.second,
+        };
+        let button = events.iter().enumerate().rev().find_map(|(at, (_, event))| match event {
+            Event::PointerButton { button: egui::PointerButton::Primary, pressed, .. } => Some((at, *pressed)),
+            _ => None,
+        });
+        let end = match button {
+            Some((at, false)) if second => at,
+            _ => events.len(),
+        };
+        events[..end].iter().any(|(_, event)| matches!(event, Event::Key { pressed: true, .. }))
+    }
+
     /// Takes in the pass's press, and returns the rows a name field opened by this double-click picks again: empty when
     /// `picked` is not the clicked row alone. A row that `list` no longer has in its place is left out, the clicked one
     /// excepted.
@@ -496,7 +514,7 @@ impl<'a> PageList<'a> {
             .show(ui, |ui, stack| {
                 let pointer = pointer::frame(ui.ctx());
                 let session = stack.memory::<Session>();
-                let key = keys::pass_events(ui.ctx()).iter().any(|(_, event)| matches!(event, egui::Event::Key { pressed: true, .. }));
+                let key = session.key_during_click(&pointer, &keys::pass_events(ui.ctx()));
                 session.start_pass(rows, key || rename.is_some());
                 let restored = session.rows_to_restore(&pointer, &picked.items, rows);
                 let shown = Table::new(label.clone(), columns.clone())

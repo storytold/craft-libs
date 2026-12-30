@@ -105,11 +105,13 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let (whole, rows) = (cx.core.rect, self.rows_rect(cx));
         let first = self.layout.as_deref().and_then(|layout| {
             let at = (0..self.source.len()).find(|&at| layout.shown(at))?;
-            Some(layout.rect(at, ScrollPos::default()).height())
+            Some(layout.rect(at, ScrollPos { x: 0.0, y: self.offset.min(0.0) }))
         });
-        let Some(height) = first else { return whole };
+        let Some(first) = first else { return whole };
+        let height = first.height();
         let below = |y: f32| self.xf.map_or(rows.min.y + y, |map| map.to_screen(map.to_layer(rows.min) + Vec2::new(0.0, y)).y);
-        let gap = (-self.offset).max(0.0) as f32;
+        // The row's own place: a frozen row stays at the top of rows that stand at the end.
+        let gap = if self.offset < 0.0 { first.min.y.max(0.0) } else { 0.0 };
         let top = if gap > 0.0 { below(gap).clamp(whole.min.y, whole.max.y) } else { whole.min.y };
         Rect::from_min_max(Pos2::new(whole.min.x, top), Pos2::new(whole.max.x, below(gap + height).min(whole.max.y)))
     }

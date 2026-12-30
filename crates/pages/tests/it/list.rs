@@ -471,6 +471,22 @@ fn f2_during_a_double_click_renames_the_clicked_row_alone() {
     assert!(matches!(&renames[..], [(1, rows, _)] if *rows == [1]), "{renames:?}");
 }
 
+/// A letter typed right after a double-click on a name, in the pass of its last release, leaves the rows from before the
+/// click picked.
+#[trial]
+fn typing_right_after_a_double_click_renames_every_picked_row() {
+    use craft_ui::testing::input::key_press;
+    use craft_ui::testing::pointer::{moved, press, release};
+    let mut host = Host::new(false);
+    host.pick_three();
+    let name = host.fixture.texts().iter().find(|run| run.text == "Spread").map(|run| run.rect.center()).expect("the name is painted");
+    host.fixture.click_at(name);
+    host.fixture.frame(vec![moved(name), press(name)]);
+    host.fixture.frame(vec![release(name), key_press(Key::X, Modifiers::NONE)]);
+    host.fixture.idle(2);
+    assert_eq!(host.rows(), [0, 1, 2], "the rows from before the click are picked again");
+}
+
 /// The names the app gave after the first name are what the next one checks: a row renamed in between is left out.
 #[trial]
 fn a_second_name_leaves_out_a_row_that_changed_after_the_first() {

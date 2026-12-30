@@ -771,6 +771,39 @@ fn focus_on_a_list_aligned_to_its_end_shows_its_first_row() {
     assert!(row.min.y >= room.min.y - SAME && row.max.y <= room.max.y + SAME, "the body shows the first row: {row:?}");
 }
 
+/// A frozen first row stays at the top of rows aligned to the end of a taller sheet: the focus on the sheet does not
+/// scroll the body around it away from that row.
+#[trial]
+fn focus_on_a_sheet_aligned_to_its_end_keeps_its_frozen_row_in_view() {
+    use craft_ui::contract::ContentAlign;
+    let (log, words) = (Log::new(), Words::flat(&["Row"; 2]));
+    let (owner, sheet_id) = (Id::unique("body around an end-aligned sheet"), Id::unique("end-aligned sheet"));
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        // Wider than the sheet, so the body's scroll bar covers none of it.
+        in_region(ui, Rect::from_min_size(ORIGIN, Vec2::new(VIEW.x + 60.0, 2.0 * ROW_H)), |ui| {
+            let props = ContainerProps::new().sizing(craft_ui::contract::Sizing::Fill).scroll(Scroll::vertical());
+            Slab::new(props).id(owner).show(ui, |ui, _| {
+                let mut held = ScrollPos::default();
+                let at = Rect::from_min_size(ui.cursor().min, VIEW);
+                in_region(ui, at, |ui| {
+                    let mut sheet = Sheet::new().frozen_rows(1, Bind::bound(&mut held)).id(sheet_id);
+                    sheet.items = sheet.items.keyboard_lead(None::<usize>).min_rows(10).max_rows(10).content_align(ContentAlign::End);
+                    log.take(sheet.show_items(ui, &words, &mut |key, _| ProbeRow::new(*key, log)));
+                });
+                Block::new(Vec2::new(100.0, VIEW.y)).show(ui);
+            });
+        });
+    };
+    frames.idle(3, &mut show);
+    let (frozen, last) = (log.rect(0), log.rect(1));
+    assert!(last.min.y > frozen.max.y + ROW_H, "the other row stands at the end, away from the frozen one: {frozen:?}, {last:?}");
+    request(&frames.ctx, FocusTarget::Id(sheet_id));
+    frames.idle(3, &mut show);
+    assert!(is_focused(&frames.ctx, sheet_id), "the sheet has the focus");
+    assert_eq!(scroll_position(&frames.ctx, owner).y, 0.0, "the frozen row is in view already");
+}
+
 /// A row that key moves reach from below shows wholly under the frozen rows, not behind them.
 #[trial]
 fn a_key_move_shows_the_row_below_the_frozen_rows() {

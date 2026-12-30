@@ -372,6 +372,59 @@ fn ctrl_f6_passes_over_a_hidden_window_whose_controls_are_disabled() {
     assert_eq!(landed, ["First", "Third", "First"].map(|name| (Some(name), vec![name.to_owned()])));
 }
 
+/// The app moves the focus in the pass that the window cycle shows a window in, the one it was asked for or the one it
+/// goes on to: the focus stays where the app put it, and the window is not announced.
+#[trial]
+fn a_focus_request_in_the_pass_of_a_window_cycle_keeps_the_focus() {
+    use craft_ui::runtime::focus::{FocusTarget, PaneWindow, pane_windows, request, take_brought};
+    use craft_ui::runtime::frame::take_output;
+    use craft_ui::sections::Panel;
+
+    for names in [["First", "Empty", "Third"], ["First", "Third", "Fourth"]] {
+        let owner = Id::unique("the owner of three windows");
+        let seen = Rc::new(RefCell::new(Seen::default()));
+        let (front, asked) = (std::cell::Cell::new(0_usize), std::cell::Cell::new(0));
+        let mut show = |ui: &mut Ui| {
+            let brought = take_brought(ui.ctx(), owner);
+            if let Some(key) = brought {
+                front.set(usize::try_from(key).expect("a key of the three windows"));
+            }
+            let mut seen = seen.borrow_mut();
+            seen.buttons.clear();
+            let (top, bottom) = ui.max_rect().split_top_bottom_at_fraction(0.5);
+            Panel::new("Windows").show_at(ui, top, |ui, _| {
+                let windows = names.iter().zip(0..).map(|(name, key)| PaneWindow::new(key, *name)).collect();
+                pane_windows(ui.ctx(), owner, windows, front.get() as u64);
+                let name = names[front.get()];
+                seen.buttons.push((name, Button::new(name).enabled(name != "Empty").show(ui).response.id));
+            });
+            Panel::new("Other").show_at(ui, bottom, |ui, _| {
+                let other = Button::new("Other").show(ui).response.id;
+                seen.buttons.push(("Other", other));
+                if brought.is_some() && names[front.get()] == "Third" {
+                    asked.set(asked.get() + 1);
+                    request(ui.ctx(), FocusTarget::Id(other));
+                }
+            });
+        };
+        let mut frames = Frames::new();
+        frames.idle(4, &mut show);
+        take_output(&frames.ctx);
+        frames.frame(vec![key_press(Key::F6, Modifiers::CTRL)], &mut show);
+        take_output(&frames.ctx);
+        frames.idle(4, &mut show);
+        frames.frame(vec![key_release(Key::F6, Modifiers::CTRL)], &mut show);
+        assert_eq!(seen.borrow().pane_of(egui_focused(&frames.ctx)), Some("First"), "CONTROL: {names:?}");
+        take_output(&frames.ctx);
+        frames.frame(vec![key_press(Key::F6, Modifiers::CTRL)], &mut show);
+        let mut said = take_output(&frames.ctx).announcements;
+        frames.idle(4, &mut show);
+        said.extend(take_output(&frames.ctx).announcements);
+        assert_eq!(asked.get(), 1, "{names:?}: the cycle showed the window once");
+        assert_eq!((seen.borrow().pane_of(egui_focused(&frames.ctx)), said), (Some("Other"), vec![]), "{names:?}");
+    }
+}
+
 /// F6 with one pane comes back to the pane the focus is in, and announces it only as the focus enters it.
 #[trial]
 fn f6_back_to_the_pane_it_left_announces_nothing() {

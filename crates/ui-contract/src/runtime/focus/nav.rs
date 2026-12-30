@@ -1638,9 +1638,11 @@ pub(super) fn end(state: &mut State, focused: Option<Id>, on_app_widget: bool, f
         };
     }
     // The window the window cycle brought forward in this pass shows now: the first stop of its pane takes the focus.
-    // Where it has none, the next pass goes on to the window after it.
+    // Where it has none, the next pass goes on to the window after it. A component that asked for the focus in this
+    // pass, or a layer that took it, came after the move and keeps it.
     let mut entered = None;
-    if let Some(entering) = state.enter_pane.take() {
+    let taken = state.entered || state.asked;
+    if let Some(entering) = state.enter_pane.take().filter(|_| !taken) {
         match state.pane_entry(entering.pane, state.tab_all_controls) {
             Some(rec) => {
                 acts = state.focus_stop(rec);

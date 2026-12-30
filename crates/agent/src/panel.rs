@@ -876,22 +876,8 @@ fn set_aside_unless(path: &Path, own: impl Fn(&Path) -> bool) -> Result<(), Stri
 /// Give the file `aside` its name `path` back. A file saved at `path` since is newer: it stays, and `aside` stays beside
 /// it.
 fn put_back(aside: &Path, path: &Path) -> Result<(), String> {
-    // A link, not a rename, which would replace the newer file.
-    let back = std::fs::hard_link(aside, path).or_else(|_| {
-        if crate::present(path) {
-            return Err(std::io::ErrorKind::AlreadyExists.into());
-        }
-        // The file system has no such links: a new file, which a newer one saved by now refuses as well.
-        let bytes = crate::read_file(aside).ok_or(std::io::ErrorKind::InvalidData)?;
-        crate::create_private(path, &bytes)
-    });
-    match back {
-        Ok(()) => {
-            if let Err(e) = std::fs::remove_file(aside) {
-                log::warn!("can't remove the second name of the saved chat: {}", e.kind());
-            }
-            Ok(())
-        }
+    match craft_atomic::rename_new(aside, path) {
+        Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
         Err(e) => Err(format!("can't put the saved chat back: {}", crate::private_error(&e))),
     }
