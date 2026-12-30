@@ -2,7 +2,7 @@
 //! `Adjust`.
 
 use super::{ContainerProps, Pad, SectionRhythm};
-use crate::style::{ComponentStyle, Metrics, RuleKind, RuleLook, StyleColor, StyleCx, StyleKey, resolve_style};
+use crate::style::{ComponentStyle, Metrics, RuleKind, RuleLook, StyleColor, StyleCx, StyleKey, shared_style};
 use egui::CornerRadius;
 use std::any::TypeId;
 use std::sync::Arc;
@@ -131,8 +131,9 @@ impl ContainerStyle {
 
 impl StyleCx<'_> {
     /// How a container whose own style is `S` draws and spaces its regions here, the app's adjustments included: for a
-    /// host that sizes a container before it shows it.
+    /// host that sizes a container before it shows it. Inside an adjustment of `ContainerStyle` it is as before all of
+    /// them.
     pub fn container_style<S: ComponentStyle>(&self) -> Arc<ContainerStyle> {
-        resolve_style(self, ContainerStyleKey(TypeId::of::<S>()), self.frame_ctx(), container_style)
+        shared_style(self, ContainerStyleKey(TypeId::of::<S>()), container_style)
     }
 }
