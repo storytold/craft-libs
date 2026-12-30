@@ -486,7 +486,8 @@ impl<'a> TaskBar<'a> {
             inner
         };
         // Placement can move an oversized bar but can't keep its rows clear of the canvas scrollbars.
-        let hung = hung.filter(|_| bar().measure_in(ui, Proposal::Width(area.width()), |ui, _| members(ui, false)).y <= area.height());
+        let hung =
+            hung.filter(|_| bar().with_changes(ui).measure_in(ui, Proposal::Width(area.width()), |ui, _| members(ui, false)).y <= area.height());
         let rtl = env.layer_direction().is_rtl();
         let overlay = match kind {
             TaskBarKind::Selection => selection_overlay(hung.as_ref(), area, dismiss),
