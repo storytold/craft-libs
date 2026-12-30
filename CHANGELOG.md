@@ -21,6 +21,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   `CharProps::link_tooltip`, so a .docx file's link tooltip reaches the text formats.
 - Markdown reads the title of `[text](url "title")` and of a reference definition (`[label]: url "title"`) and writes it
   back. Before, it was read and dropped. A title that holds `"`, `'` and a parenthesis together is not written.
+- Markdown reads a backslash-escaped quote in an inline link's title (`[text](url "a \" b")`) as part of the title, as
+  it does in a reference definition. Before, the title ended there, and the text was no link or was a link followed
+  by the rest of its title.
 - HTML reads and writes the `title` of `<a href>`.
 - A title is kept up to the new `craft_flow::MAX_LINK_TITLE` (4 KiB) and cut at a character past it, by the new
   `craft_flow::kept_link_title`, which the Markdown and HTML readers and `to_doc` and `from_doc` use. A cut is reported

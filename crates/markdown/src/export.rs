@@ -216,8 +216,8 @@ fn inlines_md_impl(inlines: &[Inline], in_table: bool) -> String {
 /// What ends a link to `l` after its text: the destination and, when the link has one, its title.
 ///
 /// The title is quoted with whichever of `"…"`, `'…'` and `(…)` it does not itself hold, so it
-/// needs no escaped quote. A title holding all three is left out: an escaped quote in a title is
-/// not read back yet, and the text would no longer be a link.
+/// needs no escaped quote. A title holding all three is left out: it is not written with an
+/// escaped quote yet, though one is read.
 fn link_end(l: &str, title: Option<&str>) -> String {
     let target = link_target(l);
     let quoted = title.filter(|t| !t.trim().is_empty()).and_then(|t| {

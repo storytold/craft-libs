@@ -289,6 +289,29 @@ fn a_link_title_decodes_entity_references_as_text_does() {
     assert_eq!(tip("[x][r]\n\n[r]: /u 'AT&amp;T'\n").as_deref(), Some("AT&T"));
 }
 
+/// A backslash-escaped quote in an inline link's title ended the title: the text was then no
+/// link, or a link with half its title and the rest after it. A reference definition's title
+/// already read it.
+#[test]
+fn an_escaped_quote_does_not_end_an_inline_link_title() {
+    let body = |md: &str| import(md).plain_text(craft_wordmodel::StoryRef::Body);
+    for title in ["\"x \\\" y\"", "'x \\' y'", "(x \\) y)"] {
+        let inline = linked(&parse(&format!("[a](/u {title})\n")).blocks);
+        let defined = linked(&parse(&format!("[a][r]\n\n[r]: /u {title}\n")).blocks);
+        assert_eq!(defined.len(), 1, "{title}: {defined:?}");
+        assert!(defined[0].2.as_deref().is_some_and(|t| !t.contains('\\')), "{title}: {defined:?}");
+        assert_eq!(inline, defined, "{title}");
+    }
+    // The escaped quote and what follows it are the title's, not text after the link.
+    let md = "[a](/u \"x \\\") y\")\n";
+    let found = linked(&parse(md).blocks);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].2.as_deref().is_some_and(|t| t.contains("\") y")), "{found:?}");
+    assert_eq!(body(md), "a");
+    // A title whose only closing quote is escaped is not closed, so this is no link.
+    assert!(linked(&parse("[a](/u \"x \\\")\n").blocks).is_empty());
+}
+
 /// A definition has to start a block (CommonMark §4.7), and a fence opens and closes by the
 /// same rules the block parser uses. Reading a line without that context deleted text: a
 /// definition-shaped line inside a paragraph, and every such line inside a code block whose

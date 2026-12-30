@@ -293,8 +293,18 @@ fn link_dest(s: &str, at: usize) -> Option<(String, Option<Arc<str>>, usize)> {
     i += ws;
     let r = s.get(i..)?;
     if let Some(q) = r.chars().next().filter(|c| matches!(c, '"' | '\'' | '(')) {
-        let close = if q == '(' { ')' } else { q };
-        let end = r.get(1..)?.find(close)?;
+        // The first closing mark not escaped by a backslash ends the title.
+        let close = if q == '(' { b')' } else { q as u8 };
+        let b = r.as_bytes();
+        let mut k = 1;
+        let end = loop {
+            match *b.get(k)? {
+                b'\\' => k += 1,
+                c if c == close => break k - 1,
+                _ => {}
+            }
+            k += 1;
+        };
         i += end + 2;
         title = r.get(1..=end).and_then(link_title);
         let r = s.get(i..)?;
