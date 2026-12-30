@@ -742,11 +742,20 @@ fn shown_until(samples: &[Sample]) -> u64 {
 fn state_av1_configs<S: ByteSource>(t: &mut Track, src: &S) {
     /// A sequence header comes first or after a temporal delimiter.
     const START: u32 = 1024;
+    let unstated = |codec: &CodecConfig| matches!(codec, CodecConfig::Av1(config) if *config == Av1Config::unstated());
+    if !t.entries.iter().any(|e| unstated(&e.codec)) {
+        return;
+    }
+    // Found in one pass: a file may have many entries and many samples.
+    let mut first_samples = HashMap::new();
+    for s in &t.samples {
+        first_samples.entry(s.description_index).or_insert((s.offset, s.size));
+    }
     for (index, entry) in (1..).zip(&mut t.entries) {
-        if let CodecConfig::Av1(config) = &mut entry.codec
-            && *config == Av1Config::unstated()
-            && let Some(s) = t.samples.iter().find(|s| s.description_index == index)
-            && let Ok(start) = read_range(src, s.offset, u64::from(s.size.min(START)))
+        if unstated(&entry.codec)
+            && let CodecConfig::Av1(config) = &mut entry.codec
+            && let Some(&(offset, size)) = first_samples.get(&index)
+            && let Ok(start) = read_range(src, offset, u64::from(size.min(START)))
             && let Some(stated) = Av1Config::from_stream(&start)
         {
             *config = stated;

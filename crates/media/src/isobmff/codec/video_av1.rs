@@ -5,6 +5,8 @@ use crate::bitstream::{BitReader, Result};
 use crate::isobmff::error;
 
 const SEQUENCE_HEADER: u8 = 1;
+/// `obu_has_size_field` in an OBU header.
+const HAS_SIZE: u8 = 2;
 
 impl Av1Config {
     /// [`Av1Config::parse`], and [`Av1Config::unstated`] for an empty box: ffmpeg writes one when
@@ -19,17 +21,26 @@ impl Av1Config {
     }
 
     /// The configuration of the sequence header in `obus`, the start of a sample (AV1
-    /// specification 5.3 to 5.5), which `config_obus` then holds. `None` without a whole one.
+    /// specification 5.3 to 5.5), which `config_obus` then holds with its size, as `av1C` requires.
+    /// `None` without a whole one.
     pub(crate) fn from_stream(mut obus: &[u8]) -> Option<Self> {
         while let Some(&header) = obus.first() {
             let start = 1 + usize::from(header & 4 != 0);
             // An OBU without a size runs to the end of the sample.
-            let (size, sized) = if header & 2 != 0 { leb128(obus.get(start..)?)? } else { (obus.len().checked_sub(start)?, 0) };
+            let has_size = header & HAS_SIZE != 0;
+            let (size, sized) = if has_size { leb128(obus.get(start..)?)? } else { (obus.len().checked_sub(start)?, 0) };
             let end = (start + sized).checked_add(size)?;
             let payload = obus.get(start + sized..end)?;
             if (header >> 3) & 0xF == SEQUENCE_HEADER {
                 let mut config = sequence_header(&mut BitReader::new(payload)).ok()?;
-                config.config_obus = obus.get(..end)?.to_vec();
+                config.config_obus = obus.get(..start)?.to_vec();
+                if has_size {
+                    config.config_obus.extend(obus.get(start..start + sized)?);
+                } else {
+                    *config.config_obus.first_mut()? |= HAS_SIZE;
+                    write_leb128(size, &mut config.config_obus);
+                }
+                config.config_obus.extend(payload);
                 return Some(config);
             }
             obus = obus.get(end..)?;
@@ -50,7 +61,15 @@ fn leb128(bytes: &[u8]) -> Option<(usize, usize)> {
     None
 }
 
-/// `sequence_header_obu()` (5.5.1) as far as the chroma format.
+fn write_leb128(mut value: usize, out: &mut Vec<u8>) {
+    while value > 0x7F {
+        out.push((value & 0x7F) as u8 | 0x80);
+        value >>= 7;
+    }
+    out.push(value as u8);
+}
+
+/// `sequence_header_obu()` (5.5.1), all of it but the trailing bits.
 fn sequence_header(r: &mut BitReader<'_>) -> Result<Av1Config> {
     let seq_profile = r.read_bits(3)? as u8;
     r.read_bits(1)?; // still_picture
@@ -69,6 +88,7 @@ fn sequence_header(r: &mut BitReader<'_>) -> Result<Av1Config> {
     r.read_bits(3)?; // enable_superres, enable_cdef, enable_restoration
     let mut config = Av1Config { seq_profile, seq_level_idx_0, seq_tier_0, ..Default::default() };
     color_config(r, &mut config)?;
+    r.read_bits(1)?; // film_grain_params_present
     Ok(config)
 }
 
@@ -142,6 +162,7 @@ fn color_config(r: &mut BitReader<'_>, c: &mut Av1Config) -> Result<()> {
         return Ok(());
     }
     if color == SRGB {
+        r.read_bits(1)?; // separate_uv_delta_q
         return Ok(());
     }
     r.read_bits(1)?; // color_range
@@ -157,6 +178,7 @@ fn color_config(r: &mut BitReader<'_>, c: &mut Av1Config) -> Result<()> {
     if c.chroma_subsampling_x && c.chroma_subsampling_y {
         c.chroma_sample_position = r.read_bits(2)? as u8;
     }
+    r.read_bits(1)?; // separate_uv_delta_q
     Ok(())
 }
 
@@ -195,5 +217,19 @@ mod tests {
                 assert_eq!(Av1Config::from_stream(&sample[..end]), None);
             }
         }
+    }
+
+    #[test]
+    fn a_header_that_runs_to_the_end_of_the_sample_is_stored_with_its_size() {
+        for record in RECORDS.map(bytes) {
+            // The same header without its size field.
+            let sample = [&[record[4] & !HAS_SIZE][..], &record[6..]].concat();
+            assert_eq!(Av1Config::from_stream(&sample), Some(Av1Config::parse(&record).unwrap()), "{record:02x?}");
+        }
+    }
+
+    #[test]
+    fn a_header_that_ends_after_the_chroma_format_is_not_whole() {
+        assert_eq!(Av1Config::from_stream(&[0x0A, 4, 0x18, 0, 0, 0]), None);
     }
 }
