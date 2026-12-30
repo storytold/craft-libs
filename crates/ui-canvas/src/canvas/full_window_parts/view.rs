@@ -33,6 +33,8 @@ pub struct FullWindowView {
     fit: bool,
     /// The device zoom last left for the fit: what [`toggle_fit`](Self::toggle_fit) goes back to.
     level: f64,
+    /// The fitted device zoom a pan ended the fit at: the image moved, but no other zoom was chosen.
+    panned: Option<f64>,
     policy: ViewFit,
     view: CanvasView,
     size: Size,
@@ -54,6 +56,7 @@ impl FullWindowView {
         Self {
             fit: true,
             level: 1.0,
+            panned: None,
             policy: ViewFit::Editor,
             view: CanvasView::new(Rect::ZERO, Point::ZERO, 1.0),
             size: Size::ZERO,
@@ -130,9 +133,9 @@ impl FullWindowView {
         if self.fit {
             let mut fitted = next;
             ViewCommands::FitOnScreen.apply(&mut fitted, &self.target(), None, self.pixels_per_point, &self.scheme);
-            self.fit = (next.zoom - fitted.zoom).abs() < SAME
-                && (next.center.x - fitted.center.x).abs() < SAME
-                && (next.center.y - fitted.center.y).abs() < SAME;
+            let zoomed = (next.zoom - fitted.zoom).abs() >= SAME;
+            self.fit = !zoomed && (next.center.x - fitted.center.x).abs() < SAME && (next.center.y - fitted.center.y).abs() < SAME;
+            self.panned = (!self.fit && !zoomed).then(|| zoom::device(&next, self.pixels_per_point));
         }
         self.view = next;
         self
@@ -157,7 +160,7 @@ impl FullWindowView {
 
     /// Switches between the fitted image and the zoom last left for it, 100 % at first, at `at`, a screen point, which
     /// keeps the image point under it: what a click of a Zoom tool or a double click on the image does. A view at any
-    /// other zoom, or panned, goes back to the fitted image.
+    /// other zoom, or panned, goes back to the fitted image; a pan alone leaves no zoom to come back to.
     pub fn toggle_fit(&mut self, at: Pos2) {
         self.toggle_fit_showing(None, at);
     }
@@ -208,12 +211,16 @@ impl FullWindowView {
             }
             ViewCommands::FitOnScreen => {
                 let before = *self;
-                if !self.fit {
-                    self.level = self.device_zoom();
-                }
                 self.fit = true;
                 let target = self.target();
                 ViewCommands::FitOnScreen.apply(&mut self.view, &target, None, self.pixels_per_point, &self.scheme);
+                // A view left at the fitted zoom, panned or not, is no other zoom to go back to.
+                let left = before.device_zoom();
+                let same = |zoom: f64| (left - zoom).abs() < SAME;
+                if !before.fit && !same(self.device_zoom()) && !self.panned.is_some_and(same) {
+                    self.level = left;
+                }
+                self.panned = None;
                 *self != before
             }
             ViewCommands::ActualPixels => {

@@ -639,6 +639,30 @@ pub(crate) mod toggle_fit {
         }
     }
 
+    /// A fitted image that is only panned (with overscroll) ends the fit but is no zoom to go back to: the switch still
+    /// goes to the zoom chosen before, also when the canvas was resized since.
+    #[trial]
+    fn a_pan_of_the_fitted_image_keeps_the_zoom_last_left() {
+        let (size, scheme, at) = (PixelSize::new(6000, 4000), ZoomScheme::PHOTOSHOP, pos2(300.0, 250.0));
+        for resized in [false, true] {
+            let rect = Rect::from_min_size(pos2(20.0, 40.0), Vec2::new(900.0, 600.0));
+            let mut view = FullWindowView::new().settled(rect, size, 1.0, &scheme);
+            view.set_device_zoom(2.0);
+            view.apply(craft_ui::canvas::ViewCommands::FitOnScreen);
+            let mut panned = view.view();
+            panned.center.x += 120.0;
+            view = view.took(panned);
+            assert!(!view.is_fit(), "the pan ends the fit");
+            if resized {
+                view = view.settled(Rect::from_min_size(rect.min, Vec2::new(500.0, 700.0)), size, 1.0, &scheme);
+            }
+            view.toggle_fit(at);
+            assert!(view.is_fit(), "the first switch fits the image again");
+            view.toggle_fit(at);
+            assert!((view.zoom_percent() - 200.0).abs() < 1e-6, "resized {resized}: 200 % again, not {}", view.zoom_percent());
+        }
+    }
+
     /// A click in the pass that resizes the canvas, or moves it to a screen of another density, zooms at the point that
     /// pass shows under the pointer.
     #[trial]
