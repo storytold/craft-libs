@@ -41,6 +41,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - New `craft_window::native::NativeWindow::round_corners` and `Corners`: `round_corners` asks Windows 11 to cut the
   corners. Other systems do nothing. New `NativeWindow::untitled_at` finds a window without a title by its place on Windows.
 
+### craft-menu: holding ⌘V on the Mac pastes once
+
+- The auto-repeats of a held ⌘V that the native menu takes no longer paste again, except where text is typed: in a text
+  field or a document editor, or while the app's `Gate::text_editing` is on. Elsewhere they reach the app as repeats of
+  the key, as those of any other menu shortcut do. Apps change nothing.
+- New `craft_ui::runtime::windows::WindowHost::text_has_keys`: whether a text field or a document editor has the keys.
+
 ### craft-design-lint: `test/short-limit` finds a short time limit that a test has to finish within
 
 - `test-lint` reports a test over a socket, a thread or a program that gives the code under test a real time limit under

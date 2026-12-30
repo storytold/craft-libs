@@ -433,6 +433,50 @@ fn clipboard_key_equivalents_reach_text_fields() {
     assert_eq!(seen, [key(Key::C, true, cmd), key(Key::C, false, cmd), key(Key::V, true, cmd), key(Key::V, false, cmd)]);
 }
 
+/// A held ⌘V pastes once, as any held menu shortcut runs once: its auto-repeats reach egui as repeats of the key and ask
+/// for no paste. Where text is typed (the gate says so, or a text field or a document editor has the keys) each one
+/// pastes again. A new ⌘V always pastes.
+#[trial]
+fn a_held_paste_repeats_only_where_text_is_typed() {
+    let field = KeyUse::of(Input::Text);
+    let document = KeyUse::of(Input::Editor).with_chrome_key(true);
+    let cases =
+        [("nothing", false, None), ("the gate", true, None), ("a text field", false, Some(field)), ("a document editor", false, Some(document))];
+    for (typed_in, gate, stop) in cases {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let mut menu = NativeMenu::new(Box::new(Fake { events: events.clone(), ..Default::default() }));
+        menu.set_gate(typing(gate));
+        let mut frames = Frames::new();
+        let id = named_id("text");
+        let focus_it = Cell::new(stop.is_some());
+        let mut show = |ui: &mut egui::Ui| {
+            let Some(stop) = stop else { return };
+            widget(ui, id);
+            register_stop(ui.ctx(), Stop::new(id, stop));
+            if focus_it.take() {
+                focus::request(ui.ctx(), FocusTarget::Id(id));
+            }
+        };
+        frames.idle(3, &mut show);
+        assert_eq!(focus::has(&frames.ctx, id), stop.is_some(), "the focus is on {typed_in}");
+        let mut asks = |event: Event| {
+            events.borrow_mut().push(event);
+            through_in(&mut menu, &mut frames, vec![], &mut show);
+            let mut out = egui::Context::default().run_ui(Default::default(), |ui| {
+                menu.take_clicks(ui.ctx());
+            });
+            out.textures_delta.clear();
+            out.viewport_output.remove(&egui::ViewportId::ROOT).is_some_and(|o| o.commands.contains(&egui::ViewportCommand::RequestPaste))
+        };
+        let paste = chord("Cmd+V");
+        assert!(asks(Event::Key(paste)), "⌘V pastes with {typed_in}");
+        for _ in 0..2 {
+            assert_eq!(asks(Event::Repeat(paste)), gate || stop.is_some(), "a repeat of the held ⌘V with {typed_in}");
+        }
+        assert!(asks(Event::Key(paste)), "the next ⌘V pastes with {typed_in}");
+    }
+}
+
 /// A container in an OS window of its own that opens as `spec`, with a body the trial gives it.
 #[derive(craft_ui::contract::Component)]
 #[component(container)]

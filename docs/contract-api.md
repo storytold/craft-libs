@@ -5536,6 +5536,7 @@ The wheel service (8.6): takers register their view rects, the begin hook splits
   - `pub fn any_focused(&self) -> bool`. True while some open app window reports [`WindowFacts::focused`]; a window that has not reported its facts yet counts as focused.
   - `pub fn key_window(&self) -> ViewportId`. The window that has the keys: the one the platform reports focused, else the main window.
   - `pub fn typing(&self) -> bool`. Whether a text field has the keys in [`key_window`], as its last pass ended.
+  - `pub fn text_has_keys(&self) -> bool`. Whether text is typed in [`key_window`], as its last pass ended: [`typing`], or a document editor has the keys.
   - `pub fn key_equivalent_window(&self) -> ViewportId`. The window a native menu's key equivalent goes to as a key press: the [`key_window`], except a tool window ([`WindowSpec::tool`](super::WindowSpec::tool)) where no text field has the keys ([`typing`]).
   - `pub fn monitors(&self) -> Vec<Monitor>`. The connected monitors, in desktop pixels; none where the platform does not list them.
   - `pub fn monitor_of(&self, viewport: ViewportId) -> Option<Monitor>`. The monitor `viewport`'s window lies on: the one its top-left corner is on, at the window's own scale where the platform reports it outside macOS, else at each monitor's scale, the rule its scale ([`WindowFacts::scale`]) falls back to. `None` before the window has reported its rect, or where the platform lists no monitor under the corner.

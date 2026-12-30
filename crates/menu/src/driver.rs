@@ -46,7 +46,9 @@ pub enum ClipboardKeys {
     /// As egui-winit makes them without a native menu: ⌘C is [`egui::Event::Copy`], ⌘X
     /// [`egui::Event::Cut`], and ⌘V a [`egui::ViewportCommand::RequestPaste`], which eframe answers
     /// with an [`egui::Event::Paste`] of the clipboard's text in the next frame, each in the window
-    /// that has the keys. Text fields copy, cut and paste.
+    /// that has the keys. Text fields copy, cut and paste. The auto-repeats of a held ⌘V paste again
+    /// only where text is typed ([`Gate::text_editing`], [`WindowHost::text_has_keys`]); elsewhere they are
+    /// repeats of the key, as those of any other key equivalent.
     #[default]
     Egui,
     /// Key presses like any other key equivalent, for an app that runs its clipboard commands
@@ -483,7 +485,8 @@ impl NativeMenu {
         let (equivalent, to) = match chord.key {
             Key::C if clipboard => (KeyEquivalent::Copy, key_window),
             Key::X if clipboard => (KeyEquivalent::Cut, key_window),
-            Key::V if clipboard => {
+            // A held ⌘V pastes again only where text is typed; elsewhere its repeats go on as repeats of the key.
+            Key::V if clipboard && (!repeat || self.gate.text_editing || host.text_has_keys()) => {
                 self.paste = true;
                 return;
             }
