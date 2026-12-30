@@ -63,7 +63,8 @@ pub struct FieldStyle {
     /// The text.
     #[style(text)]
     pub text: TextLook,
-    /// Around the text.
+    /// The room the field keeps beside, over and under its text.
+    #[style(closed = "it widens the field past the end of the text, which stands at the start; `metrics.padding` moves both")]
     pad: f32,
 }
 

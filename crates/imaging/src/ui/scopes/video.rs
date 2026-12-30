@@ -354,7 +354,9 @@ impl ScopeWell {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ScopeWellStyle {
+    /// The padding and the least size.
     #[style(metrics)]
+    #[style(closed = "the scopes show it at a rect of their own, whatever the padding and the least size say")]
     metrics: Metrics,
     /// The fill behind the scopes: `data.scope`. Each plot over it fills its own rect with its own style's `well`.
     pub well: StyleColor,
@@ -418,7 +420,9 @@ impl ScopeName {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ScopeNameStyle {
+    /// The padding and the least size.
     #[style(metrics)]
+    #[style(closed = "the scopes show it at a rect of their own, whatever the padding and the least size say")]
     metrics: Metrics,
     /// The name's ink: `text.faint`, faded.
     pub ink: StyleColor,
@@ -488,7 +492,9 @@ impl ScopesOutline {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ScopesOutlineStyle {
+    /// The padding and the least size.
     #[style(metrics)]
+    #[style(closed = "the scopes show it at a rect of their own, whatever the padding and the least size say")]
     metrics: Metrics,
     /// The outline: `line.focus_weak`; none where the scopes have no outline tone.
     pub ink: Option<StyleColor>,

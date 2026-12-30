@@ -45,6 +45,7 @@ use std::sync::Arc;
 
 /// The style of a raster display: it has no look of its own.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+#[style(closed = "the picture fills the place the view gives the document")]
 #[non_exhaustive]
 pub struct RasterStyle {
     /// Padding, the least size and the gap between parts.

@@ -1085,6 +1085,7 @@ struct RevealedDock {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+#[style(closed = "a layer fixed at the revealed dock's rect; the dock's columns in it have their own styles")]
 struct RevealedDockStyle {
     #[style(metrics)]
     metrics: Metrics,

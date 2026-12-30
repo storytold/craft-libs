@@ -55,6 +55,8 @@ pub struct SplitButtonStyle {
     /// takes only its ink from here.
     #[style(icon)]
     pub icon: IconLook,
+    /// The sizes of a stacked button and, in a ribbon, the arrow's room.
+    #[style(closed = "the button is measured from the same tokens, not from this field; a `TokenAdjust` changes both")]
     face: FaceLook,
     /// What each part adds over the surface, in the surface's corners: clear at rest, the variant's hover and pressed fills.
     pub part_fill: Stateful<StyleColor>,

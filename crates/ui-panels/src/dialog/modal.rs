@@ -572,6 +572,7 @@ fn free_spans(area: Rect, kept: &[Rect]) -> Vec<Rect> {
 
 /// The style of a modal drag strip: it paints nothing.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+#[style(closed = "an unpainted strip that only moves the window under a modal dialog")]
 #[non_exhaustive]
 pub(crate) struct ModalDragStripStyle {
     #[style(metrics)]

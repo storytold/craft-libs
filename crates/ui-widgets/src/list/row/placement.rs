@@ -24,6 +24,8 @@ const MIN_LABEL_HEIGHTS: f32 = 3.0;
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Sizes {
+    /// The least height of a row: the list's `RowHeight`, the small control height in a sub-row. Closed: the lists and
+    /// tables place their rows from the same height; a `TokenAdjust` changes both.
     pub(super) row: f32,
     /// The slot of an icon, a disclosure or a trailing part, at least as wide as `mark`.
     pub icon: f32,
@@ -45,7 +47,8 @@ pub struct Sizes {
     pub thumbs: [f32; 3],
     /// The room a row adds to its thumbnail's height, above and below in total.
     pub thumb_pad: f32,
-    /// The width of the frame drawn on a thumbnail slot's edge, inside which the picture lies.
+    /// The width of the frame drawn on a thumbnail slot's edge, inside which the picture lies. Closed: the frame is
+    /// drawn `stroke.thin` wide; a `TokenAdjust` changes both.
     pub(super) thumb_frame: f32,
     /// The least height of a row with a thumbnail.
     pub thumb_row: f32,
@@ -53,6 +56,8 @@ pub struct Sizes {
     pub fits: [f32; 3],
     /// The room a fitted thumbnail row adds to its box: `space.gap.row` above and below and the thin rule between rows.
     pub fit_pad: f32,
+    /// How far the target frame stands outside its thumbnail: `space.gap.tight`. Closed: it lies in the room the row's
+    /// height leaves around the thumbnail, which the same token gives a tight row; a `TokenAdjust` changes both.
     pub(super) tight: f32,
     /// The room `space_above` adds: `space.gap.row`.
     pub gap_row: f32,
@@ -63,7 +68,8 @@ pub struct Sizes {
     pub(super) label_line: f32,
     /// The height of the detail line under the label, from the role of `ListRowStyle::detail` (`laid_out`).
     pub(super) detail_line: f32,
-    /// The room a text cell keeps free at each side of its text.
+    /// The room a text cell keeps free at each side of its text. Closed: a table's column headers inset
+    /// their labels by the control's gap, whatever the rows' style says.
     pub(super) cell_inset: f32,
     /// The vertical room around a wrapped cell's text, in total.
     pub cell_pad: f32,

@@ -120,7 +120,9 @@ pub enum GuideDragLine {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct GuideStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "it is shown over the whole canvas and draws where the view puts the document")]
     metrics: Metrics,
     /// A guide that has no colour of its own.
     pub line: StyleColor,

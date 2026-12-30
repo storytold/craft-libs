@@ -225,10 +225,13 @@ pub struct LevelsEditorStyle {
     /// The height of a caption's row.
     pub caption: f32,
     /// The height of the input thumb row: its thumbs, so the gap under them is the one gap of the editor.
+    #[style(closed = "it is the height of the row's own thumbs; an `Adjust` of `ThumbRowStyle` changes both")]
     row: f32,
     /// The height of the output row: its thumbs and the bar they hang from.
+    #[style(closed = "it is the height of the row's own thumbs and bar; an `Adjust` of `ThumbRowStyle` changes both")]
     bar_row: f32,
-    /// The height of a row of fields.
+    /// The height of a row of fields, or of the values that take turns with them ([`LevelsFields::OnDemand`]).
+    #[style(closed = "it is the fields' own height; an `Adjust` of `FieldStyle` or `NumberStyle` changes both")]
     fields: f32,
     /// The height of the row that prints each thumb's value beside it ([`LevelsFields::OnDemand`]).
     value_row: f32,

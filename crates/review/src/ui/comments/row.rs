@@ -64,7 +64,10 @@ pub struct CommentRowStyle {
     /// The width of the bar at a selected card's start edge: `stroke.thick`.
     pub bar_width: f32,
     /// The width of a card when the room names none.
+    #[style(closed = "the balloons place their cards by the same `size.dock.column`; a `TokenAdjust` changes both")]
     column: f32,
+    /// The side of the kind disc and the avatars, and a heading's height without `pad`: a control's height.
+    #[style(closed = "the texts beside them are placed for a control's height; a `TokenAdjust` changes both")]
     height: f32,
     /// Between the card's edge and its content: `space.pad.control`.
     pub pad: f32,

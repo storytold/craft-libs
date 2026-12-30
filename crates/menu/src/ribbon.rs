@@ -558,6 +558,7 @@ const BODY_LIFT: u8 = 153;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 struct RegionStyle {
     #[style(metrics)]
+    #[style(closed = "it is the padding of two regions, one inside the other; a `TokenAdjust` changes the spaces they take")]
     metrics: Metrics,
     /// How far the row travels as a tab change slides it in (`motion.slide`).
     pub slide: f32,
@@ -581,6 +582,9 @@ struct RegionStyle {
     /// surface takes.
     pub radius: f32,
     /// The outer region's room around a card (the card's margin), and the inner region's room inside it.
+    #[style(
+        closed = "the outer region keeps the card's margin by it and the inner one the room in the card; a `TokenAdjust` changes the spaces both take"
+    )]
     inset: craft_behavior::Insets,
 }
 

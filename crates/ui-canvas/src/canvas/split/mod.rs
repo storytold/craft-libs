@@ -280,9 +280,12 @@ fn moved(laid: &Laid, index: usize, divider: &Divider, coord: f32, rect: Rect) -
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SplitStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "the panes and their dividers fill the whole rect")]
     metrics: Metrics,
     /// The docking sizes: the dividers' reach and key steps, and the least extent of a pane along a divider's axis.
+    #[style(closed = "the app's docks read the sizes of their dividers from the same tokens; a `TokenAdjust` changes both")]
     sizes: DockSizes,
     /// The edge of the active pane.
     pub active_edge: StyleColor,

@@ -663,7 +663,11 @@ pub struct SwatchRoomStyle {
     /// ([`SwatchTableStyle::metrics`]).
     #[style(metrics)]
     pub metrics: Metrics,
+    /// The side of a cell: `size.icon.md`, or the control height for a room of wells.
+    #[style(closed = "the table this keeps room for sizes its cells as `SwatchStyle::side`; an `Adjust` of it changes both")]
     cell: f32,
+    /// The gap between neighbouring cells: `space.gap.item`, or none for touching cells.
+    #[style(closed = "the table this keeps room for spaces its cells from the same token; a `TokenAdjust` changes both")]
     gap: f32,
 }
 

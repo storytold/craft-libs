@@ -16,7 +16,9 @@ use egui::{Id, Rect, Response, Ui, Vec2};
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct EmptyTextStyle {
+    /// The padding: the rows' side padding, and `space.gap.stack` above and below.
     #[style(metrics)]
+    #[style(closed = "the collection keeps the text's room from the same tokens; a `TokenAdjust` changes both")]
     metrics: Metrics,
     /// The text's ink: `text.faint`. The collection measures the text in the body type, so another type role has no effect.
     #[style(text)]

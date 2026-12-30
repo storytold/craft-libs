@@ -398,6 +398,7 @@ impl<'a, P: Clone + Send + Sync + 'static> TimelineDropLayer<'a, P> {
 
 /// The drop layer has no look of its own: the view's overlay draws the bands.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+#[style(closed = "an unpainted drop target over the panes; the view's overlay draws the drop bands")]
 #[non_exhaustive]
 pub struct TimelineDropLayerStyle {
     #[style(metrics)]

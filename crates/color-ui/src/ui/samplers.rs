@@ -177,7 +177,8 @@ fn pixel(pos: [f64; 2], size: [u32; 2]) -> Option<[f64; 2]> {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ColorSamplerMarksStyle {
-    #[style(metrics)]
+    /// The marks take no room of their own.
+    #[style(metrics, closed = "the marks are painted over their canvas and take no room of their own")]
     metrics: Metrics,
     /// The reticle and its number. With [`displayed`](ColorSamplerMarks::displayed) the marks take their colours and
     /// their sizes from the canvas's pixels, and none of these fields.

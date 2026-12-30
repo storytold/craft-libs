@@ -63,13 +63,16 @@ impl From<GuideLine> for GridLine {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct GridStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "it is shown over the whole canvas and draws where the view puts the document")]
     metrics: Metrics,
     /// The line colour when the host gives none.
     pub color: StyleColor,
     /// The side of a crossing square ([`GridLine::Crossings`]).
     pub crossing: f32,
     /// What the lines read from the tokens.
+    #[style(closed = "a copy of the tokens' line width and dashes, which only a `TokenAdjust` changes")]
     look: GridLook,
 }
 

@@ -177,7 +177,9 @@ impl<'a> PagePreview<'a> {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct PagePictureStyle {
+    /// The padding and the least size.
     #[style(metrics)]
+    #[style(closed = "the preview shows the page in the room its window leaves, whatever the padding and the least size say")]
     metrics: Metrics,
     /// The failure message.
     pub message: StyleColor,

@@ -55,6 +55,8 @@ pub struct ButtonStyle {
     /// The leading and trailing icons. The large leading icon of a stacked button takes only its ink from here.
     #[style(icon)]
     pub icon: IconLook,
+    /// The sizes of a stacked button and, in a ribbon, the trailing arrow's.
+    #[style(closed = "the button is measured from the same tokens, not from this field; a `TokenAdjust` changes both")]
     face: FaceLook,
     /// The state overlay a tinted face carries over its fill.
     pub overlay: Stateful<StyleColor>,

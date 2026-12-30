@@ -1647,7 +1647,8 @@ pub struct FontPickerStyle {
     /// glyphs beside it.
     #[style(metrics)]
     pub metrics: Metrics,
-    /// The field look the adornments are placed by; `surface` and `metrics` are its own.
+    /// The field look the adornments are sized by.
+    #[style(closed = "an app changes `FieldStyle`, which it follows, or `surface` and `metrics` here")]
     field: FieldStyle,
     /// The ink of the missing-font warning icon (`status.warn.solid`, darkened or lightened to 3:1 on the field where it is paler), dimmed to `text.disabled` while disabled.
     pub warning: Stateful<StyleColor>,

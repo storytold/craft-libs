@@ -37,7 +37,8 @@ pub struct ColorAreaStyle {
     pub metrics: Metrics,
     /// The fill of a cell the gamut moves (`surface.scrim`).
     pub scrim: StyleColor,
-    /// The marker look: its halo is the dark edge line and its ring the light one.
+    /// The lines round the cells the gamut moves: the halo is the dark one and the ring the light one.
+    #[style(closed = "it only colours the lines round the gamut's cells; the point picker draws the field's marker from its own style")]
     marker: MarkerLook,
 }
 

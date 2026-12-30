@@ -98,6 +98,7 @@ pub struct VerticalRulerStyle {
     #[style(text)]
     pub label: TextLook,
     /// The strip's width.
+    #[style(closed = "`PageRulers` shows the ruler in a strip as thick as the canvas rulers', from the same tokens; a `TokenAdjust` changes both")]
     thickness: f32,
     /// The gap between a tick and its number, at the centred face the least between a number and the ticks beside it.
     pub pad: f32,

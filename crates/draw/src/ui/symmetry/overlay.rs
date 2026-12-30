@@ -16,7 +16,8 @@ use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SymmetryOverlayStyle {
-    #[style(metrics)]
+    /// The control takes its canvas's rect.
+    #[style(metrics, closed = "it is shown over the whole canvas and draws where the view puts the document")]
     metrics: Metrics,
     /// The symmetry axes and the line to the rotation handle: `overlay.line`.
     pub line: StyleColor,

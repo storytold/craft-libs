@@ -461,7 +461,8 @@ impl TransformBoxWords {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct TransformBoxStyle {
-    #[style(metrics)]
+    /// The control takes its canvas's rect.
+    #[style(metrics, closed = "it is shown over the whole canvas and draws where the view puts the document")]
     metrics: Metrics,
     /// The handles of the standard look: its side is the corners', `edge_side` the sides' and `pin_side` a corner pin's.
     /// Its fill and stroke are the rotate handle's knob's too.
@@ -485,6 +486,7 @@ pub struct TransformBoxStyle {
     /// The hit radius of the reference point and of the centre: change it with `pivot_radius` and `pivot_arm`.
     pub hit: f32,
     /// The least size a part's hit shape takes across (`size.hit.target`).
+    #[style(closed = "the canvas grows the parts to the same `size.hit.target`; a `TokenAdjust` changes both")]
     hit_target: f32,
     /// How far from a corner the rotate pointer shows outside the box, and from its side the knob of
     /// [`RotateZone::Knob`] stands.
@@ -506,7 +508,8 @@ pub struct TransformBoxStyle {
     pub rotate_stem: f32,
     /// The radius of the rotate handle's knob in the standard look.
     pub rotate_knob: f32,
-    /// The round widget at a live line's middle: the corner widgets' look.
+    /// The round widget at a live line's middle and the knob of [`RotateZone::Knob`]: the corner widgets' look.
+    #[style(closed = "it is the corner widgets' own style; an `Adjust` of `CornerStyle` changes both")]
     widget: CornerStyle,
     /// The fill of an [`OverflowMark::Alert`] corner: `status.bad.solid`.
     pub alert: StyleColor,

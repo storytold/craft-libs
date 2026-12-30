@@ -209,7 +209,8 @@ pub struct TileGridStyle {
     pub focus: FocusLook,
     /// The fill of a header pinned over its group's tiles, and of the disc under an insert gap's plus.
     pub pinned: StyleColor,
-    /// The look of a group header: a heading row, which places the disclosure the grid declares.
+    /// The style of a group header, a heading row, which places the disclosure the grid declares.
+    #[style(closed = "it only places the headers' disclosures; an `Adjust` of `ListRowStyle` changes the headers and this alike")]
     header: ListRowStyle,
     /// The line down the middle of an insert gap under the pointer.
     pub insert: StyleColor,

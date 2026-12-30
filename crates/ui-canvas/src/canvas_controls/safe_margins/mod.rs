@@ -16,7 +16,9 @@ use egui::Response;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SafeMarginsStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "it is shown over the whole canvas and draws where the view puts the document")]
     metrics: Metrics,
     /// The line colour of a zone and of the cross: the overlay line.
     pub color: StyleColor,

@@ -76,6 +76,7 @@ pub struct PointPickerStyle {
     least: f32,
     /// The well narrows in a row too short for a plot (a `least` side asked for, or [`PointPickerLeast::Grab`]);
     /// otherwise it stays a plot wide and high.
+    #[style(closed = "`metrics.min_size` is a plot or the narrowest side by it; an app sets it with `PointPickerLeast`")]
     narrows: bool,
 }
 

@@ -517,7 +517,9 @@ impl Component for Pad {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct PadStyle {
+    /// Padding, the least size and the gap between parts: none.
     #[style(metrics)]
+    #[style(closed = "the grid gives each pad its cell, and the pad fills it")]
     metrics: Metrics,
     /// The pad's face under its state.
     pub face: StyleColor,
@@ -530,9 +532,12 @@ pub struct PadStyle {
     /// The text of a [`dim`](Pad::dim) pad that is not lit.
     pub dim_ink: StyleColor,
     /// A pad's height, which is also its least width.
+    #[style(closed = "the grid lays its pads out by the same tokens; a `TokenAdjust` changes both")]
     height: f32,
     /// The height of a line of the pad's text.
+    #[style(closed = "it is the line of the caption role, which the pad's text is set in; a `TokenAdjust` changes both")]
     line: f32,
     /// The room between the pad's edge and its text.
+    #[style(closed = "the grid keeps the pads' height from the same token; a `TokenAdjust` changes both")]
     inset: f32,
 }

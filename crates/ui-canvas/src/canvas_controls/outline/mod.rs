@@ -249,7 +249,9 @@ impl From<Tone> for OutlineColor {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct OutlineStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "it is shown over the whole canvas and draws where the view puts the document")]
     metrics: Metrics,
     /// The line colour of a shape the host gives no colour: the accent as a bare line.
     pub line: StyleColor,

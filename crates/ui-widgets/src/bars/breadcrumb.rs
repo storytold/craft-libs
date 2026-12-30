@@ -68,6 +68,7 @@ pub struct BreadcrumbBarStyle {
     /// The most room an ancestor crumb asks for; a longer name elides.
     pub crumb_cap: f32,
     /// The type role of the current crumb.
+    #[style(closed = "the text has no `TextLook` yet, by which an app changes its type and ink together")]
     current: TypeRole,
     /// Whether the crumbs are joined by a slash in the separator's colour instead of the chevron.
     pub slash: bool,

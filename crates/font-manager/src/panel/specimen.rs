@@ -41,6 +41,7 @@ pub struct FontSampleStyle {
     /// The note on the white paper of `FontSample::on_white`: black, as the sample is there.
     pub paper_note: StyleColor,
     /// The note's line: the caption role's line height, the least height of the band.
+    #[style(closed = "the note is set in the caption role, whose line height this is; a `TokenAdjust` changes both")]
     note_line: f32,
 }
 

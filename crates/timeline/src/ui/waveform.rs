@@ -315,6 +315,7 @@ pub struct WaveformStripStyle {
     /// Between a grip's line and its mark.
     pub pad: f32,
     /// The hosted envelope line.
+    #[style(closed = "a value line's look has no public fields; a `TokenAdjust` changes its colours and sizes")]
     lines: ValueLineLook,
 }
 

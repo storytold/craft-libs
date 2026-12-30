@@ -39,7 +39,9 @@ use std::sync::Arc;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct GroupGripStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "the dock shows the grip over the strip it keeps for it")]
     metrics: Metrics,
     /// The ring the grip shows while it has keyboard focus.
     #[style(focus)]
@@ -392,14 +394,22 @@ impl Outcome for DockGroupOutput {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct DockGroupStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "the dock gives it its rect, and its parts are laid out in the whole of it")]
     metrics: Metrics,
     /// The ring around the drag band or the panel menu button while it has keyboard focus.
     #[style(focus)]
     pub focus: FocusLook,
     /// The rule across the top of the body of the dock's current group: `line.focus`.
     pub current: StyleColor,
+    /// The height of the header with the tabs: `DockSizes::strip`.
+    #[style(
+        closed = "the dock keeps this height for every header, whatever an `Adjust` gives a tab or a button in it; a `TokenAdjust` changes them all"
+    )]
     header: f32,
+    /// The docking sizes, which the drop zones at the sides of the group's body take.
+    #[style(closed = "the dock lays its columns and windows out from the same tokens; a `TokenAdjust` changes both")]
     sizes: DockSizes,
 }
 

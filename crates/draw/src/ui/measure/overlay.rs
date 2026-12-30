@@ -30,7 +30,8 @@ const LINE: PartKey = PartKey::new("line");
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct RulerOverlayStyle {
-    #[style(metrics)]
+    /// The control takes its canvas's rect.
+    #[style(metrics, closed = "it is shown over the whole canvas and draws where the view puts the document")]
     metrics: Metrics,
     /// The length of each arm of a cross, from its point.
     pub arm: f32,
@@ -39,6 +40,7 @@ pub struct RulerOverlayStyle {
     /// was chosen).
     pub dot: f32,
     /// The marks' line per state: the line's colour at rest, the accent while hovered or dragged.
+    #[style(closed = "the ruler's line is painted apart in the same `overlay.stroke`; a `TokenAdjust` changes both")]
     line: Stateful<StyleColor>,
     /// The halo under the cross, so it reads on any image.
     pub halo: StyleColor,

@@ -38,6 +38,9 @@ pub struct ToggleButtonStyle {
     /// The leading and trailing icons. The large leading icon of a stacked button takes only its ink from here.
     #[style(icon)]
     pub icon: IconLook,
+    /// The sizes of a stacked button, the trailing arrow's in a ribbon, and what the gap between the parts adds to the gap
+    /// of `metrics`.
+    #[style(closed = "the button is measured from the tokens its sizes come from; a `TokenAdjust` changes both")]
     face: FaceLook,
 }
 

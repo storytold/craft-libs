@@ -64,7 +64,9 @@ pub struct ColorRampStyle {
     pub focus: FocusLook,
     /// The edge round the bar and the boxes.
     pub edge: StyleColor,
-    /// The side of an end box.
+    /// The width of an end box, which is half the ramp's height tall, and its least height with
+    /// [`square_boxes`](ColorRamp::square_boxes).
+    #[style(closed = "the Color panel sizes itself for the boxes from the same token; a `TokenAdjust` changes both")]
     boxes: f32,
     /// The gap between the bar and the boxes.
     pub boxes_gap: f32,

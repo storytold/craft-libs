@@ -59,11 +59,13 @@ const HANDLE: PartKey = PartKey::new("handle");
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ArtboardOverlayStyle {
-    #[style(metrics)]
+    /// The control takes its canvas's rect.
+    #[style(metrics, closed = "it is shown over the whole canvas and draws where the view puts the document")]
     metrics: Metrics,
     /// The active board's eight square resize handles.
     pub handle: HandleLook,
     /// Between a board's top edge and its name label, as the `Pasteboard` sets it.
+    #[style(closed = "the `Pasteboard` paints the names; an `Adjust` of `PasteboardStyle::name_gap` changes both")]
     name_gap: f32,
     /// The outline of the boards a move lines up, unless the app gives its smart guide colour.
     pub smart: StyleColor,

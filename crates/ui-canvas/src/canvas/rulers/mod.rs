@@ -131,18 +131,24 @@ impl RulerMargins {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct RulersStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "the strips lie along the edges of the whole canvas")]
     metrics: Metrics,
     /// The strips' thickness and the corner's side.
+    #[style(closed = "the canvas places its view inside strips as thick as the same tokens make them; a `TokenAdjust` changes both")]
     thickness: f32,
     /// Whether the strips are tall or slim: the scope's [`RulerStrip`].
+    #[style(closed = "the strips are as thick as the same value makes them; an app sets `RulerStrip` at its root")]
     strip: RulerStrip,
     /// Between a tick and its label.
     pub pad: f32,
     /// Above a horizontal label of the edge face: `pad` in a tall strip, at most that in a slim one, where it is what
     /// the label and the short tick under it leave.
     pub above: f32,
-    /// How far a vertical label's next character sits below the one before: the label role's size.
+    /// How far a vertical label's next character sits below the one before: the size of the `Caption` role, less
+    /// where the number would not fit before the next tick.
+    #[style(closed = "the strips are as thick as the same role needs")]
     pitch: f32,
     /// The face: the prop's, else the component set's.
     pub face: RulerFace,

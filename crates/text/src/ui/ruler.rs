@@ -380,6 +380,7 @@ pub struct TextRulerStyle {
     /// The rounding of the tab selector's box.
     pub selector_radius: CornerRadius,
     /// The strip's depth.
+    #[style(closed = "a page's rulers show it in a strip as thick as the canvas rulers', from the same tokens; a `TokenAdjust` changes both")]
     thickness: f32,
     /// The gap between a tick and its number, and the least the tab selector's box keeps from its corner's edges.
     pub pad: f32,
@@ -388,6 +389,7 @@ pub struct TextRulerStyle {
     /// The width of a table column marker, and of the area that takes a column gap's edge.
     pub column_width: f32,
     /// The height of an indent triangle and of the left indent's box.
+    #[style(closed = "three markers of this height stack in the strip, which has no room for higher ones")]
     marker_height: f32,
     /// The height of a stop's stem, at most what the strip has room for: its depth is the canvas rulers'.
     pub stem: f32,

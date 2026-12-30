@@ -224,7 +224,9 @@ pub enum CylinderHandle {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct CylinderWarpStyle {
+    /// The padding and the least size.
     #[style(metrics)]
+    #[style(closed = "it is shown at the canvas's rect and paints in document units, whatever the padding and the least size say")]
     metrics: Metrics,
     /// The cylinder's outline and its grid.
     pub line: StyleColor,

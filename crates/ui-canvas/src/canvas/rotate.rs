@@ -72,7 +72,9 @@ const NEEDLE_REACH: f32 = 0.64;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct RotateViewStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "the compass is as large as `side`")]
     metrics: Metrics,
     /// The side of the drawn mark, in points.
     pub side: f32,

@@ -223,6 +223,7 @@ fn pixels(image: &SignatureImage) -> ColorImage {
 #[non_exhaustive]
 pub struct DrawPadStyle {
     #[style(metrics)]
+    #[style(closed = "a signature's strokes are recorded in this aspect; a `TokenAdjust` of `size.plot.width` resizes the pad and keeps it")]
     metrics: Metrics,
     /// The focus ring.
     #[style(focus)]

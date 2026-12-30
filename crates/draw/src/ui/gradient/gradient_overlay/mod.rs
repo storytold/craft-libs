@@ -70,7 +70,8 @@ const CLAIMS: &[Chord] = &[INSERT, CMD_ENTER];
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct GradientOverlayStyle {
-    #[style(metrics)]
+    /// The control takes its canvas's rect.
+    #[style(metrics, closed = "it is shown over the whole canvas and draws where the view puts the document")]
     metrics: Metrics,
     /// The end handles' look.
     handle: HandleLook,

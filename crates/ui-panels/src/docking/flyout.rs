@@ -22,6 +22,7 @@ pub enum GroupAt {
 
 /// The style of a flyout: its surface and padding come from the container.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+#[style(closed = "the column sizes the flyout to the group that fills it, and the container draws its surface")]
 #[non_exhaustive]
 pub struct FlyoutStyle {
     /// Padding, the least size and the gap between parts.

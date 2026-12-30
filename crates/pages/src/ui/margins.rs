@@ -295,11 +295,14 @@ pub fn dragged_margin(edge: MarginEdge, at: f64, rules: &MarginRules) -> MarginC
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct MarginHandlesStyle {
+    /// The padding and the least size.
     #[style(metrics)]
+    #[style(closed = "it is shown at the canvas's rect and paints in document units, whatever the padding and the least size say")]
     metrics: Metrics,
     /// How far from an edge the pointer still grabs it.
     pub grab: f32,
     /// The ruler strips' thickness: the edges lie on the strips along the top and left of the canvas.
+    #[style(closed = "the canvas rulers lay out the strips it lies on by the same tokens; a `TokenAdjust` changes both")]
     strip: f32,
     /// The line across the strip at a margin edge while it is hovered, pressed or focused: `accent.indicator`.
     pub active: StyleColor,

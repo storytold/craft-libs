@@ -273,12 +273,15 @@ pub struct PanelDrag {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SplitAreaStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "the area lays its panes out in its whole rect")]
     metrics: Metrics,
     /// The ring around the handle that has keyboard focus.
     #[style(focus)]
     pub focus: FocusLook,
     /// The docking sizes: the dividers' gap, reach and key steps, and the groups' least extent and strip.
+    #[style(closed = "the dock lays its columns and windows out from the same tokens; a `TokenAdjust` changes both")]
     sizes: DockSizes,
     /// The side of the fold button: a pair with a fold lays its handle out this thick. The arrow in it has the size of
     /// its own style ([`DisclosureStyle`](crate::controls::disclosure::DisclosureStyle)), which this follows unless set.

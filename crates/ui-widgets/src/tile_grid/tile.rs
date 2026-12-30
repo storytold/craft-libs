@@ -395,7 +395,9 @@ pub struct TileStyle {
     /// The surface: fill, border and corners.
     #[style(surface)]
     pub surface: SurfaceLook,
+    /// The padding around the picture and its caption.
     #[style(metrics)]
+    #[style(closed = "the grid sizes its tiles by the same padding before they have a style; a `TokenAdjust` changes both")]
     metrics: Metrics,
     /// The focus ring.
     #[style(focus)]
@@ -457,14 +459,17 @@ pub struct TileStyle {
     pub ring: Stateful<StyleColor>,
     /// The ring's width: thick when selected or current, thin under the pointer, none at rest (thin round a framed
     /// picture).
+    #[style(closed = "the grid keeps the ring's room outside the picture from the same tokens; a `TokenAdjust` changes both")]
     ring_width: Stateful<f32>,
     /// The corner radius of the ring and its halo: rounded while a framed picture is selected or current, else square.
     pub ring_radius: Stateful<f32>,
     /// How far the ring stands off the picture: a tight gap while a framed picture is selected or current, else none.
+    #[style(closed = "the grid keeps the ring's room outside the picture from the same tokens; a `TokenAdjust` changes both")]
     ring_gap: Stateful<f32>,
     /// The halo outside a selected ring, so it reads on any background.
     pub halo: StyleColor,
     /// The halo's width: thin when selected or current, none otherwise.
+    #[style(closed = "the halo lies in the room the grid keeps outside the ring, from the tokens; a `TokenAdjust` changes both")]
     halo_width: Stateful<f32>,
     /// The fill under the badge bar and the check box, over the picture.
     pub plate: StyleColor,

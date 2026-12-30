@@ -32,11 +32,14 @@ const BEND: PartKey = PartKey::new("bend");
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ConnectorHandlesStyle {
-    #[style(metrics)]
+    /// The control takes its canvas's rect.
+    #[style(metrics, closed = "it is shown over the whole canvas and draws where the view puts the document")]
     metrics: Metrics,
     /// The route, its end and bend handles, and the attach points of a target under a dragged end.
     pub look: ConnectorLook,
-    /// How far from a site or a side of a target an end still glues to it.
+    /// How far from a site or a side of a target an end still glues to it, and from the centre of a handle a press
+    /// still takes it, or further where `look` draws a larger handle.
+    #[style(closed = "the Connector tool glues the ends it draws from the same `size.hit.target`; a `TokenAdjust` changes both")]
     reach: f32,
 }
 

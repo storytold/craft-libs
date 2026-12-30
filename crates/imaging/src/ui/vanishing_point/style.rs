@@ -14,7 +14,9 @@ const GRID_FADE: f32 = 0.6;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct VanishingPointStyle {
+    /// The padding and the least size.
     #[style(metrics)]
+    #[style(closed = "it is shown at the canvas's rect and paints in document units, whatever the padding and the least size say")]
     metrics: Metrics,
     /// The node squares, by their `side` and `fill`: a node is outlined in its plane's colour. The pending corners take
     /// the side alone.
@@ -22,6 +24,7 @@ pub struct VanishingPointStyle {
     /// The side of the square that a press on a node reaches: change it with `handle`.
     pub reach: f32,
     /// How far a press may move and still be a click, in points.
+    #[style(closed = "the tools' own presses on the picture take the same `size.hit.slop`; a `TokenAdjust` changes both")]
     pub(super) slop: f32,
     /// The length of the source cross's arms, from its centre.
     pub arm: f32,

@@ -16,6 +16,7 @@ pub struct DividerStyle {
     #[style(metrics)]
     pub metrics: Metrics,
     /// The line's width.
+    #[style(closed = "the line is drawn as the theme's divider rule, whose width this is")]
     width: RuleWidth,
     /// The width of the box a vertical line sits in inside a bar, the line centred: `space.gap.item`.
     pub slot: f32,
@@ -30,6 +31,7 @@ pub struct DividerStyle {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct SeparatorRule {
+    /// The line's width. Closed: the line is drawn as the theme's divider rule, whose width this is.
     width: RuleWidth,
     /// The room above the line, and the same again below it: `space.gap.inline`.
     pub pad: f32,

@@ -92,6 +92,7 @@ impl<'a> AdjustmentsPanel<'a> {
 
 /// The style of the button grid: it paints nothing of its own.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+#[style(closed = "a plain wrapper; its columns are counted from the full width, which a padding would narrow")]
 #[non_exhaustive]
 struct ButtonGridStyle {
     #[style(metrics)]

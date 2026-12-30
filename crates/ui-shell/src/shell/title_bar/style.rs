@@ -10,6 +10,7 @@ use craft_behavior::Metrics;
 
 /// The style of a title bar.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+#[style(closed = "the bar fills its slot of the window, and its parts and caption buttons are placed by the slot's height")]
 #[non_exhaustive]
 pub struct TitleBarStyle {
     /// Padding, the least size and the gap between parts.

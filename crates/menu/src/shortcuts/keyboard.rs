@@ -346,6 +346,7 @@ pub(crate) struct PaneStyle {
     #[style(text)]
     pub text: TextLook,
     /// The height of one line of the caps' text.
+    #[style(closed = "the line height of the `Caption` role, which its tokens hold; a `TokenAdjust` changes both")]
     line: f32,
     /// The width of a key one unit wide at the pane's least size: a control's height. A wider pane draws bigger keys.
     pub step: f32,

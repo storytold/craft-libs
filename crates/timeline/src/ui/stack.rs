@@ -938,6 +938,7 @@ pub struct MovePointer {
 /// The stack has no look of its own: its rows and the view's overlay draw everything.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
+#[style(closed = "it draws nothing, and its columns line up with the ruler and the panel's head, which don't read it")]
 pub struct TrackStackStyle {
     #[style(metrics)]
     metrics: Metrics,
@@ -1299,7 +1300,9 @@ fn divider_reach(cx: &StyleCx<'_>) -> f32 {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct TrackRowStyle {
+    /// Padding, the least size and the gap between parts: none.
     #[style(metrics)]
+    #[style(closed = "the stack places its rows by their tracks' heights and the header columns")]
     metrics: Metrics,
     /// The header cells' fill: `surface.panel`, or `surface.lane` under [`TimelineLook::Music`]. The lane cell has none:
     /// the time area's well and its divisions show through it.
@@ -1327,13 +1330,18 @@ pub struct TrackRowStyle {
     /// while off: the track keyframe line's yellow, and the disabled ink off.
     pub lane_switch: (StyleColor, StyleColor),
     /// The room after the colour strip in its column ([`HeaderColumns::spread`]), left unpainted.
+    #[style(closed = "the header columns make the strip's column wider by the same token; a `TokenAdjust` changes both")]
     strip_spread: f32,
     /// Between the strip and the name, and the indent of one level of depth.
+    #[style(closed = "the header columns measure the name with the same token; a `TokenAdjust` changes both")]
     pad: f32,
     /// The reach of a height edge each side of the row's boundary.
     pub edge: f32,
     /// How far the hit bar of the divider between the panes reaches into the row beside it.
+    #[style(closed = "the split area lays out the divider from the same tokens; a `TokenAdjust` changes both")]
     divider_reach: f32,
+    /// The height drag's limits, the double-click heights and the header's line height.
+    #[style(closed = "the stack places its rows from the same tokens; a `TokenAdjust` changes both")]
     sizes: TrackSizes,
     /// The colours of the track's clips.
     pub clip: ClipLook,

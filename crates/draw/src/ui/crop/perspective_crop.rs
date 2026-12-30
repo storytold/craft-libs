@@ -56,7 +56,8 @@ fn outside_mods(at: u64) -> Mods {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct PerspectiveCropStyle {
-    #[style(metrics)]
+    /// The control takes its canvas's rect.
+    #[style(metrics, closed = "it is shown over the whole canvas and draws where the view puts the document")]
     metrics: Metrics,
     /// The squares at the corners and at the middles of the edges.
     pub handle: HandleLook,
@@ -73,6 +74,7 @@ pub struct PerspectiveCropStyle {
     /// Screen points of the longest side per grid step.
     pub grid_step: f32,
     /// The canvas colour the shield may match.
+    #[style(closed = "the shield takes the colour of the canvas under it: change `CanvasStyle::surface` app-wide or in a scope")]
     canvas: StyleColor,
 }
 

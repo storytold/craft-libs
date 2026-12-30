@@ -109,7 +109,9 @@ pub enum PathGrab {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct PathTextMarkersStyle {
+    /// The padding and the least size.
     #[style(metrics)]
+    #[style(closed = "it is shown at the canvas's rect and paints in document units, whatever the padding and the least size say")]
     metrics: Metrics,
     /// The round end mark with its overflow plus; its side also sizes the start mark's cross, whose colours are `line`
     /// and `halo`.

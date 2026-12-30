@@ -73,7 +73,9 @@ impl<'a> WarpRule<'a> {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct WarpGridStyle {
+    /// The padding and the least size.
     #[style(metrics)]
+    #[style(closed = "it is shown at the canvas's rect and paints in document units, whatever the padding and the least size say")]
     metrics: Metrics,
     /// The cells' edges, the guide lines inside them and the selection rectangle: `overlay.line`.
     pub line: StyleColor,

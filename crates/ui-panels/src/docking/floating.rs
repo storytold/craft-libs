@@ -63,7 +63,9 @@ pub enum FloatingGroupLook {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct FloatingGroupStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "the window is as tall as its title row and its content, which the dock works out before it shows it")]
     metrics: Metrics,
     /// The ring around the chevron while it has keyboard focus.
     #[style(focus)]

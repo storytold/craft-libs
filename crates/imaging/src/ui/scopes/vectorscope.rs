@@ -194,6 +194,8 @@ pub struct VectorscopeStyle {
     pub letter_size: f32,
     /// The hue letters' ink under [`VectorscopeGraticule::Degrees`]; the other graticule writes each in its hue.
     pub letter: StyleColor,
+    /// The lines drawn over the plot: rings and spokes, or rings, axes and degree ticks.
+    #[style(closed = "an app sets `VectorscopeGraticule` in the environment, which picks the targets' sizes with it")]
     graticule: VectorscopeGraticule,
     /// The side of a strong target's box, in points.
     pub target_strong: f32,

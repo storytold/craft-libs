@@ -668,7 +668,9 @@ fn line_step(text: &dyn PageTextSource, head: usize, forward: bool) -> usize {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct TextMarksStyle {
+    /// The padding and the least size.
     #[style(metrics)]
+    #[style(closed = "it is shown at the canvas's rect and paints in document units, whatever the padding and the least size say")]
     metrics: Metrics,
     /// The fills of the find matches, the marked areas and the text selection, the [`TextSelectTool`]'s included.
     pub look: MarkLook,

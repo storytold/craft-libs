@@ -309,6 +309,7 @@ pub struct CurveGraphStyle {
     pub strip: f32,
     /// The side the graph narrows to, at the least, where it is offered less room than `least` (a narrow panel's
     /// column): the standard plot height.
+    #[style(closed = "the room the graph is measured in is held to the same `size.plot.height`; a `TokenAdjust` changes both")]
     narrowest: f32,
     /// Thickness of the tone bars.
     pub bar: f32,

@@ -72,8 +72,11 @@ pub struct ClipLauncherStyle {
     pub inset: f32,
     /// The progress ring's radius: half a control's icon. The slot's text keeps clear of it.
     pub ring: f32,
-    /// The line of a slot's name and of its mode caption.
+    /// The line of a slot's name: the body role's.
+    #[style(closed = "it is the line of the role the name is set in; a `TokenAdjust` changes both")]
     name_line: f32,
+    /// The line of a slot's mode caption: the caption role's.
+    #[style(closed = "it is the line of the role the caption is set in; a `TokenAdjust` changes both")]
     caption_line: f32,
     /// The corners of the slots, the scene keys and the stop buttons.
     pub radius: CornerRadius,

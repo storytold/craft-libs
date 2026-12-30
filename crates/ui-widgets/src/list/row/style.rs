@@ -16,7 +16,9 @@ pub struct ListRowStyle {
     /// The surface: fill, border and corners.
     #[style(surface)]
     pub surface: SurfaceLook,
+    /// The least height, `sizes.row`.
     #[style(metrics)]
+    #[style(closed = "the row places its parts by `sizes`, and its list places it by the same height; a `TokenAdjust` changes both")]
     pub(super) metrics: Metrics,
     /// The focus ring.
     #[style(focus)]

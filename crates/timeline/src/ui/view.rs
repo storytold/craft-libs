@@ -314,6 +314,7 @@ struct Anim {
 #[non_exhaustive]
 pub struct TimelineViewStyle {
     #[style(metrics)]
+    #[style(closed = "the time axis, the bar and the lanes are laid out over the view's whole rect")]
     metrics: Metrics,
     /// The horizontal zoom and scroll bar under the time area. `min_thumb` only draws: a drag takes the thumb at the
     /// least length the tokens give.
@@ -340,15 +341,18 @@ pub struct TimelineViewStyle {
     pub drop_edge: StyleColor,
     /// The room a fitted strip ([`fit_origin`](TimelineView::fit_origin)) leaves before its origin and past its end:
     /// half the ruler's playhead head, so a head or a marker flag at either end shows whole.
+    #[style(closed = "the ruler's head and `TimelineView::origin_fit` take it from the same token; a `TokenAdjust` changes all three")]
     end_room: f32,
     /// The room a fit leaves past the sequence's end, as a share of the width.
     pub fit_margin: f32,
     /// What the fit leaves out of the time area's width at its end edge: under [`TimelineLook::Video`] the panes'
     /// vertical bar's gutter, as thick as the zoom bar's row, so the fit scales time as a video editor whose bars
     /// stand in a gutter beside the lanes does; else none.
+    #[style(closed = "the panes' own bar has its thickness from the same tokens; a `TokenAdjust` changes both")]
     fit_gutter: f32,
     /// The bar takes its own row under the panes ([`TimelineLook::Video`]); else it floats over the time area's
     /// bottom edge.
+    #[style(closed = "the bar's look, the panes' bars and the fit follow it: set `TimelineLook`")]
     own_row: bool,
     /// The snap line ends in a triangle at each edge of the panes ([`TimelineLook::Video`]).
     pub snap_ends: bool,

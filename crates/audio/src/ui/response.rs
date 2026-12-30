@@ -714,7 +714,8 @@ const ALL_MIXED: [Mixed<f64>; 2] = [Mixed::Mixed, Mixed::Mixed];
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct PlotHandleStyle {
-    #[style(metrics)]
+    /// The least size of the square.
+    #[style(metrics, closed = "the plot shows the square at its own size; an `Adjust` of `ResponsePlotStyle::hit` changes it")]
     metrics: Metrics,
     /// The focus ring.
     #[style(focus)]

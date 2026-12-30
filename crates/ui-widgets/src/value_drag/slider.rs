@@ -60,6 +60,7 @@ pub struct SliderStyle {
     /// Extra room on either end of a short cap for grabbing it.
     pub grab: Vec2,
     /// The thickness of a colour channel's band, the track face over a triangle pointer: `size.ramp.bar`.
+    #[style(closed = "the slider is as high as a control, which has the room for the token's band and the pointer under it")]
     band: f32,
     /// The length a slider asks for along its axis. A horizontal one is shorter where a row shrinks it.
     pub length: f32,

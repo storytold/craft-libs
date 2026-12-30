@@ -93,10 +93,13 @@ pub struct FreeBinStyle {
     #[style(metrics)]
     pub metrics: Metrics,
     /// The picture side of a card at zoom 1: the card thumbnail.
+    #[style(closed = "the cards are laid out from the same tokens before the bin resolves its style; a `TokenAdjust` changes both")]
     thumb: f32,
     /// What a tile adds around its picture.
+    #[style(closed = "the cards are laid out from the same tokens before the bin resolves its style; a `TokenAdjust` changes both")]
     around: Around,
     /// The space between flowed cards and from the view's edges.
+    #[style(closed = "the cards are laid out from the same tokens before the bin resolves its style; a `TokenAdjust` changes both")]
     gap: f32,
     /// The grid lines: a quiet separator on the view's surface, under the cards, not an overlay grid over a picture.
     pub grid: DataColor,

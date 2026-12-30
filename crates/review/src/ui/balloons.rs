@@ -353,6 +353,7 @@ struct Leader {
 #[non_exhaustive]
 pub struct LeadersStyle {
     #[style(metrics)]
+    #[style(closed = "the leaders run from each anchor to its card, whatever the style says")]
     metrics: Metrics,
     /// The dashed stretch from the anchor to the page's edge: `line.divider`.
     pub on_page: StyleColor,

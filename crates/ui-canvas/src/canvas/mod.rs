@@ -173,9 +173,12 @@ pub struct CanvasStyle {
     /// lies on the surface and under every canvas control of the body.
     #[style(surface)]
     pub surface: Option<SurfaceLook>,
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "the view fills the canvas inside the rulers' strips")]
     metrics: Metrics,
     /// How far the rulers' strips push the view's rect in from the canvas's top-left corner, while they show.
+    #[style(closed = "the rulers lay their strips out from the same tokens; a `TokenAdjust` changes both")]
     rulers: Vec2,
     /// The middle-button autoscroll mark's fill and ink: the overlay handle colours, so it reads on any page.
     pub mark: Option<(StyleColor, StyleColor)>,

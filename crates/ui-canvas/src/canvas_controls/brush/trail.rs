@@ -212,7 +212,9 @@ impl TrailTone {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct StrokeTrailStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "it is shown over the whole canvas and draws where the view puts the document")]
     metrics: Metrics,
     /// The colour of a [`TrailTone::Light`] footprint.
     pub light: StyleColor,

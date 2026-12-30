@@ -139,14 +139,17 @@ impl ZoneValues {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ToneZonesStyle {
+    /// The padding and the least size.
     #[style(metrics)]
+    #[style(closed = "the zones are shown at the plot's rect, whatever the padding and the least size say")]
     metrics: Metrics,
     /// The focus ring.
     #[style(focus)]
     pub focus: FocusLook,
     /// The band over the zone the pointer or the focus is on.
     pub band: StyleColor,
-    /// The height of the strip the clipping warnings keep.
+    /// The height of the strip along the plot's top where a press takes no zone.
+    #[style(closed = "it is the height of the clipping warnings, which `ClipWarningStyle` sets")]
     strip: f32,
     /// The corners of the band: square.
     pub radius: CornerRadius,

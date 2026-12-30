@@ -36,6 +36,8 @@ pub struct CommandSearchStyle {
     /// The search glyph.
     #[style(icon)]
     pub icon: IconLook,
+    /// What the shared button face takes. The chord takes its ink from [`Kbd`]'s style.
+    #[style(closed = "the sizes of a stacked face and of a trailing arrow, which the opener has none of")]
     face: FaceLook,
 }
 

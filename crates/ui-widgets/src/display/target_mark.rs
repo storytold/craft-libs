@@ -50,7 +50,9 @@ impl Reach {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct TargetMarkStyle {
+    /// No padding and no least size.
     #[style(metrics)]
+    #[style(closed = "the ring is drawn around its target, whatever room the mark has")]
     metrics: Metrics,
     /// The ring at the top of its pulse.
     pub ring: StyleColor,
@@ -58,6 +60,8 @@ pub struct TargetMarkStyle {
     pub ring_dim: StyleColor,
     /// The ring's corner: a control's.
     pub radius: CornerRadius,
+    /// How far the ring stands off the target, how far it pulses and its line width.
+    #[style(closed = "the layer the ring draws in is sized from the same tokens; a `TokenAdjust` changes both")]
     reach: Reach,
 }
 

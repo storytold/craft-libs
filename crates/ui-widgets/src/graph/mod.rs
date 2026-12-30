@@ -263,7 +263,9 @@ fn shown<T: Value + Clone>(bind: Option<&mut Bind<'_, T>>, kept: Option<T>) -> O
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct NodeGraphStyle {
+    /// No padding and no least size.
     #[style(metrics)]
+    #[style(closed = "the wires and annotations lie from the graph's corner, which a padding would move the nodes off")]
     metrics: Metrics,
     /// A wire: `line.mark` at rest, `text.normal` under the pointer and with the key focus, the accent when selected.
     pub wire: Stateful<StyleColor>,
@@ -271,11 +273,14 @@ pub struct NodeGraphStyle {
     pub loose: StyleColor,
     /// The edge of a backdrop, and in its selected look the outline of a selected marker.
     pub backdrop_edge: Stateful<StyleColor>,
-    /// The type role of a node's title.
+    /// The type role of a backdrop's title. A node's is `NodeStyle::role`.
+    #[style(closed = "the text has no `TextLook` yet, by which an app changes its type and ink together")]
     title_role: TypeRole,
-    /// The type role of an annotation's text.
+    /// The type role of a backdrop's description, a note's text and a marker's label.
+    #[style(closed = "the text has no `TextLook` yet, by which an app changes its type and ink together")]
     text_role: TypeRole,
-    /// The ink of a note's text.
+    /// The ink of a note's text and of a backdrop's title and description.
+    #[style(closed = "the text has no `TextLook` yet, by which an app changes its type and ink together")]
     note_text: Stateful<StyleColor>,
     /// The ink of a marker's pin.
     pub marker: StyleColor,
