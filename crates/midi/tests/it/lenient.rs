@@ -113,6 +113,13 @@ fn a_value_past_127_does_not_end_the_track() {
     let LenientRead { smf, warnings, .. } = read_smf_lenient(&bytes).unwrap();
     assert_eq!(keys(&smf), [[60], [62]]);
     assert!(warnings.iter().any(|w| w.contains("track 2 holds a byte that is no event")), "{warnings:?}");
+    // Nor where a meta event or SysEx comes between a note and one that leaves out its status.
+    for between in [&[0x00, 0xFF, 0x01, 0x00][..], &[0x00, 0xF0, 0x01, 0xF7]] {
+        let body = [&bad[..], &[0x00, 0x91, 64, 100], between, &[0x00, 65, 100]].concat();
+        let LenientRead { smf, .. } = read_smf_lenient(&file(1, 96, &[ONE, TWO, &body])).unwrap();
+        assert_eq!(keys(&smf)[..2], [[60], [62]]);
+        assert!(smf.tracks.get(2).is_none_or(|t| t.sequence.notes.is_empty() && t.sequence.ctrls.is_empty()));
+    }
 }
 
 #[test]
