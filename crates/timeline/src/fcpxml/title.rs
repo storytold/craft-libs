@@ -12,6 +12,7 @@ use craft_xml::Node as XmlNode;
 use super::{Ctx, Imp, LocalTiming, attr_time, flag};
 use crate::build::MAX_IMPORTED_TRACKS;
 use crate::interchange::{ClipId, EffectInstance, ItemId, ItemKind, Label, Param, ParamValue, Sequence, TrackKind, Vec2};
+use crate::rate::plausible_rate;
 use crate::rates::FrameRate;
 use crate::time::Tick;
 use crate::xml::{Node, child, children};
@@ -163,12 +164,20 @@ impl<'a> TitleText<'a> {
     }
 }
 
-/// `s` without the line breaks and indentation an indented document has around its elements.
-fn unindent(s: &str) -> &str {
-    let body = s.trim_start();
-    let s = if s.strip_suffix(body).is_some_and(|lead| lead.contains('\n')) { body } else { s };
-    let body = s.trim_end();
-    if s.strip_prefix(body).is_some_and(|tail| tail.contains('\n')) { body } else { s }
+/// Text directly in a `<text>`, without the layout of an indented document. A parsed document no longer tells a line
+/// break that was typed from one that lays out the elements, so what follows decides: at either end of the text, the
+/// last line break is layout when spaces or tabs come after it, and part of the title when nothing does.
+fn unindent(s: &str) -> String {
+    let body = s.trim();
+    let (lead, tail) = s.split_once(body).filter(|_| !body.is_empty()).unwrap_or((s, ""));
+    [without_layout(lead), body, without_layout(tail)].concat()
+}
+
+fn without_layout(blank: &str) -> &str {
+    match blank.rsplit_once('\n') {
+        Some((before, indent)) if !indent.is_empty() && indent.chars().all(|c| matches!(c, ' ' | '\t')) => before,
+        _ => blank,
+    }
 }
 
 /// `N` finite numbers separated by white space, or fewer when `least` allows it: the numbers and how many.
@@ -210,7 +219,7 @@ impl<'a> Imp<'a, '_, '_> {
             return None;
         }
         let effect = self.title_effect(name, el, words, ctx.frame);
-        let item = self.title_item(ctx.frame, ctx.seq_rate);
+        let item = self.title_item(ctx.frame, ctx.seq_rate, duration);
         let mut clip = self.b.clip(item, TrackKind::Video, name, t0, duration, Tick::ZERO);
         clip.effects.push(effect);
         clip.enabled = flag(el, "enabled").unwrap_or(true);
@@ -235,15 +244,21 @@ impl<'a> Imp<'a, '_, '_> {
         Some(id)
     }
 
-    /// The item the titles of one frame size and rate show.
-    fn title_item(&mut self, (width, height): (u32, u32), rate: FrameRate) -> ItemId {
+    /// The item the titles of one frame size and rate show, at least `duration` long.
+    fn title_item(&mut self, (width, height): (u32, u32), rate: FrameRate, duration: Tick) -> ItemId {
+        // `Imported::bound` gives the sequence the default rate then, and reports it
+        let rate = if plausible_rate(rate) { rate } else { FrameRate::default() };
         let key = format!("fcpxml-title:{width}x{height}@{}/{}", rate.num, rate.den);
-        if let Some(id) = self.b.find_media(&key) {
+        let Some(id) = self.b.find_media(&key) else {
+            let kind = ItemKind::Uncarried { what: TITLE_ITEM.into(), width, height, rate, duration };
+            let id = self.b.p.add_item("Title", Label::Rose, kind, None);
+            self.b.register_media(&key, id);
             return id;
+        };
+        // `Builder::finish` grows media items only
+        if let Some(ItemKind::Uncarried { duration: longest, .. }) = self.b.p.item_mut(id).map(|i| &mut i.kind) {
+            *longest = (*longest).max(duration);
         }
-        let kind = ItemKind::Uncarried { what: TITLE_ITEM.into(), width, height, rate, duration: Tick::ZERO };
-        let id = self.b.p.add_item("Title", Label::Rose, kind, None);
-        self.b.register_media(&key, id);
         id
     }
 
@@ -254,7 +269,7 @@ impl<'a> Imp<'a, '_, '_> {
             let mut field = String::new();
             for node in &text.0.children {
                 match node {
-                    XmlNode::Text(t) | XmlNode::CData(t) => out.run(&mut field, unindent(t), TextStyle::default()),
+                    XmlNode::Text(t) | XmlNode::CData(t) => out.run(&mut field, &unindent(t), TextStyle::default()),
                     XmlNode::El(run) if run.local() == "text-style" => {
                         let run = Node(run);
                         let mut style = TextStyle::of(run);
@@ -320,8 +335,10 @@ impl<'a> Imp<'a, '_, '_> {
             None => {}
         }
         for (id, value, words) in [("bold", style.bold, &["bold", "heavy", "black"][..]), ("italic", style.italic, &["italic", "oblique"][..])] {
-            if value.is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true")) && !style.face_names(words) {
-                set(id, ParamValue::Bool(true));
+            match value.map(str::to_ascii_lowercase).as_deref() {
+                Some("1" | "true") if !style.face_names(words) => set(id, ParamValue::Bool(true)),
+                None | Some("0" | "1" | "false" | "true") => {}
+                Some(_) => unread.push(id),
             }
         }
         match style.alignment {
@@ -331,10 +348,10 @@ impl<'a> Imp<'a, '_, '_> {
         }
 
         if style.too_long {
-            unread.push("text style value of over 256 bytes");
+            unread.push("text style (over 256 bytes)");
         }
         for what in unread {
-            self.report.warn_limited(self.report_limit, format!("FCPXML <title> \"{name}\" has a {what} that cannot be read; it was left out"));
+            self.report.warn_limited(self.report_limit, format!("FCPXML <title> \"{name}\" has a {what} value that cannot be read; it was left out"));
         }
         if words.missing {
             self.report.warn_limited(self.report_limit, format!("FCPXML <title> \"{name}\" refers to a text style that is not in the document"));

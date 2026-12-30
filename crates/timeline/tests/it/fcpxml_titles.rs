@@ -98,10 +98,13 @@ fn connected_and_storyline_titles_become_title_clips() {
 fn title_text_comes_from_every_run_and_text_element() {
     let cases = [
         (r"<text><text-style>The </text-style><text-style>End</text-style></text>", "The End"),
-        ("<text>\n  <text-style>A</text-style>\n  <text-style>B</text-style>\n</text>", "AB"),
+        ("<text>\n    <text-style>A</text-style>\n    <text-style>B</text-style>\n  </text>", "AB"),
         (r"<text><text-style>A</text-style> <text-style>B</text-style></text>", "A B"),
         (r"<text>Hello</text>", "Hello"),
-        ("<text>\n  Hello <text-style>World</text-style>\n</text>", "Hello World"),
+        ("<text>\n    Hello <text-style>World</text-style>\n\t</text>", "Hello World"),
+        ("<text>One&#10;<text-style>Two</text-style></text>", "One\nTwo"),
+        ("<text><text-style>One</text-style>&#10;Two</text>", "One\nTwo"),
+        ("<text>\n    <![CDATA[One\n]]>\n    <text-style>Two</text-style>\n  </text>", "One\nTwo"),
         (r"<text><text-style>Name</text-style></text><text/><text>Role</text>", "Name\nRole"),
         (r"<text><text-style>One<!-- c -->&#13;<![CDATA[<Two>]]></text-style></text>", "One\n<Two>"),
     ];
@@ -196,6 +199,8 @@ fn malformed_title_styles_are_reported_and_left_out() {
         (r#"fontColor="1 NaN 1 1""#, "color"),
         (long.as_str(), "font"),
         (r#"alignment="sideways""#, "alignment"),
+        (r#"bold="invalid""#, "bold"),
+        (r#"italic="""#, "italic"),
     ] {
         let (clip, report) = styled(style, "");
         assert_eq!((value(&clip, "text"), value(&clip, param)), (text("Hi"), None), "{param}");
@@ -237,4 +242,23 @@ fn an_export_names_the_titles_it_leaves_out() {
     let mut report = Report::default();
     let written = craft_timeline::fcpxml::export(&imported.project, only_seq(&imported), &xopts(), &mut report).unwrap();
     assert!(!written.contains("The End") && report.mentions(r#"title "End Card" at frame 0"#), "{report}");
+}
+
+/// The item is shared, so it covers the longest title whichever comes first.
+#[trial]
+fn the_title_item_is_as_long_as_its_longest_title() {
+    let one = |at: i64, secs: i64| format!(r#"<title name="T" offset="{at}s" duration="{secs}s"><text>x</text></title>"#);
+    let (imported, _) = import_spine(&[one(0, 2), one(2, 5), one(7, 1)].concat());
+    let clips = &sequence(&imported).video_tracks[0].items;
+    assert_eq!(imported.project.item(clips[0].item).unwrap().duration(), clips[1].duration);
+}
+
+#[trial]
+fn an_implausible_frame_rate_does_not_reach_the_title_item() {
+    let doc = r#"<fcpxml version="1.10"><resources><format id="r1" frameDuration="1/1000001s" width="1920" height="1080"/></resources>
+      <library><event><project name="P"><sequence format="r1"><spine><title name="T" duration="1s"><text>x</text></title></spine></sequence></project></event></library></fcpxml>"#;
+    let (imported, report) = import(doc.as_bytes(), Format::Fcpxml, None).unwrap();
+    let s = sequence(&imported);
+    assert_eq!(imported.project.item(s.video_tracks[0].items[0].item).unwrap().frame_rate(), s.settings.frame_rate);
+    assert!(report.mentions("implausible frame rate"), "{report}");
 }
