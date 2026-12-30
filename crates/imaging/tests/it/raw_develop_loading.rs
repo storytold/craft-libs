@@ -169,3 +169,38 @@ fn a_raw_that_has_loaded_brings_the_marks_not_given_meanwhile_and_keeps_its_pict
     assert_eq!(label, Some(RawLabel::Review), "but the label given meanwhile");
     assert_eq!(picture, Some(texture), "the picture shown while it loaded stays until there is another");
 }
+
+/// Exposure and demosaic of the last report of raw 1, taking the reports.
+fn told(host: &Host) -> Option<(f32, Option<Demosaic>)> {
+    let events = host.borrow_mut().get_mut::<Hosted>().map(Hosted::take_events).unwrap_or_default();
+    events.iter().rev().find_map(|event| match event {
+        RawDevelopEvent::Item { index: 1, settings, demosaic } => Some((settings.exposure, *demosaic)),
+        _ => None,
+    })
+}
+
+#[trial]
+fn a_raw_whose_settings_were_reported_while_it_loaded_is_reported_again_with_the_ones_it_opens_with() {
+    use RawFilmState::{Loading, Ready};
+    let opens = || RawFilmItem::new("two.NEF").settings(settings(0.5)).demosaic(Demosaic::Bilinear);
+    // Edited and undone, or only the demosaic chosen: the app holds a report with the settings from before the file's.
+    for (field, value, undo) in [("exposure", json!(1.0), true), ("demosaic", json!("mhc"), false)] {
+        let (host, mut fixture) = opened([Ready, Loading, Loading]);
+        set(&host, &mut fixture, "select", json!([1]));
+        set(&host, &mut fixture, field, value);
+        if undo {
+            set(&host, &mut fixture, "undo", json!(true));
+        }
+        assert_eq!(told(&host).map(|(exposure, _)| exposure), Some(0.0), "{field}: reported while loading");
+        with(&host, |workspace| workspace.set_item(1, opens(), NameInput::new("two.NEF")));
+        fixture.idle(4);
+        let has = with(&host, |workspace| (workspace.item_settings(1).map_or(0.0, |settings| settings.exposure), workspace.items()[1].demosaic));
+        assert_eq!(has.0, 0.5, "{field}: the file's settings");
+        assert_eq!(told(&host), Some(has), "{field}: the app holds what the workspace has");
+    }
+    // A raw nothing was reported of is the app's own news.
+    let (host, mut fixture) = opened([Ready, Loading, Loading]);
+    with(&host, |workspace| workspace.set_item(1, opens(), NameInput::new("two.NEF")));
+    fixture.idle(4);
+    assert_eq!(told(&host), None);
+}

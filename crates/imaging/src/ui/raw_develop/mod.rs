@@ -29,6 +29,7 @@ mod sync;
 mod words;
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -434,6 +435,9 @@ pub struct RawDevelopWorkspace {
     selected: Selection<usize>,
     /// The other filmstrip raws' settings, which an edit changes on the selected ones; the current raw's slot is unused.
     items: Arc<Vec<Option<RawDevelopSettings>>>,
+    /// What the app was last told of each filmstrip raw, by an [`RawDevelopEvent::Item`] or as the raw shown when it was
+    /// edited: a raw that then loads with other settings is reported again, also when the edit was undone.
+    reported: BTreeMap<usize, (RawDevelopSettings, Option<Demosaic>)>,
     /// How many raws were selected when the count was last announced.
     announced: usize,
     /// The settings the workspace opened with, which Reset to Open gives it without a filmstrip.
@@ -511,6 +515,7 @@ impl RawDevelopWorkspace {
             history: EditHistory::new(&Develop { settings: open.settings.clone(), items: items.clone() }),
             selected: Selection::single(open.current),
             items,
+            reported: BTreeMap::new(),
             announced: 1,
             opened: open.settings.clone(),
             defaults: open.defaults,
@@ -694,6 +699,10 @@ impl RawDevelopWorkspace {
     /// The raw shown before keeps its settings and demosaic in the filmstrip, and `current` is selected alone.
     pub fn show_item(&mut self, current: usize, settings: RawDevelopSettings, original: RawDevelopSettings, demosaic: Option<Demosaic>) {
         let left = self.current;
+        // The app keeps what the edits of the raw left behind reported, also when they were undone.
+        if self.history.can_undo() || self.history.can_redo() {
+            self.reported.insert(left, (self.settings.clone(), self.demosaic));
+        }
         let items = Arc::make_mut(&mut self.items);
         if let Some(slot) = items.get_mut(left) {
             *slot = Some(self.settings.clone());
@@ -809,10 +818,16 @@ impl RawDevelopWorkspace {
     }
 
     /// The report of filmstrip raw `index`'s settings and demosaic.
-    fn item_event(&self, index: usize) -> RawDevelopEvent {
-        let settings = self.items.get(index).cloned().flatten().unwrap_or_default();
-        let demosaic = self.filmstrip.get(index).and_then(|item| item.demosaic);
+    fn item_event(&mut self, index: usize) -> RawDevelopEvent {
+        let (settings, demosaic) = self.item_now(index);
+        self.reported.insert(index, (settings.clone(), demosaic));
         RawDevelopEvent::Item { index, settings: Box::new(settings), demosaic }
+    }
+
+    /// Filmstrip raw `index`'s settings and demosaic now.
+    fn item_now(&self, index: usize) -> (RawDevelopSettings, Option<Demosaic>) {
+        let settings = self.items.get(index).cloned().flatten().unwrap_or_default();
+        (settings, self.filmstrip.get(index).and_then(|item| item.demosaic))
     }
 
     /// Gives the other raws the settings a history step holds, reporting each that changed.
@@ -857,10 +872,10 @@ impl RawDevelopWorkspace {
 
     /// Puts `item` in place of filmstrip tile `index`: the app's news about a raw that was [`RawFilmState::Loading`]. The
     /// stars, label, marks and demosaic given to the tile meanwhile stay, and so does what an edit changed in its settings;
-    /// everything else is what `item` brings, also in the steps of the history from before. An edited raw is reported again
-    /// ([`RawDevelopEvent::Item`]), since its settings now hold those of `item` too. An `item` without a picture keeps the
-    /// tile's. The raw shown takes its settings with [`show_item`](Self::show_item). `save_input` is what the file names of
-    /// Save Images read from it.
+    /// everything else is what `item` brings, also in the steps of the history from before. A raw that was edited, or
+    /// reported while it was loading, is reported again ([`RawDevelopEvent::Item`]) when that changes what it was reported
+    /// with. An `item` without a picture keeps the tile's. The raw shown takes its settings with
+    /// [`show_item`](Self::show_item). `save_input` is what the file names of Save Images read from it.
     pub fn set_item(&mut self, index: usize, item: RawFilmItem, save_input: NameInput) {
         let (Some(tile), Some(held)) = (self.filmstrip.get_mut(index), self.items.get(index)) else { return };
         if let Some(input) = self.save_inputs.get_mut(index) {
@@ -887,8 +902,10 @@ impl RawDevelopWorkspace {
             edited: item.edited || (edited && tile.edited),
             ..item
         };
-        if edited && moved {
-            self.queued.push(self.item_event(index));
+        let outdated = index != self.current && self.reported.get(&index).is_some_and(|told| *told != self.item_now(index));
+        if (edited && moved) || outdated {
+            let report = self.item_event(index);
+            self.queued.push(report);
         }
     }
 
@@ -1187,6 +1204,7 @@ fn edited_over(
 struct Checkpoint {
     settings: RawDevelopSettings,
     items: Arc<Vec<Option<RawDevelopSettings>>>,
+    reported: BTreeMap<usize, (RawDevelopSettings, Option<Demosaic>)>,
     history: EditHistory<Develop>,
     selected: Selection<usize>,
     demosaic: Option<Demosaic>,
@@ -1211,6 +1229,7 @@ impl Checkpoint {
         Checkpoint {
             settings: w.settings.clone(),
             items: w.items.clone(),
+            reported: w.reported.clone(),
             history: w.history.clone(),
             selected: w.selected.clone(),
             demosaic: w.demosaic,
@@ -1233,6 +1252,7 @@ impl Checkpoint {
     fn restore(self, w: &mut RawDevelopWorkspace, ctx: &Context) {
         w.settings = self.settings;
         w.items = self.items;
+        w.reported = self.reported;
         w.history = self.history;
         w.selected = self.selected;
         w.demosaic = self.demosaic;
