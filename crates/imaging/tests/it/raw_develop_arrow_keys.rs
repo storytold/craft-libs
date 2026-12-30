@@ -134,6 +134,23 @@ fn a_key_in_the_filmstrip_and_the_grid_shows_the_photo_it_moves_to() {
     }
 }
 
+/// Ctrl/Cmd+End moves the focus alone: the next arrow goes on from the tile it is on, not from the photo shown.
+#[trial]
+fn an_arrow_after_a_move_of_the_focus_alone_goes_on_from_the_focus() {
+    for grid in [false, true] {
+        for (beside, to) in [(json!([4]), 0), (json!([2, 4]), 2)] {
+            let mut harness = Harness::new();
+            harness.set("browse", json!({"grid": grid}));
+            harness.click_tile(1).click_tile(0).set("select", beside.clone());
+            harness.fixture.key(Key::End, Modifiers::COMMAND).idle(2);
+            assert_eq!(harness.answer().at().0, json!(0), "grid {grid}: the photo shown stays");
+            assert!(harness.focused().contains(NAMES[4]), "grid {grid}: the focus is on the last: {}", harness.focused());
+            let previous = if grid { Key::ArrowLeft } else { Key::ArrowUp };
+            assert_eq!(harness.press(previous).at().0, json!(to), "grid {grid}: the selected photo before the last, of {beside} and the first");
+        }
+    }
+}
+
 #[trial]
 fn a_slider_with_the_focus_keeps_the_arrow_keys() {
     let mut harness = Harness::new();

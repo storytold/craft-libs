@@ -585,8 +585,9 @@ pub(crate) fn grid_view(
         let held = craft_ui::runtime::pointer::mods(ui.ctx());
         let modified = held.shift || held.cmd;
         // A key shows the raw it moves to; with several selected it goes through those and keeps them selected.
+        let from = cx.memory::<LeadPlace>().follow_moves(current, &grid.response.events);
         if let Some(key) = key_moved(&grid.response.events).filter(|_| !modified) {
-            out.picked = moved_target(order, &before, current, key);
+            out.picked = moved_target(order, &before, from, key);
             cx.memory::<LeadPlace>().moved();
             if before.items.len() > 1 {
                 *selection = before;

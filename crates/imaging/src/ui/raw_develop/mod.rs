@@ -726,7 +726,10 @@ impl RawDevelopWorkspace {
     pub fn show_item(&mut self, current: usize, settings: RawDevelopSettings, original: RawDevelopSettings, demosaic: Option<Demosaic>) {
         let left = self.current;
         if current != left {
-            self.settle_gesture();
+            // The app brings the settings of `current` itself: a drag it did not hear the end of leaves that one alone.
+            let beside = self.beside().into_iter().filter(|index| *index != current).collect();
+            let events = self.settle_gesture(beside);
+            self.queued.extend(events);
         }
         let items = Arc::make_mut(&mut self.items);
         if let Some(slot) = items.get_mut(left) {
@@ -829,14 +832,32 @@ impl RawDevelopWorkspace {
         self.stepping = (self.selected.items.len() > 1 && self.selected.contains(&picked)).then_some(picked);
     }
 
-    /// Another raw is about to show: a drag still under way ends here, as a step of the raw it changed.
-    fn settle_gesture(&mut self) {
-        let Some((was, name)) = self.gesture.take() else { return };
+    /// Another raw is about to show: a drag still under way ends here, as a step of the raw it changed. The raws selected
+    /// `beside` it get its change in the same step, as they do at its release. Returns their reports, which the app takes
+    /// in before it shows the other raw.
+    fn settle_gesture(&mut self, beside: Vec<usize>) -> Vec<RawDevelopEvent> {
+        let Some((was, name)) = self.gesture.take() else { return Vec::new() };
         self.gesture_moved = true;
         // A command or a step that ran during the drag closed it and kept what it had changed.
-        if self.history.is_open() {
-            self.history.record(&EditEvent::set(Mixed::Same(was), self.develop(), name, None));
+        if !self.history.is_open() {
+            return Vec::new();
         }
+        let now = self.settings.clone();
+        let events = self.sync_with(beside, &was.settings, &now);
+        self.history.record(&EditEvent::set(Mixed::Same(was), self.develop(), name, None));
+        events
+    }
+
+    /// Asks the app for raw `index`, once a drag under way has ended for the shown raw and the ones selected `beside` it.
+    fn ask_for(&mut self, index: usize, beside: Vec<usize>) -> Vec<RawDevelopEvent> {
+        let mut events = self.settle_gesture(beside);
+        events.push(RawDevelopEvent::Show(index));
+        events
+    }
+
+    /// The raws selected beside the one shown.
+    fn beside(&self) -> Vec<usize> {
+        self.selected().into_iter().filter(|index| *index != self.current).collect()
     }
 
     /// The history's value now.
@@ -858,7 +879,11 @@ impl RawDevelopWorkspace {
     /// Gives the other selected raws what changed from `before` to `after` in the shown raw's settings; each keeps its
     /// other settings. Reports each raw it changed.
     fn sync(&mut self, before: &RawDevelopSettings, after: &RawDevelopSettings) -> Vec<RawDevelopEvent> {
-        let others: Vec<usize> = self.selected().into_iter().filter(|index| *index != self.current).collect();
+        self.sync_with(self.beside(), before, after)
+    }
+
+    /// [`sync`](Self::sync) with the raws `others`.
+    fn sync_with(&mut self, others: Vec<usize>, before: &RawDevelopSettings, after: &RawDevelopSettings) -> Vec<RawDevelopEvent> {
         if before == after || others.is_empty() {
             return Vec::new();
         }
@@ -887,7 +912,7 @@ impl RawDevelopWorkspace {
         if let Some(item) = self.filmstrip.get_mut(self.current) {
             item.demosaic = Some(demosaic);
         }
-        let others: Vec<usize> = self.selected().into_iter().filter(|index| *index != self.current).collect();
+        let others = self.beside();
         let mut events = Vec::new();
         for index in others {
             if let Some(item) = self.filmstrip.get_mut(index)
@@ -1226,6 +1251,8 @@ struct Checkpoint {
     save_progress: Option<SaveProgress>,
     /// Whole, as a step takes back an earlier request to show a raw.
     queued: Vec<RawDevelopEvent>,
+    gesture: Option<(Develop, Arc<str>)>,
+    gesture_moved: bool,
     requested: Option<RawFinish>,
     diagnostic: Option<ClippingDiagnostic>,
 }
@@ -1250,6 +1277,8 @@ impl Checkpoint {
             saving: w.saving.clone(),
             save_progress: w.save_progress,
             queued: w.queued.clone(),
+            gesture: w.gesture.clone(),
+            gesture_moved: w.gesture_moved,
             requested: w.requested,
             diagnostic: w.diagnostic,
         }
@@ -1283,6 +1312,8 @@ impl Checkpoint {
         w.saving = self.saving;
         w.save_progress = self.save_progress;
         w.queued = self.queued;
+        w.gesture = self.gesture;
+        w.gesture_moved = self.gesture_moved;
         w.requested = self.requested;
         w.diagnostic = self.diagnostic;
     }
@@ -1337,6 +1368,8 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
         let settings_hash_key = settings_hash(&[format!("{:?}", (&self.settings, self.demosaic)).as_bytes()]);
         let can_step = (self.history.can_undo(), self.history.can_redo());
         let actions = RefCell::new(Vec::<Action>::new());
+        // A pick in this pass selects the raw picked, which a drag under way did not change.
+        let beside = self.beside();
         let ws = RefCell::new(&mut *self);
 
         let shown = FullWindowDialog::new(title)
@@ -1757,12 +1790,13 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
         for step in actions.borrow().iter().filter_map(|action| if let Action::Step(step) = action { Some(*step) } else { None }) {
             self.step(step, Arc::from(words.name.as_str()), &mut events);
         }
+        let mut asked = None;
         for action in actions.into_inner() {
             match action {
                 Action::Edit(event) => events.extend(self.take_edit(*event, alt, &Arc::from(words.name.as_str()))),
                 Action::Demosaic(demosaic) => events.extend(self.set_demosaic(demosaic)),
                 Action::Auto => self.run_auto(source, Arc::from(words.auto.as_str())),
-                Action::Show(index) => events.push(RawDevelopEvent::Show(index)),
+                Action::Show(index) => asked = Some(index),
                 Action::Settings(command) => self.run_settings(&ctx, command, &words),
                 Action::Picked(purpose, fields) => self.take_picked(&ctx, purpose, fields, &words),
                 Action::Save(command) => self.run_save(&ctx, command),
@@ -1777,6 +1811,10 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
             }
         }
         events.append(&mut self.queued);
+        // Last, as the other events are about the raw still shown.
+        if let Some(index) = asked {
+            events.extend(self.ask_for(index, beside));
+        }
         self.save_scope(&ctx);
         self.save_browse(&ctx);
         self.announce_selection(&ctx, &words);
@@ -1938,7 +1976,8 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 let index = index.ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
                 if index != self.current {
                     self.stepping = None;
-                    self.queued.push(RawDevelopEvent::Show(index));
+                    let events = self.ask_for(index, self.beside());
+                    self.queued.extend(events);
                 }
                 Ok(())
             }
@@ -1948,7 +1987,8 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                 if flag(field, &value)?
                     && let Some(index) = self.step_photo(field == "showNext")
                 {
-                    self.queued.push(RawDevelopEvent::Show(index));
+                    let events = self.ask_for(index, self.beside());
+                    self.queued.extend(events);
                 }
                 Ok(())
             }

@@ -221,6 +221,8 @@ struct MenuOpen(bool);
 pub(crate) struct LeadPlace {
     at: Option<usize>,
     stamp: u64,
+    /// The raw the lead is on: another than the one shown after a key that moves the focus alone.
+    lead: Option<usize>,
 }
 
 impl LeadPlace {
@@ -230,8 +232,21 @@ impl LeadPlace {
             self.at = Some(at);
             self.stamp = self.stamp.wrapping_add(1);
             selection.lead = Some(at);
+            self.lead = Some(at);
         }
         self.stamp
+    }
+
+    /// Follows the lead through a pass's `events`. Returns the raw it was on before its last move, `at` when it was on
+    /// none.
+    pub(crate) fn follow_moves<E>(&mut self, at: usize, events: &[CollectionEvent<usize, E>]) -> usize {
+        let mut from = self.lead;
+        for event in events {
+            if let CollectionEvent::LeadMoved { key, .. } = event {
+                from = self.lead.replace(*key);
+            }
+        }
+        from.unwrap_or(at)
     }
 
     /// A key moved the lead to a tile that may not be the one shown next: the lead goes to that one.
@@ -358,8 +373,9 @@ impl<'a> RawFilmstrip<'a> {
                 .selection(Bind::bound(&mut *selection))
                 .show_items(ui, &Order::new(items, order), &mut |key, _| tile_of(&items[*key], &words, show_marks));
             let modified = multi && (held.shift || held.cmd || pressed_modified);
+            let from = cx.memory::<LeadPlace>().follow_moves(at, &grid.response.events);
             if let Some(key) = key_moved(&grid.response.events).filter(|_| !modified) {
-                picked = moved_target(order, &before, at, key);
+                picked = moved_target(order, &before, from, key);
                 stepped = before.items.len() > 1;
                 cx.memory::<LeadPlace>().moved();
             }
@@ -464,11 +480,11 @@ pub(crate) fn key_moved<E>(events: &[CollectionEvent<usize, E>]) -> Option<usize
     })
 }
 
-/// [`key_target`] for a key that moved the focus from raw `at` to raw `key`.
-pub(crate) fn moved_target(order: &[usize], selected: &Selection<usize>, at: usize, key: usize) -> Option<usize> {
+/// [`key_target`] for a key that moved the focus from raw `from` to raw `key`.
+pub(crate) fn moved_target(order: &[usize], selected: &Selection<usize>, from: usize, key: usize) -> Option<usize> {
     let place = |raw: usize| order.iter().position(|index| *index == raw);
     let to = place(key)?;
-    key_target(order, selected, to, place(at).is_none_or(|from| to > from))
+    key_target(order, selected, to, place(from).is_none_or(|from| to > from))
 }
 
 /// Keeps the current raw `at` in `selected`, as its anchor: Shift-click ranges from it.

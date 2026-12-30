@@ -8,6 +8,8 @@ use craft_behavior::{EditEvent, PixelSize};
 use craft_imaging::raw::{Demosaic, RawDevelopSettings};
 use craft_imaging::ui::raw_develop::{RawDevelopEvent, RawDevelopOpen, RawDevelopWorkspace, RawFilmItem, RawTarget};
 use craft_ui::dialog::{DialogHost, FullWindowWorkspace as _, HostedWorkspace, StackDialog as _, dialog_id};
+use craft_ui::runtime::access::Role;
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Vec2, pos2};
 use serde_json::{Value, json};
@@ -184,6 +186,73 @@ fn a_drag_cut_short_by_another_photo_is_a_step_of_the_photo_it_began_on() {
     assert_eq!(app.set("undo", json!(true)).now(), (json!(0), [20.0, -100.0, 0.0]), "the drag is undone on its own photo");
     assert_eq!(app.set("undo", json!(true)).now(), (json!(0), [0.0, -100.0, 0.0]));
     assert_eq!(app.set("undo", json!(true)).now(), (json!(1), [0.0; 3]));
+}
+
+#[trial]
+fn a_drag_cut_short_by_another_photo_reaches_the_photos_selected_beside_its_own() {
+    // The next selected photo, one shown by its place, and one the app shows unasked.
+    for (field, shown) in [("showNext", 1), ("show", 1), ("show", 2), ("app", 2)] {
+        let case = format!("{field} to {shown}");
+        let mut app = App::new();
+        app.set("contrast", json!(20)).set("select", json!([1]));
+        let contrast = slider(&app.fixture, "Contrast").rect;
+        let (from, left) = (contrast.center() + Vec2::new(20.0, 0.0), pos2(contrast.left() - 50.0, contrast.center().y));
+        app.fixture.frame(vec![pointer::moved(from)]).frame(vec![pointer::press(from)]);
+        app.fixture.frame(vec![pointer::moved(from + Vec2::new(-20.0, 0.0))]).frame(vec![pointer::moved(left)]).idle(2);
+        app.take();
+        assert_eq!(app.now(), (json!(0), [-100.0, 0.0, 0.0]), "{case}: the drag is at the slider's end");
+        match field {
+            "showNext" => app.set(field, json!(true)),
+            "show" => app.set(field, json!(shown)),
+            _ => {
+                app.show(shown, None);
+                &mut app
+            }
+        };
+        app.fixture.frame(vec![pointer::release(left)]).idle(4);
+        app.take();
+        assert_eq!(app.now(), (json!(shown), [-100.0, -100.0, 0.0]), "{case}");
+        assert_eq!(app.set("undo", json!(true)).now(), (json!(0), [20.0, 0.0, 0.0]), "{case}: one step for both photos");
+        assert_eq!(app.set("undo", json!(true)).now(), (json!(0), [0.0; 3]), "{case}");
+    }
+}
+
+/// An assistive technology's click on a tile while the pointer holds a slider.
+#[trial]
+fn a_photo_picked_during_a_drag_on_another_does_not_take_its_change() {
+    let mut app = App::new();
+    app.set("contrast", json!(20));
+    let contrast = slider(&app.fixture, "Contrast").rect;
+    let (from, left) = (contrast.center() + Vec2::new(20.0, 0.0), pos2(contrast.left() - 50.0, contrast.center().y));
+    app.fixture.frame(vec![pointer::moved(from)]).frame(vec![pointer::press(from)]);
+    app.fixture.frame(vec![pointer::moved(from + Vec2::new(-20.0, 0.0))]).frame(vec![pointer::moved(left)]).idle(2);
+    app.take();
+    let tree = app.fixture.tree();
+    let mut tiles = [Role::LIST_BOX_OPTION, Role::LIST_ITEM].into_iter().flat_map(|role| app.fixture.by_role(role));
+    let tile = tiles.find(|target| tree.name_of(target.node).is_some_and(|name| name.contains("c.CR3"))).expect("the third photo's tile");
+    app.fixture.access(AccessActionKind::Click, &tile).idle(2);
+    app.take();
+    app.fixture.frame(vec![pointer::release(left)]).idle(4);
+    app.take();
+    assert_eq!(app.now(), (json!(2), [-100.0, 0.0, 0.0]));
+    assert_eq!(app.set("undo", json!(true)).now(), (json!(0), [20.0, 0.0, 0.0]));
+}
+
+#[trial]
+fn a_refused_request_for_another_photo_leaves_a_drag_under_way() {
+    let mut app = App::new();
+    app.set("contrast", json!(20)).set("select", json!([1]));
+    let contrast = slider(&app.fixture, "Contrast").rect;
+    let (from, left) = (contrast.center() + Vec2::new(20.0, 0.0), pos2(contrast.left() - 50.0, contrast.center().y));
+    app.fixture.frame(vec![pointer::moved(from)]).frame(vec![pointer::press(from)]);
+    app.fixture.frame(vec![pointer::moved(from + Vec2::new(-20.0, 0.0))]).idle(2);
+    let refused = [("showNext".to_owned(), json!(true)), ("contrast".to_owned(), json!("no number"))];
+    let ctx = app.fixture.ctx().clone();
+    assert!(app.host.borrow_mut().set_json_fields(&ctx, dialog_id(RawDevelopWorkspace::KEY), &refused).is_err());
+    app.fixture.frame(vec![pointer::moved(left)]).frame(vec![pointer::release(left)]).idle(4);
+    app.take();
+    assert_eq!(app.now(), (json!(0), [-100.0, -100.0, 0.0]), "the drag goes on to its release");
+    assert_eq!(app.set("undo", json!(true)).now(), (json!(0), [20.0, 0.0, 0.0]));
 }
 
 #[trial]
