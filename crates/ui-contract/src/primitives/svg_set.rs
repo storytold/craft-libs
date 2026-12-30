@@ -388,6 +388,13 @@ pub(crate) enum Entry {
 /// The longest name, in bytes, whose lookup [`RESOLVED`] keeps.
 const MAX_CACHED_NAME_BYTES: usize = 64;
 
+/// Whether the icons the theme names have a drawing of their own of the icon called `name`: its library pack, or a
+/// built-in set other than the default one. A set that falls back to the base set for the icon has none.
+pub(crate) fn theme_draws(name: &str, icons: &Icons) -> bool {
+    icons.pack.as_ref().is_some_and(|pack| pack.find(name).is_some())
+        || (icons.set != IconSet::default() && find(name).is_some_and(|index| draws(index, icons.set)))
+}
+
 /// The icon called `name` under `icons`: the library pack first, then the built-in catalog, then the registered app
 /// sets, then the icons the app added while it runs, which a later set may no longer hold and so are never cached.
 pub(crate) fn lookup(name: &str, icons: &Icons) -> Option<Entry> {
@@ -793,14 +800,14 @@ pub(crate) fn rasterise_entry(
 }
 
 /// The `layer` of an added icon's `drawing` at `px` x `px` physical pixels, with its strokes as drawn: in white or, for a
-/// [`Class::Fixed`] run, in its own colors.
-pub(crate) fn rasterise_added(drawing: &AddedDrawing, px: u32, layer: Layer) -> ColorImage {
+/// [`Class::Fixed`] run, in its own colors. `mirrored` flips it, for one that takes the place of an icon that flips.
+pub(crate) fn rasterise_added(drawing: &AddedDrawing, px: u32, mirrored: bool, layer: Layer) -> ColorImage {
     let document = match layer {
         Layer::Run { run, .. } => drawing.documents.get(usize::from(run)).map(|document| &**document),
         Layer::Silhouette | Layer::Marks { .. } => Some(drawing.svg.as_bytes()),
     };
     let drawn = match document {
-        Some(document) => draw(document, layer.style_sheet_for(document), None, px, 0.0, false),
+        Some(document) => draw(document, layer.style_sheet_for(document), None, px, 0.0, mirrored),
         None => Err("unknown icon run".to_owned()),
     };
     image(drawn, px, layer, || "added icon".to_owned())

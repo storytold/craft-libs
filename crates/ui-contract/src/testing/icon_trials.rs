@@ -10,7 +10,7 @@ use crate::primitives::{
     icon_names, paint_icon, register_app_icons,
 };
 use crate::runtime::env::{Env, RootEnv, ThemeScope};
-use crate::style::{IconPacks, Ink, StyleColor, TypeRole, UiTokens, ink_color, rgba_color};
+use crate::style::{IconPacks, Ink, OwnIcons, OwnLists, StyleColor, TypeRole, UiTokens, ink_color, rgba_color};
 use crate::testing::style::root_token_resolves;
 use crate::testing::{Frames, style, trial};
 use craft_behavior::{IconId, PaintedCursor};
@@ -102,9 +102,14 @@ fn theme_naming(pack: Option<&str>) -> ThemeDef {
 /// The mask of `name` under the first built-in theme with its icon pack set to `pack`, the library packs `packs` loaded,
 /// laid out in `direction`.
 fn mask_in(pack: Option<&str>, packs: &IconPacks, direction: Direction, name: &'static str) -> Option<ColorImage> {
+    mask_with(&OwnLists::default(), pack, packs, direction, name)
+}
+
+/// [`mask_in`] with the app's own icons of `lists`.
+fn mask_with(lists: &OwnLists, pack: Option<&str>, packs: &IconPacks, direction: Direction, name: &'static str) -> Option<ColorImage> {
     let appearance =
         Appearance { mode: Mode::Dark, contrast: Contrast::Standard, size: Size::Compact, text_size: TextSize::Small, reduced_motion: false };
-    let tokens = UiTokens::of_theme(&theme_naming(pack), appearance, None, &AppSizes::default(), packs, &Default::default());
+    let tokens = UiTokens::of_theme(&theme_naming(pack), appearance, None, &AppSizes::default(), packs, &Default::default()).with_own_icons(lists);
     SvgIcon::of(&tokens, direction, 24.0, &IconId::from(std::borrow::Cow::Borrowed(name)), Mirror::Auto).map(|icon| icon.mask(24.0, 1.0))
 }
 
@@ -121,12 +126,17 @@ const NOT_SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 2
 
 /// The library pack `LIBRARY_PACK` with the drawings `icons`.
 fn pack_def(icons: &[(&str, &str)]) -> Option<Arc<IconPackDef>> {
+    pack_def_over(None, icons)
+}
+
+/// [`pack_def`] falling back to the built-in set `base`.
+fn pack_def_over(base: Option<&str>, icons: &[(&str, &str)]) -> Option<Arc<IconPackDef>> {
     IconPackId::parse_user(LIBRARY_PACK).ok().map(|id| {
         Arc::new(IconPackDef {
             id,
             name: "Squares".to_owned(),
             version: 1,
-            base: None,
+            base: base.and_then(|base| IconPackId::parse(base).ok()),
             stroke_width: None,
             icons: icons.iter().map(|(name, svg)| ((*name).to_owned(), Arc::from(*svg))).collect::<BTreeMap<_, _>>(),
         })
@@ -259,6 +269,47 @@ fn a_library_pack_falls_back_to_its_base_set_and_an_unknown_base_to_the_default(
     assert_eq!(under(Some("craft.carbon")), carbon, "an icon the pack lacks draws from its base set");
     assert_eq!(under(None), mask_under_pack(None, CATALOG_NAME), "without a base, from the default set");
     assert_eq!(under(Some("craft.someday")), mask_under_pack(None, CATALOG_NAME), "a base this build lacks draws the default set");
+}
+
+/// The app's own icons of the whole app show where the theme's icons have no drawing of their own; those of a scope show
+/// whatever the theme draws.
+#[trial]
+fn a_list_for_the_app_gives_way_to_the_themes_own_drawings_and_a_scopes_does_not() {
+    static STARS: OwnIcons = OwnIcons::new("test.stars", &[("close", "star"), ("search", "star"), ("folder", "star"), ("wrench", "star")]);
+    let square = std::str::from_utf8(SQUARE).unwrap_or_default();
+    let packs = packs_of(&Arc::default(), &[("close", square), ("folder", NOT_SVG)]);
+    let app = OwnLists { app: Arc::from([&STARS]), ..OwnLists::default() };
+    let scope = OwnLists { scopes: vec![&STARS], ..OwnLists::default() };
+    let draw = |lists: &OwnLists, pack, name| mask_with(lists, pack, &packs, Direction::Ltr, name).unwrap_or_default();
+    // The theme's icon pack, an icon, and whether the theme's drawing shows over a list for the app.
+    let cases = [
+        (None, "close", false),
+        (Some("craft.lucide"), "close", false),
+        (Some("user.missing"), "close", false),
+        (Some("craft.carbon"), "close", true),
+        // Carbon has no wrench and shows the base set's.
+        (Some("craft.carbon"), "wrench", false),
+        (Some("craft.phosphor"), "wrench", true),
+        (Some(LIBRARY_PACK), "close", true),
+        (Some(LIBRARY_PACK), "search", false),
+        // The pack's drawing doesn't parse.
+        (Some(LIBRARY_PACK), "folder", false),
+    ];
+    for (pack, name, themes) in cases {
+        let (shared, star) = (draw(&OwnLists::default(), pack, name), draw(&OwnLists::default(), pack, "star"));
+        assert_ne!(shared, star, "{pack:?} draws {name} and star apart");
+        assert_eq!(draw(&app, pack, name), if themes { shared } else { star.clone() }, "the app's list, {name} under {pack:?}");
+        assert_eq!(draw(&scope, pack, name), star, "a scope's list, {name} under {pack:?}");
+    }
+    // A library pack over Carbon: what the pack lacks and Carbon draws is the theme's too.
+    let over_carbon = IconPacks::follow(&Arc::default(), pack_def_over(Some("craft.carbon"), &[]).iter());
+    let draw = |lists: &OwnLists, name| mask_with(lists, Some(LIBRARY_PACK), &over_carbon, Direction::Ltr, name);
+    assert_eq!(draw(&app, "close"), draw(&OwnLists::default(), "close"));
+    assert_eq!(draw(&app, "wrench"), draw(&OwnLists::default(), "star"));
+
+    // The two kinds of list tell two token sets apart, so no style or icon kept for one shows under the other.
+    let tokens = style::tokens(Mode::Dark, Contrast::Standard);
+    assert_ne!(tokens.with_own_icons(&app).key(), tokens.with_own_icons(&scope).key());
 }
 
 #[trial]

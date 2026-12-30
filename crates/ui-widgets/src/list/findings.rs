@@ -9,8 +9,9 @@ use crate::contract::{
     ActivateOn, Bind, BindMut, Collection, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, MeasureCx, PaintUi,
     Props as _, Role, RowState, SelectMode, Sizing, Styled as _, WordSetCx as _,
 };
-use crate::primitives::{IconSpec, TextRun, glyph};
+use crate::primitives::{IconSpec, TextRun};
 use crate::runtime::env::{Label, WordSet as _};
+use crate::style::marks;
 use crate::style::{ComponentStyle, FocusLook, IconLook, Stateful, StyleCx, SurfaceLook, TextLook, TypeRole};
 use craft_behavior::{DisplayOrder, Flow, IconId, Insets, ItemSource, Metrics, Selection, Sense, SpanLayout};
 use craft_i18n::Format;
@@ -304,7 +305,7 @@ impl Component for FindingsSummary<'_> {
         let (mark, rest) = Flow::new(cx.content_rect, rtl).take_start(look.side);
         let (_, rest) = rest.take_start(cx.style.metrics.gap);
         let draw = ui.draw();
-        draw.fill(&glyph::dot(mark.center(), look.side), cx.resolve(&look.color));
+        draw.dot_mark(marks::DOT, mark.center(), look.side, cx.resolve(&look.color));
         let words = cx.words::<FindingsWords>();
         let look = &cx.style.text;
         draw.text(rest.rect(), &TextRun::new(self.text(&words, cx.format())).look(look).color(cx.resolve(&look.color)).elide());

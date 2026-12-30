@@ -7,6 +7,7 @@ use crate::contract::{MeasureCx, PaintUi, Props as _};
 use crate::controls::disclosure::DisclosureGlyph;
 use crate::primitives::{IconSpec, Span, TextRun};
 use crate::runtime::env::Label;
+use crate::style::marks;
 use crate::style::{StyleColor, TextLook, TypeRole, grown};
 use craft_behavior::{ColumnKey, Flow, Metrics, PartKey};
 use craft_theme::ControlSize;
@@ -14,9 +15,9 @@ use egui::{Rect, Vec2, vec2};
 use smallvec::SmallVec;
 
 /// The chevron of the up half of a step strip.
-const UP_GLYPH: DisclosureGlyph = DisclosureGlyph { open: -1.0, ..DisclosureGlyph::dropdown_form() };
+const UP_GLYPH: DisclosureGlyph = DisclosureGlyph { open: -1.0, ..DisclosureGlyph::dropdown_form().standing_for(marks::STEP_UP) };
 /// The chevron of the down half of a step strip.
-const DOWN_GLYPH: DisclosureGlyph = DisclosureGlyph { open: 1.0, ..DisclosureGlyph::dropdown_form() };
+const DOWN_GLYPH: DisclosureGlyph = DisclosureGlyph::dropdown_form().standing_for(marks::STEP_DOWN);
 
 /// Something a field draws beside its text.
 pub struct Adornment {

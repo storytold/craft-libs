@@ -123,7 +123,8 @@ fn resolve_inputs(inputs: &TokenInputs) -> Arc<UiTokens> {
         &inputs.app_icon_sets,
         Some(&inputs.added_icons),
     );
-    Arc::new(if inputs.changes.is_empty() { tokens } else { tokens.changed(&inputs.changes) })
+    let tokens = if inputs.changes.is_empty() { tokens } else { tokens.changed(&inputs.changes) };
+    Arc::new(if inputs.own_icons.is_empty() { tokens } else { tokens.with_own_icons(&inputs.own_icons) })
 }
 
 /// What the resolved root tokens depend on. The sizes, the icon packs and the app-icon sets are compared by identity, as `set_input` does.
@@ -148,6 +149,8 @@ pub(crate) struct TokenInputs {
     pub(super) added_icons: Arc<AddedIcons>,
     /// The changes the scopes make to the resolved set, outermost first (`ThemeScope::message_box`, `ThemeScope::adjust`).
     pub(super) changes: Vec<TokenChange>,
+    /// The lists of the app's own icons.
+    pub(super) own_icons: crate::style::OwnLists,
 }
 
 impl TokenInputs {
@@ -167,6 +170,7 @@ impl TokenInputs {
             app_icon_sets: root.app_icon_sets.clone(),
             added_icons: root.added_icons.clone(),
             changes: Vec::new(),
+            own_icons: Default::default(),
         }
     }
 
@@ -186,6 +190,7 @@ impl TokenInputs {
             && (Arc::ptr_eq(&self.app_icon_sets, &other.app_icon_sets) || self.app_icon_sets == other.app_icon_sets)
             && same_added(&self.added_icons, &other.added_icons)
             && self.changes == other.changes
+            && self.own_icons == other.own_icons
     }
 
     fn same(&self, other: &TokenInputs) -> bool {
@@ -202,6 +207,7 @@ impl TokenInputs {
             && same_app_icon_sets(&self.app_icon_sets, &other.app_icon_sets)
             && same_added(&self.added_icons, &other.added_icons)
             && self.changes == other.changes
+            && self.own_icons == other.own_icons
     }
 }
 
