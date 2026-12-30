@@ -58,6 +58,9 @@ pub(super) struct BodyHooks<'b> {
     measured_body: Option<Vec2>,
     /// The header's size from this pass's measuring run; `None` without a header or inside the measuring run.
     measured_header: Option<Vec2>,
+    /// The header region is skipped this run because the OS title bar stands for it (`HeaderRegion::os_title`), read
+    /// in `read_before_open`: the container's `os_title_header` hook runs at the top of the body in its place.
+    os_title_stood: bool,
     measured_footer: Vec2,
     /// The height of the band under the body that the container's own parts take this run
     /// (`Container::footer_parts`); zero without one.
@@ -256,6 +259,7 @@ impl<'b> BodyHooks<'b> {
             frame_rtl: false,
             measured_body: None,
             measured_header: None,
+            os_title_stood: false,
             measured_footer: Vec2::ZERO,
             footer_band: 0.0,
             measured_end: None,

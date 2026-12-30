@@ -2,6 +2,7 @@
 //! Cancel or Escape takes back.
 
 use craft_behavior::Mixed;
+use craft_host::target::Os;
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft_ui::dialog::{Dialog, DialogPlacement};
@@ -9,8 +10,8 @@ use craft_ui::edit::{GestureHost, StepName, UndoMarks};
 use craft_ui::runtime::env::RootEnv;
 use craft_ui::runtime::frame::{OuterEdit, take_output};
 use craft_ui::sections::{DialogRole, FooterButton};
-use craft_ui::testing::{Fixture, trial};
-use egui::{Context, Key, Modifiers};
+use craft_ui::testing::{Fixture, pointer, trial};
+use egui::{Context, Key, Modifiers, Pos2, Rect, Ui, ViewportInfo, vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -229,5 +230,101 @@ fn dialog_placement_keeps_edits_outside_a_modeless_dialog() {
         app.drain(&windows.ctx);
         assert!(app.doc.values.snap, "closing the tool leaves the document edit in place, embedded {embedded}");
         assert!(app.outer.is_empty(), "the tool holds no undo step, embedded {embedded}: {:?}", app.outer);
+    }
+}
+
+/// An OS-framed window stands for the dialog's header, and the outer gesture still starts before the body's fields
+/// run: two edits and OK leave one undo step named by the title, and Cancel takes the edits back.
+#[trial]
+fn an_os_framed_window_dialog_still_runs_its_outer_gesture() {
+    for cancel in [false, true] {
+        // The rule is the OS frame's: the shell runs on macOS whatever the OS the trial runs on, so the dialog
+        // window opens with the system's decorations and title bar.
+        let shell = craft_host::target::ShellInfo::default().os(Os::Mac).caps(craft_host::target::Caps::native(Os::Mac));
+        let windows = craft_ui_test_kit::windows::Windows::with(craft_ui::runtime::InstallSpec::new(
+            shell,
+            Arc::new(craft_ui::testing::windows::FakeSystem::new()),
+        ));
+        let given = Rect::from_min_size(Pos2::new(100.0, 100.0), vec2(900.0, 700.0));
+        windows.child_info(ViewportInfo {
+            inner_rect: Some(given),
+            outer_rect: Some(given),
+            native_pixels_per_point: Some(1.0),
+            focused: Some(true),
+            ..Default::default()
+        });
+        let app = Rc::new(RefCell::new(App { open: true, ..App::default() }));
+        let state = Rc::clone(&app);
+        let mut show = move |ui: &mut Ui| {
+            let mut app = state.borrow_mut();
+            app.drain(ui.ctx());
+            let App { doc, host, open, .. } = &mut *app;
+            let values = doc.values;
+            Dialog::new(TITLE)
+                .viewport()
+                .opened(Bind::bound(open))
+                .outer_gesture(true)
+                .buttons([FooterButton::new("OK", DialogRole::Accept), FooterButton::new("Cancel", DialogRole::Cancel)])
+                .show(ui, |ui, _| {
+                    let snap = Checkbox::new(Bind::given(values.snap)).label("Snap").show(ui);
+                    for event in snap.events {
+                        host.handle(doc, event, |doc, snap| doc.set(Values { snap, ..doc.values }));
+                    }
+                    let grid = Checkbox::new(Bind::given(values.grid)).label("Show Grid").show(ui);
+                    for event in grid.events {
+                        host.handle(doc, event, |doc, grid| doc.set(Values { grid, ..doc.values }));
+                    }
+                });
+        };
+        let place = |out: &craft_ui_test_kit::windows::Out, text: &str| {
+            out.texts.iter().find_map(|(window, texts)| {
+                texts
+                    .iter()
+                    .find(|painted| painted.text == text && painted.visible_bounds.is_positive())
+                    .map(|painted| (*window, painted.visible_bounds.center()))
+            })
+        };
+        let first = windows.frame(vec![], vec![], &mut show);
+        let (window, builder) =
+            first.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some(TITLE)).expect("the dialog opened a window");
+        let window = *window;
+        assert_eq!(builder.decorations, Some(true), "cancel {cancel}: the OS draws the window's frame and title bar");
+        let mut out = first;
+        for _ in 0..4 {
+            out = windows.frame(vec![], vec![], &mut show);
+        }
+        let mut click = |text: &str| {
+            let (at_window, at) = place(&out, text).unwrap_or_else(|| panic!("{text} shows"));
+            assert_eq!(at_window, window, "cancel {cancel}: {text} shows in the dialog's window");
+            for event in [pointer::moved(at), pointer::press(at), pointer::release(at)] {
+                windows.send(window, vec![event]);
+                out = windows.frame(vec![], vec![], &mut show);
+            }
+            for _ in 0..4 {
+                out = windows.frame(vec![], vec![], &mut show);
+            }
+        };
+        click("Snap");
+        click("Show Grid");
+        {
+            let app = app.borrow();
+            assert_eq!(app.doc.values, Values { snap: true, grid: true }, "cancel {cancel}: each click edits the document");
+            assert!(app.host.is_active(), "cancel {cancel}: the dialog's gesture runs while it is open");
+            assert_eq!(outer_steps(&app).0, vec!["Begin"], "cancel {cancel}: the gesture began before the fields ran: {:?}", app.outer);
+        }
+        click(if cancel { "Cancel" } else { "OK" });
+        app.borrow_mut().drain(&windows.ctx);
+        let app = app.borrow();
+        assert!(!app.open, "cancel {cancel}: the button closes the dialog");
+        if cancel {
+            assert_eq!(outer_steps(&app), (vec!["Begin", "Cancel"], true), "Cancel: one cancelled outer gesture: {:?}", app.outer);
+            assert!(app.doc.steps.is_empty(), "Cancel leaves no undo step: {:?}", app.doc.steps);
+            assert_eq!(app.doc.values, Values::default(), "Cancel restores both values");
+        } else {
+            assert_eq!(outer_steps(&app), (vec!["Begin", "Commit"], true), "OK: one outer gesture: {:?}", app.outer);
+            assert!(!app.host.is_active(), "OK ends the dialog's gesture");
+            assert_eq!(app.doc.steps, vec![(Values::default(), Some(TITLE.to_owned()))], "one step for the dialog, named by its title");
+            assert_eq!(app.doc.values, Values { snap: true, grid: true }, "OK keeps both edits");
+        }
     }
 }

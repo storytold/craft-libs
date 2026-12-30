@@ -1108,12 +1108,14 @@ impl BodyHooks<'_> {
             self.props = resolved;
         }
         // A header the OS title bar stands for is gone in a window whose frame the OS draws: every later step and
-        // region reads the props without it.
+        // region reads the props without it. The container's `os_title_header` hook runs at the top of the body in
+        // the header's place, so the flag is recorded here, while the header is still readable.
         if let Mount::Viewport { fallback, spec } = &self.props.mount
             && self.props.header.is_some_and(|header| header.os_title)
             && windows::os_title_bar(&ctx, id, fallback.rank, spec.as_ref())
         {
             Arc::make_mut(&mut self.props).header = None;
+            self.os_title_stood = true;
         }
         let props = Arc::clone(&self.props);
         let props = &*props;
@@ -2416,10 +2418,9 @@ impl BodyHooks<'_> {
             plan.id,
         );
         let mut bars = Vec2::ZERO;
-        let mut end = |ui: &mut Ui, bcx: &mut BodyCx<'_>| comp.fill_body_end(ui, bcx);
         self.body_size = match props.transform {
-            Some(transform) => self.run_transformed(&run, ui, (transform, core.root_sense, plan.rect, body_rect), &mut bcx, &mut bars, &mut end),
-            None => self.run_body(&run, ui, body_rect, &mut bcx, &mut bars, &mut end),
+            Some(transform) => self.run_transformed(&run, ui, (transform, core.root_sense, plan.rect, body_rect), comp, &mut bcx, &mut bars),
+            None => self.run_body(&run, ui, body_rect, comp, &mut bcx, &mut bars),
         };
         plan.close = plan.close.or(bcx.close_requested());
         plan.bars_inset = bars;
@@ -2434,9 +2435,9 @@ impl BodyHooks<'_> {
         run: &BodyRun<'_>,
         ui: &mut Ui,
         (transform, root_sense, rect, body_rect): (craft_behavior::CanvasTransform, craft_behavior::Sense, Rect, Rect),
+        comp: &mut dyn ContainerView,
         bcx: &mut BodyCx<'_>,
         bars: &mut Vec2,
-        end: &mut dyn FnMut(&mut Ui, &mut BodyCx<'_>),
     ) -> Option<Vec2> {
         let parent = ui.layer_id();
         let layer = areas::body_layer(parent, run.id);
@@ -2445,7 +2446,7 @@ impl BodyHooks<'_> {
             // Coordinate reads during sizing need the current mapping. Restore it afterward because egui keeps
             // layer transforms across frames, and a sizing run may never show the layer.
             return areas::with_layer_transform(run.ctx, layer, tf, || {
-                self.run_body(run, &mut measure_layer_ui(ui, layer, body_rect), body_rect, bcx, bars, end)
+                self.run_body(run, &mut measure_layer_ui(ui, layer, body_rect), body_rect, comp, bcx, bars)
             });
         }
         if self.props.arena {
@@ -2454,27 +2455,29 @@ impl BodyHooks<'_> {
         let forward = areas::Forward { root: run.id, sense: response::to_egui(root_sense), rect: rect.intersect(ui.clip_rect()) };
         let body_layer =
             areas::BodyLayer { parent, layer, transform: tf, at: body_rect.min, clip: body_rect.intersect(ui.clip_rect()), forward: Some(forward) };
-        areas::show_body_layer(run.ctx, body_layer, |area_ui| self.run_body(run, area_ui, body_rect, bcx, bars, end))
+        areas::show_body_layer(run.ctx, body_layer, |area_ui| self.run_body(run, area_ui, body_rect, comp, bcx, bars))
     }
 
-    /// The body region's run at `at` in `parent`: its `Ui`, its layout and the label columns its rows share, then the
-    /// body-end hook `end`. Returns the size the body took.
+    /// The body region's run at `at` in `parent`: its `Ui`, its layout and the label columns its rows share, the
+    /// container's `os_title_header` hook before the body's content where the OS title bar stands for the header,
+    /// then the body-end hook. Returns the size the body took.
     fn run_body(
         &mut self,
         run: &BodyRun<'_>,
         parent: &mut Ui,
         at: Rect,
+        comp: &mut dyn ContainerView,
         bcx: &mut BodyCx<'_>,
         bars: &mut Vec2,
-        end: &mut dyn FnMut(&mut Ui, &mut BodyCx<'_>),
     ) -> Option<Vec2> {
         let mut body_ui = body_ui(run, parent, at);
         let installed = Env::install_for(&body_ui, run.env.clone());
         let mut labels = LabelsFound::default();
+        let os_title = self.os_title_stood;
         // The size the body took: a scrolling body takes the visible part of its content, since its region is a
         // child that allocates nothing in `body_ui`.
         let took = match run.scroll {
-            Some(scroll) => self.run_scrolled(run, scroll, &mut body_ui, at, bcx, &mut labels, bars),
+            Some(scroll) => self.run_scrolled(run, scroll, &mut body_ui, at, comp, bcx, &mut labels, bars),
             // A row that places its block itself asks for its children's width, not the room it spans.
             None => {
                 let (body, settle) = (&mut *self.body, &self.settle);
@@ -2483,6 +2486,9 @@ impl BodyHooks<'_> {
                     shared_labels(ui, (run.id, run.layout_id), run.columns, run.room_x, settle.clone(), &mut labels, |ui| {
                         if run.real && run.node && ui.unique_id() != body_id {
                             crate::runtime::egui::access::note_layout_body(ui.ctx(), ui.unique_id());
+                        }
+                        if os_title {
+                            comp.fill_os_title_header(ui, bcx);
                         }
                         body(ui, bcx)
                     })
@@ -2498,7 +2504,7 @@ impl BodyHooks<'_> {
             crate::runtime::egui::alloc::space(&mut body_ui, Vec2::new(0.0, took.map_or(0.0, |size| size.y)));
         }
         let before = body_ui.min_rect().height();
-        end(&mut body_ui, bcx);
+        comp.fill_body_end(&mut body_ui, bcx);
         let ended = body_ui.min_rect().height() - before;
         let took = took.map(|size| Vec2::new(size.x, size.y + ended));
         Env::restore(run.ctx, installed);
@@ -2537,6 +2543,7 @@ impl BodyHooks<'_> {
         scroll: Scroll,
         body_ui: &mut Ui,
         at: Rect,
+        comp: &mut dyn ContainerView,
         bcx: &mut BodyCx<'_>,
         labels: &mut LabelsFound,
         bars: &mut Vec2,
@@ -2556,8 +2563,14 @@ impl BodyHooks<'_> {
             scope::record_line(run.ctx, region.seen, Some(region.seen.top() + line.first_baseline), None);
         }
         let (body, settle) = (&mut *self.body, &self.settle);
+        let os_title = self.os_title_stood;
         layout::run_body_measured(&mut region.ui, &region.env, run.layout_id, run.layout, run.gap, run.line, |ui| {
-            shared_labels(ui, (run.id, run.layout_id), run.columns, run.room_x, settle.clone(), labels, |ui| body(ui, bcx))
+            shared_labels(ui, (run.id, run.layout_id), run.columns, run.room_x, settle.clone(), labels, |ui| {
+                if os_title {
+                    comp.fill_os_title_header(ui, bcx);
+                }
+                body(ui, bcx)
+            })
         });
         self.scrolled(run, scroll, at, region, bars)
     }

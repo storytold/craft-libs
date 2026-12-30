@@ -8,6 +8,7 @@ use crate::contract::{
     Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, DragBand, FooterPlace, FooterRegion, Gap, HeaderRegion, Mount, Overlay,
     Pad, Props as _, Role, SaveKey, Show as _, ShowContainer as _,
 };
+use crate::display::{Shade, Text};
 use crate::edit::outer::{self, OuterEnd};
 use crate::notices::{Notice, NoticeLayout};
 use crate::runtime::access::Access;
@@ -773,6 +774,18 @@ impl Container for Dialog<'_> {
         let pass = ui.ctx().cumulative_pass_nr();
         cx.memory::<KeptRoom>().0 = room.map(|rect| Kept { pass, slot: TitleSlot { rect, slot } });
         self.keep_window_draggable(ui);
+    }
+
+    /// The OS title bar stands for the header, so the header hook never runs: the outer gesture still starts here,
+    /// before the body's fields run, and the title note shows as a muted line at the top of the body. The title bar
+    /// carries the label itself, so no title row is drawn.
+    fn os_title_header(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
+        if self.holds_outer_gesture() {
+            outer::keep(ui.ctx(), cx);
+        }
+        if let Some(note) = self.title_note.as_ref() {
+            Text::new(note.clone()).shade(Shade::Muted).show(ui);
+        }
     }
 
     /// The refusal notice, under the body and above the footer: the reason is read in every run, after the body ran.
