@@ -36,9 +36,18 @@ impl PenSource {
         self.readings.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Queues one tablet reading in order; `None` says the pen left the tablet.
+    /// Queues one tablet reading in order; `None` says the pen left the tablet. A lift preserves
+    /// the origin of a queued pen tap, but establishes no origin on its own.
     pub fn set(&self, sample: Option<PointerSample>) {
-        self.set_with_verified_kind(sample, sample.map(|_| PointerKind::Pen));
+        if sample.is_some() {
+            self.set_with_verified_kind(sample, Some(PointerKind::Pen));
+            return;
+        }
+        let mut readings = self.lock();
+        readings.current = None;
+        if readings.queued.is_empty() || readings.verified_kind != Some(Some(PointerKind::Pen)) {
+            readings.verified_kind = Some(None);
+        }
     }
 
     /// Atomically records a reading and its origin, using `PointerKind::Pen` for any supplied sample and `kind` otherwise.
@@ -91,6 +100,11 @@ impl PenSource {
         // locks can consume the next producer event's origin without its samples.
         let latest = readings.current;
         let contact = samples.last().copied().filter(|sample| sample.pressure > 0.0);
+        // A repair or mixed pass can retire the lifted tap without reporting an origin. Its
+        // pen origin belongs to those samples, never to a later physical move.
+        if consume && !consume_origin && latest.is_none() && !samples.is_empty() && readings.verified_kind == Some(Some(PointerKind::Pen)) {
+            readings.verified_kind = None;
+        }
         let current = match contact {
             Some(contact) if latest.is_none_or(|latest| latest.pressure <= 0.0) => Some(contact),
             _ => latest,
