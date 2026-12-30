@@ -626,8 +626,9 @@ pub struct HandTool {
     /// during the drag, so the next drag pans from the zoomed view instead of undoing it. `start` itself stays
     /// the press-time view `cancel` restores.
     base: Option<(CanvasView, Pos2)>,
-    /// The settled target's zoom at the last drag or release that read it, so a zoom that lands between drags is
-    /// told from an ease still running at the press.
+    /// The zoom the drag last emitted through [`ToolContext::pan_view`], or the settled target's zoom at the press
+    /// before any drag, so a zoom that lands between drags is told from an ease still running at the press and from
+    /// the drag's own emission of the displayed zoom.
     seen_zoom: Option<f64>,
     /// The pointer at the previous drag pass: a drag step is the flick's input.
     last: Pos2,
@@ -824,6 +825,7 @@ impl CanvasTool for HandTool {
         pan(&mut next, Self::drag_offset(pointer.pos - from, cx));
         self.limit_pan(&view, &mut next, cx);
         cx.pan_view(next, self.scroll_all);
+        self.seen_zoom = Some(next.zoom);
         self.flick.drag(pointer.time, delta);
         if delta != egui::Vec2::ZERO {
             cx.request_repaint();
