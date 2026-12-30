@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use craft_automation::client::{ConnectError, ControlClient};
 use craft_automation::control::{
@@ -532,19 +532,11 @@ fn send_once(unsent: &RefCell<Option<TcpStream>>) -> bool {
     true
 }
 
-/// Waits until the server has queued the request just sent, and leaves it in the queue.
-fn wait_until_queued(channel: &mut ControlChannel) {
-    let queued = Cell::new(false);
-    let started = Instant::now();
-    while !queued.get() {
-        assert!(started.elapsed() < HANG, "the server queues the request");
-        let taken = channel.next_request_if(|_| {
-            queued.set(true);
-            false
-        });
-        assert!(taken.is_none(), "the request stays in the queue");
-        std::thread::yield_now();
-    }
+/// A channel that already holds the first request the server puts in `rx`.
+fn channel_with_its_request(rx: &Receiver<ControlRequest>) -> ControlChannel {
+    let (tx, queued) = channel();
+    tx.send(rx.recv_timeout(HANG).expect("the server queues the request")).expect("the channel is open");
+    ControlChannel::new(queued)
 }
 
 /// What an app does with the requests in one frame, each step in turn.
@@ -560,18 +552,18 @@ enum Step {
 /// is drawn after the last.
 fn reply_over_frames(pickup: Duration, frames: &[&'static [Step]]) -> Value {
     let step = Rc::new(Cell::new(&[] as &'static [Step]));
-    let channel = Rc::new(RefCell::new(None::<ControlChannel>));
+    let served = Rc::new(RefCell::new(None::<Receiver<ControlRequest>>));
     let request = Rc::new(RefCell::new(None::<TcpStream>));
-    let (now, taken, unsent) = (step.clone(), channel.clone(), request.clone());
+    let (now, queue, unsent) = (step.clone(), served.clone(), request.clone());
+    let mut channel = None::<ControlChannel>;
     let mut fx = Fixture::new(move |_| {
         if send_once(&unsent) {
-            wait_until_queued(taken.borrow_mut().as_mut().expect("the server's channel"));
+            channel = queue.borrow().as_ref().map(channel_with_its_request);
         }
         for step in now.get() {
             match step {
                 Step::Works(deadlines) => std::thread::sleep(pickup * *deadlines),
                 Step::Answers => {
-                    let mut channel = taken.borrow_mut();
                     while let Some(request) = channel.as_mut().and_then(ControlChannel::next_request) {
                         request.reply.send(json!({"ok": true, "result": "done"})).expect("replied");
                     }
@@ -581,7 +573,7 @@ fn reply_over_frames(pickup: Duration, frames: &[&'static [Step]]) -> Value {
     });
     let (rx, server) =
         server::listen_with(0, TOKEN.into(), WindowHost::of(fx.ctx()), ServerLimits::default().pickup_deadline(pickup)).expect("started");
-    *channel.borrow_mut() = Some(ControlChannel::new(rx));
+    *served.borrow_mut() = Some(rx);
     let (stream, mut reader) = authenticated(server.addr);
     *request.borrow_mut() = Some(stream);
     for steps in frames {
