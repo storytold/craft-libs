@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-menu: Rename keeps to the shortcut set its form was opened for
+
+- In the Keyboard Shortcuts dialog, Rename renamed the set that was active when the user pressed the button. When the app
+  made another set active while the form was open, that set got the new name. The form now renames the set it was opened
+  for, and says "The set was not found" when that set is gone. Delete also refuses a set that is gone.
+- Rename with the name left as it was reports `Outcome::Changed` only when another set had to make way for a new built-in
+  set of the same name. A refused rename also reports `Outcome::Changed` when any set, including the one the form was
+  opened for, had to make way for a new built-in of the same name. A refused delete reports that change too.
+- The New Set and Rename forms close when the app takes the sets away, switches to command lists, or makes the dialog
+  read-only, and then no longer take Escape.
+
 ### craft-geom, craft-pathops: small shapes on paths that go far away keep their area
 
 - New `polygon_area` in `craft-geom` gives the signed area of a polygon. It, `signed_area`, `SubPath::signed_area` and
