@@ -66,7 +66,9 @@ const TRANSLATION_REST: f64 = 0.01;
 
 impl Input {
     fn advance(&mut self, now: Instant) {
-        if self.last_report.is_none_or(|t| now.duration_since(t) > Duration::from_millis(125)) {
+        // Expire a missing release. An explicit stop already finished integrating the
+        // gesture, so keep its motion and active time until the next frame drains them.
+        if self.velocity != [0.0; 6] && self.last_report.is_none_or(|t| now.duration_since(t) > Duration::from_millis(125)) {
             self.velocity = [0.0; 6];
             self.motion = [0.0; 6];
             self.active_seconds = [0.0; 6];

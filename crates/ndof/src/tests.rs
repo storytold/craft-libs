@@ -47,6 +47,28 @@ fn a_lost_release_stops_navigation_even_when_buttons_arrive() {
 }
 
 #[test]
+fn a_delayed_redraw_keeps_a_released_pull_once_and_discards_a_stale_hold() {
+    let start = Instant::now();
+    let release = start + Duration::from_millis(20);
+    let delayed = start + Duration::from_secs(1);
+    let pull = [0, 350, 0, 0, 0, 0];
+    let gesture = |last| {
+        let mut input = Input::default();
+        input.axes(start, pull);
+        input.axes(release, last);
+        input
+    };
+    let expected = gesture([0; 6]).take(release);
+    assert!(expected.motion[2] > 0.0);
+    let mut released = gesture([0; 6]);
+    let step = released.take(delayed);
+    assert_eq!(step.motion, expected.motion);
+    assert!(!step.moving);
+    assert_eq!(released.take(delayed).motion, [0.0; 4]);
+    assert_eq!(gesture(pull).take(delayed).motion, [0.0; 4]);
+}
+
+#[test]
 fn moving_only_the_zoom_and_twist_axes_cannot_scroll_a_list() {
     let start = Instant::now();
     let mut input = Input::default();
