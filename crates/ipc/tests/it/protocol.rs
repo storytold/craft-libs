@@ -269,6 +269,18 @@ fn oversized_event_delivers_an_overflow_marker() {
 }
 
 #[test]
+fn a_long_link_id_is_refused_whatever_the_app_checks() {
+    let harness = boot();
+    let mut client = Client::connect(&harness.socket, &harness.token);
+    let long = "x".repeat(craft_ipc::bulk::LINK_ID_MAX + 1);
+    let refused = client.call(1, "frames.open", json!({"link_id": long, "format": "rgba8_premul", "scale": 1.0}));
+    assert_eq!(refused["error"]["code"], json!("bad_params"), "{refused}");
+    assert_eq!(*harness.frames.open_count.lock().unwrap(), 0, "the app never saw the request");
+    drop(client);
+    harness.server.shutdown().unwrap();
+}
+
+#[test]
 fn bulk_round_trip_returns_the_frame_bytes() {
     let harness = boot();
     let mut client = Client::connect(&harness.socket, &harness.token);

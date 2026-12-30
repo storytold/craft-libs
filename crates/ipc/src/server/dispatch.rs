@@ -7,6 +7,7 @@ use serde_json::{Map, Value, json};
 use super::events::{self, Subscription};
 use super::provider;
 use super::{Activation, Assets, Hub, lock};
+use crate::bulk::LINK_ID_MAX;
 use crate::error::LinkError;
 use crate::moniker::Moniker;
 use crate::payload::OpenPayload;
@@ -180,6 +181,10 @@ fn validate_open(params: &Value) -> Result<(), LinkError> {
 
 fn frames_open(hub: &Hub, conn_id: u64, params: &Value) -> Result<Value, LinkError> {
     let obj = wire::params_object(params)?;
+    // Checked here as well as in `FrameSpec`: an app's own `Frames` need not parse the id.
+    if obj.get("link_id").and_then(Value::as_str).is_some_and(|id| id.len() > LINK_ID_MAX) {
+        return Err(LinkError::BadParams(format!("link_id must be at most {LINK_ID_MAX} bytes")));
+    }
     // Only this connection's thread adds tickets under `conn_id`, so the count cannot grow
     // between here and the insert below.
     if lock(&hub.tickets).values().filter(|id| **id == conn_id).count() >= wire::MAX_TICKETS {
