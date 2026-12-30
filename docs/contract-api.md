@@ -3978,6 +3978,7 @@ Painters, `Draw`, the sensing core, the text adapter and `ImeSurface`.
 - `craft_ui::primitives::Thumbnails`: `pub struct Thumbnails<K: TextureKey>`. Thumbnails of one kind (layers, channels, snapshots, a grid's files) over one store: what every list and grid draws its pictures with.
   - `pub fn waited(&self, ctx: &Context, key: &K) -> Option<f64>`. Seconds `key` has waited for its picture since its job was queued, `None` when no job of it waits (`TextureLoader::waited`).
   - `pub fn in_context(ctx: &Context, salt: impl std::hash::Hash + std::fmt::Debug, options: ThumbnailOptions) -> Self`. The thumbnails stored in `ctx` under `salt`, made with `options` the first time; the loader and its store live under the same salt.
+  - `pub fn remove(ctx: &Context, salt: impl std::hash::Hash)`. Removes the thumbnails with keys of type `K` stored in `ctx` under `salt`: their pictures, their jobs, their options and the record itself.
   - `pub fn state(&self, ctx: &Context, source: &dyn ThumbSource<K>, key: &K, request: &ThumbRequest, priority: Priority) -> TextureState`. What `key` shows now; renders or queues it when its revision has no picture yet.
   - `pub fn paint_cell(&self, cx: &ContentPainterCx<'_>, rect: Rect, source: &dyn ThumbSource<K>, key: &K, paper: Option<DataColor>) -> bool`. Requests, resolves and paints the thumbnail of `key` in `rect`: a [`ThumbRequest::for_cell`] at the rect's longer side and the display scale, [`state`] at `Priority::VISIBLE`, and [`paint`] with the default [`ThumbPaint`], or with the checker off and `paper` under it when `paper` is set.
   - `pub fn paint(&self, cx: &ContentPainterCx<'_>, rect: Rect, state: &TextureState, paint: &ThumbPaint) -> bool`. Paints `state` into `rect` and returns whether it drew anything:
@@ -4175,6 +4176,7 @@ Frosted backdrops: a bounded blurred composition of the layers under a surface, 
 - `craft_ui::primitives::textures::Thumbnails`: `pub struct Thumbnails<K: TextureKey>`. Thumbnails of one kind (layers, channels, snapshots, a grid's files) over one store: what every list and grid draws its pictures with.
   - `pub fn waited(&self, ctx: &Context, key: &K) -> Option<f64>`. Seconds `key` has waited for its picture since its job was queued, `None` when no job of it waits (`TextureLoader::waited`).
   - `pub fn in_context(ctx: &Context, salt: impl std::hash::Hash + std::fmt::Debug, options: ThumbnailOptions) -> Self`. The thumbnails stored in `ctx` under `salt`, made with `options` the first time; the loader and its store live under the same salt.
+  - `pub fn remove(ctx: &Context, salt: impl std::hash::Hash)`. Removes the thumbnails with keys of type `K` stored in `ctx` under `salt`: their pictures, their jobs, their options and the record itself.
   - `pub fn state(&self, ctx: &Context, source: &dyn ThumbSource<K>, key: &K, request: &ThumbRequest, priority: Priority) -> TextureState`. What `key` shows now; renders or queues it when its revision has no picture yet.
   - `pub fn paint_cell(&self, cx: &ContentPainterCx<'_>, rect: Rect, source: &dyn ThumbSource<K>, key: &K, paper: Option<DataColor>) -> bool`. Requests, resolves and paints the thumbnail of `key` in `rect`: a [`ThumbRequest::for_cell`] at the rect's longer side and the display scale, [`state`] at `Priority::VISIBLE`, and [`paint`] with the default [`ThumbPaint`], or with the checker off and `paper` under it when `paper` is set.
   - `pub fn paint(&self, cx: &ContentPainterCx<'_>, rect: Rect, state: &TextureState, paint: &ThumbPaint) -> bool`. Paints `state` into `rect` and returns whether it drew anything:
@@ -6006,7 +6008,7 @@ Text dumps for tests: ordered `key = value` lines compared exactly with a file, 
   - `pub fn commands(&mut self, commands: CommandInput) -> &mut Self`. The command input of every following pass, whole, as an app's `FrameInput.commands` gives it: the states and gate a runner folds from the stories it shows ([`Story::command_states`]).
   - `pub fn pixels_per_point(&mut self, pixels_per_point: f32) -> &mut Self`. The pixels per point of every following frame.
   - `pub fn record_paint(&mut self) -> &mut Self`. Keeps what every following frame paints, for [`Fixture::take_paint`].
-  - `pub fn take_paint(&mut self) -> Option<fixture::FullOutput>`. What the frames painted since the last call, as a renderer takes it: the latest frame's shapes and every texture change since. `None` unless [`Fixture::record_paint`] was called.
+  - `pub fn take_paint(&mut self) -> Option<fixture::FullOutput>`. The last frame's shapes and the texture changes since the last call, without the images of textures freed before the last frame.
   - `pub fn command_state(&mut self, command: impl Into<CommandRef>, state: CommandState) -> &mut Self`. Gives app-scope `command` this state in every following pass, as an app's `FrameInput.commands` does; a later call for the same command replaces the earlier one.
   - `pub fn gate(&mut self, gate: CommandGate) -> &mut Self`. Sets the app's one gate over commands for every following pass, as an app's `FrameInput.commands` does.
   - `pub fn overrides(&mut self, overrides: std::sync::Arc<craft_keymap::Overrides>) -> &mut Self`. Sets the user's binding overrides for every following pass, as an app's `FrameInput.commands` does: the keymap is rebuilt when the `Arc` is another one.
@@ -6162,7 +6164,7 @@ A fixed-rate frame driver over a context.
   - `pub fn new() -> Self`. A fresh context with the runtime installed.
   - `pub fn pixels_per_point(&mut self, pixels_per_point: f32)`. The window's pixels per point in every following frame.
   - `pub fn record_paint(&mut self)`. Keeps what every following frame paints, for [`Frames::take_paint`].
-  - `pub fn take_paint(&mut self) -> Option<fixture::FullOutput>`. What the frames painted since the last call, as a renderer takes it: the last frame's shapes and every texture change since. `None` unless [`Frames::record_paint`] was called.
+  - `pub fn take_paint(&mut self) -> Option<fixture::FullOutput>`. The last frame's shapes and the texture changes since the last call, without the images of textures freed before the last frame.
   - `pub fn over(ctx: Context) -> Self`. Frames on `ctx`, a context the caller made (an app's own, which its code reads outside the frames), with the runtime installed on it unless it already is, as an app installs it: without the stories' command sets.
   - `pub fn uninstalled() -> Self`. A fresh context without the runtime, for frames that ran before `install`.
   - `pub fn install(&mut self)`. Installs the runtime on the context.

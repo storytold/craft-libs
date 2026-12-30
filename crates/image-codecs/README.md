@@ -311,10 +311,14 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
   RATIONAL values in place, ResolutionUnit set to 2, an entry that can't be rewritten removed
   from IFD0 without moving any other data. IFD1 (the thumbnail's) is left as it is.
 * **Resolution without decoding** (module `resolution_probe`): `file_resolution(bytes)` reads
-  the pixels per inch a JPEG, PNG, WebP, BMP or classic TIFF records from its headers alone, for
-  placing a picture at its physical size before (or without) decoding it. JPEG, PNG, WebP and
-  TIFF answer as `decode` would; BMP reads the info header's pixels per metre. Values outside
-  1–100 000 ppi count as none.
+  pixels per inch from the metadata of a JPEG, PNG, WebP, BMP, TIFF or BigTIFF without decoding
+  pixels, so you can place a picture at its physical size. JPEG uses the same sources as `decode`.
+  PNG reads `pHYs` or falls back to `eXIf`, which it can also find after the image data. WebP
+  reads `EXIF`. The probe skips XMP in both PNG and WebP. TIFF reads the page that `decode`
+  opens, and BMP reads the info header's pixels per meter. The axes are those of the upright image. Values
+  outside 1–100 000 ppi count as none. For an image decoded with your own `Limits`, call
+  `file_resolution_with(bytes, &limits)`: the WebP decoder leaves out an `EXIF` chunk over
+  `max_alloc` and does not turn the image by it.
 * **JPEG**
   * 8-bit only. Neither decoder backend supports 12-bit.
   * A file cut off inside its image data decodes leniently (a baseline JPEG's missing rows come
@@ -352,6 +356,7 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
     `tiff_default_page` gives that page's index and directory offset without reading the
     directories after it, or the first directory's when `tiff_info` lists no full-resolution page
     with a size. `tiff_directory_resolution` reads the resolution of the directory at an offset.
+    A directory without a readable YResolution has its XResolution on both axes.
   * Banded decoding: the image is allocated once at its final size and each strip or row of
     tiles is decoded straight into it, in parallel on native targets, with at most one
     strip/tile-sized scratch buffer per worker (30 MP RGB8: Deflate 345 → 32 ms, LZW 428 → 43

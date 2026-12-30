@@ -308,8 +308,8 @@ struct Batch {
     previous_holds: Vec<(Key, Option<usize>)>,
     /// How many text events the strip left in egui's input.
     egui_texts: usize,
-    /// Each clipboard command of the pass, with its place among the frame's events.
-    clips: Vec<(EditCommand, usize)>,
+    /// Each clipboard or edit command, its place among the frame's events and its chord when known.
+    clips: Vec<(EditCommand, usize, Option<Chord>)>,
     /// The clipboard events the strip took from egui's input for a shortcut press that no component lists the command
     /// of (`Strip::event`), so a host reading what no component took gets them back.
     left_clips: Vec<LeftClip>,
@@ -427,8 +427,8 @@ struct Item {
     /// The press or text it came from; `None` for an intent of no one event.
     source: Option<Source>,
     reported: Option<Arc<crate::runtime::access::text::Report>>,
-    /// A hold binding fired this edit command (`Fired::from_hold`); `false` for every other intent.
-    from_hold: bool,
+    /// The keyboard shortcut that fired this edit command, if known.
+    edit_origin: crate::runtime::commands::EditOrigin,
 }
 
 /// The press or text an intent came from.
@@ -601,8 +601,8 @@ pub(crate) struct Stage {
     hold_ends: Vec<(Key, usize)>,
     /// The paste the focused component reads through its clipboard handle.
     pasted: Option<(Id, ClipContent)>,
-    /// Edit commands fired from the queue for the focused component, each with whether a hold binding fired it.
-    queued_edits: Vec<(EditCommand, bool)>,
+    /// Edit commands fired from the queue for the focused component and their shortcut origins.
+    queued_edits: Vec<(EditCommand, crate::runtime::commands::EditOrigin)>,
     /// A component read its intents in this pass, so the pass's UI is running: an edit fired from now on waits for the
     /// next pass.
     intents_read: bool,

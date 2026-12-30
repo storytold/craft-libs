@@ -64,7 +64,7 @@ pub use crate::runtime::audit::{in_run as in_audit_run, set as audit_replays};
 #[cfg(feature = "testing")]
 pub use crate::runtime::egui::fonts::before_providers_given;
 #[cfg(feature = "testing")]
-pub use crate::runtime::egui::repaint::{HeldWakes as HeldJobWakes, hold_wakes as hold_job_wakes};
+pub use crate::runtime::egui::repaint::{HeldWakes as HeldJobWakes, hold_wakes as hold_job_wakes, wake_after_cleanup};
 #[cfg(feature = "testing")]
 pub use crate::runtime::env::env_walks;
 #[cfg(feature = "testing")]

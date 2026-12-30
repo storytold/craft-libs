@@ -256,6 +256,123 @@ fn told_by_a_guard(second: &mut Ui, state: &State) {
     Dialog::new("Help").show(second, body);
 }
 
+fn told_by_a_round_value(ui: &mut Ui, selected: Option<u32>) {
+    for number in [1, 2] {
+        if selected == Some(number) {
+            Dialog::new("One").show(ui, body);
+        }
+    }
+    if selected.is_none() {
+        Dialog::new("None").show(ui, body);
+    }
+}
+
+fn told_by_a_shadowing_guard(ui: &mut Ui, job: Option<&Job>) {
+    match () {
+        _ if let Some(job) = job => drop(Dialog::new(job.name()).show(ui, body)),
+        _ => {}
+    }
+    if job.is_none() {
+        Dialog::new("No job").show(ui, body);
+    }
+    Dialog::new("Help").show(ui, body);
+}
+
+/// The second dialog of each pair is shown only where the first one is not.
+fn told_by_either_condition(first: &mut Ui, second: &mut Ui, third: &mut Ui, state: &State) {
+    if state.open || state.asks {
+        Dialog::new("One").show(first, body);
+    }
+    if !state.open && !state.asks {
+        Dialog::new("Two").show(first, body);
+    }
+    Dialog::new("Help").show(first, body);
+
+    if state.open || state.asks {
+        Dialog::new("One").show(second, body);
+        return;
+    }
+    if state.open {
+        Dialog::new("Never").show(second, body);
+    }
+    if state.asks {
+        Dialog::new("Never").show(second, body);
+    }
+    Dialog::new("Help").show(second, body);
+
+    match &state.job {
+        Some(job) if job.asks => drop(Dialog::new("One").show(third, body)),
+        Some(_) => drop(Dialog::new("Two").show(third, body)),
+        None => drop(Dialog::new("Three").show(third, body)),
+    }
+    Dialog::new("Help").show(third, body);
+}
+
+/// Both conditions ask for the same value.
+fn told_by_a_whole_condition(first: &mut Ui, second: &mut Ui, third: &mut Ui, state: &State) {
+    if state.open && state.asks {
+        Dialog::new("One").show(first, body);
+    }
+    if matches!(state.open && state.asks, true) {
+        Dialog::new("Two").show(first, body);
+    }
+
+    if state.open || state.asks {
+        Dialog::new("One").show(third, body);
+    }
+    if (state.open || state.asks) == false {
+        Dialog::new("Two").show(third, body);
+    }
+
+    if let Some(job) = &state.job
+        && job.asks
+    {
+        if job.asks {
+            Dialog::new("One").show(second, body);
+        }
+        Dialog::new("Two").show(second, body);
+    }
+}
+
+/// The source gives each round's value, so every pass shows as many dialogs.
+fn uneven_written_rounds(first: &mut Ui, second: &mut Ui, third: &mut Ui, state: &State) {
+    for number in [1, 2, 3] {
+        let last = number == LAST;
+        if number == 2 || last {
+            Dialog::new("Two").show(first, body);
+        }
+    }
+    Dialog::new("Help").show(first, body);
+
+    for (name, asks) in [("One", true), ("Two", false)] {
+        if !asks {
+            continue;
+        }
+        Dialog::new(name).show(second, body);
+    }
+    Dialog::new("Help").show(second, body);
+
+    for name in ["One", "Two", "Three"] {
+        Dialog::new(name).show(third, body);
+        if name == "Two" {
+            break;
+        }
+    }
+    Dialog::new("Help").show(third, body);
+}
+
+/// Each round shows one dialog, whichever way it goes.
+fn even_written_rounds(ui: &mut Ui, state: &State) {
+    for name in [&state.first, &state.second] {
+        if state.asks(name) {
+            Dialog::prompt(name).show(ui, body);
+        } else {
+            Dialog::new(name).show(ui, body);
+        }
+    }
+    Dialog::new("Help").show(ui, body);
+}
+
 /// The second arm runs where the first pattern does not match.
 fn told_by_the_arms_before(ui: &mut Ui, state: &State) {
     if let Some(Modal::Export) = &state.modal {

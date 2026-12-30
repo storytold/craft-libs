@@ -4,6 +4,274 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: each paragraph of a right-to-left interface's text has its own reading order
+
+- In a right-to-left interface, a text with an untranslated English paragraph and a Hebrew, Arabic or neutral one laid
+  out both from right to left, so `Show:` appeared as `:Show`. Each paragraph that a line break separates now has its own
+  direction, and its lines still start at the right edge. Apps change nothing.
+- `Wrap::ElideStart` shows the last paragraph of a text with several paragraphs, and `Wrap::ElideMiddle` the first and
+  the last, with the ellipsis between them. Before, they showed one earlier paragraph with an ellipsis at its end.
+
+### craft-color-ui, craft-draw: a midpoint diamond stays where the gradient mixes half and half
+
+- In `GradientEditor` and `GradientOverlay`, a stop whose stored midpoint is below 0.01 or above 0.99 shows its diamond
+  at 1% or 99% of the way to the next stop, where `sample` mixes the two colors evenly. Before, the diamond was drawn at
+  the stored value, which could be on a stop or outside the bar. The stored midpoint does not change.
+- New `stops::half_mix` gives that share of the way for a stored midpoint. `gradient_line::midpoint_location` uses it.
+- `GradientRamp::colors` also samples that place, so the bar draws the turn in the ramp.
+- `sample` centers a midpoint that is not a number. Before, it gave a color that was not a number.
+
+### craft-image-codecs: the resolution of a TIFF with only an XResolution, and of the page that opens
+
+- `decode`, `decode_tiff_page` and `tiff_directory_resolution` use a TIFF directory's XResolution for both axes when its
+  YResolution is absent or cannot be read. They gave no resolution.
+- `file_resolution` reads the TIFF page that `decode` opens, so a thumbnail stored before it no longer gives its own
+  resolution. It reads BigTIFF files too. Like `decode`, it assumes inches when the page's ResolutionUnit cannot be
+  read. Previously, `file_resolution` gave no resolution in that case.
+- `file_resolution` swaps the horizontal and vertical values of a JPEG, PNG, WebP or TIFF whose orientation turns it a
+  quarter, as `decode` and `probe_size` do. It gave them as stored.
+- New `file_resolution_with(bytes, limits)` for an app that decodes with its own `Limits`. The WebP decoder leaves out
+  an `EXIF` chunk larger than `max_alloc` and does not turn the image, so the values then stay as stored.
+- `probe_size` turns a PNG whose orientation is in an `eXIf` chunk after the image data, as `decode` does. It gave the
+  stored size.
+
+### craft-host, craft-ui-contract: an app can remove the thumbnails of a closed document
+
+- New `Thumbnails::remove(ctx, salt)`, called as `Thumbnails::<Key>::remove(ctx, salt)`. It frees everything that
+  `Thumbnails::in_context` stored under `salt`: the pictures, the jobs, the options and the record itself. Before,
+  `Thumbnails::retain` could drop the pictures and the jobs, but the options and an empty record stayed in the context
+  for each closed document.
+- `JobQueue` frees the jobs it drops, and the results it discards, after it has released its lock, and
+  `Thumbnails::retain` does the same with finished pictures. Before, a value in a job whose destructor called the queue
+  again, such as a `ThumbSource::revision_guard` that asks for a thumbnail, could lock up the thread.
+
+### craft-ui-patterns: a double click on a snapshot's name in `HistoryPanel` renames it
+
+- A double click on the name of a snapshot opens it for editing, as F2 and Rename in the row's menu do. Before, it only
+  selected the snapshot. A double click on a state, or on the blank part of a snapshot's row, still only selects the row.
+- The rename field starts with the snapshot's name, selected. Before, it was empty.
+
+### Memory no longer grows while a window is covered
+
+- Repinned egui at `45d00d3c4099ede1ba4ea4c9e4f97f3106422df7`, matching `craft::egui_fork::REV`. The winit pin does not
+  change. The new pin brings these changes:
+  - storytold/egui#153: freed textures leave GPU memory also while a window is covered, hidden or minimized. A texture
+    that is freed while an immediate viewport is shown stays until the outermost pass is painted, so its parent can
+    still draw it. `TexturesDelta::append` keeps the images of freed textures. Code that appends changes and replaces
+    the older shapes calls the new `TexturesDelta::discard_freed` first.
+  - storytold/egui#156: `FrameCache` keeps a value while any open window gets it. `FramePublisher` keeps a value while
+    any open window sets it. egui's texture loader and the SVG loader in `egui_extras` keep an image size while any
+    open window uses it. Two windows that show one SVG at two sizes no longer make it again on every pass.
+    `BytesLoader`, `ImageLoader`, `TextureLoader` and `CacheTrait` have a new method, `end_viewport_pass`, whose
+    default calls the old method. Custom loaders and custom `CacheTrait` types keep their old behavior until they
+    implement `end_viewport_pass`. `Loaders::end_pass` is deprecated.
+  - storytold/egui#154: on X11, a paste from a program that answers a text request with a picture is logged at debug
+    level and not as an error.
+  - storytold/egui#143: a text run ends where the Unicode script changes, so an Indic label that begins with Latin
+    letters gets its conjuncts and vowel signs. There is no kerning across a script boundary. Hiragana and Katakana
+    count as one script.
+- `testing::Frames::record_paint` and `testing::Fixture::record_paint` keep the images of textures the last frame can
+  draw, including a texture freed in that frame. They drop the images of textures freed before that frame.
+  `TexturesDelta::append` in the new pin no longer drops those images.
+- `testing::snapshot::Renderer::finish` frees the textures of the finished context before it returns. With the new pin,
+  egui's test renderer keeps a freed texture until its next step.
+
+### craft-ui-contract: a `Grid` row of tiles ends at the tiles it shows
+
+- In a `Grid` sized from its content or in an unbounded room, a collection such as `TileGrid` that fills a `Content`
+  or `Even` column sets its row height from the items that fit across that column. This also applies to collections in
+  memoized views and to grids with `GridFit::Fixed`.
+- In a grid sized from its content, the collection keeps to its column beside a `Fill` column.
+- In a `Fill` column of a grid sized from its content, the collection lays its items out across the column. Before, it
+  used the width it asks for.
+- A container that fills its width and holds such a collection, for example a `Stack` with a tile grid, lays its
+  content out across the column that the grid's cells give it, and the row is as high as that content. Before, its tiles
+  stayed at the width the container asks for, or the row kept the height of a wider layout. A stack with a width of its
+  own (`Stack::width`), or with content wider than the column, keeps its width. This also applies to a container with
+  the collection in its header, footer or end region.
+- An `Even` column that reaches past the grid's room gives a child that fills its width only the part in the room.
+  Before, the child was as wide as the column, so its end was outside the grid. A child whose content is wider than that
+  part keeps its width. `GridCursor::fill_room`, `cell` and `next_cell` give these widths.
+- A footer below or beside a container's body gives a collection in it, such as a `TileGrid`, the height the collection
+  measures, also outside a grid, and so does the end region of a container sized from its content. Before, the
+  collection got no height there and showed no items.
+- `GridCursor::in_fill_column` tells whether the next child goes in a `Fill` column, and `GridCursor::widths` gives the
+  width of each column.
+
+### craft-png and the crates that decode PNG: a palette that ends inside a color is an error
+
+- An indexed PNG whose palette ends inside a color made the decoder panic. It is now an image that can't be read in
+  `craft-affinity`, `craft-doc-binary`, `craft-fcproj-format`, `craft-metafile`, `craft-platform` (clipboard),
+  `craft-review`, `craft-rtf`, `craft-svg` (`tree::draw::validate_raster`), `craft-testkit`, `vendor/krilla` and
+  `vendor/vello_common`. `craft-image-codecs` returns an error for an icon that holds such a PNG, and
+  `craft_svg::tree::draw::render`, `render_node` and `check` (feature `draw`) refuse a drawing that shows one.
+- New: `craft_png::check_palette` returns an error for such a PNG and for an icon that holds one, without decoding it.
+  An app calls it before it gives an untrusted file to the `image` crate or to `png`. `check_icon_palettes` does the
+  same for a file that the app reads as an icon whatever its first bytes are.
+- On X11, the clipboard library decodes a copied PNG itself. A panic there made every later image, text and HTML read of
+  the same `SystemClipboard` time out. It is now an error of that one read.
+- An app that takes `vendor/krilla` or `vendor/vello_common` through its own `[patch.crates-io]` entry moves that entry
+  to get the change.
+
+### craft-host, craft-ui-contract: `JobQueue` drops discarded jobs and results outside its lock
+
+- A job that `submit` replaces, that `reprioritize`, `shutdown` or the queue's own drop removes, and the result of a
+  canceled job are dropped after the queue's lock is released. A destructor that called the same queue deadlocked, and a
+  slow one blocked every other call.
+- A canceled job counts as running until its result has been dropped, and `shutdown` waits for it within its timeout.
+- When the function given to `reprioritize` panics, the waiting jobs it had not rejected stay in the queue. They were
+  dropped.
+- `TextureLoader::retain` and `Thumbnails::retain` drop the leases of retired results after they release the loader's
+  lock, so a lease may call the loader when it is dropped. When they drop the last waiting job, the loader no longer
+  keeps a context alive that the app has dropped.
+
+### craft-pathops: a stroke region that lacks an outline can be told from a complete one
+
+- New `try_stroke_region` returns a `PathOpsError` when an outline is too complex to sweep, on its own or together with
+  the others, or has a coordinate that is not finite. `stroke_region` still leaves out an outline that it cannot sweep,
+  and gives an empty path when it cannot sweep the outlines together.
+- `stroke_region` closes an open subpath that starts after a `ClosePath` without a `MoveTo`. Before, it could
+  leave the whole outline out. An outline that starts with a `ClosePath` no longer makes it panic.
+
+### craft-pathops: a trap that cannot be made can be told from a trap that is not needed
+
+- New `try_trap_band` returns a `PathOpsError` when the shapes are too complex to combine, or when a size or a needed
+  coordinate is not finite. `trap_band` still gives an empty path then, which looks the same as two shapes that need no
+  trap.
+
+### vendor/usvg: a compound emoji in a span with another font no longer ends the app
+
+- An SVG text whose `tspan` has another font is read when the two fonts draw a character with different numbers of glyphs,
+  such as an emoji of several code points or a letter with a combining accent. Before, reading it could panic, or leave
+  out or repeat the glyphs next to that character. In right-to-left text, a letter could lose its dots.
+- A fallback font gives the characters it has also when it draws the text with another number of glyphs. Before, those
+  characters stayed empty boxes. When a font lacks an accent and a fallback font has both the letter and the accent, the
+  letter comes from the fallback font too.
+- The search for fallback fonts goes on after a character that no font has, up to 16 of them. Before, it ended at the first
+  one.
+- An app gets this with the `usvg` entry in its `[patch.crates-io]`. craft-pdf's `write-svg` parses with usvg 0.47, which
+  the entry does not change.
+
+### vendor/usvg, craft-svg: a drawing whose references form a loop no longer hangs or ends the app
+
+- A gradient, pattern or filter whose `href` leads into a loop further on is read. Before, reading it never ended.
+- A loop of clip paths, masks, patterns, filters and markers is cut at the reference that closes it, however long it is
+  and also when it goes through different kinds. Before, a loop of three or more, and a pattern whose shape inherits the
+  pattern as its paint, overflowed the stack.
+- Drawings with such a loop that did open can look different: a mask, pattern or marker outside the loop is drawn where it
+  was left out.
+- An app gets this with the `usvg` entry in its `[patch.crates-io]`, at the same revision as craft-svg.
+- `tree::draw::render` and `render_node` return a `Refusal` when resvg panics while it draws, for example at a light on a
+  filter region that is smaller than the layer of the shape. Before, the panic reached the caller. After such an error the
+  target of `render_node` may hold a part of the node.
+
+### craft-pathops: a straight cubic over a line keeps the faces beside it
+
+- `live_paint`, `shape_builder`, `adjacency` and the other functions that map paths could lose the faces beside a line
+  when a straight cubic lay over it, such as one with a handle at only one end. The cubic and the line are now one edge.
+
+### craft-metafile: QuickTime mattes, Cinepak and Planar RGB images in QuickDraw pictures are read
+
+- A matte of a `CompressedQuickTime` or `UncompressedQuickTime` image becomes the alpha of its pixels. Before, the image
+  was drawn without it and `ignored_clips` counted it. That count now holds only the mattes that cannot be read or do
+  not fit their image.
+- Images in the Cinepak (`cvid`) and Planar RGB (`8BPS`) formats are drawn. Before, `dropped_images` counted them. It
+  still counts a Cinepak image whose strips do not code every block of 4 by 4 pixels once.
+- `craft-metafile` depends on `craft-video` with its `cinepak-decode` feature.
+
+### craft-pathops: small shapes far from the origin are kept
+
+- Boolean and Pathfinder operations, `regions`, `live_paint` and the Shape Builder no longer drop a small shape as debris
+  when it is far from the origin. A 5 by 5 square at (1e9, 1e9) measured as empty.
+- `area`, `adjacency`, `encloses_area`, `circle_of`, `bridge_many`, `interior_point` and `inspect` measure such shapes to
+  their own scale as well, and so does `stencil_bridges` within its coordinate limit of 1e7.
+
+### craft-geom, craft-prepress, craft-stencilcraft-document: small shapes far from the origin keep their area
+
+- New `craft_geom::signed_area` gives the signed area of a `BezPath` and measures each subpath from its own start.
+  `kurbo::Shape::area` measures from the origin, so a 5 by 5 square at (1e9, 1e9) has an area of 0.
+- `SubPath::signed_area` and `SubPath::area` measure from the first anchor. `SubPath::area` now closes an open subpath with
+  a line to its start, as `signed_area` does; before, its value depended on where the subpath was.
+- The transparency flattener of craft-prepress keeps small regions far from the origin and gives them their area, and
+  all faces of one look turn the same way there.
+- `signed_area` of craft-stencilcraft-document measures from the first point.
+- craft-libs' own `clippy.toml` disallows `kurbo::Shape::area`. An app can add the same entry.
+
+### craft-draw, craft-behavior, craft-imaging, craft-mesh, craft-svg, craft-material-graph: small outlines far from the origin keep their area and direction
+
+- craft-draw: `OffsetHandles` places a handle with a positive offset outside a small outline far from the origin,
+  whichever way the outline runs. `is_valid` accepts a small perspective crop quad there, so it can be applied.
+- craft-behavior: `outside_pieces` gives all pieces of a small canvas far from the origin. Before, some or all
+  of them were missing.
+- craft-imaging: `cell_order` finds the turned-over cells of a warp far from the origin, and never takes a cell with a
+  corner at infinity for one. `PreviewMesh::clipped_to_quad` keeps the part of the picture in a small quad there.
+- craft-mesh: `Part::triangles_in` cuts a small concave face far from the origin along its outline. Before, the
+  triangles could cover its notch.
+- craft-svg: the primitive check recognizes a small rectangle or ellipse from segments far from the origin. A path with a
+  point that is not finite is no primitive. Before, one with a NaN on an edge could be a rectangle.
+- craft-material-graph: `stroke` builds segment quads with the same winding as the joint discs, so overlapping pieces
+  of thin strokes in large images no longer cancel each other out.
+
+### craft-pathops: Pathfinder operations keep faces that a failed contour pass left out
+
+- On rare near-degenerate outlines, Divide, Trim, Merge, Crop, Hard Mix, Soft Mix and `regions` could lose faces of
+  several shapes at once because the outlines of one of them could not be found. The other faces are now found on their
+  own. `try_pathfinder_woven` and `try_regions_woven` return `PathOpsError::Degenerate` when a face is still missing.
+  Before, they returned the faces that were left.
+- `try_normalize_in_parts` returns the sweep's own error, such as `Degenerate`, when the sweep of a part fails. Before,
+  it returned `TooComplex`.
+- `vendor/linesweeper`: `Topology::try_contours_by_side` is public. It returns an error where `contours_by_side` returns
+  no contours.
+
+### craft-mesh-ops: a UV remap and smooth normals can return an out-of-memory error
+
+- `Mesh::map_material_uvs`, `Mesh::map_material_uvs_with` and `Mesh::map_material_uvs_with_options` return
+  `GeomError::OutOfMemory` and leave the mesh's contents unchanged when memory for the vertex copies or the new tangents
+  cannot be reserved. The capacity of an array reserved before a later reservation failed can be larger. Before, the
+  process ended. A failed allocation inside MikkTSpace still ends the process. When a material has 16,384 triangles or
+  more, an allocation failure in Rayon's global thread pool can end the process or cause a panic.
+- New `Mesh::try_smooth_normals` and `Mesh::try_compute_smooth_normals` return the same error. `smooth_normals` and
+  `compute_smooth_normals` still end the process.
+
+### craft-behavior, craft-ui-contract: a tool's pointer can have the outline of its brush round it
+
+- `PaintedCursor::ringed(rings)` puts rings round a tool's own pointer, such as an icon beside a crosshair. A
+  window that takes cursor images gets both as one, so the brush does not trail the pointer as an outline drawn on the
+  canvas does. Where it takes none, as in the browser, both are painted in the same frame. Each `CursorRing` is a closed
+  ring in screen points, solid or dashed, for example the brush size and its strength inside it.
+- The rings keep their size and the pointer takes the tool cursor size. `PaintedCursor::toned` sets the colors of the
+  rings. Rings too large for a cursor image, or cut off by the canvas's edge, are painted as those of a brush tip are.
+
+### craft-pathops: an open path whose lobes cancel encloses an area
+
+- `encloses_area` is true for an open path that crosses itself so that the signed areas of its lobes add up to zero,
+  such as a bow tie or an S curve. Before, it was false. A path too complex to measure and a path that only
+  retraces itself still enclose nothing.
+- `cut_out` with `fill_closes` cuts a piece that runs over the edge that closes such a path.
+
+### craft-geom, craft-pathops: an open path fills up to the straight line between its ends
+
+- Path operations close a filled open path with a straight line, as a fill draws it: `try_boolean`, `unite_all`,
+  `area`, `pathfinder` (but for Divide, which cuts along open paths), `regions`, `thinner_than`, `stencil_bridges`, `encloses_area` and `cut_out` with `fill_closes`.
+  Before, the outgoing handle of the last anchor and the incoming handle of the first one bent that line. A path drawn
+  with a pen tool can have such handles. The operations that build the fill do not read those two handles, so one that
+  is not a finite number no longer gives `PathOpsError::NonFinite`.
+- `SubPath::closed_for_fill` gives a subpath closed that way. A caller that closes a filled open subpath itself uses it
+  instead of setting `closed`, which makes those two handles part of the outline.
+
+### craft-ui-contract: closed documents leave less in the interface's memory
+
+- An app that shows a panel under a new id for each document kept the panel's memoized views, `Lazy` children and
+  collection rows after the document had closed, for as long as it ran. Now the 32 scroll areas that left the
+  screen last keep them. The areas that leave in one frame count as one. A tab that is shown again after that runs its
+  views again and takes the extents of its rows from their estimates until they show.
+- A container that never changed its window mode, and one that does not collapse and was never closed, no longer leaves a
+  memory slot when it goes. When such a container was hidden for a while and shows again with
+  `Collapse::initially_open(false)`, it starts closed.
+- The records of components that have gone and of their popups are dropped.
+- Dropping a memoized view's returned value or a derived value whose destructor uses the interface's memory (such as
+  `reset_scroll`) no longer panics.
+
 ### craft-platform: a picture copied by a program that offers only the picture pastes on X11
 
 - Some X11 programs, such as `xclip`, answer a request for a format they don't have with the content they do have. A
@@ -18,6 +286,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The lint reports a `Dialog` with an automatic id that is shown after another one in the same scope, when the first one
   is not shown in every pass, such as behind an `if`. The second dialog's id changes when the first one opens or closes,
   and it loses its place, size and kept state.
+- It reads the parts of `a || b` and `a && b` one by one and follows each round of a `for` over an array written in the
+  loop. A dialog behind `a || b` and one behind `!a && !b` count as one on every way, and so do the rounds of
+  `for n in [1, 2] { if n == 2 { .. } }`.
 - To fix a finding, give the reported dialog an `.id_salt(..)` or an `.id(..)`, or show the first one in every pass with
   `.opened(..)`.
 

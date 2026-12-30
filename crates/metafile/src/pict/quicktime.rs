@@ -1,36 +1,60 @@
 //! The images of a picture's QuickTime opcodes: the fields of `CompressedQuickTime` (0x8200) and
-//! `UncompressedQuickTime` (0x8201), the image description, and the decoders of the uncompressed
-//! RGB (`raw `), Animation (`rle `), Video (`rpza`) and Graphics (`smc `) formats. JPEG, PNG, GIF
-//! and TIFF images are files of their own, decoded by [`crate::dib`].
+//! `UncompressedQuickTime` (0x8201), the image description, mattes, and the decoders of the
+//! uncompressed RGB (`raw `), Animation (`rle `), Video (`rpza`), Graphics (`smc `) and Planar RGB
+//! (`8BPS`) formats. JPEG, PNG, GIF and TIFF images are files of their own, decoded by
+//! [`crate::dib`], and Cinepak (`cvid`) images are decoded by [`craft_video::cinepak`].
 //!
 //! The fields are listed in *Inside Macintosh: QuickTime*, chapter 3, the image description in the
-//! QuickTime File Format, and the three compressed formats at
+//! QuickTime File Format, and the compressed formats at
 //! <https://wiki.multimedia.cx/index.php/Apple_QuickTime_RLE>,
-//! <https://wiki.multimedia.cx/index.php/Apple_RPZA> and
-//! <https://wiki.multimedia.cx/index.php/Apple_SMC>.
+//! <https://wiki.multimedia.cx/index.php/Apple_RPZA>,
+//! <https://wiki.multimedia.cx/index.php/Apple_SMC>,
+//! <https://wiki.multimedia.cx/index.php/8BPS> and <https://multimedia.cx/mirror/cinepak.txt>.
 
+use craft_video::cinepak;
 use image::ImageFormat;
 use kurbo::{Affine, Rect};
 
-use super::{Be, PixMap, ROW_SLACK, color_table};
+use super::{Be, PixMap, ROW_SLACK, color_table, crop_box};
 use crate::dib::{self, Rgba};
-use crate::{MAX_BITMAP_SIDE, MAX_PIXELS};
+use crate::{MAX_BITMAP_SIDE, MAX_PIXELS, limits};
 
 /// The size of an image description without a color table.
 const DESCRIPTION: usize = 86;
 
+/// Image data and the description that tells how to read it.
+pub(super) struct Coded<'a> {
+    codec: [u8; 4],
+    desc: &'a [u8],
+    data: &'a [u8],
+}
+
 /// A compressed image, how it is placed and how it is drawn.
 pub(super) struct Compressed<'a> {
-    codec: [u8; 4],
+    pub coded: Coded<'a>,
     pub xf: Affine,
     pub mode: u16,
     pub src: Rect,
-    /// A mask image comes with it (not read).
-    pub matte: bool,
+    pub matte: Option<Matte<'a>>,
     /// The mask region, if any.
     pub mask: Option<&'a [u8]>,
-    desc: &'a [u8],
-    data: &'a [u8],
+}
+
+/// An image whose pixels weigh the pixels of another one against what is below it.
+pub(super) struct Matte<'a> {
+    pub coded: Coded<'a>,
+    /// The part of the matte that covers the source rectangle. Empty is the whole matte, whose
+    /// first pixel covers the image's first.
+    rect: Rect,
+}
+
+/// What the pixels of a matte that was applied are like.
+#[derive(Default)]
+pub(super) struct Faded {
+    /// One has channels that differ.
+    pub colored: bool,
+    /// One is not black, so it takes weight away.
+    pub hides: bool,
 }
 
 fn matrix(b: &mut Be) -> Option<Affine> {
@@ -41,27 +65,33 @@ fn matrix(b: &mut Be) -> Option<Affine> {
     Some(Affine::new([m[0], m[1], m[3], m[4], m[6], m[7]]))
 }
 
-/// Skip a matte of `size` bytes and the image description before it. Neither is there for size 0.
-fn skip_matte(b: &mut Be, size: usize) -> Option<()> {
+/// Read the image description at `b` and the `size` bytes of a matte after it. Neither is there for
+/// size 0.
+fn matte<'a>(d: &'a [u8], b: &mut Be, size: usize, rect: Rect) -> Option<Option<Matte<'a>>> {
     if size == 0 {
-        return Some(());
+        return Some(None);
     }
+    let start = b.pos;
     let id = usize::try_from(b.u32()?).ok()?;
     b.skip(id.checked_sub(4)?)?;
-    b.skip(size)
+    let desc = d.get(start..b.pos)?;
+    let at = b.pos;
+    b.skip(size)?;
+    let codec = Be::new(desc, 4).array().unwrap_or_default();
+    Some(Some(Matte { coded: Coded { codec, desc, data: d.get(at..b.pos)? }, rect }))
 }
 
 /// The fields of opcode 0x8200.
 pub(super) fn compressed(d: &[u8]) -> Option<Compressed<'_>> {
     let mut b = Be::new(d, 2);
     let xf = matrix(&mut b)?;
-    let matte = usize::try_from(b.u32()?).ok()?;
-    b.skip(8)?;
+    let matte_size = usize::try_from(b.u32()?).ok()?;
+    let matte_rect = b.rect()?;
     let mode = b.u16()?;
     let src = b.rect()?;
     b.skip(4)?;
     let mask = usize::try_from(b.u32()?).ok()?;
-    skip_matte(&mut b, matte)?;
+    let matte = matte(d, &mut b, matte_size, matte_rect)?;
     let mask_at = b.pos;
     b.skip(mask)?;
     let start = b.pos;
@@ -72,21 +102,71 @@ pub(super) fn compressed(d: &[u8]) -> Option<Compressed<'_>> {
     let size = usize::try_from(b.u32()?).ok()?;
     let at = start.checked_add(id_size)?;
     let data = d.get(at..at.checked_add(size)?).or_else(|| d.get(at..))?;
-    Some(Compressed { codec, xf, mode, src, matte: matte > 0, mask, desc: d.get(start..at)?, data })
+    Some(Compressed { coded: Coded { codec, desc: d.get(start..at)?, data }, xf, mode, src, matte, mask })
 }
 
-/// The fields of opcode 0x8201 before its image: the matrix, whether a matte comes with it, and
-/// where the image's own opcode starts.
-pub(super) fn uncompressed(d: &[u8]) -> Option<(Affine, bool, usize)> {
+/// The fields of opcode 0x8201 before its image: the matrix, the matte, and where the image's own
+/// opcode starts.
+pub(super) fn uncompressed(d: &[u8]) -> Option<(Affine, Option<Matte<'_>>, usize)> {
     let mut b = Be::new(d, 2);
     let xf = matrix(&mut b)?;
-    let matte = usize::try_from(b.u32()?).ok()?;
-    b.skip(8)?;
-    skip_matte(&mut b, matte)?;
-    Some((xf, matte > 0, b.pos))
+    let size = usize::try_from(b.u32()?).ok()?;
+    let rect = b.rect()?;
+    let matte = matte(d, &mut b, size, rect)?;
+    Some((xf, matte, b.pos))
 }
 
-impl Compressed<'_> {
+impl Matte<'_> {
+    /// Fade the pixels of `img` inside `src` by the pixels of the decoded matte: black keeps a
+    /// pixel, white clears it, and the levels between are weights, by the rule of `CopyDeepMask`
+    /// in *Imaging With QuickDraw*, chapter 3
+    /// (<https://dev.os9.ca/techpubs/mac/QuickDraw/QuickDraw-168.html>). Tells whether a pixel of
+    /// the matte within the crop has differing channels or takes weight away. None leaves the
+    /// image as it is: the matte does not cover the source, or has clear pixels over it.
+    pub fn fade(&self, matte: &Rgba, img: &mut Rgba, src: Rect) -> Option<Faded> {
+        let Some((x0, y0, x1, y1)) = crop_box(img.w, img.h, src) else {
+            return Some(Faded::default());
+        };
+        let (src, rect) = (src.abs(), self.rect);
+        let (dx, dy) = if rect.width() <= 0.0 || rect.height() <= 0.0 {
+            (0.0, 0.0)
+        } else if rect.size() == src.size() {
+            (rect.x0 - src.x0, rect.y0 - src.y0)
+        } else {
+            return None;
+        };
+        let (left, top) = (x0 as f64 + dx, y0 as f64 + dy);
+        if left < 0.0 || top < 0.0 {
+            return None;
+        }
+        let (left, top) = (left as usize, top as usize);
+        if left + (x1 - x0) > matte.w || top + (y1 - y0) > matte.h {
+            return None;
+        }
+        let len = (x1 - x0) * 4;
+        let weights = |y: usize| {
+            let from = ((top + y) * matte.w + left) * 4;
+            matte.px.get(from..from + len).map(|row| row.as_chunks::<4>().0)
+        };
+        if !(0..y1 - y0).all(|y| weights(y).is_some_and(|row| row.iter().all(|m| m[3] == 255))) {
+            return None;
+        }
+        let mut faded = Faded::default();
+        for y in 0..y1 - y0 {
+            let to = ((y0 + y) * img.w + x0) * 4;
+            let pixels = img.px.get_mut(to..to + len)?.as_chunks_mut::<4>().0;
+            for (p, m) in pixels.iter_mut().zip(weights(y)?) {
+                faded.colored |= m[0] != m[1] || m[1] != m[2];
+                let sum: u32 = m[..3].iter().map(|c| u32::from(*c)).sum();
+                faded.hides |= sum != 0;
+                p[3] = ((u32::from(p[3]) * (765 - sum) + 382) / 765) as u8;
+            }
+        }
+        Some(faded)
+    }
+}
+
+impl Coded<'_> {
     fn field(&self, at: usize) -> Option<u16> {
         Be::new(self.desc, at).u16()
     }
@@ -108,10 +188,34 @@ impl Compressed<'_> {
         if w == 0 || h == 0 || w.max(h) > MAX_BITMAP_SIDE as usize || w.saturating_mul(h) > MAX_PIXELS {
             return None;
         }
-        let cost = if file.is_some() { dib::decode_cost(self.data, w, h)? } else { (w as u64).saturating_mul(h as u64) };
-        let coding = match &self.codec {
-            _ if file.is_some() => Coding::File,
+        let pixels = (w as u64).saturating_mul(h as u64);
+        let (coding, cost) = match &self.codec {
+            _ if file.is_some() => (Coding::File, dib::decode_cost(self.data, w, h)?),
+            b"cvid" => {
+                let cost = cinepak_cost(self.data, w, h)?;
+                (self.cinepak()?, cost)
+            }
+            _ => (self.coding(w, h)?, pixels),
+        };
+        Some(Image { w, h, cost, coding, data: self.data })
+    }
+
+    /// How a Cinepak image is coded. Its 8-bit codebooks hold palette indexes when the image has 8
+    /// bits a pixel, and gray levels otherwise.
+    fn cinepak(&self) -> Option<Coding> {
+        Some(Coding::Cinepak(if self.field(82)? == 8 { Some(self.palette(8, false)?) } else { None }))
+    }
+
+    /// How an image that is neither a file of its own nor Cinepak is coded.
+    fn coding(&self, w: usize, h: usize) -> Option<Coding> {
+        Some(match &self.codec {
             b"rpza" => Coding::Video,
+            b"8BPS" => match self.depth()? {
+                (8, Some(palette)) => Coding::Planar(1, Some(palette)),
+                (24, _) => Coding::Planar(3, None),
+                (32, _) => Coding::Planar(4, None),
+                _ => return None,
+            },
             b"smc " => match self.depth()? {
                 (8, Some(palette)) => Coding::Graphics(palette),
                 _ => return None,
@@ -133,8 +237,7 @@ impl Compressed<'_> {
                 Coding::Rows(pixels(depth, row_bytes))
             }
             _ => return None,
-        };
-        Some(Image { w, h, cost, coding, data: self.data })
+        })
     }
 
     /// The bits of a pixel, and the colors its value picks from when it has up to 8.
@@ -184,6 +287,9 @@ enum Coding {
     Animation(PixMap),
     Video,
     Graphics(Vec<[u8; 3]>),
+    /// The number of planes, and the colors that the only one picks from.
+    Planar(usize, Option<Vec<[u8; 3]>>),
+    Cinepak(Option<Vec<[u8; 3]>>),
 }
 
 /// Unpacked rows of `row_bytes` bytes.
@@ -192,18 +298,21 @@ fn pixels((size, palette): (u16, Option<Vec<[u8; 3]>>), row_bytes: usize) -> Pix
 }
 
 impl Image<'_> {
-    /// Decode the image. The caller has checked its size against the picture's limits.
-    pub fn decode(&self) -> Option<Rgba> {
+    /// Decode the image while another one takes `beside` bytes. The caller has checked its size
+    /// against the picture's limits.
+    pub fn decode(&self, beside: usize) -> Option<Rgba> {
         let (d, w, h) = (self.data, self.w, self.h);
         if !matches!(self.coding, Coding::File) {
             dib::charge_decode(self.cost)?;
         }
         match &self.coding {
-            Coding::File => dib::decode_compressed(d),
+            Coding::File => dib::decode_beside(d, beside),
             Coding::Rows(map) => map.to_rgba(d, w, h, [0; 3], [255; 3]),
             Coding::Animation(map) => animation(d, map, w, h),
             Coding::Video => video(d, w, h),
             Coding::Graphics(palette) => graphics(d, palette, w, h),
+            Coding::Planar(planes, palette) => planar(d, *planes, palette.as_deref(), w, h),
+            Coding::Cinepak(palette) => cinepak(d, palette.as_deref(), (w, h), beside),
         }
     }
 }
@@ -477,6 +586,148 @@ fn graphics(d: &[u8], palette: &[[u8; 3]], w: usize, h: usize) -> Option<Rgba> {
     Some(out.out.finish())
 }
 
+/// Planar RGB (`8BPS`): the packed length of each line of each plane, then the lines, red, green and
+/// blue or palette indexes. A fourth plane, which only QuickTime's alpha modes use, is not read.
+/// Pixels past the end of a short line stay clear.
+fn planar(d: &[u8], planes: usize, palette: Option<&[[u8; 3]]>, w: usize, h: usize) -> Option<Rgba> {
+    let lengths = d.get(..planes.checked_mul(h)?.checked_mul(2)?)?.as_chunks::<2>().0;
+    let length = |line: usize| lengths.get(line).map(|b| usize::from(u16::from_be_bytes(*b)));
+    let shown = planes.min(3);
+    let mut starts = [0; 3];
+    let mut next = lengths.len() * 2;
+    for (plane, start) in starts.iter_mut().enumerate().take(shown) {
+        *start = next;
+        for y in 0..h {
+            next = next.checked_add(length(plane * h + y)?)?;
+        }
+    }
+    let mut out = Pixels::new(w, h)?;
+    let mut rows = vec![0; shown.checked_mul(w)?];
+    for y in 0..h {
+        let mut painted = w;
+        for ((plane, start), row) in starts.iter_mut().enumerate().zip(rows.chunks_exact_mut(w)) {
+            let end = start.checked_add(length(plane * h + y)?)?;
+            painted = painted.min(unpack_line(d.get(*start..end)?, row)?);
+            *start = end;
+        }
+        for x in 0..painted {
+            let value = |plane: usize| rows.get(plane * w + x).copied().unwrap_or_default();
+            let color = match palette {
+                Some(palette) => palette.get(usize::from(value(0))).copied().unwrap_or_default(),
+                None => [value(0), value(1), value(2)],
+            };
+            out.put(x, y, color);
+        }
+    }
+    Some(out.finish())
+}
+
+/// Unpack a line of a plane and give the pixels it holds. A counter below 128 comes before one more
+/// literal than it counts, and any other repeats the next byte 257 less the counter times. None
+/// when the line holds more pixels than the row or ends inside a run.
+fn unpack_line(line: &[u8], row: &mut [u8]) -> Option<usize> {
+    let (mut at, mut painted) = (0, 0);
+    while let Some(&counter) = line.get(at) {
+        let counter = usize::from(counter);
+        at += 1;
+        let count = if counter < 128 { counter + 1 } else { 257 - counter };
+        let to = row.get_mut(painted..painted + count)?;
+        if counter < 128 {
+            to.copy_from_slice(line.get(at..at + count)?);
+            at += count;
+        } else {
+            to.fill(*line.get(at)?);
+            at += 1;
+        }
+        painted += count;
+    }
+    Some(painted)
+}
+
+/// The pixels the vectors of a Cinepak frame paint, if its strips cover the image of `w` × `h`: each
+/// is as wide as the image and starts where the one before it ends. A frame is coded in blocks of
+/// 4 × 4, so its size can be the image's rounded up to whole blocks. The decoder paints each block
+/// whole, up to the edges of the frame, so a strip that starts inside the last blocks of the one
+/// before it would paint over them, and the pixels of a short last strip count with its whole blocks.
+fn cinepak_cost(d: &[u8], w: usize, h: usize) -> Option<u64> {
+    let mut r = Be::new(d, 4);
+    let (width, height) = (u32::from(r.u16()?), u32::from(r.u16()?));
+    if !(w..=w.next_multiple_of(4)).contains(&(width as usize)) || !(h..=h.next_multiple_of(4)).contains(&(height as usize)) {
+        return None;
+    }
+    let strips = r.u16()?;
+    let mut offset = 10usize;
+    let mut previous_bottom = 0;
+    let mut cost = 0u64;
+    for i in 0..strips {
+        let strip = cinepak::StripHeader::parse(d.get(offset..)?).ok()?;
+        let end = offset.checked_add(strip.size)?;
+        cinepak_strip_vectors(d.get(offset..end)?)?;
+        let (left, top, right, bottom) = strip.resolve_bounds(i == 0, previous_bottom, width, height).ok()?;
+        if left != 0 || (right as usize) < w || top != previous_bottom {
+            return None;
+        }
+        // A strip without rows inside the frame paints nothing.
+        if top < bottom.min(height) {
+            if !top.is_multiple_of(4) {
+                return None;
+            }
+            let painted = |end: u32, side: u32| end.min(side).next_multiple_of(4).min(side);
+            let down = painted(bottom, height) - top;
+            cost = cost.saturating_add(u64::from(painted(right, width)) * u64::from(down));
+        }
+        previous_bottom = bottom;
+        offset = end;
+    }
+    (previous_bottom as usize >= h).then_some(cost)
+}
+
+/// Check that a strip has one vector chunk that codes every block. A chunk of kind 0x31 can skip
+/// blocks whose pixels come from the preceding frame.
+fn cinepak_strip_vectors(strip: &[u8]) -> Option<()> {
+    let mut chunks = strip.get(12..)?;
+    let mut vectors = false;
+    // Fewer bytes than a chunk's header are padding.
+    while let Some(&[kind, a, b, c]) = chunks.first_chunk() {
+        let size = u32::from_be_bytes([0, a, b, c]) as usize;
+        if size < 4 {
+            return None;
+        }
+        match kind {
+            0x30 | 0x32 if !vectors => vectors = true,
+            0x30..=0x32 => return None,
+            _ => {}
+        }
+        chunks = chunks.get(size..)?;
+    }
+    vectors.then_some(())
+}
+
+/// Cinepak (`cvid`): one frame that needs no frame before it, decoded while another image takes
+/// `beside` bytes.
+fn cinepak(d: &[u8], palette: Option<&[[u8; 3]]>, (w, h): (usize, usize), beside: usize) -> Option<Rgba> {
+    let mut r = Be::new(d, 4);
+    let frame = cinepak::picture_bytes(r.u16()?.into(), r.u16()?.into())?;
+    // The decoder keeps a copy of the frame it gives.
+    let held = usize::try_from(frame.checked_mul(2)?).ok()?;
+    if !limits::may_add(held.saturating_add(beside)) {
+        return None;
+    }
+    let mut decoder = match palette {
+        Some(palette) => cinepak::Decoder::with_palette_slice(palette.as_flattened()),
+        None => cinepak::Decoder::new(),
+    };
+    let frame = decoder.decode(d).ok()?;
+    drop(decoder);
+    let mut out = Pixels::new(w, h)?;
+    for y in 0..h {
+        for x in 0..w {
+            out.put(x, y, frame.pixel_rgb(x as u32, y as u32)?);
+        }
+    }
+    Some(out.finish())
+}
+
 /// The 5-bit channels of a color.
 fn split(c: u16) -> [u16; 3] {
     [c >> 10 & 31, c >> 5 & 31, c & 31]
@@ -503,6 +754,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_cinepak_frame_costs_the_whole_blocks_that_its_strips_paint() {
+        // A frame of `size` with a strip as wide as `right` between each top and bottom.
+        let frame = |size: [u8; 2], right: u8, spans: &[[u8; 2]]| {
+            let strips = spans.len() as u8;
+            let mut frame = vec![0, 0, 0, 10 + 17 * strips, 0, size[0], 0, size[1], 0, strips];
+            for &[top, bottom] in spans {
+                frame.extend([0x10, 0, 0, 17, 0, top, 0, 0, 0, bottom, 0, right, 0x32, 0, 0, 5, 0]);
+            }
+            frame
+        };
+        assert_eq!(cinepak_cost(&frame([4, 4], 4, &[[0, 4]]), 3, 2), Some(16));
+        assert_eq!(cinepak_cost(&frame([4, 4], 3, &[[0, 2]]), 3, 2), Some(16), "a strip as large as the image in a padded frame");
+        assert_eq!(cinepak_cost(&frame([3, 2], 3, &[[0, 2]]), 3, 2), Some(6), "the frame cuts the block off");
+        assert_eq!(cinepak_cost(&frame([3, 2], 4, &[[0, 4]]), 3, 2), Some(6), "a strip past the frame");
+        assert_eq!(cinepak_cost(&frame([4, 8], 3, &[[0, 4], [4, 5]]), 3, 5), Some(32), "a short last strip");
+        assert_eq!(cinepak_cost(&frame([4, 8], 4, &[[0, 5], [5, 5]]), 3, 5), Some(32), "a strip without rows");
+        assert_eq!(cinepak_cost(&frame([4, 8], 4, &[[0, 1], [1, 8]]), 4, 8), None, "two strips in one block");
+    }
+
+    #[test]
     fn indexed_quicktime_rows_display_the_default_colors() {
         dib::set_decode_budget(dib::MAX_DECODE_PIXELS);
         let cases = [(2u16, [0x1b, 0], [[255u8; 3], [172; 3], [85; 3], [0; 3]]), (4, [0x1a, 0xef], [[252, 243, 5], [86, 44, 5], [64; 3], [0; 3]])];
@@ -512,16 +783,15 @@ mod tests {
             desc[34..36].copy_from_slice(&1u16.to_be_bytes());
             desc[82..84].copy_from_slice(&depth.to_be_bytes());
             desc[84..86].copy_from_slice(&(-1i16).to_be_bytes());
-            let image =
-                Compressed { codec: *b"raw ", xf: Affine::IDENTITY, mode: 0, src: Rect::ZERO, matte: false, mask: None, desc: &desc, data: &data };
-            let row = image.image().unwrap().decode().unwrap();
+            let image = Coded { codec: *b"raw ", desc: &desc, data: &data };
+            let row = image.image().unwrap().decode(0).unwrap();
             let expected: Vec<_> = expected.iter().flat_map(|&[r, g, b]| [r, g, b, 255]).collect();
             assert_eq!(row.px, expected, "{depth}-bit image");
 
             // A reference to another table must not silently use the system colors.
             let mut other_desc = desc;
             other_desc[84..86].copy_from_slice(&12u16.to_be_bytes());
-            let other_table = Compressed { desc: &other_desc, ..image };
+            let other_table = Coded { desc: &other_desc, ..image };
             assert!(other_table.image().is_none());
         }
     }
