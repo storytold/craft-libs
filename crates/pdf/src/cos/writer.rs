@@ -184,21 +184,22 @@ pub(super) fn keyless_check(doc: &Document) -> Result<(), CosError> {
         if !locked {
             return Err(unsupported_stream());
         }
-        return refuse(NOT_ENCRYPTED);
+        return refuse("an edited or added embedded file can't be encrypted");
     }
     Ok(())
 }
-
-const NOT_ENCRYPTED: &str = "an edited or added embedded file can't be encrypted";
 
 fn needs_the_password(what: &str) -> CosError {
     CosError::Security(format!("{what} without the password of the document's embedded files: open it with the password"))
 }
 
 /// The rest of [`keyless_check`], for stream `num` of a full save: only the save's walk of the document tells an embedded
-/// file added without `/Type /EmbeddedFile`.
+/// file added without `/Type /EmbeddedFile`, or one that nothing written refers to as such any more, which needs no edit.
 pub(super) fn keyless_stream_check(doc: &Document, num: u32, s: &Stream) -> Result<(), CosError> {
-    if doc.written_needs_the_key(num, s) { Err(needs_the_password(NOT_ENCRYPTED)) } else { Ok(()) }
+    if doc.written_needs_the_key(num, s) {
+        return Err(needs_the_password("a stream that becomes an embedded file, or is one no longer, can't be written"));
+    }
+    Ok(())
 }
 
 /// Whether `h` defines a crypt filter whose method it can't decrypt (ISO 32000-2 Table 25).
@@ -402,22 +403,16 @@ pub(super) fn full_save_order(reader: &mut ObjectReader, trailer_in: &Dict, reta
     // A direct /Encrypt can refer to objects, /CF or /StmF, say.
     if let Some(encrypt @ Object::Dict(_)) = trailer_in.get(b"Encrypt") {
         visit_refs(encrypt, &mut queue);
-        if embedded_files_differ {
-            crate::cos::security::each_ef(encrypt, &mut |ef| record_ef(ef, &mut embedded, &mut by_ref));
-        }
     }
     // Unknown trailer entries are document data. Objects they alone reference must be written
     // too, or a full rewrite would keep the key and drop its value.
     for (key, value) in trailer_in.iter() {
         if !trailer_key_rewritten(key) {
             collect_refs(value, &mut |r| queue.push_back(r));
-            if embedded_files_differ {
-                if key == b"EF" {
-                    record_ef(value, &mut embedded, &mut by_ref);
-                }
-                crate::cos::security::each_ef(value, &mut |ef| record_ef(ef, &mut embedded, &mut by_ref));
-            }
         }
+    }
+    if embedded_files_differ {
+        each_trailer_ef(trailer_in, &mut |ef| record_ef(ef, &mut embedded, &mut by_ref));
     }
     while let Some(r) = queue.pop_front() {
         if map.contains_key(&r) {
@@ -851,6 +846,16 @@ fn trailer_key_rewritten(key: &[u8]) -> bool {
         key,
         b"Size" | b"Prev" | b"XRefStm" | b"Type" | b"W" | b"Index" | b"Filter" | b"DecodeParms" | b"Length" | b"Root" | b"Info" | b"Encrypt" | b"ID"
     )
+}
+
+/// [`crate::cos::security::each_ef`] of what a full save keeps directly in the trailer.
+pub(super) fn each_trailer_ef(trailer: &Dict, found: &mut dyn FnMut(&Object)) {
+    for (key, value) in trailer.iter().filter(|(key, _)| *key == b"Encrypt" || !trailer_key_rewritten(key)) {
+        if key == b"EF" {
+            found(value);
+        }
+        crate::cos::security::each_ef(value, found);
+    }
 }
 
 fn output_number(index: usize) -> Result<u32, CosError> {

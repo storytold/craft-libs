@@ -368,6 +368,22 @@ fn a_full_save_tells_embedded_files_from_the_edited_document() {
         }
     }
 
+    // The page's content is an attachment only by what a page tree node says and no page inherits, which a linearized
+    // file leaves out.
+    let mut doc = open();
+    let mut dict = Dict::new();
+    for key in ["F", "EF", "P", "Properties", "Resources"] {
+        let value = if key == "F" { Object::Ref(CONTENT) } else { Object::Dict(std::mem::take(&mut dict)) };
+        dict.set(key.as_bytes().to_vec(), value);
+    }
+    let resources = dict.get(b"Resources").cloned().unwrap();
+    doc.update_dict(ObjRef { num: 2, generation: 0 }, |pages| pages.set(b"Resources".to_vec(), resources)).unwrap();
+    doc.update_dict(page, |p| p.set(b"Resources".to_vec(), Object::Dict(Dict::new()))).unwrap();
+    for saved in saves(&doc) {
+        let reopened = Document::open_with_password(Arc::new(saved), Some(PASSWORD)).unwrap();
+        assert_eq!(page_content(&reopened).1.decoded().unwrap(), PAGE.as_bytes());
+    }
+
     // The new attachment, through an /EF given directly and by reference.
     for by_ref in [false, true] {
         let mut doc = open();

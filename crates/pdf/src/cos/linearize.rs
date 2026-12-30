@@ -37,9 +37,10 @@ use std::sync::Arc;
 use crate::cos::CosError;
 use crate::cos::document::Document;
 use crate::cos::object::{Dict, ObjRef, Object, Stream};
+use crate::cos::security::each_ef;
 use crate::cos::writer::{
-    SaveOptions, collect_refs, defines_unsupported, full_save_order, full_save_trailer, keyless_check, keyless_stream_check, prepared, renumber,
-    stamp_mod_date, unsupported_stream, write_dict, write_indirect, written_object,
+    SaveOptions, collect_refs, defines_unsupported, each_trailer_ef, full_save_order, full_save_trailer, keyless_check, keyless_stream_check,
+    prepared, renumber, stamp_mod_date, unsupported_stream, write_dict, write_indirect, written_object,
 };
 
 /// Catalog entries whose objects opening the document needs, followed in full: they go with the
@@ -125,9 +126,6 @@ pub fn write_linearized(doc: &Document, opts: &SaveOptions) -> Result<Vec<u8>, C
     for (i, (r, is_stream)) in order.iter().enumerate() {
         let o = written_object(&mut reader, *r, *is_stream, kept.get_mut(i).and_then(Option::take))?;
         let document = &reader.document;
-        if let Object::Stream(s) = &*o {
-            keyless_stream_check(document, r.num, s)?;
-        }
         if let Object::Stream(s) = &*o
             && document.security().is_some_and(|h| h.has_key() && defines_unsupported(h))
             && document.reads_as_stored(s)
@@ -162,6 +160,16 @@ pub fn write_linearized(doc: &Document, opts: &SaveOptions) -> Result<Vec<u8>, C
         }
     }
     let beads = fill_bead_threads(&mut objects, &index, tree.root);
+    // An `/EF` in what a page tree node lost is written only if a page inherits it, so the embedded files are found again.
+    if reader.document.output_handler().is_some_and(crate::crypt::SecurityHandler::embedded_files_differ) {
+        let files = embedded_files(&objects, &index, &trailer_in);
+        reader.document.set_written_embedded_files(files.into_iter().map(|i| order[i].0.num).filter(|n| *n != u32::MAX).collect());
+    }
+    for ((r, _), o) in order.iter().zip(&objects) {
+        if let Object::Stream(s) = &**o {
+            keyless_stream_check(&reader.document, r.num, s)?;
+        }
+    }
     let page_set: HashSet<usize> = tree.pages.iter().copied().collect();
     let graph = Graph { objects: &objects, index: &index, pages: &page_set, beads: &beads };
     let (plan, number) = plan(&graph, &trailer_in, &tree)?;
@@ -188,6 +196,25 @@ pub fn write_linearized(doc: &Document, opts: &SaveOptions) -> Result<Vec<u8>, C
     trailer.set(b"Size".to_vec(), Object::Int(i64::from(plan.size)));
     trailer.remove(b"Prev");
     lay_out(&reader.document, &plan, &bytes, &head, &trailer)
+}
+
+/// The indices of the objects an `/EF` in `objects` or directly in the trailer refers to.
+fn embedded_files(objects: &[Arc<Object>], index: &dyn Fn(ObjRef) -> Option<usize>, trailer: &Dict) -> HashSet<usize> {
+    let (mut files, mut scanned) = (HashSet::new(), HashSet::new());
+    let mut on_ef = |ef: &Object| {
+        let ef = match ef {
+            Object::Ref(r) => index(*r).filter(|i| scanned.insert(*i)).and_then(|i| objects.get(i)).map(|o| &**o),
+            _ => Some(ef),
+        };
+        if let Some(Object::Dict(ef)) = ef {
+            files.extend(ef.iter().filter_map(|(_, v)| if let Object::Ref(r) = v { index(*r) } else { None }));
+        }
+    };
+    each_trailer_ef(trailer, &mut on_ef);
+    for o in objects {
+        each_ef(o, &mut on_ef);
+    }
+    files
 }
 
 /// The objects in the order they are written, the linearization dictionary and the hint stream
