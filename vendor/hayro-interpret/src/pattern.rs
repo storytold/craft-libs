@@ -444,11 +444,12 @@ impl<'a, T: Device<'a>> Device<'a> for StencilPatternDevice<'a, '_, T> {
         g: &Glyph<'a>,
         transform: Affine,
         glyph_transform: Affine,
-        p: &Paint<'a>,
+        _: &Paint<'a>,
         draw_mode: &GlyphDrawMode,
     ) {
+        // Craft patch (uncolored cells): text takes the paint of the pattern too (§8.7.3.3).
         self.inner
-            .draw_glyph(g, transform, glyph_transform, p, draw_mode);
+            .draw_glyph(g, transform, glyph_transform, &self.paint, draw_mode);
     }
 
     fn draw_image(&mut self, image: Image<'a, '_>, transform: Affine) {

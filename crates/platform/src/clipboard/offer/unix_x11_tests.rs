@@ -2325,6 +2325,47 @@ fn a_cut_x11_list_guides_reads_of_listed_targets() {
     }
 }
 
+/// arboard has its own time to wait, so it still gets text when another type of the read used up the read's time.
+#[test]
+fn text_and_html_read_after_the_end_of_the_read_are_left_to_arboard() {
+    use super::{FakeOffer, Offered, State, read_x11_html, read_x11_text};
+
+    let mut state = State::new();
+    state.set_fake(FakeOffer {
+        formats: vec![],
+        payloads: [("STRING".into(), b"words".to_vec()), ("Text/HTML".into(), b"<b>a</b>".to_vec())].into(),
+        listed: Default::default(),
+    });
+    let formats = || vec!["STRING".to_owned(), "Text/HTML".to_owned()];
+    let mut offered = Some(Offered { formats: formats(), data_device: false, wayland: false, whole: true });
+    state.read_end = Some(Instant::now());
+    assert_eq!(read_x11_text(&mut state, 8, &mut offered), None);
+    assert_eq!(read_x11_html(&mut state, 8, &mut offered), None);
+    state.read_end = None;
+    assert_eq!(read_x11_text(&mut state, 8, &mut offered), Some(Ok(Some("words".into()))));
+    assert_eq!(read_x11_html(&mut state, 8, &mut offered), Some(Ok(Some("<b>a</b>".into()))));
+}
+
+/// No X11 server is asked here, so the list of the read is the only one that can name the type. The read is over, so no
+/// compositor is asked either.
+#[test]
+fn an_app_type_is_read_by_the_list_of_the_read() {
+    use super::{FakeOffer, Offered, State, app};
+    use crate::clipboard::types::CRAFT_OBJECTS;
+
+    let mut state = State::new();
+    let payloads = [(CRAFT_OBJECTS.mime.to_owned(), b"objects".to_vec())].into();
+    state.set_fake(FakeOffer { formats: vec![], payloads, listed: Default::default() });
+    state.read_end = Some(Instant::now());
+    let mut read = |name: &str, whole| {
+        let mut offered = Some(Offered { formats: vec![name.to_owned()], data_device: false, wayland: false, whole });
+        app(&mut state, CRAFT_OBJECTS.mime, 8, &mut offered)
+    };
+    assert_eq!(read(CRAFT_OBJECTS.mime, true), Ok(Some(b"objects".to_vec())));
+    assert_eq!(read("STRING", false), Ok(Some(b"objects".to_vec())), "past the end of a cut list");
+    assert_eq!(read("STRING", true), Ok(None));
+}
+
 #[test]
 fn an_answer_of_another_mime_type_is_other_content() {
     use super::x11::is_other_content;

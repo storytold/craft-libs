@@ -1067,7 +1067,8 @@ impl Board {
             && available
             && ((from.external_modal && modal)
                 || (from.modal_open && !modal && matches!(reach, Reach::Chain(chain) if !chain.ids().any(|at| self.is_modal_root(at)))));
-        let chord = self.keymap.as_ref().and_then(|cache| cache.keymap.shown_chord(command));
+        let chords = self.keymap.as_ref().map(|cache| cache.keymap.shown_chords(command)).unwrap_or_default();
+        let chord = chords.first().copied();
         let chord_text = chord.and_then(|chord| self.keymap.as_ref()?.shown_text.get(&chord).cloned());
         let resolved = ResolvedCommand {
             label: shown
@@ -1077,6 +1078,7 @@ impl Board {
             icon: shown.and_then(|s| s.icon_ref().cloned()).or_else(|| def.and_then(|def| def.icon.clone())),
             chord,
             chord_text,
+            chords,
             enabled: flags.enabled && !refused,
             refused,
             checked: flags.checked,
@@ -1576,6 +1578,12 @@ pub(crate) fn bindings(ctx: &Context, command: &CommandRef) -> Vec<craft_keymap:
 pub(crate) fn chord(ctx: &Context, command: &CommandRef) -> Option<Chord> {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Keymap);
     with(ctx, |board| board.keymap.as_ref().and_then(|cache| cache.keymap.shown_chord(command)))
+}
+
+/// The chords a tooltip lists for `command` (`Keymap::shown_chords`); none before the first frame builds a keymap.
+pub(crate) fn chords(ctx: &Context, command: &CommandRef) -> Arc<[Chord]> {
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Keymap);
+    with(ctx, |board| board.keymap.as_ref().map(|cache| cache.keymap.shown_chords(command)).unwrap_or_default())
 }
 
 /// The window's own keymap: the registry scopes, the app catalog, the window shortcuts and the app's overrides, as the

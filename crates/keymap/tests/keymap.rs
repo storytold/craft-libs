@@ -152,6 +152,39 @@ fn a_command_shows_only_the_chords_the_lookup_runs_it_for() {
     assert_eq!(alone.shown_chord(&cmd("edit.settings")), None, "every key shadowed");
 }
 
+/// Every single press that runs a command is among its shown chords, the shown chord first: a shadowed chord and a
+/// double press are left out, and a chord bound in two scopes is there once.
+#[test]
+fn shown_chords_list_every_single_press_that_runs_the_command() {
+    let catalog = vec![
+        app("layer.hide", &["Cmd+,"]),
+        app("edit.settings", &["Cmd+,", "Cmd+Alt+,", "F5", "F6"]),
+        in_scope("timeline.loop", "Timeline", &["Cmd+L"]),
+        app("view.extras", &[]),
+        app("tool.brush", &["J", "B"]).with_dispatch(Dispatch::App),
+    ];
+    let mut km = Keymap::new(catalog, scopes(), Platform::Mac);
+    assert_eq!(*km.shown_chords(&cmd("edit.settings")), [chord("Cmd+Alt+,"), chord("F5"), chord("F6")]);
+    assert_eq!(km.shown_chord(&cmd("edit.settings")), Some(chord("Cmd+Alt+,")));
+    assert_eq!(*km.shown_chords(&cmd("tool.brush")), [chord("J"), chord("B")], "a command the app runs itself");
+    assert!(km.shown_chords(&cmd("view.extras")).is_empty() && km.shown_chords(&cmd("no.command")).is_empty());
+
+    let loops = Trigger::single(chord("Cmd+L"));
+    let list = vec![Binding::in_scope(loops, Scope::app()), Binding::in_scope(loops, scope("Timeline")), b("F7 F7"), b("F9")];
+    km.set_bindings(&cmd("timeline.loop"), list, Policy::Refuse).expect("free chords");
+    assert_eq!(*km.shown_chords(&cmd("timeline.loop")), [chord("Cmd+L"), chord("F9")]);
+}
+
+/// Several chords are a comma apart in one line, and a middle dot apart when one of them is on the comma key.
+#[test]
+fn a_list_of_chords_keeps_them_apart() {
+    let list = |keys: &[&str]| Chord::display_list(&keys.iter().map(|key| chord(key)).collect::<Vec<_>>(), Platform::Windows);
+    assert_eq!(list(&[]), "");
+    assert_eq!(list(&[","]), ",");
+    assert_eq!(list(&["Shift+/", "F1"]), "Shift+/, F1");
+    assert_eq!(list(&[",", "Shift+,"]), ", · Shift+,");
+}
+
 /// A command the app runs itself keeps its bindings and the chord they show, and matching passes over it: the lookup
 /// finds nothing for its chords, the command holds none, another command on a chord it binds still shows it, and an
 /// assignment takes nothing from it.

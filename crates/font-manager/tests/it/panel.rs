@@ -2173,6 +2173,27 @@ fn selected_text_uses_stock_subsets_or_the_preset() {
 
 #[trial]
 fn a_space_in_the_selection_does_not_require_a_glyph_in_the_sample() {
+    draws_from_the_sample_of_a("previews-selection-space", "A A");
+}
+
+#[trial]
+fn a_hidden_character_in_the_selection_does_not_require_a_glyph_in_the_sample() {
+    draws_from_the_sample_of_a("previews-selection-hidden", "A\u{200B}A");
+}
+
+/// The rules of a variation selector are not in a subset whose text has none.
+#[trial]
+fn a_variation_selector_in_the_selection_is_not_drawn_from_the_sample_without_it() {
+    assert!(!sample_of_a_draws("previews-selection-selector", "A\u{FE00}"), "the sample subset would show the letter's own form");
+}
+
+/// The card of a family whose sample is "A" draws `selection` from the sample's subset, with no ASCII subset to load.
+fn draws_from_the_sample_of_a(name: &str, selection: &str) {
+    assert!(sample_of_a_draws(name, selection), "the sample subset draws the selection");
+}
+
+/// Whether the card of a family whose sample is "A" draws `selection`, with no ASCII subset to load.
+fn sample_of_a_draws(name: &str, selection: &str) -> bool {
     let service = Arc::new(FakeService::default());
     service.no_ascii.store(true, Ordering::SeqCst);
     let family = format!(
@@ -2181,13 +2202,12 @@ fn a_space_in_the_selection_does_not_require_a_glyph_in_the_sample() {
         "ab".repeat(32)
     );
     let index = Index::from_json(service_json(&family).replace(SAMPLE, "A").as_bytes()).unwrap();
-    let mut rig = service_rig("previews-selection-space", &service, index);
-    let selection = "A A";
+    let mut rig = service_rig(name, &service, index);
     rig.panel.borrow_mut().set_selected_text(Some(selection));
     rig.set_previews(true);
     rig.load();
     let card = rig.named(Role::LIST_ITEM, "Varia").rect;
-    assert!(rig.fx.texts().iter().any(|run| run.text == selection && card.contains(run.rect.left_center())), "the sample subset draws the selection");
+    rig.fx.texts().iter().any(|run| run.text == selection && card.contains(run.rect.left_center()))
 }
 
 #[cfg(not(target_arch = "wasm32"))]

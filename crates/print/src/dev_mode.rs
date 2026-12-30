@@ -283,9 +283,11 @@ pub(crate) fn changed_sheet(before: &rgb::DevMode, after: &rgb::DevMode, papers:
         let sides_left = (old.1, old.2) == (new.1, new.2);
         let chosen = if sides_left { listed(new.0).or_else(|| sized(new)) } else { sized(new) };
         let same_number = old.0 == new.0;
-        // A paper given by its sides alone: any edit of them is another paper. Other sizes are the
-        // same to within half a millimeter, since a driver can round the sides it returns.
-        let custom = same_number && old.0.is_none_or(|number| number <= 0 || number == DMPAPER_USER);
+        // A paper given by its sides alone, before or after the dialog: any other size is another
+        // paper. Two numbered papers are the same to within half a millimeter, since a driver can
+        // round the sides it returns.
+        let by_sides = |number: Option<i16>| number.is_none_or(|number| number <= 0 || number == DMPAPER_USER);
+        let custom = by_sides(old.0) || by_sides(new.0);
         let differ = |a: i32, b: i32| (a - b).abs() > if custom { 0 } else { 5 };
         let edited = |a: Option<i16>, b: Option<i16>| a.zip(b).is_some_and(|(a, b)| differ(a.into(), b.into()));
         chosen.filter(|chosen| match sized(old) {

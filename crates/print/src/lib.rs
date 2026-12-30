@@ -114,8 +114,10 @@ pub struct PrinterPaper {
     /// The driver's display name, else the standard name of the size, else its size in points.
     pub name: String,
     /// The width the driver lists, in points.
+    /// Uses the standard width when the driver gives only one side of a standard paper.
     pub width: f64,
     /// The height the driver lists, in points.
+    /// Uses the standard height when the driver gives only one side of a standard paper.
     pub height: f64,
 }
 
@@ -140,9 +142,11 @@ pub fn mac_custom_papers() -> Vec<PrinterPaper> {
 /// One paper offered by a Windows queue, with an identity when the driver has a distinct named option.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WindowsPaperChoice {
-    /// The paper's name and size as the driver lists them.
+    /// The paper's name and size as the driver lists them; the standard size for a standard paper
+    /// the driver gives only one side of.
     pub paper: PrinterPaper,
-    /// An unnamed or ambiguous driver option can only be used by physical size.
+    /// `None` for an unnamed or ambiguous driver option, and for a standard paper the driver gives
+    /// only one side of: it can only be used by physical size.
     pub form: Option<WindowsPaperForm>,
 }
 

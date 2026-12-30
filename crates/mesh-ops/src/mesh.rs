@@ -1210,7 +1210,7 @@ impl Mesh {
 
     /// MikkTSpace tangents with per-corner f64 UV-gradient fallback. A mesh with
     /// an index out of range, a non-finite position or UV, a largest absolute position or UV component
-    /// outside 1e-6 to 1e6 (zero is fine), only degenerate triangles, more than
+    /// outside 1e-6 to 1e6 (zero is fine, and vertices that no triangle uses do not count), only degenerate triangles, more than
     /// [`MAX_MIKKTSPACE_VALENCE`] noncollapsed triangles around one vertex or noncollapsed corners
     /// whose welding would take more than [`MAX_MIKKTSPACE_WELD_WORK`] comparisons does not go to MikkTSpace. Missing
     /// normals are computed and missing UVs are zero. A non-finite normal counts as +Y.
@@ -1503,9 +1503,10 @@ impl Mesh {
         let mut corners = try_filled(self.indices.len(), Vec4::ZERO, CORNER_TANGENTS)?;
 
         // MikkTSpace receives noncollapsed faces with valid indices and bounded attributes.
-        let usable = in_safe_range(self.positions.iter().flat_map(|p| p.to_array()))
-            && in_safe_range(uvs.iter().flat_map(|uv| uv.to_array()))
-            && self.indices.iter().all(|&i| (i as usize) < n);
+        // It never sees a vertex that no triangle uses.
+        let usable = self.indices.iter().all(|&i| (i as usize) < n)
+            && in_safe_range(self.indices.iter().flat_map(|&i| self.positions[i as usize].to_array()))
+            && in_safe_range(self.indices.iter().flat_map(|&i| uvs[i as usize].to_array()));
         let mut g = Mikk {
             positions: &self.positions,
             normals: &normals,
@@ -4494,17 +4495,32 @@ pub(crate) mod tests {
 
     #[test]
     fn tangent_generation_ignores_unused_position_bounds() {
-        let far = f32::MAX * 0.75;
-        let mut mesh = Mesh {
-            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(-far, 0.0, 0.0), Vec3::new(far, 0.0, 0.0)],
-            normals: vec![Vec3::Z; 5],
-            uvs: vec![Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::ZERO, Vec2::ZERO],
-            indices: vec![0, 1, 2],
+        // Two triangles that share an edge, folded over it. At the first vertex MikkTSpace averages their
+        // gradients, and the fallback keeps that of a triangle which the average would turn away from.
+        let mut expected = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::Y, Vec3::X, Vec3::new(0.866, -0.5, 0.0)],
+            normals: vec![Vec3::Z; 4],
+            uvs: vec![Vec2::ZERO, Vec2::Y, Vec2::X, -Vec2::X],
+            indices: vec![0, 2, 1, 0, 1, 3],
             ..Mesh::default()
         };
-        mesh.compute_tangents();
-        for tangent in &mesh.tangents[..3] {
-            assert_eq!(tangent.w, -1.0);
+        let uvs = tangent_uvs(&expected.uvs).unwrap();
+        let fallback = simple_tangents(&expected.positions, &expected.normals, &uvs, &expected.indices).unwrap();
+        let far = f32::MAX * 0.75;
+        for (position, uv) in [
+            (Vec3::new(-far, far, 0.0), Vec2::ZERO),
+            (Vec3::splat(f32::NAN), Vec2::ZERO),
+            (Vec3::ZERO, Vec2::splat(far)),
+            (Vec3::ZERO, Vec2::splat(f32::INFINITY)),
+        ] {
+            let mut mesh = expected.clone();
+            mesh.positions.push(position);
+            mesh.normals.push(Vec3::Z);
+            mesh.uvs.push(uv);
+            expected.compute_tangents();
+            assert!(expected.tangents[0].dot(fallback[0]) < 0.9, "{:?} {:?}", expected.tangents[0], fallback[0]);
+            mesh.compute_tangents();
+            assert_eq!(mesh.tangents[..4], expected.tangents[..], "{position:?} {uv:?}");
         }
     }
 
