@@ -305,7 +305,8 @@ impl<'a> SliceOverlay<'a> {
                     if let Some(Held::Move { number, rect, run, start }) = held.as_mut() {
                         let raw = space.view.to_doc(pos) - *start;
                         let by = whole(snapped_move(*rect, raw, &snapping(press.mods)));
-                        if by != DocVec::ZERO || run.began() {
+                        // A long press can start a drag before the pointer moves.
+                        if run.began() || (raw != DocVec::ZERO && by != DocVec::ZERO) {
                             let events = run.follow(*rect + by);
                             self.events.extend(events.into_iter().map(|event| SliceEvent::Move { number: *number, event }));
                         }
@@ -320,7 +321,7 @@ impl<'a> SliceOverlay<'a> {
                         let raw = space.view.to_doc(pos) - start;
                         let by = whole(snapped_move(rect, raw, &snapping(press.mods)));
                         // A click moves nothing, also where the slice has a target in reach.
-                        if run.began() || (!click && by != DocVec::ZERO) {
+                        if run.began() || (!click && raw != DocVec::ZERO && by != DocVec::ZERO) {
                             self.events.extend(run.commit(rect + by).into_iter().map(|event| SliceEvent::Move { number, event }));
                         }
                     }

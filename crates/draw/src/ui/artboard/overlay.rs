@@ -384,6 +384,7 @@ impl<'a> ArtboardOverlay<'a> {
                     *cx.memory::<LabelPressed>() = LabelPressed::default();
                     let to = space.view.to_doc(pos);
                     match &mut held {
+                        Held::Move { run, start, .. } if !run.began() && to == *start => held.rests(part.key == LABEL, press.mods.shift),
                         Held::Move { indices, copy, rect, run, start, by: shown, lock, .. } => {
                             let by = lock.moved(part.key == LABEL, *rect, to - *start, press.mods.shift, &snapping(press.mods));
                             self.events.extend(run.follow(by).into_iter().map(|event| ArtboardEvent::Move {

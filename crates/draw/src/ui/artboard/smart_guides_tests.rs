@@ -227,6 +227,29 @@ fn moving_a_board_reports_its_lines_and_outlines_both_boards() {
     assert!(rig.host.borrow().outlined.is_empty() && rig.host.borrow().snapped.is_empty(), "the guides end with the move");
 }
 
+#[trial]
+fn a_board_snaps_by_its_far_edge_on_a_drag_but_not_on_a_stationary_hold() {
+    let start = Rect::new(318.0, 470.0, 398.0, 550.0);
+    let mut rig = Rig::new(vec![filled("Artboard 1", BOARD_1), filled("Artboard 2", start)], vec![1], SnapOptions::default());
+    rig.host.borrow_mut().untargeted = Some(1);
+    let grab = (start.center().x, start.center().y);
+    rig.hold_drag(grab, &[]);
+    rig.fixture.advance(2.0 * craft_behavior::press::MAX_CLICK_TIME).idle(1);
+    rig.release(grab);
+    assert!(!rig.host.borrow().events.iter().any(|event| matches!(event, ArtboardEvent::Move { .. })), "the hold moves nothing");
+
+    // Only the right edge at x = 398 is near the guide at x = 400.
+    let to = (grab.0, grab.1 + 30.0);
+    rig.hold_drag(grab, &[to]);
+    rig.release(to);
+    let host = rig.host.borrow();
+    let by = host.events.iter().find_map(|event| match event {
+        ArtboardEvent::Move { event: EditEvent::Commit { after, .. }, .. } => Some(*after),
+        _ => None,
+    });
+    assert_eq!(by, Some(Vec2::new(2.0, 30.0)), "the drag snaps the right edge: {:?}", host.events);
+}
+
 /// A board moved off every target outlines nothing, and with Smart Guides off a move that lines up outlines nothing
 /// either (the host draws no line then, as for every tool).
 #[trial]

@@ -482,6 +482,19 @@ fn a_moved_slice_keeps_an_edge_on_its_target_and_snaps_by_its_far_edge() {
     assert_eq!(moved.x1, 160.0, "the right edge snaps to its target: {moved:?}");
 }
 
+#[trial]
+fn a_stationary_hold_near_a_target_does_not_move_the_slice() {
+    let snap = Snap::new(vertical_targets(&[142.0]), SnapOptions::default());
+    let mut board = snapped_board(Some(1), snap);
+    let from = at(&mut board.fixture, 90.0, 80.0);
+    board.fixture.press_at(from);
+    board.fixture.fixture().advance(2.0 * craft_behavior::press::MAX_CLICK_TIME).idle(1);
+    board.fixture.release_at(from);
+    let events = board.events.borrow();
+    assert!(events.iter().any(|event| matches!(event, SliceEvent::Select { number: Some(1), .. })), "the press selects the slice: {events:?}");
+    assert!(!events.iter().any(|event| matches!(event, SliceEvent::Move { .. })), "the hold moves nothing: {events:?}");
+}
+
 /// A click changes no slice: not one with half-pixel edges on a whole-pixel canvas with no targets, not one with a
 /// target in reach of an edge, and not by a press beside a handle's own point. A drag with no target in reach keeps the
 /// axis it did not move on.
