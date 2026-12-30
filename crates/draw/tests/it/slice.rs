@@ -582,6 +582,7 @@ fn the_select_bar_starts_with_the_stacking_buttons() {
     let expected = ["Bring to front", "Bring forward", "Send backward", "Send to back", "Promote"];
     assert!(names.len() >= expected.len(), "{names:?}");
     assert_eq!(names[..expected.len()], expected, "the stacking buttons come first, named by their tooltips: {names:?}");
+}
 
 /// With Lock Slices on, Slices From Guides stays available whenever a document is open, so the app can answer the
 /// click by saying that slices are locked, and every other command is off whatever is selected.
