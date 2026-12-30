@@ -173,7 +173,7 @@ pub fn geometry(shape_type: u16, props: &Props) -> Geom {
     // Office gives this type, which no shape of its own has ([MS-ODRAW] §2.4.24: "SHOULD NOT be
     // used"), to a shape drawn along a path that older programs can't name.
     if shape_type == OWN_PATH
-        && let Some(paths) = custom_path(props)
+        && let Some((paths, true)) = custom_path(props)
     {
         return Geom::Custom { paths };
     }
@@ -186,7 +186,7 @@ pub fn geometry(shape_type: u16, props: &Props) -> Geom {
         }
         return Geom::Preset { name: name.into(), adj };
     }
-    custom_path(props).map(|paths| Geom::Custom { paths }).unwrap_or_default()
+    custom_path(props).map(|(paths, _)| Geom::Custom { paths }).unwrap_or_default()
 }
 
 /// A rounded rectangle's corner: a 21600 coordinate in OfficeArt, a 100000 fraction of the shorter
@@ -218,8 +218,9 @@ const MAX_SEGMENTS: usize = 1 << 16;
 /// vertices from a master shape, so it stays a bounded size.
 const MAX_POINTS: usize = 8192;
 
-/// A freeform's path in its geometry box.
-fn custom_path(props: &Props) -> Option<Vec<CustomPath>> {
+/// A freeform's path in its geometry box, and whether that is all of it: a path stops at a segment
+/// that can't be followed.
+fn custom_path(props: &Props) -> Option<(Vec<CustomPath>, bool)> {
     let (size, verts) = props.array(prop::VERTICES)?;
     let points: Vec<(f64, f64)> = match size {
         8 => verts
@@ -247,6 +248,7 @@ fn custom_path(props: &Props) -> Option<Vec<CustomPath>> {
     let bottom = f64::from(props.get(prop::GEO_BOTTOM).unwrap_or(21600) as i32);
     let (w, h) = ((right - left).abs().max(1.0), (bottom - top).abs().max(1.0));
     let mut pts = points.iter().map(|(x, y)| (x - left, y - top));
+    let mut whole = true;
     let mut d = String::new();
     let mut push = |cmd: &str, ps: &[(f64, f64)]| {
         d.push_str(cmd);
@@ -266,7 +268,10 @@ fn custom_path(props: &Props) -> Option<Vec<CustomPath>> {
                     // lineTo
                     0 => {
                         for _ in 0..count.max(1) {
-                            let Some(p) = pts.next() else { break };
+                            let Some(p) = pts.next() else {
+                                whole = false;
+                                break;
+                            };
                             push("L", &[p]);
                         }
                     }
@@ -275,13 +280,17 @@ fn custom_path(props: &Props) -> Option<Vec<CustomPath>> {
                         for _ in 0..count.max(1) {
                             let ps: Vec<_> = pts.by_ref().take(3).collect();
                             if ps.len() < 3 {
+                                whole = false;
                                 break;
                             }
                             push("C", &ps);
                         }
                     }
                     2 => {
-                        let Some(p) = pts.next() else { break };
+                        let Some(p) = pts.next() else {
+                            whole = false;
+                            break;
+                        };
                         push("M", &[p]);
                     }
                     3 => push("Z", &[]),
@@ -311,12 +320,18 @@ fn custom_path(props: &Props) -> Option<Vec<CustomPath>> {
                             // Angle ellipses and arcs end at a point computed from their angles or
                             // radial vectors, not at one of their vertices: the path stops rather
                             // than go on from the wrong place. So does any other escape.
-                            _ => break,
+                            _ => {
+                                whole = false;
+                                break;
+                            }
                         }
                     }
                     // Client escapes mean what the writing application says: the path stops
                     // unless one has no points.
-                    6 if v & 0xFF != 0 => break,
+                    6 if v & 0xFF != 0 => {
+                        whole = false;
+                        break;
+                    }
                     _ => {}
                 }
             }
@@ -350,7 +365,7 @@ fn custom_path(props: &Props) -> Option<Vec<CustomPath>> {
     if !d.starts_with('M') {
         return None;
     }
-    Some(vec![CustomPath { w, h, d, ..Default::default() }])
+    Some((vec![CustomPath { w, h, d, ..Default::default() }], whole))
 }
 
 #[cfg(test)]
@@ -446,6 +461,14 @@ mod tests {
         p.add_table(&Rec::at(&t, 0).unwrap());
         assert_eq!(geometry(100, &p), geometry(0, &p));
         assert!(matches!(geometry(100, &Props::default()), Geom::Preset { .. }));
+        // A path with an arc in it, which isn't followed, is cut short there: the type's shape is closer.
+        let segs: Vec<u8> = [0x4000u16, 0xA302, 0x8000].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let s = array(2, &segs);
+        let t = props(&[(0x8000 | prop::VERTICES, v.len() as u32), (0x8000 | prop::SEGMENT_INFO, s.len() as u32)], &[v, s].concat());
+        let mut p = Props::default();
+        p.add_table(&Rec::at(&t, 0).unwrap());
+        assert!(matches!(geometry(0, &p), Geom::Custom { .. }));
+        assert!(matches!(geometry(100, &p), Geom::Preset { .. }));
     }
 
     #[test]
