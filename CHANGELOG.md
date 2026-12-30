@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-plotter: read and change the settings of a Summa cutter
+
+- `summa_menu` builds the bytes that enter and leave the cutter's command interpreter, ask for all settings or one
+  (`MENU`) and change one (`SET`). `parse_menu` gives each setting's name, numeric range or choices, and current value.
+- Names and values that could end the command and start another are refused.
+- Written from Summa's programmer's guide and not tried on a cutter. The caller does the I/O.
 ### craft-theme: a theme can colour each bar of a window
 
 - New colour roles `surface.menu_bar`, `surface.options_bar`, `surface.tool_bar` and `surface.status_bar`

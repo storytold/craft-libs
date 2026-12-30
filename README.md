@@ -455,7 +455,7 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
   FigCraft.
 - [`craft-plotter`](crates/plotter/README.md): cutter and pen-plotter command languages: HP-GL,
   DMPL and GP-GL (plain and the Silhouette dialect, three generations, registration marks) from a
-  job in millimetres, plus the Silhouette device queries and reply parsers. No I/O.
+  job in millimetres, plus the Silhouette device queries, the Summa settings menu and reply parsers. No I/O.
 - [`craft-plugin-ui`](crates/plugin-ui/README.md): the panels of plug-ins, which the app draws from the list of items
   a plug-in returns as JSON, with the checks and the values of their fields, and the question before a plug-in is
   installed (`ui` feature).
