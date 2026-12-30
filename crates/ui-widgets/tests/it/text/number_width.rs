@@ -349,3 +349,91 @@ fn replacing_the_whole_fitted_reading_replaces_the_whole_number() {
         assert_eq!(stored.get(), Some(7.0), "the whole reading was replaced (backwards: {backwards})");
     }
 }
+
+/// The edit menu holds the field as focus does, though the menu has the focus: the full number it shows is painted whole
+/// inside the field, and the reading is rounded to fit again once the menu has closed.
+#[trial]
+fn an_open_edit_menu_does_not_narrow_the_field_to_the_fitted_reading() {
+    use craft_ui::testing::pointer;
+    let value = 1.23456789_f64;
+    let field = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = field.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let out = NumberField::new("Scale", Bind::given(Some(value))).display_max_decimals(8).fit_display_decimals(true).id_salt("scale").show(ui);
+        seen.set(out.response.rect);
+        NumberField::new("Next", Bind::given(Some(1.0_f64))).id_salt("next").show(ui);
+    });
+    fixture.root_value(NumberLook::Plain);
+    fixture.settle();
+    let full = value.to_string();
+    let at = field.get().center();
+    fixture.frame(vec![pointer::moved(at)]);
+    fixture.frame(vec![pointer::secondary(at, true)]);
+    fixture.frame(vec![pointer::secondary(at, false)]);
+    fixture.settle();
+    assert!(fixture.by_label("Select All").is_some(), "the edit menu is open");
+    let run = fixture.texts().iter().find(|run| run.text == full).expect("the full text under the menu");
+    assert!(!run.elided, "the full text is not cut");
+    assert!(run.clip.expand(SLACK).contains_rect(run.rect), "the full text {:?} is painted whole inside its clip {:?}", run.rect, run.clip);
+    // Escape closes the menu and gives the focus back to the field; Tab then leaves it for the next one.
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE);
+    fixture.settle();
+    fixture.key(egui::Key::Tab, egui::Modifiers::NONE);
+    fixture.settle();
+    assert!(fixture.texts().iter().all(|run| run.text != full), "the reading is rounded to fit again: {:?}", fixture.texts());
+}
+
+/// A digit in the unit is no digit of the number: a nonzero value beside "m2" never shrinks to "0 m2".
+#[trial]
+fn fitting_extra_places_does_not_count_the_digits_of_the_unit() {
+    use craft_ui::contract::LeastWidth;
+    for value in [1e-8_f64, -1e-8] {
+        let mut fixture = Fixture::new(move |ui| {
+            NumberField::new("Area", Bind::given(Some(value)))
+                .unit("m2")
+                .display_max_decimals(9)
+                .fit_display_decimals(true)
+                .least_width(LeastWidth::Points(60))
+                .show(ui);
+        });
+        fixture.root_value(NumberLook::Plain);
+        fixture.settle();
+        let reading = format!("{value} m2");
+        assert!(fixture.texts().iter().any(|run| run.text == reading), "keep {reading}: {:?}", fixture.texts());
+    }
+}
+
+/// A caret that AccessKit puts in an empty reading selects nothing: text inserted there goes after the number, as after
+/// any caret at the end of the reading, and does not replace it.
+#[trial]
+fn a_caret_in_an_empty_reading_does_not_select_the_number() {
+    use egui::accesskit::{Action, ActionData, ActionRequest, NodeId, Role, TextPosition, TextSelection, TreeId};
+    let stored = Rc::new(Cell::new(Some(12.0_f64)));
+    let saved = stored.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut count = saved.get();
+        NumberField::new("Count", Bind::bound(&mut count)).format(|_| String::new()).id_salt("count").show(ui);
+        saved.set(count);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Count").expect("the field");
+    let target = NodeId(field.node.raw());
+    let run = {
+        let tree = fixture.tree();
+        let nodes = &tree.update().nodes;
+        let node = |id: NodeId| nodes.iter().find(|(at, _)| *at == id).map(|(_, node)| node);
+        let children = node(target).expect("the field's node").children();
+        children.iter().copied().find(|id| node(*id).is_some_and(|node| node.role() == Role::TextRun)).expect("a text run")
+    };
+    let caret = TextPosition { node: run, character_index: 0 };
+    let selection = TextSelection { anchor: caret, focus: caret };
+    let request =
+        |action, data| Event::AccessKitActionRequest(ActionRequest { action, target_tree: TreeId::ROOT, target_node: target, data: Some(data) });
+    fixture
+        .frame(vec![
+            request(Action::SetTextSelection, ActionData::SetTextSelection(selection)),
+            request(Action::ReplaceSelectedText, ActionData::Value("7".into())),
+        ])
+        .settle();
+    assert_eq!(stored.get(), Some(127.0), "the text went in after the number");
+}

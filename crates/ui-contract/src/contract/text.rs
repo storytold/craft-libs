@@ -457,6 +457,30 @@ fn resolver<K: Codec + Clone + 'static>(codec: K, options: &TextOptions, rect: R
 }
 
 impl<C: Component> PartsCx<'_, C> {
+    /// Whether the text part `key`, declared with `options`, shows their resting text (`TextOptions::resting`) in this
+    /// pass, as far as the state the pass begins with tells: not while it has the focus, its edit menu holds it, or it
+    /// has a draft or an edit of its own to show. A component that sizes the part for a resting text shorter than the
+    /// value's own asks this first.
+    #[doc(hidden)]
+    pub fn text_rests<V>(&self, key: TextKey<V>, options: &TextOptions) -> bool {
+        // A collection's member keeps no text state.
+        let Some((stage, id)) = self.stage else { return true };
+        let ctx = self.measure.ui.ctx();
+        let widget = adapter::text_id(id, key.0);
+        if crate::runtime::egui::focus::has_focus(ctx, widget) || crate::contract::overlay::PopupHandle::new(id, EDIT_MENU).is_open_at(stage) {
+            return false;
+        }
+        // The pass starts a part afresh after it was not shown, so what it held before does not count.
+        if !crate::runtime::memory::shown_last_pass(ctx, id) {
+            return options.replace_selection.is_none();
+        }
+        stage.recall_with(state_id(id), |memory: Option<&TextMemory>| {
+            memory
+                .map(|memory| &memory.text)
+                .is_none_or(|state| state.draft.is_none() && state.normalised.is_none() && !adapter::edits_idle(ctx, widget, state, options))
+        })
+    }
+
     /// Declares `run` as a selection part: read-only text that a press focuses, drag and double click select and Copy
     /// copies, and that Tab and F6 pass over. `paint` shows it with `PaintUi::selectable_text` and the same run in
     /// the state's colours. Its text is the component's own: it has no node of its own, so the component's node
@@ -627,7 +651,8 @@ fn serve_access(core: &mut CxCore<'_>, state: &mut TextState, widget: egui::Id, 
 /// its field) then cannot leave them outside the selection a replacement acts on.
 fn whole_resting(report: Option<&text_access::Report>, now: &str, anchor: usize, focus: usize) -> Option<(usize, usize)> {
     let report = report?;
-    if report.edit_text.as_deref() != Some(now) || (anchor.min(focus), anchor.max(focus)) != (0, report.text.chars().count()) {
+    // A caret selects nothing, so it is no selection of the whole reading, not even of an empty one.
+    if anchor == focus || report.edit_text.as_deref() != Some(now) || (anchor.min(focus), anchor.max(focus)) != (0, report.text.chars().count()) {
         return None;
     }
     let end = now.chars().count();

@@ -2201,6 +2201,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                 && self.fixed_decimals.is_none()
                 && self.custom_codec().is_none()
                 && !cx.is_focused()
+                && cx.text_rests(text_part::<V>(), &self.options)
                 && !self.rests_apart(value, &cx.env)
             {
                 // The room the text has once the adornment gaps are gone and the padding is whole: what `laid_out`
@@ -2215,8 +2216,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                         ruled.inner = ruled.inner.at_most(places);
                         let text = ruled.format(value);
                         // The codec rounds the binary value itself, which a scaled product can misjudge at the half
-                        // step: stop when it writes no nonzero digit for a nonzero number.
-                        if number != 0.0 && number.is_finite() && !text.bytes().any(|byte| matches!(byte, b'1'..=b'9')) {
+                        // step: stop when it writes no nonzero digit for a nonzero number. A digit of the unit is not one.
+                        if number != 0.0 && number.is_finite() && !ruled.number_text(value).bytes().any(|byte| matches!(byte, b'1'..=b'9')) {
                             break;
                         }
                         let shorter = measure(&text);
