@@ -99,7 +99,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     }
 
     /// Where a focus that arrives on the collection starts while no lead row and no part of it shows: the collection's top
-    /// down to the height of its first shown row, never the whole collection, which can be longer than any view.
+    /// down to the height of its first shown row, never the whole collection, which can be longer than any view. Rows
+    /// that stand at the end of a taller view (`ContentAlign::End`) start below its top: there it is the first row alone.
     fn start_shown(&self, cx: &Cx<'_, C>) -> Rect {
         let (whole, rows) = (cx.core.rect, self.rows_rect(cx));
         let first = self.layout.as_deref().and_then(|layout| {
@@ -107,8 +108,10 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             Some(layout.rect(at, ScrollPos::default()).height())
         });
         let Some(height) = first else { return whole };
-        let end = self.xf.map_or(rows.min.y + height, |map| map.to_screen(map.to_layer(rows.min) + Vec2::new(0.0, height)).y);
-        Rect::from_min_max(whole.min, Pos2::new(whole.max.x, end.min(whole.max.y)))
+        let below = |y: f32| self.xf.map_or(rows.min.y + y, |map| map.to_screen(map.to_layer(rows.min) + Vec2::new(0.0, y)).y);
+        let gap = (-self.offset).max(0.0) as f32;
+        let top = if gap > 0.0 { below(gap).clamp(whole.min.y, whole.max.y) } else { whole.min.y };
+        Rect::from_min_max(Pos2::new(whole.min.x, top), Pos2::new(whole.max.x, below(gap + height).min(whole.max.y)))
     }
 
     /// What a focus that arrived on the collection shows in the scroll owner around it: what the collection shows of its

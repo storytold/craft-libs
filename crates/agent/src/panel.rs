@@ -786,25 +786,27 @@ impl AgentPanelState {
         let moved = if self.unread.get() { crate::set_aside(&transcript)? } else { None };
         // The file itself is read here too: what the agent thread says of it, or its save of a turn in the
         // file's place, may not have been taken in yet.
-        let is_of = |chat| crate::session::belongs(&session, chat);
         let resumed_as = self.resumed_as.get().copied();
-        let own = match (self.session_unread, self.resuming) {
-            (true, resuming) => {
-                let id = if resuming { resumed_as.unwrap_or(self.other_chat) } else { self.chat };
-                id.is_some_and(|chat| is_of(Some(chat)))
+        let own = |file: &Path| {
+            let is_of = |chat| crate::session::belongs(file, chat);
+            match (self.session_unread, self.resuming) {
+                (true, resuming) => {
+                    let id = if resuming { resumed_as.unwrap_or(self.other_chat) } else { self.chat };
+                    id.is_some_and(|chat| is_of(Some(chat)))
+                }
+                (false, true) => match resumed_as {
+                    Some(id) => is_of(id),
+                    None => is_of(self.chat) || self.other_chat.is_some_and(|other| is_of(Some(other))),
+                },
+                // A chat that began empty left an older conversation there only to be cleared.
+                (false, false) => is_of(None),
             }
-            (false, true) => match resumed_as {
-                Some(id) => is_of(id),
-                None => is_of(self.chat) || self.other_chat.is_some_and(|other| is_of(Some(other))),
-            },
-            // A chat that began empty left an older conversation there only to be cleared.
-            (false, false) => is_of(None),
         };
-        if !own && let Err(error) = crate::set_aside(&session) {
+        if let Err(error) = set_aside_unless(&session, own) {
             if let Some(moved) = moved
-                && let Err(e) = std::fs::rename(&moved, &transcript)
+                && let Err(error) = put_back(&moved, &transcript)
             {
-                log::warn!("can't put the saved chat back: {}", e.kind());
+                log::warn!("{error}");
             }
             return Err(error);
         }
@@ -854,6 +856,44 @@ impl Drop for AgentPanelState {
         self.take_queued();
         self.leave_turn();
         self.save();
+    }
+}
+
+/// Give the file at `path` another name unless it is the chat's `own`. The agent thread can save a turn there after the
+/// file was read and before it is renamed, so the renamed file is read again, and the chat's own one is put back.
+fn set_aside_unless(path: &Path, own: impl Fn(&Path) -> bool) -> Result<(), String> {
+    if own(path) {
+        return Ok(());
+    }
+    if let Some(aside) = crate::set_aside(path)?
+        && own(&aside)
+    {
+        put_back(&aside, path)?;
+    }
+    Ok(())
+}
+
+/// Give the file `aside` its name `path` back. A file saved at `path` since is newer: it stays, and `aside` stays beside
+/// it.
+fn put_back(aside: &Path, path: &Path) -> Result<(), String> {
+    // A link, not a rename, which would replace the newer file.
+    let back = std::fs::hard_link(aside, path).or_else(|_| {
+        if crate::present(path) {
+            return Err(std::io::ErrorKind::AlreadyExists.into());
+        }
+        // The file system has no such links: a new file, which a newer one saved by now refuses as well.
+        let bytes = crate::read_file(aside).ok_or(std::io::ErrorKind::InvalidData)?;
+        crate::create_private(path, &bytes)
+    });
+    match back {
+        Ok(()) => {
+            if let Err(e) = std::fs::remove_file(aside) {
+                log::warn!("can't remove the second name of the saved chat: {}", e.kind());
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(format!("can't put the saved chat back: {}", crate::private_error(&e))),
     }
 }
 
@@ -1776,6 +1816,32 @@ mod tests {
             assert_eq!(read("session.unread-1.json").as_deref(), Some(UNREAD_SESSION), "worker: {worker}");
             let aside = read_failed.is_some().then_some(text);
             assert_eq!(read("transcript.unread-1.json").as_deref(), aside, "worker: {worker}");
+        }
+    }
+
+    /// The agent thread saves the chat's turn between the look at the file and its rename. The saved turn keeps its name,
+    /// and one saved after the rename is not replaced by it.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_conversation_saved_while_the_unread_one_is_renamed_keeps_its_name() {
+        for saves_again in [false, true] {
+            let dir = craft_testkit::temp::TempDir::new("agent-aside-race").expect("dir");
+            let (session, aside) = (dir.path().join("session.json"), dir.path().join("session.unread-1.json"));
+            std::fs::write(&session, b"{").expect("session");
+            let own = |file: &Path| {
+                if file == session {
+                    std::fs::write(&session, b"turn").expect("the turn");
+                    return false;
+                }
+                if saves_again {
+                    std::fs::write(&session, b"next turn").expect("the next turn");
+                }
+                std::fs::read(file).expect("the renamed file") == b"turn"
+            };
+            assert_eq!(set_aside_unless(&session, own), Ok(()));
+            let expected: (&[u8], Option<&[u8]>) = if saves_again { (b"next turn", Some(b"turn")) } else { (b"turn", None) };
+            assert_eq!(std::fs::read(&session).expect("session"), expected.0, "saves again: {saves_again}");
+            assert_eq!(std::fs::read(&aside).ok().as_deref(), expected.1, "saves again: {saves_again}");
         }
     }
 

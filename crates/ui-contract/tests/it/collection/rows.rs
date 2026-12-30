@@ -744,6 +744,33 @@ fn focus_on_a_list_out_of_view_scrolls_the_body_around_to_it() {
     }
 }
 
+/// Rows aligned to the end of a taller list start far below its top: the focus on the list shows the first of them, not
+/// the empty room above them.
+#[trial]
+fn focus_on_a_list_aligned_to_its_end_shows_its_first_row() {
+    use craft_ui::contract::ContentAlign;
+    let (log, source) = (Log::new(), Count(2));
+    let room = Rect::from_min_size(ORIGIN, Vec2::new(VIEW.x, 100.0));
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, room, |ui| {
+            Slab::new(ContainerProps::new().scroll(Scroll::vertical())).show(ui, |ui, _| {
+                let mut list = Probe::new(SelectMode::Single).id_salt("list");
+                list.items = list.items.keyboard_lead(None::<usize>).min_rows(10).max_rows(10).content_align(ContentAlign::End);
+                log.take(list.show_items(ui, &source, &mut |key, _| ProbeRow::new(*key, log)));
+            });
+        });
+    };
+    frames.idle(3, &mut show);
+    let before = log.rect(0);
+    assert!(before.min.y > room.max.y, "the rows stand at the end of the list, below the room: {before:?}");
+    request(&frames.ctx, FocusTarget::Id(log.id()));
+    frames.idle(3, &mut show);
+    assert!(is_focused(&frames.ctx, log.id()), "the list has the focus");
+    let row = log.rect(0);
+    assert!(row.min.y >= room.min.y - SAME && row.max.y <= room.max.y + SAME, "the body shows the first row: {row:?}");
+}
+
 /// A row that key moves reach from below shows wholly under the frozen rows, not behind them.
 #[trial]
 fn a_key_move_shows_the_row_below_the_frozen_rows() {

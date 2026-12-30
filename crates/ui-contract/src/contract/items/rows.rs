@@ -218,7 +218,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             self.lead.column = column;
             if !mods.lead {
                 let anchor = if mods.extend { self.anchor_at(row) } else { row };
-                self.change_by(SelectionChange::Set(self.range(anchor, row)), PickBy::Keys);
+                self.change_by(SelectionChange::Set(self.range(Some(layout), anchor, row)), PickBy::Keys);
             }
             return row;
         };
@@ -272,7 +272,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 self.change_by(SelectionChange::Toggle(key), by);
             } else {
                 let anchor = if extend { self.anchor_at(self.lead.at) } else { at };
-                self.change_by(SelectionChange::Set(self.range(anchor, at)), by);
+                self.change_by(SelectionChange::Set(self.range(Some(layout), anchor, at)), by);
             }
             return;
         };

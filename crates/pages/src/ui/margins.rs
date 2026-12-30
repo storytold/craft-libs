@@ -521,7 +521,7 @@ impl Component for MarginHandles<'_> {
                 }
                 _ => {}
             }
-            if let Some(value) = cx.intents().take_set_value_at(EDGE.at(visible.index())) {
+            if let Some(value) = cx.take_part_value(EDGE.at(visible.index())) {
                 cx.set(edges.with(clamp_margin(stored, value, &self.rules(edges, 0.0))));
             }
         }
