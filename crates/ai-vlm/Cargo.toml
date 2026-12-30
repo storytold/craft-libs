@@ -26,6 +26,9 @@ libc = "0.2"
 # One open directory handle (`openat`/`renameat`) for the model install: every create, verify,
 # rename and sidecar write resolves against it rather than an ambient path.
 cap-std = "4"
+# `OpenOptionsFollowExt::follow(FollowSymlinks::No)`: cap-std's fallback resolver follows a
+# final symlink for its default `FollowSymlinks::Yes` even when `O_NOFOLLOW` is in custom flags.
+cap-fs-ext = "4"
 
 [features]
 default = ["http"]

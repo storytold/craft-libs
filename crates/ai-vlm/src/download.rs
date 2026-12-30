@@ -32,6 +32,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 #[cfg(any(unix, windows))]
+use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
+#[cfg(any(unix, windows))]
 use cap_std::fs::Dir;
 use serde_json::json;
 
@@ -476,7 +478,7 @@ impl InstallDir {
     /// Open one file inside the directory without following a link at its name.
     fn open_existing(&self, name: &str) -> std::io::Result<cap_std::fs::File> {
         let mut options = cap_std::fs::OpenOptions::new();
-        options.read(true);
+        options.read(true).follow(FollowSymlinks::No);
         #[cfg(unix)]
         {
             use cap_std::fs::OpenOptionsExt;
@@ -737,7 +739,7 @@ fn open_existing_lock_in(dir: &Dir, path: &Path) -> Result<std::fs::File, Downlo
         return Err(DownloadError::UnsafeDestination(format!("{} (a symlink)", lock.display())));
     }
     let mut options = cap_std::fs::OpenOptions::new();
-    options.read(true).write(true).custom_flags(libc::O_NOFOLLOW);
+    options.read(true).write(true).follow(FollowSymlinks::No).custom_flags(libc::O_NOFOLLOW);
     match dir.open_with(LOCK, &options) {
         Ok(file) => {
             let file = file.into_std();
@@ -783,7 +785,7 @@ fn open_lock_read_only_in(dir: &Dir, path: &Path) -> Result<std::fs::File, Downl
     let mut options = cap_std::fs::OpenOptions::new();
     // `O_NONBLOCK`: a FIFO at the lock path must not make this read-only open wait for a writer;
     // the metadata check on the opened handle refuses a non-regular file.
-    options.read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    options.read(true).follow(FollowSymlinks::No).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     match dir.open_with(LOCK, &options) {
         Ok(file) => {
             let file = file.into_std();
@@ -1214,6 +1216,23 @@ mod tests {
         drop(handle);
         assert_eq!(std::fs::read(&victim).expect("victim"), b"untouched", "create_temp wrote through the planted symlink");
         assert_eq!(std::fs::read(dir.path().join(&name)).expect("temp"), b"weights");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn opening_a_final_name_does_not_follow_a_relative_symlink_inside_the_model_directory() {
+        let body = b"weights";
+        let manifest = manifest(body);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let model = dir.path().join("model");
+        std::fs::create_dir_all(&model).expect("mkdir");
+        std::fs::write(model.join("real.gguf"), body).expect("seed");
+        std::os::unix::fs::symlink("real.gguf", model.join("m.gguf")).expect("plant a relative symlink");
+        let install = InstallDir::open(&model).expect("open the directory");
+        assert!(
+            install.verify("m.gguf", &manifest.files[0]).is_err(),
+            "the open followed a relative symlink inside the folder instead of refusing it"
+        );
     }
 
     #[cfg(unix)]
