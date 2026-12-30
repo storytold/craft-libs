@@ -5,7 +5,7 @@ use crate::list::{RowThumb, ThumbAspect, ThumbPaint, ThumbSize};
 use crate::primitives::{ContentPainterCx, IconSpec, Span, TextRun};
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, IconLook, Ink, StyleCx, TextLook, TypeRole};
-use crate::text::{Adornment, FieldStyle, place, reserve};
+use crate::text::{Adornment, FieldLine, FieldStyle, adorned_height_in, place_in, reserve_in};
 use craft_behavior::{Flow, Metrics, Proposal, Sense};
 use craft_theme::{Stateful, States};
 use egui::{Pos2, Rect, Response, Vec2};
@@ -16,30 +16,40 @@ use egui::{Pos2, Rect, Response, Vec2};
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SelectFaceStyle {
+    /// Padding, the least size and the gap between the thumbnail or the icon, the text and the chevron. The `ideal_width`
+    /// of a fitted box is 0, and it is as wide as its text, at most a field's length: set, it is the box's width.
     #[style(metrics)]
-    metrics: Metrics,
-    /// The picked option's text.
+    pub metrics: Metrics,
+    /// The picked option's text. In a picker's box its ink starts as the box's (`SelectStyle::text`).
     #[style(text)]
-    text: TextLook,
+    pub text: TextLook,
     /// The text shown when nothing is picked.
     #[style(text)]
-    placeholder: TextLook,
-    /// The chevron.
+    pub placeholder: TextLook,
+    /// The chevron, or the mark in its place, and the icon before the text. Beside a mark the icon is as large as the mark
+    /// (`mark`). The side is that of the icon and of the chevron's place: the chevron in it keeps the size every dropdown
+    /// arrow has.
     #[style(icon)]
-    chevron: IconLook,
+    pub chevron: IconLook,
     /// The height of the thumbnail: `size.thumb.sm`, a chip's `size.icon.sm`, or the face's `thumb_size`; its width
     /// follows the aspect.
-    thumb: f32,
+    pub thumb: f32,
     /// The line under the thumbnail.
     #[style(text)]
-    caption: TextLook,
+    pub caption: TextLook,
     /// The gap between the thumbnail and its caption: `gap.tight`.
-    caption_gap: f32,
-    /// The field look the chevron is placed by.
+    pub caption_gap: f32,
+    /// The side of a mark in the chevron's place: `size.icon.md`, the size of the icons beside it in an app's header,
+    /// where the chevron keeps the control's glyph size.
+    pub mark: f32,
+    /// `size.icon.md`.
+    #[style(closed = "it is what `mark` starts from, which tells a mark an adjustment enlarged")]
+    own_mark: f32,
+    /// The field look the text and the glyphs are placed by.
+    #[style(
+        closed = "`metrics`, `chevron` and `mark` set its gap and glyph; an `Adjust` of `FieldStyle` sets the length a fitted box without an `ideal_width` stops at"
+    )]
     field: FieldStyle,
-    /// The field look a mark is placed by: its glyph at `size.icon.md`, the size of the icons beside it in an app's
-    /// header, where the chevron keeps the control's glyph size.
-    marked: FieldStyle,
 }
 
 /// How a select face is sized.
@@ -145,7 +155,12 @@ impl<'a> SelectFace<'a> {
     /// The width of the thumbnail's column, as wide as the picture and its caption `caption` wide, and its gap to the
     /// text; nothing without a thumbnail.
     fn lead(&self, style: &SelectFaceStyle, caption: f32) -> f32 {
-        self.thumb.as_ref().map_or(0.0, |(aspect, _)| aspect.of(style.thumb).max(caption) + if self.name { style.field.metrics().gap } else { 0.0 })
+        self.thumb.as_ref().map_or(0.0, |(aspect, _)| aspect.of(style.thumb).max(caption) + if self.name { style.metrics.gap } else { 0.0 })
+    }
+
+    /// The look of the text: a pick's, or the placeholder's.
+    fn look<'s>(&self, style: &'s SelectFaceStyle) -> &'s TextLook {
+        if self.placeholder { &style.placeholder } else { &style.text }
     }
 
     /// The caption's run, when there is a thumbnail to show it under.
@@ -179,9 +194,16 @@ impl<'a> SelectFace<'a> {
         self.leading.iter().map(|icon| Adornment::glyph(icon.clone())).collect()
     }
 
-    /// The field look the trailing glyph is placed by: the mark's, else the chevron's.
-    fn trailing_field<'s>(&self, style: &'s SelectFaceStyle) -> &'s FieldStyle {
-        if self.mark.is_some() { &style.marked } else { &style.field }
+    /// The field look the text and the glyphs are placed by, its glyph the size of the mark, else of the chevron.
+    fn placed_by(&self, style: &SelectFaceStyle) -> FieldLine {
+        let mut line = FieldLine::of(&style.field);
+        if self.mark.is_some() {
+            (line.glyph, line.own[0]) = (style.mark, style.own_mark);
+        } else {
+            line.glyph = style.chevron.side;
+        }
+        line.metrics.gap = style.metrics.gap;
+        line
     }
 
     /// The trailing glyph: the mark, else the chevron.
@@ -203,7 +225,7 @@ impl Component for SelectFace<'_> {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, key: SelectFaceStyleKey) -> SelectFaceStyle {
-        let field = FieldStyle::at(cx);
+        let field = cx.adjusted_style(FieldStyle::at(cx));
         // A thumbnail alone, and a fitted box, keep the field's padding and height, not the widths a field keeps for
         // its text; `measure` caps a fitted box at the field length.
         let metrics = field.metrics();
@@ -237,7 +259,8 @@ impl Component for SelectFace<'_> {
             },
             caption: TextLook::new(TypeRole::Caption, cx.host_muted_ink(Stateful::new(caption).off(States::new(caption, caption, caption, off)))),
             caption_gap: cx.tokens.space.gap.tight,
-            marked: field.clone().glyph_side(cx.tokens.size.icon.md),
+            mark: cx.tokens.size.icon.md,
+            own_mark: cx.tokens.size.icon.md,
             field,
         }
     }
@@ -248,7 +271,7 @@ impl Component for SelectFace<'_> {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         // At its least the face elides its name to its readable least.
-        let run = TextRun::new(cx.resolved.label).role(cx.style.text.role).elide();
+        let run = TextRun::new(cx.resolved.label).role(self.look(cx.style).role).elide();
         // A fitted box also needs the least to cap its text at.
         let (mut text, least) = if !self.name {
             (Vec2::ZERO, 0.0)
@@ -272,15 +295,17 @@ impl Component for SelectFace<'_> {
             (Some(_), true) => cx.style.thumb + cx.style.caption_gap + caption.y,
         };
         let chevron = [self.chevron(cx.env.get())];
-        let beside = self.lead(cx.style, caption.x) + reserve(self.trailing_field(cx.style), &self.leading_glyphs(), self.trailing(&chevron));
+        let (line, leading, trailing) = (self.placed_by(cx.style), self.leading_glyphs(), self.trailing(&chevron));
+        let beside = self.lead(cx.style, caption.x) + reserve_in(&line, &leading, trailing);
         if self.fit && self.name {
             // A fitted box is at most a field length, padding included; a longer text elides, down to its readable
             // least.
-            let field = cx.style.field.metrics();
-            let room = field.ideal_width - cx.style.metrics.padding.start - cx.style.metrics.padding.end - beside;
+            let metrics = &cx.style.metrics;
+            let length = if metrics.ideal_width > 0.0 { metrics.ideal_width } else { cx.style.field.metrics.ideal_width };
+            let room = length - metrics.padding.start - metrics.padding.end - beside;
             text.x = text.x.min(room.max(least));
         }
-        Vec2::new(beside + text.x, text.y.max(picture))
+        Vec2::new(beside + text.x, text.y.max(picture).max(adorned_height_in(&line, &leading, trailing)))
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
@@ -301,12 +326,12 @@ impl Component for SelectFace<'_> {
             if let Some(caption) = &caption {
                 ui.draw().galley(Pos2::new(cell.center().x - caption_size.x / 2.0, picture.bottom() + cx.style.caption_gap), caption);
             }
-            flow = if self.name { rest.take_start(cx.style.field.metrics().gap).1 } else { rest };
+            flow = if self.name { rest.take_start(cx.style.metrics.gap).1 } else { rest };
         }
         let leading = self.leading_glyphs();
         let trailing = self.trailing(&chevron);
-        let placed = place(flow.rect(), self.trailing_field(cx.style), &leading, trailing, rtl);
-        let look = if self.placeholder { &cx.style.placeholder } else { &cx.style.text };
+        let placed = place_in(flow.rect(), &self.placed_by(cx.style), &leading, trailing, rtl);
+        let look = self.look(cx.style);
         if let (Some(rect), Some(icon)) = (placed.leading.first(), leading.first()) {
             icon.paint(ui, *rect, cx.resolve(&cx.style.chevron.color), look.role);
         }

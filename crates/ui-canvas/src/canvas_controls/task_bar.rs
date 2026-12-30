@@ -638,14 +638,15 @@ fn settled(held: TaskBarPlace, shown: Rect, area: Rect, moved: Option<Rect>, pic
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct GripBarStyle {
+    /// Padding around the bar and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// The bar's width and height.
-    size: Vec2,
+    pub size: Vec2,
     /// The bar's ink: the line colour at rest, muted text under the pointer.
-    ink: Stateful<StyleColor>,
+    pub ink: Stateful<StyleColor>,
     /// The ink while the bar moves.
-    moving: StyleColor,
+    pub moving: StyleColor,
 }
 
 /// The [`TaskBarGrip::Bar`] grip: one rounded upright bar centred on the members' line. It senses only hover, so a
@@ -689,7 +690,7 @@ impl Component for GripBar {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let ink = if self.moving { cx.style.moving } else { cx.resolve(&cx.style.ink) };
-        let bar = Rect::from_center_size(cx.rect.center(), cx.style.size);
+        let bar = Rect::from_center_size(cx.content_rect.center(), cx.style.size);
         ui.draw().fill(&PaintShape::Rect(bar, UiTokens::corner(cx.style.size.x / 2.0)), ink);
     }
 
@@ -701,6 +702,7 @@ impl Component for GripBar {
 /// The style of the task bar's layer: the surface comes from the container.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
+#[style(closed = "a wrapper that only mounts the bar in a layer")]
 pub struct TaskBarLayerStyle {
     #[style(metrics)]
     metrics: Metrics,

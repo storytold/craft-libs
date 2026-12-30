@@ -20,8 +20,9 @@ pub(crate) mod stories;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct DropVeilStyle {
+    /// The padding around the content the veil covers, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
 }
 
 /// What a drop veil reports: its response and the files dropped on it in this pass.

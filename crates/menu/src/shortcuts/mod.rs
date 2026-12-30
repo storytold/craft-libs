@@ -1,7 +1,7 @@
 //! The Keyboard Shortcuts dialog: a table of the catalog with recording, conflicts, undo, named
 //! sets, import review and a summary, over a [`Keymap`] and optionally [`Profiles`]. It edits the
 //! keymap in place, so menus show new keys at once, and Cancel puts everything back as it was when
-//! the dialog opened.
+//! the dialog opened, or as the last Save left it.
 //!
 //! Adopt it in three steps:
 //!
@@ -46,7 +46,7 @@
 //!
 //! | Outcome | The app |
 //! |---|---|
-//! | `Ok` | Saves `Profiles` (with sets) or `keymap.overrides()`. |
+//! | `Ok` | Saves `Profiles` (with sets) or `keymap.overrides()`. Cancel reports it too after the user saved a set with Save: the keymap and the sets are then as that Save left them. |
 //! | `Ok` in [`Layout::CommandLists`] | Close: there is no Cancel, each edit is applied at once and reported as `Changed`, so closing keeps them. |
 //! | `Cancel` | Nothing to save: the keymap and the sets are as they were at open. When Cancel undid edits, `Changed` follows. |
 //! | `Changed` | Updates its menus, or saves at once if it saves live. It comes after each edit and after a Cancel that undid edits. When a pass also has another outcome, `Changed` comes on the next pass; `is_open()` stays true until it has. |
@@ -127,10 +127,12 @@ mod words;
 pub use codec::ChordCodec;
 pub use hosted::{HostedShortcuts, ShortcutsAnswer};
 pub use import_offer::{ImportOffer, ImportOfferWords, NoOffer, OfferAnswer, OfferRecord};
+pub use keyboard::KeyboardPaneStyle;
 pub use page::{BindingEdit, ShortcutEdit, ShortcutsPage, ShortcutsPageOutput};
 pub use pages::{DialogSnapshot, DialogTab, ReviewCode, ReviewEntry, ReviewSnapshot};
-pub use recorder::{ChordRecorder, RecorderOutput};
+pub use recorder::{ChordRecorder, ChordRecorderStyle, RecorderOutput};
 pub use state::DialogState;
+pub use view::table::{ChordChipStyle, CommandRowStyle, ShortcutTableStyle};
 pub use words::{ShortcutWords, kys_error_text, trigger_text};
 
 use state::Env;
@@ -140,7 +142,8 @@ use words::Say;
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum Outcome {
-    /// Closed with OK: save `Profiles` (with sets) or `keymap.overrides()`.
+    /// Closed with OK: save `Profiles` (with sets) or `keymap.overrides()`. Also closed with Cancel after Save stored a
+    /// set: the keymap and profiles are as that Save left them.
     Ok,
     /// Closed with Cancel: the keymap and profiles are back as they were when it opened. When that
     /// undid edits, `Changed` follows on the next frame.

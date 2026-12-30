@@ -193,15 +193,17 @@ impl Statistic {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SelectionStatsReadoutStyle {
+    /// Padding and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The statistics' text.
     #[style(text)]
-    text: TextLook,
+    pub text: TextLook,
     /// The gap between the statistics.
-    gap: f32,
+    pub gap: f32,
 }
 
 /// What the readout did this pass.
@@ -292,10 +294,10 @@ impl Component for SelectionStatsReadout<'_> {
         Some(self.shown.reborrow())
     }
 
-    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+    fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
         let words = cx.words::<StatsWords>();
         self.rects.clear();
-        let mut flow = Flow::new(rect, cx.flow.is_rtl());
+        let mut flow = Flow::new(cx.content_rect, cx.flow.is_rtl());
         // The statistic that reaches the end edge takes the room left and elides; the ones after it take none, so
         // they are not painted, though each keeps its part and access node.
         for (at, part) in self.parts.iter().enumerate() {

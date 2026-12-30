@@ -388,10 +388,12 @@ struct Leader {
 /// The style of the leaders: fallback accent colour when an item carries no author colour.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-struct LeadersStyle {
+pub struct LeadersStyle {
     #[style(metrics)]
+    #[style(closed = "the leaders run from each anchor to its card, whatever the style says")]
     metrics: Metrics,
-    accent: StyleColor,
+    /// The leader of an item without an author's colour: `accent.indicator`.
+    pub accent: StyleColor,
 }
 
 /// The leaders of the balloons, painted over the room the balloons fill.

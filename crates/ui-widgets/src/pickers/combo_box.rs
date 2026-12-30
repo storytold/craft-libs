@@ -21,7 +21,7 @@ use crate::primitives::{TextKey, TextOptions, TextRun};
 use crate::runtime::env::Label;
 use crate::runtime::overlay::CloseReason;
 use crate::text::number::ladder_steps;
-use crate::text::{Adornment, place, reserve};
+use crate::text::{Adornment, adorned_height, place, reserve};
 use craft_behavior::nav::{ValueAxes, WheelRule, wheel_notches};
 use craft_behavior::{HitLevel, HitPriority, NavMove, PartKey, PlainText, Preview, Proposal, Selection, Sense};
 use craft_i18n::matcher::Matcher;
@@ -223,7 +223,8 @@ impl Component for ComboBox<'_> {
         let widest = texts.map(|text| cx.field_text(&TextRun::new(text))).fold(Vec2::ZERO, Vec2::max);
         let text = if cx.proposal == Proposal::Min { 0.0 } else { widest.x };
         let name = cx.words::<PickerWords>().combo_options.clone();
-        Vec2::new(text + reserve(cx.style, &[], &Self::trailing(name, cx.env.get())), widest.y)
+        let trailing = Self::trailing(name, cx.env.get());
+        Vec2::new(text + reserve(cx.style, &[], &trailing), widest.y.max(adorned_height(cx.style, &[], &trailing)))
     }
 
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {

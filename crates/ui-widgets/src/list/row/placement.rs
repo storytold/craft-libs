@@ -6,7 +6,7 @@ use super::thumb::{Thumb, ThumbAspect, ThumbSize, ThumbTargetLook, target_at};
 use super::trailing::{TrailingFace, TrailingItem, trailing_run};
 use super::{LabelLeast, LeadAlign, ListRow, ProgressLayout, StripeLook};
 use crate::buttons::{ControlPlace, Link};
-use crate::contract::{ColumnAlign, PartsCx, RowHeight, RowToggle, WordSetCx as _};
+use crate::contract::{ColumnAlign, PartsCx, RowHeight, RowToggle, WordSetCx as _, style_of};
 use crate::layout::{ShrinkOrder, ShrinkUnit, shrink_widths};
 use crate::list::toggle::ToggleState;
 use crate::list::words::ListWords;
@@ -16,71 +16,133 @@ use crate::style::{StyleCx, TextLook, UiTokens};
 use craft_behavior::{ColumnKey, Flow};
 use craft_theme::{ControlSize, StrokeTokens, TypeRole};
 use egui::{CornerRadius, Pos2, Rect, Vec2};
+use std::borrow::Cow;
 
 /// The label's least width, in control heights, before the indent and the optional items give way.
 const MIN_LABEL_HEIGHTS: f32 = 3.0;
 
 /// The sizes a row takes from its control size and the tokens.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Sizes {
+#[non_exhaustive]
+pub struct Sizes {
+    /// The least height of a row: the list's `RowHeight`, the small control height in a sub-row. Closed: the lists and
+    /// tables place their rows from the same height; a `TokenAdjust` changes both.
     pub(super) row: f32,
-    /// The slot of an icon or a toggle cell's mark.
-    pub(super) icon: f32,
+    /// The slot of an icon, a disclosure or a trailing part, at least as wide as `mark`.
+    pub icon: f32,
     /// A level of indent (`TreeIndent`, else `ThumbRows`).
-    indent: f32,
-    /// The side the row's icon and its toggle marks draw at in their slots: the control's icon side, the small
-    /// control's in a sub-row.
-    pub(super) mark: f32,
-    pad: f32,
-    pub(super) gap: f32,
-    trailing_pad: f32,
-    pub(super) min_label: f32,
-    /// The least width of a label that elides before its row's indent narrows ([`TreeLeaves::NoDisclosure`]).
-    short_label: f32,
-    thumbs: [f32; 3],
-    thumb_pad: f32,
-    /// The width of the frame drawn on a thumbnail slot's edge, inside which the picture lies.
+    pub indent: f32,
+    /// The side the row's icon, its toggle marks and its swatches draw at in their slots: the control's icon side, the
+    /// small control's in a sub-row. The row is not taller for it.
+    pub mark: f32,
+    /// From the row's start edge to its first part: the control's side padding. A table's column header keeps its own.
+    pub pad: f32,
+    /// Between the row's parts: the control's gap.
+    pub gap: f32,
+    /// From the last trailing part to the row's end edge: `space.pad.regular`.
+    pub trailing_pad: f32,
+    /// The label's least width, before the indent and the optional items give way: three control heights, or the small control
+    /// height under `LabelLeast::Short`.
+    pub min_label: f32,
+    /// The least width of a label that elides before its row's indent narrows ([`TreeLeaves::NoDisclosure`]), at most
+    /// `min_label`: the small control height.
+    pub short_label: f32,
+    /// The height of a small, a medium and a large thumbnail: `size.thumb`.
+    pub thumbs: [f32; 3],
+    /// The room a row adds to its thumbnail's height, above and below in total.
+    pub thumb_pad: f32,
+    /// The width of the frame drawn on a thumbnail slot's edge, inside which the picture lies. Closed: the frame is
+    /// drawn `stroke.thin` wide; a `TokenAdjust` changes both.
     pub(super) thumb_frame: f32,
     /// The least height of a row with a thumbnail.
-    thumb_row: f32,
+    pub thumb_row: f32,
     /// The square boxes a fitted thumbnail's picture fits into (`size.thumb.fit`), inside the frame.
-    fits: [f32; 3],
+    pub fits: [f32; 3],
     /// The room a fitted thumbnail row adds to its box: `space.gap.row` above and below and the thin rule between rows.
-    fit_pad: f32,
+    pub fit_pad: f32,
+    /// How far the target frame stands outside its thumbnail: `space.gap.tight`. Closed: it lies in the room the row's
+    /// height leaves around the thumbnail, which the same token gives a tight row; a `TokenAdjust` changes both.
     pub(super) tight: f32,
     /// The room `space_above` adds: `space.gap.row`.
-    pub(super) gap_row: f32,
+    pub gap_row: f32,
     /// The room a job card ([`ProgressLayout::Card`]) leaves above itself, parting it from the card or row before:
     /// `space.gap.item`.
-    pub(super) card_gap: f32,
+    pub card_gap: f32,
+    /// The type roles of the label and the detail that `label_line` and `detail_line` are for.
+    roles: (TypeRole, TypeRole),
+    /// The height of the label's line, from the role of `ListRowStyle::text` (`laid_out`).
     pub(super) label_line: f32,
+    /// The height of the detail line under the label, from the role of `ListRowStyle::detail` (`laid_out`).
     pub(super) detail_line: f32,
-    /// The room a text cell keeps free at each side of its text.
+    /// The room a text cell keeps free at each side of its text. Closed: a table's column headers inset
+    /// their labels by the control's gap, whatever the rows' style says.
     pub(super) cell_inset: f32,
     /// The vertical room around a wrapped cell's text, in total.
-    pub(super) cell_pad: f32,
+    pub cell_pad: f32,
     /// The side of a corner mark: `size.handle.sm`.
-    pub(super) handle: f32,
+    pub handle: f32,
     /// A `StripeLook::Bar` stripe's inset: `space.gap.inline` from the content's start, `space.pad.control` from the
     /// row's top and bottom.
-    pub(super) bar_inset: Vec2,
+    pub bar_inset: Vec2,
     /// A `StripeLook::Bar` stripe's corners: `radius.sm`.
-    pub(super) bar_corner: CornerRadius,
-    /// The line widths, for the room a `StripeLook::Bar` stripe takes.
-    stroke: StrokeTokens,
+    pub bar_corner: CornerRadius,
+    /// The line widths, for the room a `StripeLook::Bar` stripe takes. Closed: the stripe is drawn in the tokens' widths;
+    /// a `TokenAdjust` changes both.
+    pub(super) stroke: StrokeTokens,
+}
+
+impl ListRowStyle {
+    /// `sizes` with the slot of an icon at least as wide as the icon in it.
+    fn slotted(&self) -> Sizes {
+        Sizes { icon: self.sizes.icon.max(self.sizes.mark), ..self.sizes }
+    }
+
+    /// The sizes the row lays out by: `slotted`, with its lines as high as the type roles of `text` and `detail`, whose
+    /// line heights `line` gives. They are the style's own unless an app changed a role or the mark.
+    pub(super) fn laid_out(&self, line: impl Fn(TypeRole) -> f32) -> Cow<'_, Sizes> {
+        let sizes = &self.sizes;
+        if (self.text.role, self.detail.role) == sizes.roles && sizes.mark <= sizes.icon {
+            return Cow::Borrowed(sizes);
+        }
+        Cow::Owned(Sizes { label_line: line(self.text.role), detail_line: line(self.detail.role), ..self.slotted() })
+    }
+}
+
+/// The sizes of the plain rows shown in the scope of `cx`, with the app's adjustments of `ListRowStyle`.
+fn plain_sizes(cx: &StyleCx<'_>) -> Sizes {
+    style_of(cx, &ListRow::new(Label::default())).slotted()
 }
 
 /// The width of a table's leading label column (`ListRow::chip_column`): the chip's slot and the gap after it.
 pub(crate) fn chip_column_width(cx: &StyleCx<'_>) -> f32 {
-    let sizes = Sizes::of(cx, TypeRole::Body, RowHeight::default(), false, LabelLeast::Standard);
+    let sizes = plain_sizes(cx);
     sizes.icon + sizes.gap
 }
 
 /// The width of a table's chip strip (`ListRow::chip_strip`): the chip's slot with the row's padding at each side, so
 /// the chip stands centred in it.
 pub(crate) fn chip_strip_width(cx: &StyleCx<'_>) -> f32 {
-    let sizes = Sizes::of(cx, TypeRole::Body, RowHeight::default(), false, LabelLeast::Standard);
+    let sizes = plain_sizes(cx);
     sizes.icon + 2.0 * sizes.pad
+}
+
+/// A level of indent by the tokens and the values a host set (`TreeIndent`, `ThumbRows`), without an adjustment.
+fn own_indent(cx: &StyleCx<'_>) -> f32 {
+    let set = cx.env::<TreeIndent>().step();
+    // A host's step must be a real length: `+inf` would make a depth-0 row's `0 * step` a NaN and fail every fit. 0, or no
+    // value, keeps the size set's.
+    match () {
+        _ if set.is_finite() && set > 0.0 => set,
+        _ if cx.env::<ThumbRows>() == ThumbRows::Tight => cx.control_of(ControlSize::Sm).icon + cx.tokens.space.gap.tight,
+        _ => cx.control().icon,
+    }
+}
+
+/// The indent of one level of a sub-row by which its toggles take presses (`Collection::sub_row_indent`): the one an app
+/// gave the rows, else a control's icon, whatever step a host set.
+pub(in crate::list) fn sub_row_indent(cx: &StyleCx<'_>) -> f32 {
+    let indent = plain_sizes(cx).indent;
+    if indent == own_indent(cx) { cx.control().icon } else { indent }
 }
 
 impl Sizes {
@@ -99,14 +161,10 @@ impl Sizes {
             _ => rows.of(cx),
         };
         let icon = if place { control.icon.max(tokens.size.icon.lg) } else { control.icon };
-        let own_indent = if tight { small.icon + tokens.space.gap.tight } else { control.icon };
-        // A host's own step (`TreeIndent`) wins over the size set's; 0, or no value, keeps the size set's.
-        let set_indent = cx.env::<TreeIndent>().step();
         Sizes {
             row,
             icon,
-            // (a host's step must be a real length: `+inf` would make a depth-0 row's `0 * step` a NaN and fail every fit)
-            indent: if set_indent.is_finite() && set_indent > 0.0 { set_indent } else { own_indent },
+            indent: own_indent(cx),
             mark: if sub_row { small.icon } else { icon },
             pad: if place { tokens.space.pad.roomy } else { control.pad_x },
             gap: if place { control.gap.max(tokens.space.gap.section) } else { control.gap },
@@ -126,6 +184,7 @@ impl Sizes {
             tight: tokens.space.gap.tight,
             gap_row: tokens.space.gap.row,
             card_gap: tokens.space.gap.item,
+            roles: (role, TypeRole::Caption),
             label_line,
             detail_line: tokens.typography.get(TypeRole::Caption).line_height,
             cell_inset: control.pad_x,
@@ -229,14 +288,17 @@ impl ListRow<'_> {
     /// The height of a tree's row with a thumbnail of `thumb` and, if `detail`, a detail line, for the item layout of a
     /// tree of such rows.
     pub fn row_height(cx: &StyleCx<'_>, thumb: ThumbSize, detail: bool) -> f32 {
-        Sizes::of(cx, TypeRole::Body, RowHeight::Tree, false, LabelLeast::Standard).height(thumb, 1.0, detail)
+        let mut row = ListRow::new(Label::default());
+        (row.rows, row.role) = (RowHeight::Tree, Some(TypeRole::Body));
+        style_of(cx, &row).laid_out(|role| cx.tokens.typography.get(role).line_height).height(thumb, 1.0, detail)
     }
 
     /// Where this row's disclosure lies when it fills `rect` under `style`, with texts `text_width` wide: the rect at
     /// which a host that owns the disclosure part (`disclosure_by_host`) declares it. `None` for a row without one.
     pub fn disclosure_at(&self, style: &ListRowStyle, rect: Rect, rtl: bool, text_width: &dyn Fn(&TextRun<'_>) -> f32) -> Option<Rect> {
-        let widths = self.widths(&style.sizes, text_width);
-        self.place(&style.sizes, &widths, rect, rtl).disclosure
+        let sizes = style.slotted();
+        let widths = self.widths(&sizes, text_width);
+        self.place(&sizes, &widths, rect, rtl).disclosure
     }
 }
 
@@ -257,7 +319,7 @@ pub(super) struct Widths {
     pub(super) items: Vec<ItemWidth>,
     /// The leading text's slot.
     pub(super) lead: Option<f32>,
-    /// The label's own text width, for a row whose trailing items follow its label (`ListRow::trailing_after_label`).
+    /// The label's own text width when trailing items follow the label or further shortcuts can show.
     pub(super) label_text: Option<f32>,
 }
 
@@ -818,16 +880,22 @@ impl ListRow<'_> {
         let required = required(items);
         let mut used = required;
         let mut kept: Vec<bool> = items.iter().map(|item| !item.optional).collect();
-        // An optional item stays while it fits at its least beside the required items at their widths; the shrink
-        // step below narrows it, so it drops only where even its least would take the label's least width.
+        let mut label_floor = sizes.min_label;
+        let whole_label = widths.label_text.unwrap_or(label_floor).max(label_floor);
+        // Optional items fit at their least beside the required items at their full widths.
+        // Keeping a further shortcut reserves room for the whole label from then on.
         for (at, item) in items.iter().enumerate() {
-            if item.optional && end - (used + item.least + sizes.gap) - (base + indent_full + column + leading_width) >= sizes.min_label {
+            if !item.optional {
+                continue;
+            }
+            let label = if self.chord_items.iter().any(|(index, _)| *index == at) { whole_label } else { label_floor };
+            if end - (used + item.least + sizes.gap) - (base + indent_full + column + leading_width) >= label {
                 kept[at] = true;
                 used += item.least + sizes.gap;
+                label_floor = label;
             }
         }
-        // A row that lacks room for the label's least width narrows its kept items and its indent by the shrink rule of
-        // every row: each toward its least (the indent's is none) by the same share of what it can give.
+        // Reserve the label's room while shrinking the kept items and indent by the same share of what each can give.
         let mut units: Vec<ShrinkUnit> =
             items.iter().zip(&kept).filter(|(_, kept)| **kept).map(|(item, _)| ShrinkUnit::new(item.width, item.least)).collect();
         let gaps = units.len() as f32 * sizes.gap;
@@ -839,9 +907,9 @@ impl ListRow<'_> {
             let room = end - before_label - gaps - items_least;
             let short = sizes.min_label.min(sizes.short_label);
             let indent = indent_full.min((room - short).max(0.0));
-            (ShrinkUnit::new(indent, indent), sizes.min_label.min((room - indent).max(short)))
+            (ShrinkUnit::new(indent, indent), label_floor.min((room - indent).max(short)))
         } else {
-            (ShrinkUnit::new(indent_full, 0.0), sizes.min_label)
+            (ShrinkUnit::new(indent_full, 0.0), label_floor)
         };
         units.push(indent_unit);
         let mut given = shrink_widths(&units, before_label + least_label + gaps, end, ShrinkOrder::Even);
@@ -999,6 +1067,7 @@ pub fn placement_under_fixed_sizes(row: &ListRow<'_>, width: f32, rtl: bool) -> 
         tight: 2.0,
         gap_row: 0.0,
         card_gap: 0.0,
+        roles: (TypeRole::Body, TypeRole::Caption),
         label_line: 16.0,
         detail_line: 12.0,
         cell_inset: 6.0,
@@ -1011,7 +1080,7 @@ pub fn placement_under_fixed_sizes(row: &ListRow<'_>, width: f32, rtl: bool) -> 
         stroke: StrokeTokens { thin: 1.0, medium: 1.5, thick: 2.0, heavy: 3.0, ..StrokeTokens::default() },
     };
     let mut widths = row.widths(&sizes, &|run| FIXED_ADVANCE * run.full_text().chars().count() as f32);
-    if row.trailing_after_label {
+    if row.trailing_after_label || row.has_further_chords() {
         widths.label_text = Some(FIXED_ADVANCE * row.common.label.as_str().chars().count() as f32);
     }
     let placed = row.place(&sizes, &widths, Rect::from_min_size(Pos2::ZERO, Vec2::new(width, sizes.row)), rtl);

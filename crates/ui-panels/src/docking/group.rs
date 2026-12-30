@@ -39,17 +39,19 @@ use std::fmt::Debug;
 use std::hash::Hash;
 use std::sync::Arc;
 
-/// The style of a group grip: its size comes from the tokens.
+/// The style of a group grip: it covers the strip the dock shows it in.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct GroupGripStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "the dock shows the grip over the strip it keeps for it")]
     metrics: Metrics,
     /// The ring the grip shows while it has keyboard focus.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The marks a grip with [`ticks`](GroupGrip::ticks) shows.
-    marks: GripMarks,
+    pub marks: GripMarks,
 }
 
 /// Whether the dock's grips show their marks. An app sets it once at its root (`RootEnv::values`); this is how an app
@@ -82,9 +84,12 @@ const GRIP_TICK_GAP: f32 = 1.0;
 /// groups by a rule (`IconGroupSeparator::Rule`), where the groups have no grip strips, or hides them
 /// ([`DockGripMarks::Hidden`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct GripMarks {
-    ink: StyleColor,
-    look: DockGripMarks,
+#[non_exhaustive]
+pub struct GripMarks {
+    /// The ticks: `line.grip`.
+    pub ink: StyleColor,
+    /// Whether the ticks show, as the app sets [`DockGripMarks`] at its root.
+    pub look: DockGripMarks,
 }
 
 impl GripMarks {
@@ -435,14 +440,22 @@ impl Outcome for DockGroupOutput {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct DockGroupStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "the dock gives it its rect, and its parts are laid out in the whole of it")]
     metrics: Metrics,
     /// The ring around the drag band or the panel menu button while it has keyboard focus.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The rule across the top of the body of the dock's current group: `line.focus`.
-    current: StyleColor,
+    pub current: StyleColor,
+    /// The height of the header with the tabs: `DockSizes::strip`.
+    #[style(
+        closed = "the dock keeps this height for every header, whatever an `Adjust` gives a tab or a button in it; a `TokenAdjust` changes them all"
+    )]
     header: f32,
+    /// The docking sizes, which the drop zones at the sides of the group's body take.
+    #[style(closed = "the dock lays its columns and windows out from the same tokens; a `TokenAdjust` changes both")]
     sizes: DockSizes,
 }
 
@@ -1169,6 +1182,7 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         self.size = cx.rect.size();
         self.rect = cx.rect;
         self.id = cx.core.id;
+        focus::mark_pane_boundary(&cx.core.ctx, self.id);
         if let Some(panel) = self.centered_close().filter(|_| cx.part_activated(CLOSE).is_some()) {
             self.reported.closed.push(panel.key);
         }
@@ -1945,14 +1959,17 @@ enum TitleStop {
 /// The style of a titled header's panel title: the shown panel's ink and the other members'.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-struct TitleTabStyle {
+pub struct TitleTabStyle {
+    /// Padding around the title and the least size: none.
     #[style(metrics)]
-    metrics: Metrics,
-    /// The shown tab is the keyboard stop when cycling between panels.
+    pub metrics: Metrics,
+    /// The focus ring: the shown panel's title is the keyboard stop when cycling between panels.
     #[style(focus)]
-    focus: FocusLook,
-    shown: StyleColor,
-    other: StyleColor,
+    pub focus: FocusLook,
+    /// The shown panel's title: `text.normal`.
+    pub shown: StyleColor,
+    /// The other members' titles: `text.muted`.
+    pub other: StyleColor,
 }
 
 /// A member panel's title in a titled group's header ([`DockGroup::titled`]): its name in the title type, the shown

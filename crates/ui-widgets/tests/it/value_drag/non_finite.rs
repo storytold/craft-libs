@@ -574,6 +574,31 @@ fn a_range_slider_ignores_non_finite_set_value_requests() {
     }
 }
 
+/// Among numbers so large that the least span rounds away, an end still stays that far from the other one.
+#[trial]
+fn the_least_span_holds_where_it_is_smaller_than_the_step_between_two_numbers() {
+    const START: f64 = 1e16;
+    for (initial, thumb) in [((f64::NAN, START + 8.0), 1), ((START, START + 8.0), 1), ((START, START + 8.0), 0)] {
+        let ends = shared((Mixed::Same(initial.0), Mixed::Same(initial.1)));
+        let bound = Rc::clone(&ends);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut ends = bound.borrow_mut();
+            let slider = RangeSlider::new(Bind::bound(&mut *ends), START..=START + 8.0).min_span(1.0).label("Hue");
+            let _ = slider.show_at(ui, FIELD);
+        });
+        fixture.motion(MotionMode::Off).settle();
+        let target = fixture.by_role(Role::SLIDER)[thumb];
+        // The request asks for the place of the other end.
+        let asked = if thumb == 1 { START } else { START + 8.0 };
+        fixture.access(AccessActionKind::SetValue(asked), &target).settle();
+        let ends = ends.borrow();
+        let number = |end: &Mixed<f64>| end.same().copied().unwrap_or(START);
+        let lower = Some(number(&ends.0)).filter(|end| end.is_finite()).unwrap_or(START);
+        assert!(number(&ends.1) - lower >= 1.0, "{initial:?}: thumb {thumb} leaves no span: {ends:?}");
+        assert!(number(&ends.1) - lower < 8.0, "{initial:?}: thumb {thumb} moves: {ends:?}");
+    }
+}
+
 #[trial]
 fn a_thumb_row_ignores_non_finite_set_value_requests() {
     let initial = Mixed::each([20.0, 80.0]);

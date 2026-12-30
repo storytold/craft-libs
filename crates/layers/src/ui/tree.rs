@@ -119,7 +119,9 @@ pub trait LayerTree: PlainData {
     /// DesignCraft: a locked or hidden layer takes drops only with Cmd/Ctrl, read from `mods`).
     /// `mv` counts positions among the displayed rows, which include the layers of open groups
     /// and effects rows: a rule about which layer a drop lands beside belongs in
-    /// [`accepts_layer_move`](Self::accepts_layer_move). Accepts every drop by default.
+    /// [`accepts_layer_move`](Self::accepts_layer_move). A stacking key asks here too, and its own
+    /// Cmd/Ctrl is normally in `mods`: a rule that reads Cmd/Ctrl as "drop anyway" takes every such
+    /// key. Accepts every drop by default.
     fn accepts_drop(&self, mv: &ReorderMove<LayerRowKey<Self::Id>>, mods: Mods) -> bool {
         let _ = (mv, mods);
         true
@@ -149,12 +151,38 @@ pub trait LayerTree: PlainData {
     /// level. While a filter lists rows without the groups that hold them, a drop beside a top-level layer is refused
     /// instead of going into it.
     ///
-    /// A stacking key that would take such rows before a top-level row takes them first inside it, and one that would
-    /// take them to the end of the list takes them into the last top-level row: last when it is open, first when it is
-    /// closed. The move is refused when that end is below the last row's effects or Smart Filter rows. No drop or
-    /// stacking key takes them past those rows to a place beside their top-level layer.
+    /// A stacking key keeps such rows in the layer or group that holds them: one place is past the row before or after
+    /// them there, with everything in it, and all the way is the top or bottom of that layer or group. At its edge the
+    /// key does nothing, and rows of several layers or groups do not move. Only a drop takes them to another layer. While
+    /// a filter lists rows without the layers that hold them, the key moves them only before a row of the same layer or
+    /// group, or after the last row when that is one. Rows that may lie at the top level move through open groups and out
+    /// of them.
     fn top_level_takes(&self, rows: &[LayerRowKey<Self::Id>]) -> bool {
         let _ = rows;
+        true
+    }
+
+    /// Whether the dragged `rows`, all of them layers, lie only at the top level, never inside a layer, for a document whose layers hold
+    /// objects and no other layers. A drop anywhere over the rows then takes the nearest gap between two top-level layers, each with
+    /// everything in it, and a stacking key moves the rows past whole top-level layers. The answer covers all the rows
+    /// together: for a drag that mixes such rows with others, answer false and refuse it in
+    /// [`accepts_drop`](Self::accepts_drop). Rows that [`top_level_takes`](Self::top_level_takes) refuses as well have
+    /// no place to go. While a filter lists rows without the groups that hold them, a drop beside a row of a group is
+    /// refused. By default no row is bound to the top level.
+    fn top_level_only(&self, rows: &[LayerRowKey<Self::Id>]) -> bool {
+        let _ = rows;
+        false
+    }
+
+    /// Whether the selected layer `row` moves along when `grabbed`, another selected layer, is dragged or moved by a
+    /// stacking key in the list. An app whose list highlights a closed group for something selected inside it answers false
+    /// for that group's row, so that the group stays where it is, and false for the others when the group is `grabbed`, so
+    /// that it moves alone. A layer that stays counts for the landing place and not for the drag's count; it still moves
+    /// inside a group that does. The grabbed layer, or for a key the row with the key focus, always moves. The panel's Move
+    /// commands don't ask. By default all the layers move that
+    /// [`LayersPanel::drag_scope`](super::panel::LayersPanel::drag_scope) gives a drag, or a stacking key.
+    fn drags_with(&self, grabbed: &Self::Id, row: &Self::Id) -> bool {
+        let _ = (grabbed, row);
         true
     }
 
@@ -257,6 +285,13 @@ pub struct LayerInfo {
     pub lock_hint: Option<String>,
     /// Whether a double click or F2 renames the layer in place.
     pub renamable: bool,
+    /// What the rename field opens with, where that is not the shown name: an unnamed layer shows `<rectangle>` and
+    /// opens "rectangle". Left as it is, the layer isn't renamed. `None`, the default, opens the shown name.
+    pub rename_draft: Option<String>,
+    /// Whether the layer may go without a name: clearing the rename field then reports a
+    /// [`Rename`](super::panel::LayersEvent::Rename) with an empty text. Off by default, where an empty field renames
+    /// nothing.
+    pub name_optional: bool,
     /// Clipped to the layer below: the row's clip arrow and indent.
     pub clipped: bool,
     /// Linked to other layers: the link indicator.
@@ -354,6 +389,8 @@ impl LayerInfo {
             background: false,
             lock_hint: None,
             renamable: true,
+            rename_draft: None,
+            name_optional: false,
             clipped: false,
             linked: false,
             blend_key: String::from("normal"),

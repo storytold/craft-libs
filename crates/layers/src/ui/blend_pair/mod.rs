@@ -44,9 +44,9 @@ pub enum BlendArrangement {
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct BlendPairStyle {
+    /// Padding, the least size and the gap between the select and the field.
     #[style(metrics)]
-    metrics: Metrics,
-    gap: f32,
+    pub metrics: Metrics,
 }
 
 /// A quiet blend-mode select and an opacity percent field, stacked or inline: the blend cell of a row, and a leaf a
@@ -175,7 +175,7 @@ impl Component for BlendPair {
     type Output = BlendPairOutput;
 
     fn style(cx: &StyleCx<'_>, _: BlendPairStyleKey) -> BlendPairStyle {
-        BlendPairStyle { metrics: Metrics::new(), gap: cx.tokens.space.gap.row }
+        BlendPairStyle { metrics: Metrics::new().gap(cx.tokens.space.gap.row) }
     }
 
     fn sense(&self) -> Sense {
@@ -187,7 +187,7 @@ impl Component for BlendPair {
     /// little room keeps the pair narrowed rather than dropping it.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let (blend, opacity, reason) = self.names(&cx.words::<BlendPairWords>(), &cx.words::<BlendRowsWords>());
-        let gap = cx.style.gap;
+        let gap = cx.gap();
         let least_select = cx.child("mode", &mut self.select(&blend, &reason), Proposal::Min);
         let least_field = cx.child("opacity", &mut self.field(&opacity, &reason), Proposal::Min);
         self.least = [least_select.x, least_field.x];
@@ -222,9 +222,9 @@ impl Component for BlendPair {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let (blend, opacity, reason) = self.names(&cx.words::<BlendPairWords>(), &cx.words::<BlendRowsWords>());
-        let rect = cx.rect;
+        let rect = cx.content_rect;
         let rtl = cx.flow.is_rtl();
-        let gap = cx.style.gap;
+        let gap = cx.style.metrics.gap;
         let [select, field] = self.sizes;
         let field_width = field.x.min(rect.width());
         let (mode_at, field_at) = match self.arrangement {

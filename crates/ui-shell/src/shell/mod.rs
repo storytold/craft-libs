@@ -34,7 +34,7 @@ pub(crate) mod screen_mode_button;
 pub use app_shell::{AppShell, AppShellOutput, ChromeState, PageKind, ShellDialogsCx, ShellRegion, ShellRegionOutput, WindowDialogs, chrome_state};
 pub use canvas_shell::{CanvasPanel, CanvasPanelOutput, slots};
 pub use opening::{OpeningCard, OpeningCardOutput};
-pub use options_place::{BarGrip, OptionsBarDrag, OptionsBarPlace};
+pub use options_place::{BarGrip, BarGripStyle, FloatingBarStyle, OptionsBarDrag, OptionsBarPlace};
 pub use screen_mode::{ScreenMode, ScreenModeCommands, ScreenModeSet};
 pub use screen_mode_button::{ScreenModeButton, ScreenModeButtonOutput};
 pub use words::ShellWords;
@@ -57,7 +57,7 @@ pub use viewport_window::{ViewportWindow, ViewportWindowKind, ViewportWindowOutp
 pub(crate) mod caption_button;
 mod caption_icons;
 
-pub use caption_button::{CaptionButton, CaptionEnd, CaptionPlan, CaptionSlot};
+pub use caption_button::{CaptionButton, CaptionButtonStyle, CaptionEnd, CaptionPlan, CaptionSlot};
 pub use caption_icons::{CaptionIcon, CaptionIcons, CaptionMask, RenderIconFn};
 pub use craft_window::policy::{CaptionFamily, Captions, Frame, MacInset};
 

@@ -32,7 +32,7 @@ mod typed;
 
 pub(crate) use typed::{
     MemberNode, MemberPrep, MemberShown, container_slot, measure_container, measure_face, measure_under, measured_extent, member_prepare,
-    member_show, next_id, paint_face, show_container, show_container_taking, show_items, show_leaf,
+    member_show, next_id, paint_face, show_container_at, show_container_taking, show_items, show_leaf, show_leaf_at,
 };
 
 /// Where a component is placed.
@@ -1100,6 +1100,8 @@ fn run_in_host(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, host_at: Option<ShowAt>, h
     // A host can place the pass at a rect or in a room of its own, away from the flow of the parent.
     p.p.core().flow_gap = env.flow_gap().filter(|_| matches!(host_at.unwrap_or(p.at), ShowAt::Flow));
     let shown_clip = ui.clip_rect();
+    #[cfg(feature = "suite")]
+    let drawing = crate::testing::suite::adjusted::drawn::open(ui, p.resolved.id);
     if let Some(mut h) = sense_steps(p, ui, (host_at, place), env) {
         let strip_env = h.strip_row.map(|row| env.derive_local(|scoped| scoped.scroll_reveal_row = Some(row)));
         let installed = strip_env.clone().map(|env| Env::install_for(ui, env));
@@ -1112,6 +1114,8 @@ fn run_in_host(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, host_at: Option<ShowAt>, h
         content_step(p, ui, env, &h);
         paint_over_step(p, ui, env, &h);
         report_steps(p, ui, env, &h);
+        #[cfg(feature = "suite")]
+        note_drawing(p, ui, &h, drawing);
         if let Some(installed) = installed {
             Env::restore(ui.ctx(), installed);
         }
@@ -1123,6 +1127,22 @@ fn run_in_host(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, host_at: Option<ShowAt>, h
     if let Some(ctx) = scope {
         focus::pop_scope(&ctx);
     }
+}
+
+/// Notes what the component drew, for the suite's check of adjusted looks.
+#[cfg(feature = "suite")]
+#[inline(never)]
+fn note_drawing(p: &Pass<'_, '_, '_>, ui: &Ui, h: &HostStep, drawing: Option<crate::testing::suite::adjusted::drawn::Open>) {
+    use crate::testing::suite::adjusted::drawn;
+    if drawing.is_none() {
+        return;
+    }
+    let padding = steps::padding(p.p.padding(h.rect), p.resolved.pad);
+    let (name, style, on_canvas) = (p.facts.name, p.style.as_any().type_id(), p.facts.canvas_control);
+    // A container's measure is held to its room, and the rest is its overflow.
+    let asked = p.measured.max(p.uncapped) + Vec2::new(p.p.overflow(), 0.0);
+    let ended = drawn::Ended { name, style, on_canvas, rect: h.rect, asked, padding, rtl: h.rtl };
+    drawn::close(drawing, ui, ended);
 }
 
 /// Opens the component's focus scope, outside a sizing pass. Returns the context to close it with.
@@ -1671,18 +1691,18 @@ fn paint_step(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &mut HostStep
     e.content_env(&mut h.values);
     steps::unfade(ui, e.core(), fade);
     ui.set_clip_rect(h.outer_clip);
-    if bar_rule.is_none() && !rings_after_content(e) {
-        steps::paint_focus(ui, e.core_ref(), p.style);
+    if bar_rule.is_none() && !rings_after_content(e, p.style) {
+        steps::paint_focus(ui, env, e.core_ref(), p.style);
     }
     ui.set_clip_rect(h.inside);
 }
 
 /// Whether the focus ring goes over the content: a collection's, and that of a container's own part, which the band of
 /// its header would cover.
-fn rings_after_content(e: &dyn ErasedPass<'_>) -> bool {
+fn rings_after_content(e: &dyn ErasedPass<'_>, style: &dyn StyleView) -> bool {
     match e.shape() {
         ShapeKind::Item => true,
-        ShapeKind::Body => steps::rings_part(e.core_ref()),
+        ShapeKind::Body => steps::ringed_part(e.core_ref(), style).is_some(),
         _ => false,
     }
 }
@@ -1737,8 +1757,8 @@ fn paint_over_step(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostSte
         let shape = if e.shape() == ShapeKind::Item { None } else { steps::own_shape(e.core_ref(), decls) };
         steps::paint_disabled_outline(ui, env, e.core_ref(), p.style, shape, None);
     }
-    if rings_after_content(e) && h.line.filter(|_| p.facts.rule && !h.cut).is_none() {
-        steps::paint_focus(ui, e.core_ref(), p.style);
+    if rings_after_content(e, p.style) && h.line.filter(|_| p.facts.rule && !h.cut).is_none() {
+        steps::paint_focus(ui, env, e.core_ref(), p.style);
     }
     // Every member of the root's arena has joined: its widgets take their senses.
     if h.member.is_none() {

@@ -57,8 +57,9 @@ pub enum ReadoutHeight {
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct FieldRowStyle {
+    /// The padding around the row, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
 }
 
 /// One control with a side label: beside it, above it, as a caption or after it (`Field::layout`). The label step

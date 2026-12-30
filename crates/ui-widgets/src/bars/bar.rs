@@ -100,10 +100,13 @@ pub enum BarCommands {
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct BarStyle {
+    /// The padding around the members, beside the bar's own, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The surface of a bar over a picture, and of one with an accent edge. `None` for any other bar, whose chrome is its
+    /// container's and covers a surface set here.
     #[style(surface)]
-    surface: Option<SurfaceLook>,
+    pub surface: Option<SurfaceLook>,
 }
 
 /// What a bar reports: its response and the commit and cancel buttons clicked this pass.

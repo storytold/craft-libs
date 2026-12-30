@@ -97,3 +97,32 @@ pub struct ChipCorner {
     #[doc(hidden)]
     pub radius: f32,
 }
+
+#[derive(Clone, Debug, PartialEq, ComponentStyle)]
+#[style(variants = [Variant::PRIMARY], closed = "a full-window layer that draws nothing")]
+struct LayerStyle {
+    #[style(metrics)]
+    metrics: Metrics,
+}
+
+#[derive(Clone, Debug, PartialEq, ComponentStyle)]
+#[non_exhaustive]
+pub struct WellStyle {
+    #[style(metrics)]
+    pub metrics: Metrics,
+    #[style(closed = "a cache key of the picture, not a look")]
+    picture: u64,
+}
+
+mod testing {
+    /// The style of a component only the trials show.
+    #[derive(Clone, Debug, PartialEq, ComponentStyle)]
+    struct SampleStyle {
+        #[style(metrics)]
+        metrics: Metrics,
+    }
+}
+
+struct Face {
+    side: f32,
+}

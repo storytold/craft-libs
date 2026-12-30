@@ -1,5 +1,6 @@
 //! App style replacements, type-erased so the runtime names no contract type.
 
+use super::adjust::AnyAdjust;
 use super::cx::StyleCx;
 use super::key::StyleKey;
 use super::look::ComponentStyle;
@@ -15,18 +16,25 @@ type Replacement<K, S> = for<'a> fn(&StyleCx<'a>, K) -> S;
 #[derive(Default)]
 pub struct StyleReplacements {
     entries: Vec<(TypeId, &'static str, Arc<dyn Any + Send + Sync>)>,
+    adjustments: Vec<&'static dyn AnyAdjust>,
 }
 
 impl StyleReplacements {
     /// No replacements.
     pub const fn new() -> Self {
-        StyleReplacements { entries: Vec::new() }
+        StyleReplacements { entries: Vec::new(), adjustments: Vec::new() }
     }
 
     /// Replaces the style function of the component whose style key is `K`. Two replacements for one key are an
     /// install error.
     pub fn push<K: StyleKey, S: ComponentStyle>(&mut self, f: Replacement<K, S>) -> &mut Self {
         self.entries.push((TypeId::of::<K>(), std::any::type_name::<K>(), Arc::new(f)));
+        self
+    }
+
+    /// Runs `adjust` on every style of its type, after the style function and in the order added.
+    pub fn adjust(&mut self, adjust: &'static dyn AnyAdjust) -> &mut Self {
+        self.adjustments.push(adjust);
         self
     }
 
@@ -38,7 +46,7 @@ impl StyleReplacements {
                 return Err(DuplicateStyle(name));
             }
         }
-        Ok(Frozen { map })
+        Ok(Frozen { map, adjustments: self.adjustments.into() })
     }
 }
 
@@ -51,6 +59,7 @@ pub struct DuplicateStyle(pub &'static str);
 #[derive(Default)]
 pub(crate) struct Frozen {
     map: HashMap<TypeId, Arc<dyn Any + Send + Sync>>,
+    adjustments: Arc<[&'static dyn AnyAdjust]>,
 }
 
 impl Frozen {
@@ -67,5 +76,10 @@ impl Frozen {
     /// The replacement for `K` in `ctx`.
     pub(crate) fn of<K: StyleKey, S: ComponentStyle>(ctx: &egui::Context) -> Option<Replacement<K, S>> {
         Service::<Frozen>::run(ctx, |frozen| frozen.get::<K, S>())
+    }
+
+    /// The app-wide adjustments of `ctx`.
+    pub(crate) fn adjustments(ctx: &egui::Context) -> Arc<[&'static dyn AnyAdjust]> {
+        Service::<Frozen>::run(ctx, |frozen| Arc::clone(&frozen.adjustments))
     }
 }
