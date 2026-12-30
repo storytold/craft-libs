@@ -316,17 +316,14 @@ pub(crate) fn run_frame(
         })
         .filter(|(rect, _)| rect.is_finite() && rect.min.x <= rect.max.x && rect.min.y <= rect.max.y)
         .unzip();
-    let mut painted_before: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
     let texts = flat
         .iter()
         .filter_map(|(shape, transform, clip, in_chunk)| match shape {
             Shape::Text(text) => {
-                let nth = painted_before.entry(Arc::as_ptr(&text.galley) as usize).or_insert(0);
-                let full = super::painted::full_text_of_painted(ctx, &text.galley, *nth);
-                *nth += 1;
                 if !fixture_draws(shape, *transform, *clip, *in_chunk, pixels_per_point, options) {
                     return None;
                 }
+                let full = super::painted::full_text_of_painted(ctx, &text.galley);
                 let baseline = text.galley.rows.first().map_or(0.0, |placed| match placed.row.glyphs.first() {
                     Some(glyph) => placed.pos.y + glyph.pos.y,
                     None => placed.pos.y + placed.row.size.y,
@@ -377,6 +374,7 @@ pub(crate) fn run_frame(
     }));
     let platform_tree = crate::runtime::egui::access::tree_of(&mut output);
     // A context without the runtime keeps no settled update, and its platform update carries the bounds as laid out.
+    // A frame's output carries no hinted set, so the fallback reports no node hinted.
     let tree = crate::runtime::egui::access::kept_tree(ctx, viewport).or_else(|| platform_tree.clone());
     FrameResult {
         closed,

@@ -1,9 +1,10 @@
 //! [`HostedAdjustDialog`]: an Image › Adjustments dialog on the dialog host, around any adjustment editor.
 
 use craft_behavior::{GestureId, Value};
-use craft_ui::contract::{Bind, Sampler as _};
+use craft_ui::contract::{Bind, Props as _, Sampler as _, Show as _};
 use craft_ui::dialog::{
     ButtonPlace, DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, StackDialog, dialog_id, serde_fields, set_serde_field,
+    whole_number,
 };
 use craft_ui::patterns::form_dialogs::FormDialog;
 use craft_ui::runtime::env::Label;
@@ -88,12 +89,17 @@ type Editor<V, E> = dyn for<'b> Fn(&mut Ui, &mut V, &mut AdjustDialogCx<'b>) -> 
 /// Builds a footer button from the value and the shown channel for one pass.
 type FooterFn<V> = dyn Fn(&Ui, &V, usize) -> FooterButton + Send;
 
+/// Shows an editor's controls between the dialog's buttons and its Preview box for one pass.
+type SideControls = dyn for<'b> Fn(&mut Ui, &mut AdjustDialogCx<'b>) + Send;
+
 type JsonForm<V> = dyn Fn(&V, bool) -> serde_json::Map<String, serde_json::Value> + Send;
 
 /// An Image › Adjustments dialog the [`DialogHost`](craft_ui::dialog::DialogHost) owns: an adjustment editor over a
 /// value `V` the host keeps, in a form dialog with the Preview box at the start of the footer and OK and Cancel at its
-/// end (Alt turns Cancel into Reset, which restores the value the dialog opened with). The editor runs in its dialog form
-/// ([`AdjustContext::dialog`]). What the editor asks of the app (Levels' Auto, Black & White's Auto) is an `E` that
+/// end (Alt turns Cancel into Reset, which restores the value the dialog opened with). With
+/// [`button_place`](Self::button_place) `ButtonPlace::Side` the buttons stand in a column beside the editor instead, the
+/// editor's [footer buttons](Self::footer_button) after OK and Cancel, then its [side controls](Self::side_controls),
+/// then the Preview box. The editor runs in its dialog form ([`AdjustContext::dialog`]). What the editor asks of the app (Levels' Auto, Black & White's Auto) is an `E` that
 /// waits in [`take_asks`](Self::take_asks). It answers with the value at OK.
 ///
 /// ```ignore
@@ -122,6 +128,8 @@ pub struct HostedAdjustDialog<V, E = ()> {
     button_place: ButtonPlace,
     initial_focus: Initial,
     preview_key: Option<char>,
+    /// The editor's controls between the buttons and the Preview box.
+    side: Option<Box<SideControls>>,
     remember: Option<SaveKey>,
     canvas: Option<egui::Id>,
     reset_with: Option<ResetWith<V>>,
@@ -170,6 +178,7 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Hoste
             button_place: ButtonPlace::Foot,
             initial_focus: Initial::FirstField,
             preview_key: None,
+            side: None,
             remember: None,
             canvas: None,
             reset_with: None,
@@ -223,8 +232,9 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Hoste
         self
     }
 
-    /// Places the existing OK, Cancel and Preview controls beside the editor when `Side`.
-    /// Other hosts retain the footer layout.
+    /// Where OK, Cancel and the editor's [footer buttons](Self::footer_button) stand: across the foot by default;
+    /// `ButtonPlace::Side` puts them in a column beside the editor, with the [side controls](Self::side_controls) and
+    /// the Preview box under them.
     #[must_use]
     pub fn button_place(mut self, place: ButtonPlace) -> Self {
         self.button_place = place;
@@ -243,6 +253,17 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Hoste
     #[must_use]
     pub fn preview_key(mut self, key: char) -> Self {
         self.preview_key = Some(key);
+        self
+    }
+
+    /// Shows `controls` after the dialog's buttons and before its Preview box: under the button column with
+    /// `ButtonPlace::Side` (Levels' point pickers, a [`TonePickerRow`](super::TonePickerRow)), at the start of the
+    /// footer otherwise. They share the dialog's picker, channel and clipping state with the editor
+    /// ([`AdjustDialogCx`], with no curve point, edit phase or press); what they change there reaches the editor in the
+    /// next pass. They do not edit the value.
+    #[must_use]
+    pub fn side_controls(mut self, controls: impl for<'b> Fn(&mut Ui, &mut AdjustDialogCx<'b>) + Send + 'static) -> Self {
+        self.side = Some(Box::new(controls));
         self
     }
 
@@ -386,6 +407,7 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Stack
             button_place,
             initial_focus,
             preview_key,
+            side,
             remember,
             editor,
             asks,
@@ -408,6 +430,9 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Stack
         let (context, resizable, remember) = (*context, *resizable, remember.clone());
         // What the editor, Reset and the form's undo change in this pass is the dialog's edit.
         let before = value.clone();
+        // The side controls work on this pass's picker, channel and clipping display, which the editor holds meanwhile.
+        let (mut side_picker, mut side_channel, mut side_clipping) = (*picker, *channel, *clipping);
+        let side_before = (side_picker, side_channel, side_clipping);
         let form = FormDialog::new(title.clone(), Bind::bound(value))
             .opened(Bind::bound(open))
             .preview(Some(Bind::bound(&mut *preview)))
@@ -422,6 +447,27 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Stack
                     None => dialog,
                 }
             });
+        let form = match side.as_deref() {
+            None => form,
+            // Use the form's own Preview for the binding, shortcut, accessibility and comparison even
+            // with side controls: those controls belong before Preview.
+            Some(side) => {
+                let (picker, channel, clipping) = (&mut side_picker, &mut side_channel, &mut side_clipping);
+                form.footer_before_preview(move |ui| {
+                    let mut cx = AdjustDialogCx {
+                        context,
+                        canvas,
+                        picker: &mut *picker,
+                        channel: &mut *channel,
+                        select_point: None,
+                        clipping: &mut *clipping,
+                        edit: None,
+                        pressed: None,
+                    };
+                    side(ui, &mut cx);
+                })
+            }
+        };
         let form = match reset_with.as_deref() {
             Some(target) => form.reset_with(|current, opened, _| target(current, opened)),
             None => form,
@@ -447,6 +493,15 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Stack
             true
         });
         *comparing = shown.comparing;
+        if side_picker != side_before.0 {
+            *picker = side_picker;
+        }
+        if side_channel != side_before.1 {
+            *channel = side_channel;
+        }
+        if side_clipping != side_before.2 {
+            *clipping = side_clipping;
+        }
         // The form's extras pick from 2 on; the press reaches the editor in the next pass, which it asks for.
         *pressed = shown.picked.and_then(|picked| picked.checked_sub(2)).filter(|at| *at < footer.len());
         if pressed.is_some() {
@@ -511,8 +566,7 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Stack
                 self.picker = serde_json::from_value::<Option<TonePicker>>(value.clone()).map_err(|_| rejected(&value))?;
             }
             "channel" => {
-                let at = value.as_u64().and_then(|at| usize::try_from(at).ok());
-                self.channel = at.ok_or_else(|| rejected(&value))?;
+                self.channel = whole_number(&value).ok_or_else(|| rejected(&value))?;
             }
             "clipping" => {
                 let clip = clipping_from_json(&value).ok_or_else(|| rejected(&value))?;
@@ -521,6 +575,19 @@ impl<V: Value + Default + Serialize + DeserializeOwned, E: Send + 'static> Stack
             _ => {
                 set_serde_field(&mut self.value, field, value)?;
                 self.edited = true;
+            }
+        }
+        Ok(())
+    }
+
+    /// Sets the fields in turn, each over the value the ones before it left. A refusal puts back the value, whether it
+    /// was edited, and the Preview box, picker, channel and clipping display as they were before the first.
+    fn set_json_fields(&mut self, ctx: &Context, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
+        let before = (self.value.clone(), self.edited, self.preview, self.picker, self.channel, self.clipping);
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                (self.value, self.edited, self.preview, self.picker, self.channel, self.clipping) = before;
+                return Err(refusal);
             }
         }
         Ok(())

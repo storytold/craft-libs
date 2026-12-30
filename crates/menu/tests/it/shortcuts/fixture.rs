@@ -114,6 +114,18 @@ impl Rig {
         Rig { fixture, shared }
     }
 
+    /// Replaces the keymap as an app does when its commands change, with the catalog `edit` leaves and the user's
+    /// overrides as they were, and runs the passes that show it.
+    pub(crate) fn replace_commands(&mut self, edit: impl FnOnce(&mut Vec<CommandDef>)) {
+        let mut shared = self.shared.borrow_mut();
+        let mut catalog = shared.km.catalog().to_vec();
+        edit(&mut catalog);
+        let (scopes, platform, overrides) = (shared.km.scopes().clone(), shared.km.platform(), shared.km.overrides().clone());
+        shared.km = Keymap::new(catalog, scopes, platform).with_overrides(overrides);
+        drop(shared);
+        self.pass();
+    }
+
     /// A dialog on the fixture catalog for `platform`, with the options `tune` sets.
     pub(crate) fn tuned(platform: Platform, tune: impl FnOnce(&mut Options)) -> Rig {
         let mut options = options();
@@ -148,6 +160,13 @@ impl Rig {
             .filter(|name| name.contains(part))
             .map(str::to_owned)
             .collect()
+    }
+
+    /// The descriptions of the nodes of `role` named exactly `name`, empty for a node without one.
+    pub(crate) fn descriptions(&self, role: Role, name: &str) -> Vec<String> {
+        let tree = self.fixture.tree();
+        let named = self.fixture.by_role(role).into_iter().filter(|node| tree.name_of(node.node) == Some(name));
+        named.map(|node| tree.description_of(node.node).unwrap_or_default().to_owned()).collect()
     }
 
     /// Whether a node of `role` is named exactly `name`.

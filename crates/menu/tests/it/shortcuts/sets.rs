@@ -1,6 +1,6 @@
 //! The set row: Cancel with sets, a delete prompt that outlives its set, export and import.
 
-use craft_keymap::{CommandDef, CommandRef, Keymap, Overrides, Platform, Profiles, Scope, Scopes};
+use craft_keymap::{CommandDef, CommandRef, Keymap, MAX_SETS, Overrides, Platform, Profiles, Scope, Scopes};
 use craft_menu::shortcuts::Outcome;
 use craft_ui::contract::Role;
 use craft_ui::testing::trial;
@@ -45,6 +45,194 @@ fn cancel_restores_the_keymap_and_the_sets() {
     let shared = rig.shared.borrow();
     assert_eq!(shared.sets.as_ref().map(|(p, _)| p), Some(&before));
     assert!(shared.km.overrides().is_empty());
+}
+
+/// The shortcuts of Save in the stored set `name`.
+fn stored_save(rig: &Rig, name: &str) -> Option<Vec<String>> {
+    let shared = rig.shared.borrow();
+    let (profiles, _) = shared.sets.as_ref().expect("the rig has sets");
+    profiles.sets().get(name).and_then(|set| set.get("file.save")).map(<[String]>::to_vec)
+}
+
+/// Cancel after Save goes back to what Save stored: the set and the keymap keep it, the edit made after it goes, and the
+/// app is told to save (`Ok`).
+#[trial]
+fn cancel_keeps_what_save_stored() {
+    let mut rig = Rig::mac_with_sets(profiles_with(&["Mine"]));
+    rig.click("Save: ⌘S");
+    rig.press(Modifiers::NONE, Key::F2);
+    rig.action("Save");
+    rig.click("Save: F2");
+    rig.press(Modifiers::NONE, Key::F3);
+    assert_eq!(rig.bindings("file.save"), ["F3"]);
+    rig.click("Cancel");
+    assert!(!rig.is_open());
+    assert!(rig.has_outcome(|o| matches!(o, Outcome::Ok)) && !rig.has_outcome(|o| matches!(o, Outcome::Cancel)));
+    assert!(matches!(rig.outcomes().last(), Some(Outcome::Changed)), "Changed follows, as F3 was undone");
+    assert_eq!(rig.bindings("file.save"), ["F2"], "the keymap has the saved shortcut");
+    assert_eq!(rig.active_set().as_deref(), Some("Mine"));
+    assert_eq!(stored_save(&rig, "Mine"), Some(vec!["F2".to_owned()]), "and so has the set");
+}
+
+/// Save on a built-in set makes a new set, which Cancel keeps in use.
+#[trial]
+fn cancel_keeps_the_set_save_made_from_a_built_in() {
+    let mut rig = Rig::mac_with_sets(Profiles::default());
+    rig.click("Save: ⌘S");
+    rig.press(Modifiers::NONE, Key::F2);
+    rig.action("Save");
+    rig.click("Create");
+    rig.click("Cancel");
+    assert!(rig.has_outcome(|o| matches!(o, Outcome::Ok)));
+    let copy = "Fixture Defaults (modified) Copy";
+    assert_eq!(rig.active_set().as_deref(), Some(copy));
+    assert_eq!(rig.bindings("file.save"), ["F2"]);
+    assert_eq!(stored_save(&rig, copy), Some(vec!["F2".to_owned()]));
+}
+
+/// If Save cannot make a copy of the built-in because all set slots are taken, the dialog's Cancel restores the opening shortcut.
+#[trial]
+fn cancel_restores_the_shortcut_when_save_cannot_make_a_set() {
+    let builtins = builtins();
+    let mut profiles = Profiles::default();
+    for i in 0..MAX_SETS {
+        profiles.save_as(&format!("Set {i}"), Overrides::new(), &builtins).expect("room for a user set");
+    }
+    profiles.select("Fixture Defaults", &builtins).expect("the built-in exists");
+    let mut rig = Rig::mac_with_sets(profiles);
+    rig.click("Save: ⌘S");
+    rig.press(Modifiers::NONE, Key::F2);
+    rig.action("Save");
+    rig.click("Create");
+    assert!(rig.has("There are too many sets"));
+    assert_eq!(rig.bindings("file.save"), ["F2"]);
+
+    // The form stays open with its own Cancel above the footer.
+    let tree = rig.fixture.tree();
+    let footer_cancel = rig
+        .fixture
+        .by_role(Role::BUTTON)
+        .into_iter()
+        .filter(|button| tree.name_of(button.node) == Some("Cancel"))
+        .max_by(|a, b| a.rect.top().total_cmp(&b.rect.top()))
+        .expect("the footer has a Cancel button");
+    rig.fixture.click(&footer_cancel);
+    rig.fixture.settle();
+    assert!(!rig.is_open());
+    assert_eq!(rig.bindings("file.save"), ["Cmd+S"]);
+    assert!(rig.has_outcome(|o| matches!(o, Outcome::Cancel)));
+}
+
+/// Save in the question before a switch keeps the edits of the set it asks about. Cancel then undoes the switch alone.
+#[trial]
+fn cancel_after_the_save_question_undoes_the_switch_alone() {
+    let mut profiles = profiles_with(&["Mine", "Other"]);
+    profiles.select("Mine", &builtins()).expect("Mine exists");
+    let mut rig = Rig::mac_with_sets(profiles);
+    rig.click("Save: ⌘S");
+    rig.press(Modifiers::NONE, Key::F2);
+    rig.choose("Set:", "Other");
+    rig.answer("Save");
+    assert_eq!(rig.active_set().as_deref(), Some("Other"));
+    rig.click("Cancel");
+    assert!(rig.has_outcome(|o| matches!(o, Outcome::Ok)));
+    assert_eq!(rig.active_set().as_deref(), Some("Mine"));
+    assert_eq!(rig.bindings("file.save"), ["F2"]);
+    assert_eq!(stored_save(&rig, "Mine"), Some(vec!["F2".to_owned()]));
+}
+
+/// Save keeps Mine's edits even when the destination set vanishes under the question. Cancel keeps that save.
+#[trial]
+fn cancel_keeps_the_save_when_the_switch_target_disappears() {
+    let mut profiles = profiles_with(&["Mine", "Other"]);
+    profiles.select("Mine", &builtins()).expect("Mine exists");
+    let mut rig = Rig::mac_with_sets(profiles);
+    rig.click("Save: ⌘S");
+    rig.press(Modifiers::NONE, Key::F2);
+    rig.choose("Set:", "Other");
+    assert!(rig.has("Save changes to “Mine”?"));
+    {
+        let mut shared = rig.shared.borrow_mut();
+        let (profiles, builtins) = shared.sets.as_mut().expect("the rig has sets");
+        profiles.delete("Other", builtins).expect("Other exists");
+    }
+    rig.fixture.idle(2);
+    rig.answer("Save");
+    assert!(rig.has("The set was not found"));
+    assert_eq!(stored_save(&rig, "Mine"), Some(vec!["F2".to_owned()]));
+    rig.click("Cancel");
+    assert!(!rig.is_open());
+    assert!(rig.has_outcome(|o| matches!(o, Outcome::Ok)));
+    assert_eq!(rig.active_set().as_deref(), Some("Mine"));
+    assert_eq!(rig.bindings("file.save"), ["F2"]);
+    assert_eq!(stored_save(&rig, "Mine"), Some(vec!["F2".to_owned()]));
+}
+
+/// Save on a built-in set whose form then takes another set to base the new one on: Cancel keeps the named set, with
+/// either answer to the question about the edits.
+#[trial]
+fn cancel_keeps_the_set_save_made_from_another_base() {
+    for answer in ["Save", "Don't Save"] {
+        let mut profiles = profiles_with(&["Mine"]);
+        profiles.select("Fixture Defaults", &builtins()).expect("the built-in exists");
+        let mut rig = Rig::mac_with_sets(profiles);
+        rig.click("Save: ⌘S");
+        rig.press(Modifiers::NONE, Key::F2);
+        rig.action("Save");
+        rig.choose("Based on:", "Mine");
+        rig.click("Create");
+        rig.answer(answer);
+        let made = "Fixture Defaults (modified) Copy";
+        assert_eq!(rig.active_set().as_deref(), Some(made), "{answer}");
+        rig.click("Cancel");
+        assert!(rig.has_outcome(|o| matches!(o, Outcome::Ok)), "{answer}");
+        assert_eq!(rig.active_set().as_deref(), Some(made), "{answer}");
+    }
+}
+
+/// If the app makes another set active under the question about Mine's edits, either answer asks about the active set
+/// and leaves both stored sets as they were.
+#[trial]
+fn a_stale_save_question_asks_about_the_active_set() {
+    for answer in ["Save", "Don't Save"] {
+        let mut profiles = profiles_with(&["Mine", "Other"]);
+        profiles.select("Mine", &builtins()).expect("Mine exists");
+        let mut rig = Rig::mac_with_sets(profiles);
+        rig.click("Save: ⌘S");
+        rig.press(Modifiers::NONE, Key::F2);
+        rig.choose("Set:", "Fixture Defaults");
+        assert!(rig.has("Save changes to “Mine”?"));
+        {
+            let mut shared = rig.shared.borrow_mut();
+            let (profiles, builtins) = shared.sets.as_mut().expect("the rig has sets");
+            profiles.select("Other", builtins).expect("Other exists");
+        }
+        rig.fixture.idle(2);
+        rig.answer(answer);
+        assert!(rig.has("Save changes to “Other”?"), "{answer}");
+        assert_eq!(rig.active_set().as_deref(), Some("Other"), "{answer}");
+        assert_eq!((stored_save(&rig, "Mine"), stored_save(&rig, "Other")), (None, None), "{answer}");
+    }
+}
+
+/// The app takes the sets away under the question: Save stores nothing and says why, the import does not start, and
+/// Cancel undoes the edit.
+#[trial]
+fn cancel_undoes_edits_when_sets_disappear_under_the_save_question() {
+    let mut rig = Rig::mac_with_sets(profiles_with(&["Mine"]));
+    rig.click("Save: ⌘S");
+    rig.press(Modifiers::NONE, Key::F2);
+    rig.action("Import…");
+    rig.shared.borrow_mut().sets = None;
+    rig.fixture.idle(2);
+    assert!(rig.has("Save changes to “Mine”?"));
+    rig.answer("Save");
+    assert!(rig.has("The set was not found"));
+    assert_eq!(rig.bindings("file.save"), ["F2"]);
+    assert!(!rig.has_outcome(|o| matches!(o, Outcome::Import { .. })));
+    rig.click("Cancel");
+    assert_eq!(rig.bindings("file.save"), ["Cmd+S"]);
+    assert!(rig.has_outcome(|o| matches!(o, Outcome::Cancel)));
 }
 
 /// A delete prompt that outlives its set's activity (the app made another set active meanwhile) deletes the set it
@@ -202,4 +390,21 @@ fn new_set_and_save_on_a_built_in_suggest_a_copy_name() {
     assert!(!rig.has("Create"), "Save on the user's set asks nothing");
     assert!(!rig.has("(modified)"), "and stores the edits in it");
     assert_eq!(names(&rig), [copy]);
+}
+
+/// Translated built-in labels are used for display and copy suggestions, but never replace the stored key.
+#[trial]
+fn builtin_set_labels_keep_the_profile_key() {
+    let mut options = options();
+    options.builtin_set_labels.insert("Fixture Defaults".into(), "Translated Defaults".into());
+    let mut profiles = Profiles::default();
+    profiles.select("Fixture Defaults", &builtins()).expect("built-in exists");
+    let mut rig = Rig::new(keymap(Platform::Mac), options, Some(profiles));
+    assert_eq!(rig.active_set().as_deref(), Some("Fixture Defaults"));
+    rig.action("Summarize…");
+    assert!(rig.outcomes().iter().any(|outcome| matches!(outcome, Outcome::Summary { name, text, html, .. } if
+        name == "Fixture Defaults" && text.contains("Translated Defaults") && html.contains("Translated Defaults"))));
+    rig.action("New Set…");
+    rig.click("Create");
+    assert_eq!(rig.active_set().as_deref(), Some("Translated Defaults Copy"));
 }

@@ -2,7 +2,7 @@
 use craft_imaging::ui::adjust::{ColorBalance, ColorBalanceEditor, HostedAdjustDialog};
 use craft_ui::testing::access::name;
 use craft_ui::{
-    contract::{Bind, Role},
+    contract::{Bind, Role, Show as _},
     dialog::{ButtonPlace, DialogHost, DialogResult},
     runtime::focus::Initial,
     testing::{Fixture, Target, trial},
@@ -16,6 +16,10 @@ fn start(opt_in: bool) -> (Fixture, Rc<RefCell<DialogHost>>) {
 }
 
 fn start_with_key(key: Option<char>) -> (Fixture, Rc<RefCell<DialogHost>>) {
+    start_config(key, false)
+}
+
+fn start_config(key: Option<char>, with_side: bool) -> (Fixture, Rc<RefCell<DialogHost>>) {
     let host = Rc::new(RefCell::new(DialogHost::new()));
     let shown = host.clone();
     let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
@@ -26,6 +30,13 @@ fn start_with_key(key: Option<char>) -> (Fixture, Rc<RefCell<DialogHost>>) {
         None
     });
     let dialog = if let Some(key) = key { dialog.button_place(ButtonPlace::Side).initial_focus(Initial::Field).preview_key(key) } else { dialog };
+    let dialog = if with_side {
+        dialog.side_controls(|ui, _| {
+            craft_ui::buttons::Button::new("Side setting").show(ui);
+        })
+    } else {
+        dialog
+    };
     host.borrow_mut().open(dialog);
     fixture.idle(10);
     (fixture, host)
@@ -161,6 +172,51 @@ fn color_balance_side_actions_follow_the_editor_and_preview_is_a_scoped_access_k
 }
 
 #[trial]
+fn side_controls_keep_the_shared_preview_shortcut_hint_and_announcement() {
+    let (mut f, host) = start_config(Some('p'), true);
+    f.os(craft_host::target::Os::Windows).idle(2);
+    let side = f.by_label("Side setting").expect("side control");
+    let cancel = f.by_label("Cancel").unwrap();
+    let preview = f.by_label("Preview").unwrap();
+    assert!(cancel.rect.center().y < side.rect.center().y && side.rect.center().y < preview.rect.center().y);
+    assert_eq!(f.tree().access_key_of(preview.node), Some('P'));
+    let _ = f.frame_shapes();
+    assert!(f.texts().iter().any(|text| text.text == "Alt+P"), "the shortcut is visible with side controls");
+    for _ in 0..20 {
+        if f.tree().focused_key() == side.node {
+            break;
+        }
+        f.key(Key::Tab, Modifiers::NONE).settle();
+    }
+    assert_eq!(f.tree().focused_key(), side.node, "the added control remains keyboard-reachable");
+    f.key(Key::P, Modifiers::ALT).settle();
+    assert_eq!(f.tree().focused_key(), side.node, "the Preview access key does not steal focus from the editor controls");
+    assert!(!host.borrow().get::<Dialog>().unwrap().is_previewing());
+    assert_eq!(f.tree().toggled_of(f.by_label("Preview").unwrap().node), Some(craft_behavior::Mixed::Same(false)));
+    assert!(craft_ui::runtime::frame::take_output(f.ctx()).announcements.iter().any(|text| text.trim_end_matches('\u{200b}') == "Preview off"));
+    assert_eq!(value(&host).midtones, [31.0, -24.0, 0.0], "Preview is display state, not an adjustment");
+    f.key(Key::P, Modifiers::ALT).settle();
+    assert!(host.borrow().get::<Dialog>().unwrap().is_previewing());
+}
+
+#[trial]
+fn a_modeless_tool_in_the_same_host_does_not_veto_modal_preview() {
+    use craft_ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind};
+    let (mut f, host) = start(true);
+    let tool = HostedParamDialog::new(f.ctx(), "preview-tool", DialogFields::new(), |fields| {
+        ParamDialog::new("preview-tool", "Tool window", vec![Param::new("tool", "Tool option", ParamKind::bool(false))]).values(Bind::bound(fields))
+    })
+    .modeless();
+    host.borrow_mut().open(tool);
+    f.settle();
+    assert_eq!(host.borrow().open_dialogs().len(), 2);
+    f.key(Key::P, Modifiers::ALT).settle();
+    assert!(!host.borrow().get::<Dialog>().unwrap().is_previewing(), "the modal still owns Alt+P");
+    f.key(Key::P, Modifiers::ALT).settle();
+    assert!(host.borrow().get::<Dialog>().unwrap().is_previewing());
+}
+
+#[trial]
 fn color_balance_unsupported_preview_key_has_no_hint_capture_or_access_key() {
     let (mut f, host) = start_with_key(Some('\u{2603}'));
     f.os(craft_host::target::Os::Windows).idle(2);
@@ -205,10 +261,14 @@ fn a_host_without_the_preview_key_opt_in_keeps_its_existing_footer_and_keys() {
 fn color_balance_preview_shortcut_does_not_reach_under_a_child_dialog() {
     use craft_imaging::ui::adjust::{BrightnessContrast, BrightnessContrastEditor};
     let (mut f, host) = start(true);
-    host.borrow_mut().open(HostedAdjustDialog::new("child-balance-test", "Other adjustment", BrightnessContrast::default(), |ui, value, cx| {
-        BrightnessContrastEditor::new("Other adjustment", Bind::bound(value)).context(cx.context).show(ui);
-        None::<()>
-    }));
+    let parent = host.borrow().open_dialogs().first().expect("the modal").id;
+    host.borrow_mut().open_child(
+        HostedAdjustDialog::new("child-balance-test", "Other adjustment", BrightnessContrast::default(), |ui, value, cx| {
+            BrightnessContrastEditor::new("Other adjustment", Bind::bound(value)).context(cx.context).show(ui);
+            None::<()>
+        }),
+        parent,
+    );
     // The child is on the host stack now, but the previous overlay pass still names the parent.
     f.key(Key::P, Modifiers::ALT).settle();
     assert!(host.borrow().get::<Dialog>().unwrap().is_previewing(), "the parent ignores the handoff key");

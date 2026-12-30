@@ -2,7 +2,7 @@
 
 use crate::primitives::{COLORED_TEXT_LIMIT, ColorRange, ColorRanges, RangeInk};
 use crate::runtime::env::Env;
-use crate::runtime::text_budget::utf16_insert;
+use crate::runtime::text_budget::{first_line as cut_first_line, utf16_insert};
 use craft_behavior::CursorPriority;
 use craft_theme::TypeRole;
 use egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat};
@@ -14,6 +14,8 @@ use std::ops::Range;
 /// One text editing widget.
 pub(crate) struct Edit<'a> {
     pub id: Id,
+    /// The component that shows the widget: the widget's state outlives it for a while (`text_fields`).
+    pub owner: Id,
     pub rect: Rect,
     /// The buffer; `None` shows `text` read-only.
     pub text: &'a mut String,
@@ -42,6 +44,8 @@ pub(crate) struct Edit<'a> {
     pub filter: EventFilter,
     pub char_limit: Option<usize>,
     pub max_utf16_units: Option<usize>,
+    /// Typed text of several lines enters only its first line (`LineBreaks::FirstLine`).
+    pub first_line: bool,
     /// The bytes of `text` that are IME preedit, underlined.
     pub preedit: Option<Range<usize>>,
     pub rtl: bool,
@@ -87,6 +91,7 @@ pub(crate) type LineCut<'a> =
 /// What the widget did in one pass.
 pub(crate) struct Shown {
     pub edits: Vec<(usize, usize, usize)>,
+    /// Input changed the text; never set for a read-only text.
     pub changed: bool,
     pub focused: bool,
     pub lost_focus: bool,
@@ -108,6 +113,7 @@ pub(crate) struct Shown {
 pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) -> Shown {
     let Edit {
         id,
+        owner,
         rect,
         text,
         read_only,
@@ -128,6 +134,7 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         filter,
         char_limit,
         max_utf16_units,
+        first_line,
         preedit,
         rtl,
         centred,
@@ -142,6 +149,7 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         cut,
         idle,
     } = edit;
+    super::text_fields::note(ui.ctx(), owner, id);
     let cut = cut.filter(|_| !multiline && galley.is_none());
     // The same font and optical size as a label of the same role: one text path.
     let tokens = &env.tokens;
@@ -158,7 +166,8 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
     // Tab, Shift+Tab or F6 moved the focus in this pass, to this widget's `holder` or away from every stop.
     let keyed_to = (!had_focus && crate::runtime::focus::move_this_pass(ui.ctx()) == crate::runtime::focus::FocusMove::Keys)
         .then(|| super::focus::holder(ui.ctx()));
-    let entered = had_focus && ui.input(|input| input.key_pressed(egui::Key::Enter));
+    let command_enter = crate::runtime::keys::enter_is_commands(ui.ctx());
+    let entered = had_focus && !command_enter && ui.input(|input| input.key_pressed(egui::Key::Enter));
     // A masked text shows dots and a disabled one the disabled colour: neither is coloured.
     let colors = colors.filter(|_| !password && enabled);
     let inks = colors.map(|_| RANGE_INKS.map(|range_ink| (range_ink, ink_of(env, range_ink))));
@@ -221,7 +230,8 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         room.set(width);
         let (galley, cut) = cut_line(&job, width, rtl, &lay);
         elided.set(cut);
-        galley
+        // The adapter notes the full text of the cut line it is given back (`painted::note_elided`).
+        if cut { super::painted::own_run(&galley) } else { galley }
     };
     let hint_text = hint.map(|hint| egui::RichText::new(hint).font(FontId::proportional(font_id.size)));
     // A single-line edit runs in a rect one text row tall, or the part's height when that is taller, placed so the
@@ -272,7 +282,12 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
     }
     #[cfg(feature = "testing")]
     crate::runtime::measure::count_text_edit_run(ui.ctx());
+    // Composing text is no step of the field's history until it is committed, however long it rests; the widget records
+    // every text it is shown.
+    let history = preedit.is_some().then(|| read_state(ui.ctx(), id, TextEditState::undoer).unwrap_or_default());
     let mut edits = Vec::new();
+    let mut refused = None;
+    let selected = self::selection(ui.ctx(), id);
     let output = {
         let ui = &mut super::alloc::child(ui, egui::UiBuilder::new().max_rect(placed));
         super::style::set_text_edit_unfloored(ui);
@@ -310,7 +325,7 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
                     .desired_rows(1)
                     .password(password)
                     .event_filter(filter)
-                    .return_key(if multiline { Some(egui::KeyboardShortcut::new(line_break, egui::Key::Enter)) } else { None })
+                    .return_key((multiline && !command_enter).then_some(egui::KeyboardShortcut::new(line_break, egui::Key::Enter)))
                     .layouter(&mut layouter)
                     .align(align);
                 if let Some(hint) = hint_text.clone() {
@@ -325,7 +340,8 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         let shown = if read_only {
             build!(&mut read)
         } else {
-            let mut tracked = TrackedText { text, edits: &mut edits, max_utf16_units };
+            cut_middle_click_pastes(ui, placed, first_line);
+            let mut tracked = TrackedText { text, edits: &mut edits, max_utf16_units, first_line, removed: String::new(), refused: &mut refused };
             build!(&mut tracked)
         };
         // egui gives a widget of a disabled `Ui` no focus stop and drops its focus, and so does one that is not
@@ -342,6 +358,13 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         }
         shown
     };
+    reselect_refused(ui.ctx(), id, refused, selected);
+    if let Some(history) = history
+        && let Some(mut state) = TextEditState::load(ui.ctx(), id)
+    {
+        state.set_undoer(history);
+        state.store(ui.ctx(), id);
+    }
     // A press on a cut line placed the caret by the line the user saw.
     if elided.get() && (output.response.is_pointer_button_down_on() || output.response.clicked()) {
         let full = if password { "\u{2022}".repeat(text.chars().count()) } else { text.clone() };
@@ -390,7 +413,8 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
     });
     Shown {
         edits,
-        changed: output.response.changed(),
+        // egui reports a change for keys it handled over a read-only buffer too, though the text stays as it was.
+        changed: !read_only && output.response.changed(),
         focused,
         lost_focus: output.response.lost_focus() || (had_focus && !focused),
         entered,
@@ -401,6 +425,50 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         galley_pos: output.galley_pos,
         elided: elided.get(),
     }
+}
+
+/// With `first_line`, cuts the text of the middle clicks that land on what `ui`'s clip shows of `rect`, a rect in the space
+/// of `ui`'s layer, to its first line. A middle click pastes the primary selection straight into egui's widget, which
+/// joins the lines with spaces before the buffer sees them, so the cut is made on the event. The events are shared: a
+/// click that lands on a layer above this one belongs to a field there, which keeps its lines.
+fn cut_middle_click_pastes(ui: &Ui, rect: Rect, first_line: bool) {
+    if !first_line {
+        return;
+    }
+    let (ctx, layer) = (ui.ctx(), ui.layer_id());
+    // The event's position is on screen, which a transformed layer maps to other points than its own.
+    let (map, shown) = (super::areas::layer_map(ctx, layer), rect.intersect(ui.clip_rect()));
+    let over = |pos: egui::Pos2| shown.contains(map.map_or(pos, |map| map.to_layer(pos)));
+    let clicks: Vec<(usize, egui::Pos2)> = ui.input(|input| {
+        let events = input.events.iter().enumerate();
+        events
+            .filter_map(|(at, event)| match event {
+                egui::Event::MiddleClickPaste { pos, .. } if over(*pos) => Some((at, *pos)),
+                _ => None,
+            })
+            .collect()
+    });
+    // egui's context is locked while the events are changed, so the layers are read before.
+    let mine: Vec<usize> =
+        clicks.into_iter().filter(|&(_, pos)| super::areas::layer_at(ctx, pos).is_none_or(|top| top == layer)).map(|(at, _)| at).collect();
+    if mine.is_empty() {
+        return;
+    }
+    ui.input_mut(|input| {
+        for at in mine {
+            if let Some(egui::Event::MiddleClickPaste { text, .. }) = input.events.get_mut(at) {
+                *text = cut_first_line(text).into_owned();
+            }
+        }
+    });
+}
+
+/// Selects the characters `refused`, `(start, end)`, that text was entered over in the widget `id` when none of it fit:
+/// egui put the caret after them. `before` is the selection the pass began with, whose direction they keep.
+fn reselect_refused(ctx: &Context, id: Id, refused: Option<(usize, usize)>, before: Option<(usize, usize)>) {
+    let Some((start, end)) = refused.filter(|&(_, end)| selection(ctx, id) == Some((end, end))) else { return };
+    let (caret, anchor) = before.filter(|&(caret, anchor)| (caret.min(anchor), caret.max(anchor)) == (start, end)).unwrap_or((end, start));
+    select(ctx, id, anchor, caret);
 }
 
 /// Moves the selection of the widget `id`, counted in the characters of the cut line `shown`, to the same characters of
@@ -441,6 +509,26 @@ struct IdlePlace {
 /// The key of a widget's [`IdlePlace`] in its temp data.
 fn idle_key(id: Id) -> Id {
     id.with("craft_text_idle")
+}
+
+/// The key of a multi-line widget's scroll in its temp data, `(offset, most)`: the offset, and the most it can scroll
+/// as its last pass found it. The text part owns both.
+pub(crate) fn scroll_key(id: Id) -> Id {
+    id.with("craft_text_scroll")
+}
+
+/// Drops where the widget's last idle run put its line: the next pass that shows the widget runs it.
+pub(super) fn forget_idle_place(ctx: &Context, id: Id) {
+    drop(super::memory::take_boxed::<IdlePlace>(ctx, idle_key(id)));
+}
+
+/// Drops everything kept of the widget `id`: its caret, selection, undo history and scroll.
+pub(super) fn forget(ctx: &Context, id: Id) {
+    forget_idle_place(ctx, id);
+    discard_display_cursor(ctx, id);
+    drop(super::memory::take_boxed::<(f32, f32)>(ctx, scroll_key(id)));
+    // The removal of a persisted value does not hand it over; the state holds plain data, so it drops under the lock.
+    super::memory::locked(ctx, |data| data.remove::<TextEditState>(id));
 }
 
 /// Whether a line over `text` with the hint `hint`, in a `Ui` the widget leaves enabled (`undisabled`), can be drawn
@@ -579,6 +667,13 @@ struct TrackedText<'a> {
     text: &'a mut String,
     edits: &'a mut Vec<(usize, usize, usize)>,
     max_utf16_units: Option<usize>,
+    first_line: bool,
+    /// What the last deletion removed. egui enters text over a selection as a deletion, empty with no selection, and
+    /// then an insertion.
+    removed: String,
+    /// The characters text was entered over, `(start, end)`, when nothing of it fit and they stayed, until a later
+    /// deletion or insertion changes the text: more refused text in the same pass leaves them.
+    refused: &'a mut Option<(usize, usize)>,
 }
 
 impl egui::TextBuffer for TrackedText<'_> {
@@ -595,9 +690,20 @@ impl egui::TextBuffer for TrackedText<'_> {
     }
 
     fn insert_text(&mut self, text: &str, at: egui::text::CharIndex) -> usize {
-        let text = utf16_insert(self.text, at.0..at.0, text, self.max_utf16_units);
+        let removed = std::mem::take(&mut self.removed);
+        let text = if self.first_line { cut_first_line(text) } else { text.into() };
+        let Some(text) = utf16_insert(self.text, at.0..at.0, &text, self.max_utf16_units) else {
+            // Nothing fits: the deletion before it is taken back.
+            let kept = egui::TextBuffer::insert_text(self.text, &removed, at);
+            if kept != 0 {
+                self.edits.pop();
+                *self.refused = Some((at.0, at.0 + kept));
+            }
+            return kept;
+        };
         let inserted = egui::TextBuffer::insert_text(self.text, text, at);
         if inserted != 0 {
+            *self.refused = None;
             self.edits.push((at.0, 0, inserted));
         }
         inserted
@@ -606,10 +712,21 @@ impl egui::TextBuffer for TrackedText<'_> {
     fn delete_char_range(&mut self, range: Range<egui::text::CharIndex>) {
         let len = self.text.chars().count();
         let (start, end) = (range.start.0.min(len), range.end.0.min(len));
+        self.removed = self.text.chars().skip(start).take(end.saturating_sub(start)).collect();
         egui::TextBuffer::delete_char_range(self.text, range);
         if end > start {
+            *self.refused = None;
             self.edits.push((start, end - start, 0));
         }
+    }
+
+    /// egui's own redo (Ctrl+Y) puts back a text the field had, which can be longer than the limit.
+    fn replace_with(&mut self, text: &str) {
+        self.removed.clear();
+        *self.refused = None;
+        self.edits.push((0, self.text.chars().count(), 0));
+        self.edits.push((0, 0, text.chars().count()));
+        text.clone_into(self.text);
     }
 }
 
@@ -766,6 +883,15 @@ pub(crate) fn seed_history(ctx: &Context, id: Id, text: &str) {
     state.set_undoer(Default::default());
     let mut undoer = state.undoer();
     undoer.add_undo(&(range, text.to_owned()));
+    state.set_undoer(undoer);
+    state.store(ctx, id);
+}
+
+/// Makes `text`, the widget's text, with its selection an undo step now, before the widget would after a rest.
+pub(crate) fn add_undo(ctx: &Context, id: Id, text: &str) {
+    let Some(mut state) = TextEditState::load(ctx, id) else { return };
+    let mut undoer = state.undoer();
+    undoer.add_undo(&(state.cursor.char_range().unwrap_or_default(), text.to_owned()));
     state.set_undoer(undoer);
     state.store(ctx, id);
 }
