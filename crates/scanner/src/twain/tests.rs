@@ -1621,6 +1621,20 @@ fn a_page_becomes_a_bmp_whose_pixels_start_after_its_palette() {
 }
 
 #[test]
+fn only_a_page_well_over_the_paper_chosen_is_said_to_be_larger() {
+    let page = |width, height| bmp(&dib(width, height, 1), (100.0, 100.0)).expect("a BMP");
+    let at_100 = (100.0, 100.0);
+    // Letter at 100 dpi is 850 by 1100: a driver that kept a legal-length or a wider area, and one stored from its top.
+    for kept in [page(850, 1400), page(850, -1400), page(1100, 1100)] {
+        assert!(larger(&kept, at_100, Paper::Letter));
+        assert!(!larger(&kept, at_100, Paper::Full), "the whole area was asked for");
+        assert!(!larger(&kept, (0.0, 0.0), Paper::Letter), "a page of unknown resolution was given a size");
+        assert!(!larger(&kept, (200.0, 200.0), Paper::Letter), "the size does not follow the resolution");
+    }
+    assert!(!larger(&page(864, 1104), at_100, Paper::Letter), "an area rounded up to the driver's steps");
+}
+
+#[test]
 fn a_twain_range_keeps_unsampled_values_for_automatic_scans() {
     let mut profiles = probe(&mut sheet_feeder());
     let mut glass = profiles.iter().find(|p| p.colours.contains(&Colour::Gray)).unwrap().clone();

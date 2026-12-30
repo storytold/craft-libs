@@ -2,9 +2,8 @@
 //! manager and the named driver and scans: `--features twain-hardware-tests`, with
 //!
 //! - `CRAFT_TWAIN_DEVICE`: part of the driver's product name, matching exactly one installed driver;
-//! - a driver that senses paper in its feeder, a page on the glass, and at least two sheets in the feeder, for the
-//!   cancelled feeder scan. The recovery scan is
-//!   of the glass when the cancel left the feeder empty, else of the sheets left in it.
+//! - a page on the glass, and at least two sheets in the feeder, for the cancelled feeder scan. The recovery scan is
+//!   of the glass, else, where the driver refuses it for sheets it senses in the feeder, of those sheets.
 //!
 //! The test is ignored unless asked for, as `--all-features` builds include it: run it with `--ignored`. Build for the
 //! driver's width: a 32-bit driver needs `--target i686-pc-windows-msvc`. Run with `--nocapture` to see each step. The steps share one process and one marker, so they are one test.
@@ -128,9 +127,9 @@ fn a_real_twain_driver_lists_opens_scans_cancels_and_recovers_under_its_crash_ma
     assert_eq!(marker.left_over().unwrap(), None, "a clean cancel left the marker");
     println!("4. feeder {feeder:?} cancelled: kept {} page(s), stop {:?}, warning {:?}", cancelled.files.len(), cancelled.stop, cancelled.warning);
 
-    // 5. After the device's rest, the next scan starts normally: a glass scan returns the glass's one page once the
-    // cancel left the feeder empty, as a driver that feeds out the rest of the sheets does; while sheets remain, the
-    // glass is refused as in step 3 and a feeder scan takes them.
+    // 5. After the device's rest, the next scan starts normally: a glass scan returns the glass's one page, unless the
+    // driver senses sheets the cancel left in the feeder. It then refuses the glass, as in step 3, and a feeder scan
+    // takes them.
     rested(&scanner.key);
     let (again, source) = match scanner.prepare(glass).and_then(|p| p.acquire(|| false, |_| {})) {
         Err(e) if e.kind() == ErrorKind::Unsupported => (scanner.prepare(feeder).unwrap().acquire(|| false, |_| {}), Source::Feeder),

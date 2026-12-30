@@ -238,8 +238,9 @@ with `CRAFT_TWAIN_DEVICE` set to part of the driver's product name. Build for th
 a 32-bit driver needs `--target i686-pc-windows-msvc`. The test plants a crash marker and checks
 that nothing loads, then lists and opens, and asks for a glass scan while the feeder holds paper: a
 driver that senses paper in its feeder refuses it, and one that does not scans the glass's one page.
-It then cancels a feeder scan after its first page and, once the device has rested, scans again: the
-glass, for one page, when the cancel left the feeder empty, else the sheets left in it.
+It then cancels a feeder scan after its first page and, once the device has rested, scans the glass
+again, for one page. Where the driver refuses that, sensing sheets the cancel left in the feeder, the
+test scans those sheets instead.
 
 ## Shared contract and maintenance
 
@@ -374,7 +375,8 @@ copies the workspace lints with `unsafe_code = "deny"` instead of `"forbid"`, al
   Both name the source the driver reported once a page was ready, when the person changed it in the driver's own
   window, also for a scan stopped before its first page. `TwainScan::dpi` is the first page's resolution, whatever
   later pages report (`TwainScan::page_dpi`). When the driver gave that page none, it is the requested resolution if
-  the driver's window stayed hidden, and 0 if the driver showed its window.
+  the driver's window stayed hidden, and 0 if the driver showed its window. A driver that scans a larger area than
+  the paper chosen cuts nothing off: its pages are kept, and `TwainScan::warning` says so.
   The driver is asked to keep its progress window off as well as its settings window, since progress goes to
   `report` and a stop comes from `cancelled`; a driver without that setting still scans, and may show its window.
 - A TWAIN driver runs inside the app, so a driver that crashes takes the open documents with it (RFC-0137).
@@ -388,7 +390,8 @@ copies the workspace lints with `unsafe_code = "deny"` instead of `"forbid"`, al
   `LeftOver` they were shown. A marker that records another load by then, even a later load of the same driver, is
   not cleared, and returns `ConfirmReload` again. A driver that does not close keeps the marker as well, also when
   the scan ended by a panic; the device then takes no job until the app has checked that it is idle, and the
-  refusal of its next job names that check (`ScanError::check_before_retry`). A driver that does not close after
+  refusal of its next job names that check (`ScanError::check_before_retry`), except a TWAIN job's while the
+  driver is left open: that is `Busy` with no check, as below. A driver that does not close after
   `TwainScanner::open` read what it offers leaves the same check, which the open's error names, on the driver and
   on the device it was opened under; no job was sent, so neither rests. A manager or driver left open stays loaded
   in the app, so listing, opening and acquiring then return `Busy` until the app is restarted: agreeing to reload

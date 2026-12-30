@@ -1,6 +1,9 @@
 //! Scanners with a classic TWAIN driver (a TWAIN "Source"), through the TWAIN Data Source Manager the user installed.
 //! Written from the [TWAIN 2.4 Specification](https://github.com/twain/twain-specification/tree/master/versions/2.4)
 //! (TWAIN Working Group, 2015). Chapter 3 gives the session states this walks, chapter 12 the Windows details.
+//! Pages arrive as packed DIBs, whose layout Microsoft documents in
+//! [Bitmap Header Types](https://learn.microsoft.com/en-us/windows/win32/gdi/bitmap-header-types) and
+//! [BITMAPV5HEADER](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/ns-wingdi-bitmapv5header).
 //!
 //! The manager (TWAINDSM.dll) and the driver it loads run inside this process and are not part of this crate:
 //! it loads the manager from the application or Windows system folder at run time and ships, links and reads none of it.
@@ -1550,6 +1553,9 @@ impl TwainJob {
         if scan.dpi <= 0.0 || scan.page_dpi.iter().any(|&(dx, dy)| dx <= 0.0 || dy <= 0.0) {
             scan.warn("The TWAIN driver did not say the pages' resolution.");
         }
+        if scan.files.iter().zip(&scan.page_dpi).any(|((_, file), &dpi)| larger(file, dpi, self.settings.paper)) {
+            scan.warn("The TWAIN driver scanned a larger area than the paper size chosen.");
+        }
         Ok(scan)
     }
 }
@@ -1564,6 +1570,16 @@ fn page_dpi(reported: f64, own_window: bool, asked: u32) -> f64 {
     } else {
         f64::from(asked)
     }
+}
+
+/// Whether a page came out over half an inch wider or longer than the paper chosen: its driver kept a larger area than
+/// asked. One that rounds the area to its own steps stays below that. A page of unknown resolution has no known size.
+fn larger(file: &[u8], (dpi_x, dpi_y): (f64, f64), paper: crate::Paper) -> bool {
+    // The BMP header's biWidth and biHeight; the height of a page stored from its top is negative.
+    let inches = |at: usize, dpi: f64| u32_at(file, at).map_or(0.0, |pixels| f64::from((pixels as i32).unsigned_abs()) / dpi);
+    let (width, height) = paper.dimensions((u32::MAX, u32::MAX));
+    let over = |size: f64, chosen: u32| size > f64::from(chosen) / 300.0 + 0.5;
+    dpi_x > 0.0 && dpi_y > 0.0 && (over(inches(18, dpi_x), width) || over(inches(22, dpi_y), height))
 }
 
 #[cfg(all(test, feature = "twain-hardware-tests"))]
