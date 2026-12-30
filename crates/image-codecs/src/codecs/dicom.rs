@@ -10,6 +10,8 @@
 
 use std::collections::HashMap;
 
+use uuid::Uuid;
+
 use crate::error::CodecError;
 use crate::fidelity::Plan;
 use crate::format::{Format, is_dicom};
@@ -374,56 +376,41 @@ fn write_empty(b: &mut Vec<u8>, group: u16, elem: u16, vr: &[u8; 2]) {
     b.extend_from_slice(&0u16.to_le_bytes());
 }
 
-fn mix64(mut value: u64) -> u64 {
-    value ^= value >> 30;
-    value = value.wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    value ^= value >> 27;
-    value = value.wrapping_mul(0x94D0_49BB_1331_11EB);
-    value ^ (value >> 31)
+/// Namespace of the name-based UUIDs [`uids`] derives from a caller's seed. Changing it changes the
+/// identity of every seeded re-encode.
+const SEED_NAMESPACE: Uuid = Uuid::from_u128(0x7a1d_0c52_3f0e_4b8b_9c56_e1c4_8a90_27d3);
+
+/// The SOP Instance, Study and Series UIDs of one file: UUIDs in their decimal form under the
+/// `2.25.` root (PS3.5 B.2). Without a seed each is a new random UUID (RFC 9562 version 4); with
+/// one, a name-based UUID (version 5) of the role and the seed, so the same seed names the same
+/// instance.
+fn uids(seed: Option<u128>) -> Result<[String; 3], CodecError> {
+    let uuids = match seed {
+        Some(seed) => ["instance", "study", "series"].map(|role| Uuid::new_v5(&SEED_NAMESPACE, format!("{role}:{seed:032x}").as_bytes())),
+        None => fresh_uuids()?,
+    };
+    Ok(uuids.map(|uuid| format!("2.25.{}", uuid.as_u128())))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn fresh_uid_seed() -> Result<u128, CodecError> {
-    use std::collections::hash_map::RandomState;
-    use std::hash::{BuildHasher, Hasher};
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    static COUNTER: AtomicU64 = AtomicU64::new(1);
-    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-
-    let mut h1 = RandomState::new().build_hasher();
-    h1.write_u64(seq);
-    h1.write_u128(nanos);
-    let hi = h1.finish();
-
-    let mut h2 = RandomState::new().build_hasher();
-    h2.write_u64(seq ^ 0x517C_C1B7_2722_0A95);
-    h2.write_u128(nanos.rotate_left(37));
-    let lo = h2.finish();
-
-    Ok((u128::from(hi) << 64) | u128::from(lo))
+fn fresh_uuids() -> Result<[Uuid; 3], CodecError> {
+    let mut random = [[0u8; 16]; 3];
+    for bytes in &mut random {
+        getrandom::fill(bytes).map_err(|e| CodecError::encode(F, format!("no randomness for new DICOM UIDs: {e}")))?;
+    }
+    Ok(random.map(|bytes| uuid::Builder::from_random_bytes(bytes).into_uuid()))
 }
 
 #[cfg(target_arch = "wasm32")]
-fn fresh_uid_seed() -> Result<u128, CodecError> {
+fn fresh_uuids() -> Result<[Uuid; 3], CodecError> {
     Err(CodecError::encode(F, "DICOM export on wasm32 requires EncodeOptions::dicom_uid_seed to identify the SOP instance"))
-}
-
-/// Derive distinct 128-bit UID values under the `2.25.` root (PS3.5 B.2).
-fn uids(seed: u128) -> [String; 3] {
-    std::array::from_fn(|role| {
-        let role = role as u64 + 1;
-        let lo = mix64((seed as u64).wrapping_add(role.wrapping_mul(0x9E37_79B9_7F4A_7C15)));
-        let hi = mix64(((seed >> 64) as u64).wrapping_add(role.wrapping_mul(0xBF58_476D_1CE4_E5B9)));
-        let val = (u128::from(hi) << 64) | u128::from(lo);
-        format!("2.25.{val}")
-    })
 }
 
 /// Writes an uncompressed DICOM Part 10 Secondary Capture file in Explicit VR Little Endian:
 /// 8- or 16-bit `MONOCHROME2` (gray) or `RGB`.
+///
+/// A generic pixel export: no clinical metadata of a source file is carried over (the patient and
+/// study attributes are empty), and nothing is de-identified, as text burned into the pixels stays.
 pub(crate) fn encode(src: &Image, plan: Plan, opts: &EncodeOptions) -> Result<Vec<u8>, CodecError> {
     let enc = |msg: String| CodecError::encode(F, msg);
     let img = src.converted(plan.layout, plan.sample);
@@ -466,11 +453,7 @@ pub(crate) fn encode(src: &Image, plan: Plan, opts: &EncodeOptions) -> Result<Ve
     // Each file is its own SOP instance, in its own study and series. By default, a fresh
     // instance identity is generated per encode call; an explicit caller seed reproduces UIDs
     // when intentionally re-encoding the same instance.
-    let seed = match opts.dicom_uid_seed {
-        Some(seed) => seed,
-        None => fresh_uid_seed()?,
-    };
-    let [instance_uid, study_uid, series_uid] = uids(seed);
+    let [instance_uid, study_uid, series_uid] = uids(opts.dicom_uid_seed)?;
 
     // Group 0002 File Meta Information (PS3.10 7.1), after its group length element.
     let mut meta = Vec::new();
@@ -867,5 +850,24 @@ mod tests {
         let sop_b = written_elements(&seeded_b).into_iter().find(|x| (x.0, x.1) == (0x0008, 0x0018)).unwrap().3;
         assert_eq!(sop_a, sop_b, "explicit seed reproduces the same SOP identity");
         assert_ne!(find(0x0008, 0x0018).unwrap(), sop_a, "explicit seed differs from default fresh identity");
+    }
+
+    #[test]
+    fn instance_uids_are_uuids_of_the_right_version() {
+        let img = Image::from_u8(1, 1, ChannelLayout::Gray, vec![7]).unwrap();
+        let plan = Plan { layout: ChannelLayout::Gray, sample: SampleType::U8 };
+        for (seed, version) in [(None, uuid::Version::Random), (Some(7), uuid::Version::Sha1)] {
+            let bytes = encode(&img, plan, &EncodeOptions { dicom_uid_seed: seed, ..EncodeOptions::default() }).unwrap();
+            let elements = written_elements(&bytes);
+            let mut seen = std::collections::HashSet::new();
+            for tag in [(0x0008, 0x0018), (0x0020, 0x000D), (0x0020, 0x000E)] {
+                let value = &elements.iter().find(|e| (e.0, e.1) == tag).unwrap().3;
+                let uid = std::str::from_utf8(value).unwrap().trim_end_matches('\0');
+                assert!(uid.len() <= 64, "a UID holds at most 64 characters");
+                let uuid = Uuid::from_u128(uid.strip_prefix("2.25.").unwrap().parse().unwrap());
+                assert_eq!((uuid.get_variant(), uuid.get_version()), (uuid::Variant::RFC4122, Some(version)), "{tag:x?} for seed {seed:?}");
+                assert!(seen.insert(uuid), "study, series and instance differ");
+            }
+        }
     }
 }

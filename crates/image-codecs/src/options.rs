@@ -287,6 +287,9 @@ pub struct EncodeOptions {
     /// native encode call so separate captures never collide as duplicates; on `wasm32`, `None`
     /// returns an encode error because no host entropy source is assumed. Set `Some(seed)` to
     /// explicitly reproduce the same UIDs when re-encoding an existing instance (or on `wasm32`).
+    ///
+    /// The export is generic Secondary Capture pixels: it neither preserves clinical metadata nor
+    /// de-identifies, and patient information visible in the pixels stays visible.
     pub dicom_uid_seed: Option<u128>,
     /// DDS compression and mip chain.
     pub dds: DdsOptions,

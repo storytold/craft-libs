@@ -216,7 +216,10 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
   (`1.2.840.10008.1.2.1`), `MONOCHROME2` or `RGB`, 8- or 16-bit unsigned samples. SOP Study,
   Series and Instance UIDs use the UUID-derived `2.25` root. By default, each native encode
   generates a fresh instance identity; `EncodeOptions::dicom_uid_seed` opts in to deterministic
-  UIDs when re-encoding the same instance (and is required on `wasm32`).
+  UIDs when re-encoding the same instance (and is required on `wasm32`). Fresh UIDs are random
+  (version 4) UUIDs, seeded ones name-based (version 5). This is a generic pixel export: it does not
+  preserve clinical metadata from a source file and does not de-identify. The patient and study
+  attributes are written empty, but patient information visible in the pixels stays visible.
 
 * **Amiga IFF.** `FORM ... ILBM` stores interleaved 1–8 bitplanes;
   `FORM ... PBM ` stores 8-bit chunky palette indices with even-padded rows. Both support

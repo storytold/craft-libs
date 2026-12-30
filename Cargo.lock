@@ -3110,6 +3110,7 @@ dependencies = [
  "crc32fast",
  "exr",
  "flate2",
+ "getrandom 0.3.4",
  "half",
  "hayro-jpeg2000",
  "image",
@@ -3125,6 +3126,7 @@ dependencies = [
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "tiff",
+ "uuid",
  "zune-core",
  "zune-jpeg",
  "zune-jpegxl",
@@ -11919,6 +11921,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "sha1_smol"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbfa15b3dddfee50a0fff136974b3e1bde555604ba463834a7eb7deb6417705d"
+
+[[package]]
 name = "sha2"
 version = "0.10.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -13563,6 +13571,7 @@ checksum = "97277d36b9c3ace13e58fa6e753f8b0bbbf302a18dd193240d70f9e29681059a"
 dependencies = [
  "js-sys",
  "serde_core",
+ "sha1_smol",
  "wasm-bindgen",
 ]
 
