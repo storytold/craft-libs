@@ -52,12 +52,13 @@ pub use handle::{Handle, HandleShape};
 pub use host::HostStyle;
 #[cfg(feature = "suite")]
 pub(crate) use icon::LayerInks;
-pub use icon::{Glyph, IconMark, IconSet, IconSource, IconSpec, Mirror, has_icon, icon_names, is_directional, paint_icon};
+pub use icon::{Glyph, IconMark, IconSet, IconSource, IconSpec, Mirror, has_icon, icon_names, is_directional, paint_icon, paint_own_mark};
 pub(crate) use icon::{SvgIcon, draws_icon};
 pub use ime_surface::ImeSurface;
 pub use kit::{
     Checker, CheckerArea, GridAxis, GridCrowding, GridInk, GridLines, GridLook, GridStroke, MAX_LINES, RulerFace, Tick, TickEdge, TickRank, dashed,
-    drop_mark, ellipse, fill_polygon, fill_swept_disc, grid_lines, grid_lines_with, marching_ants, outline, outline_with, ramp, swath, ticks,
+    drop_mark, ellipse, fill_polygon, fill_swept_disc, grid_lines, grid_lines_with, marching_ants, marching_ants_of, outline, outline_with, ramp,
+    steps, swath, ticks,
 };
 pub use marker::{Marker, MarkerSize};
 pub use paint_slot::PaintSlot;

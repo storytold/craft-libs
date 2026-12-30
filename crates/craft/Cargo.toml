@@ -218,6 +218,7 @@ craft-control = { workspace = true, optional = true }
 craft-dds = { workspace = true, optional = true }
 craft-frame = { workspace = true, optional = true }
 craft-ipc = { workspace = true, optional = true }
+craft-runner = { workspace = true, optional = true }
 craft-media-source = { workspace = true, optional = true }
 craft-palette = { workspace = true, optional = true }
 craft-press-print = { workspace = true, optional = true }
@@ -387,7 +388,7 @@ aep = ["dep:craft-aep"]
 affinity = ["dep:craft-affinity"]
 affinity-synth = ["affinity", "craft-affinity/synth"]
 
-agent = ["dep:craft-agent"]
+agent = ["dep:craft-agent", "atomic"]
 
 ai = ["dep:craft-ai"]
 ai-local = ["ai", "craft-ai/local"]
@@ -1045,6 +1046,9 @@ rfb = ["dep:craft-rfb"]
 rtf = ["dep:craft-rtf"]
 rtf-doc = ["rtf", "craft-rtf/doc"]
 rtf-outlook = ["rtf", "craft-rtf/outlook"]
+
+runner = ["dep:craft-runner"]
+runner-testing = ["runner", "craft-runner/testing"]
 
 sbs = ["dep:craft-sbs"]
 

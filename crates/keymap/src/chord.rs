@@ -635,6 +635,20 @@ impl Chord {
         self.display_key(platform, None)
     }
 
+    /// [`display`](Self::display) of each of `chords` in one line, as a tooltip lists the keys of a command:
+    /// `Ctrl+Shift+/, F1`. Empty for no chord. [`list_shown`](Self::list_shown) puts them together.
+    pub fn display_list(chords: &[Chord], platform: Platform) -> String {
+        let texts: Vec<String> = chords.iter().map(|chord| chord.display(platform)).collect();
+        Chord::list_shown(&texts.iter().map(String::as_str).collect::<Vec<_>>())
+    }
+
+    /// The written chords `texts` in one line, a comma apart, or a middle dot when one of several is on the comma key:
+    /// `, · Shift+,`.
+    pub fn list_shown(texts: &[&str]) -> String {
+        let apart = if texts.len() > 1 && texts.iter().any(|text| text.ends_with(',')) { " · " } else { ", " };
+        texts.join(apart)
+    }
+
     /// [`display`](Self::display) for the keys of `layout`: a punctuation key shows the character
     /// the layout types at its position when that character has no key of its own (`Ctrl+Ü` for
     /// Ctrl+[ on German). Letters and digits show as in `display`.

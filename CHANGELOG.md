@@ -4,6 +4,229 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-menu: Rename keeps to the shortcut set its form was opened for
+
+- In the Keyboard Shortcuts dialog, Rename renamed the set that was active when the user pressed the button. When the app
+  made another set active while the form was open, that set got the new name. The form now renames the set it was opened
+  for, and says "The set was not found" when that set is gone. Delete also refuses a set that is gone.
+- Rename with the name left as it was reports `Outcome::Changed` only when another set had to make way for a new built-in
+  set of the same name. A refused rename also reports `Outcome::Changed` when any set, including the one the form was
+  opened for, had to make way for a new built-in of the same name. A refused delete reports that change too.
+- The New Set and Rename forms close when the app takes the sets away, switches to command lists, or makes the dialog
+  read-only, and then no longer take Escape.
+
+### craft-geom, craft-pathops: small shapes on paths that go far away keep their area
+
+- New `polygon_area` in `craft-geom` gives the signed area of a polygon. It, `signed_area`, `SubPath::signed_area` and
+  `SubPath::area` keep a small area on a path that also goes far away, where rounding could lose it before. The stencil
+  functions of `craft-pathops` use it.
+- `thinner_than` measures an open path that has a handle without a finite place past one of its ends. The fill does not
+  draw that handle, but the result was `None`.
+- Shape Builder cuts a piece from the subpath that it lies on when another subpath passes close to it.
+- Cutting a path at its crossings compares each visit of a point only with those of a similar direction, so a path that
+  passes many times through one point no longer takes time that grows with the square of the passes. A path that starts
+  again at a shallow crossing starts on its first pass there.
+
+### craft-mesh-ops: vertices that no triangle uses do not change the tangents
+
+- `compute_tangents` and `compute_tangents_split` use MikkTSpace when only vertices that no triangle uses have a position
+  or UV that it cannot take. Before, the whole mesh got the simpler tangents.
+
+### craft-svg, usvg: references that are not read do not count as a loop, and written lights keep their input
+
+- A reference is no longer removed as part of a loop when the drawing never follows it: through a mask, pattern, filter
+  or marker whose size is zero or negative, from a shape without a size or a line, or from a part of a text that has no
+  characters of its own or is not displayed.
+- `usvg` writes the input of `feDiffuseLighting` and `feSpecularLighting`.
+- The memory check before drawing counts a mask with a filter at each place that it is drawn at. Before, it used the
+  result of the first place for all of them.
+
+### craft-pdf, craft-prepress: the `None` colorant and glyphs with text overprint as they should
+
+- A paint in the `None` colorant has no shape, so it leaves what is below it in a knockout group also when a tiling
+  pattern has it in its cell.
+- Text in the cell of an uncolored tiling pattern is drawn in the color that the pattern is used with. Before, it was
+  black.
+- After a damaged file is repaired, the members of an object stream come from the copy that the repair found. Before,
+  they could come from an older copy that was read first.
+- When a page is flattened, a stroke in a pattern whose cell shows a Type 3 glyph overprints its fill as one whose cell
+  has the same outline does.
+
+### craft-platform: the clipboard and recovery copies skip what cannot be read
+
+- `RecoveryStore::leftovers` leaves out folders, FIFOs and other things with the name of a recovery copy that are no
+  files. A copy in an older recovery folder no longer waits for one with another extension.
+- On X11, text and HTML that are read after the end of a read of the clipboard come from the usual reader. The types of
+  an app are looked up in the list that the read began with.
+
+### craft-image-codecs, craft-affinity, craft-metafile: checks of damaged and unusual files
+
+- `PngSeekRows` reports PNG data whose compressed stream has no end, also when all rows are there. The places that it
+  keeps to continue from are at least the asked number of bytes apart.
+- `craft-affinity` asks its source for the memory of the table offsets and of the copy that orders a 16-bit tile.
+- A skewed bitmap in a metafile whose corners round to a line is no longer drawn outside of its clip.
+
+### craft-font-catalog, craft-font-store, craft-draw: smaller corrections
+
+- `craft-font-catalog` reorders the marks around a meteg only after a Hebrew letter, as the shaper does. On other letters
+  they keep their order.
+- `craft-font-store` treats two spellings of one IPv6 address as the same source.
+- The offset tool drops a request to set the value of a handle that has no outline any more.
+
+### craft-menu: Cancel keeps a shortcut set that the user saved
+
+- In the Keyboard Shortcuts dialog, Cancel, Escape and the window's close button undid Save too: the shortcut stopped
+  working and was gone from the set. They now go back to the last Save. Edits made after it are undone as before, and
+  without a Save everything goes back to how it was when the dialog opened.
+- The dialog reports `Outcome::Ok` when it closes this way, also from `HostedShortcuts`, so an app that writes its sets
+  on `Ok` writes the saved set. When edits were undone, `Changed` follows, as after `Cancel`. The hold setting still goes
+  back to how it was when the dialog opened.
+- When the app makes another set active while the dialog asks "Save changes to …?", Save no longer writes the edits into
+  that other set, and Don't Save no longer switches back: the dialog asks about the active set, if that
+  one has unsaved edits.
+- `StackDialog::answer_on_cancel` (craft-ui-panels) is the answer a dialog gives when the host closes it from outside.
+  By default there is none and the result is `Cancel`, as before. `HostedShortcuts` answers with the saved set.
+
+### craft-pathops: a cut along a straight edge stays exactly on that edge
+
+- Where a straight edge cuts a path, the new anchors lie exactly on that edge. Before, they could be up to 0.0003 pt
+  beside it, so the cut leaned a little, and shapes placed edge to edge along such cuts did not unite. This applies to
+  the Pathfinder operations, booleans, outlined strokes, offsets, and the regions of Divide, Live Paint and Shape
+  Builder. Upright and level edges keep their x or y to the bit.
+- `SubPath::segment_point` (new in craft-geom) gives the point at a parameter of a segment, exactly on an upright or
+  level line. `SubPath::insert_anchor`, Add Anchor Points, Simplify's start point, and `insert_at`, `slice` and
+  `extend_open` of `pathtools` place their anchors on lines with it.
+- `unite_all` and `unite_all_with` leave the anchors of an input that they skip out of the result's refit.
+
+### craft-theme: a theme can colour each bar of a window
+
+- New colour roles `surface.menu_bar`, `surface.options_bar`, `surface.tool_bar` and `surface.status_bar`
+  (`ColorToken::SurfaceMenuBar` and so on, and the fields of `SurfaceColors`). Each follows `surface.chrome` until a theme
+  sets it, so existing themes look the same. An app shows them once it paints its bars with them.
+- `schema_version` stays 1. A build without these names refuses a theme file that sets one, so apps take this version
+  before a theme editor writes them.
+
+### The focus of closed documents and windows leaves memory
+
+- Repinned egui at `1934b1694837761c72bc078cf4ea737ff24d76aa`, matching `craft::egui_fork::REV`. The winit pin does not
+  change. The new pin brings these changes:
+  - storytold/egui#160: egui drops the focusable widgets that are no longer shown, so an app that shows widgets under
+    new ids for each document does not grow with every document. A closed viewport drops its focus state, so a viewport
+    that opens again under the same id starts without focus. Replayed parts keep taking arrow keys and accessibility
+    focus requests.
+  - storytold/egui#161: zbus 5.19.2 and zvariant 5.15.2 in egui's own lock file.
+
+### craft-ui-contract: a fault in the accessibility tree no longer ends the app
+
+- While a program reads the controls of an app, a pass that hands over a node no other node lists, a child without a
+  node, or a child listed twice makes the platform adapter panic, and on Windows that ends the process. The runtime now
+  repairs such an update before the adapter gets it: a node that nothing lists goes under the window, and the extra
+  children are taken out. A release build logs one report for the first faulty pass that egui keeps. The report
+  describes up to five faults and counts the rest.
+- Debug builds and builds with the `testing` feature panic on such an update, unless egui discards its
+  pass, and describe its first faults, so an app's interface tests can fail after this update where a component makes
+  one. `craft_ui::testing::access::join_tree` runs the same check on an update a test holds.
+
+### craft-ui-contract, craft-window: no black corners around dialogs and menus above the palettes on Windows
+
+- On Windows, a dialog, menu or tooltip that shows in a window of its own had black corners outside its rounded frame.
+  An opaque fill of the frame now reaches the window's corners, and Windows 11 is asked to round the window. Where the
+  system does not take that request, as on Windows 10, the window and its outline are square, and a rounded bevel stays
+  rounded. Apps change nothing.
+- The corners stay black for a frame that is translucent or whose bevel is wider than its corner radius.
+- New `craft_window::native::NativeWindow::round_corners` and `Corners`: `round_corners` asks Windows 11 to cut the
+  corners. Other systems do nothing. New `NativeWindow::untitled_at` finds a window without a title by its place on Windows.
+
+### craft-layers: an app changes the rows of the Layers panel itself
+
+- `LayersPanel::row` hands the app each row as the panel built it, a plain `ListRow`, with the layer it stands for
+  (`ui::experimental::LayerRowAt`), and shows the row the app returns. It is experimental: it may change in any release.
+- `ListRow::change_toggle` changes the toggle cell a row already has. With `LayerColumn::key` an app gives the
+  eye or the lock of a layer another look or tooltip in its `row`.
+- `ListRow::no_icon` takes the icon off a row, such as the glyph of the layer's kind.
+
+### craft-layers: more of the Layers panel is the app's choice
+
+Each is off, or as before, unless the app sets it.
+
+- `drag_scope`: a drag carries the selection, the grabbed row, or with the new `DragScope::Siblings` the selected rows of
+  the grabbed row's group, which the stacking keys then move too. `List::drag_scope` takes the value as well; a list that
+  shows rows without their groups says which rows share one with `List::siblings`.
+- `drag_copies(false)`: Alt copies nothing, neither rows nor a mask by its thumbnail nor the effects by the `fx` badge.
+- `RenameOn::SlowClick`: a slow second click on the selected layer's name, or the free space after it, renames it, and a
+  double click activates it.
+- `LayerInfo::rename_draft` is what the rename field opens with where that is not the shown name, and
+  `LayerInfo::name_optional` lets an emptied field take the name off. A typed name is reported as it is, outer spaces included.
+- `primary_picks(true)`: a right-click opens the menu for its row and leaves the selection as it is, also for the keys
+  pressed afterwards. `List::menu_moves_lead(false)` does the latter for any list.
+- `cell_menu(CellMenu::Row)`: a right-click on an eye or a lock opens the row's menu.
+- `type_ahead(true)` and `select_all(true)`: with the rows focused, typed letters move to a layer and Cmd/Ctrl+A selects
+  every shown one.
+- `LayersOutput::list` and `list_rect`: the rows' list, for a focus request, and where it shows.
+- `thumbnail_size`: the size of the rows' thumbnails, or none, for an app without Panel Options.
+- `tree_leaves(TreeLeaves::Aligned)`: an empty top-level layer's name lines up with the others', as `LayerRowLook::ColorBar` has it
+  without the option.
+- `LayerTree::top_level_only`: layers that never nest drop into the nearest gap between two top-level layers wherever they
+  are held, and a stacking key takes them past whole layers. `List::top_level_only` asks the same of any tree.
+- `LayerTree::drags_with`: which of the selected layers move along with the grabbed one, by a drag or a stacking key. An
+  app that highlights a closed group for something selected inside it leaves the group where it is. `List::drags_with` asks
+  the same of any list.
+
+### craft-ui-contract: a slow click renames nothing once the user went on elsewhere
+
+- In every list and grid that renames on a slow second click, `TileGrid` included, a press or key focus that goes
+  elsewhere in the same window in the double-click interval ends the wait, and so does hiding the list. The rename used to
+  open and take the focus back, or to open when the list was shown again.
+
+### craft-layers, craft-ui-contract: four fixes for apps with rules of their own in the Layers panel
+
+- The stacking keys (Cmd/Ctrl+[ and ], with Shift all the way) keep a row that may not lie at the top level
+  (`LayerTree::top_level_takes`) in the layer or group that holds it. One place is past the next row there, all the way is
+  the top or bottom of that layer or group, and at its edge the key does nothing. The keys used to take an object into the
+  layer above or below. This changes VectorCraft's list, the one app with such rows so far; in its isolation
+  mode the rule covers sublayers too. Rows selected in several layers or groups do not move, and with a filter that hides
+  the layers a row moves only where it stays in its own. Illustrator's Arrange
+  commands work within an object's group or layer too, and InDesign's within its layer. A drag still moves a row to another
+  layer, and an app whose rows may all lie at the top level sees no change. `runtime::drag::judges_key` tells a
+  collection's `accepts_move` that a key, not a drop, asks.
+- A stacking key (Cmd/Ctrl+[ or ]) pressed while a drop is delivered is judged with the key's own modifiers.
+  `runtime::drag::drop_modifiers` used to give the drop's, so `LayerTree::accepts_drop` could refuse or take the move by
+  the wrong ones. `reorder::ItemMove::mods` has the key's.
+- A Shift range keeps its start when the app answers a pick at once with only part of it, such as its top-level
+  layers. The next Shift click used to start from the active layer, and still does once the app selects something itself
+  or the layer the range started at is hidden.
+- The description of an active layer no longer says "pixels targeted" where its row marks no picture and the layer has no
+  mask and no Smart Filters: a row without a thumbnail, and every row with `LayerRowLook::ColorBar`. A frame still does,
+  for its shape and its content.
+
+### craft-runner: an app can give jobs to an optional runner program
+
+- New crate, in `craft` as `craft::runner` with the feature `runner`. A runner is a program on the same computer.
+  `Runner` finds a running one or starts the installed one, sends it a picture, and returns a `Job` that the app looks at
+  when it draws. A computer without a runner is the ordinary state `Availability::NotInstalled`.
+- The first job type is `segment`: clicks or a short description select an object, and the result is an 8-bit mask with
+  the size of the picture. The result says which model or service did the work and whether anything left the computer.
+- `craft_runner::protocol` has the message types and builds for `wasm32`. `crates/runner/PROTOCOL.md` describes them.
+- The feature `runner-testing` adds `craft::runner::testing::StandInRunner`, a runner inside the test process.
+
+### craft-ipc: a client can send a picture to a server
+
+- `Client::picture_open` and `PictureClient` send a picture over a second connection and read the pictures that the
+  server made from it. A server takes pictures when it is started with `Server::start_with_pictures`, and it then lists
+  `pictures` in `caps`. Other servers and the frame transfer work as before.
+- `Client::call_reply` returns an error that the server sent as an `ErrorObject` with its code and data.
+- `Client::connect_within` sets how long the client waits for the connection, authentication and replies from methods such
+  as `Client::call` and `Client::hello`. On Linux a connection to a server whose queue is full now ends with
+  `LinkError::Timeout`. Before, it waited with no limit.
+- On Windows `launch::resolve` finds `<app>.exe` in a folder of `PATH`. Before, it looked only for `<app>`, and only when
+  the variable was spelled `PATH`.
+- `launch::resolve` no longer panics when an environment variable is not Unicode. `cache::private_cache_dir` no longer
+  panics either: it reads `CRAFT_LINK_CACHE_DIR`, `XDG_CACHE_HOME` and `HOME` in this order until one gives the folder,
+  and returns an error when one that it reads is not Unicode.
+- `launch::launch_at_within` is `launch_at` with a time limit for the answers of the started program.
+- `Client::reconnect` waits as long as `Client::connect_within` allows. `BulkClient::request_reply` returns
+  `LinkError::Invalid` for an error reply whose `error` is not a string. Before, it returned the text `frame error`.
+
 ### craft-design-lint: `test/short-limit` finds a short time limit that a test has to finish within
 
 - `test-lint` reports a test over a socket, a thread or a program that gives the code under test a real time limit under
@@ -29,6 +252,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   themed degree label (gated by `ShowReadouts`) instead of the compass rose and pointer-tracking readout.
 - Added `RotateViewTool::overlay`, `RotateViewTool::set_overlay`, `Momentary::rotate_overlay`, and
   `Momentary::set_rotate_overlay`. The overlay latches at press so changing it mid-drag takes effect on the next drag.
+
+### craft-ui, craft-keymap: a tooltip lists every shortcut of its command
+
+- The tooltip of a control bound to a command, of a bar item and of a tool button names all shortcuts of the command,
+  as in `Search commands (Ctrl+Shift+/, F1)`. Before, it named the first one. Menu rows, buttons and the command search
+  field still show the first one.
+- `CommandPalette` results and `ToolbarDrawer` rows show all shortcuts too. The first always shows, and the others drop
+  out before the command's name is cut. `ListRow::trailing_chords` and `ListRow::trailing_keycaps` add shortcuts to a
+  row this way, and a screen reader hears them.
+- New: `Keymap::shown_chords`, `Chord::display_list`, `Chord::list_shown`, `commands::chords`,
+  `ResolvedCommand::chords` and `tooltip::with_chords`. `Keymap::shown_chord` and `commands::chord` still give the first
+  shortcut.
 
 ### craft-ui-contract: each paragraph of a right-to-left interface's text has its own reading order
 
@@ -199,8 +434,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-metafile: QuickTime mattes, Cinepak and Planar RGB images in QuickDraw pictures are read
 
 - A matte of a `CompressedQuickTime` or `UncompressedQuickTime` image becomes the alpha of its pixels. Before, the image
-  was drawn without it and `ignored_clips` counted it. That count now holds only the mattes that cannot be read or do
-  not fit their image.
+  was drawn without it and `ignored_clips` counted it. A matte that cannot be read, does not fit its image or has pixels
+  that are not opaque themselves is still counted there, with the clip regions that are not applied.
 - Images in the Cinepak (`cvid`) and Planar RGB (`8BPS`) formats are drawn. Before, `dropped_images` counted them. It
   still counts a Cinepak image whose strips do not code every block of 4 by 4 pixels once.
 - `craft-metafile` depends on `craft-video` with its `cinepak-decode` feature.
@@ -295,6 +530,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   memory slot when it goes. When such a container was hidden for a while and shows again with
   `Collapse::initially_open(false)`, it starts closed.
 - The records of components that have gone and of their popups are dropped.
+- The caret, selection, undo history and scroll offset kept for a text field, or for a text with selectable characters,
+  go some time after it left the screen. They stay for the last 32 places whose fields left, and for at least the last
+  256 fields. The fields that leave in one frame count as one place. A field that is shown again after that starts
+  without a caret and at the top of its text. As before, a field that was hidden starts without undo steps.
+- A list, tree, table or grid whose lead, selection, columns, drags and renames are at their defaults leaves no memory
+  slot for them when it goes. Its scroll position stays.
 - Dropping a memoized view's returned value or a derived value whose destructor uses the interface's memory (such as
   `reset_scroll`) no longer panics.
 
@@ -607,6 +848,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   or the shapes are not valid. `pathfinder_woven` and `regions_woven` still give no shapes then, which looks the same as
   an operation that leaves nothing. For Unite, `try_pathfinder_woven` also fails when only one of the shapes is refused,
   which `pathfinder_woven` leaves out of the union.
+- Divide with an open path is an exception. When the open paths cross too often, both functions give the pieces of the
+  filled areas without them. When a coordinate of an open path is not finite, only `pathfinder_woven` does, and
+  `try_pathfinder_woven` returns `PathOpsError::NonFinite`.
 
 ### craft-ui-widgets, craft-ui-contract, craft-behavior: a slider bound to NaN or infinity has no value
 
@@ -783,8 +1027,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `CommandDef::with_named_path` adds a menu path and says which of its parts are names of the user's own, such as a
   folder of scripts. `CommandDef::own_names` holds them and `CommandDef::is_own_name` asks for one.
 - The Keyboard Shortcuts dialog and its summary show those parts as written. Before, a folder named File was shown as
-  Fichier in French. The same holds for the command's own name when the path ends in it and marks it. A path added with
-  `with_path` is translated as before.
+  Fichier in French. The same holds for the command's own name when its main menu path, the first one, ends in it and
+  marks it. A path added with `with_path` is translated as before.
 - In an area listed as a tree, a folder the user named like an app's submenu beside it is a menu of its own.
 - `CommandDef` has a new public field, so code that builds one with a struct literal adds `own_names: Vec::new()`. Code
   that uses `CommandDef::new` does not change.
@@ -5241,6 +5485,50 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   a backtrace per frame. `crash::take_last` has every panic as before. When the crash log could not take the report, a
   repeat tries again once a second.
 
+### craft-ui: an app sets the remaining looks of shared components, and puts its own icons in place of shared marks
+
+An app sets these with an `Adjust` of the named style, for the whole app or an area. All are unset or at today's value by
+default, and without them everything is drawn as before.
+
+- **Texts.** `TextLook` has `strike`, `align`, `font` and `line_spacing`, which every shared component draws and measures
+  with. Text the user edits is not struck, and graph annotations take no line spacing. `TextOptions` and `TextRun` have
+  `font` and `line_spacing` too: a family with no face falls back to the role's face, and a spacing that is not finite or
+  not above zero sets none. In all of them but graph annotations a line is no higher than the role's line height at the
+  text's size, times the spacing, so a component keeps the same room for every family.
+- **Marks.** `OwnIcons` lists an app's own icons in place of shared ones: any catalog icon by its name, and the marks
+  components draw themselves by the names in `style::marks` (disclosure, submenu, dropdown and scroll arrows, check,
+  dash, radio, dots, reset marks, the colour marker). `Looks::own_icons` applies a list to the app,
+  `Overrides::own_icons` to an area. A shared icon that the theme's icon pack draws itself, or its built-in set other
+  than the default one, shows over a list for the app and under one for an area.
+- **Frames.** `ListStyle`, `TableStyle`, `TileGridStyle`, `TabStripStyle`, `UndoListStyle` and `SwatchTableStyle` have a
+  `surface`: a frame or a fill round the whole component. `ClipLook` has public fields and is one style for every clip
+  lane, row and transition: a line round each clip, the width of the selected outline, where the name stands and what a
+  lock stripes.
+- **Handles.** `HandleLook::shape` sets the outline of the handles of a transform box and its rotate knob, a path, a
+  warp, a blur pin and every other component whose style has a `HandleLook`. The pen tool, the ports of a graph node and
+  the cross at the start of a text on a path keep theirs. `CurveGraphStyle::point_shape` sets that of curve points.
+  `HandleShape::outline` and `HandleLook::outline` give the shape to a component that paints its own.
+- **Rules and bands.** `ContainerStyle` holds how a container draws and spaces its regions: the colour and width of the
+  rules, the line and glow of the one above a header (`rule_above_look`, which follows the area's `PanelRules` when
+  unset), whether each is drawn where the container asks for one, a band behind the header with its corners and inset, and
+  the room around the header's rule, the footer and the end region. `ContainerStyle::is_of` tells which containers it is
+  for (`SectionStyle`, `DialogStyle`, and `DialogFrameStyle` for a `DialogFrame`). `TabStripStyle::rule` draws a rule
+  under the tabs, `DockGroupStyle::rule` one between a dock group's tabs and its body, and `RibbonRowStyle::rule` those of
+  a ribbon's group row.
+- **Scroll bars.** `ScrollStyle` is the look of every scroll bar and of the marks at scrolled edges, of scroll areas,
+  lists, tables, grids, canvases and timelines: a bar's colours, width, thumb width and shortest thumb (a bar with no
+  colour at rest shows only under the pointer), the grips of a thumb whose ends zoom, and the fade and line at an edge
+  past which content is hidden. Content leaves the room of the bar as the app sets it.
+- **Spacing and sizes.** `FloatingGroupStyle::surface` is the surface of a floating dock group, `StartScreenStyle` the
+  padding of the start screen's page and rail, `SwatchTableStyle::gap` and `row_gap` the space between the cells of a
+  table of colours, which a `SwatchRoom` follows. `ColorSamplerMarksStyle` has a dot and a gap before the ticks,
+  `OutlineStyle::rect_line` places the hover line of a rectangle, `HistogramStyle::quarter_rule` and the grid of
+  `CurveGraphStyle::look` set the quarter rules, and `ListRowStyle::sizes` holds how a row draws its stripe.
+- The app values `ScrollBarRest`, `ScrollBarSize`, `ZoomEnds`, `ScrollFades`, `SectionRhythm`, `FloatingGroupLook` and
+  `GreetingInset` choose what these styles start from; an `Adjust` runs on top and wins.
+- `PartsCx::scroll_with` declares a scroll bar whose thumb is as long as its look paints it. A timeline's zoom bar under
+  `ZoomEnds::Grips` uses it: a press takes the thumb where it is painted, also when it is at its shortest.
+
 ### craft-develop: Shadows and Highlights take about half the time
 
 - `camera_raw`'s Shadows and Highlights give the same bits in about half the time on 2 and 4 cores, and faster still on
@@ -5260,11 +5548,60 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - `DockDropped::then` lists the actions that expand the column and select the shown tab as needed. A host that applies
   `DockDropped::action` itself applies them in order after its workspace accepts that action.
 
+### craft-ui: an app changes a component's look, or an area's tokens, from its own code
+
+- `Adjust<S>` changes the style `S` of a component after the shared style function ran, so what it does not name keeps
+  following the theme, the density and later changes to the shared look. `Looks::adjust` applies it to the whole app,
+  `Overrides::adjust` to everything in a `with_env` scope and `Props::adjust` to one instance. They run in that order. A
+  scope reaches the parts of composites and the popups opened in it; a dialog shown through a `DialogHost` takes the
+  changes around `DialogHost::run`.
+- `TokenAdjust` changes the resolved tokens of a scope: `Overrides::adjust_tokens`, or `ThemeScope::adjust` for a
+  container's own scope. Its function also gets a `TokenCx`: the mode, contrast and density of the tokens.
+  `Overrides::theme` gives a `with_env` scope a theme, mode, contrast or density.
+- An `Adjust` restyles the keyboard focus, but can't take it away: where nothing visible is left of it, the control has
+  the shared focus ring, and a focus mark a component draws itself has its old colour. A `TokenAdjust` can't clear
+  `line.focus` or make `stroke.focus` too thin to see.
+- Style fields are open but not stable: this changelog names each one renamed, retyped or removed and what replaces it.
+- Component styles are public and exported, those of the private parts of composites included (`TitleFaceStyle`,
+  `HeaderTextStyle`, `LabelStyle`, `SegmentStyle`, `SlicerTileStyle` and others), and so is every field that gives its
+  look whole when an app sets it alone. A style or field that stays private says why with `#[style(closed = "why")]`,
+  which the `style/open` rule of craft-design-lint checks in this workspace. The derive accepts private styles and
+  fields as before, so an app's own components need no change.
+- The padding of a collection's style goes around its header and rows: the collection counts its columns and tiles, and
+  measures its rows, in the room the padding leaves. An app's own `Collection` with a padding in its style that takes this
+  padding off its width in `item_layout` or adds it in `ideal_width` returns it from `Collection::padding_in_layout`, or
+  the padding comes off twice; one without a padding needs no change.
+- `TileGrid::column_width` holds the padding of the grid's style.
+- The toggles of a list's sub-rows (`ItemSource::sub_row`) take presses where an adjusted `ListRowStyle::sizes.indent` draws
+  them. An app's own `Collection` whose rows draw sub-rows by an adjustable indent returns it from
+  `Collection::sub_row_indent`.
+- A component without an adjustment looks, measures and takes presses as before.
+- `docs/craft-framework.md` 4.6 lists the ways to change a shared component from an app, and `docs/porting.md` follows it.
+
 ### craft-ui-patterns, craft-draw: an open preset picker can scroll to a preset
 
 - `PresetPicker::reveal` scrolls a preset into view in the open popover, once, and `PresetState::open_around` opens the
   groups a row stands in.
 - `BrushPickerState::reveal` asks the open Brush Preset picker for both, for a preset the user just made.
+
+### craft-ui: an app sets a text's capitals, weight and size, and the options of inner controls
+
+- `TextLook` has `case`, `weight` and `scale`, and `TextRun::look` applies them with the role. Every component that has a
+  `TextLook` for a text in its style measures and draws the text with all of it, so an `Adjust` can set menu headings in
+  capitals or a tab's label larger. The accessible name stays as written, and text a user edits or copies keeps its
+  letters. A look that sets none of the three measures and paints as before.
+- Texts in capitals follow the interface's language: in Turkish and Azerbaijani an `i` keeps its dot (`İ`).
+  `TextRun::spans` holds the text as written also in a role in capitals, and `TextRun::full_text` gives the capitals.
+- `Change` runs an app's code on every component of one type in a `with_env` scope (`Overrides::change`), those a dialog, a
+  panel or another composite builds inside included: `Select::change("myapp.every-mode", |select, _| ..)`. The component is
+  measured with the changes it is shown with.
+- A composite of an app's own that builds a component only to measure it passes it to `MeasureCx::built_child`,
+  `built_labelled`, `built_container` or `measure_built_item`, so that an app's changes count there too. `child`,
+  `labelled`, `container` and `measure_item` work as before.
+- `MenuItemStyle::heading` is the look of a heading row.
+- `craft_ui::display::grown_look` replaces `grown_role`, which is deprecated.
+- `TextOptions` has four more public fields. An app that builds one field by field adds `..TextOptions::new()`.
+- The rule `style/text-role` of craft-design-lint flags a `TextLook` read for its role alone. It checks this workspace.
 
 ### craft-ui: five layouts that kept another size than they drew
 
@@ -5780,6 +6117,39 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   outline touching its neighbors at one point, the pockets it closed off ran together into one region.
 - A narrow channel that runs from a near approach to a place where the contours touch is already closed and gets no
   bridge, nor does a channel that an open path already runs across.
+
+### craft-behavior: a slow click on a part that also drags is a click
+
+- A press held within slop for longer than `press::MAX_CLICK_TIME` (0.8 s) used to start a drag on every part that
+  senses one, so a slow click on a checkbox, a list row, a tab, a swatch or a canvas did nothing. A part that senses
+  `CLICK | DRAG` now keeps the click however long the press lasts, and a slow secondary or middle click stays a click
+  too.
+- A long hold still starts the drag at once on a part that senses no `CLICK` and on one that senses `SETS_ON_PRESS`:
+  slider thumbs move by a slow small drag as before, and the bars of a step lane and a waveform's playhead, which the
+  press sets, follow one too. Over a waveform with a drag source the playhead stays where the press set it.
+- A part that asks with the new `Sense::HOLD_DRAGS` starts its drag within slop once the press was held that long and the
+  pointer is off the press point; a press that stays still is a click. Parts whose click changes nothing and whose drag
+  moves the value by the pointer's travel ask for it: relative dials and point pickers, a scrubbing label inside a field,
+  column and row resize edges, the crop frame and the perspective crop's inside, a line's free ends and side handles, path handles, the
+  line of a gradient, the ring of a blur pin, tone zones, and in a timeline the gain and fade handles, line keys and
+  bends, the work area bar, a transition in its own lane and the Hand tool. An app's own part of that kind adds the bit.
+- A slow movement smaller than slop does nothing on a part whose drag puts the value under the pointer or begins
+  something new, where a slow click made the value jump: the compass, a default crop frame, the canvas rulers, split view
+  dividers, equaliser nodes, blur pin handles, waveform grips and the waveform's Draw tool, and the rail of a slider with
+  `TrackPress::DragOnly` or `DesktopDragOnly`.
+- The second press of a double click stays a click on a part with `HOLD_DRAGS`, however long it is held.
+- `testing::Fixture::drag_slowly_at` presses, holds past the longest click, moves and releases.
+
+### craft-timeline: a handle or line drag commits where the button came up
+
+- Gain and fade handles, line keys, bends, levels and strokes commit the edit at the release, so a last move in the
+  release's own frame counts. A handle, key, bend or level dragged by a single move used to commit no change.
+
+### craft-audio: a key, pad or clip slot releases what it struck
+
+- `PianoKeys`, `PadGrid` and `ClipLauncher` release the key the pointer struck. A press on a piano key that came up over
+  the next key, after a drift within slop or in the frame of its last move, released that key and left the struck one
+  sounding.
 
 ### craft-behavior: a corner that shears a box which refuses distorting
 

@@ -706,6 +706,8 @@ pub(crate) struct FileUse {
     pub ships: bool,
     /// Whether `crate::` names the items of this file.
     pub crate_root: bool,
+    /// Whether a `mod` declaration of another file loads this one.
+    pub declared: bool,
     /// The systems that compile the file where it ships, by the `cfg` attributes of the declarations that lead to it.
     /// Those of the file itself do not count here.
     pub systems: Systems,
@@ -783,6 +785,7 @@ pub(crate) fn file_uses(files: &[&FileModules], targets: &Targets, least: Purpos
             test: reached(Reach::Test).is_some(),
             ships: ships.is_some(),
             crate_root: is_crate_root(&file.relative, targets),
+            declared: referenced.contains(file.relative.as_path()),
             systems: ships.unwrap_or_default(),
             test_systems,
             gap,
@@ -879,9 +882,9 @@ fn collect_mods(items: &[Item], file_dir: &Path, dir: &Path, inline: bool, outer
                 let path_override = path.is_some();
                 let at = |p: String| normalize(&if inline { dir.join(p) } else { file_dir.join(p) });
                 // The first path whose condition holds names the file, and the plain one or the default name is for when none does.
-                for (condition, p) in conditional_paths(&m.attrs) {
+                for ConditionalPath { condition, path: p, others } in conditional_paths(&m.attrs) {
                     let (when, unless): (Attribute, Attribute) = (parse_quote!(#[cfg(#condition)]), parse_quote!(#[cfg(not(#condition))]));
-                    out.push(around.under(&[when]).declares(vec![at(p)], true));
+                    out.push(around.under(&[when]).under(&others).declares(vec![at(p)], true));
                     around = around.under(&[unless]);
                 }
                 let candidates = match path {
@@ -909,14 +912,22 @@ fn path_value(meta: &Meta) -> Option<String> {
     }
 }
 
-/// The paths of `#[cfg_attr(condition, path = "..")]` with their conditions, up to a plain `#[path]`. One inside another
-/// `cfg_attr` is not read.
-fn conditional_paths(attrs: &[Attribute]) -> Vec<(Meta, String)> {
+/// A `#[cfg_attr(condition, path = "..")]` of a module.
+struct ConditionalPath {
+    condition: Meta,
+    path: String,
+    /// The other attributes that the same `cfg_attr` gives the module, such as a `cfg`.
+    others: Vec<Attribute>,
+}
+
+/// The conditional paths in `attrs`, up to a plain `#[path]`. One inside another `cfg_attr` is not read.
+fn conditional_paths(attrs: &[Attribute]) -> Vec<ConditionalPath> {
     let conditional = attrs.iter().take_while(|a| !a.path().is_ident("path")).filter(|a| a.path().is_ident("cfg_attr"));
     let paths = conditional.filter_map(|a| {
         let mut metas = a.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated).ok()?.into_iter();
         let condition = metas.next()?;
-        Some((condition, metas.find_map(|meta| path_value(&meta))?))
+        let (paths, others): (Vec<Meta>, Vec<Meta>) = metas.partition(|meta| path_value(meta).is_some());
+        Some(ConditionalPath { condition, path: path_value(paths.first()?)?, others: others.iter().map(|meta| parse_quote!(#[#meta])).collect() })
     });
     paths.collect()
 }
@@ -3132,6 +3143,39 @@ pub(crate) fn item_attrs(item: &Item) -> &[Attribute] {
         Item::Type(i) => &i.attrs,
         Item::Union(i) => &i.attrs,
         Item::Use(i) => &i.attrs,
+        _ => &[],
+    }
+}
+
+/// The attributes of an item in an `impl`.
+pub(crate) fn impl_item_attrs(item: &syn::ImplItem) -> &[Attribute] {
+    match item {
+        syn::ImplItem::Const(i) => &i.attrs,
+        syn::ImplItem::Fn(i) => &i.attrs,
+        syn::ImplItem::Type(i) => &i.attrs,
+        syn::ImplItem::Macro(i) => &i.attrs,
+        _ => &[],
+    }
+}
+
+/// The attributes of an item in a trait.
+pub(crate) fn trait_item_attrs(item: &syn::TraitItem) -> &[Attribute] {
+    match item {
+        syn::TraitItem::Const(i) => &i.attrs,
+        syn::TraitItem::Fn(i) => &i.attrs,
+        syn::TraitItem::Type(i) => &i.attrs,
+        syn::TraitItem::Macro(i) => &i.attrs,
+        _ => &[],
+    }
+}
+
+/// The attributes of an item in an `extern` block.
+pub(crate) fn foreign_item_attrs(item: &syn::ForeignItem) -> &[Attribute] {
+    match item {
+        syn::ForeignItem::Fn(i) => &i.attrs,
+        syn::ForeignItem::Static(i) => &i.attrs,
+        syn::ForeignItem::Type(i) => &i.attrs,
+        syn::ForeignItem::Macro(i) => &i.attrs,
         _ => &[],
     }
 }

@@ -401,6 +401,24 @@ impl SubPath {
         let b = &self.anchors[(i % n + 1) % n];
         CubicBez::new(a.p, a.h_out, b.h_in, b.p)
     }
+    /// The point at parameter `t` of segment `i`. On a line it has exactly the x of an upright one and
+    /// the y of a level one, which the cubic's formula can miss by a rounding error.
+    /// A non-finite `t` gives a non-finite value in both coordinates, and any non-finite
+    /// evaluation is returned as it is.
+    /// The index wraps around the anchor count. Panics if the subpath has no anchors.
+    pub fn segment_point(&self, i: usize, t: f64) -> Point {
+        let c = self.segment(i);
+        let mut p = c.eval(t);
+        if p.is_finite() && self.segment_is_line(i) {
+            if c.p0.x == c.p3.x {
+                p.x = c.p0.x;
+            }
+            if c.p0.y == c.p3.y {
+                p.y = c.p0.y;
+            }
+        }
+        p
+    }
     /// True if neither end of segment `i` has a handle on its side of the segment
     /// (the start's outgoing handle and the end's incoming handle). A straight cubic
     /// with an extended handle gives false.
@@ -445,19 +463,19 @@ impl SubPath {
     }
     /// Signed area, closing an open subpath with a line: positive when it runs clockwise on
     /// screen (y down), negative when counter-clockwise.
-    /// Measured from the first anchor, as [`signed_area`] measures a path. A subpath with no
-    /// segments has zero area. A NaN in a segment's point or handle gives NaN.
+    /// Its size and its distance from the origin don't round it away, as for the [`signed_area`] of a
+    /// path. A subpath with no segments has zero area. A NaN in a segment's point or handle gives NaN.
     pub fn signed_area(&self) -> f64 {
-        use kurbo::{Line, ParamCurveArea};
-        let Some(first) = self.anchors.first() else { return 0.0 };
-        // The line that closes an open subpath ends at the first anchor, so it adds no area.
-        let near = Affine::translate(-first.p.to_vec2());
-        (0..self.segment_count())
-            .map(|i| {
-                let c = self.segment(i);
-                if c.p1 == c.p0 && c.p2 == c.p3 { Line::new(near * c.p0, near * c.p3).signed_area() } else { (near * c).signed_area() }
-            })
-            .sum()
+        let mut area = AreaSum::default();
+        area.start(self.anchors.first().map(|a| a.p));
+        for c in (0..self.segment_count()).map(|i| self.segment(i)) {
+            if c.p1 == c.p0 && c.p2 == c.p3 {
+                area.line(c.p0, c.p3);
+            } else {
+                area.curve(c.p0, c.p3, Affine::translate(-c.p0.to_vec2()) * c);
+            }
+        }
+        area.total()
     }
     /// The subpath closed as a fill closes it: an open one by a straight line from its last anchor to
     /// its first. An open subpath does not draw the last anchor's outgoing handle or the first one's
@@ -667,7 +685,7 @@ impl SubPath {
         let i0 = seg % n;
         let i1 = (seg + 1) % n;
         let mid = if line {
-            Anchor::corner(l.p3)
+            Anchor::corner(self.segment_point(seg, t))
         } else {
             self.anchors[i0].h_out = l.p1;
             self.anchors[i1].h_in = r.p2;
@@ -759,13 +777,14 @@ impl SubPath {
     /// [`signed_area`] of the path that [`Self::to_bezpath_into`] writes: like [`Self::signed_area`], but a
     /// segment whose handles are within [`EPS`] of their anchors is measured as a line.
     pub fn area(&self) -> f64 {
-        area_from_starts(self.path_elements())
+        area_of_elements(self.path_elements())
     }
 }
 
 /// The signed area of `path`, positive clockwise with y down, each subpath closed with a line to its
-/// start. Each subpath is measured from its own start: [`kurbo::Shape::area`] measures from the
-/// origin, and the rounding of coordinates of 1e9 multiplied together is larger than an area of 100.
+/// start. A small area far from the origin, or on a path that also goes far away, is kept:
+/// [`kurbo::Shape::area`] loses it, because the rounding of coordinates of 1e9 multiplied together is
+/// larger than an area of 100.
 ///
 /// ```
 /// use craft_geom::{Rect, Shape, signed_area};
@@ -773,20 +792,118 @@ impl SubPath {
 /// assert_eq!(signed_area(&far), 25.0);
 /// ```
 pub fn signed_area(path: &BezPath) -> f64 {
-    area_from_starts(path.iter())
+    area_of_elements(path.iter())
+}
+
+/// The [`signed_area`] of the polygon with the corners `points`, closed with a line to the first one.
+///
+/// ```
+/// use craft_geom::{Point, polygon_area};
+/// let corners = [(1e9, 1e9), (0.0, 0.0), (5.0, 0.0), (5.0, 5.0), (0.0, 5.0), (0.0, 0.0)].map(Point::from);
+/// assert_eq!(polygon_area(&corners), 25.0);
+/// ```
+pub fn polygon_area(points: &[Point]) -> f64 {
+    let mut area = AreaSum::default();
+    area.start(points.first().copied());
+    for pair in points.windows(2) {
+        if let [a, b] = pair {
+            area.line(*a, *b);
+        }
+    }
+    area.total()
 }
 
 /// [`signed_area`] of the path that `elements` draw.
-fn area_from_starts(elements: impl Iterator<Item = PathEl>) -> f64 {
-    use kurbo::ParamCurveArea;
-    let mut start = kurbo::Vec2::ZERO;
-    let near = elements.map(|el| {
-        if let PathEl::MoveTo(p) = el {
-            start = p.to_vec2();
+fn area_of_elements(elements: impl Iterator<Item = PathEl>) -> f64 {
+    let mut area = AreaSum::default();
+    // Where the next segment starts. A path without a first `MoveTo` starts at the end of its first segment.
+    let mut from: Option<Point> = None;
+    for el in elements {
+        let Some(to) = el.end_point() else {
+            from = from.map(|_| area.start);
+            continue;
+        };
+        if from.is_none() || matches!(el, PathEl::MoveTo(_)) {
+            area.start(Some(to));
         }
-        Affine::translate(-start) * el
-    });
-    kurbo::segments(near).map(|s| s.signed_area()).sum()
+        let start = from.unwrap_or(to);
+        match el {
+            PathEl::QuadTo(p1, _) => area.curve(start, to, Affine::translate(-start.to_vec2()) * kurbo::QuadBez::new(start, p1, to)),
+            PathEl::CurveTo(p1, p2, _) => area.curve(start, to, Affine::translate(-start.to_vec2()) * CubicBez::new(start, p1, p2, to)),
+            PathEl::LineTo(_) => area.line(start, to),
+            PathEl::MoveTo(_) | PathEl::ClosePath => {}
+        }
+        from = Some(to);
+    }
+    area.total()
+}
+
+/// Adds up the area that closed outlines enclose. Each subpath is measured from its start, so one far from
+/// the origin has small products, and the line that closes it adds no area. The products of a subpath
+/// that goes far away nearly cancel, so the rounding errors of the coordinates, the products and their
+/// sum are added up beside them: Ogita, Rump and Oishi, "Accurate Sum and Dot Product",
+/// <https://doi.org/10.1137/030601818>.
+#[derive(Default)]
+struct AreaSum {
+    /// Where the subpath being added starts.
+    start: Point,
+    /// The area inside the straight lines between the ends of the segments, and between those and the curves.
+    sum: f64,
+    /// What rounding left out of `sum`.
+    lost: f64,
+    /// The products of what rounding left out of two coordinates, which are small beside `lost`.
+    least: f64,
+}
+
+/// `a - b`, and what rounding left out of it.
+fn difference(a: f64, b: f64) -> (f64, f64) {
+    let rounded = a - b;
+    let taken = a - rounded;
+    (rounded, (a - (rounded + taken)) + (taken - b))
+}
+
+impl AreaSum {
+    fn start(&mut self, at: Option<Point>) {
+        self.start = at.unwrap_or_default();
+    }
+
+    fn line(&mut self, from: Point, to: Point) {
+        // Half of a product of two sides is an area. Halving a side first is exact and keeps the largest
+        // areas within an `f64`.
+        let half = |(side, lost): (f64, f64), by: f64| (side * by, lost * by);
+        let s = self.start;
+        self.add_product(half(difference(from.x, s.x), 0.5), difference(to.y, s.y));
+        self.add_product(half(difference(from.y, s.y), -0.5), difference(to.x, s.x));
+    }
+
+    /// Adds a curve between two points, given as `moved` with its start at the origin: from there it
+    /// encloses the area between itself and its line.
+    fn curve(&mut self, from: Point, to: Point, moved: impl kurbo::ParamCurveArea) {
+        self.line(from, to);
+        self.add(moved.signed_area());
+    }
+
+    /// Adds `area` to the sum, and what rounding leaves out of that beside it.
+    fn add(&mut self, area: f64) {
+        let sum = self.sum + area;
+        let added = sum - self.sum;
+        self.lost += (self.sum - (sum - added)) + (area - added);
+        self.sum = sum;
+    }
+
+    /// Adds the product of two rounded numbers, each with what rounding left out of it.
+    fn add_product(&mut self, (x, lost_x): (f64, f64), (y, lost_y): (f64, f64)) {
+        let product = x * y;
+        self.add(product);
+        self.lost += x.mul_add(y, -product) + (x * lost_y + lost_x * y);
+        self.least += lost_x * lost_y;
+    }
+
+    fn total(&self) -> f64 {
+        // An area too large for an `f64` is infinite, and nothing is known of its rounding then.
+        let lost = if self.sum.is_finite() { self.lost + self.least } else { 0.0 };
+        self.sum + lost
+    }
 }
 
 /// A (possibly multi-subpath) path.
@@ -1325,6 +1442,89 @@ mod tests {
         assert_eq!(signed_area(&BezPath::new()), 0.0);
     }
 
+    /// A square of 25 on a closed path that also runs to a far point and back, from any of its corners, and
+    /// the same with a curve that bulges out of the square.
+    #[test]
+    fn a_small_loop_on_a_path_that_goes_far_away_keeps_its_area() {
+        let corners = [(1e9, 1e9), (0.0, 0.0), (5.0, 0.0), (5.0, 5.0), (0.0, 5.0), (0.0, 0.0)].map(Point::from);
+        for turn in 0..corners.len() {
+            let mut points = corners;
+            points.rotate_left(turn);
+            let mut sp = SubPath::polyline(&points, true);
+            for area in [sp.area(), sp.signed_area(), polygon_area(&points)] {
+                assert!((area - 25.0).abs() < 1e-9, "from corner {turn}: {area}");
+            }
+            let at = points.iter().position(|p| *p == corners[2]).unwrap();
+            sp.anchors[at].h_out = Point::new(8.0, 1.0);
+            sp.anchors[(at + 1) % 6].h_in = Point::new(8.0, 4.0);
+            let bulge = CubicBez::new(corners[2], Point::new(8.0, 1.0), Point::new(8.0, 4.0), corners[3]);
+            let want = 25.0 + kurbo::ParamCurveArea::signed_area(&(Affine::translate((-5.0, 0.0)) * bulge));
+            for area in [sp.area(), sp.signed_area()] {
+                assert!((area - want).abs() < 1e-9, "from corner {turn}: {area} and not {want}");
+            }
+        }
+        assert_eq!(polygon_area(&[]), 0.0);
+    }
+
+    /// The product of two of these coordinates is more than an `f64` holds, and the area is not. Two such
+    /// squares are on opposite sides of the origin.
+    #[test]
+    fn an_area_whose_coordinates_have_products_that_overflow_is_finite() {
+        let square = |at: f64| {
+            let to = at + 1e150;
+            ([(at, at), (to, at), (to, to), (at, to)].map(Point::from), (to - at).powi(2))
+        };
+        let ((points, want), (other, other_want)) = (square(1e160), square(-1e160));
+        let sp = SubPath::polyline(&points, true);
+        let both = PathData::new(vec![sp.clone(), SubPath::polyline(&other, true)]).to_bezpath();
+        for (area, want) in [(polygon_area(&points), want), (sp.signed_area(), want), (sp.area(), want), (signed_area(&both), want + other_want)] {
+            assert!((area / want - 1.0).abs() < 1e-9, "{area} and not {want}");
+        }
+        assert!(polygon_area(&[Point::new(f64::NAN, 0.0), points[0], points[1]]).is_nan());
+        // Twice this area is more than an `f64` holds.
+        let large = polygon_area(&[(0.0, 0.0), (1e154, 0.0), (1e154, 1e154), (0.0, 1e154)].map(Point::from));
+        assert!((large / 1e308 - 1.0).abs() < 1e-9, "{large}");
+        // A subpath without a segment has no area, whatever its point is.
+        let nowhere = [Point::new(f64::NAN, 0.0)];
+        let sp = SubPath::polyline(&nowhere, false);
+        assert_eq!([sp.signed_area(), sp.area(), polygon_area(&nowhere)], [0.0; 3]);
+    }
+
+    /// The products of the coordinates of a tiny square here are so large that also their rounding errors
+    /// would take its area. The path that goes to it has coordinates that no difference to the start is
+    /// exact for.
+    #[test]
+    fn a_tiny_shape_far_from_the_origin_keeps_its_area() {
+        let side = 2f64.powi(-13);
+        let (x, y) = (1e12, 1e12 + 5.0 * side);
+        let points = [(x, y), (x + side, y), (x + side, y + side), (x, y + side)].map(Point::from);
+        let sp = SubPath::polyline(&points, true);
+        assert_eq!([polygon_area(&points), sp.signed_area(), sp.area()], [side * side; 3]);
+
+        let corners = [(1e9, -3e8), (0.1, 0.2), (5.1, 0.2), (5.1, 5.2), (0.1, 5.2), (0.1, 0.2)].map(Point::from);
+        let want = (5.1 - 0.1) * (5.2 - 0.2);
+        for turn in 0..corners.len() {
+            let mut points = corners;
+            points.rotate_left(turn);
+            assert!((polygon_area(&points) - want).abs() < 1e-9, "from corner {turn}: {}", polygon_area(&points));
+        }
+
+        // From the start here, all corners of a square of 1 are at the same rounded place.
+        let corners = [(1e17, 1e17), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)].map(Point::from);
+        assert_eq!(polygon_area(&corners), 1.0);
+
+        // Here the area under a curve takes back that of the lines, 2^59.
+        let mut path = BezPath::new();
+        path.move_to((0.0, 0.0));
+        path.line_to((1073741824.0, 0.0));
+        path.quad_to((-268435456.0, -268435456.0), (0.0, 1073741824.0));
+        for corner in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+            path.line_to(corner);
+        }
+        path.close_path();
+        assert_eq!(area_of_elements(path.iter()), 1.0);
+    }
+
     #[test]
     fn a_subpath_far_from_the_origin_keeps_its_area() {
         for closed in [false, true] {
@@ -1377,6 +1577,40 @@ mod tests {
         assert_eq!(p.subpaths[0].anchors[1].p, Point::new(5.0, 0.0));
         assert_eq!(p.bounds(), before);
         assert_eq!(p.anchor_count(), 5);
+    }
+
+    #[test]
+    fn anchors_inserted_on_upright_and_level_lines_stay_exactly_on_them() {
+        // 0.1 and 0.7 are no sums of powers of two, so the cubic's formula rounds.
+        let corners = [(0.1, 0.7), (0.1, 90.3), (70.9, 90.3), (70.9, 0.7)].map(Point::from);
+        let sp = SubPath::polyline(&corners, true);
+        let mut rounded = 0;
+        for (seg, t) in (0..4).flat_map(|seg| (1..50).map(move |k| (seg, f64::from(k) / 50.0))) {
+            let mut cut = sp.clone();
+            let i = cut.insert_anchor(seg, t);
+            let (a, b, p) = (corners[seg], corners[(seg + 1) % 4], cut.anchors[i].p);
+            assert!(if a.x == b.x { p.x == a.x } else { p.y == a.y }, "segment {seg} at {t}: {p:?}");
+            assert_eq!(cut.anchors[i], Anchor::corner(p));
+            rounded += usize::from(sp.segment(seg).eval(t) != p);
+        }
+        assert!(rounded > 0, "the formula alone is exact here, so this tests nothing");
+    }
+
+    #[test]
+    fn a_non_finite_segment_evaluation_keeps_its_coordinates() {
+        let start = Point::new(0.1, 0.7);
+        for end in [start, Point::new(0.1, 90.3), Point::new(70.9, 0.7)] {
+            let sp = SubPath::polyline(&[start, end], false);
+            for t in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                let p = sp.segment_point(0, t);
+                assert!(!p.x.is_finite() && !p.y.is_finite(), "{end:?} at {t}: {p:?}");
+            }
+        }
+        let mut upright = SubPath::polyline(&[start, Point::new(start.x, 90.3)], false);
+        upright.anchors[0].h_out.x = f64::NAN;
+        assert!(upright.segment_is_line(0));
+        let p = upright.segment_point(0, 0.5);
+        assert!(p.x.is_nan() && p.y.is_finite(), "{p:?}");
     }
 
     #[test]

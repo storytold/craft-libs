@@ -4,6 +4,7 @@
 use crate::runtime::egui::{child, memory as store};
 use crate::runtime::memory::{self, Facts, MemoryStage, SaveKey, StageAccess, register_owner, sealed};
 use egui::{Context, Id, Ui};
+use std::cell::RefCell;
 use std::fmt::Debug;
 use std::hash::Hash;
 
@@ -12,6 +13,25 @@ use std::hash::Hash;
 pub struct Stage {
     stage: MemoryStage,
     base: Id,
+}
+
+/// The session value of [`Stage::keep_session`].
+#[derive(Clone, Default)]
+struct RestsAtZero(u32);
+
+std::thread_local! {
+    /// The context of the stage that writes its slots back.
+    static WRITES_BACK: RefCell<Option<Context>> = const { RefCell::new(None) };
+}
+
+impl memory::Resting for RestsAtZero {
+    /// Reads the context as well, as the comparison of an app's own selection type may.
+    fn at_rest(&self) -> bool {
+        if let Some(ctx) = WRITES_BACK.with_borrow(Clone::clone) {
+            store::locked(&ctx, |_| ());
+        }
+        self.0 == 0
+    }
 }
 
 impl Stage {
@@ -31,9 +51,22 @@ impl Stage {
         Stage { stage: MemoryStage::open_peek(ctx, base), base }
     }
 
-    /// Writes every slot back to context data.
+    /// Keeps `value` in a session slot of the base that is at rest at 0, as a collection keeps its lead and drags.
+    pub fn keep_session(&mut self, value: u32) {
+        self.stage.keep_session(self.base, RestsAtZero(value));
+    }
+
+    /// The value `keep_session` kept, 0 without a slot.
+    pub fn recall_session(&self) -> u32 {
+        self.stage.recall_session::<RestsAtZero>(self.base).0
+    }
+
+    /// Writes every slot back to context data, but for an ended press and a session value at rest, whose slots go. A
+    /// stage of [`Self::open_peek`] writes nothing.
     pub fn finish(self) {
+        WRITES_BACK.set(Some(self.stage.ctx().clone()));
         self.stage.write_back();
+        WRITES_BACK.set(None);
     }
 }
 
@@ -89,6 +122,8 @@ pub struct KeptById {
     /// The memory slots of every lifetime, including session and saved slots that stay when a component goes,
     /// such as a scroll area's position.
     pub slots: usize,
+    /// The text widgets whose caret, selection and undo history stay, those of fields that left the screen included.
+    pub text_fields: usize,
 }
 
 /// Counts what the runtime keeps by component id in `ctx`.
@@ -100,6 +135,7 @@ pub fn kept_by_id(ctx: &Context) -> KeptById {
         ended: memory::ended_records(ctx),
         popup_owners: crate::contract::overlay::popups::owner_records(ctx),
         slots: slot_records(ctx),
+        text_fields: crate::runtime::egui::text_fields::kept(ctx),
     }
 }
 

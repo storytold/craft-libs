@@ -3,12 +3,16 @@
 //! while Alt is held (storytold/photocraft#18168).
 
 use craft_host::target::Os;
-use craft_ui::contract::Bind;
+use craft_i18n::Direction;
+use craft_ui::buttons::Button;
+use craft_ui::contract::{Bind, Show as _, ShowContainer as _, SideLabel};
 use craft_ui::dialog::DialogHost;
+use craft_ui::form::Field;
 use craft_ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamTab, SharedRows};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::value_drag::SliderScale;
-use egui::{Key, Modifiers, Vec2};
+use egui::emath::TSTransform;
+use egui::{Key, Modifiers, Rangef, Rect, Vec2};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -161,6 +165,49 @@ fn a_stacked_range_rows_caption_underlines_its_letter() {
     let shown = underlined(&fixture.frame_shapes());
     assert!(shown.contains(&("R".to_owned(), "Radius".to_owned())), "the Radius caption underlines its R: {shown:?}");
     assert!(shown.contains(&("L".to_owned(), "Glow Level".to_owned())), "the level's caption underlines the L, not the l of Glow: {shown:?}");
+}
+
+/// The underline a caption paints in place of its text's own lies under the letter it is for, also on a zoomed layer
+/// and in a right-to-left window.
+#[trial]
+fn a_captions_underline_lies_under_its_letter_at_a_zoom() {
+    const LABEL: &str = "Fill all little tiles till illuminated till full X";
+    let last = LABEL.chars().count() - 1;
+    for (direction, zoom) in [Direction::Ltr, Direction::Rtl].into_iter().flat_map(|direction| [1.0, 1.3, 1.7].map(|zoom| (direction, zoom))) {
+        let mut fixture = Fixture::new(move |ui| {
+            ui.ctx().set_transform_layer(ui.layer_id(), TSTransform::from_scaling(zoom));
+            let field = Field::new(LABEL).side(SideLabel::new().access_key('X', Some(last)));
+            field.show(ui, |ui, _| _ = Button::new("Pick").show(ui));
+        });
+        fixture.os(Os::Windows);
+        fixture.direction(direction);
+        fixture.room(Vec2::new(900.0, 700.0)).settle();
+        fixture.hold(Modifiers::ALT);
+        let shapes = fixture.frame_shapes();
+        let caption = shapes.iter().find_map(|shape| match shape {
+            egui::Shape::Text(text) if text.galley.text() == LABEL => Some(text),
+            _ => None,
+        });
+        let caption = caption.expect("the caption shows");
+        let row = &caption.galley.rows[0];
+        // Four corners for each letter; a space paints none.
+        let corners = &row.row.visuals.mesh.vertices[row.row.visuals.glyph_vertex_range.clone()];
+        let letters = LABEL.chars().filter(|letter| *letter != ' ').count();
+        assert_eq!(corners.len(), 4 * letters, "{direction:?} at {zoom}: every letter has its corners");
+        let letter = corners[4 * (letters - 1)..].iter().fold(Rect::NOTHING, |rect, corner| rect.union(Rect::from_pos(corner.pos)));
+        let letter = letter.translate(caption.pos.to_vec2() + row.pos.to_vec2());
+        let lines: Vec<Rangef> = shapes
+            .iter()
+            .filter(|shape| !matches!(shape, egui::Shape::Text(_)))
+            .map(egui::Shape::visual_bounding_rect)
+            .filter(|rect| rect.is_finite() && rect.height() <= 2.0 * zoom && (rect.center().y - letter.bottom()).abs() < 8.0 * zoom)
+            .map(|rect| rect.x_range())
+            .filter(|line| line.span() > 2.0 && line.span() < 2.0 * letter.width() && line.intersects(letter.x_range()))
+            .collect();
+        let [line] = lines[..] else { panic!("{direction:?} at {zoom}: one line under {letter:?}: {lines:?}") };
+        // A letter's corners lie on whole pixels around its ink.
+        assert!((line.center() - letter.center().x).abs() < 1.5, "{direction:?} at {zoom}: {line:?} is under {letter:?}");
+    }
 }
 
 #[trial]

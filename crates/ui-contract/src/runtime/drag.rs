@@ -735,6 +735,8 @@ pub(crate) struct Board {
     /// The sessions started on this context. [`end_detached`] compares it, so a later session is not ended for an
     /// earlier one.
     started: u64,
+    /// The modifiers of the stacking key whose move is being judged ([`with_key_modifiers`]).
+    key_mods: Option<Mods>,
 }
 
 impl Board {
@@ -1849,9 +1851,13 @@ pub(crate) fn take_ordinal(ctx: &Context, owner: Id) -> u32 {
 }
 
 /// The release's modifiers for a drop being delivered; on a running drag, the current pick
-/// modifiers. Unlike a plain pointer pick, a deferred drop may be delivered after the keys changed.
+/// modifiers. Unlike a plain pointer pick, a deferred drop may be delivered after the keys changed. While a collection
+/// asks whether it takes a stacking key's move, the key's own modifiers, also in a pass that delivers a drop.
 pub fn drop_modifiers(ctx: &Context) -> Mods {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Drag);
+    if let Some(mods) = board(ctx, |board| board.key_mods) {
+        return mods;
+    }
     match held_mods(ctx) {
         Some(mods) => mods,
         None => release_mods(ctx, &pointer::frame(ctx)),
@@ -1867,10 +1873,30 @@ fn held_mods(ctx: &Context) -> Option<Mods> {
     })
 }
 
-/// [`drop_modifiers`] in the pass of `frame`, for a caller that reads it for no view.
+/// The release's modifiers in the pass of `frame`, also while a stacking key is judged, for a caller that reads them for
+/// no view.
 fn release_mods(ctx: &Context, frame: &pointer::PointerFrame) -> Mods {
     let button = board(ctx, |board| board.session.as_ref().map(|session| (!session.os).then_some(session.button)));
     held_mods(ctx).unwrap_or_else(|| button.map_or(frame.pick_mods, |button| release_of(ctx, frame, button).1))
+}
+
+/// Whether a collection is asking whether it takes a stacking key's move, not a drop: what `accepts_move` reads to rule
+/// on the two differently.
+pub fn judges_key(ctx: &Context) -> bool {
+    board(ctx, |board| board.key_mods.is_some())
+}
+
+/// Runs `judge`, the acceptance of a stacking key's move, with [`drop_modifiers`] giving the key's modifiers `mods`.
+pub(crate) fn with_key_modifiers<R>(ctx: &Context, mods: Mods, judge: impl FnOnce() -> R) -> R {
+    struct Judging<'a>(&'a Context);
+    impl Drop for Judging<'_> {
+        fn drop(&mut self) {
+            board(self.0, |board| board.key_mods = None);
+        }
+    }
+    board(ctx, |board| board.key_mods = Some(mods));
+    let _judging = Judging(ctx);
+    judge()
 }
 
 /// The operation the release's modifiers pick over a target that copies with `copy`.

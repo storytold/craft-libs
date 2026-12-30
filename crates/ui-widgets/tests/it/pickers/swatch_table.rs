@@ -7,10 +7,11 @@ use std::rc::Rc;
 use craft_behavior::Preview;
 use craft_theme::Srgba;
 use craft_ui::buttons::Button;
-use craft_ui::choice::{SwatchArrangement, SwatchTable};
-use craft_ui::contract::{Show as _, ShowContainer as _};
+use craft_ui::choice::{SwatchArrangement, SwatchTable, SwatchTableStyle};
+use craft_ui::contract::{Props as _, Show as _, ShowContainer as _};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::runtime::env::Label;
+use craft_ui::style::Adjust;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::pointer::{self, moved};
 use craft_ui::testing::{Fixture, trial};
@@ -125,6 +126,26 @@ fn a_set_number_of_cells_to_a_row_wraps_in_a_narrower_room() {
     }
 }
 
+/// Spanning cells keep a width to press when the app's gaps alone are wider than the room.
+#[trial]
+fn spanning_cells_keep_a_width_beside_gaps_wider_than_the_room() {
+    static WIDE_GAP: Adjust<SwatchTableStyle> = Adjust::new("test.wide-gap", |style, _| style.gap = 13.0);
+    let entries: Vec<(Label, Srgba)> = (0_u8..10).map(|i| (Label::from(format!("Cell {i}")), Srgba::rgb(f32::from(i) / 10.0, 0.4, 0.6))).collect();
+    let picked = Rc::new(Cell::new(None));
+    let out = Rc::clone(&picked);
+    let mut fixture = Fixture::new(move |ui| {
+        if let Some(at) = SwatchTable::new("Colors", &entries).per_row(10).span(true).adjust(&WIDE_GAP).show_all(ui).selected {
+            out.set(Some(at));
+        }
+    });
+    fixture.room(vec2(100.0, 200.0)).settle();
+    let cells: Vec<Rect> = (0..10).map(|i| fixture.by_label(&format!("Cell {i}")).expect("every entry shows").rect).collect();
+    assert!(cells.iter().all(|cell| cell.width() > 1.0 && cell.right() <= 100.5), "the cells have a width in the room: {cells:?}");
+    assert!(cells.windows(2).all(|pair| pair[1].left() - pair[0].right() > 1.0), "the cells stand apart: {cells:?}");
+    fixture.click_at(cells[7].center()).settle();
+    assert_eq!(picked.get(), Some(7), "a press picks the cell");
+}
+
 /// The arrows and End reach only the cells a row cap shows, however many the room fits on a row.
 /// Regression: in a narrow room Down from the last shown row went to a cell that is not shown.
 #[trial]
@@ -152,6 +173,47 @@ fn the_keys_reach_only_the_cells_under_a_row_cap() {
         assert_eq!(after(&mut fixture, &picked, Key::ArrowRight), Some(columns * 2 - 1), "Right stays on the last shown cell");
         assert_eq!(after(&mut fixture, &picked, Key::Home), Some(0), "Home goes to the first cell");
         assert_eq!(after(&mut fixture, &picked, Key::PageDown), Some(columns), "Page Down goes to the last shown row");
+    }
+}
+
+/// A Shift range from a selected cell that the row cap hides after the room got narrower takes only shown cells: with
+/// the pointer, added to the selection with the command key, and with the arrows.
+#[trial]
+fn a_shift_range_leaves_out_the_cells_a_row_cap_hides() {
+    type Reach = fn(&mut Fixture);
+    fn click_with(fixture: &mut Fixture, modifiers: Modifiers) {
+        let cell = fixture.by_label("Cell 1").expect("the second cell").rect.center();
+        fixture.hold(modifiers);
+        fixture.click_at(cell);
+        fixture.hold(Modifiers::NONE);
+        fixture.settle();
+    }
+    let click: Reach = |fixture| click_with(fixture, Modifiers::SHIFT);
+    let add: Reach = |fixture| click_with(fixture, Modifiers::COMMAND | Modifiers::SHIFT);
+    let keys: Reach = |fixture| {
+        fixture.key(Key::Home, Modifiers::NONE).settle();
+        fixture.key(Key::ArrowRight, Modifiers::SHIFT).settle();
+    };
+    let entries: Vec<(Label, Srgba)> = (0_u8..32).map(|i| (Label::from(format!("Cell {i}")), Srgba::rgb(f32::from(i) / 32.0, 0.4, 0.6))).collect();
+    for (what, reach, keeps) in [("Shift+click", click, false), ("Cmd+Shift+click", add, true), ("Shift+Right", keys, false)] {
+        let chosen = Rc::new(RefCell::new(Vec::new()));
+        let (entries, out) = (entries.clone(), Rc::clone(&chosen));
+        let mut fixture = Fixture::new(move |ui| {
+            *out.borrow_mut() = SwatchTable::new("Colors", &entries).per_row(16).max_rows(2).multiple(true).show_all(ui).chosen;
+        });
+        fixture.room(vec2(800.0, 600.0)).settle();
+        let last = fixture.by_label("Cell 31").expect("the last cell shows in the wide room");
+        fixture.click(&last).settle();
+        assert_eq!(*chosen.borrow(), [31], "{what}: the last cell is the anchor");
+
+        fixture.room(vec2(120.0, 600.0)).settle();
+        let shown = (0..32).take_while(|i| fixture.by_label(&format!("Cell {i}")).is_some()).count();
+        assert!((3..31).contains(&shown), "{what}: the narrow room hides the last cells: {shown}");
+        reach(&mut fixture);
+        let mut picked = chosen.borrow().clone();
+        picked.sort_unstable();
+        let expected: Vec<usize> = (1..shown).chain(keeps.then_some(31)).collect();
+        assert_eq!(picked, expected, "{what}");
     }
 }
 

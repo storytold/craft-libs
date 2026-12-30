@@ -244,6 +244,33 @@ fn a_nested_bitmap_keeps_its_clips_when_the_bounds_scan_reaches_its_item_limit()
     budget::start(budget::MAX_WORK);
 }
 
+/// A skewed bitmap so far away that all its rounded corners are on one line stays inside a clip around it, for a
+/// nested metafile's clip path and for a clip polygon, and one beside the clip goes.
+#[test]
+fn a_skewed_bitmap_whose_corners_round_to_a_line_stays_in_its_clip() {
+    use crate::canvas::RawClip;
+    use crate::cliprect::{clip_raw, rect_poly};
+    use crate::dib::Rgba;
+    use crate::plusclip::polygon_path;
+
+    let far = 2f64.powi(54);
+    let clip = |x: f64| rect_poly([x - 8.0, -1.0, x + 8.0, 1.0]);
+    let bitmap = |paths| Raw::Bitmap {
+        rect: [far, 0.0, 1.0, 1.25],
+        xf: [1.0, 0.25, 0.0, 1.0, far, 0.0],
+        mapped_bounds: Some([far, 0.0, far, 1.25]),
+        img: Rgba { w: 1, h: 1, px: vec![0, 0, 0, 255] },
+        region: RawClip { rects: None, paths },
+    };
+    budget::start(budget::MAX_WORK);
+    for (x, kept) in [(far, 1), (far + 64.0, 0)] {
+        let mut cv = Canvas::new();
+        cv.push_device(bitmap(vec![Arc::new(polygon_path(&clip(x)))]));
+        assert_eq!(cv.items.len(), kept, "nested, the clip at {x}");
+        assert_eq!(clip_raw(bitmap(Vec::new()), &clip(x)).len(), kept, "the clip at {x}");
+    }
+}
+
 /// A skewed bitmap has no clip when a corner is on a long diagonal edge of the clip and gets the clip as a path when the
 /// corner is past it, also where the distance from the corner to the ends of the edge is no exact `f64`.
 #[test]

@@ -2,7 +2,7 @@
 //! bounded, CRC-checked extraction of named entries such as `doc.dat` and raster tiles.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, ErrorKind, Read};
 
 use craft_media::ByteSource;
@@ -252,18 +252,19 @@ impl<'a> Archive<'a> {
         // Newest record per id: (table date, table index, record).
         let mut latest: HashMap<u32, (u64, usize, Option<Entry>)> = HashMap::new();
         let mut names: HashMap<u32, String> = HashMap::new();
-        let mut seen = HashSet::new();
+        let mut seen: HashMap<u64, ()> = HashMap::new();
         let mut next = header.fat_offset;
         let mut tables = 0usize;
         while next != 0 {
-            if !seen.insert(next) {
+            if seen.contains_key(&next) {
                 return Err(Error::Malformed("allocation tables form a cycle"));
             }
             tables += 1;
             if tables > MAX_TABLES {
                 return Err(Error::Limit("too many saved revisions"));
             }
-            let mut c = Walk::new(src, next);
+            let at = next;
+            let mut c = Walk::new(src, at);
             let tag = c.array::<4>()?;
             let level = match &tag {
                 b"#FAT" => 1,
@@ -273,6 +274,9 @@ impl<'a> Archive<'a> {
                 _ => return Err(Error::Malformed("missing allocation table")),
             };
             next = c.u64()?;
+            if next != 0 {
+                room.insert(&mut seen, at, ())?;
+            }
             let date = c.u64()?;
             c.skip(24)?;
             let files = c.u32()?;
@@ -459,7 +463,7 @@ fn extract(src: Src<'_>, e: &Entry, size: usize) -> Result<Vec<u8>, Error> {
     if out.len() != size {
         return Err(Error::Malformed("archive entry size mismatch"));
     }
-    unpredict(&mut out, e.compression)?;
+    unpredict(src, &mut out, e.compression)?;
     if crc32fast::hash(&out) != e.crc {
         return Err(Error::Malformed("archive entry checksum mismatch"));
     }
@@ -508,8 +512,8 @@ fn unzstd(src: Src<'_>, mut data: &mut dyn BufRead, size: usize) -> Result<Vec<u
     Ok(out)
 }
 
-/// Undo the byte predictor selected by the high bits of the compression byte.
-fn unpredict(b: &mut [u8], compression: u8) -> Result<(), Error> {
+/// Undo the byte predictor selected by the high bits of the compression byte, for an entry of `src`.
+fn unpredict(src: Src<'_>, b: &mut [u8], compression: u8) -> Result<(), Error> {
     match (compression & 0xC0, compression & 0x20 != 0) {
         (0x00, _) => {}
         (0x40, _) => byte_delta(b),
@@ -525,7 +529,7 @@ fn unpredict(b: &mut [u8], compression: u8) -> Result<(), Error> {
             byte_delta(b);
             // A 64 KiB tile of 16-bit samples is stored as all high bytes, then all low bytes.
             if b.len() == 0x10000 {
-                let planes = b.to_vec();
+                let planes = src.copy(b)?;
                 let (hi, lo) = planes.split_at(0x8000);
                 for (i, out) in b.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                     let (Some(h), Some(l)) = (hi.get(2 * i..2 * i + 2), lo.get(2 * i..2 * i + 2)) else {
