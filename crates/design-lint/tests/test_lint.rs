@@ -923,6 +923,21 @@ fn a_file_that_is_compiled_in_keeps_its_line_endings() {
     assert_eq!(findings_of(COMMITTED_TEXT, &tree), []);
 }
 
+/// The definition of a macro includes nothing by itself.
+#[test]
+fn a_macro_that_nothing_expands_includes_no_file() {
+    let unused = "macro_rules! policy {\n    () => {\n        include_str!(\"repo/craft.repo\")\n    };\n}\n";
+    let lib = "crates/x/src/lib.rs";
+    assert_eq!(hits_at(lib, unused), []);
+    assert_eq!(hits_at(lib, &format!("{unused}const POLICY: &str = policy!();\n")), [(COMMITTED_TEXT, 3)]);
+    // Another file can expand it.
+    assert_eq!(hits_at("crates/x/src/policy.rs", unused), [(COMMITTED_TEXT, 3)]);
+    assert_eq!(hits_at(lib, &format!("{unused}mod child;\n")), [(COMMITTED_TEXT, 3)]);
+    assert_eq!(hits_at(lib, &format!("{unused}include!(\"made.rs\");\n")), [(COMMITTED_TEXT, 3)]);
+    assert_eq!(hits_at(lib, &format!("{unused}mod parent {{\n    mod child;\n}}\n")), [(COMMITTED_TEXT, 3)]);
+    assert_eq!(hits_at(lib, &format!("#[macro_export]\n{unused}")), [(COMMITTED_TEXT, 4)]);
+}
+
 /// A crate that names itself in its `[dev-dependencies]` has the listed features in every test build.
 #[test]
 fn a_test_that_needs_a_feature_off_is_built_when_the_crate_does_not_turn_it_on() {
@@ -983,9 +998,22 @@ fn a_test_that_needs_a_feature_off_is_built_when_the_crate_does_not_turn_it_on()
     let trial = off.replace("#[test]", "#[trial]");
     assert_eq!(found(zstd, &trial), NO_LINES);
     assert_eq!(found(zstd, &format!("#[cfg(test)]\nmod own {{\n{trial}}}\n")), [5]);
-    // A target that runs trials can be built without `test`.
-    let trial = gated("any(not(feature = \"zstd\"), not(test))").replace("#[test]", "#[trial]");
-    assert_eq!(found(zstd, &format!("#[cfg(test)]\nmod own {{\n{trial}}}\n")), NO_LINES);
+    // Every build of a module under `cfg(test)` has `test`.
+    let untested = gated("any(not(feature = \"zstd\"), not(test))").replace("#[test]", "#[trial]");
+    assert_eq!(found(zstd, &format!("#[cfg(test)]\nmod own {{\n{untested}}}\n")), [5]);
+
+    // The library can be in another folder. A target that runs trials can be built without `test`.
+    let placed = |src: &str, path: &str| {
+        let manifest = format!("{}[lib]\npath = \"code/lib.rs\"\n", manifest(zstd));
+        let files = [("crates/zip/Cargo.toml", manifest.as_str()), ("crates/zip/code/lib.rs", "mod trials;\n"), (path, src)];
+        findings_of(FEATURE_OFF, &Tree::new("feature-off-library", &files)).into_iter().map(|(_, line)| line).collect::<Vec<_>>()
+    };
+    let (library, target) = ("crates/zip/code/trials.rs", "crates/zip/tests/it.rs");
+    assert_eq!(placed(&trial, library), NO_LINES);
+    assert_eq!(placed(&off, library), [3]);
+    assert_eq!(placed(&format!("#[cfg(test)]\nmod own {{\n{trial}}}\n"), library), [5]);
+    assert_eq!(placed(&trial, target), [3]);
+    assert_eq!(placed(&untested, target), NO_LINES);
     let marked = format!("// test/feature-off: allow(a build outside this repository runs it)\n{off}");
     assert_eq!(found(zstd, &marked), NO_LINES);
 }
@@ -1145,12 +1173,40 @@ fn only_a_frame_makes_a_count_grow() {
     }
     assert_eq!(test(mounted, "fixture.settle(); assert!(runs == 2 || runs >= 1);", ""), [(REPLAY_COUNT, 9)]);
 
+    // A block gives a local around it a value for good, and takes its own locals along.
+    assert_eq!(test("let mut fixture; { fixture = mount(); }", "fixture.settle();", ""), [(REPLAY_COUNT, 9)]);
+    assert_eq!(test(mounted, "fixture.settle(); { let runs = other(); }", ""), [(REPLAY_COUNT, 9)]);
+    // A closure changes a count where the test calls it.
+    let refresh = "let mut refresh = || runs = RUNS.get();";
+    assert_eq!(test(mounted, &format!("fixture.settle(); {refresh} drop(refresh);"), ""), [(REPLAY_COUNT, 9)]);
+    for between in [
+        format!("{refresh} fixture.settle(); refresh();"),
+        format!("{refresh} fixture.settle(); keep(&mut refresh);"),
+        "let mut again = || { fixture.settle(); runs = RUNS.get(); }; again();".to_owned(),
+        "let check = |runs: usize| assert_eq!(RUNS.get(), runs); fixture.settle(); check(2); runs = RUNS.get();".to_owned(),
+    ] {
+        assert_eq!(test(mounted, &between, ""), [], "{between}");
+    }
+    let copy = refresh.replace("||", "move ||");
+    assert_eq!(test(mounted, &format!("{copy} fixture.settle(); refresh();"), ""), [(REPLAY_COUNT, 9)]);
+    assert_eq!(test(mounted, &format!("let c0 = || _ = fixture.settle(); {} c30();", closures_in_closures()), ""), [(REPLAY_COUNT, 9)]);
+    // A `move` closure compares with its copy of the first count, and the test with the new one.
+    let old = "let old = move || assert_eq!(RUNS.get(), runs); fixture.settle(); runs = RUNS.get(); old();";
+    assert_eq!(test(mounted, old, ""), [(REPLAY_COUNT, 8)]);
+    let check = "let check = || assert_eq!(RUNS.get(), runs); fixture.settle(); check(); runs = RUNS.get();";
+    assert_eq!(test(mounted, check, ""), [(REPLAY_COUNT, 8)]);
+
     // `super` in a module of the file is the file.
     let inside = "fn again(fixture: &mut Fixture) {\n    fixture.settle();\n}\nmod tests {\n    fn panel(_: &mut (), _: &mut Ui) {\n        RUNS.set(RUNS.get() + 1);\n    }\n    \
                   #[trial]\n    fn t() {\n        let mut fixture = Fixture::new(|ui| show(MemoView::new(\"panel\", (), panel), ui));\n        let runs = RUNS.get();\n        \
                   super::again(&mut fixture);\n        assert_eq!(RUNS.get(), runs);\n    }\n}\n";
     assert_eq!(hits(inside, &[]), [(REPLAY_COUNT, 13)]);
     assert_eq!(hits(&inside.replace("super::again", "super::super::again"), &[]), []);
+}
+
+/// The closures `c1` to `c30`, each of which calls the one before it twice. To follow each call would take a billion steps.
+fn closures_in_closures() -> String {
+    (1..=30).map(|n| format!("let c{n} = || {{ c{0}(); c{0}(); }}; ", n - 1)).collect()
 }
 
 /// A cell counts the runs of a view when each run adds one to what the cell held.
@@ -1302,6 +1358,27 @@ fn a_scope_waits_where_it_ends() {
     let arm = |attr: &str| format!("match how {{\n#[cfg({attr})]\nHow::Shut => {{ {read} {shut} }}\n_ => {{}}\n}}");
     assert_eq!(test("", &arm("target_os = \"linux\""), ""), []);
     assert_eq!(test("", &arm("debug_assertions"), ""), [(SOCKET_WAIT, 8)]);
+
+    // A thread that a scope starts through a builder is one of the scope, and another thread in it is not.
+    let built = "std::thread::Builder::new().spawn_scoped(s, || (&a).read(&mut [0; 1])).unwrap();";
+    assert_eq!(test("", &format!("{built} {shut}"), "drop(peer);"), [(SOCKET_WAIT, 6)]);
+    assert_eq!(test("", &format!("{outside} {shut}"), "drop(peer);"), []);
+    assert_eq!(test("", &format!("{outside} {shut}"), "ready.recv().unwrap();"), [(SOCKET_WAIT, 6)]);
+    let called = "std::thread::Scope::spawn(s, || (&a).read(&mut [0; 1]));";
+    assert_eq!(test("", &format!("{called} {shut}"), "drop(peer);"), [(SOCKET_WAIT, 6)]);
+    let renamed = "let workers = s; workers.spawn(|| (&a).read(&mut [0; 1]));";
+    assert_eq!(test("", &format!("{renamed} {shut}"), "drop(peer);"), [(SOCKET_WAIT, 6)]);
+    // The thread around the inner scope still reads, though one in there had its name.
+    let hidden = format!("let own = {read} std::thread::scope(|t| {{ let own = t.spawn(|| (&a).read(&mut [0; 1])); }}); {shut}");
+    assert_eq!(test("", &hidden, ""), [(SOCKET_WAIT, 6)]);
+    // The scope inside waits for no thread of the one around it.
+    let inner = format!("std::thread::scope(|_| {{ {read} {shut} }});");
+    assert_eq!(test("", &format!("{inner} drop(peer);"), ""), []);
+    assert_eq!(test("", &inner, ""), [(SOCKET_WAIT, 6)]);
+    // Both readers have ended before the shutdown.
+    let first = format!("std::thread::scope(|s| {{ let first = {read} }});");
+    let last = format!("{outside} read.join().unwrap(); {shut} ready.recv().unwrap();");
+    assert_eq!(test(&first, "work();", &last), []);
 }
 
 /// A read that a cancel alone ends has the same two endings.
@@ -1328,6 +1405,9 @@ fn a_helper_outside_tests_is_not_read() {
     assert_eq!(hits(&format!("{width}{everywhere}"), &[]), []);
     let direct = width.replace("format!(\"{:0WIDTH$}\", 1), \"0001\"", "WIDTH, 4");
     assert_eq!(hits(&format!("{direct}{everywhere}"), &[]), []);
+    // A field for one system has its helpers there alone.
+    let field = "pub struct Packet {\n    #[cfg(unix)]\n    pub value: [u8; {\n        const fn width() -> usize {\n            1\n        }\n        width()\n    }],\n}\n";
+    assert_eq!(hits(field, &[]), []);
 }
 
 /// A test can have the name of a helper in another module, and helpers that only call each other are used nowhere.
@@ -2264,6 +2344,21 @@ fn a_limit_is_short_below_five_seconds_and_goes_by_a_name() {
         "all.waits.timeout = Duration::from_secs(1); peer.reply(&all.waits).unwrap()",
         "peer.stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); peer.stream.read_exact(&mut reply).unwrap()",
         "if let Some(event) = peer.next_within(Duration::from_secs(1)).unwrap() { check(event) } else { panic!(\"no event\") }",
+        "if let Some(event) = peer.next_within(Duration::from_secs(1)).unwrap() { check(event) } else { return Err(\"no event\".into()) }",
+        "match peer.next_within(Duration::from_secs(1)).unwrap() { Some(event) => check(event), None => return Err(\"no event\".into()) }",
+        "const WAIT: Duration = SHORT; const SHORT: Duration = Duration::from_secs(1); peer.reply(WAIT).unwrap()",
+        "let mut timeout = Duration::from_secs(1); if slow { timeout = LONG; } peer.reply(timeout).unwrap()",
+        "let mut timeout = Duration::from_secs(1); if slow { timeout = Duration::from_secs(10); } peer.reply(timeout).unwrap()",
+        "let timeout; if slow { timeout = Duration::from_secs(4) } else { timeout = Duration::from_secs(1) } peer.reply_within(timeout * 2).unwrap()",
+        "let mut timeout = Duration::from_secs(1); let mut later = move || timeout = LONG; later(); peer.reply(timeout).unwrap()",
+        "let got; if slow { got = peer.next_within(Duration::from_secs(1)) } else { got = peer.next_within(LONG) } got.unwrap()",
+        "stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); let clear = || stream.set_read_timeout(None).unwrap(); \
+         drop(clear); stream.read_exact(&mut reply).unwrap()",
+        "let limit = || stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); limit(); stream.read_exact(&mut reply).unwrap()",
+        "let limit = |stream: &TcpStream| stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); limit(&stream); \
+         stream.read_exact(&mut reply).unwrap()",
+        "pair.first.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); pair.second.set_read_timeout(None).unwrap(); \
+         pair.first.read_exact(&mut reply).unwrap()",
     ];
     for call in sequences {
         assert_eq!(hits(&test(call), &[]), [(SHORT_LIMIT, 4)], "{call}");
@@ -2288,9 +2383,53 @@ fn a_limit_is_short_below_five_seconds_and_goes_by_a_name() {
         "assert!(matches!(peer.reply_within(Duration::from_secs(1)), Err(LinkError::Io(_))))",
         "stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); assert!(Read::read(&mut stream, &mut buffer).is_err())",
         "let limits = PeerLimits { first: Duration::from_secs(1) }; Peer::new(limits).unwrap()",
+        "let mut timeout = Duration::from_secs(1); if timeout < least { timeout = LONG; } peer.reply(timeout).unwrap()",
+        "let mut timeout = Duration::from_secs(1); if slow { timeout = LONG; } else { return; } peer.reply(timeout).unwrap()",
+        "let mut timeout = LONG; let ask = move || peer.reply(timeout).unwrap(); timeout = Duration::from_secs(1); ask(); show(timeout)",
+        "let mut timeout = LONG; if fast { timeout = Duration::from_secs(1); show(timeout); return; } peer.reply(timeout).unwrap()",
+        "let mut got = peer.next_within(Duration::from_secs(1)); if got.is_none() { got = peer.next_within(LONG); } got.unwrap()",
+        "let mut got = peer.next_within(Duration::from_secs(1)); let none = got.is_none(); if none { got = peer.next_within(LONG); } got.unwrap()",
+        "stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); let clear = || stream.set_read_timeout(None).unwrap(); clear(); \
+         stream.read_exact(&mut reply).unwrap()",
+        "let limit = || stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); drop(limit); stream.read_exact(&mut reply).unwrap()",
+        "let read = |stream: &mut TcpStream| stream.read_exact(&mut reply).unwrap(); \
+         stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); read(&mut other)",
+        "pair.first.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); pair.second.read_exact(&mut reply).unwrap()",
+        "pair.first.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); pair.first.set_read_timeout(None).unwrap(); \
+         pair.first.read_exact(&mut reply).unwrap()",
+        // The error is that of the closure, and the test can expect it.
+        "let read = || { if let Some(event) = peer.next_within(Duration::from_secs(1)).unwrap() { check(event) } else { return Err(\"no event\") } \
+         Ok(()) }; assert!(read().is_err())",
     ] {
         assert_eq!(hits(&test(call), &[]), [], "{call}");
     }
+
+    let nested = format!(
+        "let c0 = || stream.set_read_timeout(None).unwrap(); {} stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); \
+         stream.read_exact(&mut reply).unwrap()",
+        closures_in_closures()
+    );
+    assert_eq!(hits(&test(&nested), &[]), [(SHORT_LIMIT, 4)]);
+
+    let above = "const WAIT: Duration = SHORT;\nconst SHORT: Duration = Duration::from_secs(1);\n";
+    assert_eq!(hits(&format!("{above}{}", test("peer.reply(WAIT).unwrap()")), &[]), [(SHORT_LIMIT, 6)]);
+}
+
+/// The panic after a limit that ran out makes a test pass when `#[should_panic]` can take it.
+#[test]
+fn a_test_that_expects_the_panic_of_a_timeout_is_right() {
+    let test = |attribute: &str| {
+        let src = format!(
+            "#[test]\n#[should_panic{attribute}]\nfn t() {{\n    let peer = TcpListener::bind(ANY).unwrap();\n    \
+             peer.reply_within(Duration::from_secs(1)).expect(\"a reply\");\n    panic!(\"a broken frame\");\n}}\n"
+        );
+        hits(&src, &[])
+    };
+    for attribute in ["", "(expected = \"Timeout\")", "(expected = \"timed out\")", "(expected = \"called `Result::unwrap()`\")", " = \"a reply\""] {
+        assert_eq!(test(attribute), [], "{attribute}");
+    }
+    assert_eq!(test("(expected = \"a broken frame\")"), [(SHORT_LIMIT, 5)]);
+    assert_eq!(test("(expected = \"an invalid timestamp\")"), [(SHORT_LIMIT, 5)]);
 }
 
 /// A test that expects the limit to end the work can look at the outcome in several steps, and a limit counts only for

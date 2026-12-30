@@ -180,6 +180,10 @@ impl<'ast> Visit<'ast> for Helpers {
         self.under(&arm.attrs, |helpers| visit::visit_arm(helpers, arm));
     }
 
+    fn visit_field(&mut self, field: &'ast Field) {
+        self.under(&field.attrs, |helpers| visit::visit_field(helpers, field));
+    }
+
     fn visit_field_value(&mut self, field: &'ast FieldValue) {
         self.under(&field.attrs, |helpers| visit::visit_field_value(helpers, field));
     }
