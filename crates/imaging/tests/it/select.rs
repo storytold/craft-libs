@@ -1350,11 +1350,18 @@ fn a_cmd_click_adds_its_point_to_the_magnetic_outline_and_closes_it() {
     };
     let (cmd, cmd_alt) = (Mods { cmd: true, ..NONE }, Mods { cmd: true, alt: true, ..NONE });
     let holds = |points: &[Point], angle: f64| points.iter().any(|p| p.distance(on(angle)) < 0.5);
+    // The points between the clicked one and the start, where the outline closes.
+    let closing = |points: &[Point], angle: f64| {
+        let clicked = points.iter().rposition(|p| p.distance(on(angle)) < 0.5).expect("the click's point");
+        points[clicked + 1..].iter().filter(|p| p.distance(on(0.0)) > 0.5).count()
+    };
 
     let points = closed_at(2.0, cmd);
     assert!(holds(&points, 2.0) && points.iter().all(|&p| on_circle(p)), "{points:?}");
+    assert!(closing(&points, 2.0) > 10, "the outline closes along the edge: {points:?}");
     let straight = closed_at(3.0, cmd_alt);
     assert!(holds(&straight, 3.0) && !holds(&straight, 2.5), "Alt makes the last segment straight: {straight:?}");
+    assert_eq!(closing(&straight, 3.0), 0, "and the closing one: {straight:?}");
 
     // On the first point the click closes as a plain one does.
     let (mut rig, _) = magnetic();
