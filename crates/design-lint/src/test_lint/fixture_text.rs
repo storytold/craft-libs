@@ -6,13 +6,14 @@
 
 use std::path::{Path, PathBuf};
 
-use proc_macro2::{Span, TokenStream, TokenTree};
+use proc_macro2::{Ident, Span, TokenStream, TokenTree};
+use quote::ToTokens as _;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned as _;
 use syn::visit::{self, Visit};
-use syn::{Expr, Item, Lit, Macro, Token};
+use syn::{Expr, Item, ItemMacro, Lit, Macro, Token};
 
-use super::{COMMITTED_TEXT, crate_of, finding, is_test_code};
+use super::{COMMITTED_TEXT, Words, crate_of, finding, is_test_code};
 use crate::report::Finding;
 use crate::time_bounds::{item_attrs, normalize};
 
@@ -28,12 +29,13 @@ const QUOTING: [&str; 3] = ["stringify", "quote", "quote_spanned"];
 /// file is test code. `converts` tells whether a checkout may change the line endings of the committed file at a path from
 /// the workspace root.
 pub(super) fn check(tree: &syn::File, path: &Path, test: bool, converts: &dyn Fn(&Path) -> bool) -> Vec<(String, Finding)> {
-    let mut includes = Includes { path, test, converts, findings: Vec::new() };
+    let mut includes = Includes { tree, path, test, converts, findings: Vec::new() };
     includes.visit_file(tree);
     includes.findings
 }
 
 struct Includes<'a> {
+    tree: &'a syn::File,
     path: &'a Path,
     test: bool,
     converts: &'a dyn Fn(&Path) -> bool,
@@ -90,6 +92,36 @@ impl Includes<'_> {
             };
         }
     }
+
+    /// Whether something can expand the `macro_rules!` macro `name`: this file names it outside its definition, or another
+    /// file can. The file that declares a module can use its macros with `#[macro_use]`. Nothing includes a file that only
+    /// the definition of an unused macro names.
+    fn can_expand(&self, item: &ItemMacro, name: &Ident) -> bool {
+        let root = self.path.file_name().is_some_and(|file| file == "lib.rs" || file == "main.rs");
+        !root
+            || item.attrs.iter().any(|attr| attr.path().is_ident("macro_export"))
+            || has_a_module_file(&self.tree.items)
+            || Words::of(self.tree.to_token_stream()).has("include")
+            || count(self.tree.to_token_stream(), name) > count(item.to_token_stream(), name)
+    }
+}
+
+/// Whether one of `items` or an item in their modules declares a module in another file.
+fn has_a_module_file(items: &[Item]) -> bool {
+    items.iter().any(|item| match item {
+        Item::Mod(module) => module.content.as_ref().is_none_or(|(_, items)| has_a_module_file(items)),
+        _ => false,
+    })
+}
+
+/// How often tokens name `name`.
+fn count(tokens: TokenStream, name: &Ident) -> usize {
+    let times = |token| match token {
+        TokenTree::Ident(ident) => usize::from(ident == *name),
+        TokenTree::Group(group) => count(group.stream(), name),
+        _ => 0,
+    };
+    tokens.into_iter().map(times).sum()
 }
 
 /// The path from the workspace root of the file that `tokens` name in an including macro at `path`: a literal, or
@@ -119,6 +151,14 @@ impl<'ast> Visit<'ast> for Includes<'_> {
         self.test |= is_test_code(item_attrs(item));
         visit::visit_item(self, item);
         self.test = outer;
+    }
+
+    fn visit_item_macro(&mut self, item: &'ast ItemMacro) {
+        let words = Words::of(item.mac.tokens.clone());
+        let includes = words.has("include_str") || words.has("include_bytes");
+        if includes && item.ident.as_ref().is_none_or(|name| self.can_expand(item, name)) {
+            visit::visit_item_macro(self, item);
+        }
     }
 
     fn visit_macro(&mut self, mac: &'ast Macro) {

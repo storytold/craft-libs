@@ -10,6 +10,7 @@
 //! not follow a client or a server that is made with a limit: most tests make one to see the limit end something.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
 use std::time::Duration;
 
 use proc_macro2::{Span, TokenStream};
@@ -18,9 +19,11 @@ use syn::parse::ParseStream;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned as _;
 use syn::visit::{self, Visit};
-use syn::{BinOp, Block, Expr, ExprCall, ExprMethodCall, FnArg, Item, Lit, Local, Macro, Member, Pat, Signature, Stmt, Token, UnOp};
+use syn::{
+    Attribute, BinOp, Block, Expr, ExprCall, ExprClosure, ExprMethodCall, FnArg, Item, Lit, Local, Macro, Member, Pat, Signature, Stmt, Token, UnOp,
+};
 
-use super::{Body, SHORT_LIMIT, Words, evaluated_macro_args, finding, peel};
+use super::{Body, CLOSURES_DEEP, LocalClosure, SHORT_LIMIT, Words, evaluated_macro_args, finding, is_test_fn, peel};
 use crate::report::Finding;
 use crate::time_bounds::bound_name;
 
@@ -58,6 +61,9 @@ const IO_CALLS: [&str; 9] =
 /// What the name of an error or its kind says when the time ran out, or when the test stopped the work.
 const ENDED: [&str; 7] = ["Cancel", "Deadline", "Expired", "Hung", "TimedOut", "Timeout", "WouldBlock"];
 
+/// How the message of an `unwrap` that fails begins.
+const UNWRAPS: [&str; 2] = ["called `Option::unwrap()` on a `None` value", "called `Result::unwrap()` on an `Err` value"];
+
 /// Whether a call is real I/O, a real thread, a program or a file lock.
 pub(super) fn is_real_work(call: &str) -> bool {
     IO_CALLS.contains(&call) || IO_TYPES.contains(&call.split("::").next().unwrap_or_default())
@@ -68,6 +74,8 @@ pub(super) fn is_real_work(call: &str) -> bool {
 pub(super) struct Declared {
     /// The constants outside functions that are a duration. [`Flow`] reads those of a function.
     durations: HashMap<String, Duration>,
+    /// The other constants whose type names a duration, which can come from a constant below them.
+    open: Vec<(String, Expr)>,
     /// How many functions are around the current node.
     depth: usize,
     /// For each function with a parameter named for a limit, which of its parameters are, without `self`.
@@ -80,6 +88,7 @@ impl Declared {
     pub(super) fn of(tree: &syn::File) -> Self {
         let mut declared = Self::default();
         declared.visit_file(tree);
+        settle(std::mem::take(&mut declared.open), &mut declared.durations);
         declared
     }
 
@@ -102,10 +111,13 @@ impl Declared {
 
 impl<'ast> Visit<'ast> for Declared {
     fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
-        if self.depth == 0
-            && let Some(duration) = duration(&item.expr, &self.durations)
-        {
+        if self.depth > 0 {
+            return;
+        }
+        if let Some(duration) = duration(&item.expr, &self.durations) {
             self.durations.insert(item.ident.to_string(), duration);
+        } else if Words::of(item.ty.to_token_stream()).has("Duration") {
+            self.open.push((item.ident.to_string(), (*item.expr).clone()));
         }
     }
 
@@ -124,6 +136,22 @@ impl<'ast> Visit<'ast> for Declared {
     fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
         self.signature(&f.sig);
         visit::visit_impl_item_fn(self, f);
+    }
+}
+
+/// Adds the constants in `open` that are a duration to those in `known`, whatever their order. A name that `known` has stays.
+fn settle(mut open: Vec<(String, Expr)>, known: &mut HashMap<String, Duration>) {
+    // Each round knows one more constant or is the last one.
+    loop {
+        let left = open.len();
+        open.retain(|(name, value)| {
+            let Some(length) = duration(value, known) else { return true };
+            known.entry(name.clone()).or_insert(length);
+            false
+        });
+        if open.len() == left {
+            return;
+        }
     }
 }
 
@@ -157,12 +185,29 @@ pub(super) fn calls(sig: &Signature, block: &Block, body: &Body, owner: Option<&
     calls
 }
 
+/// Whether `#[should_panic]` can take the panic of an `unwrap` or an `expect` after a limit that ran out: it names no
+/// message, the words of such an `unwrap`, or a text of the test itself, such as `"a reply"` in `.expect("a reply")`. The
+/// text of a `panic!` that is a statement of the test is not that of a limit.
+fn expects_the_panic(attrs: &[Attribute], block: &Block) -> bool {
+    let Some(attr) = attrs.iter().find(|attr| attr.path().is_ident("should_panic")) else { return false };
+    let named = Words::of(attr.meta.to_token_stream()).strings;
+    let Some(message) = named.first() else { return true };
+    let lower = message.to_lowercase();
+    lower.split(|c: char| !c.is_alphanumeric()).any(|word| word == "time" || word == "timed")
+        || ENDED.iter().any(|ended| lower.contains(&ended.to_lowercase()))
+        || UNWRAPS.iter().any(|own| own.contains(message.as_str()))
+        || block.stmts.iter().filter(|stmt| !matches!(stmt, Stmt::Macro(stmt) if is_panic(&stmt.mac))).any(|stmt| {
+            let texts = Words::of(stmt.to_token_stream()).strings;
+            texts.iter().any(|text| text.contains(message.as_str()))
+        })
+}
+
 /// The findings of a function of test code. The caller knows whether it does real work.
-pub(super) fn check(sig: &Signature, block: &Block, declared: &Declared) -> Vec<Finding> {
+pub(super) fn check(attrs: &[Attribute], sig: &Signature, block: &Block, declared: &Declared) -> Vec<Finding> {
     let mut words = Words::of(block.to_token_stream());
     words.add(sig.inputs.to_token_stream());
     // The test decides how much time passes.
-    if words.idents.iter().any(|ident| ident.to_ascii_lowercase().contains("clock")) {
+    if words.idents.iter().any(|ident| ident.to_ascii_lowercase().contains("clock")) || expects_the_panic(attrs, block) {
         return Vec::new();
     }
     let mut flow = Flow {
@@ -172,6 +217,10 @@ pub(super) fn check(sig: &Signature, block: &Block, declared: &Declared) -> Vec<
         outcomes: HashMap::new(),
         reads: HashSet::new(),
         fields: HashMap::new(),
+        closures: HashMap::new(),
+        test: is_test_fn(attrs),
+        inside: 0,
+        running: 0,
         shadowed: Vec::new(),
         needed: Limits::new(),
         ended: Limits::new(),
@@ -193,6 +242,9 @@ type Place = (usize, usize);
 /// Short limits, by their place and the place of the call that works under them. For a limit that no call has yet, the
 /// second place is its own too.
 type Limits = BTreeMap<(Place, Place), Span>;
+
+/// The constants and locals that are a duration, by name.
+type Durations = HashMap<String, Duration>;
 
 /// What an assertion or a pattern expects of a result.
 #[derive(Clone, Copy, PartialEq)]
@@ -238,6 +290,15 @@ struct Shadowed {
     duration: Option<Duration>,
     held: Option<Limits>,
     outcome: Option<Outcome>,
+    closure: Option<Rc<LocalClosure<Durations>>>,
+}
+
+/// What the locals stand for at one place of a function.
+#[derive(Clone)]
+struct State {
+    durations: HashMap<String, Duration>,
+    held: HashMap<String, Limits>,
+    outcomes: HashMap<String, Outcome>,
 }
 
 struct Flow<'a> {
@@ -252,6 +313,14 @@ struct Flow<'a> {
     reads: HashSet<Place>,
     /// Where the values of each field are, in struct expressions and assignments: from the first place up to the second.
     fields: HashMap<String, Vec<(Place, Place)>>,
+    /// The closures that a `let` gave a local, which run where the function calls them.
+    closures: HashMap<String, Rc<LocalClosure<Durations>>>,
+    /// Whether the function is a test, which an error that it returns fails.
+    test: bool,
+    /// How many closures and `async` blocks are around the current node. A `return` in one is not that of the function.
+    inside: usize,
+    /// How many closures in locals are read where the function names them, one in another.
+    running: usize,
     /// What the locals of the blocks around the current node hide, in order.
     shadowed: Vec<Shadowed>,
     /// The limits that something has to finish within.
@@ -262,7 +331,97 @@ struct Flow<'a> {
 
 impl Flow<'_> {
     fn is_short(&self, expr: &Expr) -> bool {
-        duration(expr, &self.durations).is_some_and(|duration| !duration.is_zero() && duration < ENOUGH)
+        is_short(duration(expr, &self.durations))
+    }
+
+    fn state(&self) -> State {
+        State { durations: self.durations.clone(), held: self.held.clone(), outcomes: self.outcomes.clone() }
+    }
+
+    /// Goes on from `state`, and gives the state until now.
+    fn go_on_from(&mut self, state: State) -> State {
+        State {
+            durations: std::mem::replace(&mut self.durations, state.durations),
+            held: std::mem::replace(&mut self.held, state.held),
+            outcomes: std::mem::replace(&mut self.outcomes, state.outcomes),
+        }
+    }
+
+    /// Goes on after the branches of an `if`: `then` is the state after the first one, and the current state is that after
+    /// the other, or the one `before` both when there is no other. A short limit of either one can hold. The test can also
+    /// look at a value in the condition and replace it, as in `if result.is_err() { result = again(); }`. Such a value is
+    /// the last one that a branch set, and so is each result when there is no other branch.
+    fn join(&mut self, before: &State, then: State, condition: &Words, both: bool) {
+        for (name, limits) in then.held {
+            self.held.entry(name).or_default().extend(limits);
+        }
+        let names: HashSet<String> = then.durations.keys().chain(self.durations.keys()).cloned().collect();
+        for name in names {
+            let (first, second) = (then.durations.get(&name).copied(), self.durations.get(&name).copied());
+            let keeps = if condition.has(&name) {
+                second != before.durations.get(&name).copied()
+            } else {
+                !is_short(first) || is_short(second) && second < first
+            };
+            restore(&mut self.durations, &name, if keeps { second } else { first });
+        }
+        for (name, first) in then.outcomes {
+            let keys = |outcome: Option<&Outcome>| outcome.map(|outcome| outcome.limits.keys().copied().collect::<Vec<_>>()).unwrap_or_default();
+            let set = keys(self.outcomes.get(&name)) != keys(before.outcomes.get(&name));
+            let second = self.outcomes.entry(name.clone()).or_default();
+            if both && !condition.has(&name) {
+                second.limits.extend(first.limits);
+                second.error |= first.error;
+            } else if !set {
+                *second = first;
+            }
+        }
+    }
+
+    /// Reads the closure in the local `name` where the function names it, with the state there. `args`: what a call gives it.
+    fn run(&mut self, name: &str, args: &Punctuated<Expr, Token![,]>) {
+        // Without the closure, a function of its name in its body is not taken for it.
+        let Some(local) = self.closures.remove(name) else { return };
+        if self.running == CLOSURES_DEEP {
+            self.closures.insert(name.to_owned(), local);
+            return;
+        }
+        let LocalClosure { closure, copies } = &*local;
+        let around = copies.clone().map(|copies| std::mem::replace(&mut self.durations, copies));
+        let given: HashSet<String> = args.iter().filter_map(root).collect();
+        let mut names = Names::default();
+        closure.inputs.iter().for_each(|input| names.visit_pat(input));
+        let outer = self.shadowed.len();
+        // A parameter is another value than the local of its name, unless the call gives it that one.
+        for name in names.0.into_iter().filter(|name| !given.contains(name)) {
+            self.declare(name, None, Limits::new(), Outcome::default());
+        }
+        self.inside += 1;
+        self.running += 1;
+        self.visit_expr(&closure.body);
+        self.running -= 1;
+        self.inside -= 1;
+        self.uncover(outer);
+        if let Some(durations) = around {
+            self.durations = durations;
+        }
+        self.closures.insert(name.to_owned(), local);
+    }
+
+    /// Ends the locals that are declared since there were `outer` of them.
+    fn uncover(&mut self, outer: usize) {
+        while self.shadowed.len() > outer {
+            let Some(Shadowed { name, duration, held, outcome, closure }) = self.shadowed.pop() else { break };
+            restore(&mut self.durations, &name, duration);
+            restore(&mut self.held, &name, held);
+            restore(&mut self.outcomes, &name, outcome);
+            restore(&mut self.closures, &name, closure);
+        }
+    }
+
+    /// Whether code fails the function: it panics, or it returns an error from a test.
+    fn fails(&self, expr: &Expr) -> bool {
+        panics(expr) || self.test && self.inside == 0 && returns_an_error(expr)
     }
 
     /// The limits that an expression names or holds.
@@ -287,7 +446,8 @@ impl Flow<'_> {
         };
         let held = self.held.insert(name.clone(), held);
         let outcome = self.outcomes.insert(name.clone(), outcome);
-        self.shadowed.push(Shadowed { name, duration, held, outcome });
+        let closure = self.closures.remove(&name);
+        self.shadowed.push(Shadowed { name, duration, held, outcome, closure });
     }
 
     /// What a local holds of the result of work under a limit.
@@ -310,6 +470,31 @@ impl Flow<'_> {
             let end = value.span().end();
             self.fields.entry(name.to_string()).or_default().push((place(value), (end.line, end.column)));
         }
+    }
+
+    /// Notes a value that is set through the fields of `target`: that of `options.limits.retry` is in the field `limits` too.
+    fn fields_of(&mut self, mut target: &Expr, value: &Expr) {
+        while let Expr::Field(field) = peel(target) {
+            self.field(&field.member, value);
+            target = &field.base;
+        }
+    }
+
+    /// Gives a socket its one limit for reads. The sockets in the fields of a struct have one each.
+    fn limit_reads(&mut self, target: &Expr, limits: Limits, args: &Punctuated<Expr, Token![,]>) {
+        let Some(owner) = root(target) else { return };
+        self.reads.extend(limits.keys().map(|(limit, _)| *limit));
+        let mut held = self.held.remove(&owner).unwrap_or_default();
+        match peel(target) {
+            Expr::Field(syn::ExprField { member: Member::Named(name), .. }) => {
+                let name = name.to_string();
+                held.retain(|(limit, _), _| !self.is_in_field(*limit, &name) && self.fields.keys().any(|other| self.is_in_field(*limit, other)));
+                args.iter().for_each(|limit| self.fields_of(target, limit));
+            }
+            _ => held.clear(),
+        }
+        held.extend(limits);
+        self.held.insert(owner, held);
     }
 
     /// Whether a limit is in a value of a field.
@@ -501,22 +686,61 @@ impl<'ast> Visit<'ast> for Flow<'_> {
     fn visit_block(&mut self, block: &'ast Block) {
         let outer = self.shadowed.len();
         // A constant counts in the whole block, also above its line.
-        for stmt in &block.stmts {
-            if let Stmt::Item(Item::Const(item)) = stmt {
-                let length = duration(&item.expr, &self.durations);
-                self.declare(item.ident.to_string(), length, Limits::new(), Outcome::default());
-            }
+        let constants = block.stmts.iter().filter_map(|stmt| match stmt {
+            Stmt::Item(Item::Const(item)) => Some((item.ident.to_string(), (*item.expr).clone())),
+            _ => None,
+        });
+        let constants: Vec<(String, Expr)> = constants.collect();
+        for (name, _) in &constants {
+            self.declare(name.clone(), None, Limits::new(), Outcome::default());
         }
+        settle(constants, &mut self.durations);
         visit::visit_block(self, block);
-        while self.shadowed.len() > outer {
-            let Some(Shadowed { name, duration, held, outcome }) = self.shadowed.pop() else { break };
-            restore(&mut self.durations, &name, duration);
-            restore(&mut self.held, &name, held);
-            restore(&mut self.outcomes, &name, outcome);
+        self.uncover(outer);
+    }
+
+    fn visit_expr_closure(&mut self, closure: &'ast ExprClosure) {
+        self.inside += 1;
+        visit::visit_expr_closure(self, closure);
+        self.inside -= 1;
+    }
+
+    fn visit_expr_async(&mut self, e: &'ast syn::ExprAsync) {
+        self.inside += 1;
+        visit::visit_expr_async(self, e);
+        self.inside -= 1;
+    }
+
+    fn visit_expr_call(&mut self, call: &'ast ExprCall) {
+        let Expr::Path(path) = peel(&call.func) else { return visit::visit_expr_call(self, call) };
+        let name = path.path.get_ident().map(ToString::to_string).unwrap_or_default();
+        // `drop(clear)` calls nothing.
+        if name == "drop" && matches!(call.args.first().map(peel), Some(Expr::Path(_))) {
+            return;
+        }
+        call.args.iter().for_each(|arg| self.visit_expr(arg));
+        self.run(&name, &call.args);
+    }
+
+    /// Another function that gets a closure can call it.
+    fn visit_expr_path(&mut self, e: &'ast syn::ExprPath) {
+        if let Some(name) = e.path.get_ident() {
+            self.run(&name.to_string(), &Punctuated::new());
         }
     }
 
     fn visit_local(&mut self, local: &'ast Local) {
+        if let Some(init) = &local.init
+            && let (Some(name), Expr::Closure(closure)) = (bound_name(&local.pat), peel(&init.expr))
+        {
+            // What it sets counts where the function calls it, if it does.
+            let before = self.state();
+            self.visit_expr_closure(closure);
+            self.go_on_from(before);
+            self.declare(name.clone(), None, Limits::new(), Outcome::default());
+            self.closures.insert(name, LocalClosure::new(closure, &self.durations));
+            return;
+        }
         visit::visit_local(self, local);
         let Some(init) = &local.init else { return };
         // `else { return }` ends the test without a failure.
@@ -556,12 +780,7 @@ impl<'ast> Visit<'ast> for Flow<'_> {
                 held.retain(|(limit, _), _| !self.is_in_field(*limit, &name));
                 held.extend(set);
                 self.held.insert(owner, held);
-                // The value of `options.limits.retry` is in the field `limits` too.
-                let mut left = &*e.left;
-                while let Expr::Field(field) = peel(left) {
-                    self.field(&field.member, &e.right);
-                    left = &field.base;
-                }
+                self.fields_of(&e.left, &e.right);
             }
             _ => {}
         }
@@ -581,19 +800,24 @@ impl<'ast> Visit<'ast> for Flow<'_> {
 
     fn visit_expr_if(&mut self, e: &'ast syn::ExprIf) {
         self.visit_expr(&e.cond);
-        if !e.else_branch.as_ref().is_some_and(|(_, other)| panics(other)) {
+        if !e.else_branch.as_ref().is_some_and(|(_, other)| self.fails(other)) {
             self.passes_without(&e.cond);
         }
-        let before = self.held.clone();
+        let before = self.state();
         self.visit_block(&e.then_branch);
-        let then = std::mem::replace(&mut self.held, before);
+        let then = self.go_on_from(before.clone());
         if let Some((_, other)) = &e.else_branch {
             self.visit_expr(other);
         }
-        // After the branches, a limit of either one can hold.
-        for (name, limits) in then {
-            self.held.entry(name).or_default().extend(limits);
+        // A branch that ends the function leaves the other one alone. A `return` in a closure goes on after its call.
+        if self.inside == 0 && leaves(&e.then_branch) {
+            return;
         }
+        if self.inside == 0 && e.else_branch.as_ref().is_some_and(|(_, other)| ends(other)) {
+            self.go_on_from(then);
+            return;
+        }
+        self.join(&before, then, &Words::of(e.cond.to_token_stream()), e.else_branch.is_some());
     }
 
     fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
@@ -603,11 +827,7 @@ impl<'ast> Visit<'ast> for Flow<'_> {
             self.need(self.work(&call.receiver));
         } else if name == "set_read_timeout" {
             // A socket has one limit for its reads, and `None` takes it away. A write rarely waits.
-            if let Some(socket) = root(&call.receiver) {
-                let limits = self.taken(&name, &call.args);
-                self.reads.extend(limits.keys().map(|(limit, _)| *limit));
-                self.held.insert(socket, limits);
-            }
+            self.limit_reads(&call.receiver, self.taken(&name, &call.args), &call.args);
         } else if first_word(&name) == "set" && name != "set_write_timeout" {
             self.hold(&call.receiver, self.taken(&name, &call.args));
         }
@@ -622,12 +842,12 @@ impl<'ast> Visit<'ast> for Flow<'_> {
         visit::visit_expr_match(self, e);
         // Whether an arm takes a timeout: `Err(e)`, `None`, the name of one, or whatever is left.
         let takes_a_timeout = |arm: &&syn::Arm| Expected::of(arm.pat.to_token_stream()) != Expected::Done;
-        let mut arms = e.arms.iter().filter(takes_a_timeout).map(|arm| panics(&arm.body)).peekable();
-        if arms.peek().is_some() && arms.all(|panics| panics) {
+        let mut arms = e.arms.iter().filter(takes_a_timeout).map(|arm| self.fails(&arm.body)).peekable();
+        if arms.peek().is_some() && arms.all(|fails| fails) {
             self.need(self.work(&e.expr));
         }
         // `None => {}` for a wait that ends without an event.
-        if e.arms.iter().any(|arm| Expected::of(arm.pat.to_token_stream()) == Expected::Ended && !panics(&arm.body)) {
+        if e.arms.iter().any(|arm| Expected::of(arm.pat.to_token_stream()) == Expected::Ended && !self.fails(&arm.body)) {
             self.end(self.work(&e.expr));
         }
     }
@@ -846,6 +1066,51 @@ fn succeeds(call: &ExprMethodCall) -> bool {
 fn panics(expr: &Expr) -> bool {
     let words = Words::of(expr.to_token_stream());
     words.has("panic") || words.has("unreachable")
+}
+
+fn is_panic(mac: &Macro) -> bool {
+    mac.path.segments.last().is_some_and(|name| name.ident == "panic" || name.ident == "unreachable")
+}
+
+/// Whether the last statement of a block ends the function around it.
+fn leaves(block: &Block) -> bool {
+    match block.stmts.last() {
+        Some(Stmt::Expr(last, _)) => ends(last),
+        Some(Stmt::Macro(last)) => is_panic(&last.mac),
+        _ => false,
+    }
+}
+
+/// Whether an expression ends the function around it: a `return`, a `panic!`, or a block or an `if` where each way does.
+fn ends(expr: &Expr) -> bool {
+    match peel(expr) {
+        Expr::Return(_) => true,
+        Expr::Macro(e) => is_panic(&e.mac),
+        Expr::Block(e) => leaves(&e.block),
+        Expr::If(e) => leaves(&e.then_branch) && e.else_branch.as_ref().is_some_and(|(_, other)| ends(other)),
+        _ => false,
+    }
+}
+
+/// Whether code has a `return Err(..)` of the function around it.
+fn returns_an_error(expr: &Expr) -> bool {
+    struct Returns(bool);
+    impl<'ast> Visit<'ast> for Returns {
+        fn visit_item(&mut self, _: &'ast Item) {}
+        fn visit_expr_closure(&mut self, _: &'ast ExprClosure) {}
+        fn visit_expr_async(&mut self, _: &'ast syn::ExprAsync) {}
+        fn visit_expr_return(&mut self, e: &'ast syn::ExprReturn) {
+            self.0 |= matches!(e.expr.as_deref().map(peel), Some(Expr::Call(call)) if call_name(call).is_some_and(|name| name == "Err"));
+        }
+    }
+    let mut returns = Returns(false);
+    returns.visit_expr(expr);
+    returns.0
+}
+
+/// Whether a duration is a limit that a busy runner can reach.
+fn is_short(duration: Option<Duration>) -> bool {
+    duration.is_some_and(|duration| !duration.is_zero() && duration < ENOUGH)
 }
 
 /// The length of a duration that the source gives: `Duration::from_millis(650)`, a product of one and a number, a

@@ -11,7 +11,8 @@
 //!   `CARGO_MANIFEST_DIR` and literals. Without fixed line endings, two more files are reported where `include_str!` or
 //!   `include_bytes!` names them: in test code, a file in a folder for fixtures (`testdata`, `fixtures`, `golden`,
 //!   `snapshots` and the like) that is no Rust source, and anywhere, a file for Linux by its extension (`.sh`, `.repo`,
-//!   `.sources`, `.service`, `.desktop`, `.install`, `.flatpakrepo`);
+//!   `.sources`, `.service`, `.desktop`, `.install`, `.flatpakrepo`). In `lib.rs` and `main.rs`, the definition of a
+//!   macro that nothing expands includes no file;
 //! - `test/thread-jobs`: `Host::builder(..)` without `.jobs(..)`, in a test that settles or idles a fixture and reads
 //!   `texture_id`, itself or through functions of its file. The default jobs run on threads, so a picture's job can
 //!   finish after the fixture stops;
@@ -28,10 +29,12 @@
 //!   `wait` and the like), or in any field of a struct named `*Limits`, `*Timeouts`, `*Budget`, `*Deadlines` or `*Waits`
 //!   except a pace such as `poll`. The rule follows it through locals and a socket's `set_read_timeout(..)` into the call
 //!   that works under it, and from there the result. A test needs the result when it has an `unwrap`, an `expect`, a `?`, a
-//!   `match` or a `let` that panics otherwise, or an assertion of success or of an error that is no timeout. The test uses a
-//!   socket, a thread, a program or a file lock, itself or through functions of its crate's test code or of a test kit. A
-//!   test that expects the limit to end the work passes, and so does one that uses a name with the word `clock` in it, since
-//!   it sets the time itself. A client or a server that is made with a limit is not followed, and neither is a helper that
+//!   `match` or a `let` that otherwise panics or returns an error from the test, or an assertion of success or of an error
+//!   that is no timeout. A limit that one branch of an `if` leaves counts after it, and what a closure in a local sets counts
+//!   where the test calls it. The test uses a socket, a thread, a program or a file lock, itself or through functions of its
+//!   crate's test code or of a test kit. A test that expects the limit to end the work passes, also when its
+//!   `#[should_panic]` can take the panic after the limit, and so does one that uses a name with the word `clock` in it,
+//!   since it sets the time itself. A client or a server that is made with a limit is not followed, and neither is a helper that
 //!   takes the limit and unwraps the result inside;
 //! - `test/save-key`: a string literal in `SaveKey::new(..)` or `SaveKey::named(..)` that is not `crate_prefix.name`. The
 //!   call compiles and panics when it runs. This rule also reads code outside tests. A key from a constant or a
@@ -234,7 +237,8 @@
 //!   test passes when it, the view or a function of the file that it calls names `in_audit_run`, or `audit_replays` other
 //!   than to turn the audit on;
 //! - `test/socket-wait`: in a test that Windows compiles, `shutdown(Shutdown::Both)` or `Shutdown::Read` on a socket that a
-//!   thread reads, when the test then waits for a thread. On Windows, `shutdown` does not end a read that has begun.
+//!   thread reads, when the test then waits for a thread. The end of a `std::thread::scope` waits for the threads that the
+//!   scope started, and for no other. On Windows, `shutdown` does not end a read that has begun.
 //!   `cancel_io`, `CancelIoEx` or `CancelSynchronousIo` on the same socket after the shutdown ends it. On an open socket
 //!   the read can start to wait again. Where a test cancels a read, the rule reports
 //!   `read.join().unwrap().unwrap()` on the reading thread, since a canceled read returns no bytes on some versions of
@@ -283,6 +287,7 @@ use std::fs::File;
 use std::io::{BufRead as _, BufReader, Read as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
@@ -292,7 +297,9 @@ use quote::ToTokens as _;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned as _;
 use syn::visit::{self, Visit};
-use syn::{Attribute, BinOp, Block, Expr, ExprCall, ExprMethodCall, Item, Lit, Macro, Member, Pat, Signature, Token, Type, UseTree, Visibility};
+use syn::{
+    Attribute, BinOp, Block, Expr, ExprCall, ExprClosure, ExprMethodCall, Item, Lit, Macro, Member, Pat, Signature, Token, Type, UseTree, Visibility,
+};
 
 use self::feature_off::Gated;
 pub(crate) use self::feature_off::{TestFeatures, own_features};
@@ -802,7 +809,7 @@ impl FileScan {
             findings.extend(included.into_iter().map(|(_, finding)| finding));
         }
         let markers = FORMS.each_ref().map(|form| markers(form, src, &lines));
-        let gated = if src.contains("feature") { feature_off::gated(tree) } else { Vec::new() };
+        let gated = if src.contains("feature") { feature_off::gated(tree, file.ships) } else { Vec::new() };
         Self { path: path.to_owned(), findings, silent, limited, markers, functions, shipped, bodies, freebsd, gated }
     }
 
@@ -1609,7 +1616,7 @@ impl Walk<'_> {
             body.resolve_self(owner);
         }
         if let Some(declared) = &self.facts.limits {
-            let found = short_limit::check(sig, block, declared).into_iter();
+            let found = short_limit::check(attrs, sig, block, declared).into_iter();
             self.limited.extend(found.map(|finding| (finding, short_limit::calls(sig, block, &body, self.owner.as_deref()))));
         }
         if let Some(uses) = &mut self.window_uses {
@@ -2296,6 +2303,23 @@ impl<'ast> FunctionBody<'_, 'ast> {
             }
             _ => None,
         }
+    }
+}
+
+/// How many closures in locals a rule follows into one another. Each one can call the one before it twice, and the calls
+/// of a deeper one are not read.
+const CLOSURES_DEEP: usize = 4;
+
+/// A closure in a local, which a rule reads where the function calls it.
+struct LocalClosure<T> {
+    closure: ExprClosure,
+    /// What the locals held where a `move` closure was made, since it has its own copies of them.
+    copies: Option<T>,
+}
+
+impl<T: Clone> LocalClosure<T> {
+    fn new(closure: &ExprClosure, locals: &T) -> Rc<Self> {
+        Rc::new(Self { closure: closure.clone(), copies: closure.capture.is_some().then(|| locals.clone()) })
     }
 }
 
