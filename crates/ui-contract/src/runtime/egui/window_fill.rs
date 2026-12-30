@@ -134,12 +134,12 @@ impl Frame {
 fn the_fill_and_the_border_of_a_window_reach_its_corners() {
     use egui::emath::TSTransform;
     use egui::{Stroke, StrokeKind, Vec2};
-    let (bevel, radius) = (4.0, CornerRadius::same(8));
-    let window = Rect::from_min_size(egui::Pos2::ZERO, Vec2::splat(100.0));
+    let (side, bevel, line, corner) = (100.0, 4.0, 1.0, 8_u8);
+    let (opaque, radius) = (Color32::from_gray(u8::MAX), CornerRadius::same(corner));
+    let window = Rect::from_min_size(egui::Pos2::ZERO, Vec2::splat(side));
     let fill = |rect: Rect, color: Color32| Shape::rect_filled(rect, radius, color);
-    let border = |rect: Rect| Shape::rect_stroke(rect, radius, Stroke::new(1.0, Color32::GRAY), StrokeKind::Inside);
+    let border = |rect: Rect| Shape::rect_stroke(rect, radius, Stroke::new(line, opaque), StrokeKind::Inside);
     let chunk = |clip: Rect, shape: Shape| Shape::PaintChunk([ClippedShape::new(clip, shape)].into());
-    let opaque = Color32::WHITE;
     let scale = TSTransform::from_scaling(2.0);
     let mut scaled_fill = ClippedShape::new(window, fill(scale.inverse() * window, opaque));
     scaled_fill.transform_after_tessellation = scale;
