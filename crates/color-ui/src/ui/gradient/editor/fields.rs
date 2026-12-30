@@ -63,8 +63,6 @@ pub(super) struct Report {
     pub events: Vec<EditEvent<GradientStops>>,
     /// The selection the fields moved.
     pub select: Option<Option<StopRef>>,
-    /// The Delete button removed a stop.
-    pub deleted: bool,
     /// The colour stop whose colour the host is asked to edit, and the rect of what asked.
     pub color_requested: Option<(usize, Rect)>,
     pub screen_pick: Option<ScreenPickGesture>,
@@ -72,6 +70,8 @@ pub(super) struct Report {
     pub space: Option<ShownSpace>,
     /// The model the user switched the popover's picker to in this pass.
     pub model: Option<&'static str>,
+    /// The Delete button removed a stop.
+    pub deleted: bool,
 }
 
 /// What the row reads from the editor.
@@ -426,9 +426,9 @@ impl Row<'_, '_> {
             StopFields::Transparency => clicked(&Button::new(label(self.words.remove_stop.as_str())).enabled(enabled).show(ui)),
         };
         if pressed && let Some((out, j)) = stops::remove(now, row, i, self.rules) {
-            report.deleted = true;
-            report.select = Some((!self.stops_group).then(|| StopRef::stop(row, j)));
+            report.select = Some(Some(StopRef::stop(row, j)));
             report.events.push(set_event(now, out, self.words.delete.as_str()));
+            report.deleted = true;
         }
     }
 

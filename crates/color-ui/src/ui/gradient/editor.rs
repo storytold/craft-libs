@@ -111,15 +111,15 @@ impl<P> Outcome for GradientEditorOutput<P> {
 /// passes a neighbour keeps the selection on its stop. Under `StopFields::Transparency` a stop has a "Position" field,
 /// then a "Transparency" slider in place of the Opacity field, and a "Remove stop" text button.
 ///
-/// The selection is the host's `shared_selection` binding when given (the canvas gradient line shares it), else the editor's
-/// own: the first colour stop until set (nothing until set under `stops_group`).
-///
 /// Stops group (`stops_group`, off by default): the fields of a photo editor's Stops group. Under the default
 /// `StopFields::Opacity`, both stop rows always show, the opacity stop's above the colour stop's (one colour stop row under
 /// `Combined`); the row of the selected stop is live, the other greyed, with its fields empty and its well without a
-/// colour, so selecting a stop moves nothing. The editor opens with nothing selected, and the Delete button leaves
+/// colour, so selecting a stop moves nothing. The editor's own selection starts empty, and the Delete button leaves
 /// nothing selected, the focus on the bar. Each row's Location field and Delete button are named for its row ("Color
 /// stop location", "Delete opacity stop"). A selected midpoint shows its Midpoint field as without it.
+///
+/// The selection is the host's `shared_selection` binding when given (the canvas gradient line shares it), else the editor's
+/// own: the first colour stop until set.
 #[must_use = "show the editor with `show`"]
 #[derive(Pattern)]
 #[pattern(probe(GradientEditor<'static, u8>))]
@@ -325,9 +325,10 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
         let shown = Stack::new().fill_width().show(ui, |ui, cx| {
             let held = match selected.as_mut() {
                 Some(bind) => bind.reborrow().read(cx).and_then(|held| held.same().copied()).unwrap_or(None),
-                None if stops_group => cx.memory::<GroupSelection>().0,
                 None => cx.memory::<Selection>().0,
             };
+            // A Stops group's own selection starts empty.
+            let held = if stops_group && selected.is_none() { cx.memory::<GroupSelection>().0 } else { held };
             let mut bar = GradientBar::<P>::new(label.clone(), stops.reborrowed())
                 .rules(rules.clone())
                 .midpoints(midpoints)
@@ -373,12 +374,14 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
                 if let Some(select) = report.select {
                     now_selected = select;
                 }
-                if report.deleted && stops_group {
-                    focus_bar(ui, &edit.response);
-                }
                 for event in report.events {
                     stops.reborrow().write(cx, &event);
                     edit.events.push(event);
+                }
+                if report.deleted && stops_group {
+                    // The Delete button of a Stops group leaves nothing selected, and the bar keeps the focus.
+                    now_selected = None;
+                    focus_bar(ui, &edit.response);
                 }
                 color_requested = color_requested.filter(|(i, _)| *i < now.color.len());
                 if let Some((i, rect)) = color_requested {
@@ -392,9 +395,11 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
                         let event = EditEvent::set(Mixed::Same(held), now_selected, Arc::from("Select stop"), None);
                         bind.reborrow().write(cx, &event);
                     }
-                    None if stops_group => cx.memory::<GroupSelection>().0 = now_selected,
                     None => cx.memory::<Selection>().0 = now_selected,
                 }
+            }
+            if stops_group && selected.is_none() {
+                cx.memory::<GroupSelection>().0 = now_selected;
             }
             (edit, bar.dropped, screen_pick, now_selected, space, model)
         });
