@@ -16,6 +16,8 @@ use craft_ui_test_kit::contract::PlainStyle;
 use egui::{Id, Rect, Response, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const TEXT: PartKey = PartKey::new("text");
 const VALUE: &str = "12";
@@ -207,19 +209,47 @@ fn lines_that_leave_in_one_frame_are_one_place() {
     assert_eq!(kept[40..], [160 + 32 * 160; 10], "the lines that show and the last 32 places of 160 lines");
 }
 
+/// Discards one pass in its output hook, which runs after the runtime's, once `armed`, and says so in `discarded`.
+#[derive(Clone, Default)]
+struct DiscardsLate {
+    armed: Arc<AtomicBool>,
+    discarded: Arc<AtomicBool>,
+}
+
+impl egui::Plugin for DiscardsLate {
+    fn debug_name(&self) -> &'static str {
+        "discard one output"
+    }
+
+    fn output_hook(&mut self, _: &egui::Context, output: &mut egui::FullOutput) {
+        if self.armed.swap(false, Ordering::Relaxed) {
+            output.platform_output.request_discard_reasons.push(egui::RepaintCause::new_reason(self.debug_name()));
+            self.discarded.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
 /// The oldest place that still has state comes back in the frame another place leaves in: it keeps its caret, although
-/// it is drawn after the component whose lines leave.
+/// it is drawn after the component whose lines leave, or only in the pass that egui runs in place of the first one.
 #[trial]
 fn a_field_that_returns_as_others_leave_keeps_its_caret() {
+    for in_second_pass in [false, true] {
+        field_returns_as_others_leave(in_second_pass);
+    }
+}
+
+fn field_returns_as_others_leave(in_second_pass: bool) {
     let (first, tab) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(true)));
     let (line, open) = (Rc::clone(&first), Rc::clone(&tab));
     let id = Rc::new(Cell::new(None));
     let seen = Rc::clone(&id);
+    let late = DiscardsLate::default();
+    let again = Arc::clone(&late.discarded);
     let mut fixture = Fixture::new(move |ui| {
         for log in 0..16 {
             Lines { common: Common::new(), first: line.get() }.id_salt(log).show(ui);
         }
-        if open.get() {
+        if open.get() || again.load(Ordering::Relaxed) {
             let mut text = String::from(VALUE);
             let out = Field { common: Common::new(), value: Bind::bound(&mut text) }.id_salt("field").show(ui);
             seen.set(Some(out.response.id));
@@ -244,9 +274,12 @@ fn a_field_that_returns_as_others_leave_keeps_its_caret() {
     // A component's lines count as gone in the first frame after one without them.
     first.set(32 * 4);
     fixture.idle(1);
-    tab.set(true);
+    fixture.ctx().add_plugin(late.clone());
+    tab.set(!in_second_pass);
+    late.armed.store(in_second_pass, Ordering::Relaxed);
     fixture.idle(1);
-    assert_eq!(caret(fixture.ctx(), widget), at, "the field came back as the 32nd left");
+    assert_eq!(late.discarded.load(Ordering::Relaxed), in_second_pass);
+    assert_eq!(caret(fixture.ctx(), widget), at, "the field came back as the 32nd left, in the second pass: {in_second_pass}");
 }
 
 /// A context that got a copy of another one's memory drops the copied fields too.

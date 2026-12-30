@@ -161,10 +161,11 @@ fn open_children(ctx: &Context, viewport: egui::ViewportId) -> Vec<egui::Viewpor
 
 /// One run of `ui` on `input`; a root pass declares the open `children` after it, as an eframe app shows each of its
 /// windows every frame: egui keeps a child viewport only while its parent's passes show it. Each child's content runs
-/// in its own frames, so the declaration shows nothing.
+/// in its own frames, so the declaration shows nothing. A fault in the frame's accessibility tree is reported before the
+/// next frame.
 fn run_ui(ctx: &Context, input: RawInput, children: &[egui::ViewportId], mut ui: impl FnMut(&mut Ui)) -> egui::FullOutput {
     let root = input.viewport_id == egui::ViewportId::ROOT;
-    ctx.run_ui(input, |top| {
+    let output = ctx.run_ui(input, |top| {
         ui(top);
         if root && !children.is_empty() {
             let embedded = ctx.embed_viewports();
@@ -174,7 +175,9 @@ fn run_ui(ctx: &Context, input: RawInput, children: &[egui::ViewportId], mut ui:
             }
             ctx.set_embed_viewports(embedded);
         }
-    })
+    });
+    super::access::report_kept_fault(ctx, None);
+    output
 }
 
 /// Closes the child window `viewport`: later frames no longer list it.
