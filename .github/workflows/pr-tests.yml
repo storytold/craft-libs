@@ -214,7 +214,8 @@ jobs:
     if: ${{ needs.select.outputs.tests == 'run' }}
     # The runner image of the Workspace gate, whose cache entry this job restores.
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # The Test step ends its commands after MINUTES and then writes a result. This limit is for a command that does not end.
+    timeout-minutes: 65
     permissions:
       contents: read
     outputs:
@@ -269,10 +270,14 @@ jobs:
             crates/pdf/tests/fonts.json
       # `--tests` is every target with tests: the libraries, the programs, the test targets and the two examples that have
       # some. A crate can have no library, for which `--lib` would fail.
+      # The build and the tests share one end time. At that time `timeout` ends the build with everything it started, as
+      # nextest leaves Cargo running when a signal ends it during a build. For the tests, `--foreground` signals nextest
+      # alone: nextest passes the signal on and prints its summary, and at a second signal it kills its tests at once.
       - name: Test
         id: result
         shell: bash
         env:
+          MINUTES: 50
           PACKAGES: ${{ needs.select.outputs.packages }}
           CRATES: ${{ needs.select.outputs.crates }}
           LEFT: ${{ needs.select.outputs.left }}
@@ -281,11 +286,19 @@ jobs:
           set -euo pipefail
           packages=()
           for name in $PACKAGES; do packages+=(-p "$name"); done
+          nextest=(cargo nextest run "${packages[@]}" --tests --all-features --locked --profile ci
+            --config .config/cargo-dev.toml --config .config/cargo-ci.toml)
+          end=$((SECONDS + MINUTES * 60))
+          # The seconds until the end. `timeout` takes 0 as no limit.
+          seconds() { echo $((end > SECONDS ? end - SECONDS : 1)); }
           status=0
-          cargo nextest run "${packages[@]}" --tests --all-features --locked --profile ci --no-fail-fast --no-tests=warn \
-            --config .config/cargo-dev.toml --config .config/cargo-ci.toml 2>&1 | tee "$RUNNER_TEMP/tests.log" || status=$?
+          timeout --kill-after=60 "$(seconds)" "${nextest[@]}" --no-run 2>&1 | tee "$RUNNER_TEMP/tests.log" || status=$?
+          if [ "$status" = 0 ]; then
+            timeout --foreground --kill-after=60 "$(seconds)" "${nextest[@]}" --no-fail-fast --no-tests=warn 2>&1 \
+              | tee -a "$RUNNER_TEMP/tests.log" || status=$?
+          fi
           python3 -I "$RUNNER_TEMP/pr-tests.py" result --log="$RUNNER_TEMP/tests.log" --status="$status" \
-            --crates="$CRATES" --left="$LEFT" --note="$NOTE"
+            --minutes="$MINUTES" --crates="$CRATES" --left="$LEFT" --note="$NOTE"
 
   # Runs after a failure and a cancellation too, so no status stays pending.
   report:
