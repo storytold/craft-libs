@@ -5,8 +5,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use craft_behavior::EditEvent;
-use craft_color_ui::ui::gradient::stops::{AltDrop, StopRules, sample};
-use craft_color_ui::ui::gradient::{ColorStop, GradientEditor, GradientRamp, GradientStops, OpacityStop, StopDrop, StopFields, StopRef, StopRows};
+use craft_color_ui::ui::gradient::stops::{AltDrop, StopRules, nudge_midpoint, sample};
+use craft_color_ui::ui::gradient::{ColorStop, GradientEditor, GradientRamp, GradientStops, OpacityStop};
+use craft_color_ui::ui::gradient::{StopDrop, StopFields, StopRef, StopRow, StopRows};
 use craft_theme::{Contrast, Mode, Srgba};
 use craft_ui::contract::Bind;
 use craft_ui::testing::focus::AccessActionKind;
@@ -534,6 +535,20 @@ fn a_disabled_editor_dims_its_ramp_and_keeps_its_hues() {
     assert!(strongest(&dim_red) < strongest(&red), "the disabled ramp's red {dim_red:?} is dimmer than the enabled {red:?}");
     assert!(strongest(&dim_blue) < strongest(&blue), "the disabled ramp's blue {dim_blue:?} is dimmer than the enabled {blue:?}");
     assert!(!dim_red.is_empty() && !dim_blue.is_empty(), "the disabled ramp keeps a red and a blue end");
+}
+
+/// A midpoint moves by a finite step alone, and not where its diamond already is at the end.
+#[trial]
+fn a_midpoint_takes_no_step_that_moves_nothing() {
+    let after = |start: f32, by: f32| {
+        let mut stops = red_to_blue();
+        stops.color[0].midpoint = start;
+        let rules = StopRules::default().midpoint_range(0.0..=1.0);
+        nudge_midpoint(&stops, StopRow::Color, 0, by, &rules).map(|(stops, _)| stops.color[0].midpoint)
+    };
+    assert_eq!([f32::INFINITY, f32::NEG_INFINITY, f32::NAN].map(|by| after(0.25, by)), [None; 3]);
+    assert_eq!(after(0.25, 0.25), Some(0.5));
+    assert_eq!([after(1.0, 0.01), after(0.0, -0.01)], [None; 2]);
 }
 
 /// The edge of a disabled editor's ramp is a broken line at high contrast, and a whole one at standard contrast.

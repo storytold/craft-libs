@@ -217,6 +217,34 @@ fn a_child_that_fills_an_even_column_past_the_room_ends_in_the_room() {
     }
 }
 
+/// A child that fills its width in the first of two `Even` columns that the grid has no room for is as wide as the column,
+/// whether it is a button, a stack, a tile grid or a stack around one: the room the other column leaves does not cap it.
+#[trial]
+fn a_child_that_fills_the_first_of_two_even_columns_takes_its_whole_width() {
+    const WIDTH: f32 = 440.0;
+    let ([button, stack, around_tiles, tiles, wide], _) = settled("two even columns", WIDTH, |ui| {
+        Grid::new(&[ColumnWidth::Even; 2])
+            .gap(Gap::Tight)
+            .show(ui, |ui, _| {
+                let button = Button::new("Fill").sizing(Sizing::FillWidth).show(ui).rect;
+                let wide = Button::new(WIDE).show(ui).rect;
+                let stack = Stack::new().id_salt("plain").fill_width().show(ui, |ui, _| _ = Button::new("In a stack").show(ui)).output.rect;
+                craft_ui::layout::empty_cell(ui);
+                let around_tiles = held_tiles(ui, Case { stack: InStack::One, ..PLAIN });
+                craft_ui::layout::empty_cell(ui);
+                let tiles = held_tiles(ui, PLAIN);
+                craft_ui::layout::empty_cell(ui);
+                [button, stack, around_tiles, tiles, wide]
+            })
+            .inner
+    });
+    assert!(wide.left() - button.left() > WIDTH / 2.0, "the first column leaves the second less than its own width: {button:?} {wide:?}");
+    for (what, rect) in [("stack", stack), ("stack of tiles", around_tiles), ("tile grid", tiles)] {
+        assert!((rect.left() - button.left()).abs() <= SNAP, "the {what} starts at the column's edge: {rect:?} {button:?}");
+        assert!((rect.width() - button.width()).abs() <= SNAP, "the {what} is as wide as the button: {rect:?} {button:?}");
+    }
+}
+
 struct PortraitTiles(f32);
 
 impl DisplayOrder<usize> for PortraitTiles {

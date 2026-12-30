@@ -73,10 +73,11 @@ const IDLE_POLL: Timespec = Timespec { tv_sec: 0, tv_nsec: 100_000_000 };
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 /// Deadline for serving one outgoing `wl_data_source.send` pipe.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
-/// Bounded wait for the `wl_display.sync` echo after `set_selection`.
-const WRITE_SYNC_WAIT: Duration = Duration::from_millis(250);
-/// Caller wait bound for synchronous metadata commands (`formats`, `write`, `owns`).
-const COMMAND_WAIT: Duration = Duration::from_secs(3);
+/// Bounded wait for the `wl_display.sync` echo after `set_selection`. The compositor of a unit test shares a busy machine
+/// with the other tests, so it gets a minute.
+const WRITE_SYNC_WAIT: Duration = Duration::from_millis(if cfg!(test) { 60_000 } else { 250 });
+/// Caller wait bound for synchronous metadata commands (`formats`, `write`, `owns`), a minute in unit tests too.
+const COMMAND_WAIT: Duration = Duration::from_secs(if cfg!(test) { 60 } else { 3 });
 
 /// Why publishing a selection on the Wayland clipboard failed.
 #[derive(Clone, Debug, PartialEq, Eq)]

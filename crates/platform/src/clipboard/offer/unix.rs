@@ -424,6 +424,11 @@ impl State {
         self.read_end.unwrap_or_else(|| Instant::now() + self.pieces_wait())
     }
 
+    /// Whether the end that [`State::begin_read`] set is past, so nothing more is requested from the owner.
+    fn is_read_over(&self) -> bool {
+        self.read_end.is_some_and(|end| Instant::now() >= end)
+    }
+
     /// [`State::read_deadline`] of a deferred read, which arboard's part of it shares; `None` in any other read.
     pub(super) fn deferred_end(&self) -> Option<Instant> {
         self.deferred.then(|| self.read_deadline())
@@ -858,10 +863,11 @@ fn x11_text(state: &mut State, formats: &[String], cut: bool, order: &[&str], li
 /// The text of an X11 owner by a name it lists, and `None` where arboard reads it: when `UTF8_STRING` is listed, and when
 /// no listed name gives text but the list is cut or has `TEXT`, whose encoding the owner picks. arboard requests
 /// `UTF8_STRING` first, whatever the owner lists, and fails when the owner answers with another type instead of
-/// refusing, as `xclip` does.
+/// refusing, as `xclip` does. It also reads the text when the read's time is over before any name is requested, since it
+/// waits on its own.
 pub(super) fn read_x11_text(state: &mut State, limit: u64, offered: &mut Option<Offered>) -> Option<Result<Option<String>, ClipboardError>> {
     let (formats, whole) = state.x11_list(offered)?;
-    if formats.iter().any(|name| name == "UTF8_STRING") {
+    if formats.iter().any(|name| name == "UTF8_STRING") || state.is_read_over() {
         return None;
     }
     match state.read_as_text(|state| x11_text(state, formats, false, &["UTF8_STRING", UTF8_TEXT, "STRING", "text/plain"], limit)) {
@@ -871,10 +877,11 @@ pub(super) fn read_x11_text(state: &mut State, limit: u64, offered: &mut Option<
 }
 
 /// The HTML of an X11 owner by a name it lists, and `None` where arboard, which requests only `text/html`, reads it: when
-/// that name is listed, and when no listed name gives HTML but the list is cut.
+/// that name is listed, when no listed name gives HTML but the list is cut, and when the read's time is over before any
+/// name is requested.
 pub(super) fn read_x11_html(state: &mut State, limit: u64, offered: &mut Option<Offered>) -> Option<Result<Option<String>, ClipboardError>> {
     let (formats, whole) = state.x11_list(offered)?;
-    if formats.iter().any(|name| name == HTML) {
+    if formats.iter().any(|name| name == HTML) || state.is_read_over() {
         return None;
     }
     match state.read_as_text(|state| x11_text(state, formats, false, &HTML_ALIASES, limit)) {
@@ -1756,12 +1763,16 @@ pub(super) fn encoded(state: &mut State, mime: &str, limit: u64, offered: &mut O
 
 /// The bytes of the app type `mime`, read by the name the source offers it under, as [`encoded`] reads a type. On
 /// X11 it is also requested when the owner's `TARGETS` list is longer than the part that was read, as [`file_list`]
-/// requests a list; on Wayland [`limit_types`] keeps the registered app types of the whole offer.
+/// requests a list; on Wayland [`limit_types`] keeps the registered app types of the whole offer. The owner is asked for
+/// its list again only when the read has none yet, or an empty one, which may be one the owner didn't give.
 pub(super) fn app(state: &mut State, mime: &str, limit: u64, offered: &mut Option<Offered>) -> Result<Option<Vec<u8>>, ClipboardError> {
     if wayland_types(state).is_some() {
         return encoded(state, mime, limit, offered);
     }
-    let (targets, cut) = state.content_targets();
+    let (targets, cut) = match offered {
+        Some(list) if !list.wayland && !list.formats.is_empty() => (list.formats.clone(), !list.whole),
+        _ => state.content_targets(),
+    };
     match x11_target(&targets, cut, mime) {
         Some(target) => state.read_content(target, limit),
         None => Ok(None),

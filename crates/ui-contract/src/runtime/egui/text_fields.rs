@@ -68,9 +68,11 @@ impl Fields {
         if widgets.is_empty() {
             return;
         }
-        match self.left.back_mut() {
-            Some((at, place)) if *at == frame => place.extend(widgets),
-            _ => self.left.push_back((frame, widgets.iter().copied().collect())),
+        // Not only the last place: a window that opens in the middle of the frame of another one leaves its own between
+        // two of that frame's.
+        match self.left.iter_mut().rev().find(|(at, _)| *at == frame) {
+            Some((_, place)) => place.extend(widgets),
+            None => self.left.push_back((frame, widgets.iter().copied().collect())),
         }
     }
 
@@ -113,15 +115,20 @@ pub(super) fn note(ctx: &Context, owner: Id, widget: Id) {
 }
 
 /// The shown lives of `owners` ended (`memory::evict`, `memory::end_shown`): their widgets keep their state while they
-/// are among the last to leave.
-pub(crate) fn owners_left(ctx: &Context, owners: &IdSet) {
-    let frame = window_frame(ctx);
+/// are among the last to leave. Each owner comes with the window it was in: one pass can end those of several closed
+/// windows, and each window is a place of its own.
+pub(crate) fn owners_left(ctx: &Context, owners: &IdMap<ViewportId>) {
     let left = pass_state::with::<Fields, _>(ctx, |fields| {
-        let left: Vec<Id> = owners.iter().filter_map(|owner| fields.shown.remove(owner)).flat_map(|owned| owned.widgets.into_keys()).collect();
-        fields.leave(&left, frame);
-        left
+        owners.iter().filter_map(|(owner, viewport)| Some((*viewport, fields.shown.remove(owner)?.widgets))).collect::<Vec<_>>()
     });
-    forget_idle_places(ctx, &left);
+    let running = window_frame(ctx);
+    for (viewport, widgets) in left {
+        // A closed window counts no frames; the ones of the main window go on.
+        let frame = if viewport == running.0 { running } else { (viewport, pass::root_frame_nr(ctx)) };
+        let widgets: Vec<Id> = widgets.into_keys().collect();
+        pass_state::with::<Fields, _>(ctx, |fields| fields.leave(&widgets, frame));
+        forget_idle_places(ctx, &widgets);
+    }
 }
 
 /// The running frame of the window whose pass runs.
@@ -139,9 +146,10 @@ fn forget_idle_places(ctx: &Context, left: &[Id]) {
 
 /// Drops everything kept of the widgets that left the longest ago and are past the limits. The end hook runs it
 /// (`memory::evict`), so a widget that came back in the pass keeps its state wherever in the pass it was drawn. A pass
-/// that runs again drops nothing: a widget can come back in the pass that replaces it.
+/// that runs again drops nothing: a widget can come back in the pass that replaces it. Neither does the pass of a window
+/// that another one opened in the middle of its own: a widget can come back in the rest of that one, which drops them.
 pub(crate) fn drop_past_limits(ctx: &Context) {
-    if frame::will_rerun(ctx) {
+    if frame::will_rerun(ctx) || pass_state::active_passes(ctx).len() > 1 {
         return;
     }
     for widget in pass_state::with::<Fields, _>(ctx, Fields::past_limits) {
@@ -150,14 +158,102 @@ pub(crate) fn drop_past_limits(ctx: &Context) {
 }
 
 /// `to` got a copy of `from`'s memory in place of its own (`memory::fork_into`): the copied widgets' state goes there
-/// by the same limits.
-pub(crate) fn adopt_copied(from: &Context, to: &Context) {
+/// by the same limits. Returns the components whose widgets show, whose shown lives have to end in `to` as well.
+pub(crate) fn adopt_copied(from: &Context, to: &Context) -> Vec<Id> {
     let copied = pass_state::with::<Fields, _>(from, |fields| fields.clone());
+    let owners = copied.shown.keys().copied().collect();
     pass_state::with::<Fields, _>(to, |fields| *fields = copied);
+    owners
 }
 
 /// How many text widgets have state, those that left the screen included.
 #[cfg(feature = "testing")]
 pub(crate) fn kept(ctx: &Context) -> usize {
     pass_state::with::<Fields, _>(ctx, |fields| fields.shown.values().map(|owned| owned.widgets.len()).sum::<usize>() + fields.left_len())
+}
+
+#[cfg(all(feature = "testing", any(test, feature = "suite")))]
+pub(crate) mod place_tests {
+    use super::{FIELDS, Fields, PLACES, drop_past_limits, owners_left};
+    use crate::runtime::frame::PassFacts;
+    use crate::runtime::memory::fork_into;
+    use crate::runtime::pass_state::{self, begin_running, end_running, hold, release};
+    use crate::testing::{Frames, trial};
+    use egui::{Context, Id, IdMap, ViewportId};
+
+    /// The widget `at` of `of`.
+    fn widget(of: &str, at: usize) -> Id {
+        crate::runtime::memory::global("place tests", (of, at))
+    }
+
+    fn places(ctx: &Context) -> usize {
+        pass_state::with::<Fields, _>(ctx, |fields| fields.left.len())
+    }
+
+    /// The fields that leave in one frame of a window are one place, also around those of a window that opened in the
+    /// middle of it.
+    #[trial]
+    fn a_window_between_two_departures_of_a_frame_leaves_them_one_place() {
+        let (window, child) = ((ViewportId::ROOT, 7), (ViewportId::from_hash_of("child"), 3));
+        let mut fields = Fields::default();
+        for (at, frame) in [window, child, window].into_iter().enumerate() {
+            fields.leave(&[widget("left", at)], frame);
+        }
+        let places: Vec<_> = fields.left.iter().map(|(frame, place)| (*frame, place.len())).collect();
+        assert_eq!(places, [(window, 2), (child, 1)]);
+    }
+
+    /// One pass that ends the components of several closed windows leaves a place for each window.
+    #[trial]
+    fn the_fields_of_each_closed_window_are_a_place_of_their_own() {
+        let ctx = Context::default();
+        let owners: IdMap<ViewportId> = (0..3).map(|at| (widget("owner", at), ViewportId::from_hash_of(at))).collect();
+        pass_state::with::<Fields, _>(&ctx, |fields| {
+            for (at, owner) in owners.keys().enumerate() {
+                fields.show(*owner, widget("field", at), 1);
+            }
+        });
+        owners_left(&ctx, &owners);
+        assert_eq!(places(&ctx), 3);
+    }
+
+    /// The end of a window that another one opened in the middle of its pass drops no field: the other window can still
+    /// show it. The end of the outer pass drops those past the limits.
+    #[trial]
+    fn a_window_inside_the_pass_of_another_one_drops_no_field() {
+        let ctx = Context::default();
+        let pass = |viewport| PassFacts { viewport, pass_nr: 1, frame_nr: 1, now: 0.0, elapsed: 0.0 };
+        hold(&ctx);
+        begin_running(&ctx, pass(ViewportId::ROOT));
+        pass_state::with::<Fields, _>(&ctx, |fields| {
+            for place in 0..=PLACES {
+                let widgets: Vec<_> = (0..FIELDS).map(|at| widget("field", place * FIELDS + at)).collect();
+                fields.leave(&widgets, (ViewportId::ROOT, place as u64));
+            }
+        });
+        begin_running(&ctx, pass(ViewportId::from_hash_of("child")));
+        drop_past_limits(&ctx);
+        end_running(&ctx);
+        let inside = places(&ctx);
+        drop_past_limits(&ctx);
+        let after = places(&ctx);
+        end_running(&ctx);
+        release(&ctx);
+        assert_eq!((inside, after), (PLACES + 1, PLACES));
+    }
+
+    /// A component with a text widget and no slot, as one whose first run copies the memory has it, ends in the copy
+    /// that never draws it: its widget counts as one that left.
+    #[trial]
+    fn a_copied_field_of_a_component_with_no_slot_leaves_in_the_copy() {
+        let (from, mut to) = (Context::default(), Frames::new());
+        pass_state::with::<Fields, _>(&from, |fields| fields.show(widget("owner", 0), widget("field", 0), 1));
+        assert!(fork_into(&from, &to.ctx).is_ok(), "the copy runs no pass");
+        let shown = |ctx: &Context| pass_state::with::<Fields, _>(ctx, |fields| fields.shown.len());
+        assert_eq!((shown(&to.ctx), places(&to.ctx)), (1, 0));
+        to.idle(4, |_| {});
+        to.advance(1.0);
+        to.idle(4, |_| {});
+        assert_eq!((shown(&to.ctx), places(&to.ctx)), (0, 1));
+    }
 }

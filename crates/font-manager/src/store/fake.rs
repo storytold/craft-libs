@@ -191,7 +191,7 @@ impl FakeStore {
         self
     }
 
-    /// The index at `url` now differs from the one first downloaded.
+    /// The index at `url` now differs from the one first downloaded. A source matches by [`same_source_address`].
     pub fn change_index(&self, url: &str) {
         if let Ok(mut changed) = self.changed.lock() {
             changed.push(url.to_owned());
@@ -233,8 +233,8 @@ impl FakeStore {
     fn forget_source(&self, url: &str) -> Result<(), StoreError> {
         let mut fetched = self.fetched.lock().map_err(err)?;
         let mut changed = self.changed.lock().map_err(err)?;
-        fetched.retain(|address| address != url);
-        changed.retain(|address| address != url);
+        fetched.retain(|address| !same_source_address(address, url));
+        changed.retain(|address| !same_source_address(address, url));
         Ok(())
     }
 
@@ -576,7 +576,7 @@ impl Installer for FakeStore {
             let served = self.served_indexes.iter().find(|(url, _)| same_source_address(url, &source.url));
             match served.map(|(_, bytes)| Index::from_user_bytes(bytes, &source.url)) {
                 Some(Ok(mut index)) => {
-                    if changed.contains(&source.url) {
+                    if changed.iter().any(|address| same_source_address(address, &source.url)) {
                         index.mark_changed();
                     }
                     users.push(index);

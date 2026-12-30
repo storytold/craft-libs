@@ -281,12 +281,14 @@ fn past_an_edge(pts: &[P], clip: &[P]) -> bool {
 }
 
 /// The corners of the unit square placed by `xf`, in the direction a clip polygon has. None when they
-/// enclose no area.
+/// enclose no area, or when they are so far from the origin that rounding took much of it: they don't
+/// show then where the square is.
 fn footprint(xf: [f64; 6]) -> Option<[P; 4]> {
     let at = |u: f64, v: f64| (xf[0] * u + xf[2] * v + xf[4], xf[1] * u + xf[3] * v + xf[5]);
     let turn = xf[0] * xf[3] - xf[1] * xf[2];
-    let (second, last) = if turn > 0.0 { (at(1.0, 0.0), at(0.0, 1.0)) } else { (at(0.0, 1.0), at(1.0, 0.0)) };
-    (turn != 0.0).then(|| [at(0.0, 0.0), second, at(1.0, 1.0), last])
+    let (first, second, last) = if turn > 0.0 { (at(0.0, 0.0), at(1.0, 0.0), at(0.0, 1.0)) } else { (at(0.0, 0.0), at(0.0, 1.0), at(1.0, 0.0)) };
+    let enclosed = (second.0 - first.0) * (last.1 - first.1) - (second.1 - first.1) * (last.0 - first.0);
+    (turn != 0.0 && enclosed > turn.abs() / 2.0).then(|| [first, second, at(1.0, 1.0), last])
 }
 
 fn take_steps(left: &mut usize, steps: usize) -> Option<()> {
