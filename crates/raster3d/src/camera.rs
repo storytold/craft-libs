@@ -14,6 +14,10 @@ pub const FIT_FOV_Y: f64 = 30.0;
 /// The fitted extent over the points' projected extent: 5% clear on each side.
 const FIT_MARGIN: f64 = 1.1;
 
+/// The least share of the points' extent along an image axis that the returned camera shows: an eye
+/// that rounding moved further turns the view edge-on to them.
+const LEAST_KEPT_EXTENT: f64 = 1e-3;
+
 /// The perspective near plane, as a fraction of the eye-to-target distance.
 const NEAR_FRACTION: f64 = 1e-4;
 
@@ -179,7 +183,8 @@ impl Camera {
     /// [`RenderError::BadCamera`] when `bounds` are not finite or a minimum is above its maximum,
     /// `aspect` is not positive and finite, `direction` is zero or not finite, `up` is zero, not
     /// finite or parallel to `direction`, the camera's eye or extent is outside `f64`'s range or
-    /// would coincide with its target, a perspective camera leaves a point outside its view or
+    /// would coincide with its target, rounding that eye turns the view edge-on to points that
+    /// `direction` shows apart, a perspective camera leaves a point outside its view or
     /// short of its near plane in `f64`, or, where the point and the camera's clip rows fit `f32`,
     /// the `f32` transform [`Camera::apply`] writes for an image of this aspect ratio would clip a
     /// point.
@@ -286,6 +291,15 @@ impl Camera {
         // returned camera's own basis.
         let basis = camera.basis()?;
         let [right, upward, forward] = basis;
+        // It can also turn the view until points that `direction` shows apart lie on one line.
+        let spread = |axis: [f64; 3]| {
+            let along = points.clone().map(|p| dot(sub(p, camera.target), axis));
+            let (lo, hi) = along.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| (lo.min(x), hi.max(x)));
+            hi - lo
+        };
+        if [(x1 - x0, right), (y1 - y0, upward)].into_iter().any(|(asked, axis)| asked > floor && spread(axis) < asked * LEAST_KEPT_EXTENT) {
+            return Err(CameraError::OutOfRange);
+        }
         match camera.projection {
             Projection::Orthographic { height } => {
                 let mut need = 0.0_f64;
