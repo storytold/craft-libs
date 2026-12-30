@@ -639,9 +639,45 @@ fn a_cell_past_the_paragraph_count_keeps_its_text() {
 /// no bytes made the cell look changed, and what it held was reported as not kept.
 #[test]
 fn a_row_added_beside_a_cell_picture_keeps_the_picture() {
+    let mut opened = crate::read(&table_with_a_cell_picture()).unwrap();
+    add_a_row(&mut opened);
+    let (out, report) = crate::write_reported(&opened, &crate::WriteOptions::default()).unwrap();
+    assert!(report.skipped.is_empty(), "{report:?}");
+    assert!(!cell_crops(&crate::read(&out).unwrap()).is_empty(), "the cell's picture is kept");
+}
+
+/// A cell picture cropped anew in the same save as a row added: the cell isn't taken from its
+/// original records (which would bring the old crop back), it is written again with the new crop.
+#[test]
+fn a_cell_picture_cropped_with_a_new_row_keeps_its_crop() {
+    let mut opened = crate::read(&table_with_a_cell_picture()).unwrap();
+    add_a_row(&mut opened);
+    for b in &mut opened.body {
+        if let craft_wordmodel::Block::Table(t) = std::sync::Arc::make_mut(b) {
+            for cell in t.rows.iter_mut().flat_map(|r| r.cells.iter_mut()) {
+                for blk in &mut cell.blocks {
+                    if let craft_wordmodel::Block::Para(p) = std::sync::Arc::make_mut(blk) {
+                        for o in &mut p.objects {
+                            if let craft_wordmodel::InlineObject::Image { crop, .. } = o {
+                                *crop = [0.2, 0.0, 0.0, 0.0];
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let (out, report) = crate::write_reported(&opened, &crate::WriteOptions::default()).unwrap();
+    assert!(report.skipped.is_empty(), "{report:?}");
+    let crops = cell_crops(&crate::read(&out).unwrap());
+    assert!(!crops.is_empty() && crops.iter().all(|c| c[0] > 0.1), "{crops:?}");
+}
+
+/// A new .hwp of a one-row table whose first cell holds text and a picture.
+fn table_with_a_cell_picture() -> Vec<u8> {
     let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
-    png.extend(1u32.to_be_bytes());
-    png.extend(1u32.to_be_bytes());
+    png.extend(4u32.to_be_bytes());
+    png.extend(4u32.to_be_bytes());
     png.extend([8, 6, 0, 0, 0]);
     let mut doc = craft_wordmodel::Document::from_text("");
     doc.media.insert("cell.png".into(), std::sync::Arc::new(png));
@@ -662,23 +698,27 @@ fn a_row_added_beside_a_cell_picture_keeps_the_picture() {
         cell.blocks = vec![craft_wordmodel::para_block(p)];
     }
     doc.body = vec![std::sync::Arc::new(craft_wordmodel::Block::Table(t))];
-    let file = crate::write(&doc).unwrap();
-    let mut opened = crate::read(&file).unwrap();
-    let table = opened.body.iter_mut().find(|b| b.as_table().is_some()).expect("the table");
+    crate::write(&doc).unwrap()
+}
+
+fn add_a_row(doc: &mut craft_wordmodel::Document) {
+    let table = doc.body.iter_mut().find(|b| b.as_table().is_some()).expect("the table");
     if let craft_wordmodel::Block::Table(t) = std::sync::Arc::make_mut(table) {
         t.insert_row(1, 0);
     }
-    let (out, report) = crate::write_reported(&opened, &crate::WriteOptions::default()).unwrap();
-    assert!(report.skipped.is_empty(), "{report:?}");
-    let back = crate::read(&out).unwrap();
-    let pictures = back
-        .body
+}
+
+/// The crop of each picture in the document's tables.
+fn cell_crops(doc: &craft_wordmodel::Document) -> Vec<[f32; 4]> {
+    doc.body
         .iter()
         .filter_map(|b| b.as_table())
         .flat_map(|t| t.rows.iter().flat_map(|r| r.cells.iter().flat_map(|c| c.blocks.iter())))
         .filter_map(|b| b.as_para())
         .flat_map(|p| p.objects.iter())
-        .filter(|o| matches!(o, craft_wordmodel::InlineObject::Image { .. }))
-        .count();
-    assert!(pictures >= 1, "the cell's picture is kept");
+        .filter_map(|o| match o {
+            craft_wordmodel::InlineObject::Image { crop, .. } => Some(*crop),
+            _ => None,
+        })
+        .collect()
 }

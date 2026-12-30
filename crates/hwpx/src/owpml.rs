@@ -25,6 +25,19 @@ pub struct Binary {
     pub data: Vec<u8>,
 }
 
+/// The size in pixels of a stored image (PNG, JPEG, GIF, BMP ...), as the reader takes it.
+pub fn picture_pixels(data: &[u8]) -> Option<(u32, u32)> {
+    crate::read::pixel_size(data)
+}
+
+/// The crop of a picture whose `hp:imgClip` is `clip` (left, top, right, bottom), as the reader
+/// takes it: the fraction cut from each side (left, top, right, bottom). The clip is in the
+/// picture's `pixels` ([`picture_pixels`]) at 96 dpi.
+pub fn picture_crop(clip: [i64; 4], pixels: Option<(u32, u32)>) -> [f32; 4] {
+    let (w, h) = pixels.unwrap_or((0, 0));
+    crate::read::drawing::crop_of(clip, (i64::from(w) * 75, i64::from(h) * 75))
+}
+
 /// Read a header (`hh:head`) and sections (`hs:sec`, in order) into the model, as [`crate::read`]
 /// reads them from an HWPX. Each paragraph's source is kept in `Document::kept`
 /// ([`crate::KEPT_FORMAT`], numbered in document order per section); no file is kept in

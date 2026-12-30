@@ -150,14 +150,19 @@ fn unrotated(el: &Element, x: f64, y: f64, w: f64, h: f64, grouped: bool) -> (f6
 /// if larger.
 fn crop(el: &Element, data: &[u8]) -> [f32; 4] {
     let Some(clip) = el.find("hp:imgClip") else { return [0.0; 4] };
-    let (l, t, r, b) = (num(clip.get("left")), num(clip.get("top")), num(clip.get("right")), num(clip.get("bottom")));
-    let (mut fw, mut fh) = match el.find("hp:imgDim").filter(|d| num(d.get("dimwidth")) > 0) {
+    let clip = [num(clip.get("left")), num(clip.get("top")), num(clip.get("right")), num(clip.get("bottom"))];
+    let full = match el.find("hp:imgDim").filter(|d| num(d.get("dimwidth")) > 0) {
         Some(d) => (num(d.get("dimwidth")), num(d.get("dimheight"))),
         None => {
             let px = pixel_size(data).unwrap_or((0, 0));
             (i64::from(px.0) * 75, i64::from(px.1) * 75)
         }
     };
+    crop_of(clip, full)
+}
+
+/// [`crop`] of a clip (left, top, right, bottom) in a picture `full` (width, height) HWPUNIT big.
+pub(crate) fn crop_of([l, t, r, b]: [i64; 4], (mut fw, mut fh): (i64, i64)) -> [f32; 4] {
     fw = fw.max(r);
     fh = fh.max(b);
     if fw <= 0 || fh <= 0 || r <= l || b <= t || (l, t, r, b) == (0, 0, fw, fh) {

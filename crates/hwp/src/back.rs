@@ -325,6 +325,9 @@ fn para_look(r: &Records, k: usize, shows: &mut CellShows, controls: &mut bool, 
                         if let Some(&p) = pic {
                             let d = r.data(p);
                             shows.pictures.push(d.get(71..73).map_or(0, |b| u16::from_le_bytes([b[0], b[1]])).to_string());
+                            // its clip (left, top, right, bottom), as the reader gives it (`hp:imgClip`)
+                            let clip = if d.len() >= 60 { [44, 48, 52, 56].map(|o| i64::from(u32_at(d, o) as i32)) } else { [0; 4] };
+                            shows.clips.push(clip);
                         }
                     }
                     "tbl " => tables.push(x),
@@ -1019,7 +1022,7 @@ fn rewrite_section(
     original: &Element,
     edited: &Element,
     bins: &HashMap<String, u16>,
-    picture_keys: &HashMap<String, u64>,
+    picture_keys: &HashMap<String, crate::enc::PictureKey>,
     metrics: &crate::enc::Metrics,
     report: &mut SaveReport,
 ) -> Result<Option<Vec<u8>>> {
@@ -1236,18 +1239,19 @@ pub(crate) fn write_back(original: &[u8], doc: &Document, opts: &WriteOptions) -
         h.finish()
     };
     // items naming one stream share its bytes, held by the first of them (see `read::open`)
-    let mut by_name: HashMap<&str, u64> = HashMap::new();
+    let key = |d: &[u8]| (image(d), craft_hwpx::owpml::picture_pixels(d));
+    let mut by_name: HashMap<&str, crate::enc::PictureKey> = HashMap::new();
     for b in &rebuilt.binaries {
-        by_name.entry(b.name.as_str()).or_insert_with(|| image(&b.data));
+        by_name.entry(b.name.as_str()).or_insert_with(|| key(&b.data));
     }
-    let mut picture_keys: HashMap<String, u64> = HashMap::new();
+    let mut picture_keys: HashMap<String, crate::enc::PictureKey> = HashMap::new();
     for b in rebuilt.binaries.iter().filter(|b| b.id.parse::<u16>().is_ok()) {
-        if let Some(&key) = by_name.get(b.name.as_str()) {
-            picture_keys.entry(b.id.clone()).or_insert(key);
+        if let Some(&k) = by_name.get(b.name.as_str()) {
+            picture_keys.entry(b.id.clone()).or_insert(k);
         }
     }
     for pic in &plan.pictures {
-        picture_keys.insert(pic.id.clone(), image(&pic.data));
+        picture_keys.insert(pic.id.clone(), key(&pic.data));
     }
     // what the new tables' rows need: the header as saved, with the shapes added to it
     let metrics = crate::enc::Metrics::of(plan.header.as_ref().unwrap_or(&rebuilt.header));
