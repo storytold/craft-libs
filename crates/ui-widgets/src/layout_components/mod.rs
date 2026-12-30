@@ -101,6 +101,14 @@ macro_rules! layout_component {
                 self
             }
 
+            /// The padding around the children on each side along each axis in points, in place of a tier: for a
+            /// composite whose style gives it.
+            #[doc(hidden)]
+            pub fn pad_points(mut self, pad: egui::Vec2) -> Self {
+                self.props = self.props.pad_points(pad);
+                self
+            }
+
             /// The edges the padding tier applies to (every edge by default).
             pub fn pad_edges(mut self, edges: PadEdges) -> Self {
                 self.props = self.props.pad_edges(edges);
