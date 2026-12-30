@@ -176,7 +176,7 @@ pub struct RulersStyle {
 }
 
 impl RulersStyle {
-    /// The room the line `layout` leaves above and below the label role's size, which a slim strip has no room for: a
+    /// The room the line `layout` leaves above and below the `Caption` role's size, which a slim strip has no room for: a
     /// label there stands with it outside its box. 0 in a tall strip.
     fn leading(&self, layout: &TextLayout) -> f32 {
         match self.strip {

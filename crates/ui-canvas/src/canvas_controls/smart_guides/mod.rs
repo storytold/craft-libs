@@ -5,8 +5,8 @@
 pub(crate) mod stories;
 
 use crate::canvas::{CanvasRulers, CanvasSpace, canvas_space};
-use crate::contract::{Common, Component, Cx, MeasureCx, Meta as _, PaintUi, Role};
-use crate::primitives::{ContentPainterCx, Dashes, PaintShape, Rule, Span, StrokeWidth, TextRun};
+use crate::contract::{Common, Component, Cx, MeasureCx, PaintUi, Role};
+use crate::primitives::{ContentPainterCx, Dashes, PaintShape, Rule, Span, StrokeWidth, TextRun, dashed};
 use crate::runtime::env::{Env, Units};
 use crate::style::{ComponentStyle, DataColor, RuleLook, RuleWidth, StyleColor, StyleCx, TypeRole};
 use craft_behavior::geometry::{EqualGap, SnapLine};
@@ -209,23 +209,22 @@ pub struct SmartGuides<'a> {
 }
 
 impl<'a> SmartGuides<'a> {
-    /// Paints the complete control in the supplied canvas space and scoped component style.
+    /// Paints the complete control in the supplied canvas space and style.
     pub(crate) fn paint_in(
         &self,
         painter: &crate::primitives::ContentPainterCx<'_>,
         space: &crate::canvas::CanvasSpace,
-        style: &crate::style::StyleCx<'_>,
+        style: &SmartGuidesStyle,
         env: &Env,
     ) {
-        let style = Self::style(style, self.style_key());
         let view = &space.view;
         painter.with_draw(|draw| {
             if let Some(bounds) = self.bounds {
                 draw.stroke(&PaintShape::Polygon(view.quad(bounds).to_vec()), StrokeWidth::Thin, style.bounds);
             }
         });
-        paint_lines(painter, space, self.lines, &style, self.color);
-        paint_measures(painter, space, self.measures, &style, self.color, &env.units());
+        paint_lines(painter, space, self.lines, style, self.color);
+        paint_measures(painter, space, self.measures, style, self.color, &env.units());
     }
 
     /// Shows `lines` and `measures`; both are in document coordinates.
@@ -271,7 +270,7 @@ pub(crate) fn paint_lines(
         if smart.dotted {
             painter.painter.extend(Rule::dotted(&line, a, b, style.width, ppp));
         } else if smart.extension {
-            painter.dashed(&[a, b], Dashes::new(style.dash, style.gap), StrokeWidth::Thin, fill);
+            painter.painter.extend(dashed(&[a, b], Dashes::new(style.dash, style.gap), style.width, fill, painter.painter.clip_rect()));
         } else if space.whole_pixel_smart_lines() {
             painter.painter.extend(Rule::shapes(&line, a, b, ppp));
         } else {
@@ -457,7 +456,7 @@ impl Component for SmartGuides<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let Some(space) = self.space.or_else(|| canvas_space(&cx.env)) else { return };
         let painter = ui.content_painter(cx);
-        self.paint_in(&painter, &space, &painter.style_cx(), ui.env);
+        self.paint_in(&painter, &space, cx.style, ui.env);
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {

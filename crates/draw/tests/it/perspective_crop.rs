@@ -11,11 +11,13 @@ use craft_behavior::kurbo::{Point, Rect as DocRect, Size};
 use craft_draw::ui::crop::{
     CropDocKey, PerspectiveCropEvent, PerspectiveCropQuad, PerspectiveCropTool, PerspectiveInput, grid_lines, grid_steps, is_valid,
 };
-use craft_ui::canvas::{Canvas, Snap, ToolHost, tool_pass};
+use craft_ui::canvas::{Canvas, CanvasStyle, CropShield, Snap, ToolHost, tool_pass};
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::runtime::access::Role;
+use craft_ui::runtime::env::{Overrides, with_env};
+use craft_ui::style::{Adjust, Stateful, StyleColor};
 use craft_ui::testing::{Fixture, trial};
-use egui::{Event, Key, Modifiers, PointerButton, Pos2, Vec2};
+use egui::{Color32, Event, Key, Modifiers, PointerButton, Pos2, Vec2};
 
 pub(crate) const SIZE: Size = Size::new(400.0, 300.0);
 pub(crate) const SHIFT: Modifiers = Modifiers { shift: true, ..Modifiers::NONE };
@@ -530,4 +532,33 @@ fn ctrl_on_a_corner_drag_inverts_snap_for_that_drag_only() {
         expected[0] = kept;
         assert!(near(rig.quad(), expected), "snap {}, bounds {}, {first:?} then {last:?}: {:?}", options.on, options.document_bounds, rig.quad());
     }
+}
+
+static RED_CANVAS: Adjust<CanvasStyle> = Adjust::new("test.red-canvas", |style, _| {
+    if let Some(surface) = &mut style.surface {
+        surface.fill = Stateful::new(StyleColor(Color32::RED));
+    }
+});
+
+/// Outside the quad an opaque Match Canvas shield paints the canvas's own colour, also where an app changed that.
+#[trial]
+fn the_shield_matches_a_canvas_an_app_recoloured() {
+    let outside = |change: fn(&mut Overrides)| {
+        let mut fixture = Fixture::new(move |ui| {
+            let view = CanvasView::new(ui.available_rect_before_wrap(), Point::new(200.0, 150.0), 1.0);
+            let mut shield = CropShield::default();
+            shield.show_cropped_area = false;
+            with_env(ui, change, |ui| {
+                Canvas::new("Document").document(SIZE).view(view).show(ui, |ui, body| {
+                    let mut quad = Some([(100.0, 80.0), (300.0, 80.0), (300.0, 220.0), (100.0, 220.0)].map(|(x, y)| Point::new(x, y)));
+                    PerspectiveCropQuad::new("Crop", Bind::bound(&mut quad)).shield(shield.clone()).show_at(ui, body.rect);
+                });
+            });
+        });
+        fixture.settle();
+        let shapes = fixture.frame_shapes();
+        shapes.iter().any(|shape| matches!(shape, egui::Shape::Mesh(mesh) if mesh.vertices.iter().all(|vertex| vertex.color == Color32::RED)))
+    };
+    assert!(!outside(|_| {}), "the theme's canvas is not red");
+    assert!(outside(|scope| _ = scope.adjust(&RED_CANVAS)), "the shield is as red as the canvas");
 }

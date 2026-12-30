@@ -9,7 +9,7 @@ mod shield;
 pub(crate) mod stories;
 
 use super::words::CanvasWords;
-use super::{CanvasSpace, NUDGE, NUDGE_FAR, canvas_snap, canvas_space, context_click, readout};
+use super::{CanvasSpace, CanvasStyle, NUDGE, NUDGE_FAR, canvas_snap, canvas_space, context_click, readout};
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _,
     Props as _, Remember as _, Role, WordSetCx as _,
@@ -76,6 +76,7 @@ pub struct CropStyle {
     /// The line of a frame the binding refuses.
     pub invalid: StyleColor,
     /// The focus line round a picked part.
+    #[style(focus)]
     pub focus: StyleColor,
     /// Reach of the corners and edges, in screen points.
     pub reach: f32,
@@ -664,7 +665,7 @@ impl Component for CropOverlay<'_> {
     fn style(cx: &StyleCx<'_>, _: CropOverlayStyleKey) -> CropStyle {
         let tokens = cx.tokens;
         let overlay = &tokens.color.overlay;
-        let (canvas, line, halo) = (cx.color(tokens.color.surface.canvas), cx.color(overlay.handle_fill), cx.color(overlay.halo));
+        let (canvas, line, halo) = (CanvasStyle::ground(cx), cx.color(overlay.handle_fill), cx.color(overlay.halo));
         let reach = tokens.size.hit.target;
         CropStyle {
             metrics: Metrics::new().min_size(Vec2::splat(reach)),

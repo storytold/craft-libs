@@ -14,7 +14,9 @@ use crate::contract::{
     Access, Bind, Common, Component, Cx, MeasureCx, Name, NoValue, Outcome, Overlay, OverlayUi, Overlays as _, Pad, PaintUi, PartsCx, Pointer as _,
     Props as _, Rename, Role, Show as _,
 };
-use crate::primitives::{Checker, CheckerArea, PaintShape, PaintSlot, Rule, Span, StrokeColor, StrokeWidth, TextRun, paint_surround};
+use crate::primitives::{
+    Checker, CheckerArea, DataStrokeWidth, DataWidth, PaintShape, PaintSlot, Rule, Span, StrokeColor, StrokeWidth, TextRun, paint_surround,
+};
 use crate::runtime::env::Label;
 use crate::runtime::focus::{FocusPolicy, Initial};
 use crate::runtime::memory::Remember as _;
@@ -596,7 +598,8 @@ impl Component for Pasteboard<'_> {
                     edges.painter.extend(Rule::shapes(&look, from, to, edges.pixels_per_point()));
                 }
             } else {
-                draw.stroke(&polygon(quad), if hairline { StrokeWidth::Hairline } else { StrokeWidth::Thin }, color);
+                let width = if hairline { StrokeWidth::Hairline.into() } else { DataStrokeWidth::from(DataWidth::points(style.edge)) };
+                draw.stroke(&polygon(quad), width, color);
             }
         };
         let shown = |page: &PageFrame| page.name.is_some() || bounds(&view.quad(page.rect)).intersects(view.rect);

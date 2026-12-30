@@ -101,7 +101,7 @@ use super::{CanvasSpace, Snap, ToolPass, ViewTarget, context_click};
 use crate::canvas_controls::{Measure, SmartGuides, SmartLine};
 use crate::canvas_controls::{paint_lines, paint_measures};
 use crate::contract::ghost::ReadoutCorner;
-use crate::contract::{Component, Meta as _, Tooltip, tooltip};
+use crate::contract::{Tooltip, style_of, tooltip};
 use crate::primitives::{ContentPainterCx, Draw, DrawEnv, PaintRecord};
 use crate::runtime::access::{self, Name, Role, SubDecl, SubNode};
 use crate::runtime::commands::{self, CommandSet, FirePhase, FireSource};
@@ -113,7 +113,7 @@ use crate::runtime::pointer::{self, PointerFrame};
 use crate::runtime::sampler::{self, CanvasGesture};
 use crate::runtime::windows::{InjectedPointer, WindowHost};
 use crate::runtime::{cursor, drag, frame, keys, lock_keys};
-use crate::style::{DataColor, StyleCx, resolve_style};
+use crate::style::{DataColor, StyleCx};
 use craft_behavior::geometry::SnapLine;
 use craft_behavior::kurbo;
 use craft_behavior::{
@@ -1385,7 +1385,7 @@ fn paint_smart_lines(ui: &Ui, env: &Env, space: Option<CanvasSpace>, lines: &[Sn
         return;
     }
     let content = ContentPainterCx::new(ui.painter().clone(), env, env.ink);
-    let style = resolve_style(&host_style(ui, env), SmartGuides::new(&[], &[]).style_key(), ui.ctx(), <SmartGuides<'static> as Component>::style);
+    let style = style_of(&host_style(ui, env), &SmartGuides::new(&[], &[]));
     paint_lines(&content, &space, &smart, &style, color);
     paint_measures(&content, &space, measures, &style, color, &env.units());
 }

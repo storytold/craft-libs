@@ -6,7 +6,7 @@
 
 use super::{CanvasSpace, EaseToken, MARCH_SECONDS, MARCH_TICK, NavigationOptions, Snap, ToolPath, ViewCommands, ViewTarget, march_shift};
 use crate::canvas_controls::Measure;
-use crate::contract::{DragPreview, Pattern, PatternKind, PatternProbe, Politeness, Tooltip};
+use crate::contract::{DragPreview, Pattern, PatternKind, PatternProbe, Politeness, Tooltip, style_of};
 use crate::primitives::{ContentPainterCx, Draw};
 use crate::runtime::Waker;
 use crate::runtime::env::{Direction, Env, Label, MotionPolicy, PointSize, UnitWords, Units, WordSet, Words};
@@ -344,16 +344,14 @@ impl<'a> ToolContext<'a> {
     /// Without a paint context or space, paints nothing.
     pub fn paint_marquee(&self, marquee: &crate::canvas_controls::Marquee) {
         let (Some(painter), Some(space), Some(style), Some(env)) = (self.painter, self.space, self.style.as_ref(), self.env) else { return };
-        // PLAN: assumed fn paint_in(&self, painter: &ContentPainterCx<'_>, space: &CanvasSpace, style: &StyleCx<'_>, env: &Env) (canvas-w9)
-        marquee.paint_in(painter, &space, style, env);
+        marquee.paint_in(painter, &space, &style_of(style, marquee), env);
     }
 
     /// Paints complete guides and measurements through the control painter in the scoped style.
     /// Without a paint context or space, paints nothing.
     pub fn paint_smart_guides(&self, guides: &crate::canvas_controls::SmartGuides<'_>) {
         let (Some(painter), Some(space), Some(style), Some(env)) = (self.painter, self.space, self.style.as_ref(), self.env) else { return };
-        // PLAN: assumed fn paint_in(&self, painter: &ContentPainterCx<'_>, space: &CanvasSpace, style: &StyleCx<'_>, env: &Env) (canvas-w9)
-        guides.paint_in(painter, &space, style, env);
+        guides.paint_in(painter, &space, &style_of(style, guides), env);
     }
 
     /// A context over the canvas `rect`, which shows its document through `space` (`None` for a canvas without a

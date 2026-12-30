@@ -2,7 +2,10 @@
 //! [`SliceOverlay`](super::SliceOverlay)'s parts, so the tool gets only the presses away from every slice: it draws a new
 //! slice in Slice mode and clears the selection in Select mode.
 
-use super::{CLICK_SLOP, Run, SliceCommand, SliceEvent, SliceItem, SliceMode, SliceRefusal, SliceRules, SliceToolSettings, SliceToolWords, slice_at};
+use super::{
+    CLICK_SLOP, Run, SliceCommand, SliceEvent, SliceItem, SliceMode, SliceOverlayStyle, SliceRefusal, SliceRules, SliceToolSettings, SliceToolWords,
+    slice_at,
+};
 use crate::geometry::slice::fixed_ratio_pixels;
 use craft_behavior::geometry::{Constraint, marquee_pixels, square_pixels};
 use craft_behavior::kurbo::{Point, Rect};
@@ -239,12 +242,12 @@ impl CanvasTool for SliceTool {
         let (Some(drag), Some(space), Some(style)) = (&self.drag, cx.space(), cx.style()) else { return };
         let rect = self.new_rect(drag.start, drag.at, drag.mods);
         let quad = space.view.quad(rect).to_vec();
-        let colors = &style.tokens.color.overlay;
-        draw.stroke(&PaintShape::Polygon(quad.clone()), StrokeWidth::Thin, style.color(colors.handle_fill));
+        let look = style.adjusted_style(SliceOverlayStyle::of(style));
+        draw.stroke(&PaintShape::Polygon(quad.clone()), StrokeWidth::Thin, style.color(style.tokens.color.overlay.handle_fill));
         let mut path = quad.clone();
         path.push(quad[0]);
-        let line: StrokeColor = self.color.map_or_else(|| style.color(colors.line).into(), |color| DataColor::new(color.into()).into());
-        draw.dashed(&path, Dashes::new(style.tokens.stroke.dash, style.tokens.stroke.dash_gap), StrokeWidth::Thin, line);
+        let line: StrokeColor = self.color.map_or_else(|| look.line.into(), |color| DataColor::new(color.into()).into());
+        draw.dashed(&path, Dashes::new(look.dash, look.dash_gap), StrokeWidth::Thin, line);
     }
 
     fn claims(&self) -> ToolClaims {

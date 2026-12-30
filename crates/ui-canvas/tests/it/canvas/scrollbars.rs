@@ -7,13 +7,14 @@ use std::sync::Arc;
 use craft_behavior::kurbo::{Point, Rect as DocRect, Size};
 use craft_behavior::{Axis, CancelReason, CanvasView, PartKey, PointerButton};
 use craft_ui::canvas::{
-    Canvas, CanvasScrollbars, CanvasTool, CoveredEdges, NavigationOptions, RotateView, Rulers, ScrollBounds, ShownBars, ToolAction, ToolContext,
-    ToolHost, ToolPath, ToolPointer, ViewTarget, canvas_space, tool_pass,
+    Canvas, CanvasScrollbars, CanvasTool, CoveredEdges, NavigationOptions, RotateView, RotateViewStyle, Rulers, ScrollBounds, ScrollbarsStyle,
+    ShownBars, ToolAction, ToolContext, ToolHost, ToolPath, ToolPointer, ViewTarget, canvas_space, tool_pass,
 };
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _, THUMB};
 use craft_ui::primitives::Draw;
 use craft_ui::runtime::access::Role;
-use craft_ui::runtime::env::Label;
+use craft_ui::runtime::env::{Label, with_env};
+use craft_ui::style::Adjust;
 use craft_ui::testing::input::slop;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Pos2, Rect, Shape, Vec2, pos2, vec2};
@@ -823,6 +824,41 @@ fn the_rotate_view_compass_placed_clear_of_the_bars_is_not_covered_by_them() {
         assert!(room.right() <= vertical.left() + TOLERANCE, "chrome {chrome}: {room:?} reaches the vertical bar {vertical:?}");
         assert!(room.bottom() <= horizontal.top() + TOLERANCE, "chrome {chrome}: {room:?} reaches the horizontal bar {horizontal:?}");
     }
+}
+
+/// Bars thicker than the shared ones and farther from the canvas's edge.
+static THICK_BARS: Adjust<ScrollbarsStyle> = Adjust::new("test.thick-bars", |style, _| {
+    style.look.thickness += 6.0;
+    style.margin += 4.0;
+});
+/// A compass twice as large as the shared one.
+static LARGE_COMPASS: Adjust<RotateViewStyle> = Adjust::new("test.large-compass", |style, _| style.side *= 2.0);
+
+/// The rects a canvas works out before it shows its controls, the room beside the scroll bars and the compass's own,
+/// follow an adjustment of the scope they are asked in.
+#[trial]
+fn the_room_beside_the_bars_and_the_compass_follow_an_adjusted_style() {
+    let rects = |ui: &egui::Ui| {
+        let room = |chrome| CanvasScrollbars::clear_of(ui, DOCUMENT_WINDOW, chrome, ShownBars::Both);
+        [room(false), room(true), RotateView::compass_rect(ui, DOCUMENT_WINDOW)]
+    };
+    let seen = Rc::new(Cell::new([[Rect::NOTHING; 3]; 2]));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let plain = rects(ui);
+        let mut adjusted = plain;
+        with_env(ui, |scope| _ = scope.adjust(&THICK_BARS).adjust(&LARGE_COMPASS), |ui| adjusted = rects(ui));
+        out.set([plain, adjusted]);
+    });
+    fixture.settle();
+    let [plain, adjusted] = seen.get();
+    for (at, chrome) in [false, true].into_iter().enumerate() {
+        let taken = plain[at].size() - adjusted[at].size();
+        assert!((taken - Vec2::splat(10.0)).length() < TOLERANCE, "chrome {chrome}: the thicker bars take {taken:?} more");
+    }
+    let (small, large) = (plain[2], adjusted[2]);
+    assert!((large.size() - small.size() * 2.0).length() < TOLERANCE, "{large:?} against {small:?}");
+    assert!((large.right_top() - small.right_top()).length() < TOLERANCE, "the larger compass stays in its corner: {large:?}");
 }
 
 /// A document window's scroll bars cover the view's bottom and right edges ([`ViewTarget::covered`]): the first fit and
