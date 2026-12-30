@@ -132,9 +132,9 @@ impl DriverMarker {
     }
 
     /// What was loading when the app last stopped without closing it, read without loading anything: show the person
-    /// why before calling [`DriverMarker::confirm_reload`]. `None` when nothing was left, or another app is using
-    /// TWAIN now, which an instance with a driver that did not close does until it stops. A load of this run that
-    /// did not close is left over too.
+    /// why before calling [`DriverMarker::confirm_reload`]. `None` when nothing was left, or while TWAIN is in use by
+    /// this app or another, as it is by an instance with a driver that did not close until that stops. A load of
+    /// this run that did not close is left over too.
     pub fn left_over(&self) -> Result<Option<LeftOver>, ScanError> {
         if let Some(own) = self.kept(|file| self.read(file)) {
             return own;
@@ -225,9 +225,11 @@ impl DriverMarker {
         }
     }
 
+    /// The load the marker records. Bytes that are not text are read as a load too, which the person can still answer.
     fn read(&self, file: &mut File) -> Result<Option<LeftOver>, ScanError> {
-        let mut text = String::new();
-        file.seek(SeekFrom::Start(0)).and_then(|_| file.read_to_string(&mut text)).map_err(|e| self.failed(&e))?;
+        let mut bytes = Vec::new();
+        file.seek(SeekFrom::Start(0)).and_then(|_| file.read_to_end(&mut bytes)).map_err(|e| self.failed(&e))?;
+        let text = String::from_utf8_lossy(&bytes).into_owned();
         Ok(DriverLoad::read(&text).map(|load| LeftOver { load, text }))
     }
 
@@ -236,9 +238,9 @@ impl DriverMarker {
     }
 }
 
-/// A load in progress. Ending it empties the marker and lets its lock go, unless [`InFlight::keep`] says the driver
-/// did not close cleanly: then the marker keeps its text, and, when its session is still open as it ends, its lock
-/// for as long as the app runs. Only a run that stops while it is held leaves the marker behind.
+/// A load in progress. Ending it empties the marker and lets its lock go. One whose session is still open as it ends
+/// keeps the marker its text, and its lock for as long as the app runs; one that [`InFlight::keep`] says did not close
+/// cleanly keeps the text. A run that stops while it is held leaves the marker behind too.
 pub(super) struct InFlight {
     file: Option<File>,
     keep: bool,
@@ -246,7 +248,8 @@ pub(super) struct InFlight {
 }
 
 impl InFlight {
-    /// The driver or manager did not close cleanly: leave the marker for the next run to ask about.
+    /// The driver did not close when first asked: leave the marker for the next load to ask about, though it may close
+    /// when asked again.
     pub(super) fn keep(&mut self) {
         self.keep = true;
     }
@@ -255,15 +258,15 @@ impl InFlight {
 impl Drop for InFlight {
     fn drop(&mut self) {
         let Some(file) = self.file.take() else { return };
-        if !self.keep {
+        if super::ffi::left_open() {
+            // The session, which ended before this, is still open: the marker stays locked while the app runs, as the
+            // manager or driver is still loaded in it.
+            unclosed(|kept| kept.push((std::mem::take(&mut self.path), file)));
+        } else if !self.keep {
             // A marker that cannot be emptied stays, and the next load asks first.
             let _ = file.set_len(0).and_then(|()| file.sync_data());
-        } else if super::ffi::left_open() {
-            // The session, which ended before this, is still open: the marker stays locked while the app runs, as the
-            // driver is still loaded in it.
-            unclosed(|kept| kept.push((std::mem::take(&mut self.path), file)));
         }
-        // A session that closed when asked again leaves the marker its text, for the next load to ask about, and lets
-        // the lock go with the file: nothing of it is loaded here.
+        // A session that closed when asked again leaves the marker its text and lets the lock go with the file: nothing
+        // of it is loaded here.
     }
 }

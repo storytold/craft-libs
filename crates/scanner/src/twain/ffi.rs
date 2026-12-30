@@ -212,7 +212,8 @@ struct EntryPoint {
     unlock: Option<MemHandle>,
 }
 
-// The specification's sizes with 2-byte packing on 64-bit Windows; a wrong layout would let the DSM write past a field.
+// The specification's sizes with 2-byte packing, on 32-bit and 64-bit Windows; a wrong layout would let the DSM write
+// past a field.
 const _: () = assert!(size_of::<Version>() == 42 && size_of::<Identity>() == 156);
 const _: () = assert!(size_of::<UserInterface>() == 4 + size_of::<usize>() && size_of::<Capability>() == 4 + size_of::<usize>());
 const _: () = assert!(size_of::<Event>() == size_of::<usize>() + 2 && size_of::<PendingXfers>() == 6 && size_of::<Status>() == 4);
@@ -373,9 +374,9 @@ impl Library {
 impl Drop for Library {
     #[allow(unsafe_code)]
     fn drop(&mut self) {
-        // SAFETY: the handle came from LoadLibraryExW and is freed once. The session that used it has closed the
-        // DSM first, or never frees it when that failed: `Session` declares `_library` after `window` (and before `_com`), so the library unloads after
-        // DS/DSM teardown and window destruction, while STA COM is still initialized.
+        // SAFETY: the handle came from LoadLibraryExW and is freed once. The session that used it has closed the DSM
+        // first, or never frees it when that failed. `Session` declares `_library` after `window` and before `_com`, so
+        // the library unloads after DS and DSM teardown and window destruction, while STA COM is still initialized.
         let _ = unsafe { FreeLibrary(self.0) };
     }
 }
@@ -459,7 +460,8 @@ fn pump(mut source: impl FnMut(&mut MSG) -> bool) -> Pumped {
 impl Drop for Window {
     #[allow(unsafe_code)]
     fn drop(&mut self) {
-        // SAFETY: this thread created the window and destroys it once, after the DSM that held it closed.
+        // SAFETY: this thread created the window and destroys it once, after the session's last call to the DSM. One that
+        // did not close keeps only the handle, which Windows refuses once the window is gone.
         let _ = unsafe { DestroyWindow(self.0) };
     }
 }
@@ -634,20 +636,6 @@ fn delivered_dpi(after: (f64, f64), dib: &[u8]) -> (f64, f64) {
     (axis(after.0, 24..28), axis(after.1, 28..32))
 }
 
-/// A session that did not open: why, and whether the manager is closed, so a manager that would not close after a
-/// later step failed keeps the crash marker.
-pub(super) struct Unopened {
-    pub(super) error: ScanError,
-    pub(super) closed: bool,
-}
-
-impl From<ScanError> for Unopened {
-    /// A failure before the manager opened leaves nothing to close.
-    fn from(error: ScanError) -> Self {
-        Self { error, closed: true }
-    }
-}
-
 /// One TWAIN session, from loading the DSM (state 2) to an enabled Source (state 5 and above). Dropping it walks the
 /// states back down as chapter 3 describes. It holds a window, so it cannot leave the thread that opened it, which
 /// is also the thread the specification asks every TWAIN call to come from.
@@ -670,10 +658,15 @@ pub(super) struct Session {
 }
 
 impl Session {
-    /// Load the DSM and open it (states 1 to 3). A step that fails once the manager is open closes it again first.
-    pub(super) fn open() -> Result<Self, Unopened> {
+    /// Load the DSM and open it (states 1 to 3).
+    pub(super) fn open() -> Result<Self, ScanError> {
         let com = ComGuard::enter()?;
         let (library, entry) = Library::load()?;
+        Self::loaded(com, Some(library), entry)?.started()
+    }
+
+    /// A session on a loaded DSM, reached through its `entry`, that is not open yet (state 2).
+    fn loaded(com: ComGuard, library: Option<Library>, entry: DsmEntry) -> Result<Self, ScanError> {
         let window = Window::new()?;
         let app = Identity {
             id: 0,
@@ -685,7 +678,7 @@ impl Session {
             product_family: str32("craft-scanner"),
             product_name: str32("craft-scanner"),
         };
-        let mut session = Self {
+        Ok(Self {
             entry,
             app,
             memory: None,
@@ -696,26 +689,25 @@ impl Session {
             unsure: false,
             dsm_open: false,
             window,
-            _library: Some(library),
+            _library: library,
             _com: com,
-        };
-        let mut parent = session.window.0.0;
-        let rc = session.entry(false, DG_CONTROL, DAT_PARENT, MSG_OPENDSM, (&raw mut parent).cast());
+        })
+    }
+
+    /// Open the loaded DSM (state 3). One that opens and then cannot be used is closed again first.
+    fn started(mut self) -> Result<Self, ScanError> {
+        let mut parent = self.window.0.0;
+        let rc = self.entry(false, DG_CONTROL, DAT_PARENT, MSG_OPENDSM, (&raw mut parent).cast());
         if rc != TWRC_SUCCESS {
-            let failure = session.failure(rc, false);
-            return Err(ScanError::new(failure.kind(), format!("The TWAIN manager did not open ({failure}).")).into());
+            let failure = self.failure(rc, false);
+            return Err(ScanError::new(failure.kind(), format!("The TWAIN manager did not open ({failure}).")));
         }
-        session.dsm_open = true;
-        match session.memory_functions() {
-            Ok(()) => Ok(session),
-            Err(error) => {
-                // What this close does not finish gets one more try when the session is dropped: only a manager still
-                // open after that has not closed.
-                let closed = session.close().is_ok();
-                drop(session);
-                Err(Unopened { error, closed: closed || !left_open() })
-            }
+        self.dsm_open = true;
+        let Err(mut error) = self.memory_functions() else { return Ok(self) };
+        if let Err(stuck) = self.end() {
+            error.append_detail(stuck.message());
         }
+        Err(error)
     }
 
     /// The checks once the manager is open: TWAIN 2, and the memory functions it lends.
@@ -764,17 +756,14 @@ impl Session {
     /// The installed Sources' product names and manufacturers.
     pub(super) fn sources(&mut self) -> Result<Vec<(String, String)>, ScanError> {
         let mut found = Vec::new();
-        self.each_source(|identity| {
-            found.push((text(&identity.product_name), text(&identity.manufacturer)));
-            false
-        })?;
+        self.each_source(|identity| found.push((text(&identity.product_name), text(&identity.manufacturer))))?;
         Ok(found)
     }
 
-    /// Hand the installed Sources' identities to `stop`, at most 256, until it returns true or the list ends. A call
-    /// that fails before the end of the list is the manager's failure, not its end; and a list that goes on past 256
-    /// was not read to its end, which is an error too: what was read cannot say that a name is installed only once.
-    fn each_source(&mut self, mut stop: impl FnMut(&Identity) -> bool) -> Result<(), ScanError> {
+    /// Hand the installed Sources' identities to `visit`, at most 256, until the list ends. A call that fails before the
+    /// end of the list is the manager's failure, not its end; and a list that goes on past 256 was not read to its end,
+    /// which is an error too: what was read cannot say that a name is installed only once.
+    fn each_source(&mut self, mut visit: impl FnMut(&Identity)) -> Result<(), ScanError> {
         let mut msg = MSG_GETFIRST;
         // Start from a zeroed TW_IDENTITY so no app identity fields leak into MSG_GETFIRST, and keep the
         // manager's previous identity across MSG_GETNEXT calls in case a DSM inspects Id to advance.
@@ -784,10 +773,16 @@ impl Session {
             match self.entry(false, DG_CONTROL, DAT_IDENTITY, msg, (&raw mut identity).cast()) {
                 TWRC_ENDOFLIST => return Ok(()),
                 TWRC_SUCCESS if read == 256 => break,
-                TWRC_SUCCESS if stop(&identity) => return Ok(()),
-                TWRC_SUCCESS => msg = MSG_GETNEXT,
+                TWRC_SUCCESS => {
+                    visit(&identity);
+                    msg = MSG_GETNEXT;
+                }
                 rc => {
                     let failure = self.failure(rc, false);
+                    // TWCC_NODS to the first question: no Source is installed (TWAIN 2.4 chapter 7, MSG_GETFIRST).
+                    if msg == MSG_GETFIRST && failure.kind() == ErrorKind::NotInstalled {
+                        return Ok(());
+                    }
                     return Err(ScanError::new(failure.kind(), format!("The TWAIN manager could not list the installed drivers: {failure}")));
                 }
             }
@@ -806,7 +801,6 @@ impl Session {
                 several |= found.is_some();
                 found.get_or_insert(*identity);
             }
-            false
         })?;
         let mut identity =
             found.ok_or_else(|| ScanError::new(ErrorKind::NotInstalled, format!("The TWAIN driver \"{name}\" is no longer installed.")))?;
@@ -829,9 +823,10 @@ impl Session {
             return Err(ScanError::new(failure.kind(), format!("The TWAIN driver did not open the scanner: {failure}")));
         }
         self.source = Some(identity);
-        // No callback is registered (DAT_CALLBACK2), which Windows leaves optional: the Source's notices then come
-        // through the message loop (`wait`), on this thread, once the DSM has finished delivering them. A callback runs
-        // on the Source's thread, and a transfer asked the moment it fires can reach the DSM while it is still in it.
+        // No callback is registered: the DSM then posts the Source's notices to this thread's message loop (TWAIN 2.4
+        // chapter 7, DAT_NULL / MSG_XFERREADY), where `wait` hears them once the DSM has finished delivering them. A
+        // callback runs on the Source's thread, and a transfer asked the moment it fires can reach the DSM while it is
+        // still in it.
         Ok(made_by)
     }
 
@@ -841,7 +836,9 @@ impl Session {
         let msg = if current { MSG_GETCURRENT } else { MSG_GET };
         let rc = self.entry(true, DG_CONTROL, DAT_CAPABILITY, msg, (&raw mut capability).cast());
         let (con_type, handle) = (capability.con_type, capability.container);
-        if rc != TWRC_SUCCESS {
+        // TWRC_CHECKSTATUS is a success to look into, which reading the container is (TWAIN 2.4 chapter 10, "Best
+        // Practices for Applications").
+        if !matches!(rc, TWRC_SUCCESS | TWRC_CHECKSTATUS) {
             let memory = self.memory;
             // A failed call should leave no container; free one if a Source left it.
             if let (Some(memory), false) = (memory, handle.is_null()) {
@@ -904,7 +901,8 @@ impl Session {
         }
     }
 
-    /// Pump this thread's messages through the Source until it says a page is ready or asks to close.
+    /// Pump this thread's messages through the Source until it says a page is ready or asks to close, `cancelled` says
+    /// to stop or `deadline` passes.
     pub(super) fn wait(&mut self, deadline: Instant, cancelled: &dyn Fn() -> bool) -> Notice {
         loop {
             // Keep late notices for reset, but only transfer a page reported before the deadline.
@@ -1038,6 +1036,17 @@ impl Session {
         self.asked_to_enable
     }
 
+    /// End the session. What its close leaves open gets one more try as the session goes: only one still open after that
+    /// has not closed.
+    pub(super) fn end(mut self) -> Result<(), ScanError> {
+        let closed = self.close();
+        drop(self);
+        match closed {
+            Err(stuck) if left_open() => Err(ScanError::new(stuck.kind(), format!("TWAIN did not close cleanly: {stuck}"))),
+            _ => Ok(()),
+        }
+    }
+
     /// Walk the session down to state 2 now: disable the Source, close it, close the manager. The first step that
     /// fails is the answer and leaves the rest open; `Drop` then tries again whatever is left, best effort.
     pub(super) fn close(&mut self) -> Result<(), ScanError> {
@@ -1120,26 +1129,46 @@ mod tests {
     use super::*;
     use windows::Win32::Foundation::{GlobalFree, LPARAM, WPARAM};
     use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
-    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_USER};
+    use windows::Win32::UI::WindowsAndMessaging::{IsWindow, PostMessageW, WM_CLOSE, WM_USER};
+
+    use super::super::{
+        CAP_FEEDERENABLED, DriverMarker, ICAP_PHYSICALHEIGHT, ICAP_PHYSICALWIDTH, ICAP_XRESOLUTION, ICAP_YRESOLUTION, TWTY_BOOL, TWTY_FIX32,
+        TwainScan, TwainScanner, fix32, installed, listed, u32_at,
+    };
+    use crate::{Colour, Deskew, Paper, ScanEvent, Settings, Source, StopOutcome};
+    use std::cell::{Cell, RefCell};
+    use std::ops::RangeInclusive;
+    use std::sync::atomic::AtomicIsize;
+
+    /// The blocks allocated and not freed, and the locks not undone, since [`take_fake`].
+    static HELD: [AtomicIsize; 2] = [const { AtomicIsize::new(0) }; 2];
+
+    fn held() -> [isize; 2] {
+        HELD.each_ref().map(|count| count.load(Ordering::Relaxed))
+    }
 
     // The DSM's memory functions on Windows, as the TWAIN 2 manager provides them: global memory.
     #[allow(unsafe_code)]
     unsafe extern "system" fn allocate(size: u32) -> *mut c_void {
+        HELD[0].fetch_add(1, Ordering::Relaxed);
         // SAFETY: allocation takes only a size.
         unsafe { GlobalAlloc(GMEM_MOVEABLE, size as usize) }.map_or(null_mut(), |h| h.0)
     }
     #[allow(unsafe_code)]
     unsafe extern "system" fn free(handle: *mut c_void) {
+        HELD[0].fetch_sub(1, Ordering::Relaxed);
         // SAFETY: the caller frees each block it allocated once.
         let _ = unsafe { GlobalFree(Some(HGLOBAL(handle))) };
     }
     #[allow(unsafe_code)]
     unsafe extern "system" fn lock(handle: *mut c_void) -> *mut c_void {
+        HELD[1].fetch_add(1, Ordering::Relaxed);
         // SAFETY: the caller passes a live block.
         unsafe { GlobalLock(HGLOBAL(handle)) }
     }
     #[allow(unsafe_code)]
     unsafe extern "system" fn unlock(handle: *mut c_void) {
+        HELD[1].fetch_sub(1, Ordering::Relaxed);
         // SAFETY: the caller unlocks a block it locked.
         let _ = unsafe { GlobalUnlock(HGLOBAL(handle)) };
     }
@@ -1170,6 +1199,25 @@ mod tests {
             assert_eq!(offered, 0, "the quit request is the application's, not the Source's");
             let again = next_message().expect("the quit request is posted again");
             assert_eq!((again.message, again.wParam.0), (WM_QUIT, 7));
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn a_message_the_source_does_not_take_reaches_its_window() {
+        // A thread of its own, so its message queue holds only what this test posts.
+        std::thread::spawn(|| {
+            for taken in [true, false] {
+                let window = Window::new().expect("a window");
+                // SAFETY: the window is this thread's own and the message carries no pointers. A window closes on it.
+                unsafe { PostMessageW(Some(window.0), WM_CLOSE, WPARAM(0), LPARAM(0)) }.expect("the message is queued");
+                assert_eq!(pump(|_| taken), Pumped::Empty);
+                // SAFETY: the call takes any handle, a closed window's included.
+                let stands = unsafe { IsWindow(Some(window.0)) }.as_bool();
+                assert_eq!(stands, taken, "the Source took the message: {taken}");
+            }
         })
         .join()
         .unwrap();
@@ -1349,6 +1397,17 @@ mod tests {
         });
         assert!(disabled.is_ok() && !unsure, "{disabled:?}");
         assert_eq!(sent, [MSG_ENDXFER, MSG_RESET, MSG_DISABLEDS]);
+        // One whose open transfer ended, but which then refused to be disabled, is only asked to disable again.
+        let (mut at, mut unsure, mut sent) = (Pending { transferring: true, waiting: false }, false, Vec::new());
+        for refuses in [true, false] {
+            sent.clear();
+            let disabled = disable_with(&mut at, &mut unsure, |msg| {
+                sent.push(msg);
+                if refuses && msg == MSG_DISABLEDS { Err("refused".into()) } else { Ok(0) }
+            });
+            assert_eq!(disabled.is_err(), refuses, "{disabled:?}");
+        }
+        assert_eq!(sent, [MSG_DISABLEDS]);
     }
 
     #[test]
@@ -1362,6 +1421,7 @@ mod tests {
 
     #[test]
     fn a_reply_is_read_only_within_its_own_block() {
+        let _fake = take_fake(Fake::PLAIN);
         let memory = Memory { allocate, free, lock, unlock };
         let bytes: Vec<u8> = (0..48).collect();
         let whole = memory.read(reply(&memory, &bytes), 40, |_| Some(48));
@@ -1377,143 +1437,293 @@ mod tests {
             None
         });
         assert!(seen >= 124, "the length check saw {seen} bytes");
+        // And of a short one no more than its block, which Windows may round up a little.
+        let _ = memory.read(reply(&memory, &bytes), 40, |head| {
+            seen = head.len();
+            None
+        });
+        assert!((48..100).contains(&seen), "the length check saw {seen} bytes of a 48-byte block");
+        assert_eq!(held(), [0, 0], "a reply was left allocated or locked");
     }
 
     /// A Source's callback (TW_CALLBACK2's first field), as a DSM would be handed one.
     type Callback = extern "system" fn(*mut Identity, *mut Identity, u32, u16, u16, *mut c_void) -> u16;
 
-    /// What the fake DSM knows: the callback an application registered (DAT_CALLBACK2, MSG_REGISTER_CALLBACK), and
-    /// whether it is still delivering a notice through it, when it refuses the application's calls to the Source;
-    /// whether it refuses to close (MSG_CLOSEDSM); whether its Source describes an image at 200 dpi before the
-    /// transfer (DAT_IMAGEINFO), and none after; and the resolution its page's DIB records (biXPelsPerMeter).
+    /// A stand-in DSM with one Source, which keeps the session's state as TWAIN 2.4 defines it (chapters 3 and 7): a call in
+    /// another state than the ones it is valid in, or addressed to the DSM for the Source or the other way round, fails.
+    /// The Source has its pages ready as soon as it is enabled.
     struct Fake {
+        /// 2 when loaded, 3 open, 4 with the Source open, 5 enabled, 6 with a page ready and 7 while it is transferred.
+        state: u8,
+        /// The Source's product name; "fake" when it has none here.
+        name: Option<String>,
+        /// The pages the Source sends once enabled, and those it still has.
+        pages: i16,
+        left: i16,
+        /// The call that is refused, and whether only its first try is.
+        refuses: Option<(u16, u16)>,
+        relents: bool,
+        /// The condition behind each refusal; and whether the last call that failed went to the Source, with its
+        /// condition, which DAT_STATUS gives only when that side is asked.
+        condition: u16,
+        failed: (bool, u16),
+        /// The callback an application registered (DAT_CALLBACK2, MSG_REGISTER_CALLBACK), and whether the DSM is still
+        /// delivering a notice through it, when it refuses the application's calls to the Source.
         callback: Option<Callback>,
         delivering: bool,
-        refuses_close: bool,
-        /// A manager that refuses to close closes the next time it is asked.
-        relents: bool,
-        answers_before: bool,
-        page_per_metre: i32,
-        transferred: bool,
-        /// The notice the Source leaves for the message loop.
+        /// The notice the Source leaves for the message loop as it readies its page (0 for none), and whether late.
         notice: u16,
         delay_notice: bool,
+        /// The resolution the Source gives (DAT_IMAGEINFO) before a transfer and after it, and the one its page's DIB
+        /// records (biXPelsPerMeter).
+        describes: [Option<f64>; 2],
+        page_per_metre: i32,
         /// What the DSM answers when asked for its first Source, and for each one after it.
         listing: [u16; 2],
         /// How many more Sources of the same name the DSM lists after the first, before `listing` answers for the
         /// next; and how many of them the listing in progress has still to give.
         more: usize,
         more_left: usize,
+        /// The DSM is older than TWAIN 2.
+        old: bool,
+        /// What the Source answers to a capability or a frame it takes or gives, and to being enabled.
+        answers: u16,
+        enables: u16,
+        /// What the Source answers to a transfer: TWRC_XFERDONE, or TWRC_CANCEL when the person cancels at the scanner.
+        transfers: u16,
+        /// What the capabilities hold, each as the item type and value of a TW_ONEVALUE; one not named here reads TRUE.
+        settings: Vec<(u16, [u8; 6])>,
+        frame: Option<Frame>,
         /// The DAT_PENDINGXFERS and MSG_DISABLEDS messages the application sent, in order.
         sent: Vec<u16>,
     }
 
+    /// The DSM's last call, which closes it, and the call that disables the Source.
+    const CLOSING: (u16, u16) = (DAT_PARENT, MSG_CLOSEDSM);
+    const DISABLING: (u16, u16) = (DAT_USERINTERFACE, MSG_DISABLEDS);
+    /// TWCC_SEQERROR, a call the DSM or its Source was not ready for.
+    const OUT_OF_ORDER: u16 = 11;
+
     impl Fake {
         /// A fake DSM with nothing unusual about it.
         const PLAIN: Self = Self {
+            state: 2,
+            name: None,
+            pages: 1,
+            left: 0,
+            refuses: None,
+            relents: false,
+            condition: OUT_OF_ORDER,
+            failed: (false, 0),
             callback: None,
             delivering: false,
-            refuses_close: false,
-            relents: false,
-            answers_before: false,
-            page_per_metre: 0,
-            transferred: false,
             notice: MSG_XFERREADY,
             delay_notice: false,
+            describes: [None, None],
+            page_per_metre: 0,
             listing: [TWRC_SUCCESS, TWRC_ENDOFLIST],
             more: 0,
             more_left: 0,
+            old: false,
+            answers: TWRC_SUCCESS,
+            enables: TWRC_SUCCESS,
+            transfers: TWRC_XFERDONE,
+            settings: Vec::new(),
+            frame: None,
             sent: Vec::new(),
         };
+
+        /// The states a message is valid in, and whether it goes to the Source (TWAIN 2.4 chapter 7).
+        fn valid(dat: u16, msg: u16) -> (RangeInclusive<u8>, bool) {
+            match (dat, msg) {
+                (DAT_PARENT, MSG_OPENDSM) => (2..=2, false),
+                (DAT_PARENT | DAT_ENTRYPOINT, _) | (DAT_IDENTITY, MSG_OPENDS) => (3..=3, false),
+                (DAT_IDENTITY, MSG_CLOSEDS) => (4..=4, false),
+                (DAT_IDENTITY, _) => (3..=7, false),
+                (DAT_CAPABILITY | DAT_IMAGELAYOUT, MSG_SET) | (DAT_USERINTERFACE, MSG_ENABLEDS) | (DAT_CALLBACK2, _) => (4..=4, true),
+                (DAT_CAPABILITY, _) => (4..=7, true),
+                (DAT_IMAGELAYOUT, _) => (4..=6, true),
+                (DAT_USERINTERFACE, _) => (5..=5, true),
+                (DAT_EVENT, _) => (5..=7, true),
+                (DAT_IMAGENATIVEXFER, _) | (DAT_PENDINGXFERS, MSG_RESET) => (6..=6, true),
+                _ => (6..=7, true),
+            }
+        }
     }
 
+    const DAT_CALLBACK2: u16 = 0x0012;
+
     static FAKE: std::sync::Mutex<Fake> = std::sync::Mutex::new(Fake::PLAIN);
+
+    fn fake() -> std::sync::MutexGuard<'static, Fake> {
+        FAKE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 
     /// One test at a time uses the fake DSM, which keeps its state in `FAKE`.
     static FAKE_TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    /// Take the fake DSM, set to `fake`, for one test: the guard holds it until the test ends.
-    fn take_fake(fake: Fake) -> std::sync::MutexGuard<'static, ()> {
+    /// Take the fake DSM, set to `with`, for one test: the guard holds it until the test ends.
+    fn take_fake(with: Fake) -> std::sync::MutexGuard<'static, ()> {
         let turn = FAKE_TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        *FAKE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = fake;
+        *fake() = with;
+        HELD.iter().for_each(|count| count.store(0, Ordering::Relaxed));
         turn
     }
 
     /// A session opened (state 3) on the fake DSM, on the calling thread.
-    fn fake_session() -> Session {
-        let app = Identity {
-            id: 0,
-            version: Version { major: 1, minor: 0, language: TWLG_USA, country: TWCY_USA, info: str32("test") },
-            protocol_major: 2,
-            protocol_minor: 4,
-            supported_groups: DF_APP2 | DG_IMAGE | DG_CONTROL,
-            manufacturer: str32("test"),
-            product_family: str32("test"),
-            product_name: str32("test"),
-        };
-        Session {
-            entry: fake_dsm,
-            app,
-            memory: Some(Memory { allocate, free, lock, unlock }),
-            source: None,
-            enabled: false,
-            asked_to_enable: false,
-            pending: Pending::default(),
-            unsure: false,
-            dsm_open: true,
-            window: Window::new().expect("a window"),
-            _library: None,
-            _com: ComGuard::none(),
-        }
+    fn open_fake() -> Result<Session, ScanError> {
+        Session::loaded(ComGuard::none(), None, fake_dsm)?.started()
     }
 
-    /// A DSM with one Source, "fake", which has one page ready (or the notice `Fake::notice` names) as soon as it is
-    /// enabled. A registered callback hears it on the Source's thread, with the DSM still delivering it; without one,
-    /// the notice waits in the message loop.
+    fn fake_session() -> Session {
+        open_fake().expect("the fake DSM opens")
+    }
+
+    /// The fake DSM's DSM_Entry: refuses what [`Fake`] says it does, and else answers and moves to the state the call
+    /// leads to.
     #[allow(unsafe_code)]
-    unsafe extern "system" fn fake_dsm(_: *mut Identity, _: *mut Identity, _: u32, dat: u16, msg: u16, data: *mut c_void) -> u16 {
-        let mut fake = FAKE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    unsafe extern "system" fn fake_dsm(app: *mut Identity, source: *mut Identity, _: u32, dat: u16, msg: u16, data: *mut c_void) -> u16 {
+        let (mut fake, to_source) = (fake(), !source.is_null());
+        if (dat, msg) == (DAT_STATUS, MSG_GET) {
+            let condition = if fake.failed.0 == to_source { fake.failed.1 } else { 0 };
+            // SAFETY: the session passes a TW_STATUS for this triplet.
+            unsafe { data.cast::<Status>().write_unaligned(Status { condition, data: 0 }) };
+            return TWRC_SUCCESS;
+        }
+        if dat == DAT_PENDINGXFERS || (dat, msg) == (DAT_USERINTERFACE, MSG_DISABLEDS) {
+            fake.sent.push(msg);
+        }
+        let (states, for_source) = Fake::valid(dat, msg);
+        if !states.contains(&fake.state) || for_source != to_source {
+            fake.failed = (to_source, OUT_OF_ORDER);
+            return TWRC_FAILURE;
+        }
+        if fake.refuses == Some((dat, msg)) {
+            fake.refuses = fake.refuses.filter(|_| !fake.relents);
+            fake.failed = (to_source, fake.condition);
+            return TWRC_FAILURE;
+        }
+        // SAFETY: `app` and `data` are as the session passed them for this triplet.
+        let answer = unsafe { fake_answer(&mut fake, app, dat, msg, data) };
+        if answer == TWRC_FAILURE {
+            fake.failed = (to_source, fake.condition);
+        }
+        answer
+    }
+
+    /// The fake DSM's answer to a call it takes.
+    #[allow(unsafe_code)]
+    unsafe fn fake_answer(fake: &mut Fake, app: *mut Identity, dat: u16, msg: u16, data: *mut c_void) -> u16 {
+        let memory = Memory { allocate, free, lock, unlock };
         match (dat, msg) {
-            (DAT_IDENTITY, MSG_GETFIRST) if fake.listing[0] == TWRC_SUCCESS => {
-                // SAFETY: the session passes a TW_IDENTITY for this triplet.
-                unsafe {
-                    (*data.cast::<Identity>()).product_name = str32("fake");
-                    (*data.cast::<Identity>()).manufacturer = str32("fake maker");
+            (DAT_PARENT, MSG_OPENDSM) => {
+                fake.state = 3;
+                if !fake.old {
+                    // SAFETY: the session passes its own TW_IDENTITY, where a TWAIN 2 DSM says it is one.
+                    unsafe { (*app).supported_groups |= DF_DSM2 };
                 }
-                fake.more_left = fake.more;
                 TWRC_SUCCESS
             }
-            (DAT_IDENTITY, MSG_GETFIRST) => fake.listing[0],
+            (DAT_PARENT, _) => {
+                fake.state = 2;
+                TWRC_SUCCESS
+            }
+            (DAT_ENTRYPOINT, _) => {
+                let points = EntryPoint {
+                    size: size_of::<EntryPoint>() as u32,
+                    dsm_entry: Some(fake_dsm),
+                    allocate: Some(allocate),
+                    free: Some(free),
+                    lock: Some(lock),
+                    unlock: Some(unlock),
+                };
+                // SAFETY: the session passes a TW_ENTRYPOINT for this triplet.
+                unsafe { data.cast::<EntryPoint>().write_unaligned(points) };
+                TWRC_SUCCESS
+            }
+            (DAT_IDENTITY, MSG_GETFIRST) => {
+                if fake.listing[0] == TWRC_SUCCESS {
+                    // SAFETY: the session passes a TW_IDENTITY for this triplet.
+                    unsafe {
+                        (*data.cast::<Identity>()).product_name = str32(fake.name.as_deref().unwrap_or("fake"));
+                        (*data.cast::<Identity>()).manufacturer = str32("fake maker");
+                    }
+                    fake.more_left = fake.more;
+                }
+                fake.listing[0]
+            }
             // The identity is left as it was: another Source of the same name.
             (DAT_IDENTITY, MSG_GETNEXT) if fake.more_left > 0 => {
                 fake.more_left -= 1;
                 TWRC_SUCCESS
             }
             (DAT_IDENTITY, MSG_GETNEXT) => fake.listing[1],
-            (DAT_PARENT, MSG_CLOSEDSM) if fake.refuses_close => {
-                fake.refuses_close = !fake.relents;
-                TWRC_FAILURE
+            (DAT_IDENTITY, _) => {
+                fake.state = if msg == MSG_OPENDS { 4 } else { 3 };
+                TWRC_SUCCESS
             }
-            // DAT_CALLBACK2, MSG_REGISTER_CALLBACK.
-            (0x0012, 0x0902) => {
+            (DAT_CAPABILITY, MSG_SET) => {
+                let mut one = [0; 6];
+                // SAFETY: the session passes a TW_CAPABILITY whose container, a TW_ONEVALUE of 6 bytes, stays its own.
+                let cap = unsafe {
+                    let Capability { cap, container, .. } = data.cast::<Capability>().read_unaligned();
+                    std::ptr::copy_nonoverlapping(lock(container).cast::<u8>(), one.as_mut_ptr(), one.len());
+                    unlock(container);
+                    cap
+                };
+                fake.settings.retain(|(held, _)| *held != cap);
+                fake.settings.push((cap, one));
+                fake.answers
+            }
+            (DAT_CAPABILITY, _) => {
+                let capability = data.cast::<Capability>();
+                // SAFETY: the session passes a TW_CAPABILITY, whose container the Source allocates.
+                unsafe {
+                    let cap = (*capability).cap;
+                    // Item type 6 is TW_BOOL.
+                    let one = fake.settings.iter().find(|(held, _)| *held == cap).map_or([6, 0, 1, 0, 0, 0], |(_, one)| *one);
+                    (*capability).con_type = TWON_ONEVALUE;
+                    (*capability).container = reply(&memory, &one);
+                }
+                fake.answers
+            }
+            (DAT_IMAGELAYOUT, MSG_SET) => {
+                // SAFETY: the session passes a TW_IMAGELAYOUT for this triplet.
+                fake.frame = Some(unsafe { data.cast::<ImageLayout>().read_unaligned() }.frame);
+                fake.answers
+            }
+            (DAT_IMAGELAYOUT, _) => {
+                let layout = ImageLayout { frame: fake.frame.unwrap_or_default(), ..ImageLayout::default() };
+                // SAFETY: as above.
+                unsafe { data.cast::<ImageLayout>().write_unaligned(layout) };
+                TWRC_SUCCESS
+            }
+            (DAT_CALLBACK2, _) => {
                 // SAFETY: the session passes a TW_CALLBACK2, which starts with the callback.
                 fake.callback = unsafe { data.cast::<Option<Callback>>().read_unaligned() };
                 TWRC_SUCCESS
             }
             (DAT_USERINTERFACE, MSG_ENABLEDS) => {
+                (fake.state, fake.left) = (5, fake.pages);
                 // SAFETY: the session passes a TW_USERINTERFACE for this triplet.
                 let parent = unsafe { data.cast::<UserInterface>().read_unaligned() }.parent;
                 match fake.callback {
+                    // The callback hears the page on the Source's thread, with the DSM still delivering it.
                     Some(callback) => {
-                        fake.delivering = true;
+                        (fake.state, fake.delivering) = (6, true);
                         let _ = std::thread::spawn(move || callback(null_mut(), null_mut(), DG_CONTROL, 0, MSG_XFERREADY, null_mut())).join();
                     }
+                    // Without one, the notice waits in the message loop.
                     // SAFETY: posting takes only the session's live window and plain values.
                     None => unsafe { PostMessageW(Some(HWND(parent)), WM_USER, WPARAM(0), LPARAM(0)) }.expect("the notice is queued"),
                 }
+                fake.enables
+            }
+            (DAT_USERINTERFACE, _) => {
+                fake.state = 4;
                 TWRC_SUCCESS
             }
-            (DAT_EVENT, MSG_PROCESSEVENT) => {
+            (DAT_EVENT, _) => {
                 let event = data.cast::<Event>();
                 // SAFETY: the session passes a TW_EVENT pointing to the MSG it took from its queue.
                 let message = unsafe { (*event.read_unaligned().event.cast::<MSG>()).message };
@@ -1523,12 +1733,13 @@ mod tests {
                 if fake.delay_notice {
                     std::thread::sleep(Duration::from_millis(20));
                 }
+                fake.state = 6;
                 // SAFETY: as above; the Source leaves its notice in TWMessage.
                 unsafe { (*event).message = fake.notice };
                 TWRC_DSEVENT
             }
-            (DAT_IMAGENATIVEXFER, MSG_GET) if fake.delivering => TWRC_FAILURE,
-            (DAT_IMAGENATIVEXFER, MSG_GET) => {
+            (DAT_IMAGENATIVEXFER, _) if fake.delivering => TWRC_FAILURE,
+            (DAT_IMAGENATIVEXFER, _) => {
                 // A 1 by 1 page at 24 bits per pixel: a BITMAPINFOHEADER and one padded row.
                 let mut page = vec![0u8; 44];
                 page[0] = 40;
@@ -1537,35 +1748,150 @@ mod tests {
                 page[12] = 1;
                 page[14] = 24;
                 page[24..28].copy_from_slice(&fake.page_per_metre.to_le_bytes());
-                fake.transferred = true;
-                let handle = reply(&Memory { allocate, free, lock, unlock }, &page);
+                fake.state = 7;
                 // SAFETY: the session passes a TW_HANDLE for the page.
-                unsafe { data.cast::<*mut c_void>().write_unaligned(handle) };
-                TWRC_XFERDONE
+                unsafe { data.cast::<*mut c_void>().write_unaligned(reply(&memory, &page)) };
+                fake.transfers
             }
-            (DAT_IMAGEINFO, MSG_GET) if fake.answers_before && !fake.transferred => {
-                let info = ImageInfo { x_resolution: Fix32::new(200.0), y_resolution: Fix32::new(200.0), ..ImageInfo::default() };
+            (DAT_IMAGEINFO, _) => {
+                let Some(dpi) = fake.describes[usize::from(fake.state == 7)] else { return TWRC_FAILURE };
+                let info = ImageInfo { x_resolution: Fix32::new(dpi), y_resolution: Fix32::new(dpi), ..ImageInfo::default() };
                 // SAFETY: the session passes a TW_IMAGEINFO for this triplet.
                 unsafe { data.cast::<ImageInfo>().write_unaligned(info) };
                 TWRC_SUCCESS
             }
-            (DAT_STATUS, MSG_GET) => {
-                // SAFETY: the session passes a TW_STATUS; TWCC_SEQERROR, a call the DSM was not ready for.
-                unsafe { data.cast::<Status>().write_unaligned(Status { condition: 11, data: 0 }) };
-                TWRC_SUCCESS
-            }
-            (DAT_IMAGEINFO, _) => TWRC_FAILURE,
-            (DAT_USERINTERFACE, MSG_DISABLEDS) => {
-                fake.sent.push(msg);
-                TWRC_SUCCESS
-            }
             (DAT_PENDINGXFERS, _) => {
-                fake.sent.push(msg);
-                // SAFETY: the session passes a TW_PENDINGXFERS; no page is left.
-                unsafe { data.cast::<PendingXfers>().write_unaligned(PendingXfers { count: 0, eoj: 0 }) };
+                fake.left = if msg == MSG_ENDXFER { fake.left - 1 } else { 0 };
+                fake.state = if fake.left == 0 { 5 } else { 6 };
+                // SAFETY: the session passes a TW_PENDINGXFERS for this triplet.
+                unsafe { data.cast::<PendingXfers>().write_unaligned(PendingXfers { count: fake.left as u16, eoj: 0 }) };
                 TWRC_SUCCESS
             }
-            _ => TWRC_SUCCESS,
+            _ => TWRC_FAILURE,
+        }
+    }
+
+    /// A letter-size scanner on the fake DSM, whose Source is named `name` and scans at 200 dpi.
+    fn fake_scanner(name: &str, marker: &DriverMarker) -> TwainScanner {
+        let sizes = [(ICAP_PHYSICALWIDTH, 8.5), (ICAP_PHYSICALHEIGHT, 11.0), (ICAP_XRESOLUTION, 200.0), (ICAP_YRESOLUTION, 200.0)];
+        fake().settings = sizes
+            .map(|(cap, value)| {
+                let mut one = [0; 6];
+                one[..2].copy_from_slice(&TWTY_FIX32.to_le_bytes());
+                one[2..].copy_from_slice(&fix32(value).to_le_bytes());
+                (cap, one)
+            })
+            .into();
+        fake().name = Some(name.to_owned());
+        let (scanner, _) = TwainScanner::open_from(name, marker, None, open_fake).expect("the driver opens");
+        assert_eq!((fake().state, held()), (2, [0, 0]), "reading what the driver offers left it open, or its memory held");
+        scanner
+    }
+
+    /// Scan the feeder of `scanner` on the fake DSM, asking to stop once a page has arrived when `stops`.
+    fn fake_scan(scanner: &TwainScanner, stops: bool, report: impl Fn(ScanEvent)) -> Result<TwainScan, ScanError> {
+        let job = scanner.prepare(Settings::new(Source::Feeder, 200, Colour::Gray, Paper::Letter)).expect("the driver offers it");
+        let stop = Cell::new(false);
+        let heard = |event| {
+            stop.set(stops && matches!(event, ScanEvent::ImagesScanned(_)));
+            report(event);
+        };
+        // One that never hears its page is stopped long before the time a driver is given, to fail here.
+        let until = Instant::now() + Duration::from_secs(30);
+        job.acquire_from(open_fake, || stop.get() || Instant::now() > until, heard)
+    }
+
+    #[test]
+    fn a_whole_scan_keeps_to_the_sessions_states_and_leaves_nothing_open_or_held() {
+        let _slot = super::super::tests::slot_tests();
+        // Two sheets, taken to the end or stopped after the first; a Source that answers with a status to check; one that
+        // says its pages' resolution; and one that shows its own window, after which an unsaid resolution stays unknown.
+        let plain = (TWRC_SUCCESS, TWRC_SUCCESS, None);
+        for (at, (stops, (answers, enables, said), dpi)) in [
+            (false, plain, 200.0),
+            (true, plain, 200.0),
+            (false, (TWRC_CHECKSTATUS, TWRC_SUCCESS, None), 200.0),
+            (false, (TWRC_SUCCESS, TWRC_SUCCESS, Some(150.0)), 150.0),
+            (false, (TWRC_SUCCESS, TWRC_CHECKSTATUS, None), 0.0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let _fake = take_fake(Fake { pages: 2, answers, enables, describes: [None, said], ..Fake::PLAIN });
+            let dir = tempfile::tempdir().unwrap();
+            let marker = DriverMarker::at(dir.path().join("twain-in-flight"));
+            let scanner = fake_scanner(&format!("whole {at}"), &marker);
+            let events = RefCell::new(Vec::new());
+            let scan = fake_scan(&scanner, stops, |event| events.borrow_mut().push(event)).expect("the pages");
+            let pages = if stops { 1 } else { 2 };
+            assert_eq!(scan.files.len(), pages, "scan {at}");
+            assert_eq!(events.into_inner(), [ScanEvent::Scanning, ScanEvent::ImagesScanned(1), ScanEvent::ImagesScanned(2)][..=pages]);
+            assert_eq!((scan.source, scan.deskew), (Source::Feeder, Deskew::Accepted), "scan {at}");
+            assert_eq!((scan.dpi, scan.page_dpi), (dpi, vec![(dpi, dpi); pages]), "scan {at}");
+            assert_eq!(scan.own_window, enables == TWRC_CHECKSTATUS);
+            assert!(scan.files.iter().all(|(_, file)| (u32_at(file, 38) > Some(0)) == (dpi > 0.0)), "scan {at}: a page's file");
+            assert_eq!(scan.stop, stops.then_some(StopOutcome::Cancelled), "scan {at}");
+            // Closed in order, with every block given back, no marker, and the device resting only after a stop.
+            assert_eq!((fake().state, held()), (2, [0, 0]), "scan {at}");
+            assert_eq!(marker.left_over().unwrap(), None, "scan {at}");
+            let next = crate::guard::lease(&format!("twain:whole {at}"));
+            assert_eq!(next.err().map(|e| e.kind()), stops.then_some(ErrorKind::Resting), "scan {at}");
+        }
+    }
+
+    #[test]
+    fn a_cancel_at_the_scanner_ends_its_transfer_and_frees_what_came_with_it() {
+        let _slot = super::super::tests::slot_tests();
+        let _fake = take_fake(Fake { pages: 2, transfers: TWRC_CANCEL, ..Fake::PLAIN });
+        let dir = tempfile::tempdir().unwrap();
+        let scanner = fake_scanner("cancelling", &DriverMarker::at(dir.path().join("twain-in-flight")));
+        let error = fake_scan(&scanner, false, |_| {}).err().expect("no page arrived");
+        assert_eq!(error.kind(), ErrorKind::Cancelled, "{error}");
+        assert_eq!((fake().state, held()), (2, [0, 0]));
+    }
+
+    #[test]
+    fn a_call_the_driver_refuses_gives_the_scan_its_reason_and_closes_what_it_can() {
+        let _slot = super::super::tests::slot_tests();
+        // A call, refused at every try or only at the first, with TWCC_CHECKDEVICEONLINE; whether TWAIN then closes,
+        // and whether the scanner takes its next job at once, as when it was never asked to scan.
+        let (always, once) = (false, true);
+        for (at, (refuses, relents, closes, free)) in [
+            ((DAT_PARENT, MSG_OPENDSM), always, true, true),
+            ((DAT_IDENTITY, MSG_GETFIRST), always, true, true),
+            ((DAT_IDENTITY, MSG_OPENDS), always, true, true),
+            ((DAT_CAPABILITY, MSG_SET), always, true, true),
+            ((DAT_CAPABILITY, MSG_GETCURRENT), always, true, true),
+            ((DAT_IMAGELAYOUT, MSG_SET), always, true, true),
+            ((DAT_IMAGELAYOUT, MSG_GET), always, true, true),
+            ((DAT_USERINTERFACE, MSG_ENABLEDS), always, true, false),
+            ((DAT_IMAGENATIVEXFER, MSG_GET), always, true, false),
+            ((DAT_PENDINGXFERS, MSG_ENDXFER), once, true, false),
+            ((DAT_PENDINGXFERS, MSG_ENDXFER), always, false, false),
+            (DISABLING, once, true, false),
+            (DISABLING, always, false, false),
+            ((DAT_IDENTITY, MSG_CLOSEDS), always, false, false),
+            (CLOSING, always, false, false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let _fake = take_fake(Fake { pages: 2, condition: 23, relents, ..Fake::PLAIN });
+            let dir = tempfile::tempdir().unwrap();
+            let marker = DriverMarker::at(dir.path().join("twain-in-flight"));
+            let scanner = fake_scanner(&format!("refusing {at}"), &marker);
+            fake().refuses = Some(refuses);
+            let (reason, check) = match fake_scan(&scanner, false, |_| {}) {
+                Ok(scan) => (scan.failure, scan.check_before_retry().is_some()),
+                Err(error) => (Some(error.kind()), error.check_before_retry().is_some()),
+            };
+            assert_eq!(reason, Some(ErrorKind::Offline), "{refuses:x?}: the driver's own reason was lost");
+            let state = fake().state;
+            assert_eq!(state == 2, closes, "{refuses:x?} left the session in state {state}");
+            // Left open, the app is asked to check the scanner, and the next run whether to load TWAIN.
+            assert_eq!((check, marker.left_over().unwrap().is_some()), (!closes, !closes), "{refuses:x?}");
+            assert_eq!(held(), [0, 0], "{refuses:x?} left memory held");
+            assert_eq!(crate::guard::lease(&format!("twain:refusing {at}")).is_ok(), free, "{refuses:x?}: the scanner's next job");
         }
     }
 
@@ -1573,16 +1899,20 @@ mod tests {
     fn a_page_is_transferred_only_after_the_dsm_has_finished_delivering_its_notice() {
         let _fake = take_fake(Fake::PLAIN);
         // A thread of its own, so its message queue holds only the fake Source's notice.
-        std::thread::spawn(|| {
+        let open = std::thread::spawn(|| {
             let mut session = fake_session();
             session.open_source("fake", None).expect("the Source opens");
             assert_eq!(session.enable().ok(), Some(false));
             assert_eq!(session.wait(Instant::now() + Duration::from_secs(10), &|| false), Notice::Ready);
             let page = session.transfer(1 << 20);
             assert!(matches!(page, Ok(Transfer::Page { .. })), "the page the Source said was ready: {:?}", page.err());
+            drop(session);
+            left_open()
         })
         .join()
         .expect("the scan thread");
+        // Dropped in the middle of a transfer, as on unwind, the session still walks back down.
+        assert_eq!((fake().state, open), (2, false), "a session dropped in state 7 was left open");
     }
 
     #[test]
@@ -1602,37 +1932,42 @@ mod tests {
 
     #[test]
     fn a_page_said_ready_only_after_the_time_is_up_is_kept_to_reset_but_not_taken() {
-        let _fake = take_fake(Fake::PLAIN);
-        let (notice, pending) = std::thread::spawn(|| {
+        // The Source refuses to be disabled the first time.
+        let _fake = take_fake(Fake { refuses: Some(DISABLING), relents: true, ..Fake::PLAIN });
+        let (notice, waiting, tries) = std::thread::spawn(|| {
             let mut session = fake_session();
             session.open_source("fake", None).expect("the Source opens");
             assert_eq!(session.enable().ok(), Some(false));
             // The ready notice waits in the queue; the time was up before the wait read it.
             let notice = session.wait(Instant::now(), &|| false);
-            (notice, session.pending)
+            let waiting = session.pending.waiting;
+            (notice, waiting, [session.disable().is_ok(), session.disable().is_ok()])
         })
         .join()
         .expect("the scan thread");
         assert_eq!(notice, Notice::TimedOut, "a page heard after the deadline was taken");
-        assert!(pending.waiting, "the page the Source said was ready is not left to reset");
+        assert!(waiting, "the page the Source said was ready is not left to reset");
+        assert_eq!(tries, [false, true], "a page already reset kept the Source from being disabled when asked again");
     }
 
     #[test]
     fn a_close_request_with_no_page_recorded_still_ends_and_resets_before_disabling() {
-        // The Source's only notice is a close request: its ready notice may have been lost to it, so the Source may be
-        // in state 6. It is ended and reset before it is disabled; a Source still in state 5 would refuse both.
-        let _fake = take_fake(Fake { notice: MSG_CLOSEDSREQ, ..Fake::PLAIN });
-        std::thread::spawn(|| {
-            let mut session = fake_session();
-            session.open_source("fake", None).expect("the Source opens");
-            assert_eq!(session.enable().ok(), Some(false));
-            assert_eq!(session.wait(Instant::now() + Duration::from_secs(10), &|| false), Notice::Close);
-            session.disable().expect("the Source is disabled");
-        })
-        .join()
-        .expect("the scan thread");
-        let sent = std::mem::take(&mut FAKE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).sent);
-        assert_eq!(sent, [MSG_ENDXFER, MSG_RESET, MSG_DISABLEDS], "a Source that may hold pages was disabled from state 6");
+        // The Source is in state 6, but its only notice is a close request, to which its ready notice may have been lost,
+        // or none before the time is up. It is ended and reset before it is disabled; one still in state 5 refuses both.
+        for (notice, time, heard) in [(MSG_CLOSEDSREQ, 10_000, Notice::Close), (0, 5, Notice::TimedOut)] {
+            let _fake = take_fake(Fake { notice, ..Fake::PLAIN });
+            std::thread::spawn(move || {
+                let mut session = fake_session();
+                session.open_source("fake", None).expect("the Source opens");
+                assert_eq!(session.enable().ok(), Some(false));
+                assert_eq!(session.wait(Instant::now() + Duration::from_millis(time), &|| false), heard);
+                session.disable().expect("the Source is disabled");
+            })
+            .join()
+            .expect("the scan thread");
+            let sent = std::mem::take(&mut fake().sent);
+            assert_eq!(sent, [MSG_ENDXFER, MSG_RESET, MSG_DISABLEDS], "a Source that may hold pages was disabled from state 6");
+        }
     }
 
     #[test]
@@ -1645,17 +1980,20 @@ mod tests {
 
     #[test]
     fn listing_the_drivers_reports_a_manager_that_does_not_close() {
-        for refuses_close in [false, true] {
-            let _fake = take_fake(Fake { refuses_close, ..Fake::PLAIN });
+        for (refuses_close, lists) in [(false, true), (true, true), (true, false)] {
+            let answers = if lists { Fake::PLAIN.listing } else { [TWRC_FAILURE; 2] };
+            let _fake = take_fake(Fake { refuses: refuses_close.then_some(CLOSING), listing: answers, ..Fake::PLAIN });
             let dir = tempfile::tempdir().unwrap();
-            let marker = super::super::DriverMarker::at(dir.path().join("twain-in-flight"));
+            let marker = DriverMarker::at(dir.path().join("twain-in-flight"));
             let listing = marker.clone();
-            let listed = std::thread::spawn(move || super::super::listed(&listing, || Ok(fake_session()))).join().expect("the listing thread");
-            let names = listed.as_ref().map(|sources| sources.iter().map(|s| s.name.clone()).collect::<Vec<_>>());
+            let listed = std::thread::spawn(move || listed(&listing, || Ok(fake_session()))).join().expect("the listing thread");
             if refuses_close {
-                assert!(listed.is_err(), "a manager left open was reported as closed: {names:?}");
+                let error = listed.expect_err("a manager left open was reported as closed");
+                assert!(error.message().contains("did not close"), "{error}");
+                assert_eq!(error.message().contains("could not list"), !lists, "what failed first was lost: {error}");
             } else {
-                assert_eq!(names.ok(), Some(vec!["fake".to_owned()]));
+                let names: Vec<_> = listed.expect("the drivers").into_iter().map(|source| source.name).collect();
+                assert_eq!(names, ["fake"]);
             }
             // A manager left open keeps the crash marker for the next run to ask about; one that closed clears it.
             assert_eq!(marker.left_over().unwrap().is_some(), refuses_close);
@@ -1664,11 +2002,11 @@ mod tests {
 
     #[test]
     fn a_manager_that_closes_when_asked_again_leaves_no_marker_and_no_error() {
-        let _fake = take_fake(Fake { refuses_close: true, relents: true, ..Fake::PLAIN });
+        let _fake = take_fake(Fake { refuses: Some(CLOSING), relents: true, ..Fake::PLAIN });
         let dir = tempfile::tempdir().unwrap();
-        let marker = super::super::DriverMarker::at(dir.path().join("twain-in-flight"));
+        let marker = DriverMarker::at(dir.path().join("twain-in-flight"));
         let listing = marker.clone();
-        let listed = std::thread::spawn(move || (super::super::listed(&listing, || Ok(fake_session())).map(|sources| sources.len()), left_open()));
+        let listed = std::thread::spawn(move || (listed(&listing, || Ok(fake_session())).map(|sources| sources.len()), left_open()));
         let (listed, open) = listed.join().expect("the listing thread");
         assert!(!open, "the manager did not close when asked again");
         assert_eq!(listed.ok(), Some(1), "a manager that closed was reported as left open");
@@ -1678,12 +2016,12 @@ mod tests {
     #[test]
     fn a_driver_that_does_not_close_after_it_was_read_leaves_a_check_on_the_driver_and_its_device() {
         for refuses_close in [false, true] {
-            let _fake = take_fake(Fake { refuses_close, ..Fake::PLAIN });
+            let _fake = take_fake(Fake { refuses: refuses_close.then_some(CLOSING), ..Fake::PLAIN });
             let dir = tempfile::tempdir().unwrap();
-            let marker = super::super::DriverMarker::at(dir.path().join("twain-in-flight"));
+            let marker = DriverMarker::at(dir.path().join("twain-in-flight"));
             let device = format!("twain-test-{}-{refuses_close}", line!());
             let (id, kept) = (device.clone(), marker.clone());
-            let open = move || super::super::TwainScanner::open_from("fake", &kept, Some(&id), || Ok(fake_session())).map(|_| ());
+            let open = move || TwainScanner::open_from("fake", &kept, Some(&id), || Ok(fake_session())).map(|_| ());
             let opened = std::thread::spawn(open).join().expect("the opening thread");
             let keys = ["twain:fake", device.as_str()];
             let check = opened.err().and_then(|error| error.check_before_retry().cloned());
@@ -1706,6 +2044,40 @@ mod tests {
     }
 
     #[test]
+    fn a_manager_older_than_twain_2_is_refused_and_closed_again() {
+        for (old, refuses_close) in [(false, false), (true, false), (true, true)] {
+            let _fake = take_fake(Fake { old, refuses: refuses_close.then_some(CLOSING), ..Fake::PLAIN });
+            let (started, open) = std::thread::spawn(|| (open_fake().map(drop), left_open())).join().expect("the thread");
+            assert_eq!((open, fake().state == 2), (refuses_close, !refuses_close), "old: {old}");
+            match started {
+                Ok(()) => assert!(!old, "a manager older than TWAIN 2 was used"),
+                Err(error) => {
+                    assert!(old && error.kind() == ErrorKind::NotInstalled && error.message().contains("older than TWAIN 2"), "{error}");
+                    assert_eq!(error.message().contains("did not close"), refuses_close, "{error}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_capability_answered_with_a_status_to_check_is_still_read_and_not_taken_as_set() {
+        for (answers, read, set) in [(TWRC_SUCCESS, true, Some(true)), (TWRC_CHECKSTATUS, true, Some(false)), (TWRC_FAILURE, false, None)] {
+            let _fake = take_fake(Fake { answers, ..Fake::PLAIN });
+            let (value, taken) = std::thread::spawn(|| {
+                let mut session = fake_session();
+                session.open_source("fake", None).expect("the Source opens");
+                (session.get(CAP_FEEDERENABLED, true).ok(), session.set(CAP_FEEDERENABLED, TWTY_BOOL, 1).ok())
+            })
+            .join()
+            .expect("the thread");
+            assert_eq!(value, read.then_some(Container::One(1)), "the Source answered {answers}");
+            assert_eq!(taken, set, "the Source answered {answers}");
+            // A container left with a failed answer is freed too.
+            assert_eq!(held(), [0, 0], "the Source answered {answers}");
+        }
+    }
+
+    #[test]
     fn a_library_of_the_same_name_the_host_already_loaded_is_not_the_one_used() {
         // A small library of the system stands in for two managers, each in a folder of its own.
         let folders = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
@@ -1724,7 +2096,7 @@ mod tests {
         let refused = std::thread::spawn(|| {
             // SAFETY: initializes COM on this new thread, which nothing else uses; balanced below when it succeeded.
             let entered = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-            let refused = Session::open().err().map(|unopened| (unopened.error.kind(), unopened.closed));
+            let refused = Session::open().err().map(|error| error.kind());
             if entered.is_ok() {
                 // SAFETY: balances the successful CoInitializeEx above, on the same thread.
                 unsafe { CoUninitialize() };
@@ -1734,28 +2106,28 @@ mod tests {
         .join()
         .expect("the thread");
         // Where no TWAIN manager is installed, a load tried first would say `NotInstalled`.
-        assert_eq!(refused, Some((ErrorKind::Unsupported, true)));
+        assert_eq!(refused, Some(ErrorKind::Unsupported));
     }
 
     #[test]
     fn a_session_that_did_not_close_keeps_twain_out_of_the_process_whatever_the_marker_says() {
         let _slot = super::super::tests::slot_tests();
-        let _fake = take_fake(Fake { refuses_close: true, ..Fake::PLAIN });
+        let _fake = take_fake(Fake { refuses: Some(CLOSING), ..Fake::PLAIN });
         let dir = tempfile::tempdir().unwrap();
-        let marker = super::super::DriverMarker::at(dir.path().join("twain-in-flight"));
+        let marker = DriverMarker::at(dir.path().join("twain-in-flight"));
         // One thread throughout: tests keep the record of a session left open per thread.
         let run = move || {
-            assert!(super::super::listed(&marker, || Ok(fake_session())).is_err(), "a manager left open was reported as closed");
-            let loads = || super::super::tests::MANAGER_LOADS.with(std::cell::Cell::get);
+            assert!(listed(&marker, || Ok(fake_session())).is_err(), "a manager left open was reported as closed");
+            let loads = || super::super::tests::MANAGER_LOADS.load(Ordering::Relaxed);
             let before = loads();
             // Refused before the marker is read: a restart is needed, not the person's agreement.
-            assert_eq!(super::super::installed(&marker).err().map(|e| e.kind()), Some(ErrorKind::Busy));
+            assert_eq!(installed(&marker).err().map(|e| e.kind()), Some(ErrorKind::Busy));
             // The person agrees to reload, which answers the marker for the next run and not the session still open.
             let shown = marker.left_over().unwrap().expect("the marker is kept");
             marker.confirm_reload(&shown).unwrap();
             assert_eq!(marker.left_over().unwrap(), None);
-            assert_eq!(super::super::installed(&marker).err().map(|e| e.kind()), Some(ErrorKind::Busy));
-            assert_eq!(super::super::TwainScanner::open("fake", &marker).err().map(|e| e.kind()), Some(ErrorKind::Busy));
+            assert_eq!(installed(&marker).err().map(|e| e.kind()), Some(ErrorKind::Busy));
+            assert_eq!(TwainScanner::open("fake", &marker).err().map(|e| e.kind()), Some(ErrorKind::Busy));
             assert_eq!(loads(), before, "the manager was loaded with a session still open");
         };
         std::thread::spawn(run).join().expect("the thread");
@@ -1766,12 +2138,12 @@ mod tests {
         let open = |maker: Option<String>| {
             std::thread::spawn(move || fake_session().open_source("fake", maker.as_deref()).map_err(|e| e.kind())).join().expect("the open thread")
         };
-        let fake = take_fake(Fake::PLAIN);
+        let turn = take_fake(Fake::PLAIN);
         let maker = open(None).expect("the only driver of that name opens");
         assert_eq!(open(Some(maker.clone())), Ok(maker.clone()), "the driver that was chosen did not open again");
         // The name now belongs to another maker's driver, which is not the one chosen.
         assert_eq!(open(Some(format!("not {maker}"))), Err(ErrorKind::NotInstalled));
-        drop(fake);
+        drop(turn);
         // Two installed drivers share the name: nothing says which was chosen, so neither is opened.
         let _fake = take_fake(Fake { more: 1, ..Fake::PLAIN });
         assert_eq!(open(None), Err(ErrorKind::Unsupported));
@@ -1790,14 +2162,22 @@ mod tests {
 
     #[test]
     fn a_manager_that_fails_partway_through_the_drivers_is_not_taken_to_have_listed_them_all() {
-        // An empty list is still a list; a failure after the first driver, or before it, is the manager's failure.
-        for (listing, whole) in [([TWRC_ENDOFLIST, TWRC_ENDOFLIST], true), ([TWRC_SUCCESS, TWRC_FAILURE], false), ([TWRC_FAILURE; 2], false)] {
-            let _fake = take_fake(Fake { listing, ..Fake::PLAIN });
+        // An empty list is still a list, said as its end or as a failure for want of any Source; every other failure,
+        // before the first driver or after it, is the manager's.
+        const NO_SOURCES: u16 = 3;
+        let other = Fake::PLAIN.condition;
+        for (listing, condition, whole) in [
+            ([TWRC_ENDOFLIST; 2], other, true),
+            ([TWRC_FAILURE; 2], NO_SOURCES, true),
+            ([TWRC_FAILURE; 2], other, false),
+            ([TWRC_SUCCESS, TWRC_FAILURE], other, false),
+        ] {
+            let _fake = take_fake(Fake { listing, condition, ..Fake::PLAIN });
             let dir = tempfile::tempdir().unwrap();
-            let marker = super::super::DriverMarker::at(dir.path().join("twain-in-flight"));
-            let listed = std::thread::spawn(move || super::super::listed(&marker, || Ok(fake_session()))).join().expect("the listing thread");
+            let marker = DriverMarker::at(dir.path().join("twain-in-flight"));
+            let listed = std::thread::spawn(move || listed(&marker, || Ok(fake_session()))).join().expect("the listing thread");
             let names = listed.as_ref().map(|sources| sources.len());
-            assert_eq!(listed.is_ok(), whole, "{listing:?} gave {names:?}");
+            assert_eq!(listed.is_ok(), whole, "{listing:?} for condition {condition} gave {names:?}");
             let opened = std::thread::spawn(|| fake_session().open_source("absent", None).map_err(|e| e.kind())).join().expect("the open thread");
             assert_eq!(opened.err() == Some(ErrorKind::NotInstalled), whole, "{listing:?}: a failed listing said the driver is gone");
         }
@@ -1808,7 +2188,7 @@ mod tests {
         // The Source describes a 200 dpi image before the transfer and nothing after it. The page's DIB records 300 dpi
         // (11811 pixels per metre), or no resolution at all.
         for (per_metre, expected) in [(11811, 300.0), (0, 0.0)] {
-            let _fake = take_fake(Fake { answers_before: true, page_per_metre: per_metre, ..Fake::PLAIN });
+            let _fake = take_fake(Fake { describes: [Some(200.0), None], page_per_metre: per_metre, ..Fake::PLAIN });
             let dpi = std::thread::spawn(|| {
                 let mut session = fake_session();
                 session.open_source("fake", None).expect("the Source opens");

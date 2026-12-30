@@ -7753,53 +7753,15 @@ Breaking (migrate as shown):
 
 ### craft-scanner: classic TWAIN drivers on Windows
 
-- Classic TWAIN drivers on Windows (`twain`), written from the TWAIN 2.4 Specification: `installed`,
-  `TwainScanner::open`, `prepare` and `TwainJob::acquire`, one BMP file per page. The TWAIN manager the user
-  installed (`TWAINDSM.dll`) is loaded from the app's own folder or the Windows system folder at run time, never
-  `PATH` or the working folder; the crate ships none of it. It is loaded by its full path, so one the app's
-  process has already loaded from elsewhere is not used. Each session enters a single-threaded COM apartment, so
-  listing and opening are called from a thread outside the multithreaded one: on a thread inside it they return
-  `Unsupported` and load nothing. `TwainScan::page_dpi` gives each
-  page's horizontal and vertical resolution, which its BMP header carries too, and `TwainScan::own_window` whether
-  the driver showed its own window, where the person may have changed the settings.
-  Its calls are in `src/twain/ffi.rs`, the crate's one `unsafe` module (RFC-0137). `TwainScan::stop` and
-  `ScanError::stop_outcome` report whether the driver confirmed a stop, as for Windows; a stop asked while a page
-  is transferred, which the driver answers by cancelling the transfer, is one that took effect. A glass scan is refused
-  (`ErrorKind::Unsupported`) while a feeder that can sense paper holds some, as such a driver may scan the feeder.
-- TWAIN loads nothing until the app asks. `installed` and `TwainScanner::open` take a `DriverMarker`, and a
-  scanner's jobs keep the one it was opened with. If the app stopped with a driver loaded, `installed`,
-  `TwainScanner::open` and `TwainJob::acquire` return `ErrorKind::ConfirmReload` until the person agrees to load it
-  again; `DriverMarker::confirm_reload` takes the `LeftOver` they were shown and clears only that occurrence of the
-  load, not a later load of the same driver. A TWAIN stop the driver did not confirm, or a driver that did not
-  close, keeps the device from other jobs until the app checks it (`TwainScan::check_before_retry`,
-  `ScanError::check_before_retry`): every scanner of that driver, and, within this process only, other routes given
-  the same `with_device_id`. A manager that did not close stays loaded, and `installed`, `TwainScanner::open` and
-  `TwainJob::acquire` then return `Busy` until the app is restarted, whether or not the person agreed to reload, a
-  call made while that session was still ending included. Until then the marker stays locked, so another instance
-  of the app that shares it gets `Busy` and cannot load TWAIN beside the driver still open. A manager that
-  refuses to close after a listing or an
-  open and then closes when asked once more has closed: it keeps no marker and is no error. A
-  driver that did not close when a scan ended by a panic, or after `TwainScanner::open` read what it offers, is
-  treated the same: the marker stays for the next load to ask about, and the device waits for its check, which the
-  open's error and the refusal of its next job by another route name. A stop asked for after the last page reports `Completed` only
-  when the scan succeeded with a page; one before the first page names the source the driver's own window chose; and
-  `TwainScan::dpi` stays the first page's when the driver gave that page no resolution.
-- A TWAIN driver's name and maker are read in the system's code page.
-- A TWAIN scan is refused (`ErrorKind::Unsupported`) when the driver reads its source, sides, automatic feeding,
-  page count or colour mode back changed once the other settings are written. Pages larger than the paper chosen
-  are kept, and `TwainScan::warning` says so. A stop that finds a scan whose
-  straightening could not be read still names the source the driver's own window chose, and a manager that fails
-  its first checks and closes when asked once more leaves no marker.
-- A TWAIN driver is opened only when one installed driver has its product name, and a scan opens it only while it
-  still names the maker it named when it was opened: two drivers sharing a name are refused
-  (`ErrorKind::Unsupported`), not guessed between, and a manager that lists more than 256 drivers is an error, as
-  its list was not read to the end. `TwainScanner::open` reads what the driver offers, which sends
-  it settings, so it is refused while a job of that driver runs or waits for its check in this process;
-  `TwainScanner::open_with_device_id` names the physical device first, so the read is refused beside another
-  route's job on it too. An automatic scan whose feeder proves empty as a stop is asked, in the driver's settings,
-  as it is enabled or in its first transfer, keeps that attempt's stop outcome, and no glass scan is configured
-  after the stop. A scan asks the driver to keep its progress window off,
-  as its settings window; a driver without that setting still scans.
+- Scan from Windows scanners that have only a classic TWAIN driver (`twain`): `installed`, `TwainScanner::open`,
+  `prepare` and `TwainJob::acquire`, one BMP file per page. It uses the TWAIN manager (`TWAINDSM.dll`) in the
+  app's own folder or the Windows system folder, ships none of it, and loads nothing until the app lists drivers,
+  opens one or scans.
+- A TWAIN driver runs inside the app, so a `DriverMarker` file records each load. After a run that ended with the
+  manager or a driver loaded, listing, opening and scanning return the new `ErrorKind::ConfirmReload` until the person
+  agrees to load it again.
+- The calls into the driver are in `src/twain/ffi.rs`, the crate's one `unsafe` module (RFC-0137). The crate's README
+  describes stops, sources, page sizes and drivers that do not close.
 
 ### craft-scanner: document acquisition
 

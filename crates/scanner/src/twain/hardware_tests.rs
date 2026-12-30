@@ -1,12 +1,13 @@
-//! A real TWAIN driver, end to end (RFC-0137 §2.4.3 and review 6413817812). Opt-in, as it loads the installed TWAIN
-//! manager and the named driver and scans: `--features twain-hardware-tests`, with
+//! A real TWAIN driver, end to end (RFC-0137 §2.4.3). Opt-in, as it loads the installed TWAIN manager and the named
+//! driver and scans: `--features twain-hardware-tests`, with
 //!
 //! - `CRAFT_TWAIN_DEVICE`: part of the driver's product name, matching exactly one installed driver;
 //! - a page on the glass, and at least two sheets in the feeder, for the cancelled feeder scan. The recovery scan is
 //!   of the glass, else, where the driver refuses it for sheets it senses in the feeder, of those sheets.
 //!
 //! The test is ignored unless asked for, as `--all-features` builds include it: run it with `--ignored`. Build for the
-//! driver's width: a 32-bit driver needs `--target i686-pc-windows-msvc`. Run with `--nocapture` to see each step. The steps share one process and one marker, so they are one test.
+//! driver's width: a 32-bit driver needs `--target i686-pc-windows-msvc`. Run with `--nocapture` to see each step. The
+//! steps share one process and one marker, so they are one test.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -42,6 +43,11 @@ fn readable(file: &[u8]) -> bool {
     file.len() > 54 && file.starts_with(b"BM") && u32::from_le_bytes([file[2], file[3], file[4], file[5]]) as usize == file.len()
 }
 
+/// Whether a glass scan was refused for paper the driver senses in its feeder, and not for another reason.
+fn feeder_in_the_way(error: &ScanError) -> bool {
+    error.kind() == ErrorKind::Unsupported && error.message() == FEEDER_HOLDS_PAPER
+}
+
 /// Wait out the device's rest after a cancelled job, as a person retrying would.
 fn rested(key: &str) {
     let deadline = Instant::now() + Duration::from_secs(150);
@@ -61,7 +67,7 @@ fn a_real_twain_driver_lists_opens_scans_cancels_and_recovers_under_its_crash_ma
     let wanted = std::env::var("CRAFT_TWAIN_DEVICE").expect("set CRAFT_TWAIN_DEVICE to part of the driver's product name");
     let dir = tempfile::tempdir().unwrap();
     let marker = DriverMarker::at(dir.path().join("twain-in-flight"));
-    let loads = || MANAGER_LOADS.with(std::cell::Cell::get);
+    let loads = || MANAGER_LOADS.load(Ordering::Relaxed);
 
     // 1. A marker planted as a run that stopped with this driver loaded: nothing loads, and the person is named the driver.
     std::fs::write(marker.path(), format!("driver\n{wanted}\n")).unwrap();
@@ -92,14 +98,14 @@ fn a_real_twain_driver_lists_opens_scans_cancels_and_recovers_under_its_crash_ma
     let glass = settings_for(&capabilities, Source::Glass);
     match scanner.prepare(glass).and_then(|p| p.acquire(|| false, |_| {})) {
         Err(refused) => {
-            assert_eq!(refused.kind(), ErrorKind::Unsupported, "{refused}");
+            assert!(feeder_in_the_way(&refused), "{refused}");
             println!("3. glass {glass:?} with paper in the feeder refused: {refused}");
         }
         Ok(scan) => {
             assert!(!scan.files.is_empty() && scan.files.iter().all(|(_, f)| readable(f)), "unreadable glass page");
             assert_eq!(scan.files.len(), 1, "{} glass pages with paper in the feeder", scan.files.len());
             assert_eq!(scan.source, Source::Glass, "the page of a glass scan is named as from {:?}", scan.source);
-            assert_eq!(scan.stop, None);
+            assert_eq!((scan.stop, scan.failure), (None, None), "warning {:?}", scan.warning);
             println!("3. glass {glass:?}: {} page(s), {} dpi, warning {:?}", scan.files.len(), scan.dpi, scan.warning);
         }
     }
@@ -132,13 +138,14 @@ fn a_real_twain_driver_lists_opens_scans_cancels_and_recovers_under_its_crash_ma
     // takes them.
     rested(&scanner.key);
     let (again, source) = match scanner.prepare(glass).and_then(|p| p.acquire(|| false, |_| {})) {
-        Err(e) if e.kind() == ErrorKind::Unsupported => (scanner.prepare(feeder).unwrap().acquire(|| false, |_| {}), Source::Feeder),
+        Err(e) if feeder_in_the_way(&e) => (scanner.prepare(feeder).unwrap().acquire(|| false, |_| {}), Source::Feeder),
         glass_scan => (glass_scan, Source::Glass),
     };
     let again = again.expect("the recovery scan runs");
     assert!(!again.files.is_empty() && again.files.iter().all(|(_, f)| readable(f)), "unreadable recovery page");
     assert!(source != Source::Glass || again.files.len() == 1, "{} recovery glass pages", again.files.len());
-    assert_eq!(again.stop, None);
+    assert_eq!(again.source, source, "the recovery pages are named as from {:?}", again.source);
+    assert_eq!((again.stop, again.failure), (None, None), "warning {:?}", again.warning);
     assert_eq!(marker.left_over().unwrap(), None, "the recovery scan left the marker");
     println!("5. recovery {source:?} scan: {} page(s), {} dpi, warning {:?}", again.files.len(), again.dpi, again.warning);
 }
