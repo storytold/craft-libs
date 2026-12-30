@@ -446,6 +446,11 @@ impl Canvas {
         self.full
     }
 
+    /// True when nothing drawn now is kept: the canvas is full or the clip is empty.
+    pub fn keeps_nothing(&self) -> bool {
+        self.full || self.clip.as_ref().is_some_and(Vec::is_empty)
+    }
+
     /// Bytes the canvas has retained so far.
     pub fn used(&self) -> usize {
         self.used
@@ -653,7 +658,7 @@ impl Canvas {
     /// the shape.
     pub fn shade_shape(&mut self, ops: &[Op], shade: &dyn Fn(P) -> [u8; 4]) {
         // A full canvas or an empty clip keeps nothing more, so do not sample a tile for it.
-        if self.full || self.clip.as_ref().is_some_and(Vec::is_empty) {
+        if self.keeps_nothing() {
             return;
         }
         let dev: Vec<Op> = ops.iter().map(|o| self.map_op(*o)).collect();

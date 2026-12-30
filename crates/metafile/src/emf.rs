@@ -491,11 +491,14 @@ fn gradient_rects(cv: &mut Canvas, r: Bytes) -> Option<()> {
     let vertices = r.u32(24)?;
     let corners = 36usize.checked_add((vertices as usize).checked_mul(16)?)?;
     let vertex = |n: u32| {
-        let at = (n < vertices).then_some(36 + n as usize * 16)?;
+        let at = (n < vertices).then(|| 36 + n as usize * 16)?;
         let rgb = [r.u16(at + 8)?, r.u16(at + 10)?, r.u16(at + 12)?].map(|v| f64::from(v >> 8));
         Some((xy32(r, at)?, rgb))
     };
     for i in 0..r.u32(28)? as usize {
+        if cv.keeps_nothing() {
+            break;
+        }
         let at = corners.checked_add(i.checked_mul(8)?)?;
         let (first, second) = (r.u32(at)?, r.u32(at + 4)?);
         let (Some((p, from)), Some((q, to))) = (vertex(first), vertex(second)) else { continue };
@@ -509,9 +512,6 @@ fn gradient_rects(cv: &mut Canvas, r: Bytes) -> Option<()> {
         let px = (0..steps).flat_map(colour).collect();
         let (w, h) = if across { (steps, 1) } else { (1, steps) };
         cv.bitmap([p.0, p.1, q.0 - p.0, q.1 - p.1], Rgba { w, h, px });
-        if cv.full() {
-            break;
-        }
     }
     Some(())
 }
