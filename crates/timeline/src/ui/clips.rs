@@ -4,7 +4,7 @@
 //! its `update`, and paints the lane in its `paint`. The row's value is the [`ClipEdit`] the lane's drags edit, so a
 //! drag is the row's one gesture.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 use std::sync::Arc;
@@ -33,7 +33,9 @@ use super::transition::{TransitionContent, TransitionInfo, TransitionSpanEvents,
 use super::value_line::{ValueLine, ValueLineEdit, ValueLineLook, ValueTool};
 use super::view::{TimelineLook, TimelineWords, level_scale, time_axis, time_divisions};
 use super::{TimeAxis, label_palette};
-use crate::clips::{ClipEdge, ClipEdit, EdgeHit, EdgeZones, SnapTargets, TrimKind, edge_at, edge_zone, selection_trim, snap_floor, snap_time_except};
+use crate::clips::{
+    ClipEdge, ClipEdit, EdgeHit, EdgeZones, SnapTargets, TrimKind, edge_at, edge_zone, selection_trim, snap_edges, snap_floor, snap_time_except,
+};
 use crate::markers::MarkerColor;
 use crate::model::{ClipHandles, ClipId, ClipInfo, EditPointInfo, TrackId, ValueLineInfo};
 use crate::time::{Tick, TimeRange};
@@ -845,6 +847,8 @@ struct Pressed {
     /// The lane's clips as they stood at the press. The clips shown while the drag runs carry its preview, so a
     /// limit measured from them would shrink as the drag went on.
     held: Vec<Held>,
+    /// The clips of every track as they stood when the view took the move over; empty in a lane on its own.
+    tracks: Vec<(ClipId, TimeRange)>,
 }
 
 /// The tool a press on a lane with [`ClipLane::modifier_tool`]s took when it went down, kept to the press's end.
@@ -1066,6 +1070,11 @@ pub(super) struct MoveStart {
 }
 
 impl MoveStart {
+    /// Hands the move the clips of every track where they stand, before its preview moves any: it carries some of them.
+    pub fn set_tracks(&mut self, clips: Vec<(ClipId, TimeRange)>) {
+        self.pressed.tracks = clips;
+    }
+
     pub fn set_moving(&mut self, clips: &[ClipId]) {
         self.pressed.moving = clips.to_vec();
     }
@@ -1086,7 +1095,7 @@ impl MoveStart {
 
 impl Default for Pressed {
     fn default() -> Self {
-        Pressed { grab: Grab::Empty, track: None, from: Tick::ZERO, moving: Vec::new(), linked: true, held: Vec::new() }
+        Pressed { grab: Grab::Empty, track: None, from: Tick::ZERO, moving: Vec::new(), linked: true, held: Vec::new(), tracks: Vec::new() }
     }
 }
 
@@ -2106,7 +2115,7 @@ impl<'a> ClipLane<'a> {
                 _ => Vec::new(),
             };
             let held = geometry.clips.iter().map(|info| Held { id: info.id, range: info.range, source: info.source }).collect();
-            *cx.press_slot::<Pressed>() = Some(Pressed { grab, track: geometry.track, from, moving, linked: !mods.alt, held });
+            *cx.press_slot::<Pressed>() = Some(Pressed { grab, track: geometry.track, from, moving, linked: !mods.alt, held, tracks: Vec::new() });
         }
         let Some(pressed) = cx.press_slot::<Pressed>().clone() else { return };
         let Some(rest) = geometry.rest(&pressed) else { return };
@@ -3350,20 +3359,25 @@ impl Lane<'_> {
                 tool if tool.moves() => {
                     let dragged: Vec<Held> = pressed.moving.iter().filter_map(|id| held(*id)).collect();
                     let first = dragged.iter().map(|info| info.range.start).min()?;
-                    let last = dragged.iter().map(|info| info.range.end()).max()?;
+                    // What the move carries on every track: its other edges snap too, and its earliest clip stops at zero.
+                    let moving: HashSet<ClipId> = pressed.moving.iter().copied().collect();
+                    let elsewhere = pressed.tracks.iter().filter(|(id, _)| moving.contains(id)).map(|(_, range)| *range);
+                    let carried: Vec<TimeRange> = dragged.iter().map(|info| info.range).chain(elsewhere).collect();
+                    let earliest = carried.iter().map(|range| range.start).min()?;
                     // Rounding the movement to a frame before applying a coarser grid can
                     // put a pointer that crossed the midpoint back in the previous cell.
                     let raw = if self.live_moves && self.snap.is_some_and(SnapTargets::quantises) { moved } else { self.rate_snap(moved) };
                     // The moved clips' own edges are no targets: they move with the drag.
                     let (start, start_hit) = self.snapped(first + raw, &pressed.moving);
-                    let (offset, hit) = if start != first + raw {
-                        (start - first, start_hit)
-                    } else {
-                        let (end, end_hit) = self.snapped(last + raw, &pressed.moving);
-                        (end - last, end_hit)
-                    };
+                    // The first start on the dragged track goes before the other edges: they place the clips only where it
+                    // neither found a target nor moved to the grid.
+                    let other = self.snap.filter(|_| start_hit.is_none() && start == first + raw).and_then(|targets| {
+                        let edges = carried.iter().flat_map(|range| [range.start + raw, range.end() + raw]);
+                        snap_edges(targets, edges, &self.axis.view, self.tolerance, |id| moving.contains(&id), -(earliest + raw))
+                    });
+                    let (offset, hit) = other.map_or((start - first, start_hit), |(shift, target)| (raw + shift, Some(target)));
                     // Shift moves to another track only: the clips keep their time, and nothing snaps.
-                    let (delta, hit) = if mods.shift { (Tick::ZERO, None) } else { (offset.max(-first), hit) };
+                    let (delta, hit) = if mods.shift { (Tick::ZERO, None) } else { (offset.max(-earliest), hit) };
                     let edit = ClipEdit::Move {
                         clips: pressed.moving.clone(),
                         delta,

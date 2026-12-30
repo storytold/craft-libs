@@ -1446,8 +1446,12 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     let sources = move_sources(model, &placed, &tracks, *track, clips);
                     let row = Rect::from_min_max(Pos2::new(left, pointer.row.top()), pointer.row.max);
                     let await_selection = edits.iter().any(|edit| matches!(edit, TimelineEdit::Select { change: SelectionChange::Set(_), .. }));
-                    held.move_capture = Some(MoveCapture { start: start.clone(), track: *track, row, sources, before, await_selection });
-                    cx.take_part_drag(MOVE_CAPTURE, start.origin);
+                    let origin = start.origin;
+                    let mut start = start.clone();
+                    let everything = TimeRange::from_bounds(Tick::ZERO, Tick::MAX);
+                    start.set_tracks(tracks.iter().flat_map(|track| model.clips(track.id, everything)).map(|clip| (clip.id, clip.range)).collect());
+                    held.move_capture = Some(MoveCapture { start, track: *track, row, sources, before, await_selection });
+                    cx.take_part_drag(MOVE_CAPTURE, origin);
                     memory.taken.push(id);
                 }
                 if reports.move_start.is_none()

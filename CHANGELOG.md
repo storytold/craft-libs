@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-timeline: a move snaps every edge it carries, on every track
+
+- With snapping on, a clip move in the timeline panel also snaps the starts and ends of the other clips it carries, such
+  as a linked clip on another track that starts later or ends sooner. The first start on the dragged track still goes
+  first; where it finds no target, the nearest of the other edges places the clips. Before, only that track's last end
+  was tried.
+- The move stops where the earliest clip it carries, on any track, reaches zero, not only the earliest on the dragged
+  track. A start that is already on a target or a grid line keeps the clips there.
+
 ### craft-theme: a theme can colour each bar of a window
 
 - New colour roles `surface.menu_bar`, `surface.options_bar`, `surface.tool_bar` and `surface.status_bar`

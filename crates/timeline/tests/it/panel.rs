@@ -2673,6 +2673,49 @@ fn a_clip_move_keeps_its_origin_track_over_a_different_track() {
     assert_move_origin(&panel, V1);
 }
 
+/// The time shift of clip 1 (V1, 5 s to 9 s) dragged by `seconds` together with clip 2 (A1, at `partner`), with snapping
+/// on and a marker at each of `targets`.
+fn shift_with_partner(partner: TimeRange, seconds: f64, targets: &[f64]) -> Tick {
+    let mut panel = panel();
+    panel.set(|sequence| {
+        sequence.snap = true;
+        sequence.playhead = secs(29.0);
+        sequence.clips = vec![(ClipId(1), V1, span(5.0, 9.0)), (ClipId(2), A1, partner)];
+        sequence.selection = vec![ClipId(1), ClipId(2)];
+        sequence.markers = targets
+            .iter()
+            .zip(1..)
+            .map(|(at, id)| craft_timeline::Marker { id: craft_timeline::MarkerId(id), start: secs(*at), ..Default::default() })
+            .collect();
+    });
+    let (from, to) = (panel.at(V1, 7.0), panel.at(V1, 7.0 + seconds));
+    panel.fixture.drag_hold_at(from, to - from);
+    panel.fixture.release_at(to);
+    committed_shift(&panel).expect("the drag commits a move").0
+}
+
+/// Every edge a move carries snaps, on every track: a linked partner that starts later and ends sooner than the
+/// dragged clip lands its own start or end on a target.
+#[trial]
+fn a_move_snaps_the_edges_of_the_clips_it_carries_on_other_tracks() {
+    let partner = span(6.0, 8.0);
+    let free = shift_with_partner(partner, 3.0, &[]);
+    assert_eq!(shift_with_partner(partner, 3.0, &[9.1]), secs(9.1) - partner.start, "its start");
+    assert_eq!(shift_with_partner(partner, 3.0, &[11.1]), secs(11.1) - partner.end(), "its end");
+    assert_eq!(shift_with_partner(partner, 3.0, &[9.15, 11.05]), secs(11.05) - partner.end(), "the nearer of the two");
+    assert_eq!(shift_with_partner(partner, 3.0, &[9.1, 8.15]), secs(8.15) - secs(5.0), "the dragged clip's start goes before a nearer edge");
+    assert_eq!(shift_with_partner(partner, 3.0, &[10.0]), free, "a target out of every edge's reach");
+}
+
+/// A move stops where the earliest clip it carries, on any track, reaches zero, and takes no target past that.
+#[trial]
+fn a_move_stops_where_its_earliest_clip_on_any_track_reaches_zero() {
+    let partner = span(2.0, 8.0);
+    assert_eq!(shift_with_partner(partner, -3.0, &[]), -partner.start, "the partner is the earliest");
+    // The partner's end is dragged to 6.1 s: the marker near it would put the partner's start before zero.
+    assert_eq!(shift_with_partner(partner, -1.9, &[5.8]), shift_with_partner(partner, -1.9, &[]), "no target past zero");
+}
+
 #[trial]
 fn a_shift_drag_moves_a_clip_to_another_track_without_changing_its_time() {
     let mut panel = panel();
