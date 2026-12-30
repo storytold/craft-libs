@@ -887,3 +887,29 @@ fn write_back_line_height_after_a_text_edit_leaves_out_the_dropped_empty_run() {
     });
     assert!(line.is_some_and(|v| (v - 36.0).abs() < 0.5), "{line:?}");
 }
+
+/// A run of controls after the text stays when the text is written again, and the reader still
+/// counts its size: the line height keeps the basis that counts it (36pt stays 36pt, not 72pt).
+#[test]
+fn write_back_line_height_after_a_text_edit_keeps_a_control_run_after_the_text() {
+    let head = r#"<hh:head xmlns:hh="http://www.hancom.co.kr/hwpml/2011/head"><hh:refList><hh:charProperties itemCnt="2"><hh:charPr id="0" height="1000"/><hh:charPr id="1" height="2000"/></hh:charProperties><hh:paraProperties itemCnt="1"><hh:paraPr id="0"><hh:align horizontal="LEFT"/></hh:paraPr></hh:paraProperties></hh:refList></hh:head>"#;
+    let sec = format!(
+        r#"<hs:sec {NS}><hp:p paraPrIDRef="0"><hp:run charPrIDRef="0"><hp:t>작은 글자 문단</hp:t></hp:run><hp:run charPrIDRef="1"><hp:ctrl><hp:bookmark name="끝"/></hp:ctrl></hp:run></hp:p></hs:sec>"#
+    );
+    let original = package_with_head(head, &sec);
+    let mut doc = crate::read(&original).unwrap();
+    assert!(paras_mut(&mut doc.body, &mut |p| {
+        let props = p.runs.first().map(|r| r.props.clone()).unwrap_or_default();
+        p.insert_text(0, "더한 ", &props).unwrap();
+        p.props.line_spacing = Some(craft_wordmodel::props::LineSpacing::Exactly(36.0));
+        true
+    }));
+    let (bytes, _) = write_back(&original, &doc);
+    assert!(zip_part(&bytes, "Contents/section0.xml").contains("hp:bookmark"), "the control run stays");
+    let back = crate::read(&bytes).unwrap();
+    let line = back.body.iter().filter_map(|b| b.as_para()).find(|p| p.text.contains("더한 작은 글자")).and_then(|p| match p.props.line_spacing {
+        Some(craft_wordmodel::props::LineSpacing::Exactly(v) | craft_wordmodel::props::LineSpacing::AtLeast(v)) => Some(v),
+        _ => None,
+    });
+    assert!(line.is_some_and(|v| (v - 36.0).abs() < 0.5), "{line:?}");
+}
