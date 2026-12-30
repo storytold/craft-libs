@@ -749,8 +749,10 @@ fn markers_follow_use_inheritance_and_flat_path_vertices() {
     assert!(check(&format!("<path d='{moves}' marker-mid='url(#m)'/>")).is_err());
     let consecutive = "M0 0".repeat(1_000);
     assert!(check(&format!("<path d='{consecutive}L1 1' marker-mid='url(#m)'/>")).is_ok());
-    let clip = format!("<clipPath id='clip'><path d='{moves}' marker-mid='url(#m)'/></clipPath>");
+    let clip = format!("<clipPath id='clip'><path id='clipped' d='{moves}' marker-mid='url(#m)'/></clipPath>");
     assert!(check(&format!("<defs>{clip}</defs><rect width='1' height='1' clip-path='url(#clip)'/>")).is_ok());
+    // usvg looks for the clip path above the copy a `<use>` holds, so the markers are drawn there.
+    assert!(check(&format!("<defs>{clip}</defs><use href='#clipped'/>")).is_err());
     assert!(check(&format!("<style>g {{marker-end:url(#m)!important}}</style><g style='marker:none!important'>{line}</g>")).is_err());
     let cascade = "marker-end:none;marker:url(#m);marker-start:none;marker-mid:none";
     assert!(check(&format!("<g style='{cascade}'>{line}</g>")).is_err());
@@ -765,6 +767,18 @@ fn hidden_groups_do_not_expand_their_children() {
     for hidden in ["display='none'", "style='display:none'", "class='hide'"] {
         let source = svg(&format!("<style>.hide {{display:none}}</style><g {hidden}>{}</g>", doubling(40)));
         assert!(height(&roxmltree::Document::parse(&source).unwrap(), DEPTH).is_ok());
+    }
+    // usvg still renders these: it compares the attribute as written, reads only `text/css`
+    // sheets, and skips a selector with `:last-child`.
+    let shown = [
+        ("", "display=' none'"),
+        ("<style type='text/plain'>.hide {display:none}</style>", "class='hide'"),
+        ("<style>g:last-child {display:none}</style>", ""),
+    ];
+    for (sheet, attributes) in shown {
+        let source = svg(&format!("{sheet}<g {attributes}>{}</g>", doubling(40)));
+        let err = height(&roxmltree::Document::parse(&source).unwrap(), DEPTH).unwrap_err();
+        assert!(matches!(err, Error::Parse(_)), "{sheet}{attributes}: {err:?}");
     }
 }
 
