@@ -4,12 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-ui-widgets: a multi-line field in a wide form is as tall as its text
+### craft-menu: Rename keeps to the shortcut set its form was opened for
 
-- A multi-line `TextField` that keeps its own width in a wider room (a form's row in a dialog) measures its height with
-  the text wrapped at that width. Before, it wrapped at the room's width and came out too low for its text: a pasted
-  paragraph left an empty band over the field and its first lines out of view.
-- craft-ui-contract: `MeasureCx::kept_width` gives a component's measure the width its content keeps in a wider room.
+- In the Keyboard Shortcuts dialog, Rename renamed the set that was active when the user pressed the button. When the app
+  made another set active while the form was open, that set got the new name. The form now renames the set it was opened
+  for, and says "The set was not found" when that set is gone. Delete also refuses a set that is gone.
+- Rename with the name left as it was reports `Outcome::Changed` only when another set had to make way for a new built-in
+  set of the same name. A refused rename also reports `Outcome::Changed` when any set, including the one the form was
+  opened for, had to make way for a new built-in of the same name. A refused delete reports that change too.
+- The New Set and Rename forms close when the app takes the sets away, switches to command lists, or makes the dialog
+  read-only, and then no longer take Escape.
 
 ### craft-geom, craft-pathops: small shapes on paths that go far away keep their area
 
@@ -93,6 +97,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   level line. `SubPath::insert_anchor`, Add Anchor Points, Simplify's start point, and `insert_at`, `slice` and
   `extend_open` of `pathtools` place their anchors on lines with it.
 - `unite_all` and `unite_all_with` leave the anchors of an input that they skip out of the result's refit.
+
+### craft-ui-widgets: a multi-line field in a wide form is as tall as its text
+
+- A multi-line `TextField` that keeps its own width in a wider room (a form's row in a dialog) measures its height with
+  the text wrapped at that width. Before, it wrapped at the room's width and came out too low for its text: a pasted
+  paragraph left an empty band over the field and its first lines out of view.
+- craft-ui-contract: `MeasureCx::kept_width` gives a component's measure the width its content keeps in a wider room.
 
 ### craft-theme: a theme can colour each bar of a window
 
