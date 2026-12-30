@@ -1156,6 +1156,7 @@ const MAX_XREF_ROW: usize = 24;
 /// The bytes the cross-reference streams of one chain may still decode, every filter stage
 /// counted, so that a chain of sections can't each decode up to the limit of one stream.
 pub(super) struct ChainDecode {
+    /// One byte more than that: a chain that decodes just what it may is read.
     left: usize,
 }
 
@@ -1163,25 +1164,25 @@ impl ChainDecode {
     /// Enough for `rows` rows of the widest kind, twice: a predictor's or a second filter's output
     /// counts as well.
     pub(super) fn new(rows: usize) -> Self {
-        ChainDecode { left: rows.saturating_mul(2 * MAX_XREF_ROW) }
+        ChainDecode { left: rows.saturating_mul(2 * MAX_XREF_ROW).saturating_add(1) }
     }
 
-    /// Whether the chain has decoded all it may.
-    fn spent(&self) -> bool {
+    /// Whether the chain has decoded more than it may.
+    pub(super) fn spent(&self) -> bool {
         self.left == 0
     }
 
     /// The decoded data of `stream`, of which no filter stage may make more than `max` bytes.
-    fn stream(&mut self, stream: &Stream, max: usize) -> Result<Vec<u8>, CosError> {
+    pub(super) fn stream(&mut self, stream: &Stream, max: usize) -> Result<Vec<u8>, CosError> {
         match stream.decoded_within_each_counted(max, self.left) {
             Ok((raw, _, work)) => {
                 self.left = self.left.saturating_sub(work);
                 Ok(raw)
             }
             Err((e, work)) => {
-                // A stage stopped at its limit decoded up to it to find out.
+                // A stage stopped at its limit decoded up to it to find out, which `work` leaves out.
                 let stopped = if matches!(e, FilterError::LimitExceeded(_)) { max } else { 0 };
-                self.left = self.left.saturating_sub(work.max(stopped));
+                self.left = self.left.saturating_sub(work.saturating_add(stopped));
                 Err(CosError::Filter(if self.spent() { "the cross-reference chain decodes past its limit".into() } else { e.to_string() }))
             }
         }
