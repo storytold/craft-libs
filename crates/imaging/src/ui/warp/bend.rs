@@ -8,7 +8,7 @@ use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _,
     Props as _, Remember as _, Role, Styled as _, WordSetCx as _,
 };
-use craft_ui::primitives::{PaintShape, StrokeWidth};
+use craft_ui::primitives::{DataWidth, PaintShape};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::style::{ComponentStyle, HandleLook, StyleCx};
@@ -210,7 +210,8 @@ impl Component for WarpBend<'_> {
     fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
         let Some(space) = canvas_space(&cx.env) else { return };
         let view = &space.view;
-        cx.part(HANDLE, HitShape::circle(view.to_screen(self.at), cx.style.reach))
+        let reach = cx.style.reach;
+        cx.part(HANDLE, HitShape::circle(view.to_screen(self.at), reach))
             .sense(Sense::DRAG | Sense::TAKE_FOCUS)
             .priority(HitPriority::new(HitLevel::Handle, 0))
             .cursor(resize_cursor(view, self.per_unit))
@@ -232,7 +233,7 @@ impl Component for WarpBend<'_> {
         let fill = if cx.part_if_declared(HANDLE).is_some() { cx.resolve_part(HANDLE, &look.fill) } else { cx.resolve(&look.fill) };
         let square = PaintShape::Rect(Rect::from_center_size(space.view.to_screen(self.at), Vec2::splat(look.side)), CornerRadius::ZERO);
         draw.fill(&square, fill);
-        draw.stroke(&square, StrokeWidth::Thin, look.stroke);
+        draw.stroke(&square, DataWidth::points(look.stroke_width), look.stroke);
     }
 
     /// One node for the handle, named Bend and valued by the bend.

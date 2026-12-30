@@ -3,13 +3,13 @@
 
 use craft_behavior::EditEvent;
 use craft_imaging::ui::{
-    ChannelColor, HistogramSet, LevelCodes, LevelFrame, LevelPlot, LevelScale, ScopeCells, ScopeChannel, ScopeTarget, ScopeWords, ToneZone,
-    ToneZones, VectorscopeFrame, VectorscopeGraticule, VectorscopePlot, VideoScope, VideoScopeFrame, VideoScopes, ZoneScale, ZoneValues,
+    ChannelColor, ClipWarningStyle, HistogramSet, LevelCodes, LevelFrame, LevelPlot, LevelScale, ScopeCells, ScopeChannel, ScopeTarget, ScopeWords,
+    ToneZone, ToneZones, VectorscopeFrame, VectorscopeGraticule, VectorscopePlot, VideoScope, VideoScopeFrame, VideoScopes, ZoneScale, ZoneValues,
     video_scope_cells,
 };
 use craft_ui::contract::{Bind, Show as _};
-use craft_ui::runtime::env::{Label, with_env};
-use craft_ui::style::DataChannel;
+use craft_ui::runtime::env::{Label, Overrides, with_env};
+use craft_ui::style::{Adjust, DataChannel};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Rect, Shape, pos2, vec2};
 use std::cell::RefCell;
@@ -154,6 +154,11 @@ fn start_values() -> ZoneValues {
 /// A fixture of the tone zones alone over a 200 by 100 plot at the origin, over values that start at
 /// [`start_values`] and stay there, and the edits they report.
 fn zone_rig() -> (Fixture, Rc<RefCell<Vec<EditEvent<ZoneValues>>>>) {
+    zone_rig_in(|_| {})
+}
+
+/// [`zone_rig`] in the scope `scope` makes.
+fn zone_rig_in(scope: fn(&mut Overrides)) -> (Fixture, Rc<RefCell<Vec<EditEvent<ZoneValues>>>>) {
     let edits = Rc::new(RefCell::new(Vec::new()));
     let seen = Rc::clone(&edits);
     let mut fixture = Fixture::new(move |ui| {
@@ -161,7 +166,8 @@ fn zone_rig() -> (Fixture, Rc<RefCell<Vec<EditEvent<ZoneValues>>>>) {
         let scales = zones.map(|_| ZoneScale::new(-100.0..=100.0, 200.0, 1.0, 0.0));
         let texts: Vec<Label> = ["0", "1", "2", "3", "4"].map(Label::from).to_vec();
         let rect = ui.max_rect();
-        let out = ToneZones::new("Tone zones", &zones, &scales, &texts).value(Bind::given(start_values())).show_at(ui, rect);
+        let out =
+            with_env(ui, scope, |ui| ToneZones::new("Tone zones", &zones, &scales, &texts).value(Bind::given(start_values())).show_at(ui, rect));
         seen.borrow_mut().extend(out.events);
     });
     fixture.settle();
@@ -372,4 +378,20 @@ fn plot_cells_stand_in_one_dark_field_set_apart_by_their_edges() {
     let cells = video_scope_cells(area, 2);
     let edged = rects.iter().filter(|rect| rect.stroke.width > 0.0 && cells.iter().any(|cell| cell.contains_rect(rect.rect))).count();
     assert!(edged >= 2, "each cell's edge is stroked: {edged} over {:?}", field.rect);
+}
+
+/// The clipping warnings 30 points higher and wider.
+static HIGH_WARNINGS: Adjust<ClipWarningStyle> = Adjust::new("test.high-warnings", |style, _| style.side += 30.0);
+
+/// The zones start under the clipping warnings, also where an app makes those higher.
+#[trial]
+fn the_tone_zones_start_under_the_warnings_an_app_makes_higher() {
+    let top = |scope: fn(&mut Overrides)| zone_rig_in(scope).0.by_label("Shadows").expect("a slider per zone").rect.top();
+    let (shared, high) = (
+        top(|_| {}),
+        top(|scope| {
+            scope.adjust(&HIGH_WARNINGS);
+        }),
+    );
+    assert!((high - shared - 30.0).abs() < 0.5, "the zones start at {high} against {shared}");
 }

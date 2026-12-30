@@ -158,11 +158,9 @@ pub struct PlotLook {
     /// The curve in each channel's colour, in `ChannelColor::ALL` order. While another channel is edited, it draws
     /// faded towards the plot.
     pub curves: [StyleColor; ChannelColor::ALL.len()],
-    /// The curves of the other channels: each colour faded towards the plot.
-    others: [StyleColor; ChannelColor::ALL.len()],
     /// A grading panel's master curve ([`CurvePlot::Bare`], the `data.luma` channel): the luminance ink
-    /// (`data.luma`) its scopes draw luma in, and faded as another channel's.
-    luma: [StyleColor; 2],
+    /// (`data.luma`) its scopes draw luma in.
+    pub luma: StyleColor,
     /// How far in from the border the value area starts.
     pub pad: f32,
 }
@@ -178,16 +176,12 @@ struct BackdropOptions {
 impl PlotLook {
     pub(crate) fn new(cx: &StyleCx<'_>) -> Self {
         let colors = &cx.tokens.color;
-        let plot = cx.color(colors.surface.sunken);
-        let curves = ChannelColor::ALL.map(|c| c.curve(cx));
-        let luma = cx.color(colors.data.luma);
         PlotLook {
             frame: PlotFrame::new(cx),
             inks: HistogramInks::new(cx),
             baseline: cx.color(colors.line.control_edge),
-            curves,
-            others: curves.map(|c| c.mix(plot, OTHER_FADE)),
-            luma: [luma, luma.mix(plot, OTHER_FADE)],
+            curves: ChannelColor::ALL.map(|c| c.curve(cx)),
+            luma: cx.color(colors.data.luma),
             pad: cx.tokens.space.gap.inline,
         }
     }
@@ -209,17 +203,14 @@ impl PlotLook {
     /// The curve of `color` on a plot of `kind`: a grading panel's master curve is in the luminance ink.
     fn curve_on(&self, color: ChannelColor, kind: CurvePlot) -> StyleColor {
         match (kind, color) {
-            (CurvePlot::Bare, ChannelColor::Channel(DataChannel::Luma)) => self.luma[0],
+            (CurvePlot::Bare, ChannelColor::Channel(DataChannel::Luma)) => self.luma,
             _ => self.curve(color),
         }
     }
 
     /// Another channel's curve of `color` on a plot of `kind`, faded towards the plot.
     fn other_on(&self, color: ChannelColor, kind: CurvePlot) -> StyleColor {
-        match (kind, color) {
-            (CurvePlot::Bare, ChannelColor::Channel(DataChannel::Luma)) => self.luma[1],
-            _ => self.others[color.index()],
-        }
+        self.curve_on(color, kind).mix(StyleColor(self.frame.surface.fill), OTHER_FADE)
     }
 
     /// The backdrop and the quarter grid of the plot `plot` (the value area is inset by the pad), and for a framed plot
@@ -706,17 +697,19 @@ impl Component for CurveGraph<'_> {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let style = cx.style;
+        // The sides an app sets are kept in order: a graph is never narrower than the narrowest, nor its cap under its least.
+        let (narrowest, grown) = (style.narrowest.min(style.least), style.grown.max(style.least));
         // Offered less room than its least side, the graph narrows to that room, down to the narrowest, rather than
         // run past the end of the column it sits in.
         let least = match (cx.proposal, cx.room) {
-            (Proposal::Min, _) => style.narrowest,
-            (_, Some(room)) if room < style.least => room.max(style.narrowest),
+            (Proposal::Min, _) => narrowest,
+            (_, Some(room)) if room < style.least => room.max(narrowest),
             _ => style.least,
         };
         if self.fill_width {
             // A tone curve maps levels to levels, so it stays square up to its cap; a free or hue curve is a strip.
             let strip = self.domain != CurveDomain::Tone;
-            cx.picture_size(least, f32::INFINITY, |width| if strip { style.strip } else { width.min(style.grown) })
+            cx.picture_size(least, f32::INFINITY, |width| if strip { style.strip } else { width.min(grown) })
         } else {
             cx.picture_size(least, style.most, |width| width)
         }

@@ -11,11 +11,11 @@ use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Numeric, Outcome, PaintUi, PartsCx,
     Pointer as _, Props as _, Remember as _, Role, WordSetCx as _,
 };
-use craft_ui::primitives::{ContentPainterCx, Draw, FocusKind, FocusRing, Marker, PaintShape, StrokeWidth};
+use craft_ui::primitives::{ContentPainterCx, Draw, FocusKind, FocusRing, Marker, PaintShape, StrokeWidth, outline_with, steps};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::KeyUse;
 use craft_ui::style::StyleCx;
-use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
+use egui::{CornerRadius, Pos2, Rect, Response, Stroke, Vec2};
 
 use super::grab::{AXIS_HANDLES, BlurGrab, PinReach, drag, feather_handles, iris_point, round_handle, tilt_point, turn_handle};
 use super::model::{BlurKind, BlurPin, BlurPins};
@@ -451,7 +451,7 @@ impl Component for BlurPinsOverlay<'_> {
         }
         let painter = ui.content_painter(cx);
         let draw = ui.draw();
-        let (style, view, ppp) = (&cx.style, space.view, painter.pixels_per_point());
+        let (style, reach, view, ppp) = (&cx.style, cx.style.reach, space.view, painter.pixels_per_point());
         let focused = cx.focus_visible().then(|| cx.active_part()).flatten().filter(|part| part.key == PIN).and_then(|part| part.index);
         let scene = Scene { painter: &painter, draw: &draw, view: &view, pins, style, dot: style.handle.side / 2.0 };
         for (index, pin) in pins.pins.iter().enumerate() {
@@ -462,8 +462,7 @@ impl Component for BlurPinsOverlay<'_> {
                 draw.marker(&style.marker, &Marker::hollow(centre));
             }
             if focused == Some(index as u64) {
-                let footprint =
-                    PaintShape::Rect(Rect::from_center_size(centre, Vec2::splat(2.0 * style.reach.grab)), CornerRadius::from(style.reach.grab));
+                let footprint = PaintShape::Rect(Rect::from_center_size(centre, Vec2::splat(2.0 * reach.grab)), CornerRadius::from(reach.grab));
                 painter.painter.extend(FocusRing::shapes(&style.focus, FocusKind::Halo, &footprint, ppp));
             }
         }
@@ -504,21 +503,25 @@ impl Scene<'_> {
         self.draw.stroke(shape, StrokeWidth::Thin, self.style.marker.halo);
     }
 
-    /// A line or outline along `shape`: the marker's ring colour over the kit's halo.
+    /// A line or outline along `shape`: the marker's ring colour over its halo.
     fn line(&self, shape: PaintShape) {
-        self.painter.outline_in(&[shape], self.style.marker.ring.egui());
+        let marker = &self.style.marker;
+        let halo = Stroke::new(self.draw.width(StrokeWidth::Thick), marker.halo.egui());
+        let line = Stroke::new(self.draw.width(StrokeWidth::Medium), marker.ring.egui());
+        self.painter.painter.extend(outline_with(halo, line, &[shape]));
     }
 
     /// `from` to `to` as dashes of [`line`](Self::line).
     fn dashed(&self, from: Pos2, to: Pos2) {
         let length = (to - from).length();
-        let (dash, period) = (self.style.dash.max(f32::EPSILON), (self.style.dash + self.style.dash_gap).max(f32::EPSILON));
+        let dash = self.style.dash;
+        if dash.is_nan() || dash <= 0.0 {
+            return;
+        }
         let along = (to - from) / length.max(f32::EPSILON);
-        let mut start = 0.0;
-        while start < length {
+        for start in steps(0.0, length, dash + self.style.dash_gap.max(0.0)) {
             let end = (start + dash).min(length);
             self.line(PaintShape::Path(vec![from + along * start, from + along * end]));
-            start += period;
         }
     }
 }

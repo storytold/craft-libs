@@ -6,7 +6,7 @@ use craft_ui::contract::{Access, Common, Component, Cx, DisabledLook, MeasureCx,
 use craft_ui::fonts::FontRef;
 use craft_ui::primitives::{DocRun, DocText, HAlign, PaintShape, StrokeWidth};
 use craft_ui::runtime::env::Label;
-use craft_ui::style::{ComponentStyle, DataColor, StyleColor, StyleCx, SurfaceKind};
+use craft_ui::style::{ComponentStyle, DataColor, StyleColor, StyleCx, SurfaceKind, within};
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2, vec2};
 
 /// The rings' alpha on `text.faint`.
@@ -203,9 +203,10 @@ pub struct VectorscopeStyle {
     pub target_weak: f32,
     /// A target's box edge.
     pub target_stroke: StrokeWidth,
-    /// From a strong target's centre to its caption's, out along its hue, under [`VectorscopeGraticule::Degrees`].
-    caption_reach: f32,
-    /// The default height range.
+    /// Added to the side of a strong target's box: how far its caption's centre stands from its own, out along its hue,
+    /// under [`VectorscopeGraticule::Degrees`].
+    pub caption_gap: f32,
+    /// The width of a plot that is offered no room, and the plot's height, in points.
     pub height: [f32; 2],
 }
 
@@ -278,7 +279,7 @@ impl Component for VectorscopePlot<'_> {
             target_strong,
             target_weak,
             target_stroke,
-            caption_reach: target_strong + cx.tokens.space.gap.tight,
+            caption_gap: cx.tokens.space.gap.tight,
             height: [rows * MIN_ROWS, rows * MAX_ROWS],
         }
     }
@@ -382,7 +383,7 @@ impl Component for VectorscopePlot<'_> {
                 let text = painter.layout(&DocText::new(&runs));
                 let caption = if degrees {
                     // Out along the target's hue, clear of its box.
-                    let out = (at - center).normalized() * style.caption_reach;
+                    let out = (at - center).normalized() * (size + style.caption_gap);
                     at + out - text.size() / 2.0
                 } else {
                     at + vec2(size / 2.0, -text.size().y / 2.0)
@@ -420,7 +421,7 @@ fn paint_label(
 ) {
     let size = text.size();
     if size.x <= bounds.width() && size.y <= bounds.height() {
-        let at = egui::pos2(at.x.clamp(bounds.left(), bounds.right() - size.x), at.y.clamp(bounds.top(), bounds.bottom() - size.y));
+        let at = egui::pos2(within(at.x, bounds.left(), bounds.right() - size.x), within(at.y, bounds.top(), bounds.bottom() - size.y));
         painter.painter.galley(at, text.galley.clone(), color);
     }
 }
