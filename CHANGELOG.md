@@ -4,6 +4,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-menu: Cancel keeps a shortcut set that the user saved
+
+- In the Keyboard Shortcuts dialog, Cancel, Escape and the window's close button undid Save too: the shortcut stopped
+  working and was gone from the set. They now go back to the last Save. Edits made after it are undone as before, and
+  without a Save everything goes back to how it was when the dialog opened.
+- The dialog reports `Outcome::Ok` when it closes this way, also from `HostedShortcuts`, so an app that writes its sets
+  on `Ok` writes the saved set. When edits were undone, `Changed` follows, as after `Cancel`. The hold setting still goes
+  back to how it was when the dialog opened.
+- When the app makes another set active while the dialog asks "Save changes to …?", Save no longer writes the edits into
+  that other set, and Don't Save no longer switches back: the dialog asks about the active set, if that
+  one has unsaved edits.
+- `StackDialog::answer_on_cancel` (craft-ui-panels) is the answer a dialog gives when the host closes it from outside.
+  By default there is none and the result is `Cancel`, as before. `HostedShortcuts` answers with the saved set.
+
 ### craft-theme: a theme can colour each bar of a window
 
 - New colour roles `surface.menu_bar`, `surface.options_bar`, `surface.tool_bar` and `surface.status_bar`
