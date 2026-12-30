@@ -1,25 +1,13 @@
 //! `Handle`: canvas handle shapes with state.
 
 use super::{DataWidth, Draw, PaintShape};
+pub use crate::style::HandleShape;
 use crate::style::{HandleLook, StateSet};
 use egui::{Pos2, Rect, Shape, Stroke, vec2};
 
 /// The half-length of each stroke of the overflow plus, as a share of the handle side (3 of 11 points in the type
 /// tool's frame).
 const PLUS_HALF_IN_SIDES: f32 = 0.27;
-
-/// The outline of a handle.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-#[non_exhaustive]
-pub enum HandleShape {
-    /// A square.
-    #[default]
-    Square,
-    /// A circle.
-    Circle,
-    /// A square turned 45 degrees.
-    Diamond,
-}
 
 /// The handle painter.
 pub struct Handle;
