@@ -1032,8 +1032,7 @@ fn place(root: &mut craft_xml::El, s: &Shape) {
         _ => &["spPr", "xfrm"],
     };
     let Some(now) = s.xfrm.filter(|x| x.is_finite()) else { return };
-    let Some(frame) = find(root, at) else { return };
-    if craft_drawingml::read::xfrm(frame).0 == now {
+    if find(root, at).is_some_and(|frame| craft_drawingml::read::xfrm(frame).0 == now) {
         return;
     }
     let mut w = Writer::new();
@@ -1046,15 +1045,39 @@ fn place(root: &mut craft_xml::El, s: &Shape) {
         e.attrs.retain(|(k, _)| !matches!(k.as_str(), "rot" | "flipH" | "flipV"));
         e.attrs.extend(new.attrs.iter().cloned());
         for part in ["off", "ext"] {
-            if let (Some(to), Some(from)) = (find(e, &[part]), new.child(Local(part))) {
-                to.attrs.clone_from(&from.attrs);
+            let Some(from) = new.child(Local(part)) else { continue };
+            if let Some(to) = find(e, &[part]) {
+                for (k, v) in &from.attrs {
+                    to.set_attr(k, v);
+                }
+            } else {
+                let after = e.children.iter().position(|c| matches!(c, craft_xml::Node::El(c) if c.is(Local("off")))).map_or(0, |i| i + 1);
+                e.children.insert(after, craft_xml::Node::El(from.clone()));
             }
         }
     };
+    // A shape that had no place of its own gets one; other elements always have it.
+    if find(root, at).is_none()
+        && let [props @ .., "xfrm"] = at
+        && !props.is_empty()
+        && let Some(props) = find(root, props)
+    {
+        props.children.insert(0, craft_xml::Node::El(craft_xml::El { name: "a:xfrm".into(), attrs: vec![], children: vec![] }));
+    }
+    let Some(frame) = find(root, at) else { return };
     set(frame);
-    // An embedded object's picture has the place of its frame.
-    if let Some(pic) = find(root, &["graphic", "graphicData", "oleObj", "pic", "spPr", "xfrm"]) {
-        set(pic);
+    // An embedded object's picture has the place of its frame. The file may have the object twice,
+    // with the picture only in the `mc:Fallback`.
+    fn pictures(e: &mut craft_xml::El, set: &dyn Fn(&mut craft_xml::El)) {
+        if e.is(Local("oleObj"))
+            && let Some(xfrm) = find(e, &["pic", "spPr", "xfrm"])
+        {
+            set(xfrm);
+        }
+        e.elements_mut().for_each(|c| pictures(c, set));
+    }
+    if let Some(data) = find(root, &["graphic", "graphicData"]) {
+        pictures(data, &set);
     }
 }
 

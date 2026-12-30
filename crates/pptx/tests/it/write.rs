@@ -520,8 +520,10 @@ fn a_link_to_a_bare_fragment_stays_an_internal_fragment_and_a_web_link_stays_ext
 #[test]
 fn a_kept_object_is_saved_where_it_was_moved() {
     let place = r#"<a:off x="0" y="0"/><a:ext cx="1270000" cy="1270000"/>"#;
+    // The same, with a prefix that only these elements declare.
+    let odd = r#"<q:off xmlns:q="http://schemas.openxmlformats.org/drawingml/2006/main" x="0" y="0"/><q:ext xmlns:q="http://schemas.openxmlformats.org/drawingml/2006/main" cx="1270000" cy="1270000"/>"#;
     let ole = format!(
-        r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="9" name="Object"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm>{place}</p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/presentationml/2006/ole"><p:oleObj name="Sheet" r:id="rId90" imgW="1" imgH="1" progId="Excel.Sheet.12"><p:embed/><p:pic><p:nvPicPr><p:cNvPr id="0" name=""/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rId91"/></p:blipFill><p:spPr><a:xfrm>{place}</a:xfrm></p:spPr></p:pic></p:oleObj></a:graphicData></a:graphic></p:graphicFrame>"#
+        r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="9" name="Object"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm>{odd}</p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/presentationml/2006/ole"><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:v="urn:schemas-microsoft-com:vml" Requires="v"><p:oleObj name="Sheet" r:id="rId90" imgW="1" imgH="1" progId="Excel.Sheet.12"><p:embed/></p:oleObj></mc:Choice><mc:Fallback><p:oleObj name="Sheet" r:id="rId90" imgW="1" imgH="1" progId="Excel.Sheet.12"><p:embed/><p:pic><p:nvPicPr><p:cNvPr id="0" name=""/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rId91"/></p:blipFill><p:spPr><a:xfrm>{place}</a:xfrm></p:spPr></p:pic></p:oleObj></mc:Fallback></mc:AlternateContent></a:graphicData></a:graphic></p:graphicFrame>"#
     );
     const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
     let rels = format!(
@@ -543,7 +545,7 @@ fn a_kept_object_is_saved_where_it_was_moved() {
     );
     let mut p = common::import(&src);
     let xml = part(&common::export(&p), "ppt/slides/slide1.xml");
-    assert_eq!(xml.matches(place).count(), 2, "unmoved, untouched: {xml}");
+    assert_eq!((xml.matches(place).count(), xml.matches(odd).count()), (1, 1), "unmoved, untouched: {xml}");
 
     let s = &mut Arc::make_mut(&mut p.slides[0]).shapes[0];
     s.xfrm = Some(Xfrm { rot: 90.0, ..Xfrm::new(10.0, 20.0, 200.0, 50.0) });
@@ -552,8 +554,10 @@ fn a_kept_object_is_saved_where_it_was_moved() {
     let moved = s.clone();
     let out = common::export(&p);
     let xml = part(&out, "ppt/slides/slide1.xml");
-    let place = r#"<a:off x="127000" y="254000"/><a:ext cx="2540000" cy="635000"/>"#;
-    assert_eq!(xml.matches(place).count(), 2, "the frame and its picture: {xml}");
+    common::assert_prefixes_bound("the slide", xml.as_bytes());
+    for place in [r#"x="127000" y="254000"/>"#, r#"cx="2540000" cy="635000"/>"#] {
+        assert_eq!(xml.matches(place).count(), 2, "the frame and its picture: {xml}");
+    }
     let back = &common::import(&out).slides[0].shapes[0];
     assert!(matches!(back.kind, ShapeKind::Opaque { .. }));
     assert_eq!((&back.name, &back.descr, back.xfrm), (&moved.name, &moved.descr, moved.xfrm));
