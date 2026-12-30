@@ -14,6 +14,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
     focus requests.
   - storytold/egui#161: zbus 5.19.2 and zvariant 5.15.2 in egui's own lock file.
 
+### craft-ui-contract: a fault in the accessibility tree no longer ends the app
+
+- While a program reads the controls of an app, a pass that hands over a node no other node lists, a child without a
+  node, or a child listed twice makes the platform adapter panic, and on Windows that ends the process. The runtime now
+  repairs such an update before the adapter gets it: a node that nothing lists goes under the window, and the extra
+  children are taken out. A release build logs one report for the first faulty pass that egui keeps. The report
+  describes up to five faults and counts the rest.
+- Debug builds and builds with the `testing` feature panic on such an update, unless egui discards its
+  pass, and describe its first faults, so an app's interface tests can fail after this update where a component makes
+  one. `craft_ui::testing::access::join_tree` runs the same check on an update a test holds.
+
 ### craft-design-lint: `test/short-limit` finds a short time limit that a test has to finish within
 
 - `test-lint` reports a test over a socket, a thread or a program that gives the code under test a real time limit under
