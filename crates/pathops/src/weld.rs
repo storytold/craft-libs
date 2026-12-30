@@ -114,15 +114,15 @@ fn between(c: CubicBez, a: Point, b: Point) -> CubicBez {
     reversed(started_at(reversed(started_at(c, a)), b))
 }
 
-/// The entry of `grid`, whose cells are `size` wide and high, nearest to `p` and at most `size` from
-/// it either way.
-fn nearest<T>(grid: &HashMap<(i64, i64), Vec<T>>, size: (f64, f64), p: Point, at: impl Fn(&T) -> Point) -> Option<&T> {
+/// The nearest entry to `p` that passes `keep` and is within one grid cell's width and height.
+fn nearest<T>(grid: &HashMap<(i64, i64), Vec<T>>, size: (f64, f64), p: Point, at: impl Fn(&T) -> Point, keep: impl Fn(&T) -> bool) -> Option<&T> {
     let (cx, cy) = cell_of(p, size);
     (cx.saturating_sub(1)..=cx.saturating_add(1))
         .flat_map(|x| (cy.saturating_sub(1)..=cy.saturating_add(1)).map(move |y| (x, y)))
         .filter_map(|k| grid.get(&k))
         .flatten()
         .filter(|e| (at(e).x - p.x).abs() <= size.0 && (at(e).y - p.y).abs() <= size.1)
+        .filter(|e| keep(e))
         .min_by(|a, b| at(a).distance(p).total_cmp(&at(b).distance(p)))
 }
 
@@ -181,12 +181,9 @@ impl Welds {
         for p in points {
             let from = self.welded(p);
             let to = self.moved_to(from);
-            let same = nearest(&kept, before.limits, to, |p| *p).copied();
-            let Some((same, far)) = same.map(|q| (q, q.distance(to))).filter(|q| q.1 <= slack) else { continue };
             let from = key_of(from);
-            if !held.allows(from, same) {
-                continue;
-            }
+            let same = nearest(&kept, before.limits, to, |p| *p, |&p| held.allows(from, p)).copied();
+            let Some((same, far)) = same.map(|q| (q, q.distance(to))).filter(|q| q.1 <= slack) else { continue };
             let nearest = back.entry(key_of(same)).or_insert((far, from, same));
             if far < nearest.0 {
                 *nearest = (far, from, same);
@@ -275,8 +272,8 @@ impl Welds {
             near
         };
         let (anchors, before) = (grid(anchors), grid(before));
-        let anchor_at = |p: Point| nearest(&anchors, (slack, slack), p, |a| *a).copied();
-        let before_at = |p: Point| nearest(&before, (slack, slack), p, |a| *a).copied();
+        let anchor_at = |p: Point| nearest(&anchors, (slack, slack), p, |a| *a, |_| true).copied();
+        let before_at = |p: Point| nearest(&before, (slack, slack), p, |a| *a, |_| true).copied();
         let mut ids: HashMap<Key, usize> = HashMap::new();
         let mut points: Vec<Point> = Vec::new();
         let mut clusters: Vec<Cluster> = Vec::new();
@@ -356,7 +353,7 @@ impl Welds {
 
     /// The point of the spot `p` is in, or `p` itself where there is none.
     fn welded(&self, p: Point) -> Point {
-        self.exact.get(&key_of(p)).copied().unwrap_or_else(|| nearest(&self.ends, self.limits, p, |e| e.0).map_or(p, |e| e.1))
+        self.exact.get(&key_of(p)).copied().unwrap_or_else(|| nearest(&self.ends, self.limits, p, |e| e.0, |_| true).map_or(p, |e| e.1))
     }
 
     /// Where the welded point `p` goes in the end.
@@ -480,10 +477,10 @@ mod tests {
     fn a_second_sweep_only_returns_held_points_to_their_edge() {
         let outline = BezPath::from_vec(vec![PathEl::MoveTo((0.1, 0.0).into()), PathEl::LineTo((0.1, 9.0).into())]);
         let [a, b] = [(0.1 + 1e-6, 2.0), (0.1 - 1e-6, 7.0)].map(Point::from);
-        let [off, on] = [(0.1 + 1e-6, 2.0), (0.1, 7.0 + 1e-6)].map(Point::from);
+        let [off_a, off_b, on] = [(0.1 + 1e-6, 2.0), (0.1 + 5e-7, 7.0), (0.1, 7.0 + 1e-6)].map(Point::from);
         let mut welds = apart(&[a, b]);
         let held = welds.hold([[a, b]].into_iter(), &Straights::of([&outline]));
-        welds.return_to(&apart(&[off, on]), [a, b].into_iter(), &held);
+        welds.return_to(&apart(&[off_a, off_b, on]), [a, b].into_iter(), &held);
         assert_eq!([a, b].map(|p| welds.point(p)), [Point::new(0.1, 2.0), on]);
     }
 

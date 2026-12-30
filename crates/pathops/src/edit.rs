@@ -449,7 +449,7 @@ fn start_near(mut sp: SubPath, start: Point, orig: &SubPath, split: bool, within
         ((i + 1) % n, None)
     } else if split {
         let mid = if sp.segment_is_line(i) {
-            Anchor::corner(at)
+            Anchor::corner(sp.segment_point(i, t))
         } else {
             let (l, r) = (c.subsegment(0.0..t), c.subsegment(t..1.0));
             sp.anchors[i].h_out = l.p1;
@@ -2285,11 +2285,11 @@ pub fn add_anchor_points(path: &PathData) -> PathData {
             }
         }
         for seg in 0..n {
-            let c = sp.segment(seg);
-            let (l, r) = (c.subsegment(0.0..0.5), c.subsegment(0.5..1.0));
             if sp.segment_is_line(seg) {
-                v[2 * seg + 1] = Anchor::corner(l.p3);
+                v[2 * seg + 1] = Anchor::corner(sp.segment_point(seg, 0.5));
             } else {
+                let c = sp.segment(seg);
+                let (l, r) = (c.subsegment(0.0..0.5), c.subsegment(0.5..1.0));
                 let at = (2 * seg + 2) % v.len();
                 v[2 * seg].h_out = l.p1;
                 v[at].h_in = r.p2;
@@ -2461,6 +2461,18 @@ fn end_point(sp: &SubPath, last: bool) -> Option<Point> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bulk_anchor_midpoints_stay_on_level_lines() {
+        let mut rounded = false;
+        for y in [0.3, 1.2, 90.3] {
+            let sp = SubPath::polyline(&[Point::new(0.0, y), Point::new(100.0, y)], false);
+            rounded |= sp.segment(0).eval(0.5).y != y;
+            let out = add_anchor_points(&PathData::single(sp));
+            assert_eq!(out.subpaths[0].anchors[1], Anchor::corner(Point::new(50.0, y)));
+        }
+        assert!(rounded, "the cubic formula alone kept every height");
+    }
 
     thread_local! {
         static FLOW_CELLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };

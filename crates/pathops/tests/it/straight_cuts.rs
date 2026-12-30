@@ -131,14 +131,18 @@ fn the_pieces_of_a_cut_share_their_points_and_unite_again() {
 
 #[test]
 fn a_second_cut_keeps_the_first_one_exact() {
-    for (ring, rect, line) in anywhere() {
-        let out = pathfinder(PathfinderOp::MinusFront, &[ring.clone(), rect]);
+    // The first cut leaves a solid cap, so the second cut crosses its straight edge in the middle.
+    for (ring, rect, line) in cuts(|rng| (rng.within(0.7, 0.8), 0.0)) {
+        let out = pathfinder(PathfinderOp::MinusFront, &[ring, rect]);
         // Across the first cut, through the middle of it.
         let across = Affine::rotate_about(0.4, line.0.midpoint(line.1));
         let second = (across * line.1, across * line.0);
         let again = pathfinder(PathfinderOp::MinusFront, &[out[0].clone(), rect_beside(second)]);
-        for l in [line, second] {
-            for a in again.iter().flat_map(|s| along(&s.path, l)).flatten() {
+        let lines = [line, second];
+        let edges = lines.map(|l| again.iter().flat_map(|s| along(&s.path, l)).collect::<Vec<_>>());
+        assert!(edges.iter().all(|e| !e.is_empty()), "missing a cut along {lines:?}: {edges:?}");
+        for (l, edges) in lines.into_iter().zip(edges) {
+            for a in edges.iter().flatten() {
                 assert!(is_on(a.p, l), "{:?} is off {l:?}", a.p);
             }
         }

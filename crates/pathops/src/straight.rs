@@ -370,6 +370,16 @@ mod tests {
     }
 
     #[test]
+    fn a_piece_reuses_a_held_edge_when_another_is_nearer() {
+        let x = 1.0 + 7.5e-7;
+        let all = straights(&[edge((1.0, 0.0), (1.0, 9.0)), edge((x, 0.0), (x, 9.0))]);
+        let [start, join, end] = [(1.0, 1.0), (1.0 + 2e-7, 3.0), (1.0 + 9.5e-7, 6.0)].map(Point::from);
+        assert_eq!(all.along(join, end, LIMITS).unwrap().a.x, x);
+        let moved = Held::ends([[start, join], [join, end]].into_iter(), |p| p, &all, LIMITS).moved(LIMITS);
+        assert_eq!(moved[&key_of(end)].x, 1.0);
+    }
+
+    #[test]
     fn pieces_of_one_edge_move_their_common_point_once() {
         let all = straights(&[edge((1.0, 0.0), (1.0, 9.0)), edge((0.0, 3.0), (9.0, 3.0))]);
         let [top, mid, end] = [(1.0, 0.0), (1.000_001, 3.000_001), (1.000_002, 6.0)].map(Point::from);

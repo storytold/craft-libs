@@ -403,12 +403,13 @@ impl SubPath {
     }
     /// The point at parameter `t` of segment `i`. On a line it has exactly the x of an upright one and
     /// the y of a level one, which the cubic's formula can miss by a rounding error.
-    /// A non-finite `t` gives a non-finite value in both coordinates.
+    /// A non-finite `t` gives a non-finite value in both coordinates, and any non-finite
+    /// evaluation is returned as it is.
     /// The index wraps around the anchor count. Panics if the subpath has no anchors.
     pub fn segment_point(&self, i: usize, t: f64) -> Point {
         let c = self.segment(i);
         let mut p = c.eval(t);
-        if t.is_finite() && self.segment_is_line(i) {
+        if p.is_finite() && self.segment_is_line(i) {
             if c.p0.x == c.p3.x {
                 p.x = c.p0.x;
             }
@@ -1414,7 +1415,7 @@ mod tests {
     }
 
     #[test]
-    fn a_non_finite_segment_parameter_gives_two_non_finite_coordinates() {
+    fn a_non_finite_segment_evaluation_keeps_its_coordinates() {
         let start = Point::new(0.1, 0.7);
         for end in [start, Point::new(0.1, 90.3), Point::new(70.9, 0.7)] {
             let sp = SubPath::polyline(&[start, end], false);
@@ -1423,6 +1424,11 @@ mod tests {
                 assert!(!p.x.is_finite() && !p.y.is_finite(), "{end:?} at {t}: {p:?}");
             }
         }
+        let mut upright = SubPath::polyline(&[start, Point::new(start.x, 90.3)], false);
+        upright.anchors[0].h_out.x = f64::NAN;
+        assert!(upright.segment_is_line(0));
+        let p = upright.segment_point(0, 0.5);
+        assert!(p.x.is_nan() && p.y.is_finite(), "{p:?}");
     }
 
     #[test]
