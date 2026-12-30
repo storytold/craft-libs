@@ -726,7 +726,12 @@ fn alt_on_an_end_reports_it_until_the_release_or_alt_ends() {
     rig.fixture.hold(egui::Modifiers::NONE);
     rig.fixture.frame(vec![moved(black + vec2(8.0, 0.0))]);
     assert_eq!(rig.clipping.get(), None, "Alt released while dragging");
-    rig.fixture.frame(vec![release(black + vec2(8.0, 0.0))]);
+    rig.fixture.hold(egui::Modifiers::ALT);
+    rig.fixture.frame(vec![moved(black + vec2(9.0, 0.0))]);
+    assert_eq!(rig.clipping.get(), Some(CurveEnd::Black), "Alt held again");
+    rig.fixture.frame(vec![release(black + vec2(9.0, 0.0))]);
+    assert_eq!(rig.clipping.get(), None, "the pass of the release");
+    rig.fixture.hold(egui::Modifiers::NONE);
     rig.fixture.idle(1);
 
     for (which, end) in [(2, Some(CurveEnd::White)), (0, Some(CurveEnd::Black)), (1, None)] {

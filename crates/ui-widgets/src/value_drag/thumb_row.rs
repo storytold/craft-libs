@@ -23,7 +23,8 @@ use crate::style::{ComponentStyle, DataColor, Flags, FocusLook, StyleColor, Styl
 use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, step_value};
 use craft_behavior::part::PartRef;
 use craft_behavior::{
-    EditEvent, HitLevel, HitPriority, Metrics, Mixed, MoveMods, NavMove, PartKey, PressPhase, PressState, Sense, Wheel, wheel_step, wrap_value,
+    EditEvent, GesturePhase, HitLevel, HitPriority, Metrics, Mixed, MoveMods, NavMove, PartKey, PressPhase, PressState, Sense, Wheel, wheel_step,
+    wrap_value,
 };
 use craft_keymap::Mods;
 use craft_theme::{Opacity, Rgba, Stateful, States};
@@ -1463,7 +1464,8 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
     }
 
     fn finish(self, mut cx: Cx<'_, Self>) -> ThumbRowOutput<N> {
-        let running = cx.gesture().is_some();
+        // The pass that commits or cancels the drag still has a gesture, and the thumb is no longer held in it.
+        let running = matches!(cx.gesture(), Some(GesturePhase::Begin | GesturePhase::Update));
         let travel = travel(cx.rect, cx.style.thumb.x);
         let held = if running {
             let held = cx.memory::<Held>().clone();

@@ -393,6 +393,22 @@ fn the_wheel_over_a_locked_thumb_moves_the_nearest_unlocked_one() {
     assert_eq!(focused(&fixture), Some(0), "the wheel did not focus the thumb it moved");
 }
 
+/// A drag reports its thumb held until the release, and the pass of the release reports none.
+#[trial]
+fn the_release_of_a_drag_reports_no_thumb_held() {
+    let (row, mut fixture) = Locked::rig(OffThumbs::Jump);
+    let low = row.at(LOCKED_AT[0]);
+    let to = low + Vec2::new(20.0, 0.0);
+    let dragged = row.held_from(&mut fixture, |fixture| {
+        fixture.frame(vec![pointer::moved(low)]).frame(vec![pointer::press(low)]).frame(vec![pointer::moved(to)]);
+    });
+    assert_eq!(dragged.last(), Some(&Some(0)), "the drag: {dragged:?}");
+    let released = row.held_from(&mut fixture, |fixture| {
+        fixture.frame(vec![pointer::release(to)]);
+    });
+    assert!(released.iter().all(Option::is_none), "the release: {released:?}");
+}
+
 /// A press on a locked thumb never reports it held, from the press through the drag (a row whose thumbs jump reports
 /// the unlocked thumb the drag moves instead), as a press on an unlocked thumb reports that thumb from the press on: an
 /// editor never shows what Alt means on a thumb the press does not move.
