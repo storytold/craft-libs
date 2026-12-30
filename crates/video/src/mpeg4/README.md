@@ -16,9 +16,14 @@ used only as external black-box subprocess oracles in the tests.
 
 ## Specifications
 
-| Document | Used for |
-|---|---|
-| ISO/IEC 14496-2 | visual object sequence, visual object, VOL and VOP headers (§6.2), macroblock and block syntax, the VLC tables of Annex B, intra DC prediction (§7.4.3), the second inverse quantisation method (§7.4.2), the IDCT (Annex A) and its saturation, motion vector coding and prediction (§7.6), the intra refresh rule (§7.4.5) |
+| Document | Edition | Used for |
+|---|---|---|
+| ISO/IEC 14496-2 | 1999 with Amd. 1:2000 (see below) | visual object sequence, visual object, VOL and VOP headers (§6.2), macroblock and block syntax, the VLC tables of Annex B, intra DC prediction (§7.4.3), the second inverse quantisation method (§7.4.2), the IDCT (Annex A) and its saturation, motion vector coding and prediction (§7.6), the intra refresh rule (§7.4.5) |
+| ITU-T H.263 | 01/2005 | the short video header path (`short_header`): picture, GOB, macroblock and block layer syntax (§5.1 to §5.4), motion vector decoding (§6.1), inverse quantisation (§6.2), and the extended escape level (Annex T) |
+
+ISO/IEC 14496-2:1999 with Amendment 1:2000 is the text cited for the corrections made in the
+decoder's review ([#3192](https://github.com/storytold/craft-libs/pull/3192)). The edition consulted
+for the first version of the code was not recorded.
 
 ## API
 
