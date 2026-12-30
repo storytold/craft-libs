@@ -10,15 +10,14 @@ const KNOWN: &[(&str, &str)] = &[
     ("{5940675A-B579-460E-94D1-54222C63F5DA}", "grid"),
     ("{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}", "medium2-accent1"),
     ("{073A0DAA-6AF3-43AB-8588-CEC1D06C72B9}", "medium2-tx1"),
+    ("{21E4AEA4-8DFA-4A89-87EB-49C32662AFE0}", "medium2-accent2"),
+    // As earlier versions wrote it, with one digit wrong.
     ("{21E4AEA4-8DFA-4A89-87EB-49C32662AFE8}", "medium2-accent2"),
     ("{F5AB1C69-6EDB-4FF4-983F-18BD219EF322}", "medium2-accent3"),
     ("{00A15C55-8517-42AA-B614-E9B94910E393}", "medium2-accent4"),
     ("{7DF18680-E054-41AD-8BC1-D1AEF772440D}", "medium2-accent5"),
     ("{93296810-A885-4BE3-A3E7-6D5BEEA58F35}", "medium2-accent6"),
 ];
-
-/// GUIDs we write as built-in references (no definition needed).
-const BUILTIN_WRITE: [&str; 3] = ["none", "grid", "medium2-accent1"];
 
 fn fnv(s: &str, seed: u64) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64 ^ seed;
@@ -68,14 +67,13 @@ pub fn style_from_guid(g: &str) -> String {
     if g.is_empty() { "none".into() } else { g.to_string() }
 }
 
-/// GUID to write for our style id, and whether a definition must be written.
+/// GUID to write for our style id, and whether a definition must be written: PowerPoint has its own
+/// of the ones in [`KNOWN`].
 pub fn guid_for_style(style: &str) -> (String, bool) {
     if style.starts_with('{') {
         return (style.to_string(), false);
     }
-    if BUILTIN_WRITE.contains(&style)
-        && let Some((g, _)) = KNOWN.iter().find(|(_, s)| *s == style)
-    {
+    if let Some((g, _)) = KNOWN.iter().find(|(_, s)| *s == style) {
         return (g.to_string(), false);
     }
     let known = crate::table::table_styles().iter().any(|(id, _)| id == style);
@@ -313,7 +311,7 @@ mod tests {
             let pos: Vec<usize> = st.elements().map(|e| ORDER.iter().position(|o| *o == e.local()).unwrap()).collect();
             assert!(pos.windows(2).all(|w| w[0] < w[1]), "{:?}: {pos:?}", st.attr_local("styleName"));
         }
-        assert!(n > 30);
+        assert!(n > 25);
     }
 
     #[test]
@@ -324,6 +322,10 @@ mod tests {
             assert_eq!(g.len(), 38);
         }
         assert_eq!(style_from_guid("{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}"), "medium2-accent1");
+        // PowerPoint's own of the family, which files refer to without a definition.
+        assert_eq!(guid_for_style("medium2-accent2"), ("{21E4AEA4-8DFA-4A89-87EB-49C32662AFE0}".into(), false));
+        assert_eq!(guid_for_style("medium2-accent6"), ("{93296810-A885-4BE3-A3E7-6D5BEEA58F35}".into(), false));
+        assert_eq!(style_from_guid("{21E4AEA4-8DFA-4A89-87EB-49C32662AFE8}"), "medium2-accent2", "as older versions wrote it");
         assert_eq!(style_from_guid("{ABCDEF00-0000-0000-0000-000000000000}"), "{ABCDEF00-0000-0000-0000-000000000000}");
     }
 }
