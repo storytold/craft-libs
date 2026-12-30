@@ -279,8 +279,9 @@ pub(crate) fn decode_deep(meta: &MetaData, bytes: &[u8], limits: &Limits) -> Res
     let npixels = w.checked_mul(h).ok_or_else(|| err("the data window is too large"))?;
     limits.check_bytes(w as u32, h as u32, (header.channels.list.len().max(1) as u64) * 4)?;
     // Besides the samples, every pixel holds a count (4 bytes), a running total (8) and, while its
-    // chunk is read, its index (8) and row prefix (4). They count against `max_alloc` past a small
-    // fixed allowance, so a budget sized for a handful of pixels still admits them.
+    // chunk is read, its index (8) and row prefix (4). Past a small fixed allowance they get their own
+    // bound of `max_alloc`, like the channel bytes above and the sample data later: each buffer is
+    // bounded on its own, so a budget sized for a handful of pixels still admits them.
     const PER_PIXEL_BOOKKEEPING: u64 = 24;
     const BOOKKEEPING_ALLOWANCE: u64 = 1 << 20;
     let tables = (npixels as u64).saturating_mul(PER_PIXEL_BOOKKEEPING).saturating_sub(BOOKKEEPING_ALLOWANCE);
