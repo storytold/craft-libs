@@ -50,6 +50,10 @@ pub struct Imp<'a> {
     pub rejected_kept: HashMap<String, usize>,
     /// Bytes of chart parts decoded so far, rejected ones included (see `MAX_CHART_DECODE_BYTES`).
     pub chart_decode_bytes: usize,
+    /// Bytes of the parts drawn over charts read so far, and the shapes in them (see
+    /// `shapes::drawn_on_chart`): many charts can point at one part.
+    pub overlay_bytes: usize,
+    pub overlay_shapes: usize,
     /// Add-in tags parts, parsed once each, by normalized part name.
     pub tags_by_part: HashMap<String, Arc<[(String, String)]>>,
     /// Bytes of tags copied into the model so far (see [`MAX_TAG_BYTES`]).
@@ -87,6 +91,8 @@ impl<'a> Imp<'a> {
             chart_points_cap,
             kept_charts: HashMap::new(),
             rejected_kept: HashMap::new(),
+            overlay_bytes: 0,
+            overlay_shapes: 0,
             chart_decode_bytes: 0,
             tags_by_part: HashMap::new(),
             tag_bytes: 0,

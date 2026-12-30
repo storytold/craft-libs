@@ -19,6 +19,8 @@ use super::{Imp, Part, Src, dml};
 pub const MAX_KEPT_ID: u32 = 1 << 30;
 const MAX_TREE_DEPTH: usize = 32;
 const MAX_SHAPES: usize = 20_000;
+/// Most bytes of parts drawn over charts that a presentation decodes, a part counted each time.
+const MAX_OVERLAY_BYTES: usize = 64 << 20;
 
 /// Shape id bookkeeping for one part.
 #[derive(Default)]
@@ -633,6 +635,21 @@ fn smartart(imp: &mut Imp, part: &Part, gd: &El, frame: &Shape, depth: usize) ->
     Some(g)
 }
 
+/// Take the pictures and the graphics out of `e`, those in its groups too.
+fn without_pictures(e: &mut El, depth: usize) {
+    if depth > MAX_TREE_DEPTH {
+        return;
+    }
+    e.children.retain(|n| !matches!(n, craft_xml::Node::El(e) if e.is(Local("pic")) || e.is(Local("graphicFrame"))));
+    e.elements_mut().filter(|e| e.is(Local("grpSp"))).for_each(|e| without_pictures(e, depth + 1));
+}
+
+/// Leave `s` and the shapes in it without the id of a shape of the presentation.
+fn clear_ids(s: &mut Shape) {
+    s.id = ShapeId(0);
+    s.children_mut().into_iter().flatten().for_each(clear_ids);
+}
+
 /// What was drawn over a chart (`c:userShapes`): text boxes, arrows and other shapes in a part of
 /// their own, each between two points of the chart. A group for showing only, as big as `frame`;
 /// the part itself is kept with the chart. Pictures are left out.
@@ -643,9 +660,17 @@ fn drawn_on_chart(imp: &mut Imp, part: &Part, rid: &str, frame: &Shape, depth: u
     }
     let chart = part.rels.by_id(rid).filter(|r| !r.external)?.target.clone();
     let name = imp.pkg.rels(&chart).all("chartUserShapes").find(|r| !r.external)?.target.clone();
-    let doc = imp.pkg.xml(&name)?;
+    let bytes = imp.overlay_bytes.saturating_add(imp.pkg.get(&name)?.len());
+    if bytes > MAX_OVERLAY_BYTES || imp.overlay_shapes >= MAX_SHAPES {
+        log::warn!("pptx: {name} is past the limit of what is drawn over charts and is not shown");
+        return None;
+    }
+    imp.overlay_bytes = bytes;
+    let mut doc = imp.pkg.xml(&name)?;
+    xmlx::resolve_mc(&mut doc.root);
     let over = Part::new(imp.pkg, &name, &doc);
-    let mut sub = IdCtx { fresh: true, ..Default::default() };
+    // The limit on shapes is for all the charts together.
+    let mut sub = IdCtx { fresh: true, count: imp.overlay_shapes, ..Default::default() };
     let mut children = vec![];
     let at = |a: &El, end: &str| {
         let e = a.child(Local(end))?;
@@ -662,8 +687,11 @@ fn drawn_on_chart(imp: &mut Imp, part: &Part, rid: &str, frame: &Shape, depth: u
         let Some(to) = at(a, "to").or_else(ext) else {
             continue;
         };
+        if ![from.0, from.1, to.0, to.1].iter().all(|v| v.is_finite()) {
+            continue;
+        }
         let mut one = a.clone();
-        one.children.retain(|n| !matches!(n, craft_xml::Node::El(e) if e.is(Local("pic")) || e.is(Local("graphicFrame"))));
+        without_pictures(&mut one, 0);
         for mut s in sp_tree(imp, &over, &mut sub, &one, depth + 1) {
             let turned = s.xfrm.unwrap_or_default();
             let (w, h) = (to.0 - from.0, to.1 - from.1);
@@ -673,10 +701,11 @@ fn drawn_on_chart(imp: &mut Imp, part: &Part, rid: &str, frame: &Shape, depth: u
             let (cx, cy) = (from.0 + w / 2.0, from.1 + h / 2.0);
             s.xfrm = Some(Xfrm { x: cx - own_w / 2.0, y: cy - own_h / 2.0, w: own_w, h: own_h, ..turned });
             // Not a shape of the slide, and the same each time it is read.
-            s.id = ShapeId(0);
+            clear_ids(&mut s);
             children.push(s);
         }
     }
+    imp.overlay_shapes = sub.count;
     if children.is_empty() {
         return None;
     }
@@ -721,9 +750,7 @@ fn drawn_diagram(imp: &mut Imp, part: &Part, gd: &El, frame: &Shape, depth: usiz
         return None;
     }
     // Not shapes of the file, and the same each time it is read.
-    for s in &mut children {
-        s.id = ShapeId(0);
-    }
+    children.iter_mut().for_each(clear_ids);
     let kind = ShapeKind::Group { children, child: Xfrm::new(0.0, 0.0, x.w, x.h) };
     Some(Shape { name: frame.name.clone(), xfrm: frame.xfrm, kind, ..Default::default() })
 }
