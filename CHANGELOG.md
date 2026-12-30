@@ -895,6 +895,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `unwrap::auto_unwrap`, `Mesh::try_flat_normals`, `Mesh::append`, `Mesh::append_all`, `Mesh::from_parts` and their
   `_with_limit(s)` forms return the same error when memory for the normals or tangents they compute cannot be reserved.
 
+### craft-draw, craft-ui-contract: an arrow moves the anchor picked just before it
+
+- When a key that picks an anchor or a handle (Page Up, Page Down, Home, End, Select All) and an arrow arrive in one
+  frame, the arrow moves what the key picked. Before, it moved what was selected before. An arrow that came first still
+  moves the old selection. This counts for the path overlay and the tools built on it.
+- New `Intents::nudge_place` gives the arrow's place among the frame's events.
+
 ### craft-color-ui: a swatch picked in the color picker keeps its CMYK or Lab values
 
 - `ColorPickerDialog::swatch_values` takes the model values of each swatch in the Color Swatches view. After a pick, the

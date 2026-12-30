@@ -1,7 +1,7 @@
 //! Key releases routed to the focused component (`Intents::take_release`): each release of a key the window saw go down
 //! arrives once, in order with the presses of its pass, with where the pointer was when the key went up.
 
-use craft_behavior::{Input, Intent, NavMove};
+use craft_behavior::{Input, Intent, KeyRole, NavMove};
 use craft_host::target::{Caps, Os, Runtime, ShellInfo};
 use craft_keymap::Key as KeymapKey;
 use craft_ui::runtime::focus::{FocusTarget, KeyUse};
@@ -112,6 +112,33 @@ fn take_where_reads_text_and_moves_in_arrival_order() {
             "the predicate reader follows event order, placed: {placed}"
         );
     }
+}
+
+#[trial]
+fn a_nudge_has_its_place_among_the_moves_of_its_frame() {
+    let stop = named_id("nudge_reader");
+    let log = RefCell::new(Vec::new());
+    let mut show = |ui: &mut Ui| {
+        widget(ui, stop);
+        register_stop(ui.ctx(), Stop::new(stop, KeyUse::CANVAS.with_moves()).role(KeyRole::new().nudge(true)));
+        let mut intents = intents_of(ui.ctx(), Some(stop), false);
+        let arrow = intents.nudge_place();
+        while let Some((intent, place)) = intents.take_where_placed(|intent| matches!(intent, Intent::Move(..))) {
+            log.borrow_mut().push((intent, place < arrow));
+        }
+        assert_eq!(intents.take_nudge().is_some(), arrow.is_some(), "a nudge has a place");
+        assert_eq!(intents.nudge_place(), None, "a taken nudge has none");
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    craft_ui::runtime::focus::request(&frames.ctx, FocusTarget::Id(stop));
+    frames.idle(2, &mut show);
+    log.borrow_mut().clear();
+    let presses = [Key::PageDown, Key::ArrowRight, Key::PageUp].map(|key| key_press(key, Modifiers::NONE));
+    frames.frame(presses.to_vec(), &mut show);
+    let seen: Vec<(NavMove, bool)> =
+        log.borrow().iter().filter_map(|(intent, before)| if let Intent::Move(mv, _) = intent { Some((*mv, *before)) } else { None }).collect();
+    assert_eq!(seen, [(NavMove::PageDown, true), (NavMove::PageUp, false)], "the page keys on both sides of the arrow");
 }
 
 #[trial]
