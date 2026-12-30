@@ -97,6 +97,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   An opaque fill of the frame now reaches the window's corners, and Windows 11 is asked to round the window. Where the
   system does not take that request, as on Windows 10, the window and its outline are square, and a rounded bevel stays
   rounded. Apps change nothing.
+- The corners stay black for a frame that is translucent or whose bevel is wider than its corner radius.
 - New `craft_window::native::NativeWindow::round_corners` and `Corners`: `round_corners` asks Windows 11 to cut the
   corners. Other systems do nothing. New `NativeWindow::untitled_at` finds a window without a title by its place on Windows.
 
