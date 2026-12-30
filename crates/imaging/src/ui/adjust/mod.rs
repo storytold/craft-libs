@@ -40,7 +40,7 @@ pub use curves_panel::{CurvesMode, CurvesPanel, CurvesPanelOutput, ToneCurves};
 pub use hosted::{AdjustDialogCx, EditPhase, HostedAdjustDialog};
 pub use hue_saturation::{AdjustedFn, HueRangeValue, HueSaturation, HueSaturationEditor, HueSaturationOutput};
 pub use kinds::AdjustmentKind;
-pub use labels::AdjustWords;
+pub use labels::{AdjustWords, HueSaturationDialogWords};
 pub use levels_editor::{Levels, LevelsClip, LevelsEditor, LevelsEditorOutput, LevelsFields, LevelsOutputs, LevelsPart, LevelsWords};
 pub use levels_panel::{LevelsPanel, LevelsPanelOutput};
 pub use mixers::{
