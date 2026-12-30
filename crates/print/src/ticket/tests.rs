@@ -1,4 +1,45 @@
 use super::*;
+
+#[trial]
+fn custom_paper_uses_the_drivers_bounded_dimensions_in_micrometres() {
+    let xml = format!(
+        r#"<f:PrintCapabilities xmlns:f="{NS_PSF}" xmlns:k="{NS_PSK}" xmlns:v="urn:other">
+<f:Feature name="k:PageMediaSize"><f:Option name="v:CustomMediaSize"/><f:Option name="k:CustomMediaSize"/></f:Feature>
+<f:ParameterDef name="v:PageMediaSizeMediaSizeWidth"><f:Property name="f:MaxValue"><f:Value>100</f:Value></f:Property></f:ParameterDef>
+<f:ParameterDef name="k:PageMediaSizeMediaSizeWidth">
+<f:Property name="f:MinValue"><f:Value>78994</f:Value></f:Property><f:Property name="f:MaxValue"><f:Value>1123950</f:Value></f:Property>
+</f:ParameterDef>
+<f:ParameterDef name="k:PageMediaSizeMediaSizeHeight">
+<f:Property name="f:MinValue"><f:Value>139996</f:Value></f:Property><f:Property name="f:MaxValue"><f:Value>91000000</f:Value></f:Property>
+</f:ParameterDef></f:PrintCapabilities>"#
+    );
+    let media = custom_media(&xml).expect("the standard advertised option has both ranges");
+    assert_eq!(media.bounds(), ((78_994, 139_996), (1_123_950, 91_000_000)));
+    assert_eq!(media.fit(1_067_000, 480_000), Some((1_067_000, 480_000)));
+    assert_eq!(media.fit(1_200_000, 480_000), Some((480_000, 1_200_000)));
+    assert!(media.fit(1_200_000, 1_200_000).is_none(), "neither orientation fits the width limit");
+    assert!(custom_media(&xml.replace("<f:Option name=\"k:CustomMediaSize\"/>", "")).is_none());
+}
+
+#[trial]
+fn a_validated_custom_ticket_confirms_both_dimensions_before_printing() {
+    let xml = format!(
+        r#"<f:PrintTicket xmlns:f="{NS_PSF}" xmlns:k="{NS_PSK}" xmlns:a="{NS_PSK}" xmlns:v="urn:other">
+<f:ParameterInit name="v:width"><f:Value>480000</f:Value></f:ParameterInit>
+<f:ParameterInit name="a:width"><f:Value>1067000</f:Value></f:ParameterInit>
+<f:Feature name="k:PageMediaSize"><f:Option name="k:CustomMediaSize">
+<f:ScoredProperty name="k:MediaSizeWidth"><f:ParameterRef name="k:width"/></f:ScoredProperty>
+<f:ScoredProperty name="k:MediaSizeHeight"><f:Value>480000</f:Value></f:ScoredProperty>
+</f:Option></f:Feature><f:Feature name="k:PageOrientation"><f:Option name="k:Landscape"/></f:Feature>
+</f:PrintTicket>"#
+    );
+    let requested = (1_067_000, 480_000);
+    assert_eq!(verify_custom_ticket(&xml, requested, true).unwrap(), requested);
+    let missing = xml.replace("<f:Value>480000</f:Value></f:ScoredProperty>", "<f:Value>0</f:Value></f:ScoredProperty>");
+    assert!(verify_custom_ticket(&missing, requested, true).unwrap_err().to_string().contains("did not confirm both sides"));
+    let resized = xml.replace("<f:Value>1067000</f:Value>", "<f:Value>900000</f:Value>");
+    assert!(verify_custom_ticket(&resized, requested, true).unwrap_err().to_string().contains("changed the paper size"));
+}
 use craft_ui::testing::trial;
 
 /// The namespace of the Brother driver's own keywords.
