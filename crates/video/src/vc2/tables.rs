@@ -19,11 +19,13 @@ pub struct BaseVideoFormat {
     pub fps_den: u32,
     pub par_num: u32,
     pub par_den: u32,
+    /// Clean area: width, height, left offset, top offset.
+    pub clean: (u32, u32, u32, u32),
     pub signal_range_preset: u32,
     pub color_spec_preset: u32,
 }
 
-/// Look up one of the 21 predefined base video formats (`0..=20`, SMPTE ST 2042-1 Table 11.1).
+/// Look up one of the 23 predefined base video formats (`0..=22`, SMPTE ST 2042-1 Table 11.1).
 pub fn base_video_format(index: u32) -> Option<BaseVideoFormat> {
     use ChromaFormat::{Yuv420, Yuv422, Yuv444};
     let fmt = match index {
@@ -37,6 +39,7 @@ pub fn base_video_format(index: u32) -> Option<BaseVideoFormat> {
             fps_den: 1001,
             par_num: 1,
             par_den: 1,
+            clean: (640, 480, 0, 0),
             signal_range_preset: 1,
             color_spec_preset: 0,
         },
@@ -50,6 +53,7 @@ pub fn base_video_format(index: u32) -> Option<BaseVideoFormat> {
             fps_den: 1001,
             par_num: 10,
             par_den: 11,
+            clean: (176, 120, 0, 0),
             signal_range_preset: 1,
             color_spec_preset: 1,
         },
@@ -63,6 +67,7 @@ pub fn base_video_format(index: u32) -> Option<BaseVideoFormat> {
             fps_den: 2,
             par_num: 12,
             par_den: 11,
+            clean: (176, 144, 0, 0),
             signal_range_preset: 1,
             color_spec_preset: 2,
         },
@@ -76,6 +81,7 @@ pub fn base_video_format(index: u32) -> Option<BaseVideoFormat> {
             fps_den: 1001,
             par_num: 10,
             par_den: 11,
+            clean: (352, 240, 0, 0),
             signal_range_preset: 1,
             color_spec_preset: 1,
         },
@@ -89,6 +95,7 @@ pub fn base_video_format(index: u32) -> Option<BaseVideoFormat> {
             fps_den: 2,
             par_num: 12,
             par_den: 11,
+            clean: (352, 288, 0, 0),
             signal_range_preset: 1,
             color_spec_preset: 2,
         },
@@ -102,6 +109,7 @@ pub fn base_video_format(index: u32) -> Option<BaseVideoFormat> {
             fps_den: 1001,
             par_num: 10,
             par_den: 11,
+            clean: (704, 480, 0, 0),
             signal_range_preset: 1,
             color_spec_preset: 1,
         },
@@ -115,6 +123,7 @@ pub fn base_video_format(index: u32) -> Option<BaseVideoFormat> {
             fps_den: 2,
             par_num: 12,
             par_den: 11,
+            clean: (704, 576, 0, 0),
             signal_range_preset: 1,
             color_spec_preset: 2,
         },
@@ -128,6 +137,7 @@ pub fn base_video_format(index: u32) -> Option<BaseVideoFormat> {
             fps_den: 1001,
             par_num: 10,
             par_den: 11,
+            clean: (704, 480, 8, 0),
             signal_range_preset: 3,
             color_spec_preset: 1,
         },
@@ -141,6 +151,7 @@ pub fn base_video_format(index: u32) -> Option<BaseVideoFormat> {
             fps_den: 1,
             par_num: 12,
             par_den: 11,
+            clean: (704, 576, 8, 0),
             signal_range_preset: 3,
             color_spec_preset: 2,
         },
@@ -154,6 +165,7 @@ pub fn base_video_format(index: u32) -> Option<BaseVideoFormat> {
             fps_den: 1001,
             par_num: 1,
             par_den: 1,
+            clean: (1280, 720, 0, 0),
             signal_range_preset: 3,
             color_spec_preset: 3,
         },
@@ -167,6 +179,7 @@ pub fn base_video_format(index: u32) -> Option<BaseVideoFormat> {
             fps_den: 1,
             par_num: 1,
             par_den: 1,
+            clean: (1280, 720, 0, 0),
             signal_range_preset: 3,
             color_spec_preset: 3,
         },
@@ -180,6 +193,7 @@ pub fn base_video_format(index: u32) -> Option<BaseVideoFormat> {
             fps_den: 1001,
             par_num: 1,
             par_den: 1,
+            clean: (1920, 1080, 0, 0),
             signal_range_preset: 3,
             color_spec_preset: 3,
         },
@@ -193,6 +207,7 @@ pub fn base_video_format(index: u32) -> Option<BaseVideoFormat> {
             fps_den: 1,
             par_num: 1,
             par_den: 1,
+            clean: (1920, 1080, 0, 0),
             signal_range_preset: 3,
             color_spec_preset: 3,
         },
@@ -206,6 +221,7 @@ pub fn base_video_format(index: u32) -> Option<BaseVideoFormat> {
             fps_den: 1001,
             par_num: 1,
             par_den: 1,
+            clean: (1920, 1080, 0, 0),
             signal_range_preset: 3,
             color_spec_preset: 3,
         },
@@ -219,6 +235,7 @@ pub fn base_video_format(index: u32) -> Option<BaseVideoFormat> {
             fps_den: 1,
             par_num: 1,
             par_den: 1,
+            clean: (1920, 1080, 0, 0),
             signal_range_preset: 3,
             color_spec_preset: 3,
         },
@@ -232,6 +249,7 @@ pub fn base_video_format(index: u32) -> Option<BaseVideoFormat> {
             fps_den: 1,
             par_num: 1,
             par_den: 1,
+            clean: (2048, 1080, 0, 0),
             signal_range_preset: 4,
             color_spec_preset: 4,
         },
@@ -245,6 +263,7 @@ pub fn base_video_format(index: u32) -> Option<BaseVideoFormat> {
             fps_den: 1,
             par_num: 1,
             par_den: 1,
+            clean: (4096, 2160, 0, 0),
             signal_range_preset: 4,
             color_spec_preset: 4,
         },
@@ -258,8 +277,9 @@ pub fn base_video_format(index: u32) -> Option<BaseVideoFormat> {
             fps_den: 1001,
             par_num: 1,
             par_den: 1,
+            clean: (3840, 2160, 0, 0),
             signal_range_preset: 3,
-            color_spec_preset: 3,
+            color_spec_preset: 5,
         },
         18 => BaseVideoFormat {
             width: 3840,
@@ -271,8 +291,9 @@ pub fn base_video_format(index: u32) -> Option<BaseVideoFormat> {
             fps_den: 1,
             par_num: 1,
             par_den: 1,
+            clean: (3840, 2160, 0, 0),
             signal_range_preset: 3,
-            color_spec_preset: 3,
+            color_spec_preset: 5,
         },
         19 => BaseVideoFormat {
             width: 7680,
@@ -284,8 +305,9 @@ pub fn base_video_format(index: u32) -> Option<BaseVideoFormat> {
             fps_den: 1001,
             par_num: 1,
             par_den: 1,
+            clean: (7680, 4320, 0, 0),
             signal_range_preset: 3,
-            color_spec_preset: 3,
+            color_spec_preset: 5,
         },
         20 => BaseVideoFormat {
             width: 7680,
@@ -297,6 +319,35 @@ pub fn base_video_format(index: u32) -> Option<BaseVideoFormat> {
             fps_den: 1,
             par_num: 1,
             par_den: 1,
+            clean: (7680, 4320, 0, 0),
+            signal_range_preset: 3,
+            color_spec_preset: 5,
+        },
+        21 => BaseVideoFormat {
+            width: 1920,
+            height: 1080,
+            chroma: Yuv422,
+            interlaced: false,
+            top_field_first: true,
+            fps_num: 24000,
+            fps_den: 1001,
+            par_num: 1,
+            par_den: 1,
+            clean: (1920, 1080, 0, 0),
+            signal_range_preset: 3,
+            color_spec_preset: 3,
+        },
+        22 => BaseVideoFormat {
+            width: 720,
+            height: 486,
+            chroma: Yuv422,
+            interlaced: true,
+            top_field_first: false,
+            fps_num: 30000,
+            fps_den: 1001,
+            par_num: 10,
+            par_den: 11,
+            clean: (720, 486, 0, 0),
             signal_range_preset: 3,
             color_spec_preset: 3,
         },
@@ -305,7 +356,7 @@ pub fn base_video_format(index: u32) -> Option<BaseVideoFormat> {
     Some(fmt)
 }
 
-/// Preset frame rate table (`1..=10`, SMPTE ST 2042-1 Table 11.2).
+/// Preset frame rate table (`1..=16`, SMPTE ST 2042-1 Table 11.3).
 pub fn preset_frame_rate(index: u32) -> Option<(u32, u32)> {
     match index {
         1 => Some((24000, 1001)),
@@ -318,11 +369,17 @@ pub fn preset_frame_rate(index: u32) -> Option<(u32, u32)> {
         8 => Some((60, 1)),
         9 => Some((15000, 1001)),
         10 => Some((25, 2)),
+        11 => Some((48, 1)),
+        12 => Some((48000, 1001)),
+        13 => Some((96, 1)),
+        14 => Some((100, 1)),
+        15 => Some((120_000, 1001)),
+        16 => Some((120, 1)),
         _ => None,
     }
 }
 
-/// Preset pixel aspect ratio table (`1..=6`, SMPTE ST 2042-1 Table 11.3).
+/// Preset pixel aspect ratio table (`1..=6`, SMPTE ST 2042-1 Table 11.4).
 pub fn preset_pixel_aspect_ratio(index: u32) -> Option<(u32, u32)> {
     match index {
         1 => Some((1, 1)),
@@ -335,7 +392,7 @@ pub fn preset_pixel_aspect_ratio(index: u32) -> Option<(u32, u32)> {
     }
 }
 
-/// Preset colour specification table (`0..=4`, SMPTE ST 2042-1 Table 11.6), mapped to ITU-T H.273
+/// Preset colour specification table (`0..=7`, SMPTE ST 2042-1 Table 11.6), mapped to ITU-T H.273
 /// code points.
 pub fn preset_color_spec(index: u32, full_range: bool) -> Option<ColorSpec> {
     match index {
@@ -348,6 +405,10 @@ pub fn preset_color_spec(index: u32, full_range: bool) -> Option<ColorSpec> {
         // 4 = D-Cinema (D-Cinema primaries, reversible matrix, D-Cinema transfer: ST 428-1 XYZ primaries,
         // YCgCo, ST 428-1 transfer)
         4 => Some(ColorSpec { primaries: 10, transfer: 17, matrix: 8, full_range }),
+        // 5 = UHDTV (BT.2020), 6 = HDR-TV PQ, 7 = HDR-TV HLG
+        5 => Some(ColorSpec { primaries: 9, transfer: 1, matrix: 9, full_range }),
+        6 => Some(ColorSpec { primaries: 9, transfer: 16, matrix: 9, full_range }),
+        7 => Some(ColorSpec { primaries: 9, transfer: 18, matrix: 9, full_range }),
         _ => None,
     }
 }
@@ -582,11 +643,17 @@ pub(super) fn slice_subband_bounds(sw: usize, sh: usize, sx: usize, sy: usize, s
     (x0, x1, y0, y1)
 }
 
-/// Number of bits used for `slice_y_length` in a Low Delay slice of `slice_bytes` bytes:
-/// `ceil(log2(8 * slice_bytes + 1))` (SMPTE ST 2042-1 §13.5.3).
+/// Number of bits of `slice_y_length` in a Low Delay slice of `slice_bytes` bytes:
+/// `intlog2(8 * slice_bytes - 7)` (SMPTE ST 2042-1 §13.5.3).
 #[inline]
 pub(super) fn ld_length_bits(slice_bytes: usize) -> u32 {
-    if slice_bytes == 0 { 1 } else { 32 - ((8 * slice_bytes) as u32).leading_zeros() }
+    ceil_log2((8 * slice_bytes as u64).saturating_sub(7))
+}
+
+/// `intlog2(n)` (SMPTE ST 2042-1 §5): the smallest `m` with `n <= 2^m`.
+#[inline]
+pub(super) fn ceil_log2(n: u64) -> u32 {
+    n.max(1).next_power_of_two().trailing_zeros()
 }
 
 /// 2D intra DC prediction for Low Delay `LL_0` coefficients (SMPTE ST 2042-1 §13.5.5).

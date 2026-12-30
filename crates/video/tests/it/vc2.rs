@@ -6,7 +6,7 @@ use std::process::Command;
 use craft_video::frame::{ColorFamily, Samples, Subsampling, VideoFrame};
 use craft_video::vc2::{
     ChromaFormat, ColorSpec, Decoder, Encoder, EncoderConfig, Error, Frame, PARSE_INFO_PREFIX, ParseCode, Profile, QuantMatrixMode, RateControl,
-    WaveletFilter, decode_frame, probe, split_parse_units,
+    SequenceHeader, SignalRange, WaveletFilter, decode_frame, probe, split_parse_units,
 };
 
 fn synth_frame(width: u32, height: u32, chroma: ChromaFormat, bit_depth: u8, t: u32) -> Frame {
@@ -351,7 +351,10 @@ fn ffmpeg_decodes_our_vc2_encoder_bit_exactly() {
         child.stdin.take().expect("stdin").write_all(&bs).expect("write bs");
         let out = child.wait_with_output().expect("wait ffmpeg");
         let diag = String::from_utf8_lossy(&out.stderr);
-        assert!(out.status.success() && diag.trim().is_empty(), "{pix_fmt} {profile:?} {wavelet:?}: {diag}");
+        // Low Delay streams have major version 1 (§11.2.2), which ffmpeg decodes with this notice.
+        let notice = |l: &str| profile == Profile::LowDelay && l.contains("Stream is old and may not work");
+        let clean = diag.lines().all(|l| l.trim().is_empty() || notice(l));
+        assert!(out.status.success() && clean, "{pix_fmt} {profile:?} {wavelet:?}: {diag}");
         let (ff_y, ff_u, ff_v) = unpack_raw_planar(&out.stdout, 64, 32, chroma, bit_depth);
 
         assert_eq!(our_dec.y, ff_y, "encoder/decoder Y matches ffmpeg bit-exactly for {pix_fmt} {profile:?} {wavelet:?} {rate:?}");
@@ -590,4 +593,131 @@ fn extreme_coefficients_and_signal_ranges_do_not_overflow() {
     let mut hostile = Vec::new();
     push_unit(&mut hostile, ParseCode::SequenceHeader, &seq.write().expect("header"));
     assert!(matches!(probe(&hostile), Err(Error::Unsupported(_))));
+}
+
+/// One unit per field: header, picture and end of sequence.
+fn field_sequences(count: u32) -> Vec<Vec<u8>> {
+    let fields: Vec<Frame> = (0..count).map(|t| synth_frame(64, 32, ChromaFormat::Yuv422, 8, t)).collect();
+    let stream = field_stream(&fields);
+    let mut out = vec![Vec::new()];
+    for u in split_parse_units(&stream).expect("units") {
+        push_unit(out.last_mut().expect("sequence"), u.code, u.payload);
+        if u.code == ParseCode::EndOfSequence {
+            out.push(Vec::new());
+        }
+    }
+    out.pop();
+    out
+}
+
+#[test]
+fn fields_of_unrelated_sequences_with_the_same_header_are_not_paired() {
+    let f = field_sequences(4);
+    let frame = |dec: &mut Decoder, parts: &[usize]| dec.decode(&parts.iter().flat_map(|&i| f[i].clone()).collect::<Vec<_>>());
+    let whole = frame(&mut Decoder::new(), &[2, 3]).expect("fields 2 and 3").remove(0);
+
+    // A first field followed by the first field of another frame, a repeat of itself, or the second
+    // field of another frame.
+    for next in [0, 2, 3] {
+        let mut dec = Decoder::new();
+        assert!(frame(&mut dec, &[0]).expect("first field").is_empty());
+        assert!(matches!(frame(&mut dec, &[next]), Err(Error::Invalid(_))), "field {next} after field 0");
+        if next == 2 {
+            assert_eq!(frame(&mut dec, &[3]).expect("the rest of the new frame"), std::slice::from_ref(&whole));
+        }
+    }
+    // A stream cut in the middle of a frame.
+    let mut dec = Decoder::new();
+    assert!(matches!(frame(&mut dec, &[1]), Err(Error::Invalid(_))));
+    assert_eq!(frame(&mut dec, &[2, 3]).expect("next frame"), [whole]);
+    // A splice between whole frames is no error, whatever the numbers.
+    assert_eq!(frame(&mut Decoder::new(), &[2, 3, 0, 1]).expect("splice").len(), 2);
+}
+
+#[test]
+fn a_header_keeps_its_field_order_and_clean_area() {
+    let mut cfg = EncoderConfig::new(720, 480, ChromaFormat::Yuv422, 8);
+    cfg.interlaced = true;
+    for top_field_first in [true, false] {
+        cfg.top_field_first = top_field_first;
+        let mut seq = Encoder::new(cfg.clone()).expect("encoder").sequence_header().clone();
+        (seq.clean_width, seq.left_offset) = (704, 8);
+        assert_eq!(SequenceHeader::parse(&seq.write().expect("header")).expect("parse"), seq);
+    }
+}
+
+/// An 8x8 4:4:4 Haar picture of depth 1 in one Low Delay slice of `slice_bytes`, whose luma length
+/// field has `length_bits`.
+fn low_delay_picture(slice_bytes: u32, length_bits: usize) -> Vec<u8> {
+    let stream = small_picture(2, "", 1, &[]);
+    let units = split_parse_units(&stream).expect("units");
+    let mut out = Vec::new();
+    push_unit(&mut out, ParseCode::SequenceHeader, units[0].payload);
+    let header = [uint(3), uint(1), uint(1), uint(1), uint(slice_bytes), uint(1), "0".into()].concat();
+    let luma = format!("{}0", uint(40));
+    let slice = format!("0000000{:0length_bits$b}{luma}{}1", luma.len(), uint(20));
+    let mut picture = vec![0; 4];
+    picture.extend(bytes_of(&header, '0'));
+    let end = picture.len() + slice_bytes as usize;
+    picture.extend(bytes_of(&slice, '1'));
+    picture.resize(end, 0xFF);
+    push_unit(&mut out, ParseCode::LowDelayPicture, &picture);
+    out
+}
+
+#[test]
+fn low_delay_length_field_is_as_wide_as_the_slice_needs() {
+    // intlog2(8 * bytes - 7): 8 bits for 32 bytes, 9 for 33.
+    let a = decode_frame(&low_delay_picture(32, 8)).expect("32 bytes");
+    let b = decode_frame(&low_delay_picture(33, 9)).expect("33 bytes");
+    assert_ne!(a.y[0], a.cr[0], "the luma coefficient reaches the picture");
+    assert_ne!(a.cb[0], a.cr[0], "the colour difference coefficient reaches the picture");
+    assert_eq!((a.y, a.cb, a.cr), (b.y, b.cb, b.cr));
+}
+
+#[test]
+fn custom_signal_ranges_take_their_depth_from_the_excursion() {
+    let mut seq = probe(&small_picture(2, "", 1, &[])).expect("sequence header");
+    seq.signal_range =
+        SignalRange { luma_offset: 40, luma_excursion: 255, chroma_offset: 128, chroma_excursion: 200, bit_depth: 8, full_range: false };
+    assert_eq!(SequenceHeader::parse(&seq.write().expect("header")).expect("parse").signal_range, seq.signal_range);
+    seq.signal_range.chroma_excursion = 511;
+    assert!(matches!(SequenceHeader::parse(&seq.write().expect("header")), Err(Error::Unsupported(_))));
+}
+
+#[test]
+fn units_that_cannot_be_decoded_are_reported() {
+    for code in [0xCC, 0xEC, 0x08] {
+        let mut stream = small_picture(2, "", 1, &[]);
+        push_unit(&mut stream, ParseCode::from_byte(code), &[0; 8]);
+        assert!(matches!(Decoder::new().decode(&stream), Err(Error::Unsupported(_))), "parse code {code:#x}");
+    }
+}
+
+#[test]
+fn a_picture_of_unknown_length_does_not_swallow_the_next() {
+    let mut enc = Encoder::new(EncoderConfig::new(64, 32, ChromaFormat::Yuv422, 8)).expect("encoder");
+    let mut stream = Vec::new();
+    for t in 0..3 {
+        stream.extend(enc.encode(&synth_frame(64, 32, ChromaFormat::Yuv422, 8, t)).expect("encode"));
+    }
+    stream.extend(enc.finish());
+    let known = Decoder::new().decode(&stream).expect("known lengths");
+    let starts: Vec<usize> = stream.windows(5).enumerate().filter(|(_, w)| w == b"BBCD\xE8").map(|(i, _)| i).collect();
+    for i in starts {
+        stream[i + 5..i + 9].fill(0);
+    }
+    assert_eq!(known.len(), 3);
+    assert_eq!(Decoder::new().decode(&stream).expect("unknown lengths"), known);
+}
+
+#[test]
+fn depth_five_always_carries_its_quantisation_matrix() {
+    let mut cfg = EncoderConfig::new(64, 64, ChromaFormat::Yuv444, 8);
+    cfg.depth = 5;
+    (cfg.slices_x, cfg.slices_y) = (1, 1);
+    cfg.rate = RateControl::QuantIndex(0);
+    let src = synth_frame(64, 64, ChromaFormat::Yuv444, 8, 1);
+    let got = decode_frame(&Encoder::new(cfg).expect("encoder").encode(&src).expect("encode")).expect("decode");
+    assert_eq!(got.y, src.y);
 }

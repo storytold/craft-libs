@@ -68,18 +68,28 @@ impl Decoder {
                     let seq = self.seq.as_ref().ok_or(Error::Invalid("VC-2 picture before sequence_header"))?;
                     let pic = decode_picture_unit(seq, u.code, u.payload)?;
                     if seq.picture_coding_mode == 1 {
-                        if let Some(first) = self.pending_field.take() {
-                            out.push(weave_fields(seq, &first, &pic));
-                        } else {
-                            self.pending_field = Some(pic);
+                        // The first field of a frame has an even picture number and the second the
+                        // next one (§12.2). Anything else is a cut: the two fields are unrelated.
+                        let number = pic.picture_number;
+                        match self.pending_field.take() {
+                            Some(first) if first.picture_number + 1 == number => out.push(weave_fields(seq, &first, &pic)),
+                            held => {
+                                let starts_frame = number.is_multiple_of(2);
+                                self.pending_field = starts_frame.then_some(pic);
+                                if held.is_some() || !starts_frame {
+                                    return Err(Error::Invalid("VC-2 field without the other field of its frame"));
+                                }
+                            }
                         }
                     } else {
                         out.push(pic);
                     }
                 }
                 // Some encoders end the sequence after every field, so a held field stays: the next
-                // picture completes it if its sequence header is the same.
-                ParseCode::EndOfSequence | ParseCode::AuxiliaryData | ParseCode::PaddingData | ParseCode::Other(_) => {}
+                // picture completes it if its sequence header is the same and its number follows.
+                ParseCode::EndOfSequence | ParseCode::AuxiliaryData | ParseCode::PaddingData => {}
+                ParseCode::Other(0xCC | 0xEC) => return Err(Error::Unsupported("VC-2 picture fragments")),
+                ParseCode::Other(_) => return Err(Error::Unsupported("VC-2 data unit with an unknown parse code")),
             }
         }
         Ok(out)

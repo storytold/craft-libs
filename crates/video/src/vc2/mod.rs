@@ -3,12 +3,14 @@
 //!
 //! - **Decoder** (feature `vc2-decode`: [`Decoder`], [`decode_frame`], [`probe`]):
 //!   decodes VC-2 streams and access units (`BBCD` parse info blocks), supporting High Quality
-//!   (`0xE8`) and Low Delay (`0xC8`) intra pictures, all 21 base video formats (`0..=20`) with
+//!   (`0xE8`) and Low Delay (`0xC8`) intra pictures, all 23 base video formats (`0..=22`) with
 //!   custom source parameter overrides, 4:2:0, 4:2:2, and 4:4:4 chroma formats at 8, 10, and
 //!   12 bits per sample (plus custom bit depths up to 16 bits), all 7 integer lifting wavelet
 //!   transforms (`Deslauriers-Dubuc (9,7)`, `LeGall (5,3)`, `Deslauriers-Dubuc (13,7)`,
 //!   `Haar (no shift)`, `Haar (with shift)`, `Fidelity`, and `Daubechies (9,7)`), default and
-//!   custom quantisation matrices, and progressive or interlaced field coding.
+//!   custom quantisation matrices, and progressive or interlaced field coding. Picture fragments
+//!   (`0xCC`, `0xEC`), horizontal-only transforms and components of different depths are refused
+//!   as [`Error::Unsupported`].
 //! - **Encoder** (feature `vc2-encode`: [`Encoder`], [`EncoderConfig`]):
 //!   encodes 8-, 10-, and 12-bit 4:2:0, 4:2:2, and 4:4:4 frames into SMPTE ST 2042-1 High Quality
 //!   or Low Delay profile access units (`BBCD` sequence header, picture parse unit, and
@@ -147,13 +149,24 @@ pub struct SignalRange {
 }
 
 impl SignalRange {
-    /// Preset signal range index (`1..=4` in Table 11.5).
+    /// Preset signal range (`1..=8` in Table 11.5).
     pub fn from_preset(idx: u32) -> Option<Self> {
         match idx {
             1 => Some(Self { luma_offset: 0, luma_excursion: 255, chroma_offset: 128, chroma_excursion: 255, bit_depth: 8, full_range: true }),
             2 => Some(Self { luma_offset: 16, luma_excursion: 219, chroma_offset: 128, chroma_excursion: 224, bit_depth: 8, full_range: false }),
             3 => Some(Self { luma_offset: 64, luma_excursion: 876, chroma_offset: 512, chroma_excursion: 896, bit_depth: 10, full_range: false }),
             4 => Some(Self { luma_offset: 256, luma_excursion: 3504, chroma_offset: 2048, chroma_excursion: 3584, bit_depth: 12, full_range: false }),
+            5 => Self::for_bit_depth(10, true),
+            6 => Self::for_bit_depth(12, true),
+            7 => Some(Self {
+                luma_offset: 4096,
+                luma_excursion: 56064,
+                chroma_offset: 32768,
+                chroma_excursion: 57344,
+                bit_depth: 16,
+                full_range: false,
+            }),
+            8 => Some(Self { luma_offset: 0, luma_excursion: 65535, chroma_offset: 32768, chroma_excursion: 65535, bit_depth: 16, full_range: true }),
             _ => None,
         }
     }
@@ -175,7 +188,8 @@ impl SignalRange {
         }
     }
 
-    /// Preset index (`1..=4`) if this matches one of the standard presets, else `0` (custom).
+    /// Preset index (`1..=4`) if this matches a preset that every version of the standard has, else
+    /// `0` (custom).
     pub fn preset_index(self) -> u32 {
         for idx in 1..=4 {
             if Self::from_preset(idx) == Some(self) {

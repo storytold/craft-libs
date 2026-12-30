@@ -3,9 +3,7 @@
 
 use craft_media::bitstream::BitWriter;
 
-use super::header::{
-    PARSE_INFO_LEN, ParseCode, SequenceHeader, align_writer, required_major_version_for_color, write_parse_info, write_sint, write_uint,
-};
+use super::header::{PARSE_INFO_LEN, ParseCode, SequenceHeader, align_writer, required_major_version, write_parse_info, write_sint, write_uint};
 use super::tables::{
     MAX_QUANT_INDEX, color_quant_matrix, dc_predict, default_quant_matrix, dequantize, ld_length_bits, midpoint_offset, padded_dims, quantize,
     slice_subband_bounds,
@@ -160,7 +158,7 @@ impl Encoder {
         let num_subbands = 3 * cfg.depth + 1;
         let (qmat, custom_qmat) = match &cfg.quant_matrix {
             QuantMatrixMode::Default => {
-                (default_quant_matrix(cfg.wavelet, cfg.depth).ok_or_else(|| Error::Input("missing default quant matrix".into()))?, false)
+                (default_quant_matrix(cfg.wavelet, cfg.depth).ok_or_else(|| Error::Input("missing default quant matrix".into()))?, cfg.depth > 4)
             }
             QuantMatrixMode::Color => (color_quant_matrix(cfg.depth), true),
             QuantMatrixMode::Flat => (vec![0u8; num_subbands], true),
@@ -185,8 +183,8 @@ impl Encoder {
 
         let signal_range = SignalRange::for_bit_depth(cfg.bit_depth, cfg.color.full_range)
             .ok_or_else(|| Error::Input("invalid bit depth for signal range".into()))?;
-        let version_major = required_major_version_for_color(cfg.color, signal_range.full_range)?;
-        let seq = SequenceHeader {
+        let version_major = required_major_version(cfg.profile, cfg.color, signal_range.full_range)?;
+        let mut seq = SequenceHeader {
             version_major,
             version_minor: 0,
             profile: cfg.profile,
@@ -209,6 +207,7 @@ impl Encoder {
             color: cfg.color,
             picture_coding_mode: 0,
         };
+        seq.base_video_format = seq.carrier_format();
         let seq_payload = seq.write()?;
 
         Ok(Self { cfg, seq, seq_payload, qmat, custom_qmat, picture_number: 0, prev_parse_offset: 0 })
@@ -454,10 +453,13 @@ impl Encoder {
                         payloads.push(LdSlice { qindex: fixed_q, y_coeffs, c_coeffs });
                     }
                 }
-                (max_slice_bytes, payloads)
+                (max_slice_bytes + usize::from(max_slice_bytes.is_power_of_two()), payloads)
             }
             RateControl::TargetFrameBytes(total) => {
-                let sb = (total / num_slices.max(1)).max(16);
+                // Decoders disagree on the width of `slice_y_length` in slices of a power of two bytes
+                // (ffmpeg reads one bit more than §13.5.3), so neither rate mode uses such a size.
+                let sb = (total / num_slices.max(1)).max(17);
+                let sb = sb - usize::from(sb.is_power_of_two());
                 let len_bits = ld_length_bits(sb);
                 let total_bits = sb * 8;
                 let header_bits = 7 + (len_bits as usize);

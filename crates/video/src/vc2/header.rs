@@ -4,8 +4,8 @@
 use craft_media::bitstream::{BitReader, BitWriter};
 
 use super::tables::{
-    base_video_format, default_quant_matrix, matrix_from_h273, matrix_to_h273, preset_color_spec, preset_frame_rate, preset_pixel_aspect_ratio,
-    primaries_from_h273, primaries_to_h273, transfer_from_h273, transfer_to_h273,
+    base_video_format, ceil_log2, default_quant_matrix, matrix_from_h273, matrix_to_h273, preset_color_spec, preset_frame_rate,
+    preset_pixel_aspect_ratio, primaries_from_h273, primaries_to_h273, transfer_from_h273, transfer_to_h273,
 };
 use super::{ChromaFormat, ColorSpec, Error, MAX_DIMENSION, Profile, Result, SignalRange, WaveletFilter};
 
@@ -92,7 +92,7 @@ pub fn split_parse_units(data: &[u8]) -> Result<Vec<ParseUnit<'_>>> {
         let next_parse_offset = u32::from_be_bytes([data[pos + 5], data[pos + 6], data[pos + 7], data[pos + 8]]);
         let previous_parse_offset = u32::from_be_bytes([data[pos + 9], data[pos + 10], data[pos + 11], data[pos + 12]]);
         let unit_end = if next_parse_offset == 0 {
-            if code == ParseCode::EndOfSequence { pos + PARSE_INFO_LEN } else { data.len() }
+            if code == ParseCode::EndOfSequence { pos + PARSE_INFO_LEN } else { next_unit_start(data, pos) }
         } else {
             let step = next_parse_offset as usize;
             if step < PARSE_INFO_LEN {
@@ -110,6 +110,18 @@ pub fn split_parse_units(data: &[u8]) -> Result<Vec<ParseUnit<'_>>> {
         return Err(Error::Truncated);
     }
     Ok(units)
+}
+
+/// Start of the unit after the one at `pos` when its length was not known to the encoder (§10.5.1):
+/// the next header that points back to `pos`, or the end of `data`.
+fn next_unit_start(data: &[u8], pos: usize) -> usize {
+    let first = pos + PARSE_INFO_LEN;
+    let mut headers = data[first..].windows(PARSE_INFO_LEN).enumerate();
+    let next = headers.find(|(i, w)| {
+        let previous = u32::from_be_bytes([w[9], w[10], w[11], w[12]]) as usize;
+        w[..4] == PARSE_INFO_PREFIX && previous == PARSE_INFO_LEN + i
+    });
+    next.map_or(data.len(), |(i, _)| first + i)
 }
 
 /// Write a 13-byte `parse_info()` block (§10.5.1).
@@ -290,19 +302,13 @@ impl SequenceHeader {
         }
 
         let mut interlaced = base.interlaced;
-        let mut top_field_first = base.top_field_first;
+        // Only the base video format sets the field order (§11.4.5).
+        let top_field_first = base.top_field_first;
         if r.read_bit().map_err(|_| Error::Truncated)? {
             let scan = read_uint(&mut r)?;
             match scan {
                 0 => interlaced = false,
-                1 => {
-                    interlaced = true;
-                    top_field_first = true;
-                }
-                2 => {
-                    interlaced = true;
-                    top_field_first = false;
-                }
+                1 => interlaced = true,
                 _ => return Err(Error::Invalid("invalid source_sampling scan format")),
             }
         }
@@ -338,15 +344,17 @@ impl SequenceHeader {
             }
         }
 
-        let mut clean_width = width;
-        let mut clean_height = height;
-        let mut left_offset = 0;
-        let mut top_offset = 0;
+        let (mut clean_width, mut clean_height, mut left_offset, mut top_offset) = base.clean;
         if r.read_bit().map_err(|_| Error::Truncated)? {
             clean_width = read_uint(&mut r)?;
             clean_height = read_uint(&mut r)?;
             left_offset = read_uint(&mut r)?;
             top_offset = read_uint(&mut r)?;
+        }
+        // Many streams change the frame size and leave the clean area of the base format.
+        let inside = |size: u32, offset: u32, frame: u32| size.checked_add(offset).is_some_and(|end| end <= frame);
+        if !inside(clean_width, left_offset, width) || !inside(clean_height, top_offset, height) {
+            (clean_width, clean_height, left_offset, top_offset) = (width, height, 0, 0);
         }
 
         let mut signal_range = SignalRange::from_preset(base.signal_range_preset).ok_or(Error::Invalid("invalid base signal range"))?;
@@ -361,11 +369,15 @@ impl SequenceHeader {
                 if luma_excursion <= 0 || chroma_excursion <= 0 {
                     return Err(Error::Invalid("signal range excursion must be positive"));
                 }
-                let max_val = (luma_offset + luma_excursion).max(chroma_offset + chroma_excursion / 2);
-                if max_val > 0xFFFF {
-                    return Err(Error::Unsupported("VC-2 bit depth above 16"));
+                // The excursions alone set the depth of each component (§11.6.3).
+                let depth_of = |excursion: i32| ceil_log2(excursion as u64 + 1) as u8;
+                let bit_depth = depth_of(luma_excursion);
+                if depth_of(chroma_excursion) != bit_depth {
+                    return Err(Error::Unsupported("VC-2 luma and colour difference depths differ"));
                 }
-                let bit_depth = (32 - (max_val as u32).leading_zeros()).max(8) as u8;
+                if bit_depth < 8 {
+                    return Err(Error::Unsupported("VC-2 bit depth below 8"));
+                }
                 let full_range = luma_offset == 0 && luma_excursion == (1 << bit_depth) - 1;
                 signal_range = SignalRange { luma_offset, luma_excursion, chroma_offset, chroma_excursion, bit_depth, full_range };
             } else {
@@ -401,6 +413,9 @@ impl SequenceHeader {
         if picture_coding_mode == 1 && !height.is_multiple_of(2) {
             return Err(Error::Invalid("field-coded VC-2 stream has odd frame height"));
         }
+        if picture_coding_mode == 1 && chroma == ChromaFormat::Yuv420 && !height.is_multiple_of(4) {
+            return Err(Error::Unsupported("4:2:0 fields with an odd number of colour difference lines"));
+        }
 
         Ok(Self {
             version_major,
@@ -427,6 +442,12 @@ impl SequenceHeader {
         })
     }
 
+    /// Base video format to write: 0 (custom), or a top-field-first one when the field order matters,
+    /// because only the base format can state it (§11.4.5). Every other parameter is overridden.
+    pub(super) fn carrier_format(&self) -> u32 {
+        if self.top_field_first && (self.interlaced || self.picture_coding_mode == 1) { 8 } else { 0 }
+    }
+
     /// Encode `sequence_header()` payload bytes (§11.1).
     pub fn write(&self) -> Result<Vec<u8>> {
         let mut w = BitWriter::new();
@@ -434,7 +455,8 @@ impl SequenceHeader {
         write_uint(&mut w, u32::from(self.version_minor));
         write_uint(&mut w, self.profile.code());
         write_uint(&mut w, u32::from(self.level));
-        write_uint(&mut w, 0); // base_video_format = 0 (custom format)
+        let base = self.carrier_format();
+        write_uint(&mut w, base);
 
         // 1. custom_dimensions_flag
         w.write_bit(true);
@@ -447,14 +469,7 @@ impl SequenceHeader {
 
         // 3. custom_scan_format_flag
         w.write_bit(true);
-        let scan = if !self.interlaced {
-            0
-        } else if self.top_field_first {
-            1
-        } else {
-            2
-        };
-        write_uint(&mut w, scan);
+        write_uint(&mut w, u32::from(self.interlaced));
 
         // 4. custom_frame_rate_flag
         w.write_bit(true);
@@ -469,7 +484,11 @@ impl SequenceHeader {
         write_uint(&mut w, self.par_den.max(1));
 
         // 6. custom_clean_area_flag
-        w.write_bit(false);
+        w.write_bit(true);
+        write_uint(&mut w, self.clean_width);
+        write_uint(&mut w, self.clean_height);
+        write_uint(&mut w, self.left_offset);
+        write_uint(&mut w, self.top_offset);
 
         // 7. custom_signal_range_flag
         w.write_bit(true);
@@ -484,8 +503,12 @@ impl SequenceHeader {
 
         // 8. custom_color_spec_flag
         match resolve_color_spec(self.color, self.signal_range.full_range)? {
-            ColorSpecEncoding::Base => {
+            ColorSpecEncoding::Base if base == 0 => {
                 w.write_bit(false);
+            }
+            ColorSpecEncoding::Base => {
+                w.write_bit(true);
+                write_uint(&mut w, 3); // HDTV, the colours of format 0
             }
             ColorSpecEncoding::Preset(idx) => {
                 w.write_bit(true);
@@ -543,8 +566,14 @@ pub(super) fn resolve_color_spec(color: ColorSpec, full_range: bool) -> Result<C
 }
 
 #[cfg(feature = "vc2-encode")]
-pub(super) fn required_major_version_for_color(color: ColorSpec, full_range: bool) -> Result<u8> {
-    Ok(if resolve_color_spec(color, full_range)?.requires_v3() { 3 } else { 2 })
+pub(super) fn required_major_version(profile: Profile, color: ColorSpec, full_range: bool) -> Result<u8> {
+    Ok(if resolve_color_spec(color, full_range)?.requires_v3() {
+        3
+    } else if profile == Profile::HighQuality {
+        2
+    } else {
+        1
+    })
 }
 
 /// Picture-level wavelet transform and slice parameters (`transform_parameters()`, §12.4).
@@ -599,7 +628,7 @@ impl TransformParams {
         let slices_x = read_uint(&mut r)? as usize;
         let slices_y = read_uint(&mut r)? as usize;
         if slices_x == 0 || slices_y == 0 || slices_x > 4096 || slices_y > 4096 {
-            return Err(Error::Invalid("invalid VC-2 slice grid dimensions"));
+            return Err(Error::Unsupported("VC-2 slice grid outside 1..=4096 in either direction"));
         }
 
         let (slice_prefix_bytes, slice_size_scaler, ld_slice_bytes) = match code {
@@ -631,6 +660,8 @@ impl TransformParams {
                 qm.push(q);
             }
             qm
+        } else if depth > 4 {
+            return Err(Error::Invalid("a transform depth above 4 needs a custom quantisation matrix"));
         } else {
             default_quant_matrix(wavelet, depth).ok_or(Error::Invalid("missing default quantisation matrix"))?
         };
