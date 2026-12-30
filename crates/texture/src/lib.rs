@@ -38,6 +38,9 @@
 //! occlusion, roughness and metallic into one RGBA image. Both read a [`ScalarSource`] one row at
 //! a time, so a tiled surface is read in place instead of copied into a float plane.
 //!
+//! [`relief`] finds how artwork laid on a photographed surface shifts to follow it, from a depth
+//! picture or from the folds that the photo shows.
+//!
 //! [`mip`] builds mip chains with a box filter and samples them at the level of detail of a
 //! footprint, with nearest or linear filtering between levels.
 #![forbid(unsafe_code)]
@@ -61,6 +64,7 @@ use rayon::prelude::*;
 pub mod decode;
 pub mod normal;
 pub mod packing;
+pub mod relief;
 mod source;
 pub mod texture_set;
 #[cfg(test)]

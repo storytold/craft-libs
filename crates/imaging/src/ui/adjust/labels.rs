@@ -123,6 +123,9 @@ craft_ui::words! {
         color: "adjust.color" = "Color";
         filter_color: "adjust.filterColor" = "Filter Color";
         density: "adjust.density" = "Density";
+        /// Photo Filter's checkbox in the dialog, in sentence case as the reference application writes it there; Color
+        /// Balance and the Properties panel keep `preserve_luminosity`.
+        photo_filter_preserve_luminosity: "adjust.photoFilterPreserveLuminosity" = "Preserve luminosity";
         custom: "adjust.custom" = "Custom";
         warming_85: "adjust.warming85" = "Warming Filter (85)";
         warming_lba: "adjust.warmingLba" = "Warming Filter (LBA)";
@@ -169,5 +172,7 @@ craft_ui::words! {
         threshold: "adjust.threshold" = "Threshold";
         gradient_map: "adjust.gradientMap" = "Gradient Map";
         color_lookup: "adjust.colorLookup" = "Color Lookup";
+        /// The Adjustments panel's tooltip on a disabled button: the kind's title and why it can't be used now.
+        disabled_reason: template "adjust.disabledReason" = "{name}: {reason}";
     }
 }

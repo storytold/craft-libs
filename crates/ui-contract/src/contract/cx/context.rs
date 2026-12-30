@@ -3,6 +3,7 @@
 use super::parts::{PartKeys, Toggle};
 use super::pointer::Pointer;
 use super::scroll::ScrollMove;
+use crate::contract::steps::scroll_owner::AskedRect;
 use crate::contract::{Component, Hover, Resolved, Validity, ValueOf};
 use crate::primitives::sensing::PartResults;
 use crate::primitives::{PaintRecord, TextLayout};
@@ -30,6 +31,9 @@ pub struct Activation {
     /// The modifiers held at the activation: those of the click's release, latched ones included, for a pointer
     /// activation; those held in the pass for a key or AccessKit one.
     pub mods: craft_keymap::Mods,
+    /// By an auto-repeat of a held key, not by its press. What flips back and forth leaves such an activation out
+    /// ([`Component::flips_on_activation`](crate::contract::Component::flips_on_activation)).
+    pub repeat: bool,
 }
 
 /// The text part's result of a pass as the core holds it: `Cx::text` reads the typed outcome, the response reads
@@ -118,6 +122,10 @@ pub struct CxCore<'a> {
     pub(crate) clip: Rect,
     /// Start and end geometry of the rect.
     pub flow: Flow,
+    /// The gap the enclosing `Stack` leaves before each of its children after the first. None outside a `Stack`'s flow
+    /// and for a component shown at a rect its caller gives (`Show::show_at`), which may touch what is around it.
+    #[doc(hidden)]
+    pub flow_gap: Option<f32>,
     /// The root widget's response.
     pub response: Response,
     /// The bound command, resolved at step 1.
@@ -128,6 +136,8 @@ pub struct CxCore<'a> {
     pub(crate) stated: bool,
     /// Step 12's report for this run. Only the hover and click history in `ShownState` crosses passes.
     pub(crate) hover_report: Hover,
+    /// The component was enabled or disabled since its last pass ([`Cx::enabled_changed`]); step 12 writes it.
+    pub(crate) enabled_changed: bool,
     /// `update` asked for the `on` look of the style ([`Cx::show_on_look`]); step 12 reads it.
     pub(crate) on_look: bool,
     /// True once the run reached step 7 with something to show. A measuring run, a sizing pass of the parent or host
@@ -177,8 +187,11 @@ pub struct CxCore<'a> {
     pub(crate) claims: Vec<Chord>,
     /// The enclosing strip row that fits vertically, in the layer that owns the viewport.
     pub(crate) strip_row: Option<crate::runtime::lazy::StripRow>,
-    pub(crate) reveal: Option<Rect>,
-    pub(crate) forwarded_reveal: Option<Rect>,
+    /// The rect this component asked the scroll owner around it to show, and when, for step 15.
+    pub(crate) reveal: Option<AskedRect>,
+    /// What a component that is a scroll owner itself passes on of a reveal it was asked, with the moment of that
+    /// request, so the owner around weighs it against its own resets.
+    pub(crate) forwarded_reveal: Option<AskedRect>,
     /// The tooltip of the collection member the pointer rests on, which the item step leaves for step 16.
     pub(crate) member_tip: Option<crate::contract::tooltip::MemberTip>,
     /// The stops of the container's header parts at the end edge, which the body step registers after the header's
@@ -244,6 +257,8 @@ pub struct CxCore<'a> {
     pub(crate) editor_inputs: Vec<(crate::contract::editor::Order, craft_behavior::EditorInput)>,
     /// The text part's draft is not a value of its codec.
     pub(crate) text_invalid: bool,
+    /// The text part's draft shows invalid though it parses (`Codec::misreads`).
+    pub(crate) text_misread: bool,
     /// The text part's `TextOptions::unparsed` while its draft does not parse: the refusal the pass reports when the
     /// binding gives none.
     pub(crate) text_unparsed: Option<crate::runtime::env::Message>,
@@ -275,6 +290,14 @@ impl<C: Component> Cx<'_, C> {
     /// of this pass only, not the component's flags or what assistive technology reads.
     pub fn show_on_look(&mut self) {
         self.core.on_look = true;
+    }
+
+    /// Whether the component was enabled or disabled since its last pass, for its `paint`. The state set's `on` value
+    /// is at its target in such a pass; a component that animates its value itself sets that animation to its end
+    /// with `Animate::jump`, so the old value is not painted in the new look. `false` in a component's first pass, in
+    /// a face and before `paint`.
+    pub fn enabled_changed(&self) -> bool {
+        self.core.enabled_changed
     }
 
     /// The part a reset aimed at, when it declared `own_reset`; `update` proposes the value with that part at its
@@ -395,6 +418,12 @@ impl<C: Component> Cx<'_, C> {
         } else {
             self.core.selection_activation.take()
         }
+    }
+
+    /// Like [`Focus::take_claimed`](super::Focus::take_claimed), for a chord that flips something back and forth: a held
+    /// chord counts at its press, and its auto-repeats are consumed.
+    pub fn take_claimed_press(&mut self, chord: craft_keymap::Chord) -> bool {
+        crate::runtime::keys::take_claimed_press(&self.core.ctx, self.core.id, chord)
     }
 
     /// The part this pass's context request was made at: the part under the pointer for a secondary click, the
@@ -574,19 +603,43 @@ pub(crate) struct Under {
     pub enabled: bool,
     pub size: craft_theme::ControlSize,
     pub inside: Option<std::sync::Arc<crate::contract::InsideLabel>>,
+    /// The composite's axis keeps its left-to-right order (`Props::ltr_axis`): the child is measured in that order. A
+    /// composite's `paint` runs in an env turned already (`paint_in_axis_order`), so what it shows needs no turn here.
+    pub ltr_axis: bool,
 }
 
 impl Under {
-    /// The composite's `enabled` and `size`, with no inside label.
+    /// The composite's `enabled` and `size`, with no inside label, in the direction of the env.
     pub(crate) fn new(enabled: bool, size: craft_theme::ControlSize) -> Self {
-        Under { enabled, size, inside: None }
+        Under { enabled, size, inside: None, ltr_axis: false }
     }
 }
 
-/// An env derived for children `PaintUi` builds: the composite's resolved `enabled` and `size`, and only the inside
-/// label `under` gives. The composite places its children itself, so they are in no egui grid's cell.
+/// `env` turned left to right for what a component whose axis keeps that order (`ltr_axis`, `Props::ltr_axis`) shows
+/// and paints. `None` when `env` has the direction already. The interface's direction (`text_direction`) stays, so a
+/// layer opened from inside follows the interface.
+pub(crate) fn axis_env(env: &Env, ltr_axis: bool) -> Option<Env> {
+    (ltr_axis && env.direction.is_rtl()).then(|| env.derive(|scoped| scoped.direction = craft_i18n::Direction::Ltr))
+}
+
+/// Runs `paint`, a component's paint in `ui` under `env`, with both `env` and the env installed for `ui` turned left
+/// to right when the component's axis keeps that order (`axis_env`): what it draws, its faces and the components it
+/// shows follow the axis.
+pub(crate) fn paint_in_axis_order(ui: &mut egui::Ui, env: &Env, ltr_axis: bool, paint: impl FnOnce(&mut egui::Ui, &Env)) {
+    let Some(kept) = axis_env(env, ltr_axis) else {
+        paint(ui, env);
+        return;
+    };
+    let placed = Env::of(ui);
+    let installed = axis_env(&placed, ltr_axis).unwrap_or(placed);
+    Env::run_in(ui, installed, |ui| paint(ui, &kept));
+}
+
+/// An env derived for children `PaintUi` builds: the composite's resolved `enabled` and `size`, its axis order, and
+/// only the inside label `under` gives. The composite places its children itself, so they are in no egui grid's cell.
 pub(crate) fn child_env(env: &Env, under: &Under) -> Env {
-    env.derive_local(|scoped| {
+    let kept = axis_env(env, under.ltr_axis);
+    kept.as_ref().unwrap_or(env).derive_local(|scoped| {
         scoped.enabled &= under.enabled;
         scoped.size = under.size;
         scoped.inside_label = under.inside.clone().map(|inside| inside as crate::runtime::env::Held);

@@ -1,0 +1,70 @@
+{
+  "crate": "krilla-svg",
+  "version": "0.8.1",
+  "source": "https://crates.io/api/v1/crates/krilla-svg/0.8.1/download",
+  "crate_sha256": "1237d7c37b16ca9fbc2e72dde13a10d321f9a44aceee35c062bc0a43bfc7ce16",
+  "upstream_repository": "https://github.com/LaurenzV/krilla",
+  "upstream_commit": "3ffdf0588cf98050aad6edba51ca70162e1fb5b5",
+  "upstream_directory": "crates/krilla-svg",
+  "local_patches": [
+    "In `Cargo.toml`, usvg and resvg are 0.48.1 and fontdb is 0.24.0, so that the PDF writer reads SVG with the usvg that craft-svg uses. They were 0.47.0 and 0.23.0. The example, which is left out, is not a target. The tests in `crates/pdf/tests/svg_writing.rs` cover it.",
+    "In `src/text.rs` and `src/lib.rs`, a font that the database names by file (`Source::File`) is read into memory once for all faces of a collection. These files share a 512 MiB read limit per drawing. `draw_svg` returns `None` if a file can't be read within the limit or contains invalid font data. Already mapped fonts (`Source::SharedFile`) and in-memory fonts (`Source::Binary`) are used as is."
+  ],
+  "files": [
+    {
+      "path": "Cargo.toml",
+      "upstream_sha256": "abec8ce42e8155524be95c9ee3338e0bf85a1b722fd185963144d79f45d6248c",
+      "sha256": "771b4b36d6a9fccad191799af8c563326e4e4175c07d70566c11c57c53f4b676"
+    },
+    {
+      "path": "README.md",
+      "upstream_sha256": "55ea195be6097b38a46a4e9316928cad22e089a9911f6ab3b530c9db2db6d700",
+      "sha256": "55ea195be6097b38a46a4e9316928cad22e089a9911f6ab3b530c9db2db6d700"
+    },
+    {
+      "path": "src/clip_path.rs",
+      "upstream_sha256": "e26439c3ecfcbd54fc7ea0a64d1d114a71e76f51547e933046810dbbb86b9dde",
+      "sha256": "e26439c3ecfcbd54fc7ea0a64d1d114a71e76f51547e933046810dbbb86b9dde"
+    },
+    {
+      "path": "src/filter.rs",
+      "upstream_sha256": "fee5c5d407452bae00aa6cc46e809fc29e8d7f538b4cdfff8c9a8dd605a9f252",
+      "sha256": "fee5c5d407452bae00aa6cc46e809fc29e8d7f538b4cdfff8c9a8dd605a9f252"
+    },
+    {
+      "path": "src/group.rs",
+      "upstream_sha256": "d57077b09ae8288a7d4c91235c4c46f143b925aafc85eab228cf9e671d665198",
+      "sha256": "d57077b09ae8288a7d4c91235c4c46f143b925aafc85eab228cf9e671d665198"
+    },
+    {
+      "path": "src/image.rs",
+      "upstream_sha256": "a9c929301347362a8fd587564e5db4cbc6e501054fe71b473eea10e78732b807",
+      "sha256": "a9c929301347362a8fd587564e5db4cbc6e501054fe71b473eea10e78732b807"
+    },
+    {
+      "path": "src/lib.rs",
+      "upstream_sha256": "00884cf1f08ad20c2494ee867c1157eec943c7de39a963871da9060e48a68b84",
+      "sha256": "a75ee9fae3954dfa7b5fcf839328069d37f692853fc36f9b64fdc63b826f0f80"
+    },
+    {
+      "path": "src/mask.rs",
+      "upstream_sha256": "ca98161d96c65e9c8b5622d729070606557e85e391c2377721187f8813fa07fe",
+      "sha256": "ca98161d96c65e9c8b5622d729070606557e85e391c2377721187f8813fa07fe"
+    },
+    {
+      "path": "src/path.rs",
+      "upstream_sha256": "c780f31933c98597873487039a7905a0659042699568bdecdd3c79c9578db44c",
+      "sha256": "c780f31933c98597873487039a7905a0659042699568bdecdd3c79c9578db44c"
+    },
+    {
+      "path": "src/text.rs",
+      "upstream_sha256": "81cbd216b1b1756fbe9070c743e964f34036d5c3be57dae8b83dee1857b6e4be",
+      "sha256": "bbb063ec661ee025f04c98abb75fc7ba33bdb03c4a899533282db5f041e8245e"
+    },
+    {
+      "path": "src/util.rs",
+      "upstream_sha256": "3c998fde14bad921a030892e01c8abf054d53a201f763f8cde07bbc13dfca775",
+      "sha256": "3c998fde14bad921a030892e01c8abf054d53a201f763f8cde07bbc13dfca775"
+    }
+  ]
+}

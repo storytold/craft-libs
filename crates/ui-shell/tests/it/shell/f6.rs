@@ -2,9 +2,9 @@
 //! slots replaying their last run.
 
 use craft_ui::buttons::Button;
-use craft_ui::contract::Show as _;
+use craft_ui::contract::{Props as _, ShellPane, Show as _, ShowContainer as _};
 use craft_ui::runtime::env::WindowKey;
-use craft_ui::shell::{AppShell, Slot};
+use craft_ui::shell::{AppShell, ShellRegion, Slot};
 use craft_ui::testing::focus::egui_focused;
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Frames, trial};
@@ -86,4 +86,328 @@ fn f6_cycles_the_slots_the_panes_and_the_body_and_wraps() {
     // From the first slot Shift+F6 wraps to the body and walks back to the first slot.
     let reversed: Vec<Option<&'static str>> = cycle.iter().rev().copied().map(Some).collect();
     assert_eq!(backward, reversed, "Shift+F6 walks the cycle backwards, wrapping from the first slot to the body");
+}
+
+/// A shown slot can have no eligible stop, for example while all its commands are disabled.
+#[trial]
+fn f6_skips_a_shown_pane_with_no_eligible_stop_in_both_directions() {
+    let seen = Rc::new(RefCell::new(Seen::default()));
+    let mut show = |ui: &mut Ui| {
+        let button = |ui: &mut Ui, key: &'static str| {
+            let id = Button::new(key).show(ui).response.id;
+            let mut seen = seen.borrow_mut();
+            seen.buttons.retain(|(previous, _)| *previous != key);
+            seen.buttons.push((key, id));
+        };
+        AppShell::new(WindowKey::main())
+            .top(Slot::new("first"), |_| Some(0), |ui, _, _: &mut ()| button(ui, "first"))
+            .top(
+                Slot::new("disabled"),
+                |_| Some(0),
+                |ui, _, _| {
+                    Button::new("Unavailable").enabled(false).show(ui);
+                },
+            )
+            .body(|ui, _, _| button(ui, BODY))
+            .show(ui, &mut ());
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    assert_eq!(f6(&mut frames, &mut show, &seen, Modifiers::NONE), Some("first"));
+    assert_eq!(f6(&mut frames, &mut show, &seen, Modifiers::NONE), Some(BODY));
+    assert_eq!(f6(&mut frames, &mut show, &seen, Modifiers::SHIFT), Some("first"));
+}
+
+#[trial]
+fn f6_uses_explicit_order_and_preserves_native_button_focus() {
+    use craft_ui::docking::{DockGroup, PanelKey, PanelTitle, Titles};
+    use craft_ui::runtime::focus::{focus_in_scope, order_pane};
+    use craft_ui::sections::Panel;
+    let dock_id = std::cell::Cell::new(None);
+    let seen = Rc::new(RefCell::new(Seen::default()));
+    let mut show = |ui: &mut Ui| {
+        let button = |ui: &mut Ui, key: &'static str| {
+            let response = ui.button(key);
+            let mut seen = seen.borrow_mut();
+            seen.buttons.retain(|(previous, _)| *previous != key);
+            seen.buttons.push((key, response.id));
+        };
+        AppShell::new(WindowKey::main())
+            .top(
+                Slot::new("later"),
+                |_| Some(0),
+                |ui, _, _: &mut ()| {
+                    order_pane(ui, 30);
+                    button(ui, "later");
+                },
+            )
+            .body(|ui, _, _| {
+                let area = ui.available_rect_before_wrap();
+                ShellRegion::pane(ShellPane::new("nested").at(area)).show(ui, |ui, _| {
+                    order_pane(ui, 10);
+                    let area = ui.available_rect_before_wrap();
+                    let top = egui::Rect::from_min_max(area.min, egui::pos2(area.right(), area.center().y));
+                    let bottom = egui::Rect::from_min_max(egui::pos2(area.left(), area.center().y), area.max);
+                    Panel::new("Wrapped").show_at(ui, top, |ui, _| {
+                        let _ = ui.add_enabled(false, egui::Button::new("Disabled"));
+                        button(ui, BODY);
+                    });
+                    let key = PanelKey::new(1);
+                    let panels = Titles::from_content(vec![PanelTitle::new(key, "Dock")]);
+                    let output = DockGroup::new(1usize, panels, key).minimized().show_at(ui, bottom, |_, _| {});
+                    dock_id.set(Some(output.output.response.id));
+                    craft_ui::layout::measure_slot(ui, 50.0, |ui| order_pane(ui, 50));
+                });
+            })
+            .show(ui, &mut ());
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    assert_eq!(f6(&mut frames, &mut show, &seen, Modifiers::NONE), Some(BODY));
+    assert_eq!(f6(&mut frames, &mut show, &seen, Modifiers::NONE), Some("later"));
+    f6(&mut frames, &mut show, &seen, Modifiers::NONE);
+    assert_eq!(focus_in_scope(&frames.ctx, dock_id.get().expect("visible dock group")), Some(true));
+    assert_eq!(f6(&mut frames, &mut show, &seen, Modifiers::SHIFT), Some("later"));
+    assert_eq!(f6(&mut frames, &mut show, &seen, Modifiers::SHIFT), Some(BODY));
+}
+
+#[trial]
+fn f6_uses_a_local_arrival_when_a_roving_group_spans_ranked_panes() {
+    use craft_behavior::{NavShape, Roving};
+    use craft_ui::layout_components::Row;
+    use craft_ui::runtime::focus::order_pane;
+
+    let visible = std::cell::Cell::new([egui::Rect::NOTHING; 2]);
+    let seen = Rc::new(RefCell::new(Seen::default()));
+    let mut show = |ui: &mut Ui| {
+        AppShell::new(WindowKey::main())
+            .body(|ui, _, _: &mut ()| {
+                Row::new().fill().roving(Roving::new(NavShape::Flat)).show(ui, |ui, _| {
+                    let room = ui.max_rect();
+                    for (index, (name, rank)) in [("First", 10), ("Second", 20)].into_iter().enumerate() {
+                        let origin = room.min + egui::vec2(160.0 * index as f32, 0.0);
+                        let area = egui::Rect::from_min_size(origin, egui::vec2(140.0, 100.0));
+                        ShellRegion::pane(ShellPane::new(name).at(area)).show(ui, |ui, _| {
+                            order_pane(ui, rank);
+                            let response = Button::new(name).show(ui).response;
+                            if !ui.is_sizing_pass() && !craft_ui::runtime::measure::active(ui.ctx()) {
+                                let mut rectangles = visible.get();
+                                rectangles[index] = ui.clip_rect().intersect(response.rect);
+                                visible.set(rectangles);
+                            }
+                            let id = response.id;
+                            let mut seen = seen.borrow_mut();
+                            seen.buttons.retain(|(previous, _)| *previous != name);
+                            seen.buttons.push((name, id));
+                        });
+                    }
+                });
+            })
+            .show(ui, &mut ());
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    let [first, second] = visible.get();
+    assert!(first.is_positive() && second.is_positive() && first.right() < second.left(), "{first:?}, {second:?}");
+    assert_eq!(f6(&mut frames, &mut show, &seen, Modifiers::NONE), Some("First"));
+    assert_eq!(f6(&mut frames, &mut show, &seen, Modifiers::NONE), Some("Second"));
+    assert_eq!(f6(&mut frames, &mut show, &seen, Modifiers::SHIFT), Some("First"));
+}
+
+/// The unranked panes inside a ranked pane share its place in the order, and each stays a stop of its own.
+#[trial]
+fn f6_visits_each_unranked_child_of_a_ranked_pane() {
+    use craft_ui::runtime::focus::order_pane;
+
+    let seen = Rc::new(RefCell::new(Seen::default()));
+    let mut show = |ui: &mut Ui| {
+        let button = |ui: &mut Ui, name| {
+            let id = Button::new(name).show(ui).response.id;
+            let mut seen = seen.borrow_mut();
+            seen.buttons.retain(|(previous, _)| *previous != name);
+            seen.buttons.push((name, id));
+        };
+        AppShell::new(WindowKey::main())
+            .top(Slot::new("later"), |_| None, |ui, _, _: &mut ()| button(ui, "later"))
+            .body(|ui, _, _| {
+                order_pane(ui, 10);
+                let first = egui::Rect::from_min_size(ui.max_rect().min, egui::vec2(200.0, 100.0));
+                let second = first.translate(egui::vec2(220.0, 0.0));
+                ShellRegion::pane(ShellPane::new("first").at(first)).show(ui, |ui, _| button(ui, "First"));
+                ShellRegion::pane(ShellPane::new("second").at(second)).show(ui, |ui, _| button(ui, "Second"));
+            })
+            .show(ui, &mut ());
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    let forward = [(); 4].map(|()| f6(&mut frames, &mut show, &seen, Modifiers::NONE));
+    assert_eq!(forward, [Some("First"), Some("Second"), Some("later"), Some("First")]);
+    let backward = [(); 3].map(|()| f6(&mut frames, &mut show, &seen, Modifiers::SHIFT));
+    assert_eq!(backward, [Some("later"), Some("Second"), Some("First")]);
+}
+
+#[trial]
+fn f6_reverse_visits_an_unranked_child_only_once() {
+    use craft_ui::runtime::focus::order_pane;
+
+    let seen = Rc::new(RefCell::new(Seen::default()));
+    let mut show = |ui: &mut Ui| {
+        let button = |ui: &mut Ui, name| {
+            let id = Button::new(name).show(ui).response.id;
+            let mut seen = seen.borrow_mut();
+            seen.buttons.retain(|(previous, _)| *previous != name);
+            seen.buttons.push((name, id));
+        };
+        AppShell::new(WindowKey::main())
+            .body(|ui, _, _: &mut ()| {
+                let room = ui.max_rect();
+                let left = egui::Rect::from_min_size(room.min, egui::vec2(200.0, 100.0));
+                let right = left.translate(egui::vec2(220.0, 0.0));
+                ShellRegion::pane(ShellPane::new("parent").at(left)).show(ui, |ui, _| {
+                    ShellRegion::pane(ShellPane::new("child").at(left)).show(ui, |ui, _| button(ui, "Child"));
+                });
+                ShellRegion::pane(ShellPane::new("ranked").at(right)).show(ui, |ui, _| {
+                    order_pane(ui, 10);
+                    button(ui, "Ranked");
+                });
+            })
+            .show(ui, &mut ());
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    assert_eq!(f6(&mut frames, &mut show, &seen, Modifiers::NONE), Some("Ranked"));
+    assert_eq!(f6(&mut frames, &mut show, &seen, Modifiers::NONE), Some("Child"));
+    assert_eq!(f6(&mut frames, &mut show, &seen, Modifiers::SHIFT), Some("Ranked"));
+}
+
+#[trial]
+fn f6_visits_a_standalone_floating_group_after_ranked_panes() {
+    use craft_ui::docking::FloatingGroup;
+    use craft_ui::runtime::env::RootEnv;
+    use craft_ui::runtime::focus::order_pane;
+    use craft_ui::runtime::frame::FrameInput;
+
+    let spoken = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::new(RefCell::new(Seen::default()));
+    let mut show = |ui: &mut Ui| {
+        let button = |ui: &mut Ui, name| {
+            let id = Button::new(name).show(ui).response.id;
+            let mut seen = seen.borrow_mut();
+            seen.buttons.retain(|(previous, _)| *previous != name);
+            seen.buttons.push((name, id));
+        };
+        AppShell::new(WindowKey::main())
+            .top(
+                Slot::new("toolbar"),
+                |_| None,
+                |ui, _, _: &mut ()| {
+                    order_pane(ui, 20);
+                    button(ui, "Toolbar");
+                },
+            )
+            .body(|ui, _, _| {
+                order_pane(ui, 10);
+                button(ui, BODY);
+                let rect = egui::Rect::from_min_size(egui::pos2(250.0, 150.0), egui::vec2(200.0, 140.0));
+                FloatingGroup::new("Floating Tools", rect).actions([]).show_group(ui, |ui, _| button(ui, "Floating"));
+            })
+            .show(ui, &mut ());
+    };
+    let mut frames = Frames::new();
+    let output = Rc::clone(&spoken);
+    frames.app_input(move |_, frame| {
+        output.borrow_mut().extend(frame.announcements);
+        FrameInput::new(RootEnv::default())
+    });
+    frames.idle(4, &mut show);
+    assert_eq!(f6(&mut frames, &mut show, &seen, Modifiers::NONE), Some(BODY));
+    assert_eq!(f6(&mut frames, &mut show, &seen, Modifiers::NONE), Some("Toolbar"));
+    assert_eq!(f6(&mut frames, &mut show, &seen, Modifiers::NONE), Some("Floating"));
+    assert!(spoken.borrow().iter().any(|label| label == "Floating Tools"));
+    assert_eq!(f6(&mut frames, &mut show, &seen, Modifiers::SHIFT), Some("Toolbar"));
+}
+
+/// A floating group whose controls sit in panels is announced as F6 enters it, and not again as F6 moves between them,
+/// with ranked panes and without.
+#[trial]
+fn f6_announces_a_floating_group_once_when_its_controls_sit_in_panels() {
+    let entered = || vec!["Floating Tools".to_owned()];
+    let expected =
+        [(Some(BODY), vec![]), (Some("One button"), entered()), (Some("Two button"), vec![]), (Some(BODY), vec![]), (Some("Two button"), entered())];
+    assert_eq!(floating_panel_steps(true), expected, "a ranked body");
+    assert_eq!(floating_panel_steps(false), expected, "no ranks");
+}
+
+/// Where F6 lands, four times forward and once backward, and what it announces there, with a floating group of two
+/// panels over a body that has a rank when `ranked`.
+fn floating_panel_steps(ranked: bool) -> [(Option<&'static str>, Vec<String>); 5] {
+    use craft_ui::docking::FloatingGroup;
+    use craft_ui::runtime::focus::order_pane;
+    use craft_ui::runtime::frame::take_output;
+    use craft_ui::sections::Panel;
+
+    let seen = Rc::new(RefCell::new(Seen::default()));
+    let mut show = |ui: &mut Ui| {
+        let button = |ui: &mut Ui, name| {
+            let id = Button::new(name).show(ui).response.id;
+            let mut seen = seen.borrow_mut();
+            seen.buttons.retain(|(previous, _)| *previous != name);
+            seen.buttons.push((name, id));
+        };
+        AppShell::new(WindowKey::main())
+            .body(|ui, _, _: &mut ()| {
+                if ranked {
+                    order_pane(ui, 10);
+                }
+                button(ui, BODY);
+                let rect = egui::Rect::from_min_size(egui::pos2(250.0, 150.0), egui::vec2(240.0, 240.0));
+                FloatingGroup::new("Floating Tools", rect).actions([]).show_group(ui, |ui, _| {
+                    let (top, bottom) = ui.max_rect().split_top_bottom_at_fraction(0.5);
+                    Panel::new("One").show_at(ui, top, |ui, _| button(ui, "One button"));
+                    Panel::new("Two").show_at(ui, bottom, |ui, _| button(ui, "Two button"));
+                });
+            })
+            .show(ui, &mut ());
+    };
+    let mut frames = Frames::new();
+    frames.idle(4, &mut show);
+    take_output(&frames.ctx);
+    [Modifiers::NONE, Modifiers::NONE, Modifiers::NONE, Modifiers::NONE, Modifiers::SHIFT].map(|mods| {
+        let landed = f6(&mut frames, &mut show, &seen, mods);
+        (landed, take_output(&frames.ctx).announcements)
+    })
+}
+
+#[trial]
+fn f6_keeps_embedded_document_toolbar_and_body_as_separate_stops() {
+    use craft_ui::runtime::focus::order_pane;
+    use craft_ui::shell::DocumentWindow;
+
+    let seen = Rc::new(RefCell::new(Seen::default()));
+    let mut show = |ui: &mut Ui| {
+        let button = |ui: &mut Ui, name| {
+            let id = Button::new(name).show(ui).response.id;
+            let mut seen = seen.borrow_mut();
+            seen.buttons.retain(|(previous, _)| *previous != name);
+            seen.buttons.push((name, id));
+        };
+        AppShell::new(WindowKey::main())
+            .body(|ui, _, _: &mut ()| {
+                order_pane(ui, 10);
+                button(ui, "Ranked");
+                let rect = egui::Rect::from_min_size(egui::pos2(180.0, 100.0), egui::vec2(480.0, 350.0));
+                DocumentWindow::new("Document").first_placed(rect).show(ui, |ui, _| {
+                    AppShell::embedded(WindowKey::new("document"))
+                        .top(Slot::new("document_tools"), |_| None, |ui, _, _: &mut ()| button(ui, "Document toolbar"))
+                        .body(|ui, _, _| button(ui, "Document body"))
+                        .show(ui, &mut ());
+                });
+            })
+            .show(ui, &mut ());
+    };
+    let mut frames = Frames::new();
+    frames.idle(4, &mut show);
+    let visited = (0..8).map(|_| f6(&mut frames, &mut show, &seen, Modifiers::NONE)).collect::<Vec<_>>();
+    assert!(visited.contains(&Some("Document toolbar")), "{visited:?}");
+    assert!(visited.contains(&Some("Document body")), "{visited:?}");
 }
