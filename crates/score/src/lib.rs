@@ -316,7 +316,8 @@ pub fn svg_budgeted(parts: &[Part], setup: &ScoreSetup, budget: usize) -> Result
                     }
                     let steps: Vec<i32> = it.pitches.iter().map(|p2| staff_step(*p2, p.bass)).collect();
                     let filled = it.units < 8;
-                    for (st, accidental) in steps.iter().zip(sharps.next(&it.pitches)) {
+                    let accidentals = sharps.next(&it.pitches);
+                    for (st, accidental) in steps.iter().zip(&accidentals) {
                         let y = bottom - f64::from(*st) * SP / 2.0;
                         // Ledger lines.
                         let mut l = if *st < 0 { -2 } else { 10 };
@@ -335,7 +336,10 @@ pub fn svg_budgeted(parts: &[Part], setup: &ScoreSetup, budget: usize) -> Result
                             o,
                             "<ellipse cx=\"{x:.1}\" cy=\"{y:.1}\" rx=\"4.6\" ry=\"3.3\" transform=\"rotate(-20 {x:.1} {y:.1})\" fill=\"{fill}\" stroke=\"black\" stroke-width=\"1.1\"/>"
                         );
-                        draw_accidental(&mut o, accidental, x - 14.0, y + 4.0);
+                        // A natural beside its own sharp goes left of it, or they'd cover each other.
+                        let beside_sharp = *accidental == Some(Accidental::Natural)
+                            && steps.iter().zip(&accidentals).any(|(other, a)| other == st && *a == Some(Accidental::Sharp));
+                        draw_accidental(&mut o, *accidental, x - if beside_sharp { 21.0 } else { 14.0 }, y + 4.0);
                         if dot {
                             let _ = writeln!(o, "<circle cx=\"{:.1}\" cy=\"{:.1}\" r=\"1.3\"/>", x + 8.0, y - 1.5);
                         }
@@ -536,6 +540,20 @@ mod tests {
             let xml = musicxml(&[part], &setup()).unwrap();
             let written: String = xml.split("<accidental>").skip(1).map(|a| if a.starts_with("sharp<") { '♯' } else { '♮' }).collect();
             assert_eq!(written, signs, "{chords:?}");
+        }
+    }
+    /// C and C♯ in one chord share a staff position; their accidentals don't share a place.
+    #[test]
+    fn a_natural_and_a_sharp_in_one_chord_stand_apart() {
+        for pitches in [vec![60, 61], vec![61, 60]] {
+            let item = Item { pitches, units: 4, tie_start: vec![], tie_stop: vec![] };
+            let part = Part { name: String::new(), bass: false, measures: vec![Measure { numerator: 4, denominator: 4, items: vec![item] }] };
+            let drawn = svg(&[part], &setup()).unwrap();
+            let x = |sign: &str| -> f64 {
+                let line = drawn.lines().find(|l| l.contains(sign)).unwrap();
+                line.split('"').nth(1).unwrap().parse().unwrap()
+            };
+            assert!(x("♮") + 5.0 < x("♯"), "{drawn}");
         }
     }
     #[test]
