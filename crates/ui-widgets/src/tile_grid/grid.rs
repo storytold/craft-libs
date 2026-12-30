@@ -24,7 +24,7 @@ use crate::contract::{
 use crate::controls::disclosure::Disclosure;
 use crate::list::{DropTest, ListRow, ListRowStyle, RowNameCheck, RowTest, ThumbSize, ToggleState};
 use crate::primitives::{IconSpec, PaintShape, RectSide, StrokeWidth};
-use crate::runtime::access::Name;
+use crate::runtime::access::{Name, OutlineLevel};
 use crate::runtime::commands::FireSource;
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, Flags, FocusLook, RuleKind, StyleColor, StyleCx};
@@ -40,7 +40,7 @@ use std::hash::Hash;
 use std::sync::Arc;
 
 /// The heading level of a group header: the grid's groups are its top-level sections.
-const GROUP_LEVEL: usize = 1;
+const GROUP_LEVEL: OutlineLevel = OutlineLevel::from_one(1);
 const TOGGLE: PartKey = PartKey::new("group_toggle");
 /// An insert gap, indexed by the display position it inserts before.
 const GAP: PartKey = PartKey::new("insert_gap");
@@ -82,7 +82,8 @@ impl Default for GridZoom<'_> {
     }
 }
 
-/// How equal cards make their columns; justified tiles ignore this rule.
+/// How equal cards make their columns; justified tiles ignore this rule. Columns that share the width share what the
+/// scroll bar leaves of it while the grid scrolls.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ColumnRule {
@@ -129,9 +130,10 @@ pub enum GridEvent<K> {
         /// The destination counted without the moved group.
         to: usize,
     },
-    /// A tile's stars were clicked (the selected tiles when the tile is one of them, else that tile), or a rating key was
-    /// pressed (the selected tiles, or the lead when none is selected): the rating, 0 clears. The one route to a rating; the tile's own `TilePartEvent::Rate` does not
-    /// reach the collection's events.
+    /// A click on a tile's stars or an assistive technology `Increment`, `Decrement`, or `SetValue` request on them
+    /// rates the selected tiles when the tile is one of them, or that tile alone. A rating key rates the selected tiles,
+    /// or the lead when none is selected. A rating of 0 clears it. The grid reports ratings through this event and
+    /// consumes the tile's `TilePartEvent::Rate` before returning the collection's events.
     #[non_exhaustive]
     Rate {
         /// The tiles to rate.
@@ -535,7 +537,8 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
     }
 
     /// Queries the grid arrangement in the supplied room, the grid's own padding (`TileGridStyle::metrics`) taken off
-    /// it, through the same style and column rule.
+    /// it, through the same style and column rule. It takes the whole width of what is left: a grid that scrolls lays
+    /// columns that share the width out in what its scroll bar leaves.
     pub fn layout_in(&self, source: &dyn ItemSource<K>, room: Vec2, env: &crate::runtime::env::Env, ctx: &egui::Context) -> GridLayout {
         let cx = StyleCx::of_env(ctx, env);
         self.laid_out(source, room - self.padding_room(&cx), None, &cx)
@@ -811,7 +814,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
                 }
                 arrangement.height += by.y;
             }
-            GridLayout::arranged(arrangement, width, around)
+            GridLayout::arranged(arrangement, width, around).shared_by(columns.filter(|_| !fitted))
         } else {
             GridLayout::equal(source, width, spacing.inset, style.card(side, aspect, around), spacing.gap)
         }
@@ -1452,6 +1455,16 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
         layout
     }
 
+    /// Columns that share the width reach the grid's end edge, where the scroll bar shows. Every other tiling keeps an
+    /// inset from it.
+    fn layout_beside_bar(&self, layout: &GridLayout, bar: f32) -> Option<GridLayout> {
+        layout.narrower(bar)
+    }
+
+    fn layout_settled(&self, layout: &GridLayout) {
+        *self.laid.borrow_mut() = Some(layout.clone());
+    }
+
     /// Every tile gets the grid's caption place, detail line, picture edge, row rules and actions' place, the card look, and its
     /// row's rename state. Under `checks` a tile's check is its own selection, so the app keeps no second copy of it.
     fn dress<'r>(&self, tile: Self::Item<'r>, row: &RowState) -> Self::Item<'r> {
@@ -1522,8 +1535,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
     }
 
     fn rename_editor(&mut self, ui: &mut Ui, draft: Bind<'_, String>, label: Rect, name: &str) -> Option<EditResponse<String>> {
-        let field = crate::text::rename_field(draft, name);
-        let field = if self.items.rename_selects_name { field.select_name_on_focus() } else { field };
+        let field = crate::text::collection_rename_field(draft, name, &self.items);
         Some(field.show_at(ui, label))
     }
 }

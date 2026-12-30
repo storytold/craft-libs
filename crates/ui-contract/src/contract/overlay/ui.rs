@@ -130,6 +130,7 @@ impl<'a> OverlayUi<'a> {
         self.show_with(popup, overlay, save, &mut body)
     }
 
+    #[inline(never)]
     fn show_with<R>(
         &mut self,
         popup: PopupHandle,
@@ -179,6 +180,7 @@ impl<'a> OverlayUi<'a> {
         self.show_container_with(popup, container, &mut body)
     }
 
+    #[inline(never)]
     fn show_container_with<C: ShowContainer, R>(
         &mut self,
         popup: PopupHandle,

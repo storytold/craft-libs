@@ -600,3 +600,18 @@ fn a_larger_node_stays_inside_the_plot() {
     assert!((node.size() - vec2(60.0, 60.0)).length() < 0.5, "{node:?}");
     assert!(plot.get().expand(0.5).contains_rect(node), "{node:?} in {:?}", plot.get());
 }
+
+/// A slow click on a node beside its centre leaves it where it is, still or with a drift smaller than slop: a drag puts
+/// the node under the pointer. A drag past slop moves it.
+#[trial]
+fn a_slow_click_moves_no_node() {
+    let mut rig = Rig::new();
+    let beside = rig.node("Peak").center() + vec2(4.0, -4.0);
+    for drift in [egui::Vec2::ZERO, vec2(1.0, -1.0)] {
+        rig.fixture.advance(1.0).drag_slowly_at(beside, drift).settle();
+        assert_eq!(rig.value(0), (PEAK[0], PEAK[1]), "a slow click that drifts by {drift:?}");
+    }
+    rig.fixture.advance(1.0).drag_at(beside, vec2(30.0, -20.0)).settle();
+    let (x, y) = rig.value(0);
+    assert!(x > PEAK[0] && y > PEAK[1], "right and up raise both: {x}, {y}");
+}

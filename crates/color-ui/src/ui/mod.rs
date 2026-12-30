@@ -63,10 +63,10 @@ pub use eyedropper::{
 };
 pub use harmony::{
     GuideCell, GuideCellAt, HarmonyCommand, HarmonyMenu, HarmonyMenuAction, HarmonyPanel, HarmonyPanelOutput, HarmonyPanelState, HarmonyPicked,
-    HarmonyWheel, HarmonyWheelOutput, HarmonyWords,
+    HarmonyWheel, HarmonyWheelOutput, HarmonyWords, PlainColor,
 };
 pub use hex::{HexPair, HexPairField, PairCodec};
-pub use hud::{ColorHud, ColorHudOutput, HudPickStyle};
+pub use hud::{ColorHud, ColorHudOutput, HudGeometry, HudPickStyle};
 pub use info::{InfoColor, InfoDocumentSizes, InfoMeasure, InfoPanel, InfoReadings, InfoWords};
 pub use lut_picker::{LutChoice, LutPicker, LutPickerOutput, LutPickerStyle, LutWords};
 pub use paint_chip::{

@@ -244,6 +244,8 @@ pub struct DisclosureStyle {
     /// The triangle, and the side of the square it turns in ([`Disclosure::side`]).
     #[style(icon)]
     pub glyph: IconLook,
+    /// A disabled triangle is an outline: at high contrast.
+    hollows: bool,
 }
 
 /// How a [`Disclosure`] turns between closed and open.
@@ -308,7 +310,8 @@ impl Component for Disclosure<'_> {
     fn style(cx: &StyleCx<'_>, _: DisclosureStyleKey) -> DisclosureStyle {
         let side = Self::side(cx.control());
         let metrics = Metrics::new().min_size(Vec2::splat(side));
-        DisclosureStyle { metrics, focus: cx.focus_look(), glyph: IconLook::new(side, cx.quiet_ink()) }
+        let hollows = cx.contrast() == craft_theme::Contrast::High;
+        DisclosureStyle { metrics, focus: cx.focus_look(), glyph: IconLook::new(side, cx.quiet_ink()), hollows }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
@@ -338,10 +341,16 @@ impl Component for Disclosure<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let open = cx.anim_bool("open", cx.value().copied().unwrap_or(false), spec::OPEN_RISE);
+        let open = cx.presence("open", cx.value().copied().unwrap_or(false), spec::OPEN_RISE).t;
         let rect = Rect::from_center_size(cx.content_rect.center(), Vec2::splat(cx.style.glyph.side));
         let points = DisclosureGlyph::new(open).turned(self.turn).outline(rect, cx.flow.is_rtl());
-        ui.draw().fill(&PaintShape::Polygon(points), cx.resolve(&cx.style.glyph.color));
+        let (glyph, color) = (PaintShape::Polygon(points), cx.resolve(&cx.style.glyph.color));
+        // At high contrast a disabled triangle is hollow: its color alone stands only a small step from the enabled one.
+        if cx.state().is_disabled() && cx.style.hollows {
+            ui.draw().stroke(&glyph, StrokeWidth::Thin, color);
+        } else {
+            ui.draw().fill(&glyph, color);
+        }
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> EditResponse<bool> {

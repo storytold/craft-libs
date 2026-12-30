@@ -69,7 +69,8 @@
 //! interface mirrors the layout and moves the text around a chord to the other side. Command
 //! labels and tooltips come from the Host's `Commands`: install a `Host` whose commands are
 //! `KeymapCommands::new(i18n, lang)`, or the `CommandDef` labels show as written. Menu path parts
-//! and scope names are looked up in the Host's catalog.
+//! and scope names are looked up in the Host's catalog, except the parts [`CommandDef::own_names`]
+//! marks, which show as written.
 //!
 //! [`Options`] sets the conflict mode, double-press recording, area tabs, the on-screen keyboard,
 //! read-only rows for keys outside the catalog, the app's import and export formats, an `accept`
@@ -273,8 +274,8 @@ pub struct Area {
     /// closes, the top-level menus closed while no search is typed, a submenu's name ending in ">", every level
     /// indented one step more, and a search opens the parents of every hit.
     pub tree: bool,
-    /// The top-level menus of a tree in the order the app's menu bar shows them; a menu it leaves out follows them in
-    /// catalog order. Empty: catalog order.
+    /// The top-level menus of a tree in the order the app's menu bar shows them; a menu it leaves out, or one the user
+    /// named ([`CommandDef::own_names`]), follows them in catalog order. Empty: catalog order.
     pub tree_order: &'static [&'static str],
     /// A command's place in the app's menus, smaller first: a tree lists its commands in this order, each menu where
     /// its first command comes, so menus and commands read as the menu bar shows them. `None`: catalog order.
@@ -530,7 +531,8 @@ pub struct Options {
     pub scope_areas: bool,
     /// `None`: every catalog entry is listed. Otherwise the table, its Show entries and search
     /// list only the entries it returns true for; the others keep their bindings and still count
-    /// in conflicts.
+    /// in conflicts. The dialog asks it, and the rules of [`areas`](Self::areas), again on each pass, so
+    /// a rule that reads the app's own state shows its new answer at once.
     pub visible: Option<fn(&CommandDef) -> bool>,
     /// false: the on-screen keyboard pane.
     pub keyboard: bool,
@@ -1011,7 +1013,7 @@ struct Session<'s, 'e> {
 
 /// One pass: take the keys the body does not, show the dialog, close it as the user asked, report.
 fn frame(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState, key: Option<std::sync::Arc<str>>) -> ShortcutsOutput {
-    state.begin(env);
+    state.begin_shown(env);
     if !state.is_showing() {
         return ShortcutsOutput { response: ui.response(), outcome: state.finish() };
     }

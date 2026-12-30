@@ -293,8 +293,8 @@ impl Fixture {
         self
     }
 
-    /// What the frames painted since the last call, as a renderer takes it: the latest frame's shapes and every texture
-    /// change since. `None` unless [`Fixture::record_paint`] was called.
+    /// The last frame's shapes and the texture changes since the last call, without the images of textures freed before
+    /// the last frame. The ids of all freed textures are kept. `None` unless [`Fixture::record_paint`] was called.
     pub fn take_paint(&mut self) -> Option<fixture::FullOutput> {
         self.frames.take_paint()
     }
@@ -800,6 +800,18 @@ impl Fixture {
             self.frame(vec![super::pointer::moved(from + by * (step as f32 / 4.0))]);
         }
         self.frame(Vec::new())
+    }
+
+    /// A slow, small drag: press at `from`, hold still past the longest click ([`MAX_CLICK_TIME`]), move by `by` in one
+    /// step and release. With no movement it is a slow click.
+    ///
+    /// [`MAX_CLICK_TIME`]: craft_behavior::press::MAX_CLICK_TIME
+    pub fn drag_slowly_at(&mut self, from: Pos2, by: Vec2) -> &mut Self {
+        self.frame(vec![super::pointer::moved(from)]);
+        self.frame(vec![self.primary(from, true)]);
+        self.advance(craft_behavior::press::MAX_CLICK_TIME * 2.0).idle(1);
+        self.frame(vec![super::pointer::moved(from + by)]);
+        self.release_at(from + by)
     }
 
     /// Releases the button at `at`, then a frame with no input.

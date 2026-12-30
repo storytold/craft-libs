@@ -6,7 +6,7 @@ use crate::contract::{
     Animate as _, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, PaintUi, Pointer as _, Role, Styled as _, spec,
 };
 
-use crate::display::lamp::{lamp_face_unlit, lamp_mark};
+use crate::display::lamp::{LampInks, lamp_face_unlit, lamp_mark};
 use crate::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceEdge, SurfaceKind, SurfaceLook, SurfaceStyle, grown, held};
 use craft_behavior::{Flow, Metrics, Sense};
 use craft_theme::{Stateful, States};
@@ -116,9 +116,7 @@ impl Component for Switch<'_> {
         let colors = &cx.tokens.color;
         let radius = super::round();
         let knob = SurfaceStyle { radius: CornerRadius::same(u8::MAX), ..cx.surface(SurfaceKind::Knob) };
-        let states = |knob: SurfaceStyle| {
-            States::new(knob, knob, knob, knob.disabled(cx.color(colors.state.disabled_fill).egui(), cx.color(colors.line.divider).egui()))
-        };
+        let states = |knob: SurfaceStyle| States::new(knob, knob, knob, cx.disabled_surface(&knob, colors.line.divider));
         // Under the bare well the knob is the panel's colour: ringed in the muted ink on the dark track while off, flat
         // on the lit track while on.
         let (track, thumb) = if cx.env::<super::ChoiceLook>() == super::ChoiceLook::Well {
@@ -191,7 +189,9 @@ impl Component for Switch<'_> {
                 Rect::from_center_size(area.center(), Vec2::splat(held(style.lamp_face, own, area.size().min_elem())))
             };
             let mark = (cx.resolved.enabled && !cx.mixed).then_some(style.lamp_mark);
-            lamp_face_unlit(&ui.draw(), face, at, cx.resolve(&style.lamp_tone), style.lamp_unlit, cx.state().t, mark);
+            let draw = ui.draw();
+            let inks = LampInks { mark, disabled: draw.disabled_ink() };
+            lamp_face_unlit(&draw, face, at, cx.resolve(&style.lamp_tone), style.lamp_unlit, cx.state(), inks);
             return;
         }
         let track = Rect::from_center_size(cx.content_rect.center(), style.track_size());

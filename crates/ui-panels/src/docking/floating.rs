@@ -591,6 +591,7 @@ impl<'a> FloatingGroup<'a> {
         let resizable = self.resizable && !self.minimized;
         let mut overlay = Overlay::floating()
             .focus(FocusPolicy::PANE.initial(Initial::KeyboardControl).restore(true))
+            .pane_boundary(self.title.clone())
             .movable(true)
             .resizable(resizable)
             .opacity(self.opacity)
@@ -684,6 +685,10 @@ impl Component for FloatingGroup<'_> {
         let name = column.arrow.name(&cx.words::<DockWords>(), column.collapsed.is_none());
         let _ = cx.header_part(edge, CHEVRON, slot).sense(Sense::CLICK | Sense::FOCUS).focusable().tooltip(name);
         self.chevron_declared = true;
+    }
+
+    fn flips_on_activation(&self, _: &Cx<'_, Self>, part: Option<craft_behavior::PartRef>) -> bool {
+        part.is_some_and(|part| part.key == CHEVRON)
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {

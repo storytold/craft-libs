@@ -240,7 +240,7 @@ impl Component for ToneZones<'_> {
         for (at, zone) in self.zones.iter().enumerate() {
             let tip = words.zone_tooltip.fill(&[("zone", zone.label(&words)), ("value", self.value_text(at))]);
             cx.part(ZONE.at(at as u64), self.zone_rect(rect, strip, zone))
-                .sense(Sense::DRAG | Sense::CLICK)
+                .sense(Sense::DRAG | Sense::CLICK | Sense::HOLD_DRAGS)
                 .cursor(CursorIcon::ResizeHorizontal)
                 .tooltip(Tooltip::from(TooltipSpec::new(Label::from(tip))))
                 .pointer_only("the arrow keys step the focused zone and Page Up and Page Down move between zones");
@@ -350,7 +350,7 @@ impl Component for ToneZones<'_> {
         }
         for at in 0..zones.len() {
             let key = ZONE.at(at as u64);
-            if let Some(to) = cx.intents().take_set_value_at(key).filter(|value| value.is_finite() && !running)
+            if let Some(to) = cx.intents().take_set_value_at(key).filter(|_| !running)
                 && let Some(values) = shown(cx, at, &|_: f32, _: &ZoneScale| to as f32)
             {
                 cx.set(values);

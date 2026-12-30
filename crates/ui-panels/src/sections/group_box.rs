@@ -3,8 +3,8 @@
 
 use super::title_row::{GateLook, HeaderStrength, TitleRow};
 use crate::contract::{
-    Bind, BindMut, BodyCx, Collapse, Common, Component, Container, ContainerProps, Cx, Edit as _, EditResponse, HeaderRegion, Pad, Props as _, Role,
-    Show as _, Sizing, WordSetCx as _,
+    Bind, BindMut, BodyCx, Collapse, Common, Component, Container, ContainerProps, Cx, Edit as _, EditResponse, HeaderRegion, OutlineLevel, Pad,
+    Props as _, Role, Show as _, Sizing, WordSetCx as _,
 };
 use crate::style::{ComponentStyle, StyleCx, SurfaceKind};
 use craft_behavior::{Insets, Metrics, Sense};
@@ -13,8 +13,8 @@ use egui::Ui;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-/// The heading level AccessKit reports for a section header.
-pub(super) const SECTION_LEVEL: usize = 3;
+/// The heading level a screen reader says for a section header.
+pub(super) const SECTION_LEVEL: OutlineLevel = OutlineLevel::from_one(3);
 
 /// The style of a group box: the frame comes from the container's surface; a child group's child inset is its
 /// padding at the start edge.

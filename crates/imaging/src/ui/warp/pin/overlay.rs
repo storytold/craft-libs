@@ -579,7 +579,7 @@ impl Component for PinWarp<'_> {
             }
             let node = access.node(PIN.at(i as u64), Role::GRAPHICS_OBJECT);
             node.name = Name::Text(name);
-            node.numeric = Some(Numeric::empty(0.0..=0.0).text(value));
+            node.numeric = Some(Numeric::empty(0.0..=0.0).settable(false).text(value));
         }
     }
 

@@ -1081,6 +1081,7 @@ pub fn marching_ants_of(tokens: &UiTokens, points: &[Pos2], closed: bool, dash: 
             // Phased by screen position, like the straight edges, so dashes line up across joins.
             let period = (2 * dash) as f32;
             let mut t = -(da.x.floor() + da.y.floor() + ants.phase as f32).rem_euclid(period);
+            #[expect(clippy::while_float, reason = "a period is two pixels or more of a line cut to the view")]
             while t < len {
                 let (s0, s1) = (t.max(0.0), (t + dash as f32).min(len));
                 if s1 > s0 {

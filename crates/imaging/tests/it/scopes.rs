@@ -395,3 +395,30 @@ fn the_tone_zones_start_under_the_warnings_an_app_makes_higher() {
     );
     assert!((high - shared - 30.0).abs() < 0.5, "the zones start at {high} against {shared}");
 }
+
+/// A slow drag smaller than slop moves a zone's value by the drag, wherever in the zone it begins; one click leaves the
+/// value alone, a slow one included. The second press of a double click resets it, however long it is held.
+#[trial]
+fn a_slow_small_drag_moves_a_tone_zone_and_a_slow_double_click_resets_it() {
+    let (mut fixture, edits) = zone_rig();
+    let at = fixture.by_label("Shadows").expect("a slider per zone").center();
+    fixture.drag_at(at, vec2(2.0, 0.0)).settle();
+    assert!(edits.borrow().is_empty(), "a click changes nothing: {:?}", edits.borrow());
+    fixture.advance(1.0).drag_slowly_at(at, vec2(2.0, 0.0)).settle();
+    let last = edits.borrow().iter().rev().find_map(|event| event.value().cloned()).expect("the drag reports values");
+    assert!(last.0[1] > start_values().0[1], "{last:?}");
+
+    edits.borrow_mut().clear();
+    let beside = at + vec2(8.0, 0.0);
+    fixture.advance(1.0).drag_slowly_at(beside, egui::Vec2::ZERO).settle();
+    assert!(edits.borrow().is_empty(), "a slow click changes nothing: {:?}", edits.borrow());
+    fixture.advance(1.0).drag_slowly_at(beside, vec2(2.0, 0.0)).settle();
+    let again = edits.borrow().iter().rev().find_map(|event| event.value().cloned()).expect("the drag reports values");
+    assert!((again.0[1] - last.0[1]).abs() < 0.01, "the value moves by the drag alone: {again:?} and {last:?}");
+
+    edits.borrow_mut().clear();
+    fixture.advance(1.0).click_at(at).drag_slowly_at(at, egui::Vec2::ZERO).settle();
+    let sets: Vec<f32> =
+        edits.borrow().iter().filter_map(|event| if let EditEvent::Set { after, .. } = event { Some(after.0[1]) } else { None }).collect();
+    assert_eq!(sets, [0.0], "one reset of the zone: {:?}", edits.borrow());
+}

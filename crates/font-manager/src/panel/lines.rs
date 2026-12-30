@@ -1,7 +1,31 @@
-//! Controls on as many lines as their width takes, for the cards and rows of a narrow panel.
+//! The sizes the panel's cards and rows are measured by.
 
 use craft_behavior::Proposal;
+use craft_ui::buttons::{Button, ButtonStyle, IconButtonStyle};
+use craft_ui::contract::{Component as _, Meta as _};
+use craft_ui::runtime::env::Label;
+use craft_ui::style::{StyleCx, Variant, grown};
 use egui::Vec2;
+
+/// The height of a line of controls: a control's, or that of an icon button or of a button of `variants` where an app's
+/// adjustment makes it higher than the tokens do.
+pub(super) fn control_height(cx: &StyleCx<'_>, variants: &[Variant]) -> f32 {
+    let line = cx.control().height.max(IconButtonStyle::grown_side(cx));
+    if !cx.adjusts::<ButtonStyle>() {
+        return line;
+    }
+    let height = |cx: &StyleCx<'_>, style: &ButtonStyle| {
+        let (padding, line) = (style.metrics.padding, cx.tokens.typography.get(style.text.role).line_height);
+        (line + padding.top + padding.bottom).max(style.metrics.min_size.y)
+    };
+    let buttons = variants.iter().map(|variant| {
+        let cx = &cx.with_variant(*variant);
+        let own = Button::style(cx, Button::new(Label::default()).style_key());
+        let tokens = height(cx, &own);
+        grown(height(cx, &cx.adjusted_style(own)), tokens)
+    });
+    buttons.fold(line, f32::max)
+}
 
 /// The width a card or row is measured at: the one its list proposes, else the room it is offered.
 pub(super) fn given_width(proposal: Proposal, room: Option<f32>) -> Option<f32> {
@@ -9,37 +33,4 @@ pub(super) fn given_width(proposal: Proposal, room: Option<f32>) -> Option<f32> 
         Proposal::Width(width) | Proposal::Size(Vec2 { x: width, .. }) => Some(width),
         _ => room,
     }
-}
-
-/// How many of the pieces `widths` go on each line of `width`, `gap` apart, in order; a piece wider than a line has one
-/// of its own.
-pub(super) fn wrapped(widths: impl IntoIterator<Item = f32>, width: f32, gap: f32) -> Vec<usize> {
-    let mut lines: Vec<usize> = Vec::new();
-    let mut used = 0.0;
-    for piece in widths {
-        match lines.last_mut() {
-            Some(count) if used + gap + piece <= width => {
-                *count += 1;
-                used += gap + piece;
-            }
-            _ => {
-                lines.push(1);
-                used = piece;
-            }
-        }
-    }
-    lines
-}
-
-/// The pieces of each line, `counts` of them in order.
-pub(super) fn split<'a, T>(pieces: &'a [T], counts: &[usize]) -> Vec<&'a [T]> {
-    let mut rest = pieces;
-    counts
-        .iter()
-        .map(|count| {
-            let (line, after) = rest.split_at(*count);
-            rest = after;
-            line
-        })
-        .collect()
 }

@@ -1,4 +1,6 @@
 use crate::Kind;
+use crate::parts::Input;
+
 const PLACEABLE_KEY: u32 = 0x9AC6_CDD7;
 
 /// Whether the stream stops before an EOF record header is recognizable.
@@ -7,20 +9,24 @@ const PLACEABLE_KEY: u32 = 0x9AC6_CDD7;
 /// the scan even if its payload is incomplete. A parser's resource-limit
 /// status is independent of this result.
 pub fn ends_early(bytes: &[u8], kind: Kind) -> bool {
-    let u32_at = |at: usize| bytes.get(at..at.checked_add(4)?).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
-    let u16_at = |at: usize| bytes.get(at..at.checked_add(2)?).map(|b| u16::from_le_bytes([b[0], b[1]]));
+    stops_early(Input::memory(bytes), kind)
+}
+
+/// [`ends_early`] for a file in memory or read in parts.
+pub(crate) fn stops_early(input: Input<'_>, kind: Kind) -> bool {
+    let mut file = input.body;
     let mut at = match kind {
         Kind::Emf => 0,
         Kind::Wmf => {
-            let start = if u32_at(0) == Some(PLACEABLE_KEY) { 22 } else { 0 };
-            let Some(words) = u16_at(start + 2) else { return true };
+            let start = if file.u32(0) == Some(PLACEABLE_KEY) { 22 } else { 0 };
+            let Some(words) = file.u16(start + 2) else { return true };
             start + usize::from(words) * 2
         }
     };
     loop {
         let size = match kind {
             Kind::Emf => {
-                let (Some(kind), Some(size)) = (u32_at(at), u32_at(at.saturating_add(4))) else { return true };
+                let (Some(kind), Some(size)) = (file.u32(at), file.u32(at.saturating_add(4))) else { return true };
                 if kind == 14 {
                     return false;
                 }
@@ -31,7 +37,7 @@ pub fn ends_early(bytes: &[u8], kind: Kind) -> bool {
                 size as usize
             }
             Kind::Wmf => {
-                let (Some(words), Some(function)) = (u32_at(at), u16_at(at.saturating_add(4))) else { return true };
+                let (Some(words), Some(function)) = (file.u32(at), file.u16(at.saturating_add(4))) else { return true };
                 if function == 0 {
                     return false;
                 }

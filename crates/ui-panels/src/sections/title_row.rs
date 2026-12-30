@@ -6,8 +6,8 @@ use crate::buttons::{IconButton, IconButtonShape};
 use crate::choice::{Checkbox, CheckboxStyle, Switch, SwitchStyle};
 use crate::contract::overlay::{Anchor, Trigger};
 use crate::contract::{
-    Access, Bind, BindMut, BodyCx, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, Meta as _, Outcome, PaintUi, PartsCx, Pointer as _,
-    Props as _, Role, ShowContainer as _, Styled as _, WordSetCx as _, style_of,
+    Access, Bind, BindMut, BodyCx, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, Meta as _, Outcome, OutlineLevel, PaintUi, PartsCx,
+    Pointer as _, Props as _, Role, ShowContainer as _, Styled as _, WordSetCx as _, style_of,
 };
 use crate::controls::disclosure::{Disclosure, DisclosureStyle};
 use crate::menu::Menu;
@@ -374,9 +374,9 @@ pub struct TitleRow<'a> {
     #[style_key]
     #[prop(into)]
     tone: Option<Tone>,
-    /// The heading level AccessKit reports.
+    /// The heading level a screen reader says: 2 when unset.
     #[prop]
-    level: usize,
+    level: OutlineLevel,
     /// A note run on after the title, as "· note" in muted body text: a story's name after its component's.
     #[prop(into)]
     note: Option<Label>,
@@ -453,6 +453,8 @@ pub struct TitleRow<'a> {
     menu_rect: Option<Rect>,
     room: Option<Rect>,
     placed: Option<Placed>,
+    /// The access key the title underlines while Alt is held, and the character it sits on ([`TitleRow::title_access_key`]).
+    access_key: Option<(char, Option<usize>)>,
 }
 
 /// Where the icon, title, note and subtitle sit in the row, decided with the final width in `parts`.
@@ -482,7 +484,7 @@ impl<'a> TitleRow<'a> {
             common,
             strength: HeaderStrength::Normal,
             tone: None,
-            level: 2,
+            level: OutlineLevel::from_one(2),
             note: None,
             subtitle: None,
             icon: None,
@@ -508,8 +510,30 @@ impl<'a> TitleRow<'a> {
             menu_rect: None,
             room: None,
             placed: None,
+            access_key: None,
         }
         .label(title)
+    }
+
+    /// The title underlines the character that types `letter` while Alt is held, never on macOS, whose Option types
+    /// characters: the character `at` of the title, counted in characters from 0, where it types the letter, else the
+    /// first that does. The row only shows the hint; the app takes the key. It is not `Props::access_key`, which
+    /// reports the letter in the accessibility tree.
+    #[must_use]
+    pub fn title_access_key(mut self, letter: char, at: Option<usize>) -> Self {
+        self.access_key = Some((letter, at));
+        self
+    }
+
+    /// The character of `text` the access key underlines in this pass, if Alt is held.
+    fn shown_access_key(&self, text: &str, cx: &Cx<'_, Self>) -> Option<usize> {
+        let (letter, at) = self.access_key?;
+        let ctx = &cx.core.ctx;
+        if !crate::runtime::pointer::mods(ctx).alt || crate::runtime::windows::os_of(ctx).is_mac() {
+            return None;
+        }
+        let types = |c: char| c.to_uppercase().eq(letter.to_uppercase());
+        at.filter(|at| text.chars().nth(*at).is_some_and(types)).or_else(|| text.chars().position(types))
     }
 
     /// What the lead slot holds.
@@ -902,6 +926,11 @@ impl Component for TitleRow<'_> {
         }
     }
 
+    /// The lead and the switch of a gate; the title takes its keys through the lead.
+    fn flips_on_activation(&self, _: &Cx<'_, Self>, part: Option<craft_behavior::PartRef>) -> bool {
+        part.is_some_and(|part| part.key == LEAD || part.key == GATE)
+    }
+
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let row_toggles = self.lead() == Lead::Disclosure && cx.part_activated(TITLE).is_some();
         if self.has_lead() && (cx.part_activated(LEAD).is_some() || row_toggles) {
@@ -996,7 +1025,8 @@ impl Component for TitleRow<'_> {
         }
         let capitals =
             matches!(self.strength, HeaderStrength::Overline | HeaderStrength::Band).then(|| craft_i18n::to_display_upper(cx.resolved.label));
-        let mut title = TextRun::new(capitals.as_deref().unwrap_or(cx.resolved.label)).role(role).elide();
+        let shown = capitals.as_deref().unwrap_or(cx.resolved.label);
+        let mut title = TextRun::mnemonic(shown, self.shown_access_key(shown, cx)).role(role).elide();
         if matches!(self.strength, HeaderStrength::Caption | HeaderStrength::Quiet | HeaderStrength::Overline | HeaderStrength::Band) {
             title = title.color(cx.resolve(&cx.style.text.color));
         }

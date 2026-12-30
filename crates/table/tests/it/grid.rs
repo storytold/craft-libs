@@ -9,7 +9,7 @@ use craft_table::ui::{
     CellAt, CellEdit, CellGrid, CellGridStyle, CellProblem, CellRange, ColumnEdges, ColumnFilter, GridEdit, GridModel, GridState, LineIndex,
     OutlineAxis, OutlineBandStyle, OutlineGroup, SHEET_COLUMNS, SHEET_ROWS, SheetGeometry,
 };
-use craft_ui::contract::PaintUi;
+use craft_ui::contract::{PaintUi, Props as _};
 use craft_ui::primitives::TextRun;
 use craft_ui::runtime::env::{Label, with_env};
 use craft_ui::style::Adjust;
@@ -186,6 +186,29 @@ fn end_arms_a_jump_and_ctrl_end_goes_to_the_last_used_cell() {
 
 fn selected_block() -> CellSelection<u32> {
     CellSelection::range(CellRange::cells(CellAt::new(1, 1), CellAt::new(2, 2)))
+}
+
+/// A disabled grid still shows which cells are selected.
+#[trial]
+fn a_disabled_grid_keeps_the_tint_of_its_selected_cells() {
+    let enabled = Rc::new(Cell::new(true));
+    let gate = enabled.clone();
+    let mut rig = rig_with(None, selected_block(), 1.0, move |grid| grid.enabled(gate.get()));
+    let mut fills = |on: bool, at: CellAt<u32>| {
+        enabled.set(on);
+        rig.fixture.settle();
+        let geometry = rig.geometry.borrow().clone().expect("the grid showed");
+        let cell = geometry.mirror_rect(geometry.cell_rect(at));
+        let shapes = rig.fixture.frame_shapes();
+        let fill = |shape: &egui::Shape| match shape {
+            egui::Shape::Rect(rect) if rect.rect.center().distance(cell.center()) < 1.0 && rect.fill.a() > 0 => Some(rect.fill),
+            _ => None,
+        };
+        shapes.iter().filter_map(fill).collect::<Vec<_>>()
+    };
+    let (selected, plain) = (CellAt::new(2, 2), CellAt::new(4, 2));
+    assert_ne!(fills(true, selected), fills(true, plain), "premise: the selection tints its cells");
+    assert_eq!(fills(false, selected), fills(true, selected), "a selected cell of a disabled grid");
 }
 
 #[trial]
@@ -1022,6 +1045,48 @@ fn the_grid_makes_room_for_adjusted_outline_lanes() {
     };
     let (plain, wide) = (bands(false), bands(true));
     assert!(plain.x > 0.0 && (wide.x - plain.x - 20.0).abs() < 0.01, "two lanes ten points wider each: {wide:?} against {plain:?}");
+}
+
+/// A slow drag smaller than slop resizes a column or a row at its edge by the drag, also from beside the edge, where a
+/// click does nothing, a slow one included; a slow click on a column's heading selects the column.
+#[trial]
+fn a_slow_press_resizes_at_an_edge_and_selects_at_a_heading() {
+    let mut rig = rig(None, a1(), 1.0);
+    // The size a drag added to column 1 or row 1.
+    let resized = |edits: Vec<GridEdit>| {
+        edits.iter().find_map(|edit| match edit {
+            GridEdit::ResizeColumn { column: 1, width: EditEvent::Commit { before: Mixed::Same(from), after, .. }, .. }
+            | GridEdit::ResizeRow { row: 1, height: EditEvent::Commit { before: Mixed::Same(from), after, .. }, .. } => Some(after - from),
+            _ => None,
+        })
+    };
+    let mut still = Vec::new();
+    for (edge, by) in [("column_edge", Vec2::X * 2.0), ("row_edge", Vec2::Y * 2.0)] {
+        let at = rig.part_rect(PartKey::new(edge).at(1)).center();
+        rig.fixture.drag_at(at, by).settle();
+        assert!(rig.take_edits().is_empty(), "{edge}: a click changes nothing");
+        rig.fixture.advance(1.0).drag_slowly_at(at, by).settle();
+        let centred = resized(rig.take_edits());
+        if !centred.is_some_and(|added| added > 0.0) {
+            still.push(edge);
+        }
+        // The rig keeps the sizes the grid asks for, so the edge has moved with the drag.
+        let beside = rig.part_rect(PartKey::new(edge).at(1)).center() + by;
+        rig.fixture.advance(1.0).drag_slowly_at(beside, Vec2::ZERO).settle();
+        assert!(rig.take_edits().is_empty(), "{edge}: a slow click changes nothing");
+        rig.fixture.advance(1.0).drag_slowly_at(beside, by).settle();
+        let again = resized(rig.take_edits());
+        assert!(
+            again.zip(centred).is_some_and(|(again, centred)| (again - centred).abs() < 0.01),
+            "{edge}: it moves by the drag alone: {again:?} and {centred:?}"
+        );
+    }
+    assert!(still.is_empty(), "a slow small drag resizes at each edge, not only at some: {still:?}");
+    let heading = rig.part_rect(PartKey::new("column_header").at(2)).center();
+    rig.fixture.drag_slowly_at(heading, Vec2::X * 2.0).settle();
+    let state = rig.state.borrow();
+    let range = state.selection.current().expect("a selection");
+    assert_eq!(range.columns, 2..3, "a slow click selects the column alone");
 }
 
 const PLAIN: Modifiers = Modifiers::NONE;
