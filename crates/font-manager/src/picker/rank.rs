@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use craft_font_catalog::{Catalog, FaceData, FaceInfo, LocalizedName, Outlines};
+use craft_font_catalog::{Catalog, FaceData, FaceInfo, LocalizedName, Outlines, ShaperRules, cluster_characters, is_hidden};
 use craft_font_cmap::CharacterMap;
 use craft_font_instructions::FaceOutlines;
 use craft_host::Wake;
@@ -20,6 +20,7 @@ use skrifa::instance::Size;
 use skrifa::outline::OutlinePen;
 use skrifa::raw::{FontRef, TableProvider};
 use skrifa::{GlyphId, Tag};
+use unicode_segmentation::UnicodeSegmentation as _;
 
 use super::{
     FamilyRow, FamilySet, FontCase, FontClass, FontFigures, FontFilters, FontFormat, FontPicker, FontPickerSettings, FontProperties, FontScript,
@@ -626,13 +627,35 @@ pub(crate) fn sample_choice(sample: &str, shown: &str) -> impl Fn(&FaceBytes) ->
     move |face| draws(face, &sample, &shown).unwrap_or_default()
 }
 
+/// The characters that show something in a cluster the face can draw.
+pub(crate) fn shown_characters(cluster: &str, has: impl Fn(char) -> bool) -> Option<Vec<char>> {
+    // In a face without a space the shaper takes these characters out.
+    if cluster.chars().all(is_hidden) {
+        return Some(Vec::new());
+    }
+    // The painter shapes several scripts in one run, without rules specific to one script or font.
+    let drawn = cluster_characters(cluster, ShaperRules::default(), &has)?;
+    let shown: Vec<_> = drawn.into_iter().filter(|c| !c.is_whitespace() && !is_hidden(*c)).collect();
+    // The painter picks the face by the first character, even if the shaper draws another one.
+    (shown.is_empty() || cluster.chars().next().is_some_and(has)).then_some(shown)
+}
+
 fn draws(face: &FaceBytes, sample: &str, shown: &str) -> Option<String> {
     let font = FontRef::from_index(&face.bytes, face.index).ok()?;
     // The sample painter (epaint) looks characters up in its own `Charmap`, which has no Mac Roman support. A
     // `CharacterMap` here would choose letters that it cannot find in the face.
     let map = font.charmap();
     let inked = inked(&font);
-    let drawn = |t: &str| t.chars().filter(|c| !c.is_whitespace()).all(|c| map.map(c).is_some_and(&inked));
+    let glyph = |c: char| map.map(c).filter(|glyph| *glyph != GlyphId::NOTDEF);
+    let shows = |cluster: &str| {
+        let shown = shown_characters(cluster, |c| glyph(c).is_some())?;
+        shown.iter().all(|&c| glyph(c).is_some_and(&inked)).then_some(!shown.is_empty())
+    };
+    let drawn = |text: &str| {
+        let clusters = || text.graphemes(true).filter(|cluster| !cluster.chars().all(char::is_whitespace));
+        // Each cluster is drawn, and one of them shows something, unless the text is all white space.
+        clusters().try_fold(false, |any, cluster| Some(shows(cluster)? || any)).is_some_and(|any| any || clusters().next().is_none())
+    };
     if drawn(sample) {
         return Some(sample.to_owned());
     }
@@ -648,7 +671,7 @@ fn draws(face: &FaceBytes, sample: &str, shown: &str) -> Option<String> {
         .mappings()
         .filter(|(_, glyph)| inked(*glyph))
         .filter_map(|(cp, _)| char::from_u32(cp))
-        .filter(|c| !c.is_whitespace() && !c.is_control())
+        .filter(|c| !c.is_whitespace() && !c.is_control() && !is_hidden(*c))
         .take(6)
         .collect();
     Some(first)

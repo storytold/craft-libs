@@ -338,6 +338,154 @@ fn a_figure_fills_its_lines_as_one_shape() {
     assert!(near(bounds(&items[0]), Rect::from_points(pt(0.0, 0.0), pt(150.0, 100.0)), 0.05));
 }
 
+/// A path as SVG-like steps in VDC units of the 1000 × 500 extent, curves by their end.
+fn steps(segs: &[Seg]) -> String {
+    // A coordinate a little below 0 is 0, not -0.
+    let whole = |v: f64| v.round() + 0.0;
+    let at = |x: f32, y: f32| format!("{},{}", whole(f64::from(x) / 0.576), whole(500.0 - f64::from(y) / 0.576));
+    let step = |s: &Seg| match *s {
+        Seg::Move(x, y) => format!("M{}", at(x, y)),
+        Seg::Line(x, y) => format!("L{}", at(x, y)),
+        Seg::Cubic(.., x, y) => format!("C{}", at(x, y)),
+        Seg::Close => "Z".to_owned(),
+    };
+    segs.iter().map(step).collect::<Vec<_>>().join(" ")
+}
+
+/// The items of a figure of `body` in a solid black interior with green edges, each as its
+/// [`steps`]: `fill`, `edge` and the stroke's color, or both.
+fn figure(body: &[Vec<u8>]) -> Vec<String> {
+    let start = [solid(), el(5, 23, &[0, 0, 0]), el(5, 29, &GREEN), el(5, 30, &be(&[1])), el(0, 8, &[])];
+    figure_from(&start, body)
+}
+
+/// [`figure`] with the elements up to BEGIN FIGURE.
+fn figure_from(start: &[Vec<u8>], body: &[Vec<u8>]) -> Vec<String> {
+    let c = read(&cgm(&[], &[extent(), direct()], &[start, body, &[el(0, 9, &[])]].concat()));
+    assert_eq!((c.notes.damaged_elements, c.picture.truncated), (0, false));
+    let item = |i: &Item| {
+        let Item::Path { segs, fill, stroke, .. } = i else { panic!("a path: {i:?}") };
+        let fill = if fill.is_some() { "fill " } else { "" };
+        let edge = stroke.map_or(String::new(), |([r, g, b, _], _)| format!("edge {r},{g},{b} "));
+        format!("{fill}{edge}{}", steps(segs))
+    };
+    c.picture.items.iter().map(item).collect()
+}
+
+const GREEN: [u8; 3] = [0, 255, 0];
+
+/// A polyline.
+fn line(v: &[i16]) -> Vec<u8> {
+    el(4, 1, &be(v))
+}
+
+/// CONNECTING EDGE.
+fn connect() -> Vec<u8> {
+    el(4, 21, &[])
+}
+
+#[test]
+fn a_figure_outlines_only_the_visible_edges_of_a_polygon_set() {
+    let set = |b: i16, d: i16| el(4, 8, &be(&[0, 0, 1, 100, 0, b, 100, 100, 1, 0, 100, d]));
+    let fill = "fill M0,0 L100,0 L100,100 L0,100 Z";
+    assert_eq!(figure(&[set(0, 2)]), [fill, "edge 0,255,0 M100,100 L0,100 M0,0 L100,0"]);
+    // The edge back to the first point goes on over it.
+    assert_eq!(figure(&[set(0, 3)]), [fill, "edge 0,255,0 M100,100 L0,100 L0,0 L100,0"]);
+    assert_eq!(figure(&[set(1, 2)]), [fill, "edge 0,255,0 M0,0 L100,0 L100,100 L0,100"]);
+    assert_eq!(figure(&[set(1, 3)]), ["fill edge 0,255,0 M0,0 L100,0 L100,100 L0,100 Z"]);
+    let hidden = el(4, 8, &be(&[0, 0, 0, 100, 0, 0, 100, 100, 2]));
+    assert_eq!(figure(&[hidden]), ["fill M0,0 L100,0 L100,100 Z"]);
+}
+
+#[test]
+fn a_polygon_set_in_a_figure_keeps_the_edge_attributes_it_began_with() {
+    let set = el(4, 8, &be(&[0, 0, 1, 100, 0, 0, 100, 100, 2]));
+    let fill = "fill M0,0 L100,0 L100,100 Z";
+    let (red, off, on) = (el(5, 29, &[255, 0, 0]), el(5, 30, &be(&[0])), el(5, 30, &be(&[1])));
+    assert_eq!(figure(&[set.clone(), red.clone()]), [fill, "edge 0,255,0 M0,0 L100,0"]);
+    assert_eq!(figure(&[set.clone(), off.clone()]), [fill, "edge 0,255,0 M0,0 L100,0"]);
+    assert_eq!(figure(&[off, set.clone(), on]), [fill]);
+    // The line before it takes the attributes at END FIGURE.
+    let both = figure(&[line(&[200, 0, 300, 0]), set, red]);
+    assert_eq!(both, ["fill M200,0 L300,0 Z M0,0 L100,0 L100,100 Z", "edge 255,0,0 M200,0 L300,0", "edge 0,255,0 M0,0 L100,0"]);
+}
+
+#[test]
+fn a_gap_in_a_figure_is_outlined_only_after_a_connecting_edge() {
+    let (a, b) = (line(&[0, 0, 100, 0]), line(&[100, 100, 0, 100]));
+    let fill = "fill M0,0 L100,0 L100,100 L0,100 Z";
+    assert_eq!(figure(&[a.clone(), b.clone()]), [fill, "edge 0,255,0 M100,100 L0,100 M0,0 L100,0"]);
+    assert_eq!(figure(&[a.clone(), connect(), b.clone()]), [fill, "edge 0,255,0 M0,0 L100,0 L100,100 L0,100"]);
+    assert_eq!(figure(&[a.clone(), b.clone(), connect()]), [fill, "edge 0,255,0 M100,100 L0,100 L0,0 L100,0"]);
+    let whole = ["fill edge 0,255,0 M0,0 L100,0 L100,100 L0,100 Z"];
+    assert_eq!(figure(&[a.clone(), connect(), b.clone(), connect()]), whole);
+    // The connecting edge has the attributes in effect at its element, visibility included.
+    let (red, green) = (el(5, 29, &[255, 0, 0]), el(5, 29, &GREEN));
+    let items = figure(&[a.clone(), red, connect(), green, b.clone()]);
+    assert_eq!(items, [fill, "edge 255,0,0 M100,0 L100,100", "edge 0,255,0 M100,100 L0,100 M0,0 L100,0"]);
+    let (off, on) = (el(5, 30, &be(&[0])), el(5, 30, &be(&[1])));
+    assert_eq!(figure(&[a, off, connect(), on, b]), [fill, "edge 0,255,0 M100,100 L0,100 M0,0 L100,0"]);
+}
+
+#[test]
+fn the_regions_of_a_figure_are_closed_apart() {
+    let (a, b, region) = (line(&[0, 0, 100, 0, 100, 100]), line(&[200, 0, 300, 0, 300, 100]), el(3, 10, &[]));
+    let fill = "fill M0,0 L100,0 L100,100 Z M200,0 L300,0 L300,100 Z";
+    let items = figure(&[a.clone(), region.clone(), b.clone()]);
+    assert_eq!(items, [fill, "edge 0,255,0 M0,0 L100,0 L100,100 M200,0 L300,0 L300,100"]);
+    // CONNECTING EDGE before NEW REGION closes the first region and does not reach the second.
+    let items = figure(&[a, connect(), region, b]);
+    assert_eq!(items, [fill, "edge 0,255,0 M0,0 L100,0 L100,100 Z M200,0 L300,0 L300,100"]);
+}
+
+#[test]
+fn a_connecting_edge_leaves_the_flags_of_a_polygon_set() {
+    let set = el(4, 8, &be(&[0, 0, 1, 100, 0, 0, 100, 100, 2]));
+    let items = figure(&[set.clone(), connect(), line(&[200, 0, 300, 0])]);
+    assert_eq!(items, ["fill M0,0 L100,0 L100,100 Z M200,0 L300,0 Z", "edge 0,255,0 M0,0 L100,0 M200,0 L300,0"]);
+    let skipped = |body: &[Vec<u8>]| read(&cgm(&[], &[extent()], body)).picture.skipped_records;
+    assert_eq!(skipped(&[el(0, 8, &[]), set, connect(), el(0, 9, &[])]), 1, "it follows no line");
+    assert_eq!(skipped(&[el(0, 8, &[]), line(&[0, 0, 100, 0]), connect(), el(0, 9, &[])]), 0);
+}
+
+#[test]
+fn a_hollow_figure_shows_its_whole_boundary_below_its_edges() {
+    let hollow = |edges: i16| [el(5, 22, &be(&[0])), el(5, 23, &[0, 0, 255]), el(5, 29, &GREEN), el(5, 30, &be(&[edges])), el(0, 8, &[])];
+    let set = el(4, 8, &be(&[0, 0, 1, 100, 0, 0, 100, 100, 2]));
+    let boundary = "edge 0,0,255 M0,0 L100,0 L100,100 Z";
+    assert_eq!(figure_from(&hollow(1), std::slice::from_ref(&set)), [boundary, "edge 0,255,0 M0,0 L100,0"]);
+    assert_eq!(figure_from(&hollow(0), &[set]), [boundary]);
+    let polygon = el(4, 7, &be(&[0, 0, 100, 0, 100, 100]));
+    assert_eq!(figure_from(&hollow(1), &[polygon]), ["edge 0,255,0 M0,0 L100,0 L100,100 Z"]);
+}
+
+#[test]
+fn lines_of_a_figure_that_meet_are_one_edge() {
+    // A line, a half circle from its end, and a line from there.
+    let arc = el(4, 15, &be(&[100, 50, 0, -1, 0, 1, 50]));
+    let body = [line(&[0, 0, 100, 0]), arc, line(&[100, 100, 0, 100])];
+    let [_, edge] = &figure(&body)[..] else { panic!("a fill and its edges") };
+    assert_eq!(edge, "edge 0,255,0 M0,0 L100,0 L100,0 C150,50 C100,100 L100,100 L0,100");
+    // A line back to where the region starts leaves nothing to close.
+    let ring = line(&[0, 0, 100, 0, 100, 100, 0, 0]);
+    assert_eq!(figure(std::slice::from_ref(&ring)), ["fill edge 0,255,0 M0,0 L100,0 L100,100 L0,0 Z"]);
+    // A connecting edge there is a dot in its own attributes.
+    let items = figure(&[ring.clone(), el(5, 29, &[255, 0, 0]), connect(), el(5, 29, &GREEN)]);
+    assert_eq!(items, ["fill M0,0 L100,0 L100,100 L0,0 Z", "edge 255,0,0 M0,0 L0,0", "edge 0,255,0 M0,0 L100,0 L100,100 L0,0"]);
+    // One without visible edges has no length to hide there: it does not cut the outline in two.
+    let (off, on) = (el(5, 30, &be(&[0])), el(5, 30, &be(&[1])));
+    assert_eq!(figure(&[ring, off.clone(), connect(), on.clone()]), ["fill edge 0,255,0 M0,0 L100,0 L100,100 L0,0 Z"]);
+    let items = figure(&[line(&[0, 0, 100, 0]), off, connect(), on, line(&[100, 0, 100, 100])]);
+    assert_eq!(items, ["fill M0,0 L100,0 L100,0 L100,100 Z", "edge 0,255,0 M0,0 L100,0 L100,0 L100,100"]);
+}
+
+#[test]
+fn the_lines_of_a_disjoint_polyline_bound_one_region_of_a_figure() {
+    let lines = el(4, 2, &be(&[0, 0, 100, 0, 100, 100, 0, 100]));
+    let items = figure(&[lines]);
+    assert_eq!(items, ["fill M0,0 L100,0 L100,100 L0,100 Z", "edge 0,255,0 M100,100 L0,100 M0,0 L100,0"]);
+}
+
 #[test]
 fn text_is_set_at_its_character_height_in_the_listed_font() {
     let bytes = cgm(
@@ -1029,10 +1177,20 @@ fn a_figure_open_where_the_file_ends_keeps_its_segments() {
     b.extend(el(0, 4, &[]));
     b.extend(solid());
     b.extend(el(0, 8, &[]));
+    let mut lines = b.clone();
     b.extend(el(4, 7, &be(&[0, 0, 100, 0, 100, 100])));
     let p = read(&b).picture;
     assert!(p.truncated);
     let [Item::Path { fill: Some(_), .. }] = &p.items[..] else { panic!("the open figure's shape: {:?}", p.items) };
+    // So does its outline when that is an item of its own.
+    lines.extend(el(5, 30, &be(&[1])));
+    lines.extend(line(&[0, 0, 100, 0, 100, 100]));
+    let p = read(&lines).picture;
+    assert!(p.truncated);
+    let [Item::Path { fill: Some(_), .. }, Item::Path { segs, stroke: Some(_), .. }] = &p.items[..] else {
+        panic!("the open figure's shape and outline: {:?}", p.items)
+    };
+    assert_eq!(steps(segs), "M0,0 L100,0 L100,100");
 }
 
 #[test]
@@ -1266,6 +1424,32 @@ fn text_set_in_a_way_the_reader_cannot_follow_is_noted() {
     assert!((1..=5).all(|kind| !marker(kind)));
 }
 
+/// The elements of the bundled attributes model are noted, wherever they set the picture's
+/// attributes, and change nothing that is drawn.
+#[test]
+fn elements_of_the_bundled_attributes_model_are_noted_and_not_applied() {
+    let line = [el(5, 2, &be(&[2])), el(4, 1, &be(&[0, 0, 100, 100]))];
+    let with =
+        |defaults: &[Vec<u8>], picture: &[Vec<u8>], body: &[Vec<u8>]| read(&cgm(defaults, &[&[extent()], picture].concat(), &[body, &line].concat()));
+    let plain = with(&[], &[], &[]);
+    assert!(!plain.notes.bundled_attributes, "{:?}", plain.notes);
+    // The representations of the line, marker, text, fill and edge bundles, then their indexes and
+    // ASPECT SOURCE FLAGS.
+    for (class, id) in [(2, 11), (2, 12), (2, 13), (2, 14), (2, 15), (5, 1), (5, 5), (5, 9), (5, 21), (5, 26), (5, 35)] {
+        let e = el(class, id, &be(&[1, 1]));
+        let places = [with(&[el(1, 12, &e)], &[], &[]), with(&[], std::slice::from_ref(&e), &[]), with(&[], &[], std::slice::from_ref(&e))];
+        for c in places {
+            assert!(c.notes.bundled_attributes, "{class}, {id}: {:?}", c.notes);
+            assert_eq!(c.picture, plain.picture, "{class}, {id}");
+        }
+    }
+    // The elements next to them are no part of the model.
+    for (class, id, data) in [(2, 16, be(&[1])), (5, 10, be(&[1])), (5, 22, be(&[1])), (5, 36, be(&[0, 1]))] {
+        let c = with(&[], &[], &[el(class, id, &data)]);
+        assert!(!c.notes.bundled_attributes, "{class}, {id}: {:?}", c.notes);
+    }
+}
+
 #[test]
 fn appended_text_after_a_change_of_path_alignment_or_orientation_is_noted() {
     let first = el(4, 4, &[be(&[100, 100, 0]), s("a")].concat());
@@ -1329,10 +1513,12 @@ fn a_closed_shape_in_a_figure_closes_the_line_before_it() {
     let edges = el(5, 30, &be(&[1]));
     let body = [solid(), edges, el(0, 8, &[]), el(4, 1, &be(&[0, 0, 100, 0])), el(4, 7, &be(&[200, 0, 300, 0, 300, 100])), el(0, 9, &[])];
     let items = read(&cgm(&[], &[extent()], &body)).picture.items;
-    let [Item::Path { segs, stroke: Some(_), .. }] = &items[..] else { panic!("one outlined figure: {items:?}") };
-    // The run of the line ends in a close before the polygon's move, so its closing edge shows.
-    assert!(segs.windows(2).any(|w| matches!(w, [Seg::Close, Seg::Move(..)])), "{segs:?}");
-    assert_eq!(segs.iter().filter(|s| matches!(s, Seg::Close)).count(), 2, "{segs:?}");
+    let [Item::Path { segs, fill: Some(_), .. }, Item::Path { segs: edges, stroke: Some(_), .. }] = &items[..] else {
+        panic!("a figure and its outline: {items:?}")
+    };
+    // The run of the line ends in a close before the polygon's move. That closing line is no edge.
+    assert_eq!(steps(segs), "M0,0 L100,0 Z M200,0 L300,0 L300,100 Z");
+    assert_eq!(steps(edges), "M0,0 L100,0 M200,0 L300,0 L300,100 Z");
 }
 
 #[test]
