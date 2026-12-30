@@ -33,7 +33,7 @@ pub mod native;
 
 pub use config::{DockConfig, DockMenuOrder, DockSides, DropMarks};
 #[doc(hidden)]
-pub use drop::{Arrangement, end_replaced_drags, float_follow_ups, released_in_place};
+pub use drop::{Arrangement, end_replaced_drags, float_follow_ups};
 pub use drop::{DockDrag, DockDropTarget, DockDropped, DragUnit, float_drop, resolve_drop, start_group_drag, start_icon_drag};
 pub use event::{DockEvent, FloatSpace, HidePanels};
 pub use group::{
@@ -49,7 +49,7 @@ pub use root::{DockRoot, DockRootOutput, DockRootStyle};
 pub use sources::{DividerKind, DockSource, SourceKind};
 pub use spec::{DockGrid, DockHeights, FlyoutHeight, PanelDocument, PanelSpec};
 pub use splitter::{Splitter, SplitterRest, SplitterStyle};
-pub use targets::{CardInset, ColumnCards, DockSizes, DockSpot, DockTargets, GroupDrag, ZoneRule};
+pub use targets::{CardInset, ColumnBeside, ColumnCards, ColumnsBeside, DockSizes, DockSpot, DockTargets, Ground, GroupDrag, ZoneRule};
 pub use words::DockWords;
 
 pub use commands::{
@@ -75,8 +75,8 @@ pub use iconic::{
 pub use window_menu::{WindowMenuRows, WindowMenuRowsOutput};
 
 use crate::contract::{
-    Access, Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, Edit as _, EditResponse, Focus as _, MemoKey, MemoProps as _,
-    Name, Outcome, Pad, PaintUi, PartsCx, Pointer as _, Props as _, Role, Sizing, WordSetCx as _,
+    Access, Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, Edit as _, EditResponse, MemoKey, MemoProps as _, Name, Outcome,
+    Pad, PaintUi, PartsCx, Pointer as _, Props as _, Role, Sizing, WordSetCx as _,
 };
 use crate::controls::disclosure::{Disclosure, DisclosureTurn};
 use crate::runtime::commands::CommandRef;
@@ -848,14 +848,19 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
         let shown = alone.as_ref().unwrap_or(&layout);
         let whole = |next: Layout<P>| if alone.is_some() { with_first(&layout, next) } else { next };
         let mut edited = false;
-        for (at, (handle, _)) in frames.handles.iter().enumerate() {
+        let mut dividers = Vec::with_capacity(frames.handles.len());
+        for (at, (handle, range)) in frames.handles.iter().enumerate() {
             if cx.part(HANDLE.at(at as u64)).press.double_pressed() {
                 self.reset = Some(handle.path.clone());
             }
-            let divider = divider_of(handle, (0.0, 0.0), rect, &sizes, rtl);
             // Folded, the pair's handle has no travel: the folded body has no size to give. The first body's own dividers
             // still move.
-            let dragged = divider::pointer(cx, HANDLE, at as u64, &divider).filter(|_| !(folded && handle.path.is_empty()));
+            if folded && handle.path.is_empty() {
+                continue;
+            }
+            let divider = divider_of(handle, *range, rect, &sizes, rtl);
+            dividers.push((at as u64, divider));
+            let dragged = divider::pointer(cx, HANDLE, at as u64, &divider);
             if let Some(Drag::Start(_)) = dragged {
                 cx.begin();
             }
@@ -883,15 +888,11 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
                 None => {}
             }
         }
-        let focused = cx.active_part().filter(|part| part.key == HANDLE).and_then(|part| part.index);
-        if let Some(index) = focused
+        if let Some((index, coord)) = divider::keys(cx, HANDLE, &dividers, sizes.step, sizes.jump)
             && let Some((handle, range)) = frames.handles.get(index as usize)
-            && !(folded && handle.path.is_empty())
         {
             let divider = divider_of(handle, *range, rect, &sizes, rtl);
-            if let Some((_, coord)) = divider::keys(cx, HANDLE, &[(index, divider)], sizes.step, sizes.jump)
-                && let Some(next) = frames.moved(shown, rect, &sizes, &rules, handle, coord - divider.at)
-            {
+            if let Some(next) = frames.moved(shown, rect, &sizes, &rules, handle, coord - divider.at) {
                 cx.set(whole(next));
                 edited = true;
             }

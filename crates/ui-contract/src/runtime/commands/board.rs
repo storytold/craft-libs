@@ -1067,7 +1067,8 @@ impl Board {
             && available
             && ((from.external_modal && modal)
                 || (from.modal_open && !modal && matches!(reach, Reach::Chain(chain) if !chain.ids().any(|at| self.is_modal_root(at)))));
-        let chord = self.keymap.as_ref().and_then(|cache| cache.keymap.shown_chord(command));
+        let chords = self.keymap.as_ref().map(|cache| cache.keymap.shown_chords(command)).unwrap_or_default();
+        let chord = chords.first().copied();
         let chord_text = chord.and_then(|chord| self.keymap.as_ref()?.shown_text.get(&chord).cloned());
         let resolved = ResolvedCommand {
             label: shown
@@ -1077,6 +1078,7 @@ impl Board {
             icon: shown.and_then(|s| s.icon_ref().cloned()).or_else(|| def.and_then(|def| def.icon.clone())),
             chord,
             chord_text,
+            chords,
             enabled: flags.enabled && !refused,
             refused,
             checked: flags.checked,
@@ -1533,6 +1535,7 @@ fn decline(ctx: &Context, hit: Hit, app: bool, resolved: &ResolvedCommand, time:
         cycle: hit.cycle.len() > 1,
         alt_variant: hit.alt_variant,
         from_hold: hit.trigger.is_hold(),
+        shortcut_chord: hit.trigger.chord(),
         mods: hit.trigger.mods(),
         time,
         place: None,
@@ -1575,6 +1578,12 @@ pub(crate) fn bindings(ctx: &Context, command: &CommandRef) -> Vec<craft_keymap:
 pub(crate) fn chord(ctx: &Context, command: &CommandRef) -> Option<Chord> {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Keymap);
     with(ctx, |board| board.keymap.as_ref().and_then(|cache| cache.keymap.shown_chord(command)))
+}
+
+/// The chords a tooltip lists for `command` (`Keymap::shown_chords`); none before the first frame builds a keymap.
+pub(crate) fn chords(ctx: &Context, command: &CommandRef) -> Arc<[Chord]> {
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Keymap);
+    with(ctx, |board| board.keymap.as_ref().map(|cache| cache.keymap.shown_chords(command)).unwrap_or_default())
 }
 
 /// The window's own keymap: the registry scopes, the app catalog, the window shortcuts and the app's overrides, as the
@@ -2348,7 +2357,7 @@ fn queue(ctx: &Context, fired: Fired) {
     }
     if fired.phase != FirePhase::Release
         && let Some(edit) = with(ctx, |board| board.registry.edit_of(&fired.command.id))
-        && keys::queue_edit(ctx, edit, fired.from_hold)
+        && keys::queue_edit(ctx, edit, super::EditOrigin { from_hold: fired.from_hold, shortcut_chord: fired.shortcut_chord })
     {
         return;
     }
@@ -2385,8 +2394,8 @@ fn queue(ctx: &Context, fired: Fired) {
 /// with none, to the app command of the same id (11.3), when it is enabled there as its key would be: the gate and the
 /// modal rule hold, so an undo in a dialog's field never undoes the document under the dialog. When `place` is `Some`,
 /// the fired entry keeps the originating key event's place so focused editors interleave it in event order. The entry
-/// also keeps `from_hold`: whether a hold binding fired the command at the focused component.
-pub(crate) fn fall_through(ctx: &Context, command: craft_behavior::EditCommand, place: Option<usize>, from_hold: bool) {
+/// also keeps the original keyboard binding when one fired the command at the focused component.
+pub(crate) fn fall_through(ctx: &Context, command: craft_behavior::EditCommand, place: Option<usize>, origin: super::EditOrigin) {
     let Some(command) = EditCommands::of(command) else { return };
     let command = CommandRef::from(command);
     // The focused component already declined the command: it answers for it no more.
@@ -2401,7 +2410,13 @@ pub(crate) fn fall_through(ctx: &Context, command: craft_behavior::EditCommand, 
     }
     // A command a modal layer's instance declares is delivered to that instance, whichever scope it is of.
     let target = resolved.instance;
-    let fired = Fired { target, place, from_hold, ..Fired::new(command, FireSource::Key, FirePhase::Press, pass::now(ctx)) };
+    let fired = Fired {
+        target,
+        place,
+        from_hold: origin.from_hold,
+        shortcut_chord: origin.shortcut_chord,
+        ..Fired::new(command, FireSource::Key, FirePhase::Press, pass::now(ctx))
+    };
     let viewport = pass::current_viewport(ctx);
     let pass_nr = pass::pass_nr(ctx, viewport);
     with(ctx, |board| push_routed(board, viewport, pass_nr, fired));
@@ -2898,6 +2913,7 @@ fn release_fired(held: Held, mods: craft_keymap::Mods, time: f64, place: Option<
         cycle: false,
         alt_variant: false,
         from_hold: held.from_hold,
+        shortcut_chord: Some(Chord::new(held.down.mods, held.down.bound)),
         mods,
         time,
         place,
@@ -3079,6 +3095,7 @@ pub(crate) fn begin(ctx: &Context) {
         cycle: hit.cycle.len() > 1,
         alt_variant: hit.alt_variant,
         from_hold: hit.trigger.is_hold(),
+        shortcut_chord: hit.trigger.chord(),
         mods: hit.trigger.mods(),
         time,
         place,

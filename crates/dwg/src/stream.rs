@@ -8,7 +8,8 @@ use crate::Limits;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct StreamLimits {
-    /// The largest DWG file read at all.
+    /// The largest DWG file read at all. One section of the file may unpack to 1 GiB, and to twice
+    /// this limit when that is more (in a 32-bit build, to less than 2 GiB).
     pub max_dwg_bytes: u64,
     /// The most DXF written. It bounds what a damaged file can put on the caller's disk; the DXF
     /// is not held in memory.

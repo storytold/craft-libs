@@ -160,7 +160,7 @@ pub(crate) struct HeaderFacts {
 }
 
 /// What the header keeps in session memory under the collection's id.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct HeaderMemory {
     /// The user's arrangement: the display order (empty until the user moves a column), the user widths of `Content`
     /// and `Fill` columns and the columns hidden from the header menu. Empty while the collection binds its layout.
@@ -171,6 +171,12 @@ pub(super) struct HeaderMemory {
     /// The column the keyboard resize command works on.
     resizing: Option<ColumnKey>,
     grab: Option<Grab>,
+}
+
+impl crate::runtime::memory::Resting for HeaderMemory {
+    fn at_rest(&self) -> bool {
+        *self == HeaderMemory::default()
+    }
 }
 
 struct Cell {
@@ -249,7 +255,7 @@ impl Header {
     /// collection's `column_layout`) is the arrangement; the session memory keeps the menu and the resizes.
     pub(super) fn read(&mut self, stage: &mut MemoryStage, id: Id, props: &CollectionProps, bound: Option<ColumnLayout>, hosted: Vec<ColumnKey>) {
         self.hosted = hosted;
-        self.memory = stage.session::<HeaderMemory>(sub(id, "columns")).clone();
+        self.memory = stage.recall_session::<HeaderMemory>(sub(id, "columns"));
         self.bound = bound.is_some();
         if let Some(layout) = bound {
             self.memory.layout = layout;
@@ -536,7 +542,7 @@ impl Header {
                 let edge = if rtl { within(rect.min.x, rect.min.x + grip) } else { within(rect.max.x - grip, rect.max.x) };
                 grip_rect = Some(shown(edge));
                 pcx.part(GRIP.at(hash), shown(edge))
-                    .sense(Sense::DRAG | Sense::CLICK)
+                    .sense(Sense::DRAG | Sense::CLICK | Sense::HOLD_DRAGS)
                     .priority(HitPriority::new(HitLevel::Body, 1))
                     .cursor(CursorIcon::ResizeHorizontal)
                     .pointer_only("Resize Column… resizes from the keyboard");
@@ -607,7 +613,7 @@ impl Header {
                 };
                 grip_rect = Some(shown(edge));
                 pcx.part(GRIP.at(hash), shown(edge))
-                    .sense(Sense::DRAG | Sense::CLICK)
+                    .sense(Sense::DRAG | Sense::CLICK | Sense::HOLD_DRAGS)
                     .priority(HitPriority::new(HitLevel::Body, 1))
                     .cursor(CursorIcon::ResizeHorizontal)
                     .pointer_only("Resize Column… resizes from the keyboard");

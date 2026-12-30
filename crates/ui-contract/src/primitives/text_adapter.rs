@@ -489,17 +489,11 @@ pub(crate) fn place_caret(ctx: &Context, widget: Id, text: &str, bound: Option<u
 
 // PLAN: S-L186: this multi-line scroll (a private offset in temp data with its own wheel taker) is interim; hosting the
 // text part in the scrolling container body is the phase-8 open item.
-/// The key of a multi-line part's scroll in its widget's state: the offset, and the most it can scroll as its last
-/// pass found it.
-fn scroll_key(widget: Id) -> Id {
-    widget.with("craft_text_scroll")
-}
-
 /// The offset a multi-line part runs its widget at this pass: last pass's, moved by this pass's wheel share and kept
 /// inside the text. The share comes only with a frame's first pass (`wheel::begin` splits only the input that pass
 /// carries), so a second pass of the frame moves nothing.
 fn scroll_before(ctx: &Context, widget: Id) -> f32 {
-    let (offset, max) = egui_memory::peek_copy::<(f32, f32)>(ctx, scroll_key(widget)).unwrap_or((0.0, 0.0));
+    let (offset, max) = egui_memory::peek_copy::<(f32, f32)>(ctx, text_edit::scroll_key(widget)).unwrap_or((0.0, 0.0));
     // A positive wheel moves the offset back, as a scroll region's does.
     let moved = wheel::take(ctx, widget).map_or(0.0, |share| share.scroll.y);
     (offset - moved).clamp(0.0, max)
@@ -522,7 +516,7 @@ fn scroll_after(ui: &Ui, widget: Id, view: Rect, shown: &text_edit::Shown, ran: 
         }
     }
     let next = next.clamp(0.0, max);
-    egui_memory::put(ctx, scroll_key(widget), (next, max));
+    egui_memory::put(ctx, text_edit::scroll_key(widget), (next, max));
     if next != ran {
         repaint::request(ctx);
     }
@@ -882,7 +876,7 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
         // of its text.
         changed |= settle_composition(input, state, text, widget);
     }
-    while let Some((command, from_hold)) = input.intents.take_edit_from() {
+    while let Some((command, origin)) = input.intents.take_edit_from() {
         if input.read_only && !EditorInput::Edit(command).is_read_only_safe() {
             continue;
         }
@@ -947,7 +941,7 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
                         *text = previous;
                         changed = true;
                     }
-                    None => commands::fall_through(ctx, command, None, from_hold),
+                    None => commands::fall_through(ctx, command, None, origin),
                 }
             }
             _ => {}
@@ -1367,6 +1361,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     });
     let edit = text_edit::Edit {
         id: widget,
+        owner: input.id,
         rect: input.rect,
         text: &mut display,
         read_only: input.read_only,
@@ -1583,6 +1578,7 @@ pub(crate) fn show_selectable(ui: &mut Ui, text: Selectable<'_>) -> Option<crate
         &env,
         text_edit::Edit {
             id: widget,
+            owner,
             rect: layout.galley.rect.translate(at.to_vec2()),
             text: &mut shown,
             read_only: true,

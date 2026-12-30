@@ -174,10 +174,10 @@ impl Component for Progress {
         match self.fraction() {
             Some(fraction) => {
                 let text = cx.format().percent(f64::from(fraction), 0);
-                access.numeric(Numeric::new(f64::from(fraction), 0.0..=1.0).text(text));
+                access.numeric(Numeric::new(f64::from(fraction), 0.0..=1.0).settable(false).text(text));
             }
             None => {
-                access.numeric(Numeric::empty(0.0..=1.0));
+                access.numeric(Numeric::empty(0.0..=1.0).settable(false));
                 access.busy(true);
             }
         }

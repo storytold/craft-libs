@@ -429,6 +429,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// The axis a scrub drag reads; `Axis::Y` raises the value on upward travel.
     #[prop]
     scrub_axis: craft_behavior::Axis,
+    /// Add horizontal and upward travel when scrubbing. The default reads only the scrub axis.
+    #[prop(flag)]
+    scrub_both_axes: bool,
     /// Keep at least the desktop click radius before a drag on the field body starts a scrub.
     #[prop(flag)]
     desktop_scrub: bool,
@@ -501,6 +504,12 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// Keep typed numbers in the draft until the field commits. Scrubbing, sliders and steps still edit as they move.
     #[prop]
     commit_typed: bool,
+    /// Preview valid absolute expressions such as `128/2` while typing with a
+    /// [`NumberCodec::parse_with`] reader. Expressions starting with `+`, `*`, `/`, `×` or `÷` wait
+    /// for commit. A plain signed number keeps the field's existing preview behavior.
+    /// The field's usual rules for deferred edits, ranges and cancellation still apply.
+    #[prop(flag)]
+    live_expressions: bool,
     /// While the field has the focus, typing and the step keys (arrows, Page keys, the step halves, AccessKit
     /// Increment and Decrement) change only its text; the value changes once, when the text commits (Enter, Tab, a
     /// click elsewhere), and Escape puts the text back. A font size or a stroke width in an options bar. The wheel steps
@@ -814,6 +823,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             readout_align: HAlign::Center,
             least_width: None,
             scrub_axis: craft_behavior::Axis::X,
+            scrub_both_axes: false,
             desktop_scrub: false,
             format: None,
             status_zoom: false,
@@ -832,6 +842,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             popup_slider_focus_stop: false,
             snap_typed: false,
             commit_typed: false,
+            live_expressions: false,
             applies_on_commit: false,
             round_trip_f32: false,
             truncate_typed: false,
@@ -1490,6 +1501,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         // A letter-refusing field keeps its unit affixes and refuses preset-name letters as a numeric-only one does.
         let numeric_only = inner.is_numeric_only() || inner.refuses_letters();
         Ruled {
+            live_expressions: self.live_expressions && inner.has_primary_reader(),
             inner,
             rule: self.rule(),
             snap: self.snap_typed && !self.round_trip_f32,
@@ -2293,6 +2305,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let step = self.scrub_step.filter(|step| step.is_finite() && *step > 0.0).unwrap_or(rule.step);
         let drag = ValueDrag::relative(step, rule.bounds())
             .axis(self.scrub_axis)
+            .both_axes(self.scrub_both_axes)
             .hold_pointer(true)
             .coarse(LARGE_STEPS)
             .fine(1.0 / LARGE_STEPS)
@@ -2462,7 +2475,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         }
         self.step_moves(cx, fine_shows);
         self.wheel_move(cx, &rule, fine_shows, refused);
-        if let Some(next) = cx.intents().take_set_value().filter(|v| !self.round_trip_f32 || (v.is_finite() && (*v as f32).is_finite())) {
+        if let Some(next) = cx.intents().take_set_value().filter(|v| !self.round_trip_f32 || (*v as f32).is_finite()) {
             self.stepped = true;
             self.step_ran = false;
             if cx.in_wheel_run() {

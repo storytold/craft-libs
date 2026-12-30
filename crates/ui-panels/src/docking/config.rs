@@ -1,7 +1,6 @@
 //! `DockConfig`: how a dock behaves, apart from how it looks (the dock's `ComponentStyle`) and what it says
 //! (`DockWords`).
 
-use super::targets::ZoneRule;
 use super::{ColumnCards, IconicMode};
 use crate::buttons::ActiveLook;
 use crate::style::GlyphRole;
@@ -44,7 +43,10 @@ impl DockSides {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum DropMarks {
-    /// The area the panel takes, washed and outlined, for a dock, a tab join and a float alike.
+    /// The area the panel takes, washed and outlined. A drop between two things (two groups of a column, two columns, a dock
+    /// and the canvas, the canvas and the row under it) marks the line it goes in at instead, with the panel's name at the
+    /// line. With [`DockConfig::side_edge_zones`] no drop marks a line in place of the area: over a group the group's drop
+    /// zones show, the one that takes the drop filled, and elsewhere the area.
     #[default]
     Regions,
     /// A line along the edge the panel docks at, as long as the column or row it makes. A tab join marks a frame around
@@ -62,14 +64,14 @@ pub enum DropMarks {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct DockConfig {
-    /// The picture-frame profile: a group's side zones are `DockSizes::zone_depth` deep and the outer edge band
-    /// also runs along the start and end edges, where a drop adds a full-height column. Off: only the top and
-    /// bottom edges add a full-width row, a group's zones are `SIDE_ZONE_FRACTION` of its body and every preview
-    /// is a line or a tab outline.
+    /// The picture-frame profile: a group of the docked tree has deep side zones on all four sides
+    /// ([`ZoneRule::Frame`](super::ZoneRule::Frame)) and the outer edge band also runs along the start and end edges, where
+    /// a drop adds a full-height column. Off: the zones are narrow bands ([`ZoneRule::Row`](super::ZoneRule::Row)), and
+    /// only the top and bottom edges add a full-width row.
     pub side_edge_zones: bool,
     /// Which sides of the layout's outer edge, and of a group that takes no tabs (a canvas) without
-    /// `new_dock_zones`, take a drop. With `new_dock_zones` a canvas body takes no drop. Without
-    /// `side_edge_zones` the outer start and end edges are new docks, so only top and bottom apply there. A
+    /// `new_dock_zones`, take a drop. With `new_dock_zones` a canvas body takes no drop, and without
+    /// `side_edge_zones` the outer start and end edges are for docks, so only top and bottom apply there. A
     /// dock-column app whose palettes dock only at the start and end sets `DockSides::NONE` with `new_dock_zones`
     /// on. Not used with `side_edge_zones`. Groups that take tabs keep all four sides.
     pub drop_edges: DockSides,
@@ -84,9 +86,10 @@ pub struct DockConfig {
     pub close_others_item: bool,
     /// Group menu item Maximize Frame / Restore Frame Size, for groups of the split tree.
     pub maximize_item: bool,
-    /// A drag released over no drop target inside the window floats what it carries, such as a panel dropped on a
-    /// protected canvas; a release over the dragged unit's own group leaves it where it is. Off: that release cancels
-    /// the drag; only Ctrl/Cmd held at the release or a release outside the window floats.
+    /// A drag released where no drop spot takes it floats what it carries over a canvas, over room no panel fills and
+    /// outside the dock's room; over panels, floating windows and the boundaries between panels it leaves the unit where it
+    /// is. Off: such a release leaves it everywhere in the window; only Ctrl/Cmd held at the release or a release outside
+    /// the window floats.
     pub float_on_empty_drop: bool,
     /// How the dock marks where a dragged panel would land.
     pub drop_marks: DropMarks,
@@ -522,14 +525,16 @@ impl DockConfig {
         self
     }
 
+    /// Whether a drop at the layout's outer edge on `side` makes a frame there: where `drop_edges` allows it, but at the
+    /// start and end not in a dock-column app, whose edges there take docks (`new_dock_zones` without `side_edge_zones`).
+    pub fn takes_frame_at(&self, side: DockSide) -> bool {
+        let docks = self.new_dock_zones && !self.side_edge_zones && matches!(side, DockSide::Start | DockSide::End);
+        self.drop_edges.contains(side) && !docks
+    }
+
     /// The sides of a group that takes no tabs that take a drop beside it: all four with `side_edge_zones`, else
     /// `drop_edges`.
     pub fn drop_sides(&self) -> DockSides {
         if self.side_edge_zones { DockSides::ALL } else { self.drop_edges }
-    }
-
-    /// How a group's body divides into side zones in this profile.
-    pub fn zone_rule(&self) -> ZoneRule {
-        if self.side_edge_zones { ZoneRule::Depth } else { ZoneRule::Fraction }
     }
 }
