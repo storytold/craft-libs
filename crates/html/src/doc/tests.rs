@@ -2982,6 +2982,9 @@ fn a_clipping_box_sized_in_the_fonts_size_crops_nothing() {
         ("font-size:20px;width:200px;height:100px", "margin:-1em 0 0 0"),
         ("font-size:20px;width:200px;height:100px", "width:20em"),
         ("font-size:20px;width:200px;height:100px", "margin-left:-2ex"),
+        ("font-size:20px;width:1e1em;height:5e0em", ""),
+        ("font-size:20px;width:200px;height:100px", "width:2e1em"),
+        ("font-size:20px;width:200px;height:100px", "margin-left:-2e0em"),
     ] {
         let got = boxed(style, img);
         assert!(got.0.iter().all(|c| *c == 0.0) && got.1 > w, "{style} {img}: {got:?}");
@@ -2990,14 +2993,19 @@ fn a_clipping_box_sized_in_the_fonts_size_crops_nothing() {
     for img in ["margin:0em", "margin-left:0em", "margin-top:0rem", "margin:0ex 0 0 0.0em"] {
         assert_eq!(boxed("font-size:20px;width:200px;height:100px", img), (crop, w, h), "{img}");
     }
+    // A size the box's CSS states that a browser drops leaves the one before it.
+    assert_eq!(boxed("width:200px;width:banana;height:100px;height:", ""), (crop, w, h));
+    assert_eq!(boxed("width:+200px;height:1e2px", ""), (crop, w, h));
     // A later size in pixels is the one that counts.
     assert_eq!(boxed("width:10em;width:200px;height:100px", "width:20em;width:400px"), (crop, w, h));
 }
 
-/// A clipped picture whose margin or size the style states in a way that is not read (`calc()`,
-/// a keyword, a percentage size) crops nothing: the margin was taken for none and the size for
-/// the attribute's, which cut the picture somewhere else. And an `!important` declaration wins
-/// over a later one without it, as on the page.
+/// What the style of a clipped picture states is one of three things. A value CSS takes that is
+/// not worked out here (`calc()`, `inherit`, a size of `auto` or in per cent, a least or most
+/// that gives the picture another size) crops nothing: it was taken for no margin or passed over
+/// for the attribute's size, which cut the picture somewhere else. A declaration a browser drops
+/// changes nothing. Everything else is known and crops as the same length in pixels does. And an
+/// `!important` declaration wins over a later one without it, as on the page.
 #[test]
 fn a_clipped_pictures_margin_or_size_that_is_not_known_crops_nothing() {
     let src = format!("data:image/png;base64,{}", base64_encode(&png_header(400, 200)));
@@ -3012,22 +3020,80 @@ fn a_clipped_pictures_margin_or_size_that_is_not_known_crops_nothing() {
     let unmoved = boxed("");
     let moved = boxed("margin-left:-50px");
     assert!(unmoved.0[2] > 0.0 && moved.0[0] > 0.0 && moved.0[2] < unmoved.0[2], "{unmoved:?} {moved:?}");
+    // Not known, where it sizes or moves the picture: no crop.
     for img in [
         "margin-left:calc(-50px)",
         "margin:calc(-50px + 1px) 0",
         "margin-top:inherit",
-        "margin:0 0 0 0 0",
+        "margin-left:inherit",
+        "margin-left:-2e0em",
+        "margin-left:-3pc",
         "width:calc(400px)",
         "height:auto",
         "width:50%",
+        "width:2e1em",
+        "max-width:100%",
+        "max-width:300px",
+        "max-height:50%",
+        "max-height:calc(200px)",
+        "min-width:500px",
+        "min-width:50%",
+        "min-height:20em",
+        "object-fit:contain",
+        "object-fit:cover",
     ] {
         let got = boxed(img);
         assert!(got.0.iter().all(|c| *c == 0.0) && got.1 != unmoved.1, "{img}: {got:?}");
     }
-    for img in ["margin-left:auto", "margin:0", "margin:0 auto", "margin-left:0px", "width:400px !important;width:800px"] {
+    // Known, or dropped by CSS, or not known on a side that does not move the picture: the crop
+    // of the picture with nothing more stated.
+    for img in [
+        "margin-left:auto",
+        "margin-left:initial",
+        "margin-left:unset",
+        "margin-left:revert",
+        "margin:0",
+        "margin:0 auto",
+        "margin-left:0px",
+        "margin:0 calc(1px) 0 0",
+        "margin:0 0 2em",
+        "margin-right:calc(1px);margin-bottom:inherit",
+        "width:+400px",
+        "width:4e2px",
+        "width:400px !important;width:800px",
+        "width:banana",
+        "width:",
+        "width:-400px",
+        "margin:",
+        "margin:0 0 0 0 0",
+        "margin-left:banana",
+        "margin:0 banana 0 -50px",
+        "max-width:none",
+        "max-width:400px",
+        "max-width:banana",
+        "max-height:initial",
+        "min-width:100px",
+        "min-width:auto",
+        "object-fit:fill",
+        "object-fit:banana",
+    ] {
         assert_eq!(boxed(img), unmoved, "{img}");
     }
-    for img in ["margin-left:-50px !important;margin-left:0", "margin:0 0 0 -50px !important;margin-left:0;margin:0"] {
+    // The same for a picture that a margin moves: what is stated before a dropped declaration
+    // still holds.
+    for img in [
+        "margin-left:-50px !important;margin-left:0",
+        "margin:0 0 0 -50px !important;margin-left:0;margin:0",
+        "margin:0 calc(1px) 0 -50px",
+        "margin:0 inherit 0 -50px",
+        "margin:0 0 calc(1px) -50px",
+        "margin:0 2em 5% -50px",
+        "margin-left:-50px;margin:",
+        "margin-left:-50px;margin-left:banana",
+        "margin-left:-50px;margin-left:",
+        "margin-left:-5e1px",
+        "margin-left:-50px;width:banana;max-width:400px",
+    ] {
         assert_eq!(boxed(img), moved, "{img}");
     }
 }
