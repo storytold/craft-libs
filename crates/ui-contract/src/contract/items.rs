@@ -5,6 +5,7 @@ pub(super) mod rows;
 use super::collection::{CollectionEvent, ColumnLayout, LeadSource, ShownRow};
 use super::{Collection, ItemFn};
 use crate::runtime::egui::areas;
+use crate::runtime::memory::Resting;
 use craft_behavior::{Axis, GestureId, ItemSource, ScrollPos, TypeAhead};
 use egui::{Pos2, Rect, Ui, Vec2};
 use std::cell::OnceCell;
@@ -222,7 +223,52 @@ impl<K> Renaming<K> {
 #[derive(Clone, Default)]
 struct Typing(TypeAhead);
 
-/// The full-width item layout of the last pass, kept per collection in session memory.
+impl Resting for Scrolled {
+    fn at_rest(&self) -> bool {
+        self.x == 0.0 && self.y == 0.0 && self.anchor.is_none()
+    }
+}
+
+impl Resting for LeftEnd {
+    fn at_rest(&self) -> bool {
+        !self.left && self.end.is_none()
+    }
+}
+
+impl<K> Resting for Lead<K> {
+    fn at_rest(&self) -> bool {
+        // Every field is named, here and below, so a new one has to say when it is at rest.
+        let Lead { key, at, column, stamp, rested } = self;
+        key.is_none() && *at == 0 && *column == 0 && stamp.is_none() && rested.is_none()
+    }
+}
+
+impl<K> Resting for Renaming<K> {
+    fn at_rest(&self) -> bool {
+        let Renaming { key, draft, original, gesture, focused, held, proposed, label, unbegun, ring } = self;
+        key.is_none()
+            && draft.is_empty()
+            && original.is_none()
+            && *gesture == GestureId::default()
+            && !(*focused || *held || *proposed || *unbegun)
+            && label.is_empty()
+            && ring.is_none()
+    }
+}
+
+impl<S: Default + PartialEq> Resting for Held<S> {
+    fn at_rest(&self) -> bool {
+        self.0 == S::default()
+    }
+}
+
+impl Resting for craft_behavior::MiddleScroll {
+    fn at_rest(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// The full-width item layout of the last pass, kept in the collection's shown memory: the next pass reuses its room.
 #[derive(Clone)]
 struct LastLayout<L>(Option<Arc<L>>);
 
