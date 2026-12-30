@@ -263,7 +263,7 @@ impl Component for ColumnBar<'_> {
                 }
                 _ => {}
             }
-            if let Some(percent) = cx.intents().take_set_value_at(part) {
+            if let Some(percent) = cx.take_part_value(part) {
                 let start = if *at > 0 { position(&shares, *at as usize - 1, width) } else { 0.0 };
                 cx.set(resized(&widths, *at as usize, start + (percent / 100.0) as f32 * width, width));
             }

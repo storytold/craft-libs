@@ -22,8 +22,9 @@ use interprocess::os::windows::named_pipe::{DuplexPipeStream, PipeListener, Pipe
 
 use serde_json::Value;
 
-use super::dispatch::{self, Outcome};
+use super::dispatch::{self, BulkKind, Outcome};
 use super::events::{self, Subscription};
+use super::pictures::picture_loop;
 use super::tcp::BoundTcp;
 use super::{Hub, lock};
 use crate::discovery::{Endpoint, RuntimeDir};
@@ -165,7 +166,7 @@ fn accept_stream(listener: &Listener) -> std::io::Result<Stream> {
     Ok(stream)
 }
 
-fn idle_accept(err: &std::io::Error) -> bool {
+pub(super) fn idle_accept(err: &std::io::Error) -> bool {
     matches!(err.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted)
 }
 
@@ -274,7 +275,7 @@ fn accept_local(stream: Stream, hub: &Arc<Hub>, wrap: impl FnOnce(Reader) -> Rea
     };
     #[cfg(not(windows))]
     let (reader, writer): (Box<dyn Read + Send>, Box<dyn Write + Send>) =
-        (Box::new(stream), Box::new(Stoppable { inner: writer_stream, stop: HubStop(Arc::clone(hub)) }));
+        (Box::new(stream), Box::new(Stoppable { inner: writer_stream, stop: HubStop(Arc::clone(hub)), deadline: None }));
     spawn(slot, Arc::clone(hub), wrap(reader), Arc::new(std::sync::Mutex::new(writer)), || {});
 }
 
@@ -301,7 +302,7 @@ fn accept_tcp(mut stream: std::net::TcpStream, hub: &Arc<Hub>, wrap: impl FnOnce
     // connection was open would hold it open after the server closed it.
     let socket = Arc::new(stream);
     let reader: Box<dyn Read + Send> = Box::new(SharedTcp(Arc::clone(&socket)));
-    let writer: Box<dyn Write + Send> = Box::new(Stoppable { inner: SharedTcp(Arc::clone(&socket)), stop: HubStop(Arc::clone(hub)) });
+    let writer: Box<dyn Write + Send> = Box::new(Stoppable { inner: SharedTcp(Arc::clone(&socket)), stop: HubStop(Arc::clone(hub)), deadline: None });
     // Runs after the last reply, so input left unread does not reset the connection before the peer reads it.
     spawn(slot, Arc::clone(hub), wrap(reader), Arc::new(std::sync::Mutex::new(writer)), move || {
         discard_received(&socket);
@@ -437,7 +438,7 @@ fn connection(hub: Arc<Hub>, mut reader: BufReader<Reader>, writer: Arc<std::syn
                 }
                 break;
             }
-            Outcome::Bulk { reply, ticket } => {
+            Outcome::Bulk { reply, ticket, kind } => {
                 events::close_sub(&sub);
                 if let Some(handle) = cleanup.writer.take() {
                     let _ = handle.join();
@@ -445,7 +446,14 @@ fn connection(hub: Arc<Hub>, mut reader: BufReader<Reader>, writer: Arc<std::syn
                 if write_value(&writer, &reply).is_err() {
                     break;
                 }
-                bulk_loop(&mut reader, &writer, &hub, &ticket);
+                match kind {
+                    BulkKind::Picture => {
+                        if let Some(desk) = &hub.pictures {
+                            picture_loop(&mut reader, &writer, &hub, desk, &ticket);
+                        }
+                    }
+                    BulkKind::Frame => bulk_loop(&mut reader, &writer, &hub, &ticket),
+                }
                 break;
             }
         }
@@ -565,22 +573,26 @@ impl std::ops::Deref for HubStop {
     }
 }
 
-/// The write half of a socket or TCP connection. Each call hands the stream at most
-/// [`WRITE_CHUNK`] bytes and fails with `ConnectionAborted` once the server is stopping.
+/// Write in chunks of up to [`WRITE_CHUNK`] bytes, checking for shutdown and an optional deadline
+/// before each chunk.
 ///
 /// The send timeout bounds each wait for buffer space, not a whole reply. A peer that keeps reading
 /// a little of a large reply or frame would otherwise hold the connection thread, and with it
-/// [`super::Server::shutdown`], until the last byte. Windows pipes are not wrapped: `PipeTransport`
-/// bounds a whole write itself.
+/// [`super::Server::shutdown`], until the last byte. For Windows pipes, `PipeTransport` bounds a
+/// whole frame write itself. Picture results use this wrapper on every transport.
 struct Stoppable<W, S> {
     inner: W,
     stop: S,
+    deadline: Option<Instant>,
 }
 
 impl<W: Write, S: std::ops::Deref<Target = AtomicBool>> Write for Stoppable<W, S> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         if self.stop.load(Ordering::SeqCst) {
             return Err(std::io::Error::new(std::io::ErrorKind::ConnectionAborted, "server is stopping"));
+        }
+        if self.deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            return Err(std::io::ErrorKind::TimedOut.into());
         }
         self.inner.write(&buf[..buf.len().min(WRITE_CHUNK)])
     }
@@ -591,10 +603,10 @@ impl<W: Write, S: std::ops::Deref<Target = AtomicBool>> Write for Stoppable<W, S
 }
 
 /// Retries reads that time out, retaining a split record while enforcing its completion deadline.
-struct Patient<'a, R> {
-    inner: &'a mut R,
-    deadline: Instant,
-    stop: &'a std::sync::atomic::AtomicBool,
+pub(super) struct Patient<'a, R> {
+    pub(super) inner: R,
+    pub(super) deadline: Instant,
+    pub(super) stop: &'a std::sync::atomic::AtomicBool,
 }
 
 impl<R: Read> Read for Patient<'_, R> {
@@ -647,25 +659,42 @@ fn bulk_loop(reader: &mut BufReader<Box<dyn Read + Send>>, writer: &Arc<std::syn
     }
 }
 
-/// Send one frame record. A record that cannot be built (bad header, payload over the limit) has
-/// written nothing, so an error record takes its place. A failure while writing may leave part of a
-/// record on the stream, and a second record would read as its tail: that error is returned alone
-/// and the caller closes the connection.
 fn send_frame(writer: &Arc<std::sync::Mutex<Box<dyn Write + Send>>>, request: &Value, header: &Value, payload: &[u8]) -> Result<(), LinkError> {
-    if let Err(err) = wire::check_cfrm(header, payload) {
-        let fail = error_header(request, &err.to_string());
-        write_frame(writer, &fail, &[])?;
-        return Err(err);
-    }
-    write_frame(writer, header, payload)
+    send_cfrm(request, header, payload, |header, payload| write_frame(writer, header, payload))
 }
 
-fn error_header(request: &Value, message: &str) -> Value {
+/// Send a picture result in bounded chunks until the deadline or server shutdown.
+pub(super) fn send_picture_result(
+    writer: &Arc<std::sync::Mutex<Box<dyn Write + Send>>>,
+    request: &Value,
+    header: &Value,
+    payload: &[u8],
+    deadline: Instant,
+    stop: &AtomicBool,
+) -> Result<(), LinkError> {
+    send_cfrm(request, header, payload, |header, payload| {
+        let mut guard = lock(writer);
+        wire::write_cfrm(&mut Stoppable { inner: &mut *guard, stop, deadline: Some(deadline) }, header, payload)
+    })
+}
+
+/// Send an error record if validation fails. After writing begins, return any write error alone
+/// so the caller closes the connection without sending a second record.
+fn send_cfrm(request: &Value, header: &Value, payload: &[u8], write: impl FnOnce(&Value, &[u8]) -> Result<(), LinkError>) -> Result<(), LinkError> {
+    if let Err(err) = wire::check_cfrm(header, payload) {
+        let fail = error_header(request, &err.to_string());
+        write(&fail, &[])?;
+        return Err(err);
+    }
+    write(header, payload)
+}
+
+pub(super) fn error_header(request: &Value, message: &str) -> Value {
     let req = request.get("req").cloned().unwrap_or(Value::Null);
     serde_json::json!({"req": req, "error": message})
 }
 
-fn write_frame(writer: &Arc<std::sync::Mutex<Box<dyn Write + Send>>>, header: &Value, payload: &[u8]) -> Result<(), LinkError> {
+pub(super) fn write_frame(writer: &Arc<std::sync::Mutex<Box<dyn Write + Send>>>, header: &Value, payload: &[u8]) -> Result<(), LinkError> {
     let mut guard = lock(writer);
     wire::write_cfrm(&mut *guard, header, payload)
 }
@@ -724,6 +753,18 @@ mod tests {
         let mut whole = Vec::new();
         wire::write_cfrm(&mut whole, &header, &payload).unwrap();
         assert_eq!(*seen.lock().unwrap(), whole[..10].to_vec(), "only the bytes of the first record, and no error record after them");
+    }
+
+    #[test]
+    fn a_picture_result_with_an_expired_write_deadline_times_out() {
+        let (writer, seen) = rig(1024);
+        let request = json!({"req": 7, "id": "mask"});
+        let header = json!({"req": 7, "w": 1, "h": 1, "stride": 1, "format": "gray8"});
+        let stop = AtomicBool::new(false);
+        let deadline = Instant::now() - Duration::from_nanos(1);
+        let result = send_picture_result(&writer, &request, &header, &[255], deadline, &stop);
+        assert!(matches!(result, Err(LinkError::Timeout)));
+        assert!(seen.lock().unwrap().is_empty());
     }
 
     struct DelayedRead {
@@ -1238,7 +1279,7 @@ mod tests {
     fn a_large_write_stops_at_the_next_chunk_once_the_server_stops() {
         let stop = Arc::new(AtomicBool::new(false));
         let inner = Draining { seen: 0, calls: 0, stop_after: 2, stop: Arc::clone(&stop) };
-        let mut writer = Stoppable { inner, stop: Arc::clone(&stop) };
+        let mut writer = Stoppable { inner, stop: Arc::clone(&stop), deadline: None };
         let err = writer.write_all(&vec![0u8; 16 * WRITE_CHUNK]).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::ConnectionAborted);
         assert_eq!(writer.inner.calls, 2, "no chunk is handed to the stream after the stop");
@@ -1258,7 +1299,7 @@ mod tests {
             std::thread::yield_now();
         };
         let stop = Arc::new(AtomicBool::new(false));
-        let mut writer = Stoppable { inner: accepted, stop: Arc::clone(&stop) };
+        let mut writer = Stoppable { inner: accepted, stop: Arc::clone(&stop), deadline: None };
         // Far more than the loopback buffers hold, so the write is still running when the peer starts reading.
         let sent = vec![7u8; 32 * 1024 * 1024];
         let mut seen = Vec::new();

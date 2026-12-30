@@ -227,19 +227,12 @@ pub fn drag(phase: PressPhase, rect: Rect, rtl: bool, divider: &Divider) -> Opti
 }
 
 /// Returns the divider's index and requested coordinate within its range. SetValue targets a divider by its part,
-/// regardless of focus. It is consumed without moving a divider if the component is disabled or read-only, or if
-/// one of these dividers is being dragged. Arrows move the focused divider by `step`, or by `jump` with Shift or Page
-/// keys. A divider whose `lo` is past its `hi` does not move.
+/// regardless of focus. It is consumed without moving a divider where `Cx::take_part_value` drops it: the component is
+/// disabled or read-only, or any of its dividers is pressed or let go in this pass. Arrows move the focused divider by
+/// `step`, or by `jump` with Shift or Page keys. A divider whose `lo` is past its `hi` does not move.
 pub fn keys<C: Component>(cx: &mut Cx<'_, C>, key: PartKey, dividers: &[(u64, Divider)], step: f32, jump: f32) -> Option<(u64, f32)> {
     for (index, divider) in dividers {
-        if let Some(value) = cx.intents().take_set_value_at(key.at(*index)) {
-            if !divider.has_ordered_range()
-                || !cx.resolved.enabled
-                || cx.resolved.read_only
-                || dividers.iter().any(|(index, _)| dragged(cx, key, *index))
-            {
-                continue;
-            }
+        if let Some(value) = cx.take_part_value(key.at(*index)).filter(|_| divider.has_ordered_range()) {
             return Some((*index, value.clamp(f64::from(divider.lo), f64::from(divider.hi)) as f32));
         }
     }
