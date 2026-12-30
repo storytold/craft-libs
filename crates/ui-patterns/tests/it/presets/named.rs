@@ -5,15 +5,16 @@ use craft_theme::Variant;
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, FieldLayout, Role, Show as _, ShowContainer as _};
 use craft_ui::dialog::Dialog;
-use craft_ui::layout_components::Row;
+use craft_ui::layout_components::{Row, Stack};
 use craft_ui::patterns::presets::{
     BuiltInMark, NamedPresetEvent, NamedPresetRow, NamedPresetStyle, PickerField, PresetExport, PresetFileRequest, PresetFiles, PresetFns,
     PresetPicker, PresetRow, PresetSource, PresetState,
 };
 use craft_ui::runtime::env::{Scale, with_env};
 use craft_ui::sections::{DialogRole, FooterButton};
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Event, Key, Modifiers, Rect, Vec2};
+use egui::{Key, Modifiers, Rect, Vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -355,8 +356,8 @@ fn a_label_beside_the_row_goes_above_it_before_the_options_button_wraps() {
     }
 }
 
-/// In a row with another control, the preset row's least is its widest control's: both stay inside a room that holds
-/// the picker and the other control but not the preset row's buttons on the picker's line.
+/// In a column sized from its content beside another control, the preset row's least is its widest control's: both stay
+/// inside a room that holds the picker and the other control but not the preset row's buttons on the picker's line.
 #[trial]
 fn a_preset_row_beside_another_control_wraps_its_buttons_to_leave_it_room() {
     let names: &[&str] = &["Manage presets"];
@@ -365,8 +366,10 @@ fn a_preset_row_beside_another_control_wraps_its_buttons_to_leave_it_room() {
     let rows = PresetSource::new((), PresetFns::new(|_, _| vec![PresetRow::item(LINEAR, "Linear", 0), PresetRow::item(MINE, LONG_NAME, 0)]));
     let mut fixture = Fixture::new(move |ui| {
         Row::new().show(ui, |ui, _| {
-            let picker = PresetPicker::new("Trace", Bind::bound(&mut value), &rows, Bind::bound(&mut state)).field(PickerField::Name);
-            let _ = NamedPresetRow::new("Preset", picker).style(NamedPresetStyle::Menu).layout(FieldLayout::Above).show(ui);
+            Stack::new().show(ui, |ui, _| {
+                let picker = PresetPicker::new("Trace", Bind::bound(&mut value), &rows, Bind::bound(&mut state)).field(PickerField::Name);
+                let _ = NamedPresetRow::new("Preset", picker).style(NamedPresetStyle::Menu).layout(FieldLayout::Above).show(ui);
+            });
             let _ = Button::new("Trace").show(ui);
         });
     });
@@ -407,8 +410,7 @@ fn a_narrow_icons_row_wraps_only_its_file_entries() {
     }
 }
 
-/// The name prompt of a narrow Menu row opens after the menu's button, which stays beside the picker, and New is
-/// offered again in the frame that closes the prompt.
+/// The name prompt of a narrow Menu row opens after the menu's button, which stays beside the picker.
 #[trial]
 fn a_menu_rows_prompt_leaves_its_button_beside_the_picker() {
     let mut fixture = long_named(NamedPresetStyle::Menu, FieldLayout::Above, false);
@@ -423,21 +425,28 @@ fn a_menu_rows_prompt_leaves_its_button_beside_the_picker() {
     assert!(name.top() >= picker.bottom(), "the prompt wraps under them: {name:?} under {picker:?}");
 }
 
-/// New… is off while the name prompt is open, and on again in the frame Escape closes it.
+/// New… is off while the name prompt is open, and on again in the frame of the key that closes it: the Enter that
+/// commits the name, or the Escape that drops what was typed.
 #[trial]
 fn new_is_enabled_in_the_frame_that_closes_the_prompt() {
-    let mut rig = rig(NamedPresetStyle::Buttons, MINE);
     let disabled = |rig: &Rig| {
         let new = rig.fixture.tree().find_key("contour.save").into_iter().next().expect("New… shows");
         rig.fixture.tree().is_disabled_key(new)
     };
-    rig.fixture.key(Key::Tab, Modifiers::NONE).settle();
-    rig.fixture.key(Key::F2, Modifiers::NONE).settle();
-    assert!(rig.prompt().is_some() && disabled(&rig), "New… is off while the prompt is open");
-    let escape = Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
-    rig.fixture.frame(vec![escape]);
-    assert!(rig.prompt().is_none(), "Escape closed the prompt");
-    assert!(!disabled(&rig), "New… is on in the same frame");
+    for (key, renames) in [(Key::Enter, true), (Key::Escape, false)] {
+        let mut rig = rig(NamedPresetStyle::Buttons, MINE);
+        rig.fixture.key(Key::Tab, Modifiers::NONE).settle();
+        rig.fixture.key(Key::F2, Modifiers::NONE).settle();
+        rig.fixture.type_text("Ridge").settle();
+        assert_eq!(rig.prompt().as_deref(), Some("Ridge"), "{key:?}: the prompt holds the typed name");
+        assert!(disabled(&rig), "{key:?}: New… is off while the prompt is open");
+        rig.fixture.frame(vec![key_press(key, Modifiers::NONE)]);
+        assert!(!disabled(&rig), "New… is on in the frame of the {key:?}");
+        let renamed = rig.events.borrow().iter().any(|event| matches!(event, NamedPresetEvent::Rename { .. }));
+        assert_eq!(renamed, renames, "{key:?}: {:?}", rig.events);
+        rig.fixture.settle();
+        assert!(rig.prompt().is_none(), "{key:?} closed the prompt");
+    }
 }
 
 /// The keyed icons of an Icons row from the start edge, with the app's icon order `order`.

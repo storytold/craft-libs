@@ -110,10 +110,11 @@ impl<'a> Deref for Pages<'a> {
 /// repeated entries. This also bounds the stack, visited set and returned pages.
 /// Budget exhaustion or failed frame/page reservation rejects the whole traversal;
 /// it must not trigger the unbounded brute-force page-repair fallback.
-const MAX_PAGE_TREE_WORK: usize = 100_000;
+/// This is the default of [`DecodeLimits::max_page_tree_entries`](crate::DecodeLimits::max_page_tree_entries).
+pub(crate) const MAX_PAGE_TREE_ENTRIES: usize = 100_000;
 
 #[derive(Debug, PartialEq, Eq)]
-enum PageTreeError {
+pub(crate) enum PageTreeError {
     Malformed,
     Limit,
     Cancelled,
@@ -681,8 +682,12 @@ impl<'a> Page<'a> {
     }
 
     /// Return an untyped iterator over the operators of the page's content stream.
+    ///
+    /// Craft patch: its inline images have the decode limits of the page's document.
     pub fn operations(&self) -> UntypedIter<'_> {
-        self.operations_impl().unwrap_or(UntypedIter::empty())
+        let mut iter = self.operations_impl().unwrap_or(UntypedIter::empty());
+        iter.set_decode_limits(self.ctx.decode_limits());
+        iter
     }
 
     /// Get the raw dictionary of the page.
@@ -696,6 +701,8 @@ impl<'a> Page<'a> {
     }
 
     /// Return a typed iterator over the operators of the page's content stream.
+    ///
+    /// Craft patch: its inline images have the decode limits of the page's document.
     pub fn typed_operations(&self) -> TypedIter<'_> {
         TypedIter::from_untyped(self.operations())
     }
@@ -918,7 +925,7 @@ pub const LETTER: Rect = Rect {
 };
 
 pub(crate) mod cached {
-    use crate::page::{MAX_PAGE_TREE_WORK, PageTreeError, Pages};
+    use crate::page::{PageTreeError, Pages};
     use crate::reader::ReaderContext;
     use crate::xref::XRef;
     use core::ops::Deref;
@@ -939,11 +946,9 @@ pub(crate) mod cached {
     }
 
     impl CachedPages {
-        pub(crate) fn new(xref: Arc<XRef>) -> Option<Self> {
-            Self::new_with_limit(xref, MAX_PAGE_TREE_WORK)
-        }
-
-        pub(super) fn new_with_limit(xref: Arc<XRef>, work_limit: usize) -> Option<Self> {
+        /// The pages of `xref`, within its document's [`max_page_tree_entries`](crate::DecodeLimits::max_page_tree_entries).
+        pub(crate) fn new(xref: Arc<XRef>) -> Result<Self, PageTreeError> {
+            let work_limit = xref.decode_limits().max_page_tree_entries();
             // SAFETY:
             // - The XRef's location is stable in memory:
             //   - We wrapped it in a `Arc` (or `Rc` in `no_std`), which implements `StableDeref`.
@@ -954,18 +959,18 @@ pub(crate) mod cached {
             let xref_reference: &'static XRef = unsafe { core::mem::transmute(xref.deref()) };
 
             let ctx = ReaderContext::new(xref_reference, false);
-            let pages = match xref_reference.get_with(xref.trailer_data().pages_ref, &ctx) {
-                Some(p) => match Pages::new(&p, &ctx, xref_reference, work_limit) {
-                    Ok(pages) => pages,
-                    Err(PageTreeError::Malformed) => Pages::new_brute_force(&ctx, xref_reference)?,
-                    // A limit is a failed load, never permission to bypass the bound
-                    // or return a partially walked page tree through repair.
-                    Err(PageTreeError::Limit | PageTreeError::Cancelled) => return None,
-                },
-                None => Pages::new_brute_force(&ctx, xref_reference)?,
+            let tree = xref_reference
+                .get_with(xref.trailer_data().pages_ref, &ctx)
+                .ok_or(PageTreeError::Malformed)
+                .and_then(|p| Pages::new(&p, &ctx, xref_reference, work_limit));
+            let pages = match tree {
+                Err(PageTreeError::Malformed) => {
+                    Pages::new_brute_force(&ctx, xref_reference).ok_or(PageTreeError::Malformed)?
+                }
+                result => result?,
             };
 
-            Some(Self { pages, _xref: xref })
+            Ok(Self { pages, _xref: xref })
         }
 
         pub(crate) fn get(&self) -> &Pages<'_> {
@@ -976,7 +981,7 @@ pub(crate) mod cached {
 
 #[cfg(test)]
 mod page_tree_tests {
-    use super::{MAX_PAGE_TREE_WORK, Rotation, cached};
+    use super::{MAX_PAGE_TREE_ENTRIES, PageTreeError, Rotation, cached};
     use crate::object::{FromBytes, Name};
     use crate::{DecodeLimits, Pdf};
     use core::fmt::Write;
@@ -999,8 +1004,24 @@ mod page_tree_tests {
     }
 
     fn cached_with_limit(objects: &[String], limit: usize) -> Option<cached::CachedPages> {
-        let (xref, _) = crate::xref::root_xref(pdf_bytes(objects).into(), b"", DecodeLimits::default()).unwrap();
-        cached::CachedPages::new_with_limit(cached::Arc::new(xref), limit)
+        let limits = DecodeLimits::default().with_max_page_tree_entries(limit);
+        let (xref, _) = crate::xref::root_xref(pdf_bytes(objects).into(), b"", limits).unwrap();
+        cached::CachedPages::new(cached::Arc::new(xref)).ok()
+    }
+
+    #[test]
+    fn a_page_tree_past_the_default_limit_opens_when_the_caller_raises_it() {
+        // The root and one entry for each kid. The repeated ones name the same page.
+        let kids = "3 0 R ".repeat(MAX_PAGE_TREE_ENTRIES);
+        let bytes = pdf_bytes(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            format!("<< /Type /Pages /Kids [{kids}] /Count 1 >>"),
+            "<< /Type /Page /MediaBox [0 0 40 40] >>".to_string(),
+        ]);
+        let open = |limits| Pdf::new_with_limits(bytes.clone(), limits);
+        assert!(matches!(open(DecodeLimits::default()), Err(crate::LoadPdfError::Invalid)));
+        let raised = DecodeLimits::default().with_max_page_tree_entries(MAX_PAGE_TREE_ENTRIES + 1);
+        assert_eq!(open(raised).unwrap().pages().len(), 1);
     }
 
     #[test]
@@ -1022,7 +1043,10 @@ mod page_tree_tests {
         objects.extend((0..1000).map(|_| String::from("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>")));
         let (xref, _) = crate::xref::root_xref_controlled(pdf_bytes(&objects).into(), b"", DecodeLimits::default(), Some(control)).unwrap();
         armed.store(true, Ordering::Relaxed);
-        assert!(cached::CachedPages::new(cached::Arc::new(xref)).is_none());
+        assert!(matches!(
+            cached::CachedPages::new(cached::Arc::new(xref)),
+            Err(PageTreeError::Cancelled)
+        ));
         assert_eq!(polls.load(Ordering::Relaxed), 100);
         assert_eq!(cached_with_limit(&objects, 100_000).unwrap().get().len(), 1000);
     }
@@ -1082,7 +1106,7 @@ mod page_tree_tests {
             "<< /Type /Page /MediaBox [0 0 80 80] >>",
         ]
         .map(str::to_string);
-        let pages = cached_with_limit(&objects, MAX_PAGE_TREE_WORK).unwrap();
+        let pages = cached_with_limit(&objects, MAX_PAGE_TREE_ENTRIES).unwrap();
         let ids: Vec<_> = pages.get().iter().map(|page| page.raw().obj_id().unwrap().obj_number).collect();
         assert_eq!(ids, [5, 8, 4, 7]);
         assert!(matches!(pages.get()[0].rotation(), Rotation::Flipped));
