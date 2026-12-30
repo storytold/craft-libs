@@ -1226,6 +1226,13 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         self.step(unit.step())
     }
 
+    /// Changes the options of the field's text part, those the field has no setter of its own for included.
+    #[must_use]
+    pub fn text_options(mut self, change: impl FnOnce(&mut TextOptions)) -> Self {
+        change(&mut self.options);
+        self
+    }
+
     /// Whether the field draws its unit inside the box, not the host after the field.
     fn unit_inside(&self) -> bool {
         !self.status_zoom && self.unit_placement == UnitPlacement::Inside
