@@ -188,6 +188,7 @@ mod tests {
         // IBM866 is the standard's own.
         assert_eq!(decode(b"\x91\xAB\xAE\xA9", "IBM866"), "Слой");
         assert_eq!(decode(b"\x91\xAB\xAE\xA9", "ibm-866"), "Слой");
+        assert_eq!(decode(b"\x91\xAB\xAE\xA9", "cp-866"), "Слой");
         // Names that are no DOS page still read as UTF-8 (lossy).
         for label in ["ibm999", "cp", "ibm", "cp-1", "4370"] {
             assert_eq!(decode(b"\x94", label), "\u{FFFD}", "{label}");
