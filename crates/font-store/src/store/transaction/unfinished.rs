@@ -417,13 +417,15 @@ pub(super) fn forget(stage: &Dir, dir: &Path) {
 }
 
 /// [`forget`] after a removal that failed, whose files stay for the user. A record that can't be deleted or emptied says
-/// so ([`KEPT`]), or a later call would delete them as those of a removal that had stopped.
+/// so ([`KEPT`]), or a later call would delete them as those of a removal that had stopped. So does one that can't be
+/// looked at.
 pub(in crate::store) fn forget_failed(stage: &Dir, dir: &Path) {
     forget(stage, dir);
-    let has_record = || find_staged(stage, Path::new(RECORD)).is_ok_and(|record| record.len() > 0);
-    if has_record()
-        && let Err(error) = mark_kept(stage, dir)
-    {
+    let has_record = match find_staged(stage, Path::new(RECORD)) {
+        Ok(record) => record.len() > 0,
+        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+    };
+    if has_record && let Err(error) = mark_kept(stage, dir) {
         log::warn!("cannot mark the files of the font removal in {} as kept: {error}", dir.display());
     }
 }

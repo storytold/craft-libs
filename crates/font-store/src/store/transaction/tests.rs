@@ -33,6 +33,33 @@ fn a_temporary_folder_that_cannot_be_opened_is_not_swept() {
     assert!(!is_waiting(&staging, Path::new("1-1")), "it is gone");
 }
 
+/// The record of a failed removal can't be deleted or looked at, so a file beside its folder says that the files stay.
+/// Nothing does where the record goes.
+#[cfg(unix)]
+#[test]
+fn a_failed_removal_whose_record_cannot_be_reached_is_marked() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = Root(std::env::temp_dir().join(format!("craft-font-store-unreached-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&root.0);
+    for is_reached in [true, false] {
+        let stage = Stage::in_dir(&root.0).unwrap();
+        let record = stage.dir.join(".removal.json");
+        std::fs::write(&record, b"{}").unwrap();
+        let opened = open_stage(&stage.dir).unwrap();
+        let set_mode = |mode| std::fs::set_permissions(&stage.dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        if !is_reached {
+            set_mode(0o000);
+            if std::fs::metadata(&record).is_ok() {
+                set_mode(0o700);
+                return; // Modes don't hold root back.
+            }
+        }
+        forget_failed(&opened, &stage.dir);
+        set_mode(0o700);
+        assert_eq!((record.exists(), stage.dir.with_extension("kept").exists()), (!is_reached, !is_reached));
+    }
+}
+
 /// A new font can't move to the temporary folder, where a folder has its name.
 #[test]
 fn a_new_font_that_cannot_move_out_is_deleted_only_while_it_is_the_stores() {
