@@ -742,6 +742,12 @@ impl Container for Dialog<'_> {
             DialogPlacement::Layer => self.props.restore_layer(),
             DialogPlacement::Viewport => self.props.prefer_viewport(),
         }
+        // In an OS window of its own whose frame the OS draws, the OS title bar carries the dialog's title and stands
+        // for its title row (`HeaderRegion::os_title`); on a layer, or in a window the app frames, the dialog keeps
+        // the row.
+        if matches!(self.props.mount, Mount::Viewport { .. }) {
+            self.props.header = self.props.header.map(|header| header.os_title(true));
+        }
         frame::adapt_header(&mut self.props, env);
     }
 
@@ -772,6 +778,9 @@ impl Container for Dialog<'_> {
     /// The refusal notice, under the body and above the footer: the reason is read in every run, after the body ran.
     /// Then, in an OS window of its own, the dialogs a host opened over this one.
     fn body_end(&mut self, ui: &mut Ui, _cx: &mut BodyCx<'_>) {
+        // The header marks the body shown, but an OS title bar can stand for the header and skip it: the body's own
+        // end marks it then, so a held outer gesture is not settled as a body that stopped running.
+        self.body_shown = true;
         if let Some(reason) = self.refusal.as_mut().and_then(|reason| reason()) {
             Notice::new(Tone::Bad, reason).layout(NoticeLayout::Inline).show(ui);
         }

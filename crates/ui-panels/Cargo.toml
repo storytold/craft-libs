@@ -39,6 +39,8 @@ craft-ui-panels = { path = ".", features = ["suite"] }
 craft-behavior = { workspace = true }
 craft-keymap = { workspace = true, features = ["egui"] }
 craft-theme = { workspace = true }
+# The examples' eframe entry point (`shell::app::run`).
+craft-ui-shell = { workspace = true, features = ["app"] }
 craft-ui-test-kit = { workspace = true, features = ["suite"] }
 egui = { workspace = true }
 serde = { workspace = true }

@@ -4298,6 +4298,49 @@ fn a_dialog_window_on_linux_has_one_title_row_that_moves_it_and_edges_only_when_
     }
 }
 
+/// Where the OS draws the window's frame, a dialog in a window of its own draws no title row of its own: the OS
+/// title bar carries the title the window opened with. The same dialog on a layer keeps its title row, as it does
+/// in a window the app frames (the Linux rule above).
+#[trial]
+fn a_dialog_in_an_os_framed_window_draws_no_title_row_of_its_own() {
+    // The rule is the OS frame's: the shell runs on macOS whatever the OS the trial runs on, so a dialog window
+    // opens with the system's decorations and title bar.
+    let shell = craft_host::target::ShellInfo::default().os(Os::Mac).caps(craft_host::target::Caps::native(Os::Mac));
+    let windows = craft_ui_test_kit::windows::Windows::with(craft_ui::runtime::InstallSpec::new(
+        shell,
+        Arc::new(craft_ui::testing::windows::FakeSystem::new()),
+    ));
+    windows.child_info(window_at(Rect::from_min_size(Pos2::new(100.0, 100.0), vec2(900.0, 700.0))));
+    let painted = |out: &craft_ui_test_kit::windows::Out, at: ViewportId| {
+        out.texts.iter().find(|(id, _)| *id == at).is_some_and(|(_, texts)| texts.iter().any(|text| text.text == "Options"))
+    };
+    let first = options_window_frame(&windows, false);
+    let (window, builder) =
+        first.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("Options")).expect("the dialog opened a window");
+    let window = *window;
+    assert_eq!(builder.decorations, Some(true), "the OS draws the window's frame and title bar");
+    let mut in_window = true;
+    for _ in 0..4 {
+        in_window = painted(&options_window_frame(&windows, false), window);
+    }
+    assert!(!in_window, "the OS title bar carries the title; the dialog draws no title row of its own");
+    // The same dialog on a layer keeps its title row.
+    let mut layer_ui = |ui: &mut Ui| {
+        let mut open = true;
+        Dialog::new("Options")
+            .opened(Bind::bound(&mut open))
+            .buttons([FooterButton::new("Cancel", DialogRole::Cancel), FooterButton::new("OK", DialogRole::Accept)])
+            .show(ui, |ui, _| {
+                ui.allocate_exact_size(WINDOW_CONTENT, egui::Sense::hover());
+            });
+    };
+    let mut on_layer = false;
+    for _ in 0..4 {
+        on_layer = painted(&windows.frame(vec![], vec![], &mut layer_ui), ViewportId::ROOT);
+    }
+    assert!(on_layer, "on a layer the dialog keeps its title row");
+}
+
 /// A resizable dialog in a window of its own opens at its content's size, which is the least the window may be
 /// resized to; the user enlarges it, the dialog fills it, and the window keeps the user's size.
 #[trial]

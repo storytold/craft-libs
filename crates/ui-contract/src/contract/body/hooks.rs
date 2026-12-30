@@ -1109,9 +1109,9 @@ impl BodyHooks<'_> {
         }
         // A header the OS title bar stands for is gone in a window whose frame the OS draws: every later step and
         // region reads the props without it.
-        if let Mount::Viewport { spec, .. } = &self.props.mount
+        if let Mount::Viewport { fallback, spec } = &self.props.mount
             && self.props.header.is_some_and(|header| header.os_title)
-            && windows::os_title_bar(&ctx, id, spec.as_ref())
+            && windows::os_title_bar(&ctx, id, fallback.rank, spec.as_ref())
         {
             Arc::make_mut(&mut self.props).header = None;
         }

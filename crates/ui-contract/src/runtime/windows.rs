@@ -1996,10 +1996,17 @@ pub(crate) fn mount_window(ctx: &Context, id: Id, spec: Option<&WindowSpec>) -> 
     opens_over(ctx, opener)
 }
 
-/// Whether the viewport mount `id` opening as `spec` shows in an OS window of its own whose frame, title bar included,
-/// the OS draws. A mount without a spec takes its frame by rank and is not counted.
-pub(crate) fn os_title_bar(ctx: &Context, id: Id, spec: Option<&WindowSpec>) -> bool {
-    spec.is_some_and(|spec| spec::frame_of_spec(ctx, spec).0 == WindowChrome::Native) && mount_window(ctx, id, spec)
+/// The spec a viewport mount opens with: its own, else a dialog window for a fallback layer of a modal rank and a
+/// tool window otherwise, as the mount's `spec` field describes.
+pub(crate) fn open_spec(rank: overlay::Rank, spec: Option<&WindowSpec>) -> WindowSpec {
+    spec.cloned().unwrap_or_else(|| if rank.is_modal() { WindowSpec::dialog() } else { WindowSpec::tool() })
+}
+
+/// Whether the viewport mount `id`, whose fallback layer has `rank` and which opens as `spec` says, shows in an OS
+/// window of its own whose frame, title bar included, the OS draws: the frame of the spec the window opens with
+/// ([`open_spec`]), and a window the mount actually opens ([`mount_window`], which reads the mount's own `spec`).
+pub(crate) fn os_title_bar(ctx: &Context, id: Id, rank: overlay::Rank, spec: Option<&WindowSpec>) -> bool {
+    spec::frame_of_spec(ctx, &open_spec(rank, spec)).0 == WindowChrome::Native && mount_window(ctx, id, spec)
 }
 
 /// Whether a viewport mount opened from `opener`'s window shows in an OS window of its own: the rule of

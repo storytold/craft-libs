@@ -5553,6 +5553,7 @@ dependencies = [
  "craft-theme",
  "craft-ui-macros",
  "craft-ui-panels",
+ "craft-ui-shell",
  "craft-ui-test-kit",
  "craft-ui-widgets",
  "egui",
