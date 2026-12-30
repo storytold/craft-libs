@@ -466,10 +466,11 @@ fn create<A: ShellApp + 'static>(
         {
             install = install.open_links(craft_platform::open::open_external);
         }
-        // The suite's interface face; an app that installs its own fonts in `make` replaces it.
+        // The suite's interface face; an app that installs its own fonts in `make` replaces it. The OS locale
+        // picks the regional CJK face (Noto Sans CJK SC under `zh_CN`) while the shell's UI language is not CJK.
         let fonts = crate::fonts::UiFonts::new(&crate::fonts::I18nScripts);
         #[cfg(not(target_arch = "wasm32"))]
-        let fonts = fonts.on_demand(std::sync::Arc::new(crate::fonts::SystemCandidates));
+        let fonts = fonts.on_demand(std::sync::Arc::new(crate::fonts::SystemCandidates)).os_locale(&craft_i18n::Region::system().numbers);
         embed::install(&cc.egui_ctx, install, &fonts).map_err(|error| format!("the runtime could not be installed: {error}"))?;
         #[cfg(not(target_arch = "wasm32"))]
         let _ = requests.ctx.set(cc.egui_ctx.clone());

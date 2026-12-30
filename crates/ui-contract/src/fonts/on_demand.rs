@@ -439,6 +439,9 @@ fn with_loader(ctx: &Context, run: impl FnOnce(&mut OnDemandFonts)) {
     memory::with::<Loader, _>(ctx, |slot| {
         if !slot.disabled && slot.active.is_none() {
             slot.active = Some(loader);
+        } else if let Some(face) = loader.registered.last().filter(|face| loader.adding && !face.copies.is_empty()) {
+            // A stack installed from inside `run` retired this loader after it queued a face: discard those copies.
+            slot.discard.extend(face.copies.iter().cloned());
         }
     });
 }
