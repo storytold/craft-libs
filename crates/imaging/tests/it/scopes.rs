@@ -7,7 +7,7 @@ use craft_imaging::ui::{
     ToneZones, VectorscopeFrame, VectorscopeGraticule, VectorscopePlot, VideoScope, VideoScopeFrame, VideoScopes, ZoneScale, ZoneValues,
     video_scope_cells,
 };
-use craft_ui::contract::{Bind, Show as _};
+use craft_ui::contract::{Bind, Role, Show as _};
 use craft_ui::runtime::env::{Label, with_env};
 use craft_ui::style::DataChannel;
 use craft_ui::testing::{Fixture, trial};
@@ -108,6 +108,64 @@ fn a_level_plot_maps_its_range_and_is_named_by_its_kind() {
         let node = fixture.by_label(name).expect("plot kind");
         assert_eq!(fixture.tree().description_of(node.node), Some(words.nits_axis.as_str()));
     }
+}
+
+#[trial]
+fn a_parade_texture_keeps_the_count_plot_geometry_and_accessibility() {
+    let texture = egui::TextureId::User(42);
+    let measure = |textured| {
+        let mut fixture = Fixture::new(move |ui| {
+            let counts = [1; 48];
+            let data = LevelFrame::new(&counts, 4, 4, 3, 0);
+            let mut frame = VideoScopeFrame::new(LevelScale::nits(1000.0)).parade(data);
+            if textured {
+                frame = frame.parade_texture(texture, 3);
+            }
+            with_env(
+                ui,
+                |env| {
+                    env.values.set(ScopeCells::Plot);
+                },
+                |ui| VideoScopes::new("Scopes", &[VideoScope::Parade], &frame).automation_key("scopes").show(ui),
+            );
+        });
+        fixture.room(vec2(400.0, 300.0)).settle();
+        let words = ScopeWords::default();
+        let plot = fixture
+            .by_role(Role::IMAGE)
+            .into_iter()
+            .find(|target| fixture.tree().name_of(target.node) == Some(words.parade.as_str()))
+            .expect("accessible parade plot");
+        assert_eq!(fixture.tree().description_of(plot.node), Some(words.nits_axis.as_str()));
+        let painted = fixture.frame_clipped_shapes();
+        let (clip, image) = painted
+            .iter()
+            .find_map(|(clip, shape)| {
+                let id = shape.texture_id();
+                if (textured && id != texture) || (!textured && !matches!(id, egui::TextureId::Managed(id) if id != 0)) {
+                    return None;
+                }
+                match shape {
+                    Shape::Rect(rect) => Some((*clip, rect.rect)),
+                    Shape::Mesh(mesh) => Some((*clip, mesh.calc_bounds())),
+                    _ => None,
+                }
+            })
+            .expect("a trace image was drawn");
+        assert!(plot.rect.contains_rect(image) && plot.rect.width() > image.width(), "the image fits inside the labelled plot");
+        let lines: Vec<[egui::Pos2; 2]> = painted
+            .iter()
+            .filter_map(|(_, shape)| match shape {
+                Shape::LineSegment { points, .. } => Some(*points),
+                Shape::Path(path) => path.points.as_slice().try_into().ok(),
+                _ => None,
+            })
+            .filter(|points| points.iter().all(|point| image.expand(1.0).contains(*point)))
+            .collect();
+        assert!(lines.iter().any(|[a, b]| a.x == b.x), "the parade has channel dividers");
+        (clip, image, lines)
+    };
+    assert_eq!(measure(true), measure(false), "the texture keeps the count trace bounds and graticule");
 }
 
 /// A level plot's grid lines and the parade's channel dividers stand on pixel centres, so each hairline covers one row

@@ -9,9 +9,9 @@ use craft_ui::primitives::{PaintShape, StrokePlace, StrokeWidth, TextRun};
 use craft_ui::runtime::access::part_key;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::style::{ComponentStyle, StyleColor, StyleCx, SurfaceKind, TypeRole};
-use egui::{CornerRadius, Rect, Response};
+use egui::{CornerRadius, Rect, Response, TextureId};
 
-use super::levels::{LevelFrame, LevelPlot, LevelScale};
+use super::levels::{LevelFrame, LevelPlot, LevelScale, LevelTextureKind};
 use super::panel::{COLORS_CHANNEL, HistogramSet};
 use super::plot::{plot_data, resolve_channel};
 use super::vectorscope::{VectorscopeFrame, VectorscopePlot};
@@ -69,12 +69,27 @@ pub struct VideoScopeFrame<'a> {
     pub gain: f32,
     /// Names that take the place of a cell's own, for a scope whose name says its mode ("Waveform (RGB)").
     pub names: Vec<(VideoScope, Label)>,
+    waveform_texture: Option<TextureId>,
+    parade_texture: Option<(TextureId, u8)>,
+    histogram_texture: Option<TextureId>,
 }
 
 impl<'a> VideoScopeFrame<'a> {
     /// A frame with no cells counted, graticules in `scale` and `gain` 1.
     pub fn new(scale: LevelScale) -> Self {
-        Self { levels: None, parade: None, histogram: None, yuv: None, hls: None, scale, gain: 1.0, names: Vec::new() }
+        Self {
+            levels: None,
+            parade: None,
+            histogram: None,
+            yuv: None,
+            hls: None,
+            scale,
+            gain: 1.0,
+            names: Vec::new(),
+            waveform_texture: None,
+            parade_texture: None,
+            histogram_texture: None,
+        }
     }
 
     /// The waveform's counts.
@@ -93,6 +108,40 @@ impl<'a> VideoScopeFrame<'a> {
     pub fn histogram(mut self, histogram: &'a HistogramSet<'a>) -> Self {
         self.histogram = Some(histogram);
         self
+    }
+
+    /// Draw a waveform from a texture in place of its counts. The caller registers the
+    /// premultiplied, display-encoded trace with egui and keeps it alive through painting.
+    /// The image fills the data area, with the highest level at the top and the lowest at the
+    /// bottom, covering the frame's level scale (PQ code space for nits). Bake gain into the trace.
+    pub fn waveform_texture(mut self, texture: TextureId) -> Self {
+        self.waveform_texture = Some(texture);
+        self
+    }
+
+    /// Draw a parade trace as in [`Self::waveform_texture`], with `channels` equal-width parts.
+    /// Three and four channels are supported. Other values clear the texture override.
+    pub fn parade_texture(mut self, texture: TextureId, channels: u8) -> Self {
+        self.parade_texture = matches!(channels, 3 | 4).then_some((texture, channels));
+        self
+    }
+
+    /// Draw a histogram trace on the same plot as its counts under [`ScopeCells::Plot`].
+    /// Register the texture and bake in gain as for [`Self::waveform_texture`]. As with counts,
+    /// bins ascend from the bottom to the top of the data area, with widths extending from the
+    /// left. Framed cells use the counts.
+    pub fn histogram_texture(mut self, texture: TextureId) -> Self {
+        self.histogram_texture = Some(texture);
+        self
+    }
+
+    fn texture_for(&self, kind: VideoScope, look: ScopeCells) -> Option<(TextureId, LevelTextureKind)> {
+        match kind {
+            VideoScope::Waveform => self.waveform_texture.map(|id| (id, LevelTextureKind::Waveform)),
+            VideoScope::Parade => self.parade_texture.map(|(id, channels)| (id, LevelTextureKind::Parade(channels))),
+            VideoScope::Histogram if look == ScopeCells::Plot => self.histogram_texture.map(|id| (id, LevelTextureKind::Histogram)),
+            _ => None,
+        }
     }
 
     /// The YUV vectorscope's frame.
@@ -247,6 +296,17 @@ impl<'a> VideoScopes<'a> {
                             // The plot spans the whole cell, under the caption the cell's padding insets.
                             ScopeCells::Plot => rect,
                         };
+                        if let Some((id, kind)) = self.frame.texture_for(kind, look) {
+                            let mut plot = LevelPlot::texture(name.clone(), id, kind, self.frame.scale);
+                            if let Some(key) = &plot_key {
+                                plot = plot.automation_key(key.clone());
+                            }
+                            if look == ScopeCells::Plot {
+                                plot = plot.caption(name.clone());
+                            }
+                            plot.show_at(ui, plot_rect);
+                            return;
+                        }
                         // A level plot names itself inside its plot, after its scale's numbers.
                         let mut captioned = false;
                         match kind {
