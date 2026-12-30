@@ -805,6 +805,11 @@ fallibly, and memory that cannot be reserved is refused with `OverflowError::Bit
 `filter::jbig2::tests::the_pixel_limit_given_is_the_one_applied` and
 `decode_limits_tests::a_documents_pixel_limit_reaches_the_jbig2_decoder` in hayro-syntax.
 
+A second `Craft patch` in `hayro-jbig2` drops upstream's fixed limit of 10,000 symbol instances a text
+region (`SymbolError::TooManyInstances`), which left dense scans blank (storytold/pdfcraft#10667). Each
+instance is charged to the decoding work, which bounds them. Test:
+`pdfcraft_tests::jbig2_a_text_region_draws_as_many_marks_as_its_work_allows`.
+
 ## Craft review note: the one direct `unsafe`
 
 `hayro-syntax/src/page.rs` holds the snapshot's only direct `unsafe` block: a

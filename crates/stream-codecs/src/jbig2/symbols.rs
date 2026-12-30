@@ -33,8 +33,9 @@ pub(super) const MAX_SYMBOL_PIXELS: usize = 1 << 24;
 pub(super) const MAX_CODED_SYMBOLS: usize = (1 << 15) - 1;
 
 /// The most symbol instances one text region places. `hayro-jbig2`, the decoder the Craft apps render JBIG2 with,
-/// refuses a text region of more than 10,000 (a page it then draws blank), so a page with more is
-/// placed by several regions, each over a band of rows, all referring to the one dictionary.
+/// used to refuse a text region of more than 10,000 (storytold/pdfcraft#10667), and released apps
+/// still draw such a page blank, so a page with more is placed by several regions, each over a band
+/// of rows, all referring to the one dictionary.
 const MAX_REGION_INSTANCES: usize = 10_000;
 
 /// The most symbols a group's shared dictionary holds ([`encode_shared`]): half of what a page may
