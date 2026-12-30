@@ -13668,6 +13668,9 @@ fn a_root_menu_above_a_palette_shows_its_cursor() {
     };
     assert_eq!(asked(Cursor::System(CursorIcon::PointingHand)), Some(egui::CursorIcon::PointingHand), "the system cursor reaches the menu window");
     assert_eq!(asked(Cursor::Painted(PaintedCursor::IBeam)), Some(egui::CursorIcon::Text), "the painted I-beam uses the text cursor");
+    let ring = craft_behavior::CursorRing::new(vec![egui::pos2(9.0, 0.0), egui::pos2(0.0, 9.0), egui::pos2(-9.0, 0.0)]);
+    let ringed = Cursor::Painted(PaintedCursor::IBeam.ringed(vec![ring]));
+    assert_eq!(asked(ringed), Some(egui::CursorIcon::Text), "and so does one with a ring round it");
     assert_eq!(
         asked(Cursor::Painted(PaintedCursor::badged(CursorIcon::PointingHand, CursorBadge::Add))),
         Some(egui::CursorIcon::PointingHand),

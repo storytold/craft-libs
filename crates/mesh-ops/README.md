@@ -24,6 +24,8 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   `map_material_uvs_with_options` takes `UvMapOptions`: `keep_tangents` keeps the
   stored tangents, for a map that only moves the UVs or scales them by one positive factor, and
   `max_triangles` sets the triangle limit.
+  All three return `GeomError::OutOfMemory` and leave the mesh's contents unchanged when memory cannot be reserved.
+  The capacity of an array reserved before a later reservation failed can be larger. See `Mesh::map_material_uvs` for the exceptions.
   `uv_density` gives the mesh units per UV unit of a material, `bounds_of_material` its bounds,
   and `missing_seam_edges` the hard edges that its UV layout does not split.
   `same_paint_geometry` compares two meshes without their additional layouts.
@@ -62,8 +64,8 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   Two consecutive triangles whose `Mesh::diagonals` mark their shared edge may go to MikkTSpace as
   one face with four corners, so a warped quad gets the frames of the original quad. See
   `Mesh::compute_tangents` for the attribute, geometry, UV gradient and work limits for joining.
-  `try_compute_normals`, `try_compute_tangents` and `try_compute_tangents_split` return
-  `GeomError::OutOfMemory` and leave the mesh unchanged when memory cannot be reserved. The forms without `try_` end
+  `try_compute_normals`, `try_smooth_normals`, `try_compute_smooth_normals`, `try_compute_tangents` and
+  `try_compute_tangents_split` return `GeomError::OutOfMemory` and leave the mesh unchanged when memory cannot be reserved. The forms without `try_` end
   the process. MikkTSpace allocates its own working buffers, and a failed allocation there ends the process in both forms.
   See `Mesh::try_compute_tangents` for large meshes and the thread pool.
 - **UV unwrapping.** `unwrap::auto_unwrap` makes a non-overlapping layout per material, splitting

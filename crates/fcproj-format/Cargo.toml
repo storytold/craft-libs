@@ -13,7 +13,11 @@ workspace = true
 [dependencies]
 # Project thumbnails are stored as base64 JPEG (and JPEG or PNG on read).
 base64 = "0.23"
+craft-png = { workspace = true }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+craft-png = { workspace = true, features = ["test-support"] }
