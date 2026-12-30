@@ -54,7 +54,7 @@ pub enum NavigationTarget {
 pub struct Input {
     velocity: [f64; 6],
     motion: [f64; 6],
-    pan_seconds: f64,
+    active_seconds: [f64; 6],
     last_report: Option<Instant>,
     last_step: Option<Instant>,
     held: u32,
@@ -69,15 +69,18 @@ impl Input {
         if self.last_report.is_none_or(|t| now.duration_since(t) > Duration::from_millis(125)) {
             self.velocity = [0.0; 6];
             self.motion = [0.0; 6];
-            self.pan_seconds = 0.0;
+            self.active_seconds = [0.0; 6];
         }
         if let Some(before) = self.last_step.replace(now) {
             let dt = now.duration_since(before).as_secs_f64().min(0.05);
-            if self.velocity[0] != 0.0 || self.velocity[1] != 0.0 {
-                self.pan_seconds += dt;
-            }
-            for (delta, rate) in self.motion.iter_mut().zip(self.velocity) {
-                *delta += rate * dt;
+            // Pan is one vector. Keep its direction when the cap changes direction during
+            // a stall. Other axes can start and stop independently between redraws.
+            let panning = self.velocity[0] != 0.0 || self.velocity[1] != 0.0;
+            for (i, rate) in self.velocity.iter().copied().enumerate() {
+                if rate != 0.0 || (i < 2 && panning) {
+                    self.active_seconds[i] += dt;
+                }
+                self.motion[i] += rate * dt;
             }
         }
     }
@@ -141,12 +144,12 @@ impl Input {
     /// Drain integrated motion and button presses once per frame.
     pub fn take(&mut self, now: Instant) -> Step {
         self.advance(now);
-        // A slow redraw can span several driver callbacks. Keep their average pan velocity
-        // but never catch up by more than a 30 Hz frame, even at full deflection.
+        // Apply at most one 30 Hz frame of each active velocity. A brief gesture
+        // keeps its full travel even when another axis was held throughout a stall.
         let mut motion = std::mem::take(&mut self.motion);
-        let divisor = (std::mem::take(&mut self.pan_seconds) * 30.0).max(1.0);
-        motion[0] /= divisor;
-        motion[1] /= divisor;
+        for (delta, seconds) in motion.iter_mut().zip(std::mem::take(&mut self.active_seconds)) {
+            *delta /= (seconds * 30.0).max(1.0);
+        }
         let [right, down, pull, twist, tilt, roll] = motion;
         Step {
             motion: [right, down, pull, twist],

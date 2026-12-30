@@ -60,3 +60,26 @@ fn timeout_keeps_partial_packet_and_eof_discards_incomplete_tail() {
     listen(&mut bytes, 3, &AtomicBool::new(false), &|r| reports.borrow_mut().push(r));
     assert_eq!(reports.into_inner(), [Report::Device { connected: true }, Report::Buttons(2)]);
 }
+
+#[test]
+fn a_full_daemon_queue_times_out_and_accepts_connections_after_recovery() -> io::Result<()> {
+    use rustix::net::{bind, listen as listen_socket};
+
+    let name = format!("craft-ndof-test-{}", std::process::id());
+    let address = SocketAddrUnix::new_abstract_name(name.as_bytes())?;
+    let listener = socket_with(AddressFamily::UNIX, SocketType::STREAM, SocketFlags::CLOEXEC, None)?;
+    bind(&listener, &address)?;
+    listen_socket(&listener, 0)?;
+    let listener = std::os::unix::net::UnixListener::from(listener);
+    let stop = AtomicBool::new(false);
+    // Linux allows one pending connection with a zero backlog.
+    let _queued = connect_daemon(&address, &stop)?;
+    assert_eq!(connect_daemon(&address, &stop).err().map(|e| e.kind()), Some(ErrorKind::TimedOut));
+    stop.store(true, Ordering::Relaxed);
+    assert_eq!(connect_daemon(&address, &stop).err().map(|e| e.kind()), Some(ErrorKind::Interrupted));
+    drop(listener.accept()?);
+    stop.store(false, Ordering::Relaxed);
+    let connected = connect_daemon(&address, &stop)?;
+    assert!(connected.read_timeout()?.is_some());
+    Ok(())
+}

@@ -16,6 +16,9 @@ egui.workspace = true
 [target.'cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))'.dependencies]
 log.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1.1.6", default-features = false, features = ["std", "net"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 craft-appkit = { workspace = true, features = ["ndof"] }
 

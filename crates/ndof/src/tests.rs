@@ -154,3 +154,45 @@ fn fine_scrolling_accepts_a_light_lift_but_stays_quiet_at_rest() {
     assert_eq!(sample(-12, false), 0.0);
     assert_eq!(sample(-350, true), sample(-350, false));
 }
+
+#[test]
+fn a_redraw_stall_bounds_each_axis_without_losing_a_short_gesture() {
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    for axis in 0..6 {
+        let mut axes = [0; 6];
+        axes[axis] = 350;
+        let mut input = Input::default();
+        let distance = |step: Step| step.motion.into_iter().chain(step.tilt_roll).map(f64::abs).sum::<f64>();
+        input.spatial(start, axes);
+        let normal = distance(input.take(at(20)));
+        for ms in (30..=1020).step_by(10) {
+            input.spatial(at(ms), axes);
+        }
+        let delayed = distance(input.take(at(1020)));
+        assert!(delayed >= normal && delayed < normal * 2.0, "axis {axis}");
+        input.spatial(at(1040), [0; 6]);
+        let released = input.take(at(1090));
+        assert!(!released.moving);
+        assert!((distance(released) - normal).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn a_short_zoom_between_frames_keeps_its_travel_during_a_long_pan() {
+    let start = Instant::now();
+    let mut mixed = Input::default();
+    for ms in (0..=100).step_by(10) {
+        mixed.axes(start + Duration::from_millis(ms), [350, 0, 0, 0, 0, 0]);
+    }
+    let zoom = start + Duration::from_millis(110);
+    let release = zoom + Duration::from_millis(10);
+    let mut isolated = Input::default();
+    for input in [&mut mixed, &mut isolated] {
+        input.axes(zoom, [350, 350, 0, 0, 0, 0]);
+        input.axes(release, [0; 6]);
+    }
+    let step = mixed.take(release);
+    assert!(step.motion[0] > step.motion[2] && step.motion[2] > 0.0);
+    assert_eq!(step.motion[2], isolated.take(release).motion[2]);
+}

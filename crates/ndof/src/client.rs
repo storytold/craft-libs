@@ -14,13 +14,45 @@ use super::{FocusedField, Input, NavigationTarget, PanelScroll, Step};
 /// Foreground input for one desktop host. Drop before the event loop shuts down.
 pub struct Client {
     driver: ndof::Client,
-    receiver: Arc<Mutex<Option<Receiver>>>,
+    receiver: Arc<Mutex<Receiver>>,
 }
 
+#[derive(Default)]
 struct Receiver {
-    target: NavigationTarget,
-    ctx: egui::Context,
+    active: Option<(NavigationTarget, egui::Context)>,
     input: Input,
+}
+
+impl Receiver {
+    fn report(&mut self, report: Report, spatial: bool) -> Option<egui::Context> {
+        match report {
+            Report::Device { .. } => self.input = Input::default(),
+            #[cfg(target_os = "windows")]
+            Report::OpenFailed | Report::Calibrating => self.input = Input::default(),
+            Report::Buttons(held) => self.input.buttons(held),
+            Report::Axes(axes) => match self.active.as_ref()?.0 {
+                NavigationTarget::Canvas(_) if spatial => self.input.spatial(Instant::now(), axes),
+                NavigationTarget::Canvas(_) => self.input.axes(Instant::now(), axes),
+                // Spatial hosts start scrolling at the pan threshold with either kind of list.
+                NavigationTarget::Scroll { .. } if !spatial => self.input.scroll(Instant::now(), axes),
+                NavigationTarget::Scroll { .. } | NavigationTarget::EguiScroll { .. } => self.input.fine_scroll(Instant::now(), axes),
+            },
+            #[cfg(target_os = "macos")]
+            _ => return None,
+        }
+        Some(self.active.as_ref()?.1.clone())
+    }
+
+    fn frame(&mut self, ctx: &egui::Context, target: Option<NavigationTarget>) -> Option<Step> {
+        if self.active.as_ref().map(|(owner, _)| *owner) != target {
+            // Motion and pending presses belong to the old view. The held mask belongs
+            // to the device, including while no window is receiving navigation.
+            self.input = Input { held: self.input.held, ..Input::default() };
+            self.active = target.map(|owner| (owner, ctx.clone()));
+            return None;
+        }
+        target.map(|_| self.input.take(Instant::now()))
+    }
 }
 
 impl Client {
@@ -47,7 +79,7 @@ impl Client {
     }
 
     fn connect(app: &str, signature: [u8; 4], spatial: bool, buttons: impl Fn(Report) + Send + Sync + 'static) -> Option<Self> {
-        let receiver = Arc::new(Mutex::new(None::<Receiver>));
+        let receiver = Arc::new(Mutex::new(Receiver::default()));
         let events = receiver.clone();
         let mask = if spatial { u32::MAX } else { 3 };
         let result = ndof::Client::open_with_buttons(signature, app, mask, move |report| {
@@ -55,24 +87,9 @@ impl Client {
                 buttons(report);
             }
             let ctx = {
-                let Ok(mut slot) = events.lock() else { return };
-                let Some(receiver) = slot.as_mut() else { return };
-                match report {
-                    Report::Device { .. } => receiver.input = Input::default(),
-                    #[cfg(target_os = "windows")]
-                    Report::OpenFailed | Report::Calibrating => receiver.input = Input::default(),
-                    Report::Buttons(held) => receiver.input.buttons(held),
-                    Report::Axes(axes) => match receiver.target {
-                        NavigationTarget::Canvas(_) if spatial => receiver.input.spatial(Instant::now(), axes),
-                        NavigationTarget::Canvas(_) => receiver.input.axes(Instant::now(), axes),
-                        // Spatial hosts start scrolling at the pan threshold with either kind of list.
-                        NavigationTarget::Scroll { .. } if !spatial => receiver.input.scroll(Instant::now(), axes),
-                        NavigationTarget::Scroll { .. } | NavigationTarget::EguiScroll { .. } => receiver.input.fine_scroll(Instant::now(), axes),
-                    },
-                    #[cfg(target_os = "macos")]
-                    _ => return,
-                }
-                receiver.ctx.clone()
+                let Ok(mut receiver) = events.lock() else { return };
+                let Some(ctx) = receiver.report(report, spatial) else { return };
+                ctx
             };
             ctx.request_repaint_of(egui::ViewportId::ROOT);
         });
@@ -102,22 +119,40 @@ impl Client {
         #[cfg(target_os = "windows")]
         self.driver.set_focused(focused);
         let target = target.filter(|_| focused);
-        let step = {
-            let mut slot = self.receiver.lock().ok()?;
-            let Some(target) = target else {
-                *slot = None;
-                return None;
-            };
-            if let Some(receiver) = slot.as_mut().filter(|r| r.target == target) {
-                receiver.input.take(Instant::now())
-            } else {
-                *slot = Some(Receiver { target, ctx: ctx.clone(), input: Input::default() });
-                return None;
-            }
-        };
+        let step = self.receiver.lock().ok()?.frame(ctx, target)?;
         if step.moving {
             ctx.request_repaint();
         }
         step.route(ctx, target?, field)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn held_buttons_survive_owner_changes_but_pending_presses_do_not() {
+        let ctx = egui::Context::default();
+        let mut receiver = Receiver::default();
+        let first = Some(NavigationTarget::Canvas(1));
+        let second = Some(NavigationTarget::Canvas(2));
+        receiver.frame(&ctx, first);
+        receiver.report(Report::Buttons(1), false);
+        receiver.frame(&ctx, second);
+        receiver.report(Report::Buttons(3), false);
+        assert_eq!(receiver.frame(&ctx, second).map(|s| s.pressed), Some(2));
+
+        receiver.frame(&ctx, None);
+        receiver.report(Report::Buttons(2), false);
+        receiver.frame(&ctx, first);
+        receiver.report(Report::Buttons(3), false);
+        assert_eq!(receiver.frame(&ctx, first).map(|s| s.pressed), Some(1));
+
+        receiver.frame(&ctx, None);
+        receiver.report(Report::Device { connected: false }, false);
+        receiver.frame(&ctx, first);
+        receiver.report(Report::Buttons(1), false);
+        assert_eq!(receiver.frame(&ctx, first).map(|s| s.pressed), Some(1));
     }
 }

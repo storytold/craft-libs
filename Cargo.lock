@@ -4158,6 +4158,7 @@ dependencies = [
  "egui",
  "hidapi",
  "log",
+ "rustix 1.1.6",
  "winsafe",
 ]
 

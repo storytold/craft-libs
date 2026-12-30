@@ -5,14 +5,17 @@
 
 pub use super::report::Report;
 
+use rustix::io::Errno;
+use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType, connect, socket_with};
 use std::io::{self, ErrorKind, Read};
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const SOCKET: &str = "/run/spnav.sock";
+const CONNECT_TIMEOUT: Duration = Duration::from_millis(100);
 const READ_TIMEOUT: Duration = Duration::from_millis(100);
 const RECONNECT: Duration = Duration::from_secs(1);
 const FRAME_BYTES: usize = size_of::<[i32; 8]>();
@@ -30,13 +33,13 @@ impl Client {
         mask: u32,
         receive: impl Fn(Report) + Send + 'static,
     ) -> io::Result<Option<Self>> {
-        let mut stream = match UnixStream::connect(SOCKET) {
+        let address = SocketAddrUnix::new(SOCKET)?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut stream = match connect_daemon(&address, &stop) {
             Ok(stream) => stream,
             Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => return Ok(None),
             Err(e) => return Err(e),
         };
-        stream.set_read_timeout(Some(READ_TIMEOUT))?;
-        let stop = Arc::new(AtomicBool::new(false));
         let done = stop.clone();
         let worker = thread::Builder::new().name("craft-spacenav".into()).spawn(move || {
             while !done.load(Ordering::Relaxed) {
@@ -45,14 +48,12 @@ impl Client {
                     return;
                 }
                 receive(Report::Device { connected: false });
-                loop {
+                while !done.load(Ordering::Relaxed) {
                     thread::park_timeout(RECONNECT);
                     if done.load(Ordering::Relaxed) {
                         return;
                     }
-                    if let Ok(new) = UnixStream::connect(SOCKET)
-                        && new.set_read_timeout(Some(READ_TIMEOUT)).is_ok()
-                    {
+                    if let Ok(new) = connect_daemon(&address, &done) {
                         stream = new;
                         break;
                     }
@@ -74,6 +75,34 @@ impl Drop for Client {
         if let Some(worker) = self.worker.take() {
             worker.thread().unpark();
             let _ = worker.join();
+        }
+    }
+}
+
+// A full Linux Unix socket listen queue returns EAGAIN in nonblocking mode.
+// Retry with a fresh socket for a short, interruptible interval on startup and reconnect.
+fn connect_daemon(address: &SocketAddrUnix, stop: &AtomicBool) -> io::Result<UnixStream> {
+    let deadline = Instant::now() + CONNECT_TIMEOUT;
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            return Err(ErrorKind::Interrupted.into());
+        }
+        let fd = socket_with(AddressFamily::UNIX, SocketType::STREAM, SocketFlags::NONBLOCK | SocketFlags::CLOEXEC, None)?;
+        match connect(&fd, address) {
+            Ok(()) => {
+                let stream = UnixStream::from(fd);
+                stream.set_nonblocking(false)?;
+                stream.set_read_timeout(Some(READ_TIMEOUT))?;
+                return Ok(stream);
+            }
+            Err(Errno::AGAIN) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(ErrorKind::TimedOut.into());
+                }
+                thread::park_timeout(remaining.min(Duration::from_millis(10)));
+            }
+            Err(e) => return Err(e.into()),
         }
     }
 }
