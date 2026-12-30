@@ -8,9 +8,9 @@
 //!   one packet per frame; every frame is a keyframe.
 //!
 //! Not supported (reported as [`Error::Unsupported`]): the Golomb-Rice coder (`coder_type` 0),
-//! versions 0 and 1 (no configuration record, parameters in every keyframe), inter frames
-//! (`intra` 0 with `keyframe` 0), and slice rasters whose boundaries are not multiples of the
-//! chroma subsampling. See `src/ffv1/README.md`.
+//! versions 0 and 1 (no configuration record, parameters in every keyframe), and inter frames
+//! (`intra` 0 with `keyframe` 0). The encoder also refuses slice rasters whose boundaries are not
+//! multiples of the chroma subsampling. See `src/ffv1/README.md`.
 //!
 //! Implemented from RFC 9043. Frames are planar `u16`: for YCbCr, `[Y, Cb, Cr]` (plus an optional
 //! transparency plane); for RGB, `[R, G, B]` (plus transparency), all at full size.
