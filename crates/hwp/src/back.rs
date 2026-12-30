@@ -327,7 +327,7 @@ fn para_look(r: &Records, k: usize, shows: &mut CellShows, controls: &mut bool, 
                             shows.pictures.push(d.get(71..73).map_or(0, |b| u16::from_le_bytes([b[0], b[1]])).to_string());
                             // its clip (left, top, right, bottom), as the reader gives it (`hp:imgClip`)
                             let clip = if d.len() >= 60 { [44, 48, 52, 56].map(|o| i64::from(u32_at(d, o) as i32)) } else { [0; 4] };
-                            shows.clips.push(clip);
+                            shows.clips.push(crate::enc::Clip { rect: clip, dim: None });
                         }
                     }
                     "tbl " => tables.push(x),

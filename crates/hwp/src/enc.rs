@@ -329,12 +329,20 @@ pub(crate) struct CellShows {
     /// The stored image (BinData id) of each picture, in order: a cell whose picture was
     /// replaced doesn't read as it did, though its text and object count do.
     pub(crate) pictures: Vec<String>,
-    /// The clip (`hp:imgClip` left, top, right, bottom) of each picture, in order: a cell whose
-    /// picture was cropped anew doesn't read as it did either.
-    pub(crate) clips: Vec<[i64; 4]>,
+    /// The clip of each picture, in order: a cell whose picture was cropped anew doesn't read as
+    /// it did either.
+    pub(crate) clips: Vec<Clip>,
     /// The shown size (width, height HWPUNIT) of each picture and drawing, in order: a cell
     /// whose picture was resized doesn't read as it did either.
     pub(crate) sizes: Vec<(u32, u32)>,
+}
+
+/// A picture's clip (`hp:imgClip` left, top, right, bottom) and the size it is in (`hp:imgDim`,
+/// which the records don't give: then the picture's pixels at 96 dpi).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Clip {
+    pub(crate) rect: [i64; 4],
+    pub(crate) dim: Option<(i64, i64)>,
 }
 
 /// A unit as both sides of a [`CellLook`] have it: a fixed-width space reads as U+3000, and a
@@ -412,7 +420,10 @@ fn paras_look(paras: &[&Element], shows: &mut CellShows, depth: usize) -> Option
                     "hp:pic" => {
                         shows.objects += 1;
                         shows.pictures.push(c.find("hc:img").and_then(|i| i.get("binaryItemIDRef")).unwrap_or("").to_string());
-                        shows.clips.push(c.find("hp:imgClip").map_or([0; 4], |k| ["left", "top", "right", "bottom"].map(|a| num(k, a))));
+                        shows.clips.push(Clip {
+                            rect: c.find("hp:imgClip").map_or([0; 4], |k| ["left", "top", "right", "bottom"].map(|a| num(k, a))),
+                            dim: c.find("hp:imgDim").map(|d| (num(d, "dimwidth"), num(d, "dimheight"))),
+                        });
                         shows.sizes.extend(shown_size(c));
                     }
                     _ => match boxed_tables(c) {
@@ -456,7 +467,7 @@ fn match_cells(orig: &[OrigCell], new: &[CellLook], picture: &PictureLook<'_>) -
 pub(crate) type PictureKey = (u64, Option<(u32, u32)>);
 
 /// What a picture shows, from its `binaryItemIDRef` and clip: its image, and its crop.
-pub(crate) type PictureLook<'a> = dyn Fn(&str, [i64; 4]) -> (String, [u32; 4]) + 'a;
+pub(crate) type PictureLook<'a> = dyn Fn(&str, Clip) -> (String, [u32; 4]) + 'a;
 
 /// [`match_cells`], comparing the objects' sizes and crops or not (`sizes`): a cell that matches
 /// only without them holds the same things resized or cropped anew, and is written again with
@@ -470,7 +481,7 @@ fn match_cells_by(orig: &[OrigCell], new: &[CellLook], picture: &PictureLook<'_>
             .iter()
             .enumerate()
             .map(|(k, id)| {
-                let (image, crop) = picture(id, s.clips.get(k).copied().unwrap_or([0; 4]));
+                let (image, crop) = picture(id, s.clips.get(k).copied().unwrap_or_default());
                 (image, sizes.then_some(crop))
             })
             .collect()
@@ -1157,9 +1168,10 @@ impl Encoder {
         }
         // cells that read as they did take their original records, fields and objects with them
         let looks: Vec<CellLook> = cell_paras.iter().map(|p| cell_look(p)).collect();
-        let picture = |id: &str, clip: [i64; 4]| {
+        // a crop as precisely as the reader keeps it (1/100,000)
+        let picture = |id: &str, clip: Clip| {
             let found = self.picture_keys.get(id);
-            let crop = craft_hwpx::owpml::picture_crop(clip, found.and_then(|k| k.1)).map(|v| (v * 1000.0).round() as u32);
+            let crop = craft_hwpx::owpml::picture_crop(clip.rect, clip.dim, found.and_then(|k| k.1)).map(|v| (v * 100_000.0).round() as u32);
             (found.map_or_else(|| id.to_string(), |k| format!("#{:x}", k.0)), crop)
         };
         let taken = match_cells(&model.cells, &looks, &picture);
@@ -1568,7 +1580,7 @@ mod tests {
         }
     }
 
-    fn same_id(id: &str, _: [i64; 4]) -> (String, [u32; 4]) {
+    fn same_id(id: &str, _: Clip) -> (String, [u32; 4]) {
         (id.to_string(), [0; 4])
     }
 
@@ -1605,18 +1617,18 @@ mod tests {
     fn a_cell_with_another_picture_is_not_matched() {
         let with = |pic: &str| CellShows { pictures: vec![pic.to_string()], ..shows("", 1) };
         let old = [OrigCell { look: Some(with("3")), ..orig("", 1) }];
-        let image = |id: &str, clip: [i64; 4]| {
+        let image = |id: &str, clip: Clip| {
             let shows = match id {
                 "3" | "image7" => "photo".to_string(),
                 "image8" => "another".to_string(),
                 _ => id.to_string(),
             };
-            (shows, clip.map(|v| v as u32))
+            (shows, clip.rect.map(|v| v as u32))
         };
         assert_eq!(match_cells(&old, &[Some(with("image7"))], &image), [Some(0)]);
         assert_eq!(match_cells(&old, &[Some(with("image8"))], &image), [None]);
         // the same picture cropped anew: not taken as it was, but found again to be written anew
-        let cropped = CellShows { clips: vec![[10, 0, 75, 75]], ..with("image7") };
+        let cropped = CellShows { clips: vec![Clip { rect: [10, 0, 75, 75], dim: None }], ..with("image7") };
         assert_eq!(match_cells(&old, &[Some(cropped.clone())], &image), [None]);
         assert_eq!(match_cells_by(&old, &[Some(cropped)], &image, false), [Some(0)]);
     }

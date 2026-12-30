@@ -650,7 +650,50 @@ fn a_row_added_beside_a_cell_picture_keeps_the_picture() {
 /// original records (which would bring the old crop back), it is written again with the new crop.
 #[test]
 fn a_cell_picture_cropped_with_a_new_row_keeps_its_crop() {
-    let mut opened = crate::read(&table_with_a_cell_picture()).unwrap();
+    let crops = cell_crops(&crate::read(&crop_with_a_new_row(&table_with_a_cell_picture(), [0.2, 0.0, 0.0, 0.0])).unwrap());
+    assert!(!crops.is_empty() && crops.iter().all(|c| c[0] > 0.1), "{crops:?}");
+}
+
+/// A crop too small to show at 1/1,000 of the picture is still a change the reader keeps.
+#[test]
+fn a_cell_picture_cropped_by_a_sliver_keeps_its_crop() {
+    let file = table_with_a_cell_image(png_header(1000));
+    let crops = cell_crops(&crate::read(&crop_with_a_new_row(&file, [0.0004, 0.0, 0.0, 0.0])).unwrap());
+    assert!(!crops.is_empty() && crops.iter().all(|c| c[0] > 0.0), "{crops:?}");
+}
+
+/// A picture whose size in pixels isn't read (a WMF) has its clip in the size the save gives
+/// it: a crop of its right side is a change too, and the clip saved is the new one. (Read
+/// back, the reader can't tell that crop without the picture's size: the clip is compared.)
+#[test]
+fn a_cell_picture_of_unknown_pixels_keeps_its_crop() {
+    let mut wmf = vec![0xD7, 0xCD, 0xC6, 0x9A];
+    wmf.resize(64, 0);
+    let file = table_with_a_cell_image(wmf);
+    let (before, after) = (clips(&file), clips(&crop_with_a_new_row(&file, [0.0, 0.0, 0.2, 0.0])));
+    assert!(!after.is_empty() && after != before, "{before:?} {after:?}");
+}
+
+/// The picture clips (`hp:imgClip`) a .hwp holds, in order.
+fn clips(file: &[u8]) -> Vec<Vec<String>> {
+    fn walk(e: &craft_hwpx::owpml::Element, out: &mut Vec<Vec<String>>) {
+        if e.tag == "hp:imgClip" {
+            out.push(["left", "top", "right", "bottom"].iter().map(|a| e.get(a).unwrap_or("").to_string()).collect());
+        }
+        for c in &e.children {
+            walk(c, out);
+        }
+    }
+    let mut out = Vec::new();
+    for sec in &read::open(file).unwrap().sections {
+        walk(sec, &mut out);
+    }
+    out
+}
+
+/// `file` saved with a row added and every cell picture cropped to `crop` in the same save.
+fn crop_with_a_new_row(file: &[u8], crop: [f32; 4]) -> Vec<u8> {
+    let mut opened = crate::read(file).unwrap();
     add_a_row(&mut opened);
     for b in &mut opened.body {
         if let craft_wordmodel::Block::Table(t) = std::sync::Arc::make_mut(b) {
@@ -658,8 +701,8 @@ fn a_cell_picture_cropped_with_a_new_row_keeps_its_crop() {
                 for blk in &mut cell.blocks {
                     if let craft_wordmodel::Block::Para(p) = std::sync::Arc::make_mut(blk) {
                         for o in &mut p.objects {
-                            if let craft_wordmodel::InlineObject::Image { crop, .. } = o {
-                                *crop = [0.2, 0.0, 0.0, 0.0];
+                            if let craft_wordmodel::InlineObject::Image { crop: c, .. } = o {
+                                *c = crop;
                             }
                         }
                     }
@@ -669,18 +712,27 @@ fn a_cell_picture_cropped_with_a_new_row_keeps_its_crop() {
     }
     let (out, report) = crate::write_reported(&opened, &crate::WriteOptions::default()).unwrap();
     assert!(report.skipped.is_empty(), "{report:?}");
-    let crops = cell_crops(&crate::read(&out).unwrap());
-    assert!(!crops.is_empty() && crops.iter().all(|c| c[0] > 0.1), "{crops:?}");
+    out
 }
 
 /// A new .hwp of a one-row table whose first cell holds text and a picture.
 fn table_with_a_cell_picture() -> Vec<u8> {
+    table_with_a_cell_image(png_header(4))
+}
+
+/// The header of a PNG `side` pixels square (all a picture's size is read from).
+fn png_header(side: u32) -> Vec<u8> {
     let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
-    png.extend(4u32.to_be_bytes());
-    png.extend(4u32.to_be_bytes());
+    png.extend(side.to_be_bytes());
+    png.extend(side.to_be_bytes());
     png.extend([8, 6, 0, 0, 0]);
+    png
+}
+
+/// [`table_with_a_cell_picture`] with the image `data`.
+fn table_with_a_cell_image(data: Vec<u8>) -> Vec<u8> {
     let mut doc = craft_wordmodel::Document::from_text("");
-    doc.media.insert("cell.png".into(), std::sync::Arc::new(png));
+    doc.media.insert("cell.png".into(), std::sync::Arc::new(data));
     let picture = craft_wordmodel::InlineObject::Image {
         media: "cell.png".into(),
         w: 20.0,

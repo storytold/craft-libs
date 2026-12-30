@@ -32,10 +32,14 @@ pub fn picture_pixels(data: &[u8]) -> Option<(u32, u32)> {
 
 /// The crop of a picture whose `hp:imgClip` is `clip` (left, top, right, bottom), as the reader
 /// takes it: the fraction cut from each side (left, top, right, bottom). The clip is in the
-/// picture's `pixels` ([`picture_pixels`]) at 96 dpi.
-pub fn picture_crop(clip: [i64; 4], pixels: Option<(u32, u32)>) -> [f32; 4] {
-    let (w, h) = pixels.unwrap_or((0, 0));
-    crate::read::drawing::crop_of(clip, (i64::from(w) * 75, i64::from(h) * 75))
+/// picture's own size: `dim` (`hp:imgDim` width, height) when given, else its `pixels`
+/// ([`picture_pixels`]) at 96 dpi.
+pub fn picture_crop(clip: [i64; 4], dim: Option<(i64, i64)>, pixels: Option<(u32, u32)>) -> [f32; 4] {
+    let full = dim.filter(|d| d.0 > 0).unwrap_or_else(|| {
+        let (w, h) = pixels.unwrap_or((0, 0));
+        (i64::from(w) * 75, i64::from(h) * 75)
+    });
+    crate::read::drawing::crop_of(clip, full)
 }
 
 /// Read a header (`hh:head`) and sections (`hs:sec`, in order) into the model, as [`crate::read`]
