@@ -834,6 +834,9 @@ fn a_deleted_paragraph_with_settings_and_a_picture_closes_its_first_run() {
     let out = zip_part(&bytes, "Contents/section0.xml");
     assert!(!out.contains("왼쪽") && !out.contains("오른쪽"), "{out}");
     assert!(out.contains("<hp:secPr/></hp:run>"), "{out}");
+    // every run opened is closed once (a run closed twice would also hold the text above)
+    let opened = out.matches("<hp:run>").count() + out.matches("<hp:run ").count();
+    assert_eq!(opened, out.matches("</hp:run>").count(), "{out}");
     assert_eq!(out.matches("<hp:secPr").count(), 1, "{out}");
     assert_eq!(out.matches("<hp:pic ").count(), 1, "{out}");
 }
@@ -856,6 +859,29 @@ fn write_back_line_height_counts_an_empty_bigger_run() {
     let (bytes, _) = write_back(&original, &doc);
     let back = crate::read(&bytes).unwrap();
     let line = back.body.iter().filter_map(|b| b.as_para()).find(|p| p.text.contains("작은 글자")).and_then(|p| match p.props.line_spacing {
+        Some(craft_wordmodel::props::LineSpacing::Exactly(v) | craft_wordmodel::props::LineSpacing::AtLeast(v)) => Some(v),
+        _ => None,
+    });
+    assert!(line.is_some_and(|v| (v - 36.0).abs() < 0.5), "{line:?}");
+}
+
+#[test]
+fn write_back_line_height_after_a_text_edit_leaves_out_the_dropped_empty_run() {
+    let head = r#"<hh:head xmlns:hh="http://www.hancom.co.kr/hwpml/2011/head"><hh:refList><hh:charProperties itemCnt="2"><hh:charPr id="0" height="1000"/><hh:charPr id="1" height="2000"/></hh:charProperties><hh:paraProperties itemCnt="1"><hh:paraPr id="0"><hh:align horizontal="LEFT"/></hh:paraPr></hh:paraProperties></hh:refList></hh:head>"#;
+    let sec = format!(
+        r#"<hs:sec {NS}><hp:p paraPrIDRef="0"><hp:run charPrIDRef="0"><hp:t>작은 글자 문단</hp:t></hp:run><hp:run charPrIDRef="1"/></hp:p></hs:sec>"#
+    );
+    let original = package_with_head(head, &sec);
+    let mut doc = crate::read(&original).unwrap();
+    assert!(paras_mut(&mut doc.body, &mut |p| {
+        let props = p.runs.first().map(|r| r.props.clone()).unwrap_or_default();
+        p.insert_text(0, "더한 ", &props).unwrap();
+        p.props.line_spacing = Some(craft_wordmodel::props::LineSpacing::Exactly(36.0));
+        true
+    }));
+    let (bytes, _) = write_back(&original, &doc);
+    let back = crate::read(&bytes).unwrap();
+    let line = back.body.iter().filter_map(|b| b.as_para()).find(|p| p.text.contains("더한 작은 글자")).and_then(|p| match p.props.line_spacing {
         Some(craft_wordmodel::props::LineSpacing::Exactly(v) | craft_wordmodel::props::LineSpacing::AtLeast(v)) => Some(v),
         _ => None,
     });

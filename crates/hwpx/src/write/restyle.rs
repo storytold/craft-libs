@@ -30,6 +30,9 @@ pub(crate) struct ParaInfo {
     /// formatting.
     pub chars: Vec<(char, ResolvedChar)>,
     pub para: ParaKey,
+    /// [`ParaInfo::para`] once its text runs are written again: only the runs of its
+    /// characters are left (an empty run, the mark, is gone), so the mark isn't counted.
+    pub para_rewritten: ParaKey,
     /// The paragraph's own pictures, in order (not those of its text boxes).
     pub pics: Vec<Pic>,
     /// Its list and level, as numbered (`None` without numbering of its own).
@@ -162,13 +165,20 @@ fn para_info(doc: &Document, p: &Paragraph) -> ParaInfo {
             None => weight.push((rc.size, 1)),
         }
     }
+    let rewritten_size = crate::write::new::main_size(&weight, mark_size);
     // the reader also counts the paragraph's last run, the mark, as tall as it is when it holds no
     // text (an empty run left in the file)
     if !weight.iter().any(|(s, _)| *s == mark_size) {
         weight.push((mark_size, 0));
     }
     let line_size = crate::write::new::main_size(&weight, mark_size);
-    ParaInfo { chars, para: para_key(&rp, line_size), pics: pics(doc, p), numbering: p.props.numbering.map(|n| (n.num, n.level)) }
+    ParaInfo {
+        chars,
+        para: para_key(&rp, line_size),
+        para_rewritten: para_key(&rp, rewritten_size),
+        pics: pics(doc, p),
+        numbering: p.props.numbering.map(|n| (n.num, n.level)),
+    }
 }
 
 /// The pictures of paragraph `p` (tracked deletions left out).
