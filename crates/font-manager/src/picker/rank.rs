@@ -729,7 +729,7 @@ fn face_data(catalog: &Catalog, face: &FaceInfo, seen: &mut dyn FnMut(&[u8])) ->
 }
 
 /// The scripts a face covers: Latin, the basic Latin letters in its `cmap`; East Asian, its East Asian Windows code
-/// pages, CJK/kana/Hangul Unicode ranges, CJK ideographs in `cmap`, or a CJK localized name; Japanese, the JIS code
+/// pages, CJK/kana/Hangul Unicode ranges, CJK ideographs or Hangul in `cmap`, or a CJK localized name; Japanese, the JIS code
 /// page, the kana or CJK Unicode ranges of its `OS/2` table, or a Japanese family name; Korean, three common
 /// Hangul syllables in its `cmap`; Thai, ก and า in its `cmap`; an Indic script, its letter KA and vowel sign AA in its
 /// `cmap` (no code page covers the Indic scripts). `seen` gets the bytes the read uses.
@@ -743,9 +743,9 @@ fn read_scripts(catalog: &Catalog, face: &FaceInfo, seen: &mut dyn FnMut(&[u8]))
     let ranges = os2.as_ref().map_or(0, |t| t.ul_unicode_range_2());
     let code_page_1 = os2.as_ref().and_then(|t| t.ul_code_page_range_1()).filter(|&p| p != 0).unwrap_or(face.code_pages[0]);
     let cjk_glyphs = ['中', '国', '日'].into_iter().all(&mapped);
-    let east_asian = code_page_1 & EAST_ASIAN_CODE_PAGES != 0 || ranges & EAST_ASIAN_RANGES != 0 || cjk_glyphs || east_asian_name(face);
-    let japanese = face.code_pages[0] & JIS_CODE_PAGE != 0 || ranges & JAPANESE_RANGES != 0 || japanese_name(face);
     let korean = ['가', '한', '글'].into_iter().all(&mapped);
+    let east_asian = code_page_1 & EAST_ASIAN_CODE_PAGES != 0 || ranges & EAST_ASIAN_RANGES != 0 || cjk_glyphs || korean || east_asian_name(face);
+    let japanese = face.code_pages[0] & JIS_CODE_PAGE != 0 || ranges & JAPANESE_RANGES != 0 || japanese_name(face);
     let thai = ['\u{0E01}', '\u{0E32}'].into_iter().all(&mapped);
     let scripts = [
         (FontScript::Latin, latin),

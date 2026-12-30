@@ -1122,7 +1122,7 @@ fn a_korean_interfaces_group_leaves_out_fonts_without_hangul() {
         families_where(&family_rows(&catalog, &infos, "", Some(&settings), &FontFilters::default(), &[], language), |row| row.language_group)
     };
     assert_eq!(group("ko"), ["Test Korean"]);
-    assert_eq!(group("zh-Hans"), ["Test Chinese"]);
+    assert_eq!(group("zh-Hans"), ["Test Chinese", "Test Korean"], "a Korean font is East Asian also when only its cmap says so");
 }
 
 /// A language's script comes from its script subtag when it has one: Punjabi in Arabic script is not Gurmukhi, and
