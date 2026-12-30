@@ -11,7 +11,7 @@ use crate::pickers::Select;
 use crate::runtime::env::{Env, Label, UnitKind};
 use crate::text::NumberField;
 use craft_behavior::geometry::Constraint;
-use craft_behavior::{EditEvent, IconId, Mixed, NumberCodec, PixelSize};
+use craft_behavior::{EditEvent, IconId, Mixed, NumberCodec, PixelSize, ValueText};
 use egui::{Response, Ui};
 use std::ops::RangeInclusive;
 use std::sync::Arc;
@@ -117,6 +117,7 @@ pub struct ConstraintFields<'a> {
     size_units: Option<SizeUnits<'a>>,
     enabled: bool,
     unavailable: bool,
+    app_text: Option<&'static ValueText>,
 }
 
 impl<'a> ConstraintFields<'a> {
@@ -138,7 +139,7 @@ impl<'a> ConstraintFields<'a> {
 
     /// The cells over the host's `constraint`.
     pub fn new(constraint: Bind<'a, Constraint>) -> Self {
-        ConstraintFields { constraint, size_units: None, enabled: true, unavailable: false }
+        ConstraintFields { constraint, size_units: None, enabled: true, unavailable: false, app_text: None }
     }
 
     /// Whether the cells take input; true by default.
@@ -150,6 +151,13 @@ impl<'a> ConstraintFields<'a> {
     /// Show unavailable size controls without displaying or changing the bound constraint.
     pub fn unavailable(mut self) -> Self {
         self.unavailable = true;
+        self
+    }
+
+    /// The app's `text` reads and writes Width and Height ([`NumberField::value_text`]): ratio sides, which have no unit,
+    /// and sizes in the size unit.
+    pub fn value_text(mut self, text: &'static ValueText) -> Self {
+        self.app_text = Some(text);
         self
     }
 
@@ -173,7 +181,7 @@ impl<'a> ConstraintFields<'a> {
 
     /// Adds the cells to the bar's row `ui`.
     pub fn show(self, ui: &mut Ui) -> ConstraintFieldsOutput {
-        let ConstraintFields { mut constraint, size_units, enabled, unavailable } = self;
+        let ConstraintFields { mut constraint, size_units, enabled, unavailable, app_text } = self;
         let enabled = enabled && !unavailable;
         let env = Env::of(ui);
         let words = env.words::<BarWords>();
@@ -211,7 +219,7 @@ impl<'a> ConstraintFields<'a> {
                 (false, Constraint::Ratio(w, h) | Constraint::Size(w, h)) => (Some(w), Some(h)),
                 _ => (Some(1.0), Some(1.0)),
             };
-            let cells = Cells { size_units, points_per_inch };
+            let cells = Cells { size_units, points_per_inch, app_text };
             let width_cell = Cell { key: "width", caption: &words.constraint_width, first: true, enabled: enabled && !free };
             if let Some(edit) = cells.number(ui, &width_cell, before, width, &mut width_unit_picked) {
                 now = with_side(before, edit, true);
@@ -289,6 +297,7 @@ fn with_side(before: Constraint, value: f64, first: bool) -> Constraint {
 struct Cells<'a> {
     size_units: Option<SizeUnits<'a>>,
     points_per_inch: f64,
+    app_text: Option<&'static ValueText>,
 }
 
 /// One number cell's place and state.
@@ -327,7 +336,10 @@ impl Cells<'_> {
         let mut edited = None;
         let mut unit_typed = false;
         cell_field.show(ui, |ui, _| {
-            let mut field = NumberField::new(cell.caption.clone(), Bind::given(Some(shown))).range(range.clone()).scrub_by_label();
+            let mut field = NumberField::new(cell.caption.clone(), Bind::given(Some(shown)))
+                .range(range.clone())
+                .scrub_by_label()
+                .given_value_text(self.app_text);
             if let Some(c) = conversion {
                 field = if units.is_some() {
                     // Fixed Size with the host's units: typed text may carry any unit, read through the document.

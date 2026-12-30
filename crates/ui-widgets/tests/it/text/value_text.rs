@@ -1,13 +1,16 @@
-//! An app's own text for a number (`ValueText`): on a number field and for an area.
+//! An app's own text for a number (`ValueText`): on a number field, on the controls that hold one, and for an area.
 
 use super::hooks::{focused, press, shown_text, typed};
-use craft_behavior::{TextCx, ValueText};
-use craft_ui::contract::{Bind, Change, Props as _, Role, Show as _, Sizing};
+use craft_behavior::geometry::Constraint;
+use craft_behavior::{CanvasView, Mixed, TextCx, ValueText, kurbo};
+use craft_ui::bars::ConstraintFields;
+use craft_ui::contract::{Bind, Change, Entry, Props as _, Role, Show as _, Sizing};
 use craft_ui::form::{SliderField, SliderFieldLayout};
+use craft_ui::pickers::UnitSelect;
 use craft_ui::runtime::env::{Overrides, UnitKind, with_env};
 use craft_ui::testing::{Fixture, trial};
-use craft_ui::text::NumberField;
-use egui::{Key, Modifiers};
+use craft_ui::text::{LinkedFields, LinkedLayout, NumberField, ZoomField};
+use egui::{Key, Modifiers, vec2};
 
 /// Picas and points, "1p6", read and written by the app.
 static PICAS: ValueText = ValueText::new("trial.picas", read_picas, write_picas).unit(|_, _| String::new());
@@ -93,6 +96,75 @@ fn an_areas_wider_text_has_room_in_a_slider_field() {
     assert_eq!(text, "1.5 of the page");
     assert!(long.width() > short.width(), "{long:?} beside {short:?}");
     assert!(long.x_range().contains(text_rect.left()) && long.x_range().contains(text_rect.right()), "{text_rect:?} in {long:?}");
+}
+
+/// Marks each number and says its unit, so a trial sees which fields an app's text reached and what it was told.
+static MARKED: ValueText = ValueText::new(
+    "trial.marked",
+    |text, cx| cx.read(text.trim_end_matches(char::is_alphabetic).trim_end_matches('*')),
+    |value, cx| format!("{}*{}", cx.write(value), UnitKind::of(cx).map_or("none", |unit| if unit == UnitKind::Centimetres { "cm" } else { "other" })),
+)
+.unit(|_, _| String::new());
+
+/// The texts of `show` that [`MARKED`] wrote.
+fn marked(show: impl Fn(&mut egui::Ui) + 'static) -> Vec<String> {
+    let mut fixture = Fixture::new(move |ui| show(ui));
+    fixture.settle();
+    fixture.texts().iter().map(|run| run.text.clone()).filter(|text| text.contains('*')).collect()
+}
+
+/// Every control that holds a number field takes the app's text for one instance, and tells it the unit shown.
+#[trial]
+fn each_control_with_a_number_field_takes_a_text() {
+    let slider = marked(|ui| {
+        SliderField::new("Indent", Bind::given(1.5), 0.0..=10.0).unit_kind(UnitKind::Centimetres).value_text(&MARKED).show(ui);
+    });
+    assert_eq!(slider, ["1.5*cm"]);
+    let unit = marked(|ui| {
+        let units = [Entry::new(UnitKind::Centimetres, "cm"), Entry::new(UnitKind::Inches, "in")];
+        UnitSelect::new("Width", Bind::given(Some(2.5)), Bind::given(UnitKind::Centimetres), &units).value_text(&MARKED).show(ui);
+    });
+    assert_eq!(unit, ["2.5*cm"]);
+    for layout in [LinkedLayout::Row, LinkedLayout::Sliders] {
+        let linked = marked(move |ui| {
+            LinkedFields::new("Size", Bind::given(Mixed::each([Some(4.0), Some(3.0)])), Bind::given(false))
+                .captions(["W", "H"])
+                .layout(layout)
+                .range(0.0..=10.0)
+                .unit_kind(UnitKind::Centimetres)
+                .scales([4.0, 3.0], ["W%".into(), "H%".into()])
+                .value_text(&MARKED)
+                .show(ui);
+        });
+        assert_eq!(linked, ["4*cm", "3*cm"], "{layout:?}: the percentages keep their own text");
+    }
+    let zoom = marked(|ui| {
+        let canvas = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 600.0));
+        let view = CanvasView::new(canvas, kurbo::Point::new(50.0, 50.0), 1.0);
+        let _ = ZoomField::new("Zoom", Some(view), kurbo::Size::new(100.0, 100.0)).value_text(&MARKED).show(ui);
+    });
+    assert_eq!(zoom.len(), 1, "{zoom:?}");
+    let sides = marked(|ui| {
+        let _ = ConstraintFields::new(Bind::given(Constraint::Ratio(4.0, 3.0))).value_text(&MARKED).show(ui);
+    });
+    assert_eq!(sides, ["4*none", "3*none"]);
+}
+
+/// A text set on one control wins over an area's text for the field inside it.
+#[trial]
+fn a_controls_own_text_wins_over_an_areas() {
+    let texts = marked(|ui| {
+        with_env(
+            ui,
+            |over| {
+                over.change(&LONG_HERE);
+            },
+            |ui| {
+                SliderField::new("Indent", Bind::given(1.5), 0.0..=10.0).unit_kind(UnitKind::Centimetres).value_text(&MARKED).show(ui);
+            },
+        );
+    });
+    assert_eq!(texts, ["1.5*cm"]);
 }
 
 /// The app's text at rest and the text an edit starts from can differ.

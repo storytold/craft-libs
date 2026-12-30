@@ -6,7 +6,7 @@ use crate::contract::{Bind, NoValue, Outcome, Props as _, Show as _};
 use crate::runtime::env::{Env, Label, UnitKind};
 use craft_behavior::codec::zoom_display_decimals;
 use craft_behavior::kurbo::Size;
-use craft_behavior::{CanvasView, EditEvents, ZoomScheme};
+use craft_behavior::{CanvasView, EditEvents, ValueText, ZoomScheme};
 use egui::{Rect, Response, Ui};
 
 #[cfg(feature = "suite")]
@@ -43,6 +43,7 @@ pub struct ZoomField {
     scale: ZoomScale,
     clamp_out_of_range: bool,
     colon_ratio: bool,
+    app_text: Option<&'static ValueText>,
 }
 
 /// What a zoom field's 100 % means.
@@ -82,7 +83,15 @@ impl ZoomField {
             scale: ZoomScale::Device,
             clamp_out_of_range: false,
             colon_ratio: false,
+            app_text: None,
         }
+    }
+
+    /// The app's `text` reads and writes the percentage ([`NumberField::value_text`]).
+    #[must_use]
+    pub fn value_text(mut self, text: &'static ValueText) -> Self {
+        self.app_text = Some(text);
+        self
     }
 
     /// A zoom field over `zoom` alone (view points per document unit, as `CanvasView::zoom`; `None` when none is known),
@@ -100,6 +109,7 @@ impl ZoomField {
             scale: ZoomScale::Device,
             clamp_out_of_range: false,
             colon_ratio: false,
+            app_text: None,
         }
     }
 
@@ -209,6 +219,7 @@ impl ZoomField {
             .codec(codec)
             .unit_kind(UnitKind::Percent)
             .zoom_typing()
+            .given_value_text(self.app_text)
             .enabled(self.enabled && self.zoom.is_some());
         if let Some(range) = range.clone() {
             field = field.range(range);

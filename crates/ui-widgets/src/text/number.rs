@@ -506,6 +506,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     format: Option<NumberFormat<'a>>,
     /// The app's text form, read from the resolved props at the start of each step that writes a number.
     app_text: Option<&'static ValueText>,
+    /// The unit of a number whose unit the host shows as a control of its own ([`unit_beside`](Self::unit_beside)).
+    unit_beside: Option<UnitKind>,
     #[style_key]
     status_zoom: bool,
     /// `Inline` sets the field's content width, role `Label`, not mono, tabular, accent ink, `inline`, arrows from the
@@ -893,6 +895,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             desktop_scrub: false,
             format: None,
             app_text: None,
+            unit_beside: None,
             status_zoom: false,
             field_look: super::FieldLook::default(),
             handle_ink: TextInk::Muted,
@@ -1208,6 +1211,21 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         self
     }
 
+    /// [`value_text`](Self::value_text) for a control that holds the field and was given `text` by the app.
+    pub(crate) fn given_value_text(self, text: Option<&'static ValueText>) -> Self {
+        match text {
+            Some(text) => self.value_text(text),
+            None => self,
+        }
+    }
+
+    /// Steps as `unit` does and tells the app's text that unit: a field with none of its own, since the host shows it
+    /// beside the field.
+    pub(crate) fn unit_beside(mut self, unit: UnitKind) -> Self {
+        self.unit_beside = Some(unit);
+        self.step(unit.step())
+    }
+
     /// Whether the field draws its unit inside the box, not the host after the field.
     fn unit_inside(&self) -> bool {
         !self.status_zoom && self.unit_placement == UnitPlacement::Inside
@@ -1511,7 +1529,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             Some(text) => {
                 let max = self.display_max_decimals.or(self.typing_decimals).or(self.max_decimals);
                 let own = self.custom_codec().is_some() || self.fixed_decimals.is_some() || max.is_some() || self.truncate_display.is_some();
-                codec.text(text, self.shown_kind().and_then(UnitKind::tag), own)
+                codec.text(text, self.shown_kind().or(self.unit_beside).and_then(UnitKind::tag), own)
             }
             None => codec,
         }

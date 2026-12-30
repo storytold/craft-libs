@@ -14,7 +14,7 @@ use crate::form::slider_field::grown_caption;
 use crate::form::{FieldDecimals, SliderField, SliderFieldLayout, SliderFieldOutput};
 use crate::runtime::env::{Label, LengthUnits, UnitKind};
 use crate::style::{ComponentStyle, StyleCx};
-use craft_behavior::{EditEvents, Flow, IconId, Metrics, Mixed, Proposal, Sense};
+use craft_behavior::{EditEvents, Flow, IconId, Metrics, Mixed, Proposal, Sense, ValueText};
 use craft_i18n::Format;
 use egui::{Rect, Response, Vec2, pos2};
 use std::ops::{Deref, RangeInclusive};
@@ -203,6 +203,8 @@ pub struct LinkedFields<'a, const N: usize> {
     decimals: Option<usize>,
     /// The target of the fields' edits ([`NumberField::edit_target`]), set by [`edit_target`](Self::edit_target).
     edit_target: Option<egui::IdSalt>,
+    /// The app's text form ([`value_text`](Self::value_text)), read from the resolved props before the fields are built.
+    app_text: Option<&'static ValueText>,
     /// Whether the fields show their link toggle (the default). Without it they are never linked: each field moves
     /// alone, whatever `link` holds, and the output reports no link edit. In the `Sliders` layout the lines keep the
     /// link's room, so their tracks end where a linked pair's do.
@@ -241,6 +243,7 @@ impl<'a, const N: usize> LinkedFields<'a, N> {
             track: None,
             decimals: None,
             edit_target: None,
+            app_text: None,
             linkable: true,
         }
         .label(label)
@@ -272,6 +275,14 @@ impl<'a, const N: usize> LinkedFields<'a, N> {
     /// Whether the link takes room in the layout: always in `Sliders`, so the tracks end together, else while it shows.
     fn link_room(&self) -> bool {
         self.linkable || self.layout == LinkedLayout::Sliders
+    }
+
+    /// The app's `text` reads and writes each value ([`NumberField::value_text`]). The percentages of
+    /// [`scales`](Self::scales) keep the field's own text.
+    #[must_use]
+    pub fn value_text(mut self, text: &'static ValueText) -> Self {
+        crate::contract::set_value_text(&mut self, text);
+        self
     }
 
     /// Identifies the target of the fields' edits, for fields reused across drawings or selections
@@ -382,7 +393,7 @@ impl<'a, const N: usize> LinkedFields<'a, N> {
             Some(decimals) => field.commit_decimals(decimals.min(12)).fixed_decimals(decimals.min(12)),
             None => field,
         };
-        self.targeted(field.range(self.range_of(i)))
+        self.targeted(field.range(self.range_of(i)).given_value_text(self.app_text))
     }
 
     /// Field `i` as a slider line of the `Sliders` layout: its track over `track` (each field's range when unset),
@@ -395,6 +406,10 @@ impl<'a, const N: usize> LinkedFields<'a, N> {
             (Some(units), _) => line.lengths(units),
             (None, Some(kind)) => line.unit_kind(kind),
             (None, None) => line,
+        };
+        let line = match self.app_text {
+            Some(text) => line.value_text(text),
+            None => line,
         };
         self.slider_line(line)
     }
@@ -497,6 +512,7 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        self.app_text = cx.resolved.value_text();
         let shown = shown_of(cx.value());
         let group = cx.label();
         let words = cx.words::<LinkedWords>();
@@ -587,6 +603,7 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        self.app_text = cx.resolved.value_text();
         let shown = shown_of(cx.value());
         let base = cx.recall::<Memo<N>>().base.unwrap_or(shown);
         let group = cx.label();
