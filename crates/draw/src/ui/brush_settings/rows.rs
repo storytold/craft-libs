@@ -2,10 +2,10 @@
 
 use craft_behavior::{EditEvents, IconId, Mixed, Value};
 use craft_ui::buttons::ToggleButton;
-use craft_ui::contract::{Bind, Entry, Outcome, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Entry, Outcome, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::form::Field;
 use craft_ui::layout_components::Row;
-use craft_ui::pickers::Select;
+use craft_ui::pickers::{Select, SelectLook};
 use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::text::{NumberField, RangeAlert};
@@ -132,7 +132,7 @@ impl<'a, C: Value> DynamicControlRow<'a, C> {
         let mut steps_events = EditEvents::new();
         let mut steps_out_of_range = None;
         let shown = Field::new(words.control.clone()).show(ui, |ui, _| {
-            Row::new().show(ui, |ui, cx| {
+            Row::new().wrap(true).show(ui, |ui, cx| {
                 let held = match current.reborrow().read(cx) {
                     Some(Mixed::Same(held)) => Some(held),
                     _ => None,
@@ -141,7 +141,9 @@ impl<'a, C: Value> DynamicControlRow<'a, C> {
                     Some(entry) => (entry.fade, entry.curve),
                     None => (false, unoffered_curve.as_ref() == Some(&held)),
                 });
-                let _ = Select::new(words.control.clone(), current.reborrowed(), &entries).show(ui);
+                let select = Select::new(words.control.clone(), current.reborrowed(), &entries);
+                let select = if fade { select.look(SelectLook::Fitted).sizing(Sizing::Content) } else { select };
+                let _ = select.show(ui);
                 if fade {
                     let steps = match fade_steps.reborrow().read(cx) {
                         Some(Mixed::Same(steps)) => steps.clamp(FADE_STEPS.0, FADE_STEPS.1),
@@ -171,5 +173,34 @@ impl<'a, C: Value> DynamicControlRow<'a, C> {
             })
         });
         DynamicControlRowOutput { response: shown.output, curve_toggled, steps: steps_events, steps_out_of_range }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use craft_ui::testing::{Fixture, trial};
+
+    #[trial]
+    fn the_fade_controls_fit_a_narrow_row_and_stay_together_with_room() {
+        let mut steps = 25.0;
+        let mut fixture = Fixture::new(move |ui| {
+            let controls = [DynamicControl::new(1_u8, "Fade").fade().curve()];
+            let _ = DynamicControlRow::new(&controls, Bind::given(1_u8), Bind::bound(&mut steps)).show(ui);
+        });
+        for width in [94.0, 320.0] {
+            fixture.room(egui::Vec2::new(width, 240.0)).idle(8);
+            let [menu, field, curve] = ["Control:", "Fade steps", "Response curve"].map(|name| fixture.by_label(name).expect(name).rect);
+            for rect in [menu, field, curve] {
+                assert!(rect.left() >= 0.0 && rect.right() <= width, "{rect:?} within {width}");
+            }
+            if width < 100.0 {
+                assert!(field.top() >= menu.bottom());
+                assert!(curve.top() >= menu.bottom());
+            } else {
+                assert!(menu.y_range().contains(field.center().y));
+                assert!(menu.y_range().contains(curve.center().y));
+            }
+        }
     }
 }
