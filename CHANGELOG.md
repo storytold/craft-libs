@@ -6,7 +6,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-pages: a one-page document at Fit Page doesn't scroll
 
-- Continuous Fit Page and Fit Height keep both margins in view for a document of one row (one page, or one spread), so it stands in the middle of the view. It was fitted as if another page followed, which made it up to one margin too tall and let it scroll.
+- Continuous Fit Page and Fit Height keep both margins in view for a document of one row (one page, one spread, or as many columns as the view has room for), so it stands in the middle of the view. It was fitted as if another page followed, which made it up to one margin too tall and let it scroll.
 
 ### craft-pathops: a point inside a thin curved wall
 

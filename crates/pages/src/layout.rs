@@ -222,8 +222,7 @@ pub fn place_pages(sizes: &[Size], scale: f64, viewport: Size, options: &LayoutO
             let markup = if options.markup.is_finite() { options.markup.max(0.0) } else { 0.0 };
             let widest = dims.iter().map(|d| d.width).fold(0.0, f64::max);
             let slot = (widest + markup) * scale;
-            let fit = ((vw - gap) / (slot + gap)).floor().max(1.0) as usize;
-            columns = fit.max(options.min_columns).min(dims.len().max(1)).max(1);
+            columns = columns_that_fit(slot, gap, vw).max(options.min_columns).min(dims.len().max(1)).max(1);
             let row_w = columns as f64 * slot + (columns as f64 - 1.0) * gap;
             content_w = (row_w + 2.0 * gap).max(vw);
             for row in shown.chunks(columns).zip(dims.chunks(columns)) {
@@ -341,17 +340,33 @@ pub fn fit_scale(sizes: &[Size], viewport: Size, fit: Fit, options: &LayoutOptio
     // page out of sight whenever `gap <= margin <= 2 * gap` (and leaves WordCraft's `margin == gap`
     // spacing unchanged). A document of one row has no next page to keep out of sight, and its
     // content is that row and both margins: fitted to them, it does not scroll.
-    let first_row = if options.display == PageDisplay::TwoUp && options.cover { 1.0 } else { per_row };
-    let scrolls = options.continuous && sizes.len() as f64 > first_row;
-    let vertical = if scrolls { spacing.margin.max(2.0 * gap) } else { 2.0 * spacing.margin };
-    let by_height = (sane_extent(viewport.height) - vertical) / height;
-    let scale = match fit {
-        Fit::Width => by_width,
-        Fit::Page => by_width.min(by_height),
-        Fit::Height => by_height,
-        Fit::None => return None,
+    let fitted = |vertical: f64| {
+        let by_height = (sane_extent(viewport.height) - vertical) / height;
+        let scale = match fit {
+            Fit::Width => by_width,
+            Fit::Page => by_width.min(by_height),
+            Fit::Height => by_height,
+            Fit::None => return None,
+        };
+        scale.is_finite().then(|| scale.clamp(ZOOM_RANGE.start() * SCREEN_POINTS_PER_POINT, ZOOM_RANGE.end() * SCREEN_POINTS_PER_POINT))
     };
-    scale.is_finite().then(|| scale.clamp(ZOOM_RANGE.start() * SCREEN_POINTS_PER_POINT, ZOOM_RANGE.end() * SCREEN_POINTS_PER_POINT))
+    let alone = fitted(2.0 * spacing.margin);
+    let first_row = match options.display {
+        PageDisplay::TwoUp if options.cover => 1,
+        PageDisplay::Single => 1,
+        PageDisplay::TwoUp => 2,
+        // A row takes as many pages as the zoom leaves room for.
+        PageDisplay::Columns => {
+            let slot = alone.map_or(f64::INFINITY, |scale| (width + options.markup.max(0.0)) * scale);
+            columns_that_fit(slot, gap, sane_extent(viewport.width)).max(options.min_columns)
+        }
+    };
+    if options.continuous && sizes.len() > first_row { fitted(spacing.margin.max(2.0 * gap)) } else { alone }
+}
+
+/// How many columns `slot` wide, with `gap` around each, a view `width` wide has room for: at least one.
+fn columns_that_fit(slot: f64, gap: f64, width: f64) -> usize {
+    ((width - gap) / (slot + gap)).floor().max(1.0) as usize
 }
 
 /// When not continuous, the pages of the row shown: the current page, or the current spread. With

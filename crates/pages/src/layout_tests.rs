@@ -101,6 +101,21 @@ fn a_continuous_document_of_one_row_fits_without_scrolling() {
     }
 }
 
+/// Columns puts more pages in a row than its minimum when the view has room for them, and a document that fills one row
+/// that way doesn't scroll either.
+#[trial]
+fn a_wide_view_fits_all_the_columns_of_one_row_without_scrolling() {
+    let options = LayoutOptions { display: PageDisplay::Columns, min_columns: 1, ..LayoutOptions::ACROBAT };
+    let sizes = [Size::new(400.0, 800.0); 2];
+    let height = |width: f64| {
+        let room = Size::new(width, 800.0);
+        let scale = fit_scale(&sizes, room, Fit::Height, &options, &SPACING, Some(0)).unwrap_or(f64::NAN);
+        place_pages(&sizes, scale, room, &options, &SPACING).size.height
+    };
+    assert!(height(1200.0) <= 800.0 + 1e-6, "both pages in one row: {}", height(1200.0));
+    assert!(height(500.0) > 800.0, "one page to a row scrolls: {}", height(500.0));
+}
+
 #[trial]
 fn continuous_fit_shows_one_whole_page_without_the_next() {
     let sizes = [LETTER; 3];
