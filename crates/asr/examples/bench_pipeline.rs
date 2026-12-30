@@ -5,12 +5,11 @@
 //! cargo run --release -p craft-asr --features candle --example bench_pipeline -- --seconds 120
 //! ```
 //!
-//! Run full RTX 5080 GPU benchmark on Windows (with downloaded models, from a VS x64 Native Tools
-//! prompt; on CUDA Toolkit 13.5 set `CUDARC_CUDA_VERSION=13040` for `cudarc 0.19.10`):
+//! Run with downloaded models on a 16 kHz PCM WAV (GPU acceleration activates automatically when
+//! a downstream binary enables `candle-core/cuda` or macOS `candle-core/metal`):
 //! ```powershell
-//! $env:CUDARC_CUDA_VERSION = "13040"
-//! cargo run --release -p craft-asr --features candle,cuda --example bench_pipeline -- `
-//!   --models-dir "$env:APPDATA\FilmCraft\models" --model whisper-large-v3-turbo --device cuda --wav sample.wav
+//! cargo run --release -p craft-asr --features candle --example bench_pipeline -- `
+//!   --models-dir "$env:APPDATA\FilmCraft\models" --model whisper-large-v3-turbo --device auto --wav sample.wav
 //! ```
 
 #![forbid(unsafe_code)]
@@ -19,9 +18,9 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use craft_asr::ComputeDevice;
-use craft_asr::transcribe::forced_align::{AcousticOnsetAligner, ForcedAligner};
 #[cfg(feature = "candle")]
 use craft_asr::transcribe::Options;
+use craft_asr::transcribe::forced_align::{AcousticOnsetAligner, ForcedAligner};
 use craft_asr::transcribe::{SAMPLE_RATE, TICKS_PER_SAMPLE, Transcript, Word, diarize, seconds_tick};
 
 fn synthesize_two_voice_dialogue(seconds: u32) -> (Vec<f32>, Transcript, Vec<(f64, f64)>) {
@@ -62,7 +61,11 @@ fn read_pcm16_wav_mono(path: &std::path::Path) -> Result<Vec<f32>, String> {
         return Err("expected uncompressed 16-bit PCM WAV".into());
     }
     let mut pos = 12usize;
-    let mut channels = 1u16;
+    let mut fmt_seen = false;
+    let mut audio_format = 0u16;
+    let mut channels = 0u16;
+    let mut sample_rate = 0u32;
+    let mut bits_per_sample = 0u16;
     let mut data_slice: Option<&[u8]> = None;
     while pos + 8 <= bytes.len() {
         let id = &bytes[pos..pos + 4];
@@ -72,11 +75,24 @@ fn read_pcm16_wav_mono(path: &std::path::Path) -> Result<Vec<f32>, String> {
             break;
         }
         if id == b"fmt " && size >= 16 {
-            channels = u16::from_le_bytes([bytes[pos + 2], bytes[pos + 3]]).max(1);
+            fmt_seen = true;
+            audio_format = u16::from_le_bytes([bytes[pos], bytes[pos + 1]]);
+            channels = u16::from_le_bytes([bytes[pos + 2], bytes[pos + 3]]);
+            sample_rate = u32::from_le_bytes([bytes[pos + 4], bytes[pos + 5], bytes[pos + 6], bytes[pos + 7]]);
+            bits_per_sample = u16::from_le_bytes([bytes[pos + 14], bytes[pos + 15]]);
         } else if id == b"data" {
             data_slice = Some(&bytes[pos..pos + size]);
         }
         pos += size + (size & 1);
+    }
+    if !fmt_seen {
+        return Err("WAV missing fmt chunk".into());
+    }
+    if audio_format != 1 || bits_per_sample != 16 {
+        return Err(format!("unsupported WAV encoding (format={audio_format}, bits_per_sample={bits_per_sample}); expected 16-bit PCM"));
+    }
+    if channels == 0 || sample_rate == 0 || sample_rate > craft_asr::MAX_SAMPLE_RATE {
+        return Err(format!("invalid WAV stream parameters (channels={channels}, sample_rate={sample_rate})"));
     }
     let data = data_slice.ok_or_else(|| "WAV missing data chunk".to_string())?;
     let ch = usize::from(channels);
@@ -91,7 +107,7 @@ fn read_pcm16_wav_mono(path: &std::path::Path) -> Result<Vec<f32>, String> {
         }
         mono.push(sum / ch as f32);
     }
-    Ok(mono)
+    if sample_rate == SAMPLE_RATE { Ok(mono) } else { Ok(craft_asr::resample_linear(&mono, sample_rate, SAMPLE_RATE)) }
 }
 
 fn main() {
@@ -149,7 +165,10 @@ fn main() {
             .collect();
         errs_ms.sort_by(f64::total_cmp);
         let med = errs_ms.get(errs_ms.len() / 2).copied().unwrap_or(0.0);
-        println!("| Forced Alignment (5 ms acoustic onset) | {dt:.3} | {:.4}x | median boundary error = {med:.2} ms (target <= 25 ms) |", dt / audio_secs);
+        println!(
+            "| Forced Alignment (5 ms acoustic onset) | {dt:.3} | {:.4}x | median boundary error = {med:.2} ms (target <= 25 ms) |",
+            dt / audio_secs
+        );
     }
 
     // 2. Classical MFCC diarization benchmark (offline)
@@ -187,7 +206,12 @@ fn main() {
                 match asr.transcribe(&audio, &opts, &mut |_, _| true) {
                     Ok(t) => {
                         let dt = t0.elapsed().as_secs_f64();
-                        println!("| ASR (`{model_id}`) | {dt:.3} | {:.4}x | {} words, {} speakers |", dt / audio_secs, t.words.len(), t.speakers.len());
+                        println!(
+                            "| ASR (`{model_id}`) | {dt:.3} | {:.4}x | {} words, {} speakers |",
+                            dt / audio_secs,
+                            t.words.len(),
+                            t.speakers.len()
+                        );
                         asr_tr = Some(t);
                     }
                     Err(e) => println!("| ASR (`{model_id}`) | — | — | error: {e} |"),

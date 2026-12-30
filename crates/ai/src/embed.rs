@@ -3,7 +3,7 @@
 //! Provides a clean [`Embedder`] trait with:
 //! - [`HashingEmbedder`]: zero-download, deterministic lexical + character-trigram random
 //!   projection embedder (always available offline as an instant fallback and for offline tests).
-//! - [`LocalBertEmbedder`] (feature `local`): pure-safe `candle` BERT encoder running curated
+//! - `LocalBertEmbedder` (feature `local`): pure-safe `candle` BERT encoder running curated
 //!   permissive models such as `BAAI/bge-small-en-v1.5` (MIT, 384-d) verified via SHA-256.
 
 use crate::error::AiError;
@@ -94,11 +94,7 @@ impl HashingEmbedder {
     fn embed_one(&self, text: &str) -> Vec<f32> {
         let mut vec = vec![0.0f32; self.dim];
         let clean = truncate_utf8(text, MAX_TEXT_BYTES);
-        let words: Vec<String> = clean
-            .split(|c: char| !c.is_alphanumeric())
-            .map(|w| w.to_ascii_lowercase())
-            .filter(|w| w.len() >= 2)
-            .collect();
+        let words: Vec<String> = clean.split(|c: char| !c.is_alphanumeric()).map(|w| w.to_ascii_lowercase()).filter(|w| w.len() >= 2).collect();
         let add_feat = |v: &mut [f32], feat: &[u8], weight: f32| {
             let h = fnv1a_hash(feat);
             let idx = (h as usize) % v.len();
@@ -178,13 +174,8 @@ impl LocalBertEmbedder {
             Ok(bytes)
         };
 
-        let find_file = |name: &str| {
-            entry
-                .files
-                .iter()
-                .find(|f| f.name == name)
-                .ok_or_else(|| AiError::Inference(format!("registry entry missing {name}")))
-        };
+        let find_file =
+            |name: &str| entry.files.iter().find(|f| f.name == name).ok_or_else(|| AiError::Inference(format!("registry entry missing {name}")));
         let f_cfg = find_file("config.json")?;
         let f_tok = find_file("tokenizer.json")?;
         let f_wt = find_file("model.safetensors")?;
@@ -196,8 +187,7 @@ impl LocalBertEmbedder {
         let cfg: Config = serde_json::from_slice(&cfg_bytes).map_err(|e| AiError::Inference(format!("bert config: {e}")))?;
         let tokenizer = tokenizers::Tokenizer::from_bytes(&tok_bytes).map_err(|e| AiError::Inference(format!("tokenizer: {e}")))?;
         let device = crate::local::select_device();
-        let vb = VarBuilder::from_buffered_safetensors(wt_bytes, DType::F32, &device)
-            .map_err(|e| AiError::Inference(format!("safetensors: {e}")))?;
+        let vb = VarBuilder::from_buffered_safetensors(wt_bytes, DType::F32, &device).map_err(|e| AiError::Inference(format!("safetensors: {e}")))?;
         let model = BertModel::load(vb, &cfg).map_err(|e| AiError::Inference(format!("bert load: {e}")))?;
         Ok(Self { model, tokenizer, device, id: entry.id, dim: entry.dim })
     }
@@ -228,9 +218,8 @@ impl Embedder for LocalBertEmbedder {
                 continue;
             }
             let seq_len = ids.len();
-            let input_ids = Tensor::new(ids.as_slice(), &self.device)
-                .and_then(|t| t.reshape((1, seq_len)))
-                .map_err(|e| AiError::Inference(e.to_string()))?;
+            let input_ids =
+                Tensor::new(ids.as_slice(), &self.device).and_then(|t| t.reshape((1, seq_len))).map_err(|e| AiError::Inference(e.to_string()))?;
             let token_types = input_ids.zeros_like().map_err(|e| AiError::Inference(e.to_string()))?;
             let hidden = self.model.forward(&input_ids, &token_types, None).map_err(|e| AiError::Inference(e.to_string()))?;
             // CLS pooling (standard for BGE / Arctic Embed) + L2 normalization.

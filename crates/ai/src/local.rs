@@ -25,6 +25,14 @@ enum Weights {
 }
 
 impl Weights {
+    fn clear_kv_cache(&mut self) {
+        match self {
+            Self::Qwen2(w) => w.clear_kv_cache(),
+            Self::Qwen3(w) => w.clear_kv_cache(),
+            Self::Llama(w) => w.clear_kv_cache(),
+        }
+    }
+
     fn forward(&mut self, ids: &Tensor, pos: usize) -> Result<Tensor, candle_core::Error> {
         match self {
             Self::Qwen2(w) => w.forward(ids, pos),
@@ -36,33 +44,30 @@ impl Weights {
 
 /// Choose the fastest available compute device (CUDA -> Metal -> CPU fallback).
 pub fn select_device() -> Device {
-    #[cfg(feature = "cuda")]
-    if let Ok(dev) = Device::new_cuda(0) {
+    if candle_core::utils::cuda_is_available()
+        && let Ok(dev) = Device::new_cuda(0)
+    {
         return dev;
     }
-    #[cfg(feature = "metal")]
-    if let Ok(dev) = Device::new_metal(0) {
+    if candle_core::utils::metal_is_available()
+        && let Ok(dev) = Device::new_metal(0)
+    {
         return dev;
     }
     Device::Cpu
 }
 
-/// Strip optional Qwen3 `<think>...</think>` reasoning blocks so structured JSON callers receive
-/// the final answer cleanly.
+/// Strip an optional leading Qwen3 `<think>...</think>` reasoning block so structured JSON
+/// callers receive the final answer cleanly without altering literal tags inside answer text.
 pub fn strip_think_blocks(raw: &str) -> String {
-    let mut s = raw;
-    let mut out = String::with_capacity(raw.len());
-    while let Some(start) = s.find("<think>") {
-        out.push_str(&s[..start]);
-        let after = &s[start + 7..];
-        if let Some(end) = after.find("</think>") {
-            s = &after[end + 8..];
-        } else {
-            return out.trim().to_string();
+    let trimmed = raw.trim_start();
+    if let Some(after_open) = trimmed.strip_prefix("<think>") {
+        if let Some(end) = after_open.find("</think>") {
+            return after_open[end + 8..].trim().to_string();
         }
+        return String::new();
     }
-    out.push_str(s);
-    out.trim().to_string()
+    raw.trim().to_string()
 }
 
 /// A downloaded GGUF loaded and ready. Construction is the expensive
@@ -80,9 +85,16 @@ const DEFAULT_SYSTEM: &str = "You are a precise translation engine. Follow the i
 
 impl LocalGguf {
     /// Load the GGUF + tokenizer.json of `entry` from the model cache onto the best available
-    /// device (CUDA / Metal when enabled, automatic CPU fallback).
+    /// device (CUDA / Metal when enabled, automatic CPU fallback if GPU device init or model
+    /// allocation fails).
     pub fn load(entry: &'static ModelEntry, gguf_path: &Path, tokenizer_path: &Path) -> Result<Self, AiError> {
-        Self::load_on_device(entry, gguf_path, tokenizer_path, select_device())
+        let device = select_device();
+        let tried_gpu = !device.is_cpu();
+        match Self::load_on_device(entry, gguf_path, tokenizer_path, device) {
+            Ok(loaded) => Ok(loaded),
+            Err(err) if tried_gpu && !matches!(err, AiError::Io(_)) => Self::load_on_device(entry, gguf_path, tokenizer_path, Device::Cpu),
+            Err(err) => Err(err),
+        }
     }
 
     /// Load the GGUF + tokenizer.json of `entry` onto a specific `candle_core::Device`.
@@ -124,13 +136,8 @@ impl LocalGguf {
 
     /// Generate with an optional custom system prompt and cooperative cancellation callback
     /// polled every 4 tokens (`cancel()` returning `false` stops with [`AiError::Cancelled`]).
-    pub fn generate_cancellable(
-        &mut self,
-        system: &str,
-        prompt: &str,
-        opts: &GenOpts,
-        cancel: &mut dyn FnMut() -> bool,
-    ) -> Result<String, AiError> {
+    pub fn generate_cancellable(&mut self, system: &str, prompt: &str, opts: &GenOpts, cancel: &mut dyn FnMut() -> bool) -> Result<String, AiError> {
+        self.weights.clear_kv_cache();
         let text = self.chat(system, prompt);
         let encoding = self.tokenizer.encode(text, true).map_err(|e| AiError::Inference(format!("encode failed: {e}")))?;
         let mut tokens: Vec<u32> = encoding.get_ids().to_vec();
@@ -164,7 +171,7 @@ impl LocalGguf {
             return Err(AiError::Inference(format!("generation hit max_tokens ({max_tokens}) without EOS")));
         }
         let decoded = self.tokenizer.decode(&generated, true).map_err(|e| AiError::Inference(format!("decode failed: {e}")))?;
-        Ok(strip_think_blocks(&decoded))
+        if self.entry.arch == Arch::Qwen3 { Ok(strip_think_blocks(&decoded)) } else { Ok(decoded) }
     }
 }
 
@@ -198,7 +205,11 @@ mod tests {
     #[test]
     fn strip_think_blocks_removes_reasoning_tags() {
         assert_eq!(strip_think_blocks("<think>step 1\nstep 2</think>\n{\"ok\":true}"), "{\"ok\":true}");
+        assert_eq!(strip_think_blocks("  <think>hidden</think> final"), "final");
         assert_eq!(strip_think_blocks("plain text"), "plain text");
-        assert_eq!(strip_think_blocks("before <think>unclosed"), "before");
+        assert_eq!(strip_think_blocks("<think>unclosed"), "");
+        // Literal `<think>` tags inside JSON or body text must be preserved untouched.
+        assert_eq!(strip_think_blocks("{\"tag\":\"<think>literal</think>\"}"), "{\"tag\":\"<think>literal</think>\"}");
+        assert_eq!(strip_think_blocks("before <think>unclosed"), "before <think>unclosed");
     }
 }

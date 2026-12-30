@@ -22,8 +22,8 @@ pub mod probe;
 
 pub use embed::{Embedder, HashingEmbedder};
 pub use error::AiError;
+pub use provider::{GenOpts, Provider, ProviderInfo, is_loopback_url};
 #[cfg(not(target_arch = "wasm32"))]
 pub use provider::{LocalhostOpenAiCompat, OpenAiCompat};
-pub use provider::{GenOpts, Provider, ProviderInfo, is_loopback_url};
 pub use registry::{Arch, EMBEDDING_MODELS, EmbeddingFile, EmbeddingModelEntry, MODELS, ModelEntry, Quality, by_id, embedding_by_id, fits, suggest};
 pub use translate::{PdfGrammar, Segment, TranslateGrammar, is_protected_token, segment, translate_segments};

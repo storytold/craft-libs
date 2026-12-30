@@ -92,18 +92,32 @@ pub struct ComputeStatus {
 }
 
 /// Whether this build has any GPU inference backend compiled in.
-pub const fn gpu_compiled() -> bool {
-    cfg!(any(feature = "cuda", feature = "metal"))
+pub fn gpu_compiled() -> bool {
+    cuda_compiled() || metal_compiled()
 }
 
-/// Whether CUDA support was compiled into this build.
-pub const fn cuda_compiled() -> bool {
-    cfg!(feature = "cuda")
+/// Whether CUDA support was compiled into `candle-core` for this build.
+pub fn cuda_compiled() -> bool {
+    #[cfg(feature = "candle")]
+    {
+        candle_core::utils::cuda_is_available()
+    }
+    #[cfg(not(feature = "candle"))]
+    {
+        false
+    }
 }
 
-/// Whether Metal support was compiled into this build.
-pub const fn metal_compiled() -> bool {
-    cfg!(feature = "metal")
+/// Whether Metal support was compiled into `candle-core` for this build.
+pub fn metal_compiled() -> bool {
+    #[cfg(feature = "candle")]
+    {
+        candle_core::utils::metal_is_available()
+    }
+    #[cfg(not(feature = "candle"))]
+    {
+        false
+    }
 }
 
 /// Probe which compute backend will be used for `requested`, without allocating model weights.
@@ -166,53 +180,43 @@ pub fn resolve_device(requested: ComputeDevice) -> (candle_core::Device, Compute
 
 #[cfg(feature = "candle")]
 fn try_cuda(requested: ComputeDevice, ordinal: usize) -> Result<(candle_core::Device, ComputeStatus), Option<String>> {
-    #[cfg(feature = "cuda")]
-    {
-        match candle_core::Device::new_cuda(ordinal) {
-            Ok(device) => Ok((
-                device,
-                ComputeStatus {
-                    requested,
-                    active: ComputeBackend::Cuda,
-                    device_label: format!("CUDA GPU #{ordinal}"),
-                    cuda_compiled: true,
-                    metal_compiled: metal_compiled(),
-                    fallback_reason: None,
-                },
-            )),
-            Err(error) => Err(Some(format!("CUDA #{ordinal} unavailable: {error}"))),
-        }
+    if !cuda_compiled() {
+        return Err(Some("CUDA backend is not enabled in this build (enable `candle-core/cuda`)".into()));
     }
-    #[cfg(not(feature = "cuda"))]
-    {
-        let _ = (requested, ordinal);
-        Err(Some("CUDA backend is not enabled in this build (compile with `--features cuda`)".into()))
+    match candle_core::Device::new_cuda(ordinal) {
+        Ok(device) => Ok((
+            device,
+            ComputeStatus {
+                requested,
+                active: ComputeBackend::Cuda,
+                device_label: format!("CUDA GPU #{ordinal}"),
+                cuda_compiled: true,
+                metal_compiled: metal_compiled(),
+                fallback_reason: None,
+            },
+        )),
+        Err(error) => Err(Some(format!("CUDA #{ordinal} unavailable: {error}"))),
     }
 }
 
 #[cfg(feature = "candle")]
 fn try_metal(requested: ComputeDevice, ordinal: usize) -> Result<(candle_core::Device, ComputeStatus), Option<String>> {
-    #[cfg(feature = "metal")]
-    {
-        match candle_core::Device::new_metal(ordinal) {
-            Ok(device) => Ok((
-                device,
-                ComputeStatus {
-                    requested,
-                    active: ComputeBackend::Metal,
-                    device_label: format!("Metal GPU #{ordinal}"),
-                    cuda_compiled: cuda_compiled(),
-                    metal_compiled: true,
-                    fallback_reason: None,
-                },
-            )),
-            Err(error) => Err(Some(format!("Metal #{ordinal} unavailable: {error}"))),
-        }
+    if !metal_compiled() {
+        return Err(Some("Metal backend is not enabled in this build (enable `candle-core/metal` on macOS)".into()));
     }
-    #[cfg(not(feature = "metal"))]
-    {
-        let _ = (requested, ordinal);
-        Err(Some("Metal backend is not enabled in this build (compile with `--features metal`)".into()))
+    match candle_core::Device::new_metal(ordinal) {
+        Ok(device) => Ok((
+            device,
+            ComputeStatus {
+                requested,
+                active: ComputeBackend::Metal,
+                device_label: format!("Metal GPU #{ordinal}"),
+                cuda_compiled: cuda_compiled(),
+                metal_compiled: true,
+                fallback_reason: None,
+            },
+        )),
+        Err(error) => Err(Some(format!("Metal #{ordinal} unavailable: {error}"))),
     }
 }
 

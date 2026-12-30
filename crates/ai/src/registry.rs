@@ -197,37 +197,9 @@ pub static EMBEDDING_MODELS: &[EmbeddingModelEntry] = &[
             },
         ],
     },
-    EmbeddingModelEntry {
-        id: "snowflake-arctic-embed-m-v2-0",
-        name: "Snowflake Arctic Embed M v2.0 (multilingual)",
-        repo: "Snowflake/snowflake-arctic-embed-m-v2.0",
-        revision: "95c2741480856aa9666782eb4afe11959938017f",
-        dim: 768,
-        size_mb: 1181,
-        min_ram_gb: 3.0,
-        license: "Apache-2.0",
-        langs: "75+ languages",
-        files: &[
-            EmbeddingFile {
-                name: "config.json",
-                url: "https://huggingface.co/Snowflake/snowflake-arctic-embed-m-v2.0/resolve/95c2741480856aa9666782eb4afe11959938017f/config.json",
-                sha256: "2e0b386e7a826903b06c301f8d4dde2ac6279f7ccd3ea11f3911019a1ee0bc05",
-                size_bytes: 971,
-            },
-            EmbeddingFile {
-                name: "tokenizer.json",
-                url: "https://huggingface.co/Snowflake/snowflake-arctic-embed-m-v2.0/resolve/95c2741480856aa9666782eb4afe11959938017f/tokenizer.json",
-                sha256: "f1cc44ad7faaeec47241864835473fd5403f2da94673f3f764a77ebcb0a803ec",
-                size_bytes: 17083009,
-            },
-            EmbeddingFile {
-                name: "model.safetensors",
-                url: "https://huggingface.co/Snowflake/snowflake-arctic-embed-m-v2.0/resolve/95c2741480856aa9666782eb4afe11959938017f/model.safetensors",
-                sha256: "3d80d4727ac8759fb8624b690697c053a3d1992120111dc4a71178e608c26604",
-                size_bytes: 1221487872,
-            },
-        ],
-    },
+    // NOTE: Snowflake Arctic Embed M v2.0 uses a GTE/RoPE architecture (`position_embedding_type:
+    // "rope"`), which Candle's BERT loader (`absolute` only) cannot execute; defer until a
+    // dedicated GTE/RoPE encoder is implemented.
 ];
 
 /// Look up a model by stable id.

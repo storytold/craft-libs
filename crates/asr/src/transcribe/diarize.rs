@@ -258,7 +258,7 @@ fn rms_distance(a: &[f32], b: &[f32]) -> f32 {
 /// positions rather than tied to one of them: taking the heaviest (or the first, or the last)
 /// chunk of every stretch would sample one voice only from a dialogue whose turns alternate two
 /// chunks per stretch, or whose answers always outweigh the questions.
-fn sample_chunks(n: usize, weight: &[f32]) -> Vec<usize> {
+pub(crate) fn sample_chunks(n: usize, weight: &[f32]) -> Vec<usize> {
     let voiced: Vec<usize> = (0..n).filter(|&i| weight.get(i).copied().unwrap_or(0.0) > 0.0).collect();
     if voiced.len() <= MAX_CLUSTER_CHUNKS {
         return voiced;
@@ -627,13 +627,13 @@ pub fn match_speakers_across_clips(transcripts: &mut [&mut Transcript], similari
             let Some(emb) = sp.embedding.as_deref().filter(|e| !e.is_empty() && e.iter().all(|x| x.is_finite())) else {
                 continue;
             };
+            let user_named = !is_generic_speaker_name(&sp.name) && !sp.name.trim().is_empty();
             let best = clusters
                 .iter()
                 .enumerate()
-                .filter(|(_, c)| c.centroid.len() == emb.len())
+                .filter(|(_, c)| c.centroid.len() == emb.len() && !(user_named && c.user_named && c.name != sp.name))
                 .map(|(k, c)| (k, super::diarize_neural::cosine_similarity(&c.centroid, emb)))
                 .max_by(|a, b| a.1.total_cmp(&b.1));
-            let user_named = !is_generic_speaker_name(&sp.name) && !sp.name.trim().is_empty();
             let cluster_idx = match best {
                 Some((k, sim)) if sim >= threshold => {
                     let c = &mut clusters[k];
@@ -1291,10 +1291,7 @@ mod tests {
             ..Default::default()
         };
         // A clip without embeddings is untouched.
-        let mut clip3 = Transcript {
-            speakers: vec![Speaker::new("Guest Without Emb")],
-            ..Default::default()
-        };
+        let mut clip3 = Transcript { speakers: vec![Speaker::new("Guest Without Emb")], ..Default::default() };
         let report = match_speakers_across_clips(&mut [&mut clip1, &mut clip2, &mut clip3], 0.68);
         assert_eq!(report.unified_speakers, 3);
         assert_eq!(clip1.speakers[0].name, "Host");
@@ -1303,5 +1300,22 @@ mod tests {
         assert_ne!(clip2.speakers[2].name, clip1.speakers[0].name);
         assert_ne!(clip2.speakers[2].name, clip1.speakers[1].name);
         assert_eq!(clip3.speakers[0].name, "Guest Without Emb", "clips without embeddings are left untouched");
+    }
+
+    #[test]
+    fn cross_clip_speaker_matching_preserves_conflicting_user_names() {
+        let mut clip1 = Transcript {
+            speakers: vec![
+                Speaker { name: "Alice".into(), embedding: Some(vec![1.0, 0.0]) },
+                Speaker { name: "Bob".into(), embedding: Some(vec![0.8, 0.6]) },
+            ],
+            ..Default::default()
+        };
+        let mut clip2 = Transcript { speakers: vec![Speaker { name: "Speaker 1".into(), embedding: Some(vec![0.99, 0.14]) }], ..Default::default() };
+        let report = match_speakers_across_clips(&mut [&mut clip1, &mut clip2], 0.68);
+        assert_eq!(report.unified_speakers, 2, "conflicting user names must not be merged");
+        assert_eq!(clip1.speakers[0].name, "Alice");
+        assert_eq!(clip1.speakers[1].name, "Bob");
+        assert_eq!(clip2.speakers[0].name, "Alice", "generic label still inherits closest matching user name");
     }
 }

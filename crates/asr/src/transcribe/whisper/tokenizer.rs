@@ -285,9 +285,8 @@ impl Tokenizer {
     /// Token ids that directly represent common spoken filler words (`um`, `uh`, `ah`, `er`,
     /// `hmm`, `mm`, `erm`, `umm`, `uhm`), used to ensure filler preservation does not suppress them.
     pub fn filler_token_ids(&self) -> Vec<u32> {
-        const FILLERS: &[&str] = &[
-            "um", " uh", " um", " ah", " er", " hmm", " mm", " erm", " umm", " uhm", "uh", "ah", "er", "hmm", "mm", "Um", "Uh", " Um", " Uh",
-        ];
+        const FILLERS: &[&str] =
+            &["um", " uh", " um", " ah", " er", " hmm", " mm", " erm", " umm", " uhm", "uh", "ah", "er", "hmm", "mm", "Um", "Uh", " Um", " Uh"];
         let mut ids = Vec::new();
         for f in FILLERS {
             let key: String = f.bytes().map(|b| self.byte_to_char[b as usize]).collect();

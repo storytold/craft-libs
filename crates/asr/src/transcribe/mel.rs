@@ -176,6 +176,26 @@ pub fn log_mel(audio: &[f32], n_mels: usize) -> Result<(usize, Vec<f32>), String
     Ok((frames, m))
 }
 
+/// SpeechBrain-style log-mel filterbank energies in decibels (`10 * log10(max(x, 1e-10))`,
+/// floored at `max_db - 80.0`, i.e. `top_db = 80`), `n_mels × frames` row-major.
+///
+/// Used by ECAPA-TDNN speaker embedding extraction (`diarize_neural`), keeping Whisper's
+/// `log_mel` scaling separate.
+pub fn fbank_db(audio: &[f32], n_mels: usize) -> Result<(usize, Vec<f32>), String> {
+    let (frames, mut m) = mel_energies(audio, n_mels)?;
+    for v in &mut m {
+        *v = 10.0 * v.max(1e-10).log10();
+    }
+    let max = m.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    if max.is_finite() {
+        let floor = max - 80.0;
+        for v in &mut m {
+            *v = v.max(floor);
+        }
+    }
+    Ok((frames, m))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -214,5 +234,15 @@ mod tests {
         let error = zeroed(usize::MAX / 2, "power spectrum").unwrap_err();
         assert!(error.contains("not enough memory for the power spectrum"), "{error}");
         assert!(cells(usize::MAX, N_BINS, "power spectrum").is_err());
+    }
+
+    #[test]
+    fn fbank_db_uses_10_log10_scale_and_80db_floor() {
+        let audio: Vec<f32> = (0..16_000).map(|i| (2.0 * std::f32::consts::PI * 1000.0 * i as f32 / 16_000.0).sin()).collect();
+        let (frames, db) = fbank_db(&audio, 80).unwrap();
+        assert_eq!(frames, 100);
+        let max_db = db.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let min_db = db.iter().copied().fold(f32::INFINITY, f32::min);
+        assert!((max_db - min_db - 80.0).abs() < 1e-3, "expected 80 dB dynamic range floor, got max={max_db} min={min_db}");
     }
 }

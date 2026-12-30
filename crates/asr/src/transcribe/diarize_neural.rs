@@ -104,9 +104,10 @@ pub fn cluster_embeddings(
         let c = centroid(embeddings, &[0], weights).unwrap_or_default();
         return Ok((vec![0], vec![c]));
     }
-    // Bound quadratic distance matrix to at most 256 sampled chunks (same bound as classical diarize).
-    let max_sample = 256usize;
-    let sample: Vec<usize> = if n <= max_sample { (0..n).collect() } else { (0..max_sample).map(|k| k * n / max_sample).collect() };
+    // Bound quadratic distance matrix using golden-ratio stratified sampling (same non-periodic
+    // strategy as classical `diarize::sample_chunks`) so alternating voices are never aliased out.
+    let positive_weights: Vec<f32> = (0..n).map(|i| weights.get(i).copied().unwrap_or(1.0).max(0.01)).collect();
+    let sample = diarize::sample_chunks(n, &positive_weights);
     let m = sample.len();
     let mut dist = vec![0.0f32; m * m];
     for i in 0..m {
@@ -116,8 +117,7 @@ pub fn cluster_embeddings(
             dist[j * m + i] = d;
         }
     }
-    let clusters = diarize::cluster_upgma(&mut dist, m, distance_threshold, max_speakers.max(1), progress)
-        .map_err(|_| SpeechError::Cancelled)?;
+    let clusters = diarize::cluster_upgma(&mut dist, m, distance_threshold, max_speakers.max(1), progress).map_err(|_| SpeechError::Cancelled)?;
 
     let mut label = vec![usize::MAX; n];
     for (ci, c) in clusters.iter().enumerate() {
@@ -357,12 +357,13 @@ impl EcapaDiarizer {
         Ok(Self { model })
     }
 
-    /// Compute a 192-d L2-normalized speaker embedding for a 16 kHz mono audio chunk.
+    /// Compute a 192-d L2-normalized speaker embedding for a 16 kHz mono audio chunk using
+    /// SpeechBrain's 80-mel `10 * log10` (`top_db = 80`) Fbank front end.
     pub fn embed_chunk(&self, audio: &[f32]) -> Result<Vec<f32>, SpeechError> {
         // Bound chunk duration to 20 s per forward pass to keep memory predictable.
         let max_samples = (SAMPLE_RATE as usize) * 20;
         let slice = &audio[..audio.len().min(max_samples)];
-        let (frames, mel) = super::mel::log_mel(slice, 80).map_err(SpeechError::Model)?;
+        let (frames, mel) = super::mel::fbank_db(slice, 80).map_err(SpeechError::Model)?;
         self.model.forward_mel(&mel, frames)
     }
 
@@ -374,30 +375,49 @@ impl EcapaDiarizer {
             return Ok(Labelling { speakers: 0, degraded: None });
         }
         let ch = diarize::chunks(t, p);
+        let chunk_slice = |c: &std::ops::Range<usize>| -> &[f32] {
+            let a = ((t.words[c.start].start.0.max(0) / TICKS_PER_SAMPLE) as usize).min(audio.len());
+            let b = ((t.words[c.end - 1].end.0.max(0) / TICKS_PER_SAMPLE) as usize).min(audio.len()).max(a);
+            &audio[a..b]
+        };
         if ch.len() < 2 {
-            let emb = self.embed_chunk(audio).ok();
+            let emb = ch.first().map(chunk_slice).filter(|s| s.len() >= 1600).and_then(|s| self.embed_chunk(s).ok());
             t.speakers = vec![Speaker { name: "Speaker 1".into(), embedding: emb }];
             for w in &mut t.words {
                 w.speaker = Some(0);
             }
             return Ok(Labelling { speakers: 1, degraded: None });
         }
+        let mut valid_indices: Vec<usize> = Vec::with_capacity(ch.len());
         let mut embeddings: Vec<Vec<f32>> = Vec::with_capacity(ch.len());
         let mut weights: Vec<f32> = Vec::with_capacity(ch.len());
         for (idx, c) in ch.iter().enumerate() {
             if idx % 8 == 0 && !progress(0.96, "Labelling speakers (neural)") {
                 return Err(SpeechError::Cancelled);
             }
-            let a = ((t.words[c.start].start.0.max(0) / TICKS_PER_SAMPLE) as usize).min(audio.len());
-            let b = ((t.words[c.end - 1].end.0.max(0) / TICKS_PER_SAMPLE) as usize).min(audio.len()).max(a);
-            let slice = &audio[a..b];
-            let emb = if slice.len() >= 1600 { self.embed_chunk(slice)? } else { vec![0.0; EMBEDDING_DIM] };
+            let slice = chunk_slice(c);
+            if slice.len() < 1600 {
+                continue;
+            }
+            let emb = self.embed_chunk(slice)?;
+            if emb.iter().any(|x| !x.is_finite()) || emb.iter().all(|&x| x == 0.0) {
+                continue;
+            }
+            valid_indices.push(idx);
             embeddings.push(emb);
             weights.push(slice.len().max(1) as f32);
         }
-        let (labels, centroids) = cluster_embeddings(&embeddings, &weights, p.max_speakers, DEFAULT_COSINE_DISTANCE_THRESHOLD, &mut || {
+        if valid_indices.is_empty() {
+            t.speakers = vec![Speaker { name: "Speaker 1".into(), embedding: None }];
+            for w in &mut t.words {
+                w.speaker = Some(0);
+            }
+            return Ok(Labelling { speakers: 1, degraded: None });
+        }
+        let (valid_labels, centroids) = cluster_embeddings(&embeddings, &weights, p.max_speakers, DEFAULT_COSINE_DISTANCE_THRESHOLD, &mut || {
             progress(0.98, "Clustering speakers")
         })?;
+        let labels = propagate_unlabelled_chunks(ch.len(), &valid_indices, &valid_labels);
         for (k, c) in ch.iter().enumerate() {
             let sp = labels.get(k).copied().unwrap_or(0) as u32;
             for w in &mut t.words[c.clone()] {
@@ -411,6 +431,35 @@ impl EcapaDiarizer {
             .collect();
         Ok(Labelling { speakers: t.speakers.len(), degraded: None })
     }
+}
+
+/// Map labels computed over `valid_indices` back onto all `total_chunks`, filling chunks without
+/// usable voice embeddings from their nearest labelled neighbour (preferring the preceding one).
+#[cfg(feature = "candle")]
+fn propagate_unlabelled_chunks(total_chunks: usize, valid_indices: &[usize], valid_labels: &[usize]) -> Vec<usize> {
+    let mut assigned = vec![None; total_chunks];
+    for (&chunk_idx, &label) in valid_indices.iter().zip(valid_labels.iter()) {
+        if let Some(slot) = assigned.get_mut(chunk_idx) {
+            *slot = Some(label);
+        }
+    }
+    let mut last_seen: Option<usize> = None;
+    for slot in &mut assigned {
+        if slot.is_some() {
+            last_seen = *slot;
+        } else {
+            *slot = last_seen;
+        }
+    }
+    let mut next_seen: Option<usize> = None;
+    for slot in assigned.iter_mut().rev() {
+        if slot.is_some() {
+            next_seen = *slot;
+        } else {
+            *slot = next_seen;
+        }
+    }
+    assigned.into_iter().map(|v| v.unwrap_or(0)).collect()
 }
 
 #[cfg(test)]
@@ -448,6 +497,22 @@ mod tests {
         assert_eq!(cosine_similarity(&[], &[]), 0.0);
         let mut bad = vec![0.0f32; 4];
         assert!(!l2_normalize(&mut bad));
+    }
+
+    #[test]
+    fn alternating_512_chunks_keep_both_speakers() {
+        let embs: Vec<Vec<f32>> = (0..512).map(|i| if i % 2 == 0 { vec![1.0, 0.0] } else { vec![0.0, 1.0] }).collect();
+        let weights = vec![1.0; 512];
+        let (labels, centroids) = cluster_embeddings(&embs, &weights, 4, DEFAULT_COSINE_DISTANCE_THRESHOLD, &mut || true).unwrap();
+        assert_eq!(centroids.len(), 2, "stratified sampling must represent both alternating voices");
+        assert!(labels.iter().enumerate().all(|(i, &l)| l == i % 2));
+    }
+
+    #[cfg(feature = "candle")]
+    #[test]
+    fn propagate_unlabelled_chunks_inherits_from_neighbours() {
+        assert_eq!(propagate_unlabelled_chunks(5, &[1, 3], &[0, 1]), vec![0, 0, 0, 1, 1]);
+        assert_eq!(propagate_unlabelled_chunks(3, &[], &[]), vec![0, 0, 0]);
     }
 
     #[cfg(feature = "candle")]

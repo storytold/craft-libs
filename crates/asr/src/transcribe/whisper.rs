@@ -116,9 +116,25 @@ impl Whisper {
             .map(|a| a.iter().filter_map(|x| x.as_u64().map(|v| v as u32)).collect())
             .unwrap_or_else(|| vec![220, tok.eot]);
         let filler_tokens = tok.filler_token_ids();
-        let (device, compute_status) = crate::compute::resolve_device(requested);
+        let (device, mut compute_status) = crate::compute::resolve_device(requested);
         let dtype = crate::compute::preferred_dtype(&device);
-        let model = Model::load_on_device(cfg, weights, device, dtype).map_err(merr)?;
+        let tried_gpu = !device.is_cpu();
+        let model = match Model::load_on_device(cfg.clone(), weights, device, dtype) {
+            Ok(model) => model,
+            Err(gpu_err) if requested == crate::ComputeDevice::Auto && tried_gpu => {
+                // Re-read verified weights after partial GPU allocations are dropped, avoiding a
+                // second full-size RAM copy on the normal success path.
+                let mut retry_files =
+                    crate::candle_backend::verified_assets(dir, &info.manifest()).map_err(|_| SpeechError::NotInstalled(id.into()))?;
+                let retry_weights =
+                    crate::candle_backend::asset(&mut retry_files, "model.safetensors").map_err(|e| SpeechError::Model(e.to_string()))?;
+                compute_status.active = crate::ComputeBackend::Cpu;
+                compute_status.device_label = "CPU".into();
+                compute_status.fallback_reason = Some(format!("GPU model load failed: {gpu_err}"));
+                Model::load_on_device(cfg, retry_weights, candle_core::Device::Cpu, candle_core::DType::F32).map_err(merr)?
+            }
+            Err(err) => return Err(merr(err)),
+        };
         Ok(Self { id: id.to_string(), model: Mutex::new(model), tok, alignment_heads, suppress, begin_suppress, filler_tokens, compute_status })
     }
 
@@ -512,12 +528,7 @@ struct SpeechRanges {
 
 /// Optional neural VAD pre-segmentation: returns speech frame ranges and raw chunk probabilities
 /// when Silero VAD v5 is enabled and installed, or the full clip range otherwise.
-fn detect_speech_ranges(
-    audio: &[f32],
-    content_frames: usize,
-    opts: &Options,
-    progress: ProgressFn,
-) -> Result<SpeechRanges, SpeechError> {
+fn detect_speech_ranges(audio: &[f32], content_frames: usize, opts: &Options, progress: ProgressFn) -> Result<SpeechRanges, SpeechError> {
     if opts.use_neural_vad
         && let Some(dir) = opts.models_dir.as_deref()
         && let Ok(vad) = super::vad_neural::SileroVad::load(dir, opts.device)
@@ -545,13 +556,7 @@ fn detect_speech_ranges(
 /// Tighten word bounds via optional neural VAD probabilities, classical energy VAD, and forced
 /// word alignment (Qwen3-ForcedAligner when installed + language-supported, else 5 ms acoustic
 /// onset + zero-crossing aligner).
-fn refine_word_bounds(
-    audio: &[f32],
-    vad_probs: Option<&[f32]>,
-    t: &mut Transcript,
-    opts: &Options,
-    progress: ProgressFn,
-) -> Result<(), SpeechError> {
+fn refine_word_bounds(audio: &[f32], vad_probs: Option<&[f32]>, t: &mut Transcript, opts: &Options, progress: ProgressFn) -> Result<(), SpeechError> {
     if let Some(probs) = vad_probs {
         super::vad_neural::tighten_words_with_probs(
             probs,

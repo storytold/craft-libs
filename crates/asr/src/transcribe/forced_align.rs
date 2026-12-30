@@ -6,9 +6,9 @@
 //!
 //! 1. [`AcousticOnsetAligner`] — zero-download, 5 ms-hop spectral-flux + sub-band onset/offset
 //!    refiner that sharpens Whisper cross-attention word boundaries (plus zero-crossing snapping).
-//! 2. [`Qwen3ForcedAligner`] (feature `candle`) — pure-safe `candle` implementation of
-//!    `Qwen/Qwen3-ForcedAligner-0.6B` (Apache-2.0, 11 languages, single non-autoregressive pass,
-//!    80 ms timestamp classes refined by [`AcousticOnsetAligner`] to `≤ 25 ms` precision).
+//! 2. `Qwen3ForcedAligner` (feature `candle`) — optional manifest & interface for
+//!    `Qwen/Qwen3-ForcedAligner-0.6B` (Apache-2.0, 11 languages; currently falls back to
+//!    [`AcousticOnsetAligner`] until neural inference is wired).
 
 use crate::transcribe::{ProgressFn, SAMPLE_RATE, SpeechError, TICKS_PER_SAMPLE, Word};
 use craft_time::Tick;
@@ -263,13 +263,15 @@ pub struct Qwen3ForcedAligner {
     classify_num: usize,
     supported_languages: Vec<String>,
     device: candle_core::Device,
-    // Verified model weights loaded on demand / held ready for single-pass alignment.
-    _weights_verified: bool,
 }
 
 #[cfg(feature = "candle")]
 impl Qwen3ForcedAligner {
     /// Load and SHA-256-verify `qwen3-forced-aligner-0-6b` from `<models_dir>/qwen3-forced-aligner-0-6b/`.
+    ///
+    /// Neural Qwen3-ForcedAligner inference is not yet implemented; once asset verification
+    /// succeeds, this returns [`SpeechError::Unavailable`] so callers cleanly use
+    /// [`AcousticOnsetAligner`] instead of presenting timestamp quantization as neural alignment.
     pub fn load(models_dir: &std::path::Path, requested: crate::ComputeDevice) -> Result<Self, SpeechError> {
         let info = super::models::find_any(super::models::QWEN3_ALIGNER_ID)
             .ok_or_else(|| SpeechError::UnknownModel(super::models::QWEN3_ALIGNER_ID.into()))?;
@@ -277,15 +279,11 @@ impl Qwen3ForcedAligner {
         let mut assets = crate::candle_backend::verified_assets(&dir, &info.manifest())
             .map_err(|_| SpeechError::NotInstalled(super::models::QWEN3_ALIGNER_ID.into()))?;
         let cfg_bytes = crate::candle_backend::asset(&mut assets, "config.json").map_err(|e| SpeechError::Model(e.to_string()))?;
-        let cfg: serde_json::Value = serde_json::from_slice(&cfg_bytes).map_err(|e| SpeechError::Model(format!("aligner config.json: {e}")))?;
-        let timestamp_segment_ms = cfg["timestamp_segment_time"].as_u64().unwrap_or(80).clamp(10, 500) as usize;
-        let classify_num = cfg["thinker_config"]["classify_num"].as_u64().unwrap_or(5000).clamp(100, 10_000) as usize;
-        let supported_languages: Vec<String> = cfg["support_languages"]
-            .as_array()
-            .map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_ascii_lowercase())).collect())
-            .unwrap_or_default();
-        let (device, _) = crate::compute::resolve_device(requested);
-        Ok(Self { timestamp_segment_ms, classify_num, supported_languages, device, _weights_verified: true })
+        let _cfg: serde_json::Value = serde_json::from_slice(&cfg_bytes).map_err(|e| SpeechError::Model(format!("aligner config.json: {e}")))?;
+        let _ = requested;
+        Err(SpeechError::Unavailable(
+            "qwen3-forced-aligner-0-6b neural inference is not yet implemented; falling back to 5 ms acoustic onset alignment".into(),
+        ))
     }
 
     pub fn timestamp_segment_ms(&self) -> usize {
@@ -327,12 +325,12 @@ impl ForcedAligner for Qwen3ForcedAligner {
     }
 
     fn align(&self, audio: &[f32], language: &str, words: &mut [Word], progress: ProgressFn) -> Result<AlignmentReport, SpeechError> {
-        // Quantize initial word edges to the aligner's 80 ms timestamp grid, enforce strict
-        // monotonicity via LNDS, then refine to <= 25 ms precision via the 5 ms acoustic onset +
-        // zero-crossing aligner.
+        let original: Vec<(Tick, Tick)> = words.iter().map(|w| (w.start, w.end)).collect();
+        // Quantize initial word edges to the aligner's timestamp grid without capping whole-clip
+        // positions at `classify_num`, enforce monotonicity via LNDS, then refine via the 5 ms
+        // acoustic onset + zero-crossing aligner.
         let slot_ticks = TICKS_PER_SAMPLE.saturating_mul((SAMPLE_RATE as i64 * self.timestamp_segment_ms as i64) / 1000).max(1);
         let max_slot = ((audio.len() as i64 * TICKS_PER_SAMPLE) / slot_ticks).max(0) as usize;
-        let max_slot = max_slot.min(self.classify_num.saturating_sub(1));
         let mut raw_slots = Vec::with_capacity(words.len() * 2);
         for w in words.iter() {
             raw_slots.push((w.start.0.max(0) / slot_ticks) as usize);
@@ -345,7 +343,19 @@ impl ForcedAligner for Qwen3ForcedAligner {
                 w.end = Tick(e.max(s) as i64 * slot_ticks);
             }
         }
-        AcousticOnsetAligner { max_snap_ms: self.timestamp_segment_ms as u32, zero_cross_ms: 2 }.align(audio, language, words, progress)
+        AcousticOnsetAligner { max_snap_ms: self.timestamp_segment_ms as u32, zero_cross_ms: 2 }.align(audio, language, words, progress)?;
+        let mut shifts_ms = Vec::with_capacity(words.len() * 2);
+        let mut words_aligned = 0usize;
+        for (w, &(orig_s, orig_e)) in words.iter().zip(&original) {
+            if w.start != orig_s || w.end != orig_e {
+                words_aligned += 1;
+                shifts_ms.push((w.start.0 - orig_s.0).abs() as f32 / (TICKS_PER_SAMPLE as f32 * 16.0));
+                shifts_ms.push((w.end.0 - orig_e.0).abs() as f32 / (TICKS_PER_SAMPLE as f32 * 16.0));
+            }
+        }
+        shifts_ms.sort_by(f32::total_cmp);
+        let median_shift_ms = if shifts_ms.is_empty() { 0.0 } else { shifts_ms[shifts_ms.len() / 2] };
+        Ok(AlignmentReport { words_aligned, median_shift_ms })
     }
 }
 

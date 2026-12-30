@@ -187,8 +187,8 @@ impl SileroVad {
     /// is ~10x faster on CPU (>400x realtime) than sync-bound single-chunk GPU kernel launches and
     /// preserves VRAM for Whisper and ECAPA-TDNN.
     pub fn load(models_dir: &std::path::Path, _requested: crate::ComputeDevice) -> Result<Self, SpeechError> {
-        let info = super::models::find_any(super::models::SILERO_VAD_ID)
-            .ok_or_else(|| SpeechError::UnknownModel(super::models::SILERO_VAD_ID.into()))?;
+        let info =
+            super::models::find_any(super::models::SILERO_VAD_ID).ok_or_else(|| SpeechError::UnknownModel(super::models::SILERO_VAD_ID.into()))?;
         let dir = super::models::model_dir(models_dir, info);
         let mut assets = crate::candle_backend::verified_assets(&dir, &info.manifest())
             .map_err(|_| SpeechError::NotInstalled(super::models::SILERO_VAD_ID.into()))?;
