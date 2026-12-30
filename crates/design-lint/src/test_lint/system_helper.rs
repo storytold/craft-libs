@@ -16,7 +16,7 @@ use syn::{Arm, Attribute, Expr, ExprPath, Field, FieldValue, ImplItem, Item, Mac
 use super::{SYSTEM_HELPER, Words, evaluated_macro_args, finding, is_test_code, is_test_fn};
 use crate::report::Finding;
 use crate::systems::{System, Systems};
-use crate::time_bounds::{expr_attrs, item_attrs, stmt_attrs};
+use crate::time_bounds::{expr_attrs, impl_item_attrs, item_attrs, stmt_attrs, trait_item_attrs};
 
 /// The attributes that a helper can have. Another one, such as `#[unsafe(no_mangle)]`, can use the item itself.
 const PLAIN: [&str; 8] = ["allow", "cfg", "cold", "doc", "inline", "must_use", "track_caller", "warn"];
@@ -186,26 +186,6 @@ impl<'ast> Visit<'ast> for Helpers {
 
     fn visit_field_value(&mut self, field: &'ast FieldValue) {
         self.under(&field.attrs, |helpers| visit::visit_field_value(helpers, field));
-    }
-}
-
-fn impl_item_attrs(item: &ImplItem) -> &[Attribute] {
-    match item {
-        ImplItem::Const(i) => &i.attrs,
-        ImplItem::Fn(i) => &i.attrs,
-        ImplItem::Type(i) => &i.attrs,
-        ImplItem::Macro(i) => &i.attrs,
-        _ => &[],
-    }
-}
-
-fn trait_item_attrs(item: &TraitItem) -> &[Attribute] {
-    match item {
-        TraitItem::Const(i) => &i.attrs,
-        TraitItem::Fn(i) => &i.attrs,
-        TraitItem::Type(i) => &i.attrs,
-        TraitItem::Macro(i) => &i.attrs,
-        _ => &[],
     }
 }
 

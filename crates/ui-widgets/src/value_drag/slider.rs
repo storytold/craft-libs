@@ -247,10 +247,11 @@ pub enum TrackPress {
     /// The value lands where the primary button goes down, in the same pass, and a drag goes on from there: an
     /// editor whose preview should answer the first touch. A double click still restores the reset value.
     OnPress,
-    /// A single click leaves the value alone. A drag still follows the pointer, and a double click still resets.
+    /// A single click leaves the value alone, however long it is held. A drag still follows the pointer, and a double
+    /// click still resets.
     DragOnly,
     /// Like `DragOnly`, but use at least the desktop click radius on both track and thumb.
-    /// Once a drag starts, including after a long hold, the whole movement counts.
+    /// Once a drag starts, including one of the thumb after a long hold, the whole movement counts.
     DesktopDragOnly,
 }
 
@@ -625,7 +626,12 @@ impl Component for Slider<'_> {
             drag |= Sense::DESKTOP_DRAG;
         }
         let sense = Sense::CLICK | drag;
-        let sense = if self.track_press == TrackPress::OnPress { sense | Sense::SETS_ON_PRESS } else { sense };
+        let sense = match self.track_press {
+            TrackPress::OnPress => sense | Sense::SETS_ON_PRESS,
+            // A drag of the track puts the thumb under the pointer, so a long hold starts none: where a click leaves the
+            // value alone, a slow one would make it jump.
+            TrackPress::OnRelease | TrackPress::DragOnly | TrackPress::DesktopDragOnly => sense,
+        };
         cx.part(TRACK, along.area).sense(sense).value_part().pointer_only("the arrow keys step the value");
         // A value that is mixed or not finite has no thumb: the track takes every press.
         let Some(value) = track::finite(cx.value()) else {

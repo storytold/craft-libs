@@ -318,8 +318,9 @@ pub(super) struct Drags<K> {
     /// The row a row drag started on: it stays built while scrolled out of view.
     pub(super) grabbed: Option<K>,
     /// Where the last pass painted each row's name, in the rows' layer space, with the layer's mapping to the screen at
-    /// that paint, for a `rename_on_name_only` collection: a double click renames a row only on its name.
-    pub(super) names: Vec<(K, Rect, Option<crate::runtime::egui::areas::LayerMap>)>,
+    /// that paint, for a `rename_on_name_only` collection: a double click renames a row only on its name. They are kept
+    /// in the collection's shown memory (`PaintedNames`), so they go when the collection does.
+    pub(super) names: Vec<PaintedName<K>>,
     sweep: Option<Sweep<K>>,
     moving: Option<GestureId>,
     /// Stable key of the row carrying an ordinary spatial move while its rectangle changes.
@@ -357,6 +358,59 @@ pub(super) struct Drags<K> {
     /// The request the collection last made for a row's menu: the row shows as the menu's row, and the response
     /// reports the request (`CollectionResponse::menu`), while a menu hung from the collection is open.
     pub(super) menu: Option<ContextMenuRequest<K>>,
+}
+
+/// The key of a row, where its name was painted and the layer's mapping to the screen then (`Drags::names`).
+type PaintedName<K> = (K, Rect, Option<areas::LayerMap>);
+
+/// The slot of `Drags::names`.
+#[derive(Clone)]
+pub(super) struct PaintedNames<K>(pub(super) Vec<PaintedName<K>>);
+
+impl<K> Default for PaintedNames<K> {
+    fn default() -> Self {
+        PaintedNames(Vec::new())
+    }
+}
+
+impl<K> crate::runtime::memory::Resting for Drags<K> {
+    fn at_rest(&self) -> bool {
+        // Every field is named, so a new one has to say when it is at rest.
+        let Drags {
+            grabbed,
+            names,
+            sweep,
+            moving,
+            moving_row,
+            file_hover,
+            pending,
+            collapse,
+            pick,
+            rename,
+            activate,
+            command,
+            secondary_origin,
+            secondary_target,
+            marquee,
+            slow,
+            label_rename,
+            part_press,
+            menu,
+        } = self;
+        names.is_empty()
+            && [grabbed, moving_row, collapse, pick, rename, activate, command].into_iter().all(Option::is_none)
+            && sweep.is_none()
+            && moving.is_none()
+            && file_hover.is_none()
+            && pending.is_none()
+            && secondary_origin.is_none()
+            && secondary_target.is_none()
+            && marquee.is_none()
+            && slow.is_none()
+            && label_rename.is_none()
+            && part_press.is_none()
+            && menu.is_none()
+    }
 }
 
 /// A press a part of an item won, on the row it landed on.

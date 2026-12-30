@@ -3,6 +3,7 @@
 //! reads a finished tree update, which automation keeps per viewport (`keep_trees`). What a node says is decided in
 //! `runtime::access`.
 
+mod join;
 mod layout;
 mod node;
 mod patch;
@@ -134,11 +135,24 @@ pub(crate) fn note_layout_body(ctx: &Context, id: Id) {
     with_emitted(ctx, |emitted| emitted.layout_bodies.insert(id.accesskit_id()));
 }
 
+/// Whether a tree fault in a pass that egui keeps triggers a panic.
+const PANIC_ON_TREE_FAULT: bool = cfg!(any(debug_assertions, feature = "testing"));
+
 /// The output step of a pass: settles the update's focus ([`settle_focus`]), moves the size of each set to the node
 /// that holds it ([`sets::size_holders`]), records the settled update as the ending viewport's, or forgets that
 /// viewport's update while AccessKit is off, and then clamps the bounds of the update the platform gets into the clips
 /// its nodes show under ([`note_clip`]).
-pub(crate) fn settle_output(ctx: &Context, output: &mut egui::FullOutput) {
+///
+/// Repairs a malformed tree with [`join_tree`]. Unless egui runs the pass again (`discarded`), it also reports the
+/// fault: it panics when debug assertions or the `testing` feature are enabled, and other builds log the first report.
+/// Reports include node labels only with the `testing` feature.
+pub(crate) fn settle_output(ctx: &Context, output: &mut egui::FullOutput, discarded: bool) {
+    if let Some(wrong) = output.platform_output.accesskit_update.as_mut().and_then(join_tree) {
+        assert!(discarded || !PANIC_ON_TREE_FAULT, "the AccessKit nodes of the pass are not one tree: {wrong}");
+        if !discarded {
+            crate::style::log_once("access tree".to_owned(), || log::warn!("the AccessKit nodes of a pass were not one tree: {wrong}"));
+        }
+    }
     settle_focus(output);
     disable_inert_subtrees(ctx, output);
     // A closed window never runs again to replace or drop its entry, so the begin hook prunes the store to the viewports
@@ -689,6 +703,17 @@ pub(crate) fn kept_tree(ctx: &Context, viewport: ViewportId) -> Option<AccessTre
 #[cfg(feature = "testing")]
 pub(crate) fn tree_of(output: &mut FullOutput) -> Option<AccessTree> {
     output.platform_output.accesskit_update.take().map(|update| AccessTree::new(update, HashSet::new(), HashMap::new()))
+}
+
+/// Makes `update` one tree under its root and returns what was wrong, or `None` for an update that was one tree,
+/// which is not written. A node that no other node lists goes under the root with what it holds. A ring of nodes also
+/// goes under the root with one link removed. A child without a node or with a place already is taken out. Of the
+/// nodes with one id, the last stays. A platform adapter can panic on an update with any of these faults.
+///
+/// `update` must hold every node of the tree, as egui's update of a pass does: the children that an update with only the
+/// changed nodes leaves out would be taken out. An update without tree info, or without its root's node, is not checked.
+pub fn join_tree(update: &mut TreeUpdate) -> Option<String> {
+    join::join(update)
 }
 
 /// Drops relations that name a node this update does not carry.
