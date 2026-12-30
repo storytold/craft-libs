@@ -1084,11 +1084,11 @@ mod write_tests {
     #[test]
     fn unknown_lens_apertures_and_impossible_lengths_are_not_made_up() {
         let m = Metadata { lens_spec: Some([24.0, 70.0, 0.0, f64::NAN]), focal_length_35mm: Some(1e9), ..Default::default() };
-        let back = read_exif(&write_exif(&m));
-        let [short, long, wide, narrow] = back.lens_spec.unwrap();
-        assert_eq!((short, long), (24.0, 70.0));
-        assert!([wide, narrow].iter().all(|v| v.is_nan() || *v <= 0.0), "{wide} {narrow}");
-        assert_eq!(back.focal_length_35mm, None);
+        let written = Tiff::parse(&write_exif(&m)).unwrap();
+        let exif = written.exif().unwrap();
+        let lens = exif.get(t::LENS_SPECIFICATION).map(|e| e.value.clone());
+        assert_eq!(lens, Some(craft_tiff::Value::Rational(vec![(24, 1), (70, 1), (0, 0), (0, 0)])));
+        assert!(exif.get(t::FOCAL_LENGTH_35MM).is_none());
     }
 
     /// A deserialized offset can be any i16, `i16::MIN` included: writing must not overflow.
