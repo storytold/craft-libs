@@ -475,10 +475,11 @@ The defaults keep the apps consistent. An app that needs something else changes 
 
 1. **Density, sizes and theme colours.** Compact or Comfortable; a `sizes.json` that overrides base sizes (for example `size.control.md`), which carries to every size derived from it and stays within the validator's limits; the app's section in a theme file, whose values are theme roles or literal colours, so themes, dark mode and high contrast keep working.
 2. **An option the component already has.**
-3. **Change values of a component.** An `Adjust` starts from the shared style and changes what you name: colours, padding, sizes, corners, text role. Apply it to the whole app, to one area or to one instance.
+3. **Change values of a component.** An `Adjust` starts from the shared style and changes what you name: colours, padding, sizes, corners, and of a text its role, letter case, weight and size. Apply it to the whole app, to one area or to one instance.
 4. **Change tokens for an area.** A `TokenAdjust` changes a colour, a text size or a spacing for everything in it.
-5. **Put your own content in**, through the component's slot.
-6. **Build your own component** from shared pieces, on the component contract, so keyboard, screen reader and translation support come with it.
+5. **Change options of the components inside a shared one.** A `Change` calls the setters of a component that a dialog, a panel or another composite builds itself.
+6. **Put your own content in**, through the component's slot.
+7. **Build your own component** from shared pieces, on the component contract, so keyboard, screen reader and translation support come with it.
 
 ```rust
 /// Check boxes with a smaller mark and no edge: neither the line of a flat theme nor the bevel of a bevelled one. High
@@ -499,6 +500,14 @@ Checkbox::new(bind).adjust(&TICK).show(ui);                         // one check
 static QUIET: TokenAdjust = TokenAdjust::new("myapp.quiet", |tokens, _| tokens.color.text.normal = tokens.color.text.muted);
 
 with_env(ui, |scope| _ = scope.adjust_tokens(&QUIET), |ui| status(ui));
+
+/// Menu headings in capitals. Their accessible names stay as written.
+static HEADINGS: Adjust<MenuItemStyle> = Adjust::new("myapp.headings", |style, _| style.heading.case = Some(LetterCase::Upper));
+
+/// The select a `BlendPair` builds opens as tall as its modes.
+static EVERY_MODE: Change<Select<String>> = Select::change("myapp.every-mode", |select, _| select.lists_every_option());
+
+with_env(ui, |scope| _ = scope.change(&EVERY_MODE), |ui| layers(ui));
 ```
 
 A look the user can switch reads an app value. `#[env(style)]` puts the value into the key of the cached styles, so they follow it in the same frame:
@@ -522,6 +531,20 @@ static MARKS: Adjust<CheckboxStyle> = Adjust::new("myapp.marks", |style, cx| {
 root.values.set(settings.marks);                                    // each frame, in the app's `RootEnv`
 ```
 
+A `Change` runs on every component of its type in the scope, before the component is measured and shown. Its second argument has the component's label and the environment, to pick one of several.
+
+A label made from a word is translated. Compare it with that word, never with English text:
+
+```rust
+/// The close button of the toolbar drawer in the secondary look. The drawer's other icon buttons stay as they are.
+static CLOSE: Change<IconButton<'static>> = IconButton::change("myapp.close", |button, cx| {
+    let close = &cx.env.words::<RailWords>().drawer_close;
+    if cx.label.as_str() == close.as_str() { button.variant(Variant::SECONDARY) } else { button }
+});
+```
+
+The compiler can't tell when a `Change` no longer matches. It is for one exact type, parameters included: when a composite builds a `Select<UnitKind>` where it built a `Select<String>`, or another control in its place, the app still compiles and the `Change` does nothing. Test its effect in the app.
+
 Popups, menus and tooltips opened in an area take its changes. A dialog shown through a `DialogHost` takes those around `DialogHost::run`, not those around the button that opened it.
 
 A field you can set gives its look whole when you set it alone; where only a part of it works, its doc comment says so. A field that something else computes from the tokens as well is private, and the code says what reads the same value. Those are often the sizes of rows and tiles: a list, a tile grid, a table and a track stack place their items from the tokens before they show them. Change such a size with the collection's own option or a `TokenAdjust`.
@@ -542,7 +565,7 @@ None of these needs a craft-libs change. Open one when:
 
 - several apps need it, or [RFC-0010](https://github.com/storytold/craft-contrib/blob/main/rfcs/0010-shared-infrastructure-admission.md) lets it start with one;
 - it is a bug in the shared component;
-- steps 3 to 6 can't reach what you need. Then ask for the general hook or piece that is missing (a style field, a slot, a public part), not for an option that covers your case.
+- steps 3 to 7 can't reach what you need. Then ask for the general hook or piece that is missing (a style field, a slot, a public part), not for an option that covers your case.
 
 A component one app needs starts in that app. When a second app needs it, it moves to craft-libs in its own PR, and the first app switches to the shared one. An app that expects this keeps such components in one folder or crate laid out like craft-libs, so the move is a copy.
 
