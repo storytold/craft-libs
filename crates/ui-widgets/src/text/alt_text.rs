@@ -144,8 +144,8 @@ fn shown_of(shown: Option<&AltText>) -> AltText {
 /// The height of the description's lines, the space above and below them, and the size of the check.
 fn sizes(cx: &MeasureCx<'_, AltTextField<'_>>) -> (f32, f32, Vec2) {
     let words = cx.words::<AltTextWords>();
-    let line = cx.layout(&TextRun::new("M")).size().y;
-    let check = cx.child("decorative", &mut check_face(Mixed::Same(false), &words), Proposal::Ideal);
+    let line = cx.layout(&TextRun::new("M").look(&FieldStyle::sample_text(&cx.style.text))).size().y;
+    let check = cx.built_child("decorative", check_face(Mixed::Same(false), &words), Proposal::Ideal);
     (line * LINES as f32, lines_inset(&cx.style.metrics, line), check)
 }
 

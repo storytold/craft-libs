@@ -510,28 +510,28 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
                 Some(captions) => {
                     let side = self.caption_side(Some(i), &captions[i]);
                     let size = if sliders {
-                        cx.labelled(("field", i), &side, &mut self.slider(i, &group, &words, cx.format(), *value), Proposal::Ideal)
+                        cx.built_labelled(("field", i), &side, self.slider(i, &group, &words, cx.format(), *value), Proposal::Ideal)
                     } else {
-                        cx.labelled(("field", i), &side, &mut self.field(i, &group, &words, cx.format(), *value), Proposal::Ideal)
+                        cx.built_labelled(("field", i), &side, self.field(i, &group, &words, cx.format(), *value), Proposal::Ideal)
                     };
                     (size, (side.layout != FieldLayout::Inside).then_some((&captions[i], side, ("field", i))))
                 }
-                None if sliders => (cx.child(("field", i), &mut self.slider(i, &group, &words, cx.format(), *value), Proposal::Ideal), None),
-                None => (cx.child(("field", i), &mut self.field(i, &group, &words, cx.format(), *value), Proposal::Ideal), None),
+                None if sliders => (cx.built_child(("field", i), self.slider(i, &group, &words, cx.format(), *value), Proposal::Ideal), None),
+                None => (cx.built_child(("field", i), self.field(i, &group, &words, cx.format(), *value), Proposal::Ideal), None),
             });
         }
         if let Some((base, captions)) = &self.scales {
             for (i, caption) in captions.iter().enumerate().take(lines) {
                 let side = self.caption_side(None, caption);
                 let size = if sliders {
-                    cx.labelled(("scale", i), &side, &mut self.scale_slider(i, base[i], caption, shown[i]), Proposal::Ideal)
+                    cx.built_labelled(("scale", i), &side, self.scale_slider(i, base[i], caption, shown[i]), Proposal::Ideal)
                 } else {
-                    cx.labelled(("scale", i), &side, &mut self.scale_field(i, base[i], caption, shown[i]), Proposal::Ideal)
+                    cx.built_labelled(("scale", i), &side, self.scale_field(i, base[i], caption, shown[i]), Proposal::Ideal)
                 };
                 fields.push((size, (side.layout != FieldLayout::Inside).then_some((caption, side, ("scale", i)))));
             }
         }
-        let link = if self.linkable { cx.child("link", &mut link_toggle("", Bind::given(false)), Proposal::Ideal) } else { Vec2::ZERO };
+        let link = if self.linkable { cx.built_child("link", link_toggle("", Bind::given(false)), Proposal::Ideal) } else { Vec2::ZERO };
         let side = fields.iter().fold(link.y, |side, (size, _)| side.max(size.y));
         let gutter = self.layout == LinkedLayout::Gutter;
         // The link's square room and the gap before it, where the layout keeps it: before every caption in the gutter
