@@ -15,6 +15,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The files that a failed removal kept for the user stay, also when the removal's record can be neither deleted nor
   emptied. Before, the next call finished the removal and deleted them.
 
+### craft-flow: the header of a new sublist is in it after an item further out
+
+- A paragraph without a number that is the header of a deeper list stays in that list when an item further out ended an
+  earlier list of the same level. Before, it was compared with the earlier list and could become body text, also in the
+  HTML, Markdown and OpenDocument files that are written.
+
 ### craft-geom, craft-pathops: small shapes on paths that go far away keep their area
 
 - New `polygon_area` in `craft-geom` gives the signed area of a polygon. It, `signed_area`, `SubPath::signed_area` and
