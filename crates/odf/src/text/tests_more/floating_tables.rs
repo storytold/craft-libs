@@ -204,7 +204,7 @@ const TABLE: &str = r#"<table:table table:style-name="T"><table:table-column tab
 fn framed(graphic: &str, attrs: &str, inner: &str) -> Vec<u8> {
     let border = if graphic.contains("fo:border") { "" } else { r#"fo:border="none""# };
     let content = format!(
-        r#"<office:document-content {NS_T} {NS_D} xmlns:loext="urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0"><office:automatic-styles><style:style style:name="T" style:family="table"><style:table-properties style:width="2in" table:align="left"/></style:style><style:style style:name="Low" style:family="table-row"><style:table-row-properties style:row-height="5pt"/></style:style><style:style style:name="Ruled" style:family="paragraph"><style:paragraph-properties fo:border-bottom="1pt solid #000000"/></style:style><style:style style:name="C" style:family="table-column"><style:table-column-properties style:column-width="1in"/></style:style><style:style style:name="fr1" style:family="graphic"><style:graphic-properties fo:margin-left="0.125in" fo:margin-right="0.0694in" style:wrap="parallel" style:vertical-pos="from-top" style:vertical-rel="paragraph" style:horizontal-pos="from-left" style:horizontal-rel="page" fo:padding="0in" {border} {graphic}/></style:style></office:automatic-styles><office:body><office:text><text:p>before</text:p><text:p>The <draw:frame draw:style-name="fr1" draw:name="Frame1" svg:x="2in" svg:y="0.25in" svg:width="2in" loext:may-break-between-pages="true" {attrs}>{inner}</draw:frame>anchor.</text:p><text:p>end</text:p></office:text></office:body></office:document-content>"#
+        r#"<office:document-content {NS_T} {NS_D} xmlns:loext="urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0"><office:automatic-styles><style:style style:name="T" style:family="table"><style:table-properties style:width="2in" table:align="left"/></style:style><style:style style:name="Low" style:family="table-row"><style:table-row-properties style:row-height="5pt"/></style:style><style:style style:name="Ruled" style:family="paragraph"><style:paragraph-properties fo:border-bottom="1pt solid #000000"/></style:style><style:style style:name="Above" style:family="paragraph"><style:paragraph-properties fo:margin-top="0.2in"/></style:style><style:style style:name="Below" style:family="paragraph"><style:paragraph-properties fo:margin-bottom="0.2in"/></style:style><style:style style:name="Indented" style:family="paragraph"><style:paragraph-properties fo:margin-left="0.5in"/></style:style><style:style style:name="C" style:family="table-column"><style:table-column-properties style:column-width="1in"/></style:style><style:style style:name="fr1" style:family="graphic"><style:graphic-properties fo:margin-left="0.125in" fo:margin-right="0.0694in" style:wrap="parallel" style:vertical-pos="from-top" style:vertical-rel="paragraph" style:horizontal-pos="from-left" style:horizontal-rel="page" fo:padding="0in" {border} {graphic}/></style:style></office:automatic-styles><office:body><office:text><text:p>before</text:p><text:p>The <draw:frame draw:style-name="fr1" draw:name="Frame1" svg:x="2in" svg:y="0.25in" svg:width="2in" loext:may-break-between-pages="true" {attrs}>{inner}</draw:frame>anchor.</text:p><text:p>end</text:p></office:text></office:body></office:document-content>"#
     );
     package(&content, None)
 }
@@ -234,7 +234,7 @@ fn a_frame_with_more_than_a_table_stays_a_text_box() {
     let alone = text_box(TABLE);
     let beside = |text: &str| text_box(&format!("{TABLE}<text:p>{text}</text:p>"));
     let fixed = format!("<draw:text-box>{TABLE}</draw:text-box>");
-    let ruled = text_box(&format!(r#"{TABLE}<text:p text:style-name="Ruled"/>"#));
+    let before = |style: &str| text_box(&format!(r#"{TABLE}<text:p text:style-name="{style}"/>"#));
     let low = alone.replace("<table:table-row>", r#"<table:table-row table:style-name="Low">"#);
     let cases = [
         ("more text", "", ANCHOR, beside("more")),
@@ -242,7 +242,9 @@ fn a_frame_with_more_than_a_table_stays_a_text_box() {
         ("a border", r##"fo:border="1pt solid #ff0000""##, ANCHOR, alone.clone()),
         ("a border below", r##"fo:border-bottom="1pt solid #ff0000""##, ANCHOR, alone.clone()),
         ("a border at the right", r##"fo:border-right="1pt solid #ff0000""##, ANCHOR, alone.clone()),
-        ("a line after the table", "", ANCHOR, ruled),
+        ("a line after the table", "", ANCHOR, before("Ruled")),
+        ("space above the last paragraph", "", ANCHOR, before("Above")),
+        ("space below the last paragraph", "", ANCHOR, before("Below")),
         ("room below a low row", "", ANCHOR, low.replace(r#""0in""#, r#""10pt""#)),
         ("a fill", r##"draw:fill="solid" draw:fill-color="#ffff00""##, ANCHOR, alone.clone()),
         ("padding", r#"fo:padding-left="0.1in""#, ANCHOR, alone.clone()),
@@ -271,6 +273,10 @@ fn a_frame_placed_from_the_paragraphs_text_area_opens_as_a_floating_table() {
     let content = content.replace(r#"horizontal-rel="page""#, r#"horizontal-rel="paragraph-content""#);
     let d = import(&package(&content, None)).unwrap();
     assert_eq!(only_float(&d).props.float.map(|f| f.h_rel), Some(Anchor::Column));
+    // An indent moves that area away from the column a floating table is placed from.
+    let indented = content.replace("<text:p>The ", r#"<text:p text:style-name="Indented">The "#);
+    let d = import(&package(&indented, None)).unwrap();
+    assert!(d.body.iter().all(|b| b.as_table().is_none()), "the frame moved with the indent");
 }
 
 /// A frame in a link stays the text box it is, and a save keeps the link around it.

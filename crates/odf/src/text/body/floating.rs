@@ -2,7 +2,7 @@
 
 use super::{Attrs, Body, FBlock, FTable, Kind, Para, get, model};
 use crate::text::frames::{Graphic, table_float};
-use craft_wordmodel::para::Float;
+use craft_wordmodel::para::{Anchor, Float};
 use craft_wordmodel::props::{TableFloat, TextVert};
 
 /// How far a table's width may be from its frame's for the two to be the same, points: lengths
@@ -39,10 +39,20 @@ fn is_bare(look: &model::BoxLook) -> bool {
         && look.chain.as_deref().is_none_or(|c| c.next.is_none())
 }
 
-/// Whether paragraph `p` shows nothing: no text, list mark, line or shading.
+/// Whether paragraph `p` shows nothing: no text, list mark, line, shading or space around it.
 fn is_blank(p: &Para) -> bool {
     let shaded = p.extra.as_ref().is_some_and(|x| x.shading.is_some());
-    p.inlines.is_empty() && p.list.is_none() && p.kind != Kind::Rule && p.borders.is_none() && !p.page_break && !shaded
+    let spaced = is_set(p.spacing.before) || is_set(p.spacing.after);
+    p.inlines.is_empty() && p.list.is_none() && p.kind != Kind::Rule && p.borders.is_none() && !p.page_break && !shaded && !spaced
+}
+
+/// Whether paragraph `p` has an indent, so that its text area is not the text column's.
+fn is_indented(p: &Para) -> bool {
+    is_set(p.spacing.left) || is_set(p.spacing.right)
+}
+
+fn is_set(length: Option<f32>) -> bool {
+    length.is_some_and(|l| l != 0.0)
 }
 
 /// The least height of table `t`, points: its rows' own heights, or a line of text each.
@@ -69,7 +79,9 @@ impl Body<'_> {
     /// The frame starting (`a`, placed as `f` in graphic style `g`) as a floating table's, when it
     /// is in a paragraph, outside a link, and placed as a table can be.
     pub(in crate::text) fn table_frame_of(&self, a: &Attrs, f: &Float, g: &Graphic) -> Option<TableFrame> {
-        let in_paragraph = self.para.is_some() && self.group_at.is_none();
+        // A floating table is placed from the column, never from an indented paragraph's text area.
+        let from_text_area = f.h_rel == Anchor::Column;
+        let in_paragraph = self.group_at.is_none() && self.para.as_ref().is_some_and(|p| !(from_text_area && is_indented(p)));
         let float = table_float(a, f, g).filter(|_| in_paragraph && self.cur_fmt().link.is_none())?;
         let width_pct =
             get(a, "style:rel-width").and_then(|v| v.trim().strip_suffix('%')?.trim().parse::<f32>().ok()).filter(|p| p.is_finite() && *p > 0.0);
