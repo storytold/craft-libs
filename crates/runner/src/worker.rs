@@ -59,6 +59,8 @@ struct Session {
 /// A job that the runner has.
 struct Active {
     session: u64,
+    /// The id of the runner.
+    runner: String,
     id: JobRef,
     work: Work,
 }
@@ -102,12 +104,15 @@ pub(crate) struct Worker {
     session: Option<Session>,
     sessions: u64,
     active: Vec<Active>,
+    /// Canceled installations whose runner has not heard of it, since the connection was lost, each with the id of that
+    /// runner. They go on there without a connection.
+    unheard: Vec<(String, JobRef)>,
 }
 
 impl Worker {
     pub(crate) fn new(mut options: RunnerOptions, commands: mpsc::Receiver<Command>) -> Self {
         options.progress_interval = options.progress_interval.max(std::time::Duration::from_millis(1));
-        Self { options, commands, session: None, sessions: 0, active: Vec::new() }
+        Self { options, commands, session: None, sessions: 0, active: Vec::new(), unheard: Vec::new() }
     }
 
     /// Work until the app has dropped its [`crate::Runner`] and its pictures, and no job is left.
@@ -237,6 +242,8 @@ impl Worker {
     /// there is none.
     fn find(&mut self, runtime: &RuntimeDir) -> Result<Option<Capabilities>, RunnerError> {
         let records = Discovery::scan(runtime).map_err(|err| RunnerError::Start(err.to_string()))?;
+        // The installations of a runner that ended have ended too.
+        self.unheard.retain(|(runner, _)| records.iter().any(|record| record.instance == *runner));
         let mut runners: Vec<_> = records.into_iter().filter(is_runner).collect();
         runners.sort_by_key(|record| std::cmp::Reverse((record.started, record.pid)));
         let mut refusal = None;
@@ -269,7 +276,7 @@ impl Worker {
         client.subscribe(&["app.closing"]).map_err(RunnerError::from_link)?;
         self.sessions += 1;
         self.session = Some(Session { number: self.sessions, client, record, pictures: Vec::new() });
-        Ok(())
+        self.cancel_unheard()
     }
 
     fn capabilities(&mut self) -> Result<Capabilities, RunnerError> {
@@ -374,23 +381,29 @@ impl Worker {
 
     fn follow(&mut self, id: JobRef, work: Work) {
         match &self.session {
-            Some(session) => self.active.push(Active { session: session.number, id, work }),
+            Some(session) => self.active.push(Active { session: session.number, runner: session.record.instance.clone(), id, work }),
             None => work.fail(RunnerError::Lost),
         }
     }
 
     /// Ask once how a job is doing. Gives it back while it goes on.
     fn advance(&mut self, active: Active) -> Option<Active> {
-        if self.session.as_ref().is_none_or(|session| session.number != active.session) {
-            active.work.fail(RunnerError::Lost);
+        let is_connected = self.session.as_ref().is_some_and(|session| session.number == active.session);
+        if active.work.is_canceled() {
+            self.cancel_active(active, is_connected);
             return None;
         }
-        if active.work.is_canceled() {
-            self.release_job(&active.id);
+        if !is_connected {
+            active.work.fail(RunnerError::Lost);
             return None;
         }
         let progress: JobProgress = match self.call(method::JOB_PROGRESS, &active.id) {
             Ok(progress) => progress,
+            Err(_) if active.work.is_canceled() => {
+                let is_connected = self.session.is_some();
+                self.cancel_active(active, is_connected);
+                return None;
+            }
             Err(err) => {
                 active.work.fail(err);
                 // The connection can still be open, and the runner would go on with the job.
@@ -415,6 +428,39 @@ impl Worker {
         }
         self.release_job(&active.id);
         None
+    }
+
+    /// End a job that the app has canceled. A runner ends a picture job itself where the connection is lost, but not an
+    /// installation.
+    fn cancel_active(&mut self, active: Active, is_connected: bool) {
+        if is_connected {
+            self.release_job(&active.id);
+            if self.session.is_some() {
+                return;
+            }
+        }
+        if matches!(active.work, Work::Install(_)) {
+            self.unheard.push((active.runner, active.id));
+            // One try now, since the app may ask for nothing more. The next connection to that runner is another one.
+            let _: Result<Capabilities, RunnerError> = self.connect(false);
+            let _: Result<(), RunnerError> = self.cancel_unheard();
+        }
+    }
+
+    /// Tell the connected runner of the installations that were canceled while it had no connection. An error when that
+    /// ends the connection.
+    fn cancel_unheard(&mut self) -> Result<(), RunnerError> {
+        while let Some(session) = &self.session {
+            let Some(at) = self.unheard.iter().position(|(runner, _)| *runner == session.record.instance) else { break };
+            let (runner, id) = self.unheard.swap_remove(at);
+            // The installation can have ended before.
+            let answer: Result<Value, RunnerError> = self.call(method::JOB_CANCEL, &id);
+            if self.session.is_none() {
+                self.unheard.push((runner, id));
+                return answer.map(|_| ());
+            }
+        }
+        Ok(())
     }
 
     fn finish(&mut self, id: &JobRef, work: Work) {
@@ -488,5 +534,53 @@ mod tests {
         worker.options.answer_timeout = limit;
         assert!(matches!(worker.look(false), Ok(Availability::Ready(_))));
         assert_eq!(worker.sessions, 2);
+    }
+
+    /// A stand-in that holds an installation, the worker that follows it, and the job of the app.
+    fn installing() -> (crate::testing::StandInRunner, Worker, crate::Job<()>) {
+        let stand_in = crate::testing::StandInRunner::start().unwrap();
+        stand_in.hold(None);
+        let mut worker = Worker::new(stand_in.options(), mpsc::channel().1);
+        let Ok(list) = worker.connect(false).and_then(|_| worker.call::<ModelList>(method::MODEL_LIST, &json!({}))) else { panic!("no models") };
+        let (job, promise) = crate::job::job(None);
+        worker.handle(Command::Install { model: list.models[0].id.clone(), promise });
+        assert_eq!(worker.active.len(), 1);
+        (stand_in, worker, job)
+    }
+
+    fn cancels(stand_in: &crate::testing::StandInRunner) -> usize {
+        stand_in.calls().iter().filter(|call| *call == method::JOB_CANCEL).count()
+    }
+
+    #[test]
+    fn an_installation_that_is_canceled_after_the_connection_is_lost_ends_on_a_new_one() {
+        let (stand_in, mut worker, job) = installing();
+        worker.session = None;
+        job.cancel();
+        let active = worker.active.remove(0);
+        assert!(worker.advance(active).is_none());
+        assert_eq!((cancels(&stand_in), worker.sessions, worker.unheard.len()), (1, 2, 0));
+        assert_eq!(job.take(), Some(Err(RunnerError::Canceled)));
+    }
+
+    #[test]
+    fn a_canceled_installation_waits_for_its_runner_to_answer_or_to_end() {
+        for ends in [false, true] {
+            let (stand_in, mut worker, job) = installing();
+            let limit = std::mem::take(&mut worker.options.answer_timeout);
+            stand_in.pause();
+            job.cancel();
+            let active = worker.active.remove(0);
+            assert!(worker.advance(active).is_none());
+            assert_eq!(worker.unheard.len(), 1, "the runner did not answer");
+            assert!(stand_in.wait_for_call(method::JOB_CANCEL, 1), "the request was sent");
+            stand_in.resume();
+            worker.options.answer_timeout = limit;
+            if ends {
+                stand_in.stop();
+            }
+            assert_eq!(matches!(worker.look(false), Ok(Availability::Ready(_))), !ends);
+            assert_eq!((cancels(&stand_in), worker.unheard.len()), (if ends { 1 } else { 2 }, 0));
+        }
     }
 }
