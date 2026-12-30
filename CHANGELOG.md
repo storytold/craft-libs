@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-theme: `craft.artcraft` is the launcher's look, and PhotoCraft, VectorCraft, DesignCraft and MaterialCraft are on hold
+
+- The mid grey that `craft.artcraft` had is now `craft.pro-medium-gray`. `craft.legacy` and `craft.pro-classic` are new.
+- `repin-holds.toml` names those four apps. Their CI refuses a revision with this change until the app has moved its default
+  and its own saved choices to the id it wants, and names the test that shows it
+  ([Repin holds](docs/versioning.md#repin-holds)).
+
 ### craft-design-lint: `test/short-limit` finds a short time limit that a test has to finish within
 
 - `test-lint` reports a test over a socket, a thread or a program that gives the code under test a real time limit under
