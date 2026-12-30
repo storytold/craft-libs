@@ -247,6 +247,25 @@ fn a_call_in_any_test_only_item_is_test_code() {
     }
 }
 
+/// A role read on its own is reported in shipped code only, whatever item holds it.
+#[test]
+fn a_role_read_in_any_test_only_item_is_accepted() {
+    let read = "|look: &TextLook| look.role";
+    for item in [
+        format!("fn f() {{ let _ = {read}; }}"),
+        format!("mod a {{ fn f() {{ let _ = {read}; }} }}"),
+        format!("impl A {{ fn f() {{ let _ = {read}; }} }}"),
+        format!("trait A {{ fn f() {{ let _ = {read}; }} }}"),
+        format!("const F: fn(&TextLook) -> TypeRole = {read};"),
+        format!("static F: fn(&TextLook) -> TypeRole = {read};"),
+    ] {
+        let hits = |src: &str| rules_at(src, FAMILY, &scope()).iter().filter(|rule| **rule == "style/text-role").count();
+        assert_eq!([hits(&item), hits(&format!("#[cfg(test)] {item}")), hits(&format!("#![cfg(test)] {item}"))], [1, 0, 0], "{item}");
+    }
+    let member = |owner: &str| format!("{owner} A {{ #[cfg(test)] fn f() {{ let _ = {read}; }} }}");
+    assert_eq!(["impl", "trait"].map(|owner| rules_at(&member(owner), FAMILY, &scope()).contains(&"style/text-role")), [false; 2]);
+}
+
 #[test]
 fn type_facts_cross_files_of_a_crate() {
     let root = Path::new(FIXTURES).join("tree");

@@ -15,6 +15,7 @@ use syn::{Expr, FnArg, Item, ItemStruct, Member, Pat, Signature};
 
 use crate::report::Finding;
 use crate::rules::is_test_attr;
+use crate::time_bounds::item_attrs;
 
 use super::Cx;
 use super::style::{is_style_fn, names_type};
@@ -30,7 +31,7 @@ const SAME_LOOK: [&str; 7] = ["clone", "as_ref", "in_role", "in_role_of", "set_i
 const GIVES_LOOK: [&str; 8] = ["map", "map_or", "map_or_else", "is_some_and", "is_none_or", "and_then", "filter", "inspect"];
 
 pub(super) fn check(cx: &Cx<'_>, out: &mut Vec<Finding>) {
-    if !matches!(cx.scope.layer(cx.path), Some(3..=8)) {
+    if !matches!(cx.scope.layer(cx.path), Some(3..=8)) || cx.file.attrs.iter().any(is_test_attr) {
         return;
     }
     for item in flat_items(&cx.file.items) {
@@ -156,23 +157,24 @@ impl Walk<'_, '_> {
 }
 
 impl<'ast> Visit<'ast> for Walk<'_, '_> {
-    fn visit_item_fn(&mut self, i: &'ast syn::ItemFn) {
-        if !i.attrs.iter().any(is_test_attr) {
-            self.in_fn(&i.sig, |w| visit::visit_item_fn(w, i));
+    /// Test code is left out.
+    fn visit_item(&mut self, item: &'ast Item) {
+        if !item_attrs(item).iter().any(is_test_attr) {
+            visit::visit_item(self, item);
         }
+    }
+    fn visit_item_fn(&mut self, i: &'ast syn::ItemFn) {
+        self.in_fn(&i.sig, |w| visit::visit_item_fn(w, i));
     }
     fn visit_impl_item_fn(&mut self, i: &'ast syn::ImplItemFn) {
         if !i.attrs.iter().any(is_test_attr) {
             self.in_fn(&i.sig, |w| visit::visit_impl_item_fn(w, i));
         }
     }
-    fn visit_item_mod(&mut self, i: &'ast syn::ItemMod) {
-        if !i.attrs.iter().any(is_test_attr) {
-            visit::visit_item_mod(self, i);
-        }
-    }
     fn visit_trait_item_fn(&mut self, i: &'ast syn::TraitItemFn) {
-        self.in_fn(&i.sig, |w| visit::visit_trait_item_fn(w, i));
+        if !i.attrs.iter().any(is_test_attr) {
+            self.in_fn(&i.sig, |w| visit::visit_trait_item_fn(w, i));
+        }
     }
     /// A `let` binds its names to the end of its block.
     fn visit_block(&mut self, block: &'ast syn::Block) {
