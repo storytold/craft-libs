@@ -1149,6 +1149,33 @@ fn a_label_type_menu_shortcut_and_label_share_one_text_size() {
     assert!((label - shortcut).abs() < 0.5, "one text size: label {label}, shortcut {shortcut}");
 }
 
+/// The active row's shortcut reads on the highlight at the text minimum, in a light and a dark theme, and the shortcut
+/// of another row keeps the ink it had.
+#[trial]
+fn the_active_rows_shortcut_reads_on_the_highlight() {
+    use crate::list::ink_of;
+    use craft_theme::{Contrast, Mode, Rgba, contrast_ratio, text_contrast_min};
+    for mode in [Mode::Light, Mode::Dark] {
+        let mut fixture = Fixture::new(|ui| {
+            let opener = Button::new("Open").show(ui);
+            Menu::new("Edit").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+                MenuItem::new("Copy").shortcut("Ctrl+C").show(ui);
+                MenuItem::new("Paste").shortcut("Ctrl+V").show(ui);
+            });
+        });
+        fixture.theme(mode, Contrast::Standard).settle();
+        let opener = fixture.by_label("Open").expect("the opener");
+        fixture.click(&opener).settle();
+        let resting = ink_of(&fixture.frame_shapes(), "Ctrl+V");
+        let copy = fixture.by_label("Copy").expect("the menu is open").rect;
+        let shapes = fixture.frame_shapes_with(vec![pointer::moved(copy.center())]);
+        let [lit] = fills_in(&shapes, copy)[..] else { panic!("the row under the pointer paints one highlight: {:?}", fills_in(&shapes, copy)) };
+        let ratio = contrast_ratio(Rgba::from(ink_of(&shapes, "Ctrl+C")), Rgba::from(lit));
+        assert!(ratio >= text_contrast_min(Contrast::Standard), "{mode:?}: the shortcut reads at {ratio:.2}:1 on the highlight");
+        assert_eq!(ink_of(&shapes, "Ctrl+V"), resting, "{mode:?}: the shortcut of the row beside it keeps its ink");
+    }
+}
+
 /// Where the labels "New" (a row naming an icon) and "Rulers" (a checked row) of an open click menu start under the
 /// env value `icons`.
 fn label_starts<V: EnvValue + Copy>(icons: V) -> (f32, f32) {

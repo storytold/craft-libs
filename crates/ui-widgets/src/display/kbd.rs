@@ -5,7 +5,7 @@ use crate::contract::{Access, Common, Component, Cx, MeasureCx, Name, PaintUi, P
 use crate::primitives::{ChordText, TextRun};
 use crate::runtime::commands::{CommandRef, ResolvedCommand};
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, StyleColor, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole};
+use crate::style::{ComponentStyle, Flags, StyleColor, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole};
 use craft_behavior::{Insets, Metrics, Sense};
 use craft_host::target::Os;
 use craft_keymap::{Chord, Layout, ReturnGlyph, Trigger};
@@ -102,6 +102,9 @@ pub struct Kbd {
     /// The keys are slanted, as a menu row's shortcut reads apart from its label in a menu that asks for it.
     #[prop]
     slanted: bool,
+    /// The keys are the shortcut of a lit menu row: as its face they read in the ink the row pairs with its highlight.
+    #[prop(vis = "pub(crate)")]
+    lit: bool,
     /// One key of the keycap form: the box itself.
     #[style_key]
     single: bool,
@@ -111,7 +114,8 @@ impl Kbd {
     /// A chord written as `chord`, which is also its accessible name.
     pub fn new(chord: impl Into<Label>) -> Self {
         let chord = chord.into();
-        Kbd { common: Common::new(), chord: chord.clone(), shown: None, keycap: false, text_role: None, slanted: false, single: false }.label(chord)
+        Kbd { common: Common::new(), chord: chord.clone(), shown: None, keycap: false, text_role: None, slanted: false, lit: false, single: false }
+            .label(chord)
     }
 
     /// `text` as the run a chord's keys are set in: in the style's role, slanted when the chord is.
@@ -251,6 +255,10 @@ impl Component for Kbd {
 
     fn sense(&self) -> Sense {
         super::display_sense(&self.common, false)
+    }
+
+    fn flags(&self) -> Flags {
+        if self.lit { Flags::LEAD } else { Flags::empty() }
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
