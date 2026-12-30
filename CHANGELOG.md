@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-theme: a theme can colour each bar of a window
+
+- New colour roles `surface.menu_bar`, `surface.options_bar`, `surface.tool_bar` and `surface.status_bar`
+  (`ColorToken::SurfaceMenuBar` and so on, and the fields of `SurfaceColors`). Each follows `surface.chrome` until a theme
+  sets it, so existing themes look the same. An app shows them once it paints its bars with them.
+- `schema_version` stays 1. A build without these names refuses a theme file that sets one, so apps take this version
+  before a theme editor writes them.
 ### The focus of closed documents and windows leaves memory
 
 - Repinned egui at `1934b1694837761c72bc078cf4ea737ff24d76aa`, matching `craft::egui_fork::REV`. The winit pin does not
