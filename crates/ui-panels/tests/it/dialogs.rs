@@ -4383,6 +4383,40 @@ fn an_os_framed_window_dialog_still_shows_its_title_note() {
     assert!(!title, "the OS title bar carries the label; the dialog draws no title row of its own");
 }
 
+/// The measuring run renders the note too, so a content-sized window is measured with it: the size the dialog's
+/// window opens at is taller with a title note than the same dialog without one.
+#[trial]
+fn an_os_framed_window_dialog_is_measured_with_its_title_note() {
+    const NOTE: &str = "3 comments selected";
+    // The rule is the OS frame's: the shell runs on macOS whatever the OS the trial runs on.
+    let shell = craft_host::target::ShellInfo::default().os(Os::Mac).caps(craft_host::target::Caps::native(Os::Mac));
+    let opening = |note: Option<&'static str>| {
+        let windows = craft_ui_test_kit::windows::Windows::with(craft_ui::runtime::InstallSpec::new(
+            shell.clone(),
+            Arc::new(craft_ui::testing::windows::FakeSystem::new()),
+        ));
+        windows.child_info(window_at(Rect::from_min_size(Pos2::new(100.0, 100.0), vec2(900.0, 700.0))));
+        let first = windows.frame(vec![], vec![], |ui| {
+            let mut open = true;
+            let dialog = Dialog::new("Options").viewport().resizable(false).opened(Bind::bound(&mut open));
+            let dialog = match note {
+                Some(note) => dialog.title_note(note),
+                None => dialog,
+            };
+            dialog.buttons([FooterButton::new("Cancel", DialogRole::Cancel), FooterButton::new("OK", DialogRole::Accept)]).show(ui, |ui, _| {
+                ui.allocate_exact_size(WINDOW_CONTENT, egui::Sense::hover());
+            });
+        });
+        let (_, builder) =
+            first.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("Options")).expect("the dialog opened a window");
+        builder.inner_size.expect("the window opens at its content's size")
+    };
+    let plain = opening(None);
+    let noted = opening(Some(NOTE));
+    // One muted body line and the gap under it; without the measuring run rendering the note the two are equal.
+    assert!(noted.y > plain.y + 8.0, "the window is measured with the note: {noted:?} against {plain:?} without one");
+}
+
 /// A resizable dialog in a window of its own opens at its content's size, which is the least the window may be
 /// resized to; the user enlarges it, the dialog fills it, and the window keeps the user's size.
 #[trial]

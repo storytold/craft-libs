@@ -3214,6 +3214,9 @@ impl BodyHooks<'_> {
             open: self.open,
             open_at_read: self.open,
             presence: self.presence,
+            // Read in `read_before_open` while the header is still readable; the measuring run's props already have
+            // the header cleared, so the flag cannot be read back there and must be copied.
+            os_title_stood: self.os_title_stood,
             open_given: true,
             shown_closed: fading,
             reuse: true,
