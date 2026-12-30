@@ -59,6 +59,8 @@ pub struct ButtonStyle {
     loses_tint: bool,
     /// Whether the tint and its overlay stay inside the face's edge, so neither covers it (`face::tinted_look`).
     tint_inside: bool,
+    /// The leading vertical selection pill drawn on a selected `SideMenu` row: `(color, corner_radius)`.
+    side_menu_pill: Option<(StyleColor, egui::CornerRadius)>,
 }
 
 impl ButtonStyle {
@@ -76,6 +78,7 @@ impl ButtonStyle {
             overlay: cx.state_layer(),
             loses_tint: false,
             tint_inside: false,
+            side_menu_pill: None,
         }
     }
 
@@ -551,6 +554,12 @@ impl Component for Button<'_> {
             style.face.gap = style.face.gap.max(cx.tokens.space.gap.section);
             style.metrics.gap = style.face.gap;
             style.surface.fill = fill;
+            let pill_token = match cx.surface_ink {
+                Ink::OnDark => cx.tokens.color.text.on_picture,
+                Ink::OnAccentFill => cx.tokens.color.text.on_accent_fill,
+                _ => cx.tokens.color.accent.indicator,
+            };
+            style.side_menu_pill = Some((cx.color(pill_token), crate::style::UiTokens::corner(cx.tokens.shape.radius.sm)));
         }
         // A dropdown's closed box in place of the neutral push face, read as a select reads: the field's well and the
         // panel ink, the disabled ink off. A button that asks for another variant keeps it, as under `PushButtonLook`.
@@ -730,6 +739,18 @@ impl Component for Button<'_> {
                 if cx.resolved.selected == Some(true) {
                     draw.stroke(&shape, StrokeWidth::Thin, draw.role(|c| c.accent.indicator));
                 }
+            }
+        }
+        if let Some((pill_color, pill_radius)) = cx.style.side_menu_pill
+            && (cx.resolved.selected == Some(true) || cx.state().flags.contains(crate::style::Flags::SELECTED))
+        {
+            let draw = ui.draw();
+            let width = draw.width(StrokeWidth::Heavy).min(cx.style.metrics.padding.start);
+            let inset_y = (cx.rect.height() * 0.22).clamp(4.0, 8.0);
+            let room = cx.rect.shrink2(Vec2::new(0.0, inset_y));
+            if width > 0.0 && room.height() > 0.0 {
+                let pill = Flow::new(room, cx.flow.is_rtl()).span(0.0, width);
+                draw.fill(&PaintShape::Rect(pill, pill_radius), pill_color);
             }
         }
         if let Some(picture) = self.face_picture.take() {

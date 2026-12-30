@@ -1363,6 +1363,94 @@ fn a_side_menus_selected_row_shows_a_band_over_the_brand() {
     assert!(plain.expect("a ghost button has a surface").fill.on.is_none(), "a selected ghost button elsewhere keeps its look");
 }
 
+/// A selected row in a side menu (`ControlPlace::SideMenu`) paints a narrow rounded vertical selection pill along its
+/// leading edge (left in LTR, right in RTL) using a color that clears non-text contrast on both chrome and brand rails.
+/// Unselected side-menu rows and selected ghost buttons outside a side menu paint no such pill.
+#[trial]
+fn a_side_menus_selected_row_paints_a_leading_indicator_pill() {
+    use craft_i18n::Direction;
+    use craft_theme::{Contrast, Mode, Rgba, contrast_ratio, non_text_contrast_min};
+    use craft_ui::layout_components::Stack;
+    use craft_ui::style::SurfaceKind;
+    use craft_ui::testing::style::tokens;
+
+    let find_pill = |surface: SurfaceKind, side: bool, selected: bool, direction: Direction| {
+        let mut fixture = Fixture::new(move |ui| {
+            let show = |ui: &mut Ui| {
+                let _ = Button::new("Info").variant(Variant::GHOST).selected(selected).show(ui);
+            };
+            let stand = |ui: &mut Ui| {
+                let _ = Stack::new().surface(surface).show(ui, |ui, _| show(ui));
+            };
+            if side {
+                with_env(
+                    ui,
+                    |overrides| {
+                        overrides.values.set(ControlPlace::SideMenu);
+                    },
+                    stand,
+                );
+            } else {
+                stand(ui);
+            }
+        });
+        fixture.direction(direction).theme(Mode::Light, Contrast::Standard).settle();
+        let row = fixture.by_label("Info").expect("the button").rect;
+        let pills: Vec<(Rect, egui::Color32)> = fixture
+            .frame_shapes()
+            .into_iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Rect(rect_shape)
+                    if rect_shape.fill.a() > 0
+                        && rect_shape.rect.width() > 0.0
+                        && rect_shape.rect.width() < row.height() * 0.5
+                        && rect_shape.rect.height() > rect_shape.rect.width()
+                        && rect_shape.rect.height() < row.height()
+                        && rect_shape.rect.top() > row.top()
+                        && rect_shape.rect.bottom() < row.bottom() =>
+                {
+                    Some((rect_shape.rect, rect_shape.fill))
+                }
+                _ => None,
+            })
+            .collect();
+        (row, pills)
+    };
+
+    let min_contrast = non_text_contrast_min(Contrast::Standard);
+    let light_tokens = tokens(Mode::Light, Contrast::Standard);
+
+    let (ltr_row, ltr_pills) = find_pill(SurfaceKind::Chrome, true, true, Direction::Ltr);
+    assert_eq!(ltr_pills.len(), 1, "selected SideMenu row paints one leading pill in LTR: {ltr_pills:?}");
+    let (ltr_pill, ltr_color) = ltr_pills[0];
+    assert!((ltr_pill.left() - ltr_row.left()).abs() < 1.0, "LTR pill sits on the left edge: {ltr_pill:?} vs {ltr_row:?}");
+    assert_eq!(Rgba(ltr_color.to_array()), light_tokens.color.accent.indicator, "neutral chrome pill uses the theme's accent.indicator token");
+
+    let (rtl_row, rtl_pills) = find_pill(SurfaceKind::Chrome, true, true, Direction::Rtl);
+    assert_eq!(rtl_pills.len(), 1, "selected SideMenu row paints one leading pill in RTL: {rtl_pills:?}");
+    let (rtl_pill, _) = rtl_pills[0];
+    assert!((rtl_pill.right() - rtl_row.right()).abs() < 1.0, "RTL pill sits on the right edge: {rtl_pill:?} vs {rtl_row:?}");
+
+    let (_, brand_pills) = find_pill(SurfaceKind::Brand, true, true, Direction::Ltr);
+    assert_eq!(brand_pills.len(), 1, "selected SideMenu row paints one leading pill on brand: {brand_pills:?}");
+    let (_, brand_color) = brand_pills[0];
+    assert_ne!(
+        Rgba(brand_color.to_array()),
+        light_tokens.color.accent.indicator,
+        "brand rail switches away from accent.indicator to readable contrast ink"
+    );
+    assert!(
+        contrast_ratio(Rgba(brand_color.to_array()), light_tokens.color.accent.fill) >= min_contrast,
+        "brand pill clears non-text contrast: {brand_color:?}"
+    );
+
+    let (_, unselected) = find_pill(SurfaceKind::Chrome, true, false, Direction::Ltr);
+    assert!(unselected.is_empty(), "unselected SideMenu row paints no pill: {unselected:?}");
+
+    let (_, outside) = find_pill(SurfaceKind::Chrome, false, true, Direction::Ltr);
+    assert!(outside.is_empty(), "selected button outside SideMenu paints no pill: {outside:?}");
+}
+
 /// A side menu's row shows its icon at the standard icon side, larger than a control's small one, as WordCraft's File
 /// rail reads by its page icons; a ghost button elsewhere keeps the control's icon.
 #[trial]
