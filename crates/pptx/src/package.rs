@@ -1,6 +1,10 @@
 //! The package being read: craft-opc's [`craft_opc::Package`] with the limits and lookups the
 //! reader uses.
 
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+use std::rc::Rc;
+
 use craft_drawingml::xmlx;
 use craft_opc::{ContentTypes, Limits, Oversized, Rels};
 use craft_xml::El;
@@ -44,12 +48,15 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Doc, Error> {
 pub(crate) struct Package {
     pkg: craft_opc::Package,
     types: ContentTypes,
+    /// The parts that lost markup because its namespace declarations are too long to keep (see
+    /// [`crate::read::Part::keep`]).
+    pub left_out: Rc<RefCell<BTreeSet<String>>>,
 }
 
 impl Package {
     pub fn open(bytes: &[u8]) -> Result<Self, Error> {
         let pkg = craft_opc::Package::open(bytes, &LIMITS).map_err(|e| Error::NotPptx(e.to_string()))?;
-        Ok(Package { types: pkg.content_types(), pkg })
+        Ok(Package { types: pkg.content_types(), pkg, left_out: Rc::default() })
     }
     pub fn get(&self, name: &str) -> Option<&[u8]> {
         self.pkg.get(name)

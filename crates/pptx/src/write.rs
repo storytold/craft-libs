@@ -413,7 +413,14 @@ fn ext_children(raw: Option<&str>) -> Option<String> {
     let d = crate::package::parse(raw.as_bytes()).ok()?;
     if d.root.is(Local("extLst")) {
         let ns = d.ns_decls();
-        return Some(d.root.elements().filter_map(|e| xmlx::keep_whole(e, &[&ns], None)).collect());
+        let keep = |e| {
+            let kept = xmlx::keep_whole(e, &[&ns], None);
+            if kept.is_none() {
+                log::warn!("pptx: an extension is left out: its namespace declarations are too long to keep");
+            }
+            kept
+        };
+        return Some(d.root.elements().filter_map(keep).collect());
     }
     Some(raw.to_string())
 }

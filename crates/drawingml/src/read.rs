@@ -705,7 +705,9 @@ fn push_math_run(para: &mut Paragraph, src: &dyn Source, e: &El) {
         }
         let mut text = String::new();
         outer_t(e, 0, &mut text);
-        let omml = e.elements().map(|c| src.keep_inner(c)).collect::<String>();
+        // Part of an equation would be written as the whole of it: when some of it can't be kept, its text stands in.
+        let kept: Vec<String> = e.elements().map(|c| src.keep_inner(c)).collect();
+        let omml = if kept.iter().any(String::is_empty) { String::new() } else { kept.concat() };
         para.runs.push(Run { text, props: RunProps::default(), kind: RunKind::Math { omml } });
     }
 }
@@ -757,6 +759,34 @@ mod tests {
         let mut para = Paragraph::default();
         push_math_run(&mut para, &crate::part::NoSource, &d);
         assert_eq!(para.runs[0].text, "word");
+    }
+
+    #[test]
+    fn an_equation_is_kept_whole_or_as_its_text() {
+        /// Keeps nothing of `m:far` elements.
+        struct Partial;
+        impl Source for Partial {
+            fn rel(&self, _: &str) -> Option<crate::part::Rel> {
+                None
+            }
+            fn media(&mut self, _: &str, _: bool) -> Option<crate::MediaId> {
+                None
+            }
+            fn keep(&self, el: &El) -> String {
+                if el.is(Local("far")) { String::new() } else { el.to_xml() }
+            }
+        }
+        let math = |last: &str| {
+            let d = parse(
+                format!(r#"<a14:m xmlns:a14="a" xmlns:m="m"><m:near><m:t>1+</m:t></m:near><m:{last}><m:t>2</m:t></m:{last}></a14:m>"#).as_bytes(),
+            );
+            let mut para = Paragraph::default();
+            push_math_run(&mut para, &Partial, &d.unwrap());
+            para.runs.remove(0)
+        };
+        assert!(matches!(math("near").kind, RunKind::Math { omml } if omml.contains("1+") && omml.contains('2')));
+        let run = math("far");
+        assert_eq!((run.text.as_str(), run.kind), ("1+2", RunKind::Math { omml: String::new() }));
     }
 
     #[test]

@@ -416,7 +416,8 @@ fn an_extension_whose_namespace_cannot_be_kept_is_left_out_whole() {
         },
         &[],
     );
-    let p = craft_pptx::import(&doc, &Plain).unwrap();
+    let (p, _, warnings) = craft_pptx::import_report(&doc, &Plain).unwrap();
+    assert!(warnings.len() == 1 && warnings[0].contains(name), "{warnings:?}");
     let xml = part(&craft_pptx::export(&p, &Plain).unwrap(), name);
     assert_eq!(namespaces_of(&xml, "data"), ["urn:near"], "{xml}");
     assert!(!xml.contains("far:"), "{xml}");

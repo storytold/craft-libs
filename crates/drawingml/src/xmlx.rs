@@ -123,30 +123,7 @@ fn used_prefixes(el: &El) -> HashSet<&str> {
         if depth > MAX_DEPTH {
             return;
         }
-        if let Some((p, _)) = e.name.split_once(':') {
-            used.insert(p);
-        }
-        for (k, v) in &e.attrs {
-            if let Some((p, local)) = k.split_once(':')
-                && p != "xmlns"
-                && p != "xml"
-            {
-                used.insert(p);
-                if local == "Ignorable" || local == "MustUnderstand" {
-                    used.extend(v.split_whitespace());
-                }
-            }
-            // QName-valued attributes (`xsi:type="q:Item"`) need their prefix declared too.
-            if k != "xmlns" && !k.starts_with("xmlns:") {
-                for t in v.split_whitespace() {
-                    if let Some((p, _)) = t.split_once(':')
-                        && !p.is_empty()
-                    {
-                        used.insert(p);
-                    }
-                }
-            }
-        }
+        own_prefixes(e, used);
         for c in e.elements() {
             rec(c, used, depth + 1);
         }
@@ -154,6 +131,34 @@ fn used_prefixes(el: &El) -> HashSet<&str> {
     let mut used = HashSet::new();
     rec(el, &mut used, 0);
     used
+}
+
+/// The prefixes [`used_prefixes`] finds on `e` itself.
+fn own_prefixes<'a>(e: &'a El, used: &mut HashSet<&'a str>) {
+    if let Some((p, _)) = e.name.split_once(':') {
+        used.insert(p);
+    }
+    for (k, v) in &e.attrs {
+        if let Some((p, local)) = k.split_once(':')
+            && p != "xmlns"
+            && p != "xml"
+        {
+            used.insert(p);
+            if local == "Ignorable" || local == "MustUnderstand" {
+                used.extend(v.split_whitespace());
+            }
+        }
+        // QName-valued attributes (`xsi:type="q:Item"`) need their prefix declared too.
+        if k != "xmlns" && !k.starts_with("xmlns:") {
+            for t in v.split_whitespace() {
+                if let Some((p, _)) = t.split_once(':')
+                    && !p.is_empty()
+                {
+                    used.insert(p);
+                }
+            }
+        }
+    }
 }
 
 /// Does `el` or a descendant have an unprefixed name that no `xmlns` inside `el` binds? Such a
@@ -219,10 +224,29 @@ fn keep_parts(el: &El, decls: &[&[(String, String)]], budget: Option<&Cell<usize
             extra.push((k.clone(), v.clone()));
         }
     }
-    let whole = left_out.iter().all(|k| have.contains(k));
+    // A prefix the fragment binds itself wherever it uses it is not missed.
+    let mut missing = left_out.iter().filter(|k| !have.contains(*k)).map(|k| k.strip_prefix("xmlns:").unwrap_or("")).collect();
+    let whole = !inherits(el, &mut missing, 0);
     let mut el = el.clone();
     el.attrs.extend(extra);
     (el.to_xml(), whole)
+}
+
+/// Does `el` use one of the prefixes `missing` (empty for the default namespace) where no declaration inside `el` binds it?
+fn inherits<'a>(el: &'a El, missing: &mut HashSet<&'a str>, depth: usize) -> bool {
+    if depth > MAX_DEPTH {
+        return false;
+    }
+    let declared = |(k, _): &'a (String, String)| if k == "xmlns" { Some("") } else { k.strip_prefix("xmlns:") };
+    let bound: Vec<&str> = el.attrs.iter().filter_map(declared).filter(|p| missing.remove(p)).collect();
+    let mut used = HashSet::new();
+    own_prefixes(el, &mut used);
+    let found = !missing.is_empty()
+        && (!el.name.contains(':') && missing.contains("")
+            || used.iter().any(|p| missing.contains(p))
+            || el.elements().any(|c| inherits(c, missing, depth + 1)));
+    missing.extend(bound);
+    found
 }
 
 /// Is this attribute a relationship id (`r:id`, `r:embed`, `r:dm`…)?
@@ -523,5 +547,10 @@ mod tests {
         let long = decl("b", &"u".repeat(MAX_NS_VALUE + 1));
         assert_eq!(keep_whole(x, &[&a, &long], None), None);
         assert_eq!(keep_whole(x, &[&a, &long, &b], None), Some(keep_with(x, &[&a, &b], None)));
+        // Nor is it missed where the fragment binds the prefix itself, unless it also uses it outside of that.
+        let own = parse(br#"<a:x xmlns:a="urn:a"><b:y xmlns:b="urn:own"><b:z/></b:y></a:x>"#).unwrap();
+        assert_eq!(keep_whole(&own, &[&long], None), Some(own.to_xml()));
+        let both = parse(br#"<a:x xmlns:a="urn:a"><b:y xmlns:b="urn:own"/><b:z/></a:x>"#).unwrap();
+        assert_eq!(keep_whole(&both, &[&long], None), None);
     }
 }
