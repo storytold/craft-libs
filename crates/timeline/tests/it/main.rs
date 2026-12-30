@@ -9,6 +9,8 @@ pub(crate) mod drops;
 pub(crate) mod fcp7;
 #[cfg(all(feature = "xml", feature = "otio"))]
 pub(crate) mod fcpxml;
+#[cfg(all(feature = "xml", feature = "otio"))]
+pub(crate) mod fcpxml_titles;
 pub(crate) mod features;
 pub(crate) mod graph;
 pub(crate) mod grid;
