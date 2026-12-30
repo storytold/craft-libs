@@ -11,9 +11,12 @@ const UNITS: f64 = 21600.0;
 /// width or of the height. DrawingML has many of them as 100000ths of the shorter side instead, and
 /// some usual values differ, so a shape whose handles were never moved is translated too.
 pub fn adjusts(shape_type: u16, values: &[Option<i32>; 8], w: f64, h: f64) -> Vec<f64> {
-    let shorter = w.min(h).max(f64::MIN_POSITIVE);
-    // A frame with no height, say, has no proportions to keep.
-    let (w, h) = ((w / shorter).min(1000.0), (h / shorter).min(1000.0));
+    let shorter = match w.min(h) {
+        shorter if shorter > 0.0 => shorter,
+        // A frame with no height, say, has no proportions to keep.
+        _ => (w.max(h) / 1000.0).max(f64::MIN_POSITIVE),
+    };
+    let (w, h) = (w / shorter, h / shorter);
     let at = |i: usize, usual: i32| f64::from(values[i].unwrap_or(usual)) / UNITS;
     // The thickness of a shaft whose edge is this far in.
     let shaft = |i: usize| 1.0 - 2.0 * at(i, 5400);
@@ -85,7 +88,7 @@ mod tests {
     /// A shape has a corner where the file puts its handle, whichever side of its frame is longer.
     #[test]
     fn a_shape_keeps_its_handles() {
-        let shapes: [(u16, &[i32], (f64, f64)); 22] = [
+        let shapes: [(u16, &[i32], (f64, f64)); 26] = [
             (5, &[4000], (4000.0, 0.0)),
             (7, &[4000], (4000.0, 0.0)),
             (9, &[4000], (4000.0, 0.0)),
@@ -102,6 +105,11 @@ mod tests {
             (87, &[1000, 6000], (0.0, 6000.0)),
             (88, &[1000, 6000], (21600.0, 6000.0)),
             (34, &[5000], (5000.0, 21600.0)),
+            (53, &[4000, 2000], (4000.0, 2000.0)),
+            (54, &[4000, 19000], (4000.0, 19000.0)),
+            // A wave's second handle is the middle of its bottom edge, which starts this far in.
+            (64, &[3000, 12000], (2400.0, 18600.0)),
+            (188, &[2000, 12000], (2400.0, 19600.0)),
             (61, &[25000, 3000], (25000.0, 3000.0)),
             (62, &[25000, 3000], (25000.0, 3000.0)),
             (63, &[25000, 3000], (25000.0, 3000.0)),
@@ -111,10 +119,21 @@ mod tests {
             (61, &[], (1350.0, 25920.0)),
         ];
         for (shape_type, values, (x, y)) in shapes {
-            for (w, h) in [(100.0, 100.0), (300.0, 100.0), (100.0, 300.0)] {
+            for (w, h) in [(100.0, 100.0), (300.0, 100.0), (100.0, 300.0), (1800.0, 1.0)] {
                 let corners = corners(shape_type, values, w, h);
                 let there = corners.iter().any(|c| (c.0 - x).abs() < 1.0 && (c.1 - y).abs() < 1.0);
                 assert!(there, "type {shape_type} on {w} × {h}: no corner at {x}, {y} in {corners:?}");
+            }
+        }
+    }
+
+    /// A star's inner corners are as far from its middle as its handle.
+    #[test]
+    fn a_star_keeps_its_handle() {
+        for shape_type in [58, 59, 60, 92, 187] {
+            for (w, h) in [(100.0, 100.0), (300.0, 100.0)] {
+                let inner = corners(shape_type, &[4000], w, h).iter().map(|c| (c.0 - 10800.0).hypot(c.1 - 10800.0)).fold(f64::MAX, f64::min);
+                assert!((inner - 6800.0).abs() < 1.0, "type {shape_type} on {w} × {h}: {inner}");
             }
         }
     }
