@@ -855,11 +855,13 @@ fn duration_of(v: &Value) -> Tick {
     }
 }
 
-/// Tells the contents of two stacks or tracks apart.
+/// Tells the contents of two stacks or tracks apart. What a track says of itself is content too: it
+/// becomes a track of the sequence made for it.
 fn content_hash(v: &Value) -> u64 {
     let mut hasher = DefaultHasher::new();
     schema_name(v).hash(&mut hasher);
-    for key in ["children", "markers"] {
+    let own: &[&str] = if schema_name(v) == "Track" { &["kind", "enabled", "metadata"] } else { &[] };
+    for key in ["children", "markers"].iter().chain(own) {
         v.get(key).map(Value::to_string).hash(&mut hasher);
     }
     hasher.finish()
@@ -1125,10 +1127,14 @@ impl Imp<'_, '_, '_> {
         // What a track's metadata says is about the track inside.
         let meta = self.meta(c).filter(|_| schema_name(c) == "Stack");
         // Every use of a sequence is written in full: one item id, or one name and content, is one.
-        let key = match meta.and_then(|m| m.get("item")).and_then(Value::as_u64) {
+        let mut key = match meta.and_then(|m| m.get("item")).and_then(Value::as_u64) {
             Some(item) => format!("stack:{item}"),
             None => format!("stack:{}:{:016x}", name_of(c), content_hash(c)),
         };
+        // Items directly in a stack get a track of this track's kind.
+        if kind == TrackKind::Audio && schema_name(c) == "Stack" && children(c).any(|i| matches!(schema_name(i), "Clip" | "Stack")) {
+            key.push_str(":audio");
+        }
         let item = match self.b.find_media(&key) {
             Some(i) => i,
             None => {
