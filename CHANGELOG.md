@@ -4,13 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
-### craft-menu: holding ⌘V on the Mac pastes once
+### craft-theme: a theme can colour each bar of a window
 
-- The auto-repeats of a held ⌘V that the native menu takes no longer paste again, except where text is typed: in a text
-  field or a document editor, or while the app's `Gate::text_editing` is on. Elsewhere they reach the app as repeats of
-  the key, as those of any other menu shortcut do. Apps change nothing.
-- New `craft_ui::runtime::windows::WindowHost::text_has_keys`: whether a text field or a document editor has the keys.
-
+- New colour roles `surface.menu_bar`, `surface.options_bar`, `surface.tool_bar` and `surface.status_bar`
+  (`ColorToken::SurfaceMenuBar` and so on, and the fields of `SurfaceColors`). Each follows `surface.chrome` until a theme
+  sets it, so existing themes look the same. An app shows them once it paints its bars with them.
+- `schema_version` stays 1. A build without these names refuses a theme file that sets one, so apps take this version
+  before a theme editor writes them.
 ### The focus of closed documents and windows leaves memory
 
 - Repinned egui at `1934b1694837761c72bc078cf4ea737ff24d76aa`, matching `craft::egui_fork::REV`. The winit pin does not
@@ -40,6 +40,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
   rounded. Apps change nothing.
 - New `craft_window::native::NativeWindow::round_corners` and `Corners`: `round_corners` asks Windows 11 to cut the
   corners. Other systems do nothing. New `NativeWindow::untitled_at` finds a window without a title by its place on Windows.
+
+### craft-menu: holding ⌘V on the Mac pastes once
+
+- The auto-repeats of a held ⌘V that the native menu takes no longer paste again, except where text is typed: in a text
+  field or a document editor, or while the app's `Gate::text_editing` is on. Elsewhere they reach the app as repeats of
+  the key, as those of any other menu shortcut do. Apps change nothing.
+- New `craft_ui::runtime::windows::WindowHost::text_has_keys`: whether a text field or a document editor has the keys.
 
 ### craft-design-lint: `test/short-limit` finds a short time limit that a test has to finish within
 
