@@ -974,14 +974,12 @@ fn follow_alt_buttons(alt: &mut AltTrack, event: &egui::Event, ends_touch: bool)
     }
 }
 
-/// Whether the accessibility request shows the focus ring, hides it, or leaves it as it is.
-fn access_modality(ctx: &Context, action: &raw_input::Action, nodes: &HashMap<u64, super::Node>, last: &HashMap<u64, super::Node>) -> Option<bool> {
+/// Whether the accessibility request shows the focus ring, hides it, or leaves it as it is. `nodes` is the stage's
+/// registered tree: the hook runs before a viewport's first pass, the only pass that carries input, and the begin hook
+/// routes that pass against this tree. The context's pass index is not read here: for a child window it is the parent's.
+fn access_modality(action: &raw_input::Action, nodes: &HashMap<u64, super::Node>) -> Option<bool> {
     match action.kind() {
-        // The begin hook routes focus to a focusable target in the last shown tree, even after a discarded pass.
-        raw_input::ActionKind::Focus => {
-            let nodes = if crate::runtime::egui::pass::first_of_frame(ctx) { nodes } else { last };
-            nodes.get(&action.node()).filter(|node| node.focusable && !node.inert && !node.exiting).map(|_| true)
-        }
+        raw_input::ActionKind::Focus => nodes.get(&action.node()).filter(|node| node.focusable && !node.inert && !node.exiting).map(|_| true),
         // An accessibility activation is not the preceding key: a menu it opens must wait for its own navigation.
         raw_input::ActionKind::Click | raw_input::ActionKind::ShowContextMenu => Some(false),
         _ => None,
@@ -1261,7 +1259,7 @@ pub(crate) fn input_hook(
             deferred_text = press_next && matches!(&read, KeyEvent::Text(_));
             let by_keys = match &read {
                 KeyEvent::PointerPress => Some(false),
-                KeyEvent::Access(action) => access_modality(ctx, action, &stage.nodes, &stage.last_nodes),
+                KeyEvent::Access(action) => access_modality(action, &stage.nodes),
                 KeyEvent::Press { .. } | KeyEvent::Text(_) => Some(true),
                 _ => None,
             };
