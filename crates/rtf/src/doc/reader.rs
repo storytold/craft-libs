@@ -16,7 +16,7 @@ pub(super) struct BookmarkCapture {
 #[derive(Default)]
 pub(super) struct Reader {
     pub(super) st: St,
-    pub(super) stack: Vec<St>,
+    stack: Vec<St>,
     pub(super) overflow: usize,
     pub(super) fonts: HashMap<i32, Arc<str>>,
     pub(super) font_cur: i32,

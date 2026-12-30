@@ -13,7 +13,9 @@ impl Reader {
         let depth = self.depth();
         match (w, self.shape.as_deref_mut()) {
             ("background", None) if self.boxes_on && self.overflow == 0 && self.st.dest == Dest::Body => self.st.dest = Dest::ShpInst,
-            ("shp", None) if self.st.dest == Dest::ShpInst => self.shape = Some(Box::new(ShapeSt { shp_depth: depth, ..Default::default() })),
+            ("shp", None) if self.st.dest == Dest::ShpInst => {
+                self.shape = Some(Box::new(ShapeSt { shp_depth: depth, background: true, ..Default::default() }));
+            }
             ("shpinst", Some(s)) if self.st.dest == Dest::ShpInst && s.inst_depth.is_none() => s.inst_depth = Some(depth),
             _ => return false,
         }
@@ -26,9 +28,7 @@ impl Reader {
         if self.st.dest != Dest::ShpInst || !self.closes_shape_inst() {
             return;
         }
-        let Some(s) = self.shape.as_deref_mut() else { return };
-        // The state around `\shp`: a description only inside `\background`.
-        if s.shp_depth.checked_sub(1).and_then(|i| self.stack.get(i)).is_some_and(|around| around.dest == Dest::ShpInst) {
+        if let Some(s) = self.shape.as_deref_mut().filter(|s| s.background) {
             let props = std::mem::take(&mut s.props);
             self.page_color = props.fill.filter(|_| props.filled != Some(false));
         }
