@@ -79,6 +79,13 @@ impl ChordWrite {
     }
 }
 
+/// What a single cap encloses: one of the keys of a chord, or the whole shortcut in a list row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Cap {
+    Key,
+    Shortcut,
+}
+
 /// A key chord. It shows the chord of the bound command in the platform's notation (`Ctrl+Shift+S`, `⇧⌘S`); with
 /// no command it shows the text it was given, written by the caller. A chord keeps its left-to-right order under
 /// right-to-left. The keycap form draws each key in its own small raised box. AccessKit reports a label with the
@@ -102,16 +109,16 @@ pub struct Kbd {
     /// The keys are slanted, as a menu row's shortcut reads apart from its label in a menu that asks for it.
     #[prop]
     slanted: bool,
-    /// One key of the keycap form: the box itself.
+    /// A single box, not a row of keys.
     #[style_key]
-    single: bool,
+    single: Option<Cap>,
 }
 
 impl Kbd {
     /// A chord written as `chord`, which is also its accessible name.
     pub fn new(chord: impl Into<Label>) -> Self {
         let chord = chord.into();
-        Kbd { common: Common::new(), chord: chord.clone(), shown: None, keycap: false, text_role: None, slanted: false, single: false }.label(chord)
+        Kbd { common: Common::new(), chord: chord.clone(), shown: None, keycap: false, text_role: None, slanted: false, single: None }.label(chord)
     }
 
     /// `text` as the run a chord's keys are set in: in the style's role, slanted when the chord is.
@@ -174,13 +181,18 @@ impl Kbd {
 
     /// One keycap of a chord drawn by the keycap form.
     fn key(text: &str) -> Self {
-        Kbd { single: true, keycap: true, ..Kbd::new(text.to_owned()) }
+        Kbd { single: Some(Cap::Key), keycap: true, ..Kbd::new(text.to_owned()) }
+    }
+
+    /// A row's already formatted shortcut in one box, keeping its separators and platform spelling.
+    pub(crate) fn shortcut(text: Label) -> Self {
+        Kbd { single: Some(Cap::Shortcut), ..Kbd::new(text) }
     }
 
     /// The keys shown: the bound command's chord for `os`, else the given chord. Key names that are words
     /// come from the catalog.
     fn keys(&self, command: Option<&ResolvedCommand>, os: Os, layout: &Layout, words: &DisplayWords) -> Keys {
-        if self.single {
+        if self.single.is_some() {
             return Keys { parts: vec![self.chord.as_str().to_owned()], glued: false };
         }
         let (chord, glued) = match command {
@@ -221,13 +233,21 @@ impl Component for Kbd {
 
     fn style(cx: &StyleCx<'_>, key: KbdStyleKey) -> KbdStyle {
         let tokens = cx.tokens;
-        let (pad_x, pad_y) = (tokens.space.gap.inline, tokens.space.pad.chip);
+        // A shortcut shares one tight gap above and below the text so its cap clears the neighbouring rows.
+        let pad_x = tokens.space.gap.inline;
+        let pad_y = if key.single == Some(Cap::Shortcut) { tokens.space.gap.tight / 2.0 } else { tokens.space.pad.chip };
         let key_pad = Insets::new(pad_x, pad_x, pad_y, pad_y);
         let muted = Stateful::new(cx.color(tokens.color.text.muted));
-        let (keycap, metrics, ink) = if key.single {
+        let (keycap, metrics, ink) = if let Some(cap) = key.single {
             let raised = cx.surface(SurfaceKind::Raised);
-            let look = SurfaceLook::new(Stateful::new(StyleColor(raised.fill))).kind(SurfaceKind::Raised).radius(raised.radius);
-            (Some(look), Metrics::new().padding(key_pad), Stateful::new(cx.color(tokens.color.text.normal)))
+            let mut look = SurfaceLook::new(Stateful::new(StyleColor(raised.fill))).kind(SurfaceKind::Raised).radius(raised.radius);
+            let mut ink = Stateful::new(cx.color(tokens.color.text.normal));
+            if cap == Cap::Shortcut {
+                // Keep a disabled row's ink on its own background, with just the keycap edge.
+                look.fill.off.disabled = cx.color(craft_theme::Rgba::TRANSPARENT);
+                ink.off.disabled = cx.host_ink(ink.clone()).off.disabled;
+            }
+            (Some(look), Metrics::new().padding(key_pad), ink)
         } else {
             (None, Metrics::new(), cx.host_muted_ink(cx.host_ink(muted)))
         };
@@ -237,7 +257,7 @@ impl Component for Kbd {
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let keys = self.keys(cx.command(), cx.env.os(), cx.env.keyboard_layout(), &cx.words::<DisplayWords>());
         let size = |text: &str| cx.layout(&self.run(&ChordText::new(text), cx.style.text.role)).size();
-        if !self.keycap || self.single {
+        if !self.keycap || self.single.is_some() {
             return size(&keys.text());
         }
         let boxes: Vec<Vec2> = keys
@@ -254,7 +274,7 @@ impl Component for Kbd {
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
-        if self.single {
+        if self.single.is_some() {
             access.role(Role::None);
         } else if cx.command.is_some() || self.shown.is_some() {
             access.name(Name::Text(self.spoken(cx.command.as_deref(), cx.env.os())));
@@ -266,7 +286,7 @@ impl Component for Kbd {
         if keys.parts.is_empty() {
             return;
         }
-        if self.keycap && !self.single {
+        if self.keycap && self.single.is_none() {
             let pad = cx.style.key_pad;
             let sizes: Vec<Vec2> = {
                 let draw = ui.draw();
@@ -291,7 +311,11 @@ impl Component for Kbd {
         let run = self.run(&text, cx.style.text.role).color(cx.resolve(&cx.style.text.color));
         let draw = ui.draw();
         let layout = draw.layout(&run, cx.content_rect.width());
-        draw.galley(cx.content_rect.center() - layout.size() / 2.0, &layout);
+        let mut at = cx.content_rect.center() - layout.size() / 2.0;
+        if self.single == Some(Cap::Shortcut) && layout.galley.mesh_bounds.is_finite() {
+            at.y = cx.content_rect.center().y - layout.galley.mesh_bounds.center().y;
+        }
+        draw.galley(at, &layout);
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {
