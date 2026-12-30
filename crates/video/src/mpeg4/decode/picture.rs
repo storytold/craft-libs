@@ -680,12 +680,11 @@ pub(super) fn decode_vop(
     out.top_field_first = vop.top_field_first;
 
     if !vop.vop_coded || vop.coding_type == VopType::N {
-        if let Some(prev) = future_ref.or(past_ref) {
-            out.y = prev.y.clone();
-            out.u = prev.u.clone();
-            out.v = prev.v.clone();
-            out.mbs = prev.mbs.clone();
-        }
+        let prev = future_ref.or(past_ref).ok_or_else(|| DecodeError::Invalid("uncoded VOP without a reference VOP".into()))?;
+        out.y = prev.y.clone();
+        out.u = prev.u.clone();
+        out.v = prev.v.clone();
+        out.mbs = prev.mbs.clone();
         return Ok(out);
     }
 

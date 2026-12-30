@@ -210,3 +210,27 @@ fn a_p_vop_without_a_reference_is_an_error() {
     let packet = [layer(&Layer { gmc: None, quarter_sample: false, resync: false }), skipped_p_vop(0, 1)].concat();
     assert!(dec.decode(&packet, 0).is_err());
 }
+
+#[test]
+fn an_uncoded_vop_without_a_reference_shows_no_picture() {
+    let l = || layer(&Layer { gmc: None, quarter_sample: false, resync: false });
+    let coded = [intra_vop(), moving_p_vop(0, 10), direct_b_vop(0, 5)];
+    let plain = decode_all(&[&[l()], &coded[..]].concat());
+    for kind in [0, 1, 2] {
+        let uncoded = fields(0xB6, &vop_start(kind, 1, 0, false));
+        let mut dec = Decoder::new();
+        assert!(dec.decode(&[l(), uncoded.clone()].concat(), 0).expect("start of stream").is_empty(), "coding type {kind}");
+        assert!(dec.flush().is_empty());
+
+        // The pictures after it are those of a stream that starts with them.
+        let late = decode_all(&[&[l(), uncoded.clone()], &coded[..]].concat());
+        let samples = |p: &[Picture]| p.iter().map(|p| (p.y.clone(), p.u.clone(), p.v.clone())).collect::<Vec<_>>();
+        assert!(samples(&late) == samples(&plain), "coding type {kind}");
+
+        // With a picture to repeat it is shown; after a reset there is none again.
+        dec.decode(&intra_vop(), 1).expect("I-VOP");
+        assert!(!dec.decode(&uncoded, 2).expect("repeat").is_empty());
+        dec.reset();
+        assert!(dec.decode(&uncoded, 3).expect("after reset").is_empty(), "coding type {kind}");
+    }
+}

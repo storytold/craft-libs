@@ -405,6 +405,11 @@ impl Decoder {
                             self.anchor_seconds = seconds;
                         }
                         let ticks = seconds * res + i64::from(vop.time_increment);
+                        // An uncoded VOP repeats the last picture. At the start of a stream, or after a
+                        // reset or a change of size, there is none: it moves the time base and shows nothing.
+                        if self.past_ref.is_none() && self.future_ref.is_none() {
+                            continue;
+                        }
                         // A packet with several B-VOPs is followed by a placeholder for each. Those
                         // after the first repeat the time of an anchor that is already out.
                         if self.future_ref.as_ref().is_some_and(|a| a.shown && a.frame.time_ticks == ticks) {

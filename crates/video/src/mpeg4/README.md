@@ -40,6 +40,9 @@ static sprites, data partitioning, OBMC, NEWPRED, reduced resolution VOPs, scala
 than rectangular, complexity estimation headers, and samples other than 8-bit 4:2:0. A video packet
 that does not continue where the last one ended is an error; lost macroblocks are not concealed.
 
+An uncoded VOP repeats the last picture. Without one, at the start of a stream or after a reset, it only
+moves the time base and no picture is returned.
+
 Known differences from `ffmpeg`:
 
 - It uses other co-located vectors for some direct macroblocks when four-vector macroblocks meet a
