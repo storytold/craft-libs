@@ -323,6 +323,8 @@ mod tests {
         let bytes = ("copy\r\n".len() + uri.len() * above) as u64;
         assert!(bytes <= super::file_list_bytes(above), "{bytes} > {}", super::file_list_bytes(above));
         assert_eq!(super::file_list_bytes(1), super::file_list_bytes(MAX), "a lower limit still reads the default's list");
+        // A count of 32 bits cannot reach the limit of the product.
+        #[cfg(target_pointer_width = "64")]
         assert_eq!(super::file_list_bytes(usize::MAX), u64::MAX);
     }
 }
