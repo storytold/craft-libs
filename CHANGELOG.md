@@ -6,9 +6,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-automation: a control-channel call ends at one deadline however its reply arrives
 
-- `ControlClient` reads a reply under one deadline of `CALL_TIMEOUT` for the whole call. A server that sent its reply a
-  byte at a time, or sent lines for other calls without end, kept a call waiting for as long as it liked, because the
-  timeout counted from each read. The call now fails and closes the connection at the deadline.
+- `ControlClient` reads a reply under one deadline of `CALL_TIMEOUT`, counted from when the request has been sent. A
+  server that sent its reply a byte at a time, or sent lines for other calls without end, kept a call waiting for as
+  long as it liked, because the timeout counted from each read. The call now fails with "timed out waiting for the
+  reply" and closes the connection at the deadline. `call_until` asks `cancelled()` partway through a line too.
 
 ### craft-platform: a picture copied by a program that offers only the picture pastes on X11
 

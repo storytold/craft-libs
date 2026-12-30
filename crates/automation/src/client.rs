@@ -213,14 +213,11 @@ impl ControlClient {
 
     /// Reads reply lines until the one with `id`, or with a null id (the server's answer to an unparseable line or a
     /// refused connection). The whole wait, the lines of other ids it skips and a line sent a byte at a time included,
-    /// ends at one deadline of [`CALL_TIMEOUT`] after the call.
+    /// ends at one deadline of [`CALL_TIMEOUT`] after the request has been sent.
     fn read_reply(&mut self, id: u64, cancelled: Option<&dyn Fn() -> bool>) -> Result<Value, Failure> {
         let deadline = std::time::Instant::now() + self.call_timeout;
         loop {
-            if let Some(cancelled) = cancelled {
-                self.wait_for_reply(cancelled, deadline)?;
-            }
-            let line = self.read_line(deadline)?;
+            let line = self.read_line(deadline, cancelled)?;
             let mut reply: Value = serde_json::from_str(&line).map_err(|e| Failure::Io(format!("bad reply: {e}")))?;
             // A reply to an earlier request.
             if reply.get("id").is_some_and(|got| !got.is_null() && got != &json!(id)) {
@@ -241,20 +238,31 @@ impl ControlClient {
     }
 
     /// One reply line, with its newline, read before `deadline`: each wait on the socket is cut to the time left, so a
-    /// peer that sends a byte at a time cannot keep the call waiting past it.
-    fn read_line(&mut self, deadline: std::time::Instant) -> Result<String, Failure> {
+    /// peer that sends a byte at a time cannot keep the call waiting past it. With `cancelled`, each wait is at most
+    /// `POLL` and `cancelled()` is asked after every wait that ends without data, also partway through a line. A cancel
+    /// is a transport failure, so the connection closes and a late reply can't answer the next call.
+    fn read_line(&mut self, deadline: std::time::Instant, cancelled: Option<&dyn Fn() -> bool>) -> Result<String, Failure> {
+        const POLL: std::time::Duration = std::time::Duration::from_millis(100);
         let io = |e: std::io::Error| Failure::Io(e.to_string());
         let mut line: Vec<u8> = Vec::new();
         let outcome = loop {
             let left = deadline.saturating_duration_since(std::time::Instant::now());
             if left.is_zero() {
-                break Err(Failure::Io("timed out waiting for the reply".into()));
+                break Err(Failure::Io(TIMED_OUT.into()));
             }
-            if let Err(e) = self.socket().set_read_timeout(Some(left)) {
-                break Err(io(e));
-            }
+            let wait = if cancelled.is_some() { left.min(POLL) } else { left };
+            // macOS refuses the option once the peer has reset the connection, while a line it wrote before can still
+            // be read: the read below gives that line or the real error.
+            let _ = self.socket().set_read_timeout(Some(wait));
             let buffered = match self.reader.fill_buf() {
                 Ok(buffered) => buffered,
+                // The wait ran out without data: the check at the top of the loop says whether the deadline has.
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+                    if cancelled.is_some_and(|is_cancelled| is_cancelled()) {
+                        break Err(Failure::Io("cancelled".into()));
+                    }
+                    continue;
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(e) => break Err(io(e)),
             };
@@ -278,36 +286,10 @@ impl ControlClient {
         let _ = self.socket().set_read_timeout(Some(self.call_timeout));
         outcome
     }
-
-    /// Waits until a reply line starts to arrive, asking `cancelled` between short reads, for at most
-    /// `deadline`. A cancel is a transport failure, so the connection closes and a late reply can't answer the
-    /// next call.
-    fn wait_for_reply(&self, cancelled: &dyn Fn() -> bool, deadline: std::time::Instant) -> Result<(), Failure> {
-        const POLL: std::time::Duration = std::time::Duration::from_millis(100);
-        if !self.reader.buffer().is_empty() {
-            return Ok(());
-        }
-        let io = |e: std::io::Error| Failure::Io(e.to_string());
-        self.socket().set_read_timeout(Some(POLL)).map_err(io)?;
-        let outcome = loop {
-            match self.socket().peek(&mut [0]) {
-                Ok(_) => break Ok(()),
-                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
-                    if cancelled() {
-                        break Err(Failure::Io("cancelled".into()));
-                    }
-                    if std::time::Instant::now() >= deadline {
-                        break Err(io(e));
-                    }
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(e) => break Err(io(e)),
-            }
-        };
-        self.socket().set_read_timeout(Some(self.call_timeout)).map_err(io)?;
-        outcome
-    }
 }
+
+/// The error of a call whose reply did not arrive in time.
+const TIMED_OUT: &str = "timed out waiting for the reply";
 
 /// Why a round trip failed: the transport (the connection is then unusable) or an error reply.
 enum Failure {
