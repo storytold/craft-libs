@@ -81,6 +81,11 @@ pub struct List<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// Centre an explicitly revealed row in this list's viewport, showing its neighbours.
     #[prop]
     center_reveal: bool,
+    /// Moves the keyboard lead to the row of `key` without scrolling, so the next arrow key starts there. Pass this
+    /// only in the pass that needs the move, since each show that passes it applies the request. A disabled row or
+    /// section header is skipped, and a bound [`keyboard_lead`](List::keyboard_lead) takes precedence.
+    #[prop]
+    lead_to: Option<K>,
     /// A tree: rows are indented by depth and groups open and close.
     #[prop]
     tree: bool,
@@ -190,6 +195,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
             column_layout: None,
             reveal: None,
             center_reveal: false,
+            lead_to: None,
             tree: false,
             tree_leaves: TreeLeaves::Compact,
             can_rename: None,
@@ -416,6 +422,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for List<'_, K> {
         self.center_reveal
     }
 
+    fn lead_to(&self) -> Option<&K> {
+        self.lead_to.as_ref()
+    }
+
     fn item_layout(&self, source: &dyn ItemSource<K>, width: f32, cx: &StyleCx<'_>) -> SpanLayout {
         let layout = SpanLayout::sized(source, width, self.rows().of(cx));
         if self.tree { layout.tree() } else { layout }
@@ -530,8 +540,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for List<'_, K> {
     }
 
     fn rename_editor(&mut self, ui: &mut Ui, draft: Bind<'_, String>, label: Rect, name: &str) -> Option<EditResponse<String>> {
-        let field = crate::text::rename_field(draft, name);
-        let field = if self.items.rename_selects_name { field.select_name_on_focus() } else { field };
+        let field = crate::text::collection_rename_field(draft, name, &self.items);
         Some(field.show_at(ui, label))
     }
 }
@@ -643,6 +652,10 @@ impl<K> DisplayOrder<K> for Filtered<'_, K> {
 }
 
 impl<K> ItemSource<K> for Filtered<'_, K> {
+    fn given_at(&self, at: usize) -> Option<usize> {
+        Some(self.at[at])
+    }
+
     fn size_hint(&self, at: usize) -> SizeHint {
         self.source.size_hint(self.at[at])
     }

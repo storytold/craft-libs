@@ -524,6 +524,23 @@ fn sixteen_bit_mip_chains_keep_16_bits_and_r16g16_is_red_and_green() {
     assert_eq!(budget(30).unwrap().len(), 2);
 }
 
+/// `Limits::max_alloc` counts each level's samples once, so a level must not be held twice.
+#[cfg(target_os = "linux")]
+#[test]
+fn sixteen_bit_levels_hold_their_samples_once() {
+    use craft_testkit::peak_memory;
+
+    peak_memory::isolated("dds::sixteen_bit_levels_hold_their_samples_once", || {
+        const SIDE: u32 = 2048; // 8 MiB of 16-bit gray output
+        let mut b = dx10(SIDE, SIDE, 56, 3, 0, 1);
+        b.extend((0..SIDE * SIDE).flat_map(|i| ((i % 65521) as u16).to_le_bytes()));
+        let (levels, grown) = peak_memory::growth(|| dds::decode_levels(&b, &Limits::default(), &|| false).unwrap());
+        assert_eq!((levels.len(), levels[0].sample_type()), (1, SampleType::U16));
+        let size = levels[0].data().len() as u64;
+        assert!(grown < size * 3 / 2, "decoding {size} bytes raised the peak by {grown} bytes");
+    });
+}
+
 #[test]
 fn lower_mips_do_not_inherit_top_level_pitch() {
     let mut b = header(2, 2, DDPF_LUMINANCE, &[0; 4], 8, [0xff, 0, 0, 0]);

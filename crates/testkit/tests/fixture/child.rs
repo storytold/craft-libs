@@ -8,6 +8,8 @@
 //!   not set.
 //! - `exit <code>` writes `bye` to stderr and exits with `code`.
 
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
+
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::process::ExitCode;

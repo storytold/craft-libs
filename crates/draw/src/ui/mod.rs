@@ -99,7 +99,9 @@ pub use paint_bar::{
 };
 pub use path_handles::PathHandles;
 pub use paths::{PathKind, PathRow, PathsCommands, PathsEvent, PathsFooterButton, PathsOutput, PathsPanel, PathsWords};
-pub use pattern::{PatternColors, PatternFillDialog, PatternFillEditor, PatternFillOptions, PatternFillOutput, PatternSwatch, PatternWords};
+pub use pattern::{
+    PatternColors, PatternFillDialog, PatternFillEditor, PatternFillOptions, PatternFillOutput, PatternPickerFn, PatternSwatch, PatternWords,
+};
 pub use pen::{AnchorDelete, AnchorTool, PenEnd, PenShape};
 pub use pen::{
     AnchorsShown, HandleStyle, HitMark, PATH_OPTIONS_COLOR_KEY, PathMode, PathOptionsPopover, PathOptionsSettings, PathTool, PenMode, SegmentMark,
@@ -133,6 +135,6 @@ pub use transform::{
     TransformGroups, TransformRow, TransformSource,
 };
 pub use transform::{
-    Interpolation, TransformBar, TransformBarOutput, TransformChoice, TransformEdit, TransformOverlay, TransformPhase, TransformPreset,
+    ControlZones, Interpolation, TransformBar, TransformBarOutput, TransformChoice, TransformEdit, TransformOverlay, TransformPhase, TransformPreset,
     TransformRequest, TransformResult, TransformSession, TransformSettings, TransformWarp,
 };

@@ -13,7 +13,7 @@ use crate::testing::focus::{Group, Stop, egui_focused, key_release, named_id, pr
 use crate::testing::input::{key_press, key_repeat};
 use crate::testing::pointer::{click, moved, press as pointer_press, release};
 use crate::testing::{Frames, trial};
-use craft_behavior::{Input, Intent, MoveMods, NavMove, NavShape, PartKey, PartRef, Roving, Sense};
+use craft_behavior::{Arrows, Input, Intent, MoveMods, NavMove, NavShape, PartKey, PartRef, Roving, Sense};
 use craft_keymap::{Chord, Overrides};
 use egui::{Id, Key, Modifiers, Rect, Ui, ViewportId};
 use std::cell::Cell;
@@ -277,6 +277,57 @@ fn a_list_the_keyboard_comes_back_to_from_a_row_moves_tab_on() {
         assert!(press(&mut frames, &mut show, Key::Tab, Modifiers::NONE).is_empty(), "{out}: Tab hides no panel");
         assert_ne!(egui_focused(&frames.ctx), Some(id("list")), "{out}: Tab moves the focus on");
     }
+}
+
+/// The stop Down goes to from the stop `from`, where a group of `inner` rules is nested in a group of placed rows. Each
+/// stop of `stops` has its name, its full place and whether the nested group holds it; only what lies above `visible`
+/// shows.
+fn down_in_nested_group(inner: Roving, stops: &[(&'static str, Rect, bool)], from: &str, visible: f32) -> Option<Id> {
+    let mut show = |ui: &mut Ui| {
+        register_group(ui.ctx(), Group::new(id("rows"), Roving::new(NavShape::PlacedRows)));
+        register_group(ui.ctx(), Group::new(id("nested"), inner).parent(id("rows")));
+        for &(name, _, nested) in stops {
+            widget(ui, id(name));
+            let group = if nested { "nested" } else { "rows" };
+            register_stop(ui.ctx(), Stop::new(id(name), KeyUse::of(Input::Pointer)).in_group(id(group)));
+        }
+        ui.set_clip_rect(Rect::everything_above(visible));
+        for &(name, place, _) in stops {
+            press_shape(ui, place, Sense::CLICK, id(name));
+        }
+    };
+    let mut frames = shown(false, &mut show);
+    focus_on(&mut frames, &mut show, from);
+    assert_eq!(egui_focused(&frames.ctx), Some(id(from)));
+    assert!(roving_move(&frames.ctx, (id(from), None), NavMove::Down, MoveMods::default(), true).is_some(), "a group takes the move");
+    frames.frame(Vec::new(), &mut show);
+    egui_focused(&frames.ctx)
+}
+
+/// A spatial group in a group of placed rows weighs the visible part of its members, as it does on its own: Down goes to
+/// a tall control whose visible part is under the lead, not to the one beside it, though the middle of the whole tall
+/// control is farther.
+#[trial]
+fn a_spatial_group_in_placed_rows_goes_by_what_shows_of_its_members() {
+    let stops = [
+        ("lead", Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(20.0, 20.0)), true),
+        ("tall", Rect::from_min_size(egui::pos2(0.0, 30.0), egui::vec2(20.0, 170.0)), true),
+        ("beside", Rect::from_min_size(egui::pos2(20.0, 30.0), egui::vec2(20.0, 20.0)), true),
+    ];
+    assert_eq!(down_in_nested_group(Roving::new(NavShape::Spatial), &stops, "lead", 60.0), Some(id("tall")));
+}
+
+/// A move the nested group leaves to the group of placed rows goes by the whole shape of each member: Down reaches the
+/// control under the lead at the foot of a tall one, though it is out of view and the tall one shows.
+#[trial]
+fn a_move_out_of_a_nested_group_goes_by_the_whole_members_of_the_placed_rows() {
+    let sideways = Roving::new(NavShape::Flat).arrows(Arrows::Horizontal);
+    let stops = [
+        ("lead", Rect::from_min_size(egui::pos2(24.0, 0.0), egui::vec2(20.0, 20.0)), true),
+        ("tall", Rect::from_min_size(egui::pos2(0.0, 24.0), egui::vec2(20.0, 176.0)), false),
+        ("foot", Rect::from_min_size(egui::pos2(24.0, 150.0), egui::vec2(20.0, 20.0)), false),
+    ];
+    assert_eq!(down_in_nested_group(sideways, &stops, "lead", 60.0), Some(id("foot")));
 }
 
 /// Each window keeps how its own components were reached: a press in one window turns no Tab of another window's
@@ -601,6 +652,84 @@ fn an_unfocused_press_the_window_canvas_takes_reaches_no_app_shortcut() {
     take_output(&frames.ctx);
     let presses = [Key::PageDown, Key::ArrowRight].map(|key| fired(&mut frames, &mut show, key));
     assert_eq!(presses, [1, 1], "without a canvas both presses are the app's");
+}
+
+/// Alt with a key of the window's document canvas runs the Alt variant of the command bound to the key, focused or
+/// not, as the key itself runs the command. A command without a variant leaves the Alt press alone.
+#[trial]
+fn the_window_canvas_leaves_an_alt_press_to_the_variant_of_a_bound_command() {
+    use crate::runtime::commands::{Binding, CommandDef, Scope};
+    let keys = [
+        (Key::PageUp, "PageUp", Modifiers::NONE),
+        (Key::Home, "Home", Modifiers::NONE),
+        (Key::Enter, "Cmd+Enter", Modifiers::COMMAND),
+        (Key::ArrowUp, "Cmd+Up", Modifiers::COMMAND),
+    ];
+    for (key, chord, mods) in keys {
+        for (focused, has_variant) in [(false, true), (true, true), (false, false), (true, false)] {
+            let case = format!("{chord}, focused: {focused}, variant: {has_variant}");
+            let catalog = Binding::parse(chord).ok().and_then(|binding| {
+                let def = CommandDef::new("trialVariant.step", "Step", Scope::app()).with_default(binding);
+                AppCatalog::new(vec![if has_variant { def.with_alt_variant() } else { def }], 1).ok()
+            });
+            assert!(catalog.is_some(), "{case}: the trial's catalog is valid");
+            let mut show = with_canvas;
+            let mut frames = Frames::new();
+            if let Some(catalog) = catalog {
+                frames.commands(CommandInput::new().catalog(catalog));
+            }
+            frames.frame(Vec::new(), &mut show);
+            if focused {
+                focus_on(&mut frames, &mut show, "canvas");
+            }
+            take_output(&frames.ctx);
+            let mut fired = |mods: Modifiers| {
+                frames.frame(vec![key_press(key, mods), key_release(key, mods)], &mut show);
+                frames.frame(Vec::new(), &mut show);
+                take_output(&frames.ctx).fired.into_iter().map(|fired| fired.alt_variant).collect::<Vec<_>>()
+            };
+            assert_eq!(fired(mods), [false], "{case}: the key runs the command");
+            assert_eq!(fired(mods | Modifiers::ALT), vec![true; usize::from(has_variant)], "{case}: with Alt");
+        }
+    }
+}
+
+/// An Alt chord bound in another panel goes before the Alt variant of the application's command, so with nothing
+/// focused the window's document canvas nudges on it, as on any chord of another panel. Without that panel the variant
+/// runs.
+#[trial]
+fn the_window_canvas_nudges_on_an_alt_chord_another_panel_binds() {
+    use crate::runtime::commands::{Binding, CommandDef, Scope, WindowCommand, register_instance};
+    use crate::runtime::focus::NudgeMods;
+    let catalog = Binding::parse("Cmd+Up").ok().zip(Binding::parse("Cmd+Alt+Up").ok()).and_then(|(plain, alt)| {
+        let step = CommandDef::new("trialExact.step", "Step", Scope::app()).with_default(plain).with_alt_variant();
+        AppCatalog::new(vec![step], 1).ok().map(|catalog| catalog.replace_defaults(WindowCommand::Move.id(), vec![alt]))
+    });
+    assert!(catalog.is_some(), "the trial's catalog is valid");
+    for panel in [true, false] {
+        let nudged = Rc::new(Cell::new(0));
+        let sink = Rc::clone(&nudged);
+        let mut show = move |ui: &mut Ui| {
+            if panel {
+                register_instance(ui.ctx(), WindowCommand::SCOPE, id("panel"));
+            }
+            stop(ui, "canvas", KeyUse::CANVAS.with_nudge_mods(NudgeMods::ALL));
+            if intents_of(ui.ctx(), None, false).take_nudge().is_some() {
+                sink.set(sink.get() + 1);
+            }
+        };
+        let mut frames = Frames::new();
+        if let Some(catalog) = &catalog {
+            frames.commands(CommandInput::new().catalog(catalog.clone()));
+        }
+        frames.idle(2, &mut show);
+        take_output(&frames.ctx);
+        let mods = Modifiers::COMMAND | Modifiers::ALT;
+        frames.frame(vec![key_press(Key::ArrowUp, mods), key_release(Key::ArrowUp, mods)], &mut show);
+        frames.frame(Vec::new(), &mut show);
+        let variants: Vec<bool> = take_output(&frames.ctx).fired.into_iter().map(|fired| fired.alt_variant).collect();
+        assert_eq!((nudged.get(), variants), if panel { (1, Vec::new()) } else { (0, vec![true]) }, "the other panel is shown: {panel}");
+    }
 }
 
 /// A recorder holds every press: the app reads none from egui's input, and `focus_holds` answers so before the press.

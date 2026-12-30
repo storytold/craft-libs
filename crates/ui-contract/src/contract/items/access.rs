@@ -5,7 +5,7 @@ use super::{ITEM_NODE, ItemsHooks, Placement, TOGGLE_CELL, key_hash, section_par
 use crate::contract::collection::{ActivateOn, CollectionEvent, ContextMenuRequest, LeadSource, OpenChange};
 use crate::contract::cx::Pointer as _;
 use crate::contract::{Collection, Cx};
-use crate::runtime::access::{self, Role};
+use crate::runtime::access::{self, OutlineLevel, Role};
 use crate::runtime::focus;
 use craft_behavior::{ColumnKey, PartRef};
 use egui::{Context, Id, Rect};
@@ -76,7 +76,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     pub(super) fn report_section_node(&self, ctx: &Context, id: Id, at: usize, (rect, clip): (Rect, Rect), enabled: bool) {
         let mut node = access::SubNode::new(section_part(&self.source.key(at)), Role::HEADING);
         node.name = access::Name::Text(self.source.text(at).map(|text| text.into_owned()).unwrap_or_default());
-        node.level(self.source.depth(at) + 1);
+        node.level(OutlineLevel::from_zero(self.source.depth(at)));
         if self.source.has_children(at) {
             node.expanded = Some(self.source.open(at));
         }
@@ -174,13 +174,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     }
                 }
                 AccessAction::ShowContextMenu => self.row_menu(cx, layout, place, at, None, None),
-                AccessAction::ScrollIntoView => {
-                    self.reveal_with(layout, at);
-                    // In a view's body the view pans to the row (`reveal_with`); the rows' clipped rect would undo it.
-                    if self.scrolls && !self.in_view {
-                        self.reveal_around = Some(at);
-                    }
-                }
+                AccessAction::ScrollIntoView => self.reveal_with(layout, at),
                 AccessAction::Expand | AccessAction::Collapse => {
                     let open = request.action == AccessAction::Expand;
                     if self.source.has_children(at) && self.source.open(at) != open {

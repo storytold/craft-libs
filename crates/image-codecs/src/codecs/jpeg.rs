@@ -747,6 +747,7 @@ fn decode_craft_jpeg(bytes: &[u8], limits: &Limits, adobe_transform: Option<u8>,
         }
         craft_jpeg::Samples::U16(mut px) => {
             undo_craft_cmyk_inversion_u16(&mut px, restore_unmarked_cmyk);
+            // image/copied-samples: allow(craft-jpeg freed its coefficients and planes, which `max_alloc` counted)
             Image::from_u16(d.width, d.height, layout, &px)?
         }
     };
