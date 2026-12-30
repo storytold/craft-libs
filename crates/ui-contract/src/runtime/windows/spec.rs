@@ -155,6 +155,12 @@ pub struct WindowSpec {
     pub over_full_screen: bool,
     /// Whether the window is transparent where its content draws nothing, as around a popup's rounded frame.
     pub transparent: bool,
+    /// Whether the user can move the window. A window fixed in place (an options window, say) sets this false: on
+    /// macOS the sync at the end of its pass then clears AppKit's `movable` flag (`craft_window::mac::set_movable`),
+    /// whatever its move bands say, so the system moves it from nowhere. Windows, X11 and Wayland accept the flag but
+    /// do not enforce it yet: refusing the move there needs a storytold/winit fork patch. True until a spec says
+    /// otherwise, which changes nothing.
+    pub movable: bool,
     /// Whether a window at the palette level names its opener as its owner: a tool window without a taskbar entry on
     /// Windows, and a document window, with a taskbar entry or without, on Windows and, from the main window, on X11. Its
     /// builder starts naming the opener the first time the window qualifies, when it opens or in a later pass, and names
@@ -216,6 +222,7 @@ impl WindowSpec {
             hands_on_cancel: false,
             over_full_screen: false,
             transparent: false,
+            movable: true,
             owned: false,
         }
     }
@@ -308,6 +315,13 @@ impl WindowSpec {
     #[must_use]
     pub fn transparent(mut self, transparent: bool) -> Self {
         self.transparent = transparent;
+        self
+    }
+
+    /// Sets whether the user can move the window ([`movable`](Self::movable)); a window fixed in place sets it false.
+    #[must_use]
+    pub fn movable(mut self, movable: bool) -> Self {
+        self.movable = movable;
         self
     }
 
