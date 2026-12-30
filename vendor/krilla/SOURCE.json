@@ -152,12 +152,12 @@
     {
       "path": "src/graphics/color.rs",
       "upstream_sha256": "e5843d33ef184ab5c458025d1b1dc53df6ee6aaf085595ea14604d080b98f8a4",
-      "sha256": "e052d835a4f113ec3730f32c1708e80ee4a284978110f58c77d88c48f3cd15ae"
+      "sha256": "68bd2ec30d9ac4f1e972b66b5776479ee59e0e5cd3b0c6b2f51d106e841e7316"
     },
     {
       "path": "src/graphics/device_n.rs",
       "upstream_sha256": null,
-      "sha256": "02f4d1ad8d5e72ddcf633c8d9255632386bd73f19aacf84941746409e0823bed"
+      "sha256": "28720855afeeee52bb6443b79c74b4dc07fa281213a9697780fa4589ca6f0119"
     },
     {
       "path": "src/graphics/graphic.rs",
@@ -177,7 +177,7 @@
     {
       "path": "src/graphics/image.rs",
       "upstream_sha256": "61324d6426ac79aa5322d0d33a95532934cd1e41797a9dad6302210a2b799d5d",
-      "sha256": "e0ebcf400814ddda62d0f7ced0fa03437bf499aeaaf352605a2c3899a87ca026"
+      "sha256": "f0b09bdaca6cee24d560950d1b91d752622d18b743268bcb79fc1186779e74c2"
     },
     {
       "path": "src/graphics/mask.rs",
@@ -207,7 +207,7 @@
     {
       "path": "src/graphics/shading_function.rs",
       "upstream_sha256": "0e0fc8bb1a32272457ef560fa80933972d0f5ef5fb7046424c6de48093cfd978",
-      "sha256": "502571de1a0d1f1d32310d3801ae70250c7ac129506fdf4dd99e786c24268d12"
+      "sha256": "d7f64d48e8edbd963bcf25a36e6e5d3a3cb2e2981ec82e2677f23b9f305953ce"
     },
     {
       "path": "src/graphics/shading_pattern.rs",

@@ -5,7 +5,9 @@ use craft_cdr::model::{
 };
 use craft_cdr::synth::{self, Bitmap, BlendSettings, Node, ShadowSettings, Tile, V, chunk, list};
 use craft_cdr::synth_cmx as cmx;
-use craft_cdr::{Limits, Warning, WriteError, read, read_with_blends, read_with_effects, write, write_cmx};
+use craft_cdr::{Limits, Warning, WriteError, read, read_with_blends, read_with_effects, read_with_effects_from, write, write_cmx};
+
+use crate::ranges::ranged;
 
 /// A file with the fills `fills`, the bitmaps `pictures`, the link table `links` and `objects` on
 /// its page.
@@ -20,7 +22,10 @@ fn file<const N: usize>(version: u16, fills: Vec<Vec<u8>>, pictures: Vec<Node>, 
 }
 
 fn with_effects(version: u16, links: &[[u32; 3]], objects: Vec<Node>) -> Blended {
-    read_with_effects(&file(version, vec![], vec![], links, objects), Limits::default()).unwrap()
+    let file = file(version, vec![], vec![], links, objects);
+    let effects = read_with_effects(&file, Limits::default()).unwrap();
+    assert_eq!(ranged(&file, Limits::default(), read_with_effects_from).unwrap(), effects);
+    effects
 }
 
 /// A filled square of `w` points numbered `number`, placed by `matrix`.
@@ -79,6 +84,29 @@ fn the_other_reads_leave_a_live_shadow_out() {
     let plain = read(&bytes, Limits::default()).unwrap();
     assert_eq!((&plain.warnings, plain.left_out.linked_groups), (&vec![Warning::UnsupportedObjects], 1));
     assert_eq!(blends.drawing, plain);
+}
+
+#[test]
+fn live_shadows_past_their_own_inflated_bytes_are_left_out() {
+    let v = V(1700);
+    let shadow = synth::drop_shadow(v, 7, ShadowSettings::flat(1300, [6.0, 3.0]).record());
+    let body = [
+        list(b"doc ", vec![list(b"filt", vec![chunk(b"fild", v.fill(1, &synth::color(5, [0, 0, 255, 0])))])]),
+        list(b"lnks", vec![synth::link_table(&[[0xe0, 7, 1]])]),
+        synth::page(false, vec![synth::layer(v, [0, 0, 0, 0x98], "L", vec![square(v, 1, 10.0, PLAIN), shadow])]),
+    ];
+    let members = synth::package16_members(v.0, &body, true, &[]);
+    let links = members.iter().find(|m| m.name == "content/data/lnks.dat").unwrap().data.len();
+    let bytes = synth::zip(&members, b"");
+    let plain = read(&bytes, Limits::default()).unwrap();
+    for (blend_bytes, kept) in [(links, true), (links - 1, false)] {
+        let limits = Limits { blend_bytes, ..Limits::default() };
+        let d = read_with_effects(&bytes, limits).unwrap();
+        assert_eq!(d.drawing.pages, plain.pages);
+        assert!(d.blends.is_empty());
+        assert_eq!(d.shadows.len(), usize::from(kept), "{blend_bytes}");
+        assert_eq!(d.drawing.warnings.contains(&Warning::TooDeep), !kept, "{:?}", d.drawing.warnings);
+    }
 }
 
 /// A shadow that falls away names its edge, turn and reach. Its fade is not read, and it needs the

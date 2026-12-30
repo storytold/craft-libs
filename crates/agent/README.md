@@ -29,9 +29,12 @@ non-interactively, with only the app's tools: Claude Code with `--strict-mcp-con
 app's server under a name of its own (`<app>_app`); OpenCode with an agent of the app's that has
 only the app's tools. The program reaches the tools over a loopback MCP endpoint (`mcp_http`) on
 127.0.0.1 that refuses requests without the bearer token handed to the child, any `Origin` header
-and any `Host` that is not loopback, and serves a bounded number of connections. Each call is tied
-to the turn it arrived in and passes Stop, the read-only refusal and the Ask/Auto gate
-(`Permission`), then runs in the window through the `bridge`; a call whose turn was stopped or is
+and any `Host` that is not loopback. It serves at most 32 connections that have shown the token.
+Up to 16 connections may wait to show the token. A new connection has 10 seconds to start the
+request that shows the token. Once started, that request has 60 seconds to arrive in full, like
+every request. When all 16 waiting places are taken, a new connection closes the one that has
+waited longest. Each call is tied to the turn it arrived in and passes Stop, the read-only refusal
+and the Ask/Auto gate (`Permission`), then runs in the window through the `bridge`; a call whose turn was stopped or is
 over runs nothing, also when it was already waiting for the window. Every request names the skills
 there are (`load_skill` gives one whole). The next turn resumes the program's conversation by the
 session id it reported; Stop ends the program and what it started (on Windows its process tree, on
@@ -56,7 +59,13 @@ bounded.
 program and model pickers, New chat, the Ask-first switch, the transcript with tool cards, code
 blocks, errors with Try again and approval cards with Allow and Deny, Working… while a turn runs,
 and the composer with Send or Stop. Its words are `panel::AgentWords` (`agent.*`). The end of a
-turn, an error and an approval request are announced through the live region.
+turn, an error and an approval request are announced through the live region. When a chat or the
+program's conversation can't be saved at the end of a turn or when the app moves to another folder,
+a line under the conversation says so and is announced too. The same goes for a saved chat or
+conversation that can't be read back (damaged, over 64 MiB, written by another version, or refused
+by the system): its file stays as it is until a new request is saved or New chat is pressed, and is
+then renamed, for example to `transcript.unread-1.json`. The crate never deletes the renamed files.
+A conversation that can't be renamed after a request stays too, and is not resumed for the new chat.
 
 ## Not here yet
 

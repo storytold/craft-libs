@@ -7,8 +7,8 @@ use super::dock_column::{
 };
 use super::group::GripMarks;
 use super::{
-    CardInset, DockSizes, DockSpot, DockTargets, DockWords, DragUnit, Flyout, FlyoutHeight, GroupAt, PanelKey, PanelSpec, Splitter, start_group_drag,
-    start_icon_drag,
+    CardInset, ColumnsBeside, DockSizes, DockSpot, DockTargets, DockWords, DragUnit, Flyout, FlyoutHeight, GroupAt, PanelKey, PanelSpec, Splitter,
+    start_group_drag, start_icon_drag,
 };
 use crate::buttons::{ActiveLook, IconButton};
 use crate::contract::overlay::{Anchor, PlacementKind, Popup, popup_ended};
@@ -28,7 +28,7 @@ use crate::style::{ComponentStyle, Corners, FocusLook, GlyphRole, RuleKind, Styl
 use crate::tabs::PanelTabLook;
 use craft_behavior::dock::{Column, DockEdge, Group};
 use craft_behavior::overlay::Side;
-use craft_behavior::{Axis, CursorIcon, DockSide, Metrics, PartKey, PressPhase, Sense, Value};
+use craft_behavior::{Axis, CancelReason, CursorIcon, DockSide, GesturePhase, Metrics, PartKey, PressPhase, Sense, Value};
 use craft_theme::ControlSize;
 use egui::{Id, IdMap, Pos2, Rect, Response, Ui, UiBuilder, Vec2};
 use std::cell::Cell;
@@ -354,6 +354,13 @@ pub struct IconicColumnOutput<P> {
     pub width: Option<f32>,
     /// The size the user gave the open flyout, with the top edge's offset from the icons when it moved.
     pub flyout: Option<FlyoutResize<P>>,
+    /// The pointer drags the column's inner edge or an edge of the open flyout, also in a pass without a move; not set
+    /// in the pass of the release or for a key's move.
+    pub dragging: bool,
+    /// The drag of the inner edge or of an edge of the open flyout ended in this pass without a release, by Escape for
+    /// one, and why (`Dismissed` for the flyout): the host gives back the size the drag began with. `None` when the host
+    /// ended the press on the inner edge, which keeps the width.
+    pub canceled: Option<CancelReason>,
 }
 
 /// The size the user gave an open flyout.
@@ -486,6 +493,9 @@ pub struct IconicColumn<'a, P: Value + Hash + 'static> {
     /// sit inside the card, inset by that on its outer side and by [`DockSizes::card`] on its top and bottom.
     #[prop]
     card: Option<CardInset>,
+    /// The docked columns beside this one: a band of a shared edge reaches as far into each as that column's own.
+    #[prop]
+    beside: ColumnsBeside,
     /// The look of the dock's panel tabs ([`DockConfig::tab_look`](super::DockConfig::tab_look)): the column's bar
     /// lies on the surface the groups' tab strips do.
     #[prop]
@@ -515,6 +525,10 @@ pub struct IconicColumn<'a, P: Value + Hash + 'static> {
     expand: bool,
     /// The size the user gave the open flyout this pass.
     flyout: Option<FlyoutResize<P>>,
+    /// What [`IconicColumnOutput::dragging`] reports.
+    dragging: bool,
+    /// What [`IconicColumnOutput::canceled`] reports.
+    canceled: Option<CancelReason>,
     /// In rail mode, what a click on an icon asked for this pass: the column collapsed (`true`) or expanded.
     rail_iconic: Option<bool>,
     /// In rail mode, the panel a click on its icon brought to the front this pass.
@@ -615,6 +629,7 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
             mode: IconicMode::Flyouts,
             within: Rect::NOTHING,
             card: None,
+            beside: ColumnsBeside::default(),
             tab_look: PanelTabLook::Plain,
             active_look: None,
             framed: false,
@@ -628,6 +643,8 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
             laid: None,
             expand: false,
             flyout: None,
+            dragging: false,
+            canceled: None,
             rail_iconic: None,
             front: None,
             icon_menu: None,
@@ -1043,6 +1060,8 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         }
         if self.bar == ColumnBar::Own {
             let edge = self.edge_divider(rect, &sizes.column);
+            self.dragging = divider::dragged(cx, EDGE, 0);
+            self.canceled = divider::canceled(cx, EDGE, 0);
             if let Some(coord) = divider::pointer_coord(cx, EDGE, 0, &edge) {
                 self.move_edge(rect, &edge, coord);
             }
@@ -1267,6 +1286,8 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
         let Some(view) = self.view.as_mut() else { return };
         let mut dismissed = false;
         let mut resized = None;
+        let mut dragging = false;
+        let mut canceled = false;
         for (at, plan) in plans.into_iter().enumerate() {
             let Some(FlyoutPlan { group, top_left, size, least, fixed, growth, icons_top }) = plan else { continue };
             let flyout = Flyout::new(opens, size, auto_collapse)
@@ -1301,6 +1322,14 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
             if let Some(change) = shown.placed
                 && let Some(panel) = group.panels.first()
             {
+                // The keyboard's Size mode has no pointer: each of its steps is a whole resize.
+                dragging |= change.pointer.is_some() && matches!(change.phase, GesturePhase::Begin | GesturePhase::Update);
+                // A canceled drag reports the rect it began with, which is no size the user gave. The Size mode reports it
+                // too, and its steps have to go back.
+                if change.phase == GesturePhase::Cancel && change.kind != PlacementKind::Keyboard {
+                    canceled = true;
+                    continue;
+                }
                 // Only the dimensions the dragged edge moves are reported, and only when they differ from what the column
                 // placed: the body may take another height at a new width, which is not a height the user gave.
                 let (across, down) = moves(change.kind);
@@ -1318,6 +1347,9 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
             cx.set(None);
         }
         self.flyout = resized;
+        self.dragging |= dragging;
+        // The layer that runs the resize does not say why it was canceled.
+        self.canceled = self.canceled.or(canceled.then_some(CancelReason::Dismissed));
     }
 
     /// A context request on an icon or its name is kept for the next pass's `update` to open the icon's menu under it:
@@ -1366,6 +1398,8 @@ impl<P: Value + Hash + Debug + 'static> Component for IconicColumn<'_, P> {
             icon_picked: self.icon_picked,
             width: self.width,
             flyout: self.flyout,
+            dragging: self.dragging,
+            canceled: self.canceled,
         }
     }
 }
@@ -1429,39 +1463,39 @@ impl<P: Value + Debug + Hash + 'static> IconicColumn<'_, P> {
 
     /// Registers the drop spots of the column the way an expanded column registers them: the bands of a dock
     /// column's two edges (a new column beside it), the seam on the separator between two icon groups (a new group
-    /// between them), the top of the first group and the bottom of the last down to the column's foot (a new group
-    /// above or below), and the cells of each icon group (join its tabs). A floating column registers no edge bands:
-    /// nothing goes beside it. The column's rect keeps a drag's name off the icons.
+    /// between them), the top of the first group with the bar over it and the bottom of the last down to the column's foot
+    /// (a new group above or below), and the cells of each icon group (join its tabs). A floating column registers no edge
+    /// bands: nothing goes beside it. The column's rect keeps a drag's name off the icons.
     fn register(&self, ctx: &egui::Context, rect: Rect, rtl: bool, plan: &Plan, sizes: &IconicSizes) {
         let anchor = |group: usize| self.column.groups.get(group).and_then(|group| group.panels.first());
         let Some(first) = anchor(0) else { return };
         DockTargets::<P>::register_icons(ctx, self.dock, rect);
         if self.bar == ColumnBar::Own {
-            register_edges(ctx, self.dock, first, rect, rtl, &sizes.column);
+            register_edges(ctx, self.dock, first, (rect, sizes.column.edge_reach(true, rect.width())), self.beside, rtl, &sizes.column);
         }
         let half = sizes.column.seam_band * 0.5;
-        // How far the top and bottom bands reach into a group's cells: a quarter of a short group leaves its middle
-        // to the join.
+        // How far a band reaches into a group's cells: a quarter of a short group leaves its middle to the join.
         let reach = |group: &Rect| half.min(group.height() * 0.25);
         let mut above: Option<(&P, Rect)> = None;
         for (at, group) in &plan.groups {
             let Some(panel) = anchor(*at) else { continue };
             DockTargets::register(ctx, self.dock, DockSpot::group(panel.clone(), DockSide::Center), *group);
             if let Some((before, over)) = above {
-                let middle = (over.bottom() + group.top()) * 0.5;
-                let seam = Rect::from_x_y_ranges(group.x_range(), (middle - half)..=(middle + half));
-                DockTargets::register(ctx, self.dock, DockSpot::seam(before.clone(), panel.clone()), seam);
+                let seam = Rect::from_x_y_ranges(group.x_range(), (over.bottom() - reach(&over))..=(group.top() + reach(group)));
+                // The mark's line lies in the middle of the separator.
+                let separator = Rect::from_x_y_ranges(group.x_range(), over.bottom()..=group.top());
+                DockTargets::register_in(ctx, self.dock, DockSpot::seam(before.clone(), panel.clone()), seam, separator);
             }
             above = Some((panel, *group));
         }
         if let Some((_, top)) = plan.groups.first() {
-            let band = Rect::from_x_y_ranges(top.x_range(), plan.body.top()..=(top.top() + reach(top)));
+            let band = Rect::from_x_y_ranges(top.x_range(), rect.top()..=(top.top() + reach(top)));
             DockTargets::register_in(ctx, self.dock, DockSpot::group(first.clone(), DockSide::Top), band, *top);
         }
         if let Some((at, bottom)) = plan.groups.last()
             && let Some(last) = anchor(*at)
         {
-            let band = Rect::from_x_y_ranges(bottom.x_range(), (bottom.bottom() - reach(bottom))..=plan.body.bottom().max(bottom.bottom()));
+            let band = Rect::from_x_y_ranges(bottom.x_range(), (bottom.bottom() - reach(bottom))..=rect.bottom().max(bottom.bottom()));
             DockTargets::register_in(ctx, self.dock, DockSpot::group(last.clone(), DockSide::Bottom), band, *bottom);
         }
     }

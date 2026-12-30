@@ -6,28 +6,26 @@
 //! with the owner marker in it, on X11 as a native offer with the file list's paths prepared once,
 //! whose content the native reader compares to tell whether the copy is still ours.
 
-#[cfg(not(target_os = "linux"))]
-use std::io::Read;
 use std::path::PathBuf;
 #[cfg(target_os = "linux")]
 use std::sync::Weak;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[cfg(target_os = "linux")]
-use craft_wayland::clipboard::{OfferRead, OfferReceipt, ReadError as WaylandReadError, WaylandClipboard, WriteError as WaylandWriteError};
+use craft_wayland::clipboard::{OfferRead, OfferReceipt, WaylandClipboard, WriteError as WaylandWriteError};
+use craft_wayland::pipe::{READ_STALL_TIMEOUT, ReadError as WaylandReadError, read_pipe};
 #[cfg(target_os = "linux")]
 use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
-use wl_clipboard_rs::copy::{self, MimeSource, Options, Source};
 use wl_clipboard_rs::paste::{self, ClipboardType, Seat, get_contents, get_mime_types_ordered};
 use wl_clipboard_rs::utils::is_text;
 
 use super::{Content, Plan};
-use crate::clipboard::backend::{SystemPaste, unix_copied_files};
+use crate::clipboard::backend::{SystemPaste, system_error, unix_copied_files};
 use crate::clipboard::convert::{FILE_LIST_BYTES, uri_list};
 use crate::clipboard::facade::hash_bytes;
-use crate::clipboard::reopen::{Asker, Reopen};
+use crate::clipboard::reopen::{Asker, FIRST_WAIT, MAX_WAIT, Reopen};
 use crate::clipboard::types::{
     BITMAP, ClipFormat, ClipboardError, ClipboardImage, EMF, EPS, GNOME_COPIED_FILES, HTML, MATHML, PDF, PNG, PORTAL_FILE_TRANSFER, RGBA8, RTF, SVG,
     TEXT, URI_LIST, is_app_type,
@@ -54,8 +52,7 @@ const OWNER_MIME: &str = "application/x-craft-clipboard-owner";
 const RTF_MIMES: [&str; 3] = ["text/rtf", "application/rtf", "text/richtext"];
 /// Most formats looked at, so a hostile owner's list can't make the app allocate without end.
 const MAX_TYPES: usize = 128;
-/// Most encoded image bytes read before decoding on `wl_data_device` (128 MiB).
-#[cfg(target_os = "linux")]
+/// Most encoded image bytes read before decoding on Wayland (128 MiB), where this crate decodes them.
 const MAX_ENCODED_IMAGE_BYTES: u64 = 128 << 20;
 /// Most bytes in a Flatpak FileTransfer portal key.
 const MAX_PORTAL_KEY_BYTES: u64 = 1024;
@@ -163,9 +160,13 @@ fn unix_uri_paths(bytes: &[u8], expected: usize) -> Vec<PathBuf> {
         .collect()
 }
 
-fn image_matches(bytes: &[u8], hash: u64, width: u32, height: u32, rgba_bytes: u64) -> bool {
+/// Checks the PNG palette, then decodes with allocation limits and compares the dimensions, RGBA byte count, and pixel hash.
+pub(super) fn image_matches(bytes: &[u8], hash: u64, width: u32, height: u32, rgba_bytes: u64) -> bool {
     use image::ImageDecoder;
 
+    if craft_png::check_palette(bytes).is_err() {
+        return false;
+    }
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(width);
@@ -207,9 +208,108 @@ pub(super) struct State {
     offer_client: Option<Arc<WaylandClipboard>>,
     receipt_tracker: Option<Arc<x11_receipt::ReceiptTracker>>,
     data_control: Option<bool>,
+    data_control_retry: DataControlRetry,
+    /// How long a question to the compositor waits for its answer: [`questions::ANSWER_WAIT`], or what a test sets.
+    compositor_wait: Duration,
+    /// How long a copy or a clear waits until the display server has it: as long as `compositor_wait`, or what a test
+    /// sets.
+    publish_wait: Duration,
+    /// A copy or a clear of this clipboard was given up since [`State::take_given_up`] was last asked.
+    given_up: bool,
     deferred: bool,
+    /// How long a data-control owner may send nothing during a deferred bitmap read: the whole read,
+    /// [`x11::PIECES_WAIT`], as an app can take a while to encode a large picture, or what a test sets.
+    deferred_image_stall: Duration,
+    /// How long a deferred read lasts, [`x11::PIECES_WAIT`], or what a test sets.
+    pub(super) deferred_wait: Duration,
+    /// How long the X11 owner may take to begin its answer to a content request: [`x11::READ_WAIT`], or
+    /// [`x11::TEXT_REPLY_WAIT`] while text or HTML is read.
+    reply_wait: Duration,
     #[cfg(test)]
     fake: Option<FakeOffer>,
+}
+
+/// Why the compositor gave no list of the clipboard's types.
+enum TypesError {
+    /// It gave no answer in time, or an earlier question still waits for one ([`questions::ask`]).
+    Silent,
+    Failed(paste::Error),
+}
+
+impl TypesError {
+    /// [`has_data_control`] for this error; no answer does not tell.
+    fn has_data_control(&self) -> Option<bool> {
+        match self {
+            Self::Silent => None,
+            Self::Failed(error) => has_data_control(error),
+        }
+    }
+}
+
+impl From<paste::Error> for TypesError {
+    fn from(error: paste::Error) -> Self {
+        Self::Failed(error)
+    }
+}
+
+impl std::fmt::Display for TypesError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Silent => f.write_str(NO_ANSWER),
+            Self::Failed(error) => error.fmt(f),
+        }
+    }
+}
+
+/// What the log says when the compositor gives no answer in time.
+const NO_ANSWER: &str = "the Wayland compositor did not answer in time";
+
+/// The error of a copy or a clear that the display server did not take in time, and of each one after it while the
+/// server may still take it.
+const NOT_PUBLISHED: &str = "the display server did not take the copy in time";
+
+/// When the paste probe may ask the compositor for data control again. Each question opens a connection, and one whose
+/// error does not tell whether there is data control ([`has_data_control`]) comes back as often as it is asked: from a
+/// `WAYLAND_DISPLAY` that nothing listens on, for one. A question without an answer in time counts as such an error.
+#[derive(Default)]
+struct DataControlRetry {
+    /// When the probe's last question got such an error, or the user's first one, and how long the probe waits from
+    /// then on.
+    failed: Option<(Instant, Duration)>,
+    /// How many questions were asked.
+    #[cfg(test)]
+    asked: usize,
+}
+
+impl DataControlRetry {
+    /// The answer of `ask`, or `None` when `asker` is the probe and its wait is not over. The wait starts at
+    /// [`FIRST_WAIT`] and doubles each time the probe gets such an error, up to [`MAX_WAIT`]. A Copy or Paste of the
+    /// user's always asks, and such an error leaves a wait that is running as it is. Any other answer ends the wait.
+    fn ask<E: Into<TypesError>>(
+        &mut self,
+        asker: Asker,
+        now: impl Fn() -> Instant,
+        ask: impl FnOnce() -> Result<Vec<String>, E>,
+    ) -> Option<Result<Vec<String>, TypesError>> {
+        if asker == Asker::Probe
+            && let Some((at, wait)) = self.failed
+            && now().saturating_duration_since(at) < wait
+        {
+            return None;
+        }
+        #[cfg(test)]
+        {
+            self.asked += 1;
+        }
+        let answer = ask().map_err(Into::into);
+        let unclear = answer.as_ref().is_err_and(|error| error.has_data_control().is_none());
+        self.failed = unclear.then(|| match self.failed {
+            None => (now(), FIRST_WAIT),
+            Some((_, wait)) if asker == Asker::Probe => (now(), (wait * 2).min(MAX_WAIT)),
+            Some(failed) => failed,
+        });
+        Some(answer)
+    }
 }
 
 /// A stand-in for the OS clipboard in tests: the formats it lists, the bytes behind each, and how often it was listed.
@@ -238,7 +338,14 @@ impl State {
             offer_client: None,
             receipt_tracker: None,
             data_control: None,
+            data_control_retry: DataControlRetry::default(),
+            compositor_wait: questions::ANSWER_WAIT,
+            publish_wait: questions::ANSWER_WAIT,
+            given_up: false,
             deferred: false,
+            deferred_image_stall: x11::PIECES_WAIT,
+            deferred_wait: x11::PIECES_WAIT,
+            reply_wait: x11::READ_WAIT,
             #[cfg(test)]
             fake: None,
         }
@@ -247,6 +354,59 @@ impl State {
     #[cfg(test)]
     pub(super) fn set_fake(&mut self, fake: FakeOffer) {
         self.fake = Some(fake);
+    }
+
+    #[cfg(test)]
+    #[cfg(target_os = "linux")]
+    pub(super) fn set_compositor_wait(&mut self, wait: Duration) {
+        self.compositor_wait = wait;
+    }
+
+    #[cfg(test)]
+    #[cfg(target_os = "linux")]
+    pub(super) fn set_publish_wait(&mut self, wait: Duration) {
+        self.publish_wait = wait;
+    }
+
+    #[cfg(test)]
+    #[cfg(target_os = "linux")]
+    pub(super) fn set_deferred_image_stall(&mut self, stall: Duration) {
+        self.deferred_image_stall = stall;
+    }
+
+    /// What `publish`, which puts a copy on the clipboard or clears it, gives on a worker within
+    /// [`State::publish_wait`]. Past that the write is given up: it may still reach the clipboard, so until its worker
+    /// ends no other write starts ([`State::check_unfinished`]).
+    fn publish<T: Send + 'static>(&mut self, publish: impl FnOnce() -> T + Send + 'static) -> Result<T, ClipboardError> {
+        questions::publish(self.publish_wait, publish).map_err(|missed| {
+            self.given_up |= missed == questions::Missed::GivenUp;
+            ClipboardError::Other(NOT_PUBLISHED.to_owned())
+        })
+    }
+
+    /// Fails while a write that was given up may still reach the clipboard, where it would replace a newer one.
+    pub(super) fn check_unfinished(&self) -> Result<(), ClipboardError> {
+        if questions::unfinished() { Err(ClipboardError::Other(NOT_PUBLISHED.to_owned())) } else { Ok(()) }
+    }
+
+    /// Whether a write was given up since the last call, so the clipboard may come to hold it.
+    pub(super) fn take_given_up(&mut self) -> bool {
+        std::mem::take(&mut self.given_up)
+    }
+
+    /// Clears the clipboard through arboard, on a handle of the worker's own ([`State::publish`]).
+    pub(super) fn clear(&mut self) -> Result<(), ClipboardError> {
+        self.publish(|| arboard::Clipboard::new().and_then(|mut clipboard| clipboard.clear()))?.map_err(system_error)
+    }
+
+    /// Opens arboard's clipboard. On Wayland arboard asks the compositor for data control first, so this waits for it as
+    /// long as any other question of a read that ends at `end` does ([`State::question_wait`]).
+    pub(super) fn open_arboard(&self, end: Option<Instant>) -> Result<arboard::Clipboard, String> {
+        let open = || arboard::Clipboard::new().map_err(|error| error.to_string());
+        if std::env::var_os("WAYLAND_DISPLAY").is_none() {
+            return open();
+        }
+        self.question_wait(end).and_then(|wait| questions::ask(wait, open)).unwrap_or_else(|| Err(NO_ANSWER.to_owned()))
     }
 
     pub(super) fn begin_read(&mut self) {
@@ -264,11 +424,28 @@ impl State {
         self.read_end.unwrap_or_else(|| Instant::now() + self.pieces_wait())
     }
 
+    /// [`State::read_deadline`] of a deferred read, which arboard's part of it shares; `None` in any other read.
+    pub(super) fn deferred_end(&self) -> Option<Instant> {
+        self.deferred.then(|| self.read_deadline())
+    }
+
+    /// How long a question to the compositor waits in a read that ends at `end`: [`State::compositor_wait`], or what is
+    /// left of the read when that is less. `None` once the read is over.
+    fn question_wait(&self, end: Option<Instant>) -> Option<Duration> {
+        let Some(end) = end else { return Some(self.compositor_wait) };
+        let left = end.saturating_duration_since(Instant::now());
+        (!left.is_zero()).then(|| self.compositor_wait.min(left))
+    }
+
     fn read_content(&mut self, target: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
         self.ask_content(target, limit).map(x11::Content::bytes)
     }
 
     fn ask_content(&mut self, target: &str, limit: u64) -> Result<x11::Content, ClipboardError> {
+        #[cfg(test)]
+        if let Some(fake) = &self.fake {
+            return Ok(fake.payloads.get(target).cloned().map_or(x11::Content::Unavailable, x11::Content::Bytes));
+        }
         let end = self.read_deadline();
         if self.first_target.is_none() {
             self.first_target = Some(target.to_owned());
@@ -280,7 +457,16 @@ impl State {
                 .entry(target.to_owned())
                 .or_insert_with(|| Reopen::new(&X11_CONTENT_LOGGED).named("the X11 connection for clipboard content"))
         };
-        x11::ask_until(cache, target, limit, end)
+        x11::ask_until(cache, target, limit, end, self.reply_wait)
+    }
+
+    /// Runs `read`, a read of text or HTML, which gives the owner up to [`x11::TEXT_REPLY_WAIT`] to answer, within
+    /// [`State::read_deadline`].
+    fn read_as_text<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> T {
+        let previous = std::mem::replace(&mut self.reply_wait, x11::TEXT_REPLY_WAIT);
+        let result = read(self);
+        self.reply_wait = previous;
+        result
     }
 
     fn content_targets(&mut self) -> (Vec<String>, bool) {
@@ -297,12 +483,38 @@ impl State {
         x11::reopened(&mut self.x11, Asker::User, Instant::now, || x11::Targets::connect_until(end))?.listed_until(end)
     }
 
+    /// Whether arboard reads the X11 selection: outside Wayland, and once the compositor is known to have no data
+    /// control, which is asked here when no read has found out yet.
+    fn arboard_reads_x11(&mut self) -> bool {
+        #[cfg(test)]
+        if self.fake.is_some() {
+            return true;
+        }
+        if std::env::var_os("WAYLAND_DISPLAY").is_none() {
+            return true;
+        }
+        if self.data_control.is_none() {
+            data_control_types(self, Asker::User, self.read_end);
+        }
+        self.data_control == Some(false)
+    }
+
+    /// The formats the X11 selection's owner lists, from the read's list `offered`, and whether the list is whole. `None`
+    /// for an empty list, which may be one the owner didn't give, and where arboard doesn't read the X11 selection.
+    fn x11_list<'a>(&mut self, offered: &'a mut Option<Offered>) -> Option<(&'a [String], bool)> {
+        if !self.arboard_reads_x11() {
+            return None;
+        }
+        let offered = offered.get_or_insert_with(|| content_offered(self));
+        (!offered.wayland && !offered.formats.is_empty()).then_some((offered.formats.as_slice(), offered.whole))
+    }
+
     pub(super) fn set_deferred(&mut self, deferred: bool) {
         self.deferred = deferred;
     }
 
     pub(super) fn pieces_wait(&self) -> std::time::Duration {
-        if self.deferred { x11::PIECES_WAIT } else { x11::SYNC_PIECES_WAIT }
+        if self.deferred { self.deferred_wait } else { x11::SYNC_PIECES_WAIT }
     }
 
     #[cfg(target_os = "linux")]
@@ -568,15 +780,7 @@ pub(in crate::clipboard) fn read_x11_paste(
 ) -> Result<SystemPaste, ClipboardError> {
     with_x11_offer(state, offer, |state| {
         let (formats, cut) = x11_formats(state)?;
-        let mut text = None;
-        for mime in ["UTF8_STRING", UTF8_TEXT, "text/plain", "STRING"] {
-            if let Some(bytes) = read_x11_format(state, &formats, cut, mime, text_limit)?
-                && let Some(decoded) = decode_clipboard_text(bytes, mime == "STRING", text_limit)?
-            {
-                text = Some(decoded);
-                break;
-            }
-        }
+        let text = x11_text(state, &formats, cut, &["UTF8_STRING", UTF8_TEXT, "text/plain", "STRING"], text_limit)?;
         // An empty document is no artwork, so the files are read instead.
         let svg = read_x11_format(state, &formats, cut, SVG, text_limit)?.filter(|svg| !svg.is_empty());
         let files = if svg.is_none() { x11_files(state, &formats, cut, file_limit)? } else { None };
@@ -636,6 +840,52 @@ fn read_x11_format(state: &mut State, formats: &[String], cut: bool, mime: &str,
         x11::Content::Lost => Err(ClipboardError::TimedOut),
         content => Ok(content.bytes()),
     }
+}
+
+/// The text of an X11 offer, from the first name in `order` that gives text. `STRING` is Latin-1; the others are read as
+/// UTF-8.
+fn x11_text(state: &mut State, formats: &[String], cut: bool, order: &[&str], limit: u64) -> Result<Option<String>, ClipboardError> {
+    for &mime in order {
+        if let Some(bytes) = read_x11_format(state, formats, cut, mime, limit)?
+            && let Some(text) = decode_clipboard_text(bytes, mime == "STRING", limit)?
+        {
+            return Ok(Some(text));
+        }
+    }
+    Ok(None)
+}
+
+/// The text of an X11 owner by a name it lists, and `None` where arboard reads it: when `UTF8_STRING` is listed, and when
+/// no listed name gives text but the list is cut or has `TEXT`, whose encoding the owner picks. arboard requests
+/// `UTF8_STRING` first, whatever the owner lists, and fails when the owner answers with another type instead of
+/// refusing, as `xclip` does.
+pub(super) fn read_x11_text(state: &mut State, limit: u64, offered: &mut Option<Offered>) -> Option<Result<Option<String>, ClipboardError>> {
+    let (formats, whole) = state.x11_list(offered)?;
+    if formats.iter().any(|name| name == "UTF8_STRING") {
+        return None;
+    }
+    match state.read_as_text(|state| x11_text(state, formats, false, &["UTF8_STRING", UTF8_TEXT, "STRING", "text/plain"], limit)) {
+        Ok(None) if !whole || offered_name(formats, "TEXT").is_some() => None,
+        text => Some(text),
+    }
+}
+
+/// The HTML of an X11 owner by a name it lists, and `None` where arboard, which requests only `text/html`, reads it: when
+/// that name is listed, and when no listed name gives HTML but the list is cut.
+pub(super) fn read_x11_html(state: &mut State, limit: u64, offered: &mut Option<Offered>) -> Option<Result<Option<String>, ClipboardError>> {
+    let (formats, whole) = state.x11_list(offered)?;
+    if formats.iter().any(|name| name == HTML) {
+        return None;
+    }
+    match state.read_as_text(|state| x11_text(state, formats, false, &HTML_ALIASES, limit)) {
+        Ok(None) if !whole => None,
+        html => Some(html),
+    }
+}
+
+/// Whether an X11 owner lists its formats without PNG, the only bitmap arboard requests.
+pub(super) fn x11_lacks_image(state: &mut State, offered: &mut Option<Offered>) -> bool {
+    state.x11_list(offered).is_some_and(|(formats, whole)| whole && offered_name(formats, PNG).is_none())
 }
 
 fn x11_files(state: &mut State, formats: &[String], cut: bool, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
@@ -806,17 +1056,25 @@ fn has_data_control(error: &paste::Error) -> Option<bool> {
     }
 }
 
-fn data_control_types(state: &mut State) -> Option<Vec<String>> {
+/// The types on offer through data control, where the question to the compositor ends at `end` ([`State::question_wait`]).
+/// `None` without data control or an answer. A question not asked because `end` has passed is no failed one for
+/// [`DataControlRetry`].
+fn data_control_types(state: &mut State, asker: Asker, end: Option<Instant>) -> Option<Vec<String>> {
     std::env::var_os("WAYLAND_DISPLAY")?;
     if state.data_control == Some(false) {
         return None;
     }
-    match get_mime_types_ordered(ClipboardType::Regular, Seat::Unspecified) {
+    let wait = state.question_wait(end)?;
+    let ask = || match questions::ask(wait, || get_mime_types_ordered(ClipboardType::Regular, Seat::Unspecified)) {
+        Some(answer) => answer.map_err(TypesError::Failed),
+        None => Err(TypesError::Silent),
+    };
+    match state.data_control_retry.ask(asker, Instant::now, ask)? {
         Ok(types) => {
             state.data_control = Some(true);
             Some(limit_types(types))
         }
-        Err(error) => match has_data_control(&error) {
+        Err(error) => match error.has_data_control() {
             Some(true) => {
                 state.data_control = Some(true);
                 Some(Vec::new())
@@ -835,12 +1093,31 @@ fn data_control_types(state: &mut State) -> Option<Vec<String>> {
 }
 
 fn resolve_wayland(state: &mut State) -> Option<(WaylandBackend, Vec<String>)> {
-    if let Some(types) = data_control_types(state) {
+    resolve_wayland_for(state, Asker::User)
+}
+
+/// [`resolve_wayland`], where the paste probe asks for data control only once its wait is over ([`DataControlRetry`]).
+fn resolve_wayland_for(state: &mut State, asker: Asker) -> Option<(WaylandBackend, Vec<String>)> {
+    resolve_wayland_until(state, asker, None)
+}
+
+/// [`resolve_wayland`] for the content of a type that is read by [`State::read_deadline`]: the question ends with the
+/// read, and nothing is asked once it is over. Text, HTML and bitmaps do not use it, as arboard reads them from data
+/// control with a time limit of their own.
+fn resolve_wayland_in_read(state: &mut State) -> Option<(WaylandBackend, Vec<String>)> {
+    let end = state.read_end;
+    state.question_wait(end)?;
+    resolve_wayland_until(state, Asker::User, end)
+}
+
+/// [`resolve_wayland_for`], where the questions to the compositor and to the attached display end at `end`.
+fn resolve_wayland_until(state: &mut State, asker: Asker, end: Option<Instant>) -> Option<(WaylandBackend, Vec<String>)> {
+    if let Some(types) = data_control_types(state, asker, end) {
         return Some((WaylandBackend::DataControl, types));
     }
     #[cfg(target_os = "linux")]
     if let Some(wl) = state.wayland_clipboard() {
-        return match wl.formats() {
+        return match end.map_or_else(|| wl.formats(), |end| wl.formats_until(end)) {
             Ok(types) => Some((WaylandBackend::DataDevice(wl), limit_types(types))),
             Err(error) => {
                 log::debug!("Wayland wl_data_device formats failed: {error}");
@@ -851,10 +1128,40 @@ fn resolve_wayland(state: &mut State) -> Option<(WaylandBackend, Vec<String>)> {
     None
 }
 
+/// Whether the compositor owes the answer to an earlier question ([`questions::silent`]), unless it is known to have no
+/// data control: arboard's open handle is then X11's. Waits for a question another thread asks now as long as for one of
+/// its own in a read that ends at `end`.
+pub(super) fn compositor_silent(state: &State, end: Option<Instant>) -> bool {
+    state.data_control != Some(false) && questions::silent(state.question_wait(end).unwrap_or_default())
+}
+
+/// Whether a read that ends at `end` is over while a display is attached, so no other clipboard answers in its place.
+#[cfg(target_os = "linux")]
+fn attached_read_over(state: &mut State, end: Option<Instant>) -> bool {
+    state.question_wait(end).is_none() && state.wayland_clipboard().is_some()
+}
+
+/// Whether a deferred read is over while a display is attached and data control is not known to be the clipboard. The
+/// attached display was then not asked, or did not answer, so what it has is not known.
+pub(super) fn attached_read_ran_out(state: &mut State) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let end = state.read_end.filter(|_| state.deferred);
+        state.data_control != Some(true) && attached_read_over(state, end)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = state;
+        false
+    }
+}
+
+/// Whether reads use the attached display. In a read that is over they do whenever there is one, without a question.
 pub(super) fn uses_data_device(state: &mut State) -> bool {
     #[cfg(target_os = "linux")]
     {
-        matches!(resolve_wayland(state), Some((WaylandBackend::DataDevice(_), _)))
+        let end = state.read_end;
+        matches!(resolve_wayland_until(state, Asker::User, end), Some((WaylandBackend::DataDevice(_), _))) || attached_read_over(state, end)
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -866,7 +1173,7 @@ pub(super) fn uses_data_device(state: &mut State) -> bool {
 /// The Wayland offer's MIME types, best first; `None` outside Wayland or without a data-control
 /// or `wl_data_device` backend, where X11 answers.
 fn wayland_types(state: &mut State) -> Option<Vec<String>> {
-    resolve_wayland(state).map(|(_, types)| types)
+    resolve_wayland_in_read(state).map(|(_, types)| types)
 }
 
 /// The first [`MAX_TYPES`] of a Wayland offer's `types`, followed by the file-list and owner
@@ -925,58 +1232,84 @@ pub(super) fn read_marked(state: &mut State, mime: &str, marker: &str, limit: u6
     x11::read_marked(mime, marker, limit, Instant::now() + x11::ANSWER_WAIT)
 }
 
+/// Why [`data_control_pipe`] gave no pipe.
+#[derive(Debug, PartialEq, Eq)]
+enum NoPipe {
+    /// The compositor has no seat, so it has no clipboard. arboard uses X11 then.
+    NoSeats,
+    /// The type is not on offer.
+    NotOffered,
+    /// The time of the read was over before the question.
+    OutOfTime,
+    /// [`ClipboardError::Unavailable`] when the compositor does not answer.
+    Failed(ClipboardError),
+}
+
+/// The pipe that the owner of the data-control offer sends `mime` on. The question waits for `wait`, which is
+/// [`State::question_wait`].
+fn data_control_pipe(mime: &str, wait: Option<Duration>) -> Result<impl std::os::fd::AsFd + use<>, NoPipe> {
+    let answer = match wait {
+        Some(wait) => {
+            let mime = mime.to_owned();
+            questions::ask(wait, move || get_contents(ClipboardType::Regular, Seat::Unspecified, paste::MimeType::Specific(&mime)))
+        }
+        // An earlier question can have used up the time without an answer.
+        None if questions::unanswered() => None,
+        None => return Err(NoPipe::OutOfTime),
+    };
+    match answer {
+        Some(Ok((pipe, _))) => Ok(pipe),
+        Some(Err(paste::Error::NoSeats)) => Err(NoPipe::NoSeats),
+        Some(Err(paste::Error::ClipboardEmpty | paste::Error::NoMimeType)) => Err(NoPipe::NotOffered),
+        Some(Err(error)) => Err(NoPipe::Failed(ClipboardError::Other(error.to_string()))),
+        None => {
+            log::debug!("no clipboard data: {NO_ANSWER}");
+            Err(NoPipe::Failed(ClipboardError::Unavailable))
+        }
+    }
+}
+
 /// One Wayland MIME type's bytes, at most `limit` of them, read by [`State::read_deadline`]; `Ok(None)` once that has
-/// passed, as on X11.
+/// passed, as on X11. A question the compositor leaves without an answer ends then too, or after its own wait when that
+/// is shorter.
 fn wayland_read(state: &mut State, mime: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
     let end = state.read_deadline();
     if Instant::now() >= end {
         return Ok(None);
     }
     #[cfg(target_os = "linux")]
-    if data_control_types(state).is_none()
+    if data_control_types(state, Asker::User, Some(end)).is_none()
         && let Some(wl) = state.wayland_clipboard()
     {
         return wl.read(mime, limit, end).map_err(|error| wayland_read_error(error, limit));
     }
-    let (pipe, _) = match get_contents(ClipboardType::Regular, Seat::Unspecified, paste::MimeType::Specific(mime)) {
-        Ok(contents) => contents,
-        Err(paste::Error::NoSeats | paste::Error::ClipboardEmpty | paste::Error::NoMimeType) => return Ok(None),
-        Err(error) => return Err(ClipboardError::Other(error.to_string())),
-    };
-    #[cfg(target_os = "linux")]
-    return data_control_bytes(pipe, limit, end, craft_wayland::clipboard::READ_STALL_TIMEOUT);
-    #[cfg(not(target_os = "linux"))]
-    {
-        let mut out = Vec::new();
-        pipe.take(limit.saturating_add(1)).read_to_end(&mut out).map_err(|error| ClipboardError::Other(error.to_string()))?;
-        if out.len() as u64 > limit {
-            return Err(ClipboardError::TooLarge { limit });
-        }
-        Ok(Some(out))
+    match data_control_pipe(mime, state.question_wait(Some(end))) {
+        Ok(pipe) => data_control_bytes(pipe, limit, end, READ_STALL_TIMEOUT),
+        Err(NoPipe::NoSeats | NoPipe::NotOffered | NoPipe::OutOfTime) => Ok(None),
+        Err(NoPipe::Failed(error)) => Err(error),
     }
 }
 
 /// The bytes a data-control owner sends on `pipe`, at most `limit` of them, read with the `wl_data_device` reader's
 /// loop; `Ok(None)` when it stops sending for `stall` or has not closed the pipe by `end`, so an unfinished transfer
 /// reads as absent, as on X11.
-#[cfg(target_os = "linux")]
 pub(super) fn data_control_bytes(
     pipe: impl std::os::fd::AsFd,
     limit: u64,
     end: Instant,
     stall: std::time::Duration,
 ) -> Result<Option<Vec<u8>>, ClipboardError> {
-    let bytes = craft_wayland::clipboard::read_pipe(pipe, limit, end, stall).map_err(|error| wayland_read_error(error, limit))?;
+    let bytes = read_pipe(pipe, limit, end, stall).map_err(|error| wayland_read_error(error, limit))?;
     if bytes.is_none() {
         log::debug!("the Wayland data-control owner did not finish sending the clipboard's data");
     }
     Ok(bytes)
 }
 
-#[cfg(target_os = "linux")]
 fn wayland_read_error(error: WaylandReadError, limit: u64) -> ClipboardError {
     match error {
         WaylandReadError::TooLarge => ClipboardError::TooLarge { limit },
+        WaylandReadError::TimedOut => ClipboardError::TimedOut,
         WaylandReadError::Failed(reason) => ClipboardError::Other(reason),
     }
 }
@@ -1096,7 +1429,7 @@ pub(super) fn clear_wayland_data_device(state: &mut State) -> Option<Result<(), 
     None
 }
 
-/// Writes `plan` via `wl-clipboard-rs` (`data-control`) or `wl_data_device` when active.
+/// Writes `plan` via `data-control` or `wl_data_device` when active.
 /// Returns `None` when X11 should handle the write.
 pub(super) fn try_wayland_write(state: &mut State, plan: &Plan<'_>, owner: &[u8]) -> Option<Result<usize, ClipboardError>> {
     let backend = resolve_wayland(state)?.0;
@@ -1107,14 +1440,13 @@ pub(super) fn try_wayland_write(state: &mut State, plan: &Plan<'_>, owner: &[u8]
     };
     match backend {
         WaylandBackend::DataControl => {
-            let sources = offer
-                .into_iter()
-                .map(|(mime, data)| MimeSource { source: Source::Bytes(data.into()), mime_type: copy::MimeType::Specific(mime.into()) })
-                .collect();
-            let mut options = Options::new();
-            options.omit_additional_text_mime_types(true);
-            if let Err(error) = options.copy_multi(sources) {
-                return Some(Err(ClipboardError::Other(error.to_string())));
+            let items = offer.into_iter().map(|(mime, data)| (mime.to_owned(), data)).collect();
+            // Its own connection waits for the compositor without a time limit, and ends once the compositor has the copy,
+            // so that a clear or a copy after this one, on another connection, can't arrive before it.
+            match state.publish(move || craft_wayland::data_control_copy::publish(items)) {
+                Ok(Ok(())) => {}
+                Ok(Err(reason)) => return Some(Err(ClipboardError::Other(reason))),
+                Err(error) => return Some(Err(error)),
             }
         }
         #[cfg(target_os = "linux")]
@@ -1170,8 +1502,7 @@ pub(super) fn read_wayland_text(state: &mut State, limit: u64) -> Option<Result<
         let bytes = match wl.read(mime, limit, state.read_deadline()) {
             Ok(Some(bytes)) => bytes,
             Ok(None) => return Some(Ok(None)),
-            Err(WaylandReadError::TooLarge) => return Some(Err(ClipboardError::TooLarge { limit })),
-            Err(WaylandReadError::Failed(reason)) => return Some(Err(ClipboardError::Other(reason))),
+            Err(error) => return Some(Err(wayland_read_error(error, limit))),
         };
         let text = match String::from_utf8(bytes) {
             Ok(text) => text,
@@ -1196,8 +1527,7 @@ pub(super) fn read_wayland_html(state: &mut State, limit: u64) -> Option<Result<
         let bytes = match wl.read(mime, limit, state.read_deadline()) {
             Ok(Some(bytes)) => bytes,
             Ok(None) => return Some(Ok(None)),
-            Err(WaylandReadError::TooLarge) => return Some(Err(ClipboardError::TooLarge { limit })),
-            Err(WaylandReadError::Failed(reason)) => return Some(Err(ClipboardError::Other(reason))),
+            Err(error) => return Some(Err(wayland_read_error(error, limit))),
         };
         let html = decode_html_bytes(bytes);
         if html.len() as u64 > limit {
@@ -1222,10 +1552,14 @@ pub(super) fn decode_html_bytes(bytes: Vec<u8>) -> String {
     String::from_utf8_lossy(&bytes).trim_end_matches('\0').to_owned()
 }
 
-/// Reads a bitmap directly from `wl_data_device` when that backend is active (`None` otherwise).
+/// Reads a bitmap directly from `wl_data_device` when that backend is active (`None` otherwise). In a deferred read the
+/// questions end with the read. Once that is over, [`read_deferred_image`] answers, or this one with
+/// [`ClipboardError::TimedOut`] when the attached display may have the bitmap ([`attached_read_ran_out`]).
 pub(super) fn read_wayland_image(state: &mut State, limit: u64) -> Option<Result<Option<ClipboardImage>, ClipboardError>> {
     #[cfg(target_os = "linux")]
-    if let Some((WaylandBackend::DataDevice(wl), types)) = resolve_wayland(state) {
+    let end = state.read_end.filter(|_| state.deferred);
+    #[cfg(target_os = "linux")]
+    if let Some((WaylandBackend::DataDevice(wl), types)) = resolve_wayland_until(state, Asker::User, end) {
         let (mime, format) = if let Some(name) = offered_name(&types, PNG) {
             (name, image::ImageFormat::Png)
         } else if let Some(name) = BMP_ALIASES.into_iter().find_map(|alias| offered_name(&types, alias)) {
@@ -1236,17 +1570,42 @@ pub(super) fn read_wayland_image(state: &mut State, limit: u64) -> Option<Result
         let bytes = match wl.read(mime, MAX_ENCODED_IMAGE_BYTES, state.read_deadline()) {
             Ok(Some(bytes)) => bytes,
             Ok(None) => return Some(Ok(None)),
-            Err(WaylandReadError::TooLarge) => return Some(Err(ClipboardError::TooLarge { limit: MAX_ENCODED_IMAGE_BYTES })),
-            Err(WaylandReadError::Failed(reason)) => return Some(Err(ClipboardError::Other(reason))),
+            Err(error) => return Some(Err(wayland_read_error(error, MAX_ENCODED_IMAGE_BYTES))),
         };
         return Some(decode_image_bytes(&bytes, format, limit).map(Some));
     }
-    let _ = (state, limit);
-    None
+    let _ = limit;
+    attached_read_ran_out(state).then_some(Err(ClipboardError::TimedOut))
 }
 
-#[cfg(any(test, target_os = "linux"))]
+/// The bitmap of a data-control offer in a deferred read, from its PNG; `None` where arboard reads it from X11: outside
+/// Wayland, once the compositor is known to have no data control, and while it has no seat. arboard's data-control read
+/// has no time limit, and one on its worker would leave the worker and the pipe waiting. [`ClipboardError::TimedOut`]
+/// when the owner does not finish by [`State::read_deadline`], which the questions to the compositor count toward.
+pub(super) fn read_deferred_image(state: &mut State, limit: u64) -> Option<Result<Option<ClipboardImage>, ClipboardError>> {
+    std::env::var_os("WAYLAND_DISPLAY")?;
+    let end = state.read_deadline();
+    if state.data_control.is_none() {
+        data_control_types(state, Asker::User, Some(end));
+    }
+    if state.data_control == Some(false) {
+        return None;
+    }
+    // The PNG is asked for by name, as arboard does: `limit_types` can cut it from the offer's list.
+    let pipe = match data_control_pipe(PNG, state.question_wait(Some(end))) {
+        Ok(pipe) => pipe,
+        Err(NoPipe::NoSeats) => return None,
+        Err(NoPipe::NotOffered) => return Some(Ok(None)),
+        Err(NoPipe::OutOfTime) => return Some(Err(ClipboardError::TimedOut)),
+        Err(NoPipe::Failed(error)) => return Some(Err(error)),
+    };
+    let bytes = data_control_bytes(pipe, MAX_ENCODED_IMAGE_BYTES, end, state.deferred_image_stall);
+    let png = bytes.and_then(|bytes| bytes.ok_or(ClipboardError::TimedOut));
+    Some(png.and_then(|png| decode_image_bytes(&png, image::ImageFormat::Png, limit)).map(Some))
+}
+
 pub(super) fn decode_image_bytes(bytes: &[u8], format: image::ImageFormat, limit: u64) -> Result<ClipboardImage, ClipboardError> {
+    craft_png::check_palette(bytes).map_err(|_| ClipboardError::Undecodable)?;
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(limit.max(64 * 1024));
@@ -1416,7 +1775,7 @@ pub(super) fn wayland_offered(formats: Vec<String>, data_device: bool) -> Offere
 }
 
 fn offered_for(state: &mut State, asker: Asker) -> Offered {
-    if let Some((backend, formats)) = resolve_wayland(state) {
+    if let Some((backend, formats)) = resolve_wayland_for(state, asker) {
         return wayland_offered(formats, backend.is_data_device());
     }
     let (formats, whole) = state.targets_for(asker).map(x11::Targets::offered_and_whole).unwrap_or_default();
@@ -1427,7 +1786,7 @@ pub(super) fn offered(state: &mut State) -> Offered {
     offered_for(state, Asker::User)
 }
 
-/// [`offered`] for a content read: on X11 the targets are listed within the read's remaining
+/// [`offered`] for a content read: the types are listed within the read's remaining
 /// budget, and not at all once its deadline has passed.
 fn content_offered(state: &mut State) -> Offered {
     #[cfg(test)]
@@ -1435,13 +1794,16 @@ fn content_offered(state: &mut State) -> Offered {
         fake.listed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         return Offered { formats: fake.formats.clone(), data_device: false, wayland: false, whole: true };
     }
-    if let Some((backend, formats)) = resolve_wayland(state) {
+    if let Some((backend, formats)) = resolve_wayland_in_read(state) {
         return wayland_offered(formats, backend.is_data_device());
     }
-    Offered { formats: state.content_targets().0, data_device: false, wayland: false, whole: false }
+    let (formats, cut) = state.content_targets();
+    // An empty list may be one the owner didn't give.
+    let whole = !cut && !formats.is_empty();
+    Offered { formats, data_device: false, wayland: false, whole }
 }
 
-/// [`offered`] for the paste probe, which retries a failed X11 connection after the growing wait.
+/// [`offered`] for the paste probe, which retries a failed X11 or data-control connection after the growing wait.
 pub(super) fn probe_offered(state: &mut State) -> Offered {
     offered_for(state, Asker::Probe)
 }
@@ -1457,13 +1819,13 @@ pub(super) fn holds_encoded(state: &mut State, mime: &str) -> Option<bool> {
     holds_encoded_for(state, mime, Asker::User)
 }
 
-/// [`holds_encoded`] for the paste probe, which retries a failed X11 connection after the growing wait.
+/// [`holds_encoded`] for the paste probe, which retries as [`probe_offered`] does.
 pub(super) fn probe_holds_encoded(state: &mut State, mime: &str) -> Option<bool> {
     holds_encoded_for(state, mime, Asker::Probe)
 }
 
 fn holds_encoded_for(state: &mut State, mime: &str, asker: Asker) -> Option<bool> {
-    if !read_past_cut(mime) || wayland_types(state).is_some() {
+    if !read_past_cut(mime) || resolve_wayland_for(state, asker).is_some() {
         return None;
     }
     let (offered, cut) = state.targets_for(asker).map(x11::Targets::offered_and_cut).unwrap_or_default();
@@ -1504,6 +1866,9 @@ mod x11_wire;
 #[path = "unix_x11_receipt.rs"]
 mod x11_receipt;
 
+#[path = "unix_questions.rs"]
+mod questions;
+
 /// Linux asks through its own bounded client, so only the tests use the probe there.
 #[cfg(any(test, not(target_os = "linux")))]
 #[path = "unix_data_control.rs"]
@@ -1528,11 +1893,14 @@ mod x11 {
     use crate::clipboard::reopen::{Asker, Reopen};
     use crate::clipboard::types::ClipboardError;
 
-    /// How long a `TARGETS` request waits for the owner. The probe's worker waits, not the UI.
+    /// How long a `TARGETS` request waits for the owner: on the probe's worker, and on the calling thread for a Copy
+    /// or Paste, which has to know what is on offer before it can leave the rest to a worker.
     pub(super) const ANSWER_WAIT: Duration = Duration::from_millis(250);
     /// How long a content read waits for the selection's owner to answer, and for each piece of a
     /// transfer sent in pieces.
-    const READ_WAIT: Duration = Duration::from_secs(1);
+    pub(super) const READ_WAIT: Duration = Duration::from_secs(1);
+    /// How long a read of text or HTML waits for the owner to answer, as long as arboard's read of them.
+    pub(super) const TEXT_REPLY_WAIT: Duration = crate::clipboard::backend::TEXT_WAIT;
     /// How long a synchronous transfer sent in pieces may take in all (on the calling thread).
     pub(super) const SYNC_PIECES_WAIT: Duration = Duration::from_secs(2);
     /// How long a deferred transfer sent in pieces may take in all (off the UI thread).
@@ -2015,7 +2383,8 @@ mod x11 {
     pub(super) enum Content {
         /// The whole content.
         Bytes(Vec<u8>),
-        /// The owner refused the target, nobody owns the selection, or the answer has no bytes to read.
+        /// The owner refused the target, nobody owns the selection, or the answer has no bytes to read or holds
+        /// another type's content.
         Unavailable,
         /// No whole answer arrived in time, or there is no connection to ask on.
         Lost,
@@ -2031,6 +2400,23 @@ mod x11 {
         }
     }
 
+    /// Whether an answer of the type `kind` holds other content than the requested `target`: `kind` is a MIME type that
+    /// differs from it in more than letter case and parameters, and is no other name of RTF for an RTF target. Owners
+    /// also answer with the type of the encoding (`STRING`, `UTF8_STRING`) or `text/plain`, which don't tell.
+    pub(super) fn is_other_content(target: &str, kind: &str) -> bool {
+        let essence = |name: &str| name.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
+        let (target, kind) = (essence(target), essence(kind));
+        let both_rtf = [&target, &kind].into_iter().all(|name| super::RTF_MIMES.contains(&name.as_str()));
+        kind.contains('/') && kind != "text/plain" && kind != target && !both_rtf
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum ReadEnd {
+        Incomplete,
+        Complete,
+        OtherContent,
+    }
+
     /// A hidden window the selection's owner writes a conversion into.
     pub(super) struct Reader {
         conn: x11_wire::Connection,
@@ -2038,7 +2424,9 @@ mod x11 {
         clipboard: Atom,
         property: Atom,
         deadline: Instant,
-        completed: bool,
+        /// How long the owner may take to begin its answer.
+        reply_wait: Duration,
+        read_end: ReadEnd,
     }
 
     impl Reader {
@@ -2063,14 +2451,14 @@ mod x11 {
             )
             .ok()?;
             let (clipboard, property) = (atom(&conn, b"CLIPBOARD")?, atom(&conn, property.as_bytes())?);
-            Some(Self { conn, window, clipboard, property, deadline: end, completed: false })
+            Some(Self { conn, window, clipboard, property, deadline: end, reply_wait: READ_WAIT, read_end: ReadEnd::Incomplete })
         }
 
         /// The selection converted to `target`, read as at most one unit past `cap` bytes so a
         /// larger value shows in its length or `bytes_after`; `None` when the owner refuses or
         /// doesn't answer in time.
         fn convert(&mut self, target: Atom, cap: usize) -> Option<GetPropertyReply> {
-            let end = self.deadline.min(Instant::now() + READ_WAIT);
+            let end = self.deadline.min(Instant::now() + self.reply_wait);
             self.conn.stream().deadline(end);
             self.conn.convert_selection(self.window, self.clipboard, target, self.property, CURRENT_TIME).ok()?;
             self.conn.flush().ok()?;
@@ -2087,7 +2475,7 @@ mod x11 {
                             && event.time == CURRENT_TIME =>
                     {
                         if event.property == NONE {
-                            self.completed = true;
+                            self.read_end = ReadEnd::Complete;
                             return None;
                         }
                         if event.property != self.property {
@@ -2106,10 +2494,12 @@ mod x11 {
 
         /// The pieces of an INCR transfer, at most `cap` bytes in all. Deleting the INCR property
         /// ([`convert`](Self::convert) reads it with delete) asks the owner for the first piece, and
-        /// deleting each piece asks for the next; an empty piece ends the transfer. `Ok(None)` when
-        /// the owner stops sending or exceeds the read's total deadline.
-        fn pieces(&self, cap: usize, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
-            collect_pieces(cap, limit, self.deadline, Instant::now, |remaining, end| {
+        /// deleting each piece asks for the next; an empty piece ends the transfer. [`Content::Lost`] when
+        /// the owner stops sending or exceeds the read's total deadline, and [`Content::Unavailable`] when
+        /// a piece holds other content than `target`, whose name is `name`.
+        fn pieces(&self, target: Atom, name: &str, cap: usize, limit: u64) -> Result<Content, ClipboardError> {
+            let mut other = false;
+            let bytes = collect_pieces(cap, limit, self.deadline, Instant::now, |remaining, end| {
                 let wait = end.min(Instant::now() + READ_WAIT);
                 self.conn.stream().deadline(wait);
                 loop {
@@ -2130,18 +2520,38 @@ mod x11 {
                 }
                 // In 32-bit units, one past what still fits, so a larger piece shows in `bytes_after`.
                 let units = u32::try_from(remaining / 4 + 1).unwrap_or(u32::MAX);
-                self.conn.get_property(true, self.window, self.property, AtomEnum::ANY, 0, units).ok()?.reply().ok()
+                let piece = self.conn.get_property(true, self.window, self.property, AtomEnum::ANY, 0, units).ok()?.reply().ok()?;
+                if self.holds_other_content(&piece, target, name) {
+                    other = true;
+                    return None;
+                }
+                Some(piece)
+            })?;
+            Ok(match bytes {
+                Some(bytes) => Content::Bytes(bytes),
+                None if other => Content::Unavailable,
+                None => Content::Lost,
             })
         }
 
-        fn read(&mut self, target: &str, limit: u64, end: Instant) -> Result<Content, ClipboardError> {
-            self.completed = false;
+        /// Whether `reply`, the owner's answer to a request for `target`, whose name is `name`, holds other content
+        /// ([`is_other_content`]).
+        fn holds_other_content(&self, reply: &GetPropertyReply, target: Atom, name: &str) -> bool {
+            if reply.type_ == target || reply.value.is_empty() {
+                return false;
+            }
+            let kind = self.conn.get_atom_name(reply.type_).ok().and_then(|kind| kind.reply().ok());
+            kind.and_then(|kind| String::from_utf8(kind.name).ok()).is_some_and(|kind| is_other_content(name, &kind))
+        }
+
+        fn read(&mut self, name: &str, limit: u64, end: Instant) -> Result<Content, ClipboardError> {
+            self.read_end = ReadEnd::Incomplete;
             self.deadline = end;
             self.conn.stream().deadline(end);
             let cap = usize::try_from(limit).unwrap_or(usize::MAX);
-            let (Some(target), Some(incr)) = (atom(&self.conn, target.as_bytes()), atom(&self.conn, b"INCR")) else { return Ok(Content::Lost) };
+            let (Some(target), Some(incr)) = (atom(&self.conn, name.as_bytes()), atom(&self.conn, b"INCR")) else { return Ok(Content::Lost) };
             let Some(reply) = self.convert(target, cap) else {
-                return Ok(if self.completed { Content::Unavailable } else { Content::Lost });
+                return Ok(if self.read_end == ReadEnd::Complete { Content::Unavailable } else { Content::Lost });
             };
             if Instant::now() >= end {
                 return Ok(Content::Lost);
@@ -2150,11 +2560,23 @@ mod x11 {
                 if reply.format != 32 {
                     return Ok(Content::Unavailable);
                 }
-                let content = self.pieces(cap, limit)?.map_or(Content::Lost, Content::Bytes);
-                self.completed = matches!(content, Content::Bytes(_));
+                let content = self.pieces(target, name, cap, limit)?;
+                self.read_end = match content {
+                    Content::Bytes(_) => ReadEnd::Complete,
+                    Content::Unavailable => ReadEnd::OtherContent,
+                    Content::Lost => ReadEnd::Incomplete,
+                };
                 return Ok(content);
             }
-            self.completed = reply.bytes_after == 0;
+            if reply.bytes_after == 0 {
+                self.read_end = ReadEnd::Complete;
+            }
+            if self.holds_other_content(&reply, target, name) {
+                if reply.bytes_after != 0 {
+                    self.read_end = ReadEnd::OtherContent;
+                }
+                return Ok(Content::Unavailable);
+            }
             if reply.format != 8 {
                 return Ok(Content::Unavailable);
             }
@@ -2261,26 +2683,35 @@ mod x11 {
     /// The CLIPBOARD selection as `target`, at most `limit` bytes. Copies too large to send at
     /// once arrive in pieces (INCR), read as [`Reader::pieces`] says within `pieces_wait`.
     pub(super) fn read(cache: &mut Reopen<Reader>, target: &str, limit: u64, pieces_wait: Duration) -> Result<Option<Vec<u8>>, ClipboardError> {
-        ask_until(cache, target, limit, Instant::now() + pieces_wait).map(Content::bytes)
+        ask_until(cache, target, limit, Instant::now() + pieces_wait, READ_WAIT).map(Content::bytes)
     }
 
-    /// As [`read`], with a whole answer by `end`, telling a target the owner refused from one it didn't answer.
-    pub(super) fn ask_until(cache: &mut Reopen<Reader>, target: &str, limit: u64, end: Instant) -> Result<Content, ClipboardError> {
+    /// As [`read`], with an answer that begins within `reply_wait` and is whole by `end`, telling a target the owner
+    /// refused from one it didn't answer.
+    pub(super) fn ask_until(
+        cache: &mut Reopen<Reader>,
+        target: &str,
+        limit: u64,
+        end: Instant,
+        reply_wait: Duration,
+    ) -> Result<Content, ClipboardError> {
         if Instant::now() >= end {
             return Ok(Content::Lost);
         }
-        let (result, completed) =
+        let (result, read_end) =
             match cache.get(Asker::User, Instant::now, || Reader::new(end).ok_or_else(|| "no X11 display".to_string()), |_| "X11") {
                 Some(reader) => {
+                    reader.reply_wait = reply_wait;
                     let result = reader.read(target, limit, end);
-                    (result, reader.completed)
+                    (result, reader.read_end)
                 }
                 None => return Ok(Content::Lost),
             };
-        if completed {
-            cache.healthy();
-        } else {
-            cache.retire(Instant::now(), "the content read did not complete");
+        match read_end {
+            ReadEnd::Complete => cache.healthy(),
+            // Destroy the window to clear unread content and stop unfinished transfers.
+            ReadEnd::OtherContent => cache.discard(),
+            ReadEnd::Incomplete => cache.retire(Instant::now(), "the content read did not complete"),
         }
         result
     }

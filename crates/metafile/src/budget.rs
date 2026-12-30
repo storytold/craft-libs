@@ -2,19 +2,21 @@
 //! bitmaps with raster operations and masks, combining clip shapes, cutting items to an EMF+ clip,
 //! and copying a stored EMF+ path, image or nested picture each time it is drawn. All of it is
 //! charged to one running total, so many small requests are held to the same limit as one large one.
-//! Nested metafiles draw on the total of the file that holds them.
+//! Nested metafiles draw on the total of the file that holds them. The total grows with the chunks of
+//! the file ([`crate::Limits`]).
 
 use std::cell::Cell;
 
-/// Steps of work in one file: a step is a pixel written or a pair of path segments compared.
+/// Steps of work for each chunk of a file: a step is a pixel written or a pair of path segments
+/// compared.
 pub(crate) const MAX_WORK: u64 = 1 << 28;
 
 thread_local! {
-    /// What is left of [`MAX_WORK`] for the file being parsed on this thread.
+    /// The steps left for the file being parsed on this thread.
     static WORK_LEFT: Cell<u64> = const { Cell::new(MAX_WORK) };
 }
 
-/// Starts a file's work budget (`MAX_WORK` for every parse outside the tests).
+/// Starts a file's work budget (`MAX_WORK` a chunk for every parse outside the tests).
 pub(crate) fn start(work: u64) {
     WORK_LEFT.with(|w| w.set(work));
 }
@@ -29,9 +31,14 @@ pub(crate) fn within<T>(most: usize, work: impl FnOnce(&mut usize) -> T) -> T {
     out
 }
 
+/// The steps left.
+pub(crate) fn left() -> u64 {
+    WORK_LEFT.with(Cell::get)
+}
+
 /// Whether the budget is used up.
 pub(crate) fn empty() -> bool {
-    WORK_LEFT.with(Cell::get) == 0
+    left() == 0
 }
 
 /// Takes `steps` from the budget, or all that is left when that is less: false then.
