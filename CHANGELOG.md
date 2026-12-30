@@ -11,7 +11,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   first; where it finds no target, the nearest of the other edges places the clips. Before, only that track's last end
   was tried.
 - The move stops where the earliest clip it carries, on any track, reaches zero, not only the earliest on the dragged
-  track. A start that is already on a target or a grid line keeps the clips there.
+  track, and skips a target past that. A first start that is already on a target keeps the clips there, and one on a
+  grid line does unless another edge reaches a target.
 
 ### craft-theme: a theme can colour each bar of a window
 

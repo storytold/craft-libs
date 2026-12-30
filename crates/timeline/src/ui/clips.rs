@@ -35,6 +35,7 @@ use super::view::{TimelineLook, TimelineWords, level_scale, time_axis, time_divi
 use super::{TimeAxis, label_palette};
 use crate::clips::{
     ClipEdge, ClipEdit, EdgeHit, EdgeZones, SnapTargets, TrimKind, edge_at, edge_zone, selection_trim, snap_edges, snap_floor, snap_time_except,
+    snap_time_where,
 };
 use crate::markers::MarkerColor;
 use crate::model::{ClipHandles, ClipId, ClipInfo, EditPointInfo, TrackId, ValueLineInfo};
@@ -3367,8 +3368,12 @@ impl Lane<'_> {
                     // Rounding the movement to a frame before applying a coarser grid can
                     // put a pointer that crossed the midpoint back in the previous cell.
                     let raw = if self.live_moves && self.snap.is_some_and(SnapTargets::quantises) { moved } else { self.rate_snap(moved) };
-                    // The moved clips' own edges are no targets: they move with the drag.
-                    let (start, start_hit) = self.snapped(first + raw, &pressed.moving);
+                    // The moved clips' own edges are no targets: they move with the drag. Nor is a time that would take the
+                    // earliest clip past zero.
+                    let (start, start_hit) = self.snap.map_or((first + raw, None), |targets| {
+                        let free = |owner: Option<ClipId>, time: Tick| owner.is_none_or(|id| !moving.contains(&id)) && time - first >= -earliest;
+                        snap_time_where(targets, first + raw, &self.axis.view, self.tolerance, free)
+                    });
                     // The first start on the dragged track goes before the other edges: they place the clips only where it
                     // neither found a target nor moved to the grid.
                     let other = self.snap.filter(|_| start_hit.is_none() && start == first + raw).and_then(|targets| {

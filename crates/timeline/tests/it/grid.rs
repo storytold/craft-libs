@@ -62,6 +62,51 @@ impl TimeDivisions for Noted {
     }
 }
 
+/// The time shift of clips from 5 s to 6 s and from 6.2 s to 8.2 s dragged right together by three seconds, so by three
+/// cells, on a lane with one-second cells and a point target at `target`.
+fn group_moved_on_the_grid(target: Tick) -> Tick {
+    use craft_behavior::EditEvent;
+    use craft_timeline::ui::{ClipLane, TimelineTool, TimelineView};
+    use craft_timeline::{ClipEdit, ClipId, ClipInfo, FrameRate, TimeFormat, TrackId};
+    use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+
+    let committed = std::rc::Rc::new(std::cell::Cell::new(None));
+    let captured = committed.clone();
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let mut snap = SnapTargets::new();
+        snap.push(target);
+        snap.grid(Arc::new(super::track_groups::Seconds));
+        let clips = [(ClipId(1), "Take", 5.0, 6.0), (ClipId(2), "Other", 6.2, 8.2)].map(|(id, name, from, to)| ClipInfo {
+            id,
+            track: TrackId(1),
+            range: TimeRange::from_bounds(seconds(from), seconds(to)),
+            name,
+            enabled: true,
+            ..Default::default()
+        });
+        let view = Bind::given(TimeView::new(Tick::ZERO, 20.0));
+        let shown = TimelineView::new("Time", view, TimeFormat::timecode(FrameRate::FPS_24), seconds(30.0))
+            .strip()
+            .show(ui, |ui, _| ClipLane::new(&clips).tool(TimelineTool::Selection).selection(&[ClipId(1), ClipId(2)]).snap(Some(&snap)).show(ui));
+        if let Some(EditEvent::Commit { after: ClipEdit::Move { delta, .. }, .. }) = shown.inner.and_then(|lane| lane.edit) {
+            captured.set(Some(delta));
+        }
+    });
+    fixture.room(egui::vec2(900.0, 160.0)).settle();
+    let from = fixture.by_label("Take").expect("the clip").center();
+    fixture.drag_at(from, egui::vec2(60.0, 0.0));
+    committed.get().expect("the drag commits a move")
+}
+
+/// A move whose start the pointer left on a grid line stays there, wherever its other edges fall between the lines,
+/// unless one of them reaches a point target: a target goes before the grid.
+#[trial]
+fn a_move_on_the_grid_leaves_its_line_only_for_a_target() {
+    assert_eq!(group_moved_on_the_grid(seconds(15.4)), seconds(3.0), "no target in reach");
+    assert_eq!(group_moved_on_the_grid(seconds(9.3)), seconds(9.3) - seconds(6.2), "the second clip's start reaches one");
+    assert_eq!(group_moved_on_the_grid(seconds(11.3)), seconds(11.3) - seconds(8.2), "the last end reaches one");
+}
+
 /// The ruler hands the view's divisions the room its labels take, from its own type: a finite room wider than the gap
 /// its ticks keep, so a host's grid numbers its bars by the ruler's labels and keeps no size of its own.
 #[trial]

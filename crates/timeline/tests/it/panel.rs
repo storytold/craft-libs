@@ -2714,6 +2714,8 @@ fn a_move_stops_where_its_earliest_clip_on_any_track_reaches_zero() {
     assert_eq!(shift_with_partner(partner, -3.0, &[]), -partner.start, "the partner is the earliest");
     // The partner's end is dragged to 6.1 s: the marker near it would put the partner's start before zero.
     assert_eq!(shift_with_partner(partner, -1.9, &[5.8]), shift_with_partner(partner, -1.9, &[]), "no target past zero");
+    // The dragged clip's start is near 2.8 s, which is out of reach for the same reason; the partner's end is near 6.2 s.
+    assert_eq!(shift_with_partner(partner, -2.0, &[2.8, 6.2]), secs(6.2) - partner.end(), "a target past zero does not hide one that is not");
 }
 
 #[trial]
