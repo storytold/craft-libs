@@ -83,13 +83,7 @@ impl BaseParameter {
                     _ => return Err("Output format must be between 0 and 3".into()),
                 };
             }
-            (Self::PixelSize, Value::Float2(size)) => {
-                if size.iter().any(|component| !component.is_finite() || component.abs() > 8192.0) {
-                    return Err("Pixel size components must be finite and between -8192 and 8192".into());
-                }
-
-                base.pixel_size = *size;
-            }
+            (Self::PixelSize, Value::Float2(size)) => base.pixel_size = BaseParameters::checked_pixel_size(*size)?,
             (Self::PixelRatio, Value::Int(ratio)) if (0..=1).contains(ratio) => base.pixel_ratio = *ratio,
             (Self::Tiling, Value::Int(tiling)) if (0..=3).contains(tiling) => base.tiling = [tiling & 1 != 0, tiling & 2 != 0],
             (Self::RandomSeed, Value::Int(seed)) => base.seed = *seed,

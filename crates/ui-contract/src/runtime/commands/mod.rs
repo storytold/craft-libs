@@ -25,6 +25,7 @@ pub use board::clear_focus_vantage;
 pub use board::declare_child;
 #[doc(hidden)]
 pub use board::focus_within;
+pub(crate) use board::instance_shows;
 pub use board::keymap;
 #[doc(hidden)]
 pub use board::note_page_root;
@@ -218,6 +219,9 @@ pub struct Fired {
     /// key or a modifier change. The release of a momentary or tool command carries what its press did. `false` for the
     /// key's other bindings, a tap that settles a wait among them, and for the other sources.
     pub from_hold: bool,
+    /// The key chord that matched the shortcut, when the dispatcher knows it. For a tap or hold settled by
+    /// a different key or by a timer, this is the chord that started the wait.
+    pub shortcut_chord: Option<Chord>,
     /// The input time, in seconds of egui's input clock, of the event that fired it: for a key, when its press or
     /// release arrived, also when the runtime held the event back to a later frame; the pass time for the other
     /// sources. A key's hold is the time between its press and its release, however late a frame runs them.
@@ -250,6 +254,7 @@ impl Fired {
             cycle: false,
             alt_variant: false,
             from_hold: false,
+            shortcut_chord: None,
             time,
             mods: craft_keymap::Mods::NONE,
             place: None,
@@ -1109,7 +1114,14 @@ pub(crate) fn set_modal_open(ctx: &Context, open: bool, viewport: ViewportId, ro
 }
 
 /// An undo or redo a text part or editor had nothing to do for goes to the app command of the same id (11.3),
-/// with whether a hold binding fired it (`Fired::from_hold`).
-pub(crate) fn fall_through(ctx: &Context, command: craft_behavior::EditCommand, place: Option<usize>, from_hold: bool) {
-    board::fall_through(ctx, command, place, from_hold);
+/// with its shortcut origin.
+pub(crate) fn fall_through(ctx: &Context, command: craft_behavior::EditCommand, place: Option<usize>, origin: EditOrigin) {
+    board::fall_through(ctx, command, place, origin);
+}
+
+/// Keyboard binding information retained while an edit command is offered to the focused part.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct EditOrigin {
+    pub(crate) from_hold: bool,
+    pub(crate) shortcut_chord: Option<Chord>,
 }

@@ -2,14 +2,14 @@
 
 use crate::fonts::StackFacts;
 use crate::runtime::egui::memory::{self, FastMap};
-use crate::runtime::egui::text_layout;
+use crate::runtime::egui::{LayerId, text_layout};
 pub use crate::style::Span;
-use crate::style::text_measure::{paragraph_job, span_format};
+use crate::style::text_measure::{ReadingOrder, paragraph_job, span_format};
 use crate::style::{DataColor, LetterCase, StyleColor, TypeRole, UiTokens};
 use craft_behavior::layout_memory::measure_tolerance;
 use craft_i18n::Direction;
 use craft_theme::variant::Tone;
-use egui::epaint::text::{FontCacheRevision, PlacedRow};
+use egui::epaint::text::{FontCacheRevision, LineBreakKind, LineBreaker as _, PlacedRow, SimpleLineBreaker};
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{Color32, Context, Galley};
 use std::borrow::Cow;
@@ -158,6 +158,27 @@ impl<'a> TextRun<'a> {
         self.spans.iter().map(|s| s.text.as_ref()).collect()
     }
 
+    /// The words of the run, each a run of its own in the style of the spans it is in. A no-break space ends no word.
+    pub(crate) fn words(&self) -> Vec<TextRun<'_>> {
+        let words = words_of(self.spans.iter().map(|span| span.text.as_ref()));
+        let part = |(at, range): (usize, Range<usize>)| {
+            let span = self.spans.get(at)?;
+            Some(span.with_text(span.text.get(range)?))
+        };
+        let word = |parts: Vec<(usize, Range<usize>)>| TextRun {
+            spans: parts.into_iter().filter_map(part).collect(),
+            role: self.role,
+            color: self.color,
+            wrap: self.wrap,
+            ltr: self.ltr,
+            align: self.align,
+            rotation: self.rotation,
+            link_color: self.link_color,
+            size_scale: self.size_scale,
+        };
+        words.into_iter().map(word).collect()
+    }
+
     /// Borrows the common single-span case; only a multi-span run needs joining.
     fn full_text_cow(&self) -> Cow<'_, str> {
         match self.spans.as_slice() {
@@ -167,7 +188,94 @@ impl<'a> TextRun<'a> {
     }
 }
 
-/// The galley moved so its rect starts at x = 0: egui anchors a centred or right-aligned galley at its centre or
+impl Span<'_> {
+    fn with_text<'a>(&self, text: &'a str) -> Span<'a> {
+        Span {
+            text: Cow::Borrowed(text),
+            italic: self.italic,
+            tabular: self.tabular,
+            mono: self.mono,
+            role_size: self.role_size,
+            muted: self.muted,
+            shortcut: self.shortcut,
+            highlight: self.highlight,
+            underline: self.underline,
+            strikethrough: self.strikethrough,
+            strong: self.strong,
+            link: self.link,
+            flag: self.flag,
+        }
+    }
+}
+
+/// The words of the text that `pieces` join to, each as the parts of the pieces it covers (a piece's index and the bytes
+/// of it). A line breaks after white space other than a no-break space, so a word can go on into the next piece. Where it
+/// also breaks between two characters (Chinese and Japanese), a word between such breaks has at least four characters.
+/// The last word before white space or the end of the text can be shorter. A fallback break, as after a hyphen, ends
+/// no word. The breaks are those of the default line breaker: a `Context` does not tell of another one set on it.
+pub(super) fn words_of<'p>(pieces: impl Iterator<Item = &'p str>) -> Vec<Vec<(usize, Range<usize>)>> {
+    let mut text = String::new();
+    let starts: Vec<usize> = pieces
+        .map(|piece| {
+            let start = text.len();
+            text.push_str(piece);
+            start
+        })
+        .collect();
+    let mut breaks = Vec::new();
+    SimpleLineBreaker.line_breaks(&text, None, &mut breaks);
+    let ends = breaks.iter().filter(|at| at.kind == LineBreakKind::Soft { penalty: 0 }).map(|at| at.offset).chain([text.len()]);
+    let space = |c: char| c.is_whitespace() && c != '\u{a0}';
+    let mut words = Vec::new();
+    let mut start = 0;
+    // The piece the next word starts in, or one before it.
+    let mut first = 0;
+    for end in ends {
+        let Some(line) = text.get(start..end) else { continue };
+        let word = line.trim_matches(space);
+        let between = end < text.len() && !line.ends_with(space);
+        if between && word.chars().count() < TextRun::READABLE_CHARACTERS {
+            continue;
+        }
+        let from = start + (line.len() - line.trim_start_matches(space).len());
+        start = end;
+        if word.is_empty() {
+            continue;
+        }
+        let to = from + word.len();
+        while starts.get(first + 1).is_some_and(|next| *next <= from) {
+            first += 1;
+        }
+        let covered = starts.iter().enumerate().skip(first).take_while(|(_, piece)| **piece < to);
+        let parts = covered.filter_map(|(at, piece)| {
+            let piece_end = starts.get(at + 1).copied().unwrap_or(text.len());
+            let (part, part_end) = (from.max(*piece), to.min(piece_end));
+            (part < part_end).then(|| (at, part - piece..part_end - piece))
+        });
+        words.push(parts.collect());
+    }
+    words
+}
+
+#[cfg(all(feature = "testing", any(test, feature = "suite")))]
+pub(crate) mod word_trials {
+    use super::words_of;
+    use crate::testing::trial;
+
+    #[trial]
+    fn a_word_goes_on_across_pieces_and_no_break_spaces() {
+        let words = |pieces: &[&str]| -> Vec<String> {
+            words_of(pieces.iter().copied()).into_iter().map(|parts| parts.into_iter().map(|(at, range)| &pieces[at][range]).collect()).collect()
+        };
+        assert_eq!(words(&["see the ", "style\u{a0}guide", ". Then\n", "", " go"]), ["see", "the", "style\u{a0}guide.", "Then", "go"]);
+        assert_eq!(words(&["a well-known/path"]), ["a", "well-known/path"]);
+        // Characters a line breaks between: no word of fewer than four, and none that starts with a closing mark.
+        assert_eq!(words(&["書類を", "保存する。次へ"]), ["書類を保", "存する。", "次へ"]);
+        assert_eq!(words(&["", " "]), Vec::<String>::new());
+    }
+}
+
+/// The galley moved so its rect starts at x = 0:egui anchors a centred or right-aligned galley at its centre or
 /// right edge, while every caller places a layout by its top-left corner.
 pub(super) fn anchored_at_start(mut galley: Arc<Galley>) -> Arc<Galley> {
     let shift = -galley.rect.min.x;
@@ -195,12 +303,8 @@ pub(super) fn aligned_rows(mut galley: Arc<Galley>, align: HAlign, rtl: bool, pi
     if share == 0.0 {
         return galley;
     }
-    let starts_right = rtl && align == HAlign::Start;
-    let at = |placed: &PlacedRow| {
-        let start = ((width - placed.size.x).max(0.0) * share * pixels_per_point).round();
-        let past = if starts_right { pixels_past_edge(placed, start, width * pixels_per_point, pixels_per_point) } else { 0.0 };
-        (start - past) / pixels_per_point
-    };
+    let starts_right = starts_right(align, rtl);
+    let at = |placed: &PlacedRow| row_start(placed, width, share, starts_right, pixels_per_point);
     if galley.rows.iter().all(|placed| placed.pos.x == at(placed)) {
         return galley;
     }
@@ -210,6 +314,19 @@ pub(super) fn aligned_rows(mut galley: Arc<Galley>, align: HAlign, rtl: bool, pi
     }
     galley_mut.mesh_bounds = rows_bounds(&galley_mut.rows);
     galley
+}
+
+/// Whether rows aligned by `align` start at the right edge as right-to-left text does ([`aligned_rows`]).
+pub(super) fn starts_right(align: HAlign, rtl: bool) -> bool {
+    rtl && align == HAlign::Start
+}
+
+/// Where the row `placed` starts in a text `width` points wide, with `share` of the free room before it, on a whole pixel.
+/// One that `starts_right` moves left by what it draws past the right edge.
+fn row_start(placed: &PlacedRow, width: f32, share: f32, starts_right: bool, pixels_per_point: f32) -> f32 {
+    let start = ((width - placed.size.x).max(0.0) * share * pixels_per_point).round();
+    let past = if starts_right { pixels_past_edge(placed, start, width * pixels_per_point, pixels_per_point) } else { 0.0 };
+    (start - past) / pixels_per_point
 }
 
 /// What `rows` draw at their places, which a galley whose rows have moved keeps as its `mesh_bounds`.
@@ -256,9 +373,11 @@ const PIXEL_ERROR: f32 = 0.01;
 /// `galley` laid out again at `scale` times its sizes, for a layer that shows its points `scale` times larger (a zoomed
 /// canvas body): egui rasterises glyphs at the layout's size and the layer transform only stretches the mesh, so the
 /// text is drawn at the size it shows at and the caller shrinks it back by `1 / scale`. The rows keep the places the
-/// first layout gave them (its alignment), scaled. `None` when the two layouts break into different rows, so the caller
-/// paints `galley` itself.
-pub(crate) fn galley_at_scale(ctx: &Context, galley: &Galley, scale: f32) -> Option<Arc<Galley>> {
+/// first layout gave them (its alignment), scaled. Rows that start at the right edge (`starts_right`) are placed there
+/// again by their own glyphs, which can reach further past the edge than the first layout's do, or less far. `order` is
+/// the layout's own ([`TextLayout::order`]). `None` when the two layouts break into different rows, so the caller paints
+/// `galley` itself.
+pub(crate) fn galley_at_scale(ctx: &Context, galley: &Galley, order: Option<&ReadingOrder>, scale: f32, starts_right: bool) -> Option<Arc<Galley>> {
     let mut job = (*galley.job).clone();
     for section in &mut job.sections {
         section.leading_space *= scale;
@@ -280,7 +399,10 @@ pub(crate) fn galley_at_scale(ctx: &Context, galley: &Galley, scale: f32) -> Opt
     for slack in [1.0_f32, 1.02, 0.98, 1.05, 0.95, 1.1, 0.9] {
         let mut tried = job.clone();
         tried.wrap.max_width = width * slack;
-        let laid = text_layout::layout(ctx, tried);
+        let laid = match order {
+            Some(order) => text_layout::layout_paragraphs(ctx, tried, order),
+            None => text_layout::layout(ctx, tried),
+        };
         if same_rows(&laid) {
             scaled = Some(laid);
             break;
@@ -288,8 +410,10 @@ pub(crate) fn galley_at_scale(ctx: &Context, galley: &Galley, scale: f32) -> Opt
     }
     let mut scaled = scaled?;
     let scaled_mut = Arc::make_mut(&mut scaled);
+    let (room, pixels_per_point) = (galley.rect.width() * scale, ctx.pixels_per_point());
     for (row, first) in scaled_mut.rows.iter_mut().zip(&galley.rows) {
-        row.pos = egui::pos2(first.pos.x * scale, first.pos.y * scale);
+        let x = if starts_right { row_start(row, room, 1.0, true, pixels_per_point) } else { first.pos.x * scale };
+        row.pos = egui::pos2(x, first.pos.y * scale);
     }
     scaled_mut.mesh_bounds = rows_bounds(&scaled_mut.rows);
     Some(scaled)
@@ -466,6 +590,10 @@ fn retained_bytes(key: &LayoutKey, layout: Option<&TextLayout>) -> usize {
             + galley.num_indices * size_of::<u32>()
             + layout.full.as_ref().map_or(0, |full| full.len())
             + layout.flags.capacity() * size_of::<(Range<usize>, Tone)>()
+            + match &layout.order {
+                Some(ReadingOrder::Each(each)) => size_of_val::<[Direction]>(each),
+                _ => 0,
+            }
     });
     size_of::<CachedText>() + text + galley
 }
@@ -636,7 +764,7 @@ impl TextRun<'_> {
     }
 
     /// The one text layout behind `MeasureCx::layout`, `PartsCx::layout`, `TextParts::layout` and `Draw::text`: the
-    /// paragraph direction comes from the caller's env, so measure and paint agree. `max_width` is the room; a
+    /// paragraph direction comes from the run and the caller's env, so measure and paint agree. `max_width` is the room; a
     /// `Line` run ignores it.
     pub(crate) fn layout(&self, ctx: &Context, env: &TextEnv<'_>, max_width: f32) -> TextLayout {
         let key = self.layout_key(ctx, env, max_width);
@@ -655,26 +783,27 @@ impl TextRun<'_> {
 
     /// Builds a layout without consulting or writing the framework memo.
     fn layout_uncached(&self, ctx: &Context, env: &TextEnv<'_>, max_width: f32) -> TextLayout {
+        let order = self.reading_order(env);
         // Only a custom cut needs the joined text: other jobs already own the full text.
         let full = self.wrap.cuts().then(|| self.full_text_cow());
         // Every cut goes through the one cut that `least` measures, so a run shown at its least keeps its
         // readable characters.
         let (galley, flags) = match &full {
-            Some(full) => self.layout_cut(ctx, env, full, max_width),
+            Some(full) => self.layout_cut(ctx, env, &order, full, max_width),
             None => {
                 let (mut job, flags) = self.job(env, self.spans.iter().map(|s| (s, s.text.as_ref(), true)), max_width);
-                let mut galley = text_layout::layout(ctx, job.clone());
+                let mut galley = text_layout::layout_paragraphs(ctx, job.clone(), &order);
                 if let Wrap::Clamp(_) = self.wrap
                     && let Some(row) = word_cut_row(&galley)
                 {
                     // A word wider than the room ends its row with the ellipsis instead of going on to the next row.
                     job.wrap.max_rows = row + 1;
-                    galley = text_layout::layout(ctx, job.clone());
+                    galley = text_layout::layout_paragraphs(ctx, job.clone(), &order);
                 }
                 if matches!(self.wrap, Wrap::Wrap | Wrap::Clamp(_)) && galley.size().x > max_width {
                     // A single unbroken word can be wider than the room even after word wrapping.
                     job.wrap.break_anywhere = true;
-                    galley = text_layout::layout(ctx, job);
+                    galley = text_layout::layout_paragraphs(ctx, job, &order);
                 }
                 (galley, flags)
             }
@@ -683,6 +812,9 @@ impl TextRun<'_> {
         let elided = galley.elided || changed;
         let original = full.filter(|_| changed).map(|full| Arc::<str>::from(full.as_ref()));
         let mut layout = TextLayout::from_job(aligned_rows(galley, self.align, self.is_rtl(env), ctx.pixels_per_point()), elided, original);
+        layout.starts_right = starts_right(self.align, self.is_rtl(env));
+        // A cut shows one row, whose direction is its job's.
+        layout.order = Some(order).filter(|order| !self.wrap.cuts() && matches!(order, ReadingOrder::Each(_)));
         layout.rotation = self.rotation;
         layout.flags = flags;
         layout
@@ -712,12 +844,13 @@ impl TextRun<'_> {
     /// The width of the run at its readable least, using the whole layout already found by `least`.
     fn compute_least_width(&self, ctx: &Context, env: &TextEnv<'_>, whole: f32) -> f32 {
         let full = self.full_text_cow();
-        let ends = shown_ends(&full, 0..full.len());
+        let kept = without_last_breaks(&full, 0..full.len());
+        let ends = shown_ends(&full, kept.clone());
         if ends.len() - 1 <= Self::READABLE_CHARACTERS + 1 {
             return whole;
         }
-        let rtl_text = !self.is_rtl(env) && craft_i18n::base_direction(&full) == Some(Direction::Rtl);
-        let width = |pieces: &[Piece]| text_layout::layout(ctx, self.job_cut(env, &full, pieces, rtl_text).0).size().x;
+        let order = self.reading_order(env);
+        let width = |pieces: &[Piece]| self.layout_pieces(ctx, env, &order, &full, pieces).0.size().x;
         // The least is measured on the cut `layout_cut` shows at that width: for a path, its last name cut, or the
         // name whole after the ellipsis when the name is too short to cut.
         let least = if self.wrap == Wrap::ElidePath {
@@ -731,14 +864,21 @@ impl TextRun<'_> {
                 None => whole,
             }
         } else {
-            width(&cut_pieces(&full, &ends, 0..full.len(), self.wrap, Self::READABLE_CHARACTERS))
+            let count = most_kept(&full, &ends, &kept, self.wrap).min(Self::READABLE_CHARACTERS);
+            width(&cut_pieces(&full, &ends, kept, self.wrap, count))
         };
         least.min(whole)
     }
 
-    /// Whether the paragraph runs right to left: the env's direction, unless the run is fixed left to right.
+    /// Whether Start aligns at the right side, independently of the paragraph's reading order.
     fn is_rtl(&self, env: &TextEnv<'_>) -> bool {
         !self.ltr && env.direction == Direction::Rtl
+    }
+
+    /// The direction of each paragraph, read from the full run so its elisions keep the same reading order.
+    fn reading_order(&self, env: &TextEnv<'_>) -> ReadingOrder {
+        let interface = if self.ltr { Direction::Ltr } else { env.direction };
+        ReadingOrder::of(interface, self.spans.iter().map(|span| span.text.as_ref()))
     }
 
     fn job<'s>(
@@ -747,7 +887,7 @@ impl TextRun<'_> {
         parts: impl Iterator<Item = (&'s Span<'s>, &'s str, bool)>,
         max_width: f32,
     ) -> (LayoutJob, Vec<(Range<usize>, Tone)>) {
-        let mut job = paragraph_job(env.direction, self.ltr, line_wrapping(self.wrap, max_width));
+        let mut job = paragraph_job(env.direction, line_wrapping(self.wrap, max_width));
         let base = self.color.map_or(env.ink, StyleColor::egui);
         let text = &env.tokens.color.text;
         let to_color = |c: craft_theme::Rgba| Color32::from_rgba_unmultiplied(c.0[0], c.0[1], c.0[2], c.0[3]);
@@ -786,26 +926,42 @@ impl TextRun<'_> {
         (job, flags)
     }
 
-    /// The run on one row, cut where its wrap says (the end for `Elide`) with one ellipsis, keeping the most characters
-    /// that fit `max_width`; whole when it fits. A run wider than `max_width` by no more than the measuring tolerance
-    /// fits: the layout counts such widths as equal, so a room handed on from a kept measure of a text a hair narrower
-    /// (a status message whose count changed from 3 to 8) does not cut it.
-    fn layout_cut(&self, ctx: &Context, env: &TextEnv<'_>, full: &str, max_width: f32) -> Cut {
-        let (job, flags) = self.job(env, self.spans.iter().map(|s| (s, s.text.as_ref(), true)), f32::INFINITY);
-        let whole = text_layout::layout(ctx, job);
-        if whole.size().x <= max_width + measure_tolerance(ctx.pixels_per_point()) {
-            return (whole, flags);
+    /// The run on one row, cut where its wrap says with one ellipsis. A whole run fits within `max_width` plus the
+    /// measuring tolerance. Start and middle cuts with a line break before trailing breaks cut even when the first
+    /// row fits, since that row shows only the first paragraph. These cuts also use the measuring tolerance.
+    fn layout_cut(&self, ctx: &Context, env: &TextEnv<'_>, order: &ReadingOrder, full: &str, max_width: f32) -> Cut {
+        let width_with_tolerance = max_width + measure_tolerance(ctx.pixels_per_point());
+        let cut_paragraphs =
+            matches!(self.wrap, Wrap::ElideStart | Wrap::ElideMiddle) && full[without_last_breaks(full, 0..full.len())].contains('\n');
+        if !cut_paragraphs {
+            let (job, flags) = self.job(env, self.spans.iter().map(|s| (s, s.text.as_ref(), true)), f32::INFINITY);
+            let whole = text_layout::layout_paragraphs(ctx, job, order);
+            if whole.size().x <= width_with_tolerance {
+                return (whole, flags);
+            }
         }
-        // Right-to-left text in a left-to-right paragraph keeps its ellipsis at its own end, the left.
-        let rtl_text = !self.is_rtl(env) && craft_i18n::base_direction(full) == Some(Direction::Rtl);
-        let layout = |pieces: &[Piece]| {
-            let (job, flags) = self.job_cut(env, full, pieces, rtl_text);
-            (text_layout::layout(ctx, job), flags)
-        };
-        Self::cut_to(&layout, full, self.wrap, max_width)
+        let max_width = if cut_paragraphs { width_with_tolerance } else { max_width };
+        Self::cut_to(&|pieces: &[Piece]| self.layout_pieces(ctx, env, order, full, pieces), full, self.wrap, max_width)
     }
 
-    /// The cut of `full`, too wide for `max_width`, at `wrap`'s place, laid out by `layout` from its pieces.
+    /// Lays out `pieces` of `full` in the direction `order` gives the paragraph the first kept piece starts in, which
+    /// is the one a cut's row shows.
+    fn layout_pieces(&self, ctx: &Context, env: &TextEnv<'_>, order: &ReadingOrder, full: &str, pieces: &[Piece]) -> Cut {
+        // Right-to-left text in a left-to-right paragraph keeps its ellipsis at its own end, the left.
+        let rtl_text = !self.is_rtl(env) && craft_i18n::base_direction(full) == Some(Direction::Rtl);
+        let (job, flags) = self.job_cut(env, full, pieces, rtl_text);
+        let start = pieces.iter().find_map(|piece| match piece {
+            Piece::Keep(range) => Some(range.start),
+            Piece::Ellipsis => None,
+        });
+        let direction = match order {
+            ReadingOrder::One(direction) => *direction,
+            ReadingOrder::Each(_) => order.at(full.get(..start.unwrap_or(0)).unwrap_or_default().matches('\n').count()),
+        };
+        (text_layout::layout_paragraphs(ctx, job, &ReadingOrder::One(direction)), flags)
+    }
+
+    /// The cut of `full` to fit one row within `max_width`, at `wrap`'s place, laid out by `layout` from its pieces.
     fn cut_to(layout: &dyn Fn(&[Piece]) -> Cut, full: &str, wrap: Wrap, max_width: f32) -> Cut {
         if wrap == Wrap::ElidePath {
             // Leading folders go first, up to the separator before the last name, then the name itself is cut.
@@ -822,12 +978,12 @@ impl TextRun<'_> {
     }
 
     /// The cut of `kept` (bytes of `full`) at `wrap`'s place that keeps the most characters within `max_width`, found
-    /// by bisection over the character count; at least the ellipsis alone.
+    /// by bisection over the character count; at least the ellipsis alone. Line breaks that end `kept` are left out.
     fn fit(layout: &dyn Fn(&[Piece]) -> Cut, full: &str, kept: Range<usize>, wrap: Wrap, max_width: f32) -> Cut {
+        let kept = without_last_breaks(full, kept);
         let ends = shown_ends(full, kept.clone());
-        let total = ends.len() - 1;
         let cut = |count: usize| cut_pieces(full, &ends, kept.clone(), wrap, count);
-        let (mut lo, mut hi) = (0, total.saturating_sub(1));
+        let (mut lo, mut hi) = (0, most_kept(full, &ends, &kept, wrap));
         while lo < hi {
             let mid = (lo + hi).div_ceil(2);
             if layout(&cut(mid)).0.size().x <= max_width { lo = mid } else { hi = mid - 1 }
@@ -863,7 +1019,7 @@ impl TextRun<'_> {
                         Piece::Ellipsis => None,
                     });
                     if let Some(span) = self.spans.get(span_at(next.unwrap_or(full.len().saturating_sub(1)))) {
-                        parts.push((span, Cow::Borrowed(if rtl_text { RTL_ELLIPSIS } else { ELLIPSIS }), false));
+                        parts.push((span, ellipsis_between(full, pieces, index, rtl_text), false));
                     }
                 }
             }
@@ -876,6 +1032,50 @@ impl TextRun<'_> {
 const ELLIPSIS: &str = "\u{2026}";
 /// The ellipsis followed by a right-to-left mark.
 const RTL_ELLIPSIS: &str = "\u{2026}\u{200f}";
+
+/// The ellipsis at `index` of `pieces` of `full`. One that stands for a line break first closes the direction marks left
+/// open before it, because the end of a paragraph closes them.
+fn ellipsis_between(full: &str, pieces: &[Piece], index: usize, rtl_text: bool) -> Cow<'static, str> {
+    let ellipsis = if rtl_text { RTL_ELLIPSIS } else { ELLIPSIS };
+    let kept = |at: Option<usize>| match pieces.get(at?)? {
+        Piece::Keep(range) => Some(range.clone()),
+        Piece::Ellipsis => None,
+    };
+    match (kept(index.checked_sub(1)), kept(index.checked_add(1))) {
+        (Some(head), Some(tail)) if full.get(head.end..tail.start).is_some_and(|cut| cut.contains('\n')) => {
+            Cow::Owned(closing_marks(full.get(head).unwrap_or_default()) + ellipsis)
+        }
+        _ => Cow::Borrowed(ellipsis),
+    }
+}
+
+/// The marks that close the embeddings, overrides and isolates `text` leaves open, the innermost first.
+fn closing_marks(text: &str) -> String {
+    let mut open = Vec::new();
+    // Where in `open` each open isolate is, so a mark that ends no isolate costs no search.
+    let mut isolates = Vec::new();
+    for c in text.chars() {
+        match c {
+            '\u{202A}' | '\u{202B}' | '\u{202D}' | '\u{202E}' => open.push('\u{202C}'),
+            '\u{2066}'..='\u{2068}' => {
+                isolates.push(open.len());
+                open.push('\u{2069}');
+            }
+            // Ends the innermost embedding or override, but not one outside an open isolate.
+            '\u{202C}' if open.last() == Some(&c) => {
+                open.pop();
+            }
+            // Ends the innermost isolate and what is open inside it. Without an open isolate it ends nothing.
+            '\u{2069}' => {
+                if let Some(at) = isolates.pop() {
+                    open.truncate(at);
+                }
+            }
+            _ => {}
+        }
+    }
+    open.into_iter().rev().collect()
+}
 
 /// A laid-out cut of a text and the tone of each of its ranges.
 type Cut = (Arc<Galley>, Vec<(Range<usize>, Tone)>);
@@ -985,9 +1185,44 @@ fn is_direction_mark(c: char) -> bool {
 }
 
 /// The start of each visible character in `kept`, followed by the end of `kept`.
-fn shown_ends(full: &str, kept: Range<usize>) -> Vec<usize> {
+pub(super) fn shown_ends(full: &str, kept: Range<usize>) -> Vec<usize> {
     let text = full.get(kept.clone()).unwrap_or_default();
     text.char_indices().filter(|(_, c)| !is_direction_mark(*c)).map(|(at, _)| kept.start + at).chain([kept.end]).collect()
+}
+
+/// `kept` (bytes of `full`) less the line breaks at its end, with the white space around them and the direction marks
+/// after them.
+fn without_last_breaks(full: &str, kept: Range<usize>) -> Range<usize> {
+    let text = full.get(kept.clone()).unwrap_or_default();
+    let visible = text.trim_end_matches(|c: char| c.is_whitespace() || is_direction_mark(c)).len();
+    let Some(line_break) = text.get(visible..).and_then(|blank| blank.find('\n')) else { return kept };
+    let shown = text.get(..visible + line_break).unwrap_or_default().trim_end().len();
+    kept.start..kept.start + shown
+}
+
+/// The counts of shown characters before the first line break and after the last. With no break, both are the total.
+fn row_caps(full: &str, ends: &[usize], kept: &Range<usize>) -> (usize, usize) {
+    let total = ends.len().saturating_sub(1);
+    let text = full.get(kept.clone()).unwrap_or_default();
+    let (Some(first), Some(last)) = (text.find('\n'), text.rfind('\n')) else { return (total, total) };
+    let head = ends.partition_point(|&at| at < kept.start + first);
+    let tail = total.saturating_sub(ends.partition_point(|&at| at <= kept.start + last));
+    (head, tail)
+}
+
+/// The maximum candidate character count for a cut of `kept` at `wrap`'s place. `ends` is its [`shown_ends`], and
+/// `kept` comes from [`without_last_breaks`]. A cut omits at least one character. Start cuts keep characters from the
+/// last paragraph, and middle cuts keep characters from the first and last paragraphs.
+fn most_kept(full: &str, ends: &[usize], kept: &Range<usize>, wrap: Wrap) -> usize {
+    let most = ends.len().saturating_sub(2);
+    match wrap {
+        Wrap::ElideStart => most.min(row_caps(full, ends, kept).1),
+        Wrap::ElideMiddle => {
+            let (head_cap, tail_cap) = row_caps(full, ends, kept);
+            most.min(head_cap + tail_cap)
+        }
+        _ => most,
+    }
 }
 
 /// The pieces of `kept` (bytes of `full`; `ends` holds where each of its characters starts, then its end) cut at
@@ -995,14 +1230,21 @@ fn shown_ends(full: &str, kept: Range<usize>) -> Vec<usize> {
 fn cut_pieces(full: &str, ends: &[usize], kept: Range<usize>, wrap: Wrap, count: usize) -> Vec<Piece> {
     let total = ends.len() - 1;
     let (head, tail) = match wrap {
-        Wrap::ElideStart => (0, count),
-        Wrap::ElideMiddle => (count - count / 4, count / 4),
+        Wrap::ElideStart => (0, count.min(row_caps(full, ends, &kept).1)),
+        Wrap::ElideMiddle => {
+            let (head_cap, tail_cap) = row_caps(full, ends, &kept);
+            let tail = (count / 4).min(tail_cap);
+            let head = (count - tail).min(head_cap);
+            let tail = (count - head).min(tail_cap);
+            (head, tail)
+        }
         _ => (count, 0),
     };
     let head_end = if head == 0 {
         kept.start
     } else {
         let prefix = full.get(kept.start..ends[head]).unwrap_or_default();
+        let prefix = if wrap == Wrap::ElideMiddle { prefix.split_once('\n').map_or(prefix, |(first, _)| first) } else { prefix };
         let before_marks = prefix.trim_end_matches(|c| is_direction_mark(c) && !matches!(c, '\u{2069}' | '\u{202C}'));
         let trimmed = before_marks.trim_end();
         kept.start + if trimmed.len() < before_marks.len() { trimmed.len() } else { prefix.len() }
@@ -1010,7 +1252,9 @@ fn cut_pieces(full: &str, ends: &[usize], kept: Range<usize>, wrap: Wrap, count:
     let tail_start = if tail == 0 {
         kept.end
     } else {
-        kept.start + full.get(kept.start..ends[total - tail]).unwrap_or_default().trim_end_matches(is_direction_mark).len()
+        let before_tail = full.get(kept.start..ends[total - tail]).unwrap_or_default();
+        let last_row = before_tail.rsplit_once('\n').map_or(before_tail, |(_, last)| last);
+        ends[total - tail] - (last_row.len() - last_row.trim_end_matches(is_direction_mark).len())
     };
     let mut pieces = vec![Piece::Keep(kept.start..head_end), Piece::Ellipsis, Piece::Keep(tail_start..kept.end)];
     pieces.retain(|piece| !matches!(piece, Piece::Keep(range) if range.is_empty()));
@@ -1031,10 +1275,21 @@ pub struct LayoutRun {
     pub widths: Vec<f32>,
 }
 
-/// Records that the galley of `layout` was painted on `layer`, and its full text when the layout cut text.
-pub(crate) fn note_painted(ctx: &Context, layer: crate::runtime::egui::LayerId, layout: &TextLayout) {
+/// The galley to paint `layout` with, given the one it would be painted with (`galley`: the layout's own, or the same
+/// text laid out at a zoom). When the layout cut text, records the full text of the run the returned galley paints.
+pub(crate) fn note_painted(ctx: &Context, galley: Arc<Galley>, layout: &TextLayout) -> Arc<Galley> {
+    if !layout.elided {
+        return galley;
+    }
+    let galley = crate::runtime::egui::painted::own_run(&galley);
+    note_full_text(ctx, &galley, layout);
+    galley
+}
+
+/// Records the full text of the run painted with `galley`, its own, when `layout` cut text.
+pub(super) fn note_full_text(ctx: &Context, galley: &Arc<Galley>, layout: &TextLayout) {
     if layout.elided {
-        crate::runtime::egui::painted::note_elided(ctx, layer, &layout.galley, layout.full());
+        crate::runtime::egui::painted::note_elided(ctx, galley, layout.full());
     }
 }
 
@@ -1072,6 +1327,11 @@ pub struct TextLayout {
     runs: Arc<OnceLock<Vec<LayoutRun>>>,
     /// The run's paint angle, in radians clockwise about the layout's top-left corner.
     pub rotation: f32,
+    /// Whether the rows start at the right edge ([`starts_right`]), so a layout at a layer's zoom places them there again.
+    pub(super) starts_right: bool,
+    /// The direction of each paragraph when they differ, for a layout of the same text at a layer's zoom. `None` for a
+    /// text in one direction, which its galley's job holds.
+    pub(super) order: Option<ReadingOrder>,
     /// Flagged spans as character ranges and their tones.
     pub(crate) flags: Vec<(Range<usize>, Tone)>,
 }
@@ -1088,7 +1348,17 @@ impl TextLayout {
             Some(glyph) => placed.pos.y + glyph.pos.y,
             None => placed.pos.y + placed.row.size.y,
         });
-        TextLayout { galley, elided, full, first_baseline, runs: Arc::default(), rotation: 0.0, flags: Default::default() }
+        TextLayout {
+            galley,
+            elided,
+            full,
+            first_baseline,
+            runs: Arc::default(),
+            rotation: 0.0,
+            starts_right: false,
+            order: None,
+            flags: Default::default(),
+        }
     }
 
     /// The layout with `galley` in place of its own, the same text placed elsewhere.
@@ -1142,6 +1412,20 @@ impl TextLayout {
                 (text, egui::Rect::from_min_size(placed.pos, placed.row.size), runs)
             })
             .collect()
+    }
+
+    /// [`row_lines`](Self::row_lines) as `layer` paints them, in the layer's points: at a zoom, letters and rows can lie
+    /// elsewhere than the layout has them ([`painted_on`](super::draw::painted_on)).
+    pub(crate) fn painted_lines(&self, ctx: &Context, layer: LayerId) -> Vec<(String, egui::Rect, Vec<LayoutRun>)> {
+        let (galley, scale) = super::draw::painted_on(ctx, layer, self);
+        let mut lines = self.clone().with_galley(galley).row_lines();
+        for (_, rect, runs) in &mut lines {
+            *rect = *rect / scale;
+            for at in runs.iter_mut().flat_map(|run| run.positions.iter_mut().chain(&mut run.widths)) {
+                *at /= scale;
+            }
+        }
+        lines
     }
 
     /// The galley size.
@@ -1221,9 +1505,10 @@ impl ReadingMeasure {
 #[cfg(all(feature = "testing", any(test, feature = "suite")))]
 pub(crate) mod memo_tests {
     use super::{
-        Arc, BUDGET_BYTES, Context, Cow, Direction, HAlign, Piece, Span, StackFacts, StyleColor, TextEnv, TextRun, TypeRole, UNUSED_PASSES, UiTokens,
-        Wrap, cut_pieces, shown_ends, with_memo,
+        Arc, BUDGET_BYTES, Context, Cow, Direction, HAlign, Piece, ReadingOrder, Span, StackFacts, StyleColor, TextEnv, TextRun, TypeRole,
+        UNUSED_PASSES, UiTokens, Wrap, cut_pieces, shown_ends, with_memo,
     };
+    use crate::style::text_measure::line_width;
     use crate::testing::trial;
     use craft_theme::{Appearance, Contrast, Mode, Size, TextSize, builtins, resolve};
 
@@ -1245,6 +1530,224 @@ pub(crate) mod memo_tests {
 
     fn entries(ctx: &Context) -> usize {
         with_memo(ctx, |memo| memo.len())
+    }
+
+    #[trial]
+    fn left_to_right_fallback_labels_keep_punctuation_in_a_right_to_left_ui() {
+        let tokens = tokens();
+        let env = TextEnv { direction: Direction::Rtl, ..env(&tokens) };
+        pass(&Context::default(), |ctx| {
+            for label in ["512 credits", "Sign Out...", "Show:", "10:42 AM"] {
+                let layout = TextRun::new(label).layout(ctx, &env, f32::INFINITY);
+                assert_eq!(on_screen(&layout.galley.rows[0]), label);
+            }
+            let (ltr, rtl) = (ReadingOrder::One(Direction::Ltr), ReadingOrder::One(Direction::Rtl));
+            let english_then_rtl = ReadingOrder::Each([Direction::Ltr, Direction::Rtl].into());
+            let isolated_name = TextRun::spans(vec![Span::new("Delete \u{2068}"), Span::new("שם\u{2069}?")]);
+            assert_eq!(isolated_name.reading_order(&env), ltr);
+            for (text, order) in [
+                ("PDF בעברית", &rtl),
+                ("\u{200e}12?", &rtl),
+                ("Delete \u{2067}שם", &ltr),
+                ("Delete \u{2067}שם\n", &ltr),
+                ("Delete \u{2068}draft\nfile\u{2069}?", &ltr),
+                ("Show:\n \nFile...", &ltr),
+                ("Show:\u{2029}123", &rtl),
+                ("Delete \u{2068}שם\nעברית\u{2069}?", &english_then_rtl),
+                ("Show:\n\u{2066}PDF\u{2069} \u{2066}PNG\u{2069}", &english_then_rtl),
+                ("Show:\n123?", &english_then_rtl),
+            ] {
+                assert_eq!(&TextRun::new(text).reading_order(&env), order, "{text:?}");
+            }
+        });
+    }
+
+    /// The characters of `row` from left to right on screen.
+    fn on_screen(row: &super::PlacedRow) -> String {
+        let mut glyphs: Vec<_> = row.glyphs.iter().collect();
+        glyphs.sort_by(|left, right| left.pos.x.total_cmp(&right.pos.x));
+        glyphs.iter().map(|glyph| glyph.chr).collect()
+    }
+
+    /// An English paragraph, a Hebrew one, a neutral one and another English one.
+    const MIXED: &str = "Show:\nעברית\n123?\nSign out of this account...";
+
+    #[trial]
+    fn each_paragraph_of_a_mixed_run_has_its_own_direction() {
+        let tokens = tokens();
+        let env = TextEnv { direction: Direction::Rtl, ..env(&tokens) };
+        let ctx = Context::default();
+        ctx.set_fonts(crate::fonts::deflated_default_definitions());
+        pass(&ctx, |ctx| {
+            let layout = TextRun::new(MIXED).layout(ctx, &env, f32::INFINITY);
+            let rows = &layout.galley.rows;
+            assert_eq!(rows.iter().map(|row| row.rtl_paragraph).collect::<Vec<_>>(), [false, true, true, false]);
+            assert_eq!([&rows[0], &rows[2], &rows[3]].map(on_screen), ["Show:", "?123", "Sign out of this account..."]);
+            assert!(rows[0].pos.x > rows[3].pos.x, "a short English row starts at the right edge of the interface's text");
+            assert_eq!(line_width(ctx, env.tokens, env.fonts, Direction::Rtl, TypeRole::Label, MIXED), layout.size().x);
+
+            // A layer's zoom keeps the directions.
+            let zoomed = super::galley_at_scale(ctx, &layout.galley, layout.order.as_ref(), 2.5, layout.starts_right);
+            let shown = zoomed.map(|galley| [0, 2, 3].map(|at| on_screen(&galley.rows[at])));
+            assert_eq!(shown, Some(["Show:", "?123", "Sign out of this account..."].map(String::from)));
+        });
+    }
+
+    /// The rows of a mixed run hold the same characters, sections and heights as a layout in one direction.
+    #[trial]
+    fn mixed_paragraphs_keep_the_text_positions_of_one_layout() {
+        let tokens = tokens();
+        let env = TextEnv { direction: Direction::Rtl, ..env(&tokens) };
+        let ctx = Context::default();
+        ctx.set_fonts(crate::fonts::deflated_default_definitions());
+        pass(&ctx, |ctx| {
+            let flagged = |text: &'static str| {
+                let mut span = Span::new(text);
+                span.flag = Some(craft_theme::variant::Tone::Bad);
+                span
+            };
+            let spans = [
+                vec![Span::new("Show: "), flagged("PDF\nעב").underline(), Span::new("רית\nDone.")],
+                vec![Span::new("Show:\n\n"), flagged("עברית\n")],
+                vec![Span::new("Show:"), flagged("\n"), Span::new("עברית\n\n")],
+            ];
+            for spans in spans {
+                let run = TextRun::spans(spans);
+                let mut one_direction = run.clone();
+                one_direction.ltr = true;
+                let (mixed, plain) = (run.layout(ctx, &env, f32::INFINITY), one_direction.layout(ctx, &env, f32::INFINITY));
+                assert!(mixed.order.is_some() && plain.order.is_none(), "only the first run has two directions");
+                assert_eq!(mixed.galley.job.text, plain.galley.job.text);
+                assert_eq!(mixed.galley.job.sections, plain.galley.job.sections);
+                assert_eq!(mixed.flags, plain.flags);
+                let row = |row: &super::PlacedRow| (row.glyphs.iter().map(|glyph| glyph.chr).collect::<String>(), row.pos.y, row.ends_with_newline);
+                let rows = |galley: &egui::Galley| galley.rows.iter().map(row).collect::<Vec<_>>();
+                assert_eq!(rows(&mixed.galley), rows(&plain.galley));
+                assert_eq!(mixed.size().y, plain.size().y);
+            }
+        });
+    }
+
+    #[trial]
+    fn mixed_paragraphs_wrap_and_cut_in_their_own_direction() {
+        let tokens = tokens();
+        let env = TextEnv { direction: Direction::Rtl, ..env(&tokens) };
+        let ctx = Context::default();
+        ctx.set_fonts(crate::fonts::deflated_default_definitions());
+        pass(&ctx, |ctx| {
+            let layout = |text: &'static str, wrap: Wrap, room: f32| TextRun::new(text).wrap(wrap).layout(ctx, &env, room);
+
+            let wrapped = layout(MIXED, Wrap::Wrap, 60.0);
+            let mut directions: Vec<bool> = wrapped.galley.rows.iter().map(|row| row.rtl_paragraph).collect();
+            assert!(directions.len() > 4, "the last paragraph wraps");
+            directions.dedup();
+            assert_eq!(directions, [false, true, false]);
+
+            // The last row kept ends with the ellipsis when paragraphs follow it, and the size of the whole text stays.
+            let whole = layout(MIXED, Wrap::Wrap, 1000.0).galley.intrinsic_size();
+            for (lines, cut) in [(1, true), (2, true), (3, true), (4, false)] {
+                let clamped = layout(MIXED, Wrap::Clamp(lines), 1000.0);
+                let rows = &clamped.galley.rows;
+                assert_eq!((rows.len(), clamped.elided), (usize::from(lines), cut), "{lines} lines");
+                assert_eq!(clamped.galley.intrinsic_size(), whole, "{lines} lines");
+                let ellipses = rows.iter().map(|row| row.glyphs.iter().filter(|glyph| glyph.chr == '\u{2026}').count());
+                let last = usize::from(cut);
+                assert_eq!(ellipses.collect::<Vec<_>>(), [vec![0; rows.len() - 1], vec![last]].concat(), "{lines} lines");
+                assert!(!rows[0].rtl_paragraph, "the English paragraph comes first");
+            }
+
+            // A cut row has the direction of the paragraph it shows.
+            let end = layout("A long English name\n123", Wrap::Elide, 60.0);
+            let shown = on_screen(&end.galley.rows[0]);
+            assert!(end.elided && shown.starts_with('A') && shown.ends_with('\u{2026}'), "{shown:?}");
+            for text in ["1234567890 1234567890 12\nA long English name", "A long English name\n", "A long English name\r\n\r\n"] {
+                let start = layout(text, Wrap::ElideStart, 60.0);
+                let shown = on_screen(&start.galley.rows[0]);
+                assert!(start.elided && shown.starts_with('\u{2026}') && shown.ends_with("name"), "{shown:?}");
+            }
+            let middle = layout("A long English name\n7", Wrap::ElideMiddle, 80.0);
+            let shown = on_screen(&middle.galley.rows[0]);
+            assert!(shown.starts_with('A') && shown.ends_with("\u{2026}7"), "{shown:?}");
+
+            let start = layout("Hi\nA long English name", Wrap::ElideStart, f32::INFINITY);
+            assert!(start.elided);
+            assert_eq!(on_screen(&start.galley.rows[0]), "\u{2026}A long English name");
+
+            let middle = layout("Hi\nname", Wrap::ElideMiddle, f32::INFINITY);
+            assert!(middle.elided);
+            assert_eq!(on_screen(&middle.galley.rows[0]), "Hi\u{2026}name");
+
+            let isolated = layout("Hi\n\u{2068}name\u{2069}", Wrap::ElideMiddle, f32::INFINITY);
+            assert!(isolated.elided);
+            let shown: String = on_screen(&isolated.galley.rows[0]).chars().filter(|&c| !super::is_direction_mark(c)).collect();
+            assert_eq!(shown, "Hi\u{2026}name");
+
+            // A direction override left open in the first paragraph does not reach the last one.
+            let overridden = layout("Hi \u{202E}ab\nShow", Wrap::ElideMiddle, f32::INFINITY);
+            let shown: String = on_screen(&overridden.galley.rows[0]).chars().filter(|&c| !super::is_direction_mark(c)).collect();
+            assert!(shown.contains("Show") && shown.contains("ba"), "{shown:?}");
+            let marks = ["\u{202E}a\u{2067}b", "\u{2068}\u{202A}a\u{2069}b", "\u{202D}a\u{202C}b"].map(super::closing_marks);
+            assert_eq!(marks, ["\u{2069}\u{202C}", "", ""]);
+
+            let room = layout("W\u{2026}i", Wrap::Line, f32::INFINITY).size().x + 0.5;
+            let tabbed = TextRun::spans(vec![Span::new("W"), Span::new("\t").mono(), Span::new("\nabcdi")]);
+            let whole = tabbed.clone().wrap(Wrap::Line).layout(ctx, &env, f32::INFINITY);
+            assert!(whole.galley.rows[0].size.x > room);
+            let middle = tabbed.wrap(Wrap::ElideMiddle).layout(ctx, &env, room);
+            assert_eq!(on_screen(&middle.galley.rows[0]), "W\u{2026}i");
+
+            // The least keeps characters of the last paragraph only.
+            let least = TextRun::new("A long English name\n7").wrap(Wrap::ElideStart).least(ctx, &env).width;
+            let digit = layout("\u{2026}7", Wrap::Line, f32::INFINITY).size().x;
+            let pixel = ctx.pixels_per_point().recip();
+            assert!((least - digit).abs() < pixel, "{least} for a digit after the ellipsis, {digit} wide");
+        });
+    }
+
+    /// The closing marks of `text`, found by searching all open marks for each isolate closer.
+    fn closing_marks_by_search(text: &str) -> String {
+        let mut open: Vec<char> = Vec::new();
+        for c in text.chars() {
+            match c {
+                '\u{202A}' | '\u{202B}' | '\u{202D}' | '\u{202E}' => open.push('\u{202C}'),
+                '\u{2066}'..='\u{2068}' => open.push('\u{2069}'),
+                '\u{202C}' if open.last() == Some(&c) => {
+                    open.pop();
+                }
+                '\u{2069}' => {
+                    if let Some(at) = open.iter().rposition(|&mark| mark == c) {
+                        open.truncate(at);
+                    }
+                }
+                _ => {}
+            }
+        }
+        open.into_iter().rev().collect()
+    }
+
+    #[trial]
+    fn closing_marks_match_a_search_for_every_short_mix_of_marks() {
+        let marks = ['a', '\u{202A}', '\u{202E}', '\u{2067}', '\u{2068}', '\u{202C}', '\u{2069}'];
+        let mut texts = vec![String::new()];
+        for _ in 0..5 {
+            for text in &texts {
+                assert_eq!(super::closing_marks(text), closing_marks_by_search(text), "{}", text.escape_unicode());
+            }
+            texts = texts.iter().flat_map(|text| marks.map(|mark| format!("{text}{mark}"))).collect();
+        }
+        assert_eq!(texts.len(), 7_usize.pow(5));
+        for text in &texts {
+            assert_eq!(super::closing_marks(text), closing_marks_by_search(text), "{}", text.escape_unicode());
+        }
+    }
+
+    /// Isolate closers without an isolate, after many open overrides, close none of them. A search of the open marks
+    /// for each closer would compare 10^12 marks here and not end.
+    #[trial]
+    fn unmatched_isolate_closers_after_many_overrides_close_nothing() {
+        let count = 1_000_000;
+        let text = "\u{202E}".repeat(count) + &"\u{2069}".repeat(count);
+        assert!(super::closing_marks(&text) == "\u{202C}".repeat(count), "every override stays open");
     }
 
     #[trial]
@@ -1300,6 +1803,19 @@ pub(crate) mod memo_tests {
             Piece::Ellipsis => "\u{2026}",
         };
         pieces.iter().map(shown).collect()
+    }
+
+    #[trial]
+    fn direction_marks_after_the_last_line_break_are_left_out_with_it() {
+        for (full, expected) in [
+            ("\u{2068}abc\n\u{2069}", "\u{2068}abc"),
+            ("\u{2068}abc\u{2069}\n", "\u{2068}abc\u{2069}"),
+            ("abc \r\n\u{200F}\r\n", "abc"),
+            ("abc\u{2069}", "abc\u{2069}"),
+            ("a\nb", "a\nb"),
+        ] {
+            assert_eq!(&full[super::without_last_breaks(full, 0..full.len())], expected, "{full:?}");
+        }
     }
 
     #[trial]
@@ -1614,7 +2130,7 @@ pub(crate) mod memo_tests {
             let first = run.layout(ctx, &env, 120.0).galley;
             assert!(first.rows.len() > 1, "the caption wraps");
             for zoom in [0.5_f32, 2.5] {
-                let scaled = super::galley_at_scale(ctx, &first, zoom);
+                let scaled = super::galley_at_scale(ctx, &first, None, zoom, false);
                 assert!(scaled.is_some(), "the zoomed layout breaks into the same rows");
                 let Some(scaled) = scaled else { return };
                 let size = |galley: &egui::Galley| galley.job.sections.first().map_or(0.0, |section| section.format.font_id.size);

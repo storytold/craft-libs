@@ -10,15 +10,20 @@ on:
       - 'crates/control/**'
       - 'crates/dwg/**'
       - 'crates/font-catalog/**'
+      - 'crates/font-store/**'
       - 'crates/gpu/**'
       - 'crates/ipc/**'
       - 'crates/machine/**'
       - 'crates/media/**'
+      - 'crates/memory/**'
+      - 'crates/native-crash/**'
       - 'crates/platform/**'
+      - 'crates/scanner/**'
       - 'crates/tablet/**'
       - 'crates/testkit/**'
       - 'crates/theme-store/**'
       - 'crates/update/**'
+      - 'crates/wayland/**'
       - 'crates/window/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
@@ -59,7 +64,10 @@ jobs:
       command: |
         python scripts/ci-deny-warnings.py cargo clippy -p craft-platform --features clipboard-system --locked --target x86_64-unknown-freebsd -- -D warnings
         python scripts/ci-deny-warnings.py cargo clippy --all-targets --all-features --locked --target x86_64-unknown-freebsd \
-          -p craft-atomic -p craft-cloud-local -p craft-control -p craft-dwg -p craft-font-catalog -p craft-gpu \
-          -p craft-ipc -p craft-machine -p craft-media -p craft-platform -p craft-tablet -p craft-testkit \
-          -p craft-theme-store -p craft-update -p craft-window -- -D warnings
+          -p craft-atomic -p craft-cloud-local -p craft-control -p craft-dwg -p craft-font-catalog \
+          -p craft-font-store -p craft-gpu -p craft-ipc -p craft-machine -p craft-media -p craft-memory \
+          -p craft-native-crash -p craft-platform -p craft-scanner -p craft-tablet -p craft-testkit \
+          -p craft-theme-store -p craft-update -p craft-wayland -p craft-window -- -D warnings
         python scripts/ci-deny-warnings.py cargo clippy -p craft-dwg --all-targets --all-features --locked --target aarch64-unknown-freebsd -- -D warnings
+      # Block Harden-Runner egress to the shared list (craft-common-actions#611)
+      egress-policy: block

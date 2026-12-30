@@ -233,6 +233,9 @@ impl std::ops::Deref for PhotoFilterOutput {
 ///   one is a `Set` of its colour.
 /// - The swatch asks for a colour through [`PhotoFilterOutput::pick_color`].
 /// - Density 0..100 %, default 25 on a reset; Preserve Luminosity a `Set`.
+/// - In a dialog the checkbox reads "Preserve luminosity", as the reference application's Photo Filter dialog writes
+///   it; the Properties panel keeps "Preserve Luminosity".
+
 /// - In the Properties panel the captions read "Filter:", "Color:" and "Density:", the preset select reaches the
 ///   row's end, Density writes its "%" after the field, and the swatch is named "Photo Filter Color". The dialog keeps
 ///   "Filter", "Color", "Density", a content-wide select and "Filter Color". A preset pick's edit is labelled "Filter"
@@ -262,6 +265,8 @@ impl<'a> PhotoFilterEditor<'a> {
         let PhotoFilterEditor { label, mut value, context } = self;
         let words = words(ui);
         let mut out = None;
+        let preserve_label = if context.is_dialog() { &words.photo_filter_preserve_luminosity } else { &words.preserve_luminosity };
+
         let panel = !context.is_dialog();
         let (filter_word, color_word, density_word, swatch_word) = if panel {
             (&words.photo_filter_filter, &words.photo_filter_color, &words.photo_filter_density, &words.photo_filter_swatch)
@@ -311,7 +316,7 @@ impl<'a> PhotoFilterEditor<'a> {
             // The panel's caption has a colon and its edit keeps the shared name, as the preset pick's does.
             let density = if panel { density.unit_beside(words.percent_sign.clone()).edit_label(words.density.clone()) } else { density };
             run.slider_row(ui, cx, &density, now.density, |now, density| PhotoFilter { density, ..*now });
-            let preserve = Checkbox::new(Bind::given(now.preserve_luminosity)).label(words.preserve_luminosity.clone()).show(ui);
+            let preserve = Checkbox::new(Bind::given(now.preserve_luminosity)).label(preserve_label.clone()).show(ui);
             run.push(cx, preserve, |now, on| PhotoFilter { preserve_luminosity: *on, ..*now });
             let memory = cx.memory::<FilterMemory>();
             memory.began = run.began();

@@ -52,6 +52,7 @@ craft-jpeg = { workspace = true, optional = true }
 craft-keymap = { workspace = true, optional = true }
 craft-layers = { workspace = true, optional = true }
 craft-media = { workspace = true, optional = true }
+craft-memory = { workspace = true, optional = true }
 craft-menu = { workspace = true, optional = true }
 craft-pcraft-format = { workspace = true, optional = true }
 craft-pdf = { workspace = true, optional = true }
@@ -147,6 +148,7 @@ craft-pdn = { workspace = true, optional = true }
 craft-penpot = { workspace = true, optional = true }
 craft-pkcs7 = { workspace = true, optional = true }
 craft-plotter = { workspace = true, optional = true }
+craft-plugin-ui = { workspace = true, optional = true }
 craft-png = { workspace = true, optional = true }
 craft-pptx = { workspace = true, optional = true }
 craft-prc = { workspace = true, optional = true }
@@ -188,6 +190,7 @@ craft-deckcraft-format = { workspace = true, optional = true }
 craft-fcproj-format = { workspace = true, optional = true }
 craft-gridcraft-format = { workspace = true, optional = true }
 craft-gzip = { workspace = true, optional = true }
+craft-http-log = { workspace = true, optional = true }
 craft-http-url = { workspace = true, optional = true }
 craft-image-codecs = { workspace = true, optional = true }
 craft-jsonrpc = { workspace = true, optional = true }
@@ -267,6 +270,7 @@ craft-trace = { workspace = true, optional = true }
 craft-asr = { workspace = true, optional = true }
 craft-nest = { workspace = true, optional = true }
 craft-naming = { workspace = true, optional = true }
+craft-scanner = { workspace = true, optional = true }
 craft-preview-policy = { workspace = true, optional = true }
 craft-font-features = { workspace = true, optional = true }
 craft-insv = { workspace = true, optional = true }
@@ -299,6 +303,7 @@ craft-vhd = { workspace = true, optional = true }
 craft-vmdk = { workspace = true, optional = true }
 craft-qcow2 = { workspace = true, optional = true }
 craft-rfb = { workspace = true, optional = true }
+craft-native-crash = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -315,6 +320,7 @@ ui = [
     "craft-host/ui",
     "craft-imaging?/ui",
     "craft-pages?/ui",
+    "craft-plugin-ui?/ui",
     "craft-print?/ui",
     "craft-quit?/ui",
     "craft-review?/ui",
@@ -340,6 +346,7 @@ screen-testing = [
     "craft-layers?/screen-testing",
     "craft-menu?/screen-testing",
     "craft-pages?/screen-testing",
+    "craft-plugin-ui?/screen-testing",
     "craft-print?/screen-testing",
     "craft-review?/screen-testing",
     "craft-table?/screen-testing",
@@ -363,6 +370,7 @@ suite = [
     "craft-layers?/suite",
     "craft-menu?/suite",
     "craft-pages?/suite",
+    "craft-plugin-ui?/suite",
     "craft-print?/suite",
     "craft-review?/suite",
     "craft-table?/suite",
@@ -621,7 +629,7 @@ font-info = ["dep:craft-font-info"]
 font-instructions = ["dep:craft-font-instructions"]
 font-instructions-test-support = ["font-instructions", "craft-font-instructions/test-support"]
 
-font-manager = ["dep:craft-font-manager", "font-cmap", "font-instructions"]
+font-manager = ["dep:craft-font-manager", "font-cmap", "font-instructions", "keymap"]
 font-manager-subset = ["font-manager", "craft-font-manager/subset"]
 
 font-marks = ["dep:craft-font-marks"]
@@ -700,6 +708,8 @@ html = ["dep:craft-html"]
 html-flow = ["html", "craft-html/flow"]
 html-standalone = ["html", "craft-html/standalone"]
 
+http-log = ["dep:craft-http-log"]
+
 http-server = ["dep:craft-http-server"] # native only: TCP sockets and getrandom without wasm support
 
 http-url = ["dep:craft-http-url"]
@@ -763,6 +773,7 @@ jsonrpc = ["dep:craft-jsonrpc"]
 jsonrpc-async-lines = ["jsonrpc", "craft-jsonrpc/async-lines"]
 
 jxl = ["dep:craft-jxl"]
+jxl-container = ["jxl", "craft-jxl/container"]
 jxl-decode = ["jxl", "craft-jxl/decode"]
 jxl-encode = ["jxl", "craft-jxl/encode"]
 
@@ -830,6 +841,8 @@ media-catalog = ["dep:craft-media-catalog"]
 media-source = ["dep:craft-media-source"]
 media-source-y4m = ["media-source", "craft-media-source/y4m"]
 
+memory = ["dep:craft-memory"]
+
 menu = ["dep:craft-menu"]
 
 mesh = ["dep:craft-mesh"]
@@ -857,6 +870,8 @@ mime = ["dep:craft-mime"]
 mime-detect = ["mime", "craft-mime/detect"]
 
 naming = ["dep:craft-naming"]
+
+native-crash = ["dep:craft-native-crash"]
 
 nest = ["dep:craft-nest"]
 nest-voxel = ["nest", "craft-nest/voxel"]
@@ -947,7 +962,10 @@ plist = ["dep:craft-plist"]
 plotter = ["dep:craft-plotter"]
 plotter-serde = ["plotter", "craft-plotter/serde"]
 
+plugin-ui = ["dep:craft-plugin-ui"]
+
 png = ["dep:craft-png"]
+png-test-support = ["png", "craft-png/test-support"]
 
 ppt-binary = ["dep:craft-ppt-binary"]
 
@@ -1029,6 +1047,9 @@ rtf-doc = ["rtf", "craft-rtf/doc"]
 rtf-outlook = ["rtf", "craft-rtf/outlook"]
 
 sbs = ["dep:craft-sbs"]
+
+scanner = ["dep:craft-scanner"]
+scanner-route-tests = ["scanner", "craft-scanner/route-tests"]
 
 scopes = ["dep:craft-scopes"]
 scopes-gpu = ["scopes", "craft-scopes/gpu"]

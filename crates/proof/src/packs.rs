@@ -56,10 +56,7 @@ pub(crate) fn embedded_spelling_in<'a>(table: &'a [EmbeddedPack], names: &[&str]
     let locales = locales_for(names);
     let mut out = embedded_in(table, &locales, |pack| !pack.dic.is_empty());
     for pack in table.iter().filter(|pack| !pack.dic.is_empty()) {
-        let primary = pack.locale.split('-').next().unwrap_or_default();
-        if locales.iter().any(|locale| locale.split('-').next() == Some(primary) && same_script(locale, pack.locale))
-            && !out.iter().any(|selected| selected.locale == pack.locale)
-        {
+        if locales.iter().any(|locale| same_pack_language(locale, pack.locale)) && !out.iter().any(|selected| selected.locale == pack.locale) {
             out.push(pack);
         }
     }
@@ -445,6 +442,7 @@ fn licence_files(pack: &Path, left: &mut u64) -> Vec<(String, String)> {
 /// Lowercase pack locales for Hunspell dictionary names: `pt_BR` gives `pt-br`, then `pt`.
 fn locales_for(names: &[&str]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
+    let mut primaries = Vec::new();
     let mut push = |l: String| {
         if is_locale(&l) && !out.contains(&l) {
             out.push(l);
@@ -452,22 +450,27 @@ fn locales_for(names: &[&str]) -> Vec<String> {
     };
     for n in names {
         let l = n.to_ascii_lowercase().replace('_', "-");
+        // Keep the exact legacy name, and derive its fallbacks from the written form.
+        let written_form = crate::lang::norwegian_pack_alias(&l);
+        let parts: Vec<&str> = written_form.as_deref().unwrap_or(&l).split('-').collect();
         // A variant after the region (`ca-es-valencia`) is the language-and-variant pack's
         // (`ca-valencia`) before the region's or the language's alone.
-        let parts: Vec<&str> = l.split('-').collect();
         let without = crate::lang::region_index(&parts).filter(|r| r + 1 < parts.len()).map(|r| crate::lang::without_index(&parts, r).join("-"));
+        // The primary alone must use the same script (`sr_Latn` cannot use Cyrillic `sr`).
+        let primary = parts[0];
+        if same_script(written_form.as_deref().unwrap_or(n), primary) {
+            primaries.push(primary.to_string());
+        }
         push(l);
+        if let Some(regional) = written_form.filter(|tag| tag.contains('-')) {
+            push(regional);
+        }
         if let Some(w) = without {
             push(w);
         }
     }
-    // The primary language alone, when it is written in the same script (`sr_Latn` is never
-    // plain `sr`, which is Cyrillic; `sr_Cyrl` is).
-    for n in names {
-        let primary = n.split(['_', '-']).next().unwrap_or_default().to_ascii_lowercase();
-        if same_script(n, &primary) {
-            push(primary);
-        }
+    for primary in primaries {
+        push(primary);
     }
     out
 }
@@ -487,6 +490,10 @@ fn same_script(a: &str, b: &str) -> bool {
     crate::lang::effective_script(a) == crate::lang::effective_script(b)
 }
 
+fn same_pack_language(a: &str, b: &str) -> bool {
+    crate::lang::pack_written_primary(a) == crate::lang::pack_written_primary(b) && same_script(a, b)
+}
+
 /// The installed packs to read for `locales`, in that order, then any other pack of their
 /// primary languages (`pt` → `pt-br`, `pt-pt`), keeping those that `has` the data. With
 /// `editions_apart`, liturgical Latin and plain Latin never serve each other (their hyphenation
@@ -504,8 +511,7 @@ fn packs_for(locales: &[String], has: impl Fn(&Holds) -> bool, editions_apart: b
     }
     // Then another region's pack of the same language (`pt` → `pt-br`), never another script's.
     for (p, _) in usable() {
-        let primary = p.locale.split('-').next().unwrap_or_default();
-        let fits = locales.iter().any(|l| l.split('-').next() == Some(primary) && same_script(l, &p.locale));
+        let fits = locales.iter().any(|locale| same_pack_language(locale, &p.locale));
         if fits && !out.contains(&p.path) {
             out.push(p.path.clone());
         }
@@ -524,9 +530,10 @@ pub(crate) fn spelling_dirs(names: &[&str]) -> (Vec<PathBuf>, Vec<PathBuf>) {
         return (Vec::new(), Vec::new());
     }
     let all = packs_for(&locales_for(names), |h| h.spelling, false);
-    let region = region_locales(names);
+    let region: Vec<_> = region_locales(names).iter().map(|locale| crate::lang::resource_locale(locale)).collect();
     let scan = scan();
-    let in_region = |path: &PathBuf| scan.packs.iter().any(|(p, _)| &p.path == path && region.iter().any(|r| r == pack_region(&p.locale)));
+    let in_region =
+        |path: &PathBuf| scan.packs.iter().any(|(p, _)| &p.path == path && region.contains(&crate::lang::resource_locale(pack_region(&p.locale))));
     all.into_iter().partition(in_region)
 }
 
@@ -555,10 +562,13 @@ pub(crate) fn exact_spelling_dirs(names: &[&str]) -> Vec<PathBuf> {
 /// `fr_CA`) is another region's: it comes after the system's dictionary of the right region.
 pub(crate) fn region_locales(names: &[&str]) -> Vec<String> {
     let Some(first) = names.first() else { return Vec::new() };
-    let mut out = vec![first.to_ascii_lowercase().replace('_', "-")];
-    let primary = first.split(['_', '-']).next().unwrap_or_default().to_ascii_lowercase();
-    if crate::lang::region(first).is_none() && same_script(first, &primary) && !out.contains(&primary) {
-        out.push(primary);
+    let first = first.to_ascii_lowercase().replace('_', "-");
+    let written_form = crate::lang::norwegian_pack_alias(&first);
+    let locale = written_form.as_deref().unwrap_or(&first);
+    let primary = locale.split('-').next().unwrap_or_default();
+    let mut out = vec![first.clone()];
+    if crate::lang::region(locale).is_none() && same_script(locale, primary) && first != primary {
+        out.push(primary.to_string());
     }
     out.retain(|l| is_locale(l));
     out

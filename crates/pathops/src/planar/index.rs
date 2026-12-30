@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use super::*;
 
 /// The sweep's frame: y + x / 32. Only edges sloping -1/32 in the document are horizontal in it.
@@ -9,9 +11,10 @@ pub(super) const UNSHEAR: Affine = Affine::new([1.0, -1.0 / 32.0, 0.0, 1.0, 0.0,
 /// segments running one way, slot `2i + 1` the other. An open path traced there and back adds one
 /// to each, so its edges never cancel out of the map. Only the slots that aren't 0 are kept, in
 /// order: the sweep keeps one of these for every edge, and a vector as long as the input's number
-/// (as this was) made disjoint shapes cost the square of their count in memory.
+/// (as this was) made disjoint shapes cost the square of their count in memory. The two sides of an
+/// edge and the edges next to it share one list: where hundreds of shapes nest, the lists are long.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct Crossings(pub(super) Vec<(usize, u32)>);
+pub(super) struct Crossings(pub(super) Rc<Vec<(usize, u32)>>);
 
 impl Crossings {
     pub(super) fn get(&self, slot: usize) -> u32 {
@@ -22,7 +25,7 @@ impl Crossings {
     /// region that one of `shapes` (all closed) fills: the winding of a non-zero shape changes
     /// across it, or an even-odd shape's does by an odd number.
     pub(super) fn bounds_fill(&self, other: &Self, shapes: &[Shape]) -> bool {
-        self.0.iter().chain(&other.0).any(|&(slot, _)| {
+        self.0.iter().chain(other.0.iter()).any(|&(slot, _)| {
             let i = slot / 2;
             let winding = |c: &Self| i64::from(c.get(2 * i)) - i64::from(c.get(2 * i + 1));
             let change = winding(self) - winding(other);
@@ -47,32 +50,33 @@ impl std::ops::AddAssign for Crossings {
         if rhs.0.is_empty() {
             return;
         }
-        let mut out = Vec::with_capacity(self.0.len() + rhs.0.len());
-        let (mut a, mut b) = (std::mem::take(&mut self.0).into_iter().peekable(), rhs.0.into_iter().peekable());
-        loop {
-            let next = match (a.peek(), b.peek()) {
-                (Some(x), Some(y)) if x.0 == y.0 => {
-                    let (x, y) = (a.next(), b.next());
-                    x.zip(y).map(|(x, y)| (x.0, x.1.saturating_add(y.1)))
-                }
-                (Some(x), Some(y)) if x.0 < y.0 => a.next(),
-                (Some(_), Some(_)) | (None, Some(_)) => b.next(),
-                (Some(_), None) => a.next(),
-                (None, None) => break,
-            };
-            out.extend(next.filter(|(_, c)| *c != 0));
+        // The sweep adds one input's crossing at a time to a list that a side of an edge shares.
+        if Rc::get_mut(&mut self.0).is_none() {
+            let mut copy = Vec::with_capacity(self.0.len() + rhs.0.len());
+            copy.extend_from_slice(&self.0);
+            self.0 = Rc::new(copy);
         }
-        self.0 = out;
+        let list = Rc::make_mut(&mut self.0);
+        for &(slot, count) in rhs.0.iter() {
+            match list.binary_search_by_key(&slot, |(s, _)| *s) {
+                Ok(i) => {
+                    if let Some((_, c)) = list.get_mut(i) {
+                        *c = c.saturating_add(count);
+                    }
+                }
+                Err(i) => list.insert(i, (slot, count)),
+            }
+        }
     }
 }
 
 impl WindingNumber for Crossings {
     type Tag = usize;
     fn single(tag: usize, positive: bool) -> Self {
-        Crossings(vec![(2 * tag + usize::from(!positive), 1)])
+        Crossings(Rc::new(vec![(2 * tag + usize::from(!positive), 1)]))
     }
     fn of_tag(&self, tag: usize) -> Self {
-        Crossings([2 * tag, 2 * tag + 1].into_iter().map(|slot| (slot, self.get(slot))).filter(|(_, c)| *c != 0).collect())
+        Crossings(Rc::new([2 * tag, 2 * tag + 1].into_iter().map(|slot| (slot, self.get(slot))).filter(|(_, c)| *c != 0).collect()))
     }
 }
 
@@ -98,6 +102,48 @@ pub(super) fn note_work(n: usize) {
 /// A point in the middle of a run of segments.
 pub(super) fn mid(segs: &[Seg]) -> Option<Point> {
     segs.get(segs.len() / 2).map(|s| s.c.eval(0.5))
+}
+
+/// The middle of a run of segments, to tell whether it is a copy of another run with the same ends.
+/// On a run within `flat` of a straight line it is halfway between the ends, so that a line and a
+/// straight cubic over it have the same middle: [`mid`] is off the middle of a straight cubic whose
+/// handles have different lengths.
+pub(super) fn copy_mid(segs: &[Seg], flat: f64) -> Option<Point> {
+    // Half of the parameter is halfway for handles of the same length, as those of a drawn line are.
+    let even = matches!(segs, [s] if s.c.p1 - s.c.p0 == s.c.p3 - s.c.p2);
+    let halfway = if even { None } else { straight_mid(segs, flat) };
+    halfway.or_else(|| mid(segs))
+}
+
+/// The point of `segs` halfway between its ends, when the run stays within `flat` of the line between
+/// them and does not turn back along it.
+fn straight_mid(segs: &[Seg], flat: f64) -> Option<Point> {
+    /// A cubic that never turns back has handles at most this part of its length past its ends.
+    const PAST: f64 = 1.0 / 3.0;
+    let (start, end) = (segs.first()?.c.p0, segs.last()?.c.p3);
+    let chord = end - start;
+    let len = chord.hypot();
+    let dir = chord / len;
+    let along = |p: Point| (p - start).dot(dir);
+    let reach = -PAST * len - flat..=(1.0 + PAST) * len + flat;
+    // A run without a length has no direction, and its numbers are in no range.
+    let on_line = |p: Point| (p - start).cross(dir).abs() <= flat && reach.contains(&along(p));
+    if !segs.iter().all(|s| [s.c.p1, s.c.p2, s.c.p3].into_iter().all(on_line)) {
+        return None;
+    }
+    let half = 0.5 * len;
+    let c = segs.iter().find(|s| along(s.c.p3) >= half)?.c;
+    let (mut lo, mut hi) = (0.0, 1.0);
+    // Each turn finds one more binary digit of the parameter.
+    for _ in 0..f64::MANTISSA_DIGITS {
+        let t = 0.5 * (lo + hi);
+        if along(c.eval(t)) < half {
+            lo = t;
+        } else {
+            hi = t;
+        }
+    }
+    Some(c.eval(hi))
 }
 
 /// Rectangles looked up by a point inside them, when there are too many to test one by one for

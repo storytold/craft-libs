@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-exclude = ["vendor/bzip2-rs", "vendor/krilla", "vendor/hayro", "vendor/hayro-interpret", "vendor/hayro-syntax", "vendor/hayro-jbig2", "vendor/hayro-cmap", "vendor/hayro-postscript", "vendor/linesweeper", "vendor/vello_common", "vendor/vello_cpu", "vendor/kurbo", "vendor/skrifa", "vendor/craft-skrifa", "vendor/simplecss", "vendor/usvg"]
+exclude = ["vendor/bzip2-rs", "vendor/krilla", "vendor/krilla-svg","vendor/hayro", "vendor/hayro-interpret", "vendor/hayro-syntax", "vendor/hayro-jbig2", "vendor/hayro-cmap", "vendor/hayro-postscript", "vendor/linesweeper", "vendor/vello_common", "vendor/vello_cpu", "vendor/kurbo", "vendor/skrifa", "vendor/craft-skrifa", "vendor/simplecss", "vendor/usvg", "vendor/jxl-color", "vendor/jxl-frame", "vendor/jxl-oxide", "vendor/jxl-render"]
 
 [workspace.package]
 version = "0.1.0"
@@ -26,11 +26,13 @@ craft-publish = { path = "crates/publish" }
 craft-score = { path = "crates/score" }
 craft-sqlite = { path = "crates/sqlite" }
 craft-shx = { path = "crates/shx" }
+craft-http-log = { path = "crates/http-log" }
 craft-http-url = { path = "crates/http-url" }
 craft-http-server = { path = "crates/http-server" }
 craft-usd = { path = "crates/usd" }
 craft-smime = { path = "crates/smime" }
 craft-ssip = { path = "crates/ssip" }
+craft-scanner = { path = "crates/scanner" }
 craft-ber = { path = "crates/ber" }
 craft-proto = { path = "crates/proto" }
 craft-render-parity = { path = "crates/render-parity" }
@@ -49,6 +51,7 @@ craft-aep = { path = "crates/aep" }
 craft-agent = { path = "crates/agent" }
 craft-affinity = { path = "crates/affinity" }
 craft-win32 = { path = "crates/win32" }
+craft-owner-only = { path = "crates/owner-only" }
 craft-appkit = { path = "crates/appkit" }
 craft-wayland = { path = "crates/wayland" }
 craft-cdr = { path = "crates/cdr" }
@@ -209,6 +212,8 @@ craft-math = { path = "crates/math" }
 craft-media = { path = "crates/media", default-features = false }
 craft-media-catalog = { path = "crates/media-catalog" }
 craft-media-source = { path = "crates/media-source" }
+craft-memory = { path = "crates/memory" }
+craft-native-crash = { path = "crates/native-crash" }
 craft-materialx = { path = "crates/materialx" }
 craft-material-document = { path = "crates/material-document" }
 craft-material-graph = { path = "crates/material-graph" }
@@ -241,6 +246,7 @@ craft-pcraft-format = { path = "crates/pcraft-format" }
 craft-pcraft-bundle = { path = "crates/pcraft-bundle" }
 craft-pkcs7 = { path = "crates/pkcs7" }
 craft-plotter = { path = "crates/plotter" }
+craft-plugin-ui = { path = "crates/plugin-ui" }
 craft-prepress = { path = "crates/prepress" }
 craft-pages = { path = "crates/pages" }
 craft-press-print = { path = "crates/press-print" }
@@ -341,6 +347,7 @@ egui = { version = "0.37", default-features = false }
 bitflags = "2"
 md5 = { package = "md-5", version = "0.10", default-features = false }
 jxl-oxide = { version = "0.12", default-features = false }
+jxl-grid = "0.6.2"
 jixel = "=0.3.4"
 rayon = "1"
 scoped-tls = "1"
@@ -395,19 +402,23 @@ skrifa = { path = "vendor/skrifa" }
 simplecss = { path = "vendor/simplecss" }
 usvg = { path = "vendor/usvg" }
 kurbo = { path = "vendor/kurbo" }
-ecolor = { git = "https://github.com/storytold/egui.git", rev = "3825167ffcd80f99c1c72993f084d7cd86c50ba9" }
-emath = { git = "https://github.com/storytold/egui.git", rev = "3825167ffcd80f99c1c72993f084d7cd86c50ba9" }
-epaint = { git = "https://github.com/storytold/egui.git", rev = "3825167ffcd80f99c1c72993f084d7cd86c50ba9" }
-epaint_default_fonts = { git = "https://github.com/storytold/egui.git", rev = "3825167ffcd80f99c1c72993f084d7cd86c50ba9" }
-egui = { git = "https://github.com/storytold/egui.git", rev = "3825167ffcd80f99c1c72993f084d7cd86c50ba9" }
-egui-winit = { git = "https://github.com/storytold/egui.git", rev = "3825167ffcd80f99c1c72993f084d7cd86c50ba9" }
-egui-wgpu = { git = "https://github.com/storytold/egui.git", rev = "3825167ffcd80f99c1c72993f084d7cd86c50ba9" }
-egui_glow = { git = "https://github.com/storytold/egui.git", rev = "3825167ffcd80f99c1c72993f084d7cd86c50ba9" }
-egui_kittest = { git = "https://github.com/storytold/egui.git", rev = "3825167ffcd80f99c1c72993f084d7cd86c50ba9" }
-eframe = { git = "https://github.com/storytold/egui.git", rev = "3825167ffcd80f99c1c72993f084d7cd86c50ba9" }
+jxl-color = { path = "vendor/jxl-color" }
+jxl-frame = { path = "vendor/jxl-frame" }
+jxl-oxide = { path = "vendor/jxl-oxide" }
+jxl-render = { path = "vendor/jxl-render" }
+ecolor = { git = "https://github.com/storytold/egui.git", rev = "45d00d3c4099ede1ba4ea4c9e4f97f3106422df7" }
+emath = { git = "https://github.com/storytold/egui.git", rev = "45d00d3c4099ede1ba4ea4c9e4f97f3106422df7" }
+epaint = { git = "https://github.com/storytold/egui.git", rev = "45d00d3c4099ede1ba4ea4c9e4f97f3106422df7" }
+epaint_default_fonts = { git = "https://github.com/storytold/egui.git", rev = "45d00d3c4099ede1ba4ea4c9e4f97f3106422df7" }
+egui = { git = "https://github.com/storytold/egui.git", rev = "45d00d3c4099ede1ba4ea4c9e4f97f3106422df7" }
+egui-winit = { git = "https://github.com/storytold/egui.git", rev = "45d00d3c4099ede1ba4ea4c9e4f97f3106422df7" }
+egui-wgpu = { git = "https://github.com/storytold/egui.git", rev = "45d00d3c4099ede1ba4ea4c9e4f97f3106422df7" }
+egui_glow = { git = "https://github.com/storytold/egui.git", rev = "45d00d3c4099ede1ba4ea4c9e4f97f3106422df7" }
+egui_kittest = { git = "https://github.com/storytold/egui.git", rev = "45d00d3c4099ede1ba4ea4c9e4f97f3106422df7" }
+eframe = { git = "https://github.com/storytold/egui.git", rev = "45d00d3c4099ede1ba4ea4c9e4f97f3106422df7" }
 # egui-winit at the egui rev above calls `with_tool_window` and the X11 `with_skip_taskbar`, which
 # this winit rev adds. Move the two pins together; craft::egui_fork::{WINIT_GIT, WINIT_REV} must equal this entry.
-winit ={ git = "https://github.com/storytold/winit.git", rev = "60d49bec0ab21a0f085dd0f89587771d42fdeda4" }
+winit ={ git = "https://github.com/storytold/winit.git", rev = "b760984a9ed185e0ad3458b5f958f03a05a4cc61" }
 
 # symphonia's FLAC decoder restores LPC samples as `residual + (prediction as i32)`. In a valid
 # 32-bit stream the prediction can leave the i32 range while the sum does not, so a debug build

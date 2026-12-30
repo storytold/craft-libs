@@ -21,6 +21,7 @@ fn naming(licence: Licence, family: &str) -> Naming {
 }
 
 /// Subsets `text` (with its closure) and returns the decoded sfnt.
+#[expect(clippy::disallowed_methods, reason = "the font it decodes is the subset it made")]
 fn subset_text(font: &[u8], text: &str, instance: &Instance, naming: &Naming) -> Vec<u8> {
     let cps: Vec<u32> = codepoints::of_text(text).into_iter().collect();
     let woff2 = subset(font, &closure(&cps), instance, naming, Quality::OnDemand).unwrap();

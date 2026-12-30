@@ -4,11 +4,14 @@ use crate::canvas::Canvas;
 use crate::dib::Rgba;
 use crate::{Item, MAX_BYTES, Seg, is_metafile, parse};
 
+mod chunks;
 mod clips;
 mod limits;
 mod model;
+mod parts;
 mod played;
 mod regions;
+mod tiff;
 
 fn h16(v: i32) -> Vec<u8> {
     (v as i16).to_le_bytes().to_vec()
@@ -1709,11 +1712,98 @@ fn gdi_plus_percentage_hatch_styles_keep_the_documented_coverage() {
             assert_eq!(foreground, (percent * 64 + 50) / 100, "percentage style {style}");
         }
     }
-    for style in 18..=52 {
+    for style in (30..=47).chain([52]) {
         assert!(crate::canvas::emfplus_hatch_tile(style, fg, Some(bg)).is_none(), "style {style} has no confirmed tile mapping");
     }
     assert!(crate::canvas::emfplus_hatch_tile(53, fg, Some(bg)).is_none(), "out-of-range values stay unsupported");
     assert!(crate::canvas::hatch_tile(9, fg, Some(bg)).is_none(), "GDI's six-style range is unchanged");
+}
+
+/// The first rows of the tiles of the GDI+ styles made of lines and squares, `#` for the foreground.
+#[test]
+fn gdi_plus_line_hatch_styles_have_the_documented_spacing_and_width() {
+    let (fg, bg) = ([0, 0, 0, 255], [255, 255, 255, 255]);
+    let rows = |style| {
+        let tile = crate::canvas::emfplus_hatch_tile(style, fg, Some(bg)).expect("a tile");
+        assert_eq!(tile.len(), 8 * 8 * 4);
+        let marks: String = tile.as_chunks::<4>().0.iter().map(|px| if *px == fg { '#' } else { '.' }).collect();
+        [0, 1, 2, 3, 4].map(|y| marks[y * 8..y * 8 + 8].to_string())
+    };
+    let (none, all) = ("........", "########");
+    for (style, want) in [
+        (18, ["#...#...", ".#...#..", "..#...#.", "...#...#", "#...#..."]),
+        (19, ["...#...#", "..#...#.", ".#...#..", "#...#...", "...#...#"]),
+        (20, ["##..##..", ".##..##.", "..##..##", "#..##..#", "##..##.."]),
+        (21, ["..##..##", ".##..##.", "##..##..", "#..##..#", "..##..##"]),
+        (22, ["##.....#", "###.....", ".###....", "..###...", "...###.."]),
+        (23, ["#.....##", ".....###", "....###.", "...###..", "..###..."]),
+        (24, ["...#...#"; 5]),
+        (25, [none, none, none, all, none]),
+        (26, [".#.#.#.#"; 5]),
+        (27, [none, all, none, all, none]),
+        (28, ["..##..##"; 5]),
+        (29, [none, none, all, all, none]),
+        (48, ["...#...#", "...#...#", "...#...#", all, "...#...#"]),
+        (49, ["##..##..", "##..##..", "..##..##", "..##..##", "##..##.."]),
+        (50, ["####....", "####....", "####....", "####....", "....####"]),
+        (51, ["#......#", ".#....#.", "..#..#..", "...##...", "...##..."]),
+    ] {
+        assert_eq!(rows(style), want, "style {style}");
+    }
+}
+
+/// A turned image that crosses the clip keeps its pixels and gets the clip as a path. One inside the
+/// clip has no path, and one outside it is left out.
+#[test]
+fn emfplus_clips_turned_images_to_their_polygon() {
+    let clip = prec(0x4032, 0, &f32s(&[0.0, 0.0, 50.0, 50.0]));
+    let turn = prec(0x402F, 0, &f32s(&[45.0]));
+    let img = prec(0x4008, 0x0500 | 2, &bitmap_2x2());
+    // The world is turned about the origin, so the images lie along the diagonal of the clip.
+    let images = [[20.0, -5.0, 10.0, 10.0], [60.0, -10.0, 20.0, 20.0], [200.0, -5.0, 10.0, 10.0]].map(|at| draw_image(2, at));
+    let p = plus_pic([vec![clip, turn, img], images.to_vec()].concat());
+    let clips: Vec<usize> = p
+        .items
+        .iter()
+        .map(|item| match item {
+            Item::Bitmap { width: 2, height: 2, clips, .. } => clips.len(),
+            _ => panic!("a whole bitmap: {item:?}"),
+        })
+        .collect();
+    assert_eq!((clips, p.dropped_images), (vec![0, 1], 0));
+    // The file gives no frame, so the picture is as large as what shows: from the corner (20, 5) of the image inside the
+    // clip, which the turn puts at x = 15 / √2, to the edge of the clip at 50.
+    let left = 15.0 / 2.0_f32.sqrt();
+    assert!((p.width - (50.0 - left)).abs() < 0.001, "{}", p.width);
+}
+
+/// Turned images that cross the same clip share its path.
+#[test]
+fn emfplus_turned_images_share_the_path_of_their_clip() {
+    let clip = prec(0x4032, 0, &f32s(&[0.0, 0.0, 50.0, 50.0]));
+    let turn = prec(0x402F, 0, &f32s(&[45.0]));
+    let img = prec(0x4008, 0x0500 | 2, &bitmap_2x2());
+    let at = draw_image(2, [60.0, -10.0, 20.0, 20.0]);
+    let p = plus_pic(vec![clip, turn, img, at.clone(), at]);
+    let paths: Vec<_> = p.items.iter().flat_map(|item| if let Item::Bitmap { clips, .. } = item { clips.as_slice() } else { &[] }).collect();
+    let [first, second] = paths.as_slice() else { panic!("a path for each image: {paths:?}") };
+    assert!(std::sync::Arc::ptr_eq(first, second));
+}
+
+/// Nested saves are restored by the id of the save, and a file with more of them than are kept stops there.
+#[test]
+fn emfplus_saves_past_the_limit_stop_the_parse() {
+    let square = || prec(0x400A, 0x8000, &cat(vec![h32(0xFF00_0000), h32(1), f32s(&[0.0, 0.0, 10.0, 10.0])]));
+    let nested = |saves: u32| {
+        let mut recs = vec![square()];
+        recs.extend((0..saves).map(|id| prec(0x4025, 0, &h32(id))));
+        // Moved after the last save, and back.
+        recs.extend([prec(0x402D, 0, &f32s(&[100.0, 0.0])), prec(0x4026, 0, &h32(saves - 1)), square()]);
+        let p = plus_pic(recs);
+        (p.items.len(), p.truncated, p.width)
+    };
+    let most = u32::try_from(crate::MAX_STACK).unwrap();
+    assert_eq!([nested(100), nested(most), nested(most + 1)], [(2, false, 10.0), (2, false, 10.0), (1, true, 10.0)]);
 }
 
 #[test]
@@ -1832,6 +1922,36 @@ fn emfplus_nested_metafile_image_draws_its_items_into_the_destination() {
     let (segs, fill, ..) = path_segs(&p.items[0]);
     assert_eq!(fill, Some([255, 255, 255, 255]));
     assert!(segs.contains(&Seg::Line(40.0, 20.0)), "{segs:?}");
+}
+
+#[test]
+fn emfplus_nested_turned_bitmap_sizes_a_frameless_picture_by_what_shows() {
+    let inner = emf(
+        &[plus_comment(&[
+            plus_header(false),
+            prec(0x4032, 0, &f32s(&[0.0, 0.0, 50.0, 50.0])),
+            prec(0x402F, 0, &f32s(&[45.0])),
+            prec(0x4008, 0x0500 | 2, &bitmap_2x2()),
+            draw_image(2, [60.0, -10.0, 20.0, 20.0]),
+        ])],
+        [0; 4],
+        [0; 4],
+    );
+    let obj = cat(vec![h32(0xDBC0_1002), h32(2), h32(3), h32(inner.len() as u32), inner]);
+    let replay = |mut recs: Vec<Vec<u8>>| {
+        recs.extend([prec(0x4008, 0x0500 | 3, &obj), draw_image(3, [0.0, 0.0, 20.0, 20.0])]);
+        plus_pic(recs)
+    };
+    let p = replay(vec![]);
+    let [Item::Bitmap { clips, .. }] = p.items.as_slice() else { panic!("one nested bitmap") };
+    assert_eq!(clips.len(), 1);
+    assert!(close(p.width, 20.0) && close(p.height, 20.0), "{} x {}", p.width, p.height);
+
+    // The outer clip cuts the visible bitmap in half across its width.
+    let p = replay(vec![prec(0x4032, 0, &f32s(&[-1.0, -100.0, 11.0, 200.0]))]);
+    let [Item::Bitmap { clips, .. }] = p.items.as_slice() else { panic!("one nested bitmap") };
+    assert_eq!(clips.len(), 2);
+    assert!(close(p.width, 10.0), "{}", p.width);
 }
 
 /// Curves and a region fill, as an EMF+ only file (also written to `$CRAFT_METAFILE_EMF_OUT` to look at).

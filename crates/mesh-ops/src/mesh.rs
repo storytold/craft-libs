@@ -1,10 +1,14 @@
 //! The internal triangle mesh.
 
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, VecDeque};
+use std::hash::Hash;
 use std::ops::Range;
 
 use glam::{DVec2, DVec3, Vec2, Vec3, Vec4};
 use rayon::prelude::*;
 
+use crate::exact::doubled_area;
 use crate::{GeomError, Result};
 
 mod welded_face;
@@ -24,6 +28,37 @@ fn area_direction(area: DVec3) -> Option<Vec3> {
 
 /// UVs a remap computed before changing the mesh: (vertex, UV) pairs, and one UV per corner
 type StagedUvs = (Vec<(usize, Vec2)>, Vec<Vec2>);
+
+/// A triangle's number and the vertices of its corners after a remap.
+type RemappedTriangle = (usize, [u32; 3]);
+
+/// The UV of a vertex's first corner in a remap, with its [`uv_key`].
+type FirstUv = ([u32; 2], Vec2);
+
+/// What a UV remap does besides writing the staged UVs.
+struct RemapNeeds {
+    /// The most vertices that corners with different UVs add.
+    splits: usize,
+    /// Whether the tangents are computed again.
+    tangents: bool,
+}
+
+/// The vertex of a mesh with `n` vertices whose attributes vertex `v` has once a copy of each of
+/// `sources` is appended.
+fn copied_vertex(n: usize, sources: &[u32], v: u32) -> u32 {
+    (v as usize).checked_sub(n).and_then(|copy| sources.get(copy).copied()).unwrap_or(v)
+}
+
+/// The vertex of the whole mesh that vertex `l` of a [`Mesh::remapped_part`] stands for: one of
+/// `vertices`, or one of the copies after them, which start at `first_copy` in the whole mesh.
+fn part_vertex(vertices: &[(usize, Vec2)], first_copy: usize, l: usize) -> usize {
+    vertices.get(l).map_or_else(|| first_copy + (l - vertices.len()), |&(v, _)| v)
+}
+
+/// UVs compare by these bits. Signed zeros compare equal.
+fn uv_key(uv: Vec2) -> [u32; 2] {
+    uv.to_array().map(|x| if x == 0.0 { 0 } else { x.to_bits() })
+}
 
 /// The centroid of a triangle's three UVs, summed in f64: the centroid of finite UVs is finite
 /// even when their f32 sum would overflow. Where rounding to f32 carries a component up to the
@@ -48,6 +83,15 @@ pub struct SubMesh {
     /// First index (into [`Mesh::indices`]) and index count.
     pub start: u32,
     pub count: u32,
+}
+
+impl SubMesh {
+    /// The triangles this submesh lists, clamped to the first `n` triangles. The end can pass
+    /// `u32::MAX` indices.
+    pub(crate) fn triangle_range(&self, n: usize) -> Range<usize> {
+        let clamped = |index: u64| usize::try_from(index / 3).map_or(n, |t| t.min(n));
+        clamped(u64::from(self.start))..clamped(u64::from(self.start) + u64::from(self.count))
+    }
 }
 
 /// A material's base color (what a color-map bake transfers): `factor` (linear RGBA) times an
@@ -84,8 +128,55 @@ pub struct Mesh {
     pub diagonals: Vec<u8>,
 }
 
-/// Hard cap on mesh size accepted from files (triangles).
+/// The largest triangle count that [`Mesh::validate`], [`Mesh::append`], [`Mesh::append_all`],
+/// [`Mesh::from_parts`], [`Mesh::try_flat_normals`], [`crate::flat_normals`] and the UV remaps
+/// accept without a limit from the caller. The functions in [`crate::outline`] use it for the
+/// vertices and the triangles of a mesh they build.
 pub const MAX_TRIANGLES: usize = 20_000_000;
+
+/// The most triangles that `u32` triangle numbers can address. The largest `u32` is reserved for
+/// [`NO_TRI`](crate::NO_TRI).
+///
+/// [`Mesh::append_with_limit`], [`Mesh::append_all_with_limit`], [`Mesh::from_parts_with_limit`],
+/// [`Mesh::try_flat_normals_with_limit`], and [`crate::flat_normals_with_limit`] also require the
+/// index count to fit in `u32`. That limit allows one third as many triangles.
+pub const MAX_NUMBERED_TRIANGLES: usize = u32::MAX as usize;
+
+/// `Invalid` when `what` has more than `max` or more than [`MAX_NUMBERED_TRIANGLES`] triangles.
+fn check_triangle_count(what: &str, count: usize, max: usize) -> Result<()> {
+    let max = max.min(MAX_NUMBERED_TRIANGLES);
+    if count > max {
+        return Err(GeomError::Invalid(format!("{what} has more than {max} triangles")));
+    }
+    Ok(())
+}
+
+/// Whether every vertex index fits in `u32` after a UV remap. Each corner of the material adds at
+/// most one copy for a UV split and, when the tangents are computed again, one for a tangent split.
+fn remap_vertex_budget_fits(vertex_count: u64, triangle_count: u64, keep_tangents: bool) -> bool {
+    let copies_per_triangle = if keep_tangents { 3 } else { 6 };
+    vertex_count.saturating_add(triangle_count.saturating_mul(copies_per_triangle)) <= u64::from(u32::MAX) + 1
+}
+
+/// What [`Mesh::map_material_uvs_with_options`] does besides mapping the UVs. The default is
+/// what [`Mesh::map_material_uvs_with`] does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UvMapOptions {
+    /// Keeps the stored tangents. A vertex is copied if its corners in the material map to
+    /// different UVs or if a triangle outside the material uses it. The tangents still match if
+    /// the map moves the UVs or scales them by one positive factor. They no longer match after
+    /// a map that mirrors, rotates, or shears the UVs.
+    pub keep_tangents: bool,
+    /// The most triangles the mesh may have.
+    pub max_triangles: usize,
+}
+
+impl Default for UvMapOptions {
+    /// Computes the tangents again and accepts [`MAX_TRIANGLES`] triangles.
+    fn default() -> UvMapOptions {
+        UvMapOptions { keep_tangents: false, max_triangles: MAX_TRIANGLES }
+    }
+}
 
 /// The largest magnitude of a UV coordinate that [`Mesh::validate`] accepts. Texel lookups turn
 /// UVs into integers, which a UV of 1e30 would overflow. UDIM layouts stay far below this.
@@ -120,16 +211,14 @@ fn only_marked_edge(mark: u8) -> Option<usize> {
 const QUAD: usize = 1 << (usize::BITS - 1);
 
 /// `Invalid` unless the index count is a multiple of 3, the triangles are at most
-/// [`MAX_TRIANGLES`], every index names one of `positions` and every position is finite. Reads
+/// `max_triangles`, every index names one of `positions` and every position is finite. Reads
 /// the slices only, so it runs before any copy is made.
-pub(crate) fn check_triangles(positions: &[Vec3], indices: &[u32]) -> Result<()> {
+pub(crate) fn check_triangles(positions: &[Vec3], indices: &[u32], max_triangles: usize) -> Result<()> {
     let n = positions.len();
     if !indices.len().is_multiple_of(3) {
         return Err(GeomError::Invalid("index count is not a multiple of 3".into()));
     }
-    if indices.len() / 3 > MAX_TRIANGLES {
-        return Err(GeomError::Invalid(format!("mesh has more than {MAX_TRIANGLES} triangles")));
-    }
+    check_triangle_count("mesh", indices.len() / 3, max_triangles)?;
     if let Some(bad) = indices.iter().find(|&&i| i as usize >= n) {
         return Err(GeomError::Invalid(format!("index {bad} out of range ({n} vertices)")));
     }
@@ -178,49 +267,11 @@ pub(crate) fn face_cross(a: Vec3, b: Vec3, c: Vec3) -> DVec3 {
 }
 
 /// The component of the cross product of the triangle `corners` along the axis that follows the
-/// axes `i` and `j`, as `a × b + b × c + c × a`. Each product of two `f32` values is exact in
-/// `f64`, and their sum is kept exactly as an expansion of non-overlapping `f64` parts
-/// (Shewchuk's `grow_expansion`), so the result is the exact component rounded once more. `f32`
-/// products stay within `2^-298` and `2^256`, where `f64` neither underflows nor overflows.
+/// axes `i` and `j`, as the exact [`doubled_area`] of its projection along that axis, rounded once
+/// more. `f32` products stay within `2^-298` and `2^256`, where `f64` neither underflows nor
+/// overflows.
 fn exact_cross_component(corners: [[f32; 3]; 3], i: usize, j: usize) -> f64 {
-    let mut parts = [0.0f64; 6];
-    let mut len = 0;
-    let mut term = |x: f64| {
-        let mut carry = x;
-        let mut kept = 0;
-        for k in 0..len {
-            let Some(&part) = parts.get(k) else { break };
-            let (sum, err) = two_sum(carry, part);
-            if err != 0.0 {
-                if let Some(slot) = parts.get_mut(kept) {
-                    *slot = err;
-                }
-                kept += 1;
-            }
-            carry = sum;
-        }
-        if let Some(slot) = parts.get_mut(kept) {
-            *slot = carry;
-        }
-        len = kept + 1;
-    };
-    for k in 0..3 {
-        let (Some(p), Some(q)) = (corners.get(k), corners.get((k + 1) % 3)) else { continue };
-        let (Some(&pi), Some(&pj), Some(&qi), Some(&qj)) = (p.get(i), p.get(j), q.get(i), q.get(j)) else { continue };
-        term(f64::from(pi) * f64::from(qj));
-        term(-(f64::from(pj) * f64::from(qi)));
-    }
-    // The parts grow in magnitude, so the smaller ones are added first.
-    parts.iter().take(len).sum()
-}
-
-/// `a + b` rounded, and the error of that rounding: the two add up to `a + b` exactly (Knuth's
-/// two-sum).
-pub(crate) fn two_sum(a: f64, b: f64) -> (f64, f64) {
-    let sum = a + b;
-    let b_part = sum - a;
-    let a_part = sum - b_part;
-    (sum, (a - a_part) + (b - b_part))
+    doubled_area(corners.map(|p| [f64::from(p[i]), f64::from(p[j])]))
 }
 
 /// The cross product of the edges from corner `a` of the triangle `a, b, c` in `f64`, or
@@ -273,14 +324,14 @@ pub(crate) struct FlatCorners {
 /// One vertex per corner of the triangles `indices` lists, with its triangle's [`face_normal`].
 /// The triangles are checked with [`check_triangles`] on the borrowed slices before any memory
 /// is reserved.
-pub(crate) fn flat_corners(positions: &[Vec3], indices: &[u32]) -> Result<FlatCorners> {
-    check_triangles(positions, indices)?;
+pub(crate) fn flat_corners(positions: &[Vec3], indices: &[u32], max_triangles: usize) -> Result<FlatCorners> {
+    check_triangles(positions, indices, max_triangles)?;
     let count = u32::try_from(indices.len()).map_err(|_| GeomError::Invalid("index count does not fit in u32".into()))?;
     let mut out = FlatCorners {
-        positions: corner_buffer(indices.len(), "positions")?,
-        normals: corner_buffer(indices.len(), "normals")?,
-        indices: corner_buffer(indices.len(), "indices")?,
-        source: corner_buffer(indices.len(), "sources")?,
+        positions: try_with_capacity(indices.len(), "positions")?,
+        normals: try_with_capacity(indices.len(), "normals")?,
+        indices: try_with_capacity(indices.len(), "indices")?,
+        source: try_with_capacity(indices.len(), "sources")?,
     };
     for &[a, b, c] in indices.as_chunks::<3>().0 {
         let (Some(&pa), Some(&pb), Some(&pc)) = (positions.get(a as usize), positions.get(b as usize), positions.get(c as usize)) else {
@@ -295,18 +346,12 @@ pub(crate) fn flat_corners(positions: &[Vec3], indices: &[u32]) -> Result<FlatCo
     Ok(out)
 }
 
-fn corner_buffer<T>(n: usize, what: &'static str) -> Result<Vec<T>> {
-    let mut v = Vec::new();
-    v.try_reserve_exact(n).map_err(|_| GeomError::OutOfMemory(what))?;
-    Ok(v)
-}
-
 /// The value of `values` for each of `source`, or an empty array when `values` is empty.
 fn gather<T: Copy>(values: &[T], source: &[u32], what: &'static str) -> Result<Vec<T>> {
     if values.is_empty() {
         return Ok(Vec::new());
     }
-    let mut out = corner_buffer(source.len(), what)?;
+    let mut out = try_with_capacity(source.len(), what)?;
     for &s in source {
         let value = values.get(s as usize).ok_or_else(|| GeomError::Invalid(format!("vertex {s} has no {what}")))?;
         out.push(*value);
@@ -319,14 +364,28 @@ fn oom(what: &'static str) -> GeomError {
 }
 
 /// An empty array with room for `capacity` items, or an error naming `what`.
-fn try_with_capacity<T>(capacity: usize, what: &'static str) -> Result<Vec<T>> {
+pub(crate) fn try_with_capacity<T>(capacity: usize, what: &'static str) -> Result<Vec<T>> {
+    #[cfg(test)]
+    {
+        tests::reservation(what)?;
+        tests::note_reservation(what, capacity);
+    }
     let mut v = Vec::new();
     v.try_reserve_exact(capacity).map_err(|_| oom(what))?;
     Ok(v)
 }
 
+/// Appends `value` to `v`, or returns an error naming `what` when `v` cannot grow.
+pub(crate) fn try_push<T>(v: &mut Vec<T>, value: T, what: &'static str) -> Result<()> {
+    #[cfg(test)]
+    tests::reservation(what)?;
+    v.try_reserve(1).map_err(|_| oom(what))?;
+    v.push(value);
+    Ok(())
+}
+
 /// A copy of `from` in a reserved array, or an error naming `what`.
-fn try_copy<T: Clone>(from: &[T], what: &'static str) -> Result<Vec<T>> {
+pub(crate) fn try_copy<T: Clone>(from: &[T], what: &'static str) -> Result<Vec<T>> {
     let mut v = try_with_capacity(from.len(), what)?;
     v.extend_from_slice(from);
     Ok(v)
@@ -358,10 +417,72 @@ struct Staged {
 }
 
 /// `len` copies of `value` in a reserved array, or an error naming `what`.
-fn try_filled<T: Clone>(len: usize, value: T, what: &'static str) -> Result<Vec<T>> {
+pub(crate) fn try_filled<T: Clone>(len: usize, value: T, what: &'static str) -> Result<Vec<T>> {
     let mut v = try_with_capacity(len, what)?;
     v.resize(len, value);
     Ok(v)
+}
+
+/// The numbers of the first `count` triangles, or an error naming [`FACES`].
+fn try_first_faces(count: usize) -> Result<Vec<usize>> {
+    let mut faces = try_with_capacity(count, FACES)?;
+    faces.extend(0..count);
+    Ok(faces)
+}
+
+/// `check` of every face below `count`, computed on all threads.
+fn try_flags(count: usize, check: impl Fn(usize) -> bool + Sync) -> Result<Vec<bool>> {
+    let mut flags = try_filled(count, false, "checked faces")?;
+    flags.par_iter_mut().enumerate().for_each(|(face, flag)| *flag = check(face));
+    Ok(flags)
+}
+
+/// Makes room for `additional` more items in `v`, or returns an error naming `what`.
+fn try_grow<T>(v: &mut Vec<T>, additional: usize, what: &'static str) -> Result<()> {
+    #[cfg(test)]
+    tests::reservation(what)?;
+    v.try_reserve(additional).map_err(|_| oom(what))
+}
+
+/// Makes room for an entry at `key` in `map`, or returns an error naming `what`. A full map that
+/// has the key does not grow.
+fn reserve_entry<K: Eq + Hash, V>(map: &mut HashMap<K, V>, key: &K, what: &'static str) -> Result<()> {
+    if map.len() < map.capacity() || map.contains_key(key) {
+        return Ok(());
+    }
+    #[cfg(test)]
+    tests::reservation(what)?;
+    map.try_reserve(1).map_err(|_| oom(what))
+}
+
+/// The value of `result`, whose only error is [`GeomError::OutOfMemory`], for the methods that
+/// return none. An error ends the process the way a failed allocation of `count` tangents does.
+pub(crate) fn or_abort<T>(result: Result<T>, count: usize) -> T {
+    result.unwrap_or_else(|_| {
+        let layout = std::alloc::Layout::array::<Vec4>(count).unwrap_or(std::alloc::Layout::new::<Vec4>());
+        std::alloc::handle_alloc_error(layout)
+    })
+}
+
+/// What [`GeomError::OutOfMemory`] names when a list of triangles, or the tangents of their
+/// corners, cannot be reserved.
+const FACES: &str = "tangent faces";
+const CORNER_TANGENTS: &str = "corner tangents";
+
+/// The arrays that [`Mesh::fill_tangent_inputs`] replaced, `None` for one it kept.
+struct TangentInputs {
+    normals: Option<Vec<Vec3>>,
+    uvs: Option<Vec<Vec2>>,
+}
+
+/// What [`Mesh::compute_tangents_split`] changes, worked out before the mesh changes.
+struct TangentSplit {
+    /// One per vertex, the copies included.
+    tangents: Vec<Vec4>,
+    /// The vertex each copy is made from.
+    sources: Vec<u32>,
+    /// The new index buffer, or `None` when no vertex is copied.
+    indices: Option<Vec<u32>>,
 }
 
 /// The largest absolute position component and largest absolute UV component must each be
@@ -791,12 +912,7 @@ impl Mesh {
     /// material's submeshes list comes once per listing; [`Mesh::listed_triangles`] gives it once.
     pub fn triangles_of(&self, m: usize) -> impl Iterator<Item = usize> + '_ {
         let n = self.triangle_count();
-        self.submeshes.iter().filter(move |s| s.material == m).flat_map(move |s| self.listed_range(s, n))
-    }
-
-    /// The triangles submesh `s` lists, clamped to the first `n` triangles.
-    fn listed_range(&self, s: &SubMesh, n: usize) -> Range<usize> {
-        ((s.start / 3) as usize).min(n)..((s.start.saturating_add(s.count) / 3) as usize).min(n)
+        self.submeshes.iter().filter(move |s| s.material == m).flat_map(move |s| s.triangle_range(n))
     }
 
     /// Material `m`'s triangles in listing order, each once at its first listing, clamped to the
@@ -804,7 +920,7 @@ impl Mesh {
     /// triangles, not with how often the submeshes list a triangle.
     pub fn listed_triangles(&self, m: usize) -> impl Iterator<Item = usize> + '_ {
         let n = self.triangle_count();
-        Self::distinct_listed_triangles(self.submeshes.iter().filter(move |s| s.material == m).map(move |s| self.listed_range(s, n)))
+        Self::distinct_listed_triangles(self.submeshes.iter().filter(move |s| s.material == m).map(move |s| s.triangle_range(n)))
     }
 
     /// Groups the submesh ranges in one pass and lists each material's triangles in listing order.
@@ -813,7 +929,7 @@ impl Mesh {
         let mut ranges = vec![Vec::new(); self.materials.len().max(1)];
         for s in &self.submeshes {
             if let Some(material) = ranges.get_mut(s.material) {
-                material.push(self.listed_range(s, n));
+                material.push(s.triangle_range(n));
             }
         }
         ranges.into_iter().map(Self::distinct_listed_triangles)
@@ -851,14 +967,22 @@ impl Mesh {
     }
 
     /// Check that attribute arrays agree, every value is finite, no UV coordinate is beyond
-    /// [`MAX_UV`] and every index is in range. The additional UV layouts are checked like `uvs`.
+    /// [`MAX_UV`], every index is in range and the mesh has at most [`MAX_TRIANGLES`] triangles.
+    /// The additional UV layouts are checked like `uvs`. The check that no two materials share a
+    /// triangle reserves memory for the submeshes, and a reservation that fails is `OutOfMemory`.
     pub fn validate(&self) -> Result<()> {
-        self.validate_attributes(false)
+        self.validate_with_limit(MAX_TRIANGLES)
     }
 
-    /// [`Mesh::validate`], where `optional_normals_tangents` also accepts an empty normals or
-    /// tangents array.
-    fn validate_attributes(&self, optional_normals_tangents: bool) -> Result<()> {
+    /// [`Mesh::validate`] for at most `max_triangles` triangles in place of [`MAX_TRIANGLES`]. No
+    /// limit allows more than [`MAX_NUMBERED_TRIANGLES`].
+    pub fn validate_with_limit(&self, max_triangles: usize) -> Result<()> {
+        self.validate_attributes(false, max_triangles)
+    }
+
+    /// [`Mesh::validate_with_limit`], where `optional_normals_tangents` also accepts an empty
+    /// normals or tangents array.
+    fn validate_attributes(&self, optional_normals_tangents: bool, max_triangles: usize) -> Result<()> {
         let n = self.positions.len();
         let fits = |len: usize| len == n || (optional_normals_tangents && len == 0);
         if !fits(self.normals.len()) || self.uvs.len() != n || !fits(self.tangents.len()) {
@@ -877,9 +1001,7 @@ impl Mesh {
         if !self.indices.len().is_multiple_of(3) {
             return Err(GeomError::Invalid("index count is not a multiple of 3".into()));
         }
-        if self.triangle_count() > MAX_TRIANGLES {
-            return Err(GeomError::Invalid(format!("mesh has more than {MAX_TRIANGLES} triangles")));
-        }
+        check_triangle_count("mesh", self.triangle_count(), max_triangles)?;
         if let Some(bad) = self.indices.iter().find(|i| **i as usize >= n) {
             return Err(GeomError::Invalid(format!("index {bad} out of range ({n} vertices)")));
         }
@@ -903,12 +1025,10 @@ impl Mesh {
     /// Fails when two submeshes of different materials list the same triangle: a UV edit of one
     /// material would also change the other's triangle. Submeshes of one material may overlap.
     fn check_material_overlaps(&self) -> Result<()> {
-        let mut ranges: Vec<(u64, u64, &SubMesh)> = self
-            .submeshes
-            .iter()
-            .map(|s| (u64::from(s.start), u64::from(s.start) + u64::from(s.count), s))
-            .filter(|(start, end, _)| start < end)
-            .collect();
+        let mut ranges: Vec<(u64, u64, &SubMesh)> = Vec::new();
+        for s in self.submeshes.iter().filter(|s| s.count > 0) {
+            try_push(&mut ranges, (u64::from(s.start), u64::from(s.start) + u64::from(s.count), s), "submesh ranges")?;
+        }
         ranges.sort_unstable_by_key(|(start, _, _)| *start);
         // The furthest end seen so far and its material. While no two materials overlap, the
         // submesh reaching furthest is the only earlier one that can contain `start`.
@@ -929,8 +1049,24 @@ impl Mesh {
     /// where the cross product of two `f32` edges neither overflows nor underflows, so very small
     /// and very large faces keep their normals. A face with one corner far from the other two
     /// keeps its normal as well, whichever corner comes first.
+    ///
+    /// The process ends when memory cannot be allocated; [`Mesh::try_compute_normals`] returns an
+    /// error instead.
     pub fn compute_normals(&mut self) {
-        let mut normals = vec![DVec3::ZERO; self.positions.len()];
+        let vertices = self.positions.len();
+        or_abort(self.try_compute_normals(), vertices);
+    }
+
+    /// [`Mesh::compute_normals`], returning [`GeomError::OutOfMemory`] and leaving the mesh
+    /// unchanged when memory cannot be reserved.
+    pub fn try_compute_normals(&mut self) -> Result<()> {
+        self.normals = self.area_normals()?;
+        Ok(())
+    }
+
+    /// The normals that [`Mesh::compute_normals`] stores.
+    pub(crate) fn area_normals(&self) -> Result<Vec<Vec3>> {
+        let mut normals = try_filled(self.positions.len(), DVec3::ZERO, "normal sums")?;
         for &[a, b, c] in self.indices.as_chunks::<3>().0 {
             let (a, b, c) = (a as usize, b as usize, c as usize);
             let (Some(pa), Some(pb), Some(pc)) = (self.positions.get(a), self.positions.get(b), self.positions.get(c)) else { continue };
@@ -942,10 +1078,12 @@ impl Mesh {
             }
         }
 
-        self.normals = normals.into_iter().map(|v| v.try_normalize().map_or(Vec3::Y, |n| n.as_vec3())).collect();
+        let mut out = try_with_capacity(normals.len(), "normals")?;
+        out.extend(normals.into_iter().map(|v| v.try_normalize().map_or(Vec3::Y, |n| n.as_vec3())));
+        Ok(out)
     }
 
-    /// Area-weighted smooth normals over welded positions ([`crate::unwrap::weld_ids`]): vertices
+    /// Area-weighted smooth normals over welded positions ([`crate::unwrap::try_weld_ids`]): vertices
     /// that a UV, material or normal seam keeps apart get the normal of the whole surface around
     /// their position, so the seam does not show in the shading. One normal per vertex, +Y where
     /// no face gives one.
@@ -957,8 +1095,17 @@ impl Mesh {
     /// distinct faces meet keeps the sides their directions give.
     ///
     /// Triangles with an index out of range or without area are left out.
+    ///
+    /// The process ends when memory cannot be allocated; [`Mesh::try_smooth_normals`] returns an
+    /// error instead.
     pub fn smooth_normals(&self) -> Vec<Vec3> {
-        let welded_vertices = crate::unwrap::weld_ids(&self.positions);
+        or_abort(self.try_smooth_normals(), self.vertex_count())
+    }
+
+    /// [`Mesh::smooth_normals`], returning [`GeomError::OutOfMemory`] when memory cannot be
+    /// reserved.
+    pub fn try_smooth_normals(&self) -> Result<Vec<Vec3>> {
+        let welded_vertices = crate::unwrap::try_weld_ids(&self.positions)?;
         let welded_count = welded_vertices.iter().max().map_or(0, |&last| last as usize + 1);
         let face_at = |triangle: [u32; 3]| {
             let corners = triangle.map(|index| index as usize);
@@ -971,18 +1118,30 @@ impl Mesh {
         }
 
         // Every vertex has a position of its own, so its own faces are all it needs.
-        let mut sums = vec![DVec3::ZERO; self.vertex_count()];
+        let mut sums = try_filled(self.vertex_count(), DVec3::ZERO, "normal sums")?;
         for (corners, face) in triangles.iter().copied().filter_map(face_at).filter(|(_, face)| face.is_finite()) {
             for index in corners {
                 sums[index] += face;
             }
         }
-        sums.into_iter().map(|sum| area_direction(sum).unwrap_or(Vec3::Y)).collect()
+        let mut normals = try_with_capacity(sums.len(), "normals")?;
+        normals.extend(sums.into_iter().map(|sum| area_direction(sum).unwrap_or(Vec3::Y)));
+        Ok(normals)
     }
 
     /// Replace the normals with [`Mesh::smooth_normals`]. The tangents stay as they were.
+    ///
+    /// The process ends when memory cannot be allocated; [`Mesh::try_compute_smooth_normals`]
+    /// returns an error instead.
     pub fn compute_smooth_normals(&mut self) {
         self.normals = self.smooth_normals();
+    }
+
+    /// [`Mesh::compute_smooth_normals`], returning [`GeomError::OutOfMemory`] and leaving the mesh
+    /// unchanged when memory cannot be reserved.
+    pub fn try_compute_smooth_normals(&mut self) -> Result<()> {
+        self.normals = self.try_smooth_normals()?;
+        Ok(())
     }
 
     /// Flat normals: every triangle corner gets its own vertex, with its triangle's unit normal
@@ -1002,10 +1161,15 @@ impl Mesh {
     /// [`MAX_UV`] in magnitude is `Invalid`.
     /// UVs, colors or tangents that are neither empty nor one per vertex are also `Invalid`, and
     /// so is an additional UV layout that is not one per vertex. Failure to reserve memory for the expanded corner buffers is `OutOfMemory`.
-    /// The mesh stays unchanged on error. Computing the tangents again allocates its working
-    /// buffers, and MikkTSpace's, the way [`Mesh::compute_tangents`] does, so a failed allocation
-    /// there aborts as it does in [`Mesh::compute_tangents`].
+    /// Failure to reserve memory for the new tangents is `OutOfMemory` as well, except as
+    /// [`Mesh::try_compute_tangents`] describes. The mesh stays unchanged on error.
     pub fn try_flat_normals(&mut self) -> Result<()> {
+        self.try_flat_normals_with_limit(MAX_TRIANGLES)
+    }
+
+    /// [`Mesh::try_flat_normals`] for at most `max_triangles` triangles in place of
+    /// [`MAX_TRIANGLES`]. More than `u32::MAX` indices are `Invalid` whatever the limit.
+    pub fn try_flat_normals_with_limit(&mut self, max_triangles: usize) -> Result<()> {
         let n = self.positions.len();
         for (what, len) in [("UVs", self.uvs.len()), ("vertex colors", self.colors.len()), ("tangents", self.tangents.len())] {
             if len != 0 && len != n {
@@ -1017,35 +1181,29 @@ impl Mesh {
         if self.colors.iter().any(|v| !v.is_finite()) {
             return Err(GeomError::Invalid("non-finite color".into()));
         }
-        let corners = flat_corners(&self.positions, &self.indices)?;
+        let corners = flat_corners(&self.positions, &self.indices, max_triangles)?;
         let uvs = gather(&self.uvs, &corners.source, "UVs")?;
-        let mut extra_uvs = corner_buffer(self.extra_uvs.len(), "additional UVs")?;
+        let mut extra_uvs = try_with_capacity(self.extra_uvs.len(), "additional UVs")?;
         for set in &self.extra_uvs {
             extra_uvs.push(gather(set, &corners.source, "additional UVs")?);
         }
         let colors = gather(&self.colors, &corners.source, "colors")?;
         let mut flat =
             Mesh { uvs, extra_uvs, colors, positions: corners.positions, normals: corners.normals, indices: corners.indices, ..Mesh::default() };
-        let mut tangents = None;
-        if !self.tangents.is_empty() {
-            let count = flat.positions.len();
-            tangents = Some(corner_buffer(count, "tangents")?);
-            if flat.uvs.len() != count {
-                flat.uvs = corner_buffer(count, "UVs")?;
-                flat.uvs.resize(count, Vec2::ZERO);
-            }
-        }
-        // Nothing below returns an error. The tangents read the diagonals.
-        flat.submeshes = std::mem::take(&mut self.submeshes);
-        flat.materials = std::mem::take(&mut self.materials);
+        // The tangents read the diagonals.
         flat.diagonals = std::mem::take(&mut self.diagonals);
-        if let Some(tangents) = tangents {
-            flat.compute_tangents_into(tangents, None);
+        if !self.tangents.is_empty() {
+            if let Err(e) = flat.try_compute_tangents() {
+                self.diagonals = flat.diagonals;
+                return Err(e);
+            }
             // Tangents for a mesh without UVs come from zero UVs, which the mesh does not keep.
             if self.uvs.is_empty() {
                 flat.uvs = Vec::new();
             }
         }
+        flat.submeshes = std::mem::take(&mut self.submeshes);
+        flat.materials = std::mem::take(&mut self.materials);
         *self = flat;
         Ok(())
     }
@@ -1078,21 +1236,44 @@ impl Mesh {
     /// both sides of a mirrored seam when the mesh passes its input checks (indices in range, an
     /// index count that is a multiple of 3, and no colors or one color per vertex) and each copy's
     /// index fits in `u32`.
+    ///
+    /// The process ends when memory cannot be allocated; [`Mesh::try_compute_tangents`] returns
+    /// an error instead.
     pub fn compute_tangents(&mut self) {
-        self.compute_tangents_into(Vec::new(), None);
+        let corners = self.indices.len();
+        or_abort(self.try_compute_tangents(), corners);
     }
 
-    fn compute_tangents_into(&mut self, mut tangents: Vec<Vec4>, source_triangles: Option<&[usize]>) {
-        tangents.clear();
+    /// [`Mesh::compute_tangents`], returning [`GeomError::OutOfMemory`] and leaving the mesh
+    /// unchanged when memory cannot be reserved. MikkTSpace allocates its own working buffers
+    /// without reserving them, so the process still ends when one of those allocations fails. For
+    /// a mesh of 16,384 triangles or more, Rayon's global thread pool starts its threads on first
+    /// use and queues the work without reserving memory for those allocations. A failure there ends
+    /// the process or panics.
+    pub fn try_compute_tangents(&mut self) -> Result<()> {
+        self.try_compute_tangents_with_sources(None)
+    }
+
+    fn try_compute_tangents_with_sources(&mut self, source_triangles: Option<&[usize]>) -> Result<()> {
+        let replaced = self.fill_tangent_inputs()?;
+        match self.vertex_tangents(source_triangles) {
+            Ok(tangents) => {
+                self.tangents = tangents;
+                Ok(())
+            }
+            Err(e) => {
+                self.restore_tangent_inputs(replaced);
+                Err(e)
+            }
+        }
+    }
+
+    /// The tangents that [`Mesh::compute_tangents`] stores, for a mesh with one normal and one UV
+    /// per vertex.
+    fn vertex_tangents(&self, source_triangles: Option<&[usize]>) -> Result<Vec<Vec4>> {
         let n = self.positions.len();
         if self.all_faces_collapsed() {
-            if self.normals.len() != n {
-                self.compute_normals();
-            }
-            if self.uvs.len() != n {
-                self.uvs = vec![Vec2::ZERO; n];
-            }
-            tangents.resize(n, Vec4::new(1.0, 0.0, 0.0, 1.0));
+            let mut tangents = try_filled(n, Vec4::new(1.0, 0.0, 0.0, 1.0), "tangents")?;
             for &index in &self.indices {
                 tangents[index as usize].w = -1.0;
             }
@@ -1100,11 +1281,10 @@ impl Mesh {
                 let normal = tangent_normal(*normal);
                 *tangent = orthonormal(&[normal], 0, *tangent);
             }
-            self.tangents = tangents;
-            return;
+            return Ok(tangents);
         }
-        let (corners, normals) = self.raw_corner_tangents(source_triangles);
-        tangents.resize(n, Vec4::ZERO);
+        let (corners, normals) = self.raw_corner_tangents(source_triangles)?;
+        let mut tangents = try_filled(n, Vec4::ZERO, "tangents")?;
         // `orthonormal` never returns zero, so a zero slot is a vertex without a tangent yet.
         for (&index, &t) in self.indices.iter().zip(&corners) {
             if let Some(slot) = tangents.get_mut(index as usize)
@@ -1119,7 +1299,7 @@ impl Mesh {
                 *tangent = orthonormal(&normals, vertex, Vec4::new(1.0, 0.0, 0.0, 1.0));
             }
         }
-        self.tangents = tangents;
+        Ok(tangents)
     }
 
     /// Whether every index is in range and every triangle has coincident corners.
@@ -1148,53 +1328,47 @@ impl Mesh {
     /// Out-of-range indices, an index buffer length that is not a multiple of 3, or a nonempty
     /// colors array or an additional UV layout whose length differs from the vertex count leave the
     /// topology unchanged, compute tangents with [`Mesh::compute_tangents`], and return an empty list.
+    ///
+    /// The process ends when memory cannot be allocated; [`Mesh::try_compute_tangents_split`]
+    /// returns an error instead.
     pub fn compute_tangents_split(&mut self) -> Vec<u32> {
-        self.compute_tangents_split_with_sources(None)
+        let corners = self.indices.len();
+        or_abort(self.try_compute_tangents_split(), corners)
     }
 
-    fn compute_tangents_split_with_sources(&mut self, source_triangles: Option<&[usize]>) -> Vec<u32> {
+    /// [`Mesh::compute_tangents_split`], returning [`GeomError::OutOfMemory`] and leaving the
+    /// mesh's contents unchanged when memory cannot be reserved. The exceptions are those of
+    /// [`Mesh::try_compute_tangents`].
+    pub fn try_compute_tangents_split(&mut self) -> Result<Vec<u32>> {
+        self.try_compute_tangents_split_with_sources(None)
+    }
+
+    fn try_compute_tangents_split_with_sources(&mut self, source_triangles: Option<&[usize]>) -> Result<Vec<u32>> {
         if !self.indices.len().is_multiple_of(3)
             || self.indices.iter().any(|&index| index as usize >= self.positions.len())
             || (!self.colors.is_empty() && self.colors.len() != self.positions.len())
-            || self.check_extra_uv_counts().is_err()
+            || self.extra_uvs.iter().any(|set| set.len() != self.positions.len())
             || self.all_faces_collapsed()
         {
-            self.compute_tangents_into(Vec::new(), source_triangles);
-            return Vec::new();
+            self.try_compute_tangents_with_sources(source_triangles)?;
+            return Ok(Vec::new());
         }
-        let corners = self.corner_tangents_with_sources(source_triangles);
-        let n = self.positions.len();
-        let bits = frame_bits;
-        let mut out = vec![Vec4::ZERO; n];
-        let mut copies: Vec<(u32, Vec4)> = Vec::new();
-        let mut copy_of: std::collections::HashMap<(u32, [u32; 4]), u32> = std::collections::HashMap::new();
-        for (index, &t) in self.indices.iter_mut().zip(&corners) {
-            let v = *index;
-            let Some(slot) = out.get_mut(v as usize) else { continue };
-            if *slot == Vec4::ZERO {
-                *slot = t;
-            } else if bits(*slot) != bits(t) {
-                if let Some(&copy) = copy_of.get(&(v, bits(t))) {
-                    *index = copy;
-                } else if let Ok(copy) = u32::try_from(n + copies.len()) {
-                    copies.push((v, t));
-                    copy_of.insert((v, bits(t)), copy);
-                    *index = copy;
-                }
+        let replaced = self.fill_tangent_inputs()?;
+        let split = self.tangent_split(source_triangles).and_then(|split| {
+            self.reserve_vertices(split.sources.len())?;
+            Ok(split)
+        });
+        let split = match split {
+            Ok(split) => split,
+            Err(e) => {
+                self.restore_tangent_inputs(replaced);
+                return Err(e);
             }
-        }
-        drop(corners);
+        };
 
-        // A vertex no triangle uses gets +X made perpendicular to its normal.
-        for (v, tangent) in out.iter_mut().enumerate() {
-            if *tangent == Vec4::ZERO {
-                let normal = tangent_normal(self.normals.get(v).copied().unwrap_or(Vec3::Y));
-                *tangent = orthonormal(&[normal], 0, Vec4::new(1.0, 0.0, 0.0, 1.0));
-            }
-        }
-        out.extend(copies.iter().map(|(_, t)| *t));
-        let has_colors = self.colors.len() == n;
-        for &(v, _) in &copies {
+        // Everything below fits in the memory reserved above.
+        let has_colors = !self.colors.is_empty();
+        for &v in &split.sources {
             let v = v as usize;
             self.copy_extra_uvs(v, self.positions.len());
             self.positions.push(self.positions.get(v).copied().unwrap_or_default());
@@ -1204,39 +1378,129 @@ impl Mesh {
                 self.colors.push(self.colors.get(v).copied().unwrap_or(Vec4::ONE));
             }
         }
-        self.tangents = out;
-        copies.into_iter().map(|(v, _)| v).collect()
+        if let Some(indices) = split.indices {
+            self.indices = indices;
+        }
+        self.tangents = split.tangents;
+        Ok(split.sources)
+    }
+
+    /// Reserves room for `count` more vertices in the positions, the UV layouts, and the normals
+    /// and colors that are not empty. The tangents get no room.
+    fn reserve_vertices(&mut self, count: usize) -> Result<()> {
+        try_grow(&mut self.positions, count, "positions")?;
+        if !self.normals.is_empty() {
+            try_grow(&mut self.normals, count, "normals")?;
+        }
+        try_grow(&mut self.uvs, count, "UVs")?;
+        if !self.colors.is_empty() {
+            try_grow(&mut self.colors, count, "colors")?;
+        }
+        for set in &mut self.extra_uvs {
+            try_grow(set, count, "additional UVs")?;
+        }
+        Ok(())
+    }
+
+    /// The vertex copies and tangents of [`Mesh::compute_tangents_split`] for a mesh with one
+    /// normal and one UV per vertex and every index in range.
+    fn tangent_split(&self, source_triangles: Option<&[usize]>) -> Result<TangentSplit> {
+        let corners = self.corner_tangents_with_sources(source_triangles)?;
+        let n = self.positions.len();
+        let bits = frame_bits;
+        let mut out = try_filled(n, Vec4::ZERO, "tangents")?;
+        let mut sources: Vec<u32> = Vec::new();
+        let mut frames: Vec<Vec4> = Vec::new();
+        let mut copy_of: HashMap<(u32, [u32; 4]), u32> = HashMap::new();
+        for (&v, &t) in self.indices.iter().zip(&corners) {
+            let Some(slot) = out.get_mut(v as usize) else { continue };
+            if *slot == Vec4::ZERO {
+                *slot = t;
+            } else if bits(*slot) != bits(t) {
+                let key = (v, bits(t));
+                if !copy_of.contains_key(&key)
+                    && let Ok(copy) = u32::try_from(n + sources.len())
+                {
+                    try_push(&mut sources, v, "vertex copies")?;
+                    try_push(&mut frames, t, "tangents")?;
+                    reserve_entry(&mut copy_of, &key, "copied frames")?;
+                    copy_of.insert(key, copy);
+                }
+            }
+        }
+
+        let indices = if sources.is_empty() {
+            None
+        } else {
+            let mut indices = try_copy(&self.indices, "split indices")?;
+            for (index, &t) in indices.iter_mut().zip(&corners) {
+                if let Some(&copy) = copy_of.get(&(*index, bits(t))) {
+                    *index = copy;
+                }
+            }
+            Some(indices)
+        };
+        drop(corners);
+        drop(copy_of);
+
+        // A vertex no triangle uses gets +X made perpendicular to its normal.
+        for (v, tangent) in out.iter_mut().enumerate() {
+            if *tangent == Vec4::ZERO {
+                let normal = tangent_normal(self.normals.get(v).copied().unwrap_or(Vec3::Y));
+                *tangent = orthonormal(&[normal], 0, Vec4::new(1.0, 0.0, 0.0, 1.0));
+            }
+        }
+        try_grow(&mut out, frames.len(), "tangents")?;
+        out.extend(frames);
+        Ok(TangentSplit { tangents: out, sources, indices })
     }
 
     #[cfg(test)]
     fn corner_tangents(&mut self) -> Vec<Vec4> {
-        self.corner_tangents_with_sources(None)
+        self.fill_tangent_inputs().unwrap();
+        self.corner_tangents_with_sources(None).unwrap()
+    }
+
+    /// Computes missing normals and sets missing UVs to zero, and returns the arrays they replace
+    /// for [`Mesh::restore_tangent_inputs`]. An error leaves the mesh unchanged.
+    fn fill_tangent_inputs(&mut self) -> Result<TangentInputs> {
+        let n = self.positions.len();
+        let normals = if self.normals.len() == n { None } else { Some(self.area_normals()?) };
+        let uvs = if self.uvs.len() == n { None } else { Some(try_filled(n, Vec2::ZERO, "UVs")?) };
+        Ok(TangentInputs {
+            normals: normals.map(|normals| std::mem::replace(&mut self.normals, normals)),
+            uvs: uvs.map(|uvs| std::mem::replace(&mut self.uvs, uvs)),
+        })
+    }
+
+    /// Puts back the arrays that [`Mesh::fill_tangent_inputs`] replaced.
+    fn restore_tangent_inputs(&mut self, replaced: TangentInputs) {
+        if let Some(normals) = replaced.normals {
+            self.normals = normals;
+        }
+        if let Some(uvs) = replaced.uvs {
+            self.uvs = uvs;
+        }
     }
 
     /// The tangent frame of every triangle corner, orthonormal to its vertex normal, as
-    /// [`Mesh::compute_tangents`] computes them. Missing normals are computed and missing UVs are
-    /// set to zero first.
-    fn corner_tangents_with_sources(&mut self, source_triangles: Option<&[usize]>) -> Vec<Vec4> {
-        let (mut corners, normals) = self.raw_corner_tangents(source_triangles);
+    /// [`Mesh::compute_tangents`] computes them. The mesh has one normal and one UV per vertex.
+    fn corner_tangents_with_sources(&self, source_triangles: Option<&[usize]>) -> Result<Vec<Vec4>> {
+        let (mut corners, normals) = self.raw_corner_tangents(source_triangles)?;
         for (t, v) in corners.iter_mut().zip(&self.indices) {
             *t = orthonormal(&normals, *v as usize, *t);
         }
-        corners
+        Ok(corners)
     }
 
     /// The generated tangent of every triangle corner, not yet made perpendicular to its vertex
-    /// normal, and the unit normal of every vertex.
-    fn raw_corner_tangents(&mut self, source_triangles: Option<&[usize]>) -> (Vec<Vec4>, Vec<Vec3>) {
+    /// normal, and the unit normal of every vertex. The mesh has one normal and one UV per vertex.
+    fn raw_corner_tangents(&self, source_triangles: Option<&[usize]>) -> Result<(Vec<Vec4>, Vec<Vec3>)> {
         let n = self.positions.len();
-        if self.normals.len() != n {
-            self.compute_normals();
-        }
-        if self.uvs.len() != n {
-            self.uvs = vec![Vec2::ZERO; n];
-        }
-        let normals: Vec<Vec3> = self.normals.iter().copied().map(tangent_normal).collect();
-        let uvs = tangent_uvs(&self.uvs);
-        let mut corners = vec![Vec4::ZERO; self.indices.len()];
+        let mut normals = try_with_capacity(n, "normals")?;
+        normals.extend(self.normals.iter().copied().map(tangent_normal));
+        let uvs = tangent_uvs(&self.uvs)?;
+        let mut corners = try_filled(self.indices.len(), Vec4::ZERO, CORNER_TANGENTS)?;
 
         // MikkTSpace receives noncollapsed faces with valid indices and bounded attributes.
         let usable = in_safe_range(self.positions.iter().flat_map(|p| p.to_array()))
@@ -1249,37 +1513,43 @@ impl Mesh {
             indices: &self.indices,
             diagonals: &self.diagonals,
             corners: &mut corners,
-            faces: if usable { Mikk::noncollapsed_faces(&self.positions, &self.indices) } else { None },
+            faces: if usable { Mikk::noncollapsed_faces(&self.positions, &self.indices)? } else { None },
         };
-        let cost = |g: &Mikk<'_>| (g.face_count() != 0).then(|| g.welding()).filter(|&cost| within_limits(cost));
-        let mut affordable = if usable { cost(&g) } else { None };
-        let mut fallback_faces = if affordable.is_some() { g.unsafe_faces() } else { Vec::new() };
+        let cost = |g: &Mikk<'_>| -> Result<Option<(usize, u64)>> {
+            if g.face_count() == 0 { Ok(None) } else { Ok(Some(g.welding()?).filter(|&cost| within_limits(cost))) }
+        };
+        let mut affordable = if usable { cost(&g)? } else { None };
+        let mut fallback_faces = if affordable.is_some() { g.unsafe_faces()? } else { Vec::new() };
         if !fallback_faces.is_empty() {
-            let welded = tangent_vertex_ids(&self.positions, &normals, &uvs, self.indices.iter().copied());
-            let mut faces = g.faces.take().unwrap_or_else(|| (0..self.indices.len() / 3).collect());
-            fallback_faces = connected_fallback_faces(&welded, &faces, &fallback_faces);
+            let welded = tangent_vertex_ids(&self.positions, &normals, &uvs, self.indices.len(), self.indices.iter().copied())?;
+            let mut faces = match g.faces.take() {
+                Some(faces) => faces,
+                None => try_first_faces(self.indices.len() / 3)?,
+            };
+            fallback_faces = connected_fallback_faces(&welded, &faces, &fallback_faces)?;
             faces.retain(|face| fallback_faces.binary_search(face).is_err());
             g.faces = Some(faces);
-            affordable = cost(&g);
+            affordable = cost(&g)?;
         }
         if let Some(cost) = affordable {
-            g.join_quads(cost, source_triangles);
+            g.join_quads(cost, source_triangles)?;
         }
-        if affordable.is_none() || !mikktspace::generate_tangents(&mut MikkFaces::new(&mut g)) {
-            fill_simple_tangents(&self.positions, &normals, &uvs, &self.indices, g.corners);
-            g.fill_collapsed_corners();
+        if affordable.is_none() || !mikktspace::generate_tangents(&mut MikkFaces::new(&mut g)?) {
+            fill_simple_tangents(&self.positions, &normals, &uvs, &self.indices, g.corners)?;
+            g.fill_collapsed_corners()?;
         } else {
-            let fallback_indices: Vec<u32> = fallback_faces.iter().flat_map(|&face| self.indices[face * 3..face * 3 + 3].iter().copied()).collect();
-            let fallback = simple_tangents(&self.positions, &normals, &uvs, &fallback_indices);
+            let mut fallback_indices = try_with_capacity(fallback_faces.len() * 3, "fallback corners")?;
+            fallback_indices.extend(fallback_faces.iter().flat_map(|&face| self.indices[face * 3..face * 3 + 3].iter().copied()));
+            let fallback = simple_tangents(&self.positions, &normals, &uvs, &fallback_indices)?;
             for (slot, face) in fallback_faces.into_iter().enumerate() {
                 let start = face * 3;
                 g.corners[start..start + 3].copy_from_slice(&fallback[slot * 3..slot * 3 + 3]);
             }
             if g.faces.is_some() {
-                g.fill_collapsed_corners();
+                g.fill_collapsed_corners()?;
             }
         }
-        (corners, normals)
+        Ok((corners, normals))
     }
 
     /// The UV tiles material `m` covers: integer parts of its triangles' UV centroids (v down),
@@ -1336,8 +1606,13 @@ impl Mesh {
     /// material of the mesh, a submesh starts or ends inside a triangle, another material also
     /// lists one of the material's triangles, or `f` returns a UV that is not finite or beyond
     /// [`MAX_UV`]. The additional UV layouts are not mapped; their copies follow the vertices.
+    ///
+    /// When memory cannot be reserved, it returns [`GeomError::OutOfMemory`] and leaves the mesh's
+    /// contents unchanged; the capacity of an array reserved before a later reservation failed can
+    /// be larger. The exceptions are those of [`Mesh::try_compute_tangents`], and the list of the
+    /// material's submesh ranges, which allocates without reserving.
     pub fn map_material_uvs(&mut self, m: usize, f: impl Fn(Vec2) -> Vec2) -> Result<()> {
-        self.remap_material_uvs(m, false, |_, uv| f(uv))
+        self.remap_material_uvs(m, false, UvMapOptions::default(), |_, uv| f(uv))
     }
 
     /// [`Mesh::map_material_uvs`] where `f` also gets the UV centroid of the triangle each corner
@@ -1347,7 +1622,20 @@ impl Mesh {
     /// frames differ between a vertex's corners, so callers that keep per-vertex data beside the
     /// mesh must expect new vertices and re-indexed triangles of the material.
     pub fn map_material_uvs_with(&mut self, m: usize, f: impl Fn(Vec2, Vec2) -> Vec2) -> Result<()> {
-        self.remap_material_uvs(m, true, f)
+        self.map_material_uvs_with_options(m, UvMapOptions::default(), f)
+    }
+
+    /// This is [`Mesh::map_material_uvs_with`] with options for keeping tangents and setting the
+    /// triangle limit. The function calls `f` once per corner of each triangle in the material.
+    /// If `f` ignores the centroid, the mapped UVs match those from [`Mesh::map_material_uvs`].
+    ///
+    /// The errors are those of [`Mesh::map_material_uvs`], with `options.max_triangles` as the
+    /// triangle limit. With [`UvMapOptions::keep_tangents`], a map that gives every corner of a
+    /// vertex the same UV copies it only if a triangle outside the material uses it. Keeping
+    /// tangents limits the vertex budget to three possible copies per material triangle instead
+    /// of six.
+    pub fn map_material_uvs_with_options(&mut self, m: usize, options: UvMapOptions, f: impl Fn(Vec2, Vec2) -> Vec2) -> Result<()> {
+        self.remap_material_uvs(m, true, options, f)
     }
 
     /// Whether the mesh has one UV per vertex in every layout, and normals, tangents and colors
@@ -1362,57 +1650,15 @@ impl Mesh {
             && fits(self.colors.len())
     }
 
-    /// Calls `f` once per corner when `per_corner` is set, otherwise once per vertex.
-    fn remap_material_uvs(&mut self, m: usize, per_corner: bool, f: impl Fn(Vec2, Vec2) -> Vec2) -> Result<()> {
-        // A vertex appended by a split could take an out-of-range index and make its triangle
-        // valid, and appended vertices would not line up with attributes of another length. So a mesh
-        // whose UVs are not one per vertex, or whose normals, tangents or colors are present but
-        // not one per vertex, is an error here, not a quiet no-op. Absent normals and tangents are
-        // fine: copies leave them absent, and without tangents there is nothing to recompute.
-        self.validate_attributes(true)?;
-        if m >= self.materials.len().max(1) {
-            return Err(GeomError::Invalid(format!("material {m} is out of range")));
-        }
-        // This whole-triangle check and the shared-triangle check below duplicate what
-        // https://github.com/storytold/craft-libs/pull/3663 adds to `Mesh::validate`; drop both once it lands.
-        if self.submeshes.iter().any(|s| !s.start.is_multiple_of(3) || !s.count.is_multiple_of(3)) {
-            return Err(GeomError::Invalid("UV remap needs submeshes that start and end on triangles".into()));
-        }
-        let mut material_triangles: Vec<usize> = self.listed_triangles(m).collect();
-        if per_corner {
-            material_triangles.sort_unstable();
-            material_triangles.dedup();
-        }
-        // Each corner of the material adds at most one copy for a UV split and one for a tangent
-        // split; every vertex index has to fit in `u32`.
-        if self.positions.len() as u64 + 6 * material_triangles.len() as u64 > u64::from(u32::MAX) + 1 {
-            return Err(GeomError::Invalid("UV remap could add more vertices than a u32 index can reach".into()));
-        }
-        let mut in_material = vec![false; self.triangle_count()];
-        for t in &material_triangles {
+    /// For each vertex, whether a triangle that is not in `material_triangles` uses it.
+    fn shared_vertices(&self, material_triangles: &[usize]) -> Result<Vec<bool>> {
+        let mut in_material = try_filled(self.triangle_count(), false, "material triangle flags")?;
+        for t in material_triangles {
             if let Some(x) = in_material.get_mut(*t) {
                 *x = true;
             }
         }
-        // A triangle another material also lists shares its index slots, so a remap would change
-        // that material's UVs and tangents too.
-        // The other listings are merged first, so each triangle is checked once.
-        let triangle_count = self.triangle_count();
-        let mut others: Vec<std::ops::Range<usize>> =
-            self.submeshes.iter().filter(|s| s.material != m).map(|s| self.listed_range(s, triangle_count)).filter(|r| !r.is_empty()).collect();
-        others.sort_unstable_by_key(|r| r.start);
-        let mut next = 0;
-        for r in others {
-            let start = r.start.max(next);
-            if start < r.end {
-                if in_material.get(start..r.end).is_some_and(|slice| slice.contains(&true)) {
-                    return Err(GeomError::Invalid(format!("material {m} shares triangles with another material")));
-                }
-                next = r.end;
-            }
-        }
-
-        let mut shared = vec![false; self.positions.len()];
+        let mut shared = try_filled(self.positions.len(), false, "shared vertex flags")?;
         for (_, tri) in self.indices.as_chunks::<3>().0.iter().enumerate().filter(|(t, _)| !in_material.get(*t).copied().unwrap_or(false)) {
             for v in tri {
                 if let Some(s) = shared.get_mut(*v as usize) {
@@ -1420,98 +1666,207 @@ impl Mesh {
                 }
             }
         }
+        Ok(shared)
+    }
+
+    /// Calls `f` once per corner when `per_corner` is set, otherwise once per vertex.
+    fn remap_material_uvs(&mut self, m: usize, per_corner: bool, options: UvMapOptions, f: impl Fn(Vec2, Vec2) -> Vec2) -> Result<()> {
+        // A vertex appended by a split could take an out-of-range index and make its triangle
+        // valid, and appended vertices would not line up with attributes of another length. So a mesh
+        // whose UVs are not one per vertex, or whose normals, tangents or colors are present but
+        // not one per vertex, is an error here, not a quiet no-op. Absent normals and tangents are
+        // fine: copies leave them absent, and without tangents there is nothing to recompute.
+        self.validate_attributes(true, options.max_triangles)?;
+        if m >= self.materials.len().max(1) {
+            return Err(GeomError::Invalid(format!("material {m} is out of range")));
+        }
+        let triangle_count = self.triangle_count();
+        let material_capacity = self
+            .submeshes
+            .iter()
+            .filter(|s| s.material == m)
+            .map(|s| s.triangle_range(triangle_count).len())
+            .fold(0usize, usize::saturating_add)
+            .min(triangle_count);
+        let mut material_triangles = try_with_capacity(material_capacity, "material triangles")?;
+        material_triangles.extend(self.listed_triangles(m));
+        if per_corner {
+            material_triangles.sort_unstable();
+            material_triangles.dedup();
+        }
+        if !remap_vertex_budget_fits(self.positions.len() as u64, material_triangles.len() as u64, options.keep_tangents) {
+            return Err(GeomError::Invalid("UV remap could add more vertices than a u32 index can reach".into()));
+        }
+        let shared = self.shared_vertices(&material_triangles)?;
 
         // `f` runs here, before the mesh changes, and the results are applied below.
-        let (per_vertex, per_corner_uvs) = self.staged_uvs(m, &material_triangles, &shared, per_corner, &f)?;
-
-        let mut duplicates = std::collections::HashMap::new();
-        for k in material_triangles.iter().flat_map(|t| t * 3..t * 3 + 3) {
-            let Some(&v) = self.indices.get(k) else { continue };
-            let v = if shared.get(v as usize).copied().unwrap_or(false) {
-                *duplicates.entry(v).or_insert_with(|| self.duplicate_vertex(v as usize))
-            } else {
-                v
-            };
-            if let Some(i) = self.indices.get_mut(k) {
-                *i = v;
-            }
+        let staged = self.staged_uvs(m, &material_triangles, &shared, per_corner, &f)?;
+        let mut first_uvs = Vec::new();
+        if per_corner {
+            let shared_count = shared.iter().filter(|&&is_shared| is_shared).count();
+            let capacity = self.positions.len().checked_add(shared_count).ok_or_else(|| oom("first UVs"))?;
+            first_uvs = try_with_capacity(capacity, "first UVs")?;
         }
+        let needs = self.remap_needs(&material_triangles, &staged, options.keep_tangents, &mut first_uvs);
+        let (mut per_vertex, per_corner_uvs) = staged;
+        let mut new_uvs = try_with_capacity(needs.splits, "split UVs")?;
+        // One of the two lists is empty.
+        let vertex_capacity = if needs.tangents { per_vertex.len().max(per_corner_uvs.len()) } else { 0 };
+        let mut vertices = try_with_capacity(vertex_capacity, "remapped vertices")?;
 
-        // UVs compare by their bits. Signed zeros compare equal.
-        let key = |uv: Vec2| uv.to_array().map(|x| if x == 0.0 { 0 } else { x.to_bits() });
-        if !per_corner {
-            // Each vertex once; a map without the centroid gives each vertex one UV. The tangent
-            // recompute below can still split a vertex.
-            let mut vertices = Vec::with_capacity(per_vertex.len());
-            let mut changed = false;
-            for (v, new) in per_vertex {
-                let v = u32::try_from(v).ok().and_then(|v| duplicates.get(&v).copied()).map_or(v, |copy| copy as usize);
-                if let Some(uv) = self.uvs.get_mut(v) {
-                    changed |= key(new) != key(*uv);
-                    *uv = new;
+        let shares_vertices = material_triangles.iter().filter_map(|&t| self.tri(t)).flatten().any(|v| shared.get(v).copied().unwrap_or(false));
+        if !shares_vertices && needs.splits == 0 && !needs.tangents {
+            // No index changes. Each vertex gets the UV of its first corner, so the last write is
+            // the first corner's: the corners' UVs can differ in the sign of a zero.
+            for (&t, new) in material_triangles.iter().zip(per_corner_uvs.as_chunks::<3>().0).rev() {
+                let Some(corners) = self.tri(t) else { continue };
+                for (v, &uv) in corners.into_iter().zip(new).rev() {
+                    if let Some(x) = self.uvs.get_mut(v) {
+                        *x = uv;
+                    }
                 }
-                vertices.push(v);
             }
-            vertices.sort_unstable();
-            // A map that leaves every UV as it was keeps the stored tangents.
-            if changed {
-                self.recompute_tangents_of(&mut material_triangles, &vertices);
+            for (v, uv) in per_vertex {
+                if let Some(x) = self.uvs.get_mut(v) {
+                    *x = uv;
+                }
             }
             return Ok(());
         }
 
-        // Each corner is mapped from the UVs before any is replaced: new UVs are written at the
-        // end. A vertex whose corners map to different UVs (a tile border under a piecewise map)
-        // gets one copy per distinct result.
-        let mut per_corner_uvs = per_corner_uvs.into_iter();
-        let mut first_uvs = vec![None; self.positions.len()];
-        let mut splits: std::collections::HashMap<(usize, [u32; 2]), u32> = std::collections::HashMap::new();
-        let mut new_uvs = Vec::new();
-        for t in &material_triangles {
-            let Some(tri) = self.tri(*t) else { continue };
-            for (k, v) in (t * 3..t * 3 + 3).zip(tri) {
-                let Some(uv) = per_corner_uvs.next() else { break };
-                let uv_key = key(uv);
-                let target = match first_uvs.get(v).copied().flatten() {
-                    Some((first_key, _)) if first_key == uv_key => v as u32,
-                    Some(_) => match splits.get(&(v, uv_key)) {
-                        Some(&i) => i,
-                        None => {
-                            let i = self.duplicate_vertex(v);
-                            splits.insert((v, uv_key), i);
-                            new_uvs.push((i, uv));
-                            i
-                        }
-                    },
-                    None => {
-                        if let Some(first) = first_uvs.get_mut(v) {
-                            *first = Some((uv_key, uv));
-                        }
-                        v as u32
-                    }
-                };
-                if let Some(i) = self.indices.get_mut(k) {
-                    *i = target;
+        // The new indices of the material's triangles, and for each vertex the remap appends, the
+        // vertex of this mesh that it copies. The budget check above keeps the numbers of the
+        // copies within `u32`.
+        let n = self.positions.len();
+        let mut remapped: Vec<RemappedTriangle> = try_with_capacity(material_triangles.len(), "remapped triangles")?;
+        let triangles = self.indices.as_chunks::<3>().0;
+        remapped.extend(material_triangles.iter().filter_map(|&t| Some((t, *triangles.get(t)?))));
+        let mut sources: Vec<u32> = Vec::new();
+
+        let mut duplicates: HashMap<u32, u32> = HashMap::new();
+        for index in remapped.iter_mut().flat_map(|(_, corners)| corners) {
+            let v = *index;
+            if !shared.get(v as usize).copied().unwrap_or(false) {
+                continue;
+            }
+            *index = match duplicates.get(&v) {
+                Some(&copy) => copy,
+                None => {
+                    let copy = (n + sources.len()) as u32;
+                    try_push(&mut sources, v, "vertex copies")?;
+                    reserve_entry(&mut duplicates, &v, "duplicated vertices")?;
+                    duplicates.insert(v, copy);
+                    copy
                 }
+            };
+        }
+        for (v, _) in &mut per_vertex {
+            if let Some(&copy) = duplicates.get(&(*v as u32)) {
+                *v = copy as usize;
             }
         }
-        let mut changed = !new_uvs.is_empty();
-        for (i, uv) in first_uvs.into_iter().enumerate().filter_map(|(v, first)| first.map(|(_, uv)| (v as u32, uv))).chain(new_uvs) {
-            if let Some(x) = self.uvs.get_mut(i as usize) {
-                changed |= key(*x) != key(uv);
+
+        if per_corner {
+            // A vertex whose corners map to different UVs (a tile border under a piecewise map)
+            // gets one copy per distinct result.
+            first_uvs.resize(n + sources.len(), None);
+            let mut splits: HashMap<(u32, [u32; 2]), u32> = HashMap::new();
+            for (index, uv) in remapped.iter_mut().flat_map(|(_, corners)| corners).zip(per_corner_uvs) {
+                let v = *index;
+                let Some(first) = first_uvs.get_mut(v as usize) else { continue };
+                let key = uv_key(uv);
+                if first.get_or_insert((key, uv)).0 == key {
+                    continue;
+                }
+                *index = match splits.get(&(v, key)) {
+                    Some(&copy) => copy,
+                    None => {
+                        let copy = (n + sources.len()) as u32;
+                        let source = copied_vertex(n, &sources, v);
+                        try_push(&mut sources, source, "vertex copies")?;
+                        reserve_entry(&mut splits, &(v, key), "split vertices")?;
+                        splits.insert((v, key), copy);
+                        new_uvs.push((copy as usize, uv));
+                        copy
+                    }
+                };
+            }
+        }
+
+        // Every vertex of the material once, ascending, with its new UV.
+        let mapped = || {
+            let first = first_uvs.iter().enumerate().filter_map(|(v, first)| first.map(|(_, uv)| (v, uv)));
+            per_vertex.iter().copied().chain(first).chain(new_uvs.iter().copied())
+        };
+        let first_tangent_copy = n + sources.len();
+        let part = if needs.tangents {
+            vertices.extend(mapped());
+            Some(self.remapped_part(&mut material_triangles, &vertices, &mut remapped, &mut sources)?)
+        } else {
+            None
+        };
+        self.reserve_vertices(sources.len())?;
+        if !self.tangents.is_empty() {
+            try_grow(&mut self.tangents, sources.len(), "tangents")?;
+        }
+
+        // Everything below fits in the memory reserved above.
+        for &v in &sources {
+            self.duplicate_vertex(v as usize);
+        }
+        for (v, uv) in mapped() {
+            if let Some(x) = self.uvs.get_mut(v) {
                 *x = uv;
             }
         }
-        // A map that leaves every UV as it was keeps the stored tangents.
-        if !changed {
-            return Ok(());
+        if let Some(part) = part {
+            for (l, (&tangent, &uv)) in part.tangents.iter().zip(&part.uvs).enumerate() {
+                let v = part_vertex(&vertices, first_tangent_copy, l);
+                if let (Some(t), Some(x)) = (self.tangents.get_mut(v), self.uvs.get_mut(v)) {
+                    (*t, *x) = (tangent, uv);
+                }
+            }
         }
-
-        let mut vertices: Vec<usize> = material_triangles.iter().filter_map(|t| self.tri(*t)).flatten().collect();
-        vertices.sort_unstable();
-        vertices.dedup();
-        self.recompute_tangents_of(&mut material_triangles, &vertices);
+        let triangles = self.indices.as_chunks_mut::<3>().0;
+        for (t, corners) in remapped {
+            if let Some(triangle) = triangles.get_mut(t) {
+                *triangle = corners;
+            }
+        }
         Ok(())
+    }
+
+    /// Reads from the staged UVs what a remap of `triangles` needs, before it changes the mesh.
+    /// `first_uvs` is empty, with room for one entry per vertex when the UVs are staged per corner.
+    /// Every entry it has afterwards is `None`.
+    fn remap_needs(
+        &self,
+        triangles: &[usize],
+        (per_vertex, per_corner): &StagedUvs,
+        keep_tangents: bool,
+        first_uvs: &mut Vec<Option<FirstUv>>,
+    ) -> RemapNeeds {
+        let differs = |v: usize, uv: Vec2| self.uvs.get(v).is_some_and(|old| uv_key(*old) != uv_key(uv));
+        let corners = || triangles.iter().filter_map(|t| self.tri(*t)).flatten().zip(per_corner.iter().copied());
+        // A map that leaves every UV as it was splits no vertex and keeps the stored tangents.
+        let changed = per_vertex.iter().any(|&(v, uv)| differs(v, uv)) || corners().any(|(v, uv)| differs(v, uv));
+        let mut splits = 0;
+        if changed && !per_corner.is_empty() {
+            first_uvs.resize(self.positions.len(), None);
+            for (v, uv) in corners() {
+                let key = uv_key(uv);
+                if first_uvs.get_mut(v).is_some_and(|first| first.get_or_insert((key, uv)).0 != key) {
+                    splits += 1;
+                }
+            }
+            // Only the slots in use, so a small material of a large mesh fills the list once.
+            for (v, _) in corners() {
+                if let Some(first) = first_uvs.get_mut(v) {
+                    *first = None;
+                }
+            }
+        }
+        RemapNeeds { splits, tangents: changed && !keep_tangents && !self.tangents.is_empty() }
     }
 
     /// The UVs `f` gives material `m`'s triangles, before a remap changes the mesh. With
@@ -1537,8 +1892,9 @@ impl Mesh {
         };
         let uv_of = |v: usize| self.uvs.get(v).copied().unwrap_or_default();
         let triangles = || material_triangles.iter().filter_map(|t| self.tri(*t));
+        let corners = material_triangles.len() * 3;
         if per_corner {
-            let mut uvs = Vec::with_capacity(material_triangles.len() * 3);
+            let mut uvs = try_with_capacity(corners, "corner UVs")?;
             for tri in triangles() {
                 let centroid = uv_centroid(tri.map(uv_of));
                 for v in tri {
@@ -1547,8 +1903,12 @@ impl Mesh {
             }
             return Ok((Vec::new(), uvs));
         }
+        let capacity = corners.min(self.positions.len());
         let mut seen = std::collections::HashSet::new();
-        let mut order: Vec<(usize, usize)> = Vec::new();
+        #[cfg(test)]
+        tests::reservation("seen vertices")?;
+        seen.try_reserve(capacity).map_err(|_| oom("seen vertices"))?;
+        let mut order = try_with_capacity(capacity, "vertex order")?;
         for v in triangles().flatten() {
             if seen.insert(v) {
                 let rank = if shared.get(v).copied().unwrap_or(false) { self.positions.len() + order.len() } else { v };
@@ -1556,84 +1916,65 @@ impl Mesh {
             }
         }
         order.sort_unstable();
-        let per_vertex = order.into_iter().map(|(_, v)| Ok((v, in_range(f(Vec2::ZERO, uv_of(v)))?))).collect::<Result<Vec<_>>>()?;
+        let mut per_vertex = try_with_capacity(order.len(), "vertex UVs")?;
+        for (_, v) in order {
+            per_vertex.push((v, in_range(f(Vec2::ZERO, uv_of(v)))?));
+        }
         Ok((per_vertex, Vec::new()))
     }
 
-    /// Recompute the tangents of `vertices` (ascending) from the validated `triangles` that
-    /// use them. Sort `triangles` by source index when the mesh has diagonal marks. Where
-    /// [`Mesh::compute_tangents_split`] adds copies of a vertex (its corners get different
-    /// tangent frames, as with UVs mirrored across it), the
-    /// copies are appended to this mesh and the corners of `triangles` that use them are pointed
-    /// at them.
-    fn recompute_tangents_of(&mut self, triangles: &mut [usize], vertices: &[usize]) {
+    /// The validated `triangles` of a remap as a mesh of their own, with new tangents. `remapped`
+    /// holds the same triangles in the same order with their new indices. `vertices` (ascending)
+    /// are the vertices those use, with the new UVs, and `sources` lists the vertex of this mesh
+    /// that each appended vertex copies. Both triangle lists are sorted when the mesh has diagonal
+    /// marks.
+    ///
+    /// Where [`Mesh::compute_tangents_split`] adds copies of a vertex (its corners get different
+    /// tangent frames, as with UVs mirrored across it), `sources` gets the copies and `remapped`
+    /// uses them. [`part_vertex`] gives the vertex of the whole mesh for each vertex of the result.
+    fn remapped_part(
+        &self,
+        triangles: &mut [usize],
+        vertices: &[(usize, Vec2)],
+        remapped: &mut [RemappedTriangle],
+        sources: &mut Vec<u32>,
+    ) -> Result<Mesh> {
         let n = self.positions.len();
-        if self.tangents.len() != n || triangles.is_empty() {
-            return;
-        }
-        let has_normals = self.normals.len() == n;
+        let first_copy = n + sources.len();
         if !self.diagonals.is_empty() {
             triangles.sort_unstable();
+            remapped.sort_unstable_by_key(|&(t, _)| t);
         }
 
-        let local = |v: usize| vertices.binary_search(&v).map_or(0, |l| l as u32);
+        let mut copied = try_with_capacity(vertices.len(), "remapped vertex sources")?;
+        copied.extend(vertices.iter().map(|&(v, _)| copied_vertex(n, sources, v as u32)));
+        let mut uvs = try_with_capacity(vertices.len(), "remapped UVs")?;
+        uvs.extend(vertices.iter().map(|&(_, uv)| uv));
+        let mut corners = try_with_capacity(triangles.len() * 3, "remapped corners")?;
+        let local = |v: u32| vertices.binary_search_by_key(&(v as usize), |&(v, _)| v).map_or(0, |l| l as u32);
+        corners.extend(remapped.iter().flat_map(|(_, corners)| corners).map(|&v| local(v)));
+        let mut diagonals = Vec::new();
+        if !self.diagonals.is_empty() {
+            diagonals = try_with_capacity(triangles.len(), "diagonals")?;
+            diagonals.extend(triangles.iter().map(|&t| self.diagonals.get(t).copied().unwrap_or(0)));
+        }
         let mut part = Mesh {
-            positions: vertices.iter().map(|&v| self.positions.get(v).copied().unwrap_or_default()).collect(),
-            normals: if self.normals.len() == n {
-                vertices.iter().map(|&v| self.normals.get(v).copied().unwrap_or(Vec3::Y)).collect()
-            } else {
-                Vec::new()
-            },
-            uvs: vertices.iter().map(|&v| self.uvs.get(v).copied().unwrap_or_default()).collect(),
-            colors: if self.colors.len() == n {
-                vertices.iter().map(|&v| self.colors.get(v).copied().unwrap_or(Vec4::ONE)).collect()
-            } else {
-                Vec::new()
-            },
-            indices: triangles.iter().flat_map(|&t| self.indices.as_chunks::<3>().0[t].map(|v| local(v as usize))).collect(),
-            diagonals: if self.diagonals.is_empty() {
-                Vec::new()
-            } else {
-                triangles.iter().map(|&t| self.diagonals.get(t).copied().unwrap_or(0)).collect()
-            },
+            positions: gather(&self.positions, &copied, "positions")?,
+            normals: gather(&self.normals, &copied, "normals")?,
+            uvs,
+            colors: gather(&self.colors, &copied, "colors")?,
+            indices: corners,
+            diagonals,
             ..Mesh::default()
         };
-        // The vertex of this mesh that each copy the split appends to `part` was made from.
-        let mut copied =
-            part.compute_tangents_split_with_sources(Some(triangles)).into_iter().map(|l| vertices.get(l as usize).copied().unwrap_or(usize::MAX));
 
-        let mut global: Vec<u32> = vertices.iter().map(|&v| v as u32).collect();
-        for (l, t) in part.tangents.iter().enumerate() {
-            if let Some(&v) = global.get(l) {
-                if let Some(x) = self.tangents.get_mut(v as usize) {
-                    *x = *t;
-                }
-                continue;
-            }
-            // A copy whose index would not fit in `u32` is not made; its corners keep the vertex.
-            let Ok(copy) = u32::try_from(self.positions.len()) else { break };
-            global.push(copy);
-            if let Some(source) = copied.next() {
-                self.copy_extra_uvs(source, self.positions.len());
-            }
-            self.positions.push(part.positions.get(l).copied().unwrap_or_default());
-            if has_normals {
-                self.normals.push(part.normals.get(l).copied().unwrap_or(Vec3::Y));
-            }
-            self.tangents.push(*t);
-            self.uvs.push(part.uvs.get(l).copied().unwrap_or_default());
-            if !self.colors.is_empty() {
-                self.colors.push(part.colors.get(l).copied().unwrap_or(Vec4::ONE));
-            }
+        let copies = part.try_compute_tangents_split_with_sources(Some(triangles))?;
+        try_grow(sources, copies.len(), "vertex copies")?;
+        sources.extend(copies.iter().filter_map(|&l| copied.get(l as usize)));
+        for ((_, triangle), corners) in remapped.iter_mut().zip(part.indices.as_chunks::<3>().0) {
+            *triangle = corners.map(|l| part_vertex(vertices, first_copy, l as usize) as u32);
         }
-
-        for (&t, corners) in triangles.iter().zip(part.indices.as_chunks::<3>().0) {
-            for (k, l) in corners.iter().enumerate() {
-                if let (Some(&v), Some(i)) = (global.get(*l as usize), self.indices.get_mut(t * 3 + k)) {
-                    *i = v;
-                }
-            }
-        }
+        Ok(part)
     }
 
     /// Append a copy of vertex `v`; returns its index. Normals, tangents, UVs and colors are
@@ -1667,9 +2008,10 @@ impl Mesh {
     /// the vertices of the other side get zero UVs in the layouts it lacks. A side whose normals are computed also gets its tangents computed when the
     /// result has tangents. A side with submeshes and no material list gets one unnamed material
     /// when the other side brings materials or submeshes; otherwise it keeps its implicit
-    /// material 0. The copies and the arrays that grow are reserved before this mesh changes, and a reservation that fails is `OutOfMemory`; computing missing
-    /// normals and tangents ([`Mesh::compute_normals`], [`Mesh::compute_tangents`]) allocates
-    /// without reserving. Every error leaves this mesh's contents unchanged; the capacity of an
+    /// material 0. The copies, the computed normals and tangents and the arrays that grow are reserved
+    /// before this mesh changes, and a reservation that fails is `OutOfMemory`. The
+    /// exceptions are those of [`Mesh::try_compute_tangents`]. Every error leaves this mesh's
+    /// contents unchanged; the capacity of an
     /// array reserved before a later reservation failed can be larger.
     ///
     /// Both index buffers must hold whole triangles, the result at most [`MAX_TRIANGLES`]
@@ -1679,7 +2021,13 @@ impl Mesh {
     /// dropped. Each call checks every index and submesh of both meshes; to merge many parts in
     /// time proportional to their total size, use [`Mesh::append_all`].
     pub fn append(&mut self, other: &Mesh) -> Result<()> {
-        self.append_part(other, true)
+        self.append_with_limit(other, MAX_TRIANGLES)
+    }
+
+    /// [`Mesh::append`] where the result may have at most `max_triangles` triangles in place of
+    /// [`MAX_TRIANGLES`]. More than `u32::MAX` indices are an error whatever the limit.
+    pub fn append_with_limit(&mut self, other: &Mesh, max_triangles: usize) -> Result<()> {
+        self.append_part(other, true, max_triangles)
     }
 
     /// Append each of `parts` in order, as [`Mesh::append`] does. This mesh's indices and
@@ -1692,15 +2040,27 @@ impl Mesh {
         I: IntoIterator,
         I::Item: std::borrow::Borrow<Mesh>,
     {
+        self.append_all_with_limit(parts, MAX_TRIANGLES)
+    }
+
+    /// [`Mesh::append_all`] where the result may have at most `max_triangles` triangles in place
+    /// of [`MAX_TRIANGLES`]. More than `u32::MAX` indices are an error whatever the limit.
+    /// If `parts` is empty, nothing is checked and the mesh does not change.
+    pub fn append_all_with_limit<I>(&mut self, parts: I, max_triangles: usize) -> Result<()>
+    where
+        I: IntoIterator,
+        I::Item: std::borrow::Borrow<Mesh>,
+    {
         for (i, part) in parts.into_iter().enumerate() {
             // After a checked append, this mesh holds only checked indices and submeshes.
-            self.append_part(std::borrow::Borrow::borrow(&part), i == 0)?;
+            self.append_part(std::borrow::Borrow::borrow(&part), i == 0, max_triangles)?;
         }
         Ok(())
     }
 
-    /// [`Mesh::append`], checking this mesh's indices and submeshes only when `check_self` is set.
-    fn append_part(&mut self, other: &Mesh, check_self: bool) -> Result<()> {
+    /// [`Mesh::append_with_limit`], checking this mesh's indices and submeshes only when
+    /// `check_self` is set.
+    fn append_part(&mut self, other: &Mesh, check_self: bool, max_triangles: usize) -> Result<()> {
         let too_large = |what| GeomError::Invalid(format!("the appended {what} do not fit in u32"));
         let vertices = self.positions.len().checked_add(other.positions.len()).ok_or_else(|| too_large("vertices"))?;
         // The last vertex index is `vertices - 1`.
@@ -1711,13 +2071,10 @@ impl Mesh {
         if !self.indices.len().is_multiple_of(3) || !other.indices.len().is_multiple_of(3) {
             return Err(GeomError::Invalid("index count is not a multiple of 3".into()));
         }
-        #[cfg(test)]
-        let cap = tests::APPEND_TRIANGLE_CAP.with(|cap| cap.get()).unwrap_or(MAX_TRIANGLES);
-        #[cfg(not(test))]
-        let cap = MAX_TRIANGLES;
-        if self.triangle_count().saturating_add(other.triangle_count()) > cap {
-            return Err(GeomError::Invalid(format!("the appended mesh has more than {cap} triangles")));
-        }
+        check_triangle_count("the appended mesh", self.triangle_count().saturating_add(other.triangle_count()), max_triangles)?;
+        let index_count = self.indices.len().checked_add(other.indices.len()).ok_or_else(|| too_large("indices"))?;
+        u32::try_from(index_count).map_err(|_| too_large("indices"))?;
+        let ibase = self.indices.len() as u32;
         for (m, side, limit) in [(&*self, "this mesh", if check_self { usize::MAX } else { 0 }), (other, "the appended mesh", usize::MAX)] {
             // An index past its own vertices would point into the other side after the append.
             if let Some(bad) = m.indices.iter().take(limit).find(|&&i| {
@@ -1743,9 +2100,6 @@ impl Mesh {
             }
             m.check_extra_uv_counts()?;
         }
-        let ibase = u32::try_from(self.indices.len()).map_err(|_| too_large("indices"))?;
-        let index_count = self.indices.len().checked_add(other.indices.len()).ok_or_else(|| too_large("indices"))?;
-        u32::try_from(index_count).map_err(|_| too_large("indices"))?;
         // Submeshes of a mesh without a material list use material 0, which gets an unnamed entry
         // so that it stays apart from the other mesh's materials.
         // A side that is alone in using materials keeps its implicit material 0.
@@ -1791,15 +2145,11 @@ impl Mesh {
             }
             let mut w = m.vertex_copy()?;
             if fill_normals {
-                w.compute_normals();
+                w.try_compute_normals()?;
             }
-            // Tangents are computed from UVs, so missing ones are reserved here, not by
-            // `compute_tangents`.
-            if fill_uvs && fill_tangents {
-                w.uvs = try_filled(w.positions.len(), Vec2::ZERO, "UVs")?;
-            }
+            // This fills missing UVs with zeros as well.
             if fill_tangents {
-                w.compute_tangents();
+                w.try_compute_tangents()?;
             }
             Ok(Staged {
                 normals: fill_normals.then_some(w.normals),
@@ -2102,14 +2452,28 @@ impl Mesh {
     /// A single-material mesh from raw attributes. It computes missing normals and tangents and
     /// uses zero UVs if the supplied array length differs from the vertex count. Supplied normals
     /// and UVs must be finite, and each UV coordinate must be at most [`MAX_UV`] in magnitude.
+    /// More than [`MAX_TRIANGLES`] triangles are an error.
     pub fn from_parts(positions: Vec<Vec3>, normals: Option<Vec<Vec3>>, uvs: Vec<Vec2>, indices: Vec<u32>, material: &str) -> Result<Mesh> {
+        Mesh::from_parts_with_limit(positions, normals, uvs, indices, material, MAX_TRIANGLES)
+    }
+
+    /// [`Mesh::from_parts`] for at most `max_triangles` triangles in place of [`MAX_TRIANGLES`].
+    /// More than `u32::MAX` indices are an error whatever the limit.
+    /// Memory for missing normals or the tangents that cannot be reserved is `OutOfMemory`, except
+    /// as [`Mesh::try_compute_tangents`] describes.
+    pub fn from_parts_with_limit(
+        positions: Vec<Vec3>,
+        normals: Option<Vec<Vec3>>,
+        uvs: Vec<Vec2>,
+        indices: Vec<u32>,
+        material: &str,
+        max_triangles: usize,
+    ) -> Result<Mesh> {
         let count = u32::try_from(indices.len()).map_err(|_| GeomError::Invalid("the index count does not fit in u32".into()))?;
         if !indices.len().is_multiple_of(3) {
             return Err(GeomError::Invalid("index count is not a multiple of 3".into()));
         }
-        if indices.len() / 3 > MAX_TRIANGLES {
-            return Err(GeomError::Invalid(format!("mesh has more than {MAX_TRIANGLES} triangles")));
-        }
+        check_triangle_count("mesh", indices.len() / 3, max_triangles)?;
         if let Some(bad) = indices.iter().find(|&&i| i as usize >= positions.len()) {
             return Err(GeomError::Invalid(format!("index {bad} out of range ({} vertices)", positions.len())));
         }
@@ -2129,11 +2493,8 @@ impl Mesh {
             materials: vec![material.into()],
             ..Mesh::default()
         };
-        if m.normals.len() != m.positions.len() {
-            m.compute_normals();
-        }
-        m.compute_tangents();
-        m.validate()?;
+        m.try_compute_tangents()?;
+        m.validate_with_limit(max_triangles)?;
         Ok(m)
     }
 }
@@ -2163,24 +2524,30 @@ fn orthonormal(normals: &[Vec3], v: usize, t: Vec4) -> Vec4 {
     o.extend(if t.w < 0.0 { -1.0 } else { 1.0 })
 }
 
-fn tangent_vertex_ids(positions: &[Vec3], normals: &[Vec3], uvs: &[Vec2], indices: impl IntoIterator<Item = u32>) -> Vec<u32> {
+/// The id of the position, normal and UV of each of the `count` vertices in `indices`; vertices
+/// with the same attributes share one. A vertex without all three gets `u32::MAX`.
+fn tangent_vertex_ids(positions: &[Vec3], normals: &[Vec3], uvs: &[Vec2], count: usize, indices: impl IntoIterator<Item = u32>) -> Result<Vec<u32>> {
     let bits = |value: f32| if value == 0.0 { 0 } else { value.to_bits() };
-    let mut vertices = std::collections::HashMap::new();
-    indices
-        .into_iter()
-        .map(|index| {
-            let index = index as usize;
-            let (Some(p), Some(n), Some(uv)) = (positions.get(index), normals.get(index), uvs.get(index)) else { return u32::MAX };
+    let mut vertices = HashMap::new();
+    let mut ids = try_with_capacity(count, "welded corner ids")?;
+    for index in indices.into_iter().take(count) {
+        let index = index as usize;
+        let id = if let (Some(p), Some(n), Some(uv)) = (positions.get(index), normals.get(index), uvs.get(index)) {
             let attributes = [p.x, p.y, p.z, n.x, n.y, n.z, uv.x, uv.y].map(bits);
             let next = vertices.len() as u32;
+            reserve_entry(&mut vertices, &attributes, "welded vertices")?;
             *vertices.entry(attributes).or_insert(next)
-        })
-        .collect()
+        } else {
+            u32::MAX
+        };
+        ids.push(id);
+    }
+    Ok(ids)
 }
 
-fn connected_fallback_faces(indices: &[u32], eligible: &[usize], seeds: &[usize]) -> Vec<usize> {
+fn connected_fallback_faces(indices: &[u32], eligible: &[usize], seeds: &[usize]) -> Result<Vec<usize>> {
     let vertex_count = indices.iter().copied().max().map_or(0, |index| index as usize + 1);
-    let mut offsets = vec![0usize; vertex_count + 1];
+    let mut offsets = try_filled(vertex_count + 1, 0usize, "vertex face offsets")?;
     for &face in eligible {
         for &vertex in &indices[face * 3..face * 3 + 3] {
             offsets[vertex as usize + 1] += 1;
@@ -2189,8 +2556,8 @@ fn connected_fallback_faces(indices: &[u32], eligible: &[usize], seeds: &[usize]
     for vertex in 1..offsets.len() {
         offsets[vertex] += offsets[vertex - 1];
     }
-    let mut incidents = vec![0usize; eligible.len() * 3];
-    let mut cursor = offsets.clone();
+    let mut incidents = try_filled(eligible.len() * 3, 0usize, FACES)?;
+    let mut cursor = try_copy(&offsets, "vertex face offsets")?;
     for &face in eligible {
         for &vertex in &indices[face * 3..face * 3 + 3] {
             incidents[cursor[vertex as usize]] = face;
@@ -2198,76 +2565,59 @@ fn connected_fallback_faces(indices: &[u32], eligible: &[usize], seeds: &[usize]
         }
     }
     drop(cursor);
-    let mut selected = vec![false; indices.len() / 3];
-    let mut faces = seeds.to_vec();
+    let mut selected = try_filled(indices.len() / 3, false, "selected faces")?;
+    let mut faces = try_copy(seeds, FACES)?;
     for &face in seeds {
         selected[face] = true;
     }
     let mut next = 0;
-    let mut visited_edges = std::collections::HashSet::new();
+    let mut visited_edges = HashMap::new();
     while let Some(&face) = faces.get(next) {
         next += 1;
         let vertices = &indices[face * 3..face * 3 + 3];
         for edge in 0..3 {
             let (a, b) = (vertices[edge] as usize, vertices[(edge + 1) % 3] as usize);
-            if !visited_edges.insert((a.min(b), a.max(b))) {
-                continue;
-            }
+            let key = (a.min(b), a.max(b));
+            reserve_entry(&mut visited_edges, &key, "visited edges")?;
+            // `HashMap::insert` can grow a full map even when it has the key.
+            let Entry::Vacant(unvisited) = visited_edges.entry(key) else { continue };
+            unvisited.insert(());
             let vertex = if offsets[a + 1] - offsets[a] <= offsets[b + 1] - offsets[b] { a } else { b };
             for &other in &incidents[offsets[vertex]..offsets[vertex + 1]] {
                 if !selected[other] {
                     let triangle = &indices[other * 3..other * 3 + 3];
                     if triangle.contains(&(a as u32)) && triangle.contains(&(b as u32)) {
                         selected[other] = true;
-                        faces.push(other);
+                        try_push(&mut faces, other, FACES)?;
                     }
                 }
             }
         }
     }
     faces.sort_unstable();
-    faces
+    Ok(faces)
 }
 
-/// Per-corner tangents from f64 triangle UV gradients.
 /// The UVs that MikkTSpace and the fallback receive. They expect OpenGL texture coordinates
 /// (v up); our UVs are glTF (v down). With v negated, the bitangent `cross(N, T) * w` points up
 /// the image, as glTF requires. Negating keeps differences in v that `1 - v` would round away.
-fn tangent_uvs(uvs: &[Vec2]) -> Vec<Vec2> {
-    uvs.iter().map(|uv| Vec2::new(uv.x, -uv.y)).collect()
+fn tangent_uvs(uvs: &[Vec2]) -> Result<Vec<Vec2>> {
+    let mut out = try_with_capacity(uvs.len(), "UVs")?;
+    out.extend(uvs.iter().map(|uv| Vec2::new(uv.x, -uv.y)));
+    Ok(out)
 }
 
-fn simple_tangents(positions: &[Vec3], normals: &[Vec3], uvs: &[Vec2], indices: &[u32]) -> Vec<Vec4> {
-    let mut corners = vec![Vec4::ZERO; indices.len()];
-    fill_simple_tangents(positions, normals, uvs, indices, &mut corners);
-    corners
+/// Per-corner tangents from f64 triangle UV gradients.
+fn simple_tangents(positions: &[Vec3], normals: &[Vec3], uvs: &[Vec2], indices: &[u32]) -> Result<Vec<Vec4>> {
+    let mut corners = try_filled(indices.len(), Vec4::ZERO, CORNER_TANGENTS)?;
+    fill_simple_tangents(positions, normals, uvs, indices, &mut corners)?;
+    Ok(corners)
 }
 
 fn wide_cross_difference(x: [f32; 3], y: [f32; 3]) -> f64 {
     #[cfg(test)]
     tests::EXACT_SUMS.with(|count| count.set(count.get() + 1));
-    let [ax, bx, cx] = x.map(f64::from);
-    let [ay, by, cy] = y.map(f64::from);
-    let products = [ax * by, -ay * bx, bx * cy, -by * cx, cx * ay, -cy * ax];
-    let mut expansion = [0.0; 6];
-    let mut length = 0;
-    for mut product in products {
-        let mut next = 0;
-        for index in 0..length {
-            let term = expansion[index];
-            let sum = product + term;
-            let rounded_term = sum - product;
-            let error = (product - (sum - rounded_term)) + (term - rounded_term);
-            if error != 0.0 {
-                expansion[next] = error;
-                next += 1;
-            }
-            product = sum;
-        }
-        expansion[next] = product;
-        length = next + 1;
-    }
-    expansion[..length].iter().sum()
+    doubled_area([0, 1, 2].map(|corner| [f64::from(x[corner]), f64::from(y[corner])]))
 }
 
 fn wide_uv_origin(uvs: [Vec2; 3]) -> (usize, f64) {
@@ -2315,14 +2665,26 @@ fn unit(v: DVec3) -> Option<DVec3> {
     if largest > 0.0 && largest.is_finite() { (v / largest).try_normalize() } else { None }
 }
 
-fn fill_simple_tangents(positions: &[Vec3], normals: &[Vec3], uvs: &[Vec2], indices: &[u32], corners: &mut [Vec4]) {
+/// Takes the first item queued at `key`, and drops the queue when that leaves it empty. It does not
+/// allocate; `HashMap::entry` would, because it can grow the map for a key that is missing.
+fn take_queued<K: Eq + Hash, T>(queues: &mut HashMap<K, VecDeque<T>>, key: &K) -> Option<T> {
+    let queue = queues.get_mut(key)?;
+    let item = queue.pop_front();
+    if queue.is_empty() {
+        queues.remove(key);
+    }
+    item
+}
+
+fn fill_simple_tangents(positions: &[Vec3], normals: &[Vec3], uvs: &[Vec2], indices: &[u32], corners: &mut [Vec4]) -> Result<()> {
+    const WAITING_EDGES: &str = "unpaired edges";
     corners.fill(Vec4::ZERO);
     let mut valid_faces = Vec::new();
     let mut gradients = Vec::new();
     for (face, vertices) in indices.as_chunks::<3>().0.iter().enumerate() {
         let Some((tangent, bitangent, _, determinant)) = fallback_gradients(positions, uvs, vertices) else { continue };
-        valid_faces.push(face);
-        gradients.push((tangent, bitangent, determinant));
+        try_push(&mut valid_faces, face, FACES)?;
+        try_push(&mut gradients, (tangent, bitangent, determinant), "UV gradients")?;
         for corner in 0..3 {
             let t = unit(tangent).map(|t| t.as_vec3()).unwrap_or(Vec3::X);
             let w = if determinant.is_sign_negative() { -1.0 } else { 1.0 };
@@ -2336,10 +2698,12 @@ fn fill_simple_tangents(positions: &[Vec3], normals: &[Vec3], uvs: &[Vec2], indi
         }
         at
     }
-    let mut parents: Vec<usize> = (0..valid_faces.len() * 3).collect();
-    let welded = tangent_vertex_ids(positions, normals, uvs, valid_faces.iter().flat_map(|&face| indices[face * 3..face * 3 + 3].iter().copied()));
-    let mut edges = std::collections::HashMap::new();
-    let mut overflow = std::collections::HashMap::new();
+    let mut parents: Vec<usize> = try_with_capacity(valid_faces.len() * 3, "corner groups")?;
+    parents.extend(0..valid_faces.len() * 3);
+    let valid_corners = valid_faces.iter().flat_map(|&face| indices[face * 3..face * 3 + 3].iter().copied());
+    let welded = tangent_vertex_ids(positions, normals, uvs, valid_faces.len() * 3, valid_corners)?;
+    let mut edges = HashMap::new();
+    let mut overflow = HashMap::new();
     for (slot, &face) in valid_faces.iter().enumerate() {
         for edge in 0..3 {
             let (mut a, mut b) = (slot * 3 + edge, slot * 3 + (edge + 1) % 3);
@@ -2349,15 +2713,10 @@ fn fill_simple_tangents(positions: &[Vec3], normals: &[Vec3], uvs: &[Vec2], indi
             }
             let key = (welded[a], welded[b], corners[face * 3 + a % 3].w < 0.0, corners[face * 3 + b % 3].w < 0.0);
             // The first waiting occurrence of each direction stays inline; later ones queue in `overflow`.
+            reserve_entry(&mut edges, &key, WAITING_EDGES)?;
             let pending: &mut [Option<(usize, usize)>; 2] = edges.entry(key).or_insert([None, None]);
             if let Some((previous_a, previous_b)) = pending[1 - reversed].take() {
-                if let std::collections::hash_map::Entry::Occupied(mut entry) = overflow.entry((key, 1 - reversed)) {
-                    let queue: &mut std::collections::VecDeque<_> = entry.get_mut();
-                    pending[1 - reversed] = queue.pop_front();
-                    if queue.is_empty() {
-                        entry.remove();
-                    }
-                }
+                pending[1 - reversed] = take_queued(&mut overflow, &(key, 1 - reversed));
                 if pending.iter().all(Option::is_none) {
                     edges.remove(&key);
                 }
@@ -2368,14 +2727,20 @@ fn fill_simple_tangents(positions: &[Vec3], normals: &[Vec3], uvs: &[Vec2], indi
             } else if pending[reversed].is_none() {
                 pending[reversed] = Some((a, b));
             } else {
-                overflow.entry((key, reversed)).or_insert_with(std::collections::VecDeque::new).push_back((a, b));
+                const REPEATED_EDGE_QUEUE: &str = "repeated edge queue";
+                reserve_entry(&mut overflow, &(key, reversed), "repeated edges")?;
+                let queue = overflow.entry((key, reversed)).or_insert_with(VecDeque::new);
+                #[cfg(test)]
+                tests::reservation(REPEATED_EDGE_QUEUE)?;
+                queue.try_reserve(1).map_err(|_| oom(REPEATED_EDGE_QUEUE))?;
+                queue.push_back((a, b));
             }
         }
     }
     drop(edges);
     drop(overflow);
     drop(welded);
-    let mut sums = std::collections::HashMap::<usize, DVec3>::new();
+    let mut sums = HashMap::<usize, DVec3>::new();
     for (slot, &face) in valid_faces.iter().enumerate() {
         let (tangent, ..) = gradients[slot];
         let triangle = &indices[face * 3..face * 3 + 3];
@@ -2387,7 +2752,9 @@ fn fill_simple_tangents(positions: &[Vec3], normals: &[Vec3], uvs: &[Vec2], indi
             let a = project(positions[triangle[(corner + 1) % 3] as usize].as_dvec3() - origin).try_normalize().unwrap_or(DVec3::ZERO);
             let b = project(positions[triangle[(corner + 2) % 3] as usize].as_dvec3() - origin).try_normalize().unwrap_or(DVec3::ZERO);
             let weight = if a == DVec3::ZERO || b == DVec3::ZERO { std::f64::consts::FRAC_PI_2 } else { a.cross(b).length().atan2(a.dot(b)) };
-            *sums.entry(root(&mut parents, slot * 3 + corner)).or_default() += direction * weight;
+            let group = root(&mut parents, slot * 3 + corner);
+            reserve_entry(&mut sums, &group, "tangent sums")?;
+            *sums.entry(group).or_default() += direction * weight;
         }
     }
     for (slot, &face) in valid_faces.iter().enumerate() {
@@ -2406,6 +2773,7 @@ fn fill_simple_tangents(positions: &[Vec3], normals: &[Vec3], uvs: &[Vec2], indi
             }
         }
     }
+    Ok(())
 }
 
 /// Whether MikkTSpace's f32 arithmetic keeps the UV orientation and the gradient directions of a
@@ -2564,17 +2932,17 @@ fn bucket_work(vertices: &mut [WeldedCorners], corners: u64, enough: u64, depth:
 /// The comparisons MikkTSpace can make welding corners: the sum of the squared corner counts of
 /// its unsplit buckets. A result within [`MAX_MIKKTSPACE_WELD_WORK`] can be more than the exact
 /// sum; a larger one is exact.
-fn weld_work(mut vertices: Vec<WeldedCorners>) -> u64 {
+fn weld_work(mut vertices: Vec<WeldedCorners>) -> Result<u64> {
     const CELLS: usize = 2048;
     let (lo, hi, axis) = split_bounds(&vertices);
     let cell_of = |p: Vec3| ((CELLS as f32 * ((p[axis] - lo[axis]) / (hi[axis] - lo[axis]))) as usize).min(CELLS - 1);
-    let mut corners = vec![0u64; CELLS];
+    let mut corners = try_filled(CELLS, 0u64, "weld cell counts")?;
     for &(p, count) in &vertices {
         corners[cell_of(p)] += u64::from(count);
     }
     let unsplit = corners.iter().fold(0u64, |work, &k| work.saturating_add(k.saturating_mul(k)));
     if unsplit <= MAX_MIKKTSPACE_WELD_WORK {
-        return unsplit;
+        return Ok(unsplit);
     }
     vertices.sort_unstable_by_key(|&(p, _)| cell_of(p));
     let mut total = |enough: u64| {
@@ -2592,7 +2960,7 @@ fn weld_work(mut vertices: Vec<WeldedCorners>) -> u64 {
     // Buckets of this many corners together stay within the limit.
     let enough = MAX_MIKKTSPACE_WELD_WORK / corners.iter().sum::<u64>().max(1);
     let bound = total(enough);
-    if bound <= MAX_MIKKTSPACE_WELD_WORK { bound } else { total(0) }
+    Ok(if bound <= MAX_MIKKTSPACE_WELD_WORK { bound } else { total(0) })
 }
 
 impl Mikk<'_> {
@@ -2633,36 +3001,43 @@ impl Mikk<'_> {
 
     /// The triangles, among those MikkTSpace would get, whose UV gradients its f32 arithmetic
     /// does not keep, ascending.
-    fn unsafe_faces(&self) -> Vec<usize> {
+    fn unsafe_faces(&self) -> Result<Vec<usize>> {
         let (positions, uvs, indices, faces) = (self.positions, self.uvs, self.indices, self.faces.as_deref());
         let original = |face: usize| faces.map_or(face, |faces| faces.get(face).copied().unwrap_or(0));
-        let is_unsafe = |&face: &usize| !mikk_uvs_safe(positions, uvs, &indices[face * 3..face * 3 + 3]);
+        let is_unsafe = |face: usize| {
+            let start = original(face) * 3;
+            !mikk_uvs_safe(positions, uvs, &indices[start..start + 3])
+        };
         let count = self.face_count();
-        if count < PARALLEL_FACES {
-            (0..count).map(original).filter(is_unsafe).collect()
-        } else {
-            (0..count).into_par_iter().map(original).filter(is_unsafe).collect()
+        let checked = if count < PARALLEL_FACES { None } else { Some(try_flags(count, is_unsafe)?) };
+        let mut found = Vec::new();
+        for face in 0..count {
+            if checked.as_ref().map_or_else(|| is_unsafe(face), |checked| checked[face]) {
+                try_push(&mut found, original(face), FACES)?;
+            }
         }
+        Ok(found)
     }
 
     /// Give MikkTSpace each quad an importer split ([`Mesh::diagonals`]) as one face, where it
     /// would get both triangles. `cost` is the [`Mikk::welding`] cost of the triangles. They stay triangles when
     /// the quads would cost more than MikkTSpace's limits.
-    fn join_quads(&mut self, cost: (usize, u64), source_triangles: Option<&[usize]>) {
-        let Some(joined) = self.joined_quads(source_triangles) else { return };
+    fn join_quads(&mut self, cost: (usize, u64), source_triangles: Option<&[usize]>) -> Result<()> {
+        let Some(joined) = self.joined_quads(source_triangles)? else { return Ok(()) };
         let triangles = self.faces.replace(joined);
         // Counting a quad as eight corners at most doubles the corners of a vertex.
         let (valence, weld_work) = cost;
-        if !within_limits((valence.saturating_mul(2), weld_work.saturating_mul(4))) && !self.affordable() {
+        if !within_limits((valence.saturating_mul(2), weld_work.saturating_mul(4))) && !self.affordable()? {
             self.faces = triangles;
         }
+        Ok(())
     }
 
     /// The face list with every quad joined, or `None` when there is none. For a material remap,
     /// `source_triangles` gives the original index of each triangle in the temporary mesh.
-    fn joined_quads(&self, source_triangles: Option<&[usize]>) -> Option<Vec<usize>> {
+    fn joined_quads(&self, source_triangles: Option<&[usize]>) -> Result<Option<Vec<usize>>> {
         if self.diagonals.iter().all(|&mark| mark == 0) {
-            return None;
+            return Ok(None);
         }
         let count = self.face_count();
         // Whether the triangle that is face `face` and the next face are the halves of a quad.
@@ -2673,22 +3048,31 @@ impl Mikk<'_> {
                 && source_triangles.is_none_or(|source| source[first + 1] == source[first] + 1)
                 && self.is_split_quad(first)
         };
-        let checked: Option<Vec<bool>> = (count >= PARALLEL_FACES).then(|| (0..count).into_par_iter().map(starts_quad).collect());
+        let checked = if count < PARALLEL_FACES { None } else { Some(try_flags(count, starts_quad)?) };
         let mut joined: Option<Vec<usize>> = None;
         let mut face = 0;
         while face < count {
             let first = self.original_face(face);
             if checked.as_ref().map_or_else(|| starts_quad(face), |checked| checked[face]) {
-                joined.get_or_insert_with(|| (0..face).map(|face| self.original_face(face)).collect()).push(first | QUAD);
+                let mut faces = match joined.take() {
+                    Some(faces) => faces,
+                    None => {
+                        let mut faces = try_with_capacity(face, FACES)?;
+                        faces.extend((0..face).map(|face| self.original_face(face)));
+                        faces
+                    }
+                };
+                try_push(&mut faces, first | QUAD, FACES)?;
+                joined = Some(faces);
                 face += 2;
             } else {
                 if let Some(joined) = &mut joined {
-                    joined.push(first);
+                    try_push(joined, first, FACES)?;
                 }
                 face += 1;
             }
         }
-        joined
+        Ok(joined)
     }
 
     /// Whether triangles `first` and `first + 1` are the two halves of a quad: their diagonal
@@ -2726,7 +3110,7 @@ impl Mikk<'_> {
         a == b || (self.positions.get(i) == self.positions.get(j) && self.normals.get(i) == self.normals.get(j) && self.uvs.get(i) == self.uvs.get(j))
     }
 
-    fn noncollapsed_faces(positions: &[Vec3], indices: &[u32]) -> Option<Vec<usize>> {
+    fn noncollapsed_faces(positions: &[Vec3], indices: &[u32]) -> Result<Option<Vec<usize>>> {
         let mut remap: Option<Vec<usize>> = None;
         for (face, vertices) in indices.as_chunks::<3>().0.iter().enumerate() {
             let kept = match vertices.map(|vertex| positions.get(vertex as usize)) {
@@ -2735,34 +3119,31 @@ impl Mikk<'_> {
             };
             if kept {
                 if let Some(faces) = &mut remap {
-                    faces.push(face);
+                    try_push(faces, face, FACES)?;
                 }
             } else if remap.is_none() {
-                remap = Some((0..face).collect());
+                remap = Some(try_first_faces(face)?);
             }
         }
-        remap
+        Ok(remap)
     }
 
-    fn fill_collapsed_corners(&mut self) {
+    fn fill_collapsed_corners(&mut self) -> Result<()> {
         if !self.indices.iter().zip(self.corners.iter()).any(|(&index, &tangent)| (index as usize) < self.positions.len() && tangent == Vec4::ZERO) {
-            return;
+            return Ok(());
         }
-        let generated_faces: Vec<usize> = self
-            .corners
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .enumerate()
-            .filter(|(_, corners)| corners.iter().all(|corner| *corner != Vec4::ZERO))
-            .map(|(face, _)| face)
-            .collect();
+        let mut generated_faces: Vec<usize> = Vec::new();
+        for (face, corners) in self.corners.as_chunks::<3>().0.iter().enumerate() {
+            if corners.iter().all(|corner| *corner != Vec4::ZERO) {
+                try_push(&mut generated_faces, face, "faces with frames")?;
+            }
+        }
         let bits = |value: f32| if value == 0.0 { 0 } else { value.to_bits() };
         let attributes = |index: usize| {
             let (p, n, uv) = (self.positions[index], self.normals[index], self.uvs[index]);
             [p.x, p.y, p.z, n.x, n.y, n.z, uv.x, uv.y].map(bits)
         };
-        let mut first = vec![None; self.positions.len()];
+        let mut first = try_filled(self.positions.len(), None, "first frames")?;
         for &face in &generated_faces {
             for vertex in 0..3 {
                 let corner = face * 3 + vertex;
@@ -2775,16 +3156,17 @@ impl Mikk<'_> {
         }
         let generated_count = generated_faces.len() * 3;
         let index_generated = generated_count <= self.indices.len() - generated_count;
-        let mut welded: std::collections::HashMap<[u32; 8], Option<Vec4>> = if index_generated {
-            std::collections::HashMap::new()
-        } else {
-            self.indices
-                .iter()
-                .zip(self.corners.iter())
-                .filter(|&(index, tangent)| (*index as usize) < self.positions.len() && *tangent == Vec4::ZERO && first[*index as usize].is_none())
-                .map(|(&index, _)| (attributes(index as usize), None))
-                .collect()
-        };
+        let mut welded: HashMap<[u32; 8], Option<Vec4>> = HashMap::new();
+        if !index_generated {
+            for (&index, &tangent) in self.indices.iter().zip(self.corners.iter()) {
+                let index = index as usize;
+                if index < self.positions.len() && tangent == Vec4::ZERO && first[index].is_none() {
+                    let key = attributes(index);
+                    reserve_entry(&mut welded, &key, "corners without a frame")?;
+                    welded.entry(key).or_insert(None);
+                }
+            }
+        }
         if index_generated || !welded.is_empty() {
             for &face in &generated_faces {
                 for vertex in 0..3 {
@@ -2795,6 +3177,7 @@ impl Mikk<'_> {
                     }
                     let key = attributes(index);
                     if index_generated {
+                        reserve_entry(&mut welded, &key, "generated frames")?;
                         welded.entry(key).or_insert(Some(self.corners[corner]));
                     } else if let Some(frame) = welded.get_mut(&key) {
                         frame.get_or_insert(self.corners[corner]);
@@ -2818,13 +3201,14 @@ impl Mikk<'_> {
                 *tangent = Vec4::new(1.0, 0.0, 0.0, -1.0);
             }
         }
+        Ok(())
     }
 
     /// Whether MikkTSpace's work on this input stays bounded: at most
     /// [`MAX_MIKKTSPACE_VALENCE`] triangles around one vertex, which it visits recursively, one
     /// call per triangle, and at most [`MAX_MIKKTSPACE_WELD_WORK`] for welding.
-    fn affordable(&self) -> bool {
-        within_limits(self.welding())
+    fn affordable(&self) -> Result<bool> {
+        Ok(within_limits(self.welding()?))
     }
 
     /// The most triangles that share one vertex as MikkTSpace sees it, and the sum of the squared
@@ -2832,8 +3216,8 @@ impl Mikk<'_> {
     /// type passes them, are equal (0 and -0 alike). A quad counts as two triangles at each of its
     /// corners, whichever diagonal MikkTSpace splits it along. A result within the limits can be more
     /// than the exact count.
-    fn welding(&self) -> (usize, u64) {
-        let mut uses = vec![0u32; self.positions.len()];
+    fn welding(&self) -> Result<(usize, u64)> {
+        let mut uses = try_filled(self.positions.len(), 0u32, "vertex uses")?;
         let mut corners = 0;
         for face in 0..self.face_count() {
             let (verts, triangles) = if self.is_quad(face) { (4, 2) } else { (3, 1) };
@@ -2844,16 +3228,17 @@ impl Mikk<'_> {
                 }
             }
         }
-        let vertices = self.positions.iter().zip(&uses).filter(|&(_, &count)| count > 0).map(|(&p, &count)| (p, count)).collect();
+        let mut vertices = try_with_capacity(uses.iter().filter(|&&count| count > 0).count(), "welded corners")?;
+        vertices.extend(self.positions.iter().zip(&uses).filter(|&(_, &count)| count > 0).map(|(&p, &count)| (p, count)));
         // Welding can put at most this many corners on one vertex.
-        let valence = if corners <= MAX_MIKKTSPACE_VALENCE { corners } else { self.welded_valence(&uses) };
-        (valence, weld_work(vertices))
+        let valence = if corners <= MAX_MIKKTSPACE_VALENCE { corners } else { self.welded_valence(&uses)? };
+        Ok((valence, weld_work(vertices)?))
     }
 
     /// The most corners that share one position, normal and UV, given the corners of each vertex.
     /// Corners are counted by a hash of those values first. Only when a count passes
     /// [`MAX_MIKKTSPACE_VALENCE`] are they counted by the values themselves.
-    fn welded_valence(&self, uses: &[u32]) -> usize {
+    fn welded_valence(&self, uses: &[u32]) -> Result<usize> {
         const SLOT_BITS: u32 = 16;
         fn bits(x: f32) -> u32 {
             if x == 0.0 { 0 } else { x.to_bits() }
@@ -2865,7 +3250,7 @@ impl Mikk<'_> {
                 .filter(|&(_, &count)| count > 0)
                 .map(|(((p, n), uv), &count)| ([p.x, p.y, p.z, n.x, n.y, n.z, uv.x, uv.y].map(bits), count as usize))
         };
-        let mut slots = vec![0usize; 1 << SLOT_BITS];
+        let mut slots = try_filled(1 << SLOT_BITS, 0usize, "corner counts")?;
         for (key, count) in used() {
             // An odd multiplier near 2^64 / 1.618 spreads neighboring values over the top bits.
             let hash = key.iter().fold(0u64, |hash, &part| (hash ^ u64::from(part)).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29));
@@ -2875,13 +3260,14 @@ impl Mikk<'_> {
         }
         let bound = slots.into_iter().max().unwrap_or(0);
         if bound <= MAX_MIKKTSPACE_VALENCE {
-            return bound;
+            return Ok(bound);
         }
-        let mut welded: std::collections::HashMap<[u32; 8], usize> = std::collections::HashMap::new();
+        let mut welded: HashMap<[u32; 8], usize> = HashMap::new();
         for (key, count) in used() {
+            reserve_entry(&mut welded, &key, "welded corner counts")?;
             *welded.entry(key).or_insert(0) += count;
         }
-        welded.into_values().max().unwrap_or(0)
+        Ok(welded.into_values().max().unwrap_or(0))
     }
 }
 
@@ -2894,14 +3280,13 @@ struct MikkFaces<'m, 'a> {
 }
 
 impl<'m, 'a> MikkFaces<'m, 'a> {
-    fn new(mikk: &'m mut Mikk<'a>) -> Self {
-        let vertices = (0..mikk.face_count())
-            .map(|face| {
-                let count = if mikk.is_quad(face) { 4 } else { 3 };
-                std::array::from_fn(|vert| if vert < count { mikk.vi(face, vert) as u32 } else { 0 })
-            })
-            .collect();
-        MikkFaces { mikk, vertices }
+    fn new(mikk: &'m mut Mikk<'a>) -> Result<Self> {
+        let mut vertices = try_with_capacity(mikk.face_count(), "MikkTSpace faces")?;
+        vertices.extend((0..mikk.face_count()).map(|face| {
+            let count = if mikk.is_quad(face) { 4 } else { 3 };
+            std::array::from_fn(|vert| if vert < count { mikk.vi(face, vert) as u32 } else { 0 })
+        }));
+        Ok(MikkFaces { mikk, vertices })
     }
 
     fn vertex(&self, face: usize, vert: usize) -> usize {
@@ -2940,6 +3325,8 @@ impl mikktspace::Geometry for MikkFaces<'_, '_> {
 }
 
 #[cfg(test)]
+mod out_of_memory_tests;
+#[cfg(test)]
 mod quad_tangent_tests;
 #[cfg(test)]
 mod smooth_normal_tests;
@@ -2947,7 +3334,7 @@ mod smooth_normal_tests;
 mod uv_set_tests;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #[test]
     fn removing_unsafe_uv_faces_rechecks_weld_work() {
         let next = f32::from_bits(1.0f32.to_bits() + 1);
@@ -2985,11 +3372,11 @@ mod tests {
             corners: &mut corners,
             faces: None,
         };
-        assert!(g.affordable());
+        assert!(g.affordable().unwrap());
         let unsafe_face = mesh.triangle_count() - 1;
         assert!(!mikk_uvs_safe(&mesh.positions, &mesh.uvs, &mesh.indices[unsafe_face * 3..]));
         g.faces = Some((0..unsafe_face).collect());
-        assert!(!g.affordable());
+        assert!(!g.affordable().unwrap());
         let indices = mesh.indices.clone();
         let vertex_count = mesh.vertex_count();
         let actual = mesh.corner_tangents();
@@ -3043,7 +3430,7 @@ mod tests {
         let positions = [Vec3::ZERO, Vec3::Z, Vec3::new(1.0, 1.0, 0.0), -Vec3::X];
         let normals = [Vec3::Z; 4];
         let uvs = [Vec2::ZERO, Vec2::ONE, Vec2::X, -Vec2::X];
-        let corners = simple_tangents(&positions, &normals, &uvs, &[0, 1, 2, 1, 0, 3]);
+        let corners = simple_tangents(&positions, &normals, &uvs, &[0, 1, 2, 1, 0, 3]).unwrap();
         let expected = (Vec3::new(1.0, 1.0, 0.0).normalize() + Vec3::X).normalize();
         assert!(corners[0].truncate().dot(expected) > 0.99999, "a vanished projected edge must contribute a right-angle weight");
     }
@@ -3075,7 +3462,7 @@ mod tests {
         let positions = vec![Vec3::ZERO, Vec3::new(-10.0, 1.0, 0.0), Vec3::new(1.0, 0.0, 100.0), Vec3::new(1.0, -1.0, -10.0)];
         let normals = vec![Vec3::Z; 4];
         let uvs = vec![Vec2::ZERO, Vec2::Y, Vec2::X, -Vec2::X];
-        let corners = simple_tangents(&positions, &normals, &uvs, &[0, 2, 1, 0, 1, 3]);
+        let corners = simple_tangents(&positions, &normals, &uvs, &[0, 2, 1, 0, 1, 3]).unwrap();
         assert!(corners[0].truncate().dot(Vec3::X) > 0.0);
     }
 
@@ -3090,7 +3477,7 @@ mod tests {
                 ..Mesh::default()
             };
             assert!(!mikk_uvs_safe(&mesh.positions, &mesh.uvs, &mesh.indices));
-            let corners = simple_tangents(&mesh.positions, &mesh.normals, &mesh.uvs, &mesh.indices);
+            let corners = simple_tangents(&mesh.positions, &mesh.normals, &mesh.uvs, &mesh.indices).unwrap();
             for tangent in corners {
                 assert!(tangent.truncate().dot(-Vec3::Y) > 0.999, "{:?}: {tangent:?}", mesh.indices);
                 assert!(tangent.w > 0.0);
@@ -3130,9 +3517,9 @@ mod tests {
                 indices: &mesh.indices,
                 diagonals: &[],
                 corners: &mut corners,
-                faces: Mikk::noncollapsed_faces(&mesh.positions, &mesh.indices),
+                faces: Mikk::noncollapsed_faces(&mesh.positions, &mesh.indices).unwrap(),
             };
-            assert_eq!(g.affordable(), affordable);
+            assert_eq!(g.affordable().unwrap(), affordable);
         }
     }
 
@@ -3347,7 +3734,7 @@ mod tests {
             indices.extend([face * 3, face * 3 + 1, face * 3 + 2]);
         }
         let eligible: Vec<usize> = (0..1001).collect();
-        assert_eq!(connected_fallback_faces(&indices, &eligible, &[1000]), vec![1000]);
+        assert_eq!(connected_fallback_faces(&indices, &eligible, &[1000]).unwrap(), vec![1000]);
     }
 
     #[test]
@@ -3369,7 +3756,7 @@ mod tests {
         let uvs = [Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::ZERO, Vec2::X * 1e-19, Vec2::Y * 1e-19];
         let indices = [0, 0, 1, 0, 1, 2, 3, 4, 5].repeat(10_000);
         let mut corners = vec![Vec4::ZERO; indices.len()];
-        let faces = Mikk::noncollapsed_faces(&positions, &indices);
+        let faces = Mikk::noncollapsed_faces(&positions, &indices).unwrap();
         let mikk = Mikk { positions: &positions, normals: &normals, uvs: &uvs, indices: &indices, diagonals: &[], corners: &mut corners, faces };
         assert!(mikk.faces.is_some() && mikk.face_count() > (1 << 14));
         let expected: Vec<_> = indices
@@ -3383,7 +3770,7 @@ mod tests {
             })
             .collect();
         assert_eq!(expected.len(), 10_000);
-        assert_eq!(mikk.unsafe_faces(), expected);
+        assert_eq!(mikk.unsafe_faces().unwrap(), expected);
     }
 
     #[test]
@@ -3543,7 +3930,7 @@ mod tests {
             corners.extend([Vec4::ZERO; 6]);
             let mut g =
                 Mikk { positions: &positions, normals: &normals, uvs: &uvs, indices: &indices, diagonals: &[], corners: &mut corners, faces: None };
-            g.fill_collapsed_corners();
+            g.fill_collapsed_corners().unwrap();
             assert_eq!(corners[copies * 3], frame);
             assert_eq!(&corners[copies * 3 + 3..copies * 3 + 6], &[frame; 3]);
             assert_eq!(&corners[copies * 3 + 6..], &[Vec4::ZERO; 3]);
@@ -3675,6 +4062,25 @@ mod tests {
     }
 
     #[test]
+    fn mirrored_triangles_around_a_vertex_past_the_valence_limit_are_split() {
+        // Two triangles on the edge 0-1 whose UVs run in opposite directions, listed until the
+        // edge's vertices have too many triangles for MikkTSpace.
+        let mut mesh = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::NEG_Y],
+            normals: vec![Vec3::Z; 4],
+            uvs: vec![Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::Y],
+            indices: [0, 1, 2, 1, 0, 3].repeat(MAX_MIKKTSPACE_VALENCE / 2 + 1),
+            ..Mesh::default()
+        };
+        assert_eq!(mesh.compute_tangents_split(), [1, 0]);
+        let signs = |t: usize| mesh.tri(t).unwrap().map(|v| mesh.tangents[v].w);
+        assert_eq!(signs(0)[0], -signs(1)[0]);
+        for t in 0..mesh.triangle_count() {
+            assert_eq!(signs(t), [signs(t % 2)[0]; 3], "triangle {t}");
+        }
+    }
+
+    #[test]
     fn same_handed_corner_frames_keep_distinct_directions() {
         let angle = 0.1f32;
         let x = Vec3::new(angle.cos(), angle.sin(), 0.0);
@@ -3699,8 +4105,10 @@ mod tests {
         /// Name copies that succeed before the next one fails as out of memory; `None` lets every
         /// copy succeed.
         static NAME_COPIES_LEFT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
-        /// A smaller triangle cap for [`Mesh::append`] on this thread; `None` keeps [`MAX_TRIANGLES`].
-        pub(super) static APPEND_TRIANGLE_CAP: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+        /// Reservations that succeed before the next one fails; `None` lets every one succeed.
+        static RESERVATIONS_LEFT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+        /// The arrays [`try_with_capacity`] gave room for on this thread, while a test notes them.
+        static RESERVATIONS: std::cell::RefCell<Option<Vec<(&'static str, usize)>>> = const { std::cell::RefCell::new(None) };
         pub(super) static APPEND_INDICES_SCANNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         /// Endpoint alias lookups [`Mesh::wire_edges`] made on this thread.
         pub(super) static WIRE_ALIAS_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -3850,6 +4258,35 @@ mod tests {
         mesh.corner_tangents();
         // The exact UV determinants would take one per face, and the gradients seven more.
         assert_eq!(EXACT_SUMS.with(|count| count.get()), 0);
+    }
+
+    /// Notes a reservation of [`try_with_capacity`] for [`reservations_of`].
+    pub(super) fn note_reservation(what: &'static str, capacity: usize) {
+        RESERVATIONS.with_borrow_mut(|noted| {
+            if let Some(noted) = noted {
+                noted.push((what, capacity));
+            }
+        });
+    }
+
+    /// Let `reservations` calls of [`reservation`] on this thread succeed and fail the next one,
+    /// or fail none with `None`.
+    pub(crate) fn fail_reservation_after(reservations: Option<usize>) {
+        RESERVATIONS_LEFT.set(reservations);
+    }
+
+    /// The out-of-memory error of a reservation that [`fail_reservation_after`] says fails.
+    pub(crate) fn reservation(what: &'static str) -> Result<()> {
+        let left = RESERVATIONS_LEFT.get();
+        RESERVATIONS_LEFT.set(left.and_then(|left| left.checked_sub(1)));
+        if left == Some(0) { Err(oom(what)) } else { Ok(()) }
+    }
+
+    /// The names and sizes of the arrays that `f` reserves with [`try_with_capacity`], in order.
+    pub(super) fn reservations_of(f: impl FnOnce()) -> Vec<(&'static str, usize)> {
+        RESERVATIONS.set(Some(Vec::new()));
+        f();
+        RESERVATIONS.take().unwrap()
     }
 
     /// Let `copies` name copies on this thread succeed and fail the next one, or none with `None`.
@@ -4202,7 +4639,7 @@ mod tests {
         mesh.compute_tangents();
         let expected = mesh.tangents.clone();
         assert!(expected.iter().all(|tangent| tangent.w == -1.0));
-        let fallback = simple_tangents(&mesh.positions, &mesh.normals, &tangent_uvs(&mesh.uvs), &mesh.indices);
+        let fallback = simple_tangents(&mesh.positions, &mesh.normals, &tangent_uvs(&mesh.uvs).unwrap(), &mesh.indices).unwrap();
         for (actual, expected) in fallback.iter().zip(expected) {
             assert!((actual.truncate() - expected.truncate()).length() < 1e-5);
             assert_eq!(actual.w, expected.w);
@@ -4486,7 +4923,7 @@ mod tests {
                 *uv = Vec2::new(uv.x * flip.x, uv.y * flip.y);
             }
             m.compute_tangents();
-            let fallback = simple_tangents(&m.positions, &m.normals, &tangent_uvs(&m.uvs), &m.indices);
+            let fallback = simple_tangents(&m.positions, &m.normals, &tangent_uvs(&m.uvs).unwrap(), &m.indices).unwrap();
             assert_eq!(m.tangents.len(), 4);
             for (&index, simple) in m.indices.iter().zip(&fallback) {
                 let mikk = m.tangents[index as usize];
@@ -4502,7 +4939,7 @@ mod tests {
         let s = 1e-7_f32;
         let positions = [Vec3::ZERO, Vec3::X, Vec3::Y];
         let uvs = [Vec2::ZERO, Vec2::new(0.0, s), Vec2::new(s, 0.0)];
-        for t in simple_tangents(&positions, &[Vec3::Z; 3], &uvs, &[0, 1, 2]) {
+        for t in simple_tangents(&positions, &[Vec3::Z; 3], &uvs, &[0, 1, 2]).unwrap() {
             assert!((t.truncate() - Vec3::Y).length() < 1e-4, "{t:?}");
         }
     }
@@ -4525,9 +4962,9 @@ mod tests {
                 indices: &indices,
                 diagonals: &[],
                 corners: &mut corners,
-                faces: Mikk::noncollapsed_faces(&positions, &indices),
+                faces: Mikk::noncollapsed_faces(&positions, &indices).unwrap(),
             };
-            assert_eq!(g.affordable(), affordable, "{k} triangles");
+            assert_eq!(g.affordable().unwrap(), affordable, "{k} triangles");
         }
     }
 
@@ -5292,17 +5729,92 @@ mod tests {
     }
 
     #[test]
-    fn append_rejects_a_result_past_the_triangle_cap() {
-        let mesh = |triangles: usize| Mesh { positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y], indices: [0, 1, 2].repeat(triangles), ..Mesh::default() };
-        APPEND_TRIANGLE_CAP.with(|cap| cap.set(Some(5)));
-        let mut m = mesh(2);
+    fn append_rejects_a_result_past_the_triangle_limit() {
+        let mut m = repeated_triangle(2);
         let before = m.clone();
-        let cap = GeomError::Invalid("the appended mesh has more than 5 triangles".into());
-        assert_eq!(m.append(&mesh(4)), Err(cap));
+        let limit = || Err(GeomError::Invalid("the appended mesh has more than 5 triangles".into()));
+        assert_eq!(m.append_with_limit(&repeated_triangle(4), 5), limit());
         assert_eq!(m, before);
-        m.append(&mesh(3)).unwrap();
+        m.append_with_limit(&repeated_triangle(3), 5).unwrap();
         assert_eq!(m.triangle_count(), 5);
-        APPEND_TRIANGLE_CAP.with(|cap| cap.set(None));
+
+        // The parts before the one past the limit stay.
+        let mut m = repeated_triangle(1);
+        assert_eq!(m.append_all_with_limit([repeated_triangle(2), repeated_triangle(3)], 5), limit());
+        assert_eq!(m.triangle_count(), 3);
+        m.append_all_with_limit([repeated_triangle(1), repeated_triangle(1)], 5).unwrap();
+        assert_eq!(m.triangle_count(), 5);
+        assert_eq!(m.append_all_with_limit(std::iter::empty::<Mesh>(), 4), Ok(()));
+        assert_eq!(m.triangle_count(), 5);
+    }
+
+    #[test]
+    fn a_submesh_that_ends_past_u32_max_keeps_its_triangles() {
+        let s = SubMesh { name: "m".into(), material: 0, start: u32::MAX - 3, count: 9 };
+        let first = (u32::MAX - 3) as usize / 3;
+        assert_eq!(s.triangle_range(MAX_NUMBERED_TRIANGLES), first..first + 3);
+        assert_eq!(s.triangle_range(first + 1), first..first + 1);
+        assert_eq!(s.triangle_range(2), 2..2);
+    }
+
+    #[test]
+    fn remap_vertex_budget_includes_the_last_u32_index() {
+        let vertex_count = 4;
+        let available = u64::from(u32::MAX) + 1 - vertex_count;
+        for (keep_tangents, copies_per_triangle) in [(true, 3), (false, 6)] {
+            let triangle_count = available / copies_per_triangle;
+            assert!(remap_vertex_budget_fits(vertex_count, triangle_count, keep_tangents));
+            assert!(!remap_vertex_budget_fits(vertex_count + 1, triangle_count, keep_tangents));
+        }
+    }
+
+    #[test]
+    fn a_limit_of_the_caller_applies_to_every_check_of_the_triangle_count() {
+        let mut m = repeated_triangle(3);
+        let (positions, normals, uvs, indices) = (m.positions.clone(), m.normals.clone(), m.uvs.clone(), m.indices.clone());
+        let options = |max_triangles| UvMapOptions { max_triangles, ..UvMapOptions::default() };
+        let mut check = |limit: usize| {
+            [
+                m.validate_with_limit(limit),
+                m.map_material_uvs_with_options(0, options(limit), |_, uv| uv),
+                m.clone().try_flat_normals_with_limit(limit),
+                crate::flat_normals_with_limit(&positions, &indices, limit).map(|_| ()),
+                Mesh::from_parts_with_limit(positions.clone(), Some(normals.clone()), uvs.clone(), indices.clone(), "m", limit).map(|_| ()),
+            ]
+        };
+        assert_eq!(check(3), [const { Ok(()) }; 5]);
+        assert_eq!(check(2), [(); 5].map(|()| Err(GeomError::Invalid("mesh has more than 2 triangles".into()))));
+        assert_eq!(check_triangle_count("mesh", MAX_NUMBERED_TRIANGLES, usize::MAX), Ok(()));
+        #[cfg(target_pointer_width = "64")]
+        assert!(check_triangle_count("mesh", MAX_NUMBERED_TRIANGLES + 1, usize::MAX).is_err());
+    }
+
+    #[test]
+    fn a_mesh_past_the_default_limit_needs_a_limit_of_the_caller() {
+        let mut m = repeated_triangle(MAX_TRIANGLES + 1);
+        assert!(m.validate().is_err());
+        m.validate_with_limit(MAX_NUMBERED_TRIANGLES).unwrap();
+        m.indices.reserve_exact(3);
+        let part = repeated_triangle(1);
+        assert!(m.append(&part).is_err());
+        assert_eq!(m.triangle_count(), MAX_TRIANGLES + 1);
+        m.append_with_limit(&part, MAX_NUMBERED_TRIANGLES).unwrap();
+        assert_eq!(m.triangle_count(), MAX_TRIANGLES + 2);
+        assert_eq!(m.submeshes[1].start as usize, 3 * (MAX_TRIANGLES + 1));
+    }
+
+    /// A valid mesh of three vertices whose only triangle is listed `count` times.
+    fn repeated_triangle(count: usize) -> Mesh {
+        Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X, Vec3::Y],
+            normals: vec![Vec3::Z; 3],
+            tangents: vec![Vec4::new(1.0, 0.0, 0.0, 1.0); 3],
+            uvs: vec![Vec2::ZERO, Vec2::X, Vec2::Y],
+            indices: [0, 1, 2].repeat(count),
+            submeshes: vec![SubMesh { name: "m".into(), material: 0, start: 0, count: count as u32 * 3 }],
+            materials: vec!["m".into()],
+            ..Mesh::default()
+        }
     }
 
     #[test]
@@ -5755,7 +6267,7 @@ mod tests {
             assert!(!m.uv_tiles(1).is_empty(), "the tiles are listed");
             m.map_material_uvs(1, |uv| uv + Vec2::new(0.25, 0.0)).unwrap();
             assert!(m.vertex_count() > before.vertex_count(), "the shared vertices are copied");
-            m.validate_attributes(true).unwrap();
+            m.validate_attributes(true, MAX_TRIANGLES).unwrap();
             let n = m.vertex_count();
             assert_eq!((m.normals.len(), m.tangents.len()), (if had_normals { n } else { 0 }, if had_tangents { n } else { 0 }));
             assert_eq!(m.indices[..3], before.indices[..3], "material a keeps its triangle");
@@ -5768,7 +6280,7 @@ mod tests {
         let mut m = Mesh::from_parts(positions, None, uvs, vec![0, 1, 2, 1, 3, 2], "m").unwrap();
         m.normals.clear();
         m.map_material_uvs_with(0, |c, uv| if c.x < 1.0 { uv } else { Vec2::new(2.0 - uv.x, uv.y) }).unwrap();
-        m.validate_attributes(true).unwrap();
+        m.validate_attributes(true, MAX_TRIANGLES).unwrap();
         assert!(m.vertex_count() > 4);
         assert_eq!((m.normals.len(), m.tangents.len(), m.uvs.len()), (0, m.vertex_count(), m.vertex_count()));
     }

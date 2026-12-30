@@ -588,6 +588,7 @@ impl<'a> FloatingGroup<'a> {
         let resizable = self.resizable && !self.minimized;
         let mut overlay = Overlay::floating()
             .focus(FocusPolicy::PANE.initial(Initial::KeyboardControl).restore(true))
+            .pane_boundary(self.title.clone())
             .movable(true)
             .resizable(resizable)
             .opacity(self.opacity)

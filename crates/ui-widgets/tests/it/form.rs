@@ -746,6 +746,53 @@ fn changing_a_slider_fields_edit_target_cancels_a_slider_drag_with_equal_values(
     assert!(!events.iter().any(|event| matches!(event, EditEvent::Commit { .. })), "nothing commits: {events:?}");
 }
 
+/// A wheel run over the slider is for the edit target it began on. When the target changes, the slider shows the new
+/// target's value in that pass, the notches left in the wheel gesture change nothing, and the next gesture steps the new
+/// target.
+#[trial]
+fn a_wheel_run_on_a_slider_fields_slider_ends_when_the_edit_target_changes() {
+    use craft_behavior::GESTURE_GAP;
+    use craft_ui::runtime::env::{WheelScope, with_env};
+    use craft_ui::testing::pointer::{moved, wheel_lines};
+
+    // The second target's value, as the slider shows it, and one step above it.
+    for (second, second_shown, stepped) in [(60.0, "60.0", 61.0), (20.0, "20.0", 21.0)] {
+        let (target, values) = (Rc::new(Cell::new(0_usize)), Rc::new(Cell::new([20.0_f64, second])));
+        let (shown_target, shown_values) = (target.clone(), values.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let (current, mut values) = (shown_target.get(), shown_values.get());
+            with_env(
+                ui,
+                |set| set.wheel = Some(WheelScope::Free),
+                |ui| {
+                    let field = SliderField::new("Size", Bind::given(values[current]), 0.0..=100.0).layout(SliderFieldLayout::Stacked);
+                    if let Some(value) = field.edit_target(current).show(ui).edit.events.committed() {
+                        values[current] = *value;
+                    }
+                },
+            );
+            shown_values.set(values);
+        });
+        fixture.motion(craft_behavior::MotionMode::Off).settle();
+        let slider = |fixture: &Fixture| fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider");
+        let shown = |fixture: &Fixture| fixture.tree().value_of(slider(fixture).node).map(str::to_owned);
+        let at = slider(&fixture).rect.center();
+        assert_eq!(shown(&fixture).as_deref(), Some("20.0"));
+        fixture.frame(vec![moved(at)]);
+        fixture.frame(vec![wheel_lines(1.0)]);
+        assert_eq!(shown(&fixture).as_deref(), Some("21.0"), "the notch previews the next value, second target at {second}");
+        target.set(1);
+        fixture.frame(vec![]);
+        assert_eq!(shown(&fixture).as_deref(), Some(second_shown), "the slider shows the new target's value at once");
+        fixture.frame(vec![wheel_lines(1.0)]);
+        fixture.advance(GESTURE_GAP * 2.0).idle(3);
+        assert_eq!(values.get(), [20.0, second], "the rest of the gesture steps nothing");
+        fixture.frame(vec![wheel_lines(1.0)]);
+        fixture.advance(GESTURE_GAP * 2.0).idle(3);
+        assert_eq!(values.get(), [20.0, stepped], "the next gesture steps the new target");
+    }
+}
+
 /// An edit target that changes in the frame of the release leaves both targets as they were: the release does not
 /// commit the drag's position to the new target.
 #[trial]

@@ -76,7 +76,22 @@ pub(super) struct LayerMemory {
     /// The anchor beside which the body of a layer without a measured size filled its room and covered the rect the layer
     /// avoids. The body is offered the room off that rect until the anchor moves or the layer hides, so one whose width
     /// follows its height does not alternate between the two rooms.
-    pub(super) off_avoided: Option<Rect>,
+    pub(super) off_avoided: Option<OffAvoided>,
+}
+
+/// The offer of the room off the rect a layer avoids ([`LayerMemory::off_avoided`]).
+#[derive(Clone, Copy)]
+pub(super) struct OffAvoided {
+    /// The anchor the offer is for.
+    pub(super) anchor: Rect,
+    /// The room off the rect that the body was last laid out in. A length it took there says nothing about a room of
+    /// another size.
+    pub(super) room: Vec2,
+    /// The length the body took in that room, along the side of its anchor, when it was more than the room and still covers
+    /// the rect: it has its whole room back until the room off the rect holds this length. A body that fills its room takes
+    /// the same length there whatever its least one is, so a least length that gets smaller while the layer shows counts
+    /// once the anchor moves or the layer shows again.
+    pub(super) least: Option<f32>,
 }
 
 /// The opening top edge a centered float returns to when its content fits below it.
@@ -158,7 +173,7 @@ pub(crate) fn forget_layer(ctx: &Context, id: Id, owner: Id) {
     let mut stage = MemoryStage::open_owned(ctx, memory_slot(id), owner);
     let taken = stage.take::<LayerMemory>(memory_slot(id));
     stage.write_back();
-    popups::forget_pointed(ctx, id);
+    popups::forget_opening(ctx, id);
     if taken.is_some_and(|memory| !memory.family_closed) {
         overlay::close_descendants(ctx, id);
     }
@@ -200,11 +215,11 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
     }
     let appears = overlay::appears(ctx, layer.id, layer.exiting);
     let mut memory = recall_shown(layer, ctx, appears);
-    let opened = opened_overlay(ctx, layer.overlay, memory.opening);
+    let opened = opened_overlay(ctx, layer.id, layer.overlay, memory.opening);
     if let Some((_, opening)) = &opened {
         memory.opening.get_or_insert(*opening);
     }
-    let covers = layer_covers_anchor(ctx, layer.overlay, memory.opening);
+    let covers = layer_covers_anchor(ctx, layer.id, layer.overlay, memory.opening);
     let layer = &Layer { overlay: opened.as_ref().map_or(layer.overlay, |(overlay, _)| overlay), ..*layer };
     let overlay = layer.overlay;
     let bounds = layer.region.map_or_else(|| areas::safe_rect(ctx), |region| region.intersect(areas::safe_rect(ctx)));
@@ -327,7 +342,9 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
         // not those of the scope it was opened in, so a trap around it leaves them out (a menu's companion bar).
         if real {
             let entering = !std::mem::replace(&mut memory.scope_entered, true);
-            focus::push_scope_from(ctx, layer.id, scope_focus(overlay.focus, memory.pointed), None, opener, layer.exiting, Some(entering));
+            let title = overlay.pane_title(layer.env);
+            focus::push_scope_from(ctx, layer.id, scope_focus(overlay.focus, memory.pointed), title, opener, layer.exiting, Some(entering));
+            overlay.mark_pane(ctx, layer.id);
             if let Some(adopted) = adopted {
                 focus::nest_scope(ctx, layer.id, adopted);
             }
@@ -378,7 +395,7 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
             },
         );
     }
-    let pressable = press_anchor(ctx, overlay, memory.opening, anchor);
+    let pressable = press_anchor(ctx, layer.id, overlay, memory.opening, anchor);
     let mut entry = OpenEntry::new(layer.id, overlay.rank, overlay.keys, shown.rect, shown.layer);
     entry.parent = parent;
     entry.adopted = adopted.is_some();
@@ -439,11 +456,11 @@ fn host_in_popup(ctx: &Context, layer: &Layer<'_>, popup: PopupRoom, body: &mut 
     crate::runtime::replay::block(ctx);
     let appears = overlay::note_appeared(ctx, layer.id, layer.exiting);
     let mut memory = recall_shown(layer, ctx, appears);
-    let opened = opened_overlay(ctx, layer.overlay, memory.opening);
+    let opened = opened_overlay(ctx, layer.id, layer.overlay, memory.opening);
     if let Some((_, opening)) = &opened {
         memory.opening.get_or_insert(*opening);
     }
-    let covers = layer_covers_anchor(ctx, layer.overlay, memory.opening);
+    let covers = layer_covers_anchor(ctx, layer.id, layer.overlay, memory.opening);
     // The popup window lies outside any region of the opener: the work area is its room.
     let layer = &Layer { overlay: opened.as_ref().map_or(layer.overlay, |(overlay, _)| overlay), region: None, ..*layer };
     let overlay = layer.overlay;
@@ -481,7 +498,7 @@ fn host_in_popup(ctx: &Context, layer: &Layer<'_>, popup: PopupRoom, body: &mut 
     if known.is_none() {
         windows::place_popup(ctx, layer.id, rect.translate(popup.origin.to_vec2()));
     }
-    let pressable = press_anchor(ctx, overlay, memory.opening, anchor);
+    let pressable = press_anchor(ctx, layer.id, overlay, memory.opening, anchor);
     let mut entry = OpenEntry::new(layer.id, overlay.rank, overlay.keys, rect, areas::layer_of(tier, area_id(layer.id)));
     entry.parent = parent;
     entry.adopted = adopted.is_some();
@@ -582,7 +599,9 @@ fn show_in_popup(
         // back when the popup closes (`windows::close_popup`).
         if real {
             let entering = !std::mem::replace(&mut memory.scope_entered, true);
-            focus::push_scope_from(&ctx, layer.id, scope_focus(overlay.focus, memory.pointed), None, None, layer.exiting, Some(entering));
+            let title = overlay.pane_title(&env);
+            focus::push_scope_from(&ctx, layer.id, scope_focus(overlay.focus, memory.pointed), title, None, layer.exiting, Some(entering));
+            overlay.mark_pane(&ctx, layer.id);
             if let Some(adopted) = adopted {
                 focus::nest_scope(&ctx, layer.id, adopted);
             }

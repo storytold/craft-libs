@@ -9,18 +9,21 @@
 use std::path::{Path, PathBuf};
 
 use craft_design_lint::{
-    COMMITTED_TEXT, CONTROL_CLICK, HELD_FOLDER, NAME_COUNT, NO_ASSERTION, RANDOM_SEED, SAVE_KEY, SLEEP, SYSTEM_UNWRAP, TEMP_PATH_TEXT,
-    TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS, THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
+    COMMITTED_TEXT, CONTROL_CLICK, COPIED_SAMPLES, Error, FEATURE_OFF, FREEBSD_LINT, HARNESS, HELD_FOLDER, LOGGED_CREDENTIAL, NAME_COUNT,
+    NO_ASSERTION, PRIVATE_MODE, RANDOM_SEED, RANDOM_SOURCE, REPLAY_COUNT, ROOT_UNCHECKED, SAVE_KEY, SHORT_LIMIT, SLEEP, SOCKET_WAIT, SYSTEM_HELPER,
+    SYSTEM_UNWRAP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS, THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER, WAITING_PLACES,
+    WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
 };
 
 /// Each rule, its fixture's name, and the lines it reports in the reject fixture.
-const RULES: [(&str, &str, &[usize]); 12] = [
+const RULES: [(&str, &str, &[usize]); 16] = [
     (TEMP_PATH_TEXT, "temp-path-text.rs", &[15, 16, 26, 35]),
     (COMMITTED_TEXT, "committed-text.rs", &[14, 19, 25, 31, 37, 38, 43]),
     (THREAD_JOBS, "thread-jobs.rs", &[4, 42, 50, 64, 72]),
     (CONTROL_CLICK, "control-click.rs", &[14, 25, 33, 41, 51, 58, 69]),
     (NO_ASSERTION, "no-assertion.rs", &[8, 13, 22, 25, 30, 38, 43, 48, 57, 63]),
     (SLEEP, "sleep.rs", &[7, 13, 17, 22, 32, 33, 43, 52]),
+    (SHORT_LIMIT, "short-limit.rs", &[12, 23, 32, 49, 58, 59, 60, 69, 71, 82, 89, 97, 116, 117]),
     (SAVE_KEY, "save-key.rs", &[8, 17, 18, 19, 26, 28, 33, 39, 46, 51, 58]),
     (NAME_COUNT, "name-count.rs", &[8, 19, 20, 26, 28, 37, 39, 40, 42, 52, 54, 58, 66, 68, 73, 75]),
     (VISIBLE_CENTER, "visible-center.rs", &[11, 20, 25, 27, 28, 29, 30, 31, 33, 35, 42, 44, 46, 48, 50, 52]),
@@ -30,9 +33,13 @@ const RULES: [(&str, &str, &[usize]); 12] = [
         "wheel-focus.rs",
         &[
             10, 22, 32, 40, 50, 82, 106, 119, 122, 137, 142, 153, 191, 201, 216, 227, 237, 251, 261, 270, 273, 294, 297, 301, 324, 328, 332, 346,
-            351, 356, 372, 383, 393, 396, 417, 436, 441, 457, 461, 466, 478, 481, 484, 488, 514, 523, 527, 543, 547,
+            351, 356, 372, 383, 393, 396, 417, 436, 441, 457, 461, 466, 478, 481, 484, 488, 514, 523, 527, 543, 547, 560, 563, 566, 603, 606, 624,
+            627, 630, 652, 667, 670, 683, 696,
         ],
     ),
+    (SYSTEM_HELPER, "system-helper.rs", &[3, 16, 19, 32, 43]),
+    (REPLAY_COUNT, "replay-count.rs", &[27, 49, 66]),
+    (SOCKET_WAIT, "socket-wait.rs", &[12, 27, 28, 41, 50]),
     (RANDOM_SEED, "random-seed.rs", &[7, 8, 9, 10, 11, 11, 18, 19, 20, 21, 27, 33, 35, 42, 43, 51, 62, 62, 63, 69, 79, 87, 96, 106, 118, 131, 140]),
 ];
 
@@ -404,6 +411,266 @@ fn an_atomic_write_whose_flush_is_not_considered_is_checked() {
     assert_eq!(hits(&fixture("reject", "unflushed.rs"), &[]), []);
 }
 
+/// The rule reads code outside tests, except build scripts, examples and test kits.
+#[test]
+fn a_file_that_is_private_on_unix_alone_is_checked() {
+    let found =
+        |src: &str, path: &str| -> Vec<_> { analyze_tests(src, Path::new(path), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect() };
+    let reject = fixture("reject", "private-mode.rs");
+    let lines = [
+        10, 17, 25, 26, 33, 43, 51, 67, 82, 96, 109, 116, 136, 141, 148, 153, 163, 172, 186, 193, 201, 213, 222, 231, 240, 258, 265, 278, 286, 295,
+        309, 316, 323, 329, 350, 369, 385, 400, 411, 428, 452, 459, 466, 473, 482, 506, 525, 531, 548, 555, 584, 603, 611, 640, 647, 666, 674,
+    ];
+    // Keep `cfg(unix)` mode settings out of the macOS walk.
+    let without_macos = |src: &str| src.replace("cfg(unix)", "cfg(all(unix, not(target_os = \"macos\")))");
+    let findings = analyze_tests(&without_macos(&reject), Path::new("crates/x/src/lib.rs"), false, &|_| true);
+    assert_eq!(findings.iter().map(|f| (f.rule, f.line)).collect::<Vec<_>>(), lines.map(|line| (PRIVATE_MODE, line)));
+    assert_eq!(found(&without_macos(&fixture("accept", "private-mode.rs")), "crates/x/src/lib.rs"), []);
+    assert!(findings.iter().all(|f| f.message.contains("on Windows")), "{findings:?}");
+    for path in ["crates/x/build.rs", "crates/x/examples/load.rs", "crates/x-testkit/src/lib.rs"] {
+        assert_eq!(found(&reject, path), [], "{path}");
+    }
+    assert_eq!(hits(&reject, &[]), []);
+    // A file alone does not tell that its module is declared under a `cfg(unix)`.
+    let unix = "fn f(p: &Path) {\n    OpenOptions::new().mode(0o600).open(p);\n}\n";
+    assert_eq!(found(unix, "crates/x/src/unix.rs"), []);
+    let marked = "fn f(p: &Path) {\n    #[cfg(unix)]\n    // file/private-mode: allow(the file is empty)\n    options.mode(0o600);\n}\n";
+    assert_eq!(found(marked, "crates/x/src/lib.rs"), []);
+    assert_eq!(found(&marked.replace("the file is empty", ""), "crates/x/src/lib.rs"), [(TEST_MARKER, 3), (PRIVATE_MODE, 4)]);
+    // A marker above the function covers it, whatever else the function does.
+    for write in ["", "    craft_atomic::atomic_write(p, b\"\")?;\n"] {
+        let body = format!("fn f(p: &Path) -> io::Result<()> {{\n    #[cfg(unix)]\n    options.mode(0o600);\n{write}    Ok(())\n}}\n");
+        assert_eq!(found(&body, "crates/x/src/lib.rs").iter().filter(|(rule, _)| *rule == PRIVATE_MODE).count(), 1, "{body}");
+        let marked = format!("// file/private-mode: allow(the file is empty)\n{body}");
+        let left: Vec<_> = found(&marked, "crates/x/src/lib.rs").into_iter().filter(|(rule, _)| [PRIVATE_MODE, TEST_MARKER].contains(rule)).collect();
+        assert_eq!(left, [], "{marked}");
+    }
+}
+
+/// On macOS a file can also get an access control list from its folder, which counts besides its mode.
+#[test]
+fn a_private_file_that_keeps_an_access_control_list_on_macos_is_checked() {
+    let found = |src: &str| analyze_tests(src, Path::new("crates/x/src/lib.rs"), false, &|_| true);
+    let lines = |src: &str| -> Vec<_> { found(src).into_iter().map(|f| (f.rule, f.line)).collect() };
+    let expected = [9, 16, 24, 32, 38, 44, 54, 62, 70, 88, 93, 98, 114, 122, 138, 144, 163, 179, 196, 201, 206, 217, 230, 241, 246]
+        .map(|line| (PRIVATE_MODE, line));
+    let reject = fixture("reject", "private-mode-macos.rs");
+    assert_eq!(lines(&reject), expected);
+    assert!(found(&reject).iter().all(|f| f.message.contains("macOS") && !f.message.contains("Windows")));
+    assert_eq!(lines(&fixture("accept", "private-mode-macos.rs")), []);
+    // One finding names both systems.
+    let both = found("fn f(p: &Path) {\n    #[cfg(unix)]\n    OpenOptions::new().mode(0o600).open(p);\n}\n");
+    assert_eq!(both.len(), 1, "{both:?}");
+    assert!(both[0].message.contains("on Windows") && both[0].message.contains("on macOS"), "{both:?}");
+    let marked =
+        "#[cfg(unix)]\nfn f(m: &Metadata) -> bool {\n    // file/private-mode: allow(the caller has the path)\n    m.mode() & 0o077 == 0\n}\n";
+    assert_eq!(lines(marked), []);
+}
+
+/// The `cfg` attributes of the declarations that lead to a file count as if they were around its code.
+#[test]
+fn a_private_file_in_a_module_for_one_system_is_checked() {
+    let private = "pub fn f(p: &Path) {\n    OpenOptions::new().mode(0o600).open(p);\n}\n";
+    let guarded =
+        "pub fn g(p: &Path) {\n    let file = OpenOptions::new().mode(0o600).open(p);\n    craft_owner_only::replace_if_listed(CWD, p, file);\n}\n";
+    let tree = Tree::new(
+        "module-cfg",
+        &[
+            (
+                "crates/a/src/lib.rs",
+                "#[cfg(unix)]\nmod unix;\n#[cfg(target_os = \"macos\")]\nmod storage;\n#[cfg(target_os = \"linux\")]\nmod linux;\n\
+                 #[cfg(windows)]\nmod windows;\nmod plain;\nmod inner;\n#[cfg(unix)]\nmod inline {\n    mod deep;\n    #[cfg_attr(target_os = \"macos\", path = \"on_macos.rs\")]\n    mod child;\n}\n\
+                 #[cfg(windows)]\n#[path = \"both.rs\"]\nmod one;\n#[cfg(unix)]\n#[path = \"both.rs\"]\nmod other;\n\
+                 #[cfg(unix)]\n#[path = \"bin/tool.rs\"]\nmod tool;\n\
+                 #[cfg(unix)]\n#[cfg_attr(target_os = \"macos\", path = \"on_macos.rs\")]\nmod by_path;\n\
+                 #[cfg(unix)]\n#[cfg_attr(target_os = \"macos\", path = \"first.rs\")]\n#[path = \"second.rs\"]\nmod by_order;\n\
+                 #[cfg(unix)]\n#[cfg_attr(windows, path = \"windows_default.rs\")]\nmod default_path;\n\
+                 #[cfg(unix)]\n#[cfg_attr(windows, path = \"windows_override.rs\")]\n#[path = \"plain_path.rs\"]\nmod by_plain_path;\n",
+            ),
+            ("crates/a/src/first.rs", private),
+            ("crates/a/src/second.rs", private),
+            ("crates/a/src/on_macos.rs", private),
+            ("crates/a/src/by_path.rs", private),
+            ("crates/a/src/default_path.rs", private),
+            ("crates/a/src/plain_path.rs", private),
+            ("crates/a/src/unix.rs", &format!("mod child;\n{private}")),
+            ("crates/a/src/unix/child.rs", private),
+            ("crates/a/src/storage.rs", &format!("{private}{guarded}")),
+            ("crates/a/src/linux.rs", private),
+            ("crates/a/src/windows.rs", private),
+            ("crates/a/src/plain.rs", private),
+            ("crates/a/src/inner.rs", "#![cfg(unix)]\nmod child;\n"),
+            ("crates/a/src/inner/child.rs", private),
+            ("crates/a/src/inline/deep.rs", private),
+            ("crates/a/src/inline/on_macos.rs", private),
+            // Two declarations load this file, and together they are for every system.
+            ("crates/a/src/both.rs", &format!("mod nested;\n{private}")),
+            ("crates/a/src/nested.rs", private),
+            // A program of its own besides the module.
+            ("crates/a/src/bin/tool.rs", private),
+            // This crate has the functions that the rule asks for.
+            ("crates/owner-only/src/lib.rs", "#[cfg(target_os = \"macos\")]\nmod macos;\n"),
+            ("crates/owner-only/src/macos.rs", private),
+        ],
+    );
+    let findings = check_tests(&tree.0).unwrap().findings;
+    let mut found: Vec<_> = findings.iter().map(|f| (f.path.to_string_lossy().replace('\\', "/"), f.rule, f.line)).collect();
+    found.sort();
+    let expected = [
+        ("default_path", 2),
+        ("first", 2),
+        ("inline/deep", 2),
+        ("inline/on_macos", 2),
+        ("inner/child", 2),
+        ("on_macos", 2),
+        ("plain_path", 2),
+        ("storage", 2),
+        ("unix", 3),
+        ("unix/child", 2),
+    ]
+    .map(|(name, line)| (format!("crates/a/src/{name}.rs"), PRIVATE_MODE, line));
+    assert_eq!(found, expected);
+    assert!(findings.iter().all(|f| f.message.contains("on macOS") && !f.message.contains("on Windows")), "{findings:?}");
+}
+
+/// A function that `Option`, `Result` or `Iterator` calls before it returns has the helper of its caller, in every form of
+/// the call. One that other code gets as a value can be called without it.
+#[test]
+fn a_check_that_is_called_at_once_has_the_helper_of_its_caller() {
+    let found = |declared: &str, called: &str| -> Vec<_> {
+        let src = format!(
+            "{declared}\n#[cfg(target_os = \"macos\")]\nfn check(meta: Metadata) -> bool {{\n    meta.mode() & 0o077 == 0\n}}\n\
+             #[cfg(target_os = \"macos\")]\nfn f(path: &Path) -> io::Result<bool> {{\n    craft_owner_only::remove_access_list(path)?;\n    Ok({called})\n}}\n"
+        );
+        analyze_tests(&src, Path::new("crates/x/src/lib.rs"), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect()
+    };
+    let at_once: &[(&str, &str)] = &[
+        ("", "fs::metadata(path).is_ok_and(check)"),
+        ("", "fs::metadata(path).is_ok_and(&check)"),
+        ("", "fs::metadata(path).is_ok_and((check))"),
+        ("", "opened(path).map_or_else((check), &kept)"),
+        ("", "(check)(fs::metadata(path)?)"),
+        ("", "(&check)(fs::metadata(path)?)"),
+        ("", "Result::is_ok_and(fs::metadata(path), check)"),
+        ("", "Result::<Metadata, io::Error>::is_ok_and(fs::metadata(path), &check)"),
+        ("", "(Result::is_ok_and)(fs::metadata(path), (check))"),
+        ("", "Result::map_or_else(opened(path), check, kept)"),
+        ("", "io::Result::is_ok_and(fs::metadata(path), check)"),
+        ("", "std::option::Option::is_none_or(found(path), check)"),
+        ("", "core::option::Option::map_or(found(path), false, check)"),
+        ("", "Iterator::any(&mut all_in(path), check)"),
+        ("", "<Found as Iterator>::all(&mut all_in(path), check)"),
+        ("use std::io::Result;", "Result::is_ok_and(fs::metadata(path), check)"),
+        ("type Result<T> = std::result::Result<T, Error>;", "Result::is_ok_and(fs::metadata(path), check)"),
+    ];
+    for (declared, called) in at_once {
+        assert_eq!(found(declared, called), [], "{declared} {called}");
+    }
+    let as_a_value: &[(&str, &str)] = &[
+        ("", "keeps(&check)"),
+        ("", "keeps((check))"),
+        ("", "is_ok_and(fs::metadata(path), check)"),
+        ("", "Option::insert(slot, check)"),
+        ("", "Option::is_some_and(check, kept)"),
+        ("", "Option::map_or(found(path), check, kept)"),
+        ("", "Store::is_some_and(store, check)"),
+        ("", "store::Option::is_some_and(store, check)"),
+        ("use crate::store::Option;", "Option::is_some_and(store, check)"),
+        ("use crate::store::Store as Option;", "Option::is_some_and(store, check)"),
+        ("use crate::io;", "io::Result::is_ok_and(store, check)"),
+        ("use io::Result; use crate::store as io;", "Result::is_ok_and(store, check)"),
+        ("mod io;", "io::Result::is_ok_and(store, check)"),
+        ("struct Option(Store);", "Option::is_some_and(store, check)"),
+        ("enum Option { Store }", "Option::is_some_and(store, check)"),
+        ("union Option { store: u32 }", "Option::is_some_and(store, check)"),
+        ("trait Iterator {}", "Iterator::any(store, check)"),
+        ("type Option = Store;", "Option::is_some_and(store, check)"),
+    ];
+    for (declared, called) in as_a_value {
+        assert_eq!(found(declared, called), [(PRIVATE_MODE, 4)], "{declared} {called}");
+    }
+}
+
+/// The module that gives an access list counts by its whole path, in a call and in an import.
+#[test]
+fn the_guards_of_a_private_file_are_those_of_craft_platform() {
+    let found = |import: &str, call: &str| -> Vec<_> {
+        let src = format!(
+            "{import}\nfn f(p: &Path) {{\n    #[cfg(windows)]\n    {call}(p);\n    #[cfg(target_os = \"linux\")]\n    OpenOptions::new().mode(0o600).open(p);\n}}\n"
+        );
+        analyze_tests(&src, Path::new("crates/x/src/lib.rs"), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect()
+    };
+    let ours = [
+        ("use craft_platform::owner_only;", "owner_only::open_new_private_file"),
+        ("use craft_platform::{owner_only};", "owner_only::open_new_private_file"),
+        ("use craft_platform::owner_only::{self};", "owner_only::open_new_private_file"),
+        ("use craft_owner_only as owner_only;", "owner_only::open_new_private_file"),
+        ("use craft_owner_only::{self as files};", "files::open_new_private_file"),
+        ("use crate::owner_only as files;", "files::open_new_private_file"),
+        ("use craft_platform as platform;", "platform::owner_only::open_new_private_file"),
+        ("use platform::owner_only as files; use craft_platform as platform;", "files::open_new_private_file"),
+        ("mod owner_only; mod m { use other::owner_only; }", "owner_only::open_new_private_file"),
+        ("use craft_platform::owner_only::open_new_private_file as open;", "open"),
+        ("use super::owner_only::*;", "open_new_private_file"),
+        ("", "craft_owner_only::open_new_private_file"),
+    ];
+    for (import, call) in ours {
+        assert_eq!(found(import, call), [], "{import} {call}");
+    }
+    let of_others = [
+        ("use other::owner_only;", "owner_only::open_new_private_file"),
+        ("use other::files as owner_only;", "owner_only::open_new_private_file"),
+        ("use other::owner_only::{self};", "owner_only::open_new_private_file"),
+        ("use other::owner_only::{self as files};", "files::open_new_private_file"),
+        ("use other as platform;", "platform::owner_only::open_new_private_file"),
+        ("use other::owner_only::open_new_private_file as open;", "open"),
+        ("use other::owner_only::*;", "open_new_private_file"),
+        (
+            "use crate::owner_only as files; mod m { use other::files; pub use self::files as others; } use m::others;",
+            "others::open_new_private_file",
+        ),
+        ("", "crate::other::owner_only::open_new_private_file"),
+    ];
+    for (import, call) in of_others {
+        assert_eq!(found(import, call), [(PRIVATE_MODE, 6)], "{import} {call}");
+    }
+}
+
+const UPDATER: &str = "crates/update/src/install/linux.rs";
+
+#[test]
+fn a_root_command_needs_a_marker() {
+    let expected = [5, 8, 12, 13, 14, 18, 22, 26, 27, 28, 33, 38, 39, 48, 55, 59, 67, 68, 76, 87, 88, 93].map(|line| (ROOT_UNCHECKED, line));
+    let rejected = fixture("reject", "root-command.rs");
+    assert_eq!(hits_at(UPDATER, &rejected), expected);
+    // Another crate can have a field `run` that starts something else.
+    let elsewhere: Vec<_> = expected.into_iter().filter(|(_, line)| !(26..=28).contains(line)).collect();
+    assert_eq!(hits_at("crates/x/src/lib.rs", &rejected), elsewhere);
+    assert_eq!(hits_at(UPDATER, &fixture("accept", "root-command.rs")), []);
+    assert_eq!(hits(&rejected, &[]), []);
+    let unused = "// root/unchecked: allow(it takes no file)\nfn f() {}\n";
+    assert_eq!(hits_at(UPDATER, unused), [(TEST_MARKER, 1)]);
+    let both = r#"// root/unchecked: allow(it takes no file)
+fn f(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    run_as_root(&[]);
+    craft_atomic::atomic_write(path, bytes).map_err(|e| e.to_string())
+}
+"#;
+    assert_eq!(hits_at(UPDATER, both), [(TEST_MARKER, 1), (ROOT_UNCHECKED, 3), (UNFLUSHED, 4)]);
+}
+
+/// The two functions that find and start `pkexec` are the ones the rule sends other code to.
+#[test]
+fn only_the_updaters_installer_may_start_pkexec() {
+    let src =
+        "fn pkexec() -> Option<PathBuf> {\n    find(\"pkexec\")\n}\nfn run_as_root(args: &[&OsStr]) {\n    start(pkexec().unwrap(), args);\n}\n";
+    assert_eq!(hits_at("crates/update/src/install.rs", src), []);
+    for path in [UPDATER, "crates/x/src/install.rs"] {
+        assert_eq!(hits_at(path, src), [(ROOT_UNCHECKED, 2), (ROOT_UNCHECKED, 5)], "{path}");
+    }
+    assert_eq!(hits_at("crates/update/src/install.rs", &format!("{src}fn f() {{\n    run_as_root(&[]);\n}}\n")), [(ROOT_UNCHECKED, 8)]);
+}
+
 /// The rule reads code outside tests, except build scripts and examples.
 #[test]
 fn a_thread_whose_start_can_panic_is_checked() {
@@ -420,10 +687,136 @@ fn a_thread_whose_start_can_panic_is_checked() {
     assert_eq!(hits(&fixture("reject", "thread-spawn.rs"), &[]), []);
 }
 
-/// Files that test support declares are left out of this rule alone: the rules for tests still take them as product code.
+/// The rule reads code outside tests, except build scripts, examples and test kits.
 #[test]
-fn a_file_of_test_support_may_start_threads() {
-    let src = "pub fn start() {\n    std::thread::spawn(read);\n    std::thread::sleep(WAIT);\n}\n";
+fn a_random_value_that_can_repeat_is_checked() {
+    let found = |dir: &str, path: &str| -> Vec<_> {
+        analyze_tests(&fixture(dir, "random-source.rs"), Path::new(path), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect()
+    };
+    let lines = [
+        8, 11, 15, 21, 27, 33, 35, 40, 41, 42, 43, 49, 50, 51, 56, 57, 58, 59, 60, 61, 62, 71, 73, 80, 88, 89, 105, 106, 107, 112, 118, 122, 127,
+        138, 146, 147, 151, 153, 158, 159, 160, 169, 178, 184, 189, 198, 203, 208, 214, 215,
+    ];
+    assert_eq!(found("reject", "crates/x/src/lib.rs"), lines.map(|line| (RANDOM_SOURCE, line)));
+    assert_eq!(found("accept", "crates/x/src/lib.rs"), []);
+    for path in ["crates/x/build.rs", "crates/x/examples/load.rs", "crates/x-testkit/src/lib.rs"] {
+        assert_eq!(found("reject", path), [], "{path}");
+    }
+    assert_eq!(hits(&fixture("reject", "random-source.rs"), &[]), []);
+}
+
+/// The rule reads the same code as `thread/spawn`.
+#[test]
+fn a_server_without_places_for_waiting_connections_is_found() {
+    let found = |dir: &str, path: &str| -> Vec<_> {
+        analyze_tests(&fixture(dir, "waiting-places.rs"), Path::new(path), false, &|_| true).into_iter().map(|f| (f.rule, f.line)).collect()
+    };
+    let lines = [
+        6, 13, 23, 31, 40, 46, 58, 62, 66, 70, 74, 78, 82, 86, 90, 94, 98, 102, 108, 118, 122, 128, 132, 139, 147, 151, 158, 162, 169, 176, 183, 190,
+        197, 207, 214, 220, 227, 234, 245, 251, 260, 267, 277, 283, 288, 294, 301, 311, 320, 332, 344, 353, 362, 371, 387, 396, 408, 417, 426, 436,
+        445, 452, 463,
+    ];
+    assert_eq!(found("reject", "crates/x/src/lib.rs"), lines.map(|line| (WAITING_PLACES, line)));
+    assert_eq!(found("accept", "crates/x/src/lib.rs"), []);
+    assert_eq!(hits_at("crates/x/src/lib.rs", "fn f(service: &Service) { for r in service.incoming() { answer(r); } }"), []);
+    for path in ["crates/x/build.rs", "crates/x/examples/load.rs", "crates/x-testkit/src/lib.rs"] {
+        assert_eq!(found("reject", path), [], "{path}");
+    }
+    assert_eq!(hits(&fixture("reject", "waiting-places.rs"), &[]), []);
+}
+
+/// The rule reads the code of the image readers outside tests.
+#[test]
+fn an_image_made_with_a_copy_of_its_samples_is_found() {
+    let found = |dir: &str, path: &str| hits_at(path, &fixture(dir, "copied-samples.rs"));
+    let lines = [6, 10, 14, 18, 24, 29, 33, 37, 39, 42, 46, 47].map(|line| (COPIED_SAMPLES, line));
+    assert_eq!(found("reject", "crates/image-codecs/src/codecs/x.rs"), lines);
+    assert_eq!(found("reject", "crates/raster-codecs/src/x.rs"), lines);
+    assert_eq!(found("accept", "crates/image-codecs/src/codecs/x.rs"), []);
+    for path in ["crates/x/src/lib.rs", "crates/image-codecs/build.rs", "crates/image-codecs/examples/x.rs"] {
+        assert_eq!(found("reject", path), [], "{path}");
+    }
+    let test_file = Path::new("crates/image-codecs/tests/it/x.rs");
+    assert_eq!(analyze_tests(&fixture("reject", "copied-samples.rs"), test_file, true, &|_| true), []);
+    let test_src = format!("#![cfg(test)]\n{}", fixture("reject", "copied-samples.rs"));
+    assert_eq!(hits_at("crates/image-codecs/src/x.rs", &test_src), []);
+
+    let marked = |reason: &str| {
+        let src =
+            format!("fn f(line: &[u16]) -> Image {{\n    // image/copied-samples: allow({reason})\n    Image::from_u16(4, 1, GRAY, line)\n}}\n");
+        hits_at("crates/image-codecs/src/x.rs", &src)
+    };
+    assert_eq!(marked("one line"), []);
+    assert_eq!(marked(""), [(TEST_MARKER, 2), (COPIED_SAMPLES, 3)]);
+}
+
+/// The rule reads the same code as `thread/spawn`, in files that name the HTTP client.
+#[test]
+fn a_credential_sent_without_a_question_about_the_log_is_found() {
+    let found = |dir: &str, path: &str| analyze_tests(&fixture(dir, "logged-credential.rs"), Path::new(path), false, &|_| true);
+    let lines = [
+        8, 12, 13, 13, 19, 25, 30, 34, 43, 59, 70, 83, 89, 97, 103, 112, 118, 124, 138, 143, 146, 158, 164, 165, 170, 171, 172, 178, 179, 180, 190,
+        195, 213, 222, 232, 241, 248, 256, 261, 261, 265, 278, 294, 301, 308, 313, 322, 328, 335, 340, 358, 374, 383,
+    ];
+    let rejected = found("reject", "crates/x/src/lib.rs");
+    assert_eq!(rejected.iter().map(|f| (f.rule, f.line)).collect::<Vec<_>>(), lines.map(|line| (LOGGED_CREDENTIAL, line)));
+    for (line, field, checks) in [
+        (34, "access_token", "`craft_http_log::records_bytes()` and `records_addresses()`"),
+        (97, "token", "`craft_http_log::records_addresses()`"),
+        (248, "access_token", "`craft_http_log::records_bytes()`"),
+    ] {
+        let query = rejected.iter().find(|f| f.line == line).unwrap();
+        assert_eq!(
+            query.message,
+            format!(
+                "the credential in the field `{field}` is sent without asking {checks} first; \
+                 at trace level the HTTP client writes the bytes of requests to the log"
+            )
+        );
+    }
+    assert!(found("accept", "crates/x/src/lib.rs").is_empty());
+    for path in ["crates/x/build.rs", "crates/x/examples/load.rs", "crates/x-testkit/src/lib.rs"] {
+        assert!(found("reject", path).is_empty(), "{path}");
+    }
+    assert_eq!(hits(&fixture("reject", "logged-credential.rs"), &[]), []);
+    let another_client = "// Not sent by ureq.\nfn f(request: Request) -> Request { request.header(\"Authorization\", TOKEN) }\n";
+    assert_eq!(hits_at("crates/x/src/lib.rs", another_client), []);
+}
+
+#[test]
+fn a_logged_credential_marker_needs_a_reason_and_a_finding() {
+    let function = |check: &str, marker: &str| {
+        format!(
+            "fn f(agent: &ureq::Agent) {{\n{check}\n// http/logged-credential: allow({marker})\nagent.get(URL).header(\"Cookie\", ID).call();\n}}\n"
+        )
+    };
+    let found = |check: &str, marker: &str| hits_at("crates/x/src/lib.rs", &function(check, marker));
+    assert_eq!(found("", "the server is on this computer"), []);
+    assert_eq!(found("", ""), [(TEST_MARKER, 3), (LOGGED_CREDENTIAL, 4)]);
+    assert_eq!(found("if craft_http_log::records_bytes() { return; }", "the server is on this computer"), [(TEST_MARKER, 3)]);
+}
+
+#[test]
+fn a_logged_credential_marker_above_a_function_covers_no_body() {
+    let src = r#"// http/logged-credential: allow(the server is on this computer)
+fn f(agent: &ureq::Agent, path: &std::path::Path) -> std::io::Result<()> {
+    agent.get(URL).header("Cookie", ID).call();
+    craft_atomic::atomic_write(path, b"")
+}
+"#;
+    assert_eq!(hits_at("crates/x/src/lib.rs", src), [(TEST_MARKER, 1), (LOGGED_CREDENTIAL, 3), (UNFLUSHED, 4)]);
+}
+
+/// Files that test support declares are left out of the `thread/spawn` and `http/logged-credential` rules. The rules for
+/// tests still check test functions declared by test support.
+#[test]
+fn a_file_of_test_support_may_start_threads_and_send_credentials() {
+    let src = "pub fn start(agent: &ureq::Agent) {
+    std::thread::spawn(read);
+    std::thread::sleep(WAIT);
+    agent.get(URL).header(\"Authorization\", TOKEN).call();
+}
+";
     let tree = Tree::new(
         "test-support",
         &[
@@ -445,28 +838,895 @@ fn a_file_of_test_support_may_start_threads() {
         [
             ("crates/a/src/kit/checks.rs".to_owned(), SLEEP, 3),
             ("crates/a/src/windows.rs".to_owned(), THREAD_SPAWN, 2),
+            ("crates/a/src/windows.rs".to_owned(), LOGGED_CREDENTIAL, 4),
             ("crates/a/src/worker.rs".to_owned(), THREAD_SPAWN, 2),
+            ("crates/a/src/worker.rs".to_owned(), LOGGED_CREDENTIAL, 4),
         ]
     );
 }
 
-/// The paths and lines of the `thread/spawn` findings in a tree. Each file holds nothing else to find.
-fn thread_spawns(tree: &Tree) -> Vec<(String, usize)> {
+#[test]
+fn a_file_of_test_support_may_drop_a_random_error() {
+    let src = "pub fn draw() -> u64 {\n    getrandom::u64().unwrap_or_default()\n}\n";
+    let tree = Tree::new(
+        "random-test-support",
+        &[
+            ("crates/a/src/lib.rs", "#[cfg(test)]\nmod kit;\nmod worker;\n"),
+            ("crates/a/src/kit.rs", "mod helper;\n"),
+            ("crates/a/src/kit/helper.rs", src),
+            ("crates/a/src/worker.rs", src),
+        ],
+    );
+    let report = check_tests(&tree.0).unwrap();
+    let found: Vec<_> = report.findings.iter().map(|f| (f.path.to_string_lossy().replace('\\', "/"), f.rule, f.line)).collect();
+    assert_eq!(found, [("crates/a/src/worker.rs".to_owned(), RANDOM_SOURCE, 2)]);
+}
+
+/// The paths and lines of the findings of `rule` in a tree. Each file holds nothing else to find.
+fn findings_of(rule: &str, tree: &Tree) -> Vec<(String, usize)> {
     let report = check_tests(&tree.0).unwrap();
     let found = report.findings.iter().map(|f| {
-        assert_eq!(f.rule, THREAD_SPAWN, "{f}");
+        assert_eq!(f.rule, rule, "{f}");
         (f.path.to_string_lossy().replace('\\', "/"), f.line)
     });
     found.collect()
 }
 
+/// The fixtures that a test compiles in, and the files for Linux that a program does, keep their bytes on Windows.
+#[test]
+fn a_file_that_is_compiled_in_keeps_its_line_endings() {
+    let src = concat!(
+        "const POLICY: &str = include_str!(\"repo/craft.repo\");\n",
+        "const SCRIPT: &[u8] = include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/src/repo/install.sh\"));\n",
+        "const THEME: &str = include_str!(\"theme.json\");\n",
+        "const SHOWN: &str = stringify!(include_str!(\"repo/craft.repo\"));\n",
+        "// include_str!(\"repo/craft.repo\")\n",
+        "const NAME: &str = \"include_str!(\\\"repo/craft.repo\\\")\";\n",
+        "const SAMPLE: &str = include_str!(\"testdata/rows.tsv\");\n",
+        "#[cfg(test)]\nmod tests {\n",
+        "    const ROWS: &str = include_str!(\"testdata/rows.tsv\");\n",
+        "    #[test]\n    fn t() {\n",
+        "        assert_eq!(super::parse(include_bytes!(\"testdata/rows.tsv\")).len(), 2);\n",
+        "        assert_eq!(include_str!(\"testdata/rows.tsv\"), made());\n",
+        "        assert_eq!(super::parse(include_bytes!(\"testdata/fixed.tsv\")).len(), 2);\n",
+        "        assert_eq!(super::parse(include_bytes!(\"testdata/picture.png\")).len(), 2);\n",
+        "        assert_eq!(super::parse(include_bytes!(\"testdata/sample.rs\")).len(), 2);\n",
+        "        assert_eq!(super::parse(include_bytes!(\"theme.json\")).len(), 2);\n",
+        "        assert_eq!(\n            include_str!(\"testdata/rows.tsv\"),\n            made(),\n            \"{}\",\n",
+        "            include_str!(\"testdata/more.tsv\")\n        );\n",
+        "        assert_eq!(stringify!(include_str!(\"testdata/rows.tsv\")), shown());\n",
+        "    }\n}\n",
+    );
+    let files = [
+        (".gitattributes", "fixed.tsv -text\n"),
+        ("crates/a/src/lib.rs", src),
+        ("crates/a/src/repo/craft.repo", "a\nb\n"),
+        ("crates/a/src/repo/install.sh", "a\nb\n"),
+        ("crates/a/src/theme.json", "{\n}\n"),
+        ("crates/a/src/testdata/rows.tsv", "a\nb\n"),
+        ("crates/a/src/testdata/more.tsv", "a\nb\n"),
+        ("crates/a/src/testdata/fixed.tsv", "a\nb\n"),
+        ("crates/a/src/testdata/picture.png", "a\n\0b\n"),
+        ("crates/a/src/testdata/sample.rs", "fn a() {}\n"),
+    ];
+    let lines = |lines: &[usize]| -> Vec<_> { lines.iter().map(|&line| ("crates/a/src/lib.rs".to_owned(), line)).collect() };
+    let tree = Tree::new("compiled-in", &files);
+    // Line 19 starts the comparison of one file, and line 23 shows another in its message.
+    assert_eq!(findings_of(COMMITTED_TEXT, &tree), lines(&[1, 2, 10, 13, 14, 19, 23]));
+
+    let messages: Vec<_> = check_tests(&tree.0).unwrap().findings.into_iter().map(|f| f.message).collect();
+    assert!(messages[0].contains("add `crates/a/src/repo/craft.repo text eol=lf`"), "{messages:?}");
+    assert!(messages[2].contains("add `crates/a/src/testdata/rows.tsv -text`"), "{messages:?}");
+
+    let fixed = "crates/**/testdata/** -text\ncrates/a/src/repo/* text eol=lf\n";
+    std::fs::write(tree.0.join(".gitattributes"), fixed).unwrap();
+    assert_eq!(findings_of(COMMITTED_TEXT, &tree), []);
+}
+
+/// The definition of a macro includes nothing by itself.
+#[test]
+fn a_macro_that_nothing_expands_includes_no_file() {
+    let unused = "macro_rules! policy {\n    () => {\n        include_str!(\"repo/craft.repo\")\n    };\n}\n";
+    let lib = "crates/x/src/lib.rs";
+    assert_eq!(hits_at(lib, unused), []);
+    assert_eq!(hits_at(lib, &format!("{unused}const POLICY: &str = policy!();\n")), [(COMMITTED_TEXT, 3)]);
+    // Another file can expand it.
+    assert_eq!(hits_at("crates/x/src/policy.rs", unused), [(COMMITTED_TEXT, 3)]);
+    assert_eq!(hits_at(lib, &format!("{unused}mod child;\n")), [(COMMITTED_TEXT, 3)]);
+    assert_eq!(hits_at(lib, &format!("{unused}include!(\"made.rs\");\n")), [(COMMITTED_TEXT, 3)]);
+    assert_eq!(hits_at(lib, &format!("{unused}mod parent {{\n    mod child;\n}}\n")), [(COMMITTED_TEXT, 3)]);
+    assert_eq!(hits_at(lib, &format!("#[macro_export]\n{unused}")), [(COMMITTED_TEXT, 4)]);
+}
+
+/// A crate that names itself in its `[dev-dependencies]` has the listed features in every test build.
+#[test]
+fn a_test_that_needs_a_feature_off_is_built_when_the_crate_does_not_turn_it_on() {
+    let manifest = |dev: &str| {
+        format!(
+            "[package]\nname = \"craft-zip\"\n[features]\ndefault = [\"deflate\"]\ndeflate = []\nlenient = [\"dep:x\"]\nzstd = [\"lenient\", \"y/z\"]\n\
+             bzip2 = [\"lenient\"]\n[dev-dependencies]\n{dev}\n"
+        )
+    };
+    let gated = |cfg: &str| format!("#[cfg({cfg})]\n{ONE_TEST}");
+    let found = |dev: &str, src: &str| {
+        let tree = Tree::new(
+            "feature-off",
+            &[("crates/zip/Cargo.toml", &manifest(dev)), ("crates/zip/src/lib.rs", "mod tests;\n"), ("crates/zip/src/tests.rs", src)],
+        );
+        findings_of(FEATURE_OFF, &tree).into_iter().map(|(_, line)| line).collect::<Vec<_>>()
+    };
+    let zstd = "craft-zip = { path = \".\", features = [\"zstd\"] }";
+    for cfg in [
+        "not(feature = \"zstd\")",
+        "all(test, not(feature = \"zstd\"))",
+        "not(any(feature = \"zstd\", feature = \"bzip2\"))",
+        // `zstd` turns `lenient` on, and nothing turns the default features off.
+        "not(feature = \"lenient\")",
+        "not(feature = \"deflate\")",
+        // Every build that can run a `#[test]` has `test`.
+        "any(not(feature = \"zstd\"), not(test))",
+    ] {
+        assert_eq!(found(zstd, &gated(cfg)), [3], "{cfg}");
+    }
+    assert_eq!(found(zstd, &format!("#[cfg(not(feature = \"zstd\"))]\nmod off {{\n{ONE_TEST}}}\n")), [4]);
+    assert_eq!(found(zstd, &format!("#![cfg(not(feature = \"zstd\"))]\n{ONE_TEST}")), [3]);
+    assert_eq!(found("own = { package = \"craft-zip\", path = \".\", features = [\"zstd\"] }", &gated("not(feature = \"zstd\")")), [3]);
+
+    for cfg in [
+        "feature = \"zstd\"",
+        "not(feature = \"bzip2\")",
+        "not(all(feature = \"zstd\", feature = \"bzip2\"))",
+        "any(not(feature = \"zstd\"), windows)",
+        "any(not(feature = \"zstd\"), test)",
+        "all(not(feature = \"zstd\"), not(test))",
+        "any()",
+        "all(windows, unix)",
+    ] {
+        assert_eq!(found(zstd, &gated(cfg)), NO_LINES, "{cfg}");
+    }
+    let off = gated("not(feature = \"zstd\")");
+    assert_eq!(found("craft-zip = { path = \".\", features = [\"bzip2\"] }", &off), NO_LINES);
+    assert_eq!(found("other-zip = { path = \"../other\", features = [\"zstd\"] }", &off), NO_LINES);
+    // An earlier version of the crate, and another crate of its name.
+    assert_eq!(found("old = { package = \"craft-zip\", version = \"0.1\", features = [\"zstd\"] }", &off), NO_LINES);
+    assert_eq!(found("craft-zip = { path = \"../old-zip\", features = [\"zstd\"] }", &off), NO_LINES);
+    assert_eq!(found("craft-zip = { path = \"../zip\", features = [\"zstd\"] }", &off), [3]);
+    let no_default = "craft-zip = { path = \".\", default-features = false, features = [\"zstd\"] }";
+    assert_eq!(found(no_default, &gated("not(feature = \"deflate\")")), NO_LINES);
+    assert_eq!(found(zstd, "#[cfg(not(feature = \"zstd\"))]\nfn helper() {}\n"), NO_LINES);
+    // The tests of a crate that uses the library can run its trials, without the library's dev-dependencies.
+    let trial = off.replace("#[test]", "#[trial]");
+    assert_eq!(found(zstd, &trial), NO_LINES);
+    assert_eq!(found(zstd, &format!("#[cfg(test)]\nmod own {{\n{trial}}}\n")), [5]);
+    // Every build of a module under `cfg(test)` has `test`.
+    let untested = gated("any(not(feature = \"zstd\"), not(test))").replace("#[test]", "#[trial]");
+    assert_eq!(found(zstd, &format!("#[cfg(test)]\nmod own {{\n{untested}}}\n")), [5]);
+
+    // The library can be in another folder. A target that runs trials can be built without `test`.
+    let placed = |src: &str, path: &str| {
+        let manifest = format!("{}[lib]\npath = \"code/lib.rs\"\n", manifest(zstd));
+        let files = [("crates/zip/Cargo.toml", manifest.as_str()), ("crates/zip/code/lib.rs", "mod trials;\n"), (path, src)];
+        findings_of(FEATURE_OFF, &Tree::new("feature-off-library", &files)).into_iter().map(|(_, line)| line).collect::<Vec<_>>()
+    };
+    let (library, target) = ("crates/zip/code/trials.rs", "crates/zip/tests/it.rs");
+    assert_eq!(placed(&trial, library), NO_LINES);
+    assert_eq!(placed(&off, library), [3]);
+    assert_eq!(placed(&format!("#[cfg(test)]\nmod own {{\n{trial}}}\n"), library), [5]);
+    assert_eq!(placed(&trial, target), [3]);
+    assert_eq!(placed(&untested, target), NO_LINES);
+    let marked = format!("// test/feature-off: allow(a build outside this repository runs it)\n{off}");
+    assert_eq!(found(zstd, &marked), NO_LINES);
+}
+
+/// A dependency with `workspace = true` has the path, the package and the features of the workspace's entry as well.
+#[test]
+fn a_feature_that_the_workspace_entry_gives_is_on() {
+    let found = |shared: &str, member: &str, feature: &str| {
+        let root = format!("[workspace]\nmembers = [\"crates/*\"]\n[workspace.dependencies]\n{shared}\n");
+        let manifest =
+            format!("[package]\nname = \"craft-zip\"\n[features]\ndefault = [\"deflate\"]\ndeflate = []\nzstd = []\n[dev-dependencies]\n{member}\n");
+        let files = [
+            ("Cargo.toml", root.as_str()),
+            ("crates/zip/Cargo.toml", &manifest),
+            ("crates/zip/tests/it.rs", &format!("#[cfg(not(feature = \"{feature}\"))]\n{ONE_TEST}")),
+        ];
+        findings_of(FEATURE_OFF, &Tree::new("feature-off-workspace", &files)).into_iter().map(|(_, line)| line).collect::<Vec<_>>()
+    };
+    let shared = "craft-zip = { path = \"crates/zip\" }";
+    let zstd = "craft-zip = { workspace = true, features = [\"zstd\"] }";
+    assert_eq!(found(shared, zstd, "zstd"), [3]);
+    assert_eq!(found(shared, zstd, "deflate"), [3]);
+    assert_eq!(found("craft-zip = { path = \"crates/zip\", features = [\"zstd\"] }", "craft-zip.workspace = true", "zstd"), [3]);
+    let renamed = "own = { package = \"craft-zip\", path = \"crates/zip\" }";
+    assert_eq!(found(renamed, "own = { workspace = true, features = [\"zstd\"] }", "zstd"), [3]);
+    let no_default = "craft-zip = { path = \"crates/zip\", default-features = false }";
+    assert_eq!(found(no_default, "craft-zip = { workspace = true, default-features = true }", "deflate"), [3]);
+
+    assert_eq!(found(no_default, zstd, "deflate"), NO_LINES);
+    assert_eq!(found(shared, "craft-zip.workspace = true", "zstd"), NO_LINES);
+    // Another crate of the name, a published version, and no entry.
+    assert_eq!(found("craft-zip = { path = \"old/zip\" }", zstd, "zstd"), NO_LINES);
+    assert_eq!(found("craft-zip = \"0.1\"", zstd, "zstd"), NO_LINES);
+    assert_eq!(found("", zstd, "zstd"), NO_LINES);
+}
+
+/// The `cfg` of the declaration that loads a file counts as if it were around the file's code.
+#[test]
+fn a_helper_in_a_file_for_one_system_is_used_there() {
+    let src = "fn helper() -> u8 {\n    1\n}\n#[cfg(unix)]\n#[test]\nfn t() {\n    assert_eq!(helper(), 1);\n}\n";
+    let found = |name: &str, main: &str| {
+        findings_of(SYSTEM_HELPER, &Tree::new(name, &[("crates/a/tests/it/main.rs", main), ("crates/a/tests/it/sockets.rs", src)]))
+    };
+    let sockets = "crates/a/tests/it/sockets.rs".to_owned();
+    assert_eq!(found("helper-everywhere", "mod sockets;\n"), [(sockets, 1)]);
+    assert_eq!(found("helper-unix", "#[cfg(unix)]\nmod sockets;\n"), []);
+    assert_eq!(found("helper-unix-tests", "#[cfg(all(test, unix))]\nmod sockets;\n"), []);
+    // Cargo builds a target of its own for every system, also when another one loads its file for one system.
+    let files = [
+        ("crates/a/Cargo.toml", "[package]\nname = \"craft-a\"\n"),
+        ("crates/a/tests/all.rs", "#[cfg(unix)]\nmod sockets;\n"),
+        ("crates/a/tests/sockets.rs", src),
+    ];
+    assert_eq!(findings_of(SYSTEM_HELPER, &Tree::new("helper-target", &files)), [("crates/a/tests/sockets.rs".to_owned(), 1)]);
+    // `mod sockets;` in `outer.rs` is `outer/sockets.rs`, not the file beside it.
+    let files = [
+        ("crates/a/tests/it/main.rs", "mod outer;\n#[cfg(unix)]\nmod sockets;\n"),
+        ("crates/a/tests/it/outer.rs", "mod sockets;\n"),
+        ("crates/a/tests/it/outer/sockets.rs", ""),
+        ("crates/a/tests/it/sockets.rs", src),
+    ];
+    assert_eq!(findings_of(SYSTEM_HELPER, &Tree::new("helper-layout", &files)), []);
+    // A module in another file can use what this one has.
+    let child = "mod child;\nfn helper() -> u8 {\n    1\n}\n#[cfg(unix)]\n#[test]\nfn t() {\n    assert_eq!(helper(), 1);\n}\n";
+    let files = [("crates/a/tests/it/main.rs", child), ("crates/a/tests/it/child.rs", "")];
+    assert_eq!(findings_of(SYSTEM_HELPER, &Tree::new("helper-child", &files)), []);
+}
+
+/// The field that counts is told apart from the others, and a test that turns the audit on from one that turns it off.
+#[test]
+fn a_count_beside_another_value_is_told_apart() {
+    // Nothing runs between the two reads.
+    let still = "fn panel(_: &mut (), _: &mut Ui) {\n    RUNS.set(RUNS.get() + 1);\n}\n#[trial]\nfn t() {\n    let mut fixture = Fixture::new(|ui| show(MemoView::new(\"panel\", (), panel), ui));\n    \
+                 let before = RUNS.get();\n    let width = WIDTH.get();\n    assert_eq!(RUNS.get(), before);\n    assert_eq!(fixture.settle().size(), width);\n    \
+                 assert_eq!(RUNS.get(), before);\n}\n";
+    assert_eq!(hits(still, &[]), [(REPLAY_COUNT, 11)]);
+    let test = |first: &str, read: &str| {
+        format!(
+            "fn panel(_: &mut (), _: &mut Ui) {{\n    let (width, runs) = PANEL.get();\n    PANEL.set((width, runs + 1));\n}}\n#[trial]\nfn t() {{\n    \
+             {first}\n    let mut fixture = Fixture::new(|ui| show(MemoView::new(\"panel\", (), panel), ui));\n    let before = {read};\n    \
+             fixture.settle();\n    assert_eq!({read}, before);\n}}\n"
+        )
+    };
+    for read in ["PANEL.get().1", "PANEL.get()", "PANEL.with(|panel| panel.get().1)"] {
+        assert_eq!(hits(&test("", read), &[]), [(REPLAY_COUNT, 11)], "{read}");
+    }
+    assert_eq!(hits(&test("", "PANEL.get().0"), &[]), []);
+    assert_eq!(hits(&test("audit_replays(&ctx, true);", "PANEL.get().1"), &[]), [(REPLAY_COUNT, 11)]);
+    assert_eq!(hits(&test("audit_replays(&ctx, false);", "PANEL.get().1"), &[]), []);
+    assert_eq!(hits(&test("audit_replays(&ctx, audited);", "PANEL.get().1"), &[]), []);
+}
+
+/// Only a call that surely runs a frame counts: of the test kit's types, of `Context::run_ui`, or of a function or a closure
+/// of the file that makes such a call.
+#[test]
+fn only_a_frame_makes_a_count_grow() {
+    // The functions come after the test, so that its lines stay in place.
+    let test = |setup: &str, between: &str, functions: &str| {
+        let src = format!(
+            "fn panel(_: &mut (), _: &mut Ui) {{\n    RUNS.set(RUNS.get() + 1);\n}}\n#[trial]\nfn t() {{\n    \
+             {setup}\n    let runs = RUNS.get();\n    {between}\n    assert_eq!(RUNS.get(), runs);\n}}\n\
+             fn mount() -> Fixture {{\n    Fixture::new(|ui| show(MemoView::new(\"panel\", (), panel), ui))\n}}\n{functions}"
+        );
+        hits(&src, &[])
+    };
+    let mounted = "let mut fixture = mount();";
+    let runner = "fn again(fixture: &mut Fixture) {\n    twice(fixture);\n}\nfn twice(shown: &mut Fixture) {\n    shown.idle(2);\n}\n";
+    let inline = "mod helpers {\n    pub fn again(fixture: &mut Fixture) {\n        fixture.settle();\n    }\n}\n";
+    for (setup, between, functions) in [
+        (mounted, "fixture.settle();", ""),
+        (mounted, "fixture.room(size).idle(count);", ""),
+        (mounted, "fixture.click(&button);", ""),
+        (mounted, "let shown = &mut fixture; shown.settle();", ""),
+        (mounted, "assert_eq!(fixture.frame(Vec::new()).passes(), 1);", ""),
+        (mounted, "again(&mut fixture);", runner),
+        (mounted, "helpers::again(&mut fixture);", inline),
+        (mounted, "fixture.record_paint().settle();", ""),
+        (mounted, "let wide = fixture.room(size); wide.settle();", ""),
+        ("let mut fixture = mount(); let mut again = || _ = fixture.settle();", "again();", ""),
+        ("let mut frames = craft_ui::testing::Frames::new(); mount();", "frames.idle(2, &mut show);", ""),
+        ("let mut frames: Frames = made(); mount();", "frames.idle(2, &mut show);", ""),
+        ("let ctx = Context::default(); mount();", "ctx.run_ui(input, |ui| show(ui));", ""),
+    ] {
+        assert_eq!(test(setup, between, functions), [(REPLAY_COUNT, 9)], "{setup} {between}");
+    }
+
+    let still = "fn again(fixture: &mut Fixture) -> usize {\n    fixture.texts().len()\n}\n";
+    let two = "mod a {\n    fn again(fixture: &mut Fixture) {\n        fixture.settle();\n    }\n}\nfn again(_: &mut Fixture) {}\n";
+    let own = "struct Fixture;\n";
+    for (setup, between, functions) in [
+        (mounted, "fixture.ctx();", ""),
+        (mounted, "fixture.room(size);", ""),
+        (mounted, "fixture.idle(0);", ""),
+        (mounted, "fixture.data().release(id);", ""),
+        (mounted, "video.frame(3);", ""),
+        (mounted, "fixture.record_paint();", ""),
+        (mounted, "work(&mut fixture);", ""),
+        // The function of another file, though this one has a function of the name.
+        (mounted, "support::again(&mut fixture);", runner),
+        (mounted, "super::again(&mut fixture);", runner),
+        (mounted, "let data = fixture.data(); data.release(id);", ""),
+        (mounted, "again(&mut fixture);", still),
+        (mounted, "again(&mut fixture);", two),
+        (mounted, "fixture.settle();", own),
+        (mounted, "let fixture = other(); fixture.settle();", ""),
+        (mounted, "let again = || _ = fixture.settle();", ""),
+        (mounted, "let again = other(); again(&mut fixture);", runner),
+        (mounted, "{ let video = &mut fixture; } video.frame(3);", ""),
+    ] {
+        assert_eq!(test(setup, between, functions), [], "{setup} {between} {functions}");
+    }
+
+    // A count that is taken anew, or changed, is not the earlier one.
+    for again in ["runs = RUNS.get();", "runs += 1;", "*runs = 3;", "(runs, width) = both();", "refresh(&mut runs);"] {
+        assert_eq!(test(mounted, &format!("fixture.settle(); {again}"), ""), [], "{again}");
+        assert_eq!(test(mounted, &format!("{again} fixture.settle(); runs = RUNS.get(); fixture.settle();"), ""), [(REPLAY_COUNT, 9)], "{again}");
+    }
+    assert_eq!(test(mounted, "fixture.settle(); assert!(runs == 2 || runs >= 1);", ""), [(REPLAY_COUNT, 9)]);
+
+    // A block gives a local around it a value for good, and takes its own locals along.
+    assert_eq!(test("let mut fixture; { fixture = mount(); }", "fixture.settle();", ""), [(REPLAY_COUNT, 9)]);
+    assert_eq!(test(mounted, "fixture.settle(); { let runs = other(); }", ""), [(REPLAY_COUNT, 9)]);
+    // A closure changes a count where the test calls it.
+    let refresh = "let mut refresh = || runs = RUNS.get();";
+    assert_eq!(test(mounted, &format!("fixture.settle(); {refresh} drop(refresh);"), ""), [(REPLAY_COUNT, 9)]);
+    for between in [
+        format!("{refresh} fixture.settle(); refresh();"),
+        format!("{refresh} fixture.settle(); keep(&mut refresh);"),
+        "let mut again = || { fixture.settle(); runs = RUNS.get(); }; again();".to_owned(),
+        "let check = |runs: usize| assert_eq!(RUNS.get(), runs); fixture.settle(); check(2); runs = RUNS.get();".to_owned(),
+    ] {
+        assert_eq!(test(mounted, &between, ""), [], "{between}");
+    }
+    let copy = refresh.replace("||", "move ||");
+    assert_eq!(test(mounted, &format!("{copy} fixture.settle(); refresh();"), ""), [(REPLAY_COUNT, 9)]);
+    assert_eq!(test(mounted, &format!("let c0 = || _ = fixture.settle(); {} c30();", closures_in_closures()), ""), [(REPLAY_COUNT, 9)]);
+    // A `move` closure compares with its copy of the first count, and the test with the new one.
+    let old = "let old = move || assert_eq!(RUNS.get(), runs); fixture.settle(); runs = RUNS.get(); old();";
+    assert_eq!(test(mounted, old, ""), [(REPLAY_COUNT, 8)]);
+    let check = "let check = || assert_eq!(RUNS.get(), runs); fixture.settle(); check(); runs = RUNS.get();";
+    assert_eq!(test(mounted, check, ""), [(REPLAY_COUNT, 8)]);
+
+    // `super` in a module of the file is the file.
+    let inside = "fn again(fixture: &mut Fixture) {\n    fixture.settle();\n}\nmod tests {\n    fn panel(_: &mut (), _: &mut Ui) {\n        RUNS.set(RUNS.get() + 1);\n    }\n    \
+                  #[trial]\n    fn t() {\n        let mut fixture = Fixture::new(|ui| show(MemoView::new(\"panel\", (), panel), ui));\n        let runs = RUNS.get();\n        \
+                  super::again(&mut fixture);\n        assert_eq!(RUNS.get(), runs);\n    }\n}\n";
+    assert_eq!(hits(inside, &[]), [(REPLAY_COUNT, 13)]);
+    assert_eq!(hits(&inside.replace("super::again", "super::super::again"), &[]), []);
+}
+
+/// The closures `c1` to `c30`, each of which calls the one before it twice. To follow each call would take a billion steps.
+fn closures_in_closures() -> String {
+    (1..=30).map(|n| format!("let c{n} = || {{ c{0}(); c{0}(); }}; ", n - 1)).collect()
+}
+
+/// A cell counts the runs of a view when each run adds one to what the cell held.
+#[test]
+fn a_value_that_is_one_more_than_another_counts_no_run() {
+    let test = |body: &str| {
+        let src = format!(
+            "fn panel(props: &mut Panel, ui: &mut Ui) {{\n    {body}\n}}\n#[trial]\nfn t() {{\n    \
+             let mut fixture = Fixture::new(|ui| show(MemoView::new(\"panel\", Panel {{}}, panel), ui));\n    let shown = SHOWN.get();\n    \
+             fixture.settle();\n    assert_eq!(SHOWN.get(), shown);\n}}\n"
+        );
+        hits(&src, &[])
+    };
+    for body in [
+        "SHOWN.set(SHOWN.get() + 1);",
+        "SHOWN.set((SHOWN.get() as usize) + 1usize);",
+        "let shown = SHOWN.get(); SHOWN.set(shown + 1);",
+        "let (rows, shown) = (props.rows, SHOWN.get()); SHOWN.set(shown + 1);",
+        "let before = SHOWN.get(); let shown = before; SHOWN.set(shown + 1);",
+        "SHOWN.with(|shown| shown.set(shown.get() + 1));",
+        "let runs = SHOWN.get(); SHOWN.with(|shown| shown.set(runs + 1));",
+        "SHOWN.with_borrow_mut(|shown| *shown += 1);",
+    ] {
+        assert_eq!(test(body), [(REPLAY_COUNT, 9)], "{body}");
+    }
+    for body in [
+        "SHOWN.set(props.rows + 1);",
+        "SHOWN.set(ROWS.get() + 1);",
+        "SHOWN.set(SHOWN.get().max(props.rows + 1));",
+        "let rows = props.rows; SHOWN.set(rows + 1);",
+        "let (rows, shown) = (props.rows, SHOWN.get()); SHOWN.set(rows + 1);",
+        "SHOWN.with(|shown| shown.set(props.rows + 1));",
+        "SHOWN.set(SHOWN.get() + 2);",
+    ] {
+        assert_eq!(test(body), [], "{body}");
+    }
+}
+
+/// Only the drop of what can be the other end of the connection ends a read.
+#[test]
+fn a_drop_of_something_else_does_not_end_a_read() {
+    let test = |dropped: &str| {
+        format!(
+            "#[test]\nfn t() {{\n    let (client, server) = pair();\n    let state = STATE.lock().unwrap();\n    let socket = Arc::new(client);\n    \
+             let reader = Arc::clone(&socket);\n    let read = std::thread::spawn(move || (&*reader).read(&mut [0; 1]));\n    \
+             socket.shutdown(Shutdown::Both).unwrap();\n    drop({dropped});\n    read.join().unwrap();\n}}\n"
+        )
+    };
+    for dropped in ["state", "socket"] {
+        assert_eq!(hits(&test(dropped), &[]), [(SOCKET_WAIT, 8)], "{dropped}");
+    }
+    assert_eq!(hits(&test("server"), &[]), []);
+}
+
+/// A cancel, a shutdown and a thread count for the socket that they are about.
+#[test]
+fn a_wait_for_one_of_two_sockets_is_told_apart() {
+    let test = |ends: &str| {
+        format!(
+            "#[test]\nfn t() {{\n    let (a, b, peer) = sockets();\n    let (first, second) = (Arc::clone(&a), Arc::clone(&b));\n    \
+             let read_a = std::thread::spawn(move || (&*a).read(&mut [0; 1]));\n    {ends}\n}}\n"
+        )
+    };
+    let both = "let read_b = std::thread::spawn(move || (&*b).read(&mut [0; 1]));";
+    let lines = |ends: &str| hits(&test(ends), &[]);
+    assert_eq!(lines("a.shutdown(Shutdown::Both); read_a.join().unwrap();"), [(SOCKET_WAIT, 6)]);
+    assert_eq!(lines("a.shutdown(Shutdown::Both); peer.shutdown(Shutdown::Read); read_a.join().unwrap();"), [(SOCKET_WAIT, 6)]);
+    assert_eq!(lines("a.shutdown(Shutdown::Both); peer.shutdown(Shutdown::Write); read_a.join().unwrap();"), []);
+    assert_eq!(lines("a.shutdown(Shutdown::Both); cancel_io(&a); read_a.join().unwrap();"), []);
+    // On an open socket, a canceled read can start to wait again.
+    assert_eq!(lines("cancel_io(&a); a.shutdown(Shutdown::Both); read_a.join().unwrap();"), [(SOCKET_WAIT, 6)]);
+    assert_eq!(lines("std::thread::spawn(move || cancel_io(&first)); a.shutdown(Shutdown::Both); read_a.join().unwrap();"), []);
+    // This thread has nothing of the connection.
+    assert_eq!(lines("std::thread::spawn(|| work()); a.shutdown(Shutdown::Both); read_a.join().unwrap();"), [(SOCKET_WAIT, 6)]);
+    // The other thread can hold the other end, and close it when its own read ends.
+    assert_eq!(lines(&format!("{both} a.shutdown(Shutdown::Both); read_a.join().unwrap();")), []);
+    assert_eq!(lines("std::thread::spawn(move || serve(peer)); a.shutdown(Shutdown::Both); read_a.join().unwrap();"), []);
+    // The second read ends on its own, with one result.
+    assert_eq!(lines(&format!("{both} cancel_io(&a); read_b.join().unwrap().unwrap();")), []);
+    assert_eq!(lines(&format!("{both} cancel_io(&a); read_a.join().unwrap().unwrap();")), [(SOCKET_WAIT, 6)]);
+    // A cancel of another socket leaves this one waiting.
+    let other = "let read_b = std::thread::spawn(move || { (&*b).read(&mut [0; 1]); (&*a).read(&mut [0; 1]) });";
+    assert_eq!(lines(&format!("{other} cancel_io(&b); a.shutdown(Shutdown::Both); read_b.join().unwrap();")), [(SOCKET_WAIT, 6)]);
+}
+
+/// A cancel of a socket that no thread reads, and the end of a thread without a socket, end no read.
+#[test]
+fn an_idle_socket_and_an_idle_thread_end_no_read() {
+    let test = |second: &str, ends: &str| {
+        let src = format!(
+            "#[test]\nfn t() {{\n    let a = Arc::new(connect());\n    {second}\n    let reader = Arc::clone(&a);\n    \
+             let read = std::thread::spawn(move || (&*reader).read(&mut [0; 1]));\n    {ends}\n}}\n"
+        );
+        hits(&src, &[])
+    };
+    let canceled = "a.shutdown(Shutdown::Both); cancel_io(&b); read.join().unwrap();";
+    assert_eq!(test("let b = connect();", canceled), [(SOCKET_WAIT, 7)]);
+    assert_eq!(test("let first = Arc::new(connect()); let b = Arc::clone(&first);", canceled), [(SOCKET_WAIT, 7)]);
+    // What the rule cannot tell from the socket that the thread reads.
+    for second in ["let b = raw(&a);", "let b = SOCKETS.last();", "let (b, c) = pair();", "let b = connect(); let b = raw(&a);"] {
+        assert_eq!(test(second, canceled), [], "{second}");
+    }
+    let on_thread = "std::thread::spawn(move || cancel_io(&a)); reader.shutdown(Shutdown::Both); read.join().unwrap();";
+    assert_eq!(test("let b = connect();", on_thread), []);
+
+    let worker = "let worker = std::thread::spawn(|| work());";
+    let named = "let worker = std::thread::Builder::new().spawn(|| work()).unwrap();";
+    for worker in [worker, named] {
+        assert_eq!(test(worker, "worker.join().unwrap(); a.shutdown(Shutdown::Both); read.join().unwrap();"), [(SOCKET_WAIT, 7)], "{worker}");
+    }
+    // The wait for the worker is none for the read, which the drop of the other end ends.
+    assert_eq!(test(worker, "a.shutdown(Shutdown::Both); worker.join().unwrap(); drop(server); read.join().unwrap();"), []);
+    assert_eq!(test(worker, "read.join().unwrap(); a.shutdown(Shutdown::Both); worker.join().unwrap();"), []);
+    // Two threads read the socket, and the test has waited for one.
+    let second = "let own = Arc::clone(&a); let first = std::thread::spawn(move || (&*own).read(&mut [0; 1]));";
+    assert_eq!(test(second, "first.join().unwrap(); a.shutdown(Shutdown::Both); read.join().unwrap();"), [(SOCKET_WAIT, 7)]);
+    let hidden = "{ let read = std::thread::spawn(|| work()); read.join().unwrap(); } a.shutdown(Shutdown::Both); read.join().unwrap();";
+    assert_eq!(test("", hidden), [(SOCKET_WAIT, 7)]);
+
+    // A thread that names no local can read a static.
+    let shared = "#[test]\nfn t() {\n    let read = std::thread::spawn(|| (&*STREAM).read(&mut [0; 1]));\n    \
+                  STREAM.shutdown(Shutdown::Both).unwrap();\n    read.join().unwrap();\n}\n";
+    assert_eq!(hits(shared, &[]), [(SOCKET_WAIT, 4)]);
+}
+
+/// A scope waits for its own threads where it ends, and code that Windows does not compile waits for nothing there.
+#[test]
+fn a_scope_waits_where_it_ends() {
+    let test = |first: &str, body: &str, last: &str| {
+        let src = format!(
+            "#[test]\nfn t() {{\n    let (a, peer) = pair();\n    {first}\n    std::thread::scope(|s| {{\n        {body}\n    }});\n    {last}\n}}\n"
+        );
+        hits(&src, &[])
+    };
+    let read = "s.spawn(|| (&a).read(&mut [0; 1]));";
+    let shut = "a.shutdown(Shutdown::Both).unwrap();";
+    assert_eq!(test("", &format!("{read} {shut}"), ""), [(SOCKET_WAIT, 6)]);
+    // The scope has waited before the other end closes.
+    assert_eq!(test("", &format!("{read} {shut}"), "drop(peer);"), [(SOCKET_WAIT, 6)]);
+    assert_eq!(test("", &format!("{read} {shut} drop(peer);"), ""), []);
+    // The thread is not one of the scope, which does not wait for it.
+    let outside = "let read = std::thread::spawn(move || (&a).read(&mut [0; 1]));";
+    assert_eq!(test(outside, shut, "drop(peer); read.join().unwrap();"), []);
+    assert_eq!(test(outside, shut, "read.join().unwrap();"), [(SOCKET_WAIT, 6)]);
+
+    let gated = |attr: &str| format!("#[cfg({attr})]\n{{ {read} {shut} }}");
+    assert_eq!(test("", &gated("target_os = \"linux\""), ""), []);
+    assert_eq!(test("", &gated("not(target_os = \"linux\")"), ""), [(SOCKET_WAIT, 7)]);
+    let arm = |attr: &str| format!("match how {{\n#[cfg({attr})]\nHow::Shut => {{ {read} {shut} }}\n_ => {{}}\n}}");
+    assert_eq!(test("", &arm("target_os = \"linux\""), ""), []);
+    assert_eq!(test("", &arm("debug_assertions"), ""), [(SOCKET_WAIT, 8)]);
+
+    // A thread that a scope starts through a builder is one of the scope, and another thread in it is not.
+    let built = "std::thread::Builder::new().spawn_scoped(s, || (&a).read(&mut [0; 1])).unwrap();";
+    assert_eq!(test("", &format!("{built} {shut}"), "drop(peer);"), [(SOCKET_WAIT, 6)]);
+    assert_eq!(test("", &format!("{outside} {shut}"), "drop(peer);"), []);
+    assert_eq!(test("", &format!("{outside} {shut}"), "ready.recv().unwrap();"), [(SOCKET_WAIT, 6)]);
+    let called = "std::thread::Scope::spawn(s, || (&a).read(&mut [0; 1]));";
+    assert_eq!(test("", &format!("{called} {shut}"), "drop(peer);"), [(SOCKET_WAIT, 6)]);
+    let renamed = "let workers = s; workers.spawn(|| (&a).read(&mut [0; 1]));";
+    assert_eq!(test("", &format!("{renamed} {shut}"), "drop(peer);"), [(SOCKET_WAIT, 6)]);
+    // The thread around the inner scope still reads, though one in there had its name.
+    let hidden = format!("let own = {read} std::thread::scope(|t| {{ let own = t.spawn(|| (&a).read(&mut [0; 1])); }}); {shut}");
+    assert_eq!(test("", &hidden, ""), [(SOCKET_WAIT, 6)]);
+    // The scope inside waits for no thread of the one around it.
+    let inner = format!("std::thread::scope(|_| {{ {read} {shut} }});");
+    assert_eq!(test("", &format!("{inner} drop(peer);"), ""), []);
+    assert_eq!(test("", &inner, ""), [(SOCKET_WAIT, 6)]);
+    // Both readers have ended before the shutdown.
+    let first = format!("std::thread::scope(|s| {{ let first = {read} }});");
+    let last = format!("{outside} read.join().unwrap(); {shut} ready.recv().unwrap();");
+    assert_eq!(test(&first, "work();", &last), []);
+}
+
+/// A read that a cancel alone ends has the same two endings.
+#[test]
+fn a_canceled_read_without_a_shutdown_is_checked() {
+    let src = "#[test]\nfn t() {\n    let socket = Arc::new(connect());\n    let reader = Arc::clone(&socket);\n    let read = std::thread::spawn(move || (&*reader).read(&mut [0; 1]));\n    cancel_io(&socket);\n    assert_eq!(read.join().unwrap().unwrap(), 0);\n}\n";
+    assert_eq!(hits(src, &[]), [(SOCKET_WAIT, 7)]);
+    // The shell of a system that has no such ending is not built there.
+    assert_eq!(hits(&src.replace("#[test]", "#[cfg(not(windows))]\n#[test]"), &[]), []);
+}
+
+/// Code outside tests has a lint job of its own for each system.
+#[test]
+fn a_helper_outside_tests_is_not_read() {
+    let src = "fn helper() -> u8 {\n    1\n}\n#[cfg(unix)]\npub fn f() -> u8 {\n    helper()\n}\n#[cfg(test)]\nmod tests {\n    fn own() -> u8 {\n        2\n    }\n    #[cfg(unix)]\n    #[test]\n    fn t() {\n        assert_eq!(super::f(), own());\n    }\n}\n";
+    assert_eq!(hits_at("crates/x/src/lib.rs", src), [(SYSTEM_HELPER, 10)]);
+    // A format string is a use, also with a width.
+    let label = "#[cfg(test)]\nmod tests {\n    const LABEL: &str = \"a\";\n    #[cfg(unix)]\n    #[test]\n    fn t() {\n        assert_eq!(format!(\"{LABEL:>3}\"), \"  a\");\n    }\n}\n";
+    assert_eq!(hits_at("crates/x/src/lib.rs", label), [(SYSTEM_HELPER, 3)]);
+    // Also as the width itself, after the flag for zeros.
+    let width = "const WIDTH: usize = 4;\n#[cfg(unix)]\n#[test]\nfn t() {\n    assert_eq!(format!(\"{:0WIDTH$}\", 1), \"0001\");\n}\n";
+    assert_eq!(hits(width, &[]), [(SYSTEM_HELPER, 1)]);
+    let everywhere = "#[test]\nfn all() {\n    assert_eq!(format!(\"{:0WIDTH$}\", 2), \"0002\");\n}\n";
+    assert_eq!(hits(&format!("{width}{everywhere}"), &[]), []);
+    let direct = width.replace("format!(\"{:0WIDTH$}\", 1), \"0001\"", "WIDTH, 4");
+    assert_eq!(hits(&format!("{direct}{everywhere}"), &[]), []);
+    // A field for one system has its helpers there alone.
+    let field = "pub struct Packet {\n    #[cfg(unix)]\n    pub value: [u8; {\n        const fn width() -> usize {\n            1\n        }\n        width()\n    }],\n}\n";
+    assert_eq!(hits(field, &[]), []);
+}
+
+/// A test can have the name of a helper in another module, and helpers that only call each other are used nowhere.
+#[test]
+fn a_helper_is_told_apart_from_a_test_and_from_its_callers() {
+    let twin = "fn helper() -> u8 {\n    1\n}\n#[cfg(windows)]\nmod windows {\n    #[test]\n    fn helper() {\n        assert_eq!(super::helper(), 1);\n    }\n}\n#[cfg(unix)]\n#[test]\nfn t() {\n    assert_eq!(helper(), 1);\n}\n";
+    assert_eq!(hits(twin, &[]), []);
+    assert_eq!(hits(&twin.replace("super::helper()", "own()"), &[]), []);
+
+    let pair = "fn even(n: u8) -> bool {\n    n == 0 || odd(n - 1)\n}\nfn odd(n: u8) -> bool {\n    n != 0 && even(n - 1)\n}\n";
+    let caller = "#[test]\nfn t() {\n    assert_eq!(even(2), true);\n}\n";
+    assert_eq!(hits(&format!("{pair}#[cfg(unix)]\n{caller}"), &[]), [(SYSTEM_HELPER, 1), (SYSTEM_HELPER, 4)]);
+    assert_eq!(hits(&format!("{pair}{caller}"), &[]), []);
+}
+
+/// The paths and lines of the `thread/spawn` findings in a tree. Each file holds nothing else to find.
+fn thread_spawns(tree: &Tree) -> Vec<(String, usize)> {
+    findings_of(THREAD_SPAWN, tree)
+}
+
+/// One test, whose name is on line 2.
+const ONE_TEST: &str = "#[test]\nfn t() {\n    assert_eq!(read(), 1);\n}\n";
+
+#[test]
+fn a_test_of_a_library_without_a_harness_never_runs() {
+    let trial = ONE_TEST.replace("#[test]", "#[trial]");
+    let tree = Tree::new(
+        "harness-lib",
+        &[
+            // The library's test target pulls in `tests/it`, and Cargo runs one test file as a target of its own.
+            (
+                "crates/a/Cargo.toml",
+                "[package]\nname = 'a'\nautotests = false\n[lib]\nharness = false\n[[test]]\nname = 'release'\npath = 'tests/release.rs'\n",
+            ),
+            ("crates/a/src/lib.rs", "mod inner;\nmod both;\n#[cfg(test)]\n#[path = \"../tests/it/main.rs\"]\nmod integration;\n"),
+            ("crates/a/src/inner.rs", &format!("#[cfg(test)]\nmod tests {{\n{ONE_TEST}}}\n")),
+            ("crates/a/src/both.rs", ONE_TEST),
+            ("crates/a/tests/it/main.rs", "mod area;\nmod trials;\n#[path = \"support/src/lib.rs\"]\nmod support;\n"),
+            // The folder of this file is no package.
+            ("crates/a/tests/it/support/src/lib.rs", ONE_TEST),
+            ("crates/a/tests/it/area/mod.rs", "mod deep;\n"),
+            ("crates/a/tests/it/area/deep.rs", ONE_TEST),
+            ("crates/a/tests/it/trials.rs", &trial),
+            ("crates/a/tests/release.rs", &format!("#[path = \"../src/both.rs\"]\nmod both;\n{ONE_TEST}")),
+            // The library's file has a name of its own.
+            ("crates/b/Cargo.toml", "[package]\nname = 'b'\n[lib]\npath = 'code/b.rs'\nharness = false\n"),
+            ("crates/b/code/b.rs", ONE_TEST),
+            ("crates/c/Cargo.toml", "[package]\nname = 'c'\n[lib]\nharness = false\n"),
+            ("crates/c/src/lib.rs", ONE_TEST),
+            // The manifest gives the name of `tests/it` to another file, so Cargo finds no target there.
+            ("crates/d/Cargo.toml", "[package]\nname = 'd'\n[lib]\nharness = false\n[[test]]\nname = 'it'\npath = 'checks/it.rs'\n"),
+            ("crates/d/src/lib.rs", "#[path = \"../tests/it/main.rs\"]\nmod integration;\n"),
+            ("crates/d/checks/it.rs", ONE_TEST),
+            ("crates/d/tests/it/main.rs", ONE_TEST),
+        ],
+    );
+    let found = [
+        ("crates/a/src/inner.rs", 4),
+        ("crates/a/tests/it/area/deep.rs", 2),
+        ("crates/a/tests/it/support/src/lib.rs", 2),
+        ("crates/b/code/b.rs", 2),
+        ("crates/c/src/lib.rs", 2),
+        ("crates/d/tests/it/main.rs", 2),
+    ];
+    assert_eq!(findings_of(HARNESS, &tree), found.map(|(path, line)| (path.to_owned(), line)));
+    let message = check_tests(&tree.0).unwrap().findings.remove(0).message;
+    assert!(message.contains("mark it `#[trial]` (`craft_ui::testing::trial`)"), "{message}");
+    // Without the harness, `main` cannot call a function that still has its `#[test]`.
+    assert!(message.contains("remove `#[test]` and call the plain function from the target's own `main`"), "{message}");
+}
+
+#[test]
+fn a_target_of_another_package_does_not_replace_the_ones_that_cargo_finds() {
+    let named = "[package]\nname = 'a'\n[lib]\npath = '../b/src/lib.rs'\nharness = false\n\
+                 [[bin]]\nname = 'tool'\npath = '../b/src/main.rs'\nharness = false\n\
+                 [[bin]]\nname = 'more'\npath = '../b/src/bin/more.rs'\nharness = false\n\
+                 [[test]]\nname = 'it'\npath = '../b/tests/it.rs'\nharness = false\n\
+                 [[test]]\nname = 'own'\npath = '../b/checks/own.rs'\nharness = false\n";
+    let tree = Tree::new(
+        "harness-other-package",
+        &[
+            ("crates/a/Cargo.toml", named),
+            ("crates/b/Cargo.toml", "[package]\nname = 'b'\n"),
+            ("crates/b/src/lib.rs", ONE_TEST),
+            ("crates/b/src/main.rs", ONE_TEST),
+            ("crates/b/src/bin/more.rs", ONE_TEST),
+            ("crates/b/tests/it.rs", ONE_TEST),
+            // Only the target of the first package compiles this file.
+            ("crates/b/checks/own.rs", ONE_TEST),
+        ],
+    );
+    assert_eq!(findings_of(HARNESS, &tree), [("crates/b/checks/own.rs".to_owned(), 2)]);
+}
+
+#[test]
+fn a_test_of_a_test_target_without_a_harness_never_runs() {
+    let tree = Tree::new(
+        "harness-test-target",
+        &[
+            // The library has the standard harness, and shares one of its files with the target that has none.
+            ("crates/a/Cargo.toml", "[package]\nname = 'a'\n[[test]]\nname = 'it'\nharness = false\n[[test]]\nname = 'flat'\nharness = false\n"),
+            ("crates/a/src/lib.rs", &format!("mod shared;\n{ONE_TEST}")),
+            ("crates/a/src/shared.rs", ONE_TEST),
+            ("crates/a/src/main.rs", ONE_TEST),
+            ("crates/a/tests/it/main.rs", "mod only;\n#[path = \"../../src/shared.rs\"]\nmod shared;\n"),
+            ("crates/a/tests/it/only.rs", ONE_TEST),
+            ("crates/a/tests/flat.rs", ONE_TEST),
+            ("crates/a/tests/other.rs", ONE_TEST),
+            ("crates/a/tests/more/main.rs", ONE_TEST),
+            // `cargo test` does not build this library for tests, so its file runs in no target.
+            (
+                "crates/b/Cargo.toml",
+                "[package]\nname = 'b'\n[lib]\ntest = false\n[[test]]\nname = 'it'\npath = 'tests/it/main.rs'\nharness = false\n",
+            ),
+            ("crates/b/src/lib.rs", "mod shared;\n"),
+            ("crates/b/src/shared.rs", ONE_TEST),
+            ("crates/b/tests/it/main.rs", "#[path = \"../../src/shared.rs\"]\nmod shared;\n"),
+        ],
+    );
+    let found = ["crates/a/tests/flat.rs", "crates/a/tests/it/only.rs", "crates/b/src/shared.rs"];
+    assert_eq!(findings_of(HARNESS, &tree), found.map(|path| (path.to_owned(), 2)));
+}
+
+#[test]
+fn the_tests_of_targets_with_the_standard_harness_pass() {
+    let tree = Tree::new(
+        "harness-standard",
+        &[
+            ("crates/a/Cargo.toml", "[package]\nname = 'a'\n[lib]\ndoctest = false\n[[test]]\nname = 'it'\npath = 'tests/it/main.rs'\n"),
+            ("crates/a/src/lib.rs", "mod inner;\n#[cfg(test)]\n#[path = \"../tests/kit/checks.rs\"]\nmod checks;\n"),
+            ("crates/a/src/inner.rs", ONE_TEST),
+            ("crates/a/tests/kit/checks.rs", ONE_TEST),
+            ("crates/a/tests/it/main.rs", "mod area;\n"),
+            ("crates/a/tests/it/area.rs", ONE_TEST),
+            // Cargo still finds the library and its harness when a test without one names the same file.
+            ("crates/b/Cargo.toml", "[package]\nname = 'b'\n[[test]]\nname = 'own'\npath = 'src/lib.rs'\nharness = false\n"),
+            ("crates/b/src/lib.rs", ONE_TEST),
+            // The same for a program that names the file of the library, and a library that names the file of the program.
+            ("crates/c/Cargo.toml", "[package]\nname = 'c'\n[[bin]]\nname = 'other'\npath = 'src/lib.rs'\nharness = false\n"),
+            ("crates/c/src/lib.rs", ONE_TEST),
+            ("crates/d/Cargo.toml", "[package]\nname = 'd'\n[lib]\npath = 'src/main.rs'\ntest = false\n"),
+            ("crates/d/src/main.rs", ONE_TEST),
+        ],
+    );
+    assert_eq!(findings_of(HARNESS, &tree), []);
+}
+
+/// The path, line and message of each `test/harness` finding in a tree. Each file holds nothing else to find.
+fn harness_messages(tree: &Tree) -> Vec<(String, usize, String)> {
+    let messages = check_tests(&tree.0).unwrap().findings.into_iter().map(|f| f.message);
+    findings_of(HARNESS, tree).into_iter().zip(messages).map(|((path, line), message)| (path, line, message)).collect()
+}
+
+/// Checks the paths and lines of `found`, and that each message holds the text beside them.
+fn assert_harness(tree: &Tree, expected: &[(&str, usize, &str)]) {
+    let found = harness_messages(tree);
+    let places: Vec<_> = found.iter().map(|(path, line, _)| (path.as_str(), *line)).collect();
+    assert_eq!(places, expected.iter().map(|&(path, line, _)| (path, line)).collect::<Vec<_>>());
+    for ((path, _, message), (_, _, part)) in found.iter().zip(expected) {
+        assert!(message.contains(part), "{path}: {message}");
+    }
+}
+
+#[test]
+fn a_test_of_a_library_that_cargo_test_skips_never_runs() {
+    let trial = ONE_TEST.replace("#[test]", "#[trial]");
+    let tree = Tree::new(
+        "harness-skipped-lib",
+        &[
+            (
+                "crates/a/Cargo.toml",
+                "[package]\nname = 'a'\n[lib]\ntest = false\n[[test]]\nname = 'it'\npath = 'tests/it/main.rs'\nharness = false\n",
+            ),
+            (
+                "crates/a/src/lib.rs",
+                "mod inner;\nmod both;\nmod cases;\n#[cfg(feature = \"suite\")]\nmod suite;\n#[cfg(test)]\nmod checks;\n#[path = \"../tests/it/shared.rs\"]\nmod shared;\n",
+            ),
+            // The trials of the library run in `tests/it`, but `cfg(test)` is off for the library there.
+            ("crates/a/src/inner.rs", &format!("{trial}#[cfg(test)]\nmod tests {{\n{trial}}}\n#[cfg(test)]\nmod more {{\n{ONE_TEST}}}\n")),
+            ("crates/a/src/both.rs", ONE_TEST),
+            ("crates/a/src/suite.rs", &trial),
+            ("crates/a/src/checks.rs", "mod deep;\n"),
+            ("crates/a/src/checks/deep.rs", &trial),
+            // In the tokens of a macro, a `cfg` counts for its own item only.
+            (
+                "crates/a/src/cases.rs",
+                &format!("cases! {{\n#[cfg(test)]\n{trial}{trial}#[cfg(test)]\nmod m {{\n{trial}}}\n#[cfg(test)]\nuse x::y;\n{trial}}}\n"),
+            ),
+            // The program is a target with the standard harness, and compiles one file of the library.
+            ("crates/a/src/main.rs", &format!("mod both;\n{ONE_TEST}")),
+            ("crates/a/tests/it/main.rs", "mod shared;\n"),
+            ("crates/a/tests/it/shared.rs", &format!("#[cfg(test)]\n{trial}")),
+            // `harness = false` changes nothing in a library that `cargo test` skips.
+            ("crates/b/Cargo.toml", "[package]\nname = 'b'\n[lib]\nharness = false\ntest = false\n"),
+            ("crates/b/src/lib.rs", ONE_TEST),
+            // A library that `cargo test` runs.
+            ("crates/c/Cargo.toml", "[package]\nname = 'c'\n[lib]\ntest = true\n"),
+            ("crates/c/src/lib.rs", ONE_TEST),
+        ],
+    );
+    let (as_trial, for_suite) = ("mark it `#[trial]` (`craft_ui::testing::trial`) under `#[cfg(feature = \"suite\")]`", "`cfg(test)` is never on");
+    let expected = [
+        ("crates/a/src/cases.rs", 4, for_suite),
+        ("crates/a/src/cases.rs", 14, for_suite),
+        ("crates/a/src/checks/deep.rs", 2, for_suite),
+        ("crates/a/src/inner.rs", 8, for_suite),
+        ("crates/a/src/inner.rs", 15, as_trial),
+        ("crates/b/src/lib.rs", 2, as_trial),
+    ];
+    assert_harness(&tree, &expected);
+}
+
+#[test]
+fn a_test_of_an_example_or_a_benchmark_never_runs() {
+    let trial = ONE_TEST.replace("#[test]", "#[trial]");
+    let tree = Tree::new(
+        "harness-example",
+        &[
+            (
+                "crates/a/Cargo.toml",
+                "[package]\nname = 'a'\n[[example]]\nname = 'tested'\ntest = true\n[[bin]]\nname = 'child'\npath = 'child.rs'\ntest = false\n",
+            ),
+            // Another file of the example is compiled by the library's tests too.
+            ("crates/a/src/lib.rs", "#[cfg(test)]\n#[path = \"../examples/show/loaded.rs\"]\nmod loaded;\n"),
+            ("crates/a/child.rs", ONE_TEST),
+            ("crates/a/benches/speed.rs", ONE_TEST),
+            ("crates/a/examples/folder/main.rs", "mod part;\n"),
+            ("crates/a/examples/folder/part.rs", &trial),
+            ("crates/a/examples/show.rs", "#[path = \"show/loaded.rs\"]\nmod loaded;\n#[path = \"show/probe.rs\"]\nmod probe;\n"),
+            ("crates/a/examples/show/loaded.rs", ONE_TEST),
+            ("crates/a/examples/show/probe.rs", ONE_TEST),
+            ("crates/a/examples/tested.rs", ONE_TEST),
+            // No target starts at a file of this folder.
+            ("crates/b/Cargo.toml", "[package]\nname = 'b'\nautoexamples = false\n"),
+            ("crates/b/src/lib.rs", ""),
+            ("crates/b/examples/unused.rs", ONE_TEST),
+            // The manifest gives the names of these two to other files, so Cargo finds no target there.
+            (
+                "crates/c/Cargo.toml",
+                "[package]\nname = 'c'\n[[example]]\nname = 'show'\npath = 'code/show.rs'\n[[bench]]\nname = 'speed'\npath = 'code/speed.rs'\n",
+            ),
+            ("crates/c/src/lib.rs", ""),
+            ("crates/c/code/show.rs", ONE_TEST),
+            ("crates/c/code/speed.rs", ""),
+            ("crates/c/benches/speed.rs", ONE_TEST),
+            ("crates/c/examples/show/main.rs", ONE_TEST),
+        ],
+    );
+    let expected = [
+        ("crates/a/benches/speed.rs", 2, "`#[test]` fn `t` never runs"),
+        ("crates/a/child.rs", 2, "`#[test]` fn `t` never runs"),
+        ("crates/a/examples/folder/part.rs", 2, "move it to a file of a target whose `main` runs trials"),
+        ("crates/a/examples/show/probe.rs", 2, "move it to a file of a test target"),
+        ("crates/c/code/show.rs", 2, "`#[test]` fn `t` never runs"),
+    ];
+    assert_harness(&tree, &expected);
+}
+
+#[test]
+fn every_form_of_a_test_needs_the_harness() {
+    let body = "() {\n    assert_eq!(read(), 1);\n}\n";
+    let forms = [
+        ("#[tokio::test(flavor = \"current_thread\")]\nasync fn t", true),
+        ("#[rstest]\nfn t", true),
+        ("#[test_case(1)]\nfn t", true),
+        ("#[cfg_attr(not(target_arch = \"wasm32\"), test)]\nfn t", true),
+        ("#[cfg_attr(test, inline)]\nfn t", false),
+        ("#[wasm_bindgen_test]\nfn t", false),
+        ("#[craft_ui::testing::trial]\nfn t", false),
+        ("fn t", false),
+    ];
+    let checked = |name: &str, src: &str| {
+        let manifest = "[package]\nname = 'a'\n[lib]\nharness = false\n";
+        findings_of(HARNESS, &Tree::new(name, &[("crates/a/Cargo.toml", manifest), ("crates/a/src/lib.rs", src)]))
+    };
+    let at = |line: usize| vec![("crates/a/src/lib.rs".to_owned(), line)];
+    for (form, found) in forms {
+        let expected = if found { at(2) } else { Vec::new() };
+        assert_eq!(checked("harness-forms", &format!("{form}{body}")), expected, "{form}");
+        // The same function in the tokens of a macro.
+        let expected = if found { at(3) } else { Vec::new() };
+        assert_eq!(checked("harness-forms", &format!("cases! {{\n{form}{body}}}\n")), expected, "{form} in a macro");
+    }
+    let defined = "macro_rules! case {\n    ($name:ident) => {\n        #[test]\n        fn $name() {\n            assert_eq!(read(), 1);\n        }\n    };\n}\n";
+    assert_eq!(checked("harness-forms", defined), at(4));
+    let taken = "macro_rules! case {\n    (#[test] fn $name:ident() $body:block) => {\n        #[trial]\n        fn $name() $body\n    };\n}\n";
+    assert_eq!(checked("harness-forms", taken), []);
+    let quoted = "const SRC: &str = stringify!(#[test] fn t() {});\nfn made() -> TokenStream {\n    quote::quote! { #[test] fn t() {} }\n}\n";
+    assert_eq!(checked("harness-forms", quoted), []);
+    let quoted_by_a_macro = "macro_rules! source {\n    () => {\n        stringify!(#[test] fn t() {})\n    };\n}\n";
+    assert_eq!(checked("harness-forms", quoted_by_a_macro), []);
+    let conditional = ONE_TEST.replace("#[test]", "#[cfg_attr(not(target_arch = \"wasm32\"), test)]");
+    for test in [ONE_TEST, conditional.as_str()] {
+        let marked = format!("// test/harness: allow(the target's `main` calls it)\n{test}");
+        assert_eq!(checked("harness-forms", &marked), [], "{marked}");
+    }
+}
+
+#[test]
+fn the_message_says_that_no_trial_of_a_macro_is_registered() {
+    let source = format!("{ONE_TEST}cases! {{\n{ONE_TEST}}}\n");
+    let tree = Tree::new(
+        "harness-macro-advice",
+        &[("crates/a/Cargo.toml", "[package]\nname = 'a'\n[lib]\nharness = false\n"), ("crates/a/src/lib.rs", &source)],
+    );
+    let found: Vec<_> = harness_messages(&tree).into_iter().map(|(_, line, message)| (line, message.contains("outside the macro"))).collect();
+    assert_eq!(found, [(2, false), (7, true)]);
+}
+
 #[test]
 fn a_file_that_ships_is_checked_when_a_test_declares_it_too() {
-    let plain = "pub fn start() {\n    std::thread::spawn(read);\n}\n";
-    let worker = "pub fn start() {
+    let plain = "pub fn start(agent: &ureq::Agent) {
     std::thread::spawn(read);
+    agent.get(URL).header(\"Authorization\", TOKEN).call();
 }
-// thread/spawn: allow(the caller catches the panic)
+";
+    let worker = [
+        plain,
+        "// thread/spawn: allow(the caller catches the panic)
 pub fn run() {
     std::thread::spawn(read);
     std::thread::spawn(read);
@@ -478,7 +1738,9 @@ trait Runs {
         std::thread::spawn(read);
     }
 }
-";
+",
+    ]
+    .concat();
     let tree = Tree::new(
         "shared-file",
         &[
@@ -492,16 +1754,19 @@ trait Runs {
                 "mod worker;\n#[cfg(test)]\n#[path = \"worker.rs\"]\nmod test_worker;\nmod shared;\n#[cfg(test)]\nmod helper;\n#[path = \"../tests/server.rs\"]\nmod server;\n",
             ),
             ("crates/a/tests/server.rs", plain),
-            ("crates/a/src/worker.rs", worker),
+            ("crates/a/src/worker.rs", &worker),
             ("crates/a/src/shared.rs", "mod inner;\n"),
-            ("crates/a/src/shared/inner.rs", worker),
+            ("crates/a/src/shared/inner.rs", &worker),
             ("crates/a/src/inner.rs", plain),
             ("crates/a/src/helper.rs", plain),
             ("crates/a/tests/it.rs", "#[path = \"../src/shared.rs\"]\nmod shared;\n#[path = \"../src/helper.rs\"]\nmod helper;\n"),
         ],
     );
     let found = ["crates/a/src/shared/inner.rs", "crates/a/src/worker.rs", "crates/a/tests/server.rs", "crates/a/tools/run.rs"];
-    assert_eq!(thread_spawns(&tree), found.map(|path| (path.to_owned(), 2)));
+    let report = check_tests(&tree.0).unwrap();
+    let actual: Vec<_> = report.findings.iter().map(|f| (f.path.to_string_lossy().replace('\\', "/"), f.rule, f.line)).collect();
+    let expected: Vec<_> = found.into_iter().flat_map(|path| [(path.to_owned(), THREAD_SPAWN, 2), (path.to_owned(), LOGGED_CREDENTIAL, 3)]).collect();
+    assert_eq!(actual, expected);
 }
 
 #[test]
@@ -968,6 +2233,28 @@ fn a_thread_spawn_marker_needs_a_reason_and_a_finding() {
 }
 
 #[test]
+fn a_waiting_places_marker_needs_a_reason_and_a_finding() {
+    let found = |src: &str| hits_at("crates/x/src/lib.rs", src);
+    let empty = concat!(
+        "fn f(listener: &TcpListener) {\n",
+        "    // server/waiting-places: allow()\n",
+        "    for stream in listener.incoming() { serve(stream); }\n",
+        "}\n",
+    );
+    assert_eq!(found(empty), [(TEST_MARKER, 2), (WAITING_PLACES, 3)]);
+    let unused = concat!(
+        "fn f(listener: &TcpListener, connections: &Connections) {\n",
+        "    // server/waiting-places: allow(one connection is served at a time)\n",
+        "    for stream in listener.incoming().flatten() {\n",
+        "        let Ok(seat) = connections.admit_tcp(&stream) else { continue };\n",
+        "        serve((stream, seat));\n",
+        "    }\n",
+        "}\n",
+    );
+    assert_eq!(found(unused), [(TEST_MARKER, 2)]);
+}
+
+#[test]
 fn a_glob_import_names_the_items_of_std_thread() {
     let src = "use std::thread::*;\nfn f() {\n    spawn(read);\n    scope(|s| {\n        s.spawn(read);\n    });\n}\nfn g(s: &Scope) {\n    s.spawn(read);\n}\n";
     let found = |src: &str| -> Vec<_> {
@@ -986,6 +2273,194 @@ fn a_marker_names_its_rule_and_needs_a_reason() {
     assert_eq!(hits(&test("// test/no-assertion: allow(another rule)"), &[]), [(TEST_MARKER, 3), (SLEEP, 4)]);
     let above = "// test/sleep: allow(every pause here is measured)\n#[test]\nfn t() {\n    std::thread::sleep(WAIT);\n    std::thread::sleep(WAIT);\n    assert!(done());\n}\n";
     assert_eq!(hits(above, &[]), []);
+}
+
+/// A test does real work through a helper of another file, and not through a function of its own file that only has the
+/// name of one, or through a local or a method with that name.
+#[test]
+fn a_short_limit_counts_in_a_test_whose_helpers_do_real_work() {
+    let test = |scanner: &str| {
+        format!(
+            "#[test]\nfn t() {{\n    let timeout = Duration::from_millis(650);\n    let scanner = {scanner};\n    receive(&scanner, timeout).unwrap();\n}}\n"
+        )
+    };
+    let marked = format!("// test/short-limit: allow(the pipe holds the bytes already)\n{}", test("kit::within()"));
+    let own = format!("fn within() -> Scanner {{\n    Scanner::new()\n}}\n\n#[cfg(test)]\nmod tests {{\n{}}}\n", test("within()"));
+    let helper = "pub fn within() -> Scanner {\n    connected()\n}\n\nfn connected() -> Scanner {\n    let listener = TcpListener::bind(ANY).unwrap();\n    Scanner::at(listener)\n}\n";
+    let tree = Tree::new(
+        "short-limit",
+        &[
+            ("crates/a/tests/it/main.rs", "mod kit;\nmod called;\nmod local;\nmod method;\nmod marked;\n"),
+            ("crates/a/tests/it/kit.rs", helper),
+            ("crates/a/tests/it/called.rs", &test("kit::within()")),
+            ("crates/a/tests/it/local.rs", &test("made(within)")),
+            ("crates/a/tests/it/method.rs", &test("range.within()")),
+            ("crates/a/tests/it/marked.rs", &marked),
+            ("crates/a/src/lib.rs", &own),
+        ],
+    );
+    let report = check_tests(&tree.0).unwrap();
+    let found: Vec<_> = report.findings.iter().map(|f| (f.path.to_string_lossy().replace('\\', "/"), f.rule, f.line)).collect();
+    assert_eq!(found, [("crates/a/tests/it/called.rs".to_owned(), SHORT_LIMIT, 5)]);
+}
+
+#[test]
+fn a_limit_is_short_below_five_seconds_and_goes_by_a_name() {
+    let test = |call: &str| format!("#[test]\nfn t() {{\n    let peer = TcpListener::bind(ANY).unwrap();\n    {call};\n}}\n");
+    for call in [
+        "peer.reply_within(Duration::from_millis(4_999)).unwrap()",
+        "peer.reply(Options { read_timeout: Some(Duration::from_secs_f64(0.5)) }).unwrap()",
+        "peer.reply(PeerLimits { first: Duration::from_millis(250) * 4 }).expect(\"a reply\")",
+        "TcpStream::connect_timeout(&peer, Duration::from_millis(200)).unwrap()",
+        "assert!(matches!(peer.reply_within(Duration::from_secs(1)), Reply::Frame(_)))",
+        "assert_eq!(peer.reply_within(Duration::from_secs(1)), Err(Refused))",
+        "assert_eq!(peer.reply_within(Duration::from_secs(1)).unwrap_err().kind(), ErrorKind::Refused)",
+        "assert_eq!(peer.reply_within(Duration::from_secs(1)).unwrap_err(), RecvTimeoutError::Disconnected)",
+        "assert_eq!(Error::Peer(3), peer.reply_within(Duration::from_secs(1)).expect_err(\"a reply\"))",
+        "assert!(!peer.reply_within(Duration::from_secs(1)).is_err())",
+        "assert!(!peer.reply_within(Duration::from_secs(1)).is_none())",
+        "assert!(peer.reply_within(Duration::from_secs(1)).err().is_none())",
+        "assert_eq!(peer.reply_within(Duration::from_secs(1)).err().unwrap().kind(), ErrorKind::Refused)",
+    ] {
+        assert_eq!(hits(&test(call), &[]), [(SHORT_LIMIT, 4)], "{call}");
+    }
+    let sequences = [
+        "stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); if slow { stream.set_read_timeout(None).unwrap(); } \
+         let n = stream.read(&mut buffer).unwrap()",
+        "watcher.set_timeout(Duration::from_secs(1)); assert!(watcher.settles())",
+        "match replies.recv_timeout(Duration::from_secs(1)) { Ok(_) | Err(RecvTimeoutError::Disconnected) => {} \
+         Err(RecvTimeoutError::Timeout) => panic!(\"no reply\") }",
+        "let limits = PeerLimits { first: Duration::from_secs(1) }; assert!(peer.answers(&limits))",
+        "let mut timeout = LONG; timeout = Duration::from_secs(1); peer.reply(timeout).unwrap()",
+        "match peer.reply_within(Duration::from_secs(1)) { Ok(reply) => check(reply), _ => panic!(\"no reply\") }",
+        "let Ok(reply) = peer.reply_within(Duration::from_secs(1)) else { panic!(\"no reply\") }",
+        "stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); let n = stream.read(&mut buffer).unwrap()",
+        "stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); std::io::Read::read_exact(&mut stream, &mut reply).unwrap()",
+        "let result = peer.reply_within(Duration::from_secs(1)); assert!(!result.is_err())",
+        "let error = peer.reply_within(Duration::from_secs(1)).unwrap_err(); assert_eq!(error, RecvTimeoutError::Disconnected)",
+        "let event = peer.next_within(Duration::from_secs(1)).unwrap(); assert!(event.is_some())",
+        "let waits = Waits { short: Duration::from_secs(1), long: LONG }; peer.reply_within(waits.short).unwrap()",
+        "let all = All { waits: Waits { first: Duration::from_secs(1) }, name }; peer.reply(&all.waits).unwrap()",
+        "all.waits.timeout = Duration::from_secs(1); peer.reply(&all.waits).unwrap()",
+        "peer.stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); peer.stream.read_exact(&mut reply).unwrap()",
+        "if let Some(event) = peer.next_within(Duration::from_secs(1)).unwrap() { check(event) } else { panic!(\"no event\") }",
+        "if let Some(event) = peer.next_within(Duration::from_secs(1)).unwrap() { check(event) } else { return Err(\"no event\".into()) }",
+        "match peer.next_within(Duration::from_secs(1)).unwrap() { Some(event) => check(event), None => return Err(\"no event\".into()) }",
+        "const WAIT: Duration = SHORT; const SHORT: Duration = Duration::from_secs(1); peer.reply(WAIT).unwrap()",
+        "let mut timeout = Duration::from_secs(1); if slow { timeout = LONG; } peer.reply(timeout).unwrap()",
+        "let mut timeout = Duration::from_secs(1); if slow { timeout = Duration::from_secs(10); } peer.reply(timeout).unwrap()",
+        "let timeout; if slow { timeout = Duration::from_secs(4) } else { timeout = Duration::from_secs(1) } peer.reply_within(timeout * 2).unwrap()",
+        "let mut timeout = Duration::from_secs(1); let mut later = move || timeout = LONG; later(); peer.reply(timeout).unwrap()",
+        "let got; if slow { got = peer.next_within(Duration::from_secs(1)) } else { got = peer.next_within(LONG) } got.unwrap()",
+        "stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); let clear = || stream.set_read_timeout(None).unwrap(); \
+         drop(clear); stream.read_exact(&mut reply).unwrap()",
+        "let limit = || stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); limit(); stream.read_exact(&mut reply).unwrap()",
+        "let limit = |stream: &TcpStream| stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); limit(&stream); \
+         stream.read_exact(&mut reply).unwrap()",
+        "pair.first.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); pair.second.set_read_timeout(None).unwrap(); \
+         pair.first.read_exact(&mut reply).unwrap()",
+    ];
+    for call in sequences {
+        assert_eq!(hits(&test(call), &[]), [(SHORT_LIMIT, 4)], "{call}");
+    }
+    for call in [
+        "let limits = PeerLimits { first: Duration::from_secs(1) }; assert!(limits.is_valid())",
+        "let mut timeout = Duration::from_secs(1); timeout = LONG; peer.reply(timeout).unwrap()",
+        "settings.timeout = Duration::from_secs(1); settings.timeout = LONG; peer.reply(&settings).unwrap()",
+        "let mut limits = PeerLimits { first: Duration::from_secs(1) }; limits.first = LONG; peer.reply(&limits).unwrap()",
+        "match peer.reply_within(Duration::from_secs(1)) { Ok(_) => panic!(\"a reply\"), Err(_) => {} }",
+        "let Ok(reply) = peer.reply_within(Duration::from_secs(1)) else { return }",
+        "stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); assert!(stream.nodelay().unwrap())",
+        "peer.reply_within(Duration::from_secs(5)).unwrap()",
+        "peer.reply_within(Duration::ZERO).unwrap()",
+        "peer.reply_after(Duration::from_millis(5)).unwrap()",
+        "peer.reply(PeerLimits { poll: Duration::from_millis(5) }).unwrap()",
+        "Peer::with_timeout_of(peer).start(Duration::from_millis(5)).unwrap()",
+        "assert_eq!(peer.reply_within(Duration::from_secs(1)).unwrap_err().kind(), ErrorKind::TimedOut)",
+        "assert!(matches!(peer.reply_within(Duration::from_secs(1)), Err(Error::Peer(text)) if text.contains(\"in time\")))",
+        "assert!(matches!(peer.reply_within(Duration::from_secs(1)), Outcome::Hung(_)))",
+        "assert!(matches!(peer.reply_within(Duration::from_secs(1)), Err(_)))",
+        "assert!(matches!(peer.reply_within(Duration::from_secs(1)), Err(LinkError::Io(_))))",
+        "stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); assert!(Read::read(&mut stream, &mut buffer).is_err())",
+        "let limits = PeerLimits { first: Duration::from_secs(1) }; Peer::new(limits).unwrap()",
+        "let mut timeout = Duration::from_secs(1); if timeout < least { timeout = LONG; } peer.reply(timeout).unwrap()",
+        "let mut timeout = Duration::from_secs(1); if slow { timeout = LONG; } else { return; } peer.reply(timeout).unwrap()",
+        "let mut timeout = LONG; let ask = move || peer.reply(timeout).unwrap(); timeout = Duration::from_secs(1); ask(); show(timeout)",
+        "let mut timeout = LONG; if fast { timeout = Duration::from_secs(1); show(timeout); return; } peer.reply(timeout).unwrap()",
+        "let mut got = peer.next_within(Duration::from_secs(1)); if got.is_none() { got = peer.next_within(LONG); } got.unwrap()",
+        "let mut got = peer.next_within(Duration::from_secs(1)); let none = got.is_none(); if none { got = peer.next_within(LONG); } got.unwrap()",
+        "stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); let clear = || stream.set_read_timeout(None).unwrap(); clear(); \
+         stream.read_exact(&mut reply).unwrap()",
+        "let limit = || stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); drop(limit); stream.read_exact(&mut reply).unwrap()",
+        "let read = |stream: &mut TcpStream| stream.read_exact(&mut reply).unwrap(); \
+         stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); read(&mut other)",
+        "pair.first.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); pair.second.read_exact(&mut reply).unwrap()",
+        "pair.first.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); pair.first.set_read_timeout(None).unwrap(); \
+         pair.first.read_exact(&mut reply).unwrap()",
+        // The error is that of the closure, and the test can expect it.
+        "let read = || { if let Some(event) = peer.next_within(Duration::from_secs(1)).unwrap() { check(event) } else { return Err(\"no event\") } \
+         Ok(()) }; assert!(read().is_err())",
+    ] {
+        assert_eq!(hits(&test(call), &[]), [], "{call}");
+    }
+
+    let nested = format!(
+        "let c0 = || stream.set_read_timeout(None).unwrap(); {} stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); \
+         stream.read_exact(&mut reply).unwrap()",
+        closures_in_closures()
+    );
+    assert_eq!(hits(&test(&nested), &[]), [(SHORT_LIMIT, 4)]);
+
+    let above = "const WAIT: Duration = SHORT;\nconst SHORT: Duration = Duration::from_secs(1);\n";
+    assert_eq!(hits(&format!("{above}{}", test("peer.reply(WAIT).unwrap()")), &[]), [(SHORT_LIMIT, 6)]);
+}
+
+/// The panic after a limit that ran out makes a test pass when `#[should_panic]` can take it.
+#[test]
+fn a_test_that_expects_the_panic_of_a_timeout_is_right() {
+    let test = |attribute: &str| {
+        let src = format!(
+            "#[test]\n#[should_panic{attribute}]\nfn t() {{\n    let peer = TcpListener::bind(ANY).unwrap();\n    \
+             peer.reply_within(Duration::from_secs(1)).expect(\"a reply\");\n    panic!(\"a broken frame\");\n}}\n"
+        );
+        hits(&src, &[])
+    };
+    for attribute in ["", "(expected = \"Timeout\")", "(expected = \"timed out\")", "(expected = \"called `Result::unwrap()`\")", " = \"a reply\""] {
+        assert_eq!(test(attribute), [], "{attribute}");
+    }
+    assert_eq!(test("(expected = \"a broken frame\")"), [(SHORT_LIMIT, 5)]);
+    assert_eq!(test("(expected = \"an invalid timestamp\")"), [(SHORT_LIMIT, 5)]);
+}
+
+/// A test that expects the limit to end the work can look at the outcome in several steps, and a limit counts only for
+/// the call that gets it.
+#[test]
+fn a_limit_that_ends_the_work_is_right_in_every_form() {
+    let test = |call: &str| format!("#[test]\nfn t() {{\n    let peer = TcpListener::bind(ANY).unwrap();\n    {call};\n}}\n");
+    for call in [
+        "let event = peer.next_within(Duration::from_secs(1)).unwrap(); assert!(event.is_none())",
+        "let event = peer.next_within(Duration::from_secs(1)).unwrap(); assert_eq!(event, None)",
+        "let mut event = first; event = peer.next_within(Duration::from_secs(1)).unwrap(); assert!(event.is_none())",
+        "let Ok(event) = peer.next_within(Duration::from_secs(1)) else { panic!(\"no answer\") }; assert!(event.is_none())",
+        "let done = peer.done_within(Duration::from_secs(1)).unwrap(); assert!(!done)",
+        "match peer.next_within(Duration::from_secs(1)).unwrap() { None => {} Some(event) => panic!(\"{event}\") }",
+        "if let Some(event) = peer.next_within(Duration::from_secs(1)).unwrap() { panic!(\"{event}\") }",
+        "while let Some(event) = peer.next_within(Duration::from_secs(1)).unwrap() { seen.push(event) }",
+        "let Some(event) = peer.next_within(Duration::from_secs(1)).unwrap() else { return }",
+        "let error = peer.reply_within(Duration::from_secs(1)).unwrap_err(); assert_eq!(error, RecvTimeoutError::Timeout)",
+        "assert_eq!(peer.reply_within(Duration::from_secs(1)).unwrap_err(), RecvTimeoutError::Timeout)",
+        "assert_eq!(peer.reply_within(Duration::from_secs(1)).unwrap_err(), Kind::TIMED_OUT)",
+        "assert_eq!(peer.reply_within(Duration::from_secs(1)).unwrap_err(), expected)",
+        "assert!(peer.reply_within(Duration::from_secs(1)).err().is_some())",
+        "let error = peer.reply_within(Duration::from_secs(1)).err(); assert!(error.is_some())",
+        "let error = peer.reply_within(Duration::from_secs(1)).err().unwrap(); check(error)",
+        "let error = peer.reply_within(Duration::from_secs(1)).err().unwrap(); assert_eq!(error.kind(), ErrorKind::TimedOut)",
+        "assert!(!peer.reply_within(Duration::from_secs(1)).is_ok())",
+        "let waits = Waits { short: Duration::from_secs(1), long: LONG }; peer.reply_within(waits.long).unwrap()",
+        "let all = All { waits: Waits { first: Duration::from_secs(1) }, rest: LONG }; peer.reply_within(all.rest).unwrap()",
+    ] {
+        assert_eq!(hits(&test(call), &[]), [], "{call}");
+    }
 }
 
 /// A folder of its own for this test process, removed when the value drops.
@@ -1092,6 +2567,203 @@ fn helpers_of_the_crates_tests_and_of_test_kits_count_as_assertions() {
     let silent = ["a/tests/it/own", "b/tests/it/far", "b/tests/it/free", "b/tests/it/other_type", "b/tests/it/product"]
         .map(|name| (format!("crates/{name}.rs"), NO_ASSERTION));
     assert_eq!(found, silent);
+}
+
+/// A workflow that lints `crates/{folder}` in `paths` and `{package}` in the clippy command, beside a command for one
+/// package.
+fn freebsd_workflow(folder: &str, package: &str) -> String {
+    format!(
+        "on:
+  push:
+    paths: &paths
+      # - 'crates/commented/**'
+      - 'crates/{folder}/**'
+      - 'Cargo.toml'
+jobs:
+  lint:
+    with:
+      command: |
+        cargo clippy -p craft-single --locked --target x86_64-unknown-freebsd -- -D warnings
+        cargo clippy --all-targets --all-features --locked --target x86_64-unknown-freebsd \\
+          -p {package} -- -D warnings
+"
+    )
+}
+
+/// The path, line and message of each `ci/freebsd-lint` finding in a tree with `workflow` and `files`. The files hold
+/// nothing else to find. `crates/b` is the package `other-b`, and each other crate has the usual name.
+fn freebsd_findings(name: &str, workflow: &str, files: &[(&str, &str)]) -> Vec<(String, usize, String)> {
+    let manifests = [("a", "craft-a"), ("b", "other-b"), ("craft", "craft"), ("pkcs7", "craft-pkcs7"), ("testkit", "craft-testkit")]
+        .map(|(folder, package)| (format!("crates/{folder}/Cargo.toml"), format!("[package]\nname = \"{package}\"\n")));
+    let mut files = files.to_vec();
+    files.extend(manifests.iter().map(|(path, text)| (path.as_str(), text.as_str())));
+    files.push((".github/workflows/freebsd.yml", workflow));
+    let tree = Tree::new(name, &files);
+    let report = check_tests(&tree.0).unwrap();
+    let found = report.findings.into_iter().map(|f| {
+        assert_eq!(f.rule, FREEBSD_LINT, "{f}");
+        (f.path.to_string_lossy().replace('\\', "/"), f.line, f.message)
+    });
+    found.collect()
+}
+
+#[test]
+fn code_that_differs_on_freebsd_needs_the_freebsd_lint() {
+    let differ = [
+        "#[cfg(target_os = \"linux\")]\nfn f() {}\n",
+        "#[cfg(not(any(windows, target_os = \"macos\", target_os = \"linux\")))]\nmod other;\n",
+        "#[cfg(any(test, all(target_os = \"freebsd\", feature = \"a\")))]\nfn f() {}\n",
+        "#![cfg_attr(target_os = \"linux\", allow(dead_code))]\n",
+        "fn f() -> bool { cfg!(target_env = \"gnu\") }\n",
+        "cfg_if! { if #[cfg(target_os = \"linux\")] { fn f() {} } }\n",
+        "struct S { #[cfg(target_os = \"linux\")] fd: i32 }\n",
+    ];
+    let agree = [
+        "#[cfg(any(target_os = \"linux\", target_os = \"freebsd\"))]\nfn f() {}\n",
+        "#[cfg(any(all(target_os = \"linux\", feature = \"a\"), all(target_os = \"freebsd\", feature = \"a\")))]\nfn f() {}\n",
+        "#[cfg(any(all(target_os = \"linux\", feature = \"a\"), all(target_os = \"freebsd\", feature = r\"a\")))]\nfn f() {}\n",
+        "#[cfg(all(unix, not(target_os = \"macos\"), target_arch = \"x86_64\"))]\nfn f() {}\n",
+        "#[cfg(all(test, target_os = \"linux\"))]\nfn f() {}\n",
+        "#[cfg(test)]\nmod tests {\n    #[cfg(target_os = \"linux\")]\n    fn f() {}\n}\n",
+        "impl S {\n    #[cfg(test)]\n    fn f() -> bool { cfg!(target_os = \"linux\") }\n}\n",
+        "cfg_if! { if #[cfg(test)] { fn f() -> bool { cfg!(target_os = \"linux\") } } }\n",
+        "const TEXT: &str = stringify!(cfg!(target_os = \"linux\"));\n",
+        "#![cfg(test)]\n#[cfg(target_os = \"linux\")]\nfn f() {}\n",
+        r#"
+trait T {
+    #[cfg(windows)]
+    fn f() -> bool { cfg!(target_os = "linux") }
+    #[cfg(windows)]
+    const FLAG: bool = cfg!(target_os = "linux");
+}
+impl S {
+    #[cfg(test)]
+    const FLAG: bool = cfg!(target_os = "linux");
+}
+enum E {
+    #[cfg(windows)]
+    V = cfg!(target_os = "linux") as isize,
+}
+fn f() {
+    match true {
+        #[cfg(windows)]
+        true => cfg!(target_os = "linux"),
+        _ => false,
+    };
+    S {
+        #[cfg(windows)]
+        flag: cfg!(target_os = "linux"),
+    };
+}
+"#,
+        "// target_os\n#[cfg(all(feature = \"a\", feature = \"b\", feature = \"c\", feature = \"d\", feature = \"e\", feature = \"f\", \
+         feature = \"g\", feature = \"h\", feature = \"i\", feature = \"j\", feature = \"k\", feature = \"l\", feature = \"m\"))]\nfn f() {}\n",
+        "#[cfg(windows)]\nmod windows {\n    #[cfg(target_os = \"linux\")]\n    fn f() {}\n}\n",
+        "/// `#[cfg(target_os = \"linux\")]`\nfn f() -> &'static str { \"cfg(target_os = \\\"linux\\\")\" }\n",
+    ];
+    let workflow = freebsd_workflow("a", "craft-a");
+    let found = |src: &str| freebsd_findings("freebsd-code", &workflow, &[("crates/a/src/lib.rs", ""), ("crates/b/src/lib.rs", src)]);
+    for src in differ {
+        let found = found(src);
+        assert!(matches!(found.as_slice(), [(path, 1, _)] if path == "crates/b/src/lib.rs"), "{src}: {found:?}");
+    }
+    for src in agree {
+        assert_eq!(found(src), [], "{src}");
+    }
+}
+
+#[test]
+fn a_crate_without_the_freebsd_lint_gets_one_finding_in_its_first_file() {
+    let src = "#[cfg(target_os = \"linux\")]\nfn f() {}\n";
+    let names: Vec<String> = (0..40).map(|n| format!("crates/b/src/m{n:02}.rs")).collect();
+    let mut files: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), src)).collect();
+    files.push(("crates/a/src/lib.rs", ""));
+    let found = freebsd_findings("freebsd-first", &freebsd_workflow("a", "craft-a"), &files);
+    assert!(matches!(found.as_slice(), [(path, 1, _)] if path == "crates/b/src/m00.rs"), "{found:?}");
+}
+
+#[test]
+fn the_freebsd_lint_leaves_out_tests_and_the_crates_it_cannot_compile() {
+    let src = "#[cfg(target_os = \"linux\")]\nfn f() {}\n";
+    let files = [
+        ("crates/a/src/lib.rs", src),
+        ("crates/b/src/lib.rs", "#[cfg(test)]\nmod tests;\n"),
+        ("crates/b/src/tests.rs", src),
+        ("crates/b/tests/it/main.rs", src),
+        ("crates/b/build.rs", src),
+        ("crates/b/examples/show.rs", src),
+        ("crates/testkit/src/lib.rs", src),
+        ("crates/pkcs7/src/lib.rs", src),
+        ("crates/no-package/src/lib.rs", src),
+        ("crates/craft/src/lib.rs", src),
+    ];
+    assert_eq!(freebsd_findings("freebsd-left-out", &freebsd_workflow("a", "craft-a"), &files), []);
+}
+
+#[test]
+fn a_root_without_the_freebsd_workflow_has_no_finding() {
+    let tree = Tree::new(
+        "freebsd-no-workflow",
+        &[("crates/a/Cargo.toml", "[package]\nname = \"craft-a\"\n"), ("crates/a/src/lib.rs", "#[cfg(target_os = \"linux\")]\nfn f() {}\n")],
+    );
+    assert!(check_tests(&tree.0).unwrap().findings.is_empty());
+}
+
+#[test]
+fn the_freebsd_workflow_must_fit_the_source_limit() {
+    let workflow = ".github/workflows/freebsd.yml";
+    let tree = Tree::new("freebsd-oversized", &[("crates/a/src/lib.rs", ""), (workflow, "")]);
+    std::fs::File::create(tree.0.join(workflow)).unwrap().set_len(16 * 1024 * 1024 + 1).unwrap();
+    let report = check_tests(&tree.0).unwrap();
+    let found: Vec<_> = report.findings.iter().map(|f| (f.path.as_path(), f.rule)).collect();
+    assert_eq!(found, [(Path::new(workflow), "parse")]);
+    assert!(report.findings[0].message.contains("16 MiB limit"));
+}
+
+#[test]
+fn the_two_lists_of_the_freebsd_lint_name_the_same_crates() {
+    let files = [("crates/a/src/lib.rs", ""), ("crates/b/src/lib.rs", ""), ("crates/c/Cargo.toml", "[package]\nname = \"craft-c\"\n")];
+    let found = |workflow: &str| freebsd_findings("freebsd-lists", workflow, &files);
+    assert_eq!(found(&freebsd_workflow("b", "other-b")), [], "the package has the name of its manifest");
+    assert_eq!(found(&freebsd_workflow("c", "craft-c")), []);
+    let commented = freebsd_workflow("a", "craft-a").replace("'crates/a/**'", "'crates/a/**' # filesystem checks");
+    assert_eq!(found(&commented), []);
+
+    let both = found(&freebsd_workflow("a", "other-b"));
+    let [(_, path, no_package), (_, command, no_path)] = both.as_slice() else { panic!("{both:?}") };
+    assert!(path < command && no_package.contains("`-p craft-a`") && no_path.contains("'crates/b/**'"), "{both:?}");
+
+    let equals = freebsd_workflow("a", "craft-a").replace("--target ", "--target=").replace("-p craft-a", "--package=craft-a");
+    assert_eq!(found(&equals), []);
+
+    let gone = found(&freebsd_workflow("gone", "craft-gone"));
+    let [(_, _, no_folder), (_, _, no_name)] = gone.as_slice() else { panic!("{gone:?}") };
+    assert!(no_folder.contains("'crates/gone/**'") && no_name.contains("`-p craft-gone`"), "{gone:?}");
+
+    let own_list =
+        |key: &str| freebsd_workflow("a", "craft-a").replace("jobs:", &format!("  pull_request:\n    {key}\n      - 'crates/b/**'\njobs:"));
+    let missing = found(&own_list("paths:"));
+    let [(_, _, no_package), (_, _, no_path)] = missing.as_slice() else { panic!("{missing:?}") };
+    assert!(no_package.contains("`-p other-b`") && no_path.contains("'crates/a/**'"), "{missing:?}");
+    assert_eq!(found(&own_list("branches:")), []);
+
+    for (part, other) in [("--all-features ", ""), ("--locked --target", "# --target")] {
+        let no_command = found(&freebsd_workflow("a", "craft-a").replace(part, other));
+        assert!(matches!(no_command.as_slice(), [(path, 1, _)] if path == ".github/workflows/freebsd.yml"), "{no_command:?}");
+    }
+}
+
+#[test]
+fn the_freebsd_workflow_must_be_utf8() {
+    let workflow = ".github/workflows/freebsd.yml";
+    let tree = Tree::new("freebsd-encoding", &[("crates/a/src/lib.rs", ""), (workflow, "")]);
+    let path = tree.0.join(workflow);
+    std::fs::write(&path, [0xff]).unwrap();
+    let error = check_tests(&tree.0).unwrap_err();
+    assert!(
+        matches!(error, Error::Io { path: ref found, ref source } if *found == path && source.kind() == std::io::ErrorKind::InvalidData),
+        "{error:?}"
+    );
 }
 
 /// The repository's own test code stays within `design/test-lint.toml`. CI runs the same check on every pull request
