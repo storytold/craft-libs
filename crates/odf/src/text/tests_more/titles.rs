@@ -139,9 +139,9 @@ fn a_title_longer_than_the_cap_is_read_up_to_it() {
         let (title, _) = title_and_description(&import(&zip_of(&[("content.xml", content.as_bytes()), ("Pictures/a.png", &png())])).unwrap());
         let kept = title.chars().count();
         assert!(whole.starts_with(&title), "the title read is the start of the one written: {kept} characters");
-        assert!(kept <= cap, "{kept} characters of title were kept, over the cap of {cap}");
-        // More than either half: the text of every run and of both elements was read.
-        assert!(kept > read.chars().count() * half, "only {kept} characters of title were kept");
+        // All the room is used, to the character: the run that only partly fits is cut, not
+        // left out, and the text of every run and of both elements was read.
+        assert_eq!(kept, cap, "characters of title kept, against the cap");
     }
 }
 
