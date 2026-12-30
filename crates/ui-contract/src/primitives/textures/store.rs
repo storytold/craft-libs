@@ -53,7 +53,8 @@ impl Revision {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct TextureBudget {
-    /// The texture bytes held, 4 per texel, plus retained CPU source bytes.
+    /// The texture bytes held by the store, 4 per texel, plus retained CPU source bytes. Once the store releases a
+    /// texture, its bytes no longer count here, even if a memoized paint record keeps it allocated.
     pub max_bytes: usize,
     /// The entries held, pictures, empty and failed ones alike.
     pub max_entries: usize,
@@ -87,7 +88,8 @@ impl TextureBudget {
 /// changes what it holds; while `evict_requested` is true, the frame's first `state` or `put` drops every entry the
 /// previous frame did not show. Both calls run outside the store's lock.
 pub trait TextureLedger: Send + Sync {
-    /// The store now holds `bytes` of texture data.
+    /// The store now holds `bytes` of texture data. The count follows [`TextureBudget::max_bytes`], including
+    /// retained CPU source bytes and excluding textures held only by memoized paint records.
     fn held(&self, bytes: usize);
 
     /// Whether the app asks the store to drop what the frame did not show.
@@ -263,7 +265,7 @@ impl TextureState {
 pub struct TextureStatistics {
     /// Entries held: pictures, empty and failed ones.
     pub entries: usize,
-    /// Texture and retained CPU source bytes held.
+    /// Texture and retained CPU source bytes held by the store, counted as in [`TextureBudget::max_bytes`].
     pub bytes: usize,
     /// Uploads this frame.
     pub uploads: usize,
@@ -722,7 +724,8 @@ impl<K: TextureKey> TextureStore<K> {
     /// Keeps `key`'s own texture alive as long as the paint being recorded: a settled memoized view replays shapes that
     /// hold the texture's id without asking the store again, so the entry can be evicted meanwhile. Call it where the
     /// texture is painted, after `put`, `get_or_put` or `state`. Does nothing outside a recorded run, for a key with
-    /// no texture, and for a picture on a packed page: it does not hold the page.
+    /// no texture, and for a picture on a packed page: it does not hold the page. After eviction, the recorded
+    /// texture's bytes fall outside the store's [`TextureBudget::max_bytes`], statistics and ledger reports.
     pub fn keep_for_replay(&self, ctx: &Context, key: &K) {
         if crate::runtime::replay::recording(ctx)
             && let Some(handle) = self.with(ctx, |inner| inner.handle_of(key))
