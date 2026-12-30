@@ -1242,6 +1242,11 @@ impl ItemText {
         }
     }
 
+    /// Whether an item further out ended the list of level `level`, and no other one came since.
+    fn has_ended(&self, level: u8) -> bool {
+        self.ended.get(usize::from(level)).is_some_and(Option::is_some)
+    }
+
     /// Whether a paragraph of level `level` at `left` is further out than the list of its level that an item
     /// further out ended, and no other one came since: it may be the header of a new one.
     fn is_out_of_ended(&self, level: u8, left: f32) -> bool {
@@ -1330,14 +1335,15 @@ fn next_list(doc: &Document, bl: &Blocks, i: usize, level: u8, opts: FlowOpts) -
         let Some((l, text)) = numbered_text(doc, p, &rp) else {
             let item = p.props.list_item.filter(|l| *l >= level && at.holds(*l, rp.indent_left));
             let Some(l) = item.filter(|_| continues_item(&kind) || joined_whole(bl, k, opts, splits)) else { return none(k) };
+            let is_out = at.is_out_of_ended(l, rp.indent_left);
+            // One at the text of a list that ended is no header of the next one ([`flow_paras_at`]).
             if at.text(l).is_none()
+                && (is_out || !at.has_ended(l))
                 && let Some(header) = headers.get_mut(usize::from(l))
             {
                 header.push((k, rp.indent_left));
             }
-            if at.is_out_of_ended(l, rp.indent_left)
-                && let Some(left_at) = left_at.get_mut(usize::from(l))
-            {
+            if is_out && let Some(left_at) = left_at.get_mut(usize::from(l)) {
                 left_at.get_or_insert(k);
             }
             continue;
