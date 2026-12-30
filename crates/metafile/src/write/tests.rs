@@ -534,10 +534,13 @@ fn pict_writer_refuses_what_its_records_cannot_hold() {
 #[test]
 fn an_image_shorter_than_its_size_is_left_out_without_a_large_allocation() {
     let hollow = Arc::new(Image { width: 30_000, height: 30_000, rgba: vec![] });
-    let ops = [Op::Image { image: hollow, xf: Affine::scale(10.0), opacity: 1.0 }, fill(ellipse(5.0, 5.0, 50.0, 50.0), RED)];
+    let ops = [Op::Image { image: hollow.clone(), xf: Affine::scale(10.0), opacity: 1.0 }, fill(ellipse(5.0, 5.0, 50.0, 50.0), RED)];
     let b = write_emf(&ops, 200.0, 100.0);
     assert!(b.len() < 2000, "the EMF holds no bitmap: {} bytes", b.len());
     assert!(!emf_records(&b).iter().any(|(kind, _)| *kind == STRETCHDIBITS || *kind == ALPHABLEND));
+    // An image that is not drawn is neither charged to the budget nor reported.
+    let unseen = [Op::Image { image: hollow, xf: Affine::scale(10.0), opacity: 0.0 }];
+    assert!(!wmf(&unseen, page(200.0, 100.0)).unwrap().oversized_images, "an invisible image is not reported");
     let wmf = wmf(&ops, page(200.0, 100.0)).unwrap();
     assert!(wmf.oversized_images, "the WMF reports the image it left out");
     assert!(wmf.bytes.len() < 2000);
