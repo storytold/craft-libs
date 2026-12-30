@@ -69,6 +69,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
   sets it, so existing themes look the same. An app shows them once it paints its bars with them.
 - `schema_version` stays 1. A build without these names refuses a theme file that sets one, so apps take this version
   before a theme editor writes them.
+
 ### The focus of closed documents and windows leaves memory
 
 - Repinned egui at `1934b1694837761c72bc078cf4ea737ff24d76aa`, matching `craft::egui_fork::REV`. The winit pin does not
@@ -98,6 +99,34 @@ All crates share the workspace version. See [the versioning policy](docs/version
   rounded. Apps change nothing.
 - New `craft_window::native::NativeWindow::round_corners` and `Corners`: `round_corners` asks Windows 11 to cut the
   corners. Other systems do nothing. New `NativeWindow::untitled_at` finds a window without a title by its place on Windows.
+
+### craft-runner: an app can give jobs to an optional runner program
+
+- New crate, in `craft` as `craft::runner` with the feature `runner`. A runner is a program on the same computer.
+  `Runner` finds a running one or starts the installed one, sends it a picture, and returns a `Job` that the app looks at
+  when it draws. A computer without a runner is the ordinary state `Availability::NotInstalled`.
+- The first job type is `segment`: clicks or a short description select an object, and the result is an 8-bit mask with
+  the size of the picture. The result says which model or service did the work and whether anything left the computer.
+- `craft_runner::protocol` has the message types and builds for `wasm32`. `crates/runner/PROTOCOL.md` describes them.
+- The feature `runner-testing` adds `craft::runner::testing::StandInRunner`, a runner inside the test process.
+
+### craft-ipc: a client can send a picture to a server
+
+- `Client::picture_open` and `PictureClient` send a picture over a second connection and read the pictures that the
+  server made from it. A server takes pictures when it is started with `Server::start_with_pictures`, and it then lists
+  `pictures` in `caps`. Other servers and the frame transfer work as before.
+- `Client::call_reply` returns an error that the server sent as an `ErrorObject` with its code and data.
+- `Client::connect_within` sets how long the client waits for the connection, authentication and replies from methods such
+  as `Client::call` and `Client::hello`. On Linux a connection to a server whose queue is full now ends with
+  `LinkError::Timeout`. Before, it waited with no limit.
+- On Windows `launch::resolve` finds `<app>.exe` in a folder of `PATH`. Before, it looked only for `<app>`, and only when
+  the variable was spelled `PATH`.
+- `launch::resolve` no longer panics when an environment variable is not Unicode. `cache::private_cache_dir` no longer
+  panics either: it reads `CRAFT_LINK_CACHE_DIR`, `XDG_CACHE_HOME` and `HOME` in this order until one gives the folder,
+  and returns an error when one that it reads is not Unicode.
+- `launch::launch_at_within` is `launch_at` with a time limit for the answers of the started program.
+- `Client::reconnect` waits as long as `Client::connect_within` allows. `BulkClient::request_reply` returns
+  `LinkError::Invalid` for an error reply whose `error` is not a string. Before, it returned the text `frame error`.
 
 ### craft-design-lint: `test/short-limit` finds a short time limit that a test has to finish within
 
