@@ -84,6 +84,7 @@ use crate::markers::MIN_REASON;
 use crate::report::{Finding, Report};
 use crate::rules::{PARSE, is_test_attr, is_test_support_attr};
 use crate::systems::Systems;
+use crate::test_lint::{TestFeatures, own_features};
 use crate::{Baseline, Error};
 
 /// Rule id of a wall-clock bound in test code.
@@ -395,6 +396,8 @@ pub(crate) struct Targets {
     no_programs: HashSet<PathBuf>,
     /// Which targets the standard test harness runs.
     pub tests: TestTargets,
+    /// The features that each package turns on for all of its own tests.
+    pub test_features: TestFeatures,
 }
 
 /// What a `Cargo.toml` names a file as.
@@ -501,6 +504,8 @@ pub(crate) struct FileModules {
     pub purpose: Purpose,
     /// The systems that compile the file, by its inner attributes.
     systems: Systems,
+    /// The systems whose test build compiles the file, by its inner attributes.
+    test_systems: Systems,
     /// The modules it declares in other files, when a plain declaration loads the file and when `#[path]` does.
     pub declared: [Vec<ModDecl>; 2],
 }
@@ -511,6 +516,7 @@ impl FileModules {
             relative: relative.to_owned(),
             purpose: Purpose::of(&tree.attrs),
             systems: Systems::ALL.under(&tree.attrs),
+            test_systems: Systems::ALL.under_tests(&tree.attrs),
             declared: [false, true].map(|path_override| declared_modules(relative, tree, path_override)),
         }
     }
@@ -611,6 +617,7 @@ fn explicit_targets(root: &Path, manifests: &[PathBuf], report: &mut Report) -> 
         let package_name = package.and_then(|package| package.get("name")).and_then(toml::Value::as_str);
         if let Some(name) = package_name {
             targets.packages.insert(directory.to_owned(), name.to_owned());
+            targets.test_features.insert(directory.to_owned(), own_features(directory, &manifest));
         }
         // A package in an `examples` folder is an example as a whole.
         let example = is_developer_source(&relative);
@@ -700,6 +707,8 @@ pub(crate) struct FileUse {
     /// The systems that compile the file where it ships, by the `cfg` attributes of the declarations that lead to it.
     /// Those of the file itself do not count here.
     pub systems: Systems,
+    /// The systems whose test build compiles the file, by the same attributes.
+    pub test_systems: Systems,
     /// Why tests of the file never run.
     pub gap: Gap,
 }
@@ -764,7 +773,8 @@ pub(crate) fn file_uses(files: &[&FileModules], targets: &Targets, least: Purpos
             }
         }
     }
-    let uses = files.iter().zip(visited).zip(gaps(files, targets)).map(|((file, layouts), gap)| {
+    let built = gaps(files, targets).into_iter().zip(test_systems(files, &index, targets));
+    let uses = files.iter().zip(visited).zip(built).map(|((file, layouts), (gap, test_systems))| {
         let reached = |reach: Reach| layouts.iter().filter_map(|visited| visited[reach as usize]).reduce(Systems::or);
         let ships = reached(Reach::Shipped);
         FileUse {
@@ -772,10 +782,44 @@ pub(crate) fn file_uses(files: &[&FileModules], targets: &Targets, least: Purpos
             ships: ships.is_some(),
             crate_root: is_crate_root(&file.relative, targets),
             systems: ships.unwrap_or_default(),
+            test_systems,
             gap,
         }
     });
     uses.collect()
+}
+
+/// The systems whose test build compiles each file, by the `cfg` attributes of the declarations that lead to it. `index`
+/// has the place of each file by its path. A file that nothing declares, or that a target starts at, is for every system.
+fn test_systems(files: &[&FileModules], index: &HashMap<&Path, usize>, targets: &Targets) -> Vec<Systems> {
+    let declarations = files.iter().flat_map(|file| &file.declared).flatten();
+    let declared: HashSet<&Path> = declarations.flat_map(|decl| decl.candidates.iter().map(PathBuf::as_path)).collect();
+    // A file finds its own modules in another folder when a target or a `#[path]` loads it, so each way counts apart.
+    let mut found = vec![[Systems::NONE; 2]; files.len()];
+    let mut pending: Vec<(usize, usize)> = Vec::new();
+    for (i, file) in files.iter().enumerate() {
+        let path = file.relative.as_path();
+        let free = !declared.contains(path);
+        let root = is_crate_root(path, targets) || targets.tests.starts_at(path) || free && (is_test_source(path) || path.ends_with("main.rs"));
+        if root || free {
+            found[i][usize::from(root)] = Systems::ALL;
+            pending.push((i, usize::from(root)));
+        }
+    }
+    while let Some((i, layout)) = pending.pop() {
+        let systems = found[i][layout].and(files[i].test_systems);
+        for decl in &files[i].declared[layout] {
+            for &child in decl.candidates.iter().filter_map(|path| index.get(path.as_path())) {
+                let known = &mut found[child][usize::from(decl.path_override)];
+                let joined = known.or(systems.and(decl.test_systems));
+                if joined != *known {
+                    *known = joined;
+                    pending.push((child, usize::from(decl.path_override)));
+                }
+            }
+        }
+    }
+    found.into_iter().map(|[plain, by_path]| plain.or(by_path)).collect()
 }
 
 /// A `mod name;` declaration: the files it may load, and what it is for and which systems compile it, by its attributes
@@ -785,6 +829,26 @@ pub(crate) struct ModDecl {
     pub path_override: bool,
     pub purpose: Purpose,
     systems: Systems,
+    /// The systems whose test build compiles the module.
+    test_systems: Systems,
+}
+
+/// What the modules around an item are for, and the systems that compile them, outside tests and in the test build.
+#[derive(Clone, Copy)]
+struct Around {
+    purpose: Purpose,
+    systems: Systems,
+    test_systems: Systems,
+}
+
+impl Around {
+    fn under(self, attrs: &[Attribute]) -> Self {
+        Self { purpose: self.purpose.max(Purpose::of(attrs)), systems: self.systems.under(attrs), test_systems: self.test_systems.under_tests(attrs) }
+    }
+
+    fn declares(self, candidates: Vec<PathBuf>, path_override: bool) -> ModDecl {
+        ModDecl { candidates, path_override, purpose: self.purpose, systems: self.systems, test_systems: self.test_systems }
+    }
 }
 
 fn declared_modules(relative: &Path, tree: &syn::File, path_override: bool) -> Vec<ModDecl> {
@@ -792,22 +856,22 @@ fn declared_modules(relative: &Path, tree: &syn::File, path_override: bool) -> V
     let name = relative.file_name().and_then(|n| n.to_str()).unwrap_or_default();
     let dir = if path_override || name == "mod.rs" { file_dir.to_owned() } else { file_dir.join(relative.file_stem().unwrap_or_default()) };
     let mut out = Vec::new();
-    collect_mods(&tree.items, file_dir, &dir, false, (Purpose::Product, Systems::ALL), &mut out);
+    let outer = Around { purpose: Purpose::Product, systems: Systems::ALL, test_systems: Systems::ALL };
+    collect_mods(&tree.items, file_dir, &dir, false, outer, &mut out);
     out
 }
 
 /// `outer` is what the modules around `items` are for, and the systems that compile them.
-fn collect_mods(items: &[Item], file_dir: &Path, dir: &Path, inline: bool, outer: (Purpose, Systems), out: &mut Vec<ModDecl>) {
+fn collect_mods(items: &[Item], file_dir: &Path, dir: &Path, inline: bool, outer: Around, out: &mut Vec<ModDecl>) {
     for item in items {
         let Item::Mod(m) = item else { continue };
-        let under = |(purpose, systems): (Purpose, Systems), attrs: &[Attribute]| (purpose.max(Purpose::of(attrs)), systems.under(attrs));
-        let (mut purpose, mut systems) = under(outer, &m.attrs);
+        let mut around = outer.under(&m.attrs);
         let name = m.ident.unraw().to_string();
         let path = path_attr(&m.attrs);
         match &m.content {
             Some((_, inner)) => {
                 let sub = path.map_or_else(|| dir.join(&name), |p| dir.join(p));
-                collect_mods(inner, file_dir, &sub, true, (purpose, systems), out);
+                collect_mods(inner, file_dir, &sub, true, around, out);
             }
             None => {
                 let path_override = path.is_some();
@@ -815,15 +879,14 @@ fn collect_mods(items: &[Item], file_dir: &Path, dir: &Path, inline: bool, outer
                 // The first path whose condition holds names the file, and the plain one or the default name is for when none does.
                 for (condition, p) in conditional_paths(&m.attrs) {
                     let (when, unless): (Attribute, Attribute) = (parse_quote!(#[cfg(#condition)]), parse_quote!(#[cfg(not(#condition))]));
-                    let (when_purpose, when_systems) = under((purpose, systems), &[when]);
-                    out.push(ModDecl { candidates: vec![at(p)], path_override: true, purpose: when_purpose, systems: when_systems });
-                    (purpose, systems) = under((purpose, systems), &[unless]);
+                    out.push(around.under(&[when]).declares(vec![at(p)], true));
+                    around = around.under(&[unless]);
                 }
                 let candidates = match path {
                     Some(p) => vec![at(p)],
                     None => vec![normalize(&dir.join(format!("{name}.rs"))), normalize(&dir.join(&name).join("mod.rs"))],
                 };
-                out.push(ModDecl { candidates, path_override, purpose, systems });
+                out.push(around.declares(candidates, path_override));
             }
         }
     }

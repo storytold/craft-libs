@@ -8,7 +8,10 @@
 //! - `test/committed-text`: an equality assertion between the whole text of a committed file and text that is not
 //!   computed from a committed file, when `.gitattributes` does not fix the file's line endings. A Windows checkout
 //!   gives the file CRLF. The file is named by `include_str!`, `include_bytes!`, or a read of a path built from
-//!   `CARGO_MANIFEST_DIR` and literals;
+//!   `CARGO_MANIFEST_DIR` and literals. Without fixed line endings, two more files are reported where `include_str!` or
+//!   `include_bytes!` names them: in test code, a file in a folder for fixtures (`testdata`, `fixtures`, `golden`,
+//!   `snapshots` and the like) that is no Rust source, and anywhere, a file for Linux by its extension (`.sh`, `.repo`,
+//!   `.sources`, `.service`, `.desktop`, `.install`, `.flatpakrepo`);
 //! - `test/thread-jobs`: `Host::builder(..)` without `.jobs(..)`, in a test that settles or idles a fixture and reads
 //!   `texture_id`, itself or through functions of its file. The default jobs run on threads, so a picture's job can
 //!   finish after the fixture stops;
@@ -197,7 +200,33 @@
 //!   Where only skipped targets compile the file, the rule also reports a `#[trial]`. A library's trials can run in the
 //!   crates that use it, so there it reports only a trial under `#[cfg(test)]`, which is off for them. The targets come
 //!   from the manifests, and their module declarations tell which files they compile, `#[path]` included. A test inside
-//!   a macro's tokens counts too. The `cfg` of a module declaration is read only for the trials of a library.
+//!   a macro's tokens counts too. The `cfg` of a module declaration is read only for the trials of a library;
+//! - `test/system-helper`: a private function, constant or static of test code that only code under a `cfg` for other
+//!   systems uses, such as a helper of `#[cfg(unix)]` tests. It is dead code in the test build of the systems left out,
+//!   and only their lint job says so. The `cfg` of the item, of what is around it and of the declarations that lead to the
+//!   file count, and a use in another helper counts where that one is used. A name in a macro, a string or an attribute is
+//!   a use. The rule skips a name that a local, a parameter or a second module has too, an item under an `allow` of dead
+//!   code or with an attribute it does not know, and a file whose modules in other files can use the helper;
+//! - `test/feature-off`: a test under a `cfg` that needs a feature off, in a crate whose `[dev-dependencies]` name the crate
+//!   itself with that feature. Cargo then turns the feature on in every test build, also with `--no-default-features`, so
+//!   the test never runs. The features that the listed ones turn on count, and so do the default ones unless
+//!   `default-features = false`. The rule reads the `cfg` attributes of the test and of what is around it in its file, not
+//!   those of a module declaration in another file, and no dependency under a `target`. It skips a library's `#[trial]`
+//!   outside `#[cfg(test)]`, which the tests of another crate can run;
+//! - `test/replay-count`: `assert_eq!` of how often a memoized view ran with an earlier count held in a local, which says
+//!   that the view replays. The replay audit (`CRAFT_UI_AUDIT_REPLAY=1`), with which CI runs the interface tests again, runs
+//!   each view that would replay. The count is a static, a `thread_local!` or a local that the function or closure given to
+//!   `MemoView::new(..)` adds one to in each run. A test passes when it, the view or a function of the file that it calls
+//!   names `in_audit_run`, or `audit_replays` other than to turn the audit on;
+//! - `test/socket-wait`: in a test that Windows compiles, `shutdown(Shutdown::Both)` or `Shutdown::Read` on a socket that a
+//!   thread reads, when the test then waits for a thread. On Windows, `shutdown` does not end a read that has begun.
+//!   `cancel_io`, `CancelIoEx` or `CancelSynchronousIo` on the same socket after the shutdown ends it. On an open socket
+//!   the read can start to wait again. Where a test cancels a read, the rule reports
+//!   `read.join().unwrap().unwrap()` on the reading thread, since a canceled read returns no bytes on some versions of
+//!   Windows and fails on others. The end of the other side ends the read too, so a test passes when it drops something or
+//!   shuts another socket down before the wait, or gives a local to a thread that does not read this socket. The drop of
+//!   a lock's guard or of the test's own handle of the socket, and `Shutdown::Read` on another socket, do not count. A
+//!   shutdown in a test that names `windows` or `unix` passes.
 //!
 //! The five rules from `test/save-key` to `test/wheel-focus` go by names, so a helper, a closure or a rect can hide a
 //! finding on another one of the same name.
@@ -212,13 +241,18 @@
 //! reports a marker that has no reason or covers nothing.
 
 mod copied_samples;
+mod feature_off;
+mod fixture_text;
 mod freebsd_lint;
 mod held_folder;
 mod logged_credential;
 mod private_mode;
 mod random_seed;
 mod random_source;
+mod replay_count;
 mod root_command;
+mod socket_wait;
+mod system_helper;
 mod system_unwrap;
 mod thread_spawn;
 mod ui_rules;
@@ -243,6 +277,8 @@ use syn::spanned::Spanned as _;
 use syn::visit::{self, Visit};
 use syn::{Attribute, BinOp, Block, Expr, ExprCall, ExprMethodCall, Item, Lit, Macro, Member, Pat, Signature, Token, Type, UseTree, Visibility};
 
+use self::feature_off::Gated;
+pub(crate) use self::feature_off::{TestFeatures, own_features};
 use self::freebsd_lint::Difference;
 use self::unflushed::AtomicWrites;
 use self::wheel_focus::WheelFocus;
@@ -284,6 +320,14 @@ pub const WHEEL_FOCUS: &str = "test/wheel-focus";
 pub const RANDOM_SEED: &str = "test/random-seed";
 /// Rule id of an `unwrap` that clippy refuses in the tests of one system alone.
 pub const SYSTEM_UNWRAP: &str = "test/system-unwrap";
+/// Rule id of a helper that is dead code in the test build of a system, since only the tests of others use it.
+pub const SYSTEM_HELPER: &str = "test/system-helper";
+/// Rule id of a test that needs a feature off, in a crate whose test builds always have it.
+pub const FEATURE_OFF: &str = "test/feature-off";
+/// Rule id of a test that expects no run of a memoized view, which the replay audit runs.
+pub const REPLAY_COUNT: &str = "test/replay-count";
+/// Rule id of a test that ends a read of a socket on another thread the way only some systems do.
+pub const SOCKET_WAIT: &str = "test/socket-wait";
 /// Rule id of an atomic write whose caller takes a failed folder flush for a failed write.
 pub const UNFLUSHED: &str = "atomic/unflushed";
 /// Rule id of a thread whose start panics when the system can start no more threads.
@@ -310,7 +354,7 @@ pub const TEST_MARKER: &str = "test/marker";
 /// The baseline `craft-design-lint test-lint` reads by default, relative to the root.
 pub const TEST_LINT_BASELINE: &str = "design/test-lint.toml";
 
-const FORMS: [MarkerForm; 23] = [
+const FORMS: [MarkerForm; 27] = [
     MarkerForm { prefix: "test/temp-path-text: allow", rule: TEST_MARKER, covers: "test/temp-path-text finding" },
     MarkerForm { prefix: "test/committed-text: allow", rule: TEST_MARKER, covers: "test/committed-text finding" },
     MarkerForm { prefix: "test/thread-jobs: allow", rule: TEST_MARKER, covers: "test/thread-jobs finding" },
@@ -334,9 +378,13 @@ const FORMS: [MarkerForm; 23] = [
     MarkerForm { prefix: "server/waiting-places: allow", rule: TEST_MARKER, covers: "server/waiting-places finding" },
     MarkerForm { prefix: "image/copied-samples: allow", rule: TEST_MARKER, covers: "image/copied-samples finding" },
     MarkerForm { prefix: "test/harness: allow", rule: TEST_MARKER, covers: "test/harness finding" },
+    MarkerForm { prefix: "test/system-helper: allow", rule: TEST_MARKER, covers: "test/system-helper finding" },
+    MarkerForm { prefix: "test/feature-off: allow", rule: TEST_MARKER, covers: "test/feature-off finding" },
+    MarkerForm { prefix: "test/replay-count: allow", rule: TEST_MARKER, covers: "test/replay-count finding" },
+    MarkerForm { prefix: "test/socket-wait: allow", rule: TEST_MARKER, covers: "test/socket-wait finding" },
 ];
 /// The rule that each entry of [`FORMS`] exempts.
-const RULES: [&str; 23] = [
+const RULES: [&str; 27] = [
     TEMP_PATH_TEXT,
     COMMITTED_TEXT,
     THREAD_JOBS,
@@ -360,6 +408,10 @@ const RULES: [&str; 23] = [
     WAITING_PLACES,
     COPIED_SAMPLES,
     HARNESS,
+    SYSTEM_HELPER,
+    FEATURE_OFF,
+    REPLAY_COUNT,
+    SOCKET_WAIT,
 ];
 
 const USAGE: &str = "usage:
@@ -371,7 +423,10 @@ const USAGE: &str = "usage:
       the process id, servers that do not count connections that have not signed in apart, font store files used by
       path in a folder that is held open, images made with a copy of the decoded samples, commands that run as
       root and do not say in a marker why they are safe, tests that never run because their target has no test
-      harness or cargo test skips it, and crates whose FreeBSD code <root>/.github/workflows/freebsd.yml does not lint.
+      harness, cargo test skips it or a feature they need off is always on, fixtures and scripts that a Windows
+      checkout changes, helpers that only the tests of some systems use, tests that the replay audit of memoized
+      views fails, tests that end the read of a socket the way only some systems do, and crates whose FreeBSD code
+      <root>/.github/workflows/freebsd.yml does not lint.
       Fails when a file has more findings of a rule than its entry in the baseline (default
       <root>/design/test-lint.toml; none when that file is missing). --write-baseline records the current counts;
       --all lists every site and does not fail.";
@@ -453,6 +508,11 @@ pub fn check_tests(root: &Path) -> Result<Report, Error> {
         if let Some(difference) = scan.freebsd.take() {
             differences.entry(crate_of(&scan.path)).or_insert_with(|| (scan.path.clone(), difference));
         }
+    }
+    for scan in &mut scans {
+        let (unbuilt, functions) = feature_off::check(&scan.path, std::mem::take(&mut scan.gated), &targets.test_features);
+        scan.findings.extend(unbuilt);
+        scan.functions.extend(functions);
     }
     let mut packages = targets.packages;
     packages.retain(|folder, _| folder.parent() == Some(Path::new("crates")));
@@ -544,13 +604,13 @@ fn scan_files(
 /// The findings of one file's source at `path` (from the workspace root), with no path set. `test_file` makes the
 /// whole file test code. `converts` tells whether a checkout may change the line endings of the committed file at a
 /// path from the workspace root. Helpers of other files are unknown, so `test/no-assertion` counts only this file's.
-/// This function does not check `ci/freebsd-lint` or `test/harness`, which need the manifests.
+/// This function does not check `ci/freebsd-lint`, `test/harness` or `test/feature-off`, which need the manifests.
 pub fn analyze_tests(src: &str, path: &Path, test_file: bool, converts: &dyn Fn(&Path) -> bool) -> Vec<Finding> {
     match syn::parse_file(src) {
         Ok(tree) => {
             let crate_root = is_crate_root(path, &Targets::default());
             let ships = !test_file && !is_developer_source(path);
-            let file = FileUse { test: test_file, ships, crate_root, systems: Systems::ALL, gap: Gap::None };
+            let file = FileUse { test: test_file, ships, crate_root, systems: Systems::ALL, test_systems: Systems::ALL, gap: Gap::None };
             let mut scan = FileScan::of(src, &tree, file, path, converts);
             let asserting = Asserting::of(std::iter::once((path, std::mem::take(&mut scan.bodies))));
             scan.finish(&asserting)
@@ -579,6 +639,8 @@ struct FileScan {
     bodies: Vec<(String, Body)>,
     /// The first condition outside test code that holds on one of Linux and FreeBSD alone.
     freebsd: Option<Difference>,
+    /// The tests under a `cfg` that names a feature.
+    gated: Vec<Gated>,
 }
 
 /// The rules for code that ships whose marker above a function covers the function's findings of that rule.
@@ -611,6 +673,15 @@ impl FileScan {
         // crate than the library, whose root has the `deny` of these lints.
         if !file.test && src.contains("cfg") {
             outside_tests.extend(system_unwrap::check(tree));
+        }
+        if (test > 0 || src.contains("test")) && src.contains("cfg") {
+            outside_tests.extend(system_helper::check(tree, test > 0, file.test_systems));
+        }
+        if socket_wait::applies(src) {
+            outside_tests.extend(socket_wait::check(tree, file.test_systems));
+        }
+        if src.contains("MemoView") {
+            outside_tests.extend(replay_count::check(tree));
         }
         // A file that a product module and a test both declare ships too.
         if file.ships && !is_kit(path) && src.contains("spawn") {
@@ -666,8 +737,15 @@ impl FileScan {
         functions.extend(properties);
         // The walk takes no function for a test that only a `cfg_attr` makes one.
         functions.extend(unrun_functions);
+        if src.contains("include_") {
+            // A comparison of the file is reported once, as a whole.
+            let compared: Vec<(usize, usize)> = findings.iter().filter(|f| f.rule == COMMITTED_TEXT).map(|f| (f.line, f.end_line)).collect();
+            let included = fixture_text::check(tree, path, test > 0, converts).into_iter();
+            findings.extend(included.filter(|f| !compared.iter().any(|(start, end)| (start..=end).contains(&&f.line))));
+        }
         let markers = FORMS.each_ref().map(|form| markers(form, src, &lines));
-        Self { path: path.to_owned(), findings, silent, markers, functions, shipped, bodies, freebsd }
+        let gated = if src.contains("feature") { feature_off::gated(tree) } else { Vec::new() };
+        Self { path: path.to_owned(), findings, silent, markers, functions, shipped, bodies, freebsd, gated }
     }
 
     /// The findings after the markers, when `asserting` names the helpers that assert.
