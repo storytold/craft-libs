@@ -223,6 +223,7 @@ pub fn svg_budgeted(parts: &[Part], setup: &ScoreSetup, budget: usize) -> Result
     }
     over_budget(&o, budget)?;
     let bar_w = (staff_x1 - staff_x0) / per as f64;
+    let sharp_room = first_sharp_room(parts, n_measures, SP);
     for sys in 0..systems {
         let y_sys = top + sys as f64 * sys_h;
         for (pi, p) in parts.iter().enumerate() {
@@ -261,8 +262,9 @@ pub fn svg_budgeted(parts: &[Part], setup: &ScoreSetup, budget: usize) -> Result
                     let _ = writeln!(o, "<text x=\"{:.1}\" y=\"{:.1}\" font-size=\"9\">{}</text>", x0 + 2.0, y0 - 8.0, mi + 1);
                 }
                 let before = mi.checked_sub(1).and_then(|i| p.measures.get(i));
-                // Room before the first note, at most half of what the notes have.
-                let signature = time_signature(&mut o, x0 + 3.0, y0, SP, m, before).min((bar_w - 16.0) / 2.0);
+                // Room before the first note: the signature takes at most half of what the notes have.
+                let signature = time_signature(&mut o, x0 + 3.0, y0, SP, m, before, (bar_w - 16.0) / 2.0)
+                    .map_or(0.0, |width| width + sharp_room.get(mi).copied().unwrap_or(0.0));
                 let total: u32 = m.items.iter().map(|i| i.units).sum::<u32>().max(1);
                 let mut acc = 0u32;
                 for it in &m.items {
@@ -400,23 +402,35 @@ fn rest(o: &mut String, x: f64, y0: f64, sp: f64, units: u32) {
     }
 }
 
+/// The room each measure needs between its time signature and its first note for a sharp: none, or
+/// `room` when a part starts it with one. All parts share it, so notes played together stay aligned.
+fn first_sharp_room(parts: &[Part], measures: usize, room: f64) -> Vec<f64> {
+    let starts_sharp = |mi: usize| {
+        let mut first = parts.iter().filter_map(|p| p.measures.get(mi)?.items.first());
+        first.any(|it| it.pitches.iter().any(|pitch| spell(*pitch).1 != 0))
+    };
+    (0..measures).map(|mi| if starts_sharp(mi) { room } else { 0.0 }).collect()
+}
+
 /// The meter of `m` from `x`, its numbers over each other and each two staff spaces high, when the
-/// measure `before` it has another or there is none; returns the width it takes.
-fn time_signature(o: &mut String, x: f64, y0: f64, sp: f64, m: &Measure, before: Option<&Measure>) -> f64 {
+/// measure `before` it has another or there is none; returns the width it takes when drawn. It is
+/// smaller when it would take more than `room`.
+fn time_signature(o: &mut String, x: f64, y0: f64, sp: f64, m: &Measure, before: Option<&Measure>, room: f64) -> Option<f64> {
     if before.is_some_and(|b| (b.numerator, b.denominator) == (m.numerator, m.denominator)) {
-        return 0.0;
+        return None;
     }
     let digits = m.numerator.max(m.denominator).to_string().len();
-    let width = sp * 1.5 * digits as f64;
+    let scale = (room / (sp * 1.5 * digits as f64 + sp / 2.0)).min(1.0);
+    let width = sp * 1.5 * digits as f64 * scale;
     for (number, baseline) in [(m.numerator, y0 + 2.0 * sp), (m.denominator, y0 + 4.0 * sp)] {
         let _ = writeln!(
             o,
             "<text x=\"{:.1}\" y=\"{baseline:.1}\" font-size=\"{:.1}\" font-weight=\"bold\" text-anchor=\"middle\">{number}</text>",
             x + width / 2.0,
-            sp * 3.0
+            sp * 3.0 * scale
         );
     }
-    width + sp / 2.0
+    Some(width + sp / 2.0 * scale)
 }
 
 // Public notation data can come from callers other than SoundCraft's bounded layout.
@@ -511,6 +525,29 @@ mod tests {
         let first_number = drawn.lines().find(bold).unwrap();
         let first_note = drawn.lines().find(|l| l.starts_with("<ellipse")).unwrap();
         assert!(attribute(first_number, " x=") < attribute(first_note, " cx="));
+    }
+    /// In the narrowest bars a wide meter stays in its bar, clear of the first note and its sharp,
+    /// and the notes stay in order.
+    #[test]
+    fn a_time_signature_fits_a_narrow_bar() {
+        let item = |pitch| Item { pitches: vec![pitch], units: 8, tie_start: vec![], tie_stop: vec![] };
+        for bars_per_system in [1, 4, 16] {
+            for (numerator, denominator) in [(4, 4), (12, 8)] {
+                let measure = Measure { numerator, denominator, items: vec![item(66), item(67), item(69)] };
+                let part = Part { name: "Keys".into(), bass: false, measures: vec![measure] };
+                let drawn = svg(&[part], &ScoreSetup { bars_per_system, show_track_names: true, ..setup() }).unwrap();
+                let number = |line: &str, name: &str| -> f64 { line.split(name).nth(1).unwrap().split('"').nth(1).unwrap().parse().unwrap() };
+                // A digit is about half as wide as the font is high.
+                let half = f64::from(numerator.to_string().len() as u32) / 4.0;
+                let meter = drawn.lines().find(|l| l.contains("bold")).unwrap();
+                let end = number(meter, " x=") + half * number(meter, "font-size=");
+                let sharp = number(drawn.lines().find(|l| l.contains('♯')).unwrap(), " x=");
+                let heads: Vec<f64> = drawn.lines().filter(|l| l.starts_with("<ellipse")).map(|l| number(l, " cx=")).collect();
+                let bar_line = drawn.lines().find(|l| l.ends_with("stroke-width=\"1\"/>")).map(|l| number(l, " x1=")).unwrap();
+                assert!(end <= sharp && sharp < heads[0], "{bars_per_system} bars, {numerator}/{denominator}: {end} {sharp} {heads:?}");
+                assert!(heads.is_sorted_by(|a, b| a < b) && heads.iter().all(|x| *x < bar_line), "{heads:?} {bar_line}");
+            }
+        }
     }
     #[test]
     fn spelling_and_staff_steps() {
