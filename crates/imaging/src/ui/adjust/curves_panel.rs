@@ -518,13 +518,6 @@ impl<'a> CurvesPanel<'a> {
             let tone = channels.as_slice().get(channel);
             let color = tone.map_or(ChannelColor::Channel(DataChannel::Luma), ToneChannel::color);
             let name = tone.map_or(Label::Empty, |c| c.label(&words));
-            let data = histograms.get(channel).filter(|_| display.histogram).map(|counts| {
-                let mut counts = *counts;
-                if ink {
-                    counts.reverse();
-                }
-                HistogramData::tone(&counts, color)
-            });
             let overlays = if display.overlays { overlays_for(&channels, channel, &value.curves) } else { &[] };
             let composite = channels.is_composite(channel) && !channels.is_isolated();
             let key = modifier_words(os, if pencil { Mods::SHIFT } else { Mods::CMD });
@@ -586,6 +579,15 @@ impl<'a> CurvesPanel<'a> {
                 display.ink = amount.output.value().copied().unwrap_or(ink);
             }
 
+            // The graph, histogram, ramps and fields all use the same current display units.
+            let ink = display.ink;
+            let data = histograms.get(channel).filter(|_| display.histogram).map(|counts| {
+                let mut counts = *counts;
+                if ink {
+                    counts.reverse();
+                }
+                HistogramData::tone(&counts, color)
+            });
             let selection = if picked == channel { select.or(kept_selection) } else { None };
             let sample = sampler.as_deref();
             let mut editor = CurveEditor::new(name, Bind::given(curve.clone()))

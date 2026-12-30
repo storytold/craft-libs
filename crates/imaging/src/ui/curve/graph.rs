@@ -116,11 +116,14 @@ fn samples(points: &[[f32; 2]], corners: &[bool], sampler: Option<&CurveSampler<
 pub(super) struct Map {
     pub area: Rect,
     pub levels: f32,
+    /// Ink axes show the complement of each stored light level.
+    pub ink: bool,
 }
 
 impl Map {
     fn screen(&self, q: [f32; 2]) -> Pos2 {
         let a = self.area;
+        let q = q.map(|level| axis_level(level, self.levels, self.ink));
         pos2(a.left() + q[0] / self.levels * a.width(), a.bottom() - q[1] / self.levels * a.height())
     }
 
@@ -129,7 +132,7 @@ impl Map {
         let a = self.area;
         let x = (p.x - a.left()) / a.width().max(1.0) * self.levels;
         let y = (a.bottom() - p.y) / a.height().max(1.0) * self.levels;
-        [x.clamp(0.0, self.levels), y.clamp(0.0, self.levels)]
+        [x, y].map(|level| axis_level(level.clamp(0.0, self.levels), self.levels, self.ink))
     }
 
     /// The point of `points` nearest `pos` within `radius`.
@@ -142,6 +145,11 @@ impl Map {
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(i, _)| i)
     }
+}
+
+/// The displayed axis level (brightness or its ink complement); the same mapping converts back.
+pub(super) fn axis_level(level: f32, levels: f32, ink: bool) -> f32 {
+    if ink { levels - level } else { level }
 }
 
 /// The look of a plot: the frame, the histogram inks, the diagonal and the curves per channel; the quarter grid is
@@ -407,7 +415,7 @@ impl Deref for CurveGraphOutput {
 /// histogram backdrop, the tone bars and the points. A press on a point drags it, a press on the plot adds a point
 /// there, and the keys select, nudge, add and delete points. Pencil mode draws one output per input level. The
 /// selection comes in as a prop and goes out in the output. Input runs left to right under a right-to-left interface
-/// too (`ltr_axis`): Right Arrow nudges a point to a higher input in either direction.
+/// too (`ltr_axis`): Right Arrow nudges a point towards a higher displayed input in either direction.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
 #[component(content_painter)]
 pub struct CurveGraph<'a> {
@@ -457,9 +465,9 @@ pub struct CurveGraph<'a> {
     /// Accessible values in percent of the levels.
     #[prop(flag)]
     percent: bool,
-    /// Whether tone ramps run from light to dark, following ink coverage.
+    /// Complement both axes, accessible percentages and tone ramps to present ink coverage.
     #[prop(flag)]
-    ink_ramps: bool,
+    ink_percent: bool,
     /// The top of the accessible values' scale, when it is not the levels.
     field_levels: Option<u32>,
     /// The active channel's histogram, drawn behind the curve.
@@ -508,7 +516,7 @@ impl<'a> CurveGraph<'a> {
             domain: CurveDomain::Tone,
             handles: PointHandles::Square,
             percent: false,
-            ink_ramps: false,
+            ink_percent: false,
             field_levels: None,
             histogram: None,
             overlays: &[],
@@ -584,7 +592,7 @@ impl<'a> CurveGraph<'a> {
         let under =
             Rect::from_min_max(pos2(area.left(), plot.bottom() + style.bar_gap), pos2(area.right(), plot.bottom() + style.bar_gap + style.bar));
         let left = Rect::from_min_max(pos2(plot.left() - style.bar_gap - style.bar, area.top()), pos2(plot.left() - style.bar_gap, area.bottom()));
-        Frame { plot, map: Map { area, levels: self.levels }, under, left }
+        Frame { plot, map: Map { area, levels: self.levels, ink: self.ink_percent }, under, left }
     }
 
     /// Whether the graph shows points: a point curve outside pencil mode.
@@ -595,9 +603,9 @@ impl<'a> CurveGraph<'a> {
     /// The value text of a level as the fields write it: whole levels, a whole percent, or a whole value of the field
     /// levels.
     fn level_text(&self, cx: &Cx<'_, Self>, words: &CurveWords, level: f32) -> String {
-        match (self.percent, self.field_levels) {
+        match (self.percent || self.ink_percent, self.field_levels) {
             (true, _) => {
-                let percent = (level / self.levels * 100.0).round();
+                let percent = (axis_level(level, self.levels, self.ink_percent) / self.levels * 100.0).round();
                 words.percent.fill(&[("n", cx.format().number(f64::from(percent), 0).as_str())])
             }
             (false, Some(top)) => cx.format().number((f64::from(level) / f64::from(self.levels) * f64::from(top)).round(), 0),
@@ -943,7 +951,7 @@ impl Component for CurveGraph<'_> {
                 ui.child("under", frame.under, ToneRamp::new(&stops));
             } else {
                 let mut stops = [DataColor::new(Color32::from_gray(0)), style.bar_ends[color.index()]];
-                if self.ink_ramps {
+                if self.ink_percent {
                     stops.reverse();
                 }
                 ui.child("under", frame.under, ToneRamp::new(&stops));
@@ -1051,6 +1059,8 @@ impl CurveGraph<'_> {
                 NavMove::Down => (0.0, -1.0),
                 _ => continue,
             };
+            // The key moves in the displayed direction; the stored axes are reversed in ink view.
+            let steps = if self.ink_percent { -steps } else { steps };
             by = [by[0] + dx * steps, by[1] + dy * steps];
         }
         let Some(at) = selected else { return selected };

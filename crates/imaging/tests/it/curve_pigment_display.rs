@@ -9,8 +9,9 @@ use craft_host::{AppInfo, Host};
 use craft_imaging::ui::adjust::{CurvesMode, CurvesPanel, ToneChannels, ToneCurves, ToneSpace};
 use craft_imaging::ui::curve::Curve;
 use craft_ui::contract::{Bind, Role};
+use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Fixture, Target, trial};
-use egui::{Key, Modifiers, Rect, Shape, vec2};
+use egui::{Key, Modifiers, Rect, Shape, pos2, vec2};
 
 const LIGHT: &str = "Light (0-255)";
 const INK: &str = "Pigment/Ink %";
@@ -28,14 +29,18 @@ impl Rig {
     }
 
     fn with_field_levels(field_levels: Option<u32>) -> Self {
+        let mut bins = [1; 256];
+        bins[..128].fill(30);
+        Self::with_point_and_bins(field_levels, [125.0, 126.0], bins)
+    }
+
+    fn with_point_and_bins(field_levels: Option<u32>, point: [f32; 2], bins: [u32; 256]) -> Self {
         let channels = ToneChannels::of(ToneSpace::Cmyk, false);
         let mut curves = ToneCurves::identity(&channels);
-        curves.curves[0] = Curve::smooth(vec![[0.0, 0.0], [125.0, 126.0], [255.0, 255.0]]);
+        curves.curves[0] = Curve::smooth(vec![[0.0, 0.0], point, [255.0, 255.0]]);
         let curves = Rc::new(RefCell::new(curves));
         let edits = Rc::new(Cell::new(0));
         let (bound, reported) = (Rc::clone(&curves), Rc::clone(&edits));
-        let mut bins = [1; 256];
-        bins[..128].fill(30);
         let histograms = [bins];
         let mut fixture = Fixture::new(move |ui| {
             let mut curves = bound.borrow_mut();
@@ -91,7 +96,7 @@ fn switching_ink_units_with_the_keyboard_keeps_the_underlying_curve() {
     assert_eq!(rig.fixture.tree().focused_key(), rig.radio(INK).node);
     rig.fixture.key(Key::Space, Modifiers::NONE).settle();
     assert!(rig.checked(INK));
-    assert_eq!((rig.field_value("Input"), rig.field_value("Output")), (49.0, 49.0));
+    assert_eq!((rig.field_value("Input"), rig.field_value("Output")), (51.0, 51.0));
 
     rig.fixture.key(Key::ArrowLeft, Modifiers::NONE).settle();
     assert_eq!(rig.fixture.tree().focused_key(), rig.radio(LIGHT).node);
@@ -120,7 +125,7 @@ fn light_label_matches_the_host_field_scale() {
 
         rig.click(INK);
         assert!(rig.checked(INK));
-        assert_eq!(fields(&rig), (49.0, 49.0));
+        assert_eq!(fields(&rig), (51.0, 51.0));
         rig.click(deep_light);
         assert!(rig.checked(deep_light));
         assert_eq!(fields(&rig), deep_fields);
@@ -135,9 +140,9 @@ fn ink_point_edits_clamp_and_report_the_integer_range() {
     rig.click(POINT);
     rig.click(INK);
     for (field, typed, kept, ends, expected) in [
-        ("Input", "0", 2.0, "2 and 98", [5.0, 126.0]),
-        ("Input", "100", 98.0, "2 and 98", [250.0, 126.0]),
-        ("Output", "110", 100.0, "0 and 100", [250.0, 255.0]),
+        ("Input", "0", 2.0, "2 and 98", [250.0, 126.0]),
+        ("Input", "100", 98.0, "2 and 98", [5.0, 126.0]),
+        ("Output", "110", 100.0, "0 and 100", [5.0, 0.0]),
     ] {
         let field_node = rig.field(field).node;
         rig.enter(field, typed);
@@ -154,15 +159,20 @@ fn ink_point_edits_clamp_and_report_the_integer_range() {
     }
     let curves = rig.curves.borrow();
     let point = curves.curves[0].points().expect("point curve")[1];
-    assert!((point[0] / 255.0 - 0.98).abs() < 0.005 && point[1] == 255.0, "the clamped percentages update the curve in levels");
+    assert!((1.0 - point[0] / 255.0 - 0.98).abs() < 0.005 && point[1] == 0.0, "the clamped percentages update the curve in levels");
     assert_eq!(curves.mode, CurvesMode::Points);
+}
+
+/// The complete plot from the two unchanged endpoint values, regardless of which corner each occupies.
+fn plot_rect(fixture: &Fixture) -> Rect {
+    let first = fixture.by_label("Point 1 of 3").expect("first point").center();
+    let last = fixture.by_label("Point 3 of 3").expect("last point").center();
+    Rect::from_two_pos(first, last)
 }
 
 /// Whether the left and bottom ramps start with their lighter stop, and which half carries the histogram's taller bins.
 fn plot_directions(fixture: &mut Fixture) -> (bool, bool, bool) {
-    let bottom = fixture.by_label("Point 1 of 3").expect("bottom-left point").center();
-    let top = fixture.by_label("Point 3 of 3").expect("top-right point").center();
-    let plot = Rect::from_two_pos(bottom, top);
+    let plot = plot_rect(fixture);
     let shapes = fixture.frame_shapes();
     let meshes: Vec<_> = shapes.iter().filter_map(|shape| if let Shape::Mesh(mesh) = shape { Some(mesh) } else { None }).collect();
     let close = |a: f32, b: f32| (a - b).abs() < 2.0;
@@ -208,11 +218,66 @@ fn plot_directions(fixture: &mut Fixture) -> (bool, bool, bool) {
 }
 
 #[trial]
-fn ink_reverses_each_ramp_and_the_histogram_but_keeps_the_origin() {
+fn ink_reverses_each_ramp_the_histogram_and_both_axes() {
     let mut rig = Rig::new();
-    let origin = rig.fixture.by_label("Point 1 of 3").expect("origin").center();
+    let opening = rig.curves.borrow().clone();
+    let plot = plot_rect(&rig.fixture);
     assert_eq!(plot_directions(&mut rig.fixture), (false, false, true));
+    assert_eq!(rig.fixture.by_label("Point 1 of 3").expect("first point").center(), plot.left_bottom());
     rig.click(INK);
+    let ink_plot = plot_rect(&rig.fixture);
     assert_eq!(plot_directions(&mut rig.fixture), (true, true, false));
-    assert_eq!(rig.fixture.by_label("Point 1 of 3").expect("origin").center(), origin);
+    assert_eq!(rig.fixture.by_label("Point 1 of 3").expect("first point").center(), ink_plot.right_top());
+    assert_eq!(rig.fixture.by_label("Point 3 of 3").expect("last point").center(), ink_plot.left_bottom());
+    assert_eq!(*rig.curves.borrow(), opening);
+    assert_eq!(rig.edits.get(), 0);
+}
+
+#[trial]
+fn ink_plot_aligns_the_level_64_point_with_its_histogram_bin_and_edits_in_levels() {
+    let mut bins = [0; 256];
+    bins[64] = 100;
+    let mut rig = Rig::with_point_and_bins(None, [64.0, 191.0], bins);
+    let opening = rig.curves.borrow().clone();
+    rig.click(INK);
+
+    let plot = plot_rect(&rig.fixture);
+    let at = |input: f32, output: f32| pos2(plot.left() + input * plot.width(), plot.bottom() - output * plot.height());
+    let expected = at(191.0 / 255.0, 64.0 / 255.0);
+    let point = rig.fixture.by_label(POINT).expect("known point");
+    let actual = point.center();
+    assert!(actual.distance(expected) < 2.0, "64 brightness plots at 75% ink: {actual:?}, expected {expected:?}");
+    assert_eq!(rig.fixture.tree().description_of(point.node).as_deref(), Some("Input 75%, Output 25%"));
+
+    let shapes = rig.fixture.frame_shapes();
+    let histogram = shapes
+        .iter()
+        .filter_map(|shape| if let Shape::Mesh(mesh) = shape { Some(mesh) } else { None })
+        .filter(|mesh| plot.expand(2.0).contains_rect(mesh.calc_bounds()))
+        .max_by_key(|mesh| mesh.vertices.len())
+        .expect("histogram mesh");
+    let peak = histogram.vertices.iter().min_by(|a, b| a.pos.y.total_cmp(&b.pos.y)).expect("histogram peak");
+    assert!(peak.pos.y < plot.center().y, "the isolated level 64 bin is visible");
+    assert!((peak.pos.x - actual.x).abs() < 2.0, "the mirrored histogram bin aligns with the known-level point");
+    assert!(
+        shapes.iter().any(|shape| matches!(shape, Shape::Path(path) if path.points.len() == 256
+        && path.points[64].distance(actual) < 2.0)),
+        "the sampled curve passes through the point"
+    );
+
+    rig.fixture.frame(vec![moved(expected)]).frame(vec![press(expected)]).frame(vec![release(expected)]).settle();
+    assert_eq!((rig.field_value("Input"), rig.field_value("Output")), (75.0, 25.0));
+    assert_eq!(*rig.curves.borrow(), opening, "clicking the projected point selects it without editing");
+    assert_eq!(rig.edits.get(), 0);
+    rig.fixture.key(Key::ArrowRight, Modifiers::SHIFT).key(Key::ArrowUp, Modifiers::SHIFT).settle();
+    assert_eq!(rig.curves.borrow().curves[0].points().expect("points")[1], [54.0, 181.0], "arrows move right and up in ink coordinates");
+
+    let start = rig.fixture.by_label(POINT).expect("nudged point").center();
+    let end = start + vec2(plot.width() * 13.0 / 255.0, -plot.height() * 28.0 / 255.0);
+    rig.fixture.frame(vec![moved(start)]).frame(vec![press(start)]).frame(vec![moved(end)]).frame(vec![release(end)]).settle();
+    let points = rig.curves.borrow().curves[0].points().expect("points").to_vec();
+    assert_eq!(points, [[0.0, 0.0], [41.0, 153.0], [255.0, 255.0]], "dragging changes the levels, not their storage order");
+    assert_eq!((rig.field_value("Input"), rig.field_value("Output")), (84.0, 40.0));
+    rig.click(LIGHT);
+    assert_eq!((rig.field_value("Input"), rig.field_value("Output")), (41.0, 153.0));
 }

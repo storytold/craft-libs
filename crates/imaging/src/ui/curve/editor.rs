@@ -148,7 +148,7 @@ pub struct CurveEditor<'a> {
     /// The fields and accessible values in percent of the levels.
     #[prop(flag)]
     percent: bool,
-    /// Shows ink-oriented ramps and whole-percent point fields.
+    /// Shows complemented ink axes and ramps with whole-percent point fields.
     #[prop(flag)]
     ink_percent: bool,
     /// The top of the fields' and accessible values' scale, when it is not the curve's levels.
@@ -320,7 +320,7 @@ impl<'a> CurveEditor<'a> {
                 graph = graph.percent();
             }
             if ink_percent {
-                graph = graph.ink_ramps();
+                graph = graph.ink_percent();
             }
             if tab_steps {
                 graph = graph.tab_steps();
@@ -407,14 +407,20 @@ impl FieldsRow<'_> {
     /// A level as the fields write it: whole levels, or a whole value of the fields' own scale.
     fn to_field(&self, level: f32) -> f64 {
         match self.top() {
-            Some(top) => (f64::from(level) / f64::from(self.rules.levels) * top).round(),
+            Some(top) => {
+                let shown = super::graph::axis_level(level, self.rules.levels, self.ink_percent);
+                (f64::from(shown) / f64::from(self.rules.levels) * top).round()
+            }
             None => f64::from(level),
         }
     }
 
     fn to_level(&self, value: f64) -> f32 {
         match self.top() {
-            Some(top) => (value / top * f64::from(self.rules.levels)).round() as f32,
+            Some(top) => {
+                let value = if self.ink_percent { top - value } else { value };
+                (value / top * f64::from(self.rules.levels)).round() as f32
+            }
             None => value as f32,
         }
     }
@@ -447,7 +453,7 @@ impl FieldsRow<'_> {
                     Some(self.to_field(lo)..=self.to_field(hi.max(lo)))
                 }
             }
-            _ => Some(0.0..=self.to_field(self.rules.levels)),
+            _ => Some(0.0..=self.top().unwrap_or(f64::from(self.rules.levels))),
         }
     }
 
