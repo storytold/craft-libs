@@ -1693,11 +1693,12 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
             (None, true) => (output.closed.map(|_| DialogResult::Cancel), matches!(footer, Some(Footer::Finish(_))).then(|| self.result(finish))),
             (None, false) => (output.result(|| self.result(finish)), None),
         };
+        let closes = self.cancel.closing();
         let result = self.settle_cancel(&ctx, &mut is_open, result, &mut events);
         if was_open && !is_open {
             self.cancel.shut(&mut open);
         }
-        WorkspacePass::new(output.response, events).held(held).result(result).canvas(self.canvas).withdraw_ok(self.cancel.closing())
+        WorkspacePass::new(output.response, events).held(held).result(result).canvas(self.canvas).withdraw_ok(closes || self.cancel.closing())
     }
 
     fn json_fields(&self, source: &Self::Source) -> Option<serde_json::Value> {

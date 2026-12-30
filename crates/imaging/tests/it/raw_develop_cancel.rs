@@ -234,6 +234,36 @@ fn a_window_that_keeps_its_own_open_state_asks_too() {
 }
 
 #[trial]
+fn a_window_shown_on_after_yes_reports_its_cancel_once() {
+    for skip in [false, true] {
+        let workspace = Rc::new(RefCell::new(RawDevelopWorkspace::new(open(RawTarget::OpenRaw).ask_before_cancel(true))));
+        let cancels = Rc::new(RefCell::new(0));
+        let (shown, counted, source) = (Rc::clone(&workspace), Rc::clone(&cancels), Source::new());
+        let mut fixture = Fixture::new(move |ui| {
+            let pass = shown.borrow_mut().show(ui, WorkspaceCx::new(&*source, Bind::kept()));
+            *counted.borrow_mut() += usize::from(matches!(pass.result, Some(DialogResult::Cancel)));
+        });
+        fixture.room(Vec2::new(1400.0, 1000.0));
+        fixture.idle(6);
+        let source = Source::new();
+        workspace.borrow_mut().set_json_field(fixture.ctx(), &*source, "exposure", json!(1.0)).expect("the field is set");
+        fixture.idle(2);
+        focus_canvas(&mut fixture);
+        fixture.key(Key::Escape, Modifiers::NONE).idle(40);
+        for (role, name) in [(Role::CHECK_BOX, "Don't show again"), (Role::BUTTON, "Yes")] {
+            if role == Role::CHECK_BOX && !skip {
+                continue;
+            }
+            let tree = fixture.tree();
+            let target = fixture.by_role(role).into_iter().find(|target| tree.name_of(target.node) == Some(name)).expect(name);
+            fixture.click(&target).idle(4);
+        }
+        fixture.idle(40);
+        assert_eq!(*cancels.borrow(), 1, "don't show again: {skip}");
+    }
+}
+
+#[trial]
 fn dont_show_again_reaches_the_app_only_with_yes() {
     let mut window = Window::new(RawTarget::OpenRaw, true);
     window.set("exposure", json!(1.0));

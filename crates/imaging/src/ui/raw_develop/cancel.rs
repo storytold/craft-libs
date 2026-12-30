@@ -161,7 +161,8 @@ impl RawDevelopWorkspace {
                 return None;
             }
             self.cancel.skip = false;
-        } else if self.cancel.closing {
+        } else if std::mem::take(&mut self.cancel.closing) {
+            // Once: a caller may go on showing the closed workspace.
             *open = false;
             return Some(DialogResult::Cancel);
         }
