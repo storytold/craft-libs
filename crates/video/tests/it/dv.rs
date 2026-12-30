@@ -157,7 +157,7 @@ fn ffmpeg_sound(ff: &Path, path: &Path, stream: usize) -> Vec<i16> {
         .output()
         .expect("run ffmpeg");
     assert!(out.status.success(), "ffmpeg: {}", String::from_utf8_lossy(&out.stderr));
-    out.stdout.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect()
+    out.stdout.as_chunks().0.iter().map(|b| i16::from_le_bytes(*b)).collect()
 }
 
 /// Compares the sound of the frames in `path` with ffmpeg's, sample for sample, each pair of channels being one of
@@ -170,7 +170,7 @@ fn compare_sound(ff: &Path, path: &Path, frame_bytes: usize, sample_rate: u32, c
         assert_eq!((sound.header.sample_rate, sound.channels.len()), (sample_rate, channels), "{}", path.display());
         let start = dv::audio_header(&frame[..dv::AUDIO_HEADER_BYTES]).expect("a header").expect("a source pack");
         assert_eq!((start.sample_rate, start.samples), (sample_rate, sound.header.samples), "the frame's start is enough");
-        for (pair, ours) in sound.channels.chunks_exact(2).zip(&mut ours) {
+        for (pair, ours) in sound.channels.as_chunks::<2>().0.iter().zip(&mut ours) {
             ours.extend(pair[0].iter().zip(&pair[1]).flat_map(|(&a, &b)| [a, b]));
         }
     }
@@ -207,15 +207,18 @@ fn the_sound_that_ffmpeg_records_decodes_to_its_samples() {
     let bytes = std::fs::read(&path).expect("read the DV file");
     let mut frame = bytes[2 * pal..4 * pal].to_vec();
     let whole = dv::audio(&frame).expect("sound").expect("a frame with sound");
-    for sequence in frame[..pal].chunks_exact_mut(dv::SEQUENCE) {
+    for sequence in frame[..pal].as_chunks_mut::<{ dv::SEQUENCE }>().0 {
         sequence[5] |= 0x80;
     }
     let half = dv::audio(&frame).expect("sound").expect("a frame with sound");
     assert_eq!(half.header.recorded, [false, false, true, true]);
     assert!(half.channels[..2].iter().flatten().all(|&v| v == 0));
     assert_eq!(half.channels[2..], whole.channels[2..]);
+    // Only the whole frame tells of it: its start holds nothing of the second channel.
+    assert_eq!(dv::audio_header(&frame), Ok(Some(half.header)));
+    assert_eq!(dv::audio_header(&frame[..dv::AUDIO_HEADER_BYTES]), Ok(None));
     // The same bytes as two 25 Mb/s frames: the second one's sound is not the first one's.
-    for sequence in frame[pal..].chunks_exact_mut(dv::SEQUENCE) {
+    for sequence in frame[pal..].as_chunks_mut::<{ dv::SEQUENCE }>().0 {
         sequence[1] &= !0x08;
     }
     assert_eq!(dv::audio(&frame), Ok(None));
@@ -234,7 +237,7 @@ fn camcorder_rates_and_twelve_bit_sound_decode_as_ffmpeg_decodes_them() {
         for (smp, quantization, sample_rate, channels) in [(1u8, 0u8, 44_100, 2), (2, 0, 32_000, 2), (2, 1, 32_000, 4)] {
             let mut bytes = source[..4 * system.frame_bytes()].to_vec();
             let mut random = 1u32;
-            for block in bytes.chunks_exact_mut(dv::DIF_BLOCK).filter(|block| block[0] >> 5 == 3) {
+            for block in bytes.as_chunks_mut::<{ dv::DIF_BLOCK }>().0.iter_mut().filter(|block| block[0] >> 5 == 3) {
                 if block[3] == 0x50 {
                     // AF SIZE, CHN, SMP and QU.
                     block[4] = block[4] & 0xC0 | 9;
@@ -268,7 +271,7 @@ fn sound_that_was_not_recorded_is_silence() {
     assert_eq!(whole.header.recorded, [true, true, false, false]);
 
     // The second channel's packs are in the second half of the DIF sequences.
-    for block in frame[size / 2..].chunks_exact_mut(dv::DIF_BLOCK).filter(|block| block[0] >> 5 == 3 && block[3] == 0x50) {
+    for block in frame[size / 2..].as_chunks_mut::<{ dv::DIF_BLOCK }>().0.iter_mut().filter(|block| block[0] >> 5 == 3 && block[3] == 0x50) {
         block[5] |= 0x0F;
     }
     let one = dv::audio(&frame).expect("sound").expect("a frame with sound");
@@ -281,7 +284,7 @@ fn sound_that_was_not_recorded_is_silence() {
     let lost = part.channels[0].iter().zip(&whole.channels[0]).filter(|(a, b)| a != b).count();
     assert!(lost > 0 && lost <= whole.header.samples.div_ceil(5), "{lost} samples of one DIF sequence in five");
 
-    for sequence in frame.chunks_exact_mut(dv::SEQUENCE) {
+    for sequence in frame.as_chunks_mut::<{ dv::SEQUENCE }>().0 {
         sequence[5] |= 0x80;
     }
     assert_eq!(dv::audio(&frame), Ok(None));

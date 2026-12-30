@@ -11,7 +11,7 @@ const SOUND_AT: usize = 8;
 const SOUND: usize = DIF_BLOCK - SOUND_AT;
 
 /// The bytes of a frame that hold the first AAUX source pack: enough for [`audio_header`] to tell a frame's rate and
-/// number of samples, when they are not damaged.
+/// number of samples, when they are not damaged or marked as having no valid sound.
 pub const AUDIO_HEADER_BYTES: usize = 55 * DIF_BLOCK;
 
 /// What a frame's AAUX source packs say about its sound.
@@ -126,6 +126,9 @@ fn find_pack(frame: &[u8], system: System, block: usize) -> Result<Option<Source
 
 /// Reads what the DV frame `frame` says about its sound; `None` when it has none. Its first [`AUDIO_HEADER_BYTES`]
 /// are enough for the rate and the number of samples; [`AudioHeader::recorded`] needs the whole frame.
+///
+/// `None` for the start of a DVCPRO50 frame does not mean that the whole frame has no sound: when all of its first DIF
+/// channel is marked as having no valid sound, only the whole frame shows that of channels 3 and 4.
 ///
 /// # Errors
 /// When the bytes do not start with a header DIF block, and [`Error::Unsupported`] for a kind of sound this does not
