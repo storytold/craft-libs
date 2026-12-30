@@ -228,6 +228,22 @@ fn a_display_equation_in_a_style_based_on_one_named_like_a_heading_keeps_its_jus
     assert_eq!(sides_back(d, |jc| styled_eq("Sums", jc)), [MathJc::Left, MathJc::Center, MathJc::Right]);
 }
 
+/// The file names a parent by its id alone, so a style based on one the document doesn't have,
+/// whose id reads as a heading's, is written with the heading's style as its parent, and gets
+/// that style's alignment.
+#[test]
+fn a_display_equation_in_a_style_based_on_an_absent_one_named_like_a_heading_keeps_its_justification() {
+    let mut d = Document::new();
+    let styles = std::sync::Arc::make_mut(&mut d.styles);
+    match styles.get_mut("Heading1") {
+        Some(heading) => heading.para.align = Some(Align::Center),
+        None => styles.styles.push(style("Heading1", "Normal", Some(Align::Center))),
+    }
+    assert!(styles.get("Heading01").is_none());
+    styles.styles.push(style("Sums", "Heading01", None));
+    assert_eq!(sides_back(d, |jc| styled_eq("Sums", jc)), [MathJc::Left, MathJc::Center, MathJc::Right]);
+}
+
 /// A style that is not written (the footnote text's) ends the chain in the file: what a custom
 /// style beyond it says does not reach the paragraph.
 #[test]
