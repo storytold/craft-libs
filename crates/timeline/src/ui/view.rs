@@ -1311,7 +1311,9 @@ impl Component for TimelineView<'_> {
             return;
         }
         let bar = self.bar_track(row, cx.flow);
-        cx.scroll(BAR, bar, Axis::X, self.span(&view, width));
+        // The press parts take the thumb's drawn length: zoom grips raise it above the token minimum.
+        let min_thumb = cx.style.look.min_thumb;
+        cx.scroll_with(BAR, bar, Axis::X, self.span(&view, width), min_thumb);
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
