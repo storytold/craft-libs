@@ -826,3 +826,75 @@ fn a_refused_stroke_in_a_batch_leaves_no_earlier_stroke_or_event_behind() {
     assert_eq!(workspace.settings().brush.size, 200.0);
     assert!(matches!(app.events.as_slice(), [LiquifyEvent::Stroke(StrokeEvent::Commit(_)), LiquifyEvent::SettingsChanged(_)]), "{:?}", app.events);
 }
+
+/// A valid `stroke` of the automation: Bloat over two points.
+fn bloat_stroke() -> serde_json::Value {
+    serde_json::json!({
+        "tool": "bloat", "size": 50.0, "density": 50.0, "pressure": 80.0, "rate": 60.0,
+        "points": [[10.0, 10.0, 1.0], [60.0, 10.0, 1.0]],
+    })
+}
+
+/// A list of settings, tools and actions runs in its order: the last value of a field stays, the actions are recorded
+/// and reported in turn, and Undo takes back the last action alone.
+#[trial]
+fn a_list_of_settings_tools_and_actions_runs_in_order() {
+    let (mut fixture, app) = open();
+    app.borrow_mut().events.clear();
+    let list = [
+        ("size", serde_json::json!(40.0)),
+        ("tool", serde_json::json!("pucker")),
+        ("stroke", bloat_stroke()),
+        ("size", serde_json::json!(90.0)),
+        ("invertMask", serde_json::json!(true)),
+    ];
+    assert_eq!(set_list(&fixture, &app, &list), Ok(()));
+    fixture.settle();
+    let events = std::mem::take(&mut app.borrow_mut().events);
+    let settings = app.borrow().hosted().workspace().settings().clone();
+    assert_eq!((settings.tool, settings.brush.size), (LiquifyTool::Pucker, 90.0));
+    let [LiquifyEvent::Stroke(StrokeEvent::Commit(stroke)), LiquifyEvent::Global(_), LiquifyEvent::SettingsChanged(reported)] = events.as_slice()
+    else {
+        panic!("the stroke, the mask, then the settings once: {events:?}");
+    };
+    assert_eq!((stroke.tool, stroke.size), (LiquifyTool::Bloat, 50.0), "the stroke keeps its own tool and brush");
+    assert_eq!(reported, &settings);
+    let steps = app.borrow().hosted().workspace().session().steps().to_vec();
+    assert!(matches!(steps.as_slice(), [LiquifyStep::Stroke(_), LiquifyStep::Global(_)]), "{steps:?}");
+
+    assert_eq!(set_list(&fixture, &app, &[("undo", serde_json::json!(true))]), Ok(()));
+    fixture.settle();
+    let app = app.borrow();
+    assert_eq!(app.hosted().workspace().session().steps(), &steps[..1], "Undo takes back the mask alone");
+    assert!(matches!(app.events.as_slice(), [LiquifyEvent::Replay(replayed)] if replayed == &steps[..1]), "{:?}", app.events);
+    assert_eq!(app.hosted().workspace().settings(), &settings, "and leaves the settings");
+}
+
+/// An accepted list whose tool ends the stroke under way cancels it before the actions after the tool: the app replays
+/// the steps without it, and only the list's own stroke is there to undo.
+#[trial]
+fn an_accepted_list_that_switches_tools_during_a_stroke_cancels_it_first() {
+    let (mut fixture, app) = open();
+    let at = canvas_point(&fixture, by(-40.0, 0.0));
+    open_stroke(&mut fixture, at);
+    app.borrow_mut().events.clear();
+    assert_eq!(set_list(&fixture, &app, &[("tool", serde_json::json!("pucker")), ("stroke", bloat_stroke())]), Ok(()));
+    fixture.frame(vec![pointer::release(at + by(30.0, 0.0))]);
+    fixture.idle(1);
+    let events = std::mem::take(&mut app.borrow_mut().events);
+    let [
+        LiquifyEvent::Stroke(StrokeEvent::Cancel(CancelReason::Removed)),
+        LiquifyEvent::Replay(replayed),
+        LiquifyEvent::Stroke(StrokeEvent::Commit(stroke)),
+        LiquifyEvent::SettingsChanged(settings),
+    ] = events.as_slice()
+    else {
+        panic!("the cancel, its replay, the list's stroke, then the settings: {events:?}");
+    };
+    assert!(replayed.is_empty(), "the canceled stroke is not replayed: {replayed:?}");
+    assert_eq!((stroke.tool, settings.tool), (LiquifyTool::Bloat, LiquifyTool::Pucker));
+    assert_eq!(app.borrow().hosted().workspace().session().len(), 1, "only the list's stroke is recorded");
+
+    assert_eq!(set_list(&fixture, &app, &[("undo", serde_json::json!(true))]), Ok(()));
+    assert!(app.borrow().hosted().workspace().session().is_empty(), "and one Undo takes it back");
+}
