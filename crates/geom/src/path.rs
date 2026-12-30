@@ -472,7 +472,7 @@ impl SubPath {
             if c.p1 == c.p0 && c.p2 == c.p3 {
                 area.line(c.p0, c.p3);
             } else {
-                area.curve(c.p0, c.p3, Affine::translate(-c.p0.to_vec2()) * c);
+                area.cubic(c);
             }
         }
         area.total()
@@ -828,8 +828,8 @@ fn area_of_elements(elements: impl Iterator<Item = PathEl>) -> f64 {
         }
         let start = from.unwrap_or(to);
         match el {
-            PathEl::QuadTo(p1, _) => area.curve(start, to, Affine::translate(-start.to_vec2()) * kurbo::QuadBez::new(start, p1, to)),
-            PathEl::CurveTo(p1, p2, _) => area.curve(start, to, Affine::translate(-start.to_vec2()) * CubicBez::new(start, p1, p2, to)),
+            PathEl::QuadTo(p1, _) => area.quad(start, p1, to),
+            PathEl::CurveTo(p1, p2, _) => area.cubic(CubicBez::new(start, p1, p2, to)),
             PathEl::LineTo(_) => area.line(start, to),
             PathEl::MoveTo(_) | PathEl::ClosePath => {}
         }
@@ -848,6 +848,12 @@ struct AreaSum {
     /// Where the subpath being added starts.
     start: Point,
     /// The area inside the straight lines between the ends of the segments, and between those and the curves.
+    area: ExactSum,
+}
+
+/// A sum of products, with what rounding leaves out of it.
+#[derive(Default)]
+struct ExactSum {
     sum: f64,
     /// What rounding left out of `sum`.
     lost: f64,
@@ -862,25 +868,62 @@ fn difference(a: f64, b: f64) -> (f64, f64) {
     (rounded, (a - (rounded + taken)) + (taken - b))
 }
 
+/// The x and the y of a vector between two points, each with what rounding left out of it.
+type Side = [(f64, f64); 2];
+
+fn side(from: Point, to: Point) -> Side {
+    [difference(to.x, from.x), difference(to.y, from.y)]
+}
+
 impl AreaSum {
     fn start(&mut self, at: Option<Point>) {
         self.start = at.unwrap_or_default();
     }
 
     fn line(&mut self, from: Point, to: Point) {
-        // Half of a product of two sides is an area. Halving a side first is exact and keeps the largest
-        // areas within an `f64`.
-        let half = |(side, lost): (f64, f64), by: f64| (side * by, lost * by);
-        let s = self.start;
-        self.add_product(half(difference(from.x, s.x), 0.5), difference(to.y, s.y));
-        self.add_product(half(difference(from.y, s.y), -0.5), difference(to.x, s.x));
+        self.area.add_cross(side(self.start, from), side(self.start, to), 0.5);
     }
 
-    /// Adds a curve between two points, given as `moved` with its start at the origin: from there it
-    /// encloses the area between itself and its line.
-    fn curve(&mut self, from: Point, to: Point, moved: impl kurbo::ParamCurveArea) {
+    /// Adds a quadratic curve: its line, and a third of the cross product of the vectors from its start to its other
+    /// points, which is the area between the two.
+    fn quad(&mut self, from: Point, handle: Point, to: Point) {
         self.line(from, to);
-        self.add(moved.signed_area());
+        let mut between = ExactSum::default();
+        between.add_cross(side(from, handle), side(from, to), 0.5);
+        self.area.add_part(&between, 1.0, 1.5);
+    }
+
+    /// Adds a cubic curve: its line, and the area between the two. With the vectors a, b and c from its start to its
+    /// other points, that is 3/20 of a×b + a×c + 2 b×c.
+    fn cubic(&mut self, curve: CubicBez) {
+        self.line(curve.p0, curve.p3);
+        let [a, b, c] = [curve.p1, curve.p2, curve.p3].map(|p| side(curve.p0, p));
+        let mut between = ExactSum::default();
+        between.add_cross(a, b, 0.25);
+        between.add_cross(a, c, 0.25);
+        between.add_cross(b, c, 0.5);
+        self.area.add_part(&between, 0.75, 1.25);
+    }
+
+    fn total(&self) -> f64 {
+        self.area.total()
+    }
+}
+
+impl ExactSum {
+    /// Adds `times`, a power of two, times the cross product of `a` and `b`.
+    fn add_cross(&mut self, a: Side, b: Side, times: f64) {
+        self.add_product(a[0], b[1], times);
+        self.add_product(a[1], b[0], -times);
+    }
+
+    /// Adds `of` times `times`, divided by `over`.
+    fn add_part(&mut self, of: &Self, times: f64, over: f64) {
+        let product = of.sum * times;
+        let part = product / over;
+        self.add(part);
+        let left = of.sum.mul_add(times, -product) + (of.lost + of.least) * times;
+        self.lost += ((-part).mul_add(over, product) + left) / over;
     }
 
     /// Adds `area` to the sum, and what rounding leaves out of that beside it.
@@ -891,8 +934,12 @@ impl AreaSum {
         self.sum = sum;
     }
 
-    /// Adds the product of two rounded numbers, each with what rounding left out of it.
-    fn add_product(&mut self, (x, lost_x): (f64, f64), (y, lost_y): (f64, f64)) {
+    /// Adds `by`, a power of two, times the product of two rounded numbers, each with what rounding left out of it.
+    fn add_product(&mut self, a: (f64, f64), b: (f64, f64), by: f64) {
+        // Taking the part of a factor and not of the product keeps the largest areas within an `f64`. It is exact for
+        // the larger one: a part of the least numbers above zero can be zero.
+        let ((x, lost_x), (y, lost_y)) = if a.0.abs() < b.0.abs() { (b, a) } else { (a, b) };
+        let (x, lost_x) = (x * by, lost_x * by);
         let product = x * y;
         self.add(product);
         self.lost += x.mul_add(y, -product) + (x * lost_y + lost_x * y);
@@ -1523,6 +1570,58 @@ mod tests {
         }
         path.close_path();
         assert_eq!(area_of_elements(path.iter()), 1.0);
+    }
+
+    /// From where these curves start, their other points are at the same rounded place or on the line between
+    /// their ends.
+    #[test]
+    fn a_curve_that_starts_far_away_keeps_its_area() {
+        for (path, want) in [
+            ("M0 0 L1e17 1e17 Q1 0 0 0 Z", -1e17 / 3.0),
+            ("M0 0 L1e9 1e9 Q1e-9 0 0 0 Z", -1.0 / 3.0),
+            // 3/20 of the two cross products with the first handle, which are -1 each.
+            ("M0 0 L1e9 1e9 C1e-9 0 0 0 0 0 Z", -0.3),
+            ("M0 0 L1000000000 1000000000 Q0 0 1 1.00000001 Z", (1.0 + 1e-8_f64).mul_add(1e9, -1e9) / 6.0),
+        ] {
+            let path = BezPath::from_svg(path).unwrap();
+            let sp = PathData::from_bezpath(&path).subpaths.remove(0);
+            assert!((signed_area(&path) / want - 1.0).abs() < 1e-6, "{path:?}: {} and not {want}", signed_area(&path));
+            // The handles of a cubic for a quadratic curve are rounded themselves.
+            if matches!(path.elements()[2], PathEl::CurveTo(..)) {
+                for area in [sp.area(), sp.signed_area()] {
+                    assert!((area / want - 1.0).abs() < 1e-6, "{path:?}: {area} and not {want}");
+                }
+            }
+        }
+    }
+
+    /// Half of the least number above zero is no number, so a side that short must not be halved.
+    #[test]
+    fn a_shape_as_thin_as_the_least_number_keeps_its_area() {
+        let least = f64::from_bits(1);
+        let triangle = [(0.0, 0.0), (least, 0.0), (0.0, 1e308)].map(Point::from);
+        for turn in 0..3 {
+            let mut points = triangle;
+            points.rotate_left(turn);
+            let area = polygon_area(&points);
+            assert!((area / (least * 5e307) - 1.0).abs() < 1e-9, "from corner {turn}: {area}");
+        }
+        let strip = [(0.0, 0.0), (least, 0.0), (least, 1e300), (0.0, 1e300)].map(Point::from);
+        let area = SubPath::polyline(&strip, true).signed_area();
+        assert!((area / (least * 1e300) - 1.0).abs() < 1e-9, "{area}");
+    }
+
+    /// The largest areas under a curve are finite too, and a curve with a point that is no number has none.
+    #[test]
+    fn the_area_of_a_large_curve_is_finite() {
+        let mut path = BezPath::new();
+        path.move_to((0.0, 0.0));
+        path.curve_to((0.0, 1e154), (1e154, 1e154), (1e154, 0.0));
+        path.close_path();
+        let area = signed_area(&path);
+        assert!((area / -6e307 - 1.0).abs() < 1e-9, "{area}");
+        path.quad_to((f64::NAN, 0.0), (1.0, 1.0));
+        assert!(signed_area(&path).is_nan());
     }
 
     #[test]
