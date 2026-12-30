@@ -435,6 +435,8 @@ pub use craft_rfb as rfb;
 pub use craft_rtf as rtf;
 #[cfg(feature = "sbs")]
 pub use craft_sbs as sbs;
+#[cfg(feature = "scanner")]
+pub use craft_scanner as scanner;
 #[cfg(feature = "scopes")]
 pub use craft_scopes as scopes;
 #[cfg(feature = "score")]

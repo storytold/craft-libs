@@ -76,6 +76,7 @@ pub struct HostedSaveForWeb {
     browser: BrowserPreview,
     optimize: bool,
     table_files: bool,
+    profile_unavailable: bool,
     output_settings: bool,
     ok_label: Option<Label>,
     /// The next confirm answers Done: the settings with no path.
@@ -153,6 +154,15 @@ impl HostedSaveForWeb {
     #[must_use]
     pub fn table_files(mut self) -> Self {
         self.table_files = true;
+        self
+    }
+
+    /// Greys Embed Color Profile in every format that shows it: the document has no profile the host writes into a
+    /// web file (a CMYK document, say). The box shows unticked meanwhile; the setting stays as it is, and the host writes
+    /// no profile.
+    #[must_use]
+    pub fn profile_unavailable(mut self) -> Self {
+        self.profile_unavailable = true;
         self
     }
 
@@ -270,6 +280,7 @@ impl HostedSaveForWeb {
             browser: BrowserPreview::default(),
             optimize: false,
             table_files: false,
+            profile_unavailable: false,
             output_settings: false,
             ok_label: None,
             done: false,
@@ -657,6 +668,7 @@ impl StackDialog for HostedSaveForWeb {
                 marks: Some(&self.marks),
                 optimize: self.optimize,
                 table_files: self.table_files,
+                profile_unavailable: self.profile_unavailable,
                 output_settings: self.output_settings,
                 browser_preview: self.browser.clone(),
                 optimize_start: if measuring { None } else { self.optimize_start.take() },
