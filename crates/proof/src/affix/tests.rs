@@ -577,3 +577,39 @@ fn continuation_alias_errors_keep_the_existing_precedence() {
         "stem aggregate limits precede either continuation error"
     );
 }
+
+/// storytold/wordcraft#4999: a hostile `.aff` can't grow the `MAP` table past its caps. Every
+/// suggestion reads the whole table, and so does the check of a compound of three or more parts.
+/// A group that is too long is dropped whole, and the groups before the cap are kept as written.
+#[test]
+fn map_table_is_capped_and_drops_oversized_groups() {
+    use parse::{MAX_MAP_GROUP_LETTERS, MAX_MAP_GROUPS};
+    let letter = |i: u32| char::from_u32(0x4E00 + i).unwrap();
+    let at_cap: String = (0..MAX_MAP_GROUP_LETTERS as u32).map(letter).collect();
+    let over: String = (0..=MAX_MAP_GROUP_LETTERS as u32).map(letter).collect();
+    let huge: String = (0..20_000).map(letter).collect();
+    let mut aff = format!("MAP 200000\nMAP aą\nMAP {huge}\nMAP {over}\nMAP {at_cap}\n");
+    for i in 0..200_000 {
+        aff.push_str(&format!("MAP a{}\n", letter(i % 20_000)));
+    }
+    let d = AffixDict::from_hunspell(&aff, "1\nkot\n", &[]).unwrap();
+    let check = |d: &AffixDict| {
+        assert_eq!(d.map().len(), MAX_MAP_GROUPS);
+        assert_eq!(d.map().first(), Some(&vec!['a', 'ą']));
+        assert_eq!(d.map().get(1), Some(&at_cap.chars().collect()), "the long groups are dropped, one at the cap is kept");
+        assert!(d.map().iter().all(|g| !g.is_empty() && g.len() <= MAX_MAP_GROUP_LETTERS));
+    };
+    check(&d);
+    check(&AffixDict::from_bytes(&d.to_bytes().unwrap()).unwrap());
+
+    // The compact reader drops them too, when the bytes were not written by `to_bytes`.
+    let mut raw = format!("{MAGIC}\nMAP {huge}\nMAP\nMAP aą\n");
+    for i in 0..2 * MAX_MAP_GROUPS as u32 {
+        raw.push_str(&format!("MAP a{}\n", letter(i)));
+    }
+    raw.push_str("WORDS\n\0kot\n");
+    let bytes = miniz_oxide::deflate::compress_to_vec(raw.as_bytes(), 6);
+    let read = AffixDict::from_bytes(&bytes).unwrap();
+    assert_eq!(read.map().len(), MAX_MAP_GROUPS);
+    assert_eq!(read.map().first(), Some(&vec!['a', 'ą']));
+}

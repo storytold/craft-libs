@@ -1,7 +1,7 @@
 //! WordCraft's compact byte format: `to_bytes` and `from_bytes`.
 
 use super::build::FlagText;
-use super::parse::{RawRule, Rules, cap_try, push_rep, split_fields, zero_empty};
+use super::parse::{RawRule, Rules, cap_try, push_map, push_rep, split_fields, zero_empty};
 use super::{
     AffixDict, FlagMode, MAGIC, MAX_COMPOUND_BYTES, MAX_COMPOUND_RULES, MAX_FLAGS_PER_STEM, MAX_INFLATED, MAX_STEM_FLAGS, MAX_WORD_BYTES, compound,
 };
@@ -204,7 +204,7 @@ impl AffixDict {
                     rules.cpd = cpd;
                     read.map_err(|e| format!("affix dictionary: bad `{line}`: {e}"))?;
                 }
-                "MAP" => rules.map.push(at(1).chars().collect()),
+                "MAP" => push_map(&mut rules.map, at(1)),
                 "REP" => push_rep(&mut rules.rep, at(1), at(2)),
                 kind @ ("PFX" | "SFX") => {
                     let flag = rules.one_flag(at(1)).map_err(|e| format!("affix dictionary: bad flag in `{line}`: {e}"))?;
