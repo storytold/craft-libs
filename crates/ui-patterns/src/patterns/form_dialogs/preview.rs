@@ -8,7 +8,7 @@ use crate::contract::{
 };
 use crate::display::{Progress, Shade, Text};
 use crate::layout_components::Row;
-use crate::primitives::ContentPainterCx;
+use crate::primitives::{ContentPainterCx, StrokeWidth};
 use crate::runtime::access::Access;
 use crate::runtime::env::{Env, Label, UnitKind};
 use crate::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
@@ -19,7 +19,7 @@ use craft_behavior::{
 };
 
 use egui::load::SizedTexture;
-use egui::{Mesh, Pos2, Rect, Response, Shape, Ui, Vec2, pos2};
+use egui::{Color32, Mesh, Pos2, Rect, Response, Shape, Ui, Vec2, pos2};
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
@@ -239,6 +239,8 @@ pub struct PreviewOutput {
     /// The well took the second press of a double click this pass. The pane returns to fit on it; a caller may
     /// also act on it (open the picture larger, say).
     pub double_clicked: bool,
+    /// The pane's primary press ended in a single click, whether or not it hit the picture.
+    pub(super) single_clicked: bool,
     /// The point of the picture a single click landed on this pass, in the picture's own units (its pixels when the
     /// texture's size is its pixel size) from its top-left corner; `None` when there was no click or it missed the
     /// picture. It is reported whether or not the click centres the view: an eyedropper or a locator reads it.
@@ -247,6 +249,9 @@ pub struct PreviewOutput {
     /// on the press and on each pass the held pointer moves, not when it ends as a click. `None` for a view that is not
     /// `fixed` (a drag pans there), off the picture, or in a pass that carries no press or move.
     pub pressed: Option<Pos2>,
+    /// The point of the picture under the pointer this pass, in the same units as `clicked`, for a pane built with
+    /// `report_hover(true)`; `None` for any other pane, when the pointer is off the picture, or when it is not `Ready`.
+    pub hovered: Option<Pos2>,
 }
 
 impl Outcome for PreviewOutput {
@@ -270,6 +275,8 @@ impl Outcome for PreviewOutput {
 /// - The pane keeps no view: it shows the one given and reports the next in `PreviewOutput::view`. `PreviewZoom`
 ///   steps the same view with buttons. Panes that show the same picture area (a 2-up or 4-up dialog) take one view
 ///   and the dialog applies the first view any of them reports to all.
+/// - A pane marked `selected` takes a thick accent outline over the well's thin one, so the choice shows by weight
+///   as well as by colour, and is exposed as selected.
 /// - A pane whose state is not `Ready` draws no picture and reports no view.
 /// - An `opaque` pane draws no checkerboard, under the picture or in the well while it renders: the picture has no
 ///   transparency, so a checkerboard would only read as transparent parts it does not have.
@@ -290,6 +297,10 @@ pub struct PreviewPane<'a> {
     /// Whether the picture has no transparency, so no checkerboard is drawn.
     #[prop]
     opaque: bool,
+    /// Whether the pane reports the picture point under the pointer in `PreviewOutput::hovered`, as a pixel readout
+    /// reads it. Off by default, so a pane nobody reads does not follow the pointer.
+    #[prop]
+    report_hover: bool,
     /// The well's width over its height: the pane is as tall as its width over this. Without one, the height is the
     /// one its container gives, at least the plot height.
     #[prop(quantity = "aspect ratio")]
@@ -305,10 +316,13 @@ pub struct PreviewPane<'a> {
     moved: Option<PreviewView>,
     /// The well took the second press of a double click this pass.
     double_clicked: bool,
+    single_clicked: bool,
     /// The picture point a single click landed on this pass.
     clicked: Option<Pos2>,
     /// The picture point a primary press of a fixed view landed on or moved over this pass.
     pressed: Option<Pos2>,
+    /// The picture point under the pointer this pass, when `report_hover` is set.
+    hovered: Option<Pos2>,
     /// The host's drawing over the picture of a `Ready` pane.
     #[prop(func = "FnOnce(&ContentPainterCx, CanvasTransform, Rect)")]
     overlay: Option<PaneOverlay<'a>>,
@@ -359,13 +373,16 @@ impl PreviewPane<'_> {
             click_centres: true,
             pixel_aligned_origin: false,
             opaque: false,
+            report_hover: false,
             aspect: None,
             thumbnail: false,
             thumbnail_width: None,
             moved: None,
             double_clicked: false,
+            single_clicked: false,
             clicked: None,
             pressed: None,
+            hovered: None,
             overlay: None,
             tint: None,
             overflow: (false, false),
@@ -501,6 +518,7 @@ impl PreviewPane<'_> {
 
 impl Component for PreviewPane<'_> {
     const ROLE: Role = Role::GROUP;
+    const ALT_ROLES: &'static [Role] = &[Role::LIST_ITEM];
     const DISABLED: DisabledLook = DisabledLook::Faded;
     const OVERLAYS: bool = false;
     const KEYS: KeyUse = KeyUse::of(Input::Pointer).with_keep(KeepKeys::BlockArrows).with_activate(ActivateKeys::Neither);
@@ -552,6 +570,9 @@ impl Component for PreviewPane<'_> {
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let (x, y) = self.pans(cx.rect.size());
         access.pans(y, x);
+        if cx.resolved.selected.is_some() {
+            access.role(Role::LIST_ITEM);
+        }
     }
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
@@ -570,6 +591,9 @@ impl Component for PreviewPane<'_> {
         // that display-only adjustment out of `self.view` and use the same transform as paint below.
         let to_global = cx.core.ctx.layer_transform_to_global(cx.core.response.layer_id).unwrap_or(egui::emath::TSTransform::IDENTITY);
         let (_, painted) = painted_picture(shown, well, texture.size, self.pixel_aligned_origin, cx.ctx.pixels_per_point(), to_global);
+        if self.report_hover {
+            self.hovered = cx.hover_pos(WELL).and_then(|at| Self::picture_point(at, well, painted, texture.size));
+        }
         let mut next = shown;
         // The second press of a double click returns to fit, as the other double-click readers detect it. The pane
         // reports a view only when the result differs from what it shows, so the press staying down changes nothing.
@@ -598,6 +622,7 @@ impl Component for PreviewPane<'_> {
                 self.double_clicked = true;
             }
             PressPhase::Release { start, pos, click: true, .. } if start.clicks < 2 => {
+                self.single_clicked = start.button == PointerButton::Primary;
                 self.clicked = Self::picture_point(pos, well, painted, texture.size);
                 if self.click_centres {
                     next.offset += well.center() - pos;
@@ -687,6 +712,11 @@ impl Component for PreviewPane<'_> {
                 PreviewState::Pending(_) if !self.opaque => painter.checker(inside),
                 PreviewState::Pending(_) | PreviewState::Failed(_) | PreviewState::Empty(_) => {}
             }
+            if cx.resolved.selected == Some(true) {
+                let ring = painter.stroke_width(StrokeWidth::Thick);
+                let accent = Color32::from(craft_theme::Srgba::from(painter.style_cx().tokens.color.accent.indicator));
+                painter.painter.add(Shape::rect_stroke(cx.rect.shrink(ring / 2.0), 0.0, egui::Stroke::new(ring, accent), egui::StrokeKind::Inside));
+            }
             inside
         };
         let (track, thickness, gap) =
@@ -723,8 +753,10 @@ impl Component for PreviewPane<'_> {
             view: self.moved,
             shown,
             double_clicked: self.double_clicked,
+            single_clicked: self.single_clicked,
             clicked: self.clicked,
             pressed: self.pressed,
+            hovered: self.hovered,
         }
     }
 }

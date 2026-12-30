@@ -52,6 +52,33 @@ fn without_resampling_a_physical_size_changes_the_resolution() {
     assert!((size.height() - 800.0 / 150.0).abs() < 1e-9);
 }
 
+/// A physical edit outside the resolution range cannot be replayed as an accepted size.
+#[trial]
+fn a_resolution_clamp_does_not_report_an_accepted_physical_edit() {
+    let mut size = document();
+    size.resampling(false);
+    assert!(size.set_unit(UnitKind::Inches));
+    size.set_height(1000.0);
+    assert_eq!(pixels(&size), (1200, 800));
+    assert_eq!(size.pixels_per_inch(), 1.0);
+    assert!(close(size.height(), 1000.0), "the field retains the typed value");
+    assert_eq!(size.accepted_typed(), None);
+    // The legacy field API continues to retain the entered value.
+    assert_eq!(size.typed().map(|t| t.value), Some(1000.0));
+    size.lock(false);
+    assert_eq!(size.accepted_typed(), None, "changing the link cannot accept a clamped edit");
+    size.lock(true);
+    assert_eq!(size.accepted_typed(), None);
+
+    size.set_height(400.0);
+    assert_eq!(size.pixels_per_inch(), 2.0);
+    assert_eq!(size.accepted_typed().map(|t| (t.width, t.value, t.unit, t.constrained)), Some((false, 400.0, UnitKind::Inches, false)));
+
+    size.set_width(0.001);
+    assert_eq!(size.pixels_per_inch(), 30_000.0);
+    assert_eq!(size.accepted_typed(), None, "the upper resolution limit also clamps");
+}
+
 /// PhotoCraft #9260: a document above the resolution range opens clamped, and the clamped value counts as the opening
 /// one, so the app keeps the document's own resolution until the user edits the resolution.
 #[trial]
@@ -157,6 +184,39 @@ fn resample_off() {
     assert!(fixed.resolution_changed());
 }
 
+/// PhotoCraft #14797: Image Size's checkbox turned off switches pixels and percent to the physical unit it is given, the
+/// pixels stay and the sides take input; a physical unit already shown, a Columns width or a kind that is not a
+/// physical length keep the unit; back on keeps it; `resampling(false)` alone keeps Pixels.
+#[trial]
+fn the_resample_checkbox_switches_pixels_and_percent_to_a_physical_unit() {
+    let off = |mut size: LinkedSize, physical: UnitKind| {
+        size.check_resampling(false, physical);
+        (size.unit(), size.width_unit(), size.is_editable(), pixels(&size))
+    };
+    let mut percent = document();
+    assert!(percent.set_unit(UnitKind::Percent));
+    assert_eq!(off(document(), UnitKind::Inches), (UnitKind::Inches, UnitKind::Inches, true, (1200, 800)), "Pixels to Inches");
+    assert_eq!(off(percent, UnitKind::Points), (UnitKind::Points, UnitKind::Points, true, (1200, 800)), "Percent to Points");
+    for kind in [UnitKind::Pixels, UnitKind::Percent, UnitKind::PixelsPerInch, UnitKind::Columns] {
+        assert_eq!(off(document(), kind).0, UnitKind::Pixels, "{kind:?} is not a physical length");
+    }
+    let mut shown = document();
+    assert!(shown.set_unit(UnitKind::Millimetres));
+    assert_eq!(off(shown, UnitKind::Inches).0, UnitKind::Millimetres, "a physical unit already shown stays");
+    let mut columns = document().column_size(COLUMNS);
+    assert!(columns.set_width_unit(UnitKind::Columns));
+    assert_eq!(off(columns, UnitKind::Inches), (UnitKind::Pixels, UnitKind::Columns, false, (1200, 800)), "Columns keeps the shared unit");
+
+    let mut back = document();
+    back.check_resampling(false, UnitKind::Centimetres);
+    back.check_resampling(true, UnitKind::Inches);
+    assert_eq!((back.unit(), back.is_resampling()), (UnitKind::Centimetres, true), "back on keeps the physical unit");
+
+    let mut plain = document();
+    plain.resampling(false);
+    assert_eq!((plain.unit(), plain.is_editable()), (UnitKind::Pixels, false), "resampling(false) alone keeps Pixels");
+}
+
 /// PhotoCraft #24996: a percentage typed into either side makes both sides that percentage of their opening size, as
 /// a recorded percentage replays, not the other side scaled from the typed side's rounded pixels. A pixel side still
 /// scales the other from its whole pixels.
@@ -240,6 +300,39 @@ fn the_side_typed_last_stands_until_the_size_changes_otherwise() {
     assert_eq!(typed(&size), None, "the typed height no longer describes the clamped size");
     size.set_height(400.0);
     assert_eq!(typed(&size), Some((false, 400.0, UnitKind::Pixels)), "a linked side within range is reported");
+}
+
+/// A recorded single-side edit is constrained only when its edit was accepted with Resample and the link on.
+#[trial]
+fn a_typed_side_remembers_whether_its_edit_was_constrained() {
+    let mut size = document();
+    size.set_width(600.0);
+    assert_eq!(size.accepted_typed().map(|typed| typed.constrained), Some(true));
+
+    // The accepted size still exposes the current link separately. Toggling it later does not rewrite the history
+    // of the accepted width, and turning it back on cannot make an unlocked edit constrained retroactively.
+    size.lock(false);
+    assert_eq!(size.accepted_typed().map(|typed| typed.constrained), Some(true));
+    size.set_width(500.0);
+    assert_eq!(size.accepted_typed().map(|typed| typed.constrained), Some(false));
+    size.lock(true);
+    assert!(size.is_linked());
+    assert_eq!(size.accepted_typed().map(|typed| typed.constrained), Some(false));
+
+    size.set_height(400.0);
+    assert_eq!(size.accepted_typed().map(|typed| typed.constrained), Some(false), "explicit edits to both sides remain a two-value answer");
+
+    size.reset();
+    size.set_height(400.0);
+    assert_eq!(size.accepted_typed().map(|typed| typed.constrained), Some(true), "Reset starts a new dimension-edit sequence");
+
+    // Seeded sizes and edits made while Resample is off do not represent a constrained pixel-size edit.
+    assert_eq!(document().accepted_typed(), None);
+    let mut fixed = document();
+    fixed.resampling(false);
+    fixed.set_unit(UnitKind::Inches);
+    fixed.set_width(5.0);
+    assert_eq!(fixed.accepted_typed().map(|typed| typed.constrained), Some(false));
 }
 
 /// craft-libs #8894: a dialog reports the typed side together with `is_linked()`, and a recorded step replays the

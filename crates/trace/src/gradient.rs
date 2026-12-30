@@ -66,19 +66,8 @@ pub(crate) fn detect(img: &Raster) -> (Vec<u32>, Vec<TracedGradient>) {
     let (w, h) = (img.width as usize, img.height as usize);
     let px = |i: usize| img.rgba.get(i * 4..i * 4 + 4).filter(|p| p[3] >= 128).map(|p| [i32::from(p[0]), i32::from(p[1]), i32::from(p[2])]);
     let near = |a: [i32; 3], b: Option<[i32; 3]>| b.is_some_and(|b| (0..3).all(|k| (a[k] - b[k]).abs() <= STEP));
-    // Smooth: an opaque pixel that differs little from each neighbour it has.
-    let smooth: Vec<bool> = (0..w * h)
-        .map(|i| {
-            let (x, y) = (i % w, i / w);
-            px(i).is_some_and(|c| {
-                (x == 0 || near(c, px(i - 1)))
-                    && (x + 1 == w || near(c, px(i + 1)))
-                    && (y == 0 || near(c, px(i - w)))
-                    && (y + 1 == h || near(c, px(i + w)))
-            })
-        })
-        .collect();
-    // Sloping: smooth, and some pixel a little way off (a 32nd of the image: a gradient across a
+    // Smooth and sloping: an opaque pixel that differs little from its neighbors, but differs
+    // from some pixel a little way off (a 32nd of the image: a gradient across a
     // large image changes by less than a level from one pixel to the next) is another colour.
     // Flat colour is no part of a gradient, and left out it does not join a gradient to the flat
     // area beside it where the two are nearly one colour.
@@ -93,22 +82,26 @@ pub(crate) fn detect(img: &Raster) -> (Vec<u32>, Vec<TracedGradient>) {
         (-far * 3 / 4, far * 3 / 4),
         (-far * 3 / 4, -far * 3 / 4),
     ];
-    let sloping: Vec<bool> = (0..w * h)
+    let smooth: Vec<bool> = (0..w * h)
         .map(|i| {
-            let (x, y) = ((i % w) as i64, (i / w) as i64);
-            let differs = |(dx, dy): (i64, i64)| {
-                let (nx, ny) = (x + dx, y + dy);
+            let Some(c) = px(i) else { return false };
+            let (x, y) = (i % w, i / w);
+            if !((x == 0 || near(c, px(i - 1)))
+                && (x + 1 == w || near(c, px(i + 1)))
+                && (y == 0 || near(c, px(i - w)))
+                && (y + 1 == h || near(c, px(i + w))))
+            {
+                return false;
+            }
+            around.into_iter().any(|(dx, dy)| {
+                let (nx, ny) = (x as i64 + dx, y as i64 + dy);
                 let other = (nx >= 0 && ny >= 0 && nx < w as i64 && ny < h as i64).then(|| px(ny as usize * w + nx as usize)).flatten();
-                px(i).zip(other).is_some_and(|(a, b)| (0..3).any(|k| (a[k] - b[k]).abs() >= 2))
-            };
-            smooth.get(i).copied().unwrap_or(false) && around.into_iter().any(differs)
+                other.is_some_and(|b| (0..3).any(|k| (c[k] - b[k]).abs() >= 2))
+            })
         })
         .collect();
-    drop(smooth);
-    let smooth = sloping;
     let mut of = vec![u32::MAX; w * h];
     let mut seen = vec![false; w * h];
-    let mut depth = vec![0u16; w * h];
     let mut found = vec![];
     let (mut members, mut stack) = (vec![], vec![]);
     // The connected smooth pixels from `seed` that `seen` has not: into `members`.
@@ -141,6 +134,10 @@ pub(crate) fn detect(img: &Raster) -> (Vec<u32>, Vec<TracedGradient>) {
             }
         }
     }
+    if areas.is_empty() {
+        return (of, found);
+    }
+    let mut depth = vec![0u16; w * h];
     areas.sort_unstable_by(|a, b| b.cmp(a));
     seen.fill(false);
     for (_, seed) in areas {
@@ -158,19 +155,22 @@ pub(crate) fn detect(img: &Raster) -> (Vec<u32>, Vec<TracedGradient>) {
         let rim = far as usize + 2;
         let unknown = u16::MAX;
         members.iter().for_each(|&i| depth[i] = unknown);
-        let mut front: Vec<usize> = members.iter().copied().filter(|&i| beside(i, w, h).any(|j| depth.get(j).copied() == Some(0))).collect();
-        front.iter().for_each(|&i| depth[i] = 1);
-        for d in 2..=rim as u16 {
+        {
+            let mut front: Vec<usize> = members.iter().copied().filter(|&i| beside(i, w, h).any(|j| depth.get(j).copied() == Some(0))).collect();
             let mut next = vec![];
-            for &i in &front {
-                for j in beside(i, w, h) {
-                    if let Some(slot) = depth.get_mut(j).filter(|s| **s == unknown) {
-                        *slot = d;
-                        next.push(j);
+            front.iter().for_each(|&i| depth[i] = 1);
+            for d in 2..=rim as u16 {
+                next.clear();
+                for &i in &front {
+                    for j in beside(i, w, h) {
+                        if let Some(slot) = depth.get_mut(j).filter(|s| **s == unknown) {
+                            *slot = d;
+                            next.push(j);
+                        }
                     }
                 }
+                std::mem::swap(&mut front, &mut next);
             }
-            front = next;
         }
         let inside: Vec<usize> = members.iter().copied().filter(|&i| depth.get(i).copied() == Some(unknown)).collect();
         let fitted = fit(img, w, if inside.len() >= MIN_PIXELS { &inside } else { &members }, &members, rim);

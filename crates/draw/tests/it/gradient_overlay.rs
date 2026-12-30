@@ -6,7 +6,7 @@ use std::rc::Rc;
 use craft_behavior::CanvasView;
 use craft_behavior::kurbo::Point;
 use craft_color_ui::ui::gradient::{ColorStop, GradientStops, StopRef, StopRow};
-use craft_draw::ui::gradient::gradient_line::{GradientLine, LineGradient, LinePart, at};
+use craft_draw::ui::gradient::gradient_line::{GradientLine, LineGradient, LinePart, at, midpoint_location};
 use craft_draw::ui::gradient::gradient_overlay::GradientLineDraw;
 use craft_draw::ui::gradient::{GradientOverlay, GradientStyle};
 use craft_theme::Srgba;
@@ -25,6 +25,14 @@ fn gradient() -> LineGradient {
         GradientLine::new(Point::new(20.0, 100.0), Point::new(220.0, 100.0)),
         GradientStops::new(vec![ColorStop::new(0.0, black()), ColorStop::new(0.5, black()), ColorStop::new(1.0, black())]),
     )
+}
+
+#[trial]
+fn a_midpoint_diamond_sits_where_the_two_colors_mix_half_and_half() {
+    for (stored, share) in [(0.25, 0.25), (0.0, 0.01), (1.0, 0.99), (f32::NAN, 0.5)] {
+        let stops = GradientStops::new(vec![ColorStop::new(0.0, black()).with_midpoint(stored), ColorStop::new(1.0, black())]);
+        assert_eq!(midpoint_location(&stops, 0), Some(share), "stored {stored}");
+    }
 }
 
 struct Shown {
@@ -878,6 +886,23 @@ fn the_midpoint_outline_marks_keyboard_focus_but_not_pointer_selection() {
     assert_eq!(diamond_outline(&mut s.fixture, midpoint.center()), neutral, "pointer selection keeps its neutral outline");
 }
 
+#[trial]
+fn an_arrow_moves_a_midpoint_stored_on_its_stop_from_where_its_diamond_shows() {
+    let mut start = gradient();
+    start.stops.color[0].midpoint = 0.0;
+    let mut s = shown_with(start, None, false);
+    s.fixture.key(Key::Tab, Modifiers::NONE).key(Key::Tab, Modifiers::NONE).settle();
+    for _ in 0..4 {
+        if *s.selected.borrow() == Some(StopRef::Midpoint(StopRow::Color, 0)) {
+            break;
+        }
+        s.fixture.key(Key::PageDown, Modifiers::NONE).settle();
+    }
+    s.fixture.key(Key::ArrowRight, Modifiers::SHIFT).settle();
+    let stored = s.value.borrow().stops.color[0].midpoint;
+    assert!((stored - 0.11).abs() < 1e-6, "Shift+Right moves the diamond from 1% to 11%, got {stored}");
+}
+
 /// The overlay of [`flat`] at zoom 1 with an added colour, for the add band's trials: what it holds, what it selected,
 /// how many edits it ended and whether the canvas under it took a drag.
 struct Adds {
@@ -966,6 +991,21 @@ fn a_click_on_the_line_or_past_the_band_adds_nothing() {
     a.fixture.advance(1.0).click_at(past).settle();
     assert_eq!(*a.value.borrow(), before);
     assert_eq!(a.ended.get(), 0);
+}
+
+/// A click 18 px below and 5 px along from the start adds nothing (measured in the reference application); one 18 px
+/// below and 20 px along still does.
+#[trial]
+fn a_click_beside_the_start_adds_nothing() {
+    let mut a = adds();
+    let before = a.value.borrow().clone();
+    let beside = a.screen(0.0, vec2(5.0, 18.0));
+    a.fixture.click_at(beside).settle();
+    assert_eq!(*a.value.borrow(), before, "nothing beside the start");
+    assert_eq!(a.ended.get(), 0);
+    let further = a.screen(0.0, vec2(20.0, 18.0));
+    a.fixture.advance(1.0).click_at(further).settle();
+    assert_eq!(a.value.borrow().stops.color.len(), 4, "further along the band adds a stop");
 }
 
 /// A click on the line's extension 19 px before the start adds a stop at the start.

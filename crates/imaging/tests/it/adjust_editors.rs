@@ -11,7 +11,7 @@ use craft_behavior::Mixed;
 use craft_host::{AppInfo, Host};
 use craft_imaging::ui::adjust::{
     AdjustContext, AdjustField, AdjustSession, AdjustSliders, AdjustWords, BrightnessContrast, BrightnessContrastEditor, HueRangeValue,
-    HueSaturation, HueSaturationEditor,
+    HueSaturation, HueSaturationEditor, SelectiveColor, SelectiveColorEditor,
 };
 use craft_theme::Srgba;
 use craft_ui::contract::tooltip::DELAY;
@@ -19,6 +19,47 @@ use craft_ui::contract::{Bind, Role};
 use craft_ui::runtime::env::Env;
 use craft_ui::testing::{Fixture, Target, trial};
 use egui::{Event, Key, Modifiers, Pos2, vec2};
+
+// ---------------------------------------------------------------------------------------------
+// Brightness/Contrast
+
+#[trial]
+fn brightness_contrast_auto_requests_host_values_only_when_available() {
+    let mut standard = Fixture::new(|ui| {
+        let mut value = BrightnessContrast::default();
+        BrightnessContrastEditor::new("Brightness/Contrast", Bind::bound(&mut value)).show(ui);
+    });
+    standard.settle();
+    assert!(standard.by_label("Auto").is_none(), "current editor hosts do not offer an unhandled Auto action");
+
+    for clip_to_sdr in [false, true] {
+        let start = BrightnessContrast::new(12.0, -5.0, true);
+        let state = Rc::new(RefCell::new((start, 0)));
+        let held = Rc::clone(&state);
+        let mut fixture = Fixture::new(move |ui| {
+            let (value, requests) = &mut *held.borrow_mut();
+            let (edit, auto) = BrightnessContrastEditor::new("Brightness/Contrast", Bind::bound(value)).clip_to_sdr(clip_to_sdr).show_with_auto(ui);
+            if auto {
+                assert!(edit.events.is_empty(), "Auto asks the host and does not write a slider edit");
+                *requests += 1;
+            }
+        });
+        fixture.settle();
+
+        click(&mut fixture, "Auto");
+        assert_eq!(*state.borrow(), (start, 1));
+        if clip_to_sdr {
+            click(&mut fixture, "Clip to SDR");
+            let auto = fixture.by_label("Auto").expect("the disabled Auto button remains visible");
+            assert!(fixture.tree().is_disabled_key(auto.node));
+            fixture.click(&auto).settle();
+            assert_eq!(*state.borrow(), (start, 1), "unclipped 32-bit Auto makes no request");
+            click(&mut fixture, "Clip to SDR");
+            click(&mut fixture, "Auto");
+            assert_eq!(*state.borrow(), (start, 2), "clipping again makes Auto available");
+        }
+    }
+}
 
 // ---------------------------------------------------------------------------------------------
 // Hue/Saturation
@@ -207,6 +248,111 @@ fn an_edited_range_shows_before_and_after() {
     assert!(host.borrow().asked.iter().all(|(value, _)| *value == shown), "no range is asked about alone");
     let reds = fixture.by_label("Reds").expect("the Reds swatch");
     assert!(fixture.tree().value_of(reds.node).is_some_and(|value| !value.contains(" / ")), "one colour");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Selective Color
+
+struct SelectiveHost {
+    value: SelectiveColor,
+    shown: usize,
+}
+
+/// The Selective Color editor over `start`, noting the range it shows.
+fn selective_color(start: SelectiveColor) -> (Fixture, Rc<RefCell<SelectiveHost>>) {
+    let host = Rc::new(RefCell::new(SelectiveHost { value: start, shown: usize::MAX }));
+    let held = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut host = held.borrow_mut();
+        let SelectiveHost { value, shown } = &mut *host;
+        *shown = SelectiveColorEditor::new("Selective Color", Bind::bound(value)).show(ui).shown_range;
+    });
+    fixture.room(vec2(400.0, 640.0));
+    fixture.settle();
+    (fixture, host)
+}
+
+const SELECTIVE_RANGES: [&str; 9] = ["Reds", "Yellows", "Greens", "Cyans", "Blues", "Magentas", "Whites", "Neutrals", "Blacks"];
+
+/// The range swatches (the radio buttons named after a range, not Relative and Absolute) in the tree's order.
+fn selective_swatches(fixture: &Fixture) -> Vec<Target> {
+    let tree = fixture.tree();
+    fixture
+        .by_role(Role::RADIO_BUTTON)
+        .into_iter()
+        .filter(|radio| tree.name_of(radio.node).is_some_and(|name| SELECTIVE_RANGES.contains(&name)))
+        .collect()
+}
+
+/// The value the editor's number field `name` shows.
+fn number_of(fixture: &Fixture, name: &str) -> Option<f64> {
+    let tree = fixture.tree();
+    let key = tree.keys().into_iter().find(|key| tree.role_of(*key) == Some(Role::SPIN_BUTTON) && tree.name_of(*key) == Some(name))?;
+    tree.numeric_of(key).and_then(|value| value.value)
+}
+
+/// Nine round swatches in one row pick the range, Reds checked at first, each filled with a colour of its own; there
+/// is no Colors dropdown.
+#[trial]
+fn nine_swatches_replace_the_colors_dropdown_with_reds_selected() {
+    let (fixture, host) = selective_color(SelectiveColor::default());
+    let tree = fixture.tree();
+    let swatches = selective_swatches(&fixture);
+    let shown: Vec<(String, bool)> = swatches
+        .iter()
+        .map(|swatch| (tree.name_of(swatch.node).unwrap_or_default().to_owned(), tree.toggled_of(swatch.node) == Some(Mixed::Same(true))))
+        .collect();
+    let want: Vec<(String, bool)> = SELECTIVE_RANGES.iter().enumerate().map(|(i, name)| ((*name).to_owned(), i == 0)).collect();
+    assert_eq!(shown, want);
+    assert_eq!(host.borrow().shown, 0, "Reds is shown on open");
+    assert!(fixture.by_role(Role::COMBO_BOX).is_empty(), "no Colors dropdown");
+    let first = swatches[0].rect;
+    assert!(swatches.iter().all(|swatch| (swatch.rect.center().y - first.center().y).abs() < 1.0), "one row");
+    assert!(swatches.windows(2).all(|pair| pair[0].rect.right() <= pair[1].rect.left()), "left to right in range order");
+    let fills: Vec<String> = swatches.iter().map(|swatch| tree.value_of(swatch.node).unwrap_or_default().to_owned()).collect();
+    for (i, fill) in fills.iter().enumerate() {
+        assert!(!fill.is_empty() && fills[..i].iter().all(|other| other != fill), "each swatch has its own colour: {fills:?}");
+    }
+}
+
+/// A click on a swatch shows that range: only its swatch is checked and the four rows show its values; the other
+/// ranges keep theirs.
+#[trial]
+fn a_click_selects_that_range_and_the_rows_show_its_values() {
+    let mut start = SelectiveColor::default();
+    start.ranges[0][0] = -20.0;
+    start.ranges[4][0] = 30.0;
+    start.ranges[4][3] = 15.0;
+    let (mut fixture, host) = selective_color(start);
+    assert_eq!(number_of(&fixture, "Cyan"), Some(-20.0), "the Reds' Cyan at first");
+    click(&mut fixture, "Blues");
+    assert_eq!(host.borrow().shown, 4);
+    let tree = fixture.tree();
+    let checked: Vec<String> = selective_swatches(&fixture)
+        .iter()
+        .filter(|swatch| tree.toggled_of(swatch.node) == Some(Mixed::Same(true)))
+        .map(|swatch| tree.name_of(swatch.node).unwrap_or_default().to_owned())
+        .collect();
+    assert_eq!(checked, ["Blues"]);
+    assert_eq!((number_of(&fixture, "Cyan"), number_of(&fixture, "Black")), (Some(30.0), Some(15.0)), "the Blues' values");
+    click(&mut fixture, "Reds");
+    assert_eq!(number_of(&fixture, "Cyan"), Some(-20.0), "back to the Reds' values");
+    assert_eq!(host.borrow().value, start, "showing a range changes no value");
+}
+
+/// The swatches are a radio group the keys work: Tab arrives at the checked swatch, an arrow moves to its neighbour
+/// and Space picks it.
+#[trial]
+fn the_keys_pick_a_neighbouring_range_swatch() {
+    let (mut fixture, host) = selective_color(SelectiveColor::default());
+    click(&mut fixture, "Greens");
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+    assert_eq!(host.borrow().shown, 3, "Cyans after Greens");
+    fixture.key(Key::ArrowLeft, Modifiers::NONE).settle();
+    fixture.key(Key::Space, Modifiers::NONE).settle();
+    assert_eq!(host.borrow().shown, 2, "back to Greens");
 }
 
 // ---------------------------------------------------------------------------------------------

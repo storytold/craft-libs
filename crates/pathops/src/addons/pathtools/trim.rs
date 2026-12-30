@@ -60,8 +60,9 @@ pub fn spans(sp: &SubPath, places: &[(usize, f64)]) -> Vec<Span> {
     at.dedup_by(|later, earlier| same(*earlier, *later));
     if !sp.closed {
         at.retain(|u| !same(0.0, *u) && !same(*u, nf));
-        let bounds: Vec<f64> = std::iter::once(0.0).chain(at).chain([nf]).collect();
-        return bounds.windows(2).filter_map(|w| Some((*w.first()?, *w.get(1)?))).collect();
+        let starts = std::iter::once(0.0).chain(at.iter().copied());
+        let ends = at.iter().copied().chain([nf]);
+        return starts.zip(ends).collect();
     }
     // The last place and the first meet round the first anchor.
     while let (Some(&first), Some(&last)) = (at.first(), at.last())
@@ -99,11 +100,9 @@ pub fn slice(sp: &SubPath, (from, to): Span) -> SubPath {
         return SubPath::new(anchors, false);
     }
     let to = to.min(from + n as f64);
-    let mut i = from.floor() as usize;
-    while (i as f64) < to {
+    for i in from.floor() as usize..to.ceil() as usize {
         let (t0, t1) = ((from - i as f64).max(0.0), (to - i as f64).min(1.0));
         let seg = i % n;
-        i += 1;
         if t1 <= t0 {
             continue;
         }
@@ -115,7 +114,7 @@ pub fn slice(sp: &SubPath, (from, to): Span) -> SubPath {
             None => anchors.push(Anchor { p: c.p0, h_in: c.p0, h_out: h1, kind: AnchorKind::Corner }),
         }
         // An anchor the stretch runs through keeps its kind.
-        let through = t1 >= 1.0 && (i as f64) < to;
+        let through = t1 >= 1.0 && ((i + 1) as f64) < to;
         let kind = if through { sp.anchors.get((seg + 1) % sp.anchors.len()).map_or(AnchorKind::Corner, |a| a.kind) } else { AnchorKind::Corner };
         anchors.push(Anchor { p: c.p3, h_in: h2, h_out: c.p3, kind });
     }

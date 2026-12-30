@@ -9,7 +9,7 @@ use craft_ui::runtime::env::Label;
 use craft_ui::style::{ComponentStyle, Stateful, StyleCx, SurfaceLook, TextLook, TypeRole, UiTokens};
 use egui::{Rect, Response, Vec2, pos2};
 
-/// The pill: a pending render on the scrim with a spinner in `text.on_strong`, a failed one on `status.bad.solid` in
+/// The pill: a pending render on the scrim with a spinner in `text.on_picture`, a failed one on `status.bad.solid` in
 /// `text.on_status`.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
@@ -78,7 +78,7 @@ impl Component for RenderPill {
 
     fn style(cx: &StyleCx<'_>, key: RenderPillStyleKey) -> RenderPillStyle {
         let colors = &cx.tokens.color;
-        let (fill, ink) = if key.failed { (colors.status.bad.solid, colors.text.on_status) } else { (colors.surface.scrim, colors.text.on_strong) };
+        let (fill, ink) = if key.failed { (colors.status.bad.solid, colors.text.on_status) } else { (colors.surface.scrim, colors.text.on_picture) };
         let fill = Stateful::new(cx.color(fill));
         let control = cx.control();
         let pad_y = cx.tokens.space.pad.chip;

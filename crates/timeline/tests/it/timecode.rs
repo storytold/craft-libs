@@ -404,3 +404,88 @@ fn the_video_panels_add_glyph_is_a_tool_glyph() {
     let (standard, video) = (add_glyph_side(false), add_glyph_side(true));
     assert!(video > standard, "the video +'s glyph ({video}) is larger than the standard one ({standard})");
 }
+
+/// The toolbar clock keeps the last tick still as bars gain digits. Enlarging the type grows the
+/// well instead of cutting or overlapping the two runs.
+#[trial]
+fn a_toolbar_clock_keeps_its_digits_and_caption_inside_one_readable_well() {
+    use craft_theme::{Contrast, Mode, Rgba, TextSize, contrast_ratio, text_contrast_min};
+    use craft_timeline::ui::timecode::toolbar_clock;
+    use craft_ui::contract::{LeastWidth, Props as _};
+    use craft_ui::runtime::env::Env;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    for (mode, contrast) in [(Mode::Dark, Contrast::Standard), (Mode::Light, Contrast::High)] {
+        let value = Rc::new(Cell::new("1:01:00"));
+        let shown = value.clone();
+        let colors = Rc::new(Cell::new(None));
+        let seen = colors.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let env = Env::of(ui);
+            let palette = &env.tokens.color;
+            seen.set(Some((palette.surface.background, palette.accent.indicator)));
+            // Keep the floor below the sample so this observes the shaped width at both type sizes.
+            toolbar_clock(shown.get(), "B:S:T", "8888:88:88", LeastWidth::Points(64)).automation_key("clock").show(ui);
+        });
+        fixture.theme(mode, contrast).room(Vec2::new(640.0, 200.0)).settle();
+        let check = |fixture: &mut Fixture| {
+            let node = *fixture.tree().find_key("clock").first().expect("clock is exposed");
+            let tree = fixture.tree();
+            assert_eq!(tree.role_of(node), Some(Role::LABEL));
+            assert_eq!(tree.value_of(node).or_else(|| tree.name_of(node)), Some(value.get()));
+            let well = fixture.target(node).expect("the clock bounds").rect;
+            let shapes = fixture.frame_shapes();
+            let run = |text: &str| {
+                let painted = shapes
+                    .iter()
+                    .find_map(|shape| match shape {
+                        egui::Shape::Text(run) if run.galley.text() == text => Some(run),
+                        _ => None,
+                    })
+                    .expect("the complete run");
+                let bounds = painted.galley.mesh_bounds.translate(painted.pos.to_vec2());
+                assert!(well.expand(0.5).contains_rect(bounds), "{text}: {bounds:?} in {well:?}");
+                let ink = painted.galley.job.sections.first().map(|section| section.format.color).filter(|ink| *ink != egui::Color32::PLACEHOLDER);
+                let ink = painted.override_text_color.or(ink).unwrap_or(painted.fallback_color);
+                (bounds, Rgba::from(ink), painted.pos.x + painted.galley.size().x)
+            };
+            let (digits, color, edge) = run(value.get());
+            let (caption, _, end) = run("B:S:T");
+            assert!(caption.bottom() <= digits.top() && caption.height() < digits.height());
+            assert!((edge - end).abs() < 1.0 && edge < well.right());
+            let (surface, accent) = colors.get().expect("clock theme");
+            let minimum = text_contrast_min(contrast);
+            assert!(contrast_ratio(color, surface) >= minimum);
+            if contrast_ratio(accent, surface) >= minimum {
+                assert_eq!(color, accent);
+            }
+            (well, edge, digits.height())
+        };
+        let (first, tick, _) = check(&mut fixture);
+        value.set("1000:16:47");
+        fixture.settle();
+        let (later, edge, normal_digits) = check(&mut fixture);
+        assert!((later.width() - first.width()).abs() < 1.0 && (edge - tick).abs() < 1.0);
+        fixture.text_size(TextSize::Large).pixels_per_point(1.5).settle();
+        let (large, _, large_digits) = check(&mut fixture);
+        assert!(large.width() > later.width() && large_digits > normal_digits);
+    }
+}
+
+/// The panel's readout takes focus for its menu. A toolbar clock has no menu and must not steal
+/// the Tab or digits meant for its neighbour.
+#[trial]
+fn a_toolbar_clock_leaves_tab_and_typing_to_the_time_field() {
+    use craft_timeline::ui::timecode::toolbar_clock;
+    use craft_ui::contract::LeastWidth;
+
+    let mut fixture = Fixture::story(&Story::new("clock and time", |ui, data| {
+        toolbar_clock("1:01:00", "B:S:T", "8888:88:88", LeastWidth::Points(128)).show(ui);
+        field(ui, data)
+    }));
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    fixture.type_text("300").key(Key::Enter, Modifiers::NONE).settle();
+    assert!(time(&mut fixture) > Tick::from_seconds_f64(2.5), "the field received the typed time");
+}

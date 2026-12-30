@@ -28,6 +28,12 @@ impl Default for DecodeLimits {
 
 /// Decode one frame into straight-alpha RGBA pixels. Animated images use the first frame.
 pub fn decode_rgba(bytes: &[u8], limits: DecodeLimits) -> Result<RgbaImage, CodecError> {
+    decode_rgba_with_dpi(bytes, limits).map(|(pixels, _)| pixels)
+}
+
+/// Decode one frame into straight-alpha RGBA pixels together with its embedded resolution (DPI),
+/// when the image metadata carries one. Animated images use the first frame.
+pub fn decode_rgba_with_dpi(bytes: &[u8], limits: DecodeLimits) -> Result<(RgbaImage, Option<(f32, f32)>), CodecError> {
     if bytes.len() > limits.max_file_bytes {
         return Err(CodecError::LimitExceeded(format!("{} encoded bytes exceed max {}", bytes.len(), limits.max_file_bytes)));
     }
@@ -43,13 +49,20 @@ pub fn decode_rgba(bytes: &[u8], limits: DecodeLimits) -> Result<RgbaImage, Code
     if output_bytes > limits.max_alloc_bytes {
         return Err(CodecError::LimitExceeded(format!("{output_bytes} RGBA bytes exceed max {}", limits.max_alloc_bytes)));
     }
-    RgbaImage::from_raw(decoded.width(), decoded.height(), decoded.to_rgba8())
-        .ok_or_else(|| CodecError::malformed("image", "decoded RGBA dimensions do not match its pixel buffer"))
+    let dpi = decoded.meta.dpi.filter(|&(x, y)| x.is_finite() && y.is_finite() && x > 0.0 && y > 0.0);
+    let pixels = RgbaImage::from_raw(decoded.width(), decoded.height(), decoded.to_rgba8())
+        .ok_or_else(|| CodecError::malformed("image", "decoded RGBA dimensions do not match its pixel buffer"))?;
+    Ok((pixels, dpi))
 }
 
 /// Encode an RGBA image as PNG.
 pub fn encode_png(pixels: &RgbaImage) -> Result<Vec<u8>, CodecError> {
-    encode(pixels, craft_image_codecs::Format::Png, craft_image_codecs::EncodeOptions::default())
+    encode_png_with_dpi(pixels, None)
+}
+
+/// Encode an RGBA image as PNG, embedding physical pixel density (`pHYs`) when `dpi` is provided.
+pub fn encode_png_with_dpi(pixels: &RgbaImage, dpi: Option<(f32, f32)>) -> Result<Vec<u8>, CodecError> {
+    encode(pixels, craft_image_codecs::Format::Png, craft_image_codecs::EncodeOptions::default(), dpi)
 }
 
 /// Encode RGBA pixels as standard Base64 containing PNG bytes, for an inline document image.
@@ -72,15 +85,33 @@ pub fn decode_png_base64(text: &str, limits: DecodeLimits) -> Result<RgbaImage, 
 
 /// Encode RGBA pixels as JPEG at the requested quality (1–100).
 pub fn encode_jpeg(pixels: &RgbaImage, quality: u8) -> Result<Vec<u8>, CodecError> {
+    encode_jpeg_with_dpi(pixels, quality, None)
+}
+
+/// Encode RGBA pixels as JPEG at the requested quality (1–100), embedding JFIF/EXIF resolution
+/// metadata when `dpi` is provided.
+pub fn encode_jpeg_with_dpi(pixels: &RgbaImage, quality: u8, dpi: Option<(f32, f32)>) -> Result<Vec<u8>, CodecError> {
     if !(1..=100).contains(&quality) {
         return Err(CodecError::InvalidImage(format!("JPEG quality {quality} is outside 1–100")));
     }
-    encode(pixels, craft_image_codecs::Format::Jpeg, craft_image_codecs::EncodeOptions { jpeg_quality: quality, ..Default::default() })
+    encode(pixels, craft_image_codecs::Format::Jpeg, craft_image_codecs::EncodeOptions { jpeg_quality: quality, ..Default::default() }, dpi)
 }
 
-fn encode(pixels: &RgbaImage, format: craft_image_codecs::Format, options: craft_image_codecs::EncodeOptions) -> Result<Vec<u8>, CodecError> {
-    let image = craft_image_codecs::Image::from_u8(pixels.width(), pixels.height(), craft_image_codecs::ChannelLayout::Rgba, pixels.as_raw().clone())
-        .map_err(map_codec_error)?;
+fn encode(
+    pixels: &RgbaImage,
+    format: craft_image_codecs::Format,
+    options: craft_image_codecs::EncodeOptions,
+    dpi: Option<(f32, f32)>,
+) -> Result<Vec<u8>, CodecError> {
+    if let Some((x, y)) = dpi
+        && !(x.is_finite() && y.is_finite() && x > 0.0 && y > 0.0)
+    {
+        return Err(CodecError::InvalidImage(format!("DPI ({x}, {y}) must be finite and positive")));
+    }
+    let mut image =
+        craft_image_codecs::Image::from_u8(pixels.width(), pixels.height(), craft_image_codecs::ChannelLayout::Rgba, pixels.as_raw().clone())
+            .map_err(map_codec_error)?;
+    image.meta.dpi = dpi;
     craft_image_codecs::encode(&image, format, &options).map_err(map_codec_error)
 }
 
@@ -95,7 +126,7 @@ pub fn encode_for_path(path: impl AsRef<std::path::Path>, pixels: &RgbaImage) ->
             | craft_image_codecs::Format::Gif
             | craft_image_codecs::Format::Tiff
             | craft_image_codecs::Format::WebP),
-        ) => encode(pixels, format, craft_image_codecs::EncodeOptions::default()),
+        ) => encode(pixels, format, craft_image_codecs::EncodeOptions::default(), None),
         _ => Err(CodecError::unsupported("image", format!("cannot encode files with the .{extension} extension"))),
     }
 }

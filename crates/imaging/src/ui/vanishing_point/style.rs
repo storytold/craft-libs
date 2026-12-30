@@ -8,9 +8,9 @@ use craft_ui::style::{ComponentStyle, HandleLook, StyleColor, StyleCx};
 /// outline.
 const GRID_FADE: f32 = 0.6;
 
-/// The planes' and the stamp's look: a plane's colour follows its check (accent when valid, the warning colour when
-/// questionable, the error colour when invalid); nodes are handles with a white fill and the plane's colour outline;
-/// lines lie over the overlay halo.
+/// The planes' and the stamp's look: a plane's colour follows its check (the canvas line colour, `overlay.line`, when
+/// valid, the warning colour when questionable, the error colour when invalid); nodes are handles with a white fill and
+/// the plane's colour outline; lines lie over the overlay halo.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct VanishingPointStyle {
@@ -47,11 +47,11 @@ impl VanishingPointStyle {
             reach: hit.target,
             slop: hit.slop,
             arm: size.handle.md,
-            valid: cx.color(colors.accent.solid),
+            valid: cx.color(colors.overlay.line),
             questionable: cx.tone(Tone::Warn),
             invalid: cx.tone(Tone::Bad),
-            valid_grid: cx.color(colors.accent.solid.faded(GRID_FADE)),
-            questionable_grid: cx.color(colors.status.warn.fg.faded(GRID_FADE)),
+            valid_grid: cx.color(colors.overlay.line.faded(GRID_FADE)),
+            questionable_grid: cx.color(colors.status.warn.text.faded(GRID_FADE)),
             node_fill: cx.color(colors.overlay.handle_fill),
             halo: cx.color(colors.overlay.halo),
             ink: cx.color(colors.overlay.stroke),

@@ -11,6 +11,7 @@ use crate::runtime::inspect::Finding;
 use crate::runtime::layout_memory;
 use crate::runtime::memory::{self, sub};
 use crate::runtime::pass_state;
+use crate::runtime::tip::Tooltip;
 use craft_behavior::PressState;
 use craft_theme::{Flags, variant::Tone};
 use egui::{Context, Id, Rect, Vec2};
@@ -55,6 +56,8 @@ pub struct FieldLabel {
     /// The label shows as a node of its own. A hidden label and one drawn inside its control have none: they name
     /// their control by their text alone.
     pub shown: bool,
+    /// The container's tooltip, which a control inside with none of its own reports as its hint.
+    pub tooltip: Option<Tooltip>,
 }
 
 impl FieldLabel {
@@ -73,6 +76,7 @@ impl FieldLabel {
             is_link: false,
             status: false,
             shown: true,
+            tooltip: None,
         }
     }
 
@@ -80,6 +84,13 @@ impl FieldLabel {
     #[must_use]
     pub fn shown(mut self, shown: bool) -> Self {
         self.shown = shown;
+        self
+    }
+
+    /// The container's tooltip, for the controls the label covers.
+    #[must_use]
+    pub fn tooltip(mut self, tooltip: Option<Tooltip>) -> Self {
+        self.tooltip = tooltip;
         self
     }
 
@@ -178,6 +189,9 @@ struct Scope {
     claim: Option<Rect>,
     /// The narrowest width of the first control.
     control_min: Option<f32>,
+    /// A control inside wraps its content at the width it is given (`record_control_wraps`), so its height depends on
+    /// that width.
+    wraps: bool,
 }
 
 /// A node component of a scope whose step 16 has not come yet.
@@ -226,8 +240,15 @@ pub(crate) struct ResetFact {
     pub default: Option<String>,
 }
 
+/// The open scopes, and how many controls (nodes that are no static display) have registered, in a scope or outside
+/// every scope, since the context started: a region shows controls when the count grows while it runs.
 #[derive(Default)]
-pub(crate) struct Stack(Vec<Scope>);
+pub(crate) struct Stack(Vec<Scope>, usize);
+
+/// How many controls have registered so far ([`Stack`]): read before and after a region runs.
+pub(crate) fn controls_registered(ctx: &Context) -> usize {
+    pass_state::with::<Stack, _>(ctx, |stack| stack.1)
+}
 
 /// How many label and merge scopes are open around the running code.
 pub(crate) fn depth(ctx: &Context) -> usize {
@@ -241,6 +262,18 @@ pub(crate) fn outside<R>(ctx: &Context, body: impl FnOnce() -> R) -> R {
     let out = body();
     pass_state::with::<Stack, _>(ctx, |stack| stack.0 = open);
     out
+}
+
+/// The nearest field around the running component that has a tooltip, and that tooltip. The field shows it under the
+/// pointer, but a control that takes the pointer covers the field, so a control inside with no tooltip of its own
+/// shows it there and reports it as its hint.
+pub(crate) fn field_tooltip(ctx: &Context) -> Option<(Id, Tooltip)> {
+    pass_state::with::<Stack, _>(ctx, |stack| {
+        stack.0.iter().rev().find_map(|scope| match &scope.kind {
+            Kind::Label(label) => label.tooltip.clone().map(|tooltip| (scope.container, tooltip)),
+            Kind::Merge => None,
+        })
+    })
 }
 
 /// Opens the scope of `container`; its body shows inside it.
@@ -260,6 +293,7 @@ pub(crate) fn begin(ctx: &Context, container: Id, owner: Id, kind: Kind) {
             reset: None,
             message: None,
             control_min: None,
+            wraps: false,
             scrub: false,
             claim: None,
         })
@@ -302,6 +336,9 @@ pub(crate) fn label_target(ctx: &Context, id: Id, child: Id) {
 /// drops it when the component reports a node and passes it on (`leave`) when it reports none.
 pub(crate) fn register(ctx: &Context, mut node: ScopeNode) {
     let unnamed: Vec<Finding> = pass_state::with::<Stack, _>(ctx, |stack| {
+        if !node.display {
+            stack.1 = stack.1.wrapping_add(1);
+        }
         let Some(scope) = stack.0.last_mut() else { return node.unnamed.take().into_iter().collect() };
         let mut unnamed = Vec::new();
         if let Some(at) = scope.open.iter().rposition(|open| open.id == node.id) {
@@ -502,6 +539,55 @@ impl layout_memory::Contribution for ControlMin {
             });
         })
     }
+}
+
+/// Records, in a measuring run, that content inside the innermost label scope wraps its lines at the width it is given
+/// (a wrapping row, a wrapping paragraph): the controls' height then depends on their width.
+pub(crate) fn record_control_wraps(ctx: &Context) {
+    if !crate::runtime::measure::active(ctx) {
+        return;
+    }
+    if let Some(container) = label_container(ctx) {
+        layout_memory::contribute(ctx, std::sync::Arc::new(ControlWraps { container }));
+    }
+}
+
+/// A wrapping content's report to the label scope of `container`, as a measuring run hands it forward.
+struct ControlWraps {
+    container: Id,
+}
+
+impl layout_memory::Contribution for ControlWraps {
+    fn apply(&self, ctx: &Context) {
+        pass_state::with::<Stack, _>(ctx, |stack| {
+            if let Some(scope) = stack.0.iter_mut().rev().find(|scope| scope.container == self.container && matches!(scope.kind, Kind::Label(_))) {
+                scope.wraps = true;
+            }
+        });
+    }
+
+    fn report(&self) -> Option<(Id, f32)> {
+        None
+    }
+
+    fn undo(&self, ctx: &Context) -> layout_memory::TakeBack {
+        let container = self.container;
+        let label = move |scope: &&mut Scope| scope.container == container && matches!(scope.kind, Kind::Label(_));
+        let was = pass_state::with::<Stack, _>(ctx, |stack| stack.0.iter_mut().rev().find(label).map(|scope| scope.wraps));
+        Box::new(move |ctx| {
+            let Some(was) = was else { return };
+            pass_state::with::<Stack, _>(ctx, |stack| {
+                if let Some(scope) = stack.0.iter_mut().rev().find(label) {
+                    scope.wraps = was;
+                }
+            });
+        })
+    }
+}
+
+/// Whether content inside the open label scope of `container` reported that it wraps at its width.
+pub(crate) fn open_control_wraps(ctx: &Context, container: Id) -> bool {
+    pass_state::with::<Stack, _>(ctx, |stack| stack.0.iter().rev().find(|scope| scope.container == container).is_some_and(|scope| scope.wraps))
 }
 
 /// The narrowest width the first control of the open label scope of `container` has reported so far; 0 before any.
@@ -823,8 +909,8 @@ pub(crate) fn carried_name(ctx: &Context, container: Id) -> Option<String> {
     store::peek_clone::<String>(ctx, carried_slot(container))
 }
 
-/// `container` shows controls of its own beside its label's one control (its end region's): its node keeps the label
-/// as its name too, so the group of them is named. Called after the label scope closed.
+/// `container` shows controls of its own beside its label's one control (its end region registered some): its node
+/// keeps the label as its name too, so the group of them is named. Called after the label scope closed.
 pub(crate) fn name_the_container(ctx: &Context, container: Id) {
     let _ = store::take::<String>(ctx, carried_slot(container));
 }
