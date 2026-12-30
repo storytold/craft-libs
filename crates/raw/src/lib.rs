@@ -189,7 +189,8 @@ pub const MAX_SAMPLES: usize = 1 << 30;
 #[non_exhaustive]
 pub struct Limits {
     /// Most samples (`width × height × samples per pixel`) an image may declare. Values above [`MAX_SAMPLES`]
-    /// are held to it. An image over it is refused with [`RawError::OverSamples`]. Default: [`MAX_SAMPLES`].
+    /// are held to it. An image that only this refuses gives [`RawError::OverSamples`]; one over a limit of the
+    /// decoder, [`MAX_SAMPLES`] included, gives [`RawError::Limit`]. Default: [`MAX_SAMPLES`].
     pub max_samples: usize,
     /// Most samples one lossy (baseline) JPEG tile may decode to; the JPEG's own header sizes that buffer, not
     /// the tile's tags. Default: 2²⁶.

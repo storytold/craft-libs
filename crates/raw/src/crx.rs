@@ -245,7 +245,8 @@ pub(crate) fn validate(sample: &[u8], config: &Cr3Compression) -> Result<()> {
     Ok(())
 }
 
-fn image_size(config: &Cr3Compression) -> Result<usize> {
+/// The samples of the picture `config` describes, when this decoder takes that many.
+pub(crate) fn image_size(config: &Cr3Compression) -> Result<usize> {
     if config.width > MAX_CRX_EDGE || config.height > MAX_CRX_EDGE {
         return Err(RawError::Limit("CRX image edge"));
     }
