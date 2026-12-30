@@ -7,8 +7,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-media: more Matroska video codecs
 
 - `matroska::Track::codec_params` names MPEG-1, MPEG-2, MPEG-4 Part 2 and Theora tracks, ProRes, DNxHD and Motion JPEG
-  tracks stored as `V_QUICKTIME`, and the `V_MS/VFW/FOURCC` codecs the AVI reader knows. They were `CodecId::Unknown`, so
-  an MKV copy of a DVD did not decode.
+  tracks stored as `V_QUICKTIME`, and the `V_MS/VFW/FOURCC` codecs the AVI reader knows, except Cinepak. They were
+  `CodecId::Unknown`, so an MKV copy of a DVD did not decode.
 
 ### craft-pathops: a point inside a thin curved wall
 

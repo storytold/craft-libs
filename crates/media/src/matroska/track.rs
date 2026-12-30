@@ -491,6 +491,8 @@ fn other_video_codec(codec_id: &str, quicktime: Option<[u8; 4]>) -> crate::Codec
         "V_MPEG1" | "V_MPEG2" => Id::Mpeg2Video,
         "V_MPEG4/ISO/SP" | "V_MPEG4/ISO/ASP" | "V_MPEG4/ISO/AP" => Id::Mpeg4Video,
         "V_THEORA" => Id::Theora,
+        // Motion JPEG format B, which AVI has no FourCC for; the track's tag tells it from format A.
+        _ if quicktime.is_some_and(|fourcc| fourcc.eq_ignore_ascii_case(b"mjpb")) => Id::Mjpeg,
         // The other codecs keep their configuration deeper in the sample description.
         _ => quicktime.map(Id::from_video_fourcc).filter(|id| matches!(id, Id::ProRes | Id::Dnxhd | Id::Mjpeg)).unwrap_or(Id::Unknown),
     }
@@ -564,6 +566,7 @@ mod codec_params_tests {
         let description = |fourcc: &[u8; 4]| [[0, 0, 0, 90].as_slice(), fourcc, &[0; 82]].concat();
         let p = params("V_QUICKTIME", &description(b"AVdh"));
         assert_eq!((p.codec, p.extradata.is_empty(), p.tag), (CodecId::Dnxhd, true, Some(*b"AVdh")));
+        assert_eq!(params("V_QUICKTIME", &description(b"mjpb")).codec, CodecId::Mjpeg);
         // An H.264 one would need the configuration inside the description.
         assert_eq!(params("V_QUICKTIME", &description(b"avc1")).codec, CodecId::Unknown);
         assert_eq!(params("V_QUICKTIME", &[]).codec, CodecId::Unknown);
