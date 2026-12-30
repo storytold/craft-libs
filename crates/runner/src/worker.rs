@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use craft_ipc::client::{Client, HelloClient};
 use craft_ipc::picture::{PICTURES_CAP, PictureClient, PictureFormat, PictureLayout};
@@ -29,7 +29,7 @@ const _: () = assert!(KEPT_PICTURES < wire::MAX_PICTURES);
 /// app wait behind it.
 const CANCEL_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// The time between two tries to cancel such an installation while the app asks for nothing.
+/// The time between two tries to cancel such an installation, besides the one of each request of the app.
 const CANCEL_RETRY: Duration = Duration::from_secs(10);
 
 pub(crate) enum Command {
@@ -120,14 +120,17 @@ pub(crate) struct Worker {
     /// Canceled installations whose runner has not heard of it, since the connection was lost. They go on there without
     /// a connection.
     unheard: Vec<(InstanceRecord, JobRef)>,
-    /// How long to wait between two tries to tell a runner of them, while the app asks for nothing: [`CANCEL_RETRY`].
+    /// When their runners were last told.
+    canceled_at: Option<Instant>,
+    /// The longest wait between two tries to tell them: [`CANCEL_RETRY`].
     cancel_retry: Duration,
 }
 
 impl Worker {
     pub(crate) fn new(mut options: RunnerOptions, commands: mpsc::Receiver<Command>) -> Self {
         options.progress_interval = options.progress_interval.max(Duration::from_millis(1));
-        Self { options, commands, session: None, sessions: 0, active: Vec::new(), unheard: Vec::new(), cancel_retry: CANCEL_RETRY }
+        let (active, unheard) = (Vec::new(), Vec::new());
+        Self { options, commands, session: None, sessions: 0, active, unheard, canceled_at: None, cancel_retry: CANCEL_RETRY }
     }
 
     /// Work until the app has dropped its [`crate::Runner`] and its pictures, and no job is left.
@@ -139,7 +142,7 @@ impl Worker {
             } else if self.active.is_empty() {
                 match self.commands.recv_timeout(self.cancel_retry) {
                     Ok(command) => self.handle(command),
-                    Err(mpsc::RecvTimeoutError::Timeout) => self.cancel_unheard(),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
                     Err(mpsc::RecvTimeoutError::Disconnected) => return,
                 }
             } else {
@@ -153,6 +156,9 @@ impl Worker {
                 if let Some(active) = self.advance(active) {
                     self.active.push(active);
                 }
+            }
+            if self.canceled_at.is_none_or(|tried| tried.elapsed() >= self.cancel_retry) {
+                self.cancel_unheard();
             }
         }
     }
@@ -485,6 +491,7 @@ impl Worker {
         let mut unheard = std::mem::take(&mut self.unheard);
         unheard.retain(|(runner, id)| running.iter().any(|record| record.instance == runner.instance) && !self.hears_cancel(runner, id));
         self.unheard = unheard;
+        self.canceled_at = Some(Instant::now());
     }
 
     /// Whether `runner` answers the cancel of the job `id`, also with a refusal, since the job can have ended before.
@@ -623,6 +630,24 @@ mod tests {
     /// The app asks for nothing after the cancel, and the runner answers again later.
     #[test]
     fn an_idle_worker_tells_the_runner_of_a_canceled_installation_once_it_answers() {
+        tells_the_runner_later(|_| None);
+    }
+
+    /// Another job that goes on does not hold the cancel up.
+    #[test]
+    fn a_busy_worker_tells_the_runner_of_a_canceled_installation_once_it_answers() {
+        tells_the_runner_later(|worker| {
+            let other = crate::testing::StandInRunner::start().unwrap();
+            let (busy, job) = install_on(&other);
+            worker.session = busy.session;
+            worker.active = busy.active;
+            Some((other, job))
+        });
+    }
+
+    /// Cancels an installation whose runner does not answer, gives the worker what `busy` does, and runs it once the runner
+    /// answers again.
+    fn tells_the_runner_later(busy: impl FnOnce(&mut Worker) -> Option<(crate::testing::StandInRunner, crate::Job<()>)>) {
         let (stand_in, mut worker, job) = installing();
         let limit = std::mem::take(&mut worker.options.answer_timeout);
         stand_in.pause();
@@ -634,10 +659,15 @@ mod tests {
         stand_in.resume();
         worker.options.answer_timeout = limit;
         worker.cancel_retry = Duration::ZERO;
+        let other = busy(&mut worker);
         let (commands, inbox) = mpsc::channel();
         worker.commands = inbox;
         let running = std::thread::spawn(move || worker.run());
         assert!(stand_in.wait_for_call(method::JOB_CANCEL, 2), "the runner was asked again");
+        // The job of the other runner ends with it.
+        if let Some((other, _)) = &other {
+            other.stop();
+        }
         drop(commands);
         running.join().unwrap();
     }
