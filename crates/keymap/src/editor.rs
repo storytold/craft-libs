@@ -34,9 +34,10 @@
 
 use std::collections::VecDeque;
 
-use crate::chord::{Chord, Key, Platform, Trigger};
+use crate::chord::{Button, Chord, Click, Key, Mods, Platform, Trigger};
 use crate::command::CommandRef;
 use crate::keymap::{AssignError, Assigned, Binding, CommandDef, Holder, Keymap, Overrides, Policy};
+use crate::layout::Layout;
 
 /// Undo steps an [`EditSession`] keeps; older ones are dropped.
 pub const MAX_UNDO: usize = 500;
@@ -243,6 +244,36 @@ impl Recorder {
     pub fn reset(&mut self) {
         self.last = None;
     }
+
+    /// Records a press of `button` with `mods` and the keys in `held` down, the first of them read through `layout`
+    /// ([`Click::normalized`]). `plain_binds`: whether a plain primary click is a binding here (a
+    /// [`Gesture`](crate::CommandKind::Gesture) row); elsewhere it ends recording and goes on to the control under
+    /// the pointer, so a click on another control is never taken for a shortcut.
+    pub fn click(&mut self, layout: &Layout, mods: Mods, held: &[Key], button: Button, plain_binds: bool) -> ClickRecorded {
+        self.last = None;
+        let click = Click { mods, key: held.first().copied(), button };
+        if button == Button::Primary && click.is_plain() && !plain_binds {
+            return ClickRecorded::PassOn;
+        }
+        if held.len() > 1 || !click.fits() {
+            return ClickRecorded::TooMany;
+        }
+        ClickRecorded::Click(click.normalized(layout))
+    }
+}
+
+/// What a button press means to the recorder ([`Recorder::click`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ClickRecorded {
+    /// The click just recorded.
+    Click(Click),
+    /// More than [`Click::MAX_INPUTS`] inputs, or two keys held: nothing is recorded and the recorder still waits for
+    /// a button.
+    TooMany,
+    /// A plain primary click where it binds nothing: recording ends and the click goes on to the control under the
+    /// pointer.
+    PassOn,
 }
 
 /// The bindables matching `query`, in catalog order: a case-insensitive substring of the label,

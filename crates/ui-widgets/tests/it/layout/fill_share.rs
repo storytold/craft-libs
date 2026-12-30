@@ -85,3 +85,30 @@ fn every_fill_child_of_a_row_stays_within_the_rows_height() {
         assert!(inside, "cell {n} {cell:?} stays within the row {row:?}: {cells:?}");
     }
 }
+
+/// A grid is as wide as its columns when a later row widens one: the cells of the rows above moved over with it, so a
+/// grid as wide as they first reached cut its last column (Page Setup's right-hand margins, with a long Gutter label).
+#[trial]
+fn a_grid_takes_the_column_a_later_row_widened() {
+    use craft_ui::contract::{Show as _, ShowContainer as _};
+    use craft_ui::testing::Frames;
+    use craft_ui::testing::layout::{Block, in_region};
+
+    const TWO: &[craft_behavior::ColumnWidth] = &[craft_behavior::ColumnWidth::Content; 2];
+    let mut frames = Frames::new();
+    let (mut grid, mut last) = (egui::Rect::NOTHING, egui::Rect::NOTHING);
+    for _ in 0..4 {
+        frames.frame(vec![], |ui| {
+            in_region(ui, egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(400.0, 200.0)), |ui| {
+                let out = craft_ui::layout_components::Grid::new(TWO).show(ui, |ui, _| {
+                    Block::new(egui::vec2(30.0, 20.0)).show(ui);
+                    last = Block::new(egui::vec2(60.0, 20.0)).show(ui).rect;
+                    Block::new(egui::vec2(90.0, 20.0)).show(ui);
+                });
+                grid = out.output.rect;
+            });
+        });
+    }
+    assert!(last.min.x >= 100.0, "the wide cell moves the second column over: {last:?}");
+    assert!(grid.max.x + 0.5 >= last.max.x, "the grid reaches past its last column: {grid:?}, {last:?}");
+}

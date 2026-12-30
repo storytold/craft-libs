@@ -26,6 +26,8 @@ impl Fit {
     /// system's own arrow.
     pub(crate) fn of(cursor: &PaintedCursor, scale: f32, thin: f32) -> Option<Fit> {
         let share = match cursor {
+            // The rings are brush geometry and keep their size; the tool's pointer inside them is fitted.
+            PaintedCursor::Ringed { pointer, .. } => return Fit::of(pointer, scale, thin),
             PaintedCursor::Circle { .. }
             | PaintedCursor::Outline { .. }
             | PaintedCursor::SmallTip { .. }
@@ -34,8 +36,11 @@ impl Fit {
             | PaintedCursor::FourDots
             | PaintedCursor::Badged { .. }
             | PaintedCursor::Hidden => return None,
-            // The aiming cross keeps its size, alone and beside a tool's icon; the icon takes `compact`.
-            PaintedCursor::Crosshair | PaintedCursor::PointerTool { pointer: PointerGlyph::Crosshair, .. } => 1.0,
+            // The aiming cross keeps its size, alone and beside a tool's icon; the icon takes `compact`. Marks drawn round
+            // the cross keep theirs, so they stay where the app drew them.
+            PaintedCursor::Crosshair
+            | PaintedCursor::PointerTool { pointer: PointerGlyph::Crosshair, .. }
+            | PaintedCursor::Drawn { pointer: Some(PointerGlyph::Crosshair), .. } => 1.0,
             _ => COMPACT_SHARE,
         };
         if !scale.is_finite() || scale <= 0.0 || !thin.is_finite() || thin <= 0.0 {
@@ -51,6 +56,16 @@ impl Fit {
     /// The factor that brings the art to points at `scale` device pixels per point.
     pub(crate) fn factor(self, scale: f32) -> f32 {
         self.pixels / scale
+    }
+
+    /// Fit straight filled edges without changing the standard cursor's point size.
+    pub(super) fn standard_edges(scale: f32) -> Option<Self> {
+        (scale.is_finite() && scale > 0.0).then_some(Self { pixels: scale, hairline: 1.0 })
+    }
+
+    /// One fitted device pixel in art points.
+    pub(super) fn pixel(self) -> f32 {
+        self.pixels.recip()
     }
 
     /// The hairline in art points.

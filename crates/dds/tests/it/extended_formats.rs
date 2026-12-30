@@ -205,6 +205,9 @@ fn decodes_float_pixel_formats_keeping_their_depth() {
     assert!((texture.layout(), texture.is_float()) == (Layout::Rgba, true));
     assert_eq!(texture.bits_per_channel(), 16);
     assert_eq!(texture.decode_f32().unwrap(), [1.0, 0.5, 0.25, 1.0]);
+    let expected: Vec<u8> = [u16::MAX, 32768, 16384, u16::MAX].into_iter().flat_map(u16::to_ne_bytes).collect();
+    assert_eq!(texture.decode16_ne_bytes_with_limit(8).unwrap(), expected);
+    assert!(texture.decode16_ne_bytes_with_limit(7).is_err());
 
     let mut b = compressed(1, 1, &116u32.to_le_bytes());
     for v in [1.0f32, 0.5, 0.25, 1.0] {
@@ -214,6 +217,9 @@ fn decodes_float_pixel_formats_keeping_their_depth() {
     assert!(texture.is_float());
     assert_eq!(texture.bits_per_channel(), 32);
     assert_eq!(texture.decode_f32().unwrap(), [1.0, 0.5, 0.25, 1.0]);
+    let expected: Vec<u8> = [u16::MAX, 32768, 16384, u16::MAX].into_iter().flat_map(u16::to_ne_bytes).collect();
+    assert_eq!(texture.decode16_ne_bytes_with_limit(8).unwrap(), expected);
+    assert!(texture.decode16_ne_bytes_with_limit(7).is_err());
 
     // The same through DXGI 10 and 2.
     let mut b = dx10(1, 1, 10);

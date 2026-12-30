@@ -617,7 +617,7 @@ pub fn is_mirror(m: &Mat4) -> bool {
 }
 
 /// The normal `n` under `m` (by the inverse transpose of its linear part, so scale, shear and
-/// mirrors are right), normalised; `n` itself when the result has no length.
+/// mirrors are right), normalised; `n` itself when the transformed result is zero or non-finite.
 pub fn transform_normal(m: &Mat4, n: [f64; 3]) -> [f64; 3] {
     let l = |r: usize, c: usize| m[c * 4 + r];
     // Cyclic indices give each cofactor its sign; the cofactors are the inverse transpose
@@ -628,8 +628,14 @@ pub fn transform_normal(m: &Mat4, n: [f64; 3]) -> [f64; 3] {
     };
     let sign = if is_mirror(m) { -1.0 } else { 1.0 };
     let v = [0, 1, 2].map(|r| sign * (cof(r, 0) * n[0] + cof(r, 1) * n[1] + cof(r, 2) * n[2]));
-    let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-    if len.is_finite() && len > 0.0 { v.map(|x| x / len) } else { n }
+    // Scale before squaring to avoid underflow or overflow in the length calculation.
+    let scale = v[0].abs().max(v[1].abs()).max(v[2].abs());
+    if scale == 0.0 || !v.iter().all(|x| x.is_finite()) {
+        return n;
+    }
+    let [x, y, z] = v.map(|x| x / scale);
+    let len = (x * x + y * y + z * z).sqrt();
+    [x / len, y / len, z / len]
 }
 
 /// A placement as translation, rotation (a unit quaternion `x, y, z, w`) and scale.

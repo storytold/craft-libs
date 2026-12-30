@@ -1,15 +1,16 @@
 //! The export dialogs' own logic: the settings a document can take and what Export As answers.
 
 use craft_behavior::PixelSize;
-use craft_ui::contract::{Bind, Role, SaveKey};
+use craft_ui::contract::{Bind, Role, SaveKey, Show as _};
 use craft_ui::dialog::{DialogHost, DialogResult, StackDialog};
 use craft_ui::patterns::form_dialogs::{
-    ExportAsDialog, ExportAsResult, ExportFormat, ExportMetadata, ExportOptions, ExportOptionsKind, ExportSize, FormatOptions, FormatOptionsDialog,
-    HostedExportAs, HostedFormatOptions, JpegOptions, OutputPathRow, Resample, ScaleRow, ScaleSize, SizeEstimate,
+    ExportAsDialog, ExportAsResult, ExportFormat, ExportMetadata, ExportOptions, ExportOptionsKind, ExportPreview, ExportSize, FormatOptions,
+    FormatOptionsDialog, HostedExportAs, HostedFormatOptions, JpegOptions, OutputPathRow, PreviewPane, PreviewState, PreviewView, Resample, ScaleRow,
+    ScaleSize, SizeEstimate,
 };
 use craft_ui::runtime::requests::PathRequest;
 use craft_ui::testing::focus::AccessActionKind;
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Key, Modifiers, Vec2};
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -37,6 +38,361 @@ fn requested_file(name: &str) -> String {
     fixture.settle();
     let filed = asked.borrow().clone().expect("Export files a save request");
     filed.file_name.expect("the request names a file")
+}
+
+#[trial]
+fn export_as_edge_resize_grows_the_preview_well() {
+    let mut options = ExportOptions::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = ExportAsDialog::new("Poster", document(), Bind::bound(&mut options)).show(ui);
+    });
+    fixture.room(Vec2::new(1440.0, 1000.0)).settle();
+    let layer = craft_ui::testing::snapshot::layer_rects(fixture.ctx()).into_iter().max_by(|a, b| a.area().total_cmp(&b.area())).unwrap();
+    let before = fixture.by_label("Preview").expect("the preview well").rect;
+    fixture.drag_at(egui::pos2(layer.right() - 1.0, layer.center().y), egui::vec2(140.0, 0.0)).idle(4);
+    let after = fixture.by_label("Preview").expect("the resized preview well").rect;
+    assert!(after.width() > before.width() + 60.0, "the preview grows from {before:?} to {after:?}");
+    let export = fixture.by_label("Export…").expect("the export action");
+    assert!(fixture.visible(&export).is_some_and(|target| target.rect.area() > 0.0), "the export action stays visible");
+}
+
+#[trial]
+fn export_as_keeps_its_footer_reachable_with_larger_fonts_in_a_short_viewport() {
+    use std::cell::Cell;
+    use std::sync::Arc;
+
+    for scale in [14.0 / 12.0, 16.0 / 12.0] {
+        let open = Rc::new(Cell::new(false));
+        let shown = Rc::clone(&open);
+        let asked = Rc::new(RefCell::new(None::<PathRequest>));
+        let requests = Rc::clone(&asked);
+        let mut options = ExportOptions::default();
+        let mut fixture = Fixture::new(move |ui| {
+            if shown.get() {
+                let mut out = ExportAsDialog::new("Poster", document(), Bind::bound(&mut options)).show(ui);
+                if let Some(request) = out.requests.take_path() {
+                    *requests.borrow_mut() = Some(request);
+                }
+            }
+        });
+        fixture.window(Vec2::new(640.0, 480.0)).pixels_per_point(1.65).settle();
+        assert_eq!(fixture.ctx().viewport_rect().size(), Vec2::new(640.0, 480.0), "the test uses the exact short window");
+        let mut fonts = fixture.ctx().fonts(|fonts| fonts.definitions().clone());
+        // PhotoCraft changes the loaded faces independently of display scaling.
+        for data in fonts.font_data.values_mut() {
+            Arc::make_mut(data).tweak.scale *= scale;
+        }
+        let (face, resized_scale) = fonts.font_data.iter().next().map(|(name, data)| (name.clone(), data.tweak.scale)).expect("the fixture fonts");
+        fixture.ctx().set_fonts(fonts);
+        open.set(true);
+        fixture.settle();
+        assert_eq!(fixture.ctx().fonts(|fonts| fonts.definitions().font_data[&face].tweak.scale), resized_scale);
+
+        let dialog = |fixture: &Fixture| fixture.by_role(Role::DIALOG).first().expect("Export As is open").rect;
+        let visible_export = |fixture: &Fixture| {
+            let export = fixture.by_label("Export…").expect("the export action");
+            assert!(fixture.ctx().viewport_rect().contains_rect(export.rect), "Export fits the short viewport at {scale}: {export:?}");
+            assert!(dialog(fixture).contains_rect(export.rect), "Export stays inside the dialog at {scale}: {export:?}");
+            export
+        };
+        let _ = visible_export(&fixture);
+        let initial = dialog(&fixture);
+        fixture.drag_at(egui::pos2(initial.center().x, initial.bottom() - 1.0), egui::vec2(0.0, -80.0)).idle(4);
+        assert!(dialog(&fixture).height() < initial.height() - 10.0, "the bottom edge resizes the dialog at {scale}");
+        let export = visible_export(&fixture);
+        fixture.click(&export).settle();
+        assert!(asked.borrow().is_some(), "Export opens the save request at {scale}");
+    }
+}
+
+#[trial]
+fn export_as_keeps_its_resized_footer_reachable_when_the_window_shrinks() {
+    let asked = Rc::new(RefCell::new(None::<PathRequest>));
+    let requests = Rc::clone(&asked);
+    let mut options = ExportOptions::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut out = ExportAsDialog::new("Poster", document(), Bind::bound(&mut options)).show(ui);
+        if let Some(request) = out.requests.take_path() {
+            *requests.borrow_mut() = Some(request);
+        }
+    });
+    fixture.window(Vec2::new(1440.0, 1000.0)).settle();
+    let initial = fixture.by_role(Role::DIALOG).first().expect("Export As is open").rect;
+    fixture.drag_at(initial.right_bottom() - Vec2::splat(1.0), Vec2::new(260.0, 180.0)).idle(4);
+    let resized = fixture.by_role(Role::DIALOG).first().expect("the resized dialog").rect;
+    assert!(
+        resized.width() > initial.width() + 100.0 && resized.height() > initial.height() + 100.0,
+        "the dialog remembers a real resize: {initial:?} -> {resized:?}"
+    );
+
+    fixture.window(Vec2::new(640.0, 480.0)).settle();
+    let viewport = fixture.ctx().viewport_rect();
+    let dialog = fixture.by_role(Role::DIALOG).first().expect("Export As remains open").rect;
+    let export = fixture.by_label("Export…").expect("the Export action");
+    assert!(viewport.contains_rect(export.rect), "the footer stays inside the smaller window: {export:?} in {viewport:?}");
+    assert!(dialog.contains_rect(export.rect), "the footer stays inside the resized dialog: {export:?} in {dialog:?}");
+    fixture.click(&export).settle();
+    assert!(asked.borrow().is_some(), "the footer action remains reachable after the resize");
+
+    fixture.window(Vec2::new(800.0, 600.0)).settle();
+    let before_move = fixture.by_role(Role::DIALOG).first().expect("Export As remains open after the smaller resize").rect;
+    fixture.drag_at(egui::pos2(before_move.center().x, before_move.top() + 10.0), Vec2::new(8.0, 8.0)).idle(4);
+    let after_move = fixture.by_role(Role::DIALOG).first().expect("Export As remains open after moving").rect;
+    assert_eq!(after_move, before_move, "the fitted dialog fills this viewport, so the move is held inside it");
+
+    fixture.window(Vec2::new(1440.0, 1000.0)).settle();
+    let restored = fixture.by_role(Role::DIALOG).first().expect("Export As remains open").rect;
+    assert_eq!(restored.size(), resized.size(), "the original user-sized dimensions return when the window grows");
+
+    fixture.drag_at(egui::pos2(restored.center().x, restored.top() + 10.0), Vec2::new(450.0, 350.0)).idle(4);
+    let moved = fixture.by_role(Role::DIALOG).first().expect("Export As remains open after moving").rect;
+    assert!(
+        moved.width() <= 1200.0 && moved.height() <= 900.0 && moved.right() > 1200.0 && moved.bottom() > 900.0,
+        "the saved dimensions fit but the moved position would hide the footer: {moved:?}"
+    );
+
+    fixture.window(Vec2::new(1200.0, 900.0)).settle();
+    let viewport = fixture.ctx().viewport_rect();
+    let dialog = fixture.by_role(Role::DIALOG).first().expect("Export As remains open in the smaller viewport").rect;
+    let export = fixture.by_label("Export…").expect("the export action after the move");
+    assert!(viewport.contains_rect(export.rect), "the footer remains in the viewport after a saved move: {export:?} in {viewport:?}");
+    assert!(dialog.contains_rect(export.rect), "the footer remains in the dialog after a saved move: {export:?} in {dialog:?}");
+    assert_eq!(dialog.size(), moved.size(), "the saved size already fits and remains unchanged");
+
+    fixture.window(Vec2::new(900.0, 700.0)).settle();
+    let fitted = fixture.by_role(Role::DIALOG).first().expect("Export As is fitted to the smaller viewport").rect;
+    fixture.drag_at(egui::pos2(fitted.center().x, fitted.top() + 10.0), Vec2::new(-40.0, -40.0)).idle(4);
+    let positioned = fixture.by_role(Role::DIALOG).first().expect("Export As is positioned for resizing").rect;
+    fixture.drag_at(positioned.right_bottom() - Vec2::splat(1.0), Vec2::new(8.0, 8.0)).idle(4);
+    let clipped_resize = fixture.by_role(Role::DIALOG).first().expect("the fitted dialog after resizing").rect;
+    assert_eq!(clipped_resize.size(), positioned.size(), "the small viewport still caps the displayed size");
+    fixture.window(Vec2::new(1000.0, 800.0)).settle();
+    let grown_resize = fixture.by_role(Role::DIALOG).first().expect("the resized geometry after room grows").rect;
+    assert!(
+        (grown_resize.width() - positioned.width() - 8.0).abs() < 2.0 && (grown_resize.height() - positioned.height() - 8.0).abs() < 2.0,
+        "a grip resize starts from the fitted visible rect: {positioned:?} -> {grown_resize:?}"
+    );
+}
+
+#[trial]
+fn actual_pixels_uses_one_device_pixel_at_nine_pixels_per_point() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.window(Vec2::new(1440.0, 1000.0)).pixels_per_point(9.0);
+    let source = PixelSize::new(6000, 400);
+    host.borrow_mut().open(HostedExportAs::new("Poster", source, ExportOptions::default()));
+    fixture.settle();
+    let revision = host.borrow_mut().get_mut::<HostedExportAs>().unwrap().wanted_preview().expect("the initial preview request").revision;
+    fixture.settle();
+    host.borrow_mut().get_mut::<HostedExportAs>().unwrap().set_preview(
+        ExportPreview::new(
+            revision,
+            PreviewState::Ready(egui::load::SizedTexture::new(egui::TextureId::User(2), egui::vec2(source.width as f32, source.height as f32))),
+        )
+        .output_pixels(),
+    );
+    fixture.settle();
+
+    let actual = fixture.by_label("Actual Pixels").expect("the full output has Actual Pixels");
+    fixture.click(&actual).settle();
+    let (image, uv) = fixture
+        .frame_shapes()
+        .into_iter()
+        .find_map(|shape| match shape {
+            egui::Shape::Mesh(mesh) if mesh.texture_id == egui::TextureId::User(2) => {
+                let uv = egui::Rect::from_points(&mesh.vertices.iter().map(|vertex| vertex.uv).collect::<Vec<_>>());
+                Some((mesh.calc_bounds(), uv))
+            }
+            _ => None,
+        })
+        .expect("the output texture is painted");
+    let device_width = image.width() * fixture.ctx().pixels_per_point();
+    let visible_texels = uv.width() * source.width as f32;
+    assert!(
+        (device_width - visible_texels).abs() < 1.0,
+        "nine device pixels per point still show one device pixel per texel: {device_width} vs {visible_texels}"
+    );
+}
+
+#[trial]
+fn pixel_aligned_preview_overlay_receives_the_painted_transform() {
+    use craft_behavior::CanvasTransform;
+    use egui::{Rect, emath::TSTransform};
+
+    let overlay = Rc::new(RefCell::new(None::<(CanvasTransform, Rect)>));
+    let received = Rc::clone(&overlay);
+    let texture = egui::load::SizedTexture::new(egui::TextureId::User(3), egui::vec2(900.0, 500.0));
+    let view = PreviewView::new(CanvasTransform::new(0.8, Vec2::new(0.137, -0.219)));
+    let view_for_ui = view.clone();
+    let parent = TSTransform::from_translation(Vec2::new(0.25, -0.125));
+    let pixels_per_point = 1.65;
+    let mut fixture = Fixture::new(move |ui| {
+        ui.ctx().set_transform_layer(ui.layer_id(), parent);
+        let slot = Rc::clone(&received);
+        let _ = PreviewPane::new("Preview", texture, &view_for_ui)
+            .pixel_aligned_origin(true)
+            .overlay(move |_, transform, picture| *slot.borrow_mut() = Some((transform, picture)))
+            .show(ui);
+    });
+    fixture.room(Vec2::new(420.0, 300.0)).pixels_per_point(pixels_per_point).settle();
+
+    let well = fixture.by_label("Preview").expect("the preview pane").rect;
+    let (painted, picture) = *overlay.borrow().as_ref().expect("the overlay ran");
+    let picture_offset = picture.center() - well.center();
+    assert!(
+        (painted.offset - picture_offset).length() < 0.001,
+        "overlay uses the snapped picture origin: {:?} vs {picture_offset:?}",
+        painted.offset
+    );
+    assert_eq!(painted.scale, view.transform.scale, "snapping changes only the painted origin");
+    let global_origin = parent * picture.min;
+    assert!(
+        (global_origin.x * pixels_per_point - (global_origin.x * pixels_per_point).round()).abs() < 0.01
+            && (global_origin.y * pixels_per_point - (global_origin.y * pixels_per_point).round()).abs() < 0.01,
+        "the painted origin is aligned after the parent's fractional translation: {global_origin:?}"
+    );
+}
+
+#[trial]
+fn actual_pixels_requires_full_output_for_the_current_request() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.window(Vec2::new(1440.0, 1000.0)).pixels_per_point(2.0);
+    let source = PixelSize::new(6000, 400);
+    host.borrow_mut().open(HostedExportAs::new("Poster", source, ExportOptions::default()));
+    fixture.settle();
+    let take_preview_request = || host.borrow_mut().get_mut::<HostedExportAs>().unwrap().wanted_preview();
+    let revision = take_preview_request().expect("the initial preview request").revision;
+    fixture.settle();
+    assert!(take_preview_request().is_none(), "an unchanged form has no new preview request");
+    let set_preview = |state| host.borrow_mut().get_mut::<HostedExportAs>().unwrap().set_preview(state);
+    let texture_id = egui::TextureId::User(1);
+    let texture = |size| PreviewState::Ready(egui::load::SizedTexture::new(texture_id, size));
+    set_preview(ExportPreview::new(revision, texture(egui::vec2(300.0, 200.0))));
+    fixture.settle();
+    assert!(fixture.by_label("Fit").is_some());
+    assert!(fixture.by_label("Actual Pixels").is_none(), "a proxy is not actual output pixels");
+
+    set_preview(ExportPreview::new(revision, texture(egui::vec2(300.0, 200.0))).output_pixels());
+    fixture.settle();
+    assert!(fixture.by_label("Actual Pixels").is_none(), "an inconsistent size stays a proxy");
+
+    let output_size = egui::vec2(source.width as f32, source.height as f32);
+    set_preview(ExportPreview::new(revision, texture(output_size)).output_pixels());
+    fixture.settle();
+    let dialog = fixture.by_role(Role::DIALOG).first().expect("the resizable Export As dialog").rect;
+    fixture.drag_at(dialog.right_bottom() - Vec2::splat(1.0), Vec2::new(440.0, 340.0)).idle(4);
+    let painted = |fixture: &mut Fixture| {
+        let mesh = fixture
+            .frame_shapes()
+            .into_iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Mesh(mesh) if mesh.texture_id == texture_id => Some(mesh),
+                _ => None,
+            })
+            .expect("the preview texture was painted");
+        let uv = egui::Rect::from_points(&mesh.vertices.iter().map(|vertex| vertex.uv).collect::<Vec<_>>());
+        (mesh.calc_bounds(), uv)
+    };
+    let assert_whole_picture = |fixture: &mut Fixture| {
+        let (_, uv) = painted(fixture);
+        // The pane's border may trim a point of the fitted mesh.
+        assert!(uv.width() > 0.99 && uv.height() > 0.99, "the complete picture is fitted: {uv:?}");
+    };
+    assert_whole_picture(&mut fixture);
+    let preview = fixture.by_label("Preview").expect("the preview well");
+    fixture.frame(vec![pointer::moved(preview.center())]);
+    fixture.frame(vec![pointer::zoom_wheel(-40.0)]).settle();
+    assert_whole_picture(&mut fixture);
+    fixture.frame(vec![pointer::zoom_wheel(40.0)]).settle();
+    let (_, uv) = painted(&mut fixture);
+    assert!(uv.width() < 0.99, "wheel zoom in still crops the picture: {uv:?}");
+
+    let actual = fixture.by_label("Actual Pixels").expect("the real size control");
+    fixture.click(&actual).settle();
+    let (onscreen, uv) = painted(&mut fixture);
+    let visible_texels = uv.width() * output_size.x;
+    let device_pixels = onscreen.width() * fixture.ctx().pixels_per_point();
+    assert!((device_pixels - visible_texels).abs() < 1.0, "Actual Pixels should give each texel one device pixel");
+    assert!(uv.width() < 0.99 && uv.height() > 0.99, "the test image overflows horizontally and fits vertically: {uv:?}");
+    let painted_origin = |fixture: &mut Fixture| {
+        let (onscreen, uv) = painted(fixture);
+        let pixels_per_point = fixture.ctx().pixels_per_point();
+        let uv_offset = Vec2::new(uv.min.x * output_size.x, uv.min.y * output_size.y);
+        let origin = onscreen.min - uv_offset / pixels_per_point;
+        assert!((origin.x * pixels_per_point - (origin.x * pixels_per_point).round()).abs() < 0.01, "x origin is pixel aligned: {origin:?}");
+        assert!((origin.y * pixels_per_point - (origin.y * pixels_per_point).round()).abs() < 0.01, "y origin is pixel aligned: {origin:?}");
+        origin.to_vec2()
+    };
+    let _ = painted_origin(&mut fixture);
+    let sized_dialog = fixture.by_role(Role::DIALOG).first().expect("the resized dialog").rect;
+    let smaller_window = Vec2::new(1200.0, 800.0);
+    fixture.window(smaller_window).settle();
+    let viewport = fixture.ctx().viewport_rect();
+    assert_eq!(viewport.size(), smaller_window, "the fixture applies the requested smaller viewport");
+    let fitted_dialog = fixture.by_role(Role::DIALOG).first().expect("the dialog fitted to the smaller window").rect;
+    assert!(
+        viewport.contains_rect(fitted_dialog),
+        "the resizable saved dialog fits inside the actual viewport {viewport:?}: {sized_dialog:?} -> {fitted_dialog:?}"
+    );
+    assert!(
+        (fitted_dialog.width() - sized_dialog.width()).abs() < 1.0,
+        "the dialog keeps its available width: {sized_dialog:?} -> {fitted_dialog:?}"
+    );
+    assert!(fitted_dialog.height() < sized_dialog.height(), "the dialog reduces its constrained height: {sized_dialog:?} -> {fitted_dialog:?}");
+    let before_pan = painted_origin(&mut fixture);
+    let preview = fixture.by_label("Preview").expect("the resized preview well");
+    fixture.drag_at(preview.center(), Vec2::new(8.25, 0.25)).idle(4);
+    let after_pan = painted_origin(&mut fixture);
+    assert!((after_pan.x - before_pan.x).abs() > 4.0, "a real pan moves the image origin: {before_pan:?} -> {after_pan:?}");
+
+    let preview = fixture.by_label("Preview").expect("the preview well");
+    fixture.drag_at(preview.center(), Vec2::new(5000.25, 0.0)).idle(4);
+    let at_limit = painted_origin(&mut fixture);
+    let preview = fixture.by_label("Preview").expect("the preview well at the pan limit");
+    fixture.drag_at(preview.center(), Vec2::new(1000.25, 0.0)).idle(4);
+    let beyond_limit = painted_origin(&mut fixture);
+    assert!((beyond_limit.x - at_limit.x).abs() < 0.01, "panning remains bounded at the edge: {at_limit:?} -> {beyond_limit:?}");
+    let fit = fixture.by_label("Fit").expect("the return to fit");
+    fixture.click(&fit).settle();
+    assert_whole_picture(&mut fixture);
+
+    let actual = fixture.by_label("Actual Pixels").expect("the one-device-pixel view");
+    fixture.click(&actual).settle();
+    let preview = fixture.by_label("Preview").expect("the preview to double click");
+    fixture.click_at(preview.center()).click_at(preview.center()).settle();
+    assert_whole_picture(&mut fixture);
+    let fitted_width = painted(&mut fixture).0.width();
+    fixture.window(Vec2::new(1700.0, 1200.0)).settle();
+    let available_well = fixture.by_label("Preview").expect("the preview well before room growth").rect;
+    let before_move = fixture.by_role(Role::DIALOG).first().expect("the dialog to move after room growth").rect;
+    fixture.drag_at(egui::pos2(before_move.center().x, before_move.top() + 10.0), Vec2::new(-400.0, 0.0)).idle(4);
+    let dialog = fixture.by_role(Role::DIALOG).first().expect("the moved dialog to resize").rect;
+    assert!(dialog.left() < before_move.left() - 100.0, "the dialog moved left to create resize headroom: {before_move:?} -> {dialog:?}");
+    let viewport = fixture.ctx().viewport_rect();
+    assert!(viewport.max.x - dialog.max.x > 180.0, "the enlarged viewport leaves right-edge resize room: {dialog:?} in {viewport:?}");
+    assert!(viewport.max.y - dialog.max.y > 100.0, "the enlarged viewport leaves bottom-edge resize room: {dialog:?} in {viewport:?}");
+    fixture.drag_at(dialog.right_bottom() - Vec2::splat(1.0), Vec2::new(180.0, 100.0)).idle(4);
+    let grown_well = fixture.by_label("Preview").expect("the enlarged preview well").rect;
+    assert!(
+        grown_well.width() > available_well.width() + 50.0,
+        "the enlarged dialog provides a wider limiting well: {available_well:?} -> {grown_well:?}"
+    );
+    let larger_fitted_width = painted(&mut fixture).0.width();
+    assert!(
+        larger_fitted_width > fitted_width + 10.0,
+        "a double-clicked Fit view follows the enlarged well: {fitted_width} -> {larger_fitted_width}"
+    );
+    assert_whole_picture(&mut fixture);
+
+    let width = fixture.by_label("Width").expect("export width");
+    fixture.click(&width).settle().key(Key::A, Modifiers::COMMAND).type_text("600").key(Key::Tab, Modifiers::NONE).settle();
+    let edited = take_preview_request().expect("the edit requests a fresh preview");
+    assert!(edited.revision > revision);
+    assert_eq!(edited.options.output_size(source).width, 600);
+    assert!(fixture.by_label("Actual Pixels").is_none(), "the previous answer no longer describes the output");
 }
 
 /// The suggested file name is the document's with what no file name holds turned into underscores; spaces and dots
@@ -449,6 +805,51 @@ fn export_as_offers_only_the_apps_resample_methods() {
     assert!(dialog.set_json_field(fixture.ctx(), "resample", "lanczos".into()).is_err(), "an unlisted method is refused");
     dialog.set_json_field(fixture.ctx(), "resample", "bicubic".into()).expect("a listed method is taken");
     assert_eq!(dialog.options().resample, Resample::Bicubic);
+}
+
+/// Whether `shapes` paint the transparency checkerboard: a rect filled with a texture that repeats across it.
+fn checkered(shapes: &[egui::Shape]) -> bool {
+    shapes.iter().any(|shape| match shape {
+        egui::Shape::Rect(rect) => rect.brush.as_ref().is_some_and(|brush| brush.uv.width() > 1.0 || brush.uv.height() > 1.0),
+        egui::Shape::Vec(inner) => checkered(inner),
+        _ => false,
+    })
+}
+
+/// Whether Export As over `start` paints a checkerboard in its preview, while the preview renders and, with `ready`,
+/// once a wide opaque picture is shown.
+fn previews_over_a_checkerboard(start: ExportOptions, ready: bool) -> bool {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    host.borrow_mut().open(HostedExportAs::new("Poster", document(), start));
+    fixture.idle(10);
+    let size = [300, 100];
+    let image = egui::ColorImage::new(size, vec![egui::Color32::WHITE; size[0] * size[1]]);
+    let texture = fixture.ctx().load_texture("wide-opaque", image, egui::TextureOptions::default());
+    if ready {
+        let picture = egui::load::SizedTexture::new(texture.id(), Vec2::new(size[0] as f32, size[1] as f32));
+        if let Some(dialog) = host.borrow_mut().get_mut::<HostedExportAs>() {
+            let wanted = dialog.wanted_preview().expect("the dialog asks for a preview of its opening values");
+            dialog.set_preview(ExportPreview::new(wanted.revision, PreviewState::Ready(picture)));
+        }
+        fixture.idle(4);
+    }
+    checkered(&fixture.frame_shapes())
+}
+
+/// A file that keeps transparency previews over a checkerboard; one without it (JPG, or transparency unchecked) shows
+/// none, under the picture or in the empty well while it renders, as it has no transparent parts to show.
+#[trial]
+fn only_a_file_that_keeps_transparency_previews_over_a_checkerboard() {
+    let mut flat = ExportOptions::default();
+    flat.transparency = false;
+    for ready in [false, true] {
+        assert!(previews_over_a_checkerboard(ExportOptions::default(), ready), "PNG keeps transparency (ready: {ready})");
+        assert!(!previews_over_a_checkerboard(options("jpg", 85), ready), "JPG has none (ready: {ready})");
+        assert!(!previews_over_a_checkerboard(flat.clone(), ready), "PNG with transparency off has none (ready: {ready})");
+    }
 }
 
 /// Export As over `options` for a `source`-sized document.

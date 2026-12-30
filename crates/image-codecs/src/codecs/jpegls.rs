@@ -13,7 +13,7 @@ use crate::error::CodecError;
 use crate::fidelity::Plan;
 use crate::format::{Format, SOF55, looks_like_jpegls};
 use crate::image::{ChannelLayout, Image, SampleType};
-use crate::options::Limits;
+use crate::options::{Limits, alloc_zeroed};
 
 const F: Format = Format::JpegLs;
 const LSE: u8 = 0xF8;
@@ -228,12 +228,12 @@ impl<'a> BitReader<'a> {
     }
 }
 
-/// Decode one component scan of `w` x `h` samples into `out` (row-major).
-fn decode_scan(data: &[u8], w: usize, h: usize, p: &Params, out: &mut [u16]) -> Result<(), CodecError> {
+/// Decode one component scan of `w` x `h` samples, handing `put` each line's number and samples.
+fn decode_scan(data: &[u8], w: usize, h: usize, p: &Params, mut put: impl FnMut(usize, &[i32])) -> Result<(), CodecError> {
     let mut r = BitReader::new(data);
     let mut st = State::new(p);
-    let mut prev = vec![0i32; w + 2];
-    let mut cur = vec![0i32; w + 2];
+    let mut prev = alloc_zeroed::<i32>(w + 2)?;
+    let mut cur = alloc_zeroed::<i32>(w + 2)?;
     for y in 0..h {
         // Ra at the first sample is Rb; the slot at index 0 is Rc there, left over from the line above.
         cur[0] = prev[1];
@@ -266,10 +266,7 @@ fn decode_scan(data: &[u8], w: usize, h: usize, p: &Params, out: &mut [u16]) -> 
             cur[x + 1] = rx;
             x += 1;
         }
-        let row = &mut out[y * w..(y + 1) * w];
-        for (o, &v) in row.iter_mut().zip(&cur[1..=w]) {
-            *o = v as u16;
-        }
+        put(y, &cur[1..=w]);
         // The line just decoded becomes the line above; its slot 0 is the Rc of the next line's first sample.
         std::mem::swap(&mut prev, &mut cur);
     }
@@ -582,6 +579,53 @@ struct Frame {
     components: Vec<u8>,
 }
 
+impl Frame {
+    fn layout(&self) -> ChannelLayout {
+        if self.components.len() == 1 { ChannelLayout::Gray } else { ChannelLayout::Rgb }
+    }
+
+    fn sample(&self) -> SampleType {
+        if self.precision <= 8 { SampleType::U8 } else { SampleType::U16 }
+    }
+}
+
+/// The image's own bytes, which each scan fills with its component.
+struct Pixels {
+    data: Vec<u8>,
+    /// Whether the component at each index has been decoded.
+    done: Vec<bool>,
+}
+
+impl Pixels {
+    fn new(f: &Frame) -> Result<Pixels, CodecError> {
+        let nc = f.components.len();
+        let len = f.width.checked_mul(f.height).and_then(|n| n.checked_mul(nc * f.sample().bytes()));
+        let len = len.ok_or_else(|| CodecError::LimitExceeded("image too large".into()))?;
+        Ok(Pixels { data: alloc_zeroed(len)?, done: vec![false; nc] })
+    }
+
+    /// Writes line `y` of component `component`, its `f.precision`-bit samples widened to the
+    /// image's sample type.
+    fn put(&mut self, f: &Frame, component: usize, y: usize, line: &[i32]) {
+        let nc = f.components.len();
+        let p = f.precision;
+        let samples = f.width * nc;
+        if p <= 8 {
+            let to8 = |v: u32| if p == 8 { v as u8 } else { (v * 255 / ((1u32 << p) - 1)) as u8 };
+            let row = &mut self.data[y * samples..(y + 1) * samples];
+            for (d, &v) in row.iter_mut().skip(component).step_by(nc).zip(line) {
+                *d = to8(v as u32);
+            }
+        } else {
+            let to16 = |v: u32| if p == 16 { v as u16 } else { ((v << (16 - p)) | (v >> (2 * p - 16))) as u16 };
+            let row = &mut self.data[2 * y * samples..2 * (y + 1) * samples];
+            for (d, &v) in row.as_chunks_mut::<2>().0.iter_mut().skip(component).step_by(nc).zip(line) {
+                *d = to16(v as u32).to_ne_bytes();
+            }
+        }
+    }
+}
+
 fn be16(b: &[u8], i: usize) -> Result<usize, CodecError> {
     b.get(i..i + 2).map(|s| usize::from(u16::from_be_bytes([s[0], s[1]]))).ok_or_else(|| bad("truncated header"))
 }
@@ -593,23 +637,22 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
     let mut pos = 2;
     let mut frame: Option<Frame> = None;
     let mut preset = [0i32; 5];
-    let mut planes: Vec<Vec<u16>> = Vec::new();
-    let mut scans_done = 0;
+    let mut pixels: Option<Pixels> = None;
     let mut restart_interval = 0usize;
     loop {
         // Find the next marker.
         while b.get(pos) != Some(&0xFF) {
             if pos >= b.len() {
-                return finish(frame, planes, scans_done);
+                return finish(frame, pixels);
             }
             pos += 1;
         }
         while b.get(pos + 1) == Some(&0xFF) {
             pos += 1;
         }
-        let Some(&marker) = b.get(pos + 1) else { return finish(frame, planes, scans_done) };
+        let Some(&marker) = b.get(pos + 1) else { return finish(frame, pixels) };
         if marker == 0xD9 {
-            return finish(frame, planes, scans_done);
+            return finish(frame, pixels);
         }
         let restart = (0xD0..=0xD7).contains(&marker);
         // A restart marker comes only between two intervals inside a scan, and every scan the
@@ -635,13 +678,10 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
                 if height == 0 {
                     return Err(CodecError::unsupported(F, "a frame height set later by a DNL marker"));
                 }
-                let layout = if nf == 1 { ChannelLayout::Gray } else { ChannelLayout::Rgb };
-                let sample = if precision <= 8 { SampleType::U8 } else { SampleType::U16 };
-                limits.check(width as u32, height as u32, layout, sample)?;
-                // Each scan retains u16 samples even when the final image is 8-bit.
-                limits.check_bytes(width as u32, height as u32, 2)?;
                 let components = (0..nf).map(|i| seg[6 + 3 * i]).collect();
-                frame = Some(Frame { precision, width, height, components });
+                let f = Frame { precision, width, height, components };
+                limits.check(width as u32, height as u32, f.layout(), f.sample())?;
+                frame = Some(f);
             }
             LSE => {
                 if seg.first() == Some(&1) && seg.len() >= 11 {
@@ -682,10 +722,7 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
                     return Err(CodecError::unsupported(F, "a point transform"));
                 }
                 let idx = f.components.iter().position(|&c| c == cs).ok_or_else(|| bad("a scan names an unknown component"))?;
-                if planes.len() <= idx {
-                    planes.resize(f.components.len(), Vec::new());
-                }
-                if !planes[idx].is_empty() {
+                if pixels.as_ref().is_some_and(|p| p.done[idx]) {
                     return Err(bad("a component is coded twice"));
                 }
                 let params = Params::new(f.precision, near, preset)?;
@@ -698,12 +735,13 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
                     }
                     end += 1;
                 }
-                let mut samples = Vec::new();
-                samples.try_reserve_exact(f.width * f.height).map_err(|_| bad("pixel buffer is too large"))?;
-                samples.resize(f.width * f.height, 0u16);
-                decode_scan(&b[start..end], f.width, f.height, &params, &mut samples)?;
-                planes[idx] = samples;
-                scans_done += 1;
+                let mut out = match pixels.take() {
+                    Some(pixels) => pixels,
+                    None => Pixels::new(f)?,
+                };
+                decode_scan(&b[start..end], f.width, f.height, &params, |y, line| out.put(f, idx, y, line))?;
+                out.done[idx] = true;
+                pixels = Some(out);
                 pos = end;
                 continue;
             }
@@ -713,40 +751,10 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
     }
 }
 
-fn finish(frame: Option<Frame>, planes: Vec<Vec<u16>>, scans: usize) -> Result<Image, CodecError> {
+fn finish(frame: Option<Frame>, pixels: Option<Pixels>) -> Result<Image, CodecError> {
     let f = frame.ok_or_else(|| bad("no frame header"))?;
-    if scans != f.components.len() || planes.iter().any(Vec::is_empty) || planes.len() != f.components.len() {
-        return Err(bad("the file ends before every component is coded"));
-    }
-    let (w, h, nc) = (f.width, f.height, f.components.len());
-    let layout = if nc == 1 { ChannelLayout::Gray } else { ChannelLayout::Rgb };
-    let p = f.precision;
-    let scale = |v: u16| -> u16 {
-        if p == 16 {
-            v
-        } else {
-            let v = u32::from(v);
-            ((v << (16 - p)) | (v >> (2 * p).saturating_sub(16).min(15))) as u16
-        }
-    };
-    if p <= 8 {
-        let to8 = |v: u16| -> u8 { if p == 8 { v as u8 } else { (u32::from(v) * 255 / ((1u32 << p) - 1)) as u8 } };
-        let mut data = Vec::with_capacity(w * h * nc);
-        for i in 0..w * h {
-            for plane in &planes {
-                data.push(to8(plane[i]));
-            }
-        }
-        Image::from_u8(w as u32, h as u32, layout, data)
-    } else {
-        let mut data = Vec::with_capacity(w * h * nc);
-        for i in 0..w * h {
-            for plane in &planes {
-                data.push(scale(plane[i]));
-            }
-        }
-        Image::from_u16(w as u32, h as u32, layout, &data)
-    }
+    let pixels = pixels.filter(|p| p.done.iter().all(|&done| done)).ok_or_else(|| bad("the file ends before every component is coded"))?;
+    Image::from_raw(f.width as u32, f.height as u32, f.layout(), f.sample(), pixels.data)
 }
 
 #[cfg(test)]
@@ -789,18 +797,53 @@ mod tests {
         for precision in 2..=7 {
             let max = (1u16 << precision) - 1;
             let f = Frame { precision, width: usize::from(max) + 1, height: 1, components: vec![1] };
-            let image = finish(Some(f), vec![(0..=max).collect()], 1).unwrap();
+            let mut pixels = Pixels::new(&f).unwrap();
+            pixels.put(&f, 0, 0, &(0..=i32::from(max)).collect::<Vec<_>>());
+            pixels.done[0] = true;
+            let image = finish(Some(f), Some(pixels)).unwrap();
             let expected: Vec<u8> = (0..=max).map(|v| (u32::from(v) * 255 / u32::from(max)) as u8).collect();
             assert_eq!(image.data(), expected);
         }
+        // 9 to 16 bits: the high bits are repeated below the code.
+        for precision in 9..=16 {
+            let max = (1i32 << precision) - 1;
+            let f = Frame { precision, width: 3, height: 1, components: vec![1] };
+            let mut pixels = Pixels::new(&f).unwrap();
+            pixels.put(&f, 0, 0, &[0, 0x155, max]);
+            pixels.done[0] = true;
+            let code = 0x155u32 << (16 - precision);
+            let expected = [0, (code | code >> precision) as u16, 65535];
+            assert_eq!(finish(Some(f), Some(pixels)).unwrap().to_u16_samples().unwrap(), expected, "{precision}");
+        }
     }
 
+    /// `max_alloc` counts one byte a sample for an 8-bit image, because no wider copy is held.
     #[test]
-    fn eight_bit_scan_intermediate_respects_allocation_limit() {
+    fn an_eight_bit_image_is_limited_by_its_own_size() {
         let img = image(8, 8, ChannelLayout::Gray, false, 0);
         let bytes = encode(&img, plan(&img)).unwrap();
-        assert!(matches!(decode(&bytes, &Limits::new(8, 8, 64, 127)), Err(CodecError::LimitExceeded(_))));
-        assert!(decode(&bytes, &Limits::new(8, 8, 64, 128)).is_ok());
+        assert!(matches!(decode(&bytes, &Limits::new(8, 8, 64, 63)), Err(CodecError::LimitExceeded(_))));
+        assert_eq!(decode(&bytes, &Limits::new(8, 8, 64, 64)).unwrap().data(), img.data());
+        // The image and the two lines that the decoder predicts from.
+        assert_eq!(crate::options::refusal::count(|| decode(&bytes, &Limits::default())), 3);
+    }
+
+    /// The scans of a color image each fill their own component, whichever comes first.
+    #[test]
+    fn scans_in_another_order_fill_their_own_components() {
+        for wide in [false, true] {
+            let img = image(5, 3, ChannelLayout::Rgb, wide, 0);
+            let bytes = encode(&img, plan(&img)).unwrap();
+            let starts: Vec<usize> = bytes.windows(4).enumerate().filter(|(_, w)| *w == [0xFF, 0xDA, 0, 8]).map(|(i, _)| i).collect();
+            let end = bytes.len() - 2;
+            let [a, b, c] = starts[..] else { panic!("{starts:?}") };
+            let swapped = [&bytes[..a], &bytes[c..end], &bytes[a..b], &bytes[b..c], &bytes[end..]].concat();
+            assert_eq!(decode(&swapped, &Limits::default()).unwrap().data(), img.data());
+            let missing = [&bytes[..b], &bytes[end..]].concat();
+            assert!(matches!(decode(&missing, &Limits::default()), Err(CodecError::Malformed { .. })));
+            let twice = [&bytes[..b], &bytes[a..end], &bytes[end..]].concat();
+            assert!(matches!(decode(&twice, &Limits::default()), Err(CodecError::Malformed { .. })));
+        }
     }
 
     #[test]
