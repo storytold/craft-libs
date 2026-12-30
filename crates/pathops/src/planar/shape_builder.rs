@@ -603,12 +603,12 @@ impl CutPiece<'_> {
 /// has no room to stray far between two of them.
 fn follows(sp: &SubPath, other: &RectIndex<PathSeg>, reach: f64) -> bool {
     use kurbo::ParamCurveNearest;
+    let near = |p: Point, reach: f64| other.any_at(p, reach, |seg| seg.nearest(p, 1e-9).distance_sq.sqrt() <= reach);
     // `run_end` finds the ends of a run to 1e-9.
-    let reach = reach + 1e-9;
-    let near = |p: Point| other.any_at(p, reach, |seg| seg.nearest(p, 1e-9).distance_sq.sqrt() <= reach);
+    let is_near_end = |p: Point| near(p, reach + 1e-9);
     let on = |k: usize| {
         let seg = sp.segment(k);
-        near(seg.p0) && near(seg.p3) && [0.25, 0.5, 0.75].into_iter().all(|t| near(seg.eval(t)))
+        is_near_end(seg.p0) && is_near_end(seg.p3) && [0.25, 0.5, 0.75].into_iter().all(|t| near(seg.eval(t), reach))
     };
     (0..sp.segment_count()).all(on)
 }
