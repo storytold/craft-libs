@@ -1470,6 +1470,10 @@ pub(crate) fn parse_stylesheets(
     let mut dropped = 0usize;
     let mut warn = |message: String| push_warning(warnings, &mut dropped, message);
     for node in root.descendants().filter(|node| node.is_element() && node.tag_name().name() == "style") {
+        // usvg reads a sheet only when its `type` is absent or exactly `text/css`.
+        if tree && node.attribute("type").is_some_and(|kind| kind != "text/css") {
+            continue;
+        }
         if let Some(media) = node.attribute("media")
             && !matches!(media.trim(), "" | "all" | "screen")
         {
@@ -1526,6 +1530,20 @@ pub(crate) fn parse_stylesheets(
                     warn(format!("unsupported CSS selector {:?}; its rule is not applied", selector.chars().take(64).collect::<String>()));
                     continue;
                 };
+                // usvg's simplecss skips a selector with `:last-child`, `:root`, `:not()`, the `~`
+                // combinator or a `^=`, `$=` or `*=` attribute test; match that in tree mode.
+                if tree
+                    && (parsed.combinators.contains(&'~')
+                        || parsed.compounds.iter().any(|compound| {
+                            compound.last_child
+                                || compound.root
+                                || !compound.nots.is_empty()
+                                || compound.attributes.iter().any(|(_, test)| matches!(test, Some(('^' | '$' | '*', _))))
+                        }))
+                {
+                    warn(format!("CSS selector {:?} is not applied by usvg; its rule is not applied", selector.chars().take(64).collect::<String>()));
+                    continue;
+                }
                 rules.push(CssRule { selectors: vec![parsed], declarations: declarations.clone(), important: important.clone(), order: rules.len() });
                 if rules.len() > MAX_CSS_RULES {
                     return Err(svg_error(path_name, "CSS exceeds the 10,000-rule limit"));
