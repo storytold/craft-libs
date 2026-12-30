@@ -71,3 +71,41 @@ fn a_path_setting_writes_the_picked_folder_into_its_draft_entry() {
     assert_eq!(draft.borrow().get::<Vec<Disk>>("performance.scratchDisks"), Some(disks(&["/a", "/scratch"])));
     assert_eq!(changes.get(), 1, "the answer is written once");
 }
+
+/// A pick of the path the draft already holds changes nothing in the draft, and the setting still reports the pick, once.
+#[trial]
+fn a_path_setting_reports_a_pick_of_the_path_it_holds() {
+    let files = Arc::new(ScriptedFiles::held());
+    let draft = Rc::new(RefCell::new(SettingsDraft::default()));
+    draft.borrow_mut().set("fontsFolder", &"/fonts");
+    let changes = Rc::new(Cell::new(0usize));
+    let picks = Rc::new(RefCell::new(Vec::<String>::new()));
+    let ticket = Rc::new(Cell::new(None::<PickId>));
+    let (held, counted, seen, issued) = (Rc::clone(&draft), Rc::clone(&changes), Rc::clone(&picks), Rc::clone(&ticket));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut draft = held.borrow_mut();
+        let out = PathSetting::new("Fonts", "fontsFolder", &mut draft, PickRequest::folder("fonts")).show(ui);
+        if out.browsing.is_some() {
+            issued.set(out.browsing);
+        }
+        if out.changed {
+            counted.set(counted.get() + 1);
+        }
+        if let Some(path) = out.picked {
+            seen.borrow_mut().push(path);
+        }
+    });
+    fixture.host(Arc::new(Host::builder(AppInfo { id: "test", name: "Test", version: "1.0" }).files(files.clone()).build()));
+    fixture.settle();
+    let browse: Vec<_> = fixture.by_role(Role::BUTTON).into_iter().filter(|button| fixture.tree().name_of(button.node) == Some("Browse…")).collect();
+    assert_eq!(browse.len(), 1, "one Browse");
+    fixture.click(&browse[0]);
+    fixture.settle();
+    assert!(ticket.get().is_some(), "Browse filed a pick");
+    let Some(id) = ticket.get() else { return };
+    assert!(files.answer_to(id, Picked::Paths(vec![PathBuf::from("/fonts")])), "the pick is open");
+    fixture.idle(3);
+    assert_eq!(draft.borrow().get::<String>("fontsFolder").as_deref(), Some("/fonts"));
+    assert_eq!(changes.get(), 0, "the draft value is the same");
+    assert_eq!(*picks.borrow(), vec!["/fonts".to_owned()], "the pick is reported once");
+}

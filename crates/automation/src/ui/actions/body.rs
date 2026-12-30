@@ -150,7 +150,7 @@ fn show_tree(ui: &mut Ui, body: &Body<'_>, state: &mut ActionsPanelState, sessio
     let Body { list, host, words, list_id, .. } = *body;
     let editable = !host.is_some_and(|host| host.playing());
     let recording = host.and_then(|host| host.recording());
-    let rows = ActionRows::build(list, state, host);
+    let rows = ActionRows::build(body, state);
     let order = rows.keys();
     let items = if state.selected_sets.is_empty() {
         state.selected.iter().cloned().collect()
@@ -162,7 +162,7 @@ fn show_tree(ui: &mut Ui, body: &Body<'_>, state: &mut ActionsPanelState, sessio
         request_rename(ui.ctx(), list_id, &ActionSelection::Action(index));
     }
     let mut columns = vec![ColumnSpec::toggle(INCLUDE_COLUMN, Label::Empty, ToggleColumn::sweepable())];
-    if body.step_cells == StepCells::IncludeAndDialog {
+    if body.step_cells != StepCells::Include {
         columns.push(ColumnSpec::toggle(DIALOG_COLUMN, Label::Empty, ToggleColumn::sweepable()).icon(IconId::new("note")));
     }
     columns.push(ColumnSpec::new(NAME_COLUMN, Label::Empty, ColumnWidth::fill(1.0)));
@@ -211,9 +211,28 @@ fn show_tree(ui: &mut Ui, body: &Body<'_>, state: &mut ActionsPanelState, sessio
                 }
                 _ => {}
             },
-            CollectionEvent::Toggle(edit) if editable => {
+            CollectionEvent::Toggle(edit) => {
                 let sweep = if toggle_column(&edit) == Some(&INCLUDE_COLUMN) { &mut session.include } else { &mut session.dialog };
-                events.extend(sweep.feed(&edit).map(ActionsEvent::Toggle));
+                let step = match &edit {
+                    // The end of a cell's gesture reports nothing and closes the sweep.
+                    EditEvent::Commit { id, .. } => {
+                        session.pressed.remove(id);
+                        sweep.feed(&edit)
+                    }
+                    // A cell the app was told to change is put back also while it plays; one crossed while it plays never
+                    // changed, so its cancel is dropped.
+                    EditEvent::Cancel { id, .. } => {
+                        let changed = session.pressed.remove(id);
+                        sweep.feed(&edit).filter(|_| changed)
+                    }
+                    EditEvent::Update { id, .. } if editable => {
+                        session.pressed.insert(*id);
+                        sweep.feed(&edit)
+                    }
+                    _ if editable => sweep.feed(&edit),
+                    _ => None,
+                };
+                events.extend(step.map(ActionsEvent::Toggle));
             }
             CollectionEvent::Rename(edit) if editable => {
                 if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = edit
@@ -233,7 +252,7 @@ fn show_tree(ui: &mut Ui, body: &Body<'_>, state: &mut ActionsPanelState, sessio
             }
             CollectionEvent::Delete(keys) if editable => {
                 if state.selected_sets.is_empty() {
-                    events.extend(keys.first().and_then(|key| delete_event(key, recording.is_some())));
+                    events.extend(keys.first().and_then(|key| delete_event(key, recording.is_some(), delete_locked(host))));
                 } else if recording.is_none() {
                     events.push(ActionsEvent::DeleteSets(state.selected_sets.clone()));
                 }
@@ -243,6 +262,19 @@ fn show_tree(ui: &mut Ui, body: &Body<'_>, state: &mut ActionsPanelState, sessio
         }
     }
     let (mut selected, sets) = kept(list, &selection);
+    if !moves.is_empty() {
+        state.follow(list, |rows| {
+            for (source, to) in &moves {
+                if let (ActionSelection::Action(from), ActionPlace::Action { index, .. }) = (source, to)
+                    && *from < rows.len()
+                    && *index < rows.len()
+                {
+                    let row = rows.remove(*from);
+                    rows.insert(*index, row);
+                }
+            }
+        });
+    }
     for (source, to) in &moves {
         selected = selected.map(|selected| remapped(selected, source, to));
     }
@@ -265,9 +297,15 @@ fn kept(list: &ActionList, selection: &Selection<ActionSelection>) -> (Option<Ac
     (lead, if sets.len() > 1 { sets } else { Vec::new() })
 }
 
-/// The `Delete` event for `selected`: a step always; a set or an action not while recording.
-pub(super) fn delete_event(selected: &ActionSelection, recording: bool) -> Option<ActionsEvent> {
-    (!recording || matches!(selected, ActionSelection::Step(..))).then(|| ActionsEvent::Delete(selected.clone()))
+/// The `Delete` event for `selected`: any row while no action records; while one records only a step, and nothing
+/// when `locked` ([`ActionsHost::locks_delete_while_recording`]).
+pub(super) fn delete_event(selected: &ActionSelection, recording: bool, locked: bool) -> Option<ActionsEvent> {
+    (!recording || (!locked && matches!(selected, ActionSelection::Step(..)))).then(|| ActionsEvent::Delete(selected.clone()))
+}
+
+/// Whether `host` locks Delete while recording; false without a host.
+pub(super) fn delete_locked(host: Option<&dyn ActionsHost>) -> bool {
+    host.is_some_and(|host| host.locks_delete_while_recording())
 }
 
 /// Opens or closes what `change` names in `state`: an action's steps, a set's actions, or with
@@ -275,7 +313,7 @@ pub(super) fn delete_event(selected: &ActionSelection, recording: bool) -> Optio
 fn apply_open(state: &mut ActionsPanelState, list: &ActionList, change: &OpenChange<ActionSelection>) {
     if change.all {
         if change.open {
-            state.expanded.extend(list.actions().iter().map(|action| action.name.clone()));
+            state.expanded.extend((0..list.actions().len()).filter_map(|index| ActionsPanelState::expand_key(list, index)));
             state.settings.collapsed_sets.clear();
         } else {
             state.expanded.clear();
@@ -285,13 +323,7 @@ fn apply_open(state: &mut ActionsPanelState, list: &ActionList, change: &OpenCha
     }
     match &change.key {
         ActionSelection::Action(index) => {
-            if let Some(action) = list.action(*index) {
-                if change.open {
-                    state.expanded.insert(action.name.clone());
-                } else {
-                    state.expanded.remove(&action.name);
-                }
-            }
+            state.set_expanded(list, *index, change.open);
         }
         ActionSelection::Set(name) => {
             state.settings.collapsed_sets.retain(|set| set != name);

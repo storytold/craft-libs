@@ -93,6 +93,10 @@ impl HostRequests {
         std::mem::take(&mut self.actions)
     }
 
+    pub(super) fn push_action(&mut self, id: String) {
+        self.actions.push(id);
+    }
+
     /// The help link a row's button reported, once.
     pub fn take_help_link(&mut self) -> Option<String> {
         self.help_link.take()

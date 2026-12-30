@@ -5,13 +5,14 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use craft_behavior::Mixed;
+use craft_behavior::{Mixed, Proposal};
 use craft_color_ui::ui::{PairWell, SwatchPair, SwatchPairOutput, Well};
-use craft_theme::{Srgba, ThemeId};
+use craft_theme::{Size, Srgba, ThemeId};
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _};
 use craft_ui::primitives::MixedMark;
-use craft_ui::testing::pointer::moved;
+use craft_ui::runtime::env::Direction;
+use craft_ui::testing::pointer::{moved, press};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Rect, Ui, Vec2, vec2};
 
@@ -150,6 +151,66 @@ fn a_rest_on_a_well_or_a_button_shows_its_label() {
     }
 }
 
+#[trial]
+fn the_default_button_shows_the_hosts_colors_and_still_activates() {
+    let front = Srgba::rgb(0.9, 0.1, 0.3);
+    let back = Srgba::rgb(0.1, 0.7, 0.3);
+    let activated = Rc::new(Cell::new(false));
+    let seen = activated.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let wells = [PairWell::new("Fill", Srgba::WHITE), PairWell::new("Stroke", Srgba::BLACK)];
+        let out = SwatchPair::new("Fill and Stroke", wells, Bind::given(Well::Primary))
+            .default_button("Default")
+            .default_button_colors([Some(front), Some(back)])
+            .popover(false)
+            .show(ui);
+        if out.defaults {
+            seen.set(true);
+        }
+    });
+    fixture.room(vec2(200.0, 200.0)).settle();
+    let button = fixture.by_label("Default").expect("the Default button");
+    let shapes = fixture.frame_clipped_shapes();
+    let placed = |color: Srgba| {
+        shapes.iter().find_map(|(clip, shape)| match shape {
+            egui::Shape::Rect(rect) if rect.fill == egui::Color32::from(color) && button.rect.contains_rect(rect.rect) => {
+                let visible = rect.rect.intersect(*clip);
+                visible.is_positive().then_some(rect.rect)
+            }
+            _ => None,
+        })
+    };
+    let front_at = placed(front).expect("the front color is visible inside the default button");
+    let back_at = placed(back).expect("the back color is visible inside the default button");
+    assert!(front_at.min.x < back_at.min.x && front_at.min.y < back_at.min.y, "the front color is the top-left square");
+    fixture.click_at(button.rect.center()).settle();
+    assert!(activated.get(), "the default button still reports its command");
+}
+
+#[trial]
+fn the_default_buttons_no_color_diagonal_mirrors_with_the_wells() {
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let mut fixture = Fixture::new(|ui| {
+            let wells = [PairWell::new("Fill", Srgba::WHITE), PairWell::new("Stroke", Srgba::BLACK)];
+            SwatchPair::new("Fill and Stroke", wells, Bind::given(Well::Primary))
+                .default_button("Default")
+                .default_button_colors([None, Some(Srgba::WHITE)])
+                .popover(false)
+                .show(ui);
+        });
+        fixture.direction(direction).room(vec2(200.0, 200.0)).settle();
+        let button = fixture.by_label("Default").expect("the Default button").rect;
+        let shapes = fixture.frame_clipped_shapes();
+        let diagonal = shapes.iter().find_map(|(_, shape)| match shape {
+            egui::Shape::LineSegment { points, .. } if points.iter().all(|p| button.contains(*p)) => Some(*points),
+            _ => None,
+        });
+        let [a, b] = diagonal.expect("the No Color glyph draws a diagonal inside the button");
+        let slope = (a.x - b.x) * (a.y - b.y);
+        assert!(if direction == Direction::Rtl { slope > 0.0 } else { slope < 0.0 }, "the diagonal follows the direction of the pair");
+    }
+}
+
 /// A popover that opens with the pair as its first stop puts the focus on the active well, as Tab into the pair does:
 /// the arrival makes no other well active (a Color panel opened over the Stroke chip leaves Stroke active).
 #[trial]
@@ -208,19 +269,284 @@ fn the_host_activates_the_other_well_while_one_keeps_the_focus_and_an_arrow_acti
 /// The rects of the pair, its two wells and its Default and Swap buttons with the pair laid out in a column `width`
 /// wide at `pixels_per_point`.
 fn pair_in(width: f32, pixels_per_point: f32) -> (Rect, [Rect; 4], Vec<Rect>) {
-    let mut fixture = Fixture::new(move |ui| {
+    let mut fixture = column_pair(width, false, &Rc::default());
+    fixture.pixels_per_point(pixels_per_point).room(vec2(200.0, 200.0)).settle();
+    let (pair, parts) = pair_rects(&fixture);
+    (pair, parts, fixture.shape_bounds().to_vec())
+}
+
+/// A pair with both buttons in a column `width` wide, with `fill_width` as given; `clicked` gets the well a click
+/// reached.
+fn column_pair(width: f32, fill_width: bool, clicked: &Rc<Cell<Option<Well>>>) -> Fixture {
+    let clicked = Rc::clone(clicked);
+    Fixture::new(move |ui| {
         let wells = [PairWell::new("Fill", Srgba::rgb(0.1, 0.3, 0.8)), PairWell::new("Stroke", Srgba::rgb(1.0, 1.0, 1.0))];
         ui.allocate_ui(vec2(width, 200.0), |ui| {
-            SwatchPair::<()>::new("Fill and Stroke", wells, Bind::given(Well::Primary))
+            let shown = SwatchPair::<()>::new("Fill and Stroke", wells, Bind::given(Well::Primary))
                 .swap_button("Swap")
                 .default_button("Default")
                 .popover(false)
+                .fill_width(fill_width)
                 .show(ui);
+            if shown.clicked.is_some() {
+                clicked.set(shown.clicked);
+            }
+        });
+    })
+}
+
+/// The rects of a [`column_pair`]'s pair and of its Fill and Stroke wells and Default and Swap buttons.
+fn pair_rects(fixture: &Fixture) -> (Rect, [Rect; 4]) {
+    let rect = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("{label} is drawn")).rect;
+    (rect("Fill and Stroke"), [rect("Fill"), rect("Stroke"), rect("Default"), rect("Swap")])
+}
+
+/// A pair that fills its width takes the whole of a room wider than its wells (a two-column tool rail): larger wells in
+/// the same proportion reach both sides and take the pointer where they are drawn, and the buttons keep their size at
+/// the two ends. Without `fill_width` the pair keeps its full size in the same room.
+#[trial]
+fn a_pair_that_fills_its_width_grows_its_wells_with_a_wider_room() {
+    let full = pair_in(200.0, 1.0).0.width();
+    let room = full * 1.5;
+    for pixels_per_point in [1.0, 2.0] {
+        let (kept, [kept_fill, kept_stroke, kept_button, _], _) = pair_in(room, pixels_per_point);
+        assert!((kept.width() - full).abs() < 0.01, "without fill_width the pair {kept:?} keeps its full width {full}");
+
+        let clicked = Rc::default();
+        let mut fixture = column_pair(room, true, &clicked);
+        fixture.pixels_per_point(pixels_per_point).room(vec2(200.0, 200.0)).settle();
+        let (pair, [fill, stroke, default, swap]) = pair_rects(&fixture);
+        assert!((pair.width() - room).abs() < 0.01, "at {pixels_per_point}x the pair {pair:?} takes the room {room}");
+        let margin = kept_fill.left() - kept.left();
+        assert!((fill.left() - pair.left() - margin).abs() < 0.01, "the Fill well {fill:?} reaches the start of {pair:?}");
+        assert!((pair.right() - stroke.right() - margin).abs() < 0.01, "the Stroke well {stroke:?} reaches the end of {pair:?}");
+        assert!((pair.bottom() - stroke.bottom() - margin).abs() < 0.01, "the pair {pair:?} is as tall as its wells need: {stroke:?}");
+        for well in [fill, stroke] {
+            assert!(well.width() > kept_fill.width() && (well.width() - well.height()).abs() < 0.01, "a larger square: {well:?}");
+        }
+        let offset = |fill: Rect, stroke: Rect| (stroke.min - fill.min) / fill.width();
+        let (grown, kept) = (offset(fill, stroke), offset(kept_fill, kept_stroke));
+        assert!((grown - kept).length() < 0.01, "the offset keeps its proportion to the wells: {grown:?} against {kept:?}");
+        for button in [default, swap] {
+            assert!((button.size() - kept_button.size()).length() < 0.01, "the button {button:?} keeps its size {kept_button:?}");
+            assert!(button.bottom() <= fill.top(), "the button {button:?} is over the wells {fill:?}");
+        }
+        assert!((default.left() - pair.left()).abs() < 0.01 && (pair.right() - swap.right()).abs() < 0.01, "the buttons are at the two ends");
+
+        // A point of the Stroke well past the width the pair has without `fill_width`.
+        let beyond = stroke.max - Vec2::splat(1.5);
+        assert!(beyond.x > pair.left() + full, "{beyond:?} is outside the full-size pair");
+        fixture.click_at(beyond);
+        fixture.settle();
+        assert_eq!(clicked.get(), Some(Well::Secondary), "a click on the grown part of the Stroke well reaches it");
+    }
+}
+
+/// A pair that fills its width still fits a room narrower than its wells, drawn as it is without `fill_width`.
+#[trial]
+fn a_pair_that_fills_its_width_shrinks_in_a_narrow_room() {
+    let narrow = pair_in(200.0, 1.0).0.width() * 0.6;
+    let mut fixture = column_pair(narrow, true, &Rc::default());
+    fixture.room(vec2(200.0, 200.0)).settle();
+    let (pair, parts, _) = pair_in(narrow, 1.0);
+    assert_eq!(pair_rects(&fixture), (pair, parts), "the same pair with and without fill_width");
+}
+
+/// In a column sized from its content, a pair that fills its width under a wider row of chips takes the width the column
+/// settles on, and the column is as tall as the grown pair and the chip under it need.
+#[trial]
+fn a_pair_that_fills_its_width_is_measured_at_the_width_a_content_column_settles_on() {
+    use craft_color_ui::ui::{Paint, PaintChip};
+    use craft_ui::layout_components::{Row, Stack};
+    let full = pair_in(200.0, 1.0).0.width();
+    let column = Rc::new(Cell::new(Rect::NOTHING));
+    let seen = Rc::clone(&column);
+    let mut fixture = Fixture::new(move |ui| {
+        let shown = Stack::new().show(ui, |ui, _| {
+            Row::new().show(ui, |ui, _| {
+                for label in ["One", "Two", "Three", "Four"] {
+                    PaintChip::new(label, Bind::given(Paint::None), Srgba::BLACK).show(ui);
+                }
+            });
+            let wells = [PairWell::new("Fill", Srgba::BLACK), PairWell::new("Stroke", Srgba::WHITE)];
+            SwatchPair::<()>::new("Fill and Stroke", wells, Bind::given(Well::Primary)).popover(false).fill_width(true).show(ui);
+            PaintChip::new("Under", Bind::given(Paint::None), Srgba::BLACK).show(ui);
+        });
+        seen.set(shown.output.rect);
+    });
+    fixture.room(vec2(800.0, 800.0)).settle();
+    let rect = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("{label} is drawn")).rect;
+    let (pair, stroke, under, column) = (rect("Fill and Stroke"), rect("Stroke"), rect("Under"), column.get());
+    assert!(pair.width() > full && (pair.right() - rect("Four").right()).abs() < 1.0, "the pair {pair:?} is as wide as the row over it");
+    assert!(pair.expand(0.01).contains_rect(stroke), "the wells are inside the pair: {stroke:?} in {pair:?}");
+    assert!(under.top() >= pair.bottom() && under.bottom() <= column.bottom(), "the chip {under:?} is under {pair:?}, inside {column:?}");
+}
+
+/// Two pairs that fill their width and share a row (`Sizing::FillWidth`) are as tall as the wells each draws in its
+/// share of the row.
+#[trial]
+fn pairs_that_share_a_row_are_as_tall_as_their_wells() {
+    use craft_ui::contract::{Props as _, Sizing};
+    use craft_ui::layout_components::Row;
+    let mut fixture = Fixture::new(|ui| {
+        Row::new().fill_width().show(ui, |ui, _| {
+            for label in ["First", "Second"] {
+                let wells = [PairWell::new("Fill", Srgba::BLACK), PairWell::new("Stroke", Srgba::WHITE)];
+                let pair = SwatchPair::<()>::new(label, wells, Bind::given(Well::Primary)).popover(false).fill_width(true);
+                pair.sizing(Sizing::FillWidth).show(ui);
+            }
         });
     });
-    fixture.pixels_per_point(pixels_per_point).room(vec2(200.0, 200.0)).settle();
+    fixture.room(vec2(400.0, 400.0)).settle();
+    let wells = fixture.by_role(Role::RADIO_BUTTON);
+    for (label, stroke) in [("First", wells[1].rect), ("Second", wells[3].rect)] {
+        let pair = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is drawn")).rect;
+        assert!(stroke.width() > 0.0 && pair.right() - stroke.right() < 2.0, "{label}: the wells {stroke:?} take the pair's share {pair:?}");
+        assert!((pair.width() - pair.height()).abs() < 1.0, "{label}: without buttons the pair {pair:?} is as tall as it is wide");
+    }
+}
+
+/// A pair shown in a wide, short rect grows only as far as its height allows, with the buttons at the wells' ends,
+/// and measures as it draws.
+#[trial]
+fn a_pair_that_fills_its_width_fits_the_height_of_an_explicit_rect() {
+    let (full, [full_fill, ..], _) = pair_in(200.0, 1.0);
+    let size = vec2(full.width() * 2.0, full.height() * 1.25);
+    let measured = Rc::new(Cell::new(Vec2::ZERO));
+    let seen = Rc::clone(&measured);
+    let mut fixture = Fixture::new(move |ui| {
+        let wells = [PairWell::new("Fill", Srgba::BLACK), PairWell::new("Stroke", Srgba::WHITE)];
+        let rect = Rect::from_min_size(ui.cursor().min, size);
+        let mut pair = SwatchPair::<()>::new("Fill and Stroke", wells, Bind::given(Well::Primary))
+            .swap_button("Swap")
+            .default_button("Default")
+            .popover(false)
+            .fill_width(true);
+        seen.set(pair.measure_in(ui, Proposal::Size(size)));
+        pair.show_at(ui, rect);
+    });
+    fixture.room(size * 2.0).settle();
+    let (pair, [fill, stroke, default, swap]) = pair_rects(&fixture);
+    for well in [fill, stroke] {
+        assert!(pair.contains_rect(well), "the well {well:?} stays inside {pair:?}");
+        assert!(well.is_positive() && well.width() > full_fill.width(), "the well {well:?} grows from {full_fill:?}");
+    }
+    assert!(default.left() == pair.left() && swap.right() < pair.right(), "the buttons follow the wells' width: {default:?} {swap:?}");
+    assert!((swap.right() - stroke.right() - (fill.left() - default.left())).abs() < 0.01, "the buttons stay at the wells' ends");
+    let margin = fill.left() - pair.left();
+    let drawn = vec2(swap.right() - pair.left(), stroke.bottom() - pair.top() + margin);
+    assert!((measured.get() - drawn).length() < 0.01, "measured {:?}, drawn {drawn:?}", measured.get());
+}
+
+/// A host that measures a pair that fills its width at a width, or in a size, gets the height the pair shows with there.
+#[trial]
+fn a_pair_that_fills_its_width_measures_as_it_shows() {
+    let full = pair_in(200.0, 1.0).0.width();
+    let room = full * 1.5;
+    let measured = Rc::new(Cell::new([Vec2::ZERO; 2]));
+    let seen = Rc::clone(&measured);
+    let mut fixture = Fixture::new(move |ui| {
+        let wells = || [PairWell::new("Fill", Srgba::BLACK), PairWell::new("Stroke", Srgba::WHITE)];
+        let pair = || SwatchPair::<()>::new("Fill and Stroke", wells(), Bind::given(Well::Primary)).popover(false).fill_width(true);
+        seen.set([Proposal::Width(room), Proposal::Size(vec2(room, 190.0))].map(|proposal| pair().measure_in(ui, proposal)));
+        ui.allocate_ui(vec2(room, 190.0), |ui| pair().show(ui));
+    });
+    fixture.room(vec2(200.0, 200.0)).settle();
+    let shown = fixture.by_label("Fill and Stroke").expect("the pair is drawn").rect.size();
+    assert!(shown.x > full, "the pair grows: {shown:?}");
+    for size in measured.get() {
+        assert!((size - shown).length() < 0.01, "measured {size:?}, shown {shown:?}");
+    }
+}
+
+/// A two-column tool rail whose footer scrolls with the tools measures and shows as tall as the pair in its footer is at
+/// the width it grows to, so the button after the pair shows whole above the bottom padding.
+#[trial]
+fn a_tool_rail_is_as_tall_as_the_grown_pair_in_its_footer() {
+    use craft_ui::buttons::Button;
+    use craft_ui::contract::Tracked;
+    use craft_ui::docking::{DockGrid, DockSizes};
+    use craft_ui::rails::{LastUsed, RailFooter, RailTool, ToolRail, ToolSlot};
+    let width = DockGrid::rail(2).resolved(&DockSizes::of(Fixture::new(|_| {}).ctx())).width(2);
+    let measured = Rc::new(Cell::new(Vec2::ZERO));
+    let seen = Rc::clone(&measured);
+    let tools = [RailTool::new(0_u8, "tool.move"), RailTool::new(1_u8, "tool.select")];
+    let slots = Tracked::new((0_u32..).zip(tools).map(|(id, tool)| ToolSlot::new(id, vec![tool])).collect::<Vec<_>>());
+    let last = Tracked::new(LastUsed::default());
+    let mut fixture = Fixture::new(move |ui| {
+        let rail = || ToolRail::new("Tools", &slots, &0, &last).footer_scrolls();
+        let footer = |ui: &mut Ui, _: RailFooter| {
+            let wells = [PairWell::new("Fill", Srgba::BLACK), PairWell::new("Stroke", Srgba::WHITE)];
+            SwatchPair::<()>::new("Fill and Stroke", wells, Bind::given(Well::Primary)).popover(false).fill_width(true).show(ui);
+            Button::new("Foot").show(ui);
+        };
+        seen.set(rail().measure_rail(ui, width, footer));
+        rail().show_rail(ui, footer);
+    });
+    fixture.room(vec2(width, 800.0)).settle();
     let rect = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("{label} is drawn")).rect;
-    (rect("Fill and Stroke"), [rect("Fill"), rect("Stroke"), rect("Default"), rect("Swap")], fixture.shape_bounds().to_vec())
+    let (rail, pair, foot, measured) = (rect("Tools"), rect("Fill and Stroke"), rect("Foot"), measured.get());
+    assert!(pair.width() > pair_in(200.0, 1.0).0.width(), "the pair grows: {pair:?}");
+    assert!(pair.bottom() <= foot.top() && foot.bottom() < rail.bottom(), "the button {foot:?} under {pair:?} shows whole in {rail:?}");
+    assert!((measured.y - rail.height()).abs() < 1.0, "measured {measured:?}, shown {rail:?}");
+}
+
+/// In a room far wider than any rail the wells stop growing, and a round one is still a circle.
+#[trial]
+fn a_round_pair_in_a_very_wide_room_stops_growing_as_a_circle() {
+    let shown = |room: f32| {
+        let mut fixture = Fixture::new(move |ui| {
+            let wells = [PairWell::new("Fill", Srgba::BLACK), PairWell::new("Stroke", Srgba::WHITE)];
+            SwatchPair::<()>::new("Fill and Stroke", wells, Bind::given(Well::Primary)).popover(false).fill_width(true).show(ui);
+        });
+        fixture.theme_id(ThemeId::parse("craft.adwaita").expect("a theme id")).room(vec2(room, room)).settle();
+        let fill = fixture.by_label("Fill").expect("the Fill well").rect;
+        let radius = flat(fixture.frame_shapes())
+            .into_iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Rect(rect) if (rect.rect.center() - fill.center()).length() < 0.5 => Some(f32::from(rect.corner_radius.nw)),
+                _ => None,
+            })
+            .fold(0.0, f32::max);
+        (fill, radius)
+    };
+    let ((wide, _), (wider, radius)) = (shown(2000.0), shown(4000.0));
+    assert!((wide.width() - wider.width()).abs() < 0.01, "the wells stop growing: {wide:?} and {wider:?}");
+    assert!(radius >= wider.width() / 2.0 - 0.5, "the Fill well {wider:?} is a circle: corners of {radius}");
+}
+
+/// Right to left, a pair that fills its width mirrors in it: the Fill well and the Default button at the right end.
+#[trial]
+fn a_pair_that_fills_its_width_mirrors_right_to_left() {
+    let room = pair_in(200.0, 1.0).0.width() * 1.5;
+    let mut fixture = column_pair(room, true, &Rc::default());
+    fixture.direction(Direction::Rtl).room(vec2(200.0, 200.0)).settle();
+    let (pair, [fill, stroke, default, swap]) = pair_rects(&fixture);
+    assert!((pair.width() - room).abs() < 0.01, "the pair {pair:?} takes the room {room}");
+    let margins = [pair.right() - fill.right(), stroke.left() - pair.left()];
+    assert!((margins[0] - margins[1]).abs() < 0.01, "the wells reach both sides: {fill:?} {stroke:?} in {pair:?}");
+    assert!(fill.right() > stroke.right() && default.left() > swap.right(), "Fill and Default are at the right: {fill:?} {default:?}");
+}
+
+/// A round well that grows with its room stays round: its fill's corners are half its drawn side.
+#[trial]
+fn a_round_well_that_grows_stays_round() {
+    use craft_ui::style::UiTokens;
+    let mut fixture = column_pair(pair_in(200.0, 1.0).0.width() * 1.5, true, &Rc::default());
+    fixture.theme_id(ThemeId::parse("craft.adwaita").expect("a theme id")).room(vec2(200.0, 200.0)).settle();
+    let (_, [fill, ..]) = pair_rects(&fixture);
+    let on_the_well = |rect: Rect| rect.center().distance(fill.center()) < 0.5 && (rect.width() - fill.width()).abs() < 0.5;
+    let faces: Vec<egui::epaint::RectShape> = flat(fixture.frame_shapes())
+        .into_iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(rect) if on_the_well(rect.rect) => Some(rect),
+            _ => None,
+        })
+        .collect();
+    assert!(!faces.is_empty(), "the Fill well is drawn");
+    for face in &faces {
+        assert_eq!(face.corner_radius, UiTokens::corner(fill.width() / 2.0), "{:?} is round", face.rect);
+    }
 }
 
 /// A pair in a column narrower than its wells (a one-column tool rail) draws smaller wells, still offset, and keeps
@@ -313,33 +639,59 @@ fn a_ring_well_of_no_color_or_a_gradient_is_outlined() {
     }
 }
 
-/// A round ring well's open middle is filled with corners concentric with the well's, so the fill follows the
-/// outlines round the hole: with No Color in the Stroke ring of Adwaita's round wells, the hole's fill is rounded by
-/// the well's radius less the band.
+/// A round ring well's hole fill meets the innermost outline's inside edge with rounded, concentric corners, at
+/// whole and fractional UI scales.
 #[trial]
 fn a_round_ring_well_fills_its_hole_with_concentric_corners() {
+    for pixels_per_point in [1.0, 1.1, 1.3, 1.7] {
+        round_ring_well_fills_its_hole_with_concentric_corners(pixels_per_point);
+    }
+}
+
+fn round_ring_well_fills_its_hole_with_concentric_corners(pixels_per_point: f32) {
     use craft_color_ui::ui::Paint;
-    use craft_ui::choice::ring_band;
-    use craft_ui::style::UiTokens;
     let mut fixture = Fixture::new(move |ui| {
         let wells = [PairWell::new("Fill", Srgba::BLACK), PairWell::paint("Stroke", Mixed::Same(Paint::None)).ring(true)];
         SwatchPair::<()>::new("Fill and Stroke", wells, Bind::given(Well::Primary)).popover(false).show(ui);
     });
-    fixture.theme_id(ThemeId::parse("craft.adwaita").expect("a theme id")).room(vec2(200.0, 200.0)).settle();
+    fixture.theme_id(ThemeId::parse("craft.adwaita").expect("a theme id")).pixels_per_point(pixels_per_point).room(vec2(200.0, 200.0)).settle();
     let stroke = fixture.by_label("Stroke").expect("the Stroke well").rect;
-    let band = ring_band(stroke);
-    let expected = UiTokens::corner((f32::from(UiTokens::corner(stroke.width() / 2.0).nw) - band).max(0.0));
-    let fills: Vec<egui::epaint::RectShape> = flat(fixture.frame_shapes())
-        .into_iter()
+    let shapes = flat(fixture.frame_shapes());
+    // The hole's fill is the only fill around the well's center that is narrower than the well.
+    let fill = shapes
+        .iter()
         .filter_map(|shape| match shape {
             egui::Shape::Rect(rect) if rect.fill.a() > 0 => Some(rect),
             _ => None,
         })
-        .filter(|rect| rect.rect.center().distance(stroke.center()) < 0.5 && (rect.rect.width() - stroke.shrink(band).width()).abs() < 0.5)
-        .collect();
-    assert!(!fills.is_empty(), "the Stroke well's open middle is filled");
-    for fill in &fills {
-        assert_eq!(fill.corner_radius, expected, "the hole's fill {:?} has corners concentric with the well {stroke:?}", fill.rect);
+        .find(|rect| rect.rect.center().distance(stroke.center()) < 1.0 && rect.rect.width() < stroke.width() * 0.75)
+        .expect("the Stroke well's open middle is filled");
+    let outline = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(rect) if rect.stroke.width > 0.0 && rect.stroke.color.a() > 0 => Some(rect),
+            _ => None,
+        })
+        .filter(|rect| rect.rect.center().distance(fill.rect.center()) < 0.5)
+        .min_by(|a, b| a.rect.width().total_cmp(&b.rect.width()))
+        .expect("the Stroke well's hole has an outline");
+    assert!(outline.rect.contains_rect(fill.rect), "the innermost outline {:?} encloses the fill {:?}", outline.rect, fill.rect);
+    let inside = outline.rect.shrink(outline.stroke.width);
+    assert!(
+        (inside.min - fill.rect.min).abs().max_elem() < 0.01 && (inside.max - fill.rect.max).abs().max_elem() < 0.01,
+        "the outline's inside edge {inside:?} meets the fill {:?}",
+        fill.rect
+    );
+    let corners = |radius: egui::CornerRadius| [radius.nw, radius.ne, radius.sw, radius.se];
+    for (fill_corner, outline_corner) in corners(fill.corner_radius).into_iter().zip(corners(outline.corner_radius)) {
+        assert!(fill_corner > 0, "each fill corner is rounded: {:?}", fill.corner_radius);
+        assert!(
+            (f32::from(fill_corner) + outline.stroke.width - f32::from(outline_corner)).abs() <= 1.0,
+            "the fill's corners {:?} are concentric with the outline's {:?} at stroke width {}",
+            fill.corner_radius,
+            outline.corner_radius,
+            outline.stroke.width
+        );
     }
 }
 
@@ -386,9 +738,118 @@ fn flat(shapes: Vec<egui::Shape>) -> Vec<egui::Shape> {
     shapes.into_iter().flat_map(|shape| if let egui::Shape::Vec(inner) = shape { flat(inner) } else { vec![shape] }).collect()
 }
 
-/// A mixed well shows the dash unless `mixed_mark` asks for the question mark, which the pair draws in that well's
-/// middle: with both wells mixed and only one asking for it, the frame has one question mark, in the middle of that
-/// well, for either well asking.
+/// A pair whose wells are both mixed and show `mark`, the Stroke well a ring where `ring`, with `active` in front.
+fn mixed_pair(mark: MixedMark, active: Well, ring: bool, framed: bool, width: f32) -> Fixture {
+    Fixture::new(move |ui| {
+        let well = |label: &'static str| PairWell::new(label, Mixed::<Srgba>::Mixed).mixed_mark(mark);
+        ui.allocate_ui(vec2(width, 200.0), |ui| {
+            SwatchPair::<()>::new("Fill and Stroke", [well("Fill"), well("Stroke").ring(ring)], Bind::given(active))
+                .popover(false)
+                .frame_active(framed)
+                .show(ui);
+        });
+    })
+}
+
+/// The bounds of the back and the front well's mark, and how far the back one lies from what is drawn round the front
+/// well: its fill, its outline, its frame and the gap. The back mark is inside the back well.
+fn mixed_marks(fixture: &mut Fixture, front: Well, round: bool) -> ([Rect; 2], f32) {
+    fixture.room(vec2(200.0, 200.0)).settle();
+    let rect = |label: &str| fixture.by_label(label).unwrap_or_else(|| panic!("the {label} well")).rect;
+    let (fill, stroke) = (rect("Fill"), rect("Stroke"));
+    let (front, back) = if front == Well::Primary { (fill, stroke) } else { (stroke, fill) };
+    let shapes = flat(fixture.frame_shapes());
+    let marks: Vec<Rect> = super::mixed_ring::all_marks(&shapes).into_iter().map(|(bounds, _)| bounds).collect();
+    let &[behind, before] = marks.as_slice() else { panic!("a mark in each well: {marks:?}") };
+    assert!(back.contains_rect(behind), "the back well {back:?} holds its mark {behind:?}");
+    let cover = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(rect) if rect.rect.center().distance(front.center()) < 0.5 => Some(rect.rect),
+            _ => None,
+        })
+        .fold(front, Rect::union);
+    let clear = if round {
+        behind.distance_to_pos(front.center()) - cover.width() / 2.0
+    } else {
+        let apart = (behind.min - cover.max).max(cover.min - behind.max);
+        apart.max_elem()
+    };
+    ([behind, before], clear)
+}
+
+/// The front well and the gap round it cover no part of the back well's mark, whichever well is in front, for a filled
+/// and a ring well, in square and round wells, in both directions and at whole and fractional display scales.
+#[trial]
+fn the_front_well_leaves_the_back_wells_mixed_mark_whole() {
+    for (theme, round) in [("craft.artcraft", false), ("craft.adwaita", true)] {
+        for direction in [Direction::Ltr, Direction::Rtl] {
+            for (mark, scale) in [(MixedMark::Dash, 1.0), (MixedMark::Question, 1.25), (MixedMark::QuestionOnWhite, 2.0)] {
+                for front in [Well::Primary, Well::Secondary] {
+                    for ring in [false, true] {
+                        let mut fixture = mixed_pair(mark, front, ring, false, 200.0);
+                        fixture.theme_id(ThemeId::parse(theme).expect("a theme id")).direction(direction).pixels_per_point(scale);
+                        let (marks, clear) = mixed_marks(&mut fixture, front, round);
+                        let case = format!("{theme}, {direction:?}, {mark:?}, {front:?} in front, ring {ring}");
+                        assert!(clear >= -0.01, "{case}: the front well covers {clear} of the back mark {:?}", marks[0]);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The back well's mark of a filled square pair is as large as the front one's.
+#[trial]
+fn the_back_wells_mixed_mark_keeps_its_size() {
+    for mark in [MixedMark::Dash, MixedMark::Question] {
+        let ([behind, before], _) = mixed_marks(&mut mixed_pair(mark, Well::Primary, false, false, 200.0), Well::Primary, false);
+        assert!((behind.size() - before.size()).abs().max_elem() < 0.01, "{mark:?}: {behind:?} is as large as {before:?}");
+    }
+}
+
+/// The back mark also clears the frame of an active front well, and in a column too narrow for the pair's full size it
+/// shrinks to stay whole. It stays large enough to see beside the front mark.
+#[trial]
+fn a_back_wells_mixed_mark_clears_a_frame_and_fits_a_narrow_pair() {
+    for mark in [MixedMark::Dash, MixedMark::Question] {
+        for ring in [false, true] {
+            for (framed, width, scale, direction) in [
+                (true, 200.0, 1.0, Direction::Ltr),
+                (true, 200.0, 1.25, Direction::Ltr),
+                (true, 200.0, 1.25, Direction::Rtl),
+                (false, 28.0, 1.0, Direction::Ltr),
+            ] {
+                let mut fixture = mixed_pair(mark, Well::Primary, ring, framed, width);
+                fixture.density(Size::Compact).pixels_per_point(scale).direction(direction);
+                let ([behind, before], clear) = mixed_marks(&mut fixture, Well::Primary, false);
+                let case = format!("{mark:?}, ring {ring}, framed {framed}, {direction:?} at scale {scale}");
+                assert!(clear >= -0.01, "{case}: the front well covers {clear} of {behind:?}");
+                assert!(behind.size().max_elem() >= before.size().max_elem() / 3.0, "{case}: {behind:?} can be seen beside {before:?}");
+            }
+        }
+    }
+}
+
+/// A back well with too little in view for a mark that can be read, or nothing, has it in its middle: under a wide gap,
+/// and as a ring in a very narrow column, where the gap keeps its width and the open middle does not.
+#[trial]
+fn a_back_well_with_little_in_view_keeps_its_mark_in_its_middle() {
+    for (sizes, ring, width) in [(r#"{"all":{"space.gap.tight":30}}"#, false, 200.0), ("{}", true, 16.0)] {
+        let mut root = craft_ui::runtime::env::RootEnv::default();
+        root.sizes = std::sync::Arc::new(craft_theme::AppSizes::parse(sizes.as_bytes()).expect("the sizes parse"));
+        let mut fixture = mixed_pair(MixedMark::Dash, Well::Primary, ring, false, width);
+        // Fine pixels, so a sliver of the narrow ring's open middle is in view.
+        fixture.root(root).density(Size::Compact).pixels_per_point(4.0);
+        let ([behind, _], clear) = mixed_marks(&mut fixture, Well::Primary, false);
+        let back = fixture.by_label("Stroke").expect("the Stroke well").rect;
+        assert!(clear < 0.0, "ring {ring}: the front well covers the middle of the back one");
+        assert!(behind.center().distance(back.center()) < 1.0, "ring {ring}: the mark {behind:?} is in the middle of {back:?}");
+    }
+}
+
+/// A mixed well shows the dash unless `mixed_mark` asks for the question mark: with both wells mixed and only one asking
+/// for it, the frame has one question mark, in that well, for either well asking, and in the middle of the front well.
 #[trial]
 fn a_mixed_pair_well_shows_the_mark_it_is_given() {
     for question in [Well::Primary, Well::Secondary] {
@@ -411,6 +872,121 @@ fn a_mixed_pair_well_shows_the_mark_it_is_given() {
             })
             .collect();
         assert_eq!(marks.len(), 1, "{question:?}: one question mark, for the one well that asks for it");
-        assert!(marks[0].distance(asked.center()) < 1.0, "{question:?}: the question mark is in the middle of its well");
+        assert!(asked.contains(marks[0]), "{question:?}: the question mark is in its well");
+        if question == Well::Primary {
+            assert!(marks[0].distance(asked.center()) < 1.0, "the front well's question mark is in its middle");
+        }
     }
+}
+
+/// A press moved off its well and let go over the other well or outside the pair reports that well as `released_away`
+/// and is no click; a click, and a press let go elsewhere on its own well, report no release away. A well that drags a
+/// payload reports its drop only.
+#[trial]
+fn a_press_released_off_its_well_reports_the_pressed_well() {
+    for drags in [false, true] {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let seen = log.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let wells = [PairWell::new("Fore", Srgba::rgb(0.1, 0.3, 0.8)), PairWell::new("Back", Srgba::WHITE)];
+            let pair = SwatchPair::<()>::new("Colours", wells, Bind::given(Well::Primary)).popover(false);
+            let (clicked, away) = if drags {
+                let out = pair.drags([Some(1u8), Some(2)]).show(ui);
+                (out.clicked, out.released_away)
+            } else {
+                let out = pair.show(ui);
+                (out.clicked, out.released_away)
+            };
+            if clicked.is_some() || away.is_some() {
+                seen.borrow_mut().push((clicked, away));
+            }
+        });
+        fixture.room(vec2(200.0, 200.0)).settle();
+        let wells = fixture.by_role(Role::RADIO_BUTTON);
+        let (primary, secondary) = (wells[0].rect, wells[1].rect);
+        let outside = egui::pos2(190.0, 190.0);
+        let mut drag = |from: egui::Pos2, to: egui::Pos2| {
+            fixture.drag_at(from, to - from);
+            std::mem::take(&mut *log.borrow_mut())
+        };
+        let away = |well| if drags { vec![] } else { vec![(None, Some(well))] };
+        assert_eq!(drag(in_primary(primary), outside), away(Well::Primary));
+        assert_eq!(drag(in_secondary(secondary), outside), away(Well::Secondary));
+        assert_eq!(drag(in_primary(primary), in_secondary(secondary)), away(Well::Primary), "over the other well");
+        // The wells overlap: there the pointer is on the front one, whichever well's square it is in.
+        assert_eq!(drag(in_secondary(secondary), primary.intersect(secondary).center()), away(Well::Secondary), "under the front well");
+        assert_eq!(drag(primary.lerp_inside(vec2(0.1, 0.1)), primary.lerp_inside(vec2(0.9, 0.9))), vec![], "on its own well");
+        fixture.click_at(in_primary(primary));
+        fixture.settle();
+        assert_eq!(*log.borrow(), vec![(Some(Well::Primary), None)], "a click");
+    }
+}
+
+/// A press on the shown part of a clipped well that ends where the clip hides the well is let go away from it.
+#[trial]
+fn a_press_released_on_the_clipped_part_of_its_well_is_released_away() {
+    let (clip, away) = (Rc::new(Cell::new(Rect::EVERYTHING)), Rc::new(Cell::new(None)));
+    let (shown, seen) = (clip.clone(), away.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        ui.set_clip_rect(shown.get().intersect(ui.clip_rect()));
+        let wells = [PairWell::new("Fore", Srgba::BLACK), PairWell::new("Back", Srgba::WHITE)];
+        let out = SwatchPair::<()>::new("Colours", wells, Bind::given(Well::Primary)).popover(false).show(ui);
+        seen.set(seen.get().or(out.released_away));
+    });
+    fixture.room(vec2(200.0, 200.0)).settle();
+    let well = fixture.by_role(Role::RADIO_BUTTON)[0].rect;
+    let (from, to) = (well.lerp_inside(vec2(0.2, 0.1)), well.lerp_inside(vec2(0.2, 0.9)));
+    fixture.drag_at(from, to - from);
+    assert_eq!(away.get(), None, "the whole well shows");
+    clip.set(Rect::everything_above(well.center().y));
+    fixture.settle();
+    fixture.drag_at(from, to - from);
+    assert_eq!(away.get(), Some(Well::Primary), "the clip hides the well's lower half");
+}
+
+/// A payload drag whose well turns mixed on the way, and so offers its payload no more, still ends as a drag: no release
+/// away.
+#[trial]
+fn a_payload_drag_that_turns_its_well_mixed_reports_no_release_away() {
+    let (mixed, started, away) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)), Rc::new(Cell::new(None)));
+    let (is_mixed, seen_start, seen_away) = (mixed.clone(), started.clone(), away.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let fore = if is_mixed.get() { Mixed::Mixed } else { Mixed::Same(Srgba::BLACK) };
+        let wells = [PairWell::new("Fore", fore), PairWell::new("Back", Srgba::WHITE)];
+        let pair = SwatchPair::<()>::new("Colours", wells, Bind::given(Well::Primary)).popover(false);
+        let out = pair.drags([Some(1u8), None]).accepts(|_, _| true).show(ui);
+        seen_start.set(seen_start.get() || out.over.is_some());
+        seen_away.set(seen_away.get().or(out.released_away));
+    });
+    fixture.room(vec2(200.0, 200.0)).settle();
+    let wells = fixture.by_role(Role::RADIO_BUTTON);
+    let (from, over) = (in_primary(wells[0].rect), in_secondary(wells[1].rect));
+    fixture.drag_hold_at(from, over - from);
+    assert!(started.get(), "the payload is dragged over the other well");
+    mixed.set(true);
+    fixture.frame(vec![moved(egui::pos2(190.0, 190.0))]);
+    fixture.release_at(egui::pos2(190.0, 190.0));
+    assert_eq!(away.get(), None);
+}
+
+/// A press whose well turns mixed before it moves past slop drags no payload, so its release away is reported.
+#[trial]
+fn a_well_that_turns_mixed_before_its_drag_reports_its_release_away() {
+    let (mixed, away) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(None)));
+    let (is_mixed, seen) = (mixed.clone(), away.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let fore = if is_mixed.get() { Mixed::Mixed } else { Mixed::Same(Srgba::BLACK) };
+        let wells = [PairWell::new("Fore", fore), PairWell::new("Back", Srgba::WHITE)];
+        let out = SwatchPair::<()>::new("Colours", wells, Bind::given(Well::Primary)).popover(false).drags([Some(1u8), None]).show(ui);
+        seen.set(seen.get().or(out.released_away));
+    });
+    fixture.room(vec2(200.0, 200.0)).settle();
+    let from = in_primary(fixture.by_role(Role::RADIO_BUTTON)[0].rect);
+    let outside = egui::pos2(190.0, 190.0);
+    fixture.frame(vec![moved(from)]);
+    fixture.frame(vec![press(from)]);
+    mixed.set(true);
+    fixture.frame(vec![moved(outside)]);
+    fixture.release_at(outside);
+    assert_eq!(away.get(), Some(Well::Primary));
 }

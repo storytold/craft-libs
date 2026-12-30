@@ -5,6 +5,7 @@
 //! references with a zero motion vector, and deblocking cannot modify samples at these QPs). The
 //! scan tests at the end code residual data and compare field pictures with progressive ones.
 
+use crate::frame::{Samples, VideoFrame};
 use crate::h264::decode::cabac::{Cabac, NEXT_STATE, RANGE_TAB_LPS};
 use crate::h264::decode::{ChromaFormat, DecodedPicture, Decoder, PictureStructure, Plane};
 use craft_media::bitstream::{BitWriter, escape_rbsp};
@@ -2518,6 +2519,13 @@ fn check_wide(fmt: Wide, stream: &[u8], expected: &[Wide3], mb_h: usize, name: O
             );
             assert!(p.y == fmt.plane(&e.0), "{fmt:?} picture {i}: luma differs (threads={threads})");
             assert!(p.u == fmt.plane(&e.1) && p.v == fmt.plane(&e.2), "{fmt:?} picture {i}: chroma differs (threads={threads})");
+            // As a frame, each plane keeps its own bit depth, and the storage is 16-bit for every
+            // plane when either depth is above 8 (8-bit luma next to deeper chroma too).
+            let frame = VideoFrame::try_from(p.clone()).unwrap_or_else(|err| panic!("{fmt:?} picture {i}: {err}"));
+            let depths: Vec<u32> = frame.planes().iter().map(|pl| u32::from(pl.bit_depth())).collect();
+            assert_eq!(depths, [fmt.bits_y, fmt.bits_c, fmt.bits_c], "{fmt:?} picture {i}: bit depths as a frame");
+            let wide = fmt.bits_y > 8 || fmt.bits_c > 8;
+            assert!(frame.planes().iter().all(|pl| matches!(pl.samples(), Samples::U16(_)) == wide), "{fmt:?} picture {i}: storage as a frame");
         }
         // `decode` returns 8-bit 4:2:0 only
         let mut dec = Decoder::with_threads(threads);
@@ -2659,5 +2667,74 @@ fn field_pictures_of_4_2_2() {
                 check_wide(fmt, &stream, &expected, FRAME_MB_H, Some(&name));
             }
         }
+    }
+}
+
+/// One IDR period in `fmt` (its SPS and PPS, an IDR picture of I_PCM macroblocks and a skipped
+/// non-reference P picture) and the planes of both pictures.
+fn wide_period(fmt: Wide, seed: &mut u32) -> (Vec<u8>, Wide3) {
+    let all: Vec<Option<Vec<u8>>> = (0..NMB).map(|_| Some(wide_pcm_mb(fmt, seed))).collect();
+    let pics = [
+        Pic { idr: true, ref_idc: 3, poc_lsb: Some(0), mbs: all.clone(), ..Default::default() },
+        Pic { frame_num: 1, ref_idc: 0, poc_lsb: Some(2), mbs: vec![None; NMB], ..Default::default() },
+    ];
+    let mut stream = wide_sps(fmt, false);
+    stream.extend(pps(false, false));
+    for p in &pics {
+        stream.extend(slice_nal(p, false));
+    }
+    (stream, render_wide(fmt, &all, MB_W, MB_H, None))
+}
+
+const PLAIN: Wide = Wide { c422: false, bits_y: 8, bits_c: 8 };
+const DEEP: Wide = Wide { c422: true, bits_y: 10, bits_c: 10 };
+
+/// `decode` and `flush` return 8-bit 4:2:0 pictures only. Pictures of another format that
+/// `decode_pictures` left queued are not returned there, and that is reported as unsupported
+/// instead of the pictures going missing without a word.
+#[test]
+fn pictures_decode_and_flush_cannot_return_are_reported() {
+    use crate::h264::decode::Error;
+    let mut seed = 5;
+    let (deep, _) = wide_period(DEEP, &mut seed);
+    let (plain, plain_pic) = wide_period(PLAIN, &mut seed);
+    let unsupported = |e: &Option<Error>| matches!(e, Some(Error::Unsupported(m)) if m.contains("flush_pictures"));
+
+    // `flush` after `decode_pictures`
+    let mut dec = Decoder::with_threads(1);
+    let early = dec.decode_pictures(&deep, 0).unwrap().len();
+    assert!(early < 2, "a picture is still queued");
+    assert!(dec.flush().is_empty());
+    let e = dec.take_error();
+    assert!(unsupported(&e), "{e:?}");
+
+    // `decode` after `decode_pictures`: the IDR of an 8-bit 4:2:0 period outputs the queued
+    // pictures, and the next call returns the report
+    let mut dec = Decoder::with_threads(1);
+    let early = dec.decode_pictures(&deep, 0).unwrap().len();
+    assert!(early < 2, "a picture is still queued");
+    let mut got = dec.decode(&plain, 1).unwrap();
+    let e = dec.decode(&[], 2).err();
+    assert!(unsupported(&e), "{e:?}");
+    // the 8-bit 4:2:0 pictures still come out, with nothing else reported
+    got.extend(dec.flush());
+    assert!(dec.take_error().is_none());
+    assert_eq!(got.len(), 2);
+    assert!(got.iter().all(|p| p.y.iter().map(|&s| u16::from(s)).eq(plain_pic.0.iter().copied())), "8-bit pictures after the report");
+}
+
+/// A stream that changes between 8-bit and wider samples keeps no recycled picture buffers of the
+/// sample type it left: they cannot serve its pictures.
+#[test]
+fn recycled_buffers_follow_a_change_of_sample_type() {
+    let mut seed = 9;
+    let (deep, _) = wide_period(DEEP, &mut seed);
+    let (plain, _) = wide_period(PLAIN, &mut seed);
+    let mut dec = Decoder::with_threads(1);
+    for (i, (stream, wide)) in [(&plain, false), (&deep, true), (&plain, false)].into_iter().enumerate() {
+        dec.decode_pictures(stream, i as i64).unwrap();
+        let (narrow_held, wide_held) = dec.recycled_buffers();
+        let (kept, left) = if wide { (wide_held, narrow_held) } else { (narrow_held, wide_held) };
+        assert!(kept > 0 && left == 0, "period {i} (wide {wide}): {narrow_held} 8-bit and {wide_held} wide buffers held");
     }
 }

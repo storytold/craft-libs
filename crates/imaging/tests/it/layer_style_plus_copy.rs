@@ -111,5 +111,9 @@ fn a_drop_shadow_added_where_there_is_none_takes_the_defaults() {
     fixture.idle(2);
     let draft = draft.borrow();
     let added: Vec<&StyleParams> = draft.style.instances(EffectKind::DropShadow).filter_map(|id| draft.style.effect(id)).map(|e| &e.params).collect();
-    assert_eq!(added, [&EffectSpec::photoshop(EffectKind::DropShadow).defaults]);
+    // A shadow also keeps its own angle apart from the shared light (photocraft#15895): the defaults' angle as `localAngle`.
+    let mut expected = EffectSpec::photoshop(EffectKind::DropShadow).defaults;
+    let own = expected.get("angle").cloned().expect("the defaults hold an angle");
+    expected.set("localAngle", own);
+    assert_eq!(added, [&expected]);
 }

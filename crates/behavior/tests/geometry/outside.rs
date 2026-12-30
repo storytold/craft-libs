@@ -79,3 +79,17 @@ fn outside_pieces_cover_the_canvas_outside_the_hole_once() {
         assert!(outside_pieces(CANVAS, &hole).is_empty(), "{hole:?}");
     }
 }
+
+#[test]
+fn a_small_canvas_far_from_the_origin_has_the_same_pieces() {
+    let canvas = [Point::new(0.0, 0.0), Point::new(8.0, 0.0), Point::new(8.0, 8.0), Point::new(0.0, 8.0)];
+    let far = kurbo::Vec2::new(1e9, 1e9);
+    let hole = quad(2.0, 2.0, 5.0, 5.0);
+    for hole in [hole.clone(), hole.into_iter().rev().collect::<Vec<_>>()] {
+        let moved: Vec<Point> = hole.iter().map(|&p| p + far).collect();
+        let pieces = outside_pieces(canvas.map(|p| p + far), &moved);
+        let back: Vec<Vec<Point>> = pieces.iter().map(|piece| piece.iter().map(|&p| p - far).collect()).collect();
+        assert_eq!(back.len(), 4);
+        assert_eq!(back, outside_pieces(canvas, &hole));
+    }
+}
