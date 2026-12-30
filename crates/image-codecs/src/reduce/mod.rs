@@ -14,7 +14,7 @@
 //!   at 1/2, 1/4 or 1/8, which holds the file's coefficients, then averaged to the exact size.
 //!
 //! Every band goes through [`crate::convert_samples`] to 8-bit RGBA and into an
-//! area average ([`bands::BoxAccumulator`]); transparency is averaged premultiplied, so edges
+//! area average (`bands::BoxAccumulator`); transparency is averaged premultiplied, so edges
 //! don't take the colour of transparent pixels.
 
 use crate::{CodecError, DecodeOptions, Format, Image, Limits, detect};
