@@ -115,6 +115,8 @@ pub fn parse_with(rule: &str, offset_at: Option<&dyn Fn(Timestamp) -> i32>) -> O
     let mut days: Vec<(Option<i32>, Weekday)> = Vec::new();
     // Parts that pick days in a way the model can't: with them, a bare BYDAY means something else.
     let mut limited = false;
+    // Whether a position may count something else than the weekdays of a month.
+    let (mut narrowed, mut one_month) = (false, false);
     for part in rule.split(';').take(MAX_PARTS) {
         let Some((key, value)) = part.split_once('=') else { continue };
         let value = value.trim();
@@ -131,7 +133,10 @@ pub fn parse_with(rule: &str, offset_at: Option<&dyn Fn(Timestamp) -> i32>) -> O
             "BYDAY" => days = value.split(',').take(MAX_PARTS).filter_map(by_day).collect(),
             // `2,4` isn't one position either: the first one is kept.
             "BYSETPOS" => set_pos = value.split(',').next().and_then(|pos| pos.trim().parse::<i32>().ok()),
-            "BYMONTH" | "BYMONTHDAY" | "BYYEARDAY" | "BYWEEKNO" => limited = true,
+            "BYMONTH" => (limited, one_month) = (true, !value.contains(',')),
+            "BYMONTHDAY" | "BYYEARDAY" | "BYWEEKNO" => (limited, narrowed) = (true, true),
+            // Several times a day: a position counts times, not days.
+            "BYHOUR" | "BYMINUTE" | "BYSECOND" if value.contains(',') => narrowed = true,
             _ => {}
         }
     }
@@ -152,6 +157,9 @@ pub fn parse_with(rule: &str, offset_at: Option<&dyn Fn(Timestamp) -> i32>) -> O
     if by_month {
         nth = match (ordinal, set_pos) {
             (Some(ordinal), _) => position(ordinal),
+            (None, Some(_)) if narrowed => None,
+            // The first four of a year are in January and the last is in December, but the fifth may be in February.
+            (None, Some(5)) if freq == Freq::Yearly && !by_day.is_empty() && !one_month => None,
             // A position in a set of several weekdays ("the last working day") isn't a weekday's position.
             (None, Some(pos)) if by_day.len() == 1 || (by_day.is_empty() && !limited) => position(pos),
             _ => None,
@@ -325,6 +333,15 @@ mod tests {
             parse_rrule("FREQ=MONTHLY;BYDAY=TU;BYSETPOS=2,4"),
             Some(Recurrence { by_day: vec![Weekday::Tue], nth: Some(2), ..rule(Freq::Monthly) })
         );
+        // Positions that count times, chosen days or the weekdays of a year are no weekday's position in a month.
+        for (text, freq) in [
+            ("FREQ=MONTHLY;BYHOUR=9,17;BYSETPOS=1,2", Freq::Monthly),
+            ("FREQ=MONTHLY;BYDAY=TU;BYMONTHDAY=8,9,10,11,12,13,14;BYSETPOS=1,2", Freq::Monthly),
+            ("FREQ=YEARLY;BYDAY=TU;BYSETPOS=5,4", Freq::Yearly),
+        ] {
+            assert_eq!(parse_rrule(text), Some(rule(freq)), "{text}");
+        }
+        assert_eq!(parse_rrule("FREQ=YEARLY;BYMONTH=3;BYDAY=TU;BYSETPOS=5").unwrap().nth, Some(5));
         // The last working day, the second-to-last Friday, Friday the 13th and the like: plain monthly.
         for r in [
             "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1",
