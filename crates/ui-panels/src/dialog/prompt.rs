@@ -14,6 +14,7 @@ use crate::runtime::overlay::{CloseReason, LayerRole};
 use crate::sections::{DialogRole, FooterButton, Section};
 use craft_behavior::{IconId, Mixed};
 use craft_keymap::{Chord, mnemonic};
+use craft_theme::ControlSize;
 use craft_theme::variant::Tone;
 use egui::{Response, Ui};
 use std::sync::Arc;
@@ -235,15 +236,15 @@ pub struct Prompt<'a> {
     message: Label,
     answers: Vec<FooterButton>,
     extras: Extras<'a>,
-    /// An icon of the catalog beside the message, in the accent tone.
+    /// An icon of the catalog beside the message, in the tone `icon_tone` gives (accent by default).
     #[prop]
     icon: Option<IconId>,
     /// The colour of the message icon. Defaults to the accent tone.
     #[prop]
     icon_tone: Tone,
-    /// The side of the message icon in points. Defaults to the control's icon size.
+    /// The control size whose icon side the message icon takes. Defaults to the scope's control size.
     #[prop]
-    icon_side: Option<f32>,
+    icon_size: Option<ControlSize>,
     /// Binds the open state to `open`.
     #[prop(name = "opened")]
     open: Option<Bind<'a, bool>>,
@@ -293,7 +294,7 @@ impl<'a> Prompt<'a> {
             extras: Extras::default(),
             icon: None,
             icon_tone: Tone::Accent,
-            icon_side: None,
+            icon_size: None,
             open: None,
             escape: None,
             close_on_escape: true,
@@ -392,7 +393,7 @@ impl<'a> Prompt<'a> {
             extras,
             icon,
             icon_tone,
-            icon_side,
+            icon_size,
             open,
             escape,
             close_on_escape,
@@ -476,16 +477,11 @@ impl<'a> Prompt<'a> {
                         Some(icon) => {
                             Row::new().show(ui, |ui, _| {
                                 let icon = Icon::new(IconSpec::svg(icon.clone())).tone(icon_tone);
-                                if let Some(side) = icon_side.filter(|n| n.is_finite() && *n > 0.0) {
-                                    let (_, rect) = ui.allocate_space(egui::Vec2::splat(side));
-                                    icon.show_at(ui, rect);
-                                    Row::new().least_height(crate::contract::LeastHeight::Points(side)).center_line().show(ui, |ui, _| {
-                                        Text::new(message.clone()).show(ui);
-                                    });
-                                } else {
-                                    icon.show(ui);
-                                    Text::new(message.clone()).show(ui);
-                                }
+                                match icon_size {
+                                    Some(step) => icon.size(step).show(ui),
+                                    None => icon.show(ui),
+                                };
+                                Text::new(message.clone()).show(ui);
                             });
                         }
                         None => {

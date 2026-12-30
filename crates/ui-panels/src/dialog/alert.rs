@@ -9,6 +9,7 @@ use crate::runtime::overlay::CloseReason;
 use crate::runtime::words::CommonWords;
 use crate::sections::DialogRole;
 use craft_behavior::IconId;
+use craft_theme::ControlSize;
 use craft_theme::variant::Tone;
 use egui::{Context, Response, Ui};
 use serde_json::{Value, json};
@@ -48,10 +49,11 @@ pub struct Alert<'a> {
     /// The colour of the message icon. Defaults to the accent tone.
     #[prop]
     icon_tone: Tone,
-    /// The side of the message icon in points. Defaults to the control's icon size.
+    /// The control size whose icon side the message icon takes. Defaults to the scope's control size.
     #[prop]
-    icon_side: Option<f32>,
-    /// Respond only to fresh, unmodified Enter and Escape presses. Off by default.
+    icon_size: Option<ControlSize>,
+    /// Enter and Escape dismiss the alert only when fresh and unmodified; a held key or a modified one leaves it
+    /// open. A click on OK and Space on the focused OK button answer as usual. Off by default.
     #[prop]
     plain_dismissal_keys: bool,
     tone: Option<(Tone, Label)>,
@@ -76,7 +78,7 @@ impl<'a> Alert<'a> {
             ok_label: None,
             icon: None,
             icon_tone: Tone::Accent,
-            icon_side: None,
+            icon_size: None,
             plain_dismissal_keys: false,
             tone: None,
             details: None,
@@ -145,7 +147,7 @@ impl<'a> Alert<'a> {
             ok_label,
             icon,
             icon_tone,
-            icon_side,
+            icon_size,
             plain_dismissal_keys,
             tone,
             details,
@@ -160,7 +162,7 @@ impl<'a> Alert<'a> {
                 ok_label,
                 icon,
                 icon_tone,
-                icon_side,
+                icon_size,
                 plain_dismissal_keys,
                 tone,
                 details,
@@ -204,7 +206,7 @@ struct AlertContent {
     ok_label: Option<Label>,
     icon: Option<IconId>,
     icon_tone: Tone,
-    icon_side: Option<f32>,
+    icon_size: Option<ControlSize>,
     plain_dismissal_keys: bool,
     tone: Option<(Tone, Label)>,
     details: Option<(Label, Label)>,
@@ -227,8 +229,8 @@ impl AlertContent {
             );
         if let Some(icon) = &self.icon {
             prompt = prompt.icon(icon.clone()).icon_tone(self.icon_tone);
-            if let Some(side) = self.icon_side {
-                prompt = prompt.icon_side(side);
+            if let Some(step) = self.icon_size {
+                prompt = prompt.icon_size(step);
             }
         }
         if let Some((tone, text)) = &self.tone {

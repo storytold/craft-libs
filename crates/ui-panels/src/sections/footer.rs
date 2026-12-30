@@ -564,7 +564,9 @@ pub struct FooterButton {
     accented: bool,
     /// Initial focus lands on it and Enter activates no button of its footer (`focus_without_enter`).
     focus_without_enter: bool,
-    /// Only fresh Enter and Escape presses without modifiers may dismiss the alert.
+    /// Enter and Escape count only when fresh and unmodified: a held or modified one is held back from the dialog. A
+    /// click on the button and Space on it as the focused control answer as before, and a focused control that takes
+    /// Enter keeps it.
     plain_dismissal_keys: bool,
 }
 
@@ -894,13 +896,21 @@ fn enter_and_focus(buttons: &[FooterButton], armed_for: f64) -> (Option<usize>, 
 /// Holds Enter with every combination of modifiers for the footer `owner` and drops it, so no button of the footer
 /// takes it, the focused one included: a chord matches its modifiers exactly, and a focused button takes Shift+Enter or
 /// Alt+Enter the key table leaves unbound, and Cmd+Enter (Ctrl+Enter off macOS) as a forced submit.
+///
+/// With `plain_dismissal_keys` it also holds and drops every modified Escape, and returns whether a fresh plain Enter
+/// (not a held, repeating one) arrived for the footer. The plain Enter is then held only when `leave_enter` is false:
+/// with `leave_enter` the focused control that takes Enter keeps it, and the result is `false`. Without
+/// `plain_dismissal_keys` the plain Enter is held and dropped as the modified ones are, and the result is not used.
 // A capture lapses only when it is not renewed, so Enter stays held for one frame after the question closes, as the
 // footer's letter captures already are.
-fn hold_enter(ctx: &Context, owner: Id, plain_dismissal_keys: bool) -> bool {
+fn hold_enter(ctx: &Context, owner: Id, plain_dismissal_keys: bool, leave_enter: bool) -> bool {
     let mut plain = false;
     for bits in 0..16_u8 {
         let mods = Mods { cmd: bits & 1 != 0, ctrl: bits & 2 != 0, alt: bits & 4 != 0, shift: bits & 8 != 0 };
         let enter = Chord::new(mods, Key::Enter);
+        if bits == 0 && plain_dismissal_keys && leave_enter {
+            continue;
+        }
         keys::capture(ctx, owner, enter);
         if bits == 0 {
             plain = keys::take_claimed_press(ctx, owner, enter);
@@ -1204,10 +1214,13 @@ impl FooterBar {
                             widgets = widgets.into_iter().map(|(at, widget)| (at, widget.room_for(room.clone()))).collect();
                         }
                     }
+                    let mut button_ids = Vec::with_capacity(widgets.len());
                     for (at, widget) in widgets {
                         let button = &buttons[at];
                         let live = button.live(armed_for);
-                        let clicked = crate::contract::clicked(&widget.show(ui));
+                        let response = widget.show(ui);
+                        button_ids.push(response.id);
+                        let clicked = crate::contract::clicked(&response);
                         if live && clicked {
                             shown.picked = Some(at);
                         }
@@ -1229,8 +1242,13 @@ impl FooterBar {
                         }
                     }
                     if (holds_enter || plain_dismissal_keys) && chorded && !measured && !ui.is_sizing_pass() {
-                        let pressed = hold_enter(&ctx, owner, plain_dismissal_keys);
-                        if plain_dismissal_keys && pressed && shown.picked.is_none() && enter_reaches_footer(&ctx) {
+                        // A focused button of this footer takes Enter too, yet its answer is the footer's: only another
+                        // control that takes Enter keeps the key from the alert.
+                        let on_button =
+                            focus::focused_rec(&ctx).is_some_and(|rec| button_ids.contains(&rec.stop.id) || button_ids.contains(&rec.stop.root));
+                        let leave_enter = taken && !on_button;
+                        let pressed = hold_enter(&ctx, owner, plain_dismissal_keys, leave_enter);
+                        if plain_dismissal_keys && pressed && !leave_enter && shown.picked.is_none() && enter_reaches_footer(&ctx) {
                             shown.picked = default_at;
                         }
                     }

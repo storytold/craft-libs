@@ -484,17 +484,43 @@ fn a_hosted_alert_answers_ok_however_it_closes_and_opens_again() {
 /// The alert reserves the requested room for a warning icon beside its accessible message.
 #[trial]
 fn an_alert_can_show_a_large_warning_icon_beside_its_message() {
-    let offset = |side: f32| {
+    let offset = |size: craft_theme::ControlSize| {
         let mut fixture = Fixture::new(move |ui| {
             let _ =
-                Alert::new("Invalid entry", "Use a number.").icon(craft_behavior::IconId::new("info")).icon_tone(Tone::Warn).icon_side(side).show(ui);
+                Alert::new("Invalid entry", "Use a number.").icon(craft_behavior::IconId::new("info")).icon_tone(Tone::Warn).icon_size(size).show(ui);
         });
         fixture.settle();
         let at = |text: &str| fixture.texts().iter().find(|run| run.text == text).expect("painted text").rect.left();
         assert!(fixture.by_label("Use a number.").is_some());
         at("Use a number.") - at("Invalid entry")
     };
-    assert!((offset(36.0) - offset(16.0) - 20.0).abs() < 1.0);
+    assert!(offset(craft_theme::ControlSize::Md) > offset(craft_theme::ControlSize::Sm), "a larger step gives the icon more room");
+}
+
+/// With plain dismissal keys, Enter on a focused control that takes it acts on that control and does not accept the
+/// alert.
+#[trial]
+fn an_alert_with_plain_dismissal_keys_leaves_enter_to_a_focused_control() {
+    use egui::Key;
+
+    let host = std::rc::Rc::new(std::cell::RefCell::new(DialogHost::new()));
+    let shown = std::rc::Rc::clone(&host);
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    host.borrow_mut()
+        .open(HostedAlert::new(Alert::new("Invalid entry", "Use a number.").details("More", "The field holds text.").plain_dismissal_keys(true)));
+    fixture.idle(6);
+    assert!(fixture.by_label("The field holds text.").is_none(), "the details start closed");
+    let on_header = |fixture: &Fixture| fixture.tree().name_of(fixture.tree().focused_key()) == Some("More");
+    for _ in 0..6 {
+        if on_header(&fixture) {
+            break;
+        }
+        fixture.key(Key::Tab, Modifiers::NONE).idle(2);
+    }
+    assert!(on_header(&fixture), "Tab reaches the details header");
+    fixture.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(!host.borrow().is_empty(), "Enter on the header leaves the alert open");
+    assert!(fixture.by_label("The field holds text.").is_some(), "Enter opens the details");
 }
 
 /// An alert opened by a keyboard action can wait for a new, plain Enter press.
