@@ -116,15 +116,16 @@ fn without_png_profile(bytes: &[u8]) -> std::borrow::Cow<'_, [u8]> {
     let Some(mut at) = bytes.starts_with(SIGNATURE).then_some(SIGNATURE.len()) else { return bytes.into() };
     let mut out: Option<Vec<u8>> = None;
     let mut kept = 0;
-    // The decoder also accepts profiles between the palette and the first image data chunk.
+    // The decoder also accepts profiles between the palette and the first image data chunk, and it parses a chunk
+    // once its data is complete, before its checksum: a profile whose checksum the file cuts off is inflated too.
     while let Some(head) = bytes.get(at..at + 8) {
         let len = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
         let kind = &head[4..8];
-        let Some(end) = at.checked_add(12).and_then(|n| n.checked_add(len)).filter(|end| *end <= bytes.len()) else { break };
+        let Some(end) = at.checked_add(12).and_then(|n| n.checked_add(len)).filter(|end| *end - 4 <= bytes.len()) else { break };
         if kind == b"iCCP" {
             let kept_bytes = out.get_or_insert_with(|| Vec::with_capacity(bytes.len()));
             kept_bytes.extend_from_slice(bytes.get(kept..at).unwrap_or_default());
-            kept = end;
+            kept = end.min(bytes.len());
         }
         if kind == b"IDAT" {
             break;
@@ -570,6 +571,10 @@ mod tests {
         assert_eq!(&filtered[33..33 + palette.len()], palette);
         assert!(!filtered.windows(4).any(|w| w == b"iCCP"));
         assert!(!cut.windows(4).any(|w| w == b"iCCP"));
+        // A profile whose checksum the end of the file cuts off is left out too: the decoder parses it before the
+        // checksum.
+        let chunk_end = 8 + 25 + (with.len() - plain_len);
+        assert_eq!(&*without_png_profile(&with[..chunk_end - 2]), &with[..8 + 25]);
         assert_eq!(compressed_size(&with), Some((1, 1)));
         let img = decode_compressed(&with).unwrap();
         assert_eq!((img.w, img.h, &img.px[..]), (1, 1, &[9, 8, 7, 255][..]));
