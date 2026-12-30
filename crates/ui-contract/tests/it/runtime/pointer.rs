@@ -1039,7 +1039,8 @@ fn a_press_over_a_passing_click_part_hands_its_drag_to_the_shape_below_in_its_ro
 
         log.borrow_mut().clear();
         pointer::click(&mut frames, on_link, &mut show_frame);
-        let log = log.borrow();
+        let logged = &log;
+        let log = logged.borrow();
         let on = log.root_phases(link_root, Some(LINK));
         assert!(
             on.iter().any(|phase| matches!(phase, PressPhase::Release { click: true, .. })),
@@ -1047,6 +1048,22 @@ fn a_press_over_a_passing_click_part_hands_its_drag_to_the_shape_below_in_its_ro
         );
         let below = log.root_phases(below_root, Some(SURFACE));
         assert!(below.is_empty(), "{case}: the shape below sees no press of a click: {below:?}");
+        drop(log);
+
+        // The same for a release with no move before it, past the slop but within the click distance.
+        let slop = craft_ui::testing::input::slop(&frames.ctx);
+        let click_dist = frames.ctx.options(|options| options.input_options.max_click_dist);
+        let slip = Vec2::new((slop + click_dist) / 2.0, 0.0);
+        assert!(slop < slip.x && slip.x < click_dist, "{case}: the slip {slip} lies between the slop {slop} and the click distance {click_dist}");
+        logged.borrow_mut().clear();
+        frames.frame(vec![pointer::press(on_link)], &mut show_frame);
+        frames.frame(vec![pointer::release(on_link + slip)], &mut show_frame);
+        frames.idle(2, &mut show_frame);
+        let log = logged.borrow();
+        let on = log.root_phases(link_root, Some(LINK));
+        assert!(on.iter().any(PressPhase::is_click), "{case}: a jump release within the click distance clicks the link: {on:?}");
+        let below = log.root_phases(below_root, Some(SURFACE));
+        assert!(below.is_empty(), "{case}: and the shape below sees no press of it: {below:?}");
     }
 }
 

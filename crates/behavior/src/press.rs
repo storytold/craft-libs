@@ -866,8 +866,10 @@ impl<T: Copy> PressMachine<T> {
                         continue;
                     }
                     if let Some(open) = &mut self.open {
-                        // Only a target that clicks judges a jump release by click distance; a drag-only target keeps slop.
-                        let limit = if open.sense.contains(Sense::CLICK) { input.click_dist } else { input.slop };
+                        // A jump release of a click is judged by click distance: the target's own, or that of the shape above
+                        // which passed the press on silently, so one release is never a click there and a drag here. A
+                        // drag-only target's own press keeps slop.
+                        let limit = if open.silent || open.sense.contains(Sense::CLICK) { input.click_dist } else { input.slop };
                         open.reach(at, limit);
                     }
                     if let Some(open) = &mut self.open
