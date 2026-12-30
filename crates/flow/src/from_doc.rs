@@ -797,12 +797,15 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
                         wrap: None,
                         index: None,
                         group: None,
-                        // A list item's further paragraph, each piece of it.
-                        item: out.item,
+                        // A list item's further paragraph, each piece of it, and what follows a
+                        // page break in the item's own paragraph: it stays in the item.
+                        item: out.item.or(out.list.as_ref().map(|l| l.level)),
                     };
                     let prev = std::mem::replace(&mut out, next);
                     if prev.inlines.is_empty() {
                         out.page_break |= prev.page_break;
+                        // Nothing came before the break, so this piece is the paragraph itself.
+                        out.item = prev.item;
                         out.list = prev.list;
                     } else {
                         done.push(prev);

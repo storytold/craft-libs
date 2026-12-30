@@ -301,6 +301,82 @@ fn wbr_word_break_opportunity() {
 }
 
 #[test]
+fn a_line_break_that_starts_a_page_is_a_page_break() {
+    // How Word copies a manual page break: after text, a `br` in its paragraph; for a paragraph
+    // that holds only the break, a `br` between paragraphs and then the empty paragraph. The
+    // separator Word puts before its notes is a `br clear=all` too, without the break.
+    let f = parse(concat!(
+        "<p>One<br clear=all style='mso-special-character:line-break;\r\npage-break-before:always'>\r\n<o:p></o:p></p>",
+        "<p>Two <br clear=all style='page-break-before:always'>\r\n more</p>\r\n",
+        "<br clear=all style='mso-special-character:line-break;page-break-before:always'>\r\n",
+        "<p><o:p>&nbsp;</o:p></p><p>Three<br clear=all>\r\n</p>",
+    ));
+    let paras = paras(&f);
+    let got: Vec<(String, bool)> = paras.iter().map(|p| (p.text(), p.page_break)).collect();
+    let want = [("One\u{000C}", false), ("Two \u{000C}more", false), ("", true), ("Three", false)];
+    assert_eq!(got, want.map(|(t, b)| (t.to_string(), b)));
+}
+
+/// A page-break `br` reads its `style` as the cascade does, and its break goes to the paragraph
+/// it stands in and to no other.
+#[test]
+fn a_page_break_line_break_marks_only_its_own_paragraph() {
+    let pb = "<br style='page-break-before:always'>";
+    let read = |html: &str| -> Vec<(String, bool)> { paras(&parse(html)).iter().map(|p| (p.text(), p.page_break)).collect() };
+    let want = |w: &[(&str, bool)]| -> Vec<(String, bool)> { w.iter().map(|(t, b)| (t.to_string(), *b)).collect() };
+    // An `!important` declaration wins over a later normal one.
+    assert_eq!(read("<p>A<br style='break-before:auto!important;break-before:page'>B</p>"), want(&[("A\nB", false)]));
+    assert_eq!(read("<p>A<br style='break-before:page!important;break-before:auto'>B</p>"), want(&[("A\u{000C}B", false)]));
+    // A paragraph that is open but still empty (here, after a ruby with no text) starts the page.
+    assert_eq!(read(&format!("<p><ruby></ruby>{pb}A</p><p>B</p>")), want(&[("A", true), ("B", false)]));
+    // If that paragraph stays empty and is dropped, the next one does.
+    assert_eq!(read(&format!("<p><ruby></ruby>{pb}<ruby></ruby></p><p>B</p>")), want(&[("B", true)]));
+    // A paragraph with a break of its own takes the pending one too, instead of leaving it.
+    assert_eq!(read(&format!("{pb}\n<p style='break-before:page'>A</p><p>B</p>")), want(&[("A", true), ("B", false)]));
+    // A list item's second paragraph joins its first, and the page it starts comes along.
+    assert_eq!(read("<ul><li><p>A</p><p><br style='break-before:page'>B</p></li></ul>"), want(&[("A\u{000C}B", false)]));
+}
+
+/// A list item's paragraph that starts a page stays in its item when the document is written:
+/// written after the list, it ended the list, and the items after it were numbered from one.
+#[test]
+fn a_page_break_inside_a_list_item_does_not_end_the_list() {
+    let out = export(&import("<ol><li><p>A</p><p><br style='break-before:page'>B</p></li><li>C</li></ol>"));
+    assert_eq!(out.matches("<ol").count(), 1, "{out}");
+    let list = out.split_once("<ol").and_then(|(_, rest)| rest.split_once("</ol>")).map(|(list, _)| list).expect("a list");
+    assert_eq!(list.matches("<li").count(), 2, "{out}");
+    // B is in the list, between the two items' own text, and still starts a page.
+    let at = |s: &str| list.find(s).unwrap_or_else(|| panic!("{s} in the list: {out}"));
+    assert!(at(">A") < at("B<") && at("B<") < at(">C"), "{out}");
+    assert!(list.contains("break-before:page") || list.contains("page-break-before"), "{out}");
+}
+
+/// A numbered paragraph that begins with a page break is still the item, with its number: only
+/// what follows a break inside an item is the item's further paragraph.
+#[test]
+fn a_page_break_at_the_start_of_a_list_item_leaves_it_the_item() {
+    let plain = import("<ol><li>A</li><li>C</li></ol>");
+    let mut doc = plain.clone();
+    let craft_wordmodel::Block::Para(first) = Arc::make_mut(&mut doc.body[0]) else { panic!("a paragraph") };
+    first.insert_text(0, "\u{000C}", &Default::default()).expect("a place at the start");
+    let items = |d: &Document| -> Vec<(String, bool, Option<u8>, bool)> {
+        let flow = model::from_doc_with(d, model::FlowOpts { lists: true, ..Default::default() });
+        flow.blocks
+            .iter()
+            .filter_map(|b| if let FBlock::Para(p) = b { Some((p.text(), p.list.is_some(), p.item, p.page_break)) } else { None })
+            .collect()
+    };
+    let (was, now) = (items(&plain), items(&doc));
+    // The same two numbered paragraphs, neither a further paragraph of an item; the first starts a page.
+    assert!(was.iter().all(|(_, numbered, item, page)| *numbered && item.is_none() && !page), "{was:?}");
+    assert_eq!(now.len(), was.len(), "{now:?}");
+    assert!(now.iter().all(|(_, numbered, item, _)| *numbered && item.is_none()), "{now:?}");
+    assert!(now[0].3 && !now[1].3, "{now:?}");
+    let out = export(&doc);
+    assert_eq!((out.matches("<ol").count(), out.matches("<li").count()), (1, 2), "{out}");
+}
+
+#[test]
 fn page_break_after_and_before() {
     let f = parse("<p style='page-break-after: always'>First</p><p>Second</p>");
     let paras: Vec<_> = f.blocks.iter().filter_map(|b| if let FBlock::Para(p) = b { Some(p) } else { None }).collect();
