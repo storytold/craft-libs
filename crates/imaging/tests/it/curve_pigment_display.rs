@@ -247,7 +247,7 @@ fn ink_plot_aligns_the_level_64_point_with_its_histogram_bin_and_edits_in_levels
     let point = rig.fixture.by_label(POINT).expect("known point");
     let actual = point.center();
     assert!(actual.distance(expected) < 2.0, "64 brightness plots at 75% ink: {actual:?}, expected {expected:?}");
-    assert_eq!(rig.fixture.tree().description_of(point.node).as_deref(), Some("Input 75%, Output 25%"));
+    assert_eq!(rig.fixture.tree().description_of(point.node), Some("Input 75%, Output 25%"));
 
     let shapes = rig.fixture.frame_shapes();
     let histogram = shapes
