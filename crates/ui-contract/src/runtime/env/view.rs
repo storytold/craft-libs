@@ -29,6 +29,11 @@ impl<'a> EnvView<'a> {
         self.scoped.view_scale
     }
 
+    /// The roving group of the innermost body with `ContainerProps.roving` around the scope.
+    pub(crate) fn roving(&self) -> Option<egui::Id> {
+        self.scoped.roving
+    }
+
     /// The footer a `FooterSlot` under this scope places, if a container offers one.
     pub(crate) fn footer_slot(&self) -> Option<super::FooterSlotOf> {
         self.scoped.footer_slot
@@ -45,6 +50,11 @@ impl<'a> EnvView<'a> {
         self.scoped.least
     }
 
+    /// Whether `id` is the collection item the scope shows, whose node the collection acts on.
+    pub(crate) fn is_item(&self, id: Id) -> bool {
+        self.scoped.item == Some(id)
+    }
+
     /// The facts the collection recorded for the item `id`.
     #[doc(hidden)]
     pub fn facts_of(&self, id: Id) -> Option<&ItemFacts> {
@@ -59,6 +69,21 @@ impl<'a> EnvView<'a> {
     /// The innermost scrolling body around the component.
     pub(crate) fn scroll_owner(&self) -> Option<Id> {
         self.scoped.scroll_owner.map(|owner| owner.id)
+    }
+
+    /// Whether the innermost scroll owner shows the component through a view of its own (`Scoped::in_view_body`).
+    pub(crate) fn in_view_body(&self) -> bool {
+        self.scoped.in_view_body()
+    }
+
+    /// The height at the top of the scroll owner's view that covers the component (`ScrollOwner::covered`).
+    pub(crate) fn scroll_covered(&self) -> f32 {
+        self.scoped.scroll_owner.map_or(0.0, |owner| owner.covered)
+    }
+
+    /// The scrolling body that takes the component's untaken page and end moves.
+    pub(crate) fn page_keys(&self) -> Option<Id> {
+        self.scroll_owner().or(self.scoped.page_keys)
     }
 
     /// The enclosing strip row, for focus and accessibility reveals within its scroll owner.
@@ -99,7 +124,8 @@ impl<'a> EnvView<'a> {
         self.scoped.surface
     }
 
-    /// The flow direction: layout order, arrow keys and roving.
+    /// The flow direction of the place the component is in: layout order, arrow keys and roving. A component that keeps
+    /// its own axis left to right (`Props::ltr_axis`) reads its own order from its `flow`.
     pub fn direction(&self) -> Direction {
         self.scoped.direction
     }
@@ -113,6 +139,11 @@ impl<'a> EnvView<'a> {
     /// set.
     pub fn mode(&self) -> Mode {
         self.scoped.token_inputs.mode
+    }
+
+    /// The contrast mode the scope's tokens were resolved in, including a system preference or a local override.
+    pub fn contrast(&self) -> craft_theme::Contrast {
+        self.scoped.token_inputs.contrast
     }
 
     /// The motion mode in effect.

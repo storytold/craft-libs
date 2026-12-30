@@ -7,9 +7,11 @@
 //! Callers outside this file reach the DSM through [`Session`]'s typed methods. Each passes the data structure the
 //! specification names for its triplet, which is what [`Session::entry`] relies on.
 
-use std::ffi::c_void;
+use std::ffi::{OsString, c_void};
 use std::marker::PhantomData;
 use std::mem::size_of;
+use std::os::windows::ffi::OsStringExt;
+use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -19,11 +21,12 @@ use windows::Win32::Globalization::{CP_ACP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS, Multi
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_APPLICATION_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows::Win32::System::Memory::GlobalSize;
+use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, PostQuitMessage, TranslateMessage, WINDOW_EX_STYLE, WM_QUIT,
     WS_POPUP,
 };
-use windows::core::{s, w};
+use windows::core::{HSTRING, s, w};
 
 use super::{Container, Notice, Transfer, condition, container_len, dib_len, parse_container};
 use crate::{ErrorKind, ScanError};
@@ -324,21 +327,41 @@ impl Drop for ComGuard {
     }
 }
 
+/// The full path of the Windows system folder. A 32-bit process on 64-bit Windows reaches the 32-bit libraries by it.
+#[allow(unsafe_code)]
+fn system_folder() -> Option<PathBuf> {
+    let mut path = [0u16; 260];
+    // SAFETY: `path` is a live slice whose length the binding passes with it: the call writes no unit past its end, and
+    // answers with the length it needs, which is more than the slice's, when the path does not fit.
+    let length = unsafe { GetSystemDirectoryW(Some(&mut path)) } as usize;
+    path.get(..length).filter(|path| !path.is_empty()).map(|path| OsString::from_wide(path).into())
+}
+
 /// The loaded TWAINDSM.dll, freed on drop.
 struct Library(HMODULE);
 
 impl Library {
+    /// The library at the full path `file`. By its path Windows gives back that file and no other: by its name alone it
+    /// would give back one of that name the process has already loaded, wherever the host loaded it from.
+    #[allow(unsafe_code)]
+    fn open(file: &Path) -> Option<Self> {
+        // SAFETY: the path is a valid NUL-terminated wide string and no file handle is passed. The flags keep the search
+        // for what the library itself needs to the same two folders.
+        unsafe { LoadLibraryExW(&HSTRING::from(file), None, LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32) }.ok().map(Self)
+    }
+
+    /// Load the manager from the app's own folder, else from the Windows system folder: the only places RFC-0137 §2.2.2
+    /// lets it come from, so one planted on PATH or in the working folder is never loaded.
     #[allow(unsafe_code)]
     fn load() -> Result<(Self, DsmEntry), ScanError> {
         const MISSING: &str = "TWAIN is not installed: the TWAIN manager (TWAINDSM.dll) is not in the application or Windows system folder.";
-        // SAFETY: the name is a valid NUL-terminated wide string and no file handle is passed. Searching only the
-        // application directory and System32 (never PATH or CWD) matches RFC-0137 §2.2.2 and keeps out a DLL planted
-        // on PATH or in the working folder. The flags settle where Windows looks, not what the process holds: a
-        // module of this name it has already loaded is the one returned, wherever the host loaded it from.
-        let module = unsafe { LoadLibraryExW(w!("TWAINDSM.dll"), None, LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32) }
-            .map_err(|_| ScanError::new(ErrorKind::NotInstalled, MISSING))?;
-        let library = Self(module);
-        // SAFETY: `module` is the library just loaded and the name is a valid NUL-terminated string.
+        let app = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
+        let library = [app, system_folder()]
+            .into_iter()
+            .flatten()
+            .find_map(|folder| Self::open(&folder.join("TWAINDSM.dll")))
+            .ok_or_else(|| ScanError::new(ErrorKind::NotInstalled, MISSING))?;
+        // SAFETY: `library` was just loaded and the name is a valid NUL-terminated string.
         let entry = unsafe { GetProcAddress(library.0, s!("DSM_Entry")) }.ok_or_else(|| ScanError::new(ErrorKind::NotInstalled, MISSING))?;
         // SAFETY: the specification declares DSM_Entry with exactly `DsmEntry`'s parameters, return type and the
         // stdcall ("system") convention. Only the signature changes: the address stays the export's.
@@ -1498,7 +1521,7 @@ mod tests {
                     return TWRC_NOTDSEVENT;
                 }
                 if fake.delay_notice {
-                    std::thread::sleep(Duration::from_millis(100));
+                    std::thread::sleep(Duration::from_millis(20));
                 }
                 // SAFETY: as above; the Source leaves its notice in TWMessage.
                 unsafe { (*event).message = fake.notice };
@@ -1569,7 +1592,7 @@ mod tests {
             let mut session = fake_session();
             session.open_source("fake", None).unwrap();
             session.enable().unwrap();
-            (session.wait(Instant::now() + Duration::from_millis(50), &|| false), session.pending)
+            (session.wait(Instant::now() + Duration::from_millis(5), &|| false), session.pending)
         })
         .join()
         .unwrap();
@@ -1680,6 +1703,18 @@ mod tests {
             }
             assert_eq!(marker.left_over().unwrap().is_some(), refuses_close);
         }
+    }
+
+    #[test]
+    fn a_library_of_the_same_name_the_host_already_loaded_is_not_the_one_used() {
+        // A small library of the system stands in for two managers, each in a folder of its own.
+        let folders = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+        let [host, ours] = folders.each_ref().map(|folder| {
+            let file = folder.path().join("TWAINDSM.dll");
+            std::fs::copy(system_folder().expect("the system folder").join("lz32.dll"), &file).expect("a copy");
+            Library::open(&file).expect("the library loads")
+        });
+        assert_ne!(host.0, ours.0, "the library the host had loaded was given back for ours");
     }
 
     #[test]

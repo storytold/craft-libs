@@ -94,12 +94,12 @@ pub enum Paper {
 
 /// Scan an automatic source ([`Source::Auto`], [`Source::AutoDuplex`]) from the feeder, one or both sides, then from
 /// the glass if the feeder proves empty before any page arrived. Any other source scans as asked, and any other
-/// failure, such as a jam, is the scan's error. So is an empty feeder whose attempt already records a stop: the stop
-/// was asked for, so no glass scan follows it, and the caller keeps that attempt's stop outcome.
+/// failure, such as a jam, is the scan's error.
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) fn feeder_then_glass<T>(source: Source, mut scan: impl FnMut(Source) -> Result<T, ScanError>) -> Result<T, ScanError> {
     let Some(feeder) = source.feeder_part() else { return scan(source) };
     match scan(feeder) {
-        Err(error) if error.kind() == ErrorKind::FeederEmpty && error.stop_outcome().is_none() => scan(Source::Glass),
+        Err(error) if error.kind() == ErrorKind::FeederEmpty => scan(Source::Glass),
         other => other,
     }
 }
@@ -219,7 +219,7 @@ impl Profile {
         self.resolutions.contains(&dpi) || self.ranges.iter().any(|r| r.contains(dpi))
     }
 
-    #[cfg(any(target_os = "linux", test))]
+    #[cfg(any(target_os = "linux", all(windows, test)))]
     pub(crate) fn region(&self, settings: Settings) -> Option<(u32, u32)> {
         if self.mode != settings.source || !self.colours.contains(&settings.colour) || !self.accepts_dpi(settings.dpi) {
             return None;
@@ -259,7 +259,7 @@ impl Profile {
             None => Route::Native { driver: self.native_route, twain: self.twain },
             #[cfg(not(windows))]
             None => Route::Native { driver: self.native_route, twain: false },
-            Some(e) => e.service.as_deref().map_or_else(|| Route::Reply(Arc::as_ptr(e)), |service| Route::Service(service, e.peer)),
+            Some(e) => e.service.as_deref().map_or(Route::Reply(Arc::as_ptr(e)), |service| Route::Service(service, e.peer)),
         }
     }
 }

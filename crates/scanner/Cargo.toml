@@ -29,11 +29,13 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(craft_pdf_unicode_fixtures
 cognitive_complexity = "deny"
 too_many_arguments = "deny"
 wildcard_imports = "deny"
+while_float = "deny"
 dbg_macro = "warn"
 todo = "warn"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 chrono.workspace = true
+getrandom = "0.4"
 roxmltree = "0.21.2"
 ureq = { version = "3.5.0", default-features = false, features = ["rustls"] }
 url = "2.5.8"
@@ -54,6 +56,7 @@ windows = { version = "0.62.2", features = [
     "Win32_System_Com",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
+    "Win32_System_SystemInformation",
     "Win32_UI_WindowsAndMessaging",
 ] }
 windows-future = "0.3.2"

@@ -143,19 +143,13 @@ pub fn path_to_polylines(path: &BezPath, steps: usize) -> Vec<Polyline> {
     out
 }
 
-/// Signed area of a closed polyline (shoelace): positive when wound
-/// counter-clockwise with y up. An open polyline contributes 0.
+/// Signed area of the closed outline through `points` (shoelace): positive when wound
+/// counter-clockwise with y up. The last point need not repeat the first. Fewer than three points
+/// have an area of 0. Measured from the first point, so a small outline far from the origin keeps
+/// its area.
 pub fn signed_area(points: &[Point]) -> f64 {
-    if points.len() < 3 {
-        return 0.0;
-    }
-    let mut sum = 0.0;
-    for i in 0..points.len() {
-        let a = points[i];
-        let b = points[(i + 1) % points.len()];
-        sum += a.x * b.y - b.x * a.y;
-    }
-    sum / 2.0
+    let &[first, _, _, ..] = points else { return 0.0 };
+    points.windows(2).map(|pair| (pair[0] - first).cross(pair[1] - first)).sum::<f64>() / 2.0
 }
 
 /// Bounds of a set of points, or `None` when empty.
@@ -297,6 +291,14 @@ mod tests {
         let lines = path_to_polylines(&square(10.0), 4);
         let area = signed_area(&lines[0].points);
         assert!((area - 100.0).abs() < 1e-9, "got {area}");
+    }
+
+    #[test]
+    fn a_small_outline_far_from_the_origin_keeps_its_area() {
+        let at = 1e9;
+        let points = [(at, at), (at + 5.0, at), (at + 5.0, at + 5.0), (at, at + 5.0)].map(Point::from);
+        assert_eq!(signed_area(&points), 25.0);
+        assert_eq!([signed_area(&points[..2]), signed_area(&[])], [0.0, 0.0]);
     }
 
     #[test]

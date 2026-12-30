@@ -16,14 +16,15 @@ use crate::stream::{FilterStreamBuilder, Stream};
 use crate::util::{NameExt, Prehashed};
 
 /// What a group XObject is used for, which decides its `/CS` under
-/// [`GroupColorSpace::Cmyk`].
+/// [`GroupColorSpace::Cmyk`], or `/DeviceGray` / sGrey for a luma mask source.
 #[derive(Debug, Hash, Eq, PartialEq, Clone, Copy)]
 pub(crate) enum GroupRole {
     /// Drawn in a page or another form: inherits the parent's blending space.
     Content,
     /// The `/G` of a soft mask: has no parent, so it names its blending space.
     MaskSource,
-    /// A luminosity mask containing a grayscale opacity shading.
+    /// A luminosity mask containing a grayscale opacity shading: uses DeviceGray,
+    /// or sGrey when `no_device_cs` is set.
     GradientOpacity,
 }
 
@@ -229,9 +230,9 @@ pub(crate) fn write_group_color_space(group: &mut Group<'_>, cs: MaybeDeviceColo
 
     match cs {
         MaybeDeviceColorSpace::DeviceRgb => pdf_cs.primitive(DEVICE_RGB.to_pdf_name()),
+        MaybeDeviceColorSpace::DeviceGray => pdf_cs.primitive(DEVICE_GRAY.to_pdf_name()),
         MaybeDeviceColorSpace::DeviceCMYK => pdf_cs.primitive(DEVICE_CMYK.to_pdf_name()),
         MaybeDeviceColorSpace::ColorSpace(cs) => pdf_cs.primitive(cs.get_ref()),
-        MaybeDeviceColorSpace::DeviceGray => pdf_cs.primitive(DEVICE_GRAY.to_pdf_name()),
     }
 }
 

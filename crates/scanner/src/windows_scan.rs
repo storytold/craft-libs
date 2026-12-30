@@ -1,4 +1,5 @@
 //! Installed WIA scanners, including USB devices, through Windows.Devices.Scanners.
+use std::cell::Cell;
 use std::fs;
 use std::io::Read;
 use std::path::Path;
@@ -20,10 +21,22 @@ use windows::core::{HSTRING, Interface};
 use windows_future::{AsyncOperationProgressHandler, AsyncStatus};
 
 use crate::capabilities::Profile;
+use crate::guard::Attempt;
 use crate::{Capabilities, Colour, Deskew, ErrorKind, ScanError, ScanEvent, Settings, Source, StopOutcome, guard};
 
 /// How long an operation may stay unstarted before it counts as refused.
 const START_WAIT: Duration = Duration::from_secs(10);
+/// How long one attempt to open a scanner may wait for Windows, when the budget of the open leaves that much.
+const OPEN_LIMIT: Duration = Duration::from_secs(10);
+/// How long a scanner is waited for to open again when its busy or locked refusal is retried, unless a caller says
+/// otherwise with [`WindowsScanner::with_open_busy_wait`] or [`WindowsScanner::open_with_busy_wait`].
+const DEFAULT_OPEN_BUSY_WAIT: Duration = Duration::from_secs(30);
+
+/// The steps a busy refusal can come from, named in its message ([`ScanError::at_stage`]).
+const OPENING: &str = "while opening the scanner";
+const PROBING: &str = "while reading the scanner's capabilities";
+const CONFIGURING: &str = "while configuring the scanner";
+const SUBMITTING: &str = "while submitting the scan job";
 
 /// Make the Windows Runtime ready on this thread, or say why Windows would not. A thread already in an apartment,
 /// the caller's own included, stays in it. A thread in none joins the process's multithreaded apartment, which
@@ -51,20 +64,28 @@ fn pending(status: windows::core::Result<AsyncStatus>) -> windows::core::Result<
     progress(status, Duration::ZERO)
 }
 
+/// How long to sleep before reading a pending operation's status again: at most 40 ms, and never past `deadline`, so
+/// a millisecond left sleeps a millisecond, not a whole poll.
+fn poll_pause(deadline: Instant, now: Instant) -> Duration {
+    deadline.saturating_duration_since(now).min(Duration::from_millis(40))
+}
+
 /// Wait while a startup operation is pending. When `stop` gives a reason to give up, `cancel` cancels the operation
-/// and the reason is the answer; any other failure of its status is returned at once.
+/// and the reason is the answer; any other failure of its status is returned at once. The status is read before each
+/// stop check, so an operation that has just ended is taken as ended. `pause` is asked again before each sleep, so
+/// the sleep can be cut to the time left before a deadline.
 fn await_start(
     mut status: impl FnMut() -> windows::core::Result<AsyncStatus>,
     mut stop: impl FnMut() -> Option<ScanError>,
     cancel: impl FnOnce(),
-    pause: Duration,
+    mut pause: impl FnMut() -> Duration,
 ) -> Result<(), ScanError> {
     while pending(status()).map_err(|e| describe(&e))? == AsyncStatus::Started {
         if let Some(reason) = stop() {
             cancel();
             return Err(reason);
         }
-        std::thread::sleep(pause);
+        std::thread::sleep(pause());
     }
     Ok(())
 }
@@ -88,7 +109,7 @@ fn storage_folder(path: &Path, cancelled: &dyn Fn() -> bool) -> Result<StorageFo
         || {
             let _ = op.Cancel();
         },
-        Duration::from_millis(40),
+        || poll_pause(deadline, Instant::now()),
     )?;
     op.GetResults().map_err(|e| describe(&e))
 }
@@ -317,6 +338,8 @@ pub struct WindowsScanner {
     key: String,
     /// The stable WIA device key, shared by every open of this ID even after `with_device_id`.
     handle: String,
+    /// How long opening the scanner again may wait for a busy or locked refusal to clear: see [`Self::open_with_busy_wait`].
+    open_wait: Duration,
 }
 
 /// Only the scanner id crosses threads between inspection, preparation and acquisition.
@@ -378,14 +401,43 @@ fn opening_stop(cancelled: bool, now: Instant, deadline: Instant) -> Option<Scan
 }
 
 impl WindowsScanner {
+    /// Open the scanner `id`, which [`Self::open_with_busy_wait`] opens with the default wait of 30 seconds.
     pub fn open(id: &str, name: &str) -> Result<(Self, Capabilities), ScanError> {
         Self::open_until(id, name, || false)
     }
 
+    /// Open the scanner `id`, as [`Self::open`] does, but stop with `Cancelled` once `cancelled` returns true. The
+    /// open waits as [`Self::open_with_busy_wait`] does, with its default wait.
     pub fn open_until(id: &str, name: &str, cancelled: impl Fn() -> bool) -> Result<(Self, Capabilities), ScanError> {
-        let scanner = Self { id: id.to_owned(), key: format!("windows:{id}"), handle: format!("windows:{id}") };
+        Self::open_with_busy_wait(id, name, DEFAULT_OPEN_BUSY_WAIT, cancelled)
+    }
+
+    /// Open the scanner `id` and read its capabilities, waiting up to `wait` for a refusal that Windows says is busy
+    /// or locked to clear: a device still finishing a cancelled job refuses that way for a few seconds. Such a refusal
+    /// is tried again after a pause that grows from 250 ms to 2 s. The wait is one budget, counted from before the
+    /// first attempt; each attempt's own opening limit of 10 seconds is cut to the budget left, and no attempt starts
+    /// once the budget is spent. A zero `wait` makes one ordinary attempt and no retry, and a `wait` over
+    /// 10 minutes is taken as 10 minutes. The scanner returned keeps
+    /// `wait` for [`Self::prepare`] and acquisition, which reopen it.
+    ///
+    /// Only the opening is retried, and only for WIA's busy and device-locked codes, and only when the open operation
+    /// had not started or had already ended. These are final, with no second attempt: a failure while Windows' status
+    /// is read, since the operation may still run; a scanner warming up (WIA's warming-up code); any other refusal.
+    /// A refusal of the scanner's settings held in this process is final too, as it is before any open. The capability
+    /// probes are not retried: they write settings and put them back, so an interrupted probe may leave one changed. A
+    /// probe's busy refusal names the stage it came from.
+    ///
+    /// `cancelled` is checked before each attempt, during each pause (at least every 50 ms) and after an open that
+    /// just succeeded, so the call returns `Cancelled` promptly. Cancellation and the timeout are cooperative: a
+    /// driver call that cannot be interrupted is not a hard wall-clock limit. When the budget runs out while an attempt
+    /// is pending, that attempt is cancelled, and the answer is the last busy refusal with the time waited, or the
+    /// opening timeout when no busy refusal came first. An exhausted busy wait is never reported as `Resting` or
+    /// `Offline`, and it does not touch the device's rest: a rest protects jobs, and this open sends none.
+    pub fn open_with_busy_wait(id: &str, name: &str, wait: Duration, cancelled: impl Fn() -> bool) -> Result<(Self, Capabilities), ScanError> {
+        let wait = wait.min(guard::MAX_BUSY_WAIT);
+        let scanner = Self { id: id.to_owned(), key: format!("windows:{id}"), handle: format!("windows:{id}"), open_wait: wait };
         let _hold = settings_hold(&scanner.key, &scanner.handle)?;
-        let device = OpenDevice::open(id, &cancelled)?;
+        let device = OpenDevice::open_within(id, wait, &cancelled)?;
         let mut probes = Vec::new();
         for mode in [Source::Glass, Source::Feeder, Source::Duplex] {
             if cancelled() {
@@ -398,33 +450,115 @@ impl WindowsScanner {
         }
         let profiles = surviving(probes).map_err(|fault| match fault {
             // A driver fault, such as the device being busy with another program's job, is no proof it supports nothing.
-            Some(fault) => describe(&fault),
+            Some(fault) => describe(&fault).at_stage(PROBING),
             None => ScanError::new(ErrorKind::Unsupported, "The Windows scanner driver did not offer a supported image format and scan area."),
         })?;
         Ok((scanner, Capabilities { model: name.to_owned(), profiles }))
     }
+
+    /// Give the scanner the wait that [`Self::prepare`] and acquisition use to reopen it when it is busy or locked:
+    /// see [`Self::open_with_busy_wait`]. Zero makes those reopens one attempt each, with no retry.
+    pub fn with_open_busy_wait(mut self, wait: Duration) -> Self {
+        self.open_wait = wait.min(guard::MAX_BUSY_WAIT);
+        self
+    }
+}
+
+/// The longest one open attempt may wait: the opening limit, cut to the budget left when that is shorter.
+fn attempt_limit(budget: Option<Duration>) -> Duration {
+    budget.map_or(OPEN_LIMIT, |left| left.min(OPEN_LIMIT))
+}
+
+/// Whether `error` is a refusal to open that another try may get past: WIA's busy and device-locked codes only. A
+/// scanner warming up, and every other code, is final.
+fn busy_refusal(error: &windows::core::Error) -> bool {
+    use windows::Win32::Devices::ImageAcquisition::{WIA_ERROR_BUSY, WIA_ERROR_DEVICE_LOCKED};
+    matches!(error.code(), WIA_ERROR_BUSY | WIA_ERROR_DEVICE_LOCKED)
+}
+
+/// An open attempt's refusal, named as an opening one, and retried only when [`busy_refusal`] says so.
+fn refused_opening<T>(error: &windows::core::Error) -> Attempt<T> {
+    let described = describe(error).at_stage(OPENING);
+    if busy_refusal(error) { Attempt::Busy(described) } else { Attempt::Final(described) }
+}
+
+/// How an open attempt that [`await_start`] stopped is classed. `stopped_by` is the kind of the reason it stopped
+/// with, or `None` when reading the operation's status failed, so the operation may still be running and no second
+/// attempt is made. A timeout that the budget imposed (the budget left when the attempt began was no more than one
+/// attempt's limit, so the attempt's deadline was the shared deadline) is [`Attempt::Expired`], so the last busy
+/// refusal stands; a timeout at the attempt's own limit with budget still left, and a cancel, are final.
+fn stopped_attempt<T>(stopped_by: Option<ErrorKind>, budget: Option<Duration>, error: ScanError) -> Attempt<T> {
+    match stopped_by {
+        Some(ErrorKind::Offline) if budget.is_some_and(|left| left <= OPEN_LIMIT) => Attempt::Expired(error),
+        Some(_) => Attempt::Final(error),
+        None => Attempt::Final(error.at_stage(OPENING)),
+    }
+}
+
+/// Whether an open operation may still be started at `now`, rechecked immediately before it is started, after the
+/// setup that precedes it: setup can spend the time the guard checked. At or after the shared deadline the attempt
+/// is [`Attempt::Expired`] and the operation is not started; at or after the attempt's own `deadline` with budget
+/// left it is final, as a timeout at that limit is. `None` means start it.
+fn start_gate<T>(now: Instant, shared: Option<Instant>, deadline: Instant, budget: Option<Duration>) -> Option<Attempt<T>> {
+    if now < deadline {
+        return None;
+    }
+    let timeout = ScanError::new(ErrorKind::Offline, "Windows timed out opening the selected scanner.");
+    Some(if shared.is_some_and(|shared| now >= shared) {
+        Attempt::Expired(timeout)
+    } else {
+        stopped_attempt(Some(ErrorKind::Offline), budget, timeout)
+    })
 }
 
 impl OpenDevice {
-    fn open(id: &str, cancelled: &impl Fn() -> bool) -> Result<Self, ScanError> {
-        if cancelled() {
-            return Err(ScanError::cancelled());
+    /// Open the device `id`, trying again for a busy or locked refusal within `wait`: see [`WindowsScanner::open_with_busy_wait`].
+    fn open_within(id: &str, wait: Duration, cancelled: &dyn Fn() -> bool) -> Result<Self, ScanError> {
+        let expired = ScanError::new(ErrorKind::Offline, "Windows timed out opening the selected scanner.");
+        guard::retry_busy(wait, expired, cancelled, &Instant::now, &std::thread::sleep, |deadline| Self::open_attempt(id, cancelled, deadline))
+    }
+
+    /// One attempt at opening the device, given the wait's shared deadline when there is one. Its operation is
+    /// cancelled if it is still pending at that deadline, which makes the attempt [`Attempt::Expired`].
+    fn open_attempt(id: &str, cancelled: &dyn Fn() -> bool, shared: Option<Instant>) -> Attempt<Self> {
+        // The attempt's deadline is taken first, so the calls that start the operation count against the budget too:
+        // the earlier of the shared deadline and one attempt's own limit from now.
+        let began = Instant::now();
+        let budget = shared.map(|deadline| deadline.saturating_duration_since(began));
+        let deadline = began + attempt_limit(budget);
+        if let Err(error) = runtime() {
+            return Attempt::Final(describe(&error).at_stage(OPENING));
         }
-        runtime().map_err(|e| describe(&e))?;
-        let op = ImageScanner::FromIdAsync(&HSTRING::from(id)).map_err(|e| describe(&e))?;
-        let requested = Instant::now();
-        let deadline = requested + Duration::from_secs(10);
-        await_start(
+        // Setup may have spent the budget the guard checked: never start the operation at or after its deadline.
+        if let Some(stopped) = start_gate(Instant::now(), shared, deadline, budget) {
+            return stopped;
+        }
+        // A refusal to start the operation means it never started, so another try cannot open the device twice.
+        let op = match ImageScanner::FromIdAsync(&HSTRING::from(id)) {
+            Ok(op) => op,
+            Err(error) => return refused_opening(&error),
+        };
+        let stopped_by = Cell::new(None);
+        let started = await_start(
             || op.Status(),
-            || opening_stop(cancelled(), Instant::now(), deadline),
+            || {
+                let stop = opening_stop(cancelled(), Instant::now(), deadline);
+                stopped_by.set(stop.as_ref().map(ScanError::kind));
+                stop
+            },
             || {
                 let _ = op.Cancel();
             },
-            Duration::from_millis(40),
-        )?;
-        // A device still finishing a cancelled job refuses with WIA's busy code: say so, so the caller can retry.
-        let device = op.GetResults().map_err(|e| describe(&e))?;
-        Ok(Self { device })
+            || poll_pause(deadline, Instant::now()),
+        );
+        if let Err(error) = started {
+            return stopped_attempt(stopped_by.get(), budget, error);
+        }
+        // The operation has ended, so a busy refusal to get its result is final for this operation and may be tried again.
+        match op.GetResults() {
+            Ok(device) => Attempt::Done(Self { device }),
+            Err(error) => refused_opening(&error),
+        }
     }
 
     fn config(&self, source: Source) -> windows::core::Result<IImageScannerSourceConfiguration> {
@@ -609,19 +743,36 @@ impl WindowsScanner {
         self
     }
 
-    /// Configure before submitting, so another transport can supply a setting the driver refuses.
+    /// Configure before submitting, so another transport can supply a setting the driver refuses. This is
+    /// [`Self::prepare_until`] that is never cancelled.
     pub fn prepare(&self, settings: Settings) -> Result<WindowsJob, ScanError> {
+        self.prepare_until(settings, || false)
+    }
+
+    /// Reopen the scanner and configure it for `settings`, as [`Self::prepare`] does, but stop with `Cancelled` once
+    /// `cancelled` returns true. The reopen waits for a busy or locked refusal as [`Self::open_with_busy_wait`] does,
+    /// with this scanner's wait. The configuration is not retried: it is a set of writes, and one interrupted part way
+    /// is not known to be safe to repeat. A busy refusal while configuring names that stage. `cancelled` is checked
+    /// before each part of the configuration.
+    ///
+    /// Success means the scanner's settings are in place, not that a job may be submitted now: a later acquisition may
+    /// still refuse with `Resting` or `CheckRequired`. The settings are changed under the device's hold, which an
+    /// open or prepare takes even while the device rests, so it neither starts nor clears a rest.
+    pub fn prepare_until(&self, settings: Settings, cancelled: impl Fn() -> bool) -> Result<WindowsJob, ScanError> {
         // Settings can affect the same physical scanner through a new handle. Exclude running jobs
         // while probing the driver. The hold ends here, not with the job returned.
         let _hold = settings_hold(&self.key, &self.handle)?;
-        let device = OpenDevice::open(&self.id, &|| false)?;
+        let device = OpenDevice::open_within(&self.id, self.open_wait, &cancelled)?;
         // Either source may scan an automatic job, so the driver must take these settings on both.
         let sources = match settings.source.feeder_part() {
             Some(feeder) => vec![feeder, Source::Glass],
             None => vec![settings.source],
         };
         for source in sources {
-            device.configure(settings.with_source(source))?;
+            if cancelled() {
+                return Err(ScanError::cancelled());
+            }
+            device.configure(settings.with_source(source)).map_err(|e| e.at_stage(CONFIGURING))?;
         }
         Ok(WindowsJob { scanner: self.clone(), settings })
     }
@@ -834,50 +985,65 @@ const MOST_FILES: usize = 512;
 const MOST_BYTES: u64 = 512 * 1024 * 1024;
 const MOST_FILE_BYTES: u64 = 128 * 1024 * 1024;
 
-/// The completed spool files, held by hard links in a folder of their own beside the spool: making a link reads no
-/// bytes, so a stop is not kept waiting, and the bytes stay reachable if the driver removes its file once cancelled.
-/// The folder is named after the spool (`<spool>-held-…`) and, like the spool, lies inside the scan's `craft-scan-`
-/// folder: that folder's removal takes it too, and a link that cannot be removed keeps that folder, whose cleanup
-/// names it for the app ([`Spool::cleanup`]). It is removed as a spool is when its files have been read: one that
-/// cannot be removed then is tried again by a later scan.
+/// Completed spool candidates, held by links so cancellation need not wait for a read and the files remain
+/// reachable if the driver removes its names. A separate sibling folder lets an unconfirmed stop retain only
+/// these links, without keeping the driver's spool or adding it to the normal cleanup queue.
 struct HeldFiles {
     dir: Option<tempfile::TempDir>,
     root: std::path::PathBuf,
     identified: bool,
     names: Vec<std::ffi::OsString>,
+    cleanup: Option<HeldCleanup>,
 }
+
+type HeldCleanup = Arc<std::sync::Mutex<Option<String>>>;
 
 impl Drop for HeldFiles {
     fn drop(&mut self) {
         if let Some(dir) = self.dir.take() {
-            remove_spool(dir);
+            let name = dir.path().file_name().map(|name| name.to_string_lossy().into_owned());
+            if !remove_spool(dir)
+                && let Some(cleanup) = &self.cleanup
+            {
+                *cleanup.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = name;
+            }
         }
     }
 }
 
-fn hold_completed(root: &Path, completed: u32) -> Result<HeldFiles, String> {
+fn hold_completed(root: &Path, completed: u32, parent: &Path, cleanup: Option<HeldCleanup>) -> Result<HeldFiles, String> {
     let paths = completed_paths(root, completed)?;
-    let parent = root.parent().ok_or("The scan folder has no parent folder.")?;
-    let mut prefix = root.file_name().ok_or("The scan folder has no name.")?.to_owned();
-    prefix.push("-held-");
-    let dir = tempfile::Builder::new().prefix(&prefix).tempdir_in(parent).map_err(|e| e.to_string())?;
-    let held = dir.path().canonicalize().map_err(|e| e.to_string())?;
-    let mut names = Vec::new();
+    let dir = tempfile::Builder::new().prefix("craft-recovery-").tempdir_in(parent).map_err(|e| e.to_string())?;
+    let mut held = HeldFiles { root: dir.path().to_owned(), dir: Some(dir), identified: false, names: Vec::new(), cleanup };
+    held.root = held.root.canonicalize().map_err(|e| e.to_string())?;
     for path in paths {
         let name = path.file_name().ok_or("A completed scan file has no name.")?.to_owned();
-        fs::hard_link(&path, held.join(&name)).map_err(|e| e.to_string())?;
-        names.push(name);
+        fs::hard_link(&path, held.root.join(&name)).map_err(|e| e.to_string())?;
+        held.names.push(name);
     }
-    Ok(HeldFiles { dir: Some(dir), root: held, identified: names.len() == completed as usize, names })
+    held.identified = held.names.len() == completed as usize;
+    Ok(held)
 }
 
-fn recover_during_stop(root: &Path, before: u32, listed: &[std::ffi::OsString], total: u32, scan: &mut WindowsScan) -> Result<(), ScanError> {
+fn recover_during_stop(
+    root: &Path,
+    before: u32,
+    listed: &[std::ffi::OsString],
+    total: u32,
+    scan: &mut WindowsScan,
+    hold_unread: Option<&mut HeldFiles>,
+) -> Result<(), ScanError> {
     // A file identified before the stop counts even if it disappeared. Only bytes already
     // saved are excluded from the retry, including when the count did not advance.
     let saved: Vec<std::ffi::OsString> = scan.files.iter().map(|(name, _)| name.into()).collect();
     let more = identified_after(root, before, listed, &saved, total)?;
     let order: Vec<std::ffi::OsString> =
         listed.iter().cloned().chain(more.iter().filter_map(|path| path.file_name().map(std::ffi::OsStr::to_os_string))).collect();
+    if let Some(held) = hold_unread {
+        // Reuse the exact candidates the retry already selected; do not list the spool again
+        // or infer which other file completed if one of these is gone.
+        let _ = held.link_paths(&more);
+    }
     let result = read_each(more, root, scan);
     scan.files.sort_by_key(|(name, _)| order.iter().position(|known| known.as_os_str() == std::ffi::OsStr::new(name)));
     result
@@ -886,8 +1052,9 @@ fn recover_during_stop(root: &Path, before: u32, listed: &[std::ffi::OsString], 
 /// Stop the job (`stop`) with its `completed` files kept in `scan`: held by `hold`'s links before the stop and read
 /// after it, which keeps the stop from waiting on the reads; where links cannot be made, as on a volume without
 /// hard links, read first, as the driver may remove its files once cancelled. Links whose read failed, as while the
-/// driver still has a file open, are returned to be read again once the job has stopped: they outlive the driver's
-/// own files.
+/// driver still has a file open, can be read again once the job has stopped: they outlive the driver's own files.
+/// The links are kept through the stop grace even after a successful read, so newly completed candidates can be
+/// linked before handing an unconfirmed job over to its watcher.
 fn stop_keeping_completed<T>(
     root: &Path,
     completed: u32,
@@ -900,8 +1067,7 @@ fn stop_keeping_completed<T>(
             let stopped = stop();
             let names = held.names.clone();
             let read = held.read(scan);
-            let unread = read.is_err().then_some(held);
-            (stopped, read, names, unread)
+            (stopped, read, names, Some(held))
         }
         Err(_) => {
             let mut names = Vec::new();
@@ -925,17 +1091,106 @@ impl HeldFiles {
         if completed as usize <= self.names.len() {
             return Ok(());
         }
-        for path in completed_after(|| spool_listing(spool), &self.names, &self.names, completed)? {
+        let more = completed_after(|| spool_listing(spool), &self.names, &self.names, completed)?;
+        self.link_paths(&more)
+    }
+
+    fn link_paths(&mut self, paths: &[std::path::PathBuf]) -> Result<(), String> {
+        let mut first = Ok(());
+        for path in paths {
+            if self.names.len() >= MOST_FILES {
+                break;
+            }
             let name = path.file_name().ok_or("A completed scan file has no name.")?.to_owned();
-            fs::hard_link(&path, self.root.join(&name)).map_err(|e| e.to_string())?;
-            self.names.push(name);
+            if !self.names.contains(&name) {
+                match fs::hard_link(path, self.root.join(&name)) {
+                    Ok(()) => self.names.push(name),
+                    Err(error) => first = first.and(Err(error.to_string())),
+                }
+            }
         }
-        Ok(())
+        first
     }
 
     /// Read the held files into `scan`, in the spool's order, under their spool names, each on its own: see [`read_each`].
     fn read(&self, scan: &mut WindowsScan) -> Result<(), ScanError> {
         read_each(self.names.iter().map(|name| self.root.join(name)).collect(), &self.root, scan)
+    }
+
+    fn note_unread(&self, scan: &mut WindowsScan) {
+        scan.unread = self.names.iter().map(|name| name.to_string_lossy().into_owned()).collect();
+    }
+
+    /// Keep the already-created links, not the spool. Count each candidate against the
+    /// remaining file budget and its known bytes against the remaining data budget.
+    fn retain_unread(mut self, scan: &WindowsScan) -> Option<PendingRecovery> {
+        let mut candidates = 0;
+        let mut pruning_failed = false;
+        let used = scan.files.iter().map(|(_, data)| data.len() as u64).sum();
+        let mut bytes_left = MOST_BYTES.saturating_sub(used);
+        let files_left = MOST_FILES.saturating_sub(scan.files.len());
+        for name in &self.names {
+            let path = self.root.join(name);
+            let saved = name.to_str().is_some_and(|name| scan.files.iter().any(|(kept, _)| kept == name));
+            if !saved
+                && candidates < files_left
+                && let Some(known_bytes) = recovery_link_size(fs::symlink_metadata(&path), bytes_left.min(MOST_FILE_BYTES))
+            {
+                candidates += 1;
+                bytes_left -= known_bytes;
+            } else if let Err(error) = fs::remove_file(&path)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                pruning_failed = true;
+            }
+        }
+        if candidates == 0 {
+            return None;
+        }
+        // Do not register these links with the failed-cleanup retry list. They outlive this
+        // process and are removed only after the caller has dealt with the recovery.
+        self.dir.take().map(|dir| PendingRecovery { path: dir.keep(), candidates, pruning_failed })
+    }
+}
+
+struct PendingRecovery {
+    path: std::path::PathBuf,
+    candidates: usize,
+    pruning_failed: bool,
+}
+
+fn recovery_link_size(metadata: std::io::Result<fs::Metadata>, limit: u64) -> Option<u64> {
+    match metadata {
+        Ok(meta) => (meta.is_file() && meta.len() <= limit).then_some(meta.len()),
+        // An I/O error does not prove a link was lost, and tells us nothing about its size.
+        Err(error) => (error.kind() != std::io::ErrorKind::NotFound).then_some(0),
+    }
+}
+
+fn report_pending_recovery(scan: &mut WindowsScan, held: Option<HeldFiles>, total: u32, spool: &Path) {
+    if let Some(held) = held {
+        held.note_unread(scan);
+        if let Some(pending) = held.retain_unread(scan)
+            && let (Some(recovery), Some(spool)) = (pending.path.file_name(), spool.file_name())
+        {
+            scan.warn(&format!(
+                "Unread scan candidates may remain in {} under the selected scan directory. Once windows_scan::scan_folder_in_use says {} is no longer in use, check those files and delete the recovery folder when done. It may contain scanned documents.",
+                recovery.to_string_lossy(),
+                spool.to_string_lossy(),
+            ));
+            if pending.pruning_failed {
+                scan.warn(
+                    "Some unwanted links could not be removed. The recovery folder can include pages already returned or over the scan limits.",
+                );
+            }
+            if total as usize > scan.files.len() + pending.candidates {
+                scan.warn("Not every unread page could be retained within the scan limits.");
+            }
+            return;
+        }
+    }
+    if (total as usize) > scan.files.len() {
+        scan.warn("No recoverable link was retained for the scan pages that could not be read.");
     }
 }
 
@@ -1364,14 +1619,14 @@ fn recover_lost(
     completed: impl Fn() -> u32,
     error: &windows::core::Error,
     stop: impl FnOnce() -> Option<AsyncStatus>,
-    unconfirmed: impl FnOnce(&mut WindowsScan),
+    unconfirmed: impl FnOnce(&mut WindowsScan, Option<HeldFiles>, u32),
 ) -> WindowsScan {
     // The completed files are held before the stop, as the driver may remove its files once cancelled; where links
     // cannot be made, they are read before it, as on the ordinary stop (`stop_keeping_completed`).
     // The names of the files listed as completed before the stop, whether or not they could be read: they count
     // toward the completed total when the files the stop completed are chosen.
     let before = completed();
-    let (held, read_first, listed) = match hold(root, before) {
+    let (mut held, read_first, listed) = match hold(root, before) {
         Ok(held) => (Some(held), Ok(()), Vec::new()),
         Err(_) => match completed_paths(root, before) {
             Ok(paths) => {
@@ -1385,9 +1640,10 @@ fn recover_lost(
     let reason = describe(error);
     let error =
         ScanError::new(reason.kind(), format!("Windows could not start or follow the scan: {reason}")).with_windows_code(reason.windows_code());
-    match held {
-        Some(mut held) => {
-            let more = held.hold_more(root, completed());
+    let total = completed();
+    match &mut held {
+        Some(held) => {
+            let more = held.hold_more(root, total);
             let recovery = held.read(&mut scan).and_then(|()| more.map_err(ScanError::from));
             scan.failed_with(&error, recovery);
         }
@@ -1396,7 +1652,7 @@ fn recover_lost(
             // the read before the stop failed. Its reason is kept, and a different one from the later read is added.
             // Every file listed before the stop counts toward the completed total, but only those saved are left out
             // of the files read after it: one that could not be read then, as the driver still held it, is tried again.
-            let after = recover_during_stop(root, before, &listed, completed(), &mut scan);
+            let after = recover_during_stop(root, before, &listed, total, &mut scan, None);
             let recovery = match (read_first, after) {
                 (Ok(()), after) => after,
                 (Err(first), Ok(())) => Err(first),
@@ -1408,7 +1664,7 @@ fn recover_lost(
     }
     scan.record_stop(stopped);
     if scan.stop == Some(StopOutcome::Unconfirmed) {
-        unconfirmed(&mut scan);
+        unconfirmed(&mut scan, held, total);
     }
     scan
 }
@@ -1539,8 +1795,8 @@ fn remove_owned(folder: &Path) -> bool {
 /// handle on its folder that does not let another process delete it, and Windows closes that handle when the process
 /// ends, however it ends. This asks Windows whether the folder can be opened for deletion: a folder that is gone is
 /// not in use, and any other answer than yes, another program's handle or a folder this user may not delete included,
-/// counts as in use. Delete a left folder only once this says no, also after a restart; the folders of kept page links
-/// are inside it.
+/// counts as in use. Delete a left folder only once this says no, also after a restart. A warning may name a separate
+/// `craft-recovery-` folder: check the original `craft-scan-` folder with this function before using the recovery.
 ///
 /// A no says that no process holds the folder now. It does not show that Windows will write nothing more into it.
 /// WIA's own transfer interface has the scanner service write only into streams the scanning process supplies
@@ -1579,6 +1835,7 @@ fn remove_spool(dir: tempfile::TempDir) -> bool {
 struct Spool {
     dir: Option<tempfile::TempDir>,
     path: std::path::PathBuf,
+    held_cleanup: HeldCleanup,
 }
 
 impl Spool {
@@ -1591,7 +1848,7 @@ impl Spool {
     }
 
     fn new(dir: tempfile::TempDir) -> Self {
-        Self { path: dir.path().to_owned(), dir: Some(dir) }
+        Self { path: dir.path().to_owned(), dir: Some(dir), held_cleanup: Arc::default() }
     }
 
     fn path(&self) -> &Path {
@@ -1601,18 +1858,31 @@ impl Spool {
     /// Report cleanup to the caller even if the retry list is full or a job still
     /// owns the folder. Name only the generated folder, never the user's profile.
     fn cleanup(mut self) -> Option<String> {
-        let reason = if let Some(dir) = self.dir.take() {
-            if remove_spool(dir) {
-                return None;
-            }
-            "Windows could not remove the scan folder."
-        } else {
-            "Windows may still be writing scan files. The scan data limits cannot stop those writes."
-        };
-        let name = self.path.file_name()?.to_string_lossy();
-        Some(format!(
-            "{reason} Once windows_scan::scan_folder_in_use says {name} is no longer in use, check the selected scan folder and delete {name} if it remains. It may contain scanned documents."
-        ))
+        let spool = (|| {
+            let reason = if let Some(dir) = self.dir.take() {
+                if remove_spool(dir) {
+                    return None;
+                }
+                "Windows could not remove the scan folder."
+            } else {
+                "Windows may still be writing scan files. The scan data limits cannot stop those writes."
+            };
+            let name = self.path.file_name()?.to_string_lossy();
+            Some(format!(
+                "{reason} Once windows_scan::scan_folder_in_use says {name} is no longer in use, check the selected scan folder and delete {name} if it remains. It may contain scanned documents."
+            ))
+        })();
+        let links = self.held_cleanup.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        let links = links.map(|name| {
+            let spool = self.path.file_name().unwrap_or_default().to_string_lossy();
+            format!(
+                "Windows could not remove the temporary scan links in {name}. Once windows_scan::scan_folder_in_use says {spool} is no longer in use, delete {name} under the selected scan directory if it remains. It may contain scanned documents."
+            )
+        });
+        match (spool, links) {
+            (Some(spool), Some(links)) => Some(crate::error::joined(&spool, &links)),
+            (spool, links) => spool.or(links),
+        }
     }
 
     /// The folder, for a job whose end will remove it.
@@ -1865,6 +2135,11 @@ impl WindowsJob {
     /// Windows writes directly into it and can keep writing after cancellation.
     /// The returned data limits do not enforce a disk quota. Keep the directory
     /// available until Windows confirms the job ended.
+    ///
+    /// The reopen before the job waits for a busy or locked refusal within the scanner's open wait, as
+    /// [`WindowsScanner::with_open_busy_wait`] describes. Configuration and submission are never retried: a busy
+    /// refusal there ends the scan and names its stage, and a job is never submitted twice. `cancelled` is checked
+    /// before the reopen, during its waits, and before the job is submitted.
     pub fn acquire_in(self, spool_root: &Path, cancelled: impl Fn() -> bool, report: impl Fn(ScanEvent)) -> Result<WindowsScan, ScanError> {
         if cancelled() {
             return Err(ScanError::cancelled());
@@ -1875,7 +2150,8 @@ impl WindowsJob {
         // Until a job is submitted, the lease ends without starting the device's rest. A feeder job's submission is
         // kept when an automatic scan goes on to the glass.
         let mut lease = Some(job_hold(&self.scanner.key, &self.scanner.handle)?);
-        let device = OpenDevice::open(&self.scanner.id, &cancelled)?;
+        // The lease is held through the reopen and its waits, so no other job reaches the device meanwhile.
+        let device = OpenDevice::open_within(&self.scanner.id, self.scanner.open_wait, &cancelled)?;
         // Windows says the feeder is empty only once asked to scan it.
         let mut cleanup = Vec::new();
         let mut result = crate::capabilities::feeder_then_glass(self.settings.source, |source| {
@@ -1910,15 +2186,18 @@ impl OpenDevice {
         lease: &mut Option<JobHold>,
         folder: &mut Spool,
     ) -> Result<WindowsScan, ScanError> {
-        // Keep the driver's files and our sibling hard links under one recoverable folder.
         let pages = folder.path().join("pages");
+        let spool = folder.path().to_owned();
+        let spool_parent = spool.parent().ok_or("The scan folder has no parent folder.")?;
+        let held_cleanup = folder.held_cleanup.clone();
+        let hold = |root: &Path, completed| hold_completed(root, completed, spool_parent, Some(held_cleanup.clone()));
         fs::create_dir(&pages).map_err(|e| e.to_string())?;
         let storage = storage_folder(&pages, cancelled)?;
         if cancelled() {
             return Err(ScanError::cancelled());
         }
         let root = pages.canonicalize().map_err(|e| e.to_string())?;
-        let (source, format, dpi) = self.configure(settings)?;
+        let (source, format, dpi) = self.configure(settings).map_err(|e| e.at_stage(CONFIGURING))?;
         let deskew = Deskew::unavailable_for(source == ImageScannerScanSource::Feeder);
         let mut scan = WindowsScan {
             files: Vec::new(),
@@ -1933,7 +2212,7 @@ impl OpenDevice {
             counted: false,
             unread: Vec::new(),
         };
-        let job = submit(cancelled, lease, || self.device.ScanFilesToFolderAsync(source, &storage).map_err(|e| describe(&e)))?;
+        let job = submit(cancelled, lease, || self.device.ScanFilesToFolderAsync(source, &storage).map_err(|e| describe(&e).at_stage(SUBMITTING)))?;
         let requested = Instant::now();
         // This callback counts completed files, not percent. Some drivers only produce one multipage file.
         let files = Arc::new(AtomicU32::new(0));
@@ -1973,14 +2252,17 @@ impl OpenDevice {
                             scan = recover_lost(
                                 scan,
                                 &root,
-                                hold_completed,
+                                hold,
                                 || files.load(Ordering::Acquire),
                                 &e,
                                 || {
                                     let _ = job.Cancel();
                                     wait_for_stop(Instant::now() + Duration::from_secs(3), || job.Status())
                                 },
-                                |scan| hand_over(scan, folder.hand_over(), lease, release_on_completion, watch),
+                                |scan, held, total| {
+                                    report_pending_recovery(scan, held, total, &spool);
+                                    hand_over(scan, folder.hand_over(), lease, release_on_completion, watch);
+                                },
                             );
                             return after_status_loss(scan, last);
                         }
@@ -2006,7 +2288,7 @@ impl OpenDevice {
                         // The stop is asked for before the completed files are read: holding them by links reads nothing,
                         // and keeps their bytes if the driver removes its files once cancelled. Where links cannot be made,
                         // the files are read first, as the driver may remove them.
-                        let (cancel, saved, listed, unread) = stop_keeping_completed(&root, completed, &mut scan, hold_completed, || job.Cancel());
+                        let (cancel, saved, listed, mut held) = stop_keeping_completed(&root, completed, &mut scan, hold, || job.Cancel());
                         scan.fail(&reason);
                         if let Err(e) = saved {
                             scan.warn(e.message());
@@ -2021,23 +2303,25 @@ impl OpenDevice {
                         // A held file that could not be read as the stop was asked for is read again through its
                         // link, which is there even if the driver has removed its own file since. Its first failure
                         // is already in the warning.
-                        let unread = unread.filter(|held| held.read(&mut scan).is_err());
-                        if let Err(e) = recover_during_stop(&root, completed, &listed, files.load(Ordering::Acquire), &mut scan) {
+                        if let Some(held) = &held {
+                            let _ = held.read(&mut scan);
+                        }
+                        let total = files.load(Ordering::Acquire);
+                        let hold_unread = if stopped.is_none() { held.as_mut() } else { None };
+                        if let Err(e) = recover_during_stop(&root, completed, &listed, total, &mut scan, hold_unread) {
                             arrived_before_cancel = None;
                             scan.warn(e.message());
                         }
-                        // The links go with the scan folder. The held pages are remembered by name: the scan says
-                        // one is missing when it is finished, unless a read until then gave it, the final list's
-                        // included.
-                        if let Some(held) = unread {
-                            scan.unread = held.names.iter().map(|name| name.to_string_lossy().into_owned()).collect();
-                        }
                         scan.record_stop(stopped);
                         if let Some(status) = stopped {
+                            if let Some(held) = held {
+                                held.note_unread(&mut scan);
+                            }
                             break status;
                         }
-                        // The driver may still be writing, and the device may still be scanning. Completion releases the
-                        // spool and the device, though the caller can already open the saved pages.
+                        // The driver may still be writing or holding completed files open. Keep only the eligible
+                        // completed candidates outside the original spool before its watcher can clean it.
+                        report_pending_recovery(&mut scan, held, total, &spool);
                         hand_over(&mut scan, folder.hand_over(), lease, release_on_completion, watch);
                         return Followed::Concluded(scan.finish());
                     }
@@ -2142,10 +2426,15 @@ mod tests {
         stop: impl FnOnce() -> Option<AsyncStatus>,
         unconfirmed: impl FnOnce(&mut WindowsScan),
     ) -> Result<WindowsScan, ScanError> {
-        recover_lost(scan, root, hold, completed, error, stop, unconfirmed).finish()
+        recover_lost(scan, root, hold, completed, error, stop, |scan, _, _| unconfirmed(scan)).finish()
     }
 
     use super::*;
+
+    fn hold_completed(root: &Path, completed: u32) -> Result<HeldFiles, String> {
+        let parent = root.parent().ok_or("The scan folder has no parent folder.")?;
+        super::hold_completed(root, completed, parent, None)
+    }
 
     #[test]
     fn only_a_cancel_can_be_cleared_by_a_final_list_of_the_files_already_delivered() {
@@ -2220,13 +2509,13 @@ mod tests {
             checks += 1;
             (checks > 1).then(|| ScanError::new(ErrorKind::Offline, "Windows timed out opening the selected scanner."))
         };
-        let result = await_start(not_started, stop, || cancelled = true, Duration::ZERO);
+        let result = await_start(not_started, stop, || cancelled = true, || Duration::ZERO);
         assert_eq!(result.err().map(|e| e.kind()), Some(ErrorKind::Offline));
         assert!(cancelled, "the operation was left running");
         // Another failure of its status is returned at once, uncancelled.
         let busy = || Err(windows::core::Error::from(windows::core::HRESULT(0x8021_0006u32 as i32)));
         let mut cancelled = false;
-        assert!(await_start(busy, || None, || cancelled = true, Duration::ZERO).is_err());
+        assert!(await_start(busy, || None, || cancelled = true, || Duration::ZERO).is_err());
         assert!(!cancelled);
     }
     #[test]
@@ -2977,7 +3266,7 @@ mod tests {
         let path = root.join("page.png");
         fs::write(&path, [42]).unwrap();
         let error = windows::core::Error::from(windows::Win32::Devices::ImageAcquisition::WIA_ERROR_OFFLINE);
-        let recovered = recover_lost(feeder_scan(), &root, hold_completed, || 0, &error, || Some(AsyncStatus::Completed), |_| panic!());
+        let recovered = recover_lost(feeder_scan(), &root, hold_completed, || 0, &error, || Some(AsyncStatus::Completed), |_, _, _| panic!());
         let Followed::Ended { status: AsyncStatus::Completed, mut scan, arrived_before_cancel: None, .. } = after_status_loss(recovered, (0, 0))
         else {
             panic!("the driver list was skipped after completion");
@@ -3248,7 +3537,7 @@ mod tests {
         scan.fail(&ScanError::cancelled());
         fs::remove_file(root.join("page-2.png")).unwrap();
         spool_file(&root, "unfinished.png", &[3], 0, 0);
-        recover_during_stop(&root, 2, &listed, 2, &mut scan).unwrap();
+        recover_during_stop(&root, 2, &listed, 2, &mut scan, None).unwrap();
         let kept = scan.finish().unwrap();
         assert_eq!(kept.files, [("page-1.png".into(), vec![1]), ("page-2.png".into(), vec![2])]);
         assert!(kept.warning.unwrap().contains("cancelled"));
@@ -3280,7 +3569,7 @@ mod tests {
         assert_eq!(scan.files, [("page-1.png".to_owned(), vec![1, 2, 3])], "the page went with the driver's file");
         fs::write(root.join("second.png"), [4]).unwrap();
         assert!(identified_after(&root, 1, &[], &[], 1).is_err());
-        recover_during_stop(&root, 1, &listed, 2, &mut scan).unwrap();
+        recover_during_stop(&root, 1, &listed, 2, &mut scan, None).unwrap();
         assert_eq!(scan.files[1].1, [4]);
     }
 
@@ -3925,6 +4214,325 @@ mod tests {
     }
 
     #[test]
+    fn unconfirmed_stop_leaves_unread_links_after_the_job_and_retry_cleanup() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        for status_lost in [false, true] {
+            let parent = tempfile::tempdir().unwrap();
+            if !hard_links_supported(parent.path()) {
+                return;
+            }
+            let mut spool = Spool::create(parent.path()).unwrap();
+            let spool_path = spool.path().to_owned();
+            let pages = spool_path.join("pages");
+            fs::create_dir(&pages).unwrap();
+            let root = pages.canonicalize().unwrap();
+            let original = root.join("page-1.png");
+            fs::write(&original, [1, 2, 3]).unwrap();
+            let mut busy = None;
+            let mut pending = None;
+            let key = if status_lost { "recover-lost-held-pages" } else { "recover-stopped-held-pages" };
+            let mut lease = Some((guard::lease(key).unwrap(), None));
+            let mut handoff = |scan: &mut WindowsScan, held, total| {
+                report_pending_recovery(scan, held, total, &spool_path);
+                hand_over(
+                    scan,
+                    spool.hand_over(),
+                    &mut lease,
+                    |job| {
+                        pending = Some(job);
+                        true
+                    },
+                    |_| unreachable!("the completion handler was installed"),
+                );
+            };
+            let lock_page = || fs::OpenOptions::new().read(true).share_mode(0).open(&original).unwrap();
+            let result = if status_lost {
+                let error = windows::core::Error::empty();
+                recover_lost(
+                    feeder_scan(),
+                    &root,
+                    |root, count| super::hold_completed(root, count, parent.path(), None),
+                    || 1,
+                    &error,
+                    || {
+                        busy = Some(lock_page());
+                        None
+                    },
+                    handoff,
+                )
+                .finish()
+            } else {
+                let mut scan = feeder_scan();
+                let (_, saved, _, held) = stop_keeping_completed(
+                    &root,
+                    1,
+                    &mut scan,
+                    |root, count| super::hold_completed(root, count, parent.path(), None),
+                    || busy = Some(lock_page()),
+                );
+                assert!(saved.is_err());
+                let held = held.expect("the completed candidate was linked before cancel");
+                assert!(held.read(&mut scan).is_err(), "the driver still had the page open after the grace");
+                scan.record_stop(None);
+                handoff(&mut scan, Some(held), 1);
+                scan.finish()
+            };
+            let error = result.err().expect("no readable pages were returned");
+            assert_eq!(error.stop_outcome(), Some((Source::Feeder, StopOutcome::Unconfirmed)));
+            assert!(error.message().contains("craft-recovery-"), "{error}");
+            let recovery = fs::read_dir(parent.path())
+                .unwrap()
+                .map(|entry| entry.unwrap())
+                .find(|entry| entry.file_name().to_string_lossy().starts_with("craft-recovery-"))
+                .expect("the warning has a durable recovery folder")
+                .path();
+            assert!(error.message().contains(recovery.file_name().unwrap().to_str().unwrap()));
+            assert!(guard::lease(key).is_err_and(|e| e.kind() == ErrorKind::Busy));
+            assert!(scan_folder_in_use(&spool_path));
+            let cleanup = spool.cleanup().expect("the original job is still pending");
+            assert!(cleanup.contains(spool_path.file_name().unwrap().to_str().unwrap()));
+
+            drop(busy.take());
+            fs::remove_file(&original).unwrap();
+            pending.unwrap().lock().unwrap().release();
+            assert!(!spool_path.exists());
+            assert!(guard::lease(key).is_err_and(|e| e.kind() == ErrorKind::Resting));
+            assert_eq!(read_bounded(&recovery.join("page-1.png"), MOST_FILE_BYTES).unwrap(), [1, 2, 3]);
+
+            retry_leftovers();
+            let retry = Spool::create(parent.path()).unwrap();
+            let path = retry.path().to_owned();
+            assert!(retry.cleanup().is_none());
+            assert!(!path.exists());
+            assert!(recovery.join("page-1.png").exists(), "the next scan deleted a pending recovery");
+        }
+    }
+
+    /// How the job is stopped in the late-completion tests: Windows lost track of it (`recover_lost`), or the caller
+    /// cancelled it and Windows did not confirm the stop (`stop_keeping_completed`, then `recover_during_stop`).
+    #[derive(Clone, Copy)]
+    enum Stopping {
+        StatusLost,
+        Cancelled,
+    }
+
+    /// Fail the test, with the reason, when the volume holding `root` makes no hard links: holding completed pages needs
+    /// them, so the test cannot run there and must not pass as if it had.
+    fn require_hard_links(root: &Path) {
+        let probe = root.join("hard-link-probe");
+        fs::write(&probe, [0]).unwrap();
+        let linked = fs::hard_link(&probe, root.join("hard-link-probe-2"));
+        let _ = fs::remove_file(root.join("hard-link-probe-2"));
+        fs::remove_file(&probe).unwrap();
+        if let Err(error) = linked {
+            panic!("this test needs hard links (NTFS), and the temporary folder's volume made none: {error}");
+        }
+    }
+
+    /// A page the driver completes during the cancel grace is kept after the spool goes, and a page still being written
+    /// is not. Only the first page is delivered before the stop, and the stop is not confirmed, so the spool and the
+    /// device are handed to the job's completion. The grace is the same whichever path stops the job.
+    fn late_completed_page_is_kept(how: Stopping, key: &str) {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let offline = windows::core::Error::from(windows::Win32::Devices::ImageAcquisition::WIA_ERROR_OFFLINE);
+        let parent = tempfile::tempdir().unwrap();
+        require_hard_links(parent.path());
+        let mut spool = Spool::create(parent.path()).unwrap();
+        let spool_path = spool.path().to_owned();
+        let pages = spool_path.join("pages");
+        fs::create_dir(&pages).unwrap();
+        let root = pages.canonicalize().unwrap();
+        // The first page is completed before the cancel and is delivered from its link.
+        spool_file(&root, "page-1.png", &[1, 2, 3], 0, 0);
+        let completed = std::cell::Cell::new(1);
+        let mut busy = None;
+        let mut pending = None;
+        let mut lease = Some((guard::lease(key).unwrap(), None));
+        let mut handoff = |scan: &mut WindowsScan, held: Option<HeldFiles>, total| {
+            report_pending_recovery(scan, held, total, &spool_path);
+            // Only the completed pages are offered: the second page, and not the third that is still being written.
+            assert_eq!(scan.unread, ["page-1.png", "page-2.png"]);
+            hand_over(
+                scan,
+                spool.hand_over(),
+                &mut lease,
+                |job| {
+                    pending = Some(job);
+                    true
+                },
+                |_| unreachable!("the completion handler was installed"),
+            );
+        };
+        let mut during_grace = || {
+            // The driver completes a second page and still holds it open, and a third is being written.
+            spool_file(&root, "page-2.png", &[4, 5, 6], 0, 1);
+            busy = Some(fs::OpenOptions::new().read(true).share_mode(0).open(root.join("page-2.png")).unwrap());
+            // The retry links a page while the driver holds it open, so the link is checked under that same share mode.
+            let probe = parent.path().join("link-under-exclusive-open");
+            fs::hard_link(root.join("page-2.png"), &probe).expect("a page the driver holds open can still be linked");
+            fs::remove_file(&probe).unwrap();
+            spool_file(&root, "page-3.png", &[7, 8, 9], 0, 2);
+            completed.set(2);
+        };
+        let hold = |root: &Path, count| super::hold_completed(root, count, parent.path(), None);
+        let result = match how {
+            Stopping::StatusLost => recover_lost(
+                feeder_scan(),
+                &root,
+                hold,
+                || completed.get(),
+                &offline,
+                || {
+                    during_grace();
+                    None
+                },
+                handoff,
+            ),
+            Stopping::Cancelled => {
+                let mut scan = feeder_scan();
+                let before = completed.get();
+                let (_, saved, listed, mut held) = stop_keeping_completed(&root, before, &mut scan, hold, || ());
+                saved.expect("the completed page is read before the stop");
+                scan.fail(&ScanError::new(ErrorKind::Cancelled, "Cancellation requested."));
+                during_grace();
+                // The stop is not confirmed in time, so the completed files are gathered without it and handed over.
+                let total = completed.get();
+                // As in production, a late page the driver still holds open is warned about, not fatal: its link stays for recovery.
+                if let Err(e) = recover_during_stop(&root, before, &listed, total, &mut scan, held.as_mut()) {
+                    scan.warn(e.message());
+                }
+                scan.record_stop(None);
+                handoff(&mut scan, held, total);
+                scan
+            }
+        }
+        .finish()
+        .expect("the delivered page is kept");
+        assert_eq!(result.stop, Some(StopOutcome::Unconfirmed));
+        assert_eq!(result.files, [("page-1.png".to_owned(), vec![1, 2, 3])]);
+
+        // Until Windows confirms the job ended, the folder is in use and the device is held.
+        assert!(scan_folder_in_use(&spool_path));
+        assert!(guard::lease(key).is_err_and(|e| e.kind() == ErrorKind::Busy));
+        let recovery = fs::read_dir(parent.path())
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .find(|entry| entry.file_name().to_string_lossy().starts_with("craft-recovery-"))
+            .expect("the completed page is kept in a recovery folder")
+            .path();
+        let names: Vec<String> = fs::read_dir(&recovery).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, ["page-2.png"], "only the page completed during the grace is kept, and the delivered page is not kept twice");
+
+        // The job ends: the spool goes, and the retained page is still the driver's bytes.
+        drop(busy.take());
+        pending.unwrap().lock().unwrap().release();
+        assert!(!spool_path.exists());
+        assert!(!scan_folder_in_use(&spool_path));
+        assert!(guard::lease(key).is_err_and(|e| e.kind() == ErrorKind::Resting));
+        assert_eq!(read_bounded(&recovery.join("page-2.png"), MOST_FILE_BYTES).unwrap(), [4, 5, 6]);
+        assert!(!recovery.join("page-3.png").exists());
+    }
+
+    #[test]
+    fn a_page_completed_during_the_cancel_grace_is_kept_after_the_spool_goes_and_an_incomplete_page_is_not() {
+        late_completed_page_is_kept(Stopping::StatusLost, "retain-late-completed-page");
+    }
+
+    #[test]
+    fn an_ordinary_cancel_keeps_a_page_completed_during_the_grace_and_an_incomplete_page_is_not() {
+        late_completed_page_is_kept(Stopping::Cancelled, "retain-late-completed-page-cancelled");
+    }
+
+    #[test]
+    fn pending_recovery_does_not_offer_a_gone_or_over_limit_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("pages");
+        fs::create_dir(&root).unwrap();
+        if !hard_links_supported(&root) {
+            return;
+        }
+        let original = root.join("page-1.png");
+        fs::write(&original, [1, 2, 3]).unwrap();
+        let held = super::hold_completed(&root, 1, dir.path(), None).unwrap();
+        let recovery = held.root.clone();
+        let gone = held.root.join("page-1.png");
+        fs::remove_file(gone).unwrap();
+        let mut scan = feeder_scan();
+        scan.record_stop(None);
+        report_pending_recovery(&mut scan, Some(held), 1, &root);
+        let error = scan.finish().err().unwrap();
+        assert!(error.message().contains("No recoverable link was retained"), "{error}");
+        assert!(!error.message().contains("craft-recovery-") && !recovery.exists(), "{error}");
+
+        assert_eq!(recovery_link_size(Err(std::io::ErrorKind::PermissionDenied.into()), 3), Some(0));
+        assert_eq!(recovery_link_size(Err(std::io::ErrorKind::NotFound.into()), 3), None);
+        assert_eq!(recovery_link_size(fs::symlink_metadata(original), 2), None);
+    }
+
+    #[test]
+    fn recovery_prunes_already_returned_pages_but_names_a_locked_duplicate() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        for locked in [false, true] {
+            let parent = tempfile::tempdir().unwrap();
+            let root = parent.path().join("pages");
+            fs::create_dir(&root).unwrap();
+            if !hard_links_supported(&root) {
+                return;
+            }
+            fs::write(root.join("saved.png"), [1]).unwrap();
+            fs::write(root.join("unread.png"), [2]).unwrap();
+            let held = super::hold_completed(&root, 2, parent.path(), None).unwrap();
+            let recovery = held.root.clone();
+            let duplicate = recovery.join("saved.png");
+            let lock = locked.then(|| fs::OpenOptions::new().read(true).share_mode(0).open(&duplicate).unwrap());
+            let mut scan = feeder_scan();
+            scan.files.push(("saved.png".into(), vec![1]));
+            scan.record_stop(None);
+            report_pending_recovery(&mut scan, Some(held), 2, &root);
+            drop(lock);
+            let warning = scan.finish().unwrap().warning.unwrap();
+            assert_eq!(warning.contains("unwanted links could not be removed"), locked, "{warning}");
+            assert_eq!(duplicate.exists(), locked);
+            assert_eq!(fs::read(recovery.join("unread.png")).unwrap(), [2]);
+        }
+    }
+
+    #[test]
+    fn normal_stop_cleans_the_separate_held_links() {
+        let parent = tempfile::tempdir().unwrap();
+        let spool = Spool::create(parent.path()).unwrap();
+        let root = spool.path().join("pages");
+        fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        if !hard_links_supported(&root) {
+            return;
+        }
+        fs::write(root.join("page-1.png"), [1]).unwrap();
+        let mut scan = feeder_scan();
+        let (status, saved, _, held) = stop_keeping_completed(
+            &root,
+            1,
+            &mut scan,
+            |root, count| super::hold_completed(root, count, parent.path(), Some(spool.held_cleanup.clone())),
+            || Some(AsyncStatus::Canceled),
+        );
+        assert!(saved.is_ok());
+        let held = held.unwrap();
+        let recovery = held.root.clone();
+        held.note_unread(&mut scan);
+        drop(held);
+        scan.record_stop(status);
+        let scan = scan.finish().unwrap();
+        assert_eq!(scan.stop, Some(StopOutcome::Cancelled));
+        assert!(scan.warning.is_none_or(|warning| !warning.contains(UNREAD)));
+        assert!(spool.cleanup().is_none());
+        assert!(!recovery.exists());
+    }
+
+    #[test]
     fn a_held_page_is_said_to_be_missing_only_when_no_later_read_gives_it() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
@@ -4199,5 +4807,91 @@ mod tests {
         assert_eq!(first_completed(listing(MOST_FILES + 1), over).len(), MOST_FILES);
         // The same count with one more file, unfinished, from that moment: which is unknown, so none is kept.
         assert!(first_completed(listing(MOST_FILES + 2), over).is_empty());
+    }
+
+    #[test]
+    fn only_the_busy_and_locked_codes_are_tried_again_when_opening() {
+        use windows::Win32::Devices::ImageAcquisition::{WIA_ERROR_BUSY, WIA_ERROR_DEVICE_LOCKED, WIA_ERROR_OFFLINE, WIA_ERROR_WARMING_UP};
+        assert!(busy_refusal(&windows::core::Error::from(WIA_ERROR_BUSY)));
+        assert!(busy_refusal(&windows::core::Error::from(WIA_ERROR_DEVICE_LOCKED)));
+        assert!(!busy_refusal(&windows::core::Error::from(WIA_ERROR_WARMING_UP)), "a scanner warming up was tried again");
+        assert!(!busy_refusal(&windows::core::Error::from(WIA_ERROR_OFFLINE)));
+        assert!(!busy_refusal(&refused("Another refusal.")));
+    }
+
+    #[test]
+    fn an_opening_refusal_is_retried_only_when_busy_and_names_its_stage() {
+        use windows::Win32::Devices::ImageAcquisition::{WIA_ERROR_BUSY, WIA_ERROR_WARMING_UP};
+        let busy = refused_opening::<()>(&windows::core::Error::from(WIA_ERROR_BUSY));
+        let Attempt::Busy(busy) = busy else { panic!("a busy opening was not retried") };
+        assert_eq!((busy.kind(), busy.windows_code()), (ErrorKind::Busy, Some(WIA_ERROR_BUSY.0)));
+        assert!(busy.message().contains(OPENING), "{}", busy.message());
+        let warming = refused_opening::<()>(&windows::core::Error::from(WIA_ERROR_WARMING_UP));
+        let Attempt::Final(warming) = warming else { panic!("a warming-up scanner was tried again") };
+        assert_eq!(warming.windows_code(), Some(WIA_ERROR_WARMING_UP.0));
+        assert!(warming.message().contains(OPENING));
+    }
+
+    #[test]
+    fn a_busy_refusal_at_a_later_stage_keeps_its_code_and_names_the_stage() {
+        use windows::Win32::Devices::ImageAcquisition::WIA_ERROR_BUSY;
+        for stage in [PROBING, CONFIGURING, SUBMITTING] {
+            let staged = describe(&windows::core::Error::from(WIA_ERROR_BUSY)).at_stage(stage);
+            assert_eq!((staged.kind(), staged.windows_code()), (ErrorKind::Busy, Some(WIA_ERROR_BUSY.0)));
+            assert!(staged.message().contains(stage), "{}", staged.message());
+        }
+    }
+
+    #[test]
+    fn the_open_attempt_is_cut_to_the_budget_left_and_never_longer_than_its_limit() {
+        assert!(attempt_limit(None) <= OPEN_LIMIT, "an unbudgeted attempt waits longer than the opening limit");
+        let short = Duration::from_millis(400);
+        assert!(attempt_limit(Some(short)) <= short, "an attempt waited past the budget left");
+        assert!(attempt_limit(Some(Duration::from_secs(3600))) <= OPEN_LIMIT);
+    }
+
+    #[test]
+    fn a_status_poll_never_sleeps_past_the_deadline() {
+        let now = Instant::now();
+        assert!(poll_pause(now + Duration::from_millis(1), now) <= Duration::from_millis(1), "a millisecond left slept a whole poll");
+        assert_eq!(poll_pause(now, now), Duration::ZERO, "a spent deadline still slept");
+        assert!(poll_pause(now + Duration::from_secs(30), now) <= Duration::from_millis(40), "a poll slept longer than its interval");
+    }
+
+    #[test]
+    fn an_open_operation_is_not_started_at_or_after_its_deadline() {
+        let began = Instant::now();
+        let shared = began + Duration::from_secs(3);
+        // Before the deadline the operation may start.
+        assert!(start_gate::<()>(began, Some(shared), shared, Some(Duration::from_secs(3))).is_none());
+        // Setup spent the shared budget: expired, and the operation is not started.
+        let spent = start_gate::<()>(shared, Some(shared), shared, Some(Duration::from_secs(3)));
+        assert!(matches!(spent, Some(Attempt::Expired(_))), "expired work was started");
+        // Setup spent one attempt's limit with budget left: final, as that timeout is.
+        let limited = start_gate::<()>(began + OPEN_LIMIT, Some(began + Duration::from_secs(30)), began + OPEN_LIMIT, Some(Duration::from_secs(30)));
+        assert!(matches!(limited, Some(Attempt::Final(_))), "an attempt-limit timeout was treated as budget expiry");
+        // A zero configured wait has no shared deadline: its one ordinary attempt still stops at its own limit.
+        let ordinary = start_gate::<()>(began + OPEN_LIMIT, None, began + OPEN_LIMIT, None);
+        assert!(matches!(ordinary, Some(Attempt::Final(_))));
+        assert!(start_gate::<()>(began, None, began + OPEN_LIMIT, None).is_none());
+    }
+
+    #[test]
+    fn a_stopped_open_attempt_is_classed_by_why_it_stopped() {
+        use windows::Win32::Devices::ImageAcquisition::WIA_ERROR_BUSY;
+        let timeout = || ScanError::new(ErrorKind::Offline, "Windows timed out opening the selected scanner.");
+        // The budget imposed the timeout: the last busy refusal stands in for it.
+        let expired = stopped_attempt::<()>(Some(ErrorKind::Offline), Some(Duration::from_secs(3)), timeout());
+        assert!(matches!(expired, Attempt::Expired(_)), "a budget timeout replaced the busy refusal");
+        // The attempt's own limit fired with budget left: the operation may still run, so nothing is retried.
+        let limited = stopped_attempt::<()>(Some(ErrorKind::Offline), Some(Duration::from_secs(30)), timeout());
+        assert!(matches!(limited, Attempt::Final(_)), "an attempt-limit timeout was treated as budget expiry");
+        // A cancel is final, and a failed status read is final with its stage named when it is a busy refusal.
+        let cancelled = stopped_attempt::<()>(Some(ErrorKind::Cancelled), Some(Duration::from_secs(3)), ScanError::cancelled());
+        assert!(matches!(cancelled, Attempt::Final(_)));
+        let status = stopped_attempt::<()>(None, Some(Duration::from_secs(3)), describe(&windows::core::Error::from(WIA_ERROR_BUSY)));
+        let Attempt::Final(status) = status else { panic!("a failed status read was retried") };
+        assert_eq!(status.windows_code(), Some(WIA_ERROR_BUSY.0));
+        assert!(status.message().contains(OPENING), "{}", status.message());
     }
 }

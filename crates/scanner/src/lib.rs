@@ -6,8 +6,14 @@
 //! cancelled job. Check [`Acquisition::check_before_retry`] and [`ScanError::check_before_retry`]
 //! for an unconfirmed job before retrying. Another process can still submit a job
 //! to that scanner.
+//!
+//! Opening a Windows scanner that its driver refuses as busy or locked is tried again within a bounded wait, which
+//! `windows_scan::WindowsScanner::open_with_busy_wait` sets (30 seconds by default). Only the open is retried: a
+//! capability probe, configuration or a submitted job never is. Opening again is not permission to submit a job: a
+//! scanner may still refuse with `Resting` or `CheckRequired`.
 
 #![cfg(not(target_arch = "wasm32"))]
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
 
 mod capabilities;
 mod client;

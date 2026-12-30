@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::client::XML_LIMIT;
+use crate::client::{ManualClock, Wait, Worker, XML_LIMIT, fail_worker_start};
 
 // The OS can reuse a listener's port while a previous device is still cooling down.
 // Each simulated device gets its own identity, shared by all jobs against that fixture.
@@ -103,6 +103,16 @@ fn check_ticket(ticket: &[u8], glass: bool) {
 }
 
 fn serve_with_cancel(replies: Vec<Reply>, cancel_on_transfer: Option<std::sync::Arc<AtomicBool>>) -> (Scanner, Server) {
+    serve_timed(replies, cancel_on_transfer, None)
+}
+
+/// As [`serve_with_cancel`]; a request with "hold headers" gets no reply, and `held` names the wait it leaves the client
+/// in and the clock that ends that wait.
+fn serve_timed(
+    replies: Vec<Reply>,
+    cancel_on_transfer: Option<std::sync::Arc<AtomicBool>>,
+    held: Option<(std::sync::Arc<ManualClock>, Wait)>,
+) -> (Scanner, Server) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let scanner = fixture_scanner(&listener);
     listener.set_nonblocking(true).unwrap();
@@ -172,6 +182,8 @@ fn serve_with_cancel(replies: Vec<Reply>, cancel_on_transfer: Option<std::sync::
             }
             if headers == "hold headers" {
                 held_transfer = Some(stream);
+                let (clock, wait) = held.as_ref().expect("a clock that ends the held request");
+                clock.expire(*wait);
                 continue;
             }
             if headers == "hold for cancel during body" {
@@ -2384,6 +2396,134 @@ fn cancellation_stops_the_feeder_while_next_document_is_blocked() {
     server.join().unwrap();
 }
 
+/// The requests a fake scanner counts: job creations, releases and document requests.
+#[derive(Default)]
+struct Counted {
+    posts: std::sync::atomic::AtomicUsize,
+    deletes: std::sync::atomic::AtomicUsize,
+    documents: std::sync::atomic::AtomicUsize,
+}
+
+/// A scanner that accepts a feeder job and counts what the scan sends it. Document requests are answered with a retry,
+/// and every status read says the job is still processing, so a retry window opens if the scan asks for one. The
+/// background status read asks as well, so each answer is the same however often it is asked.
+fn counting_scanner(counted: std::sync::Arc<Counted>) -> (Scanner, std::thread::JoinHandle<()>) {
+    answering_concurrently(
+        move |line| {
+            let reply = |status: &str, headers: &str, body: &str| {
+                format!("HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).into_bytes()
+            };
+            if line.starts_with("POST") {
+                counted.posts.fetch_add(1, Ordering::AcqRel);
+                reply("201 Created", "Location: /eSCL/ScanJobs/one\r\n", "")
+            } else if line.starts_with("DELETE") {
+                counted.deletes.fetch_add(1, Ordering::AcqRel);
+                reply("204 No Content", "", "")
+            } else if line.contains("NextDocument") {
+                counted.documents.fetch_add(1, Ordering::AcqRel);
+                reply("503 Service Unavailable", "Retry-After: 0\r\n", "")
+            } else if line.contains("ScannerStatus") {
+                reply("200 OK", "", "<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Processing</JobState></JobInfo></ScannerStatus>")
+            } else {
+                reply("404 Not Found", "", "")
+            }
+        },
+        Duration::from_secs(2),
+    )
+}
+
+#[test]
+fn a_cancel_monitor_that_cannot_start_releases_the_job_once_and_sends_no_document_request() {
+    let counted = std::sync::Arc::new(Counted::default());
+    let (scanner, server) = counting_scanner(counted.clone());
+    fail_worker_start(Some(Worker::Monitor));
+    let result = scanner.acquire(&Capabilities::parse(&caps()).unwrap(), duplex(), || false, |_| {});
+    fail_worker_start(None);
+    server.join().unwrap();
+    let error = result.expect_err("the scan cannot watch its job");
+    assert_eq!(error.kind(), ErrorKind::Other, "{error}");
+    assert!(error.message().contains("could not start a thread to watch for cancellation"), "{error}");
+    assert_eq!(counted.posts.load(Ordering::Acquire), 1, "the feeder job is created once");
+    assert_eq!(counted.deletes.load(Ordering::Acquire), 1, "the job is released once");
+    assert_eq!(counted.documents.load(Ordering::Acquire), 0, "no document is requested from a job the scan cannot watch");
+}
+
+#[test]
+fn a_status_worker_that_cannot_start_stops_the_monitor_and_releases_the_job_once() {
+    let counted = std::sync::Arc::new(Counted::default());
+    let (scanner, server) = counting_scanner(counted.clone());
+    fail_worker_start(Some(Worker::Status));
+    let result = scanner.acquire(&Capabilities::parse(&caps()).unwrap(), duplex(), || false, |_| {});
+    fail_worker_start(None);
+    // The monitor started before the status worker failed, so the scan could only finish by stopping and joining it.
+    server.join().unwrap();
+    let error = result.expect_err("the scan cannot read the job's status");
+    assert_eq!(error.kind(), ErrorKind::Other, "{error}");
+    assert!(error.message().contains("could not start a thread to read the job's status"), "{error}");
+    assert_eq!(counted.posts.load(Ordering::Acquire), 1, "the feeder job is created once");
+    assert_eq!(counted.deletes.load(Ordering::Acquire), 1, "the job is released once");
+    assert_eq!(counted.documents.load(Ordering::Acquire), 0, "no document is requested from a job the scan cannot read");
+}
+
+#[test]
+fn a_create_watchdog_that_cannot_start_submits_no_job() {
+    let counted = std::sync::Arc::new(Counted::default());
+    let (scanner, server) = counting_scanner(counted.clone());
+    fail_worker_start(Some(Worker::CreateWatchdog));
+    let result = scanner.acquire(&Capabilities::parse(&caps()).unwrap(), duplex(), || false, |_| {});
+    fail_worker_start(None);
+    server.join().unwrap();
+    let error = result.expect_err("the scan cannot watch the job's creation");
+    assert_eq!(error.kind(), ErrorKind::Other, "{error}");
+    assert!(error.message().contains("could not start a thread to watch for cancellation"), "{error}");
+    assert_eq!(counted.posts.load(Ordering::Acquire), 0, "nothing is submitted before its watchdog starts");
+    assert_eq!(counted.deletes.load(Ordering::Acquire), 0, "no job was held to release");
+}
+
+#[test]
+fn a_retry_deadline_watchdog_that_cannot_start_sends_no_retry() {
+    let counted = std::sync::Arc::new(Counted::default());
+    let (scanner, server) = counting_scanner(counted.clone());
+    fail_worker_start(Some(Worker::HeaderWatchdog));
+    let result = scanner.acquire(&Capabilities::parse(&caps()).unwrap(), duplex(), || false, |_| {});
+    fail_worker_start(None);
+    server.join().unwrap();
+    let error = result.expect_err("the scan cannot watch the retry deadline");
+    assert_eq!(error.kind(), ErrorKind::Other, "{error}");
+    assert!(error.message().contains("could not start a thread to watch the retry deadline"), "{error}");
+    assert_eq!(counted.posts.load(Ordering::Acquire), 1, "the feeder job is created once");
+    assert_eq!(counted.documents.load(Ordering::Acquire), 1, "the retry is not sent without the deadline watchdog");
+    assert_eq!(counted.deletes.load(Ordering::Acquire), 1, "the job is released once");
+}
+
+#[test]
+fn a_cancel_heard_when_the_monitor_cannot_start_still_releases_the_job_once() {
+    let counted = std::sync::Arc::new(Counted::default());
+    let (scanner, server) = counting_scanner(counted.clone());
+    // The cancel arrives once the job is held and the scan is about to transfer, which the Scanning event marks:
+    // before that the creation watchdog would hear it instead, and this test is about the transfer's way out.
+    let cancel = std::sync::Arc::new(AtomicBool::new(false));
+    let heard = cancel.clone();
+    fail_worker_start(Some(Worker::Monitor));
+    let result = scanner.acquire_with_progress(
+        &Capabilities::parse(&caps()).unwrap(),
+        duplex(),
+        || cancel.load(Ordering::Acquire),
+        |event| {
+            if matches!(event, ScanEvent::Scanning) {
+                heard.store(true, Ordering::Release);
+            }
+        },
+    );
+    fail_worker_start(None);
+    server.join().unwrap();
+    let error = result.expect_err("the scan is cancelled");
+    assert_eq!(error.kind(), ErrorKind::Cancelled, "{error}");
+    assert_eq!(counted.posts.load(Ordering::Acquire), 1, "the feeder job is created once");
+    assert_eq!(counted.deletes.load(Ordering::Acquire), 1, "the cancelled job is released once");
+    assert_eq!(counted.documents.load(Ordering::Acquire), 0, "no document is requested after the cancel");
+}
+
 #[test]
 fn polled_feeder_fault_interrupts_the_incomplete_document_and_keeps_the_first() {
     let (scanner, server) = serve(vec![
@@ -2501,7 +2641,8 @@ fn cancelling_during_release_keeps_the_diagnostic_image_count() {
     assert!(error.message().contains("reported 2 scanned images"), "{error}");
 }
 
-/// Hold the first document request or a retry until its header deadline.
+/// Hold the first document request until its header deadline, or a retry until the watchdog stops it at the retry
+/// window's edge, on a clock the server moves there.
 /// The scripted server checks the DELETE and the following glass ticket in order.
 pub(crate) fn held_feeder_then_glass(retry: bool) -> (Scanner, Capabilities, Settings, impl FnOnce()) {
     let mut replies = vec![status("ScannerAdfLoaded"), create()];
@@ -2527,7 +2668,10 @@ pub(crate) fn held_feeder_then_glass(retry: bool) -> (Scanner, Capabilities, Set
         Reply("GET","/eSCL/ScannerStatus",200,"",b"<ScannerStatus><JobInfo><JobUri>/ScanJobs/one</JobUri><JobState>Completed</JobState></JobInfo></ScannerStatus>".to_vec()),
         Reply("DELETE",JOB,204,"",vec![]),
     ]);
-    let (scanner, server) = serve(replies);
+    let clock = ManualClock::new();
+    let wait = if retry { Wait::Edge } else { Wait::Reply(ureq::Timeout::RecvResponse) };
+    let (scanner, server) = serve_timed(replies, None, Some((clock.clone(), wait)));
+    let scanner = scanner.with_clock(&clock);
     (scanner, Capabilities::parse(&shared_caps()).unwrap(), Settings { source: Source::AutoDuplex, ..duplex() }, move || {
         server.join().unwrap();
     })

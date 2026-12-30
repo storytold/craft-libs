@@ -2,7 +2,8 @@
 
 use craft_behavior::kurbo::{Affine, BezPath, Point, Vec2};
 
-use craft_behavior::{Axis, CanvasView};
+use craft_behavior::CanvasView;
+use craft_behavior::geometry::SnapKinds;
 use craft_keymap::Mods;
 use craft_ui::canvas::Snap;
 use craft_ui::canvas_controls::path_runs;
@@ -72,11 +73,11 @@ impl ObjectView {
         path_runs(&self.view, &(self.object * path.clone()))
     }
 
-    /// The object point `p` snapped as the canvas snaps the document point it shows.
-    pub(crate) fn snapped(&self, snap: Option<&Snap>, p: Point, mods: Mods) -> Point {
+    /// The object point `p` snapped to `kinds` as the canvas snaps the document point it shows.
+    pub(crate) fn snapped(&self, snap: Option<&Snap>, p: Point, mods: Mods, kinds: SnapKinds) -> Point {
         let Some(snap) = snap else { return p };
         let doc = self.object * p;
-        self.inverse * Point::new(snap.apply(Axis::Y, doc.x, mods), snap.apply(Axis::X, doc.y, mods))
+        self.inverse * snap.apply_point(doc, mods, kinds)
     }
 }
 

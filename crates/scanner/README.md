@@ -66,8 +66,7 @@ process. A folder left to be removed once its driver stops, which then cannot be
   Windows uses the system scanner API, and `twain` reaches a scanner whose driver is available only through
   TWAIN. `twain` loads the TWAIN manager the user installed (`TWAINDSM.dll`) from the app's own folder or the
   Windows system folder, never `PATH` or the working folder, at run time and ships, links and reads none of it.
-  Windows gives back a module of that name the app's process has already loaded, wherever it came from, so an app
-  that loads a TWAIN manager itself has chosen the one `twain` uses. A
+  It is loaded by its full path, so one the app's process has already loaded from elsewhere is not used. A
   64-bit app can use only 64-bit TWAIN drivers. Each TWAIN session enters a single-threaded COM apartment, which
   some drivers need; listing and opening run on the calling thread, so call `twain::installed` and
   `TwainScanner::open` from a thread that is not already in the multithreaded apartment: on a thread that is,
@@ -79,6 +78,21 @@ process. A folder left to be removed once its driver stops, which then cannot be
   A failure Windows reported carries its code in `ScanError::windows_code` (and `WindowsScan::windows_code`
   when pages survived). Windows can report a failure as an unspecified error (`0x80004005`) with nothing
   scanned: ask the user to check the sheets and offer a retry rather than treating it as final.
+  Opening a scanner that Windows refuses as busy or locked, such as one still finishing a cancelled job, is tried
+  again for up to 30 seconds by default. `WindowsScanner::open_with_busy_wait` takes that wait, and
+  `with_open_busy_wait` gives it to the reopen that `prepare` and acquisition make; zero makes one attempt and no
+  retry, and a wait over 10 minutes is taken as 10 minutes. The pauses grow from 250 ms to 2 s. The wait is one
+  budget counted from before the first attempt, and
+  each attempt's own 10-second limit is cut to the budget left, so no attempt starts after the budget is spent. When
+  it runs out, the last busy refusal is returned with the time waited, keeping its kind and Windows code; it is never
+  reported as `Resting` or `Offline`. Cancellation is checked before each attempt, during each pause (at least every
+  50 ms) and after an open that just succeeded, and `open_until` and `prepare_until` return `Cancelled` promptly.
+  Cancellation and the timeout are cooperative: a driver call that cannot be interrupted is not a hard wall-clock
+  limit. Only the opening is retried, and only for the busy and device-locked codes, and only while the open operation
+  has not started or has ended. A warming-up scanner returns at once. The capability probes, configuration,
+  submission and transfer are never retried, so no job is submitted twice; a busy refusal in those steps names the
+  step, such as "while configuring the scanner". Opening a scanner, or preparing it, does not start or clear a rest,
+  and success is not permission to submit: a later acquisition may still refuse with `Resting` or `CheckRequired`.
   `WindowsJob::acquire` creates a unique folder under the process temporary directory.
   `WindowsJob::acquire_in` lets an app choose an existing parent directory, for example one
   with an independently enforced storage quota. Keep it available until the driver stops.
@@ -89,9 +103,10 @@ process. A folder left to be removed once its driver stops, which then cannot be
   and can exceed those limits between checks or keep writing after cancellation. Applications
   that require a hard disk limit must enforce it separately for the process writing the files.
   If Windows still owns the job or cleanup fails, the warning or error names the scan folder under
-  the selected directory. It may contain document files. A stop keeps the completed pages through
-  hard links in a folder of their own inside the scan folder, so it is removed, or left and named,
-  with that folder. The scanning process holds each of its folders open so that no other process can
+  the selected directory. It may contain document files. A stop holds completed candidates through
+  hard links in a separate `craft-recovery-` folder beside the original `craft-scan-` folder,
+  under the same private parent. Ordinary scans remove these links; a later scan retries a failed
+  ordinary removal in the same process. The scanning process holds each driver's scan folder open so that no other process can
   delete it, and Windows closes that handle when the process ends, however it ends. So an app, a
   restarted one included, deletes a left `craft-scan-` folder only once
   `windows_scan::scan_folder_in_use` says no. That answer says no process holds the folder now, not
@@ -109,8 +124,21 @@ process. A folder left to be removed once its driver stops, which then cannot be
   It keeps that place when the list could be read only in part, too.
   A completed file that cannot be read as the stop is asked for, as while the driver still has it
   open, is read again once the job has stopped, or three seconds after the stop was asked for when
-  Windows has not confirmed it by then. A page that no read has given by the time the scan
-  returns is not in it: `warning` says so, and its file goes with the scan folder when the job ends.
+  Windows has not confirmed it by then. A page still unread is not among the returned pages.
+  If the stop is unconfirmed and an eligible link may still hold an unread page, the warning or
+  error names the separate recovery folder and the original scan folder. The original scan folder
+  and scanner lease follow the normal completion watcher. Wait until
+  `windows_scan::scan_folder_in_use` says the original folder is no longer in use before checking
+  or copying the links. Only the existing completed candidates are linked, not arbitrary spool
+  files. Known sizes and candidate counts are checked against the remaining return limits; a
+  metadata I/O error may leave size unknown. If an unwanted link could not be removed, the
+  warning says the recovery folder can also contain previously returned or over-limit pages.
+  The completion count by itself does not prove a candidate is complete. Verify before importing;
+  nothing is imported automatically. Delete the recovery folder manually when done. Do not
+  automatically sweep `craft-recovery-` folders on restart: an unread-page handoff
+  deliberately survives both future scans and process exit. It is not a retry of the scanner job.
+  If the links could not be made, are gone, or the remaining return limits cannot accommodate them,
+  the warning or error says no recovery link was retained. Recovery does not impose a disk quota.
   A file the final list cannot name is looked for in the scan folder only when the job completed:
   after a stop or a failure, a file the driver had not finished could be taken for it. Windows
   documents no promise that a completed job's folder holds only finished files, so a page taken
@@ -130,6 +158,68 @@ process. A folder left to be removed once its driver stops, which then cannot be
   the paper has stopped moving. Check the actual source before giving device guidance.
   If Windows cannot confirm a stop, the watcher keeps the device and folder reserved. After ten
   minutes it polls less often. An unreadable status can keep the reservation for the life of the process.
+
+## Windows hardware check
+
+Run once, on a Windows machine with the scanner attached, to produce the hardware receipt for a pull request:
+
+Procedure, from a clean checkout of the commit under test:
+
+```text
+git status --porcelain            # must print nothing: the tree is clean
+git rev-parse HEAD                # the full commit id to pass below
+cargo run --locked -p craft-scanner --example wia_hardware_check -- [part of the scanner's name] <full commit id>
+```
+
+`--locked` builds the dependencies the lock file pins. The revision may also come from `CRAFT_SCANNER_REV`. Without an
+exact commit id the receipt says "not recorded" and cannot pass. The author passes the commit id that `git rev-parse HEAD`
+printed for the clean tree, and shares only the block between the `=== WIA hardware check ===` and `=== end ===` lines.
+The scanner is chosen by part of its name, or by number. The receipt shows the scanner's model and a shortened SHA-256 of its device
+id, not the id, and no full folder path. The id is hidden before the scanner is opened, and every line the run prints,
+including driver warnings and errors, has the id and the folder paths replaced, so a failure early in the run cannot
+print them either.
+
+It scans one page on the glass, then from the feeder with the scan cancelled after the first page completes. It prints
+each file returned and each kept for recovery, with its size and SHA-256 (of the bytes the library returned or
+recovered), then checks whether the device opens again, and ends with a summary block to paste into the pull request.
+The summary gives the revision, platform, scanner model, settings, and a PASS, FAIL or NOT CHECKED line per check. The
+process exits zero only for PASS or PASS WITH UNCHECKED ITEMS; a FAIL, a NOT COMPLETED run, or a platform where the check
+does not run (no result is made) exits nonzero.
+
+The summary's `Counts` lines give the driver's completed-file count for each scan, and for the feeder the count at which
+the cancel was sent (or "not sent"). A glass scan must return exactly one page, where its file's page count is checked. A
+receipt without an exact commit id (a full SHA, 40 or 64 hex digits) is a FAIL, as its revision line then names no commit
+and the receipt cannot pass.
+
+A clean run's best result is PASS WITH UNCHECKED ITEMS, not PASS, and that is not a failure. The incomplete-page line is
+NOT CHECKED unless an incomplete file is found, and the recovery line is NOT CHECKED when no recovery folder was made,
+even after a confirmed cancel. Those lines are the checks the run does not make. The feeder's cancel is split into two
+lines: "first page returned after the cancel" is PASS when the page came back, and "cancel confirmed by driver" is PASS
+only when the driver confirmed the cancel. A slow confirmation (`Unconfirmed`) or any other stop outcome is NOT CHECKED,
+with the outcome named, never FAIL: the library keeps the job's folder until its watcher releases it.
+
+What the checks do and do not show:
+
+- An end marker (PNG `IEND`, JPEG `EOI`, PDF `%%EOF`) shows only that a file was not cut short. It is not a decode, and
+  the hashes are not compared with anything the driver wrote on its own.
+- A page count is checked only for PNG and JPEG, one image per file. A returned or kept file in any other format (such as
+  TIFF or a multi-page PDF) is NOT CHECKED for its page count, and the format is named.
+- Whether the cancel left an incomplete page that was neither returned nor kept is NOT CHECKED. An incomplete file that
+  is returned or kept is a FAIL.
+- The pages a feeder run returns and keeps are compared with the driver's completed count, where each page count is checked
+  (PNG and JPEG). A mismatch is a FAIL. The driver's count can include a page that Windows removed after a failure; such a
+  FAIL is a reason to look at the files and the driver's warning, not proof of a device fault.
+- An empty or absent recovery folder is NOT CHECKED, not a PASS. A scan folder that cannot be listed is NOT CHECKED for
+  its release; a recovery folder that cannot be read is a FAIL.
+- The format is not pinned: the public `Settings` has no format option, so the driver chooses it.
+
+Before any scan, the run checks its SHA-256 against published values; a mismatch is a FAIL and no scan is made. After each
+scan it waits up to ten minutes for the scan folder to be released. Only a released folder (Ready) lets the run read its
+recovery files and reopen the device. If the wait ends with the folder still in use (Pending), or the folder cannot be
+listed (Unknown), those lines are NOT CHECKED with the reason, and no recovery file is read. A source that
+cannot be scanned is a FAIL line, and the run still reaches the summary. It uses the `windows_scan` API and the crate's
+public types (`Capabilities`, `ScanError`, `ScanEvent`, `Settings`, `Source`, `StopOutcome`), and `chrono` for
+timestamps, which the crate already depends on; it adds no dependency.
 
 ## Testing discovery
 
@@ -160,10 +250,11 @@ another job and which settings the driver actually reported. Divergent rules can
 pages or send a second job while the first is stopping.
 
 Under [RFC-0010](https://github.com/storytold/craft-contrib/blob/main/rfcs/0010-shared-infrastructure-admission.md),
-the proposed basis for admission with one consumer is a common platform contract. The proposal is for
-the craft-libs maintainers to oversee compatibility, releases and security updates and review continued
-shared ownership at the first release after adoption if no second app has adopted it. The team assignment,
-milestone and admission exception await maintainer confirmation. The crate's one lint exception is TWAIN's: under
+[FredApps approved admission](https://github.com/storytold/craft-libs/pull/7757#issuecomment-7989267661)
+with PdfCraft as the first consumer because acquisition and device ownership require a shared backend
+contract. The craft-libs maintainers own compatibility, releases and security updates, and will review
+continued shared ownership at the first release after adoption if no second app has adopted it.
+The crate's one lint exception is TWAIN's: under
 [RFC-0137](https://github.com/storytold/craft-contrib/blob/main/rfcs/0137-windows-twain-unsafe.md) its `Cargo.toml`
 copies the workspace lints with `unsafe_code = "deny"` instead of `"forbid"`, allowed only in `src/twain/ffi.rs`.
 

@@ -300,12 +300,10 @@ impl Dpi {
         let first = ends[0].max(1.0);
         let last = ends[1].min(f64::from(i32::MAX)).min(first + (GRID_WALK - 1) as f64);
         let mut values = Vec::new();
-        let mut n = first;
-        while n <= last {
-            if on_grid(n) {
+        for n in (first as i64)..=(last as i64) {
+            if on_grid(n as f64) {
                 values.push(n as u32);
             }
-            n += 1.0;
         }
         // Offered: the common resolutions and whole ends on the grid, or else its first values, so the mode is
         // not lost.

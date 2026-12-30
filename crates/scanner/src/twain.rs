@@ -4,7 +4,7 @@
 //!
 //! The manager (TWAINDSM.dll) and the driver it loads run inside this process and are not part of this crate:
 //! it loads the manager from the application or Windows system folder at run time and ships, links and reads none of it.
-//! Windows gives back a module of that name the process has already loaded, wherever it came from. The calls
+//! It is loaded by its full path, so one of that name the process has already loaded from elsewhere is not used. The calls
 //! that cross into them are in the private `ffi` module; this file is safe code that negotiates a scan and runs it. A 64-bit app can
 //! use only 64-bit TWAIN drivers.
 //!
@@ -1096,35 +1096,53 @@ fn scan_with(
     cancelled: &dyn Fn() -> bool,
     report: &dyn Fn(ScanEvent),
 ) -> Result<TwainScan, ScanError> {
+    // An empty feeder whose attempt records a stop is the scan's error: the stop was asked for, so no glass scan
+    // follows it, and the caller keeps that attempt's stop outcome.
+    let mut stopped = None;
     crate::capabilities::feeder_then_glass(settings.source, |source| {
-        let asked = settings.with_source(source);
-        // A stop asked while the Source was being set up stays with that attempt's error, as one asked during its
-        // transfer does (`run`): the Source was never enabled, so the request found a scan that failed. An empty
-        // feeder then sends no automatic scan on to the glass, whose settings would be written for nothing.
-        let deskew = configure(d, asked).map_err(|error| if cancelled() { error.with_stop(source, Some(StopOutcome::Failed)) } else { error })?;
-        report(ScanEvent::Scanning);
-        // The person may change the source or straightening in the driver's own window: then what the driver reports
-        // once a page is ready names the pages, not what was asked.
-        let mut effective = None;
-        // An empty feeder (TWCC_NOMEDIA) with no page received, on enable or on the first transfer as a feeder that cannot
-        // sense paper reports it, turns an automatic scan to the glass: `run` returns it only once the Source disabled
-        // cleanly, and a scan that kept any page is no error.
-        let scan = run(d, source, cancelled, report, &mut |d| {
-            // The source is known before the straightening is read, and stays known when that read fails.
-            let source = effective_source(d, asked)?;
-            effective = Some((source, deskew));
-            effective = Some((source, effective_deskew(d, asked, source)?));
-            Ok(())
-        });
-        let (source, deskew) = effective.unwrap_or((source, deskew));
-        // A scan that ended with no page, as one stopped before its first transfer, names that source with its stop too.
-        let mut scan = scan.map_err(|error| match error.stop_outcome() {
-            Some((_, stop)) => error.with_stop(source, Some(stop)),
-            None => error,
-        })?;
-        (scan.source, scan.deskew) = (source, deskew);
-        Ok(scan)
+        if let Some(error) = stopped.take() {
+            return Err(error);
+        }
+        let scan = scan_from(d, settings.with_source(source), cancelled, report);
+        stopped = scan.as_ref().err().filter(|error| error.stop_outcome().is_some()).cloned();
+        scan
     })
+}
+
+/// Apply the settings and scan the one source they name.
+fn scan_from(
+    d: &mut (impl Negotiate + Driver),
+    asked: Settings,
+    cancelled: &dyn Fn() -> bool,
+    report: &dyn Fn(ScanEvent),
+) -> Result<TwainScan, ScanError> {
+    let source = asked.source;
+    // A stop asked while the Source was being set up stays with that attempt's error, as one asked during its
+    // transfer does (`run`): the Source was never enabled, so the request found a scan that failed. An empty
+    // feeder then sends no automatic scan on to the glass, whose settings would be written for nothing.
+    let deskew = configure(d, asked).map_err(|error| if cancelled() { error.with_stop(source, Some(StopOutcome::Failed)) } else { error })?;
+    report(ScanEvent::Scanning);
+    // The person may change the source or straightening in the driver's own window: then what the driver reports
+    // once a page is ready names the pages, not what was asked.
+    let mut effective = None;
+    // An empty feeder (TWCC_NOMEDIA) with no page received, on enable or on the first transfer as a feeder that cannot
+    // sense paper reports it, turns an automatic scan to the glass: `run` returns it only once the Source disabled
+    // cleanly, and a scan that kept any page is no error.
+    let scan = run(d, source, cancelled, report, &mut |d| {
+        // The source is known before the straightening is read, and stays known when that read fails.
+        let source = effective_source(d, asked)?;
+        effective = Some((source, deskew));
+        effective = Some((source, effective_deskew(d, asked, source)?));
+        Ok(())
+    });
+    let (source, deskew) = effective.unwrap_or((source, deskew));
+    // A scan that ended with no page, as one stopped before its first transfer, names that source with its stop too.
+    let mut scan = scan.map_err(|error| match error.stop_outcome() {
+        Some((_, stop)) => error.with_stop(source, Some(stop)),
+        None => error,
+    })?;
+    (scan.source, scan.deskew) = (source, deskew);
+    Ok(scan)
 }
 
 /// The source and straightening a Source reports once a page is ready, after its own window was shown. A driver

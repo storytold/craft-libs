@@ -1,6 +1,8 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 
+use craft_testkit::hostile::{HammerConfig, hammer};
+
 use super::*;
 use crate::Paper;
 
@@ -1535,23 +1537,60 @@ fn containers_are_read_from_their_own_header_and_a_runaway_count_is_refused() {
 }
 
 #[test]
+fn a_damaged_container_is_refused_or_its_stated_length_is_enough_to_read_it() {
+    let mut list = Vec::new();
+    list.extend_from_slice(&TWTY_FIX32.to_le_bytes());
+    list.extend_from_slice(&4u32.to_le_bytes());
+    list.extend_from_slice(&[0; 8]);
+    for dpi in [75.0, 150.0, 300.0, 600.0] {
+        list.extend_from_slice(&fix32(dpi).to_le_bytes());
+    }
+    for con_type in [TWON_ONEVALUE, TWON_ENUMERATION, TWON_ARRAY, TWON_RANGE] {
+        hammer(&HammerConfig::new("capability container", 1_000), &list, move |reply| {
+            // As `Memory::read` does: the length from the reply's start, then only what the reply holds of it.
+            let Some(bytes) = container_len(con_type, reply).and_then(|len| reply.get(..len)) else { return };
+            let numeric = u16_at(bytes, 0).and_then(item_size).is_some_and(|size| size <= 4);
+            let container = parse_container(con_type, bytes);
+            assert_eq!(container.is_some(), numeric, "the stated length did not cover the container");
+            if let Some(container) = container {
+                assert!(dpi_choices(&container).iter().all(|&dpi| accepts(&container, dpi)), "{container:?} offers a value it refuses");
+            }
+        });
+    }
+}
+
+#[test]
+fn a_damaged_page_is_refused_or_becomes_a_bmp_whose_pixels_start_inside_it() {
+    for (label, page) in [("page with a palette", dib(9, 3, 1)), ("page with a colour profile", v5(b"MBED", 128, 16))] {
+        hammer(&HammerConfig::new(label, 2_000), &page, |reply| {
+            // As `Memory::read` does: the length from the reply's start, then only what the reply holds of it.
+            let Some(page) = dib_len(&reply[..reply.len().min(128)], 1 << 20).ok().and_then(|len| reply.get(..len)) else { return };
+            let file = bmp(page, (300.0, 200.0)).expect("a page whose length could be read is a BMP");
+            let pixels = u32_at(&file, 10).expect("an offset") as usize;
+            assert!(pixels < file.len(), "the pixels start at {pixels} of a {}-byte file", file.len());
+        });
+    }
+}
+
+/// A 1×1, 24-bit page with a BITMAPV5HEADER (124 bytes): one padded row of pixels, then a 16-byte profile.
+fn v5(cs_type: &[u8; 4], profile: u32, size: u32) -> Vec<u8> {
+    let mut dib = vec![0u8; 124];
+    dib[0..4].copy_from_slice(&124u32.to_le_bytes());
+    dib[4..8].copy_from_slice(&1i32.to_le_bytes());
+    dib[8..12].copy_from_slice(&1i32.to_le_bytes());
+    dib[12..14].copy_from_slice(&1u16.to_le_bytes());
+    dib[14..16].copy_from_slice(&24u16.to_le_bytes());
+    // The colour-space type is stored as a little-endian number whose bytes read the tag backwards.
+    dib[56..60].copy_from_slice(&u32::from_be_bytes(*cs_type).to_le_bytes());
+    dib[112..116].copy_from_slice(&profile.to_le_bytes());
+    dib[116..120].copy_from_slice(&size.to_le_bytes());
+    dib.extend_from_slice(&[1, 2, 3, 0]);
+    dib.extend_from_slice(&[7; 16]);
+    dib
+}
+
+#[test]
 fn a_v5_page_keeps_the_colour_profile_that_follows_its_pixels() {
-    // A 1×1, 24-bit page with a BITMAPV5HEADER (124 bytes): one padded row of pixels, then a 16-byte profile.
-    let v5 = |cs_type: &[u8; 4], profile: u32, size: u32| {
-        let mut dib = vec![0u8; 124];
-        dib[0..4].copy_from_slice(&124u32.to_le_bytes());
-        dib[4..8].copy_from_slice(&1i32.to_le_bytes());
-        dib[8..12].copy_from_slice(&1i32.to_le_bytes());
-        dib[12..14].copy_from_slice(&1u16.to_le_bytes());
-        dib[14..16].copy_from_slice(&24u16.to_le_bytes());
-        // The colour-space type is stored as a little-endian number whose bytes read the tag backwards.
-        dib[56..60].copy_from_slice(&u32::from_be_bytes(*cs_type).to_le_bytes());
-        dib[112..116].copy_from_slice(&profile.to_le_bytes());
-        dib[116..120].copy_from_slice(&size.to_le_bytes());
-        dib.extend_from_slice(&[1, 2, 3, 0]);
-        dib.extend_from_slice(&[7; 16]);
-        dib
-    };
     let embedded = v5(b"MBED", 128, 16);
     assert_eq!(dib_len(&embedded, usize::MAX), Ok(144), "the profile after the pixels is part of the page");
     let file = bmp(&embedded, (0.0, 0.0)).expect("a BMP");
@@ -1577,7 +1616,7 @@ fn a_page_becomes_a_bmp_whose_pixels_start_after_its_palette() {
     let offset = u32_at(&file, 10).expect("an offset") as usize;
     assert_eq!(offset, 14 + 40 + 2 * 4, "the two palette entries come before the pixels");
     assert_eq!(file.len(), 14 + mono.len());
-    assert!(dib_len(&dib(4000, 4000, 24), 1024).is_err(), "a page over the limit is refused");
+    assert!(dib_len(&dib(40, 40, 24), 1024).is_err(), "a page over the limit is refused");
     assert!(dib_len(&dib(0, 4, 24), usize::MAX).is_err());
 }
 

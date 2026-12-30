@@ -106,9 +106,19 @@ impl ScanError {
         self.windows_code
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, test))]
     pub(crate) fn with_windows_code(mut self, code: Option<i32>) -> Self {
         self.windows_code = code;
+        self
+    }
+
+    /// Say which step of a scan a busy refusal came from, as `stage` names it (`while configuring the scanner`), so a
+    /// hardware report shows where Windows refused. Only a busy refusal is changed; its kind and Windows code stay.
+    #[cfg(any(windows, test))]
+    pub(crate) fn at_stage(mut self, stage: &str) -> Self {
+        if self.kind == ErrorKind::Busy {
+            self.append_detail(&format!("It was refused {stage}."));
+        }
         self
     }
 
@@ -124,7 +134,7 @@ impl ScanError {
         self
     }
 
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", test))]
     pub(crate) fn append_detail(&mut self, note: &str) {
         self.message = joined(&self.message, note);
     }
