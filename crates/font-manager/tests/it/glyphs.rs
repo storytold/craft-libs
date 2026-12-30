@@ -717,6 +717,53 @@ fn one_glyph_is_selected_and_stays_so_in_another_font() {
     assert!(selected(&fx, 'Ĉ') && !selected(&fx, '→'), "a new mark takes the selection, from the row too");
 }
 
+/// storytold/photocraft#30341: the highlight was lost once the panel had been closed for half a second.
+#[trial]
+fn the_highlight_is_on_its_glyph_after_the_panel_was_closed() {
+    struct Host {
+        open: bool,
+        family: String,
+        settings: GlyphsPanelSettings,
+    }
+    let mut settings = GlyphsPanelSettings::default();
+    settings.recent = vec![saved('→')];
+    let host = Rc::new(RefCell::new(Host { open: true, family: "One".to_owned(), settings }));
+    let shown = Rc::clone(&host);
+    let mut style = "Regular".to_owned();
+    let mut fx = Fixture::new(move |ui| {
+        let Host { open, family, settings } = &mut *shown.borrow_mut();
+        if *open {
+            // The host marks the same character all the time.
+            let panel = GlyphsPanel::new("Glyphs", &Shifted, Bind::bound(family), Bind::bound(&mut style), Bind::bound(settings));
+            panel.marked(GlyphCell::Char('ć')).show(ui);
+        }
+    });
+    fx.in_room(Room::Window).settle();
+    let reopen = |fx: &mut Fixture, family: &str| {
+        host.borrow_mut().open = false;
+        // Two seconds at the fixture's sixty frames a second.
+        for _ in 0..120 {
+            fx.frame(Vec::new());
+        }
+        assert!(fx.by_label(&name('ą')).is_none(), "the panel is closed");
+        host.borrow_mut().family = family.to_owned();
+        host.borrow_mut().open = true;
+        fx.frame(Vec::new()).settle();
+    };
+
+    let cell = fx.by_label(&name('ą')).expect("a grid cell");
+    fx.click(&cell).settle();
+    reopen(&mut fx, "One");
+    assert!(selected(&fx, 'ą') && !selected(&fx, 'ć'), "the picked glyph, not the host's unchanged mark");
+    reopen(&mut fx, "Two");
+    assert!(selected(&fx, 'ą') && !selected(&fx, 'ć'), "the glyph has another place in this font");
+
+    let arrow = fx.by_label(&name('→')).expect("a recent glyph");
+    fx.click(&arrow).settle();
+    reopen(&mut fx, "Two");
+    assert!(selected(&fx, '→') && !selected(&fx, 'ą') && !selected(&fx, 'ć'), "a glyph picked in the recently used row");
+}
+
 #[trial]
 fn a_recent_glyphs_menu_and_alternates_name_its_own_font() {
     let bold = GlyphFont::new("One", "Bold");

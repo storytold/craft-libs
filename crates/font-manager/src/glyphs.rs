@@ -499,7 +499,8 @@ struct CategoryPreview(Option<String>);
 #[derive(Clone, Copy, Default)]
 struct RecentToStart(bool);
 
-/// The tile selections of the main grid and the recently used row, and the host's last mark.
+/// The tile selections of the main grid and the recently used row, and the host's last mark. Kept for the session: a panel
+/// that was closed and opened again shows the same glyph selected.
 #[derive(Clone, Default)]
 struct Marked {
     selection: Selection<usize>,
@@ -1058,7 +1059,7 @@ impl<'a> GlyphsPanel<'a> {
             let recent_face = (held_family.as_str(), held_style.as_str());
             let recent = Arc::new(recent_cells(&state.recent, recent_face));
             let recent_chars: Vec<GlyphCell> = recent.iter().map(|(cell, _)| *cell).collect();
-            let mut marked = cx.memory::<Marked>().clone();
+            let mut marked = cx.keep::<Marked>().clone();
             // The category the selections count in is the one shown, which the face's list decides below.
             let counted_in = marked.category.clone();
             marked.follow(&counted_in, &recent, recent_face);
@@ -1401,7 +1402,7 @@ impl<'a> GlyphsPanel<'a> {
                     font = Some(picked_from);
                 }
             }
-            *cx.memory::<Marked>() = marked;
+            *cx.keep::<Marked>() = marked;
             *pass.borrow_mut() = Some((state, info));
         });
         GlyphsPanelOutput { response: shown.output, activated: activated_out, alternate: picked, font, recent: recent_out, font_changed, menu }

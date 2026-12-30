@@ -5791,6 +5791,11 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - Breaking, `craft-ui-contract`: `runtime::commands::HeldDown` gains the public field `viewport` (the window its key
   went down in), so a struct literal or an exhaustive pattern of it outside the crate no longer compiles.
 
+### craft-font-manager: the Glyphs panel keeps its highlight
+
+- The highlighted glyph is still highlighted after the panel was closed and opened again in the session, also where the
+  glyphs moved in the grid meanwhile.
+
 ### craft-font-manager: a recently used glyph keeps its font
 
 - The Glyphs panel draws a recently used glyph in the font it was picked from. The same character from two fonts is two
