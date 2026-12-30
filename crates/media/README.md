@@ -1238,7 +1238,8 @@ Whole units read from a source (a Matroska sample, a Bink frame, an ISO BMFF sam
 unit) go through one checked read: at most `craft_media::MAX_UNIT_BYTES` (128 MiB) per unit, and
 never past the length the source reports at read time — both checked before anything is allocated
 for the unit, with a fallible reservation, so a damaged size field cannot make a read allocate
-gigabytes (on wasm32, aborting the tab).
+gigabytes (on wasm32, aborting the tab). ISO BMFF header boxes (`moov`, `moof`) keep their own
+1 GiB cap.
 
 ## Interleaving live streams
 

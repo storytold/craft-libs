@@ -417,10 +417,16 @@ impl Mp4File {
 const MAX_CHAPTER_SAMPLE_BYTES: u64 = 4098;
 
 fn read_range<S: ByteSource + ?Sized>(src: &S, offset: u64, size: u64) -> Result<Vec<u8>> {
+    read_range_within(src, offset, size, u64::from(crate::source::MAX_UNIT_BYTES), "sample over the 128 MiB unit limit")
+}
+
+/// [`read_range`] with the caller's own cap: samples keep the 128 MiB unit limit, while `moov` and
+/// `moof` bodies keep their 1 GiB header-box limit.
+fn read_range_within<S: ByteSource + ?Sized>(src: &S, offset: u64, size: u64, limit: u64, too_large: &'static str) -> Result<Vec<u8>> {
     let mut v = Vec::new();
-    crate::source::read_into(src, offset, size, &mut v).map_err(|e| match e {
+    crate::source::read_into_within(src, offset, size, &mut v, limit).map_err(|e| match e {
         crate::source::ReadIntoError::PastEnd => Error::Truncated("sample data"),
-        crate::source::ReadIntoError::TooLarge | crate::source::ReadIntoError::Reserve => Error::TooLarge("sample over the 128 MiB unit limit"),
+        crate::source::ReadIntoError::TooLarge | crate::source::ReadIntoError::Reserve => Error::TooLarge(too_large),
         crate::source::ReadIntoError::Io(e) => Error::Io(e),
     })?;
     Ok(v)
@@ -460,7 +466,7 @@ pub fn open<S: ByteSource>(src: S) -> Result<Mp4File> {
             if body_len > max {
                 return Err(Error::TooLarge("header box"));
             }
-            read_range(&src, offset + h.header_len, body_len)
+            read_range_within(&src, offset + h.header_len, body_len, max, "header box")
         };
         match &h.kind.0 {
             b"ftyp" if ftyp.is_none() => ftyp = Some(read_body(1 << 16)?),

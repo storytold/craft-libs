@@ -37,7 +37,7 @@ pub const MAX_UNIT_BYTES: u32 = 128 << 20;
 pub(crate) enum ReadIntoError {
     /// The range runs past the end the source reports now (it may have shrunk since open).
     PastEnd,
-    /// The unit is larger than [`MAX_UNIT_BYTES`].
+    /// The unit is larger than the read's limit ([`MAX_UNIT_BYTES`] unless the caller sets one).
     TooLarge,
     /// The allocation for the unit could not be reserved.
     Reserve,
@@ -57,7 +57,13 @@ impl From<io::Error> for ReadIntoError {
 /// reservation is fallible — a unit can be up to 4 GiB on paper, and on a 32-bit target a size
 /// past `isize::MAX` cannot be asked for at all: an error, not a panic.
 pub(crate) fn read_into<S: ByteSource + ?Sized>(src: &S, offset: u64, len: u64, out: &mut Vec<u8>) -> Result<(), ReadIntoError> {
-    if len > u64::from(MAX_UNIT_BYTES) {
+    read_into_within(src, offset, len, out, u64::from(MAX_UNIT_BYTES))
+}
+
+/// [`read_into`] with an explicit `limit` for a unit whose caller allows more than [`MAX_UNIT_BYTES`]:
+/// ISO BMFF header boxes (`moov`, `moof`) keep their own 1 GiB cap.
+pub(crate) fn read_into_within<S: ByteSource + ?Sized>(src: &S, offset: u64, len: u64, out: &mut Vec<u8>, limit: u64) -> Result<(), ReadIntoError> {
+    if len > limit {
         return Err(ReadIntoError::TooLarge);
     }
     let end = offset.checked_add(len).ok_or(ReadIntoError::PastEnd)?;
