@@ -556,7 +556,7 @@ pub struct GalleryStyle {
     pub frame: SurfaceStyle,
     /// The room inside a frame.
     pub inset: f32,
-    /// The stepper buttons column's track fill and divider.
+    /// The fill of the stepper buttons' column.
     pub track: StyleColor,
     /// The outline of the stepper buttons' column in a framed gallery: `line.divider`.
     pub divider: StyleColor,
