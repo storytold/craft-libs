@@ -97,6 +97,8 @@ fn convert(state: &mut State<'_, '_>, record: &crate::model::EntityRecord<'_>, t
             state.unsupported = state.unsupported.saturating_add(1);
             return Ok(());
         }
+        // Reading the block's own record counts too: nested inserts read it again for every copy of theirs.
+        state.insert_tags = state.insert_tags.checked_sub(block.tags.len()).ok_or(Error::TooManyPaths)?;
         let [bx, by, _] = block.groups().point(10);
         let [ix, iy, _] = insert.insert;
         let [sx, sy, _] = insert.scale;
@@ -105,7 +107,9 @@ fn convert(state: &mut State<'_, '_>, record: &crate::model::EntityRecord<'_>, t
         if copies > MAX_INSERT_COPIES {
             return Err(Error::TooManyPaths);
         }
-        let tags_per_copy: usize = block.entities.iter().map(|e| e.tags.len() + e.followers.iter().map(|f| f.tags.len()).sum::<usize>()).sum();
+        // `tags` leaves out the one that starts each record.
+        let tags_per_copy: usize =
+            block.entities.iter().map(|e| 1 + e.tags.len() + e.followers.iter().map(|f| 1 + f.tags.len()).sum::<usize>()).sum();
         let repeated = tags_per_copy.max(1).saturating_mul(copies as usize);
         state.insert_tags = state.insert_tags.checked_sub(repeated).ok_or(Error::TooManyPaths)?;
         let all_finite = [bx, by, ix, iy, sx, sy, insert.rotation, insert.column_spacing, insert.row_spacing].iter().all(|v| v.is_finite());
@@ -1087,5 +1091,11 @@ mod insert_tests {
         // 9 copies at each of the levels allowed: without a budget for all of them this never ends.
         assert!(matches!(import_within(&dxf(&blocks, &arrayed("LOOP")), 10_000), Err(Error::TooManyPaths)));
         assert_eq!(import_within(&dxf(&blocks, &arrayed("SEG")), 10_000).unwrap().paths.len(), 9);
+
+        // Records of no tags are read for every copy as well.
+        let mut blocks = vec![("0", "BLOCK"), ("8", "0"), ("2", "BARE")];
+        blocks.extend([("0", "POINT"); 2_000]);
+        blocks.push(("0", "ENDBLK"));
+        assert!(matches!(import_within(&dxf(&blocks, &arrayed("BARE")), 10_000), Err(Error::TooManyPaths)));
     }
 }
