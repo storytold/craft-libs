@@ -38,14 +38,11 @@ pub enum Engine {
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct ModelInfo {
     pub id: &'static str,
-    pub engine: Engine,
     pub name: &'static str,
     /// Recognises languages other than English (and detects the language).
     pub multilingual: bool,
     pub description: &'static str,
     pub license: &'static str,
-    /// The SPDX licence identifier of the downloaded files, recorded in [`Self::manifest`].
-    pub spdx_license: &'static str,
     pub license_url: &'static str,
     pub author: &'static str,
     /// Human-readable source page.
@@ -58,6 +55,20 @@ pub struct ModelInfo {
 }
 
 impl ModelInfo {
+    /// The recogniser that runs this model: Parakeet for [`crate::PARAKEET_TDT_V3_ID`], Whisper for
+    /// every other entry.
+    pub fn engine(&self) -> Engine {
+        if self.id == crate::manifest::PARAKEET_TDT_V3_ID { Engine::Parakeet } else { Engine::Whisper }
+    }
+
+    /// The SPDX licence identifier of the downloaded files, recorded in [`Self::manifest`].
+    pub fn spdx_license(&self) -> &'static str {
+        match self.engine() {
+            Engine::Whisper => WHISPER_SPDX_LICENSE,
+            Engine::Parakeet => PARAKEET_SPDX_LICENSE,
+        }
+    }
+
     pub fn size(&self) -> u64 {
         self.files.iter().map(|f| f.size).sum()
     }
@@ -74,7 +85,7 @@ impl ModelInfo {
             name: self.name.to_string(),
             repo: self.repo.to_string(),
             revision: self.revision.to_string(),
-            license: self.spdx_license.to_string(),
+            license: self.spdx_license().to_string(),
             source_url: self.source.to_string(),
             files: self
                 .files
@@ -90,6 +101,8 @@ const LICENSE_URL: &str = "https://github.com/openai/whisper/blob/main/LICENSE";
 const AUTHOR: &str = "OpenAI";
 /// The licence the Hugging Face Whisper conversions carry, as the SPDX identifier a manifest records.
 const WHISPER_SPDX_LICENSE: &str = "Apache-2.0";
+/// The licence NVIDIA publishes the Parakeet files under.
+const PARAKEET_SPDX_LICENSE: &str = "CC-BY-4.0";
 
 macro_rules! hf {
     ($repo:literal, $rev:literal, $name:literal, $sha:literal, $size:expr) => {
@@ -113,12 +126,10 @@ const TOKENIZER_MULTI: &str = "27fc476bfe7f17299480be2273fc0608e4d5a99aba2ab5dec
 static CATALOGUE: &[ModelInfo] = &[
     ModelInfo {
         id: "whisper-tiny",
-        engine: Engine::Whisper,
         name: "Whisper tiny (multilingual)",
         multilingual: true,
         description: "39 M parameters. Fastest; fine for clear speech, rough on noisy audio.",
         license: LICENSE,
-        spdx_license: WHISPER_SPDX_LICENSE,
         license_url: LICENSE_URL,
         author: AUTHOR,
         source: "https://huggingface.co/openai/whisper-tiny",
@@ -157,12 +168,10 @@ static CATALOGUE: &[ModelInfo] = &[
     },
     ModelInfo {
         id: "whisper-base",
-        engine: Engine::Whisper,
         name: "Whisper base (multilingual)",
         multilingual: true,
         description: "74 M parameters. The default: a good balance of speed and accuracy.",
         license: LICENSE,
-        spdx_license: WHISPER_SPDX_LICENSE,
         license_url: LICENSE_URL,
         author: AUTHOR,
         source: "https://huggingface.co/openai/whisper-base",
@@ -201,12 +210,10 @@ static CATALOGUE: &[ModelInfo] = &[
     },
     ModelInfo {
         id: "whisper-small",
-        engine: Engine::Whisper,
         name: "Whisper small (multilingual)",
         multilingual: true,
         description: "244 M parameters. Most accurate here; about 4× slower than base.",
         license: LICENSE,
-        spdx_license: WHISPER_SPDX_LICENSE,
         license_url: LICENSE_URL,
         author: AUTHOR,
         source: "https://huggingface.co/openai/whisper-small",
@@ -245,12 +252,10 @@ static CATALOGUE: &[ModelInfo] = &[
     },
     ModelInfo {
         id: crate::manifest::PARAKEET_TDT_V3_ID,
-        engine: Engine::Parakeet,
         name: "Parakeet TDT 0.6B v3 (25 European languages)",
         multilingual: true,
-        description: "600 M parameters (NVIDIA). The most accurate here, with punctuation and precise per-word timing for word-by-word captions. English and 24 other European languages, detected automatically. Needs about 4 GB of memory.",
+        description: "600 M parameters (NVIDIA). The most accurate here, with punctuation and precise per-word timing for word-by-word captions. Recognises English and 24 other European languages by itself; the language label is a guess that knows 10 of them and otherwise says English. Needs about 4 GB of memory.",
         license: "CC-BY-4.0 (NVIDIA Parakeet TDT 0.6B v3)",
-        spdx_license: "CC-BY-4.0",
         license_url: "https://creativecommons.org/licenses/by/4.0/",
         author: "NVIDIA",
         source: "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3",
@@ -322,7 +327,7 @@ mod tests {
         for m in catalogue() {
             assert!(m.size() > 100_000_000, "{}", m.id);
             for f in m.files {
-                match m.engine {
+                match m.engine() {
                     Engine::Whisper => assert!(f.url.starts_with("https://huggingface.co/openai/whisper-"), "{}", f.url),
                     Engine::Parakeet => {
                         assert!(
@@ -335,7 +340,7 @@ mod tests {
                 assert!(f.url.contains("/resolve/") && f.url.ends_with(f.name));
                 assert_eq!(f.sha256.len(), 64);
                 assert!(f.sha256.bytes().all(|b| b.is_ascii_hexdigit()));
-                if f.name == "tokenizer.json" && m.engine == Engine::Whisper {
+                if f.name == "tokenizer.json" && m.engine() == Engine::Whisper {
                     assert_eq!(f.sha256, shared_tokenizer_sha());
                 }
             }
@@ -392,12 +397,10 @@ mod tests {
         }];
         let model = ModelInfo {
             id: "integrity-test",
-            engine: Engine::Whisper,
             name: "integrity test",
             multilingual: false,
             description: "",
             license: "",
-            spdx_license: "MIT",
             license_url: "",
             author: "",
             source: "",

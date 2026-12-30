@@ -81,7 +81,7 @@ impl Whisper {
     /// engine checks them. A missing or mismatched file is [`SpeechError::NotInstalled`].
     pub fn load(dir: &Path, id: &str) -> Result<Self, SpeechError> {
         let info = super::models::find(id).ok_or_else(|| SpeechError::UnknownModel(id.into()))?;
-        if info.engine != super::models::Engine::Whisper {
+        if info.engine() != super::models::Engine::Whisper {
             return Err(SpeechError::Model(format!("`{id}` is not a Whisper model")));
         }
         let mut files = crate::candle_backend::verified_assets(dir, &info.manifest()).map_err(|_| SpeechError::NotInstalled(id.into()))?;

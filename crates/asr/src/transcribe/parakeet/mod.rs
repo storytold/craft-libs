@@ -8,7 +8,8 @@
 //!
 //! Transcription:
 //!
-//! 1. Clips longer than [`MAX_CHUNK_S`] are cut into chunks at the quietest 10 ms frame of the last
+//! 1. Clips of up to 120 s are encoded whole. Longer ones are cut into chunks of at most
+//!    [`MAX_CHUNK_S`] seconds at the quietest 10 ms frame of the last
 //!    [`CUT_SEARCH_S`] seconds of each chunk, so cuts land in pauses. Attention is global within a
 //!    chunk (memory grows with the square of its length).
 //! 2. Each chunk's 128-band log-mel features are encoded by the FastConformer encoder.
@@ -36,14 +37,20 @@ use crate::transcribe::safetensors::{self, LoadError};
 use crate::transcribe::{Options, ProgressFn, SpeechError, Transcriber, Transcript, Word, sample_tick};
 use model::{Config, Model};
 
-/// Longest chunk encoded at once, seconds.
+/// Longest chunk of a clip that is split, seconds. Only clips over 120 s are split; a shorter one
+/// is encoded whole, so up to 120 s can be encoded at once.
 pub const MAX_CHUNK_S: usize = 90;
 /// A chunk is cut at the quietest point of its last this-many seconds.
 pub const CUT_SEARCH_S: usize = 30;
 /// Clips up to this long are encoded whole.
 const WHOLE_S: usize = 120;
-/// Audio samples per encoder frame (8 × 10 ms).
-const SAMPLES_PER_FRAME: usize = 8 * features::HOP;
+/// Audio samples per encoder frame (8 × 10 ms); a config with another stride is refused.
+const SAMPLES_PER_FRAME: usize = model::SUBSAMPLING_FACTOR * features::HOP;
+/// Decoding steps between two looks at the progress callback (at most 64 encoder frames, 5 s of audio,
+/// unless a step skips several).
+const DECODE_POLL: usize = 64;
+/// The language is guessed from the words that start in the first this-many seconds.
+const LANGUAGE_WINDOW_S: i64 = 30;
 
 fn merr(e: candle_core::Error) -> SpeechError {
     SpeechError::Model(e.to_string())
@@ -123,7 +130,7 @@ impl Parakeet {
     /// vocabulary or network. A missing or mismatched file is [`SpeechError::NotInstalled`].
     pub fn load(dir: &Path, id: &str) -> Result<Self, SpeechError> {
         let info = super::models::find(id).ok_or_else(|| SpeechError::UnknownModel(id.into()))?;
-        if info.engine != super::models::Engine::Parakeet {
+        if info.engine() != super::models::Engine::Parakeet {
             return Err(SpeechError::Model(format!("`{id}` is not a Parakeet model")));
         }
         Self::load_manifest(dir, &info.manifest())
@@ -179,20 +186,28 @@ impl Parakeet {
         out
     }
 
-    /// Greedy TDT decoding of one chunk's encoder frames (`t × j`, row-major).
-    fn decode(&self, enc: &[f32], j: usize, frame0: usize, state: &mut model::State, g: &mut Vec<f32>, out: &mut Vec<Emit>) {
+    /// Greedy TDT decoding of one chunk's encoder frames (`t × j`, row-major), starting from a
+    /// fresh prediction network. `progress` gets the fraction of the chunk done every
+    /// [`DECODE_POLL`] steps; when it returns `false`, decoding stops and so does this.
+    fn decode(&self, enc: &[f32], j: usize, frame0: usize, out: &mut Vec<Emit>, progress: &mut dyn FnMut(f32) -> bool) -> bool {
+        let state = &mut self.model.decoder.initial_state();
+        let mut g = self.model.decoder.step(self.model.cfg.blank_token_id, state);
         let cfg = &self.model.cfg;
         let (vocab, blank) = (cfg.vocab_size, cfg.blank_token_id);
         let frames = enc.len() / j.max(1);
-        let (mut t, mut on_frame) = (0usize, 0usize);
+        let (mut t, mut on_frame, mut steps) = (0usize, 0usize, 0usize);
         while t < frames {
+            steps += 1;
+            if steps.is_multiple_of(DECODE_POLL) && !progress(t as f32 / frames as f32) {
+                return false;
+            }
             let Some(e) = enc.get(t * j..(t + 1) * j) else { break };
-            let logits = self.model.decoder.joint(e, g);
+            let logits = self.model.decoder.joint(e, &g);
             let tok = model::argmax(logits.get(..vocab).unwrap_or_default()) as u32;
             let mut dur = cfg.durations.get(model::argmax(logits.get(vocab..).unwrap_or_default())).copied().unwrap_or(1);
             if tok != blank {
                 out.push(Emit { id: tok, frame: frame0.saturating_add(t), dur });
-                *g = self.model.decoder.step(tok, state);
+                g = self.model.decoder.step(tok, state);
                 on_frame += 1;
             } else if dur == 0 {
                 dur = 1;
@@ -205,11 +220,13 @@ impl Parakeet {
             }
             t = t.saturating_add(dur);
         }
+        true
     }
 }
 
-/// Group emitted tokens into timed words.
-fn group_words(vocab: &Vocab, emits: &[Emit], total_frames: usize) -> Vec<Word> {
+/// Group emitted tokens into timed words, none of which runs past the `samples` of the clip (its last
+/// encoder frame can).
+fn group_words(vocab: &Vocab, emits: &[Emit], samples: usize) -> Vec<Word> {
     struct Pending {
         bytes: Vec<u8>,
         first: usize,
@@ -222,8 +239,9 @@ fn group_words(vocab: &Vocab, emits: &[Emit], total_frames: usize) -> Vec<Word> 
         if let Some(p) = p {
             let text = String::from_utf8_lossy(&p.bytes).trim().to_string();
             if !text.is_empty() {
-                let end = p.last_end.max(p.first.saturating_add(1)).min(total_frames.max(p.first.saturating_add(1)));
-                words.push((text, p.first.saturating_mul(SAMPLES_PER_FRAME), end.saturating_mul(SAMPLES_PER_FRAME)));
+                let start = p.first.saturating_mul(SAMPLES_PER_FRAME).min(samples.saturating_sub(1));
+                let end = p.last_end.max(p.first.saturating_add(1)).saturating_mul(SAMPLES_PER_FRAME).min(samples.max(1));
+                words.push((text, start, end));
             }
         }
     };
@@ -278,7 +296,7 @@ fn group_words(vocab: &Vocab, emits: &[Emit], total_frames: usize) -> Vec<Word> 
 /// the language it heard); English when nothing matches.
 fn guess_language(text: &str) -> &'static str {
     const LANGS: &[(&str, &[&str])] = &[
-        ("en", &["the", "and", "is", "you", "that", "of", "to", "it", "what", "this"]),
+        ("en", &["the", "and", "is", "you", "that", "of", "to", "it", "what", "this", "i"]),
         ("es", &["el", "la", "que", "y", "los", "es", "por", "una", "con", "pero"]),
         ("fr", &["le", "la", "et", "les", "est", "que", "une", "pas", "je", "vous"]),
         ("de", &["der", "die", "und", "das", "ist", "nicht", "ich", "ein", "sie", "zu"]),
@@ -297,6 +315,18 @@ fn guess_language(text: &str) -> &'static str {
         .0
 }
 
+/// [`guess_language`] of the words that start in the first [`LANGUAGE_WINDOW_S`] seconds, or of all
+/// of them when the clip opens with no speech.
+fn opening_language(words: &[Word]) -> &'static str {
+    let window = sample_tick(LANGUAGE_WINDOW_S * i64::from(crate::transcribe::SAMPLE_RATE));
+    let opening: Vec<&str> = words.iter().take_while(|w| w.start < window).map(|w| w.text.as_str()).collect();
+    if opening.is_empty() {
+        let all: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
+        return guess_language(&all.join(" "));
+    }
+    guess_language(&opening.join(" "))
+}
+
 impl Transcriber for Parakeet {
     fn id(&self) -> String {
         self.id.clone()
@@ -310,7 +340,6 @@ impl Transcriber for Parakeet {
         let clock = std::time::Instant::now();
         let chunks = Self::chunks(audio);
         let total = audio.len().max(1) as f32;
-        let dec = &self.model.decoder;
         let mut emits = Vec::new();
         for (a, b) in chunks {
             let Some(chunk) = audio.get(a..b) else { continue };
@@ -339,9 +368,13 @@ impl Transcriber for Parakeet {
             }
             // a fresh prediction network per chunk: carried across a cut, its state can leave the
             // decoder emitting blanks for seconds
-            let mut state = dec.initial_state();
-            let mut g = dec.step(self.model.cfg.blank_token_id, &mut state);
-            self.decode(&enc, j, a / SAMPLES_PER_FRAME, &mut state, &mut g, &mut emits);
+            let done = self.decode(&enc, j, a / SAMPLES_PER_FRAME, &mut emits, &mut |f| {
+                let p = f0 + span * (0.9 + f * 0.1);
+                progress(p * 0.95, &format!("Transcribing {:.0}%", p * 100.0))
+            });
+            if !done {
+                return Err(SpeechError::Cancelled);
+            }
             if trace {
                 eprintln!("  decoded at {:.2}s", clock.elapsed().as_secs_f64());
             }
@@ -349,11 +382,14 @@ impl Transcriber for Parakeet {
                 return Err(SpeechError::Cancelled);
             }
         }
-        let total_frames = audio.len().div_ceil(SAMPLES_PER_FRAME);
-        let mut t = Transcript { source: self.id.clone(), words: group_words(&self.vocab, &emits, total_frames), ..Default::default() };
-        t.language = opts.language.clone().filter(|l| !l.is_empty() && l != "auto").unwrap_or_else(|| guess_language(&t.text()).to_string());
+        let mut t = Transcript { source: self.id.clone(), words: group_words(&self.vocab, &emits, audio.len()), ..Default::default() };
+        t.language = opts.language.clone().filter(|l| !l.is_empty() && l != "auto").unwrap_or_else(|| opening_language(&t.words).to_string());
         t.normalize();
         crate::transcribe::vad::tighten_words(audio, &mut t.words);
+        let clip_end = sample_tick(audio.len() as i64);
+        for w in &mut t.words {
+            w.end = w.end.min(clip_end);
+        }
         if opts.diarize && !t.words.is_empty() {
             if !progress(0.96, "Labelling speakers") {
                 return Err(SpeechError::Cancelled);
@@ -422,7 +458,7 @@ mod tests {
         assert!(v.piece(11).is_none(), "the blank is not text");
         let e = |id, frame, dur| Emit { id, frame, dur };
         let emits = [e(1, 0, 0), e(2, 2, 1), e(3, 3, 2), e(4, 5, 0), e(5, 7, 1), e(6, 8, 1), e(7, 9, 1), e(10, 12, 1), e(8, 13, 0), e(9, 13, 1)];
-        let words = group_words(&v, &emits, 100);
+        let words = group_words(&v, &emits, 100 * SAMPLES_PER_FRAME);
         let text: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
         assert_eq!(text, ["Hello,", "world.", "café"]);
         let f = |n: i64| sample_tick(n * SAMPLES_PER_FRAME as i64);
@@ -437,14 +473,14 @@ mod tests {
         let e = |id, frame, dur| Emit { id, frame, dur };
         let f = |n: i64| sample_tick(n * SAMPLES_PER_FRAME as i64);
         // TDT emits "▁Hel" and "▁wor" on frame 2 (duration 0, then 2): both words start there
-        let words = group_words(&v, &[e(2, 2, 0), e(5, 2, 2), e(10, 6, 1)], 100);
+        let words = group_words(&v, &[e(2, 2, 0), e(5, 2, 2), e(10, 6, 1)], 100 * SAMPLES_PER_FRAME);
         let text: Vec<&str> = words.iter().map(|w| w.text.as_str()).collect();
         assert_eq!(text, ["Hel", "wor", "caf"]);
         assert!(words.iter().all(|w| w.end > w.start), "{words:?}");
         assert!(words.windows(2).all(|w| w[0].end <= w[1].start), "{words:?}");
         assert_eq!((words[0].start, words[2].end), (f(2), f(7)));
         // three words on the last frame of the audio: each keeps a length, none runs past the end
-        let words = group_words(&v, &[e(2, 9, 0), e(5, 9, 0), e(10, 9, 1)], 10);
+        let words = group_words(&v, &[e(2, 9, 0), e(5, 9, 0), e(10, 9, 1)], 10 * SAMPLES_PER_FRAME);
         assert_eq!(words.len(), 3);
         assert!(words.iter().all(|w| w.end > w.start && w.end <= f(10)), "{words:?}");
         assert!(words.windows(2).all(|w| w[0].end <= w[1].start), "{words:?}");
@@ -525,5 +561,53 @@ mod tests {
         assert_eq!(guess_language("Je ne sais pas, mais vous et les autres"), "fr");
         assert_eq!(guess_language("Ich weiß nicht, und das ist gut"), "de");
         assert_eq!(guess_language(""), "en");
+        assert_eq!(guess_language("I am fine."), "en", "one letter is not Polish");
+        assert_eq!(guess_language("Hyvää päivää, mitä kuuluu"), "en", "a language it doesn't know");
+    }
+
+    #[test]
+    fn the_language_comes_from_the_opening() {
+        let word = |text: &str, s: i64| Word::new(text.into(), sample_tick(s * 16_000), sample_tick(s * 16_000 + 8_000));
+        let french = ["je", "ne", "sais", "pas", "et", "vous", "les", "une"];
+        let mut words = vec![word("what", 1), word("is", 2), word("this", 29)];
+        words.extend(french.iter().zip(30..).map(|(w, s)| word(w, s)));
+        assert_eq!(opening_language(&words), "en");
+        assert_eq!(opening_language(&words[3..]), "fr", "no speech in the opening: all of it");
+        assert_eq!(opening_language(&[]), "en");
+    }
+
+    #[test]
+    fn the_last_word_ends_with_the_clip() {
+        // 0.97 s: the encoder's 13th frame reaches past it
+        let v = vocab();
+        let e = |id, frame, dur| Emit { id, frame, dur };
+        let words = group_words(&v, &[e(2, 5, 1), e(5, 12, 1)], 15_520);
+        let f = |n: i64| sample_tick(n * SAMPLES_PER_FRAME as i64);
+        assert_eq!((words[0].start, words[0].end), (f(5), f(6)));
+        assert_eq!((words[1].start, words[1].end), (f(12), sample_tick(15_520)));
+        // a frame that starts at the very end of the clip still gives a word inside it
+        let words = group_words(&v, &[e(2, 5, 1), e(5, 12, 1)], 12 * SAMPLES_PER_FRAME);
+        assert!(words.iter().all(|w| w.start < w.end && w.end <= f(12)), "{words:?}");
+    }
+
+    #[test]
+    fn decoding_stops_when_cancelled() {
+        let cfg: Config = serde_json::from_str(&test_config(16, "[0,1,2]", 8, 8)).unwrap();
+        // zero weights: every frame is a blank, one step each
+        let p = Parakeet { id: "test".into(), model: Model::zeros(cfg).unwrap(), vocab: vocab() };
+        let enc = vec![0f32; 8 * 1000];
+        let mut seen = Vec::new();
+        assert!(p.decode(&enc, 8, 0, &mut Vec::new(), &mut |f| {
+            seen.push(f);
+            true
+        }));
+        assert_eq!(seen.len(), 1000 / DECODE_POLL);
+        assert!(seen.windows(2).all(|w| w[0] < w[1]) && seen.iter().all(|f| (0.0..1.0).contains(f)), "{seen:?}");
+        let mut calls = 0;
+        assert!(!p.decode(&enc, 8, 0, &mut Vec::new(), &mut |_| {
+            calls += 1;
+            false
+        }));
+        assert_eq!(calls, 1);
     }
 }

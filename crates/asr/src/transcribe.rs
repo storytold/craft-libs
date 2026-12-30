@@ -77,7 +77,8 @@ impl From<std::io::Error> for SpeechError {
 /// Transcription options.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Options {
-    /// ISO 639-1 language code; `None` = detect from the first 30 s.
+    /// ISO 639-1 language code; `None` = detect from the first 30 s (Parakeet: from the words that
+    /// start in them, or from all of them when none do).
     pub language: Option<String>,
     /// Label speakers ([`diarize`]); otherwise words carry no speaker (`None`). Applies to the
     /// Whisper and Parakeet transcribers; [`FixedTranscriber`] ignores `Options` and keeps the
@@ -135,7 +136,7 @@ pub fn load(models_dir: &std::path::Path, id: &str) -> Result<std::sync::Arc<dyn
     #[cfg(feature = "candle")]
     {
         let dir = models::model_dir(models_dir, m);
-        Ok(match m.engine {
+        Ok(match m.engine() {
             models::Engine::Whisper => std::sync::Arc::new(whisper::Whisper::load(&dir, m.id)?),
             models::Engine::Parakeet => std::sync::Arc::new(parakeet::Parakeet::load(&dir, m.id)?),
         })

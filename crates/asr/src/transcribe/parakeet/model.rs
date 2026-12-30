@@ -36,7 +36,9 @@ const MAX_LAYERS: usize = 128;
 const MAX_MEL_BINS: usize = 512;
 const MAX_CONV_KERNEL: usize = 255;
 const MAX_SUBSAMPLING_CHANNELS: usize = 2_048;
-const MAX_SUBSAMPLING_FACTOR: usize = 64;
+/// The encoder's stride in 10 ms feature frames. Word times are counted in 80 ms encoder frames, so a
+/// config with any other stride is refused.
+pub(super) const SUBSAMPLING_FACTOR: usize = 8;
 const MAX_SYMBOLS_PER_STEP: usize = 256;
 
 /// `config.json` fields we use.
@@ -119,14 +121,18 @@ pub(super) fn validate_config(cfg: &Config) -> std::result::Result<(), String> {
     if c.subsampling_conv_channels == 0 || c.subsampling_conv_channels > MAX_SUBSAMPLING_CHANNELS {
         return Err(format!("config.json: encoder_config.subsampling_conv_channels {} out of range", c.subsampling_conv_channels));
     }
-    if c.subsampling_factor < 2 || c.subsampling_factor > MAX_SUBSAMPLING_FACTOR || !c.subsampling_factor.is_power_of_two() {
-        return Err(format!("config.json: encoder_config.subsampling_factor {} out of range", c.subsampling_factor));
+    if c.subsampling_factor != SUBSAMPLING_FACTOR {
+        return Err(format!("config.json: encoder_config.subsampling_factor {} is not {SUBSAMPLING_FACTOR}", c.subsampling_factor));
     }
-    let stages = c.subsampling_factor.ilog2() as usize;
-    if (c.num_mel_bins >> stages) == 0 {
+    if c.num_mel_bins < c.subsampling_factor {
         return Err(format!("config.json: num_mel_bins {} is smaller than subsampling_factor {}", c.num_mel_bins, c.subsampling_factor));
     }
     Ok(())
+}
+
+/// Mel bins left after `stages` 3×3 convolutions of stride 2 and padding 1.
+fn subsampled_bins(bins: usize, stages: usize) -> usize {
+    (0..stages).fold(bins, |n, _| n.div_ceil(2))
 }
 
 fn ln(d: usize, vb: VarBuilder) -> Result<LayerNorm> {
@@ -311,7 +317,7 @@ impl Encoder {
             sub.push((candle_nn::conv2d(ch, ch, 3, stride2(ch), s.pp(base.to_string()))?, false));
             sub.push((candle_nn::conv2d(ch, ch, 1, pw, s.pp((base + 1).to_string()))?, true));
         }
-        let freq = c.num_mel_bins >> stages;
+        let freq = subsampled_bins(c.num_mel_bins, stages);
         let sub_out = candle_nn::linear(ch * freq, c.hidden_size, vb.pp("encoder.subsampling.linear"))?;
         let blocks = (0..c.num_hidden_layers).map(|i| Block::new(c, vb.pp(format!("encoder.layers.{i}")))).collect::<Result<Vec<_>>>()?;
         let proj = candle_nn::linear(c.hidden_size, cfg.decoder_hidden_size, vb.pp("encoder_projector"))?;
@@ -513,8 +519,18 @@ pub struct Model {
 impl Model {
     pub fn load(cfg: Config, tensors: HashMap<String, Tensor>) -> Result<Self> {
         validate_config(&cfg).map_err(candle_core::Error::Msg)?;
+        Self::build(cfg, VarBuilder::from_tensors(tensors, DType::F32, &Device::Cpu))
+    }
+
+    /// The network with every weight zero.
+    #[cfg(test)]
+    pub fn zeros(cfg: Config) -> Result<Self> {
+        validate_config(&cfg).map_err(candle_core::Error::Msg)?;
+        Self::build(cfg, VarBuilder::zeros(DType::F32, &Device::Cpu))
+    }
+
+    fn build(cfg: Config, vb: VarBuilder) -> Result<Self> {
         let device = Device::Cpu;
-        let vb = VarBuilder::from_tensors(tensors, DType::F32, &device);
         let encoder = Encoder::new(&cfg, vb.clone())?;
         let decoder = Decoder::new(&cfg, &vb)?;
         Ok(Self { cfg, encoder, decoder, device })
@@ -556,6 +572,21 @@ mod tests {
         }
     }
 
+    /// The projection after the subsampling is as wide as what the convolutions leave, for mel
+    /// counts that don't divide by 8 too.
+    #[test]
+    fn any_number_of_mel_bins_encodes() {
+        for (bins, left) in [(8, 1), (16, 2), (17, 3), (127, 16), (128, 16)] {
+            assert_eq!(subsampled_bins(bins, 3), left, "{bins} bins");
+            let mut cfg = small_config();
+            cfg.encoder_config.num_mel_bins = bins;
+            let model = Model::zeros(cfg).unwrap();
+            let x = Tensor::zeros((1, 40, bins), DType::F32, &Device::Cpu).unwrap();
+            let out = model.encoder.forward(&x, &mut |_| true).unwrap().unwrap();
+            assert_eq!(out.dims2().unwrap(), (5, 8), "{bins} bins");
+        }
+    }
+
     #[test]
     fn dot_handles_remainders() {
         let a: Vec<f32> = (0..13).map(|i| i as f32).collect();
@@ -588,6 +619,7 @@ mod tests {
             ("conv_kernel_size == 0", |c| c.encoder_config.conv_kernel_size = 0),
             ("subsampling_conv_channels == 0", |c| c.encoder_config.subsampling_conv_channels = 0),
             ("subsampling_factor == 0", |c| c.encoder_config.subsampling_factor = 0),
+            ("another stride", |c| c.encoder_config.subsampling_factor = 4),
             ("subsampling_factor == 1", |c| c.encoder_config.subsampling_factor = 1),
             ("non-power-of-two subsampling_factor", |c| c.encoder_config.subsampling_factor = 6),
             ("max_symbols_per_step == 0", |c| c.max_symbols_per_step = 0),
