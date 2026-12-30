@@ -542,7 +542,8 @@ fn take_shown(ctx: &Context, reg: &mut Registry, ended: impl Fn(Id) -> bool) -> 
 /// Slots queued for disposal across all contexts, so a run with nothing queued takes no lock.
 static QUEUED: AtomicUsize = AtomicUsize::new(0);
 
-/// Removes the session slots under `id` (all types). The only way a session slot goes.
+/// Removes the session slots under `id` (all types). The only other way a session slot goes is a write-back of a value
+/// at rest (`MemoryStage::keep_session`).
 pub(crate) fn forget(ctx: &Context, id: Id) {
     forget_tier(ctx, id, SESSION);
     pass_state::with::<Registry, _>(ctx, |reg| reg.session_writes += 1);
@@ -1040,7 +1041,8 @@ impl MemoryStage {
         }
     }
 
-    /// Step 17, after `finish` returned: every slot goes back to context data, and the registry gains a record
+    /// Step 17, after `finish` returned: every slot goes back to context data, but for an ended press and a session
+    /// value at rest (`keep_session`), whose slots go, and the registry gains a record
     /// for each slot and `Seen` mark it lacks. A slot the stage found in context data is recorded already; a stage
     /// owned by another component than its base records each slot it wrote under that owner, unless the registry
     /// already records it there.

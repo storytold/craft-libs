@@ -3,8 +3,8 @@
 //! id for each document would keep every one of them.
 
 use super::pass;
-use crate::runtime::pass_state;
-use egui::{Context, Id, IdMap, IdSet};
+use crate::runtime::{frame, pass_state};
+use egui::{Context, Id, IdMap, IdSet, ViewportId};
 use std::collections::VecDeque;
 
 /// How many places whose fields left the screen keep the state of those fields. The fields that leave in the same frame
@@ -32,8 +32,11 @@ pub(crate) struct Fields {
     /// text widget keeps those it showed last.
     shown: IdMap<Owned>,
     /// Those that left the screen, place by place, with the frame they left in, the longest ago first.
-    left: VecDeque<(u64, IdSet)>,
+    left: VecDeque<(WindowFrame, IdSet)>,
 }
+
+/// A frame of one window: each window counts its own.
+type WindowFrame = (ViewportId, u64);
 
 impl Fields {
     /// Records that `owner` shows `widget` in `frame`, and gives the widgets `owner` no longer shows.
@@ -61,7 +64,7 @@ impl Fields {
     }
 
     /// Adds `widgets`, which left the screen in `frame`.
-    fn leave(&mut self, widgets: &[Id], frame: u64) {
+    fn leave(&mut self, widgets: &[Id], frame: WindowFrame) {
         if widgets.is_empty() {
             return;
         }
@@ -100,9 +103,9 @@ pub(super) fn note(ctx: &Context, owner: Id, widget: Id) {
     if crate::runtime::measure::active(ctx) {
         return;
     }
-    let frame = pass::frame_nr(ctx, pass::current_viewport(ctx));
+    let frame = window_frame(ctx);
     let left = pass_state::with::<Fields, _>(ctx, |fields| {
-        let left = fields.show(owner, widget, frame);
+        let left = fields.show(owner, widget, frame.1);
         fields.leave(&left, frame);
         left
     });
@@ -112,13 +115,19 @@ pub(super) fn note(ctx: &Context, owner: Id, widget: Id) {
 /// The shown lives of `owners` ended (`memory::evict`, `memory::end_shown`): their widgets keep their state while they
 /// are among the last to leave.
 pub(crate) fn owners_left(ctx: &Context, owners: &IdSet) {
-    let frame = pass::frame_nr(ctx, pass::current_viewport(ctx));
+    let frame = window_frame(ctx);
     let left = pass_state::with::<Fields, _>(ctx, |fields| {
         let left: Vec<Id> = owners.iter().filter_map(|owner| fields.shown.remove(owner)).flat_map(|owned| owned.widgets.into_keys()).collect();
         fields.leave(&left, frame);
         left
     });
     forget_idle_places(ctx, &left);
+}
+
+/// The running frame of the window whose pass runs.
+fn window_frame(ctx: &Context) -> WindowFrame {
+    let viewport = pass::current_viewport(ctx);
+    (viewport, pass::frame_nr(ctx, viewport))
 }
 
 /// Drops where the last idle runs of the widgets that `left` the screen put their lines.
@@ -129,8 +138,12 @@ fn forget_idle_places(ctx: &Context, left: &[Id]) {
 }
 
 /// Drops everything kept of the widgets that left the longest ago and are past the limits. The end hook runs it
-/// (`memory::evict`), so a widget that came back in the pass keeps its state wherever in the pass it was drawn.
+/// (`memory::evict`), so a widget that came back in the pass keeps its state wherever in the pass it was drawn. A pass
+/// that runs again drops nothing: a widget can come back in the pass that replaces it.
 pub(crate) fn drop_past_limits(ctx: &Context) {
+    if frame::will_rerun(ctx) {
+        return;
+    }
     for widget in pass_state::with::<Fields, _>(ctx, Fields::past_limits) {
         super::text_edit::forget(ctx, widget);
     }

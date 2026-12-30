@@ -280,7 +280,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The caret, selection, undo history and scroll offset kept for a text field, or for a text with selectable characters,
   go some time after it left the screen. They stay for the last 32 places whose fields left, and for at least the last
   256 fields. The fields that leave in one frame count as one place. A field that is shown again after that starts
-  without a caret and at the top of its text.
+  without a caret and at the top of its text. As before, a field that was hidden starts without undo steps.
 - A list, tree, table or grid whose lead, selection, columns, drags and renames are at their defaults leaves no memory
   slot for them when it goes. Its scroll position stays.
 - Dropping a memoized view's returned value or a derived value whose destructor uses the interface's memory (such as
