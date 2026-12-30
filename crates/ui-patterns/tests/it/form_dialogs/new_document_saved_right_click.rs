@@ -22,6 +22,11 @@ fn delete_removes_the_selected_preset_after_a_secondary_click() {
     after_secondary_click(Some(Key::Delete));
 }
 
+#[trial]
+fn shift_down_then_enter_still_creates_from_the_keyboard_lead() {
+    after_secondary_click(Some(Key::ArrowDown));
+}
+
 fn after_secondary_click(key: Option<Key>) {
     let mut library = PresetLibrary::new();
     let mut first = DocumentOptions::default();
@@ -60,6 +65,13 @@ fn after_secondary_click(key: Option<Key>) {
     assert!(selected(&fixture, "First"));
     assert!(!selected(&fixture, "Other"));
     assert!(fixture.tree().with_role(Role::MENU).is_empty());
+    if key == Some(Key::ArrowDown) {
+        fixture.key(Key::ArrowDown, Modifiers::SHIFT).idle(10);
+        assert!(selected(&fixture, "First"));
+        fixture.key(Key::Enter, Modifiers::NONE).idle(10);
+        assert_eq!(*created.borrow(), Some(other.size));
+        return;
+    }
     if let Some(key) = key {
         fixture.key(key, Modifiers::NONE).idle(10);
         if key == Key::Enter {

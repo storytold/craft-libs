@@ -174,9 +174,14 @@ pub(super) fn show<S: DocumentSettings>(ui: &mut Ui, session: &Session<S>, value
     if tab == TabId::Saved {
         // Each row's Delete button removes its preset, as the Delete key removes the selected ones.
         let pressed: Cell<Option<usize>> = Cell::new(None);
-        let shown = List::<usize>::new(words.saved_list.clone())
-            .primary_picks(true)
-            .keyboard_lead(Bind::given(selected))
+        // An ignored context click still moves the list's lead. Restore it once, leaving later keyboard moves alone.
+        let restore_id = ui.scope_id().with("saved-preset-restore-lead");
+        let restore = crate::runtime::memory::with_session::<bool, _>(ui.ctx(), restore_id, std::mem::take);
+        let mut saved = List::<usize>::new(words.saved_list.clone()).primary_picks(true);
+        if restore {
+            saved = saved.keyboard_lead(Bind::given(selected));
+        }
+        let shown = saved
             .select(SelectMode::Single)
             .deletable(true)
             .empty(words.no_saved.clone())
@@ -194,6 +199,9 @@ pub(super) fn show<S: DocumentSettings>(ui: &mut Ui, session: &Session<S>, value
                     },
                 )
             });
+        if shown.events.iter().any(|event| matches!(event, CollectionEvent::ContextMenu(_))) {
+            crate::runtime::memory::with_session(ui.ctx(), restore_id, |restore: &mut bool| *restore = true);
+        }
         route(shown.events, &cards, left);
         if let Some(card) = pressed.get().and_then(|at| cards.get(at)) {
             left.delete.extend(saved_id(card));
