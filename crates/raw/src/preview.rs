@@ -255,10 +255,12 @@ pub(crate) fn baseline_jpeg(b: &[u8]) -> Option<BaselineJpeg> {
 }
 
 /// Whether the three components of the JPEG with its frame header at `frame` are RGB, by the rule of craft-jpeg:
-/// an Adobe segment says so, or their numbers spell it.
+/// an Adobe segment anywhere before the image data says so, or their numbers spell it.
 fn stores_rgb(b: &[u8], frame: usize) -> bool {
     let mut i = 2usize;
-    while let (true, Some(&[0xff, marker, hi, lo])) = (i < frame, b.get(i..).and_then(|s| s.first_chunk())) {
+    while let Some(&[0xff, marker, hi, lo]) = b.get(i..).and_then(|s| s.first_chunk())
+        && marker != 0xda
+    {
         if marker == 0xff {
             i += 1;
             continue;

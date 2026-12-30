@@ -823,14 +823,18 @@ mod tests {
         for (at, id) in [12, 15, 18].into_iter().zip(*b"RGB") {
             named_rgb[at] = id;
         }
-        let adobe = |transform: u8| {
+        // (the segment may lie before the frame header, which is at 2, or after it)
+        let adobe = |transform: u8, at: usize| {
             let segment = [&[0xff, 0xee, 0, 14][..], b"Adobe", &[0, 100, 0, 0, 0, 0, transform]].concat();
-            [&large[..2], &segment, &large[2..]].concat()
+            [&large[..at], &segment, &large[at..]].concat()
         };
-        let ycc = DngWriteOptions { previews: vec![preview(adobe(1))], ..Default::default() };
-        assert!(write_dng(&raw, &ycc).is_ok());
+        let after_frame = 4 + usize::from(u16::from_be_bytes([large[4], large[5]]));
+        for at in [2, after_frame] {
+            let ycc = DngWriteOptions { previews: vec![preview(adobe(1, at))], ..Default::default() };
+            assert!(write_dng(&raw, &ycc).is_ok());
+        }
         let sampled = [&[0x11; 4][..], &[0x12, 0x11, 0x11], &[0x11, 0, 0], &[0]].map(|s| jpeg((6, 4), s));
-        for bad in [Vec::new(), progressive, cut, named_rgb, adobe(0)].into_iter().chain(sampled) {
+        for bad in [Vec::new(), progressive, cut, named_rgb, adobe(0, 2), adobe(0, after_frame)].into_iter().chain(sampled) {
             let opts = DngWriteOptions { previews: vec![preview(bad.clone())], ..Default::default() };
             assert!(matches!(write_dng(&raw, &opts), Err(RawError::Unsupported(_))), "{bad:?}");
         }
