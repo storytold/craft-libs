@@ -12,9 +12,9 @@ use crate::contract::{
 };
 use crate::display::Badge;
 use crate::menu::Menu;
-use crate::primitives::TextOptions;
+use crate::primitives::{TextOptions, TextRun};
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, FocusLook, StyleCx, SurfaceLook};
+use crate::style::{ComponentStyle, FocusLook, StyleCx, SurfaceLook, TextLook};
 use craft_behavior::{Caret, Codec, Flow, Granularity, IconId, Intent, Metrics, NavShape, NotAValue, PartKey, Proposal, Roving, Sense};
 use craft_theme::Variant;
 use egui::{Rect, Response, Vec2, pos2, vec2};
@@ -110,6 +110,9 @@ pub struct ChipFieldStyle {
     /// The focus ring.
     #[style(focus)]
     pub focus: FocusLook,
+    /// The draft and the placeholder; the letter case sets the placeholder alone. A chip is a `Badge`, in the badge's
+    /// text look. It is no `#[style(text)]`: that is the ink of the chips, which read in their own.
+    pub text: TextLook,
     /// The least width of the draft, so a full line of chips still leaves room to type.
     pub draft_min: f32,
 }
@@ -323,7 +326,8 @@ fn arrange(cx: &MeasureCx<'_, ChipField<'_>>, field: &ChipField<'_>, chips: &[St
             shown -= 1;
         }
     }
-    Arranged { wants, side, line: metrics.min_size.y.max(side), gap, shown, clear: clear.is_some(), placement }
+    let draft = cx.layout(&TextRun::new("M").look(&cx.style.text)).size().y;
+    Arranged { wants, side, line: metrics.min_size.y.max(side).max(draft), gap, shown, clear: clear.is_some(), placement }
 }
 
 /// "+N more" for `hidden` chips, `integer` the count in the installed number format.
@@ -339,7 +343,13 @@ impl Component for ChipField<'_> {
 
     fn style(cx: &StyleCx<'_>, _: ChipFieldStyleKey) -> ChipFieldStyle {
         let field = cx.adjusted_style(FieldStyle::at(cx));
-        ChipFieldStyle { surface: field.surface, metrics: field.metrics, focus: cx.focus_look(), draft_min: cx.tokens.size.length.short }
+        ChipFieldStyle {
+            surface: field.surface,
+            metrics: field.metrics,
+            focus: cx.focus_look(),
+            text: field.text,
+            draft_min: cx.tokens.size.length.short,
+        }
     }
 
     fn sense(&self) -> Sense {
@@ -390,7 +400,7 @@ impl Component for ChipField<'_> {
         }
         let (line, start, width) = arranged.placement.draft;
         let draft = Flow::new(line_rect(line), rtl).span(start, width);
-        let mut options = self.options.clone();
+        let mut options = self.options.clone().set_in(&cx.style.text);
         options.placeholder = self.placeholder.clone().filter(|_| chips.is_empty());
         cx.text(text_part::<Vec<String>>(), draft, &ChipCodec, chips, &options);
         if !chips.is_empty() {
