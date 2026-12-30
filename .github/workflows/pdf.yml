@@ -36,6 +36,7 @@ jobs:
     # contract, which is its own workspace.
     name: PDF Unicode fixtures and read-only contract
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       RUSTFLAGS: --cfg craft_pdf_unicode_fixtures
     steps:
@@ -61,6 +62,8 @@ jobs:
   backends:
     name: PDF vendored contracts
     runs-on: ubuntu-latest
+    # 13 to 25 minutes.
+    timeout-minutes: 60
     steps:
       - name: Harden runner
         uses: step-security/harden-runner@v2.24.0
@@ -75,6 +78,7 @@ jobs:
   wasm:
     name: PDF WASM runtime
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       RUSTFLAGS: --cfg craft_pdf_unicode_fixtures
       CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
