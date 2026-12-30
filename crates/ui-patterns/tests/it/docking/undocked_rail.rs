@@ -5,11 +5,14 @@ use craft_behavior::Axis;
 use craft_behavior::dock::{Action, Column, DockEdge, Floating, Group, Layout, Node, Permissions, SplitSize, Workspace};
 use craft_ui::contract::{Bind, BodyCx, Pad, PlainData, Role, Tracked};
 use craft_ui::docking::{
-    DockConfig, DockGrid, DockPanels, DockSource, DragUnit, GroupAt, GroupDrag, HidePanels, PanelKey, PanelSpec, PanelSpecs, SourceKind, native,
+    DockCommands, DockConfig, DockGrid, DockPanels, DockSource, DragUnit, GroupAt, GroupDrag, HidePanels, PanelKey, PanelSpec, PanelSpecs,
+    SourceKind, native,
 };
+use craft_ui::menu::PanelRow;
 use craft_ui::patterns::dock::DockArea;
+use craft_ui::runtime::commands::CommandRef;
 use craft_ui::runtime::drag::{self, DropMark};
-use craft_ui::runtime::env::{BodyMode, RevealEdge, ShellCx, ShellEntry, WindowKey};
+use craft_ui::runtime::env::{BodyMode, Label, RevealEdge, ShellCx, ShellEntry, WindowKey};
 use craft_ui::testing::{Fixture, pointer, trial};
 use craft_ui_test_kit::windows::Windows;
 use egui::{Event, Id, Pos2, Rect, Ui, UiBuilder, Vec2, ViewportInfo};
@@ -98,6 +101,11 @@ impl DockPanels<usize> for Panels {
             }
             _ => {}
         }
+    }
+
+    /// Shown with `DockConfig::tab_context_menu` only.
+    fn tab_rows(&mut self, _: &usize) -> Vec<PanelRow> {
+        vec![PanelRow::Labelled(Label::from("Host Float"), CommandRef::from(DockCommands::FloatPanel))]
     }
 
     fn group_view(&mut self, panels: &[usize], _: usize, _: &mut Ui, at: GroupAt, _: &mut BodyCx<'_>) -> Option<f32> {
@@ -494,6 +502,18 @@ fn the_float_command_fits_a_toolbar_that_leaves_the_bottom() {
     let tab = bed.source(&SourceKind::Tab(RAIL));
     bed.fixture.frame(vec![pointer::moved(tab)]).frame(vec![pointer::secondary(tab, true)]).frame(vec![pointer::secondary(tab, false)]).idle(2);
     let float = bed.fixture.by_label("Float").expect("the tab menu's Float row");
+    bed.fixture.click(&float).settle();
+    bed.assert_opened_one_step_wide(RAIL);
+    bed.assert_fits(1);
+}
+
+/// So does a Float command among the host's rows of the menu of the toolbar's tab, while the group shows another panel.
+#[trial]
+fn the_float_command_of_a_tab_behind_fits_a_toolbar_that_leaves_the_bottom() {
+    let mut bed = bed_with(Layout::new(Some(over(vec![PLAIN, RAIL])), Vec::new()), DockConfig::default().tab_context_menu(true));
+    let tab = bed.source(&SourceKind::Tab(RAIL));
+    bed.fixture.frame(vec![pointer::moved(tab)]).frame(vec![pointer::secondary(tab, true)]).frame(vec![pointer::secondary(tab, false)]).idle(3);
+    let float = bed.fixture.by_label("Host Float").expect("the host's row");
     bed.fixture.click(&float).settle();
     bed.assert_opened_one_step_wide(RAIL);
     bed.assert_fits(1);

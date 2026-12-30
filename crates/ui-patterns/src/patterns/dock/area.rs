@@ -1110,7 +1110,8 @@ struct Scene<'s, P> {
 }
 
 /// What leaves the group of `anchor`, which shows `shown`, in this pass by a drag that starts, a tab torn off, a Float
-/// command or a press of the flyout's Float button, which counts while `floats_out`.
+/// command, also one from the menu of a tab behind the shown one, or a press of the flyout's Float button, which counts
+/// while `floats_out`.
 fn leaving<P: Clone + Eq + Hash + Send + Sync + 'static>(
     scene: &Scene<'_, P>,
     output: &DockGroupOutput,
@@ -1126,10 +1127,14 @@ fn leaving<P: Clone + Eq + Hash + Send + Sync + 'static>(
         return panel(torn.grabbed);
     }
     let runs = |command| output.commands.contains(&command);
-    if runs(DockCommands::FloatGroup) {
+    let behind = |command| output.behind_commands.iter().find(|(_, run)| *run == command).map(|(key, _)| *key);
+    if runs(DockCommands::FloatGroup) || behind(DockCommands::FloatGroup).is_some() {
         return Some(DragUnit::Group(anchor.clone()));
     }
-    (runs(DockCommands::FloatPanel) || output.float && floats_out).then(|| DragUnit::Panel(shown.clone()))
+    if runs(DockCommands::FloatPanel) || output.float && floats_out {
+        return Some(DragUnit::Panel(shown.clone()));
+    }
+    behind(DockCommands::FloatPanel).and_then(panel)
 }
 
 /// The spec of `panel` in `specs`, or `unnamed`.
@@ -3021,9 +3026,16 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     }
 
     /// Runs the dock `commands` from the menu of a tab behind the shown one of the group of `members`, each on that tab's
-    /// panel. It leaves a group of size `size`, and floats at the size `fitted` gives for it and the panels that leave with
-    /// it. A command whose panel is gone is dropped, as an item row's pick is.
-    fn run_behind(&mut self, commands: Vec<(PanelKey, DockCommands)>, members: &[P], size: Vec2, fitted: impl Fn(&P, &[P]) -> Vec2) {
+    /// panel. It leaves a group of size `size` and floats in `space`, from the size `fitted` gives for it and the panels
+    /// that leave with it. A command whose panel is gone is dropped, as an item row's pick is.
+    fn run_behind(
+        &mut self,
+        commands: Vec<(PanelKey, DockCommands)>,
+        members: &[P],
+        size: Vec2,
+        space: &FloatSpace<P>,
+        fitted: impl Fn(&P, &[P]) -> Vec2,
+    ) {
         let scene = self.scene;
         for (panel, command) in commands.into_iter().filter_map(|(key, command)| Some((scene.panel(key)?, command))) {
             let source = match command {
@@ -3031,7 +3043,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 DockCommands::FloatGroup => fitted(panel, members),
                 _ => size,
             };
-            self.run_shown(panel, vec![command], Some(source), scene.space);
+            self.run_shown(panel, vec![command], Some(source), space);
         }
     }
 
@@ -3675,7 +3687,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             self.pick(target, item);
         }
         self.run_shown(shown, output.commands, Some(source), &space);
-        self.run_behind(output.behind_commands, members, rect.size(), |panel, leaves| fitted(ui, panel, leaves));
+        self.run_behind(output.behind_commands, members, rect.size(), &space, |panel, leaves| fitted(ui, panel, leaves));
         // A double click on the grip or the empty tab strip runs Minimize, so the host's hold stops it too.
         if output.toggle_minimized && !self.held(shown, DockCommands::ToggleMinimized) {
             self.report.actions.push(
