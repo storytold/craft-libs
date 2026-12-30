@@ -8,7 +8,7 @@ use craft_behavior::{HitLevel, HitPriority, Input, Metrics, Mixed, NavMove, Part
 use craft_keymap::{Chord, Key, Mods};
 use craft_ui::contract::{
     Access, Animate as _, Bind, BindMut, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, Focus as _, MeasureCx, Outcome, PaintUi,
-    PartsCx, Pointer as _, Props as _, Remember as _, Role, WordSetCx as _,
+    PartsCx, Pointer as _, Props as _, Remember as _, Role, Validity, WordSetCx as _,
 };
 use craft_ui::primitives::{ContentPainterCx, Draw, PaintShape, StrokeWidth};
 use craft_ui::runtime::access::Name;
@@ -93,25 +93,37 @@ pub(super) fn input_slider_level(points: &[[f32; 2]], end: CurveEnd, level: f32,
     Some(level.round().clamp(lo, hi))
 }
 
-/// `curve` with the input of the end point whose slider moved at its slider's value in `values` (black, white), kept
-/// by [`input_slider_level`]; the outputs stay. The row reports every thumb's value, and a thumb that did not move
-/// reports its end's input unchanged: that end stays as it is, even nearer its neighbour than the bound allows, so a
-/// move of one slider never shifts the other end. A mixed value leaves its end as it is too.
-fn with_inputs(curve: &mut Curve, values: &[Mixed<f64>; 2], levels: f32) {
-    let Curve::Points { points, .. } = curve else { return };
-    for (end, value) in [CurveEnd::Black, CurveEnd::White].into_iter().zip(values) {
-        let Some(&value) = value.same() else { continue };
+/// The input sliders' `values` (black, white) as the end points of `points` take them: the one that moved kept by
+/// [`input_slider_level`]. The row reports every thumb's value, and a thumb that did not move reports its end's input
+/// unchanged: that value stays as it is, even nearer the neighbour than the bound allows, so a move of one slider never
+/// shifts the other end. A mixed value stays as it is too.
+fn kept_inputs(points: &[[f32; 2]], values: &[Mixed<f64>; 2], levels: f32) -> [Mixed<f64>; 2] {
+    let mut points = points.to_vec();
+    let mut kept = *values;
+    for (end, value) in [CurveEnd::Black, CurveEnd::White].into_iter().zip(&mut kept) {
         let at = match end {
             CurveEnd::Black => 0,
             CurveEnd::White => points.len().saturating_sub(1),
         };
-        if points.get(at).is_none_or(|point| f64::from(point[0]) == value) {
-            continue;
-        }
-        let Some(level) = input_slider_level(points, end, value as f32, levels) else { continue };
-        if let Some(point) = points.get_mut(at) {
-            point[0] = level;
-        }
+        let Some(&moved) = value.same().filter(|value| points.get(at).is_some_and(|point| f64::from(point[0]) != **value)) else { continue };
+        let Some(level) = input_slider_level(&points, end, moved as f32, levels) else { continue };
+        // Where one pass moves both ends of a straight curve, the white one keeps its gap from where the black one went.
+        points[at][0] = level;
+        *value = Mixed::Same(f64::from(level));
+    }
+    kept
+}
+
+/// Sets the inputs of `curve`'s end points to `values` (black, white); the outputs stay, and a mixed value leaves its
+/// end as it is.
+fn set_inputs(curve: &mut Curve, values: &[Mixed<f64>; 2]) {
+    let Curve::Points { points, .. } = curve else { return };
+    let [black, white] = values.each_ref().map(|value| value.same().map(|value| *value as f32));
+    if let (Some(point), Some(level)) = (points.first_mut(), black) {
+        point[0] = level;
+    }
+    if let (Some(point), Some(level)) = (points.last_mut(), white) {
+        point[0] = level;
     }
 }
 
@@ -1073,15 +1085,16 @@ impl CurveGraph<'_> {
         let white = DataColor::new(Color32::from_gray(u8::MAX));
         let thumbs =
             [Thumb::new(words.black_input.clone()).face(black).alt_reports(), Thumb::new(words.white_input.clone()).face(white).alt_reports()];
-        let sliders = ThumbRow::new(Bind::given(ends.map(Mixed::Same)), 0.0..=f64::from(self.levels))
-            .step(1.0)
-            .thumbs(thumbs)
-            .label(words.input_sliders.clone())
-            .ltr_axis();
+        // The check keeps a slider's value where its end point may go. The row then holds the value the curve takes: one
+        // changed only on adoption would come back next pass as the app's own change and end the drag.
+        let inputs = Bind::given(ends.map(Mixed::Same)).check_with((points.to_vec(), self.levels), |(points, levels), values| {
+            let kept = kept_inputs(points, values, *levels);
+            if kept == *values { Validity::Ok } else { Validity::Fix(kept) }
+        });
+        let sliders = ThumbRow::new(inputs, 0.0..=f64::from(self.levels)).step(1.0).thumbs(thumbs).label(words.input_sliders.clone()).ltr_axis();
         // Keyed by channel: a drag ends with the channel it began on.
         let shown = ui.child(("input-sliders", self.channel), row, sliders);
-        let levels = self.levels;
-        cx.adopt(&shown.edit, curve, |values, mine| with_inputs(mine, values, levels));
+        cx.adopt(&shown.edit, curve, |values, mine| set_inputs(mine, values));
         let end = |thumb: usize| if thumb == 0 { 0 } else { points.len().saturating_sub(1) };
         let moved = shown.edit.events.iter().rev().find_map(|event| event.value()).and_then(|values| {
             let changed = |i: usize| values[i].same().is_some_and(|v| *v != ends[i]);

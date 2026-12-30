@@ -7,6 +7,7 @@ use craft_imaging::ui::curve::{Curve, CurveChannel, CurveDomain, CurveEditor, Cu
 use craft_theme::{Contrast, Mode};
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::runtime::env::Direction;
+use craft_ui::testing::input::key_press;
 use craft_ui::testing::pointer::{moved, press, release, secondary};
 use craft_ui::testing::{Fixture, Room, style, trial};
 use egui::{Pos2, Vec2, pos2, vec2};
@@ -574,6 +575,56 @@ fn an_end_point_keeps_four_levels_from_its_neighbour() {
     let mut rig = rig_in(&IDENTITY, sliders_in(room()));
     rig.drag_slider(BLACK_SLIDER, 255.0);
     assert_eq!(rig.points(), vec![[251.0, 0.0], [255.0, 255.0]]);
+}
+
+/// One frame that moves both ends of a straight curve towards each other keeps the gap between them.
+#[trial]
+fn both_ends_moved_in_one_frame_keep_their_gap() {
+    let mut rig = rig_in(&[[90.0, 0.0], [105.0, 255.0]], sliders_in(room()));
+    // The drag leaves the keys on the black slider.
+    rig.drag_slider(BLACK_SLIDER, 100.0);
+    assert_eq!(rig.points()[0][0], 100.0);
+    let white = rig.slider(WHITE_SLIDER);
+    rig.fixture.frame(vec![moved(white + vec2(6.0, 0.0))]);
+    rig.fixture.frame(vec![key_press(egui::Key::ArrowRight, egui::Modifiers::NONE), turn(vec2(0.0, -10.0), egui::Modifiers::NONE)]);
+    rig.fixture.idle(1);
+    let (black, white) = (rig.points()[0][0], rig.points()[1][0]);
+    assert!(black > 100.0, "the arrow moved the black end: {black}");
+    assert!(white - black >= 4.0, "black {black}, white {white}");
+}
+
+/// A slider dragged on past its bound stays at the bound while the drag goes on: it follows the pointer back inside the
+/// bound, and the release commits the one gesture.
+#[trial]
+fn an_input_slider_dragged_past_its_bound_keeps_its_drag() {
+    let mut rig = rig_in(&LIFTED, sliders_in(room()));
+    for (name, end, past, bound, back) in
+        [(BLACK_SLIDER, 0, [150.0, 170.0, 200.0], 124.0, 60.0), (WHITE_SLIDER, 2, [100.0, 80.0, 40.0], 132.0, 190.0)]
+    {
+        let from = rig.slider(name);
+        let to = |rig: &Rig, level: f32| pos2(rig.at([level, 0.0]).x, from.y);
+        let start = rig.kinds().len();
+        rig.fixture.frame(vec![moved(from)]);
+        rig.fixture.frame(vec![press(from)]);
+        for level in past {
+            let at = to(&rig, level);
+            rig.fixture.frame(vec![moved(at)]);
+            assert_eq!(rig.points()[end][0], bound, "{name}: past the bound, at {level}");
+            rig.fixture.frame(vec![moved(at)]).frame(vec![moved(at + vec2(0.0, 1.0))]);
+            let (shown, at_bound) = (rig.slider(name).x, to(&rig, bound).x);
+            assert!((shown - at_bound).abs() < 0.5, "{name}: held at {level}, the slider shows at x {shown}, the bound is at {at_bound}");
+        }
+        let at = to(&rig, back);
+        rig.fixture.frame(vec![moved(at)]);
+        assert_eq!(rig.points()[end][0], back, "{name}: back inside the bound");
+        rig.fixture.frame(vec![release(at)]);
+        rig.fixture.idle(1);
+        let kinds = rig.kinds()[start..].to_vec();
+        assert_eq!(kinds.iter().filter(|kind| **kind == "begin").count(), 1, "{name}: {kinds:?}");
+        assert!(!kinds.contains(&"cancel"), "{name}: {kinds:?}");
+        assert_eq!(kinds.last(), Some(&"commit"), "{name}: {kinds:?}");
+        assert_eq!(rig.points()[end][0], back, "{name}: committed where it was released");
+    }
 }
 
 /// A neighbour between whole levels still leaves at least 4 levels to the end a slider moves, which lands on a whole level.
