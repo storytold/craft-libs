@@ -277,36 +277,49 @@ pub(crate) fn verify_chosen_grey(validated: &str, capabilities_xml: &str, job: &
     }
 }
 
-/// Standard paper sizes (points, portrait) and the names drivers give them. A driver can list
-/// one size twice, a plotter's "ARCH D" next to a custom 24 × 36 in entry; the named one is
-/// preferred (from storytold/pdfcraft#599).
+/// How far, in micrometres, a driver's own option for a standard size may be from that size.
 #[cfg(windows)]
-const NAMED_PAPERS: &[((f64, f64), &[&str])] = &[
-    ((612.0, 792.0), &["Letter", "US Letter"]),
-    ((612.0, 1008.0), &["Legal", "US Legal"]),
-    ((792.0, 1224.0), &["Tabloid", "Ledger", "ANSI B"]),
-    ((419.53, 595.28), &["A5"]),
-    ((595.28, 841.89), &["A4"]),
-    ((841.89, 1190.55), &["A3"]),
-    ((1190.55, 1683.78), &["A2"]),
-    ((1683.78, 2383.94), &["A1"]),
-    ((2383.94, 3370.39), &["A0"]),
-    ((648.0, 864.0), &["ARCH A"]),
-    ((864.0, 1296.0), &["ARCH B"]),
-    ((1296.0, 1728.0), &["ARCH C"]),
-    ((1728.0, 2592.0), &["ARCH D"]),
-    ((2160.0, 3024.0), &["ARCH E1"]),
-    ((2592.0, 3456.0), &["ARCH E"]),
-    ((1224.0, 1584.0), &["ANSI C"]),
-    ((1584.0, 2448.0), &["ANSI D"]),
-    ((2448.0, 3168.0), &["ANSI E"]),
+const STANDARD_TOLERANCE: u32 = 1_000;
+
+/// A paper size, the names drivers give it and its Print Schema option.
+#[cfg(windows)]
+type NamedPaper = ((f64, f64), &'static [&'static str], Option<&'static str>);
+
+/// Standard paper sizes (points, portrait), the names drivers give them and their Print Schema
+/// option, where there is one. A driver can list one size twice, a plotter's "ARCH D" next to a
+/// custom 24 × 36 in entry; the named one is preferred (from storytold/pdfcraft#599).
+#[cfg(windows)]
+const NAMED_PAPERS: &[NamedPaper] = &[
+    ((612.0, 792.0), &["Letter", "US Letter"], Some("NorthAmericaLetter")),
+    ((612.0, 1008.0), &["Legal", "US Legal"], Some("NorthAmericaLegal")),
+    ((792.0, 1224.0), &["Tabloid", "Ledger", "ANSI B"], Some("NorthAmericaTabloid")),
+    ((297.64, 419.53), &["A6"], Some("ISOA6")),
+    ((419.53, 595.28), &["A5"], Some("ISOA5")),
+    ((595.28, 841.89), &["A4"], Some("ISOA4")),
+    ((841.89, 1190.55), &["A3"], Some("ISOA3")),
+    ((1190.55, 1683.78), &["A2"], Some("ISOA2")),
+    ((1683.78, 2383.94), &["A1"], Some("ISOA1")),
+    ((2383.94, 3370.39), &["A0"], Some("ISOA0")),
+    ((648.0, 864.0), &["ARCH A"], Some("NorthAmericaArchitectureASheet")),
+    ((864.0, 1296.0), &["ARCH B"], Some("NorthAmericaArchitectureBSheet")),
+    ((1296.0, 1728.0), &["ARCH C"], Some("NorthAmericaArchitectureCSheet")),
+    ((1728.0, 2592.0), &["ARCH D"], Some("NorthAmericaArchitectureDSheet")),
+    ((2160.0, 3024.0), &["ARCH E1"], None),
+    ((2592.0, 3456.0), &["ARCH E"], Some("NorthAmericaArchitectureESheet")),
+    ((1224.0, 1584.0), &["ANSI C"], Some("NorthAmericaCSheet")),
+    ((1584.0, 2448.0), &["ANSI D"], Some("NorthAmericaDSheet")),
+    ((2448.0, 3168.0), &["ANSI E"], Some("NorthAmericaESheet")),
 ];
 
-/// The usual names of a paper of this size (either way round, to half a point).
+/// The usual names of a paper of this size (either way round, to half a point) and its Print
+/// Schema option.
 #[cfg(windows)]
-pub(crate) fn paper_names(width: f64, height: f64) -> &'static [&'static str] {
+pub(crate) fn paper_names(width: f64, height: f64) -> (&'static [&'static str], Option<&'static str>) {
     let (w, h) = (width.min(height), width.max(height));
-    NAMED_PAPERS.iter().find(|((pw, ph), _)| (pw - w).abs() <= 0.5 && (ph - h).abs() <= 0.5).map_or(&[], |(_, names)| names)
+    NAMED_PAPERS
+        .iter()
+        .find(|((pw, ph), ..)| (pw - w).abs() <= 0.5 && (ph - h).abs() <= 0.5)
+        .map_or((&[], None), |(_, names, standard)| (*names, *standard))
 }
 
 /// Whether a driver's paper name is `name`: it starts with it, ignoring case, and the name ends
@@ -332,8 +345,8 @@ pub(crate) fn names_paper(display: Option<&str>, name: &str) -> bool {
 }
 
 /// A driver paper offered for the job: its size in micrometres (as the driver lists it), its
-/// display name, and whether its option is a Print Schema keyword (`psk:ISOA4`) rather than a
-/// vendor's own.
+/// display name, whether its option is a Print Schema keyword (`psk:ISOA4`) rather than a
+/// vendor's own, and that keyword (`ISOA4`).
 #[cfg(windows)]
 #[derive(Clone)]
 pub(crate) struct Paper<'a> {
@@ -341,11 +354,16 @@ pub(crate) struct Paper<'a> {
     pub height: u32,
     pub name: Option<&'a str>,
     pub keyword: bool,
+    pub standard: Option<&'a str>,
 }
 
 /// The driver paper for a sheet of `width` × `height` points (either way round): within a
 /// quarter of a millimetre, preferring the one named like the standard size, then a Print Schema
 /// keyword, then the closest; on a tie the driver's own order. Its index in `papers`.
+///
+/// A driver can measure a standard paper loosely: a RICOH driver's A5 is 148.5 mm wide
+/// (storytold/pdfcraft#9850). When nothing is that close, a standard sheet takes the driver's
+/// Print Schema option for it, with each side within [`STANDARD_TOLERANCE`].
 ///
 /// An entry the driver keeps only one side of (the other reads zero, a legacy host-based driver's
 /// DEVMODE metric, storytold/craft-libs#7230) is a candidate of last resort (INV-4): only when no
@@ -360,18 +378,25 @@ pub(crate) struct Paper<'a> {
 #[cfg(windows)]
 pub(crate) fn matching_paper(papers: &[Paper<'_>], width: f64, height: f64) -> Option<usize> {
     let (w, h) = (micrometres(width.min(height))?, micrometres(width.max(height))?);
-    let names = paper_names(width, height);
+    let (names, standard) = paper_names(width, height);
+    let off = |p: &Paper<'_>| (p.width.min(p.height).abs_diff(w), p.width.max(p.height).abs_diff(h));
     let mut candidates: Vec<(usize, &Paper<'_>, u32)> = papers
         .iter()
         .enumerate()
         .filter_map(|(i, p)| {
-            let (pw, ph) = (p.width.min(p.height), p.width.max(p.height));
-            let off = pw.abs_diff(w).max(ph.abs_diff(h));
-            (off <= PAPER_TOLERANCE).then_some((i, p, pw.abs_diff(w) + ph.abs_diff(h)))
+            let (dw, dh) = off(p);
+            (dw.max(dh) <= PAPER_TOLERANCE).then(|| (i, p, dw + dh))
         })
         .collect();
     candidates.sort_by_key(|(_, p, off)| (!names.iter().any(|n| names_paper(p.name, n)), !p.keyword, *off));
     if let Some(index) = candidates.first().map(|(i, _, _)| *i) {
+        return Some(index);
+    }
+    let loose = papers.iter().enumerate().filter(|(_, p)| standard.is_some() && p.standard == standard).filter_map(|(i, p)| {
+        let (dw, dh) = off(p);
+        (dw.max(dh) <= STANDARD_TOLERANCE).then(|| (i, dw + dh))
+    });
+    if let Some((index, _)) = loose.min_by_key(|(_, off)| *off) {
         return Some(index);
     }
     let agrees = |side: u32| side.abs_diff(w) <= PAPER_TOLERANCE || side.abs_diff(h) <= PAPER_TOLERANCE;
