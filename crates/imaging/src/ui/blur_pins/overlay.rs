@@ -239,13 +239,14 @@ impl<'a> BlurPinsOverlay<'a> {
             let press = result.press;
             match press.phase {
                 PressPhase::Down { start, .. } if start.button == PointerButton::Primary => {
-                    // Only the canvas can stand for the interior. A pin, ring or handle already won its own press.
+                    // The ring mark has already had its chance. Its wider grab band must not mask the canvas interior.
+                    let interior = PinReach { ring_band: 0.0, ..reach };
                     let mut grab = mark.grab;
                     if grab == BlurGrab::New
                         && pins.kind == BlurKind::Spin
                         && !press.mods.alt
                         && !press.mods.shift
-                        && let BlurGrab::Pin { pin } = super::grab::grab(pins, view, start.origin, &reach)
+                        && let BlurGrab::Pin { pin } = super::grab::grab(pins, view, start.origin, &interior)
                         && Some(pin) == pins.selected
                     {
                         grab = BlurGrab::Pin { pin };
