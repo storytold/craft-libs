@@ -8,7 +8,7 @@ use craft_timeline::interchange::{
     TransitionAlign, Vec2,
 };
 use craft_timeline::{ExportOptions, FcpxmlVersion, Format, Report, detect_text as detect};
-use craft_timeline::{FrameRate, TICKS_PER_SECOND, Tick};
+use craft_timeline::{FrameRate, TICKS_PER_SECOND, Tick, TimeRange};
 use craft_ui::testing::trial;
 use proptest::prelude::*;
 #[allow(clippy::wildcard_imports, reason = "tests use most of the module under test and its helpers")]
@@ -1339,7 +1339,13 @@ fn an_anchor_is_measured_in_the_clips_own_picture() {
     let video = p.item_mut(small).and_then(|i| i.as_media_mut()).and_then(|m| m.info.video.as_mut()).unwrap();
     (video.width, video.height) = (480, 360);
     let s = sequence(&mut p, "cut", r, false);
-    let clips = [0, 1, 2].map(|n| clip(&mut p, s, TrackKind::Video, 0, small, n * 50..(n + 1) * 50, 0));
+    // the longest chain of subclips an export follows to its media
+    let nested = (0..16).fold(small, |parent, _| {
+        let range = TimeRange::new(Tick::ZERO, r.tick_of(50));
+        p.add_item("sub", Label::Iris, ItemKind::Subclip { parent, range }, None)
+    });
+    let clips =
+        [(0, small), (1, small), (2, small), (3, nested)].map(|(n, item)| clip(&mut p, s, TrackKind::Video, 0, item, n * 50..(n + 1) * 50, 0));
     let centre = ParamValue::Vec2(Vec2::new(240.0, 180.0));
     let top_edge = ParamValue::Vec2(Vec2::new(420.0, 0.0));
     let mut set = |clip, value: &ParamValue, keys: Vec<Keyframe>| {
@@ -1350,6 +1356,7 @@ fn an_anchor_is_measured_in_the_clips_own_picture() {
     set(clips[0], &centre, vec![]);
     set(clips[1], &top_edge, vec![]);
     set(clips[2], &centre, vec![Keyframe::new(r.tick_of(0), centre.clone()), Keyframe::new(r.tick_of(25), top_edge.clone())]);
+    set(clips[3], &top_edge, vec![]);
 
     let (imported, text, _) = roundtrip(&p, s, Format::Fcpxml, &xopts());
     assert!(text.contains(r#"anchor="0 0""#), "a centred anchor\n{text}");
@@ -1358,6 +1365,7 @@ fn an_anchor_is_measured_in_the_clips_own_picture() {
     let anchor = |n: usize| read[n].effect("motion").unwrap().param("anchor").unwrap();
     assert!(anchor(0).value.as_vec2().unwrap().x.is_nan(), "a centred anchor stays automatic");
     assert_eq!(anchor(1).value, top_edge);
+    assert_eq!(anchor(3).value, top_edge, "a clip of a subclip is measured in its media");
     let keys: Vec<_> = anchor(2).keyframes.iter().map(|k| k.value.clone()).collect();
     assert_eq!(keys, [centre, top_edge], "an animation that starts at the centre is kept");
 }

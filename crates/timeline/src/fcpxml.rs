@@ -1796,7 +1796,7 @@ impl Exp<'_, '_> {
     fn transform(&mut self, it: &TrackItem, seq: &Sequence, to_local: &dyn Fn(Tick) -> Tick, out: &mut Vec<String>) {
         let rate = seq.settings.frame_rate;
         let frame = (seq.settings.width as f64, seq.settings.height as f64);
-        let picture = anchor_size(self.p, it.item, frame);
+        let picture = anchor_size(self.p, base_item(self.p, it.item), frame);
         let changed = ["position", "scale", "rotation", "anchor"].iter().any(|p| param_modified(self.opts.catalog, it, "motion", p));
         if changed {
             if param_modified(self.opts.catalog, it, "motion", "scale_width")
