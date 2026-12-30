@@ -15,7 +15,7 @@ use crate::ui::{ColorPicker, ColorPickerLayout, PickedColor};
 fn read(layout: ColorPickerLayout) -> Vec<String> {
     let words = Arc::new(Words::new(|word| Some(format!("[{}]", word.english))));
     let mut fixture = Fixture::new(move |ui| {
-        with_env(
+        let _ = with_env(
             ui,
             |env| env.words = Some(WordsOverride::Replace(Arc::clone(&words))),
             |ui| ColorPicker::new("Color", Bind::given(PickedColor::rgb(Srgba::rgb(0.2, 0.4, 0.6)))).layout(layout).show(ui),
@@ -36,4 +36,8 @@ fn channel_area_and_model_names_show_in_the_scopes_words() {
             assert!(!read.iter().any(|text| text == name), "{layout:?}: English {name} in {read:?}");
         }
     }
+    // The compact picker's model switch: the model it shows, and its accessible name, which carries the model's name.
+    let read = read(ColorPickerLayout::Compact);
+    assert!(read.iter().any(|text| text == "[HSB]"), "the shown model in {read:?}");
+    assert!(read.iter().any(|text| text != "[HSB]" && text.contains("[HSB]")), "the switch's name in {read:?}");
 }
