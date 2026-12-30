@@ -136,6 +136,11 @@ pub struct Momentary {
     /// The canvas of the last press each of the set's tools took (the Hand, the Zoom, the Rotate View): the only one its
     /// drag or glide moves. A Zoom on one canvas leaves the Hand's glide on another alone.
     pressed_on: [Option<Id>; 3],
+    /// Whether the last pass without a gesture took its tool from a modifier of the selected Hand, not from a held key.
+    picked_by_hand: bool,
+    /// [`picked_by_hand`](Self::picked_by_hand) at the last press the set's Zoom took. A press of the Hand on another
+    /// canvas leaves it to the Zoom's drag.
+    zoom_by_hand: bool,
     /// The modifiers that last changed what the held key runs, with the momentary command it runs since.
     rebound: Option<(Mods, Option<MomentaryCommands>)>,
     /// The tool the last pass without a gesture chose: the one a drag keeps.
@@ -158,6 +163,8 @@ impl Momentary {
             held_start: None,
             held_place: None,
             pressed_on: [None; 3],
+            picked_by_hand: false,
+            zoom_by_hand: false,
             rebound: None,
             latched: None,
             hand: HandTool::new(options).lent(),
@@ -234,10 +241,11 @@ impl Momentary {
         self.held.filter(|_| self.held_from_key)
     }
 
-    /// Notes `start` as the press that started the current key hold, unless one of the same key is already noted. The
-    /// press of another key takes over: the key noted before is up.
+    /// Notes `start` as the press that started the current key hold, unless it is already noted. Another press takes over,
+    /// also one of the same key, in this window or another one, which counts its own presses: the press noted before is over.
     pub(crate) fn note_start(&mut self, start: HeldDown) {
-        if self.key_held().is_some() && self.held_start.as_ref().is_none_or(|noted| noted.key != start.key) {
+        let is_start = |noted: &HeldDown| (noted.viewport, noted.key, noted.press) == (start.viewport, start.key, start.press);
+        if self.key_held().is_some() && !self.held_start.as_ref().is_some_and(is_start) {
             if let Some(place) = &mut self.held_place {
                 place.viewport = start.viewport;
             }
@@ -258,10 +266,18 @@ impl Momentary {
         let [hand, zoom, rotate] = &mut self.pressed_on;
         let pressed = match tool {
             MomentaryTool::Hand => hand,
-            MomentaryTool::ZoomIn | MomentaryTool::ZoomOut => zoom,
+            MomentaryTool::ZoomIn | MomentaryTool::ZoomOut => {
+                self.zoom_by_hand = self.picked_by_hand;
+                zoom
+            }
             MomentaryTool::RotateView => rotate,
         };
         *pressed = Some(canvas);
+    }
+
+    /// Whether a modifier of the selected Hand lent the Zoom its last press.
+    pub(crate) fn zoom_by_hand(&self) -> bool {
+        self.zoom_by_hand
     }
 
     /// Whether `tool` runs its drag or glide on `canvas`: false once another canvas had its last press.
@@ -318,7 +334,9 @@ impl Momentary {
         if in_gesture {
             return self.latched;
         }
-        let tool = if navigates { Some(MomentaryTool::Hand) } else { self.pick(rebound.unwrap_or(self.held), mods) };
+        let held = rebound.unwrap_or(self.held);
+        let tool = if navigates { Some(MomentaryTool::Hand) } else { self.pick(held, mods) };
+        self.picked_by_hand = !navigates && held.is_none() && tool.is_some();
         self.latched = tool;
         tool
     }

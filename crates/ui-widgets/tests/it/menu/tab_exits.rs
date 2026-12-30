@@ -2,12 +2,14 @@
 //! running a row; without it, Tab stays in the menu.
 
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, Overlay, Role, Show as _, ShowContainer as _, Trigger};
+use craft_ui::choice::{Radio, RadioGroup};
+use craft_ui::contract::{Bind, Overlay, Props as _, Role, Show as _, ShowContainer as _, Trigger};
 use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::popover::Popover;
 use craft_ui::runtime::focus::{self, FocusTarget, TabReach};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::TextField;
+use craft_ui::value_drag::Slider;
 use egui::{Id, Key, Modifiers};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -283,4 +285,144 @@ fn shift_tab_in_a_fields_only_dialog_leaves_the_menu_for_the_field_before_its_op
     fixture.key(Key::Tab, Modifiers::SHIFT).settle();
     assert!(fixture.by_label("Smooth").is_none(), "Shift+Tab closes the menu");
     assert_eq!(fixture.focused_stop().map(|(id, _)| id), before.get(), "Shift+Tab lands on the field before the non-field opener");
+}
+
+/// A screen reader can send a click for a row from the previous frame after
+/// Escape. The fading copy must not act on it or reclaim the opener's focus.
+#[trial]
+fn a_dismissed_menu_ignores_an_access_click_while_painting_its_exit() {
+    use craft_behavior::MotionMode;
+    use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+    use craft_ui::testing::input::key_press;
+    let mut rig = rig(false);
+    let f = &mut rig.fixture;
+    f.motion(MotionMode::Full).settle();
+    let row = f.by_label("Linear").expect("the open menu's first entry");
+    f.frame(vec![key_press(Key::Escape, Modifiers::NONE)]);
+    f.frame(vec![]);
+    f.frame(vec![access_request_on(AccessActionKind::Click, &row)]);
+    f.settle();
+    assert_eq!(rig.ran.get(), 0, "a click after dismissal cannot run a menu command");
+    assert!(!rig.menu_open());
+    assert_eq!(rig.focused(), rig.opener.get());
+}
+
+/// The body author needs to know which passes are only for painting the closing menu.
+#[trial]
+fn the_menu_body_reports_the_exit_while_its_rows_are_fading() {
+    use craft_behavior::MotionMode;
+    use craft_ui::testing::input::key_press;
+    let exiting = Rc::new(Cell::new(false));
+    let observed = exiting.clone();
+    let mut f = Fixture::new(move |ui| {
+        let opener = Button::new("Presets").show(ui);
+        Menu::new("Interpolation").opened_by(&opener, Trigger::Press).show(ui, |ui, cx| {
+            observed.set(observed.get() || cx.is_exiting());
+            let _ = MenuItem::new("Linear").show(ui);
+        });
+    });
+    f.motion(MotionMode::Full).settle();
+    let opener = f.by_label("Presets").expect("opener");
+    f.click(&opener).settle();
+    assert!(f.by_label("Linear").is_some());
+    assert!(!exiting.get());
+    f.frame(vec![key_press(Key::Escape, Modifiers::NONE)]).settle();
+    assert!(exiting.get(), "closing passes must identify themselves to the body");
+}
+
+/// A dismissed menu that keeps fading: Escape, then `gap` frames with nothing, so the request arrives in a pass that
+/// draws the exiting copy (`gap` 0) or after the router already knows its nodes as exiting (`gap` 1).
+fn dismiss(f: &mut Fixture, gap: usize) {
+    use craft_ui::testing::input::key_press;
+    f.frame(vec![key_press(Key::Escape, Modifiers::NONE)]);
+    for _ in 0..gap {
+        f.frame(vec![]);
+    }
+}
+
+/// A numeric request for a slider in a closing menu changes no binding: SetValue, which the router stores outside
+/// the item list, and Increment and Decrement, which it stores as scalar moves.
+#[trial]
+fn a_dismissed_menu_ignores_numeric_access_requests_on_its_slider() {
+    use craft_behavior::MotionMode;
+    use craft_ui::testing::focus::{AccessActionKind, access_request, set_value};
+    for gap in 0..2 {
+        for request in 0..3 {
+            let value = Rc::new(Cell::new(2.0_f64));
+            let slider = Rc::new(Cell::new(Id::NULL));
+            let (held, seen) = (value.clone(), slider.clone());
+            let mut f = Fixture::new(move |ui| {
+                let opener = Button::new("Presets").show(ui);
+                Menu::new("Levels").opened_by(&opener, Trigger::Press).show(ui, |ui, _| {
+                    let mut current = held.get();
+                    seen.set(Slider::new(Bind::bound(&mut current), 0.0..=10.0).label("Level").show(ui).response.id);
+                    held.set(current);
+                });
+            });
+            f.motion(MotionMode::Full).settle();
+            let opener = f.by_label("Presets").expect("opener");
+            f.click(&opener).settle();
+            assert!(f.by_label("Level").is_some(), "the menu is open");
+            dismiss(&mut f, gap);
+            let id = slider.get();
+            let event = match request {
+                0 => set_value(id, 7.0),
+                1 => access_request(AccessActionKind::Increment, id),
+                _ => access_request(AccessActionKind::Decrement, id),
+            };
+            f.frame(vec![event]).settle();
+            assert_eq!(value.get(), 2.0, "request {request} after {gap} idle frames leaves the binding alone");
+        }
+    }
+}
+
+/// A click for an unselected radio button of a closing menu leaves its group's selection alone.
+#[trial]
+fn a_dismissed_menu_ignores_an_access_click_on_a_radio_button() {
+    use craft_behavior::MotionMode;
+    use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+    for gap in 0..2 {
+        let value = Rc::new(Cell::new(1_u8));
+        let held = value.clone();
+        let mut f = Fixture::new(move |ui| {
+            let opener = Button::new("Presets").show(ui);
+            Menu::new("Units").opened_by(&opener, Trigger::Press).show(ui, |ui, _| {
+                let mut current = held.get();
+                RadioGroup::new("Unit", Bind::bound(&mut current)).show(ui, |ui, _| {
+                    Radio::new(1_u8).label("Pixels").show(ui);
+                    Radio::new(2_u8).label("Points").show(ui);
+                });
+                held.set(current);
+            });
+        });
+        f.motion(MotionMode::Full).settle();
+        let opener = f.by_label("Presets").expect("opener");
+        f.click(&opener).settle();
+        let points = f.by_label("Points").expect("the unselected radio button");
+        dismiss(&mut f, gap);
+        f.frame(vec![access_request_on(AccessActionKind::Click, &points)]).settle();
+        assert_eq!(value.get(), 1, "a click after {gap} idle frames leaves the selection alone");
+    }
+}
+
+/// While a dismissed menu fades, a Focus or Click for its old row does not take the focus back from the control the
+/// user moved to.
+#[trial]
+fn a_dismissed_menu_does_not_pull_focus_back_on_a_stale_access_request() {
+    use craft_behavior::MotionMode;
+    use craft_ui::testing::focus::{AccessActionKind, access_request_on};
+    for kind in [AccessActionKind::Focus, AccessActionKind::Click] {
+        let mut rig = rig(false);
+        let f = &mut rig.fixture;
+        f.motion(MotionMode::Full).settle();
+        let row = f.by_label("Linear").expect("the open menu's first entry");
+        dismiss(f, 0);
+        focus::request(f.ctx(), FocusTarget::Id(rig.after.get().expect("the After button ran")));
+        f.frame(vec![]);
+        f.frame(vec![access_request_on(kind, &row)]);
+        f.settle();
+        assert_eq!(rig.ran.get(), 0);
+        assert!(!rig.menu_open());
+        assert_eq!(rig.focused(), rig.after.get(), "{kind:?} for the old row leaves the focus on After");
+    }
 }

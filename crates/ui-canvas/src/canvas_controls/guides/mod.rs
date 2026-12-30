@@ -160,6 +160,10 @@ struct PendingKey(Option<GuideKey>);
 #[derive(Clone, Copy, Default)]
 struct HeldGuide;
 
+/// The frame of the last assistive technology `SetValue` request: the focus that request brings selects no guide.
+#[derive(Clone, Default)]
+struct SetValueFrame(Option<u64>);
+
 /// The ruler guides of a canvas: drawn, taken by the pointer and moved with the keyboard.
 ///
 /// - The pointer takes an unlocked guide while the guides are [`interactive`](Guides::interactive), or with the
@@ -481,10 +485,30 @@ impl<'a> Guides<'a> {
         }
     }
 
+    /// An assistive technology `SetValue` request on a guide moves it, within the range its keys have. One during a drag
+    /// is dropped. Returns whether a request was taken.
+    fn run_set_value(&self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, guides: &[Guide]) -> bool {
+        let unlocked = guides.iter().filter(|guide| !guide.locked);
+        let asked =
+            unlocked.map(|guide| (guide, guide.key.part(GUIDE))).find_map(|(guide, part)| Some((guide, cx.intents().take_set_value_at(part)?)));
+        let Some((guide, value)) = asked.filter(|_| cx.resolved.enabled && !cx.resolved.read_only) else { return false };
+        let frame = cx.ctx.cumulative_frame_nr();
+        cx.memory::<SetValueFrame>().0 = Some(frame);
+        if value != guide.position && cx.gesture().is_none() && cx.press_slot::<HeldGuide>().is_none() {
+            let position = place::clamped(value, self.nudge_range(space, guide.along));
+            if position != guide.position {
+                cx.set(place::moved(guides, guide.key, position));
+            }
+        }
+        true
+    }
+
     /// The keys of the focused guide: selection follows the focus, the arrows nudge, Delete removes.
     fn run_keys(&mut self, cx: &mut Cx<'_, Self>, space: &CanvasSpace, guides: &[Guide]) {
         let focused = cx.active_part().filter(|part| part.key == GUIDE).and_then(|part| part.index);
-        let arrived = cx.focus_arrived_by_key().is_some_and(|part| part.key == GUIDE);
+        // A value request's focus arrival can still be visible if the frame runs again.
+        let frame = cx.ctx.cumulative_frame_nr();
+        let arrived = cx.memory::<SetValueFrame>().0 != Some(frame) && cx.focus_arrived_by_key().is_some_and(|part| part.key == GUIDE);
         let Some(guide) = focused.and_then(|index| guides.iter().find(|guide| guide.key.get() == index)) else { return };
         if arrived && self.report.select.is_none() {
             self.report.select = Some(Some(guide.key));
@@ -503,7 +527,9 @@ impl<'a> Guides<'a> {
                 _ => {}
             }
         }
-        let position = place::clamped(position, nudge_range);
+        if position != guide.position {
+            position = place::clamped(position, nudge_range);
+        }
         if position != guide.position {
             cx.set(place::moved(guides, guide.key, position));
         }
@@ -635,8 +661,10 @@ impl Component for Guides<'_> {
         // `parts` declares the guides only when the pointer may take them, and `run_pointer` reads declared parts only.
         self.run_pointer(cx, &space, &guides);
         if self.interactive {
-            self.run_keys(cx, &space, &guides);
-            self.run_canvas_delete(cx, &space, &guides);
+            if !self.run_set_value(cx, &space, &guides) {
+                self.run_keys(cx, &space, &guides);
+                self.run_canvas_delete(cx, &space, &guides);
+            }
             if space.background().pressed.is_some() && !self.selected.is_empty() && self.report.select.is_none() {
                 self.report.select = Some(None);
             }
@@ -714,12 +742,15 @@ impl Component for Guides<'_> {
             let (lo, hi) = self.nudge_range(&space, guide.along);
             let range = lo.min(hi).min(guide.position)..=hi.max(lo).max(guide.position);
             let text = ruler.format_value(&units, guide.position, zero);
-            let mut numeric = Numeric::new(guide.position, range).text(text);
+            let mut numeric = Numeric::new(guide.position, range).text(text).settable(self.interactive);
             if self.interactive {
                 numeric = numeric.step(self.step);
             }
             let node = access.node(guide.key.part(GUIDE), Role::SLIDER);
             node.name = Name::Text((if guide.along == Axis::Y { &words.vertical } else { &words.horizontal }).as_str().to_owned());
+            if cx.resolved.read_only {
+                node.flags |= Flags::READ_ONLY;
+            }
             node.numeric = Some(numeric);
             node.automation_key(&format!("guide.{}", guide.key.get()));
         }

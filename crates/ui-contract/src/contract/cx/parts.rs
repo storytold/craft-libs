@@ -4,6 +4,7 @@ use super::measure::MeasureCx;
 use super::scroll::{ScrollDecl, THUMB, THUMB_END, THUMB_START, thumb_covers_centre};
 use crate::contract::{Component, Tooltip, ValueOf};
 use crate::primitives::sensing::PartDecl;
+use crate::primitives::{LayoutRun, TextLayout};
 use crate::runtime::focus::{ActivateKeys, FocusShape};
 use crate::runtime::memory::{MemoryStage, Slot};
 use craft_behavior::{
@@ -332,13 +333,13 @@ impl PartBuilder<'_> {
         self
     }
 
-    /// The part opens and closes the component's popup `popup` (the name given to `cx.popup`): a press on it toggles
-    /// the popup, so press, drag and release over a row picks it, and a click leaves it open (`on_click` acts on the
-    /// release instead), AccessKit Expand and Collapse on its sub-node open and close it, Alt+Down from the part (or from
-    /// the component when no toggling part is focused) opens the first toggled popup that is closed and Alt+Up closes
-    /// the open ones, and the sub-node reports `expanded`. The component declares the sub-node with `Access::node`; a
-    /// component's one toggling part with no sub-node (a corner mark) leaves `expanded`, Expand and Collapse to the
-    /// component's own node.
+    /// The part opens and closes the component's popup `popup` (the name given to `cx.popup`): a press of the primary
+    /// button on it toggles the popup, so press, drag and release over a row picks it, and a click leaves it open
+    /// (`on_click` acts on the release instead), AccessKit Expand and Collapse on its sub-node open and close it,
+    /// Alt+Down from the part (or from the component when no toggling part is focused) opens the first toggled popup
+    /// that is closed and Alt+Up closes the open ones, and the sub-node reports `expanded`. The component declares the
+    /// sub-node with `Access::node`; a component's one toggling part with no sub-node (a corner mark) leaves `expanded`,
+    /// Expand and Collapse to the component's own node.
     pub fn toggles(self, popup: &'static str) -> Self {
         self.toggles_at(popup, 0)
     }
@@ -483,6 +484,13 @@ impl<C: Component> PartsCx<'_, C> {
     /// member.
     pub fn recall<T: Slot>(&self) -> T {
         self.stage.map_or_else(T::default, |(stage, id)| stage.recall::<T>(id))
+    }
+
+    /// The rows of `layout` as [`Draw::galley`](crate::primitives::Draw::galley) paints them on this layer, for parts that
+    /// lie on its words: `TextLayout::row_lines`, but where the zoom of the layer puts the letters. The rows of a turned
+    /// run are given as they lie before the turn.
+    pub fn painted_lines(&self, layout: &TextLayout) -> Vec<(String, Rect, Vec<LayoutRun>)> {
+        layout.painted_lines(self.measure.ui.ctx(), self.measure.ui.layer_id())
     }
 
     /// Declares a part; a repeated part is named with its index: `cx.part(POINT.at(id), shape)`.

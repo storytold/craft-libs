@@ -117,6 +117,52 @@ fn a_view_measured_in_two_rooms_hands_forward_each_rooms_width_when_it_takes_its
     }
 }
 
+/// A real run of a memoized view in a pass that did not size it reads no width that another content of the view, or the
+/// view in a room of another width, handed forward.
+#[trial]
+fn a_view_run_without_a_sizing_run_reads_no_width_of_another_content_or_room() {
+    std::thread_local! {
+        /// What each real run of the view read.
+        static READ: RefCell<Vec<Option<f32>>> = const { RefCell::new(Vec::new()) };
+    }
+    let (sized, content, width) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(1_u32)), Rc::new(Cell::new(120.0_f32)));
+    let (sizes, contents, widths) = (Rc::clone(&sized), Rc::clone(&content), Rc::clone(&width));
+    READ.take();
+    let mut fixture = Fixture::new(move |ui| {
+        let start = ui.available_rect_before_wrap().min;
+        let cell_id = ui.scope_id().with("cell");
+        let cell = |room: Vec2| UiBuilder::new().max_rect(Rect::from_min_size(start, room)).scope_id(cell_id);
+        let view = |ui: &mut egui::Ui| {
+            let _ = MemoView::new("measured", contents.get(), |_: &mut u32, ui: &mut egui::Ui| {
+                if ui.is_sizing_pass() {
+                    layout_memory::emit_width(ui.ctx(), handed(), ui.available_width());
+                } else {
+                    let width = layout_memory::width(ui.ctx(), handed());
+                    READ.with_borrow_mut(|read| read.push(width));
+                }
+                ui.label("Handed forward");
+            })
+            .show(ui);
+        };
+        if sizes.get() {
+            view(&mut ui.new_child(cell(Vec2::new(widths.get(), f32::INFINITY)).sizing_pass().invisible()));
+        }
+        view(&mut ui.new_child(cell(Vec2::new(widths.get(), 100.0))));
+    });
+    fixture.room(Vec2::new(300.0, 200.0));
+    fixture.settle();
+    assert_eq!(READ.take().last(), Some(&Some(120.0)), "the real run reads the width of the pass's sizing run");
+    sized.set(false);
+    for (what, now, room) in [("another content", 2, 120.0), ("another room", 1, 180.0)] {
+        content.set(now);
+        width.set(room);
+        fixture.frame(Vec::new());
+        let read = READ.take();
+        assert!(!read.is_empty(), "{what}: the view runs");
+        assert!(read.iter().all(Option::is_none), "{what}: the width handed forward is not its own: {read:?}");
+    }
+}
+
 /// A draft taken back inside a memoized view's sizing run leaves nothing in what the run hands forward, the
 /// hand-forwards of a sizing run nested in the draft included: a replay of the view would otherwise hand the
 /// discarded text and least forward again.
