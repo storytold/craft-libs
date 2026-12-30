@@ -161,11 +161,16 @@ fn without_isolates(text: &str) -> Cow<'_, str> {
     if text.contains(|c| matches!(c, '\u{2066}'..='\u{2069}')) { Cow::Owned(strip_isolates(text)) } else { Cow::Borrowed(text) }
 }
 
+/// Whether `name` and `text` read the same: a line break reads as a space, and isolate marks say nothing.
+fn reads_as(name: &str, text: &str) -> bool {
+    let read = |part: &str| one_line(without_isolates(part).into_owned());
+    read(name) == read(text)
+}
+
 /// Whether the name of the node `id`, as written so far in this pass, already reads as `tip`: a tooltip of that text
 /// would only say the name again, so it does not describe the node.
 pub(crate) fn named_as(ctx: &Context, id: Id, tip: &str) -> bool {
-    let read = |text: &str| one_line(without_isolates(text).into_owned());
-    adapter::written_name(ctx, id).is_some_and(|name| read(&name) == read(tip))
+    adapter::written_name(ctx, id).is_some_and(|name| reads_as(&name, tip))
 }
 
 /// The expanded state of a node: an explicit value, else open when `OPEN` or `EXPANDED` is shown this pass. A
@@ -322,16 +327,17 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
     if own.names_nothing {
         name.text = None;
     }
+    // The tooltip a sighted user sees describes the node where it does not already read as its name: its own, else
+    // its field's.
+    let is_name = |tip: &str| name.text.as_deref().is_some_and(|name| reads_as(name, tip));
     let described = access
         .description
         .as_deref()
         .or(own.description)
         .or(own.validity)
         .or(own.hint)
-        // The tooltip a sighted user sees describes the node where it is not already its name: its own, else its
-        // field's.
-        .or_else(|| own.tooltip.filter(|_| !access.untipped).filter(|tip| own.display || name.text.as_deref() != Some(*tip)))
-        .or(own.field_tooltip.filter(|tip| !own.display && name.text.as_deref() != Some(*tip)));
+        .or_else(|| own.tooltip.filter(|_| !access.untipped).filter(|tip| own.display || !is_name(*tip)))
+        .or(own.field_tooltip.filter(|tip| !own.display && !is_name(*tip)));
     // A cut text the name and the description do not already read (a select's picked entry, cut on its face) is read
     // in full after the description, or is the description where there is none, as the tooltip a sighted user sees
     // shows it (`contract::tooltip`).

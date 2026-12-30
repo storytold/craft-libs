@@ -368,13 +368,17 @@ fn a_tooltip_describes_its_button_only_where_it_is_not_the_name() {
             id.set(shown.response.id);
         });
         fixture.settle();
-        let button = fixture.node_of(at.get()).expect("the button is in the access tree").rect;
-        fixture.frame(vec![moved(button.center())]);
+        let button = fixture.node_of(at.get()).expect("the button is in the access tree");
+        fixture.frame(vec![moved(button.rect.center())]);
         fixture.advance(DELAY).settle();
         let described = fixture.tree().described_by(at.get());
         let read: Vec<Option<&str>> = described.into_iter().map(|key| fixture.tree().name_of(key)).collect();
         let expected: &[Option<&str>] = if matches!(tip, Tip::More) { &[Some("Save the file")] } else { &[] };
         assert_eq!(read, expected, "{tip:?}");
+        // Nor is the name written again as the node's own description, however its lines are broken.
+        if matches!(tip, Tip::Name | Tip::NameOnTwoLines) {
+            assert_eq!(fixture.tree().description_of(button.node), None, "{tip:?}");
+        }
     }
 }
 
