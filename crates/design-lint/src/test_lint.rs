@@ -292,7 +292,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
 
-use proc_macro2::{Span, TokenStream, TokenTree};
+use proc_macro2::{LineColumn, Span, TokenStream, TokenTree};
 use quote::ToTokens as _;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned as _;
@@ -2360,41 +2360,89 @@ impl<T: Clone> LocalClosure<T> {
 }
 
 /// Whether a path is that of `std::mem::drop`, in each form that code writes. The function runs nothing of a closure.
-/// `std_mem`: what [`has_std_mem`] says of the file.
-fn is_drop(path: &syn::Path, std_mem: bool) -> bool {
+fn is_drop(path: &syn::Path, std_mem: &StdMem) -> bool {
     let names: Vec<String> = path.segments.iter().map(|segment| segment.ident.to_string()).collect();
     match names.join("::").as_str() {
         "drop" | "std::mem::drop" | "core::mem::drop" => true,
-        "mem::drop" => std_mem,
+        "mem::drop" => std_mem.is_at(path.span().start()),
         _ => false,
     }
 }
 
-/// Whether `mem` is the module of the standard library in a file: an import gives it, and nothing gives the name another
-/// module.
-fn has_std_mem(tree: &syn::File) -> bool {
-    #[derive(Default)]
-    struct Mem {
-        standard: bool,
-        other: bool,
+/// Where `mem` is the module of the standard library in a file: an import of the module around the code gives it, and
+/// nothing there gives the name another module.
+#[derive(Default)]
+struct StdMem {
+    /// The file, and then each module with its code, before those in it.
+    scopes: Vec<MemScope>,
+    /// The place in `scopes` of the module that is read.
+    current: usize,
+}
+
+/// What `mem` stands for in the code of one module.
+struct MemScope {
+    from: LineColumn,
+    to: LineColumn,
+    standard: bool,
+    other: bool,
+    /// `use super::*` takes the names of the module around it.
+    inherits: bool,
+}
+
+impl StdMem {
+    fn of(tree: &syn::File) -> Self {
+        let mut mem = Self::default();
+        let file = MemScope {
+            from: LineColumn { line: 0, column: 0 },
+            to: LineColumn { line: usize::MAX, column: 0 },
+            standard: false,
+            other: false,
+            inherits: false,
+        };
+        mem.scopes.push(file);
+        mem.visit_file(tree);
+        mem
     }
-    impl<'ast> Visit<'ast> for Mem {
-        fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
-            for (path, _) in private_mode::imported(&item.tree, &[]).iter().filter(|(_, name)| name == "mem") {
-                let standard = matches!(path.as_slice(), [root, of] if (root == "std" || root == "core") && of == "mem");
-                self.standard |= standard;
-                self.other |= !standard;
+
+    fn is_at(&self, at: LineColumn) -> bool {
+        let around = self.scopes.iter().rev().filter(|scope| scope.from <= at && at < scope.to);
+        for scope in around {
+            if scope.standard || scope.other {
+                return scope.standard && !scope.other;
+            }
+            if !scope.inherits {
+                return false;
             }
         }
+        false
+    }
+}
 
-        fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
-            self.other |= module.ident == "mem";
-            visit::visit_item_mod(self, module);
+impl<'ast> Visit<'ast> for StdMem {
+    fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
+        let Some(scope) = self.scopes.get_mut(self.current) else { return };
+        for (path, name) in private_mode::imported(&item.tree, &[]) {
+            let path: Vec<&str> = path.iter().map(String::as_str).collect();
+            scope.inherits |= path == ["super", "*"];
+            if name == "mem" {
+                let standard = matches!(path.as_slice(), ["std" | "core", "mem"]);
+                scope.standard |= standard;
+                scope.other |= !standard;
+            }
         }
     }
-    let mut mem = Mem::default();
-    mem.visit_file(tree);
-    mem.standard && !mem.other
+
+    fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
+        if let Some(scope) = self.scopes.get_mut(self.current) {
+            scope.other |= module.ident == "mem";
+        }
+        let span = module.span();
+        let inner = MemScope { from: span.start(), to: span.end(), standard: false, other: false, inherits: false };
+        let outer = std::mem::replace(&mut self.current, self.scopes.len());
+        self.scopes.push(inner);
+        visit::visit_item_mod(self, module);
+        self.current = outer;
+    }
 }
 
 /// `expr` without references, dereferences, parentheses, `json!(..)` around one value, and slicing by `..`.

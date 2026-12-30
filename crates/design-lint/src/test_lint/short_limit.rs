@@ -24,7 +24,7 @@ use syn::{
 };
 
 use super::{
-    Body, CLOSURES_DEEP, LocalClosure, LocalId, SHORT_LIMIT, Scope, Words, evaluated_macro_args, finding, has_std_mem, is_drop, is_test_fn, peel,
+    Body, CLOSURES_DEEP, LocalClosure, LocalId, SHORT_LIMIT, Scope, StdMem, Words, evaluated_macro_args, finding, is_drop, is_test_fn, peel,
 };
 use crate::report::Finding;
 use crate::time_bounds::bound_name;
@@ -84,13 +84,12 @@ pub(super) struct Declared {
     parameters: HashMap<String, Vec<bool>>,
     /// The free functions.
     functions: HashSet<String>,
-    /// What [`has_std_mem`] says of the file.
-    std_mem: bool,
+    std_mem: StdMem,
 }
 
 impl Declared {
     pub(super) fn of(tree: &syn::File) -> Self {
-        let mut declared = Self { std_mem: has_std_mem(tree), ..Self::default() };
+        let mut declared = Self { std_mem: StdMem::of(tree), ..Self::default() };
         declared.visit_file(tree);
         for (name, length) in settle(std::mem::take(&mut declared.open), &|name| declared.durations.get(name).copied()) {
             declared.durations.entry(name).or_insert(length);
@@ -752,7 +751,7 @@ impl<'ast> Visit<'ast> for Flow<'_> {
     fn visit_expr_call(&mut self, call: &'ast ExprCall) {
         let Expr::Path(path) = peel(&call.func) else { return visit::visit_expr_call(self, call) };
         // `drop(clear)` calls nothing.
-        if is_drop(&path.path, self.declared.std_mem) && matches!(call.args.first().map(peel), Some(Expr::Path(_))) {
+        if is_drop(&path.path, &self.declared.std_mem) && matches!(call.args.first().map(peel), Some(Expr::Path(_))) {
             return;
         }
         call.args.iter().for_each(|arg| self.visit_expr(arg));

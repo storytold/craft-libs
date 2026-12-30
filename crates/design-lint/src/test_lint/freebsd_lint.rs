@@ -410,7 +410,7 @@ impl Script {
                 Some(open) if c == open => self.quote = None,
                 Some(_) => self.word.push(c),
                 None if c == '\'' || c == '"' => self.quote = Some(c),
-                None if c == ' ' || c == '\t' || c == '=' => self.end_word(number),
+                None if c == ' ' || c == '\t' => self.end_word(number),
                 None if matches!(c, ';' | '&' | '|') && !redirects => {
                     self.end_word(number);
                     commands.push(std::mem::take(&mut self.words));
@@ -429,9 +429,13 @@ impl Script {
         commands
     }
 
+    /// Ends the word at hand, and takes an option with its value, as in `--package=name`, for two.
     fn end_word(&mut self, number: usize) {
-        if !self.word.is_empty() {
-            self.words.push((std::mem::take(&mut self.word), number));
+        let word = std::mem::take(&mut self.word);
+        match word.split_once('=').filter(|_| word.starts_with('-')) {
+            Some((option, value)) => self.words.extend([option, value].map(|part| (part.to_owned(), number))),
+            None if word.is_empty() => {}
+            None => self.words.push((word, number)),
         }
     }
 }

@@ -1259,9 +1259,21 @@ fn only_a_frame_makes_a_count_grow() {
     }
     // Another `mem` can call what it gets.
     let other_mem = "mod mem {\n    pub fn drop(mut last: impl FnMut()) {\n        last();\n    }\n}\n";
-    for functions in ["", other_mem, "use crate::mem;\n", "use std::mem;\nmod inner {\n    use crate::mem;\n}\n"] {
-        assert_eq!(test(mounted, &format!("fixture.settle(); {refresh} mem::drop(refresh);"), functions), [], "{functions}");
+    let dropped = format!("fixture.settle(); {refresh} mem::drop(refresh);");
+    for functions in ["", other_mem, "use crate::mem;\n", "mod inner {\n    use std::mem;\n}\n"] {
+        assert_eq!(test(mounted, &dropped, functions), [], "{functions}");
     }
+    // The import of another module does not count.
+    assert_eq!(test(mounted, &dropped, "use std::mem;\nmod inner {\n    use crate::mem;\n}\n"), [(REPLAY_COUNT, 9)]);
+    let in_tests = |import: &str| {
+        let src = format!(
+            "use std::mem;\nmod tests {{\n    {import}\n    fn panel(_: &mut (), _: &mut Ui) {{\n        RUNS.set(RUNS.get() + 1);\n    }}\n    #[trial]\n    \
+             fn t() {{\n        let mut fixture = Fixture::new(|ui| show(MemoView::new(\"panel\", (), panel), ui));\n        let runs = RUNS.get();\n        \
+             {dropped}\n        assert_eq!(RUNS.get(), runs);\n    }}\n}}\n"
+        );
+        hits(&src, &[])
+    };
+    assert_eq!([in_tests("use super::*;"), in_tests("use super::Panel;")], [vec![(REPLAY_COUNT, 12)], vec![]]);
     // A name that a pattern binds for a branch, a loop or an arm hides the count there alone.
     for hides in [
         "if let Some(runs) = other() { work(runs); }",
@@ -2925,6 +2937,8 @@ fn the_two_lists_of_the_freebsd_lint_name_the_same_crates() {
         assert_eq!(found(&format!("{before}command: {quote}{script}{quote}\n")), [], "{quote}");
     }
     let quoted = ["-p 'craft-a'", "-p \"craft-a\"", "--package='craft-a'", "--config 'env.TEXT=\"a;b\"' -p craft-a"];
+    let whole = freebsd_workflow("a", "craft-a").replace("--target x86_64-unknown-freebsd \\", "'--target=x86_64-unknown-freebsd' \\");
+    assert_eq!(found(&whole.replace("-p craft-a", "'--package=craft-a'")), []);
     let redirected = ["2>&1 -p craft-a", "&>log -p craft-a"];
     let escaped = ["--config \"env.TEXT=\\\"a;b\\\"\" -p craft-a", "--config a\\;b -p craft-a", "--config '\\' -p craft-a"];
     for quoted in quoted.into_iter().chain(redirected).chain(escaped) {
