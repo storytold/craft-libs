@@ -1293,6 +1293,30 @@ fn an_arrow_before_a_page_key_of_the_same_frame_moves_the_anchor_selected_before
     assert_eq!(h.state.borrow().selection.anchors, [kr(1)]);
 }
 
+// Picking keys of one frame build on each other, as in frames of their own, with an arrow after them or without.
+#[trial]
+fn picking_keys_of_one_frame_each_go_on_from_the_one_before() {
+    let (plain, shift) = (egui::Modifiers::NONE, egui::Modifiers::SHIFT);
+    let select_all = (egui::Key::A, egui::Modifiers::COMMAND);
+    let (home, extend, arrow) = ((egui::Key::Home, plain), (egui::Key::PageDown, shift), (egui::Key::ArrowRight, plain));
+    let all = [kr(0), kr(1), kr(2), kr(3)];
+    // The anchor selected at first, the keys, and the anchors they leave selected.
+    let cases = [(0, [select_all, extend], &all[..]), (0, [extend, extend], &all[..3]), (2, [home, extend], &all[..2])];
+    for (start, keys, picked) in cases {
+        for nudged in [false, true] {
+            let mut h = two_paths();
+            h.update(|st| st.selection = sel(1, &[(0, start)]));
+            h.fixture.key(egui::Key::Tab, plain).key(egui::Key::Tab, plain).settle();
+            let keys: Vec<_> = keys.into_iter().chain(nudged.then_some(arrow)).collect();
+            h.fixture.frame(presses(&keys));
+            assert_eq!(h.state.borrow().selection.anchors, picked, "{keys:?} select");
+            if nudged {
+                assert_eq!(moved_anchors(&h), picked, "{keys:?} move");
+            }
+        }
+    }
+}
+
 // With a handle focused, Home and an arrow in one frame move the anchor Home picked, not the handle left behind.
 #[trial]
 fn an_arrow_after_home_in_the_same_frame_leaves_the_handle_focused_before() {

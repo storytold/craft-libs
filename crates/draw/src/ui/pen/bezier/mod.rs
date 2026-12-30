@@ -1723,9 +1723,9 @@ impl<'a> BezierOverlay<'a> {
         self.report.select = Some(self.selecting(path, anchors, None));
     }
 
-    /// Runs the keys that pick a part or select anchors, in the order they were pressed. Returns the focused part and
-    /// the selection an arrow of the same pass acts on: what the keys before it left, not what a later one picks. No
-    /// selection stands for the one the pass began with.
+    /// Runs the keys that pick a part or select anchors, in the order they were pressed, each from what the ones before
+    /// it left. Returns the focused part and the selection an arrow of the same pass acts on: what the keys before it
+    /// left, not what a later one picks. No selection stands for the one the pass began with.
     fn run_picks<'i>(
         &mut self,
         cx: &mut Cx<'_, Self>,
@@ -1734,7 +1734,6 @@ impl<'a> BezierOverlay<'a> {
         current: Option<&'i Item>,
     ) -> (Option<&'i Item>, Option<PathSelection>) {
         let keyed = self.tool.keyed();
-        let (mut focused, mut selection) = (current, None);
         // Focus arriving at an anchor (Tab) selects it alone, as picking it does. A press holds the pointer's own
         // selection (Shift on a selected anchor takes it out, and the focus the press took must not put it back),
         // so an arrival with the anchor pressed selects nothing.
@@ -1746,7 +1745,6 @@ impl<'a> BezierOverlay<'a> {
             && !self.selection.has_anchor(item.key, item.knot)
         {
             self.report.select = Some(self.selecting(item.key, vec![item.knot], None));
-            selection.clone_from(&self.report.select);
         }
         // With Cmd (Ctrl) a page key is the canvas's: it scrolls sideways and picks no part.
         let steps = |mv: NavMove, mods: MoveMods| !(matches!(mv, NavMove::PageDown | NavMove::PageUp) && mods.lead);
@@ -1756,26 +1754,29 @@ impl<'a> BezierOverlay<'a> {
             Intent::Edit(_) => true,
             _ => false,
         };
+        let (mut focused, mut selection): (Option<&Item>, Option<PathSelection>) = (current, None);
+        let mut at_arrow = None;
         while let Some((intent, place)) = cx.intents().take_where_placed(picks) {
-            let before_arrow = place < arrow;
+            if at_arrow.is_none() && arrow.is_some() && place > arrow {
+                at_arrow = Some((focused, selection.clone()));
+            }
+            let base = selection.as_ref().unwrap_or(self.selection);
             let (mv, mods) = match intent {
                 Intent::Move(mv, mods) => (mv, mods),
                 Intent::Edit(EditCommand::SelectAll) if keyed => {
-                    if let Some(path) = self.focused_path(paths, current) {
-                        self.report.select = Some(self.selecting(path.key, path.knot_refs().collect(), None));
-                        if before_arrow {
-                            selection.clone_from(&self.report.select);
-                        }
+                    if let Some(path) = Self::focused_path(base.path, paths, focused) {
+                        selection = Some(self.selecting(path.key, path.knot_refs().collect(), None));
+                        self.report.select.clone_from(&selection);
                     }
                     continue;
                 }
                 _ => continue,
             };
-            let here = current.and_then(|c| keyboard.iter().position(|item| item.part() == c.part()));
+            let here = focused.and_then(|c| keyboard.iter().position(|item| item.part() == c.part()));
             let picked: Option<&Item> = match mv {
                 NavMove::PageDown | NavMove::PageUp if mods.extend => {
                     let anchors: Vec<&Item> = keyboard.iter().copied().filter(|item| item.kind == Kind::Anchor).collect();
-                    let at = current.and_then(|c| anchors.iter().position(|a| a.path == c.path && a.knot == c.knot));
+                    let at = focused.and_then(|c| anchors.iter().position(|a| a.path == c.path && a.knot == c.knot));
                     step(anchors.len(), at, mv == NavMove::PageDown).and_then(|i| anchors.get(i).copied())
                 }
                 NavMove::PageDown | NavMove::PageUp => step(keyboard.len(), here, mv == NavMove::PageDown).and_then(|i| keyboard.get(i).copied()),
@@ -1785,21 +1786,17 @@ impl<'a> BezierOverlay<'a> {
             };
             let Some(item) = picked else { continue };
             cx.focus_part(item.part());
-            if before_arrow {
-                focused = Some(item);
-            }
+            focused = Some(item);
             if item.kind == Kind::Anchor {
-                let mut anchors = if mods.extend && self.selection.path == Some(item.key) { self.selection.anchors.clone() } else { Vec::new() };
+                let mut anchors = if mods.extend && base.path == Some(item.key) { base.anchors.clone() } else { Vec::new() };
                 if !anchors.contains(&item.knot) {
                     anchors.push(item.knot);
                 }
-                self.report.select = Some(self.selecting(item.key, anchors, None));
-                if before_arrow {
-                    selection.clone_from(&self.report.select);
-                }
+                selection = Some(self.selecting(item.key, anchors, None));
+                self.report.select.clone_from(&selection);
             }
         }
-        (focused, selection)
+        at_arrow.unwrap_or((focused, selection))
     }
 
     /// The keys of the focused overlay: picking parts, select all, nudges, Insert, Delete, Enter and Escape.
@@ -1865,9 +1862,8 @@ impl<'a> BezierOverlay<'a> {
     }
 
     /// The path ⌘A selects: the selection's, else the picked part's, else the only one.
-    fn focused_path<'p>(&self, paths: &'p [EditPath], part: Option<&Item>) -> Option<&'p EditPath> {
-        self.selection
-            .path
+    fn focused_path<'p>(selected: Option<u64>, paths: &'p [EditPath], part: Option<&Item>) -> Option<&'p EditPath> {
+        selected
             .and_then(|key| Self::path(paths, key))
             .or_else(|| part.and_then(|item| paths.get(item.path)))
             .or_else(|| if paths.len() == 1 { paths.first() } else { None })

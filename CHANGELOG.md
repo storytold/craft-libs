@@ -899,7 +899,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - When a key that picks an anchor or a handle (Page Up, Page Down, Home, End, Select All) and an arrow arrive in one
   frame, the arrow moves what the key picked. Before, it moved what was selected before. An arrow that came first still
-  moves the old selection. This counts for the path overlay and the tools built on it.
+  moves the old selection. Several such keys in one frame go on from each other.
 - New `Intents::nudge_place` gives the arrow's place among the frame's events.
 
 ### craft-color-ui: a swatch picked in the color picker keeps its CMYK or Lab values
