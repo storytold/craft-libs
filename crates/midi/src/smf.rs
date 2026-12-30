@@ -483,10 +483,34 @@ fn read_track(body: &[u8], base: usize, conv: TickConv, g: &mut Globals, budget:
 /// The text of a meta event. The specification names no character set: it is UTF-8 when it is valid
 /// UTF-8, else Windows-1252, as older programs wrote it.
 pub(crate) fn text(data: &[u8]) -> String {
-    match std::str::from_utf8(data) {
-        Ok(text) => text.to_string(),
-        Err(_) => data.iter().map(|&b| craft_codepage::cp1252(b)).collect(),
+    text_up_to(data, usize::MAX)
+}
+
+/// [`text`], as many whole characters of it as fit in `limit` bytes. No more than that is decoded.
+pub(crate) fn text_up_to(data: &[u8], limit: usize) -> String {
+    let error = match std::str::from_utf8(data) {
+        Ok(text) => return collect_up_to(text.chars(), limit),
+        Err(error) => error,
+    };
+    let valid = data.get(..error.valid_up_to()).and_then(|valid| std::str::from_utf8(valid).ok()).unwrap_or_default();
+    if error.error_len().is_none() && !valid.is_ascii() {
+        // A program that limits names to a number of bytes cut UTF-8 inside its last character.
+        return collect_up_to(valid.chars().chain(['\u{FFFD}']), limit);
     }
+    // The five bytes Windows-1252 leaves out would be invisible control characters.
+    let char_of = |&b: &u8| Some(craft_codepage::cp1252(b)).filter(|c| b < 0x80 || !c.is_control()).unwrap_or('\u{FFFD}');
+    collect_up_to(data.iter().map(char_of), limit)
+}
+
+fn collect_up_to(chars: impl Iterator<Item = char>, limit: usize) -> String {
+    let mut out = String::new();
+    for c in chars {
+        if out.len() + c.len_utf8() > limit {
+            break;
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Reads a track's events; `Ok(true)` when an End of Track ends them, `Ok(false)` when the data does.

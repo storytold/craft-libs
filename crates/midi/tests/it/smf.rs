@@ -96,7 +96,19 @@ fn round_trip() {
 fn first_track_name_wins_and_ignored_meta_preserves_following_notes() {
     let meta = |kind, data: &[u8]| [vec![0, 0xFF, kind], vlq(data.len() as u32), data.to_vec()].concat();
     // Valid UTF-8 is read as such, anything else as Windows-1252.
-    let names = [(&b"First"[..], "First"), (b"", ""), ("Flûte ♪".as_bytes(), "Flûte ♪"), (b"Fl\xFBte \x80", "Flûte €"), (b"\xFF", "ÿ")];
+    let names = [
+        (&b"First"[..], "First"),
+        (b"", ""),
+        ("Flûte ♪".as_bytes(), "Flûte ♪"),
+        (b"Fl\xFBte \x80", "Flûte €"),
+        (b"\xFF", "ÿ"),
+        // Its last byte could begin a character of UTF-8.
+        (b"Caf\xE9", "Café"),
+        // UTF-8 cut inside its last character.
+        (b"Fl\xC3\xBBte \xE2\x99", "Flûte \u{FFFD}"),
+        // No character in Windows-1252.
+        (b"\x81", "\u{FFFD}"),
+    ];
     for (first, name) in names {
         let body = [
             meta(0x03, first),
