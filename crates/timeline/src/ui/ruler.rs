@@ -845,7 +845,7 @@ impl<'a> TimelineRuler<'a> {
 
     /// The assistive technology `SetValue` requests: the playhead, or the range part a node stands for, goes to the frame
     /// nearest the time asked for, or to a limit of its node's range or of a range's shortest length, on a frame or not.
-    /// A request during a drag, or on a range part that does not show, is dropped.
+    /// A request during a drag is dropped. A range part scrolled out of view keeps its node, and takes requests.
     fn run_set_value(&mut self, cx: &mut Cx<'_, Self>, axis: &TimeAxis, live: bool, in_out_live: bool) {
         let rate = axis.format.rate;
         let end = axis.end.max(Tick::ZERO);
@@ -862,7 +862,7 @@ impl<'a> TimelineRuler<'a> {
             (Moving::InOut, RangeGrab::Start, IN_END, in_out.filter(|_| self.offers_in_out(IN_END))),
             (Moving::InOut, RangeGrab::End, OUT_END, in_out.filter(|_| self.offers_in_out(OUT_END))),
         ];
-        let asked_range = ranges.into_iter().find_map(|(of, grab, key, range)| Some((of, grab, range?, cx.take_part_value(key)?)));
+        let asked_range = ranges.into_iter().find_map(|(of, grab, key, range)| Some((of, grab, range?, cx.intents().take_set_value_at(key)?)));
         let held = cx.press_slot::<RangeHold>().is_some() || cx.press_slot::<SweepHold>().is_some();
         // A drag that ended in this pass has its own event to report.
         if held || cx.gesture().is_some() || self.work.is_some() || self.in_out_drag.is_some() {

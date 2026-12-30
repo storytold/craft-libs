@@ -1580,6 +1580,7 @@ pub(super) fn begin(state: &mut State, input: BeginIn) -> (Vec<Act>, Vec<String>
     let moves = state.pending.is_some() || input.press.is_some() || !(nav.tabs.is_empty() && nav.panes.is_empty() && nav.windows.is_empty());
     if let Some(after) = state.pane_left.take().filter(|_| !moves) {
         let (moved, said) = state.pane(after.forward, input.tab_all_controls, true, Some(after));
+        state.press.by_keys |= !moved.is_empty();
         acts.extend(moved);
         announcements.extend(said);
     }
