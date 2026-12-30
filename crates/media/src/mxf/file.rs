@@ -1252,7 +1252,11 @@ fn build_pictures(
         }
     } else {
         let frame_elements = if required_body.is_some() { single_element.map_or(elements, std::slice::from_ref) } else { elements };
-        for (i, e) in frame_elements.iter().filter(|e| !e.truncated).enumerate() {
+        // An element without bytes is a slot of the timeline, unless the elements with bytes alone fill the duration:
+        // then it is one too many, and as a slot it would move every later picture by an edit unit.
+        let whole = || frame_elements.iter().filter(|e| !e.truncated);
+        let extra = expected.is_some_and(|n| whole().count() > n && whole().filter(|e| e.size > 0).count() == n);
+        for (i, e) in whole().filter(|e| !extra || e.size > 0).enumerate() {
             let size = e.size.min(u32::MAX as u64) as u32;
             samples.push(Sample { offset: e.value_offset, size, pts: i as i64, key: size > 0, b_picture: false });
         }
