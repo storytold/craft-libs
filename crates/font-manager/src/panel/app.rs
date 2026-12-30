@@ -43,7 +43,9 @@ use crate::panel::i18n::LANGUAGES;
 use crate::panel::installs::{Clash, Installs, StoreKey};
 use crate::panel::jobs::{self, Completed, Finished, Jobs, Kind, Request, Running, SystemFontChange};
 use crate::panel::legal::LegalTexts;
+use crate::panel::reply::{Reply, STOPPED};
 use crate::panel::samples;
+use crate::panel::sources::SourceRows;
 use crate::panel::subsets::Subsets;
 
 /// Installs the standalone app's interface fonts in `ctx`: craft-ui's font stack for `language`, with `craft_faces`
@@ -548,10 +550,19 @@ pub struct FontsPanel {
     /// Only this source's families (a source ID).
     pub(crate) source: Option<String>,
     /// The indexes being downloaded again (the sources' Update).
-    sources_job: Option<std::sync::mpsc::Receiver<jobs::JobResult<Index>>>,
+    sources_job: Option<SourcesJob>,
+    /// The indexes to read once `sources_job` ends.
+    sources_next: Option<SourcesRequest>,
+    /// The read to do when the download after a change of the sources fails, so that the list follows the change.
+    sources_reread: Option<SourcesRequest>,
+    /// A read of the indexes on this computer failed, and none has succeeded since: the list can be older than the
+    /// sources, and the source message has Try Again.
+    pub(crate) sources_unread: bool,
     /// What the Sources settings show: the URL being typed, and the last problem.
     pub(crate) source_url: String,
     pub(crate) source_message: Option<(bool, String)>,
+    /// The Sources settings' rows of the user's sources, and the address being changed in one.
+    pub(crate) source_rows: SourceRows,
     /// Families per category (all first), for the other filters as set.
     pub(crate) category_counts: [usize; 6],
     pub(crate) installed: Vec<InstalledFamily>,
@@ -612,6 +623,32 @@ pub struct FontsPanel {
     window_active: bool,
     /// The download consent as last read, for direct and injected input.
     consent: [Option<bool>; 2],
+}
+
+/// How a background job gets the sources' indexes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SourcesWork {
+    /// From this computer, without a request.
+    Read,
+    /// By downloading them again.
+    Download,
+}
+
+/// The job that reads the sources' indexes.
+struct SourcesJob {
+    answer: std::sync::mpsc::Receiver<jobs::JobResult<Index>>,
+    work: SourcesWork,
+    /// The user changed the list of sources since it started: its indexes are of the older list.
+    stale: bool,
+    /// The same download again, for a host that changes the sources while it runs.
+    repeat: Option<SourcesRequest>,
+}
+
+/// A job to start for the sources' indexes.
+struct SourcesRequest {
+    host: Option<Arc<Host>>,
+    work: SourcesWork,
+    injected: bool,
 }
 
 /// A family's key in the panel's state: families of the same name can come from two sources.
@@ -703,8 +740,12 @@ impl FontsPanel {
             results_for: None,
             source: None,
             sources_job: None,
+            sources_next: None,
+            sources_reread: None,
+            sources_unread: false,
             source_url: String::new(),
             source_message: None,
+            source_rows: SourceRows::default(),
             category_counts: [0; 6],
             installed: Vec::new(),
             installs: Installs::default(),
@@ -758,9 +799,33 @@ impl FontsPanel {
         self.subsets.loading()
     }
 
+    /// A revision of this panel's font index. Compare it with the previous value to invalidate
+    /// cached font lists, including when a panel view took up a source read before the host polled.
+    /// It changes whenever an index or a reason for having none is applied. A source error that
+    /// leaves the existing index in place does not change it.
+    pub fn index_revision(&self) -> u64 {
+        self.index_generation
+    }
+
     /// Shows `index` (after the host fetched the sources, say). The details close and no card is selected, as family
     /// positions change.
+    ///
+    /// The result of a running read or update is dropped, and a running update starts again.
     pub fn set_index(&mut self, index: Result<Index, String>) {
+        if let Some(job) = &mut self.sources_job
+            && !std::mem::replace(&mut job.stale, true)
+            && let Some(download) = job.repeat.take()
+        {
+            self.request_sources(download);
+        }
+        self.sources_next.take_if(|next| next.work == SourcesWork::Read);
+        self.apply_index(index);
+    }
+
+    fn apply_index(&mut self, index: Result<Index, String>) {
+        if index.is_ok() && std::mem::take(&mut self.sources_unread) {
+            self.source_message = None;
+        }
         if let Ok(old) = &self.catalogue {
             self.pending_language_id = self.query.language.and_then(|i| old.index.languages().get(i)).map(|language| language.id.clone());
         }
@@ -783,17 +848,41 @@ impl FontsPanel {
         }
     }
 
-    /// Reads the indexes again without a request: after a source was added or removed, or when the list on this computer
-    /// couldn't be read. The panel's Try Again on a damaged list calls it.
+    /// Reads the indexes again without a request, on the calling thread: after the host added or removed a source, or
+    /// when the list on this computer couldn't be read. The panel's own reads run in a job of the host, which some hosts
+    /// run at once on the calling thread.
+    ///
+    /// The result of a read or an update that is running is of the older sources and is dropped; an update starts again.
     pub fn reload_index(&mut self) {
         let index = self.installer.indexes().map_err(|e| e.0);
         self.set_index(index);
     }
 
+    /// Reads the indexes on this computer again in a job of the host, without a request.
+    pub(crate) fn read_sources(&mut self, host: Option<&Arc<Host>>) {
+        self.request_sources(SourcesRequest { host: host.cloned(), work: SourcesWork::Read, injected: self.injected });
+    }
+
+    /// The user added, changed or removed a source: drops the result of a read that started before, and reads the
+    /// indexes again. They are downloaded where downloads are allowed and the list has a `new_address` or was being
+    /// downloaded already, and otherwise read as they are on this computer.
+    pub(crate) fn sources_changed(&mut self, host: Option<&Arc<Host>>, new_address: bool) {
+        let downloads = (new_address || self.fetching_sources()) && self.installer.downloads_allowed();
+        if let Some(job) = &mut self.sources_job {
+            job.stale = true;
+        }
+        self.sources_next = None;
+        self.sources_unread = false;
+        let request = |work| SourcesRequest { host: host.cloned(), work, injected: self.injected };
+        let work = if downloads { SourcesWork::Download } else { SourcesWork::Read };
+        self.sources_reread = downloads.then(|| request(SourcesWork::Read));
+        self.request_sources(request(work));
+    }
+
     /// Downloads every source's index again on a worker thread, when downloads are allowed.
     pub(crate) fn fetch_sources(&mut self, host: Option<&Arc<Host>>) {
         let injected = self.injected;
-        if self.sources_job.is_some() || self.refuses_injected(false) {
+        if self.fetching_sources() || self.refuses_injected(false) {
             return;
         }
         if !jobs::download_installer(self.installer.as_ref(), injected).downloads_allowed() {
@@ -804,52 +893,103 @@ impl FontsPanel {
             }
             return;
         }
-        let (tx, rx) = std::sync::mpsc::channel();
+        self.request_sources(SourcesRequest { host: host.cloned(), work: SourcesWork::Download, injected });
+    }
+
+    /// Starts `request`, or keeps it for the end of the job that is running: a download waiting there stays, as it reads
+    /// the indexes too.
+    fn request_sources(&mut self, request: SourcesRequest) {
+        if self.sources_job.is_none() {
+            self.start_sources(request);
+        } else if !self.sources_next.as_ref().is_some_and(|next| next.work == SourcesWork::Download) {
+            self.sources_next = Some(request);
+        }
+    }
+
+    fn start_sources(&mut self, SourcesRequest { host, work, injected }: SourcesRequest) {
+        let (tx, answer) = std::sync::mpsc::channel();
         let installer = Arc::clone(&self.installer);
-        self.sources_job = Some(rx);
-        let wake = self.jobs.waker();
-        jobs::spawn(
-            host,
-            "font-sources",
-            self.jobs.guarded(injected, false, move |refused| {
-                let result = (!refused).then(|| jobs::download_installer(installer.as_ref(), injected).fetch_indexes());
-                let _ = tx.send(result);
-                wake.wake();
+        let repeat = (work == SourcesWork::Download).then(|| SourcesRequest { host: host.clone(), work, injected });
+        self.sources_job = Some(SourcesJob { answer, work, stale: false, repeat });
+        let reply = Reply::new(tx, self.jobs.waker());
+        let task: Box<dyn FnOnce() + Send> = match work {
+            SourcesWork::Read => Box::new(move || reply.run(|| Some(installer.indexes()))),
+            SourcesWork::Download => self.jobs.guarded(injected, false, move |refused| {
+                reply.run(|| (!refused).then(|| jobs::download_installer(installer.as_ref(), injected).fetch_indexes()));
             }),
-        );
+        };
+        jobs::spawn(host.as_ref(), "font-sources", task);
     }
 
     /// Whether the sources' indexes are being downloaded again.
     pub fn fetching_sources(&self) -> bool {
+        let downloads = |work: SourcesWork| work == SourcesWork::Download;
+        self.sources_job.as_ref().is_some_and(|job| !job.stale && downloads(job.work))
+            || self.sources_next.as_ref().is_some_and(|next| downloads(next.work))
+    }
+
+    /// Whether the sources' indexes are being read, from this computer or by a download.
+    pub(crate) fn reading_sources(&self) -> bool {
         self.sources_job.is_some()
     }
 
-    /// Whether an install, removal, whole-font download, source fetch, or user-requested change
+    /// Whether an install, removal, whole-font download, read or download of the sources' indexes, or user-requested change
     /// in system font availability is queued, running, or awaiting its next panel pass.
     /// Keep the panel while this is true so it can show the result when reopened.
     /// Subset previews and startup sharing do not count.
     pub fn is_busy(&self) -> bool {
-        self.jobs.is_busy() || self.fetching_sources()
+        self.jobs.is_busy() || self.reading_sources()
     }
 
-    pub(crate) fn poll_sources(&mut self) {
-        let Some(rx) = &self.sources_job else { return };
-        match rx.try_recv() {
-            Ok(Some(Ok(index))) => {
-                self.sources_job = None;
-                self.source_message = None;
-                self.set_index(Ok(index));
+    /// Takes the end of a read or an update of the sources. Returns true when it applied a new list or a new reason
+    /// for having none.
+    /// [`FontSources`](crate::FontSources) and [`FontsPanelView`] call it in each pass; a host that shows neither calls it
+    /// while [`FontsPanel::is_busy`] is true, so the list follows an update that ends after both were closed.
+    /// To detect updates a view may already have applied, compare [`FontsPanel::index_revision`] instead.
+    pub fn poll_sources(&mut self) -> bool {
+        let Some(job) = &self.sources_job else { return false };
+        let answer = match job.answer.try_recv() {
+            Ok(answer) => answer,
+            Err(TryRecvError::Empty) => return false,
+            // The job answers also when it could not run.
+            Err(TryRecvError::Disconnected) => Some(Err(StoreError::new(STOPPED))),
+        };
+        let (work, stale) = (job.work, job.stale);
+        self.sources_job = None;
+        if let Some(next) = self.sources_next.take() {
+            self.start_sources(next);
+        }
+        if stale {
+            return false;
+        }
+        if work == SourcesWork::Download
+            && let Some(reread) = self.sources_reread.take()
+            && !matches!(answer, Some(Ok(_)))
+        {
+            self.request_sources(reread);
+        }
+        match answer {
+            Some(Ok(index)) => {
+                if work == SourcesWork::Download {
+                    self.source_message = None;
+                }
+                self.apply_index(Ok(index));
+                true
             }
-            Ok(Some(Err(e))) => {
-                self.sources_job = None;
+            // Without a list the panel says why where the list would be; a list it has stays.
+            Some(Err(e)) if work == SourcesWork::Read && self.catalogue.is_err() => {
+                self.apply_index(Err(e.0));
+                true
+            }
+            Some(Err(e)) => {
                 self.source_message = Some((true, e.0));
+                self.sources_unread |= work == SourcesWork::Read;
+                false
             }
-            Ok(None) => {
-                self.sources_job = None;
+            None => {
                 self.notice = Some(Problem::OnlyTheUser);
+                false
             }
-            Err(std::sync::mpsc::TryRecvError::Empty) => {}
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.sources_job = None,
         }
     }
 
@@ -898,7 +1038,7 @@ impl FontsPanel {
 
     /// Whether injected input may download, install and remove fonts or update sources, on by default. A host whose
     /// automation is confined to folders of its own turns it off, as the font store is outside them. Whatever it says,
-    /// injected input cannot grant download permission, add or remove a source, or change an existing sharing choice.
+    /// injected input cannot grant download permission, add, change or remove a source, or change a saved sharing choice.
     /// Injected installs skip the OS user font folder. Stores that save sharing choices record Craft apps only for
     /// new families so they stay private after a restart, and preserve existing choices.
     /// Setting this to false also prevents the startup copy of shared families to the OS user font folder.
@@ -1227,7 +1367,9 @@ impl FontsPanel {
                 Ok(Finished::Canceled) => {
                     announce(ctx, words.download_canceled.as_str(), Politeness::Polite);
                 }
-                Err(e) if job.kind == Kind::SystemFonts => self.notice = Some(Problem::SystemFonts(e.0)),
+                // The start-up copy has no family; a family's switch reports its failure with the family.
+                Err(e) if job.kind == Kind::SystemFonts && job.family.is_empty() => self.notice = Some(Problem::SystemFonts(e.0)),
+                Err(e) if job.kind == Kind::SystemFonts => self.record_system_font_change(key, Some(SystemFontChange::ChoiceFailed(e))),
                 Ok(Finished::Previewed(files)) => {
                     self.failed.remove(&key);
                     let mut faces = Vec::new();

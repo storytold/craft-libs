@@ -6,6 +6,8 @@ use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _};
 use craft_ui::runtime::commands::{CommandState, EditCommands};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::sections::{GateLook, HeaderCommand, Section, TitleRow};
+use craft_ui::testing::focus::key_release;
+use craft_ui::testing::input::{key_press, key_repeat};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers};
 use std::cell::Cell;
@@ -79,6 +81,44 @@ fn a_header_command_fires_on_click_and_enter_without_folding_and_is_no_tab_stop_
         reached.push(focused_part(&fixture));
     }
     assert!(!reached.contains(&Some(command(1))), "a disabled command is no stop: {reached:?}");
+}
+
+/// Enter held on a section's disclosure folds it, and held on its gate's switch turns the gate off, once: the repeats
+/// do not flip either back.
+#[trial]
+fn a_held_enter_flips_the_disclosure_and_the_gate_switch_once() {
+    for (part, flipped) in [("lead", (false, true)), ("gate", (true, false))] {
+        for marked in [true, false] {
+            let state = Rc::new(Cell::new((true, true)));
+            let shown = Rc::clone(&state);
+            let mut fixture = Fixture::new(move |ui| {
+                let (mut open, mut gate) = shown.get();
+                let _ =
+                    TitleRow::new("Symmetry").disclosure(Bind::bound(&mut open)).gate(Bind::bound(&mut gate)).gate_look(GateLook::Switch).show(ui);
+                shown.set((open, gate));
+            });
+            fixture.settle();
+            let part = PartRef::from(PartKey::new(part));
+            for key in [Key::Tab, Key::ArrowRight, Key::ArrowRight, Key::ArrowRight] {
+                if focused_part(&fixture) == Some(part) {
+                    break;
+                }
+                fixture.key(key, Modifiers::NONE).idle(2);
+            }
+            assert_eq!(focused_part(&fixture), Some(part), "the keyboard reaches the part");
+            let enter = || key_press(Key::Enter, Modifiers::NONE);
+            let repeat = if marked { key_repeat(Key::Enter, Modifiers::NONE) } else { enter() };
+            fixture.frame(vec![enter()]);
+            assert_eq!(state.get(), flipped, "{part:?} flips at the press");
+            fixture.frame(vec![repeat.clone()]).idle(1);
+            assert_eq!(state.get(), flipped, "{part:?} leaves a repeat out, marked: {marked}");
+            fixture.frame(vec![repeat.clone(), repeat.clone()]).frame(vec![repeat]).idle(1);
+            assert_eq!(state.get(), flipped, "{part:?} leaves the later repeats out, marked: {marked}");
+            fixture.frame(vec![key_release(Key::Enter, Modifiers::NONE)]);
+            fixture.key(Key::Enter, Modifiers::NONE).idle(2);
+            assert_eq!(state.get(), (true, true), "{part:?} flips back at the next press");
+        }
+    }
 }
 
 #[trial]
