@@ -349,6 +349,21 @@ pub(super) fn cap_try(s: &str) -> String {
     out
 }
 
+/// Most `MAP` groups kept, and most letters in one. A suggestion reads every group, and the check
+/// of a compound of three or more parts reads them at every letter. Real tables have a few dozen
+/// groups of a few letters.
+pub(super) const MAX_MAP_GROUPS: usize = 256;
+pub(super) const MAX_MAP_GROUP_LETTERS: usize = 64;
+
+/// Adds a `MAP` group unless the table is full or the group is empty or longer than
+/// [`MAX_MAP_GROUP_LETTERS`]. A long group is dropped, not cut: its first letters are not the
+/// group the dictionary meant.
+pub(super) fn push_map(map: &mut Vec<Vec<char>>, group: &str) {
+    if map.len() < MAX_MAP_GROUPS && !group.is_empty() && group.chars().nth(MAX_MAP_GROUP_LETTERS).is_none() {
+        map.push(group.chars().collect());
+    }
+}
+
 /// Most `REP` entries kept; every suggestion round tries each one at every place it matches.
 pub(super) const MAX_REP_ENTRIES: usize = 4096;
 
@@ -453,7 +468,7 @@ pub(super) fn parse_aff(aff: &str, english: bool) -> Result<Rules, String> {
                 if !map_header && at(1).parse::<usize>().is_ok() {
                     map_header = true;
                 } else if !at(1).contains('(') {
-                    r.map.push(at(1).chars().collect());
+                    push_map(&mut r.map, at(1));
                 }
             }
             "REP" => {

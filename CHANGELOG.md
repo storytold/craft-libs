@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-proof: a dictionary's `MAP` table is capped
+
+- An affix dictionary keeps at most 256 `MAP` groups, and a group of more than 64 letters is dropped, in the `.aff`
+  reader and in `AffixDict::from_bytes`. Before, the table had no limit, and each suggestion and each check of a
+  compound of three or more parts read all of it: 200,000 groups made one such check take 73 ms in place of 25 µs
+  (storytold/wordcraft#4999).
+
 ### craft-ui-canvas: `RotateViewTool` and `Momentary` can draw an angle guide while rotating
 
 - New `RotateViewOverlay` enum (`Compass` default, `AngleGuide`) configures what `RotateViewTool` paints during a
