@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-font-store: fonts stay while a removal or an install can still be undone
+
+- A removal deletes its files only once the manifest that no longer lists them is flushed to the disk. When that fails,
+  they stay in `.removing/`, and the next call that locks the store tries again. Before, a power loss could bring back a
+  manifest that lists fonts which were deleted.
+- An install that fails takes its new fonts out again. When another program had just replaced one of them and the process
+  ended at that moment, the other program's file was deleted an hour later. Now the next call puts it back, or keeps it
+  in the temporary folder when something else has its place.
+- The files that a failed removal kept for the user stay, also when the removal's record can be neither deleted nor
+  emptied. Before, the next call finished the removal and deleted them.
+
 ### craft-geom, craft-pathops: small shapes on paths that go far away keep their area
 
 - New `polygon_area` in `craft-geom` gives the signed area of a polygon. It, `signed_area`, `SubPath::signed_area` and
