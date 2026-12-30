@@ -8,8 +8,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 - An inert control that a side label names (`BodyCx::labelled`, `BodyCx::labelled_with`, `PaintUi::labelled` and its
   variants) shows no label and takes no room. Before, its label stayed.
-- A dialog, or another layer, that turns inert while it is open closes the popups that were opened from inside it. Before,
-  they were open again when the layer came back.
+- A dialog, or another layer in the same window, that turns inert while it is open closes the popups that were opened from
+  inside it. Before, they were open again when the layer came back.
 - A resizable dialog never opens taller in a shorter window. Before, it grew by about 40 points where the window became
   too short for a gap above and below it.
 - A drag of a control that turns read-only while it runs puts the value back that the control had before the drag.
@@ -31,8 +31,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-media: an empty picture beyond the duration of an MXF track takes no frame
 
-- When a picture track holds one non-empty element for each frame of its duration, extra elements without data are
-  skipped. Before, each one moved the later pictures by a frame.
+- When a file with a damaged package link holds one picture with data for each frame of the track, extra elements
+  without data are skipped. Before, each one moved the later pictures by a frame.
 
 ### craft-platform: long file lists, x32 libraries and opened files
 
