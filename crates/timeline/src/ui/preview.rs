@@ -205,7 +205,7 @@ impl Component for FramePreview<'_> {
         let rect = cx.rect;
         // Owned, so the provider below may borrow `self` mutably.
         let status = self.status_text().map(str::to_owned);
-        let run = status.as_deref().map(|text| TextRun::new(text).role(cx.style.status.role).color(cx.resolve(&cx.style.status.color)).elide());
+        let run = status.as_deref().map(|text| TextRun::new(text).look(&cx.style.status).color(cx.resolve(&cx.style.status.color)).elide());
         let line = run.as_ref().map(|run| ui.draw().layout(run, rect.width()).size());
         let strip = line.map_or(0.0, |line| line.y);
         let area = Rect::from_min_max(rect.min, pos2(rect.max.x, (rect.max.y - strip).max(rect.min.y)));

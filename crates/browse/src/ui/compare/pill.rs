@@ -98,7 +98,7 @@ impl Component for RenderPill {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let text = cx.layout(&TextRun::new(cx.resolved.label).role(cx.style.text.role)).size();
+        let text = cx.layout(&TextRun::new(cx.resolved.label).look(&cx.style.text)).size();
         if self.failed { text } else { Vec2::new(text.x + cx.style.gap + cx.style.spinner.x, text.y.max(cx.style.spinner.y)) }
     }
 
@@ -111,7 +111,7 @@ impl Component for RenderPill {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let run = TextRun::new(cx.resolved.label).role(cx.style.text.role).color(cx.resolve(&cx.style.text.color));
+        let run = TextRun::new(cx.resolved.label).look(&cx.style.text).color(cx.resolve(&cx.style.text.color));
         let layout = ui.draw().layout(&run, cx.content_rect.width());
         let (start, spinner) = self.layout(cx, layout.size());
         ui.draw().galley(pos2(start, cx.content_rect.center().y - layout.size().y / 2.0), &layout);

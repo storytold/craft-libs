@@ -616,7 +616,7 @@ impl Calendar {
     fn title_width(&self, cx: &MeasureCx<'_, Self>) -> f32 {
         let dates = self.dates(&cx.env);
         let numbers = Numbers(cx.env.format());
-        let width = |title: String| cx.layout(&TextRun::new(title).role(cx.style.title.role)).size().x;
+        let width = |title: String| cx.layout(&TextRun::new(title).look(&cx.style.title)).size().x;
         match self.view.precision {
             DatePrecision::Day => (1..=dates.local_months_in_year(self.view.year).max(1))
                 .map(|month| width(dates.local_year_month(self.view.year, month)))

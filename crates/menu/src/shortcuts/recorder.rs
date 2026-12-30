@@ -122,7 +122,7 @@ impl Component for ChordRecorder {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let text = cx.layout(&TextRun::new(self.shown.as_str()).role(cx.style.text.role).wrap(Wrap::Line)).size();
+        let text = cx.layout(&TextRun::new(self.shown.as_str()).look(&cx.style.text).wrap(Wrap::Line)).size();
         text + Vec2::splat(cx.style.pad * 2.0)
     }
 
@@ -160,7 +160,7 @@ impl Component for ChordRecorder {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let run = TextRun::new(self.shown.as_str()).role(cx.style.text.role).color(cx.resolve(&cx.style.text.color)).wrap(Wrap::Elide);
+        let run = TextRun::new(self.shown.as_str()).look(&cx.style.text).color(cx.resolve(&cx.style.text.color)).wrap(Wrap::Elide);
         ui.draw().text(cx.content_rect, &run);
     }
 

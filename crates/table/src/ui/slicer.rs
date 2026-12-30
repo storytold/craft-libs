@@ -375,7 +375,7 @@ impl Component for SlicerTile {
     }
 
     fn measure(&mut self, cx: &craft_ui::contract::MeasureCx<'_, Self>) -> Vec2 {
-        let text = cx.layout(&TextRun::new(cx.resolved.label).role(cx.style.text.role)).size();
+        let text = cx.layout(&TextRun::new(cx.resolved.label).look(&cx.style.text)).size();
         Vec2::new(text.x + 2.0 * cx.style.inset, text.y)
     }
 
@@ -390,7 +390,7 @@ impl Component for SlicerTile {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let inset = cx.style.inset;
         let area = Rect::from_min_max(pos2(cx.rect.left() + inset, cx.rect.top()), pos2(cx.rect.right() - inset, cx.rect.bottom()));
-        let run = TextRun::new(cx.resolved.label).role(cx.style.text.role).color(cx.resolve(&cx.style.text.color)).elide();
+        let run = TextRun::new(cx.resolved.label).look(&cx.style.text).color(cx.resolve(&cx.style.text.color)).elide();
         ui.draw().text(area, &run);
     }
 

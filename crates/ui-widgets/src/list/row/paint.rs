@@ -447,7 +447,7 @@ impl ListRow<'_> {
                                 // turn: with room left, a label off the room's left edge reads from the right.
                                 let from_right = x > room.left();
                                 let start = if from_right { room.left() } else { room.left() + used };
-                                let run = TextRun::new(detail.as_str()).role(style.detail.role).color(cx.resolve(&style.detail.color)).elide();
+                                let run = TextRun::new(detail.as_str()).look(&style.detail).color(cx.resolve(&style.detail.color)).elide();
                                 let shown = draw.layout(&run, left);
                                 let x = if from_right { start + left - shown.size().x } else { start };
                                 draw.galley(Pos2::new(x, top + (sizes.label_line - shown.size().y) / 2.0), &shown);

@@ -289,7 +289,7 @@ impl Component for FindingsSummary<'_> {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let words = cx.words::<FindingsWords>();
-        let text = cx.layout(&TextRun::new(self.text(&words, cx.format())).role(cx.style.text.role)).size();
+        let text = cx.layout(&TextRun::new(self.text(&words, cx.format())).look(&cx.style.text)).size();
         let dot = self.dot(cx.style).side;
         Vec2::new(text.x + dot + cx.gap(), text.y.max(dot))
     }
