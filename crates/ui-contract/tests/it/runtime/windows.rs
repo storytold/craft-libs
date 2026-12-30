@@ -17452,6 +17452,44 @@ fn a_press_that_a_modal_blocks_closes_the_menu_inside_the_modal() {
     }
 }
 
+/// The press that a modal's window blocks still closes the menu inside the modal when only a discarded pass, the one that
+/// got the press, leaves that window out, also when a plugin that runs after the runtime asks for the discard.
+#[trial]
+fn a_press_blocked_in_a_discarded_pass_without_the_modal_closes_the_menu_inside_it() {
+    for late in [false, true] {
+        let windows = on_x11();
+        let discards = Discards::on(&windows, late);
+        windows.root_info(focus(true));
+        windows.child_info(focus(false));
+        let (open, leaves_out, closed) = (Cell::new(false), Cell::new(false), RefCell::new(Vec::new()));
+        let frame = |blocked: Vec<Event>| {
+            windows.frame(blocked, vec![], |ui| {
+                if leaves_out.take() {
+                    discards.ask(ui.ctx());
+                    return;
+                }
+                let props = ContainerProps::new().mount(Mount::viewport_with(Overlay::modal(), WindowSpec::dialog()));
+                Modal { common: Common::new(), props }.label("dialog").id_salt("dialog").show(ui, |ui, _| {
+                    if open.get() {
+                        Capture { common: Common::new(), props: menu_layer(), closed: &closed }.id_salt("menu").show(ui, |_, _| {});
+                    }
+                });
+            })
+        };
+        let at = Pos2::new(250.0, 250.0);
+        after_frames(4, || frame(vec![]));
+        open.set(true);
+        after_frames(4, || frame(vec![]));
+        frame(vec![moved(at)]);
+        assert_eq!(*closed.borrow(), [], "late {late}: the menu stays open without a press");
+        leaves_out.set(true);
+        frame(vec![press(at), release(at)]);
+        assert!(!leaves_out.get(), "late {late}: the pass that left the dialog out ran");
+        frame(vec![]);
+        assert_eq!(closed.borrow().first(), Some(&CloseReason::Outside), "late {late}: the blocked press closes the menu");
+    }
+}
+
 /// A menu that stays open under a modal in another window takes no press for its own: one that the modal blocks, and one
 /// in the modal's window, leave it open. So does a blocked one in the frame in which the modal closes.
 #[trial]

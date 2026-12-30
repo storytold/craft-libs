@@ -119,7 +119,9 @@ pub trait LayerTree: PlainData {
     /// DesignCraft: a locked or hidden layer takes drops only with Cmd/Ctrl, read from `mods`).
     /// `mv` counts positions among the displayed rows, which include the layers of open groups
     /// and effects rows: a rule about which layer a drop lands beside belongs in
-    /// [`accepts_layer_move`](Self::accepts_layer_move). Accepts every drop by default.
+    /// [`accepts_layer_move`](Self::accepts_layer_move). A stacking key asks here too, and its own
+    /// Cmd/Ctrl is normally in `mods`: a rule that reads Cmd/Ctrl as "drop anyway" takes every such
+    /// key. Accepts every drop by default.
     fn accepts_drop(&self, mv: &ReorderMove<LayerRowKey<Self::Id>>, mods: Mods) -> bool {
         let _ = (mv, mods);
         true
@@ -149,10 +151,12 @@ pub trait LayerTree: PlainData {
     /// level. While a filter lists rows without the groups that hold them, a drop beside a top-level layer is refused
     /// instead of going into it.
     ///
-    /// A stacking key that would take such rows before a top-level row takes them first inside it, and one that would
-    /// take them to the end of the list takes them into the last top-level row: last when it is open, first when it is
-    /// closed. The move is refused when that end is below the last row's effects or Smart Filter rows. No drop or
-    /// stacking key takes them past those rows to a place beside their top-level layer.
+    /// A stacking key keeps such rows in the layer or group that holds them: one place is past the row before or after
+    /// them there, with everything in it, and all the way is the top or bottom of that layer or group. At its edge the
+    /// key does nothing, and rows of several layers or groups do not move. Only a drop takes them to another layer. While
+    /// a filter lists rows without the layers that hold them, the key moves them only before a row of the same layer or
+    /// group, or after the last row when that is one. Rows that may lie at the top level move through open groups and out
+    /// of them.
     fn top_level_takes(&self, rows: &[LayerRowKey<Self::Id>]) -> bool {
         let _ = rows;
         true

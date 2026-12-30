@@ -20,8 +20,8 @@ use crate::runtime::egui::areas;
 use crate::runtime::env::Label;
 use crate::runtime::toggle_sweep::{self, Segment, Travel};
 use craft_behavior::{
-    Axis, CancelReason, ColumnKey, CopyKeys, DropOperation, EditEvent, Flow, GestureId, ItemLayout, Mixed, NavShape, Outline, PointerButton,
-    PressPhase, ScrollPos,
+    Axis, CancelReason, ColumnKey, CopyKeys, DropOperation, EditEvent, Flow, GestureId, ItemLayout, Mixed, NavOutline as _, NavShape, Outline,
+    PointerButton, PressPhase, ScrollPos,
 };
 use egui::{Pos2, Rect, Vec2};
 use std::any::Any;
@@ -1202,7 +1202,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     }
 
     /// A stacking key on the lead row `at`: the rows `acted_on` names move, as a row drag takes them
-    /// (`reorder::key_move`).
+    /// (`reorder::key_move`). Rows that may not lie at the top level stay in the group that holds them
+    /// (`reorder::key_move_among_siblings`); a group's own parts move by `key_move`.
     pub(super) fn key_reorder(&mut self, comp: &C, cx: &mut Cx<'_, C>, props: &CollectionProps, at: usize, mv: reorder::ItemMove) {
         let groups = props.reorder.is_some_and(|rule| rule.into_groups);
         let outline = Outline::new(&*self.source);
@@ -1226,8 +1227,14 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let toward_end = mv.toward_end(self.overflow);
         let (keys, key) = (self.keys_at(&places), self.source.key(at));
         let drag = ListDrag::new(cx.core.id, keys.clone(), key.clone());
-        let gap = reorder::key_move(self.source.len(), tree, &places, toward_end, mv.all_the_way);
-        let gap = gap.and_then(|gap| self.key_drop_gap(comp, &drag, gap, groups));
+        let stay = groups && !comp.top_level_takes(&drag) && !places.iter().any(|&row| outline.is_part(row));
+        let gap = if stay {
+            let gap = reorder::key_move_among_siblings(&outline, &places, toward_end, mv.all_the_way);
+            gap.filter(|gap| gap.parent.is_some()).map(|gap| (gap, None))
+        } else {
+            let gap = reorder::key_move(self.source.len(), tree, &places, toward_end, mv.all_the_way);
+            gap.and_then(|gap| self.key_drop_gap(comp, &drag, gap, groups))
+        };
         // The root row the gap moved into can be one of the moved rows.
         let Some((gap, over)) = gap.filter(|(gap, _)| !groups || self.dragged_around(&drag, gap.parent).is_none()) else { return };
         let Some(&from) = places.first() else { return };
@@ -1239,12 +1246,13 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             return;
         }
         // The collection's own reorder rules govern a stacking key as they govern a drag.
-        if !keys.iter().all(|moved| comp.can_drag(moved)) || !comp.accepts(&drag, over.as_ref(), gap.insert) {
-            return;
-        }
         let before = ReorderMove::new(key.clone(), keys.clone(), from, false).in_group(held);
         let after = ReorderMove::new(key, keys, to, false).in_group(parent);
-        if !comp.accepts_move(&after) {
+        // A drop delivered in the same pass keeps the release's modifiers; the key is judged with its own.
+        let accepted = crate::runtime::drag::with_key_modifiers(&cx.core.ctx, mv.mods, || {
+            after.keys.iter().all(|moved| comp.can_drag(moved)) && comp.accepts(&drag, over.as_ref(), gap.insert) && comp.accepts_move(&after)
+        });
+        if !accepted {
             return;
         }
         self.events.push(CollectionEvent::Reorder(EditEvent::set(Mixed::Same(before), after, cx.core.label_arc(), None)));

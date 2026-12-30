@@ -16,7 +16,7 @@ mod tests;
 
 use std::cell::Cell;
 
-use craft_geom::{FillRule, PathData, SubPath};
+use craft_geom::{FillRule, PathData, SubPath, polygon_area};
 use kurbo::{BezPath, ParamCurve, PathEl, Point};
 
 use crate::{BoolOp, DEFAULT_PRECISION, PathOpsError, try_boolean, try_unite_all};
@@ -193,7 +193,7 @@ fn contours(region: &PathData, width: f64) -> Result<Vec<Contour>, PathOpsError>
         if points.iter().any(|p| !(p.x.is_finite() && p.y.is_finite())) {
             return Err(PathOpsError::NonFinite);
         }
-        let area = signed_area(&points).abs();
+        let area = polygon_area(&points).abs();
         let bounds = points.iter().fold((f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY), |b, p| {
             (b.0.min(p.x), b.1.min(p.y), b.2.max(p.x), b.3.max(p.y))
         });
@@ -275,13 +275,6 @@ fn follow(bp: &BezPath, tolerance: f64, room: usize) -> Result<Vec<Point>, PathO
         }
     }
     Ok(points)
-}
-
-/// The signed area of the polygon `points`, measured from its first point so that a small area far
-/// from the origin is not rounded away.
-fn signed_area(points: &[Point]) -> f64 {
-    let Some(&first) = points.first() else { return 0.0 };
-    points.windows(2).map(|w| (w[0] - first).cross(w[1] - first)).sum::<f64>() / 2.0
 }
 
 /// Whether `p` is inside contour `c` (even-odd).

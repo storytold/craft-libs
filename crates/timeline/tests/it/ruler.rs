@@ -973,6 +973,28 @@ fn a_set_value_request_on_a_marker_end_sets_its_length() {
     }
 }
 
+/// The end of a marker that left the view while the button is held on it keeps its press, and takes no request.
+#[trial]
+fn a_held_marker_end_that_left_the_view_takes_no_set_value() {
+    let view = Rc::new(RefCell::new(TimeView::new(Tick::ZERO, POINTS_PER_SECOND)));
+    let spans = Rc::new(RefCell::new(Vec::new()));
+    let (shown, seen) = (view.clone(), spans.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut view = shown.borrow_mut();
+        TimelineView::new("Time", Bind::bound(&mut *view), TimeFormat::timecode(FrameRate::FPS_30), secs(60.0)).strip().show(ui, |ui, _| {
+            let markers = [Marker { id: MarkerId(2), start: secs(2.0), duration: secs(3.0), name: "Swell".into(), ..Marker::default() }];
+            seen.borrow_mut().extend(MarkerStrip::new("Markers", &markers).automation_key("markers").show(ui).span);
+        });
+    });
+    fixture.room(vec2(600.0, 120.0)).settle();
+    let end = fixture.target(fixture.tree().find_key("markers.markerEnd.2")[0]).expect("the end is shown");
+    fixture.press(&end);
+    *view.borrow_mut() = TimeView::new(secs(20.0), POINTS_PER_SECOND);
+    fixture.idle(1);
+    fixture.access(AccessActionKind::SetValue(9.5), &end);
+    assert!(spans.borrow().is_empty(), "the hidden end takes no request: {:?}", spans.borrow());
+}
+
 #[trial]
 fn sending_a_marker_its_reported_end_keeps_its_exact_time() {
     let origin = secs(40_000.0);

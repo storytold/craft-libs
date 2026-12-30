@@ -2,7 +2,7 @@
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
-#[cfg(feature = "testing")]
+#[cfg(feature = "suite")]
 pub(crate) mod tests;
 
 use crate::buttons::{IconFace, icon_face};

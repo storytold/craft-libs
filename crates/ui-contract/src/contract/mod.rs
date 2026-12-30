@@ -1015,8 +1015,10 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
 
     /// Whether the dragged items may lie at the top level of a tree whose reorder rule lands `into_groups`. Where they may
     /// not, a drop over a root row lands inside it only if it allows a center drop; otherwise there is no spot
-    /// ([`reorder::tree_gap_below_top`]). A stacking key that would take them to the top level takes them into the root
-    /// row there ([`reorder::key_gap_below_top`]). A `siblings_only` rule does not ask for its drops.
+    /// ([`reorder::tree_gap_below_top`]). A stacking key keeps them in the group that holds them: one place is past the item
+    /// before or after them there, with everything in it, and all the way is that group's start or end. Items of several
+    /// groups do not move, and a row's own parts ([`NavOutline::is_part`](craft_behavior::NavOutline::is_part)) go where
+    /// [`reorder::key_move`] takes them. A `siblings_only` rule does not ask for its drops.
     fn top_level_takes(&self, _drag: &ListDrag<Self::Key>) -> bool {
         true
     }

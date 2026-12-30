@@ -771,3 +771,21 @@ fn remove_descriptions_distinguish_sources_with_the_same_name() {
         assert!(said.starts_with("Remove") && said.contains("Studio Fonts") && said.contains(url), "{said:?}");
     }
 }
+
+/// The store follows a source by what its address asks for: a change and a removal reach it under another fragment.
+#[trial]
+fn the_test_store_marks_and_forgets_a_change_by_the_requested_address() {
+    let other = format!("{FIRST}#top");
+    let store = store(&[]);
+    store.allow_downloads(true).unwrap();
+    let changed = |url: &str| {
+        store.add_user_source(url).unwrap();
+        store.fetch_indexes().unwrap();
+        let index = store.indexes().unwrap();
+        index.sources().iter().find(|source| source.user_url.as_deref() == Some(url)).expect("the source is listed").changed
+    };
+    store.change_index(FIRST);
+    assert!(changed(&other), "the change shows under the other address");
+    store.remove_user_source(&other).unwrap();
+    assert!(!changed(FIRST), "a source added again starts unchanged");
+}

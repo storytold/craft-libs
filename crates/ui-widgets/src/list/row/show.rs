@@ -3,7 +3,7 @@
 use super::ListRowStyleKey;
 use super::output::{RowEvent, RowOutput};
 use super::paint::{draw_clip_arrow, part_face};
-use super::placement::{Placed, Sizes, StatusMeasure, action_link, lead_run};
+use super::placement::{Placed, Sizes, StatusMeasure, Widths, action_link, lead_run};
 use super::style::{FillKey, ListRowStyle, RowForm, disabled_ink_on, fill_ink_of, fill_of, hued_ink, quiet_row_ink, row_ink_of, selected_outline};
 use super::thumb::{RowThumb, ThumbTarget, target_at};
 use super::trailing::{HostedSize, TrailingFace, TrailingItem, TrailingPart, below_key, cell_key, field_key, label_key, lead_key, progress_key};
@@ -207,7 +207,7 @@ impl Component for ListRow<'_> {
             .chain(self.statuses.iter().map(|status| &status.column));
         let toggles: f32 = columns.filter_map(|key| self.cells.iter().find(|(column, _)| column == key)).map(|(_, cell)| cell.width()).sum();
         self.measure_hosted(cx);
-        let widths = self.widths(sizes, &cx.style.detail, &|run| cx.layout_at(run, f32::INFINITY).size().x);
+        let widths = self.widths_for_label(cx.style, sizes, cx.resolved.label, &|run| cx.layout_at(run, f32::INFINITY).size().x);
         if self.thumbnails_only {
             let extent = self.thumbs_extent(sizes, &widths);
             return Vec2::new(extent.x + toggles, extent.y + above);
@@ -306,10 +306,7 @@ impl Component for ListRow<'_> {
         self.adopt_facts(&cx.env, cx.resolved.id);
         self.measure_hosted(cx);
         let sizes = &cx.style.slotted();
-        let mut widths = self.widths(sizes, &cx.style.detail, &|run| cx.layout_at(run, f32::INFINITY).size().x);
-        if self.trailing_after_label {
-            widths.label_text = Some(cx.layout_at(&self.label_run(cx.resolved.label).look(self.label_look(cx.style)), f32::INFINITY).size().x);
-        }
+        let widths = self.widths_for_label(cx.style, sizes, cx.resolved.label, &|run| cx.layout_at(run, f32::INFINITY).size().x);
         let placed = self.place(sizes, &widths, rect, cx.flow.is_rtl());
         let lines = self.text_lines(cx.style, &cx.tokens.typography);
         let badge = self.badge_slot(&placed, sizes, cx.flow.is_rtl());
@@ -585,6 +582,11 @@ impl Component for ListRow<'_> {
         if !described.is_empty() {
             access.description(described.join(", "));
         }
+        // The row lists every shortcut, including keycaps and shortcuts that drop out for room.
+        let chords: Vec<&str> = self.chord_items.iter().map(|(_, spoken)| spoken.as_str()).collect();
+        if !chords.is_empty() {
+            access.shortcut(craft_keymap::Chord::list_shown(&chords));
+        }
         // A row of read-outs tells its cells as its value, so a reader of the row alone hears what each line says.
         let mut cells: Vec<(usize, &str)> = self
             .texts
@@ -712,10 +714,7 @@ impl Component for ListRow<'_> {
             let body = Rect::from_min_max(Pos2::new(rect.left(), (rect.top() + self.room_above(sizes)).min(rect.bottom())), rect.max);
             ui.draw().fill(&PaintShape::Rect(body, style.surface.radius), cx.resolve(card));
         }
-        let mut widths = self.widths(sizes, &style.detail, &|run| ui.draw().layout(run, f32::INFINITY).size().x);
-        if self.trailing_after_label {
-            widths.label_text = Some(ui.draw().layout(&self.label_run(cx.resolved.label).look(self.label_look(style)), f32::INFINITY).size().x);
-        }
+        let widths = self.widths_for_label(style, sizes, cx.resolved.label, &|run| ui.draw().layout(run, f32::INFINITY).size().x);
         let placed = self.place(sizes, &widths, rect, rtl);
         self.label_rect = placed.label;
         {
@@ -842,6 +841,15 @@ fn part_mods(cx: &Cx<'_, ListRow<'_>>, part: PartRef, source: FireSource) -> Mod
 }
 
 impl ListRow<'_> {
+    /// The widths a row in `sizes`, those `style` lays out by, places its parts by, with the label's own where the row needs it.
+    fn widths_for_label(&self, style: &ListRowStyle, sizes: &Sizes, label: &str, text_width: &dyn Fn(&TextRun<'_>) -> f32) -> Widths {
+        let mut widths = self.widths(sizes, &style.detail, text_width);
+        if self.trailing_after_label || self.has_further_chords() {
+            widths.label_text = Some(text_width(&self.label_run(label).look(self.label_look(style))));
+        }
+        widths
+    }
+
     /// The tooltip over the thumbnail `target` (`thumb_tip`).
     fn thumb_tip_of(&self, target: ThumbTarget) -> Option<&Label> {
         self.thumb_tips.iter().find(|(held, _)| *held == target).map(|(_, tip)| tip)

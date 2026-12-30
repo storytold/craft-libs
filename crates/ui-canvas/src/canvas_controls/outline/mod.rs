@@ -5,7 +5,7 @@
 mod hover;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
-#[cfg(feature = "testing")]
+#[cfg(feature = "suite")]
 pub(crate) mod trials;
 
 use crate::canvas::canvas_space;
