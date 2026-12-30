@@ -336,6 +336,12 @@ fn a_driver_that_would_choose_the_source_or_the_colour_itself_is_told_not_to() {
     }
     let mut loaded = choosing(sensing, &[(CAP_PAPERDETECTABLE, 1), (CAP_FEEDERLOADED, 1)]);
     assert!(configure(&mut loaded, feeder_scan()).is_ok(), "the driver takes the feeder that was chosen");
+    // One that fails to read the setting may be choosing, so it must say the same.
+    let mut unread = sheet_feeder();
+    unread.unreadable.push(CAP_AUTOMATICSENSEMEDIUM);
+    assert_eq!(configure(&mut unread, feeder_scan()).map_err(|e| e.kind()), Err(ErrorKind::Unsupported), "it may turn to its glass");
+    unread.values.extend([(CAP_PAPERDETECTABLE, Container::One(1)), (CAP_FEEDERLOADED, Container::One(1))]);
+    assert!(configure(&mut unread, feeder_scan()).is_ok(), "the feeder holds paper, so the driver takes it either way");
     // While it chooses, the driver gives its feeder's length for the glass, whose own is 11 inches.
     let caps = choosing(|cap, _| (cap != CAP_DUPLEXENABLED).then_some(true), &[]);
     let mut desk = Ruled {
@@ -938,9 +944,9 @@ impl Driver for Script {
             return Notice::Cancelled;
         }
         if Instant::now() >= deadline {
-            return Notice::TimedOut;
+            return Notice::TimedOut(None);
         }
-        self.notices.pop_front().unwrap_or(Notice::TimedOut)
+        self.notices.pop_front().unwrap_or(Notice::TimedOut(None))
     }
     fn transfer(&mut self, _limit: usize) -> Result<Transfer, ScanError> {
         self.log.push("transfer");
@@ -1261,6 +1267,12 @@ fn a_setting_the_driver_could_not_read_leaves_the_source_unknown_not_inferred() 
     let mut unread = sheet_feeder();
     unread.unreadable.push(CAP_FEEDERENABLED);
     assert!(effective_settings(&mut unread, glass).is_err(), "an unread feeder setting was taken for the glass");
+    // So it is when the feeder reads off and whether the driver chooses the source itself fails to read.
+    let mut unread = sheet_feeder();
+    unread.values.insert(CAP_FEEDERENABLED, Container::One(0));
+    assert_eq!(effective_settings(&mut unread, glass).map(|(source, _)| source).ok(), Some(Source::Glass));
+    unread.unreadable.push(CAP_AUTOMATICSENSEMEDIUM);
+    assert!(effective_settings(&mut unread, glass).is_err(), "pages the driver may have taken from its feeder were named the glass's");
     // A one-sided job's driver without a two-sided setting scans one side; one that fails to read it may scan both.
     let mut one_sided = sheet_feeder();
     one_sided.values.remove(&CAP_DUPLEXENABLED);
@@ -1737,6 +1749,12 @@ fn a_scan_that_ends_before_any_page_is_an_error() {
     }
     let mut silent = Script::default();
     assert!(run(&mut silent, &|| false, &|_| {}).is_err_and(|e| e.message().contains("in time")));
+    // One that failed while it was waited for has said what is wrong.
+    let off = ScanError::new(ErrorKind::Offline, "The scanner is turned off.");
+    let mut failing = Script { notices: [Notice::TimedOut(Some(off))].into(), ..Script::default() };
+    let error = run(&mut failing, &|| false, &|_| {}).err().expect("no page");
+    assert_eq!(error.kind(), ErrorKind::Offline, "{error}");
+    assert!(error.message().contains("in time") && error.message().contains("turned off"), "{error}");
     let jam = ScanError::new(ErrorKind::PaperJam, "The paper jammed.");
     let mut jammed = Script { notices: [Notice::Ready].into(), transfers: [Err(jam)].into(), ..Script::default() };
     let failed = run(&mut jammed, &|| false, &|_| {});
@@ -1948,6 +1966,12 @@ fn a_page_becomes_a_bmp_whose_pixels_start_after_its_palette() {
     assert_eq!(starts(&few), 14 + 40 + 3 * 4);
     assert!(dib_len(&dib(40, 40, 24), 1024).is_err(), "a page over the limit is refused");
     assert!(dib_len(&dib(0, 4, 24), usize::MAX).is_err());
+    // A header of a size that is not a Windows header's leaves nothing to say where the pixels start.
+    for (size, known) in [(41u32, false), (52, true), (56, true), (64, false), (108, true)] {
+        let mut page = dib(9, 3, 24);
+        page[..4].copy_from_slice(&size.to_le_bytes());
+        assert_eq!(dib_len(&page, usize::MAX).is_ok(), known, "a {size}-byte header");
+    }
 }
 
 #[test]

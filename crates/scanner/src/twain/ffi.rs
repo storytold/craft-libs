@@ -905,6 +905,9 @@ impl Session {
     /// Pump this thread's messages through the Source until it says a page is ready or asks to close, `cancelled` says
     /// to stop or `deadline` passes.
     pub(super) fn wait(&mut self, deadline: Instant, cancelled: &dyn Fn() -> bool) -> Notice {
+        // Why the Source first failed on a message. The message may not have been its own, so a page may still come: the
+        // wait goes on, and the reason counts only when none does.
+        let mut failed = None;
         loop {
             // Keep late notices for reset, but only transfer a page reported before the deadline.
             let mut timely = false;
@@ -912,6 +915,9 @@ impl Session {
             let pumped = pump(|message| {
                 let mut event = Event { event: (message as *mut MSG).cast(), message: 0 };
                 let rc = self.entry(true, DG_CONTROL, DAT_EVENT, MSG_PROCESSEVENT, (&raw mut event).cast());
+                if rc == TWRC_FAILURE && failed.is_none() {
+                    failed = Some(self.failure(rc, true));
+                }
                 let (notice, taken) = event_answer(rc, event.message);
                 if notice == Some(MSG_XFERREADY) && Instant::now() < deadline {
                     timely = true;
@@ -922,7 +928,7 @@ impl Session {
             let notice = heard(pumped, &said, &mut self.pending)
                 .filter(|notice| timely || *notice != Notice::Ready)
                 .or_else(|| cancelled().then_some(Notice::Cancelled))
-                .or_else(|| (Instant::now() >= deadline).then_some(Notice::TimedOut));
+                .or_else(|| (Instant::now() >= deadline).then(|| Notice::TimedOut(failed.take())));
             if let Some(notice) = notice {
                 // Ended without hearing a page was ready: the Source may move to state 6 at any moment from here. A close
                 // request with no page recorded is no proof it is still in state 5: a manager that keeps one notice per
@@ -930,7 +936,7 @@ impl Session {
                 self.unsure = match notice {
                     Notice::Ready => false,
                     Notice::Close => self.pending == Pending::default(),
-                    Notice::Cancelled | Notice::TimedOut => true,
+                    Notice::Cancelled | Notice::TimedOut(_) => true,
                 };
                 return notice;
             }
@@ -1105,7 +1111,9 @@ pub(super) fn record_left_open() {
 impl Drop for Session {
     fn drop(&mut self) {
         // What `close` did not finish (or an unwind skipped) gets one more try: a Source that refused to disable
-        // during the scan is asked again before it closes.
+        // during the scan is asked again before it closes. A step that fails does not stop the next: an application out
+        // of step with its Source sends each call on the way down whatever the earlier ones answer (TWAIN 2.4 chapter 3,
+        // "Stepping Back Down the States"), and one sent out of turn is only refused.
         let mut failed = self.disable().is_err();
         if let Some(mut source) = self.source {
             failed |= self.entry(false, DG_CONTROL, DAT_IDENTITY, MSG_CLOSEDS, (&raw mut source).cast()) != TWRC_SUCCESS;
@@ -1927,7 +1935,7 @@ mod tests {
         })
         .join()
         .unwrap();
-        assert_eq!(notice, Notice::TimedOut);
+        assert_eq!(notice, Notice::TimedOut(None));
         assert!(pending.waiting);
     }
 
@@ -1946,7 +1954,7 @@ mod tests {
         })
         .join()
         .expect("the scan thread");
-        assert_eq!(notice, Notice::TimedOut, "a page heard after the deadline was taken");
+        assert_eq!(notice, Notice::TimedOut(None), "a page heard after the deadline was taken");
         assert!(waiting, "the page the Source said was ready is not left to reset");
         assert_eq!(tries, [false, true], "a page already reset kept the Source from being disabled when asked again");
     }
@@ -1955,7 +1963,7 @@ mod tests {
     fn a_close_request_with_no_page_recorded_still_ends_and_resets_before_disabling() {
         // The Source is in state 6, but its only notice is a close request, to which its ready notice may have been lost,
         // or none before the time is up. It is ended and reset before it is disabled; one still in state 5 refuses both.
-        for (notice, time, heard) in [(MSG_CLOSEDSREQ, 10_000, Notice::Close), (0, 5, Notice::TimedOut)] {
+        for (notice, time, heard) in [(MSG_CLOSEDSREQ, 10_000, Notice::Close), (0, 5, Notice::TimedOut(None))] {
             let _fake = take_fake(Fake { notice, ..Fake::PLAIN });
             std::thread::spawn(move || {
                 let mut session = fake_session();
@@ -1969,6 +1977,47 @@ mod tests {
             let sent = std::mem::take(&mut fake().sent);
             assert_eq!(sent, [MSG_ENDXFER, MSG_RESET, MSG_DISABLEDS], "a Source that may hold pages was disabled from state 6");
         }
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn a_source_that_fails_on_a_message_may_still_send_its_page_and_else_says_why_none_came() {
+        // The Source fails, as one turned off (TWCC_CHECKDEVICEONLINE), on the first message it is handed or on every one.
+        // Its ready notice comes with the next, which reaches the queue only once the wait has seen it fail.
+        let off = condition(TWRC_FAILURE, Some(23));
+        for (relents, time, heard) in [(true, 10_000, Notice::Ready), (false, 5, Notice::TimedOut(Some(off)))] {
+            let _fake = take_fake(Fake { refuses: Some((DAT_EVENT, MSG_PROCESSEVENT)), relents, condition: 23, ..Fake::PLAIN });
+            let notice = std::thread::spawn(move || {
+                let mut session = fake_session();
+                session.open_source("fake", None).expect("the Source opens");
+                assert_eq!(session.enable().ok(), Some(false));
+                let window = session.window.0;
+                let next = || {
+                    // SAFETY: posting takes only the session's live window and plain values.
+                    unsafe { PostMessageW(Some(window), WM_USER, WPARAM(0), LPARAM(0)) }.expect("the message is queued");
+                    false
+                };
+                session.wait(Instant::now() + Duration::from_millis(time), &next)
+            })
+            .join()
+            .expect("the scan thread");
+            assert_eq!(notice, heard);
+        }
+    }
+
+    #[test]
+    fn a_source_that_refuses_to_be_disabled_as_out_of_step_is_still_closed() {
+        let _fake = take_fake(Fake::PLAIN);
+        std::thread::spawn(|| {
+            let mut session = fake_session();
+            session.open_source("fake", None).expect("the Source opens");
+            assert_eq!(session.enable().ok(), Some(false));
+            // The Source went back to state 4 on its own, where it refuses MSG_DISABLEDS as out of sequence.
+            fake().state = 4;
+        })
+        .join()
+        .expect("the scan thread");
+        assert_eq!(fake().state, 2, "the driver was left holding the scanner");
     }
 
     #[test]

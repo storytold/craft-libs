@@ -368,13 +368,14 @@ copies the workspace lints with `unsafe_code = "deny"` instead of `"forbid"`, al
   reports both that its feeder senses paper and that it holds some: such a driver may scan the feeder's
   sheets for a glass scan. Opening a TWAIN driver, and every scan, turns off the settings by which it chooses the
   source or the colour mode itself, which it may remember from an earlier session. A scan is `Unsupported` when the
-  driver goes on choosing the colour mode, or goes on choosing the source and does not say whether its feeder holds
-  paper.
+  driver goes on choosing the colour mode, or goes on choosing the source, or fails to say whether it does, and does
+  not say whether its feeder holds paper.
   A jam or other fault is the scan's error. `Source::AutoDuplex`, offered when the feeder scans both sides, does the
   same with a two-sided feeder scan. Its resolutions are those both sources take; for a scanner that advertises
   very many resolution ranges, `Capabilities::resolutions_complete` says when that comparison hit its bound.
-- A TWAIN scan gives up when the driver reports no page ready within two minutes. `cancelled` is checked during that
-  wait and between pages. A page transfer in progress cannot be interrupted, since TWAIN offers no way to abort it.
+- A TWAIN scan gives up when the driver reports no page ready within two minutes; its error gives the driver's own
+  reason if the driver failed on a message meanwhile. `cancelled` is checked during that wait and between pages. A page
+  transfer in progress cannot be interrupted, since TWAIN offers no way to abort it.
   A caller that needs a hard time bound runs the scan where it can abandon it, such as another process. The scan runs on a
   thread of its own, which handles the driver's window messages, so the calling thread's own messages stay in its
   queue. `report` and `cancelled` still run on the calling thread, and a panic in either goes on there once the

@@ -341,7 +341,9 @@ pub(crate) fn dib_len(head: &[u8], limit: usize) -> Result<usize, ScanError> {
     let compression = u32_at(head, 16).ok_or(UNREADABLE)?;
     let stated = u64::from(u32_at(head, 20).ok_or(UNREADABLE)?);
     let used = u64::from(u32_at(head, 32).ok_or(UNREADABLE)?);
-    if !(40..=124).contains(&header) || width <= 0 || height == 0 || ![1, 4, 8, 16, 24, 32].contains(&bits) {
+    // The sizes of Windows' headers, BITMAPINFOHEADER to BITMAPV5HEADER. OS/2's 64-byte header is not one of them: its
+    // compression codes mean other things.
+    if ![40, 52, 56, 108, 124].contains(&header) || width <= 0 || height == 0 || ![1, 4, 8, 16, 24, 32].contains(&bits) {
         return Err(UNREADABLE.into());
     }
     let pixels = match compression {
@@ -486,12 +488,13 @@ pub(crate) fn condition(rc: u16, code: Option<u16>) -> ScanError {
 }
 
 /// What a waiting session heard.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Notice {
     Ready,
     Close,
     Cancelled,
-    TimedOut,
+    /// Nothing in time, and why the Source first failed on a message meanwhile, if it did.
+    TimedOut(Option<ScanError>),
 }
 
 /// One native transfer.
@@ -774,6 +777,16 @@ fn deskew_on(d: &mut impl Negotiate) -> Result<bool, ScanError> {
     }
 }
 
+/// Whether the driver chooses between its feeder and its glass itself, whatever it is asked for
+/// (CAP_AUTOMATICSENSEMEDIUM). A driver without the setting does not; one that fails to read it may.
+fn chooses_source(d: &mut impl Negotiate) -> Result<bool, ScanError> {
+    match d.get(CAP_AUTOMATICSENSEMEDIUM, true) {
+        Ok(c) => c.current().map(|v| v != 0).ok_or_else(|| "The TWAIN driver did not report whether it chooses the source itself.".into()),
+        Err(e) if absent(&e) => Ok(false),
+        Err(e) => Err(ScanError::new(e.kind(), format!("The TWAIN driver did not say whether it chooses the source itself: {e}"))),
+    }
+}
+
 /// Ask a feeder's driver to straighten its pages. Only the value read back counts: a driver may answer
 /// TWRC_CHECKSTATUS, which leaves the application to read what it did (TWAIN 2.4 chapter 7). Some drivers take
 /// deskew only once the application accepts an undefined image size (ICAP_AUTOMATICDESKEW, chapter 10); that is safe
@@ -890,9 +903,10 @@ fn configure(d: &mut impl Negotiate, s: Settings) -> Result<Deskew, ScanError> {
     // that can is taken at its word. Otherwise the scan starts, and the driver's own no-paper error is what counts.
     let detects = d.get(CAP_PAPERDETECTABLE, true).ok().and_then(|c| c.current()).is_some_and(|can| can != 0);
     let loaded = d.get(CAP_FEEDERLOADED, true).ok().and_then(|c| c.current());
-    // A driver that keeps choosing the source itself takes the feeder while it holds paper, and else the glass. Where it
-    // says whether paper is there, what follows refuses the source it would not take.
-    if moved(d, CAP_AUTOMATICSENSEMEDIUM, TWTY_BOOL, 0) && !(detects && loaded.is_some()) {
+    // A driver that keeps choosing the source itself takes the feeder while it holds paper, and else the glass; one that
+    // fails to say whether it does may do the same. Where it says whether paper is there, what follows refuses the source
+    // it would not take.
+    if !(detects && loaded.is_some()) && chooses_source(d).map_err(|e| refused("the selected source", &e))? {
         return Err(ScanError::new(ErrorKind::Unsupported, "The TWAIN driver chooses between its feeder and its glass itself."));
     }
     if feeder && detects && loaded == Some(0) {
@@ -1116,7 +1130,12 @@ fn run<D: Driver>(
             scan.stopping = true;
             scan.fail(&ScanError::cancelled());
         }
-        Notice::TimedOut => scan.warn("The scanner did not send a page in time."),
+        Notice::TimedOut(reason) => {
+            scan.warn("The scanner did not send a page in time.");
+            if let Some(e) = reason {
+                scan.fail(&e);
+            }
+        }
     }
     let disabled = d.disable();
     if let Err(e) = &disabled {
@@ -1231,7 +1250,7 @@ fn effective_source(d: &mut impl Negotiate, asked: Settings) -> Result<Source, S
         Err(_) => Err(unknown()),
     };
     // The person may have left the choice to the driver, which then says nothing of the one it made.
-    if moved(d, CAP_AUTOMATICSENSEMEDIUM, TWTY_BOOL, 0) {
+    if chooses_source(d) != Ok(false) {
         return Err(unknown());
     }
     let source = match current(d, CAP_FEEDERENABLED)? {
