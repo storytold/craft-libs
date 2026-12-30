@@ -507,6 +507,10 @@ pub struct IconicColumn<'a, P: Value + Hash + 'static> {
     /// lies on the surface the groups' tab strips do.
     #[prop]
     tab_look: PanelTabLook,
+    /// The width of the column's cell beside the rect it is shown in, as a scroll bar takes. The inner edge sets the
+    /// width of the whole cell, within the column's bounds.
+    #[prop(quantity = "points, the scroll bar's width")]
+    beside: f32,
     /// How the open panel's icon shows ([`DockConfig::rail_active_look`](super::DockConfig::rail_active_look)); `None`
     /// keeps the look the tab look gives it.
     #[prop(into)]
@@ -638,6 +642,7 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
             card: None,
             beside: ColumnsBeside::default(),
             tab_look: PanelTabLook::Plain,
+            beside: 0.0,
             active_look: None,
             framed: false,
             pointer_keeps_focus: false,
@@ -782,8 +787,9 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
     fn edge_divider(&self, rect: Rect, sizes: &DockSizes) -> Divider {
         let (least, most) = sizes.iconic_bounds(self.column, self.spec);
         let inset = self.card.map_or(0.0, |place| sizes.inset(place));
-        let (least, most) = (least + inset, most + inset);
-        let most = most.min((self.within.width() - sizes.least_pane).max(rect.width()));
+        // The bounds are the cell's; the divider moves the edge of the rect, which is narrower by what is beside it.
+        let (least, most) = (least + inset - self.beside, most + inset - self.beside);
+        let most = most.min((self.within.width() - sizes.least_pane - self.beside).max(rect.width()));
         Divider::column_edge(rect, self.edge, (least, most), sizes.reach)
     }
 
@@ -791,7 +797,7 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
     fn move_edge(&mut self, rect: Rect, divider: &Divider, coord: f32) {
         let width = Divider::column_width(rect, self.edge, coord.clamp(divider.lo, divider.hi));
         if (width - rect.width()).abs() > f32::EPSILON {
-            self.width = Some(width);
+            self.width = Some(width + self.beside);
         }
     }
 

@@ -4680,7 +4680,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     .pointer_keeps_focus(scene.config.flyout_pointer_keeps_focus)
                     .icon_menu(&icon_rows)
                     .icon_command_enabled(&icon_runs)
-                    .collapse_pressed(&collapsed);
+                    .collapse_pressed(&collapsed)
+                    // Icons that scroll are laid out beside the scroll bar; the column is as wide as its cell.
+                    .beside(cell.width() - rect.width());
                 let shown = if scene.config.tab_context_menu { shown.icon_menu_after(&icon_after) } else { shown };
                 let shown = if scene.config.tab_context_menu && !in_window {
                     shown.column_menu_after(&column_after).column_menu_command_states(&column_states)
@@ -4816,7 +4818,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     .within(within)
                     .beside(beside)
                     .auto_collapse(scene.auto_collapse)
-                    .tab_look(scene.config.tab_look);
+                    .tab_look(scene.config.tab_look)
+                    // Groups that scroll are laid out beside the scroll bar; the column is as wide as its cell.
+                    .beside(cell.width() - rect.width());
                 let shown = if scene.config.tab_context_menu && !in_window {
                     shown.column_menu_after(&column_after).column_menu_command_states(&column_states)
                 } else {
