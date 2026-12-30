@@ -9,6 +9,7 @@ pub(crate) mod adjust_collection_padding;
 pub(crate) mod adjust_collections;
 pub(crate) mod adjust_controls;
 pub(crate) mod adjust_cues;
+pub(crate) mod adjust_leaf_padding;
 pub(crate) mod adjust_places;
 pub(crate) mod adjust_sides;
 pub(crate) mod app_icon;

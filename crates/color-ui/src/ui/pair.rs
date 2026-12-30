@@ -418,6 +418,12 @@ impl<'a, P: Clone + Send + Sync + 'static> SwatchPair<'a, P> {
         style.buttons * self.scale(style, size).min(1.0)
     }
 
+    /// What the style's padding leaves of `size`: the wells and the buttons are as large as it lets them be.
+    fn inside(style: &SwatchPairStyle, size: Vec2) -> Vec2 {
+        let padding = style.metrics.padding;
+        size - vec2(padding.start + padding.end, padding.top + padding.bottom)
+    }
+
     /// The pair's width in `room`: the wells' full width, or `room` where it is narrower or the pair fills its width.
     fn width_in(&self, style: &SwatchPairStyle, room: f32) -> f32 {
         if room.is_finite() { within(room, 0.0, self.most_width(style)) } else { self.wells(style).x }
@@ -488,7 +494,7 @@ impl<'a, P: Clone + Send + Sync + 'static> SwatchPair<'a, P> {
     /// The wells' rects inside `rect` on screen, primary first.
     fn placed(&self, style: &SwatchPairStyle, rect: Rect, rtl: bool) -> [Rect; 2] {
         let flow = Flow::new(rect, rtl);
-        self.well_rects(style, rect.size()).map(|logical| flow.to_physical(logical.translate(rect.min.to_vec2())))
+        self.well_rects(style, Self::inside(style, rect.size())).map(|logical| flow.to_physical(logical.translate(rect.min.to_vec2())))
     }
 }
 
@@ -548,7 +554,7 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
         // (`height_follows_width`).
         let style = cx.style;
         let room = match cx.proposal {
-            Proposal::Width(width) | Proposal::Size(Vec2 { x: width, .. }) if self.fill_width => Some(width),
+            Proposal::Width(width) | Proposal::Size(Vec2 { x: width, .. }) if self.fill_width => Some(Self::inside(style, vec2(width, 0.0)).x),
             _ => cx.room,
         };
         let width = match room {
@@ -559,7 +565,7 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
             None => self.width_in(style, f32::INFINITY),
         };
         let size = match cx.proposal {
-            Proposal::Size(size) if self.fill_width => size,
+            Proposal::Size(size) if self.fill_width => Self::inside(style, size),
             _ => vec2(width, f32::INFINITY),
         };
         let width = self.width_at(style, size);
@@ -598,7 +604,7 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
                 part.pointer_only("Enter opens the picker");
             }
         }
-        let buttons = self.button_rects(cx.style, rect.size());
+        let buttons = self.button_rects(cx.style, Self::inside(cx.style, rect.size()));
         for (key, button, name) in [(DEFAULT, buttons[0], &self.default_button), (SWAP, buttons[1], &self.swap_button)] {
             if let Some(name) = name {
                 let at = flow.to_physical(button.translate(rect.min.to_vec2()));
@@ -745,7 +751,7 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
         // The gap is a patch of the surface the pair sits on (a panel, a tool rail's chrome), fill only. The back well's
         // frame is painted before the front well, which covers it where they overlap. A room too narrow for the wells'
         // edges leaves no wells, so their outlines, frame and gap are not drawn either.
-        if self.scale(style, cx.rect.size()) > 0.0 {
+        if self.scale(style, Self::inside(style, cx.rect.size())) > 0.0 {
             let corners = style.corners(rects[0].width());
             let halo = UiTokens::corner(f32::from(corners.nw) + style.gap);
             let ground = ui.with_style(cx.resolved.variant, |scope| SurfaceStyle {

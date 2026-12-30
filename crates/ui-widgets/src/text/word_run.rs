@@ -348,7 +348,7 @@ impl<K: Value + Ord + std::fmt::Display + 'static> Component for WordRun<'_, K> 
 
     /// The lines the words take in the column's room; the framework reuses the measure while its inputs hold.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        arrange(cx, self.words, cx.column_room().unwrap_or(f32::INFINITY)).size()
+        arrange(cx, self.words, cx.content_room().unwrap_or(f32::INFINITY)).size()
     }
 
     /// A focusable part per word, one roving group, entered on the picked word or the first. A word cut to its line

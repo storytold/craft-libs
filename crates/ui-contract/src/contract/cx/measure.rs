@@ -78,7 +78,18 @@ impl<C: Component> MeasureCx<'_, C> {
     /// row's shrink step decides who gives way. A container that sets a wrap width (a dialog's) caps it there.
     /// `None` when the width is unbounded and no wrap width is set.
     pub fn column_room(&self) -> Option<f32> {
-        let room = self.room.or_else(|| self.column_width());
+        self.capped(self.room.or_else(|| self.column_width()))
+    }
+
+    /// [`column_room`](Self::column_room) for content inside the style's padding. The two differ where the parent offers
+    /// no width: the column's own width is then less that padding, as a width the parent offers always is.
+    pub fn content_room(&self) -> Option<f32> {
+        let padding = self.style.metrics().padding;
+        self.capped(self.room.or_else(|| self.column_width().map(|width| (width - padding.start - padding.end).max(0.0))))
+    }
+
+    /// `room`, at most the enclosing container's reading width.
+    fn capped(&self, room: Option<f32>) -> Option<f32> {
         match (room, self.env.measure()) {
             (Some(room), Some(measure)) => Some(room.min(measure)),
             (room, measure) => room.or(measure),

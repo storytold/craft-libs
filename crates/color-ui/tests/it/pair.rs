@@ -5,13 +5,14 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use craft_behavior::{Mixed, Proposal};
-use craft_color_ui::ui::{PairWell, SwatchPair, SwatchPairOutput, Well};
+use craft_behavior::{Insets, Mixed, Proposal};
+use craft_color_ui::ui::{PairWell, SwatchPair, SwatchPairOutput, SwatchPairStyle, Well};
 use craft_theme::{Size, Srgba, ThemeId};
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _};
 use craft_ui::primitives::MixedMark;
-use craft_ui::runtime::env::Direction;
+use craft_ui::runtime::env::{Direction, with_env};
+use craft_ui::style::Adjust;
 use craft_ui::testing::pointer::{moved, press};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Rect, Ui, Vec2, vec2};
@@ -569,6 +570,37 @@ fn a_pair_in_a_narrow_column_fits_its_wells_and_buttons_inside_it() {
         for button in [default, swap] {
             for shape in shapes.iter().filter(|shape| button.contains(shape.center())) {
                 assert!(button.expand(0.5).contains_rect(*shape), "at {pixels_per_point}x a glyph {shape:?} stays inside its button {button:?}");
+            }
+        }
+    }
+}
+
+static SIDES: Adjust<SwatchPairStyle> = Adjust::new("test.pair-sides", |style, _| style.metrics.padding = Insets::horizontal(10.0));
+
+/// A pair whose padding an app made wider keeps its wells and buttons inside its rect, and its rect inside the column,
+/// whether it fills the column's width or not.
+#[trial]
+fn a_padded_pair_fits_its_wells_and_buttons_inside_its_column() {
+    for fill_width in [false, true] {
+        for width in [28.0, 36.0, 48.0, 90.0] {
+            let mut fixture = Fixture::new(move |ui| {
+                let wells = [PairWell::new("Fill", Srgba::rgb(0.1, 0.3, 0.8)), PairWell::new("Stroke", Srgba::rgb(1.0, 1.0, 1.0))];
+                with_env(
+                    ui,
+                    |scope| _ = scope.adjust(&SIDES),
+                    |ui| {
+                        ui.allocate_ui(vec2(width, 200.0), |ui| {
+                            let pair = SwatchPair::<()>::new("Fill and Stroke", wells, Bind::given(Well::Primary));
+                            pair.swap_button("Swap").default_button("Default").popover(false).fill_width(fill_width).show(ui);
+                        });
+                    },
+                );
+            });
+            fixture.room(vec2(200.0, 200.0)).settle();
+            let (pair, parts) = pair_rects(&fixture);
+            assert!(pair.width() <= width + 0.01, "fill {fill_width}: the pair {pair:?} fits in {width}");
+            for part in parts {
+                assert!(pair.expand(0.01).contains_rect(part), "fill {fill_width} at {width}: the part {part:?} is inside the pair {pair:?}");
             }
         }
     }

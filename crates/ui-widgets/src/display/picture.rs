@@ -321,6 +321,8 @@ impl Component for Picture<'_> {
                     Proposal::Width(_) => return Vec2::new(width, height),
                     _ => cx.ui.available_size(),
                 };
+                let padding = cx.style.metrics.padding;
+                let room = room - Vec2::new(padding.start + padding.end, padding.top + padding.bottom);
                 if self.extent == PictureSize::FitCentred && room.is_finite() {
                     // `paint` draws the fitted picture in the middle of the room.
                     return room.max(Vec2::ZERO);

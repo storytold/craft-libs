@@ -92,7 +92,7 @@ impl Component for DetailText {
                 return cx.least_wrapped(&run);
             }
         }
-        let layout = cx.layout_at(&run, cx.column_room().unwrap_or(f32::INFINITY));
+        let layout = cx.layout_at(&run, cx.content_room().unwrap_or(f32::INFINITY));
         // A cut line takes the whole room: its width must not follow where the last glyph happened to fit.
         match cx.room {
             Some(room) if layout.elided => Vec2::new(room, layout.size().y),
