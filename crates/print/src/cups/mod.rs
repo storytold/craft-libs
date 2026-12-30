@@ -411,7 +411,8 @@ impl DiscoveryLimits {
         self
     }
 
-    /// The most bytes the reply's body may take, 1 through 16 MiB. The body is held in memory whole.
+    /// The most bytes the reply's body may take, 1 through 16 MiB. The body is held in memory whole. The bounds on the
+    /// reply's HTTP framing stay as [`queues_at_within`] lists them, whatever this budget is.
     #[must_use]
     pub fn max_reply_bytes(mut self, bytes: usize) -> Self {
         self.max_reply_bytes = bytes;
@@ -447,8 +448,11 @@ pub fn queues_at_with_limit(endpoints: &[Server], is_class: bool, max_queues: us
 /// List queues or classes within explicit budgets for the queues and for the reply's size, for a server whose list is
 /// larger than one MiB.
 ///
-/// The HTTP header, name-length and exchange-time limits stay as they are, and so do the limits of print submission.
-/// An excessive response is refused in full, never silently truncated.
+/// The budgets don't raise the other bounds of the exchange, so a reply past one of these is refused even when its body
+/// fits the byte budget: the header block, each chunk-size line and the chunk trailers take at most 8 KiB each, a
+/// chunked reply has at most 100,000 chunks, its empty last one included, and the queue-name length and the exchange
+/// time stay bounded too. The limits of print submission also stay as they are. An excessive response is refused in
+/// full, never silently truncated.
 ///
 /// # Errors
 /// Returns an error for an invalid budget, an over-budget or malformed response, or a
