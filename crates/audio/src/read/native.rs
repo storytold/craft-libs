@@ -1028,7 +1028,8 @@ fn open_mp4<'a>(src: &Src<'a>, container: Container, track: Option<usize>) -> Op
             let limit = (e.segment_duration > 0).then(|| rescale(e.segment_duration, u64::from(file.timescale), u64::from(rate)));
             (skip, limit)
         }
-        _ if t.edits.is_empty() && params.codec == CodecId::Aac => {
+        // How much samples that may hold several ADTS frames decode to is not known here, so no tag can be checked.
+        _ if t.edits.is_empty() && params.codec == CodecId::Aac && lookahead.iter().all(|p| adts_frame_count(p) == 0) => {
             let decoded = probe.frames_per_packet().map_or(0, |n| (t.samples.len() as u64).saturating_mul(n as u64));
             itunes_gapless(&file.metadata, decoded).map_or((0, None), |(skip, frames)| (skip, Some(frames)))
         }

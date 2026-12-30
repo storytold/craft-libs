@@ -68,15 +68,16 @@ fn aac_timing_is_in_the_sample_table_and_the_edit_list() {
     assert_eq!((groups[0].runs.as_slice(), &groups[0].descriptions), ([(track.samples.len() as u32, 1)].as_slice(), &vec![vec![0xFF, 0xFF]]));
 }
 
-/// An AAC file whose edit list became a free box, with `tag` as its iTunSMPB tag.
+/// An AAC file whose edit list, if any, became a free box, with `tag` as its iTunSMPB tag.
 fn tagged_instead_of_edited(file: &[u8], tag: &str) -> Vec<u8> {
     let boxed = |kind: &[u8; 4], body: &[u8]| [&(body.len() as u32 + 8).to_be_bytes(), kind.as_slice(), body].concat();
     let data = boxed(b"data", &[&[0, 0, 0, 1, 0, 0, 0, 0], tag.as_bytes()].concat());
     let item = [boxed(b"mean", b"\0\0\0\0com.apple.iTunes"), boxed(b"name", b"\0\0\0\0iTunSMPB"), data].concat();
     let udta = boxed(b"udta", &boxed(b"meta", &[&[0; 4], boxed(b"ilst", &boxed(b"----", &item)).as_slice()].concat()));
     let mut out = file.to_vec();
-    let edts = out.windows(4).position(|w| w == b"edts").unwrap();
-    out[edts..edts + 4].copy_from_slice(b"free");
+    if let Some(edts) = out.windows(4).position(|w| w == b"edts") {
+        out[edts..edts + 4].copy_from_slice(b"free");
+    }
     // The movie box is the last one, so it can grow.
     let moov = out.windows(4).rposition(|w| w == b"moov").unwrap() - 4;
     assert_eq!(moov + u32::from_be_bytes(out[moov..moov + 4].try_into().unwrap()) as usize, out.len());
@@ -107,6 +108,32 @@ fn an_itunes_tag_gives_the_priming_and_the_length() {
         let (_, whole) = decode(&tagged_instead_of_edited(&file, &wrong), Some("m4a")).unwrap();
         assert_eq!(whole.frames(), frames + 1024, "{wrong:?}");
     }
+}
+
+/// Samples of two ADTS frames each decode to twice what one frame a sample gives, so a tag that adds up to the latter
+/// is wrong and cuts nothing off.
+#[test]
+fn an_itunes_tag_does_not_cut_samples_of_several_frames() {
+    use craft_audio::aac::{AdtsHeader, AudioSpecificConfig};
+    use craft_audio::craft_media::isobmff::{self, Brand, Mp4Writer, SampleEntry, TrackConfig, WriteSample, WriterOptions};
+    let file = encode(&tones(48_000, 2, 20_000), &EncodeOptions::new(EncodeFormat::Aac)).unwrap();
+    let source = isobmff::open(file.as_slice()).unwrap();
+    // AAC-LC at 48 kHz (index 3) in stereo.
+    let framed = |i: usize| {
+        let packet = source.read_sample(file.as_slice(), 0, i).unwrap();
+        [&AdtsHeader::write(2, 3, 2, packet.len(), 0x7FF).unwrap()[..], &packet].concat()
+    };
+    let asc = AudioSpecificConfig::lc(3, 2).to_bytes().unwrap();
+    let mut w = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(Brand::Mp4)).unwrap();
+    let track = w.add_track(TrackConfig::new(SampleEntry::aac(asc, 2, 48_000), 48_000)).unwrap();
+    for i in 0..4 {
+        let data = [framed(2 * i), framed(2 * i + 1)].concat();
+        w.write_sample(track, WriteSample { data: &data, duration: 2048, composition_offset: 0, is_sync: true }).unwrap();
+    }
+    let paired = w.finish().unwrap().into_inner();
+    let tag = format!(" 00000000 00000400 {:08X} {:016X}", 72, 3000);
+    let (_, out) = decode(&tagged_instead_of_edited(&paired, &tag), Some("m4a")).unwrap();
+    assert_eq!(out.frames(), 4 * 2048);
 }
 
 /// The sample entry is completed when the file is: AAC's average bit rate, and the largest packet
