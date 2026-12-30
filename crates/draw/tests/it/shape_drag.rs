@@ -4,7 +4,7 @@ use craft_behavior::Axis;
 use craft_behavior::geometry::{SnapKind, SnapKinds, SnapOptions, SnapTarget, SnapTargets};
 use craft_behavior::kurbo::{ParamCurve as _, Point, Rect, Vec2};
 use craft_behavior::{CanvasView, EditEvent};
-use craft_draw::geometry::shape::ShapeGeometry;
+use craft_draw::geometry::shape::{BoxPixels, ShapeGeometry};
 use craft_draw::ui::shape::VectorMode;
 use craft_draw::ui::shape_drag::{
     BoxConstraint, BoxConstraints, CreateShapeDialog, CreateShapeOptions, CreatedShape, ShapeDragEvent, ShapeDragOptions, ShapeDragTool, ShapeKind,
@@ -12,6 +12,8 @@ use craft_draw::ui::shape_drag::{
 use craft_ui::canvas::Snap;
 use craft_ui::contract::Role;
 use craft_ui::dialog::{DialogHost, DialogId, DialogResult};
+use craft_ui::patterns::form_dialogs::GuideUnits;
+use craft_ui::runtime::env::UnitKind;
 use craft_ui::testing::{Fixture, ToolFixture, trial};
 use egui::{Event, Key, Modifiers, PointerButton, Pos2};
 use serde_json::{Value, json};
@@ -187,6 +189,45 @@ fn shift_squares_the_box_from_the_shorter_side() {
     let mut shapes = Shapes::new(ShapeDragOptions::new(ShapeKind::Ellipse));
     shapes.drag(PRESS, PRESS + Vec2::new(20.0, 60.0), Modifiers::SHIFT);
     assert_eq!(shapes.committed(), Some(ShapeGeometry::Ellipse { rect: Rect::new(100.0, 100.0, 120.0, 120.0) }), "a circle of the shorter side");
+}
+
+/// A drag of `kind` from `from` to `to` with the box landing on the pixel grid as `pixels` says; the box it commits
+/// and the box of its last proposal.
+fn pixel_box(kind: ShapeKind, pixels: BoxPixels, from: Point, to: Point) -> (Option<Rect>, Option<Rect>) {
+    let mut shapes = Shapes::new(ShapeDragOptions::new(kind));
+    shapes.fixture.tool_mut().box_pixels(pixels);
+    shapes.drag(from, to, Modifiers::NONE);
+    (shapes.committed_box(), shapes.proposed().map(|shape| shape.bounds()))
+}
+
+/// Outward grows a box to the whole pixels around it (left and top down, right and bottom up) where Nearest rounds its
+/// top left and size, which can shrink it; an edge on a whole pixel stays; Exact keeps the fractions; a square keeps
+/// Nearest's rounding.
+#[trial]
+fn an_outward_box_grows_to_the_whole_pixels_around_it() {
+    let (from, to) = (Point::new(73.75, 66.5), Point::new(124.125, 88.75));
+    let dragged = Rect::from_points(from, to);
+    for kind in [ShapeKind::Rectangle, ShapeKind::Ellipse, ShapeKind::Triangle, ShapeKind::Polygon, ShapeKind::Star] {
+        let (outward, proposed) = pixel_box(kind, BoxPixels::Outward, from, to);
+        let outward = outward.unwrap_or_else(|| panic!("{kind:?} draws"));
+        assert_eq!(proposed, Some(outward), "{kind:?}: the proposal is the committed box");
+        assert_eq!(outward, Rect::new(73.0, 66.0, 125.0, 89.0), "{kind:?}: left and top down, right and bottom up");
+        assert!(outward.contains(dragged.origin()) && outward.contains(Point::new(dragged.x1, dragged.y1)), "{kind:?}: the dragged box is inside");
+        let nearest = pixel_box(kind, BoxPixels::Nearest, from, to).0.unwrap();
+        assert!(nearest.width() < dragged.width(), "{kind:?}: Nearest rounds the size on its own and can shrink the box");
+        assert_eq!(pixel_box(kind, BoxPixels::Exact, from, to).0, Some(dragged), "{kind:?}: Exact keeps the fractions");
+    }
+    let whole = Rect::new(70.0, 60.0, 130.0, 90.0);
+    assert_eq!(
+        pixel_box(ShapeKind::Rectangle, BoxPixels::Outward, whole.origin(), Point::new(whole.x1, whole.y1)).0,
+        Some(whole),
+        "edges on whole pixels stay"
+    );
+    let mut shapes = Shapes::new(ShapeDragOptions::new(ShapeKind::Rectangle));
+    shapes.fixture.tool_mut().box_pixels(BoxPixels::Outward);
+    shapes.drag(from, to, Modifiers::SHIFT);
+    let square = shapes.committed_box().unwrap();
+    assert_eq!(square.width(), square.height(), "a ⇧ square stays square");
 }
 
 /// A Rectangle drag under the gear `constraint` with `change` applied to the gear's values.
@@ -390,6 +431,55 @@ fn star_of(shape: &CreatedShape) -> Option<(Rect, f64)> {
     }
 }
 
+/// A list that sets another unit and a size in it, then a field the dialog refuses, leaves the size and its unit: the
+/// size is put back as it was, not read in the unit of the list.
+#[trial]
+fn a_refused_list_leaves_the_size_and_its_unit() {
+    let ctx = egui::Context::default();
+    let mut host = DialogHost::new();
+    let id = open_create(&mut host, ShapeKind::Star);
+    assert_eq!(host.set_json_field(&ctx, id, "width", json!(250)), Ok(()));
+    let before = fields(&host, id);
+    let list = [("widthUnit", json!("inches")), ("width", json!(2)), ("noSuchField", json!(1))].map(|(field, value)| (field.to_owned(), value));
+    let refused = host.set_json_fields(&ctx, id, &list);
+    assert!(refused.as_ref().is_err_and(|message| message.contains("noSuchField")), "the unknown field refuses the list: {refused:?}");
+    assert_eq!(fields(&host, id), before, "the fields before it are back");
+    assert_eq!(host.set_json_fields(&ctx, id, &list[..2]), Ok(()), "the list without it is taken");
+    assert_eq!(fields(&host, id)["width"], json!(2.0));
+}
+
+/// Before the first pass an empty list and a refused one leave Create Shape on its opening values: neither brings in
+/// the remembered ones. The next list the dialog takes still starts from them.
+#[trial]
+fn an_empty_or_refused_list_leaves_the_remembered_shape_out() {
+    let ctx = egui::Context::default();
+    let mut host = DialogHost::new();
+    let id = open_create(&mut host, ShapeKind::Star);
+    let opening = fields(&host, id);
+    assert_eq!(host.set_json_field(&ctx, id, "height", json!(80)), Ok(()));
+    confirm(&mut host, &ctx).expect("OK answers the shape and remembers its height");
+
+    let id = open_create(&mut host, ShapeKind::Star);
+    assert_eq!(host.set_json_fields(&ctx, id, &[]), Ok(()), "an empty list is taken");
+    assert_eq!(fields(&host, id), opening, "the empty list changed nothing");
+    let list = [("width", json!(250)), ("noSuchField", json!(1))].map(|(field, value)| (field.to_owned(), value));
+    // Refused at its first field, and after one it took.
+    for refused_list in [&list[1..], &list[..]] {
+        let refused = host.set_json_fields(&ctx, id, refused_list);
+        assert!(refused.as_ref().is_err_and(|message| message.contains("noSuchField")), "the unknown field refuses the list: {refused:?}");
+        assert_eq!(fields(&host, id), opening, "the refused list changed nothing");
+    }
+    assert_eq!(host.set_json_fields(&ctx, id, &list[..1]), Ok(()), "the list without it is taken");
+    let taken = fields(&host, id);
+    assert_eq!((&taken["width"], &taken["height"]), (&json!(250.0), &json!(80.0)), "the width is set over the remembered height");
+
+    // Once they are in, a refused list does not bring them in again over a set value.
+    assert_eq!(host.set_json_field(&ctx, id, "height", json!(60)), Ok(()));
+    assert!(host.set_json_fields(&ctx, id, &list).is_err());
+    assert_eq!(host.set_json_field(&ctx, id, "fromCenter", json!(true)), Ok(()));
+    assert_eq!(fields(&host, id)["height"], json!(60.0), "the set height stays");
+}
+
 /// OK remembers width, height, From Center and the star ratio for the kind, and the next open of that kind starts
 /// from them (before any pass, as automation meets it); Cancel remembers nothing; the unit picked for a field is not
 /// remembered; another kind keeps its own memory.
@@ -490,6 +580,41 @@ fn create_shape_enter_on_a_size_past_its_range_keeps_the_dialog_open_with_its_al
     fixture.key(Key::Enter, Modifiers::NONE).settle();
     let Some(DialogResult::Ok(shape)) = host.borrow_mut().take::<CreateShapeDialog>() else { panic!("the next Enter answers the shape") };
     assert!(shape.geometry.bounds().width() > 400.0, "the answer carries the clamped width");
+}
+
+/// In a pixel field a typed unit converts at the document's resolution, and text that is no number keeps the dialog
+/// open with the last valid width and one alert, whether Tab or Enter gives it up (storytold/photocraft#33982).
+#[trial]
+fn create_shape_converts_a_typed_unit_and_alerts_for_text_that_is_no_number() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(egui::Vec2::new(1200.0, 900.0));
+    let units = GuideUnits::new(UnitKind::Pixels, 800.0, 600.0, 144.0);
+    let options = CreateShapeOptions::initial(ShapeKind::Ellipse, Point::new(10.0, 20.0)).units(units).recalled();
+    host.borrow_mut().open(CreateShapeDialog::new(options));
+    fixture.settle();
+    let width =
+        fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|field| fixture.tree().name_of(field.node) == Some("Width")).expect("the Width field");
+    let type_width = |fixture: &mut Fixture, text: &str, leave: Key| {
+        fixture.click(&width).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text(text);
+        fixture.key(leave, Modifiers::NONE).settle();
+    };
+    let state = |host: &Rc<RefCell<DialogHost>>| {
+        host.borrow_mut().get_mut::<CreateShapeDialog>().map(|dialog| (dialog.options().size.0, dialog.take_range_alert().is_some()))
+    };
+
+    for (typed, pixels) in [("1 in", 144.0), ("50%", 400.0)] {
+        type_width(&mut fixture, typed, Key::Tab);
+        assert_eq!(state(&host), Some((pixels, false)), "{typed} converts, with no alert");
+    }
+    for leave in [Key::Tab, Key::Enter] {
+        type_width(&mut fixture, "abc", leave);
+        assert!(host.borrow_mut().take::<CreateShapeDialog>().is_none(), "{leave:?}: no answer while the alert is pending");
+        assert_eq!(state(&host), Some((400.0, true)), "{leave:?}: the last valid width is back, with an alert");
+        assert_eq!(state(&host), Some((400.0, false)), "{leave:?}: the alert is taken once");
+    }
 }
 
 /// The dialog of `kind` at (10, 20) whose Width takes 0.
@@ -693,6 +818,32 @@ fn create_triangle_takes_one_corner_radius() {
     fixture.key(Key::Tab, Modifiers::NONE).settle();
     let radii = host.borrow().get::<CreateShapeDialog>().map(|dialog| dialog.options().radii);
     assert_eq!(radii, Some([30.0; 4]), "the typed radius is the triangle's");
+}
+
+/// Tab goes from Width to Height, so a typed width, Tab, a typed height and Enter create that ellipse; the unit selects
+/// come after From Center, and Tab goes on from them (storytold/photocraft#33980).
+#[trial]
+fn create_shape_tab_goes_from_width_to_height_and_reaches_the_units_after_the_fields() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(egui::Vec2::new(1200.0, 900.0));
+    host.borrow_mut().open(CreateShapeDialog::new(CreateShapeOptions::initial(ShapeKind::Ellipse, Point::ZERO).recalled()));
+    fixture.settle();
+    let first = fixture.focused();
+    let mut roles = Vec::new();
+    while roles.is_empty() || (fixture.focused() != first && roles.len() < 20) {
+        roles.push(fixture.tree().role_of(craft_ui::testing::access::focused_key(fixture.tree())));
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+    }
+    let fields = [Role::SPIN_BUTTON, Role::SPIN_BUTTON, Role::CHECK_BOX, Role::COMBO_BOX, Role::COMBO_BOX].map(Some);
+    assert_eq!(roles[..5], fields, "Height follows Width, and the unit selects come after From Center");
+    assert_eq!(fixture.focused(), first, "Tab comes round to Width");
+
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("150").key(Key::Tab, Modifiers::NONE).settle();
+    fixture.type_text("80").key(Key::Enter, Modifiers::NONE).settle();
+    let Some(DialogResult::Ok(shape)) = host.borrow_mut().take::<CreateShapeDialog>() else { panic!("Enter answers the shape") };
+    assert_eq!(shape.geometry.bounds(), Rect::new(0.0, 0.0, 150.0, 80.0));
 }
 
 /// Preview edits affect the drawn line immediately and never the committed Star outline.

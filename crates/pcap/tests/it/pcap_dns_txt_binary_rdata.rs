@@ -55,3 +55,30 @@ fn printable_txt_rdata_stays_readable_and_backslashes_stay_literal() {
     assert_eq!(literal.matches('\\').count(), 2, "{literal:?}");
     assert_eq!(escaped.matches('\\').count(), 1, "{escaped:?}");
 }
+
+/// TXT values may hold UTF-8 (RFC 6763 §6.5): valid UTF-8 text reads as itself, not byte escapes,
+/// while control characters are still escaped.
+#[test]
+fn utf8_txt_rdata_stays_readable_and_controls_stay_escaped() {
+    assert_eq!(txt_value(&[b"name=K\xc3\xbcche"]), "name=Küche");
+    let controls = txt_value(&[b"a\nb\x00\x1b[0m\x7f\xc2\x85"]);
+    assert!(!controls.contains(char::is_control), "{controls:?}");
+    assert_eq!(controls, r"a\nb\x00\x1b[0m\x7f\xc2\x85");
+}
+
+/// Bidi overrides, zero-width spaces and line separators are escaped; joiners in emoji stay.
+#[test]
+fn invisible_format_characters_in_txt_rdata_are_escaped() {
+    let value = txt_value(&["a\u{202e}b\u{200b}c\u{2028}d\u{2029}e\u{feff}".as_bytes()]);
+    assert_eq!(value, r"a\xe2\x80\xaeb\xe2\x80\x8bc\xe2\x80\xa8d\xe2\x80\xa9e\xef\xbb\xbf");
+    assert_eq!(txt_value(&["👨\u{200d}👩".as_bytes()]), "👨\u{200d}👩");
+}
+
+#[test]
+fn a_txt_string_boundary_can_fall_inside_a_utf8_character() {
+    let text = "name=Küche ☕";
+    for split in 1..text.len() {
+        let (left, right) = text.as_bytes().split_at(split);
+        assert_eq!(txt_value(&[left, right]), text, "split at byte {split}");
+    }
+}

@@ -55,6 +55,58 @@ fn a_reporting_field_takes_backspace_only_while_empty() {
     assert!(left.get(), "the ordinary field leaves the empty Backspace intent");
 }
 
+/// A value the host sets over typing starts the field's Undo history again at the host's text, whether the typing had
+/// rested or was still too fresh for the widget to have recorded it: Undo and Redo do not bring the typed text back.
+#[trial]
+fn an_ordinary_text_field_starts_a_new_undo_history_at_a_host_refresh() {
+    for rest in [2.0, 0.0] {
+        let text = Rc::new(RefCell::new("starting note".to_owned()));
+        let shown = text.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            TextField::new("Note", Bind::bound(&mut *shown.borrow_mut())).show(ui);
+        });
+        fixture.settle();
+        let field = fixture.by_label("Note").expect("the note field");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("typed note").advance(rest).settle();
+        assert_eq!(&*text.borrow(), "typed note");
+
+        *text.borrow_mut() = "host refresh".to_owned();
+        fixture.settle().advance(2.0).settle();
+        assert_eq!(&*text.borrow(), "host refresh", "the host's value shows");
+        fixture.key(Key::Z, Modifiers::COMMAND).settle();
+        assert_eq!(&*text.borrow(), "host refresh", "Undo does not bring the typed text back (rest {rest})");
+        fixture.key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT).settle();
+        assert_eq!(&*text.borrow(), "host refresh", "nor does Redo (rest {rest})");
+
+        // Typing after the refresh is the field's to undo, back to the host's text.
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("later note").advance(2.0).settle();
+        assert_eq!(&*text.borrow(), "later note");
+        fixture.key(Key::Z, Modifiers::COMMAND).settle();
+        assert_eq!(&*text.borrow(), "host refresh", "Undo steps back to the text the new history starts at (rest {rest})");
+    }
+}
+
+/// With nothing typed there is nothing of the field's to keep: Undo does not put the host's old value back.
+#[trial]
+fn a_host_refresh_of_an_untyped_text_field_leaves_nothing_to_undo() {
+    let text = Rc::new(RefCell::new("starting note".to_owned()));
+    let shown = text.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        TextField::new("Note", Bind::bound(&mut *shown.borrow_mut())).show(ui);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Note").expect("the note field");
+    fixture.click(&field).advance(2.0).settle();
+    *text.borrow_mut() = "host refresh".to_owned();
+    fixture.advance(2.0).settle();
+    fixture.key(Key::Z, Modifiers::COMMAND).settle();
+    assert_eq!(&*text.borrow(), "host refresh", "Undo does not put back the text the host replaced");
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("later note").advance(2.0).settle();
+    assert_eq!(&*text.borrow(), "later note");
+    fixture.key(Key::Z, Modifiers::COMMAND).settle();
+    assert_eq!(&*text.borrow(), "host refresh", "Undo steps back through typing made after the refresh");
+}
+
 /// Half a point: rects compared across passes may round apart by that much.
 const SNAP: f32 = 0.5;
 
@@ -895,6 +947,60 @@ fn scrolling_form(mut first: impl FnMut(&mut Ui) + 'static) -> Fixture {
     fixture
 }
 
+/// Home and End move the caret of a text field, so they leave the form around it where it is. Page Down scrolls the form.
+#[trial]
+fn end_in_a_text_field_keeps_the_form_still_and_page_down_scrolls_it() {
+    let mut fixture = scrolling_form(|_| {});
+    let field = fixture.by_label("Field 0").expect("the first field");
+    fixture.click(&field).settle();
+    let top = |fixture: &Fixture| fixture.by_label("Field 0").expect("the first field").rect.top();
+    let before = top(&fixture);
+    fixture.key(Key::End, Modifiers::NONE).settle();
+    assert!((top(&fixture) - before).abs() <= SNAP, "End keeps the form still");
+    fixture.key(Key::PageDown, Modifiers::NONE).settle();
+    assert!(top(&fixture) < before - 1.0, "Page Down scrolls the form");
+}
+
+#[trial]
+fn end_in_the_pass_that_tabs_into_a_text_field_keeps_the_form_still() {
+    use craft_ui::buttons::Button;
+    use craft_ui::testing::focus::AccessActionKind;
+
+    let mut fixture = scrolling_form(|ui| {
+        Button::new("Before").show(ui);
+    });
+    let button = fixture.by_label("Before").expect("the button shows");
+    fixture.access(AccessActionKind::Focus, &button).settle();
+    assert_eq!(fixture.tree().focused_key(), button.node);
+    let top = |fixture: &Fixture| fixture.by_label("Field 0").expect("the first field").rect.top();
+    let before = top(&fixture);
+    fixture.frame(vec![input::key_press(Key::Tab, Modifiers::NONE), input::key_press(Key::End, Modifiers::NONE)]).settle();
+    assert_eq!(fixture.tree().focused_key(), fixture.by_label("Field 0").expect("the first field").node);
+    assert!((top(&fixture) - before).abs() <= SNAP, "End keeps the form still after Tab enters the field");
+}
+
+#[trial]
+fn page_keys_move_the_multiline_caret_and_keep_the_form_still() {
+    let text = Rc::new(RefCell::new("a\nb\nc".to_owned()));
+    let caret = Rc::new(Cell::new(0usize));
+    let (shown, bound) = (text.clone(), caret.clone());
+    let mut fixture = scrolling_form(move |ui| {
+        let mut at = bound.get();
+        TextField::new("Notes", Bind::bound(&mut *shown.borrow_mut())).lines(2).max_lines(2).caret(Bind::bound(&mut at)).show(ui);
+        bound.set(at);
+    });
+    let field = fixture.by_label("Notes").expect("the Notes field");
+    fixture.click(&field).settle();
+    let top = |fixture: &Fixture| fixture.by_label("Notes").expect("the Notes field").rect.top();
+    let before = top(&fixture);
+    fixture.key(Key::PageDown, Modifiers::NONE).settle();
+    assert_eq!(caret.get(), text.borrow().len(), "Page Down moves the caret to the end");
+    assert!((top(&fixture) - before).abs() <= SNAP, "Page Down keeps the form still");
+    fixture.key(Key::PageUp, Modifiers::NONE).settle();
+    assert_eq!(caret.get(), 0, "Page Up moves the caret to the start");
+    assert!((top(&fixture) - before).abs() <= SNAP, "Page Up keeps the form still");
+}
+
 /// The wheel over a focused single-line text field, which has nothing to scroll or step, scrolls the form around it,
 /// as native fields do; a focused number field under the pointer still steps by the wheel and keeps the form still.
 #[trial]
@@ -1231,6 +1337,25 @@ fn an_inline_field_paints_no_box_until_it_holds_focus() {
     assert!(boxed(FieldLook::Normal, false), "a normal field paints its box");
     assert!(!boxed(FieldLook::Inline, false), "an inline field paints no box at rest");
     assert!(boxed(FieldLook::Inline, true), "a focused inline field shows its edge");
+}
+
+/// Replacement spends only the selected UTF-16 units and leaves both suffix and caret intact.
+#[trial]
+fn utf16_budget_preserves_selected_replacement_and_caret() {
+    let text = Rc::new(RefCell::new("abTAIL".to_owned()));
+    let value = text.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        TextField::new("Name", Bind::bound(&mut *value.borrow_mut())).max_utf16_units(6).show(ui);
+    });
+    fixture.settle().key(Key::Tab, Modifiers::NONE).key(Key::Home, Modifiers::NONE);
+    fixture.key(Key::ArrowRight, Modifiers::NONE).key(Key::ArrowRight, Modifiers::NONE);
+    fixture.key(Key::ArrowRight, Modifiers::SHIFT).key(Key::ArrowRight, Modifiers::SHIFT);
+    fixture.frame(vec![egui::Event::Paste("😀Z".to_owned())]);
+    assert_eq!(&*text.borrow(), "ab😀IL");
+    fixture.type_text("Q");
+    assert_eq!(&*text.borrow(), "ab😀IL");
+    fixture.key(Key::Backspace, Modifiers::NONE).type_text("x");
+    assert_eq!(&*text.borrow(), "abxIL");
 }
 
 /// Selected text in a field lies on the theme's selected-text fill, the one the editor, notes and tables read, and the

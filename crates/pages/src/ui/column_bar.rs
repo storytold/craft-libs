@@ -199,7 +199,7 @@ impl Component for ColumnBar<'_> {
             focus: cx.focus_look(),
             outline: cx.color(colors.line.control_edge),
             divider: cx.color(colors.line.control_edge),
-            divider_active: cx.color(colors.accent.solid),
+            divider_active: cx.color(colors.accent.indicator),
             fill: cx.color(colors.accent.soft),
             fill_alt: cx.color(colors.surface.sunken),
             label: cx.color(colors.text.normal),
@@ -253,10 +253,17 @@ impl Component for ColumnBar<'_> {
             }
             match dragged {
                 Some(Drag::Start(x) | Drag::To(x)) => cx.propose(resized(&widths, *at as usize, x - rect.left(), width)),
-                Some(Drag::Release) => cx.commit(),
+                Some(Drag::Release) => {
+                    if cx.gesture().is_some()
+                        && let Some(x) = divider::pointer_coord(cx, DIVIDER, *at, divider)
+                    {
+                        cx.propose(resized(&widths, *at as usize, x - rect.left(), width));
+                    }
+                    cx.commit();
+                }
                 _ => {}
             }
-            if let Some(percent) = cx.intents().take_set_value_at(part) {
+            if let Some(percent) = cx.take_part_value(part) {
                 let start = if *at > 0 { position(&shares, *at as usize - 1, width) } else { 0.0 };
                 cx.set(resized(&widths, *at as usize, start + (percent / 100.0) as f32 * width, width));
             }

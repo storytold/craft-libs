@@ -4,6 +4,17 @@ use super::section::comment_reference_style;
 use super::{Anchor, CharProps, Fill, Float, InlineObject, MAX_DEPTH, NoteKind, PartRels, ShapeKind, TextColor, W, Wrap, Writer, emu, n, rpr, rt};
 
 impl Writer<'_> {
+    fn write_comment_end(&self, w: &mut W, id: u32) {
+        let s = id.to_string();
+        w.empty("w:commentRangeEnd", &[("w:id", &s)]);
+        w.open("w:r", &[]);
+        w.open("w:rPr", &[]);
+        w.val("w:rStyle", comment_reference_style(self.doc));
+        w.close("w:rPr");
+        w.empty("w:commentReference", &[("w:id", &s)]);
+        w.close("w:r");
+    }
+
     /// Write an inline object (`Bookmark`, `Comment`, `Equation`, `Field`, `Shape`, etc.).
     pub(super) fn object(&mut self, w: &mut W, o: &InlineObject, props: &CharProps, rels: &mut PartRels, depth: usize) {
         match o {
@@ -32,18 +43,21 @@ impl Writer<'_> {
             InlineObject::CommentStart { id } => {
                 if self.doc.comments.contains_key(id) {
                     w.empty("w:commentRangeStart", &[("w:id", &id.to_string())]);
+                    if let Some(replies) = self.comment_replies.starts.remove(id) {
+                        for reply_id in replies {
+                            w.empty("w:commentRangeStart", &[("w:id", &reply_id.to_string())]);
+                        }
+                    }
                 }
             }
             InlineObject::CommentEnd { id } => {
                 if self.doc.comments.contains_key(id) {
-                    let s = id.to_string();
-                    w.empty("w:commentRangeEnd", &[("w:id", &s)]);
-                    w.open("w:r", &[]);
-                    w.open("w:rPr", &[]);
-                    w.val("w:rStyle", comment_reference_style(self.doc));
-                    w.close("w:rPr");
-                    w.empty("w:commentReference", &[("w:id", &s)]);
-                    w.close("w:r");
+                    self.write_comment_end(w, *id);
+                    if let Some(replies) = self.comment_replies.ends.remove(id) {
+                        for reply_id in replies {
+                            self.write_comment_end(w, reply_id);
+                        }
+                    }
                 }
             }
             InlineObject::Equation { linear, display, math } => {
@@ -75,9 +89,8 @@ impl Writer<'_> {
             InlineObject::NoteRef { kind, id, custom } => {
                 let foot = *kind == NoteKind::Footnote;
                 if self.current_note == Some((foot, *id)) {
-                    // The note's own number is the w:footnoteRef / w:endnoteRef mark, written once
-                    // per note: here for its first reference to itself, never as a reference.
-                    if let Some(mark) = self.pending_mark.take() {
+                    // Text boxes are separate stories, not part of the scan in `note_blocks`.
+                    if !self.boxes.inside() && std::mem::take(self.note_marks.slot(props)) {
                         let mut p = props.clone();
                         if p.style.is_none() && p.vert_align.is_none() {
                             p.vert_align = Some(craft_wordmodel::props::VertAlign::Superscript);
@@ -87,7 +100,7 @@ impl Writer<'_> {
                         self.rpr(w, &p);
                         // A custom mark is plain text; the placeholder would turn it into a number.
                         if custom.is_empty() {
-                            w.empty(mark, &[]);
+                            w.empty(Self::note_mark(foot), &[]);
                         } else {
                             w.leaf("w:t", &[("xml:space", "preserve")], custom);
                         }

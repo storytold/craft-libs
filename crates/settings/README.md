@@ -134,7 +134,8 @@ things that do not belong in `config.toml`.
 
 - `config.toml`: the settings, starting with `schema_version = N`. Written on the first
   `flush()` even when nothing changed, so users can find it. Created `0600` on Unix; a mode the
-  user changes by hand is kept on later saves.
+  user changes by hand is kept on later saves. On Windows each save gives the file an access list of
+  the user and SYSTEM only, on a volume that keeps access lists (FAT32 and exFAT keep none).
 - `config.toml.bak`: the previous version, refreshed before each save. On Unix it always has
   the same mode as `config.toml`; an older, broader backup is tightened on the next save.
 - `config.broken-<unix-ts>.toml`: a file that was not valid TOML, moved aside. Never deleted.
@@ -229,7 +230,8 @@ the app's settings sections) and `recovery::backup_path`. Native only: `DiskFile
 the rest of `recovery` and `testing`.
 
 In a browser `OpenOptions::default()` stores files in localStorage through
-`LocalStorageFiles::new(4 << 20)`: each file is one item keyed by its path, so
+`LocalStorageFiles::new(4 << 20)`, which keeps settings files as `Items`, the browser storage layer the suite
+themes (`craft-theme-store`) use too; tests use `testing::MemoryItems`. Each file is one item keyed by its path, so
 `Location::Dir(dir)` names the key prefix, and `Location::Auto` keeps settings in memory, as a
 browser has no folders. A stored item over the cap reads as absent (the store uses defaults and
 the next save replaces it); a write over the cap fails and leaves the old item. A damaged item is

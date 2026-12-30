@@ -2,8 +2,8 @@
 //! short status over a body.
 
 use crate::contract::{
-    Access, Bind, BindMut, Common, Component, Container, ContainerProps, Cx, MeasureCx, Mount, Overlay, Pad, PaintUi, Politeness, Props as _, Role,
-    Show as _, ShowContainer as _, Styled as _,
+    Access, Bind, BindMut, Common, Component, Container, ContainerProps, Cx, InBar, MeasureCx, Mount, Overlay, Pad, PaintUi, Politeness, Props as _,
+    Role, Show as _, ShowContainer as _, Styled as _,
 };
 use crate::primitives::{HAlign, TextRun, Wrap};
 use crate::runtime::env::{EnvValue, Label};
@@ -131,6 +131,19 @@ impl Component for StatusCard {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        let scale = cx.style.title_scale;
+        // The most `of` gives for the card's own text and the ones it reserves room for.
+        let most = |of: &dyn Fn(&TextRun<'_>) -> Vec2| {
+            let own = of(&run(cx.resolved.label, self.role, scale));
+            self.reserve.iter().fold(own, |most, (text, role)| most.max(of(&run(cx.env.resolve(text).as_str(), *role, scale))))
+        };
+        // At its least the card is as wide as the widest word of its texts. A bar is one line tall, and it keeps its line
+        // there.
+        if cx.proposal == Proposal::Min && !cx.env.get::<InBar>().0 {
+            let widest = most(&|run| Vec2::new(cx.widest_word(run), 0.0)).x;
+            let band = cx.least_band(widest);
+            return Vec2::new(widest, most(&|run| cx.layout_at(run, band).size()).y);
+        }
         let width = match cx.proposal {
             Proposal::Width(width) => {
                 let padding = cx.style.metrics.padding;
@@ -138,9 +151,12 @@ impl Component for StatusCard {
             }
             _ => cx.column_room().unwrap_or(f32::INFINITY),
         };
-        let scale = cx.style.title_scale;
-        let size = |text: &str, role| cx.layout_at(&run(text, role, scale), width).size();
-        self.reserve.iter().fold(size(cx.resolved.label, self.role), |most, (text, role)| most.max(size(cx.env.resolve(text).as_str(), *role)))
+        most(&|run| cx.layout_at(run, width).size())
+    }
+
+    /// A card that reserves room for a tall text is no taller at its least, so the row can't tell by its height.
+    fn wraps_whole(&self) -> bool {
+        true
     }
 
     fn sense(&self) -> Sense {

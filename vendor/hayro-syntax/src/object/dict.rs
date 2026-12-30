@@ -489,13 +489,12 @@ enum Skipped {
 
 /// PdfCraft patch (29): skips the dictionary value at the reader's offset. A value nested past
 /// the cap (`Reader::enter_container` refused a level in it) is stepped over unparsed with
-/// `Reader::skip_unparsed_container` when the dictionary holding it is the outermost one of
-/// its object, so that dictionary keeps its other entries and the refusal is not seen further
-/// out. A dictionary nested in another one doesn't step over: the refusal fails it, and so
-/// every container up to the outermost dictionary, which leaves out its whole entry. A value
-/// read is therefore never missing a part, like an array, which never steps over an element.
-/// `None` when the value can't be read for another reason, nests past the cap in a dictionary
-/// that isn't the outermost one, or doesn't close (the refusal is then passed on).
+/// `Reader::skip_unparsed_container` in the outermost dictionary of a document object. Its other
+/// entries remain available. A refusal in a nested dictionary is passed to the outermost
+/// dictionary so it can leave out the whole entry. In a content stream, the refusal is passed to
+/// the tokenizer so callers can detect incomplete content.
+/// `None` when the value can't be read for another reason, exceeds the depth cap where recovery
+/// is unavailable, or doesn't close.
 fn skip_value(r: &mut Reader<'_>, is_content_stream: bool) -> Option<Skipped> {
     let refused_earlier = r.take_depth_refused();
     let skipped = if is_content_stream {
@@ -508,7 +507,7 @@ fn skip_value(r: &mut Reader<'_>, is_content_stream: bool) -> Option<Skipped> {
     match skipped {
         Some(_) => Some(Skipped::Read),
         None if refused => {
-            if !r.in_outermost_container() || r.skip_unparsed_container().is_none() {
+            if is_content_stream || !r.in_outermost_container() || r.skip_unparsed_container().is_none() {
                 r.set_depth_refused(true);
                 return None;
             }
@@ -1505,7 +1504,7 @@ mod tests {
     }
 
     // Adapted from storytold/pdfcraft#5320 (MIT OR Apache-2.0), using this tree's 64-level cap.
-    fn overdeep_value(depth: usize, kind: &str) -> alloc::string::String {
+    fn overdeep_value(depth: usize, kind: &str) -> String {
         let (open, close) = match kind {
             "array" => ("[", "]"),
             "dict" => ("<< /N ", ">>"),
@@ -1538,7 +1537,7 @@ mod tests {
     #[test]
     fn the_last_dictionary_entry_still_wins_when_a_value_is_omitted() {
         let deep = overdeep_value(crate::byte_reader::MAX_CONTAINER_DEPTH + 1, "array");
-        let padding: alloc::string::String = (0..=super::EAGER_DICT_ENTRIES)
+        let padding: String = (0..=super::EAGER_DICT_ENTRIES)
             .map(|i| alloc::format!("/Padding{i} {i} "))
             .collect();
         for prefix in ["", padding.as_str()] {

@@ -354,7 +354,10 @@ impl<'a> TransitionSpans<'a> {
         for info in self.transitions.iter().filter(|info| !info.copy) {
             let rect = span_rect(info, row, axis);
             let Some(zone) = edge_zone(rect.width(), &look.zones) else { continue };
-            let sense = Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK;
+            // A click picks a transition of a clip lane. A lane of its own reports edits only, which move by the pointer's
+            // travel, so a long hold may start the drag there.
+            let hold = if self.lane { Sense::HOLD_DRAGS } else { Sense::empty() };
+            let sense = Sense::CLICK | Sense::DRAG | hold | Sense::CONTEXT_CLICK;
             let priority = HitPriority::new(HitLevel::Edge, 1);
             for (key, area, cursor) in [
                 (TRANSITION, rect, CursorIcon::Grab),
@@ -562,7 +565,7 @@ impl<'a> TransitionSpans<'a> {
             }
             if self.face == TransitionFace::Outlined {
                 draw.fill(&PaintShape::Rect(rect, CornerRadius::ZERO), draw.role(|c| c.surface.sunken));
-                draw.stroke(&PaintShape::Rect(rect, CornerRadius::ZERO), StrokeWidth::Medium, draw.role(|c| c.accent.solid));
+                draw.stroke(&PaintShape::Rect(rect, CornerRadius::ZERO), StrokeWidth::Medium, draw.role(|c| c.accent.indicator));
                 draw.text(rect, &TextRun::new(info.name.as_str()).elide());
                 continue;
             }
@@ -575,8 +578,11 @@ impl<'a> TransitionSpans<'a> {
             if info.kind == TransitionKind::Audio {
                 draw.stroke(&PaintShape::Path(vec![rect.left_bottom(), rect.right_top()]), StrokeWidth::Hairline, look.outline);
             }
-            let edge =
-                if info.selected || info.copy { (StrokeWidth::Medium, draw.role(|c| c.accent.solid)) } else { (StrokeWidth::Hairline, look.outline) };
+            let edge = if info.selected || info.copy {
+                (StrokeWidth::Medium, draw.role(|c| c.accent.indicator))
+            } else {
+                (StrokeWidth::Hairline, look.outline)
+            };
             draw.stroke(&PaintShape::Rect(rect, CornerRadius::ZERO), edge.0, edge.1);
             let run = TextRun::new(info.name.as_str()).role(TypeRole::Caption).color(look.outline);
             let size = draw.layout(&run, f32::INFINITY).size();
@@ -729,7 +735,7 @@ impl Component for TransitionLane<'_> {
                     .intersect(row);
                 if area.is_positive() {
                     cx.part(key, area)
-                        .sense(Sense::CLICK | Sense::DRAG)
+                        .sense(Sense::CLICK | Sense::DRAG | Sense::HOLD_DRAGS)
                         .priority(HitPriority::new(HitLevel::Edge, 1))
                         .cursor(CursorIcon::ResizeHorizontal)
                         .pointer_only("the host's roll command edits the cut");

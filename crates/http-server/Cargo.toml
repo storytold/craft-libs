@@ -1,0 +1,33 @@
+[package]
+name = "craft-http-server"
+description = "Bounded HTTP/1.1 request/response framing, loopback host checks, and private bearer token management"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+getrandom = "0.4"
+httparse = "1"
+subtle = "2"
+thiserror = { workspace = true }
+zeroize = "1"
+
+[target.'cfg(unix)'.dependencies]
+# The token file, private and complete from the moment it has its name.
+craft-atomic = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The access control list of a token file that exists.
+craft-owner-only = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+craft-platform = { workspace = true }
+
+[dev-dependencies]
+craft-testkit = { workspace = true }
+tempfile = "3"

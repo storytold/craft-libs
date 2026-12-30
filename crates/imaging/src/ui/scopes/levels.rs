@@ -215,7 +215,7 @@ impl Component for LevelPlot<'_> {
             // The name inside the plot stands back, small and dim, as an editor's scope names its plot.
             caption: cx.color(colors.text.faint.faded(NAME_ALPHA)),
             name_font: cx.tokens.typography.caption.size * NAME_SIZE,
-            warn: cx.color(colors.status.warn.fg),
+            warn: cx.color(colors.status.warn.text),
             tints: [cx.color(colors.data.red), cx.color(colors.data.green), cx.color(colors.data.blue), cx.color(colors.data.luma)],
             inks: HistogramInks::new(cx),
             radius: cx.surface(SurfaceKind::Well).radius,

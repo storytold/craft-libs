@@ -34,6 +34,8 @@ pub struct PaintUi<'a> {
     pub(crate) id: Id,
     pub(crate) rect: Rect,
     pub(crate) record: &'a RefCell<PaintRecord>,
+    /// Button faces share their group's motion and lifetime without opening a stage of their own.
+    pub(crate) button_stage: Option<&'a crate::runtime::memory::MemoryStage>,
     /// The part results of this pass; faces read their part's state from here.
     pub(crate) results: &'a PartResults,
     pub(crate) response: &'a Response,
@@ -44,6 +46,8 @@ pub struct PaintUi<'a> {
     pub(crate) muted: Option<&'a Stateful<StyleColor>>,
     /// The composite's validity flags, which its faces carry.
     pub(crate) flags: Flags,
+    /// The component asked for the `on` look of its style ([`Cx::show_on_look`](super::Cx::show_on_look)): its faces take it too.
+    pub(crate) on_look: bool,
     /// The composite's resolved enabled state and size, which the children it builds inherit.
     pub(crate) enabled: bool,
     /// The component's resolved read-only state.
@@ -88,7 +92,7 @@ impl PaintUi<'_> {
             self.draw().text(rect, run);
             return;
         }
-        let (layout, at) = self.draw().place_text(rect, run);
+        let (mut layout, at, _) = self.draw().place_text(rect, run, false);
         {
             let mut record = self.record.borrow_mut();
             record.baseline.get_or_insert(at.y + layout.first_baseline);
@@ -96,7 +100,7 @@ impl PaintUi<'_> {
                 record.elided = Some(layout.full().to_owned());
             }
         }
-        crate::primitives::text::note_painted(self.ui.ctx(), self.ui.layer_id(), &layout);
+        layout.galley = crate::primitives::text::note_painted(self.ui.ctx(), std::sync::Arc::clone(&layout.galley), &layout);
         let widget = super::text::selection_id(self.id, part);
         let ink = crate::style::ink_color(&self.env.tokens, self.ink);
         let can_activate = self.enabled && !self.read_only;
@@ -262,7 +266,7 @@ impl PaintUi<'_> {
                 // After a lead, a caption takes the column only where the column holds the lead and the caption: a column
                 // the group caps narrower would put the caption over the lead.
                 let holds = !matches!(column, Column::After(_)) || side.kind == label::LabelKind::Hidden || width + 0.5 >= lead + own;
-                let fits = holds && width + gap + least <= rect.width();
+                let fits = holds && width + gap + least <= label::with_tolerance(self.ui.ctx(), rect.width());
                 match column {
                     Column::After(_) => {
                         // The label at its natural width against the child, past the lead and the column's free room.
@@ -278,6 +282,14 @@ impl PaintUi<'_> {
                             row.max.x -= skip;
                         } else {
                             row.min.x += skip;
+                        }
+                        // A child under a hidden label keeps its least width in a rect a rounding narrower.
+                        if fits && side.kind == label::LabelKind::Hidden {
+                            if env.direction.is_rtl() {
+                                row.min.x = row.min.x.min(row.max.x - least);
+                            } else {
+                                row.max.x = row.max.x.max(row.min.x + least);
+                            }
                         }
                         (false, row)
                     }
@@ -308,14 +320,35 @@ impl PaintUi<'_> {
                 crate::layout::ColumnGroup::field(&mut *self.ui, |ui| label::leaf(ui, &env, &at, &mut child, None))
             };
             let mut control = placed.control;
-            if child.fills() != Some(craft_behavior::Axis::Y) {
+            if !env.lazy.is_some_and(|view| view.whole_rows) && child.fills() != Some(craft_behavior::Axis::Y) {
                 let ideal = run::measure_under(&mut child, &*self.ui, Some(id), craft_behavior::Proposal::Ideal, Some(&under));
                 control.max.y = control.max.y.min(control.min.y + ideal.y);
             }
-            let output = self.child_with(id, control, child, None, under.inside.clone());
+            let output = self.show_labelled_control(id, control, child, under.inside.clone(), &env, placed.scroll_row(true));
             placed.finish(&ctx);
             output
         })
+    }
+
+    fn show_labelled_control<C: Show>(
+        &mut self,
+        id: Id,
+        control: Rect,
+        child: C,
+        inside: Option<Arc<InsideLabel>>,
+        env: &Env,
+        row: Rect,
+    ) -> C::Output {
+        let Some(view) = env.lazy.filter(|view| view.whole_rows) else {
+            return self.child_with(id, control, child, None, inside);
+        };
+        let clipped = !self.ui.is_sizing_pass() && run::cut_by_scroll_view(self.ui, env, row, true);
+        let child_env = Env::of(self.ui).derive_local(|scoped| scoped.hold_strip_row(view, view.rect_from(self.ui, row)));
+        let installed = Env::install_for(self.ui, child_env);
+        let clip = if clipped { Rect::NOTHING } else { self.ui.clip_rect() };
+        let output = self.clipped(clip, |paint| paint.child_with(id, control, child, None, inside));
+        Env::restore(self.ui.ctx(), installed);
+        output
     }
 
     /// Shows a container component with its `body` at a physical rect, with id `cx.key(key)`: the container runs as
@@ -354,7 +387,7 @@ impl PaintUi<'_> {
             alloc::child(parent, if self.node { access::with_parent(builder, self.id) } else { builder })
         });
         let ctx = kids.ctx().clone();
-        let env = super::cx::child_env(&outer, &super::cx::Under { enabled: self.enabled, size: self.size, inside });
+        let env = super::cx::child_env(&outer, &super::cx::Under { inside, ..super::cx::Under::new(self.enabled, self.size) });
         // A child shown while the owner's fade runs lies under the owner's veil, so a faded child adds none of its own.
         let env = match self.fade {
             Some(_) => {
@@ -363,6 +396,11 @@ impl PaintUi<'_> {
                     scoped.inherited_mut().values.set(super::steps::UnderVeil(Some(layer)));
                 })
             }
+            None => env,
+        };
+        // A composite that hosts row children (`Cx::host_row_children`) shows them in its row group.
+        let env = match self.record.borrow().row_group {
+            Some(group) => env.derive_local(|scoped| scoped.row = Some(group)),
             None => env,
         };
         let installed = Env::install_for(kids, env.clone());
@@ -378,13 +416,20 @@ impl PaintUi<'_> {
     /// colour through `StyleCx::host_ink` and its muted colour through `StyleCx::host_muted_ink`. It registers no id, senses nothing, opens no memory stage and
     /// fires nothing.
     pub fn face<C: Show>(&mut self, part: impl Into<PartRef>, face: C) {
-        self.face_with(part.into(), face, self.text, true);
+        self.face_with(part.into(), face, (self.text, false), true);
     }
 
     /// `face`, for a face on a fill the composite draws for that part alone (a plate over a picture): the face reads
     /// `ink` through `StyleCx::host_ink` instead of the composite's text colour.
     pub fn face_in<C: Show>(&mut self, part: impl Into<PartRef>, face: C, ink: &Stateful<StyleColor>) {
-        self.face_with(part.into(), face, Some(ink), true);
+        self.face_with(part.into(), face, (Some(ink), false), true);
+    }
+
+    /// `face_in`, for a face on a fill that replaces the panel under the whole composite (a selected row), `ink` being
+    /// the ink the composite pairs with that fill: a neutral ghost button and a disclosure draw their glyph in `ink`,
+    /// and the button's hover and pressed fills are translucent tints of it (`StyleCx::on_fill`).
+    pub fn face_on_fill<C: Show>(&mut self, part: impl Into<PartRef>, face: C, ink: &Stateful<StyleColor>) {
+        self.face_with(part.into(), face, (Some(ink), true), true);
     }
 
     /// [`face`](Self::face) painted `share` as opaque as it would be (1 paints as `face` does, 0 paints nothing): a
@@ -396,15 +441,16 @@ impl PaintUi<'_> {
         if share.is_finite() {
             self.ui.set_opacity(kept * share.clamp(0.0, 1.0));
         }
-        self.face_with(part.into(), face, self.text, false);
+        self.face_with(part.into(), face, (self.text, false), false);
         self.ui.set_opacity(kept);
     }
 
     /// Paints `face` for `part`; a `reported` face gives the part's sub-node its facts (`steps::report_parts`).
+    /// `(ink, on_fill)` is the ink the face reads and whether it is the ink of a fill under the face.
     /// The face paints under the composite's resolved size, the size `MeasureCx::face` measured it at: a composite
     /// sized apart from its scope (`ControlSize::Sm` in an `Md` scope) lays its parts out at its own size, and a face
     /// painted at the scope's size would not fit them.
-    fn face_with<C: Show>(&mut self, part: PartRef, face: C, ink: Option<&Stateful<StyleColor>>, reported: bool) {
+    fn face_with<C: Show>(&mut self, part: PartRef, face: C, (ink, on_fill): (Option<&Stateful<StyleColor>>, bool), reported: bool) {
         let Some(result) = self.results.get(&(part.key, part.index)) else {
             debug_assert!(false, "face for a part `parts` did not declare");
             return;
@@ -420,23 +466,31 @@ impl PaintUi<'_> {
         let focus = self.active.filter(|(active, _)| *active == part).map(|(_, visible)| visible);
         let source = FaceSource {
             id: self.id,
+            button_stage: self.button_stage,
             result,
             focus,
             response: self.response,
             ink,
             muted: self.muted,
+            on_fill,
             flags: self.flags,
+            on_look: self.on_look,
             enabled: self.enabled,
             faded: self.fade.is_some(),
             reported: reported && self.node,
         };
-        let (baseline, elided, record) = run::paint_face(self.ui, env, &source, part, face);
+        let (baseline, cut, record) = run::paint_face(self.ui, env, &source, part, face);
         let mut own = self.record.borrow_mut();
         if let Some(baseline) = baseline {
             own.baseline.get_or_insert(baseline);
         }
-        if let Some(elided) = elided {
-            own.cut_faces.push((part, elided));
+        if let Some(cut) = cut {
+            // A face with no node of its own (unreported, or a look with no role) leaves its cut text to the host's
+            // node; the face's part shows the whole text on hover either way.
+            if !source.reported || !matches!(C::ROLE, crate::contract::Role::Node(_)) {
+                own.elided.get_or_insert_with(|| cut.clone());
+            }
+            own.cut_faces.push((part, cut));
         }
         own.faces.extend(record);
     }

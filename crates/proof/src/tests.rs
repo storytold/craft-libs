@@ -101,6 +101,30 @@ fn write_pack(packs: &std::path::Path, locale: &str, files: &[(&str, &[u8])]) ->
     dir
 }
 
+fn assert_dutch_dictionary_actions_clear_spelling_range(nl: ProofLang) {
+    let mark = |word: &str| check_text(word, &[(0..word.len(), nl)]).into_iter().find(|issue| issue.kind == IssueKind::Spelling);
+    let custom = "’s-Zqstad";
+    let issue = mark(custom).unwrap();
+    let range = &custom[issue.start..issue.end];
+    assert_eq!(range, custom);
+    add_word(range);
+    let custom_clears = mark(custom).is_none();
+    assert!(remove_word(custom));
+    assert!(custom_clears, "adding the highlighted range clears its spelling mark");
+    assert!(mark(custom).is_some());
+
+    let bare = custom.trim_start_matches('’');
+    add_word(bare);
+    let bare_clears = mark(custom).is_none();
+    assert!(remove_word(bare));
+    assert!(bare_clears, "existing bare dictionary entries still clear the spelling mark");
+
+    let ignored = "’t-Zqdorp";
+    let issue = mark(ignored).unwrap();
+    ignore_word(&ignored[issue.start..issue.end]);
+    assert!(mark(ignored).is_none(), "ignoring the highlighted range clears its spelling mark");
+}
+
 /// CP4.2: a language with no tools of its own (Dutch) is spell-checked, given suggestions and
 /// hyphenated from its installed Language pack; removed, it is unchecked again; English is
 /// unaffected. No grammar rules for it.
@@ -137,6 +161,8 @@ fn a_pack_proofs_a_language_without_its_own_tools() {
     assert_eq!(issues.len(), 1, "{issues:?}");
     assert_eq!((issues[0].kind, &text[issues[0].start..issues[0].end], issues[0].lang), (IssueKind::Spelling, "fietz", nl));
     assert_eq!(issues[0].message, "Mogelijke spelfout", "the language's own message");
+
+    assert_dutch_dictionary_actions_clear_spelling_range(nl);
     assert_eq!((missing_dictionary(Some("nl-NL")), unreadable_dictionary(Some("nl-NL"))), (None, None));
     let missing_fr = missing_dictionary(Some("fr-FR"));
     assert!(missing_fr.is_none_or(|n| n == "fr_FR"), "{missing_fr:?}");
@@ -169,7 +195,7 @@ fn a_pack_proofs_a_language_without_its_own_tools() {
 /// system's only dictionary folder.
 fn chosen_dictionary(lang: ProofLang, system: &std::path::Path) -> Option<std::path::PathBuf> {
     let names: Vec<String> = match lang.spelling_locale() {
-        Some(l) => pack_lang::names(l),
+        Some(l) => pack_lang::names_with_aliases(l),
         None => language(lang).map(|l| l.slot.names().iter().map(|n| (*n).to_string()).collect()).unwrap_or_default(),
     };
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -259,6 +285,48 @@ fn regional_text_reads_its_own_regions_pack() {
         hyphen::hyphenate_word_in("Silbentrennung", &hyphen::Limits::default(), de)
     );
     assert_eq!(spelling_message(ch), "Möglicher Rechtschreibfehler");
+    packs::set_packs_dir(None);
+    set_dictionaries_folder(Some(shared_test_folder()));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn legacy_pack_names_keep_their_region_and_norwegian_written_form() {
+    crate::hold_dictionary_tests();
+    let root = std::env::temp_dir().join(format!("wc-proof-legacy-pack-{}", std::process::id()));
+    let (pack_dir, system) = (root.join("packs"), root.join("system"));
+    std::fs::create_dir_all(&system).unwrap();
+    std::fs::write(system.join("iw_IL.aff"), "SET UTF-8\n").unwrap();
+    let legacy_hebrew = system.join("iw_IL.dic");
+    std::fs::write(&legacy_hebrew, "1\nx\n").unwrap();
+    let spelling = [("spelling.aff", &b"SET UTF-8\n"[..]), ("spelling.dic", &b"1\nx\n"[..])];
+    write_pack(&pack_dir, "he", &spelling);
+    let bokmal = write_pack(&pack_dir, "no-bok-no", &spelling);
+    std::fs::write(bokmal.join("hyphenation.pat"), "zz1alias\n").unwrap();
+    packs::set_packs_dir(Some(pack_dir.clone()));
+
+    let tag = |t: &str| ProofLang::from_tag(Some(t));
+    assert_eq!(chosen_dictionary(tag("iw-IL"), &system), Some(legacy_hebrew));
+    assert_eq!(packs::spelling_dirs(&["nb_NO"]), (vec![bokmal.clone()], vec![]));
+    assert_eq!(chosen_dictionary(tag("nn-NO"), &system), None);
+    assert_eq!(packs::spelling_dirs(&["no-nyn-no"]), (vec![], vec![]));
+    assert_eq!(hyphen::installed_run_breaks("zzalias", tag("nb-NO")), Some(vec![2]));
+    assert_ne!(hyphen::installed_run_breaks("zzalias", tag("nn-NO")), Some(vec![2]));
+
+    std::fs::remove_dir_all(&bokmal).unwrap();
+    let nynorsk = write_pack(&pack_dir, "no-nyn-no", &spelling);
+    packs::reload();
+    assert_eq!(packs::spelling_dirs(&["nn_NO"]), (vec![nynorsk], vec![]));
+    assert_eq!(chosen_dictionary(tag("nb-NO"), &system), None);
+
+    let canonical = write_pack(&pack_dir, "he-il", &spelling);
+    std::fs::write(system.join("iw_IL.aff"), "SET SHIFT_JIS\n").unwrap();
+    set_dictionaries_folder(Some(system));
+    packs::reload();
+    let hebrew = tag("he-IL");
+    assert_eq!(pack_dictionary_file(hebrew), Some(canonical.join("spelling.dic")));
+    assert!(dictionary_load_error(hebrew).is_none());
+
     packs::set_packs_dir(None);
     set_dictionaries_folder(Some(shared_test_folder()));
     let _ = std::fs::remove_dir_all(&root);
