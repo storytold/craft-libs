@@ -548,6 +548,25 @@ fn ffmpeg_decodes_b_frames_and_packed_b_frames() {
 }
 
 #[test]
+fn packing_quarter_sample_streams_does_not_change_what_ffmpeg_shows() {
+    let Some(ff) = ffmpeg() else { return };
+    let mut cfg = EncoderConfig::new(160, 112, 25, 1);
+    cfg.rate = RateControl::Quant(3);
+    let mut asp = AspOptions::default();
+    asp.b_frames = 2;
+    asp.quarter_sample = true;
+    let dir = out_dir("asp_packed_quarter_sample");
+    let [separate, packed] = [false, true].map(|pack| {
+        asp.packed_b_frames = pack;
+        let path = dir.join(format!("packed_{pack}.m4v"));
+        write_stream(&path, &encode_asp(cfg.clone(), asp.clone(), 12).packets);
+        ffmpeg_decode(&ff, &path).1
+    });
+    assert!(!separate.is_empty());
+    assert!(separate == packed, "the packed stream decodes to other samples");
+}
+
+#[test]
 fn asp_config_validation() {
     let mut cfg = EncoderConfig::new(32, 32, 25, 1);
     let mut asp = AspOptions::default();

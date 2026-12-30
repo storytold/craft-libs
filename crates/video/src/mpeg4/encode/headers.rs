@@ -188,7 +188,9 @@ pub(super) fn sequence_headers(s: &Sequence<'_>) -> Vec<u8> {
 
     if s.packed_userdata {
         start_code(&mut w, USER_DATA);
-        w.write_bytes(b"DivX503b1393p\0");
+        // The `p` announces a packed bitstream. A build number this high keeps decoders from applying
+        // their workaround for the quarter-sample chroma vectors of early DivX builds.
+        w.write_bytes(b"DivX503b2000p\0");
     }
 
     w.finish()
