@@ -120,6 +120,11 @@ impl TestTargets {
         self.taken.get(path).is_some_and(|by| by.iter().any(|(kind, folder)| *kind == sources && folder == package))
     }
 
+    /// Whether a target that a manifest names, or one of a folder of [`FOUND`], starts at the file at `path`.
+    pub(crate) fn starts_at(&self, path: &Path) -> bool {
+        self.named.contains_key(path) || self.found(path).contains(&true)
+    }
+
     /// Whether Cargo takes the file at `path` as a target of each folder of [`FOUND`] without an entry in the manifest.
     fn found(&self, path: &Path) -> [bool; FOUND.len()] {
         let parent = path.parent();
