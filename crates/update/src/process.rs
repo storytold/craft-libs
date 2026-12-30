@@ -729,11 +729,14 @@ pub(crate) mod inherited_pipe_tests {
             );
             assert!(already_closed, "unexpected shutdown error on holder socket: {e}");
         }
-        match holder.read_to_end(&mut Vec::new()) {
-            Ok(n) => assert_eq!(n, 0),
+        let mut received = Vec::new();
+        match holder.read_to_end(&mut received) {
+            Ok(_) => {}
+            // A reset is a close indication; any bytes read before it still count.
             Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
             Err(e) => panic!("unexpected read_to_end error on holder socket: {e}"),
         }
+        assert!(received.is_empty(), "the descendant wrote {} unexpected bytes", received.len());
     }
 }
 
