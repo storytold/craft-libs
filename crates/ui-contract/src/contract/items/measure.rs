@@ -11,10 +11,10 @@ use crate::runtime::env::ArenaId;
 use crate::runtime::env::{Direction, Env, EnvView, ItemFacts, ScrollOwner};
 use crate::runtime::layout_memory;
 use crate::runtime::memory::{MemoryStage, sub};
-use crate::style::{Flags, SurfaceKind};
+use crate::style::{ComponentStyle, Flags, SurfaceKind};
 use crate::style::{StyleCx, UiTokens};
 use craft_behavior::layout_memory::measure_tolerance;
-use craft_behavior::{ItemLayout as _, Proposal, ScrollPos, SelectionModel as _};
+use craft_behavior::{Insets, ItemLayout as _, Proposal, ScrollPos, SelectionModel as _};
 use egui::{Id, Pos2, Rect, Ui, Vec2};
 
 impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
@@ -29,10 +29,21 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         crate::contract::pad_of(tokens, comp.props(Internal::new()).pad)
     }
 
-    /// The room the header and rows lay out in: `room` less the padding the props add on both sides. Step 5 adds the
-    /// padding back and step 7 insets the content rect by it.
-    pub(super) fn inner_room(comp: &C, tokens: &UiTokens, room: Vec2) -> Vec2 {
-        (room - Vec2::splat(2.0 * Self::props_pad(comp, tokens))).max(Vec2::ZERO)
+    /// Reads `style_pad` from the collection's `style`, before the first `inner_room` of a pass.
+    pub(super) fn take_style_pad(&mut self, comp: &C, style: &C::Style, scx: &StyleCx<'_>) {
+        let (pad, counted) = (ComponentStyle::metrics(style).padding, comp.padding_in_layout(style, scx));
+        self.style_pad = Insets::new(pad.start - counted.start, pad.end - counted.end, pad.top - counted.top, pad.bottom - counted.bottom);
+    }
+
+    /// What `style_pad` takes of the width and of the height.
+    pub(super) fn style_room(&self) -> Vec2 {
+        Vec2::new(self.style_pad.start + self.style_pad.end, self.style_pad.top + self.style_pad.bottom)
+    }
+
+    /// The room the header and rows lay out in: `room` less the padding the props add on both sides and the style's
+    /// (`style_pad`). Step 5 adds the padding back and step 7 insets the content rect by it.
+    pub(super) fn inner_room(&self, comp: &C, tokens: &UiTokens, room: Vec2) -> Vec2 {
+        (room - Vec2::splat(2.0 * Self::props_pad(comp, tokens)) - self.style_room()).max(Vec2::ZERO)
     }
 
     /// The width a collection that fills the width takes where it is not given one, in a measuring run under a body
@@ -74,7 +85,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             ShowAt::Rect(rect) => rect.size(),
             ShowAt::Flow => crate::layout::flow_room(at.ui, at.place),
         };
-        let room = Self::inner_room(comp, &at.env.tokens, room);
+        let room = self.inner_room(comp, &at.env.tokens, room);
         if self.source.is_empty() {
             // With no rows, the header supplies the measured column widths.
             self.header.measure(at.scx, comp.column_lead(at.scx));
@@ -105,7 +116,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         self.largest_in(comp, (at.ui, kept.as_ref().unwrap_or(at.place)), id, room);
         if let Some(container) = labelled {
             let least = layout_memory::measured(at.ui.ctx(), least_id(id)).map_or(0.0, |measured| measured.took.x);
-            let pad = 2.0 * Self::props_pad(comp, &at.env.tokens);
+            let pad = 2.0 * Self::props_pad(comp, &at.env.tokens) + self.style_room().x;
             crate::runtime::access::scope::record_row_min(at.ui.ctx(), container, least + pad);
         }
     }

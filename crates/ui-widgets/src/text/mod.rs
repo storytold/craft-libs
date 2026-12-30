@@ -14,7 +14,8 @@ pub(crate) mod word_run;
 mod words;
 pub(crate) mod zoom_field;
 
-pub use adorn::{Adornment, Placed, place, reserve};
+pub use adorn::{Adornment, Placed, adorned_height, place, reserve};
+pub(crate) use adorn::{FieldLine, adorned_height_in, place_in, reserve_in};
 pub use alt_text::{AltText, AltTextField, AltTextFieldStyle, AltTextWords};
 pub use chips::{ChipCodec, ChipField, ChipFieldOutput, ChipFieldStyle, ChipWords, PartialChips};
 pub use detail_text::{DetailText, DetailTextStyle};
@@ -45,17 +46,24 @@ pub use craft_ui_contract::style::FieldLook;
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct FieldStyle {
+    /// The surface: fill, border and corners.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
     /// Padding, the gap between adornments and the text, a control high, and `size.length.field` at the control's size
     /// wide where the room allows; a row that lacks room narrows it to `size.length.short`.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// A glyph adornment: its side and colour.
     #[style(icon)]
-    glyph: IconLook,
+    pub glyph: IconLook,
     /// The side of a button adornment: the small control height, whatever the field's size.
-    button: f32,
+    pub button: f32,
+    /// The sides of a glyph and a button by the tokens.
+    #[style(closed = "they are what `glyph` and `button` start from, which tells a part an adjustment enlarged")]
+    own: [f32; 2],
+    /// The padding at the start and the end by the tokens.
+    #[style(closed = "it is what `metrics.padding` starts from, which tells a padding an adjustment enlarged")]
+    own_pad: [f32; 2],
 }
 
 /// The space above the first and below the last of the lines of a multi-line text in a field of `metrics`, its lines
@@ -79,14 +87,8 @@ impl FieldStyle {
         let ink = cx.ink(Ink::OnPanel);
         let off = cx.color(cx.tokens.color.text.disabled);
         let glyph = IconLook::new(control.icon, Stateful::new(ink).off(States::new(ink, ink, ink, off)));
-        FieldStyle { surface: cx.field(), metrics, glyph, button: cx.control_of(ControlSize::Sm).height }
-    }
-
-    /// The style with its glyph adornments `side` points square: a select's mark at the icon size.
-    #[must_use]
-    pub(crate) fn glyph_side(mut self, side: f32) -> FieldStyle {
-        self.glyph.side = side;
-        self
+        let button = cx.control_of(ControlSize::Sm).height;
+        FieldStyle { surface: cx.field(), metrics, glyph, button, own: [control.icon, button], own_pad: [control.pad_x; 2] }
     }
 
     /// The style for `look`: `Inline` takes [`StyleCx::inline_field`]'s surface (its hover by the app's
@@ -106,9 +108,16 @@ impl FieldStyle {
                 self.metrics.min_size.y = cx.tokens.typography.get(crate::style::TypeRole::Body).line_height + tight;
                 // Its text stands half the tight gap in from each side too, so a rack's column of values is as narrow
                 // as they are (a panner's fields beside its pad).
-                (self.metrics.padding.start, self.metrics.padding.end) = (tight / 2.0, tight / 2.0);
+                self = self.padded(tight / 2.0);
             }
         }
+        self
+    }
+
+    /// The style with the padding `side` at both ends, as its own: what an adjustment adds to it, every adornment keeps.
+    pub(crate) fn padded(mut self, side: f32) -> FieldStyle {
+        (self.metrics.padding.start, self.metrics.padding.end) = (side, side);
+        self.own_pad = [side; 2];
         self
     }
 

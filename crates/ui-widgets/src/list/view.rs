@@ -45,10 +45,12 @@ impl DocumentRows {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ListStyle {
+    /// Padding around the rows and the least size. The gap has no effect.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
 }
 
 /// A list of rows: one Tab stop, the selection rules of the collection contract, type-ahead on the rows' text (off
@@ -420,6 +422,10 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for List<'_, K> {
 
     fn center_reveal(&self) -> bool {
         self.center_reveal
+    }
+
+    fn sub_row_indent(&self, cx: &StyleCx<'_>) -> f32 {
+        super::row::sub_row_indent(cx)
     }
 
     fn lead_to(&self) -> Option<&K> {

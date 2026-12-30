@@ -38,6 +38,7 @@ pub use drop::{DockDrag, DockDropTarget, DockDropped, DragUnit, float_drop, reso
 pub use event::{DockEvent, FloatSpace, HidePanels};
 pub use group::{
     BehindRows, DockGripMarks, DockGroup, DockGroupOutput, DockGroupStyle, GroupGrip, GroupGripOutput, GroupGripStyle, HeaderHook, MenuRows,
+    TitleTabStyle,
 };
 
 pub use floating::{FloatingGroup, FloatingGroupLook, FloatingGroupOutput, FloatingGroupStyle, WindowColumn};
@@ -75,8 +76,8 @@ pub use iconic::{
 pub use window_menu::{WindowMenuRows, WindowMenuRowsOutput};
 
 use crate::contract::{
-    Access, Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, Edit as _, EditResponse, MemoKey, MemoProps as _, Name, Outcome,
-    Pad, PaintUi, PartsCx, Pointer as _, Props as _, Role, Sizing, WordSetCx as _,
+    Access, Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, Edit as _, EditResponse, MemoKey, MemoProps as _, Meta as _,
+    Name, Outcome, Pad, PaintUi, PartsCx, Pointer as _, Props as _, Role, Sizing, WordSetCx as _,
 };
 use crate::controls::disclosure::{Disclosure, DisclosureTurn};
 use crate::runtime::commands::CommandRef;
@@ -281,16 +282,19 @@ pub struct PanelDrag {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SplitAreaStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "the area lays its panes out in its whole rect")]
     metrics: Metrics,
     /// The ring around the handle that has keyboard focus.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The docking sizes: the dividers' gap, reach and key steps, and the groups' least extent and strip.
+    #[style(closed = "the dock lays its columns and windows out from the same tokens; a `TokenAdjust` changes both")]
     sizes: DockSizes,
-    /// The side of the fold button, as its disclosure face measures ([`Disclosure::side`]): a pair with a fold lays its
-    /// handle out this thick.
-    fold: f32,
+    /// The side of the fold button: a pair with a fold lays its handle out this thick. The arrow in it has the size of
+    /// its own style ([`DisclosureStyle`](crate::controls::disclosure::DisclosureStyle)), which this follows unless set.
+    pub fold: f32,
 }
 
 /// What a split area reports: the layout's edits.
@@ -783,7 +787,12 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
     fn style(cx: &StyleCx<'_>, _: SplitAreaStyleKey<P>) -> SplitAreaStyle {
         // PLAN: the face cannot be measured with `cx.face` in `parts`: a body's measuring run lays the frames out in
         // `content_env` without running `parts`, so the thickness comes from the face's own size rule.
-        SplitAreaStyle { metrics: Metrics::new(), focus: cx.focus_look(), sizes: DockSizes::style(cx), fold: Disclosure::side(cx.control()) }
+        let button = cx.adjusted_style(Disclosure::style(cx, Disclosure::new(Bind::given(false)).style_key()));
+        let (padding, least) = (button.metrics.padding, button.metrics.min_size);
+        // The button is square, so the wider of its paddings counts both ways.
+        let around = (padding.start + padding.end).max(padding.top + padding.bottom);
+        let fold = (button.glyph.side + around).max(least.x).max(least.y);
+        SplitAreaStyle { metrics: Metrics::new(), focus: cx.focus_look(), sizes: DockSizes::style(cx), fold }
     }
 
     fn sense(&self) -> Sense {

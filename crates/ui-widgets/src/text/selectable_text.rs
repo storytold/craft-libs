@@ -20,10 +20,12 @@ const TEXT: PartKey = PartKey::new("text");
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SelectableStyle {
+    /// Padding and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The text.
     #[style(text)]
-    text: TextLook,
+    pub text: TextLook,
 }
 
 /// Read-only text the user focuses with a press to select and copy, which Tab passes over. Its node is a label named
@@ -157,7 +159,10 @@ impl Component for SelectableText<'_> {
             if cx.proposal == Proposal::Min && !cx.env.get::<InBar>().0 {
                 return cx.least_wrapped(&run);
             }
-            return cx.layout_at(&run, cx.column_room().unwrap_or(f32::INFINITY)).size();
+            // The shared style of an inset text has a padding, and the text is measured at the column's whole width where
+            // the parent offers none.
+            let room = if self.field_inset { cx.column_room() } else { cx.content_room() };
+            return cx.layout_at(&run, room.unwrap_or(f32::INFINITY)).size();
         }
         if !self.wrap.cuts() {
             return cx.layout(&run).size();

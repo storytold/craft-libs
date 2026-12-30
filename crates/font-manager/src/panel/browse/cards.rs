@@ -3,7 +3,7 @@
 use craft_behavior::{Axis, IconId, Sense};
 use craft_theme::{Contrast, Rgba, identifiable_outline, over};
 use craft_ui::buttons::{ButtonOutput, IconButton};
-use craft_ui::contract::{ActivateOn, Bind, BindMut, Props as _, RowState, Styled as _, TooltipSpec, clicked};
+use craft_ui::contract::{ActivateOn, Bind, BindMut, Meta as _, Props as _, RowState, Styled as _, TooltipSpec, clicked};
 use craft_ui::display::Elide;
 use craft_ui::primitives::{IconSpec, PaintShape, RectSide, StrokeWidth};
 use craft_ui::runtime::access::PopupKind;
@@ -229,39 +229,42 @@ macro_rules! with_slot {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct FamilyCardStyle {
+    /// The least size, and padding around the whole card, its divider too: none by default. `pad` and `gap` space the
+    /// card's contents.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// The family name.
     #[style(text)]
-    name: TextLook,
+    pub name: TextLook,
     /// The family name of a card without a sample.
     #[style(text)]
-    bare: TextLook,
+    pub bare: TextLook,
     /// Category and styles.
     #[style(text)]
-    meta: TextLook,
-    /// The download icon at rest.
-    quiet: StyleColor,
-    /// The check of an installed family.
-    good: StyleColor,
-    /// The warning icon of a failure.
-    bad: Stateful<StyleColor>,
+    pub meta: TextLook,
+    /// The download icon of a card at rest.
+    pub quiet: StyleColor,
+    /// The check of an installed family. The word beside it is a `Text` in the good tone.
+    pub good: StyleColor,
+    /// The warning icon of a failure. The reason beside it is a `Text` in the bad tone.
+    pub bad: Stateful<StyleColor>,
     /// The fill of the card under the pointer.
-    hover: StyleColor,
+    pub hover: StyleColor,
     /// The fill of the selected card.
-    selected: StyleColor,
-    /// The outline of the selected card in high contrast, so a shape shows the selection as well as its fill.
-    outline: Option<StyleColor>,
+    pub selected: StyleColor,
+    /// The outline of the selected card, in high contrast only by default: there a shape shows the selection as well as
+    /// its fill.
+    pub outline: Option<StyleColor>,
     /// Space round the card's contents.
-    pad: f32,
+    pub pad: f32,
     /// Space between the card's parts.
-    gap: f32,
-    /// Space between the name and the caption, and between the facts of the caption.
-    tight: f32,
-    /// The header's least height.
-    line: f32,
-    /// The side of the check in the slot.
-    check: f32,
+    pub gap: f32,
+    /// Space between the name and the caption, between the facts of the caption, and after the check and the warning icon.
+    pub tight: f32,
+    /// The header's least height: a control's, or that of a button an app made higher.
+    pub line: f32,
+    /// The side of the check of an installed family.
+    pub check: f32,
 }
 
 /// What the caption under the name shows after the category and styles, or in their place.
@@ -453,12 +456,12 @@ impl FamilyCard {
     }
 
     /// The facts after the category and styles, with what each means as its tooltip.
-    fn notes(&self, words: &FontsBrowseWords) -> Vec<Text> {
+    fn notes(&self, words: &FontsBrowseWords, role: TypeRole) -> Vec<Text> {
         if matches!(self.data.state, CardState::Running(..) | CardState::Failed(..)) {
             return Vec::new();
         }
         let shade = if self.row.selected { Shade::Normal } else { Shade::Muted };
-        let note = |text: Label, tip: Label| Text::new(text).role(TypeRole::Caption).shade(shade).elide(Elide::End).tooltip(tip);
+        let note = |text: Label, tip: Label| Text::new(text).role(role).shade(shade).elide(Elide::End).tooltip(tip);
         let mut notes = Vec::new();
         if !self.data.curated {
             notes.push(note(words.not_curated.clone(), words.not_curated_tip.clone()));
@@ -514,11 +517,12 @@ impl FamilyCard {
         let caption_run = |text: &str| cx.layout(&TextRun::new(text).role(style.meta.role)).size();
         let caption = match self.caption(&words) {
             Caption::Meta => caption_run(self.data.meta.as_str()),
-            Caption::Running(text) => cx.child("caption", &mut running_text(text, Shade::Muted), Proposal::Ideal),
-            Caption::Failed(reason) => cx.child("caption", &mut failed_text(reason, self.row.selected), Proposal::Ideal),
+            Caption::Running(text) => cx.child("caption", &mut running_text(text, style.meta.role, Shade::Muted), Proposal::Ideal),
+            Caption::Failed(reason) => cx.child("caption", &mut failed_text(reason, style.meta.role, self.row.selected), Proposal::Ideal),
         };
         let caption = Vec2::new(caption.x, caption.y.max(caption_run(BETWEEN).y));
-        let notes = self.notes(&words).iter_mut().enumerate().map(|(at, note)| cx.child(("note", at), note, Proposal::Ideal)).collect();
+        let notes =
+            self.notes(&words, style.meta.role).iter_mut().enumerate().map(|(at, note)| cx.child(("note", at), note, Proposal::Ideal)).collect();
         let slot = self
             .slot()
             .into_iter()
@@ -545,13 +549,13 @@ impl FamilyCard {
 }
 
 /// The caption of a running job.
-fn running_text(text: String, shade: Shade) -> Text {
-    Text::new(Label::from(text)).role(TypeRole::Caption).shade(shade).elide(Elide::End)
+fn running_text(text: String, role: TypeRole, shade: Shade) -> Text {
+    Text::new(Label::from(text)).role(role).shade(shade).elide(Elide::End)
 }
 
 /// The caption that says why a job failed; on the selected card it has the color of the card's other text.
-fn failed_text(reason: Reason, selected: bool) -> Text {
-    let text = Text::new(reason.short).role(TypeRole::Caption).elide(Elide::End).tooltip(reason.full);
+fn failed_text(reason: Reason, role: TypeRole, selected: bool) -> Text {
+    let text = Text::new(reason.short).role(role).elide(Elide::End).tooltip(reason.full);
     if selected { text } else { text.tone(Tone::Bad) }
 }
 
@@ -578,7 +582,7 @@ impl Component for FamilyCard {
             pad: cx.tokens.space.pad.regular,
             gap: cx.tokens.space.gap.inline,
             tight: cx.tokens.space.gap.tight,
-            line: cx.control().height,
+            line: lines::control_height(cx, &[Variant::PRIMARY, Variant::SECONDARY]),
             check: cx.control().icon,
         }
     }
@@ -594,7 +598,7 @@ impl Component for FamilyCard {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let style = cx.style;
-        let width = match lines::given_width(cx.proposal, cx.room) {
+        let width = match lines::given_width(cx.proposal, cx.room, cx.style.metrics.padding) {
             Some(width) => width,
             None => {
                 let ideal = self.plan(cx, 0.0);
@@ -604,7 +608,8 @@ impl Component for FamilyCard {
         Vec2::new(width, 2.0 * style.pad + self.plan(cx, width).height(style.gap))
     }
 
-    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+    fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
+        let rect = cx.content_rect;
         let rtl = cx.flow.is_rtl();
         let style = cx.style.clone();
         let plan = self.plan(&*cx, rect.width());
@@ -670,7 +675,7 @@ impl Component for FamilyCard {
         {
             let draw = ui.draw();
             if selected || hovered {
-                draw.fill(&PaintShape::Rect(cx.rect, CornerRadius::ZERO), if selected { style.selected } else { style.hover });
+                draw.fill(&PaintShape::Rect(cx.content_rect, CornerRadius::ZERO), if selected { style.selected } else { style.hover });
             }
             let look = self.name_look(style);
             draw.text(placed.name, &TextRun::new(self.data.name.as_str()).role(look.role).color(cx.resolve(&look.color)).elide());
@@ -690,10 +695,10 @@ impl Component for FamilyCard {
                 draw.icon(check, &IconSpec::svg(IconId::new("check")).color(style.good));
             }
             if !last {
-                draw.edge_rule(RuleKind::Divider, cx.rect, RectSide::Bottom);
+                draw.edge_rule(RuleKind::Divider, cx.content_rect, RectSide::Bottom);
             }
             if let Some(outline) = style.outline.filter(|_| selected) {
-                draw.stroke(&PaintShape::Rect(cx.rect, CornerRadius::ZERO), StrokeWidth::Thick, outline);
+                draw.stroke(&PaintShape::Rect(cx.content_rect, CornerRadius::ZERO), StrokeWidth::Thick, outline);
             }
         }
         if let Some(sample) = placed.sample {
@@ -703,16 +708,16 @@ impl Component for FamilyCard {
         let running = match caption {
             Caption::Meta => None,
             Caption::Running(text) => {
-                let child = running_text(text.clone(), if selected { Shade::Normal } else { Shade::Muted });
+                let child = running_text(text.clone(), style.meta.role, if selected { Shade::Normal } else { Shade::Muted });
                 ui.child("caption", placed.caption, child);
                 Some(text)
             }
             Caption::Failed(reason) => {
-                ui.child("caption", placed.caption, failed_text(reason, selected));
+                ui.child("caption", placed.caption, failed_text(reason, style.meta.role, selected));
                 None
             }
         };
-        for (at, (note, (_, rect))) in self.notes(&words).into_iter().zip(&placed.notes).enumerate() {
+        for (at, (note, (_, rect))) in self.notes(&words, style.meta.role).into_iter().zip(&placed.notes).enumerate() {
             ui.child(("note", at), *rect, note);
         }
         if let (Some(progress), Some(text)) = (placed.progress, running) {
@@ -745,6 +750,7 @@ const PLACEHOLDER_CAPTION: f32 = 0.5;
 
 /// The style of a card's placeholder: the measures of a [`FamilyCard`].
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
+#[style(closed = "they are the measures of the card it stands for; an `Adjust` of `FamilyCardStyle` changes both")]
 #[non_exhaustive]
 pub(crate) struct CardPlaceholderStyle {
     #[style(metrics)]
@@ -757,6 +763,10 @@ pub(crate) struct CardPlaceholderStyle {
     tight: f32,
     /// The least height of the name and the caption together.
     line: f32,
+    /// The type of the name.
+    name: TypeRole,
+    /// The type of the caption.
+    caption: TypeRole,
 }
 
 /// A block for the sample, the name and the caption of a card that is still loading, each where the card shows it and
@@ -789,7 +799,7 @@ impl CardPlaceholder {
     fn heights(&self, cx: &MeasureCx<'_, Self>, width: f32) -> [f32; 3] {
         let line = |role| cx.layout(&TextRun::new(BETWEEN).role(role)).size().y;
         let mut sample = FontSample::new(Label::Empty, "", HeldFace::sample(None), self.points);
-        [cx.child("sample", &mut sample, Proposal::Width(width)).y, line(TypeRole::BodyStrong), line(TypeRole::Caption)]
+        [cx.child("sample", &mut sample, Proposal::Width(width)).y, line(cx.style.name), line(cx.style.caption)]
     }
 }
 
@@ -801,13 +811,15 @@ impl Component for CardPlaceholder {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, _: CardPlaceholderStyleKey) -> CardPlaceholderStyle {
-        let space = &cx.tokens.space;
+        let card = cx.adjusted_style(FamilyCard::style(cx, FamilyCard::new(CardData::empty()).style_key()));
         CardPlaceholderStyle {
-            metrics: Metrics::new(),
-            pad: space.pad.regular,
-            gap: space.gap.inline,
-            tight: space.gap.tight,
-            line: cx.control().height,
+            metrics: card.metrics,
+            pad: card.pad,
+            gap: card.gap,
+            tight: card.tight,
+            line: card.line,
+            name: card.name.role,
+            caption: card.meta.role,
         }
     }
 
@@ -824,13 +836,14 @@ impl Component for CardPlaceholder {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let width = lines::given_width(cx.proposal, cx.room).unwrap_or(0.0);
+        let width = lines::given_width(cx.proposal, cx.room, cx.style.metrics.padding).unwrap_or(0.0);
         let [sample, name, caption] = self.heights(cx, width);
         Vec2::new(width, 2.0 * cx.style.pad + sample + cx.style.gap + (name + cx.style.tight + caption).max(cx.style.line))
     }
 
-    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
-        let inner = rect.shrink(cx.style.pad);
+    fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
+        let inner = cx.content_rect.shrink(cx.style.pad);
+        let inner = Rect::from_min_max(inner.min, inner.max.max(inner.min));
         let [sample, name, caption] = self.heights(&*cx, inner.width());
         let band = |top: f32, height: f32| Rect::from_min_size(Pos2::new(inner.left(), top), Vec2::new(inner.width(), height));
         let header = Rect::from_min_max(Pos2::new(inner.left(), inner.top() + sample + cx.style.gap), inner.max);
@@ -841,13 +854,13 @@ impl Component for CardPlaceholder {
     fn paint(&mut self, ui: &mut craft_ui::contract::PaintUi<'_>, cx: &Cx<'_, Self>) {
         let of = [
             ("sample", PlaceholderSize::Control, PLACEHOLDER_SAMPLES[self.at % PLACEHOLDERS]),
-            ("name", PlaceholderSize::Line(TypeRole::BodyStrong), PLACEHOLDER_NAME),
-            ("caption", PlaceholderSize::Line(TypeRole::Caption), PLACEHOLDER_CAPTION),
+            ("name", PlaceholderSize::Line(cx.style.name), PLACEHOLDER_NAME),
+            ("caption", PlaceholderSize::Line(cx.style.caption), PLACEHOLDER_CAPTION),
         ];
         for ((key, size, width), rect) in of.into_iter().zip(self.placed) {
             ui.child(key, rect, PlaceholderBlock::new(size).width(width).edgeless().nth(self.at, PLACEHOLDERS));
         }
-        ui.draw().edge_rule(RuleKind::Divider, cx.rect, RectSide::Bottom);
+        ui.draw().edge_rule(RuleKind::Divider, cx.content_rect, RectSide::Bottom);
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {
@@ -859,8 +872,9 @@ impl Component for CardPlaceholder {
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct FamilyCardsStyle {
+    /// The padding around the cards, none by default; the least size and the gap do nothing.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
 }
 
 /// The family cards of one list: one Tab stop. A click selects a card, Up and Down move the selection, Right goes to the

@@ -26,18 +26,21 @@ const NO_BREAK_SPACE: &str = "\u{a0}";
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct LinkStyle {
+    /// Padding and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    /// The link look (`StyleCx::link_look`), or the tone's colour in its place.
+    pub focus: FocusLook,
+    /// The link look (`StyleCx::link_look`), or the tone's colour in its place. In a sentence the role is the whole
+    /// paragraph's.
     #[style(text)]
-    text: TextLook,
-    /// A link standing alone is underlined (`LinkLook::Underlined`).
-    underline: bool,
-    /// A disabled link drops its underline, wherever it stands: at high contrast, where its color alone stands only a
+    pub text: TextLook,
+    /// A link standing alone is underlined (`LinkLook::Underlined`); one in a sentence always is.
+    pub underline: bool,
+    /// Whether a disabled link shows no underline, wherever it stands: at high contrast, where its color alone stands only a
     /// small step from an enabled one's.
-    drops_underline: bool,
+    pub drops_underline: bool,
 }
 
 /// What `parts` found of a link in a sentence, for `update` and `access`.
@@ -74,6 +77,7 @@ pub struct Link {
     #[prop(into)]
     url: Option<String>,
     /// The type role, to match the text around it.
+    #[style_key]
     #[prop]
     role: TypeRole,
     /// How the text fits its room: cut with an ellipsis (`Wrap::Elide`, or `Wrap::ElidePath` for a path, so
@@ -163,7 +167,7 @@ impl Link {
         let link = if !bare && (style.underline || self.sentence.is_some()) { link.underline() } else { link };
         let around = |text: &'a str| if self.muted_sentence { Span::new(text).muted() } else { Span::new(text) };
         let spans = [around(before), link, around(after)];
-        TextRun::spans(spans.into_iter().filter(|span| span.link || !span.text.is_empty()).collect()).role(self.role).wrap(self.wrap)
+        TextRun::spans(spans.into_iter().filter(|span| span.link || !span.text.is_empty()).collect()).role(style.text.role).wrap(self.wrap)
     }
 
     /// Whether the link's spaces are drawn as no-break spaces, one character for one.
@@ -210,11 +214,12 @@ impl Component for Link {
             })),
             (None, None) => None,
         };
-        let text = match color {
-            Some(color) => TextLook::new(TypeRole::Body, Stateful::new(color).off(States::new(color, color, color, cx.color(ink.disabled)))),
+        let mut text = match color {
+            Some(color) => TextLook::new(key.role, Stateful::new(color).off(States::new(color, color, color, cx.color(ink.disabled)))),
             // PLAN: `link_look` takes the enabled state while the style is per key, so the off state is the look's own.
             None => cx.link_look(true),
         };
+        text.role = key.role;
         // On the inverse surface the link reads in the text's own ink, so the underline is its only mark.
         let underline = key.on_inverse || cx.env::<super::LinkLook>() == super::LinkLook::Underlined;
         let drops_underline = cx.contrast() == craft_theme::Contrast::High;

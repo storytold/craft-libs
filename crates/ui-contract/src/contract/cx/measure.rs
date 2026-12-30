@@ -78,7 +78,18 @@ impl<C: Component> MeasureCx<'_, C> {
     /// row's shrink step decides who gives way. A container that sets a wrap width (a dialog's) caps it there.
     /// `None` when the width is unbounded and no wrap width is set.
     pub fn column_room(&self) -> Option<f32> {
-        let room = self.room.or_else(|| self.column_width());
+        self.capped(self.room.or_else(|| self.column_width()))
+    }
+
+    /// [`column_room`](Self::column_room), less the style's padding where the parent offers no width. A width the parent
+    /// offers is without the padding already; the padding a caller adds with `Props::pad` stays in the column's own width.
+    pub fn content_room(&self) -> Option<f32> {
+        let padding = self.style.metrics().padding;
+        self.capped(self.room.or_else(|| self.column_width().map(|width| (width - padding.start - padding.end).max(0.0))))
+    }
+
+    /// `room`, at most the enclosing container's reading width.
+    fn capped(&self, room: Option<f32>) -> Option<f32> {
         match (room, self.env.measure()) {
             (Some(room), Some(measure)) => Some(room.min(measure)),
             (room, measure) => room.or(measure),
@@ -306,12 +317,12 @@ impl<C: Component> MeasureCx<'_, C> {
     /// The size `measure` gives, kept across passes: a later call of the same component with an equal `key` takes the
     /// kept size and does not run `measure`. `key` holds what `measure` reads besides what the call keys on itself:
     /// whether the proposal is `Min` (what [`face`](Self::face) reads of it), the resolved `enabled`, `size` and
-    /// sizing, the order of its axis (`Props::ltr_axis`), the ink, the scope's style and inherited values, and egui's
-    /// fonts. A `measure` that reads the room, or more of the proposal than whether it is `Min`, feeds what it reads
-    /// into `key`. A scope whose key cannot follow its inputs (an item's facts, an inside label) keeps nothing, and
-    /// `measure` runs on every call. Each component keeps the sizes of its last two keys, so a component asked at its
-    /// least and its ideal in turn keeps both. A `measure` that reads the width of the column around it (`column_room`,
-    /// `picture_size`) is not kept: a kept size reads nothing.
+    /// sizing, the order of its axis (`Props::ltr_axis`), the ink, the scope's style and inherited values, the instance's
+    /// adjustments, and egui's fonts. A `measure` that reads the room, or more of the proposal than whether it is `Min`,
+    /// feeds what it reads into `key`. A scope whose key cannot follow its inputs (an item's facts, an inside label)
+    /// keeps nothing, and `measure` runs on every call. Each component keeps the sizes of its last two keys, so a
+    /// component asked at its least and its ideal in turn keeps both. A `measure` that reads the width of the column
+    /// around it (`column_room`, `content_room`, `picture_size`) is not kept: a kept size reads nothing.
     pub fn kept(&self, key: impl Hash, measure: impl FnOnce() -> Vec2) -> Vec2 {
         let (scope, follows) = self.scope.scope_key(self.ui.ctx());
         if !follows {
@@ -322,6 +333,9 @@ impl<C: Component> MeasureCx<'_, C> {
         (scope, self.scope.key, self.ink, self.enabled_size, self.resolved.sizing.as_ref().map(std::mem::discriminant)).hash(&mut hasher);
         // What it measures inside itself takes the order of its axis (`under`).
         (self.proposal == Proposal::Min, self.resolved.ltr_axis).hash(&mut hasher);
+        if let Some(own) = self.resolved.adjust {
+            own.hash(&mut hasher);
+        }
         let key = std::hash::Hasher::finish(&hasher);
         let ctx = self.ui.ctx();
         let fonts = ctx.fonts_mut(|fonts| fonts.cache_revision_and_mark_used());

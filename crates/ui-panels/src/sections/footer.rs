@@ -38,10 +38,11 @@ pub(crate) mod stories;
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct FooterBarStyle {
+    /// Padding, on top of the container's own, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// Draws the rule along the top edge.
-    rule: bool,
+    pub rule: bool,
 }
 
 /// A footer region's content: its body is the caller's closure, and each member is its own Tab stop, in display order.
@@ -278,8 +279,9 @@ impl FooterAction {
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct DropActionStyle {
+    /// Padding, on top of the container's own, and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
 }
 
 /// What a drop slot reports.

@@ -76,11 +76,12 @@ impl Elide {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct TextStyle {
+    /// Padding and the least size. The gap has no effect.
     #[style(metrics)]
-    metrics: Metrics,
-    /// The text in its shade.
+    pub metrics: Metrics,
+    /// The text in its shade. A text of `spans` keeps the fonts, sizes and colours its spans name.
     #[style(text)]
-    text: TextLook,
+    pub text: TextLook,
 }
 
 /// Text in a type role (body by default) and a shade (normal by default), or in the colour of a tone. It wraps at the room's width unless
@@ -240,12 +241,15 @@ impl Component for Text {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        // A proposal holds the style's padding, and the text stands inside it.
+        let padding = cx.style.metrics.padding;
+        let inside = |width: f32| (width - padding.start - padding.end).max(0.0);
         // A parent measuring a paragraph before placing it can offer a narrower width than its own column.
         let wrap = match cx.proposal {
             Proposal::Width(width) | Proposal::Size(Vec2 { x: width, .. }) if width.is_finite() => {
-                Some(cx.wrap_limit().map_or(width, |limit| limit.min(width)))
+                Some(cx.wrap_limit().map_or(inside(width), |limit| limit.min(inside(width))))
             }
-            _ => cx.column_room(),
+            _ => cx.content_room(),
         };
         if !self.spans.is_empty() {
             if cx.proposal == Proposal::Min && (self.elide != Elide::Off || !cx.env.get::<InBar>().0) {
@@ -260,18 +264,21 @@ impl Component for Text {
         }
         let own = cx.style.text.role;
         let role = match (self.grow, cx.proposal) {
-            (Some(largest), Proposal::Size(room)) => grown_role(
-                |role| {
-                    let size = cx.layout_at(&self.run(role, cx.resolved.label), room.x).size();
-                    let width =
-                        self.sample.as_ref().map(|sample| cx.layout_at(&self.run(role, sample.as_str()), f32::INFINITY).size().x).unwrap_or(0.0);
-                    Vec2::new(size.x.max(width), size.y)
-                },
-                own,
-                largest,
-                room,
-                &cx.tokens.typography,
-            ),
+            (Some(largest), Proposal::Size(size)) => {
+                let room = Vec2::new(inside(size.x), size.y - padding.top - padding.bottom);
+                grown_role(
+                    |role| {
+                        let size = cx.layout_at(&self.run(role, cx.resolved.label), room.x).size();
+                        let width =
+                            self.sample.as_ref().map(|sample| cx.layout_at(&self.run(role, sample.as_str()), f32::INFINITY).size().x).unwrap_or(0.0);
+                        Vec2::new(size.x.max(width), size.y)
+                    },
+                    own,
+                    largest,
+                    room,
+                    &cx.tokens.typography,
+                )
+            }
             _ => own,
         };
         let sample = self.sample.as_ref().map(|sample| cx.layout_at(&self.run(role, sample.as_str()), f32::INFINITY).size().x);

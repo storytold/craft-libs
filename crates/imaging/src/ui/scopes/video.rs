@@ -350,13 +350,18 @@ impl ScopeWell {
     }
 }
 
-/// The fill and edge of a [`ScopeWell`].
+/// The fill and edge of the well the video scopes stand in under [`ScopeCells::Plot`].
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
-struct ScopeWellStyle {
+#[non_exhaustive]
+pub struct ScopeWellStyle {
+    /// The padding and the least size.
     #[style(metrics)]
+    #[style(closed = "the scopes show it at a rect of their own, whatever the padding and the least size say")]
     metrics: Metrics,
-    well: StyleColor,
-    edge: StyleColor,
+    /// The fill behind the scopes: `data.scope`. Each plot over it fills its own rect with its own style's `well`.
+    pub well: StyleColor,
+    /// The line round each scope's cell: `line.border`.
+    pub edge: StyleColor,
 }
 
 impl Component for ScopeWell {
@@ -411,13 +416,18 @@ impl ScopeName {
     }
 }
 
-/// The ink and size of a [`ScopeName`].
+/// The ink and size of a video scope's name in its cell's top start corner under [`ScopeCells::Plot`].
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
-struct ScopeNameStyle {
+#[non_exhaustive]
+pub struct ScopeNameStyle {
+    /// The padding and the least size.
     #[style(metrics)]
+    #[style(closed = "the scopes show it at a rect of their own, whatever the padding and the least size say")]
     metrics: Metrics,
-    ink: StyleColor,
-    size: f32,
+    /// The name's ink: `text.faint`, faded.
+    pub ink: StyleColor,
+    /// The name's text size, against the caption role's. A level plot writes its name itself, by `LevelPlotStyle`.
+    pub size: f32,
 }
 
 impl Component for ScopeName {
@@ -478,12 +488,16 @@ impl ScopesOutline {
     }
 }
 
-/// The ink of a [`ScopesOutline`].
+/// The ink of the outline round the video scopes' area.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
-struct ScopesOutlineStyle {
+#[non_exhaustive]
+pub struct ScopesOutlineStyle {
+    /// The padding and the least size.
     #[style(metrics)]
+    #[style(closed = "the scopes show it at a rect of their own, whatever the padding and the least size say")]
     metrics: Metrics,
-    ink: Option<StyleColor>,
+    /// The outline: `line.focus_weak`; none where the scopes have no outline tone.
+    pub ink: Option<StyleColor>,
 }
 
 impl Component for ScopesOutline {

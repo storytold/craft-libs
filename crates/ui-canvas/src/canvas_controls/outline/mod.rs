@@ -249,26 +249,28 @@ impl From<Tone> for OutlineColor {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct OutlineStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "it is shown over the whole canvas and draws where the view puts the document")]
     metrics: Metrics,
     /// The line colour of a shape the host gives no colour: the accent as a bare line.
-    line: StyleColor,
-    /// The colour of the halo under that line, and its width.
-    halo: StyleColor,
-    thick: f32,
-    /// The width of a hover line and of a dashed selection line.
-    medium: f32,
-    /// The width of a solid selection line.
-    thin: f32,
+    pub line: StyleColor,
+    /// The colour of the halo under that line.
+    pub halo: StyleColor,
+    /// The width of the halo under a medium line; the key object's halo reaches as far past its line.
+    pub thick: f32,
+    /// The width of a hover line, of a dashed selection line and of a line over a halo.
+    pub medium: f32,
+    /// The width of a solid selection line in a colour or tone, and of a faint one.
+    pub thin: f32,
     /// The width of the key object's line.
-    heavy: f32,
-    /// The length of a dash and of the gap after it.
-    dash: f32,
-    gap: f32,
-    /// The line colour of a faint outline.
-    faint: StyleColor,
+    pub heavy: f32,
+    /// The length of a dash of a dashed line: `stroke.dash`.
+    pub dash: f32,
+    /// The gap between a dashed line's dashes: `stroke.dash_gap`.
+    pub gap: f32,
     /// The line colour of a selection outline given a tone: the tone's ink.
-    tone: Option<StyleColor>,
+    pub tone: Option<StyleColor>,
 }
 
 fn outline_style(cx: &StyleCx<'_>, tone: Option<Tone>) -> OutlineStyle {
@@ -283,7 +285,6 @@ fn outline_style(cx: &StyleCx<'_>, tone: Option<Tone>) -> OutlineStyle {
         heavy: stroke.heavy,
         dash: stroke.dash,
         gap: stroke.dash_gap,
-        faint: cx.color(cx.tokens.color.overlay.grid),
         tone: tone.map(|t| cx.tone(t)),
     }
 }

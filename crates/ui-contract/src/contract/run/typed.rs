@@ -114,8 +114,8 @@ impl<'c, 'h, C: Component> Typed<'c, 'h, C> {
 
     /// The output `finish` made.
     #[expect(clippy::expect_used, reason = "`super::run` runs every step, and the last one sets the output")]
-    fn output(self) -> C::Output {
-        self.output.expect("the pipeline finishes every run")
+    fn output(&mut self) -> C::Output {
+        self.output.take().expect("the pipeline finishes every run")
     }
 
     /// The component's `Cx` over the run's `core`, with the value step 4 found.
@@ -867,11 +867,18 @@ pub(crate) fn show_container<C: Container, R>(
     let mut hooks = crate::contract::body::BodyHooks::of(held(slot), &mut call);
     let mut typed = Typed::owned(slot, &mut *hooks);
     super::run(&mut typed, ui, at, tip, place);
-    let output = typed.output();
+    settled(typed.output(), inner, (ran, popup_run), ui)
+}
+
+/// What a container's show returns once its run is over: its `output` with the body's result `inner`, which settles after
+/// a real run (`ran`). `popup_run` is the run of a popup layer to end (`begin_popup_run`).
+// Kept out of `show_container`: the copies the result is built from would stay on the stack while the body's children run.
+#[inline(never)]
+fn settled<O: crate::contract::Outcome, R>(output: O, inner: Option<R>, (ran, popup_run): (bool, Option<usize>), ui: &Ui) -> Inner<O, R> {
     if let Some(outer) = popup_run {
         overlay::end_popup_run(ui.ctx(), outer);
     }
-    let id = crate::contract::Outcome::response(&output).id;
+    let id = output.response().id;
     let settle = ran.then(|| crate::contract::settle::SettleAt { ctx: ui.ctx().clone(), body: sub(id, "body"), owner: id });
     Inner { output, inner, settle }
 }

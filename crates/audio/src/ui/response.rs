@@ -65,30 +65,31 @@ impl<'a> PlotCurve<'a> {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ResponsePlotStyle {
+    /// The least size, and the size a plot asks for where it is offered none. The plot fills its rect: padding only makes
+    /// it larger, and `gap` spaces its labels.
     #[style(metrics)]
-    metrics: Metrics,
-    #[style(focus)]
-    focus: FocusLook,
-    /// The grid labels and corner captions.
+    pub metrics: Metrics,
+    /// The grid labels and corner captions, and the role of the nodes' names.
     #[style(text)]
-    caption: TextLook,
+    pub caption: TextLook,
     /// The colours a curve paints with: `data.series`.
-    series: [DataColor; 8],
+    pub series: [DataColor; 8],
     /// The colour a curve paints with under [`PlotInk::Accent`]: `accent.indicator`.
-    accent: DataColor,
-    /// The room between the plot's edge and the area the axes span: half a node's hit square, so a node on an edge shows
-    /// whole; a trace's tight gap.
-    inset: f32,
-    /// The side of a node's hit square.
-    hit: f32,
+    pub accent: DataColor,
+    /// The room between a trace's edge ([`PlotKind::Trace`]) and the area its curve spans: `space.gap.tight`. The other
+    /// kinds keep half of `hit`.
+    pub inset: f32,
+    /// The side of a node's hit square; change it with `marker` for a larger ring. Half of it is the room between the
+    /// plot's edge and the area the axes span, so a node on an edge shows whole.
+    pub hit: f32,
     /// The room between a label and what it names.
-    gap: f32,
-    /// A node's ring: the shared marker's size and width.
-    marker: MarkerLook,
+    pub gap: f32,
+    /// A node's ring: the shared marker's `radius`, `ring_width` and halo. Its colour is `node_on` or `node_off`.
+    pub marker: MarkerLook,
     /// The ink of a node's ring and name while its band is on: `text.normal`.
-    node_on: StyleColor,
+    pub node_on: StyleColor,
     /// The ink of a node's ring and name while its band is off: `text.faint`, as a bypassed item reads.
-    node_off: StyleColor,
+    pub node_off: StyleColor,
 }
 
 /// A plot on the sunken surface with a log-frequency or linear grid, its curve sampled per device column into
@@ -447,19 +448,17 @@ impl Component for ResponsePlot<'_> {
 
     fn style(cx: &StyleCx<'_>, key: ResponsePlotStyleKey) -> ResponsePlotStyle {
         let colors = &cx.tokens.color;
-        let hit = cx.tokens.size.control.sm;
         // A trace is a control high and has no nodes: it keeps only a tight gap round its curve.
         let trace = key.kind == PlotKind::Trace;
         let least_width = if trace { cx.tokens.size.length.short } else { cx.tokens.size.plot.width };
         let least_height = if trace { cx.tokens.size.control.md } else { cx.tokens.size.plot.height };
         ResponsePlotStyle {
             metrics: Metrics::new().min_size(Vec2::new(least_width, least_height)),
-            focus: cx.focus_look(),
             caption: TextLook::new(TypeRole::Caption, Stateful::new(cx.color(colors.text.faint))),
             series: colors.data.series.map(|color| DataColor::new(cx.color(color).egui())),
             accent: DataColor::new(cx.color(colors.accent.indicator).egui()),
-            inset: if trace { cx.tokens.space.gap.tight } else { hit / 2.0 },
-            hit,
+            inset: cx.tokens.space.gap.tight,
+            hit: cx.tokens.size.control.sm,
             gap: cx.tokens.space.gap.inline,
             marker: cx.marker(),
             node_on: cx.color(colors.text.normal),
@@ -471,9 +470,8 @@ impl Component for ResponsePlot<'_> {
         let least = cx.style.metrics.min_size.x;
         let square = self.square();
         let height = match self.kind {
-            PlotKind::Standard => cx.tokens.size.plot.height,
+            PlotKind::Standard | PlotKind::Trace => cx.style.metrics.min_size.y,
             PlotKind::Editor => cx.tokens.size.plot.editor,
-            PlotKind::Trace => cx.tokens.size.control.md,
         };
         let most = if square { least } else { f32::INFINITY };
         cx.picture_size(least, most, |width| if square { width } else { height })
@@ -486,7 +484,8 @@ impl Component for ResponsePlot<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         debug_assert!(self.series < 8, "a plot's series is 0 to 7, not {}", self.series);
         let style = cx.style;
-        let map = Mapper { x: self.x.clone(), y: self.y.clone(), area: cx.rect.shrink(style.inset) };
+        let inset = if self.kind == PlotKind::Trace { style.inset } else { style.hit / 2.0 };
+        let map = Mapper { x: self.x.clone(), y: self.y.clone(), area: cx.rect.shrink(inset) };
         {
             let draw = ui.draw();
             draw.surface(cx.rect, SurfaceKind::Sunken, Corners::All);
@@ -707,14 +706,16 @@ impl Outcome for NodeOutput {
 /// The value of a node whose point is not shown: both axes mixed.
 const ALL_MIXED: [Mixed<f64>; 2] = [Mixed::Mixed, Mixed::Mixed];
 
-/// The style of a node's hit square.
+/// The style of a response plot node's hit square; the plot's own style holds the square's side and the node's ring and name.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-struct PlotHandleStyle {
-    #[style(metrics)]
+pub struct PlotHandleStyle {
+    /// The least size of the square.
+    #[style(metrics, closed = "the plot shows the square at its own size; an `Adjust` of `ResponsePlotStyle::hit` changes it")]
     metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
 }
 
 /// The hit square of one [`PlotNode`], shown by its plot: it holds the node's binding, so each node keeps its own value

@@ -16,12 +16,15 @@ use egui::{Response, Vec2};
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct DetailTextStyle {
+    /// Padding and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
+    /// The text.
     #[style(text)]
-    text: TextLook,
+    pub text: TextLook,
 }
 
 /// A short readout on one line (a status bar's cache use, a version) whose details show in its tooltip. Unlike
@@ -89,7 +92,7 @@ impl Component for DetailText {
                 return cx.least_wrapped(&run);
             }
         }
-        let layout = cx.layout_at(&run, cx.column_room().unwrap_or(f32::INFINITY));
+        let layout = cx.layout_at(&run, cx.content_room().unwrap_or(f32::INFINITY));
         // A cut line takes the whole room: its width must not follow where the last glyph happened to fit.
         match cx.room {
             Some(room) if layout.elided => Vec2::new(room, layout.size().y),

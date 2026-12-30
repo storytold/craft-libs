@@ -8,15 +8,15 @@ use std::ops::RangeInclusive;
 
 use craft_behavior::{Metrics, Mixed, Proposal, Sense, decimals_for_step};
 use craft_ui::contract::{
-    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, Outcome, PaintUi, Props as _, Remember as _, Role, Sizing,
-    WordSetCx as _,
+    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, Meta as _, Outcome, PaintUi, Props as _, Remember as _, Role,
+    Sizing, WordSetCx as _,
 };
 use craft_ui::display::{Shade, Text};
 use craft_ui::primitives::TextRun;
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::FocusRequest;
-use craft_ui::style::{ComponentStyle, DataChannel, DataColor, StyleCx, TypeRole};
-use craft_ui::text::NumberField;
+use craft_ui::style::{ComponentStyle, DataChannel, DataColor, StyleCx, TypeRole, grown};
+use craft_ui::text::{FieldStyle, NumberField};
 use craft_ui::value_drag::{Follow, Order, RowOp, RowRules, Thumb, ThumbOp, ThumbRow, TrackFace};
 use egui::{Color32, Rect, Response, Vec2, pos2};
 
@@ -218,22 +218,25 @@ pub enum LevelsOutputs {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct LevelsEditorStyle {
+    /// The gap between the rows and between two values printed side by side, and the least size. The plot takes the height
+    /// that a larger least size or a padding adds.
     #[style(metrics)]
-    metrics: Metrics,
-    /// The height of a caption.
-    caption: f32,
+    pub metrics: Metrics,
+    /// The height of a caption's row.
+    pub caption: f32,
     /// The height of the input thumb row: its thumbs, so the gap under them is the one gap of the editor.
+    #[style(closed = "it is the height of the row's own thumbs; an `Adjust` of `ThumbRowStyle` changes both")]
     row: f32,
     /// The height of the output row: its thumbs and the bar they hang from.
+    #[style(closed = "it is the height of the row's own thumbs and bar; an `Adjust` of `ThumbRowStyle` changes both")]
     bar_row: f32,
-    /// The height of a row of fields.
+    /// The height of a row of fields, or of the values that take turns with them ([`LevelsFields::OnDemand`]).
+    #[style(closed = "it is the fields' own height; an `Adjust` of `FieldStyle` or `NumberStyle` changes both")]
     fields: f32,
-    /// The height of the row that prints each thumb's value beside it ([`LevelsFields::OnDemand`]).
-    value_row: f32,
     /// The width the editor asks for when the parent offers none.
-    width: f32,
+    pub width: f32,
     /// The light end of the output bar: the channel's bar colour.
-    bar: Color32,
+    pub bar: Color32,
 }
 
 /// What a levels editor reports.
@@ -603,15 +606,47 @@ struct Rows {
     fields_out: Rect,
 }
 
-/// The height of each of the two field rows under `fields`: a row of fields, none, or under `OnDemand` the taller of a
-/// row of fields and a row of values, which take turns in it.
+/// The height of each of the two field rows under `fields`: a row of fields, which under `OnDemand` takes turns with a
+/// row of values, or none.
 // The open state is component memory, which `measure` cannot read: the row is as tall open as closed, so opening the
 // fields moves nothing.
 fn field_row(fields: LevelsFields, style: &LevelsEditorStyle) -> f32 {
     match fields {
-        LevelsFields::Always => style.fields,
         LevelsFields::Never => 0.0,
-        LevelsFields::OnDemand => style.fields.max(style.value_row),
+        LevelsFields::Always | LevelsFields::OnDemand => style.fields,
+    }
+}
+
+/// The sizes an app's adjustments give the thumb rows and the fields in the editor. A height is 0 while it is the one the
+/// tokens give: the rows then keep the heights of the control.
+struct Adjusted {
+    /// The height of a row's thumbs with the room of their tips and the padding round them.
+    thumbs: f32,
+    /// The least height of a thumb row.
+    least: f32,
+    /// The thickness of the output row's bar.
+    bar: f32,
+    /// The height of a field.
+    field: f32,
+}
+
+impl Adjusted {
+    fn of(cx: &StyleCx<'_>) -> Adjusted {
+        let around = |metrics: &Metrics| metrics.padding.top + metrics.padding.bottom;
+        let row = ThumbRow::<3>::new(Bind::given(Mixed::Mixed), 0.0..=1.0);
+        let own = ThumbRow::<3>::style(cx, row.style_key());
+        let row = cx.adjusted_style(own.clone());
+        // The number field's style is made from the adjusted field's: `FieldStyle` gives the one without adjustments.
+        let number = NumberField::new(Label::Empty, Bind::given(Mixed::Same(None)));
+        let number = cx.adjusted_style(NumberField::style(cx, number.style_key()));
+        let line = cx.tokens.typography.get(TypeRole::Body).line_height;
+        let high = |metrics: &Metrics| metrics.min_size.y.max(line + around(metrics));
+        Adjusted {
+            thumbs: grown(row.thumb.y + row.tip_room(false) + around(&row.metrics), own.thumb.y + around(&own.metrics)),
+            least: grown(row.metrics.min_size.y, own.metrics.min_size.y),
+            bar: row.track.thickness,
+            field: grown(high(&number.metrics), high(&FieldStyle::at(cx).metrics)),
+        }
     }
 }
 
@@ -735,13 +770,14 @@ impl Component for LevelsEditor<'_> {
     fn style(cx: &StyleCx<'_>, key: LevelsEditorStyleKey) -> LevelsEditorStyle {
         let control = cx.control();
         let row = control.height;
+        let adjusted = Adjusted::of(cx);
+        let thumbs = control.icon.max(adjusted.thumbs);
         LevelsEditorStyle {
             metrics: Metrics::new().gap(control.gap),
             caption: row,
-            row: control.icon,
-            bar_row: control.icon + cx.tokens.size.ramp.bar,
-            fields: row,
-            value_row: row,
+            row: thumbs.max(adjusted.least),
+            bar_row: (thumbs + adjusted.bar).max(adjusted.least),
+            fields: row.max(adjusted.field),
             width: cx.tokens.size.plot.width,
             bar: key.channel.bar(cx),
         }
