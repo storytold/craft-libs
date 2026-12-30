@@ -1183,6 +1183,92 @@ fn a_slim_docked_bar_is_thinner_and_its_thumb_fills_it() {
     assert!((area.thickness - slim_area.thickness).abs() < EPS && area.thickness < slim.thickness, "a scroll area's bar keeps its size");
 }
 
+/// Under an app's `ScrollBarSize::ThinThumb` a docked bar keeps the standard thickness and draws its thumb inside, and
+/// narrower than, the thumb a press takes, at the same size at rest, under the pointer and while pressed.
+#[trial]
+fn a_thin_docked_thumb_keeps_the_whole_drag_area_and_never_widens() {
+    use craft_behavior::{Axis, ScrollSpan};
+    use craft_theme::{Contrast, ControlSize, Mode, Variant};
+    use craft_ui::primitives::ScrollBar;
+    use craft_ui::runtime::env::AppValues;
+    use craft_ui::style::{Flags, ScrollBarKind, ScrollBarSize, State, StateMix, StateSet};
+
+    let tokens = craft_ui::testing::style::tokens(Mode::Light, Contrast::High);
+    let look = |size: ScrollBarSize| {
+        let mut values = AppValues::default();
+        values.set(size);
+        craft_ui::testing::style::with_cx_values(&egui::Context::default(), &tokens, &values, Variant::SECONDARY, ControlSize::Md, |cx| {
+            cx.scroll_bar_of(ScrollBarKind::Docked)
+        })
+    };
+    let thin = look(ScrollBarSize::ThinThumb);
+    assert_eq!(thin.thickness, look(ScrollBarSize::Standard).thickness, "the bar keeps the standard thickness");
+    let span = ScrollSpan::new(0.0..500.0, 100.0..300.0);
+    for axis in [Axis::X, Axis::Y] {
+        let size = if axis == Axis::X { vec2(200.0, thin.thickness) } else { vec2(thin.thickness, 200.0) };
+        let track = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+        let grab = ScrollBar::thumb(thin.min_thumb, track, axis, false, &span);
+        let painted = |state, mix| {
+            let shapes = ScrollBar::shapes(&thin, track, axis, false, &span, &StateSet::new(state, Flags::empty(), mix));
+            let [egui::Shape::Rect(base), egui::Shape::Rect(thumb)] = shapes.as_slice() else { panic!("expected a track and a thumb") };
+            assert_ne!(base.fill, thumb.fill, "{axis:?}: the thumb shows on its track");
+            thumb.rect
+        };
+        let rest = painted(State::Rest, StateMix::REST);
+        assert!(
+            grab.contains_rect(rest) && rest.is_positive() && rest.area() < grab.area(),
+            "{axis:?}: the drawn thumb {rest:?} lies inside, and is narrower than, the thumb a press takes {grab:?}"
+        );
+        assert_eq!(rest, painted(State::Hover, StateMix::new(1.0, 0.0, 0.0)), "{axis:?}: the thumb keeps its size under the pointer");
+        assert_eq!(rest, painted(State::Pressed, StateMix::new(1.0, 1.0, 0.0)), "{axis:?}: the thumb keeps its size while pressed");
+    }
+}
+
+/// Under an app's `ScrollBarSize::ThinThumb` a zoom bar's grips stay inside the thin thumb it draws, also when the app's
+/// sizes make that thumb narrower than a grip's ring: a handle two points wide under a three-point stroke.
+#[trial]
+fn a_thin_docked_thumbs_zoom_grips_stay_inside_it_at_any_app_size() {
+    use craft_behavior::{Axis, ScrollSpan};
+    use craft_theme::{AppSizes, Appearance, Contrast, ControlSize, Mode, Size, TextSize, Variant, builtins};
+    use craft_ui::primitives::ScrollBar;
+    use craft_ui::runtime::env::AppValues;
+    use craft_ui::style::{Flags, ScrollBarKind, ScrollBarSize, State, StateMix, StateSet, UiTokens, ZoomEnds};
+    use egui::{Rect, Shape, Vec2};
+
+    let sizes = AppSizes::parse(br#"{"all":{"size.handle.md":2,"stroke.thick":3}}"#).expect("valid app sizes");
+    let theme = builtins().iter().find(|theme| theme.id.as_str() == "craft.artcraft").expect("the suite's theme");
+    let appearance =
+        Appearance { mode: Mode::Light, contrast: Contrast::Standard, size: Size::Compact, text_size: TextSize::Small, reduced_motion: false };
+    let tokens = UiTokens::of_theme(theme, appearance, None, &sizes);
+    let mut values = AppValues::default();
+    values.set(ScrollBarSize::ThinThumb).set(ZoomEnds::Grips);
+    let look = craft_ui::testing::style::with_cx_values(&egui::Context::default(), &tokens, &values, Variant::SECONDARY, ControlSize::Md, |cx| {
+        cx.scroll_bar_of(ScrollBarKind::Docked).zoom_ends(cx.tokens, cx.env::<ZoomEnds>())
+    });
+    // The thumb's ends zoom, so it draws a grip at each end.
+    let span = ScrollSpan::new(0.0..1000.0, 200.0..600.0).resize_ends(1.0..=1000.0);
+    let states = [(State::Rest, StateMix::REST), (State::Hover, StateMix::new(1.0, 0.0, 0.0)), (State::Pressed, StateMix::new(1.0, 1.0, 0.0))];
+    for axis in [Axis::X, Axis::Y] {
+        let size = if axis == Axis::X { vec2(400.0, look.thickness) } else { vec2(look.thickness, 400.0) };
+        let track = Rect::from_min_size(egui::Pos2::ZERO, size);
+        for (state, mix) in states {
+            let shapes = ScrollBar::shapes(&look, track, axis, false, &span, &StateSet::new(state, Flags::empty(), mix));
+            let Some(Shape::Rect(thumb)) = shapes.get(1) else { panic!("{axis:?}: a track and then a thumb: {shapes:?}") };
+            let grips: Vec<Rect> = shapes
+                .iter()
+                .filter_map(|shape| match shape {
+                    Shape::Circle(circle) => Some(Rect::from_center_size(circle.center, Vec2::splat(2.0 * circle.radius + circle.stroke.width))),
+                    _ => None,
+                })
+                .collect();
+            assert!(!grips.is_empty(), "{axis:?}: the thumb shows its grips");
+            for grip in grips {
+                assert!(thumb.rect.expand(EPS).contains_rect(grip), "{axis:?} {state:?}: the grip {grip:?} stays inside the thumb {:?}", thumb.rect);
+            }
+        }
+    }
+}
+
 /// Every scroll bar rests as a thin line along its track's outer edge and shows its thumb across the whole track under
 /// the pointer, at the same place along the bar.
 #[trial]
