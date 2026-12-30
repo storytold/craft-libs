@@ -3379,8 +3379,16 @@ fn parked_pairs_are_not_reconsidered_when_a_loose_end_is_released() {
             // The previous iteration's end is released ahead of this
             // flush's start and object, in that order.
             assert_eq!(new.len(), 3, "each later flush emits the released end, the start and the object");
-            assert!(matches!(new[0], super::InlineObject::BookmarkEnd { ref name } if *name == format!("s{}", i - 1)), "the released end comes first, got {:?}", new[0]);
-            assert!(matches!(new[1], super::InlineObject::BookmarkStart { ref name } if *name == format!("s{i}")), "then the split pair's start, got {:?}", new[1]);
+            assert!(
+                matches!(new[0], super::InlineObject::BookmarkEnd { ref name } if *name == format!("s{}", i - 1)),
+                "the released end comes first, got {:?}",
+                new[0]
+            );
+            assert!(
+                matches!(new[1], super::InlineObject::BookmarkStart { ref name } if *name == format!("s{i}")),
+                "then the split pair's start, got {:?}",
+                new[1]
+            );
             assert!(matches!(new[2], super::InlineObject::NoteRef { .. }), "then the object, got {:?}", new[2]);
         }
     }
