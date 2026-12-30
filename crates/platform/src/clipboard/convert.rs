@@ -30,11 +30,15 @@ pub(super) fn whole_pixels(width: u32, height: u32, len: usize) -> bool {
     pixels.checked_mul(4).is_some_and(|bytes| bytes != 0 && len as u64 == bytes)
 }
 
-/// The most bytes read of one list of copied files: for each of the default limit's files, a
-/// `file://` URI of a 4 KiB path with every byte escaped as `%XX`, and its CRLF; then 16 bytes
-/// for GNOME Files' first line.
+/// The most bytes read of one list of copied files for a caller that takes `files` of them: for
+/// each file, a `file://localhost` URI of a 4 KiB path with every byte escaped as `%XX`, and its
+/// CRLF; then 16 bytes for GNOME Files' first line. A caller that takes fewer files than the
+/// default limit still reads the list that limit needs, so a longer list is told by its count.
 #[cfg(all(feature = "clipboard-system", unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
-pub(super) const FILE_LIST_BYTES: u64 = ClipboardLimits::DEFAULT.files as u64 * ("file://".len() as u64 + 3 * 4096 + 2) + 16;
+pub(super) const fn file_list_bytes(files: usize) -> u64 {
+    let files = if files > ClipboardLimits::DEFAULT.files { files } else { ClipboardLimits::DEFAULT.files };
+    (files as u64).saturating_mul("file://localhost".len() as u64 + 3 * 4096 + 2).saturating_add(16)
+}
 
 /// The local files a `text/uri-list` names, in order ([`file_uri_path`]). Each line holds one URI
 /// and a line that starts with `#` is a comment (RFC 2483, section 5); lines end in CRLF or LF.
@@ -303,15 +307,24 @@ mod tests {
     }
 
     // The limit's count of the longest paths (4,095 bytes), every byte that may be escaped written
-    // as `%XX`, fits in the bytes a file-list read takes.
+    // as `%XX` and the host named, fits in the bytes a file-list read takes, also for a limit of the
+    // caller above the default.
     #[cfg(all(feature = "clipboard-system", unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
     #[test]
     fn the_file_list_read_holds_the_limit_of_escaped_longest_paths() {
         let path = format!("/{}{}", format!("{}/", " ".repeat(254)).repeat(16), " ".repeat(14));
         assert_eq!(path.len(), 4095);
-        let uri = format!("file://{}\r\n", path.replace(' ', "%20"));
+        // Every byte escaped: the slashes too.
+        let uri = format!("file://localhost{}\r\n", path.replace(' ', "%20").replace('/', "%2F").replacen("%2F", "/", 1));
         let list = format!("copy\r\n{}", uri.repeat(MAX));
-        assert!(list.len() as u64 <= super::FILE_LIST_BYTES, "{} > {}", list.len(), super::FILE_LIST_BYTES);
+        assert!(list.len() as u64 <= super::file_list_bytes(MAX), "{} > {}", list.len(), super::file_list_bytes(MAX));
         assert_eq!(parse_gnome_copied_files(list.as_bytes(), MAX).len(), MAX);
+        let above = 4 * MAX;
+        let bytes = ("copy\r\n".len() + uri.len() * above) as u64;
+        assert!(bytes <= super::file_list_bytes(above), "{bytes} > {}", super::file_list_bytes(above));
+        assert_eq!(super::file_list_bytes(1), super::file_list_bytes(MAX), "a lower limit still reads the default's list");
+        // A count of 32 bits cannot reach the limit of the product.
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(super::file_list_bytes(usize::MAX), u64::MAX);
     }
 }

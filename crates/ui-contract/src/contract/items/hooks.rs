@@ -234,13 +234,15 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
     #[inline(never)]
     fn measured_extent(&mut self, comp: &mut C, at: &Measuring<'_, '_>, cx: &mut Cx<'_, C>) -> Vec2 {
         let id = cx.core.id;
+        self.take_style_pad(comp, cx.style, at.scx);
         self.record_largest(comp, at, id);
         self.items_extent(comp, at, id)
     }
 
     #[inline(never)]
-    fn pass_extent(&mut self, comp: &mut C, at: &Measuring<'_, '_>, _style: &C::Style, _shown: Option<Arc<ValueOf<C>>>) -> Vec2 {
+    fn pass_extent(&mut self, comp: &mut C, at: &Measuring<'_, '_>, style: &C::Style, _shown: Option<Arc<ValueOf<C>>>) -> Vec2 {
         let id = at.resolved.id;
+        self.take_style_pad(comp, style, at.scx);
         self.record_largest(comp, at, id);
         self.items_extent(comp, at, id)
     }
@@ -271,13 +273,14 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         // A sibling may have taken part of the width. Account for the lane using the actual
         // share returned above, without registering another fill request.
         let tokens = &place.tokens;
-        let inner = (width - 2.0 * Self::props_pad(comp, tokens)).max(0.0);
+        let around = self.style_room();
+        let inner = (width - 2.0 * Self::props_pad(comp, tokens) - around.x).max(0.0);
         let lane = self.scrollbar_lane(inner, tokens, place.view());
         let mut size = size;
         if lane != self.measured_bar {
             size.y = (size.y - self.measured_bar).max(0.0) + lane;
             if matches!(sizing, Sizing::Content | Sizing::FillWidth) {
-                size.y = self.whole_rows(size.y, Self::inner_room(comp, tokens, self.room).y, self.header.height + lane);
+                size.y = self.whole_rows(size.y - around.y, self.inner_room(comp, tokens, self.room).y, self.header.height + lane) + around.y;
             }
         }
         // A collection that fills the height takes it by the fill rule: in a body that shares its height, its share.
@@ -788,7 +791,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 #[cfg(feature = "testing")]
                 crate::runtime::measure::count_row_build(&ctx, item_id);
                 let item = (self.item)(&key, &mut icx);
-                let mut item = comp.dress(item, &state);
+                let mut item = crate::contract::changed(comp.dress(item, &state), &base_env);
                 let animated = animated_items && ListItemMotion::applies_to(crate::contract::Component::feedback_role(&item));
                 let show_lead = focused && (!animated || focus.visible);
                 // A popup list whose host forwards keys always shows its lead.
@@ -2123,8 +2126,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         // its room until its exit ends.
         let scx = &scx.measured_by(ui).owned_by(id, env.motion);
         self.room = room;
-        self.indent_step = scx.control().icon;
-        let room = Self::inner_room(comp, scx.tokens, room);
+        self.indent_step = comp.sub_row_indent(scx);
+        let room = self.inner_room(comp, scx.tokens, room);
         // Where the enclosing body does not give the width, the collection takes its width from its content, whether
         // it fills or fills the width, as a container does. Held in a content-sized column it measures so, and shows
         // across the width the column settles on.
@@ -2144,8 +2147,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         // A collection that fills a content-sized column shows across the width the column settles on. The column's
         // first sweep learns the width the collection asks for, and the second lays the rows out across the column:
         // tiles take fewer lines there than at the width they ask for.
-        let pad = 2.0 * Self::props_pad(comp, scx.tokens);
-        let across = |asked: f32, width: f32| asked.max(Self::inner_room(comp, scx.tokens, Vec2::new(width, 0.0)).x).min(room.x);
+        let pad = 2.0 * Self::props_pad(comp, scx.tokens) + self.style_room().x;
+        let across = |asked: f32, width: f32| asked.max(self.inner_room(comp, scx.tokens, Vec2::new(width, 0.0)).x).min(room.x);
         if let Some(asked) = asked.as_mut()
             && matches!(measuring.at, ShowAt::Flow)
             && env.content_column
@@ -2183,7 +2186,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             }
             // An unbounded room (a horizontally scrolling body) takes the widest row, as a content-sized collection does.
             (_, _) => {
-                let floor = env.get::<crate::contract::overlay::LayerFloor>().0;
+                // The floor is of the whole collection, the style's padding included.
+                let floor = env.get::<crate::contract::overlay::LayerFloor>().0 - self.style_room().x;
                 let widest = self.largest(ui.ctx(), id).map_or(0.0, |largest| largest.x);
                 // Columns side by side at their own widths: a `Content` column takes its widest cell, not the share of
                 // the widest row it would get.
@@ -2284,7 +2288,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 self.across = Some(std::mem::replace(&mut layout, Arc::new(beside)));
             }
         }
-        self.least_height = floor + self.header.height + 2.0 * Self::props_pad(comp, scx.tokens);
+        self.least_height = floor + self.header.height + 2.0 * Self::props_pad(comp, scx.tokens) + self.style_room().y;
         self.layout = Some(layout);
         let height = cap.map_or(taken, |cap| taken.min(cap)) + fixed;
         // In a room with no bound a collection that scrolls its rows, with no `max_rows` of its own, takes at most

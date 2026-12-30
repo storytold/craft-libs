@@ -128,7 +128,9 @@ fn contents(ui: &mut Ui, cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: &mut Dia
             SetCommand::New => state.set_form = Some(new_form(false)),
             // Save on a built-in asks for the name of a new set to hold the edits, as New Set… does; the built-in stays.
             SetCommand::Save if builtin => state.set_form = Some(new_form(true)),
-            SetCommand::Rename => state.set_form = Some(SetForm { kind: SetFormKind::Rename, name: active.clone(), focus: true }),
+            SetCommand::Rename => {
+                state.set_form = Some(SetForm { kind: SetFormKind::Rename { from: active.clone() }, name: active.clone(), focus: true });
+            }
             SetCommand::Delete => state.ask_delete_set(env),
             SetCommand::Save => state.save_set(env),
             SetCommand::Revert => state.revert_set(env),
@@ -204,7 +206,7 @@ fn form(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState, idle: bool, nam
     let (mut submit, mut cancel) = (false, false);
     let ok = match form.kind {
         SetFormKind::New { .. } => words.create.as_str().to_owned(),
-        SetFormKind::Rename => words.rename.as_str().to_owned(),
+        SetFormKind::Rename { .. } => words.rename.as_str().to_owned(),
     };
     let current = words.current_shortcuts_heading.as_str().to_owned();
     let based_label = words.based_on.as_str().to_owned();
@@ -238,7 +240,7 @@ fn form(ui: &mut Ui, env: &mut Env<'_>, state: &mut DialogState, idle: bool, nam
     state.message = None;
     match &form.kind {
         SetFormKind::New { based_on, saves } => state.new_set(env, &form.name, based_on.as_deref(), *saves),
-        SetFormKind::Rename => state.rename_set(env, &form.name),
+        SetFormKind::Rename { from } => state.rename_set(env, from, &form.name),
     }
     // A refused name keeps the form open for another try.
     let refused = state.message.as_ref().is_some_and(|m| m.refused);

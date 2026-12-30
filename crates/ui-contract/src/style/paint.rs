@@ -85,6 +85,11 @@ pub(crate) fn rule_look(tokens: &UiTokens, kind: RuleKind) -> RuleLook {
     }
 }
 
+/// The one builder of the focus ring, read from `tokens`.
+pub(crate) fn focus_look(tokens: &UiTokens) -> super::FocusLook {
+    super::FocusLook::new(egui::Stroke::new(tokens.stroke.focus, style_color(tokens.color.line.focus).egui()), 0.0)
+}
+
 /// The look of the rules between the parts of a panel: the rule above a header
 /// ([`HeaderRegion::rule_above`](crate::contract::HeaderRegion::rule_above)) and a `Divider`. In bars and menus both keep
 /// `Theme`; an app gives a bar or a tool rail a look of its own with `Bar::rules` and `ToolRail::rules`. An app sets it

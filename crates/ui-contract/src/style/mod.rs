@@ -2,9 +2,11 @@
 //! `StyleCx`), the token-group cache and the style cache.
 
 mod added_icons;
+mod adjust;
 mod app_icons;
 pub(crate) mod cache;
 pub(crate) mod cx;
+mod focus;
 mod icon_packs;
 mod key;
 mod look;
@@ -19,6 +21,8 @@ mod tokens;
 
 pub(crate) use added_icons::{AddedDrawing, IconClass};
 pub use added_icons::{AddedIcon, AddedIcons};
+pub use adjust::{Adjust, AnyAdjust, TokenAdjust, TokenCx, grown, held, within};
+pub(crate) use adjust::{Adjustments, TokenChange};
 pub use app_icons::{AppIconArt, AppIconDrawing, AppIconSet, AppIconSets};
 pub(crate) use app_icons::{Art, SetEntry, small_index};
 pub use cache::{Accepted, accepted_variant};
@@ -30,21 +34,24 @@ pub use craft_theme::{FlagMask, Flags, Mix, Resolve, State, StateMix, Stateful, 
 pub use craft_ui_macros::{ComponentStyle, TokenGroup};
 pub(crate) use cx::control_metrics;
 pub use cx::{GlyphRole, StyleCx, VariantParts};
+pub(crate) use focus::lacks_focus;
+#[doc(hidden)]
+pub use focus::{FocusMark, GuardFocus};
 pub(crate) use icon_packs::PackIcon;
 pub use icon_packs::{IconPack, IconPacks, Icons};
 pub use key::{EnvKey, Ink, StyleKey, TextInk};
-pub(crate) use look::StyleView;
 pub use look::{
     ComponentStyle, Corners, DataChannel, DataColor, DisabledSolidLook, FieldLook, FocusLook, HandleHover, Hue, IconLook, InlineHover, ModalBackdrop,
-    ScrollBarRest, ScrollBarSize, ScrollFades, StyleColor, SurfaceKind, SurfaceLook, TextLook, TrackFill, TrackLook, ZoomEnds,
+    ScrollBarRest, ScrollBarSize, ScrollFades, StyleColor, SurfaceKind, SurfaceLook, TextLook, TextWeight, TrackFill, TrackLook, ZoomEnds,
 };
+pub(crate) use look::{StyleView, usable_factor};
 #[doc(hidden)]
 pub use paint::BarRules;
 pub use paint::{
     AutoScrollMarkLook, HandleLook, MarkerLook, PanelRuleLook, PanelRules, RULE_GLOW_REACH, ResetMarkLook, ResizeLineLook, RuleGlow, RuleKind,
     RuleLook, RuleWidth, ScrollBarKind, ScrollBarLook, bar_rule_look, panel_rule_look, resize_line_look,
 };
-pub(crate) use paint::{auto_scroll_mark_look, min_thumb, scroll_bar_look, scroll_bar_look_at, scroll_bar_thickness};
+pub(crate) use paint::{auto_scroll_mark_look, focus_look, min_thumb, scroll_bar_look, scroll_bar_look_at, scroll_bar_thickness};
 pub use replacements::{DuplicateStyle, StyleReplacements};
 pub use span::Span;
 pub use state::StateSet;

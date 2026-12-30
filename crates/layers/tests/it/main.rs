@@ -12,6 +12,7 @@ mod kind_button_look_tests;
 #[path = "../../src/ui/filter/narrow_bar_tests.rs"]
 mod narrow_bar_tests;
 pub(crate) mod options;
+pub(crate) mod panel_app_rules;
 pub(crate) mod panel_badges;
 pub(crate) mod panel_disabled_scope;
 pub(crate) mod panel_drag_menu;
@@ -31,6 +32,7 @@ pub(crate) mod panel_no_thumbnails;
 pub(crate) mod panel_order;
 pub(crate) mod panel_rename_tab;
 pub(crate) mod panel_reveal;
+pub(crate) mod panel_row_hook;
 pub(crate) mod panel_row_tip;
 pub(crate) mod panel_rows;
 pub(crate) mod panel_type_thumbnail_tooltip;

@@ -102,6 +102,7 @@ pub(crate) fn load_with(ctx: &Context, definitions: FontDefinitions, providers: 
 #[cfg(all(feature = "testing", any(test, feature = "suite")))]
 pub(crate) mod facts_tests {
     use crate::fonts::{SEMIBOLD, TAB_TITLE, deflated_default_definitions, load, stack_facts};
+    use crate::style::TextWeight;
     use crate::testing::trial;
     use craft_theme::{Contrast, Mode, TypeRole};
     use egui::{Context, FontFamily};
@@ -131,7 +132,7 @@ pub(crate) mod facts_tests {
         let ctx = Context::default();
         let tokens = crate::testing::style::tokens(Mode::Light, Contrast::Standard);
         let (semibold, tab) = (FontFamily::Name(SEMIBOLD.into()), FontFamily::Name(TAB_TITLE.into()));
-        let font = |ctx: &Context| tokens.font_weighted(stack_facts(ctx), TypeRole::TabTitle, false, true);
+        let font = |ctx: &Context| tokens.font_weighted(stack_facts(ctx), TypeRole::TabTitle, false, Some(TextWeight::Semibold));
         let mut definitions = deflated_default_definitions();
         load(&ctx, definitions.clone());
         assert!(!stack_facts(&ctx).tab_title, "the default definitions have no tab-title family");
@@ -142,7 +143,11 @@ pub(crate) mod facts_tests {
         load(&ctx, definitions.clone());
         assert!(stack_facts(&ctx).tab_title);
         assert_eq!(font(&ctx).family, tab, "with the family a tab title draws in it");
-        assert_eq!(tokens.font_weighted(stack_facts(&ctx), TypeRole::Label, false, true).family, semibold, "a strong label does not");
+        assert_eq!(
+            tokens.font_weighted(stack_facts(&ctx), TypeRole::Label, false, Some(TextWeight::Semibold)).family,
+            semibold,
+            "a strong label does not"
+        );
         definitions.families.remove(&tab);
         definitions.families.remove(&semibold);
         load(&ctx, definitions);
@@ -162,7 +167,7 @@ pub(crate) mod facts_tests {
         let facts = stack_facts(&ctx);
         let (mono, body) = (tokens.typography.mono.size, tokens.typography.body.size);
         assert_ne!(mono, body, "the test theme sets mono and body apart");
-        let font = |span: Span<'_>| span_format(&tokens, facts, TypeRole::Body, &span, Color32::PLACEHOLDER, Color32::TRANSPARENT).font_id;
+        let font = |span: Span<'_>| span_format(&tokens, facts, (TypeRole::Body, None), &span, Color32::PLACEHOLDER, Color32::TRANSPARENT).font_id;
         let plain = font(Span::new("00:00").mono());
         assert_eq!(plain.family, FontFamily::Monospace, "a mono span draws in the mono face");
         assert_eq!(plain.size, mono, "at the mono token's size, not the body's");

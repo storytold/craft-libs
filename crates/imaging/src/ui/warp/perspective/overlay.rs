@@ -66,17 +66,19 @@ impl PerspectiveCommands {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct PerspectiveWarpStyle {
+    /// The padding and the least size.
     #[style(metrics)]
+    #[style(closed = "it is shown at the canvas's rect and paints in document units, whatever the padding and the least size say")]
     metrics: Metrics,
-    /// A plane's outline, its thirds and the rubber band of a new plane.
-    line: StyleColor,
+    /// A plane's outline, its thirds, its corners' outlines and the rubber band of a new plane.
+    pub line: StyleColor,
     /// A corner's fill.
-    corner_fill: StyleColor,
+    pub corner_fill: StyleColor,
     /// A corner's diameter.
-    corner: f32,
-    /// How far from a corner a press takes it, and the distance within which a dragged corner snaps to another
-    /// plane's corner, in points.
-    reach: f32,
+    pub corner: f32,
+    /// How far from a corner a press takes it, and the distance within which a dragged corner snaps to another plane's
+    /// corner, in points: change it with `corner`.
+    pub reach: f32,
 }
 
 /// The rubber band of a plane being drawn: where it started and the pointer, kept for the paint step.

@@ -23,6 +23,8 @@ pub use app::{
     FontsCommand, FontsPanel, FontsPanelOutput, FontsPanelSettings, FontsPanelView, FontsPanelWords, Options, Preset, ShowFilter, SourceCount, Tab,
     install_interface_fonts,
 };
-pub use browse::FontsBrowseWords;
+pub use browse::{ConsentAnswersStyle, FamilyCardStyle, FamilyCardsStyle, FiltersButtonStyle, FontsBrowseWords};
+pub use details::{FontStyleListStyle, FontStyleRowStyle, SampleWellStyle};
 pub use i18n::CATALOGS;
 pub use sources::{FontSources, FontSourcesOutput};
+pub use specimen::FontSampleStyle;

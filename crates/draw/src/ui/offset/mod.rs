@@ -87,15 +87,22 @@ impl OffsetHandle {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct OffsetHandlesStyle {
-    #[style(metrics)]
+    /// The control takes its canvas's rect.
+    #[style(metrics, closed = "it is shown over the whole canvas and draws where the view puts the document")]
     metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    line: StyleColor,
-    radius: f32,
-    stem: f32,
-    hit: f32,
-    dash: f32,
+    pub focus: FocusLook,
+    /// The dashed offset contours, the stems and the handles: `overlay.line`.
+    pub line: StyleColor,
+    /// The radius of a handle's circle or diamond, in points.
+    pub radius: f32,
+    /// How far a handle stands out from the path, in points: the length of its stem.
+    pub stem: f32,
+    /// The hit radius of a handle: `size.hit.target`. Change it with `radius`.
+    pub hit: f32,
+    /// The length of a dash of an offset contour, and of the gap after it: `stroke.dash_gap`.
+    pub dash: f32,
 }
 
 /// What [`OffsetHandles`] returns.

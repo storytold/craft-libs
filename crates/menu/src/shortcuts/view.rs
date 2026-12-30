@@ -41,6 +41,10 @@ const PANES: [ColumnWidth; 2] = [ColumnWidth::fill(TABLE_SHARE), ColumnWidth::fi
 
 /// One frame of the dialog body.
 pub(crate) fn body(ui: &mut Ui, cx: &mut BodyCx<'_>, env: &mut Env<'_>, state: &mut DialogState) {
+    if !env.options.editable || env.sets.is_none() || env.options.layout == Layout::CommandLists {
+        // Drop unavailable forms so they cannot take Escape.
+        state.set_form = None;
+    }
     let now = cx.now();
     state.tick(env, now);
     if let Some(at) = state.wake() {
