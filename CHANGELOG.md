@@ -180,6 +180,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - Added `RotateViewTool::overlay`, `RotateViewTool::set_overlay`, `Momentary::rotate_overlay`, and
   `Momentary::set_rotate_overlay`. The overlay latches at press so changing it mid-drag takes effect on the next drag.
 
+### craft-ui, craft-keymap: a tooltip lists every shortcut of its command
+
+- The tooltip of a control bound to a command, of a bar item and of a tool button names all shortcuts of the command,
+  as in `Search commands (Ctrl+Shift+/, F1)`. Before, it named the first one. Menu rows, buttons and the command search
+  field still show the first one.
+- `CommandPalette` results and `ToolbarDrawer` rows show all shortcuts too. The first always shows, and the others drop
+  out before the command's name is cut. `ListRow::trailing_chords` and `ListRow::trailing_keycaps` add shortcuts to a
+  row this way, and a screen reader hears them.
+- New: `Keymap::shown_chords`, `Chord::display_list`, `Chord::list_shown`, `commands::chords`,
+  `ResolvedCommand::chords` and `tooltip::with_chords`. `Keymap::shown_chord` and `commands::chord` still give the first
+  shortcut.
+
 ### craft-ui-contract: each paragraph of a right-to-left interface's text has its own reading order
 
 - In a right-to-left interface, a text with an untranslated English paragraph and a Hebrew, Arabic or neutral one laid

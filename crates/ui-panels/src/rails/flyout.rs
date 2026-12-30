@@ -566,6 +566,7 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
         let laid = self.resolve(cx);
+        let os = cx.env.os();
         let (idle, own) = (self.idle(cx.resolved.selected == Some(true)), cx.resolved.label.to_owned());
         let face = cx.part(FACE, rect).priority(HitPriority::new(HitLevel::Body, 0));
         let tipped = self.tips.is_some_and(|tips| tips.has(self.shown));
@@ -575,9 +576,9 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
             }
         } else if let Some(resolved) = self.lead(&laid).filter(|_| !tipped) {
             let title = Self::face_title(&laid, resolved);
-            face.tooltip(match &resolved.chord_text {
-                Some(chord) => Label::from(format!("{title} ({chord})")),
-                None => Label::Shared(title),
+            face.tooltip(match &*resolved.chords {
+                [] => Label::Shared(title),
+                chords => Label::from(crate::contract::tooltip::with_chords(&title, chords, os)),
             });
         }
         if self.has_context_menu(idle) {
