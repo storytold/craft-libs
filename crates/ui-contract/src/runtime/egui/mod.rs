@@ -43,6 +43,7 @@ pub mod viewports;
 #[cfg(target_arch = "wasm32")]
 mod web_access;
 pub mod widgets;
+pub(crate) mod window_fill;
 
 pub mod injected;
 pub mod input_filter;
