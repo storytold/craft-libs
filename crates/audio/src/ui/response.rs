@@ -883,6 +883,7 @@ impl Component for PlotHandle<'_> {
     }
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        // A drag puts the node under the pointer, so a long hold starts none: a slow click off its centre would move it.
         cx.part(NODE, rect)
             .sense(Sense::CLICK | Sense::DRAG | Sense::TAKE_FOCUS)
             .cursor(CursorIcon::Move)
@@ -914,7 +915,7 @@ impl Component for PlotHandle<'_> {
         // While the width's modifiers are held the drag scrubs the width and the point proposes nothing, so it stays
         // put and its drag goes on; the modifiers are the press's own in this pass.
         let scrubbing = self.scrubs_width(press.mods);
-        // A press that never passes slop begins no gesture, so a click changes nothing.
+        // A press that never drags begins no gesture, so a click changes nothing.
         if press.phase.start().is_some_and(|start| start.button == PointerButton::Primary) {
             match press.phase {
                 // A drag starts after crossing the motion threshold. Keep that first movement
