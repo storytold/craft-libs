@@ -793,9 +793,10 @@ impl<'a> Builder<'a> {
             })
             .collect();
         let numbering = Arc::make_mut(&mut self.doc.numbering);
-        let aid = numbering.abstracts.iter().map(|a| a.id + 1).max().unwrap_or(0);
+        // The document's numbering starts empty and only grows here, so the last ids are the largest.
+        let aid = numbering.abstracts.last().map_or(0, |a| a.id + 1);
         numbering.abstracts.push(AbstractNum { id: aid, name: None, levels, ..Default::default() });
-        let nid = numbering.nums.iter().map(|n| n.id + 1).max().unwrap_or(1).max(1);
+        let nid = numbering.nums.last().map_or(1, |n| n.id + 1);
         numbering.nums.push(Num { id: nid, abstract_id: aid, ..Default::default() });
         nid
     }

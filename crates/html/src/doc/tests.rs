@@ -2777,7 +2777,7 @@ fn a_start_override_sets_the_ol_start() {
 #[test]
 fn lists_keep_their_starts_and_stay_apart() {
     let doc = import(
-        "<ol><li>one<ul><li>bullet</li></ul></li><li>two<ol><li>inner</li></ol></li></ol>\
+        "<ol><li>one<ul><li>bullet</li></ul></li><li>two<ol><li>inner<ol><li>deep</li></ol></li><li>next<ol><li>deep too</li></ol></li></ol></li></ol>\
          <ol start=5><li>five</li><li>six<table><tr><td><ol><li>cell</li></ol></td></tr></table></li><li>seven</li></ol><p>text</p>\
          <ol start=-1><li>other</li></ol><ol start=99999999999><li>last</li></ol>",
     );
@@ -2799,6 +2799,9 @@ fn lists_keep_their_starts_and_stay_apart() {
         ("bullet", "○"),
         ("two", "2."),
         ("inner", "a."),
+        ("deep", "i."),
+        ("next", "b."),
+        ("deep too", "i."),
         ("five", "5."),
         ("six", "6."),
         ("cell", "1."),

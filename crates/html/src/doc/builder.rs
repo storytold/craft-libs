@@ -1071,7 +1071,7 @@ impl<'r> Builder<'r> {
         let start = attr(attrs, "start").and_then(|v| v.trim().parse::<u32>().ok()).filter(|_| ordered).unwrap_or(1).clamp(1, MAX_LIST_START);
         let around =
             self.stack.iter().rev().take_while(|e| !matches!(e.kind, ElKind::Cell | ElKind::Table)).filter(|e| matches!(e.kind, ElKind::List(_)));
-        let (level, outer) = around.fold((0, None), |(n, _), e| (n + 1, Some(e.list.0)));
+        let (level, outer) = around.fold((0, None), |(n, nearest), e| (n + 1, nearest.or(Some(e.list.0))));
         let level = level.min(8);
         let same = |list: &u32| self.list_levels.get(list).and_then(|l| l.get(level).copied().flatten()).is_none_or(|had| had == (ordered, start));
         let list = outer.filter(same).unwrap_or_else(|| {
