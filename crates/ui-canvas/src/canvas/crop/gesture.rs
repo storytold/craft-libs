@@ -290,7 +290,7 @@ fn dragged_part(press: &CropBox, part: BoxPart, by: Vec2, next: &CropBox, hold: 
     match part {
         BoxPart::Corner(i) => match (crossed(1), crossed(2)) {
             (false, false) => part,
-            (true, false) => BoxPart::Corner(i % 4 ^ 1),
+            (true, false) => BoxPart::Corner((i % 4) ^ 1),
             (false, true) => BoxPart::Corner(3 - i % 4),
             (true, true) => opposite,
         },
