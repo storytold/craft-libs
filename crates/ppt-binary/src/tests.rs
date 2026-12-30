@@ -766,6 +766,19 @@ fn a_shape_without_colours_does_not_take_those_of_new_shapes() {
     assert_eq!(shape.effects.as_ref().unwrap().outer_shadow.as_ref().unwrap().color, rgb(0x80, 0x80, 0x80));
 }
 
+/// A line in the colour of the shape's own fill (system colour 0xF0) is white when the shape leaves its fill colour out.
+#[test]
+fn a_line_in_the_fills_colour_takes_the_default_fill() {
+    let props = [(prop::FILL_BOOLS, 0x0010_0010), (prop::LINE_BOOLS, 0x0008_0008), (prop::LINE_COLOR, 0x1000_00F0)];
+    let plain = container(rt::SP_CONTAINER, 0, &[fsp(202, 2049, 0xA00), fopt(&props), anchor(0, 0, 100, 100)]);
+    let slide = container(rt::SLIDE, 0, &[slide_atom(0, MASTER_ID, 0x7), drawing(None, &[plain])]);
+    let (cu, doc, pics) = streams_of(0xE391_C05F, 1, slide, None);
+    let p = import(&build(&[("Current User", &cu), ("PowerPoint Document", &doc), ("Pictures", &pics)])).unwrap();
+    let shape = &p.slides[0].shapes[0];
+    assert_eq!(shape.fill, Some(Fill::solid(craft_pptx::ColorRef::rgb(Rgba::rgb(0xFF, 0xFF, 0xFF)))));
+    assert_eq!(shape.line.as_ref().unwrap().fill, shape.fill);
+}
+
 /// A run's shadow bit (TextCFException fontStyle bit 4) gives the run a shadow in the colour
 /// scheme's shadow colour (grey in the test scheme). It used to be read and then dropped.
 #[test]

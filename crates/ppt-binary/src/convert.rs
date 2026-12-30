@@ -80,6 +80,10 @@ struct Scope<'s, 'a> {
 /// Master slide ids, nearest first.
 type Chain = [Option<u32>; 2];
 
+/// The [MS-ODRAW] defaults of the colours of a fill (both of them) and of a line: white and black.
+const DEFAULT_FILL_COLOR: u32 = 0x00FF_FFFF;
+const DEFAULT_LINE_COLOR: u32 = 0;
+
 struct Ctx<'a> {
     p: Presentation,
     fonts: Vec<String>,
@@ -691,17 +695,15 @@ impl<'a> Ctx<'a> {
             return scope.scheme.get(usize::from(r)).copied().unwrap_or(Rgba::BLACK);
         }
         if flags & 0x10 != 0 {
-            // A system colour index; the high ones stand for the shape's own fill and line colours.
-            let other = match r {
-                0xF0 => Some(prop::FILL_COLOR),
-                0xF1 => Some(prop::LINE_COLOR),
-                0xF3 => Some(prop::FILL_BACK_COLOR),
-                _ => None,
+            // A system colour index; the high ones stand for the shape's own fill and line colours,
+            // which have a default when the shape doesn't say them.
+            let (other, default) = match r {
+                0xF0 => (prop::FILL_COLOR, DEFAULT_FILL_COLOR),
+                0xF1 => (prop::LINE_COLOR, DEFAULT_LINE_COLOR),
+                0xF3 => (prop::FILL_BACK_COLOR, DEFAULT_FILL_COLOR),
+                _ => return Rgba::BLACK,
             };
-            return match other.and_then(|id| props.get(id)) {
-                Some(o) if depth < 2 => self.color(o, props, scope, depth + 1),
-                _ => Rgba::BLACK,
-            };
+            return if depth < 2 { self.color(props.get(other).unwrap_or(default), props, scope, depth + 1) } else { Rgba::BLACK };
         }
         if flags & 0x01 != 0 {
             return Rgba::BLACK;
@@ -721,8 +723,8 @@ impl<'a> Ctx<'a> {
         if !background && !props.flag(prop::FILL_BOOLS, 4).unwrap_or(true) {
             return None;
         }
-        let fg = self.color_ref(prop::FILL_COLOR, 0x00FF_FFFF, Some(prop::FILL_OPACITY), props, scope);
-        let bg = self.color_ref(prop::FILL_BACK_COLOR, 0x00FF_FFFF, Some(prop::FILL_BACK_OPACITY), props, scope);
+        let fg = self.color_ref(prop::FILL_COLOR, DEFAULT_FILL_COLOR, Some(prop::FILL_OPACITY), props, scope);
+        let bg = self.color_ref(prop::FILL_BACK_COLOR, DEFAULT_FILL_COLOR, Some(prop::FILL_BACK_OPACITY), props, scope);
         Some(match props.get(prop::FILL_TYPE).unwrap_or(0) {
             // Texture (tiled) and picture (stretched).
             t @ (2 | 3) => match self.picture(props, prop::FILL_BLIP) {
@@ -759,7 +761,7 @@ impl<'a> Ctx<'a> {
             return Line::none();
         }
         let width = props.get(prop::LINE_WIDTH).map_or(9525.0, f64::from) / EMU;
-        let mut l = Line::solid(self.color_ref(prop::LINE_COLOR, 0, Some(prop::LINE_OPACITY), props, scope), width);
+        let mut l = Line::solid(self.color_ref(prop::LINE_COLOR, DEFAULT_LINE_COLOR, Some(prop::LINE_OPACITY), props, scope), width);
         l.dash = Some(Dash::Preset {
             name: match props.get(prop::LINE_DASHING).unwrap_or(0) {
                 1 => "sysDash",
