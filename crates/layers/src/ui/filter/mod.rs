@@ -10,13 +10,14 @@ mod kind_button;
 pub(crate) mod stories;
 mod switch;
 
-use craft_behavior::{EditEvent, IconId, Mixed, SelectionChange};
+use craft_behavior::{ColumnWidth, EditEvent, IconId, Mixed, SelectionChange};
 use craft_theme::{ControlSize, LabelColor, Mode};
 use craft_ui::buttons::{Button, IconButton};
 use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, Entry, MemoProps, NoValue, Outcome, PlainData, PopupKind, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft_ui::contract::{Bind, BodyCx, Entry, MemoProps, NoValue, Outcome, PlainData, PopupKind, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft_ui::display::{Shade, Text};
-use craft_ui::layout_components::Row;
+use craft_ui::layout::{GridFit, empty_cell};
+use craft_ui::layout_components::{Grid, Row};
 use craft_ui::list::{ListWords, label_color_label};
 use craft_ui::pickers::Select;
 use craft_ui::popover::Popover;
@@ -837,8 +838,10 @@ craft_ui::words! {
 /// - **Objects**: a search field and a Filter button whose popover ticks object kinds and row states;
 ///   Clear All unticks both. The type select shows only when more than one type is offered.
 /// - **Switch** (when the host gives one, [`switch`](Self::switch)): a small vertical pill after the
-///   controls; the knob is up while filtering is on, in the bad status colour (adjusted where needed to
-///   contrast with the track) once the filter has a criterion ([`LayerFilter::active`]), in the normal ink while it has none, and down while off.
+///   controls, at the same place for every type but Objects: the controls take the room of Kind's five
+///   buttons, which Selected, Artboard and Group leave empty. The knob is up while filtering is on, in the
+///   bad status colour (adjusted where needed to contrast with the track) once the filter has a criterion
+///   ([`LayerFilter::active`]), in the normal ink while it has none, and down while off.
 ///   A mixed binding rests the knob halfway in the normal ink and keeps the controls live; a click
 ///   turns it on. While off the toggles are drawn unpressed and every control is disabled; the
 ///   criteria stay, and [`focus_name`](Self::focus_name) does nothing.
@@ -942,7 +945,9 @@ impl<'a> LayerFilterBar<'a> {
         self
     }
 
-    /// Draws the bar on one row of the available width.
+    /// Draws the bar on one row of the available width. With a switch, a bar too narrow for that puts the type's controls
+    /// and the switch on a second line below the type select. A bar never wraps where the app's environment sets
+    /// [`ObjectsSearch::Fill`]: its row fills the width whatever the type, with or without a switch.
     pub fn show(self, ui: &mut Ui) -> LayerFilterOutput {
         let Self { mut filter, blend_modes, focus_name, enabled, types: offered, mut switch } = self;
         if offered.is_empty() {
@@ -957,7 +962,9 @@ impl<'a> LayerFilterBar<'a> {
         let mut switched = None;
         // A filling search field needs a row as wide as the bar to fill.
         let fill = Env::of(ui).get::<ObjectsSearch>() == ObjectsSearch::Fill;
-        let row = if fill { Row::new().fill_width() } else { Row::new() };
+        // Beside a switch the row wraps: where the bar is too narrow for one line, the controls and the switch go together
+        // below the type select, so none of them is cut.
+        let row = if fill { Row::new().fill_width() } else { Row::new().wrap(switch.is_some()) };
         let focus_name = enabled && focus_name;
         let row = row.enabled(enabled).show(ui, |ui, cx| {
             // Switched off, the controls keep their criteria but take no input. Mixed is not off: the
@@ -1006,8 +1013,11 @@ impl<'a> LayerFilterBar<'a> {
             }
             // Controls follow the type picked before this pass; a find shows the Name field at once.
             let shown = if focus_name { next.by } else { current.by };
-            match shown {
-                _ if !known => {}
+            // With a switch the controls stand in a cell as wide as Kind's buttons, so it keeps its place whatever the
+            // type shows. Objects has its own layout: a search field that may fill the bar, and a button.
+            let switched_bar = switch.is_some();
+            let slot = switched_bar && shown != FilterBy::Objects;
+            let mut controls = |ui: &mut Ui, cx: &mut BodyCx<'_>, next: &mut LayerFilter| match shown {
                 FilterBy::Kind => {
                     let kinds = [
                         (FilterKind::Pixel, "image", &words.pixel),
@@ -1025,7 +1035,7 @@ impl<'a> LayerFilterBar<'a> {
                     if focus_name || select_name {
                         field = field.select_on_focus();
                     }
-                    let typed = field.show(ui);
+                    let typed = filling(field, slot).show(ui);
                     if let Some(text) = typed.value() {
                         next.name.clone_from(text);
                     }
@@ -1037,15 +1047,19 @@ impl<'a> LayerFilterBar<'a> {
                 FilterBy::Effect => {
                     let effects: Vec<Entry<EffectKind>> =
                         EffectKind::ALL.into_iter().map(|kind| Entry::new(kind, kind.label(&words).clone())).collect();
-                    let picked =
-                        Select::new(words.filter_effect.clone(), Bind::given(current.effect), &effects).tab_moves_on().enabled(live).show(ui);
+                    let picked = filling(Select::new(words.filter_effect.clone(), Bind::given(current.effect), &effects), slot)
+                        .tab_moves_on()
+                        .enabled(live)
+                        .show(ui);
                     if let Some(effect) = picked.value() {
                         next.effect = *effect;
                     }
                 }
                 FilterBy::Mode => {
-                    let picked =
-                        Select::new(words.blend_mode.clone(), Bind::given(current.mode.clone()), blend_modes).tab_moves_on().enabled(live).show(ui);
+                    let picked = filling(Select::new(words.blend_mode.clone(), Bind::given(current.mode.clone()), blend_modes), slot)
+                        .tab_moves_on()
+                        .enabled(live)
+                        .show(ui);
                     if let Some(mode) = picked.value() {
                         next.mode.clone_from(mode);
                     }
@@ -1053,7 +1067,7 @@ impl<'a> LayerFilterBar<'a> {
                 FilterBy::Attribute => {
                     let attributes: Vec<Entry<LayerAttribute>> =
                         LayerAttribute::ALL.into_iter().map(|attribute| Entry::new(attribute, attribute.label(&words).clone())).collect();
-                    let picked = Select::new(words.filter_attribute.clone(), Bind::given(current.attribute), &attributes)
+                    let picked = filling(Select::new(words.filter_attribute.clone(), Bind::given(current.attribute), &attributes), slot)
                         .tab_moves_on()
                         .enabled(live)
                         .show(ui);
@@ -1067,7 +1081,10 @@ impl<'a> LayerFilterBar<'a> {
                         .chain(LabelColor::ALL.into_iter().map(Some))
                         .map(|color| Entry::new(color, label_color_label(color, &list_words)))
                         .collect();
-                    let picked = Select::new(words.filter_color.clone(), Bind::given(current.color), &colors).tab_moves_on().enabled(live).show(ui);
+                    let picked = filling(Select::new(words.filter_color.clone(), Bind::given(current.color), &colors), slot)
+                        .tab_moves_on()
+                        .enabled(live)
+                        .show(ui);
                     if let Some(color) = picked.value() {
                         next.color = *color;
                     }
@@ -1083,7 +1100,7 @@ impl<'a> LayerFilterBar<'a> {
                     toggles(ui, &kinds, smart_salt, &mut next.smart, live);
                 }
                 // Selected lists the selection; the selected layers pick the artboards; Group lists every group.
-                FilterBy::Selected | FilterBy::Artboard | FilterBy::Group => {}
+                FilterBy::Selected | FilterBy::Artboard | FilterBy::Group => empty_cell(ui),
                 FilterBy::Objects => {
                     let mut field = TextField::search(words.search_layers.clone(), Bind::given(current.name.clone()))
                         .placeholder(words.search_all.clone())
@@ -1129,35 +1146,48 @@ impl<'a> LayerFilterBar<'a> {
                     });
                     cx.memory::<FilterPopup>().open = open;
                 }
-            }
-            if let Some(on) = switch.as_mut() {
-                let armed = if enabled && live { next.active() } else { current.active() };
-                if on.reborrow().get().is_none() {
-                    // Kept bindings live under this row's id. The child proposes the toggle;
-                    // reading and storing session state both belong to the row. The child carries the
-                    // row binding's reset and check, so a reset gesture and a warning reach the switch.
-                    let shown = switch_value.unwrap_or(Mixed::Same(true));
-                    let mut proposal = Bind::given(shown);
-                    if let Some(&reset) = on.reset_value() {
-                        proposal = proposal.reset(reset);
-                    }
-                    let held = on.reborrow();
-                    let proposal = proposal.check_with(held.check_of(), |check, value| check.validity(value));
-                    let toggled = switch::FilterSwitch::new(words.switch.clone(), proposal, armed).show(ui);
-                    for event in &toggled.events {
-                        if on.reborrow().write(cx, event) {
-                            // A check may fix the proposal back to the shown value; that is no switch.
-                            switched = on.reborrow().read(cx).and_then(|value| match value {
-                                Mixed::Same(on) if shown != Mixed::Same(on) => Some(on),
-                                _ => None,
-                            });
-                        }
-                    }
-                } else {
-                    let toggled = switch::FilterSwitch::new(words.switch.clone(), on.reborrowed(), armed).show(ui);
-                    // A check may fix the proposal back to the shown value; that is no switch.
-                    switched = toggled.value().copied().filter(|&value| switch_value != Some(Mixed::Same(value)));
+            };
+            let mut rest = |ui: &mut Ui| {
+                if known && slot {
+                    Grid::new(&CONTROLS_SLOT).fit(GridFit::Fixed).show(ui, |ui, cx| controls(ui, cx, &mut next));
+                } else if known {
+                    controls(ui, cx, &mut next);
                 }
+                if let Some(on) = switch.as_mut() {
+                    let armed = if enabled && live { next.active() } else { current.active() };
+                    if on.reborrow().get().is_none() {
+                        // Kept bindings live under this row's id. The child proposes the toggle;
+                        // reading and storing session state both belong to the row. The child carries the
+                        // row binding's reset and check, so a reset gesture and a warning reach the switch.
+                        let shown = switch_value.unwrap_or(Mixed::Same(true));
+                        let mut proposal = Bind::given(shown);
+                        if let Some(&reset) = on.reset_value() {
+                            proposal = proposal.reset(reset);
+                        }
+                        let held = on.reborrow();
+                        let proposal = proposal.check_with(held.check_of(), |check, value| check.validity(value));
+                        let toggled = switch::FilterSwitch::new(words.switch.clone(), proposal, armed).show(ui);
+                        for event in &toggled.events {
+                            if on.reborrow().write(cx, event) {
+                                // A check may fix the proposal back to the shown value; that is no switch.
+                                switched = on.reborrow().read(cx).and_then(|value| match value {
+                                    Mixed::Same(on) if shown != Mixed::Same(on) => Some(on),
+                                    _ => None,
+                                });
+                            }
+                        }
+                    } else {
+                        let toggled = switch::FilterSwitch::new(words.switch.clone(), on.reborrowed(), armed).show(ui);
+                        // A check may fix the proposal back to the shown value; that is no switch.
+                        switched = toggled.value().copied().filter(|&value| switch_value != Some(Mixed::Same(value)));
+                    }
+                }
+            };
+            // One unit in the wrapping bar, so the switch never stands alone on a line.
+            if slot || (switched_bar && !fill) {
+                Row::new().show(ui, |ui, _| rest(ui));
+            } else {
+                rest(ui);
             }
             if enabled && live && known && next != stored {
                 let name: std::sync::Arc<str> = std::sync::Arc::from(words.filter_type.as_str());
@@ -1168,6 +1198,14 @@ impl<'a> LayerFilterBar<'a> {
         });
         LayerFilterOutput { response: row.output, search_focused: enabled && search_focused, changed: edit.is_some(), edit, switched }
     }
+}
+
+/// The room beside the switch for a type's controls: Kind's touching buttons, as many as Smart Object's.
+const CONTROLS_SLOT: [ColumnWidth; 1] = [ColumnWidth::Fixed(kind_button::SLOT_SIZE.x * FilterKind::ALL.len() as f32)];
+
+/// `control` as wide as the room it is given when it stands in the slot beside the switch, else at its own width.
+fn filling<C: craft_ui::contract::Props>(control: C, slot: bool) -> C {
+    if slot { control.sizing(Sizing::FillWidth) } else { control }
 }
 
 fn type_label(by: FilterBy, words: &LayerFilterWords) -> &Label {

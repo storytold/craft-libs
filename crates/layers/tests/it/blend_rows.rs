@@ -5,10 +5,11 @@ use std::rc::Rc;
 
 use craft_behavior::EditEvent;
 use craft_layers::ui::mock::FakeLayers;
+use craft_layers::ui::panel::LayersPanel;
 use craft_layers::ui::rows::{BlendRows, LayerPropertyEdit};
-use craft_layers::ui::tree::{LayerProperties, LayerTree as _, LockKind};
-use craft_ui::contract::Role;
+use craft_layers::ui::tree::{LayerInfo, LayerKind, LayerPart, LayerProperties, LayerSelection, LayerTree as _, LockKind};
 use craft_ui::contract::tooltip::DELAY;
+use craft_ui::contract::{Role, Tracked};
 use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Rect, vec2};
@@ -328,6 +329,30 @@ fn tab_in_opacity_keeps_the_panels_order_for_a_group_or_a_locked_layer() {
     }
 }
 
+/// photocraft#32061: a type layer takes no pixel locks, so those buttons are greyed and a click asks for nothing; the
+/// other locks stay live.
+#[trial]
+fn only_the_locks_that_do_not_apply_to_the_layer_are_greyed() {
+    let modes = FakeLayers::sample().blend_modes(false, "normal");
+    let mut properties = LayerProperties::new("normal");
+    properties.locks_not_applicable.transparency = true;
+    properties.locks_not_applicable.pixels = true;
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let edits = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        ui.set_width(320.0);
+        edits.borrow_mut().extend(BlendRows::new(Some(&properties), &modes).show(ui).events);
+    });
+    fixture.settle();
+    for (name, live) in [("Lock transparent pixels", false), ("Lock image pixels", false), ("Lock position", true), ("Lock all", true)] {
+        let button = fixture.by_label(name).expect("the lock button");
+        assert_eq!(fixture.tree().is_disabled_key(button.node), !live, "{name}");
+        seen.borrow_mut().clear();
+        fixture.click(&button).settle();
+        assert_eq!(!seen.borrow().is_empty(), live, "a click on {name}: {:?}", seen.borrow());
+    }
+}
+
 /// photocraft#19862: a letter typed into Opacity or Fill never reaches the text, as in the reference application; the
 /// digits around it still type, and typed arithmetic still reads.
 #[trial]
@@ -350,5 +375,57 @@ fn a_typed_letter_never_reaches_opacity_or_fill() {
         let at = run(&fixture, value).expect("the value shows").center();
         fixture.click_at(at).key(Key::A, Modifiers::COMMAND).type_text("100/4").key(Key::Enter, Modifiers::NONE).settle();
         assert!(set(&seen, 25.0), "typed arithmetic in {value} still reads: {:?}", seen.borrow());
+    }
+}
+
+#[trial]
+fn a_layer_with_lock_all_names_the_lock_and_its_greyed_percentages_take_no_focus() {
+    let modes = FakeLayers::sample().blend_modes(false, "normal");
+    let mut properties = LayerProperties::new("normal");
+    properties.opacity = 80.0;
+    properties.fill = 65.0;
+    properties.editable = false;
+    properties.locks.all = true;
+    let mut fixture = Fixture::new(move |ui| {
+        ui.set_width(320.0);
+        let _ = BlendRows::new(Some(&properties), &modes).show(ui);
+    });
+    fixture.settle();
+    for value in ["80", "65"] {
+        let at = run(&fixture, value).expect("the numeric value is visible").center();
+        fixture.frame(vec![moved(at)]);
+        fixture.advance(DELAY);
+        fixture.settle();
+        assert!(run(&fixture, "Lock all is on").is_some(), "the tooltip of {value} names the lock");
+        assert!(run(&fixture, "The Background").is_none(), "the layer is not the Background");
+        fixture.click_at(at).settle();
+        assert!(fixture.focused().is_none(), "a click on the greyed {value} takes no focus");
+    }
+}
+
+#[trial]
+fn a_background_with_lock_all_keeps_its_own_reason_beside_other_selected_layers() {
+    let mut tree = FakeLayers::default();
+    tree.add(None, LayerInfo::new("Plain", LayerKind::Pixel), false);
+    let mut background = LayerInfo::new("Background", LayerKind::Pixel);
+    background.background = true;
+    background.locks.all = true;
+    tree.add(None, background, false);
+    let ids = tree.children(None);
+    let (plain, background) = (ids[0], ids[1]);
+    for layers in [vec![background], vec![plain, background]] {
+        let mut tree = tree.clone();
+        tree.selection = LayerSelection::new(layers.clone(), Some(background), LayerPart::Pixels);
+        let tree = Tracked::new(tree);
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = LayersPanel::new(&tree).show(ui);
+        });
+        fixture.room(vec2(420.0, 560.0)).settle();
+        let at = fixture.by_label("Opacity").expect("the Opacity field").rect.center();
+        fixture.frame(vec![moved(at)]);
+        fixture.advance(DELAY);
+        fixture.settle();
+        assert!(run(&fixture, "The Background").is_some(), "{} selected: the tooltip names the Background", layers.len());
+        assert!(run(&fixture, "Lock all is on").is_none(), "{} selected: Lock all is not the reason", layers.len());
     }
 }

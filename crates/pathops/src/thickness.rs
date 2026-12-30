@@ -4,7 +4,7 @@
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
-use craft_geom::{FillRule, PathData};
+use craft_geom::{FillRule, PathData, signed_area};
 use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape as _};
 
 use crate::boolean::{eps_for, fill_bezpath, normalize_bez};
@@ -93,7 +93,7 @@ pub fn thinner_than_within(path: &PathData, rule: FillRule, width: f64, budget: 
     if path.subpaths.len() == 1
         && rule == FillRule::NonZero
         && winds_at_most_once(&bp)
-        && bp.area().abs() > 2.0 * r * bp.perimeter(1e-3) * 1.01 + std::f64::consts::PI * r * r
+        && signed_area(&bp).abs() > 2.0 * r * bp.perimeter(1e-3) * 1.01 + std::f64::consts::PI * r * r
     {
         return Some(false);
     }

@@ -9,6 +9,8 @@ use egui::{Context, Id};
 enum Ask<K> {
     /// Open the rename field of this item.
     Start(K),
+    /// Select this item, and open its rename field where it can be renamed: Tab in the rename of another one.
+    Pick(K),
     /// End the open rename without a rename.
     Cancel,
     /// End the open rename with the typed name.
@@ -39,12 +41,23 @@ fn post<K: Send + Sync + 'static>(ctx: &Context, effect: &'static str, change: i
 /// key. A request for a key the source lacks, for an item that is not shown (inside a closed group), or for a
 /// collection that cannot rename the item, is dropped and not retried; open the item's group first. A second
 /// request for the same collection replaces the first start and a pending cancel; a pending commit
-/// ([`commit_rename`]) stays and ends the open rename with its typed name before this one opens. A refused commit
-/// retains the current draft and drops this start; the host may ask again after that draft ends.
+/// ([`commit_rename`]) stays and ends the open rename with its typed name before this one opens; when both are of the
+/// same item, this one opens a pass later, over the name the app then gives it. A refused commit retains the current
+/// draft and drops this start; the host may ask again after that draft ends.
 pub fn request_rename<K: Clone + Send + Sync + 'static>(ctx: &Context, collection: Id, key: &K) {
     post::<K>(ctx, "request_rename", |requests| {
         requests.retain(|(id, ask)| *id != collection || matches!(ask, Ask::Commit));
         requests.push((collection, Ask::Start(key.clone())));
+    });
+}
+
+/// Asks `collection` to select the item `key` at its next item step and to open its rename field where it can be renamed.
+/// It replaces and is replaced as [`request_rename`] is. A pick the user makes, or a move of the current
+/// item they make, earlier in that step's pass stands instead, and this one is dropped.
+pub(super) fn request_pick<K: Clone + Send + Sync + 'static>(ctx: &Context, collection: Id, key: &K) {
+    post::<K>(ctx, "request_rename", |requests| {
+        requests.retain(|(id, ask)| *id != collection || matches!(ask, Ask::Commit));
+        requests.push((collection, Ask::Pick(key.clone())));
     });
 }
 
@@ -64,7 +77,7 @@ pub fn cancel_rename<K: Clone + Send + Sync + 'static>(ctx: &Context, collection
 /// refuses the name, the current draft stays open and the paired start is dropped.
 pub fn commit_rename<K: Clone + Send + Sync + 'static>(ctx: &Context, collection: Id) {
     post::<K>(ctx, "commit_rename", |requests| {
-        requests.retain(|(id, ask)| *id != collection || matches!(ask, Ask::Start(_)));
+        requests.retain(|(id, ask)| *id != collection || matches!(ask, Ask::Start(_) | Ask::Pick(_)));
         requests.push((collection, Ask::Commit));
     });
 }
@@ -77,10 +90,11 @@ pub(super) fn take_commit_rename<K: Send + Sync + 'static>(ctx: &Context, collec
     take::<K>(ctx, collection, |ask| matches!(ask, Ask::Commit)).is_some()
 }
 
-/// The rename request addressed to `collection`, once.
-pub(super) fn take_rename<K: Send + Sync + 'static>(ctx: &Context, collection: Id) -> Option<K> {
-    match take::<K>(ctx, collection, |ask| matches!(ask, Ask::Start(_)))? {
-        Ask::Start(key) => Some(key),
+/// The rename request addressed to `collection`, once, and whether it selects the item too.
+pub(super) fn take_rename<K: Send + Sync + 'static>(ctx: &Context, collection: Id) -> Option<(K, bool)> {
+    match take::<K>(ctx, collection, |ask| matches!(ask, Ask::Start(_) | Ask::Pick(_)))? {
+        Ask::Start(key) => Some((key, false)),
+        Ask::Pick(key) => Some((key, true)),
         Ask::Cancel | Ask::Commit => None,
     }
 }
@@ -95,11 +109,13 @@ fn take<K: Send + Sync + 'static>(ctx: &Context, collection: Id, kind: impl Fn(&
 }
 
 /// The rename request addressed to `collection`, left in place for the pass's own step to take. L-154's kept row
-/// covers a requested rename too, so a row the filter excludes is still listed while its rename starts.
-pub(super) fn peek_rename<K: Clone + Send + Sync + 'static>(ctx: &Context, collection: Id) -> Option<K> {
+/// covers a requested rename too, so a row the filter excludes is still listed while its rename starts. It returns the
+/// key and whether the request selects the item too.
+pub(super) fn peek_rename<K: Clone + Send + Sync + 'static>(ctx: &Context, collection: Id) -> Option<(K, bool)> {
     store::Service::<RenameRequests<K>>::run(ctx, |requests| {
         requests.0.iter().find_map(|(id, ask)| match ask {
-            Ask::Start(key) if *id == collection => Some(key.clone()),
+            Ask::Start(key) if *id == collection => Some((key.clone(), false)),
+            Ask::Pick(key) if *id == collection => Some((key.clone(), true)),
             _ => None,
         })
     })

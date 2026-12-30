@@ -14,6 +14,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+use craft_geom::signed_area;
 use kurbo::{BezPath, CubicBez, ParamCurve, ParamCurveNearest, PathEl, PathSeg, Point, Rect, Shape as _, Vec2};
 use linesweeper::topology::{ContourIdx, Contours, Topology, WindingNumber};
 
@@ -461,7 +462,7 @@ impl Arrangement {
         let mut out = Vec::new();
         for (sources, paths) in sets.into_iter().zip(faces) {
             for path in paths.into_iter().filter(|p| !p.elements().is_empty()) {
-                let area = path.area().abs();
+                let area = signed_area(&path).abs();
                 out.push(Region { path, area, sources: sources.clone() });
             }
         }
@@ -641,7 +642,7 @@ fn snap_horizontals(paths: &mut [&mut BezPath], eps: f64) {
 
 /// Contours whose mean width (2 × area / perimeter) is below `sliver` are debris.
 fn is_sliver(bp: &BezPath, sliver: f64) -> bool {
-    let a = bp.area().abs();
+    let a = signed_area(bp).abs();
     let per = bp.perimeter(1e-6);
     per <= 0.0 || 2.0 * a / per < sliver
 }
@@ -1026,8 +1027,10 @@ mod tests {
     /// holding the point.
     fn assert_tiles(shapes: &[Shape], regions: &[Region], area: Rect, step: f64) {
         let mut y = area.y0 + step * 0.37;
+        #[expect(clippy::while_float, reason = "a test's area is a small number of its steps high")]
         while y < area.y1 {
             let mut x = area.x0 + step * 0.41;
+            #[expect(clippy::while_float, reason = "a test's area is a small number of its steps wide")]
             while x < area.x1 {
                 let p = Point::new(x, y);
                 let covering: Vec<usize> = shapes.iter().enumerate().filter(|(_, s)| s.rule.inside(s.path.winding(p))).map(|(i, _)| i).collect();
@@ -1058,7 +1061,15 @@ mod tests {
         let r = regions(&shapes, &[]).unwrap();
         assert_eq!(r.len(), 1);
         assert_eq!(r[0].sources, [0, 1]);
-        assert!((r[0].area - circle.area().abs()).abs() < 1e-9);
+        assert!((r[0].area - signed_area(&circle).abs()).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_small_shape_far_from_the_origin_keeps_its_region() {
+        // Measured from the origin, both squares have an area of 0 and count as debris.
+        let at = 1e9;
+        let shapes = [fill(rect(at, at, at + 5.0, at + 5.0)), fill(rect(at + 20.0, at, at + 25.0, at + 5.0))];
+        assert_eq!(summary(&regions(&shapes, &[]).unwrap()), vec![(vec![0], 25.0), (vec![1], 25.0)]);
     }
 
     #[test]
@@ -1084,7 +1095,7 @@ mod tests {
             all.extend(s.path.iter());
         }
         let top = Topology::<i32>::from_path(&all, 1e-6).unwrap();
-        top.contours(|w| *w != 0).contours().map(|c| c.path.area()).sum::<f64>().abs()
+        top.try_contours(|w| *w != 0).unwrap().contours().map(|c| signed_area(&c.path)).sum::<f64>().abs()
     }
 
     #[test]
