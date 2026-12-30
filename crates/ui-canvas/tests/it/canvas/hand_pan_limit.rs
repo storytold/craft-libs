@@ -15,7 +15,7 @@ use craft_ui::canvas::{
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::{Fixture, pointer, trial};
-use egui::{Event, Key, Modifiers, Pos2, Rect};
+use egui::{Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, Pos2, Rect, TouchPhase, Vec2};
 
 /// The document of the issue's measured rows: 3000 by 2000 px.
 const DOCUMENT: Size = Size::new(3000.0, 2000.0);
@@ -583,4 +583,51 @@ fn a_wheel_scroll_with_overscroll_on_stops_at_the_scroll_bar_range() {
     let got = rig.view().center.y;
     let limit = past_start(Axis::Y, 1.0);
     assert!((got - limit).abs() <= SHOWN, "the wheel stops at the drag's limit: {got} against {limit}");
+}
+
+/// An Alt-wheel zoom during a Hand drag at the overscroll limit persists through the drag that follows it, and that
+/// drag still stops at the limit at the new zoom (photocraft#35359). The held drag stands at the limit, so a drag
+/// that recomputes from the press would lose the zoom, and one that ignores the limit would pass it.
+#[trial]
+fn alt_wheel_zoom_persists_during_a_hand_drag_at_the_overscroll_limit() {
+    let mut rig = Rig::new(HandTool::new(overscroll()), overscroll(), None, DOCUMENT, 1.0);
+    let (from, to) = gesture(Axis::X, true, full_drag(Axis::X));
+    // A first drag leaves the centre at 100, so the held drag that follows reaches the limit.
+    rig.drag(from, to, 7);
+    assert!((rig.view().center.x - 100.0).abs() < SHOWN, "the first drag leaves the centre at 100: {:?}", rig.view().center);
+    rig.press(from);
+    rig.drag_to(from, to, 7, FRAME);
+    let at_limit = rig.view().center.x;
+    assert!((at_limit - past_start(Axis::X, 1.0)).abs() < SHOWN, "the held drag stands at the limit: {at_limit}");
+    // The wheel zooms about the held pointer, through the canvas's own settle.
+    rig.tick(
+        FRAME,
+        vec![Event::MouseWheel {
+            unit: MouseWheelUnit::Line,
+            delta: Vec2::new(0.0, 1.0),
+            phase: TouchPhase::Move,
+            modifiers: Modifiers::ALT,
+            source: MouseWheelSource::Wheel,
+        }],
+    );
+    let zoomed = rig.view();
+    assert!(zoomed.zoom > 1.0, "the Alt-wheel zooms while the drag is held: {zoomed:?}");
+    // Dragging further the same way must keep the zoom and stop at the limit at that zoom.
+    let further = to + Vec2::new(30.0, 0.0);
+    rig.drag_to(to, further, 3, FRAME);
+    let dragged = rig.view();
+    assert!((dragged.zoom - zoomed.zoom).abs() < 1e-9, "the drag keeps the wheel's zoom: {zoomed:?} -> {dragged:?}");
+    assert!(
+        dragged.center.x >= past_start(Axis::X, zoomed.zoom) - SHOWN,
+        "the drag stays at the limit at the new zoom: {dragged:?}, limit {}",
+        past_start(Axis::X, zoomed.zoom)
+    );
+    rig.release(further, FRAME);
+    let released = rig.view();
+    assert!((released.zoom - zoomed.zoom).abs() < 1e-9, "the release keeps the wheel's zoom: {zoomed:?} -> {released:?}");
+    assert!(
+        released.center.x >= past_start(Axis::X, zoomed.zoom) - SHOWN,
+        "the release stays at the limit at the new zoom: {released:?}, limit {}",
+        past_start(Axis::X, zoomed.zoom)
+    );
 }
