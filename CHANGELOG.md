@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### The focus of closed documents and windows leaves memory
+
+- Repinned egui at `1934b1694837761c72bc078cf4ea737ff24d76aa`, matching `craft::egui_fork::REV`. The winit pin does not
+  change. The new pin brings these changes:
+  - storytold/egui#160: egui drops the focusable widgets that are no longer shown, so an app that shows widgets under
+    new ids for each document does not grow with every document. A closed viewport drops its focus state, so a viewport
+    that opens again under the same id starts without focus. Replayed parts keep taking arrow keys and accessibility
+    focus requests.
+  - storytold/egui#161: zbus 5.19.2 and zvariant 5.15.2 in egui's own lock file.
+
 ### craft-design-lint: `test/short-limit` finds a short time limit that a test has to finish within
 
 - `test-lint` reports a test over a socket, a thread or a program that gives the code under test a real time limit under
