@@ -41,6 +41,10 @@ const ELEMENT_COST: usize = 512;
 const MAX_RUN_STRINGS: usize = 32 << 20;
 /// Longest style name or value kept, in bytes: each is copied wherever the style applies.
 const MAX_STYLE_VALUE: usize = 1_024;
+/// Longest link address kept on text, in bytes: each span below the link copies it.
+const MAX_LINK: usize = 4_096;
+/// The parts of a `table:table-template` that give cells a style.
+const TEMPLATE_PARTS: [&str; 7] = ["first-row", "last-row", "first-column", "last-column", "odd-rows", "odd-columns", "body"];
 /// Archive bounds: entry count, one file, and everything inflated together.
 const LIMITS: Limits = Limits { max_entries: 20_000, max_entry: MAX_MEDIA, max_total: 1 << 30 };
 
@@ -141,6 +145,9 @@ struct Style {
     props: HashMap<String, String>,
 }
 
+/// Cell style names by template part; `None` for a part that names none.
+type Template = HashMap<&'static str, Option<String>>;
+
 #[derive(Default)]
 struct Styles {
     named: HashMap<(String, String), Style>,
@@ -149,10 +156,10 @@ struct Styles {
     gradients: HashMap<String, El>,
     /// `draw:fill-image` picture paths by name.
     images: HashMap<String, String>,
-    /// `text:list-style` definitions by name.
-    lists: HashMap<String, El>,
-    /// `table:table-template` definitions by name.
-    templates: HashMap<String, El>,
+    /// What each level (0 for the outermost) of the `text:list-style`s gives, by style name.
+    lists: HashMap<String, HashMap<u8, ParaProps>>,
+    /// The cell style of each [`TEMPLATE_PARTS`] of the `table:table-template`s, by template name.
+    templates: HashMap<String, Template>,
     /// Was a name or value past [`MAX_STYLE_VALUE`] left out?
     cut: bool,
 }
@@ -175,11 +182,17 @@ impl Styles {
                     continue;
                 }
                 if st.is(Local("list-style")) {
-                    self.lists.insert(n.to_string(), st.clone());
+                    self.lists.insert(n.to_string(), list_levels(st));
                     continue;
                 }
                 if st.is(Local("table-template")) {
-                    self.templates.insert(n.to_string(), st.clone());
+                    let mut parts = Template::new();
+                    for e in st.elements() {
+                        if let Some(part) = TEMPLATE_PARTS.into_iter().find(|p| e.is(Local(p))) {
+                            parts.entry(part).or_insert_with(|| e.attr_local("style-name").map(str::to_string));
+                        }
+                    }
+                    self.templates.insert(n.to_string(), parts);
                     continue;
                 }
                 if st.is(Local("fill-image")) {
@@ -207,7 +220,7 @@ impl Styles {
                 if let (Some(n), Some(l)) = (st.attr_local("name"), p.child(Local("list-style"))) {
                     let key = format!("{family}/{n}");
                     s.props.insert("list-style-name".into(), key.clone());
-                    self.lists.insert(key, l.clone());
+                    self.lists.insert(key, list_levels(l));
                 }
             }
             if st.is(Local("default-style")) {
@@ -477,8 +490,9 @@ fn import_package(bytes: &[u8], defaults: &dyn Defaults, caps: Caps) -> Result<I
     let mut transitions = HashMap::new();
     for page in pres.children(Local("page")).take(MAX_PAGES) {
         let lay = page.attr_local("master-page-name").and_then(|m| master_layouts.get(m)).copied().unwrap_or(layout);
-        let Some(mut slide) = new_slide(&mut p, lay) else { break };
-        slide.shapes.clear();
+        // Without the layout's placeholders: the page brings its own shapes.
+        let Some(id) = p.alloc_id().map(SlideId) else { break };
+        let mut slide = Slide { id, layout: lay, ..Default::default() };
         slide.background = page_background(&cx, page.attr_local("style-name"));
         if let Some((t, own)) = page_transition(&cx, page.attr_local("style-name")) {
             slide.transition = Some(t);
@@ -1274,6 +1288,12 @@ fn resolve_jumps(p: &mut Presentation) {
             for r in sh.text.iter_mut().flat_map(|t| t.paragraphs.iter_mut()).flat_map(|q| q.runs.iter_mut()) {
                 fix(&mut r.props.link);
             }
+            if let ShapeKind::Table(t) = &mut sh.kind {
+                let paras = t.rows.iter_mut().flat_map(|r| &mut r.cells).flat_map(|c| &mut c.text.paragraphs);
+                for r in paras.flat_map(|q| &mut q.runs) {
+                    fix(&mut r.props.link);
+                }
+            }
             if let ShapeKind::Group { children, .. } = &mut sh.kind
                 && depth < 64
             {
@@ -1365,9 +1385,12 @@ fn shapes_of(cx: &mut Ctx, p: &mut Presentation, el: &El, out: &mut Vec<Shape>, 
 /// Apart from [`single_shape`], whose locals would otherwise take stack at every nesting level.
 fn group(cx: &mut Ctx, p: &mut Presentation, el: &El, out: &mut Vec<Shape>, depth: usize) {
     let mut kids = Vec::new();
+    // The group's own place in the count, held while its children take theirs.
+    cx.shapes += 1;
     for c in el.elements() {
         shapes_of(cx, p, c, &mut kids, depth + 1);
     }
+    cx.shapes -= 1;
     let boxes: Vec<Xfrm> = kids.iter().filter_map(|k| k.xfrm).collect();
     if boxes.is_empty() {
         return;
@@ -1955,9 +1978,9 @@ fn table(cx: &Ctx, t: &El) -> Option<Table> {
 
 /// The template cell style for a cell at (row, rows) and (column, columns), as the table's
 /// `table:use-*-styles` flags ask.
-fn template_style<'a>(t: &El, tp: &'a El, (r, rows): (usize, usize), (c, cols): (usize, usize)) -> Option<&'a str> {
+fn template_style<'a>(t: &El, tp: &'a Template, (r, rows): (usize, usize), (c, cols): (usize, usize)) -> Option<&'a str> {
     let on = |k: &str| t.attr_local(k) == Some("true");
-    let part = |k: &str| tp.child(Local(k)).and_then(|e| e.attr_local("style-name"));
+    let part = |k: &str| tp.get(k).and_then(|s| s.as_deref());
     let first_row = on("use-first-row-styles");
     let first_col = on("use-first-column-styles");
     let pick = if first_row && r == 0 {
@@ -2187,11 +2210,21 @@ fn collect_paras(cx: &Ctx, el: &El, level: Option<u8>, list: ListCtx, out: &mut 
     }
 }
 
+/// What each level of a list style gives, the first definition of a level counting. Read once per
+/// style: a style may have far more children than levels, and paragraphs ask for a level each.
+fn list_levels(ls: &El) -> HashMap<u8, ParaProps> {
+    let mut levels = HashMap::new();
+    for lv in ls.elements().filter(|e| e.local().starts_with("list-level-style")) {
+        let Some(v) = lv.attr_local("level") else { continue };
+        if let Some(n) = v.parse::<u8>().ok().filter(|n| n.to_string() == v).and_then(|n| n.checked_sub(1)) {
+            levels.entry(n).or_insert_with(|| level_props(lv));
+        }
+    }
+    levels
+}
+
 /// The bullet and indents a list level gives its paragraphs.
-fn list_level(cx: &Ctx, style: &str, level: u8) -> Option<ParaProps> {
-    let ls = cx.styles.lists.get(style)?;
-    let want = (level + 1).to_string();
-    let lv = ls.elements().find(|e| e.local().starts_with("list-level-style") && e.attr_local("level") == Some(want.as_str()))?;
+fn level_props(lv: &El) -> ParaProps {
     let bullet = match lv.local() {
         "list-level-style-bullet" => match lv.attr_local("bullet-char").map(str::trim).filter(|c| !c.is_empty()) {
             Some(c) => Some(Bullet::Char { char: c.chars().next().map(String::from).unwrap_or_default() }),
@@ -2226,13 +2259,13 @@ fn list_level(cx: &Ctx, style: &str, level: u8) -> Option<ParaProps> {
     let label = props.and_then(|p| p.attr_local("min-label-width")).and_then(length);
     let size =
         lv.attr_local("bullet-relative-size").and_then(|v| v.trim().trim_end_matches('%').parse::<f64>().ok()).filter(|v| v.is_finite() && *v > 0.0);
-    Some(ParaProps {
+    ParaProps {
         bullet,
         margin_left: before.map(|b| b + label.unwrap_or(0.0)),
         indent: label.map(|l| -l),
         bullet_size: size.map(|v| (v / 100.0).clamp(0.25, 4.0)),
         ..Default::default()
-    })
+    }
 }
 
 fn spacing_of(v: &str) -> Option<craft_pptx::text::Spacing> {
@@ -2267,7 +2300,8 @@ fn paragraph(cx: &Ctx, el: &El, level: Option<u8>, header: bool, list: ListCtx) 
         .or_else(|| g("line-height-at-least").and_then(|v| length(&v)).map(|p| craft_pptx::text::Spacing::Pts(p.clamp(0.0, 4000.0))));
     if level.is_some() && !header {
         let own = g("list-style-name").filter(|n| cx.styles.lists.contains_key(n));
-        let found = list.style.and_then(|s| list_level(cx, s, para.level)).or_else(|| own.and_then(|s| list_level(cx, &s, para.level)));
+        let level = |style: &str| cx.styles.lists.get(style).and_then(|l| l.get(&para.level)).cloned();
+        let found = list.style.and_then(level).or_else(|| own.and_then(|s| level(&s)));
         match found {
             Some(ParaProps { bullet, margin_left, indent, bullet_size, .. }) => {
                 para.props = ParaProps { bullet, margin_left, indent, bullet_size, ..std::mem::take(&mut para.props) };
@@ -2359,7 +2393,11 @@ fn spans(cx: &Ctx, el: &El, props: &RunProps, runs: &mut Vec<Run>, spaced: &mut 
                 "a" => {
                     let mut p2 = run_props(cx, "text", c.attr_local("style-name"), props);
                     if let Some(h) = c.attr_local("href").filter(|h| !h.trim().is_empty()) {
-                        p2.link = Some(link(craft_pptx::text::Action::Url { url: h.trim().to_string() }));
+                        let kept = h.trim().len() <= MAX_LINK;
+                        if !kept {
+                            cx.cut("some links with overlong addresses were left out");
+                        }
+                        p2.link = kept.then(|| link(craft_pptx::text::Action::Url { url: h.trim().to_string() }));
                     }
                     spans(cx, c, &p2, runs, spaced, depth + 1);
                 }

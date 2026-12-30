@@ -875,7 +875,7 @@ fn report(body: &str) -> (craft_pptx::Presentation, Vec<String>) {
 /// Every run holds its own font name and link, so long ones repeated are held to a budget.
 #[test]
 fn long_links_and_fonts_cannot_outgrow_their_budget() {
-    let (long, font_name) = ("x".repeat(10_000), "x".repeat(1_000));
+    let (long, font_name) = ("x".repeat(4_000), "x".repeat(1_000));
     let held = |p: &craft_pptx::Presentation| -> usize {
         let cells = first_table(p).rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.text.paragraphs);
         let looks = cells.flat_map(|p| p.runs.iter().map(|r| &r.props).chain([&p.end_props]));
@@ -1180,6 +1180,70 @@ fn many_cells_copy_no_overlong_style_value() {
     assert_eq!(fonts(1_024), (CELLS * 1_024, true), "the longest value kept");
     assert_eq!(fonts(1_025), (0, false));
     assert_eq!(fonts(1_000_000), (0, false));
+}
+
+/// Text under an overlong link address stays, without the link, and the cut is reported.
+#[test]
+fn overlong_link_addresses_are_left_out() {
+    let import = |bytes: usize| {
+        let url = "u".repeat(bytes);
+        let link = format!(r#"<text:p>a<text:a xlink:href="{url}">b<text:span>c</text:span></text:a></text:p>"#);
+        let cell = format!("<table:table><table:table-row><table:table-cell>{link}</table:table-cell></table:table-row></table:table>");
+        let (p, cut) =
+            report(&format!("<draw:frame {FRAME}><draw:text-box>{link}</draw:text-box></draw:frame><draw:frame {FRAME}>{cell}</draw:frame>"));
+        let linked = |t: &craft_pptx::text::TextBody| {
+            assert_eq!(t.text(), "abc");
+            t.paragraphs[0].runs.iter().filter(|r| r.props.link.is_some()).map(|r| r.text.as_str()).collect::<String>()
+        };
+        let text = p.slides[0].shapes.iter().find_map(|s| s.text.as_ref()).expect("text");
+        (linked(text), linked(&first_table(&p).rows[0].cells[0].text), cut.is_empty())
+    };
+    assert_eq!(import(4_096), ("bc".into(), "bc".into(), true));
+    assert_eq!(import(4_097), (String::new(), String::new(), false));
+}
+
+/// `#name` links in table cells go to the slide of that name, or away when there is none.
+#[test]
+fn slide_links_in_table_cells_find_their_slide() {
+    use craft_pptx::text::Action;
+    let cell = |to: &str| format!(r##"<table:table-cell><text:p><text:a xlink:href="{to}">a</text:a></text:p></table:table-cell>"##);
+    let cells = ["#P", "#none", "https://example.org"].map(cell).concat();
+    let (p, _) = report(&format!("<draw:frame {FRAME}><table:table><table:table-row>{cells}</table:table-row></table:table></draw:frame>"));
+    let links: Vec<_> =
+        first_table(&p).rows[0].cells.iter().map(|c| c.text.paragraphs[0].runs[0].props.link.as_ref().map(|l| l.action.clone())).collect();
+    assert_eq!(links, [Some(Action::Slide { slide: p.slides[0].id }), None, Some(Action::Url { url: "https://example.org".into() })]);
+}
+
+/// A group counts towards the shape limit along with its children.
+#[test]
+fn a_group_takes_its_place_before_its_children() {
+    fn count(shapes: &[craft_pptx::Shape]) -> usize {
+        shapes.iter().map(|s| 1 + if let ShapeKind::Group { children, .. } = &s.kind { count(children) } else { 0 }).sum()
+    }
+    let import = |rects: usize| {
+        let rect = r#"<draw:rect svg:x="0cm" svg:y="0cm" svg:width="1cm" svg:height="1cm"/>"#;
+        let (p, cut) = report(&format!("<draw:g>{}</draw:g>", rect.repeat(rects)));
+        (count(&p.slides[0].shapes), cut.is_empty())
+    };
+    assert_eq!(import(19_999), (20_000, true));
+    assert_eq!(import(20_000), (20_000, false));
+}
+
+/// A list level takes its first definition, whatever else the style holds.
+#[test]
+fn list_levels_take_their_first_definition() {
+    let level = |n: &str, c: &str| format!(r#"<text:list-level-style-bullet text:level="{n}" text:bullet-char="{c}"/>"#);
+    let other = "<text:other/>".repeat(1_000);
+    let styles =
+        format!(r#"<text:list-style style:name="L">{other}{}</text:list-style>"#, [level("02", "x"), level("2", "b"), level("2", "c")].concat());
+    let body = format!(
+        r#"<draw:frame {FRAME}><draw:text-box><text:list text:style-name="L"><text:list-item><text:p>one</text:p><text:list><text:list-item><text:p>two</text:p></text:list-item></text:list></text:list-item></text:list></draw:text-box></draw:frame>"#
+    );
+    let p = import_page(&styles, &body);
+    let paras = &p.slides[0].shapes[0].text.as_ref().expect("text").paragraphs;
+    let bullets: Vec<_> = paras.iter().map(|q| q.props.bullet.clone()).collect();
+    use craft_pptx::text::Bullet;
+    assert_eq!(bullets, [Some(Bullet::None), Some(Bullet::Char { char: "b".into() })]);
 }
 
 /// A transition sound left out for the length of its path is reported.
