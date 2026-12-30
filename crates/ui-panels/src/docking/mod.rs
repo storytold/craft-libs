@@ -71,7 +71,7 @@ pub use window_menu::{WindowMenuRows, WindowMenuRowsOutput};
 
 use crate::contract::{
     Access, Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, Edit as _, EditResponse, Focus as _, MemoKey, MemoProps as _,
-    Name, Outcome, Pad, PaintUi, PartsCx, Pointer as _, Props as _, Role, Sizing, WordSetCx as _,
+    Meta as _, Name, Outcome, Pad, PaintUi, PartsCx, Pointer as _, Props as _, Role, Sizing, WordSetCx as _,
 };
 use crate::controls::disclosure::{Disclosure, DisclosureTurn};
 use crate::runtime::commands::CommandRef;
@@ -739,7 +739,12 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Component for SplitAr
     fn style(cx: &StyleCx<'_>, _: SplitAreaStyleKey<P>) -> SplitAreaStyle {
         // PLAN: the face cannot be measured with `cx.face` in `parts`: a body's measuring run lays the frames out in
         // `content_env` without running `parts`, so the thickness comes from the face's own size rule.
-        SplitAreaStyle { metrics: Metrics::new(), focus: cx.focus_look(), sizes: DockSizes::style(cx), fold: Disclosure::side(cx.control()) }
+        let button = cx.adjusted_style(Disclosure::style(cx, Disclosure::new(Bind::given(false)).style_key()));
+        let (padding, least) = (button.metrics.padding, button.metrics.min_size);
+        // The button is square, so the wider of its paddings counts both ways.
+        let around = (padding.start + padding.end).max(padding.top + padding.bottom);
+        let fold = (button.glyph.side + around).max(least.x).max(least.y);
+        SplitAreaStyle { metrics: Metrics::new(), focus: cx.focus_look(), sizes: DockSizes::style(cx), fold }
     }
 
     fn sense(&self) -> Sense {

@@ -16,7 +16,7 @@ use crate::runtime::focus::FocusPolicy;
 use crate::runtime::overlay::CloseReason;
 use crate::style::{ComponentStyle, Stateful, StyleColor, StyleCx, SurfaceKind, SurfaceLook, UiTokens};
 use craft_behavior::{Metrics, Sense};
-use egui::{CornerRadius, Id, Rect, Response, Ui};
+use egui::{Id, Rect, Response, Ui};
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -33,7 +33,6 @@ pub struct PanelStyle {
     /// A framed panel's outline: the frame surface's edge. Its corner radius, `shape.radius.panel`, is also the
     /// ring's.
     pub edge: SurfaceLook,
-    corners: CornerRadius,
 }
 
 /// What a panel reports: its response, the header action taken this pass and how it closed.
@@ -296,7 +295,6 @@ impl Component for Panel<'_> {
                 .radius(corners)
                 .border(cx.kind_edge(SurfaceKind::Frame, Stateful::new(cx.color(cx.tokens.color.line.border))), cx.tokens.stroke.thin)
                 .border_replaces_edge(),
-            corners,
         }
     }
 
@@ -309,7 +307,7 @@ impl Component for Panel<'_> {
             ui.draw().surface_look(cx.rect, &cx.style.edge, cx.state());
         }
         if cx.resolved.selected == Some(true) {
-            ui.draw().stroke(&PaintShape::Rect(cx.rect, cx.style.corners), StrokeWidth::Medium, cx.style.ring);
+            ui.draw().stroke(&PaintShape::Rect(cx.rect, cx.style.edge.radius), StrokeWidth::Medium, cx.style.ring);
         }
     }
 

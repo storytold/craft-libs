@@ -5,7 +5,7 @@ use super::words::RailWords;
 use crate::buttons::{IconButton, PopupMark};
 use crate::contract::overlay::{Anchor, Place};
 use crate::contract::{
-    Access, Common, Component, Cx, DragPreview, Focus as _, MeasureCx, Name, NoValue, Outcome, OverlayUi, Overlays as _, PaintUi, PartsCx,
+    Access, Common, Component, Cx, DragPreview, Focus as _, MeasureCx, Meta as _, Name, NoValue, Outcome, OverlayUi, Overlays as _, PaintUi, PartsCx,
     Pointer as _, PopupKind, Props as _, Remember as _, Role, Show as _, ShowContainer as _, Sizing, Trigger, WordSetCx as _,
 };
 use crate::display::TargetMark;
@@ -409,12 +409,14 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
 
     fn style(cx: &StyleCx<'_>, _: FlyoutButtonStyleKey<T>) -> FlyoutButtonStyle {
         let side = cx.env::<RailDensity>().button(cx.tokens);
+        let face = IconButton::new(IconId::new("more"));
+        let face = cx.adjusted_style(IconButton::style(cx, face.style_key()));
         FlyoutButtonStyle {
             metrics: Metrics::new().min_size(Vec2::splat(side)),
             focus: cx.focus_look(),
-            mark: PopupMark::tool_group_side(cx) + cx.tokens.space.gap.tight * 2.0,
-            painted: PopupMark::tool_group_side(cx) + cx.tokens.space.gap.tight,
-            glyph: PopupMark::glyph_side(cx),
+            mark: face.mark + face.mark_inset * 2.0,
+            painted: face.mark + face.mark_inset,
+            glyph: face.glyph.side,
             glyphs: cx.glyph_role(),
         }
     }
@@ -830,7 +832,7 @@ impl Component for TearOffBar {
     /// Three short lines across the middle of the bar.
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let style = cx.style;
-        let centre = cx.rect.center();
+        let centre = cx.content_rect.center();
         for step in [-1.0, 0.0, 1.0] {
             let x = centre.x + step * style.gap;
             let line = vec![Pos2::new(x, centre.y - style.grip / 2.0), Pos2::new(x, centre.y + style.grip / 2.0)];
