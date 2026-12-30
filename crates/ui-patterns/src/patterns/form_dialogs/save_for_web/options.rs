@@ -10,13 +10,13 @@ use crate::runtime::requests::ColorRequest;
 
 use crate::buttons::{Button, IconButton};
 use crate::choice::{CellMarks, Checkbox, Swatch, SwatchTable};
-use crate::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Trigger, clicked};
+use crate::contract::{Bind, Entry, Gap, Props as _, Show as _, ShowContainer as _, Sizing, Trigger, clicked};
 
 use crate::display::{Shade, Text};
 use crate::form::{Field, FieldGroup, SliderField, SliderFieldLayout};
 
 use super::model::set_pixels;
-use crate::layout_components::Row;
+use crate::layout_components::{Row, Stack};
 use crate::menu::{Menu, MenuItem};
 use crate::patterns::form_dialogs::{LinkedSize, Resample, resize_from_scale};
 use crate::patterns::presets::{
@@ -36,6 +36,22 @@ use craft_theme::{Rgba, Srgba};
 
 use egui::Ui;
 use std::ops::RangeInclusive;
+
+// Keep file-action words separate so existing exhaustive SaveForWebWords literals remain valid.
+craft_ui::words! {
+    /// The optional color table file actions.
+    struct TableFileWords {
+        save_table: "saveForWeb.saveTable" = "Save Color Table…";
+        load_table: "saveForWeb.loadTable" = "Load Color Table…";
+    }
+}
+
+craft_ui::words! {
+    /// The optional button that opens the host's output settings.
+    struct OutputSettingsWords {
+        open: "saveForWeb.outputSettings" = "Output Settings…";
+    }
+}
 
 /// The range of a percent slider.
 const PERCENT: RangeInclusive<f64> = 0.0..=100.0;
@@ -64,11 +80,17 @@ fn whole(units: &Units, name: Label, value: f64, range: RangeInclusive<f64>) -> 
 
 /// A slider row named `label` over `range`, in percent when `percent`; the whole number it reports.
 fn slider(ui: &mut Ui, label: &Label, key: &'static str, value: u8, range: RangeInclusive<f64>, percent: bool) -> Option<u8> {
+    slider_when(ui, label, key, value, range, percent, true)
+}
+
+/// [`slider`], greyed and taking no input unless `enabled`.
+fn slider_when(ui: &mut Ui, label: &Label, key: &'static str, value: u8, range: RangeInclusive<f64>, percent: bool, enabled: bool) -> Option<u8> {
     let mut picked = None;
     row(ui, label, key, |ui| {
         let mut slider = SliderField::new(label.clone(), Bind::given(f64::from(value)), range.clone())
             .step(1.0)
             .id_salt("slider")
+            .enabled(enabled)
             .layout(SliderFieldLayout::Inline);
         if percent {
             slider = slider.unit_kind(UnitKind::Percent);
@@ -102,6 +124,12 @@ pub(super) struct Kit<'k> {
     pub(super) document: &'k WebDocument,
     /// "Optimize to File Size…" shows.
     pub(super) optimize: bool,
+    /// The table menu has Save Color Table… and Load Color Table….
+    pub(super) table_files: bool,
+    /// Embed Color Profile is greyed: the document has no profile the host writes.
+    pub(super) profile_unavailable: bool,
+    /// "Output Settings…" shows.
+    pub(super) output_settings: bool,
     /// The document has slices: the Slices choice shows.
     pub(super) has_slices: bool,
 }
@@ -112,10 +140,14 @@ pub(super) struct Asked {
     /// The matte or palette colour request.
     pub(super) color: Option<ColorRequest>,
     pub(super) presets: Vec<WebPresetEvent>,
+    /// The picked preset's name. Its table event follows any restore from the pick's settings.
+    pub(super) picked_preset: Option<String>,
     pub(super) table: Vec<ColorTableEvent>,
     /// The Optimize rows opened: the host answers the opening size.
     pub(super) optimize_open: bool,
     pub(super) optimize_request: Option<OptimizeRequest>,
+    /// Output Settings… was pressed: the host opens its settings.
+    pub(super) output_settings: bool,
 }
 
 /// The settings column over `options`; the Output size `live.link`, the Color Table's selection, the Preset row's
@@ -123,29 +155,39 @@ pub(super) struct Asked {
 pub(super) fn show(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, live: &mut Live, asked: &mut Asked) {
     let Kit { words, sizing, units, has_slices, document, .. } = *kit;
     let vector = matches!(document, WebDocument::Vector { .. });
-    FieldGroup::new(words.settings.clone()).show(ui, |ui, _| {
-        preset_row(ui, kit, options, live, asked);
-        if kit.optimize {
-            optimize_rows(ui, kit, options, live, asked);
-        }
-        format_row(ui, kit, options);
-        format_options(ui, kit, options);
+    FieldGroup::new(words.settings.clone()).gap(Gap::Section).show(ui, |ui, _| {
+        Stack::new().sizing(Sizing::FillWidth).id_salt("presets").show(ui, |ui, _| {
+            preset_row(ui, kit, options, live, asked);
+            if kit.optimize {
+                optimize_rows(ui, kit, options, live, asked);
+            }
+        });
+        Stack::new().sizing(Sizing::FillWidth).id_salt("encoding").show(ui, |ui, _| {
+            format_row(ui, kit, options);
+            format_options(ui, kit, options);
+        });
         if options.format.indexed() {
             color_table_section(ui, kit, live, asked);
         }
-        if options.has_matte() {
-            matte_row(ui, words, options, &mut asked.color);
-        }
-        if let Some(on) = check(ui, &words.convert_srgb, "srgb", options.convert_srgb) {
-            options.convert_srgb = on;
-        }
-        metadata_row(ui, words, options);
-        if vector {
-            output_row(ui, words, options);
-        }
-        if has_slices {
-            slices_rows(ui, words, options, vector);
-        }
+        Stack::new().sizing(Sizing::FillWidth).id_salt("output").show(ui, |ui, _| {
+            if options.has_matte() {
+                matte_row(ui, words, options, &mut asked.color);
+            }
+            if let Some(on) = check(ui, &words.convert_srgb, "srgb", options.convert_srgb) {
+                options.convert_srgb = on;
+            }
+            metadata_row(ui, words, options);
+            if vector {
+                output_row(ui, words, options);
+            }
+            if has_slices {
+                slices_rows(ui, words, options, vector);
+            }
+            if kit.output_settings {
+                let words = Env::of(ui).words::<OutputSettingsWords>();
+                asked.output_settings |= clicked(&Button::new(words.open.clone()).id_salt("output-settings").show(ui));
+            }
+        });
         size_section(ui, words, sizing, units, &mut live.link, options, document);
     });
 }
@@ -174,8 +216,10 @@ fn preset_rows(names: &&[String], _: &Env) -> Vec<PresetRow<String>> {
 fn preset_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, live: &mut Live, asked: &mut Asked) {
     let Kit { words, presets, .. } = *kit;
     let names: Vec<String> = presets.iter().map(|preset| preset.name.clone()).collect();
+    live.follow_pick(&names);
     let rows = PresetSource::new(names.as_slice(), PresetFns::new(preset_rows));
-    let held = presets.iter().find(|preset| preset.is_set_in(options)).map(|preset| preset.name.clone());
+    let picked = presets.iter().find(|preset| live.picked_preset.as_ref() == Some(&preset.name) && preset.is_set_in(options));
+    let held = picked.or_else(|| presets.iter().find(|preset| preset.is_set_in(options))).map(|preset| preset.name.clone());
     let picker = PresetPicker::new(words.preset.clone(), Bind::given(held), &rows, Bind::bound(&mut live.preset))
         .field(PickerField::Name)
         .placeholder(words.unnamed.clone());
@@ -191,12 +235,18 @@ fn preset_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, live:
             NamedPresetEvent::Apply(key) => {
                 if let Some(preset) = presets.iter().find(|preset| preset.name == key) {
                     apply_preset(options, preset);
+                    asked.picked_preset = Some(key);
                 }
             }
             NamedPresetEvent::Create { name, .. } => {
                 asked.presets.push(WebPresetEvent::Saved(WebPreset::new(name, options.without_document_fields())));
             }
-            NamedPresetEvent::Rename { key, text, .. } => asked.presets.push(WebPresetEvent::Renamed { from: key, to: text }),
+            NamedPresetEvent::Rename { key, text, .. } => {
+                if live.picked_preset.as_ref() == Some(&key) {
+                    live.renamed_preset = Some(text.clone());
+                }
+                asked.presets.push(WebPresetEvent::Renamed { from: key, to: text });
+            }
             NamedPresetEvent::Delete(key) => asked.presets.push(WebPresetEvent::Deleted(key)),
             _ => {}
         }
@@ -289,12 +339,15 @@ fn format_options(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions) {
                     options.colors = v.round().clamp(*COLORS.start(), *COLORS.end()) as u16;
                 }
             });
-            dither_row(ui, words, options, true);
+            dither_row(ui, words, options);
             if let Some(amount) = slider(ui, &words.amount, "amount", options.dither_amount, PERCENT, true) {
                 options.dither_amount = amount;
             }
             if let Some(on) = check(ui, &words.transparency, "transparency", options.transparency) {
                 options.transparency = on;
+            }
+            if options.transparency {
+                transparency_dither_rows(ui, words, options);
             }
             if let Some(on) = check(ui, &words.interlaced, "interlaced", options.interlaced) {
                 options.interlaced = on;
@@ -307,6 +360,10 @@ fn format_options(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions) {
             {
                 options.lossy = lossy;
             }
+            // PNG-8 has Embed Color Profile where GIF has Lossy.
+            if options.format == WebFormat::Png8 {
+                embed_profile_row(ui, kit, options);
+            }
         }
         WebFormat::Jpeg => {
             quality_row(ui, words, options);
@@ -316,9 +373,7 @@ fn format_options(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions) {
             if let Some(on) = check(ui, &words.optimized_box, "optimized", options.optimized) {
                 options.optimized = on;
             }
-            if let Some(on) = check(ui, &words.embed_profile, "profile", options.embed_profile) {
-                options.embed_profile = on;
-            }
+            embed_profile_row(ui, kit, options);
         }
         WebFormat::WebP => {
             if let Some(on) = check(ui, &words.lossless, "lossless", options.lossless) {
@@ -330,11 +385,16 @@ fn format_options(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions) {
             if let Some(on) = check(ui, &words.transparency, "transparency", options.transparency) {
                 options.transparency = on;
             }
-            if let Some(on) = check(ui, &words.embed_profile, "profile", options.embed_profile) {
-                options.embed_profile = on;
+            embed_profile_row(ui, kit, options);
+        }
+        WebFormat::Wbmp => {
+            // The same list as GIF and PNG-8, and the amount, greyed with No Dither (photocraft#26490).
+            dither_row(ui, words, options);
+            let dithered = options.dither != Dither::None;
+            if let Some(amount) = slider_when(ui, &words.amount, "amount", options.dither_amount, PERCENT, true, dithered) {
+                options.dither_amount = amount;
             }
         }
-        WebFormat::Wbmp => dither_row(ui, words, options, false),
         WebFormat::Png24 => {
             if let Some(on) = check(ui, &words.transparency, "transparency", options.transparency) {
                 options.transparency = on;
@@ -342,7 +402,21 @@ fn format_options(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions) {
             if let Some(on) = check(ui, &words.interlaced, "interlaced", options.interlaced) {
                 options.interlaced = on;
             }
+            embed_profile_row(ui, kit, options);
         }
+    }
+}
+
+/// Embed Color Profile, greyed while the host has no profile to write for the document. Greyed, it shows unticked, as
+/// no profile is written, and the setting stays as it is.
+fn embed_profile_row(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions) {
+    let shown = Checkbox::new(Bind::given(options.embed_profile && !kit.profile_unavailable))
+        .label(kit.words.embed_profile.clone())
+        .id_salt("profile")
+        .enabled(!kit.profile_unavailable)
+        .show(ui);
+    if let Some(on) = shown.value().cloned() {
+        options.embed_profile = on;
     }
 }
 
@@ -496,6 +570,14 @@ fn color_table_section(ui: &mut Ui, kit: &Kit<'_>, live: &mut Live, asked: &mut 
                 if MenuItem::new(words.delete_color.clone()).enabled(!selected.is_empty()).show(ui).ran {
                     asked.table.push(ColorTableEvent { edit: ColorTableEdit::Delete, colors: selected.clone() });
                 }
+                if kit.table_files {
+                    let file_words = Env::of(ui).words::<TableFileWords>();
+                    for (label, edit) in [(&file_words.save_table, ColorTableEdit::Save), (&file_words.load_table, ColorTableEdit::Load)] {
+                        if MenuItem::new(label.clone()).show(ui).ran {
+                            asked.table.push(ColorTableEvent { edit, colors: Vec::new() });
+                        }
+                    }
+                }
             });
         });
     });
@@ -538,21 +620,40 @@ fn output_row(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOpti
     });
 }
 
-/// The Dither list; WBMP has no Noise.
-fn dither_row(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOptions, noise: bool) {
-    let mut entries = vec![
+/// The Dither list of GIF, PNG-8 and WBMP.
+fn dither_row(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOptions) {
+    let entries = [
         Entry::new(Dither::None, words.no_dither.clone()),
         Entry::new(Dither::Diffusion, words.diffusion.clone()),
         Entry::new(Dither::Pattern, words.pattern.clone()),
+        Entry::new(Dither::Noise, words.noise.clone()),
     ];
-    if noise {
-        entries.push(Entry::new(Dither::Noise, words.noise.clone()));
-    }
     row(ui, &words.dither, "dither", |ui| {
         if let Some(dither) = Select::new(words.dither.clone(), Bind::given(options.dither), &entries).show(ui).value().cloned() {
             options.dither = dither;
         }
     });
+}
+
+/// GIF and PNG-8 with Transparency: the Transparency Dither list and, for Diffusion, its amount.
+fn transparency_dither_rows(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOptions) {
+    let entries = [
+        Entry::new(Dither::None, words.no_transparency_dither.clone()),
+        Entry::new(Dither::Diffusion, words.diffusion.clone()),
+        Entry::new(Dither::Pattern, words.pattern.clone()),
+        Entry::new(Dither::Noise, words.noise.clone()),
+    ];
+    row(ui, &words.transparency_dither, "transparency-dither", |ui| {
+        let select = Select::new(words.transparency_dither.clone(), Bind::given(options.transparency_dither), &entries);
+        if let Some(dither) = select.show(ui).value().cloned() {
+            options.transparency_dither = dither;
+        }
+    });
+    if options.transparency_dither == Dither::Diffusion
+        && let Some(amount) = slider(ui, &words.transparency_amount, "transparency-amount", options.transparency_dither_amount, PERCENT, true)
+    {
+        options.transparency_dither_amount = amount;
+    }
 }
 
 /// The Matte button, which asks the app's colour picker, and the matte as hexadecimal text.
@@ -654,14 +755,14 @@ fn size_section(
                     }
                 });
             }
-            WebDocument::Vector { artboards } => vector_rows(ui, words, options, artboards),
+            WebDocument::Vector { artboards, artboard_fill_control } => vector_rows(ui, words, options, artboards, *artboard_fill_control),
         }
     });
 }
 
 /// A vector document's rows of Image Size: Anti-aliasing, Clip to Artboard and, while clipped with more than one
 /// artboard, the Artboard.
-fn vector_rows(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOptions, artboards: &[String]) {
+fn vector_rows(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOptions, artboards: &[String], artboard_fill_control: bool) {
     let entries = [
         Entry::new(WebAntiAlias::None, words.anti_alias_none.clone()),
         Entry::new(WebAntiAlias::Art, words.anti_alias_art.clone()),
@@ -674,6 +775,17 @@ fn vector_rows(ui: &mut Ui, words: &SaveForWebWords, options: &mut SaveForWebOpt
     });
     if let Some(on) = check(ui, &words.clip_to_artboard, "clip", options.clip_to_artboard) {
         options.clip_to_artboard = on;
+    }
+    if artboard_fill_control
+        && let Some(on) = Checkbox::new(Bind::given(options.include_artboard_fill))
+            .label(words.include_artboard_fill.clone())
+            .id_salt("include-artboard-fill")
+            .enabled(options.clip_to_artboard)
+            .show(ui)
+            .value()
+            .copied()
+    {
+        options.include_artboard_fill = on;
     }
     if options.clip_to_artboard && artboards.len() > 1 {
         let entries: Vec<Entry<usize>> = artboards.iter().enumerate().map(|(at, name)| Entry::new(at, Label::from(name.clone()))).collect();

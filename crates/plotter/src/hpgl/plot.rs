@@ -35,6 +35,7 @@ pub(super) const TICKS: &str = "tick marks (XT, YT) were left out";
 pub(super) const RASTER: &str = "raster images in the file were left out";
 pub(super) const HATCHES: &str = "hatched and patterned fills are filled solid";
 pub(super) const WINDOW: &str = "the input window doesn't clip the art";
+const PLOT_SIZE: &str = "declared plot dimensions (PS) were ignored";
 pub(super) const PAGES: &str = "the art of later pages is drawn over the first page";
 pub(super) const FAR_AWAY: &str = "objects far outside the drawing were left out";
 pub(super) const TOO_MANY: &str = "the file has more than 1,048,576 objects: the rest are left out";
@@ -800,6 +801,8 @@ impl Plot {
     /// An instruction polygon mode ignores: its parameters (or text) are read.
     fn skip_op(&mut self, op: [u8; 2], lex: &mut Lexer) {
         match &op {
+            // Plot dimensions are ignored in every mode, with the same warning and parsing.
+            b"PS" => self.other_op(op, lex),
             b"LB" | b"BL" | b"WD" => lex.label(self.terminator),
             b"DT" => {
                 lex.char();
@@ -1264,6 +1267,14 @@ impl Plot {
                 if lex.numbers(&mut v) == 4 {
                     self.warn(WINDOW);
                 }
+            }
+            b"PS" => {
+                // The default scaling points depend on the device's hard-clip limits.
+                if lex.numbers(&mut v) > 0 {
+                    self.warn(PLOT_SIZE);
+                }
+                // Preserve skipping quoted junk so it cannot become drawing instructions.
+                lex.params();
             }
             _ if super::IGNORED.contains(&op) => lex.params(),
             _ => {

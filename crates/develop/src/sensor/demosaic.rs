@@ -14,7 +14,7 @@
 
 mod ahd;
 pub(super) mod bilinear;
-mod malvar;
+pub(super) mod malvar;
 mod ppg;
 mod xtrans;
 

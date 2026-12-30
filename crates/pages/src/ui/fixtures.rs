@@ -88,6 +88,7 @@ pub fn demo_placed(count: usize, origin: Pos2) -> Vec<PlacedPage> {
                 rect: Rect::from_min_size(pos2(origin.x, top), Vec2::new(width, height)),
                 scale: 1.0,
                 band: (0.0, height),
+                partner: None,
                 picture: TextureState::Missing,
                 picture_revision: None,
             }

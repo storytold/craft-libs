@@ -3,6 +3,18 @@
 craft-libs releases give applications a fixed dependency baseline. Consumers decide when to
 upgrade; development on `main` is not a reason to refresh a working application's pins.
 
+## Current publication status (2026-12-22)
+
+The initial workspace version is `0.1.0`. No corresponding `v0.1.0` Git tag or
+GitHub Release was published at this review. The `v0.1.0` entry in the
+[changelog](../CHANGELOG.md) describes the intended first release, which remains
+unpublished. Until a release tag is available,
+use the consumer's reviewed immutable Git revision consistently across its
+shared dependencies. The workspace version alone does not identify a released
+source revision. The README's planned tag example is being addressed by
+[issue #2084](https://github.com/storytold/craft-libs/issues/2084) and
+[PR #3262](https://github.com/storytold/craft-libs/pull/3262).
+
 ## One workspace, one release
 
 All crates inherit `workspace.package.version` and ship together under an annotated `vX.Y.Z`
@@ -18,7 +30,7 @@ Publishing to crates.io will be a separate step; these tags do not imply registr
 
 ## Compatibility while versions are 0.x
 
-The initial release is `0.1.0`. APIs are still developing, but compatibility within a minor
+The planned initial release version is `0.1.0`. APIs are still developing, but compatibility within a minor
 release line is intentional:
 
 - **Patch (`0.1.0` → `0.1.1`):** compatible fixes, documentation and additive APIs that preserve

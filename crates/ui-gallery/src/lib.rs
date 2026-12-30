@@ -10,6 +10,9 @@ pub mod foundations;
 // The mock editor window.
 pub mod mock;
 
+// The mock apps of the other shell types.
+pub mod mock_apps;
+
 /// The gallery window's default size, in points.
 pub const WINDOW: [f32; 2] = [1280.0, 800.0];
 
@@ -22,6 +25,8 @@ type Registered = fn(&mut craft_ui::testing::Registry);
 #[allow(unused_mut, clippy::vec_init_then_push)]
 fn crates() -> Vec<(&'static str, Registered)> {
     let mut crates: Vec<(&'static str, Registered)> = Vec::new();
+    #[cfg(feature = "artcraft-ui")]
+    crates.push(("craft-artcraft-ui", craft_artcraft_ui::testing::register));
     #[cfg(feature = "automation")]
     crates.push(("craft-automation", craft_automation::testing::register));
     #[cfg(feature = "browse")]
@@ -38,6 +43,8 @@ fn crates() -> Vec<(&'static str, Registered)> {
     crates.push(("craft-menu", craft_menu::testing::register));
     #[cfg(feature = "pages")]
     crates.push(("craft-pages", craft_pages::testing::register));
+    #[cfg(feature = "plugin-ui")]
+    crates.push(("craft-plugin-ui", craft_plugin_ui::testing::register));
     #[cfg(feature = "print")]
     crates.push(("craft-print", craft_print::testing::register));
     #[cfg(feature = "review")]
@@ -46,10 +53,6 @@ fn crates() -> Vec<(&'static str, Registered)> {
     crates.push(("craft-table", craft_table::ui::testing::register));
     #[cfg(feature = "text")]
     crates.push(("craft-text", craft_text::testing::register));
-    #[cfg(feature = "theme-editor")]
-    crates.push(("craft-theme-editor", craft_theme_editor::testing::register));
-    #[cfg(feature = "theme-store")]
-    crates.push(("craft-theme-store", craft_theme_store::ui::register));
     #[cfg(feature = "timeline")]
     crates.push(("craft-timeline", craft_timeline::testing::register));
     #[cfg(feature = "audio")]

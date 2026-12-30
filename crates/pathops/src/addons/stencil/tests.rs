@@ -262,6 +262,14 @@ fn open_outlines_are_closed_as_a_fill_closes_them() {
     art.subpaths[0].closed = false;
     let b = run(&art, spec(4.0, 1, BridgeDirection::Vertical));
     assert_eq!((b.islands, b.bridges, b.unbridged), (1, 1, 0));
+
+    // Handles past the ends do not bend the edge that closes the outline.
+    let ends = &mut art.subpaths[0].anchors;
+    for (end, out) in [(0, false), (ends.len() - 1, true)] {
+        let to = ends[end].p + kurbo::Vec2::new(35.0, 25.0);
+        if out { ends[end].h_out = to } else { ends[end].h_in = to }
+    }
+    assert_eq!(run(&art, spec(4.0, 1, BridgeDirection::Vertical)).path, b.path);
 }
 
 #[test]
@@ -346,6 +354,15 @@ fn following_stops_past_the_limit_and_allows_the_closing_point() {
     square.to_bezpath_into(&mut bp);
     assert_eq!(follow(&bp, 0.01, 4).unwrap().len(), 5);
     assert!(matches!(follow(&bp, 0.01, 3), Err(PathOpsError::TooComplex)));
+}
+
+#[test]
+fn a_small_polygon_far_from_the_origin_keeps_its_area() {
+    let corners = |at: f64| [(at, at), (at + 5.0, at), (at + 5.0, at + 5.0), (at, at + 5.0)].map(|(x, y)| Point::new(x, y));
+    for at in [0.0, 1e9] {
+        assert_eq!(signed_area(&corners(at)), 25.0, "at {at}");
+    }
+    assert_eq!(signed_area(&[]), 0.0);
 }
 
 #[test]

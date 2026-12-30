@@ -53,7 +53,8 @@ impl Revision {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct TextureBudget {
-    /// The texture bytes held, 4 per texel, plus retained CPU source bytes.
+    /// The texture bytes held by the store, 4 per texel, plus retained CPU source bytes. Once the store releases a
+    /// texture, its bytes no longer count here, even if a memoized paint record keeps it allocated.
     pub max_bytes: usize,
     /// The entries held, pictures, empty and failed ones alike.
     pub max_entries: usize,
@@ -82,6 +83,19 @@ impl TextureBudget {
     }
 }
 
+/// What a store reports its held bytes to, and what it asks of the app when memory is short: the app's own count of
+/// what its textures hold. The store reports when it is given the ledger and whenever a put, an eviction or a forget
+/// changes what it holds; while `evict_requested` is true, the frame's first `state` or `put` drops every entry the
+/// previous frame did not show. Both calls run outside the store's lock.
+pub trait TextureLedger: Send + Sync {
+    /// The store now holds `bytes` of texture data. The count follows [`TextureBudget::max_bytes`], including
+    /// retained CPU source bytes and excluding textures held only by memoized paint records.
+    fn held(&self, bytes: usize);
+
+    /// Whether the app asks the store to drop what the frame did not show.
+    fn evict_requested(&self) -> bool;
+}
+
 /// A store's settings, read when the store is created (`TextureStore::in_context`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -93,6 +107,8 @@ pub struct TextureStoreOptions {
     pub filter: TextureOptions,
     /// The largest side of a picture the store puts on shared pages; `None` gives every picture a texture of its own.
     pub packed: Option<u32>,
+    /// Number of entries a packed store may hold before opening its first page.
+    pub pack_after: usize,
 }
 
 impl TextureStoreOptions {
@@ -112,7 +128,7 @@ impl TextureStoreOptions {
     }
 
     const fn with_budget(max_bytes: usize, max_entries: usize) -> Self {
-        Self { budget: TextureBudget::new(max_bytes, max_entries), filter: TextureOptions::LINEAR, packed: None }
+        Self { budget: TextureBudget::new(max_bytes, max_entries), filter: TextureOptions::LINEAR, packed: None, pack_after: 0 }
     }
 
     /// Puts pictures up to `max_side` texels per side on a few shared page textures written in place, so browsing
@@ -133,6 +149,15 @@ impl TextureStoreOptions {
     #[must_use]
     pub const fn packed_small(self) -> Self {
         self.packed(PAGE_SIDE / 4)
+    }
+
+    /// Delays the first page of a packed store until it grows past `entries`. The first entries keep
+    /// individual textures. Once a page exists the store continues packing, even after evictions.
+    /// By default the first eligible picture opens a page.
+    #[must_use]
+    pub const fn pack_after(mut self, entries: usize) -> Self {
+        self.pack_after = entries;
+        self
     }
 
     /// The sampling of every texture.
@@ -240,7 +265,7 @@ impl TextureState {
 pub struct TextureStatistics {
     /// Entries held: pictures, empty and failed ones.
     pub entries: usize,
-    /// Texture and retained CPU source bytes held.
+    /// Texture and retained CPU source bytes held by the store, counted as in [`TextureBudget::max_bytes`].
     pub bytes: usize,
     /// Uploads this frame.
     pub uploads: usize,
@@ -406,6 +431,8 @@ struct Inner<K> {
     entries: HashMap<K, Entry>,
     /// The shared pages of a packed store; none for an unpacked one.
     pages: Vec<Page>,
+    /// A page has opened at least once. Eviction can leave the store with no pages.
+    packing_started: bool,
     bytes: usize,
     /// The frame the upload counters are for, and the counters.
     upload_frame: u64,
@@ -419,6 +446,10 @@ struct Inner<K> {
     next_name: u64,
     /// Entry resources removed under the lock and freed after it is released.
     doomed: Vec<(Picture, Option<Attachment>)>,
+    /// Where the held bytes are reported; set once, by the loader that first gives one.
+    ledger: Option<Arc<dyn TextureLedger>>,
+    /// The frame the ledger was last asked about eviction in, so a rerun pass asks nothing again.
+    ledger_frame: Option<u64>,
 }
 
 /// The stores of one context and key type, by salt.
@@ -506,11 +537,29 @@ impl<K: TextureKey> TextureStore<K> {
     /// The store of `ctx` under `salt`, made with `options` the first time. Later calls with the same salt get the
     /// same store and ignore `options`.
     pub fn in_context(ctx: &Context, salt: impl Hash + Debug, options: TextureStoreOptions) -> Self {
-        let mut hasher = DefaultHasher::new();
-        salt.hash(&mut hasher);
-        let probe = Self { salt: hasher.finish(), name: format!("{salt:?}").into(), options, key: PhantomData };
+        let probe = Self { salt: Self::salt_of(&salt), name: format!("{salt:?}").into(), options, key: PhantomData };
         let options = probe.with(ctx, |inner| inner.options);
         Self { options, ..probe }
+    }
+
+    /// Takes the store of `ctx` under `id` ([`Self::salt_of`]) out of the context and returns its entries and pages for
+    /// the caller to drop: they hold app keys, sources and leases, whose destructors can make the store again. A store
+    /// that held bytes reports to its ledger that it holds none now, before a new one can report to the same ledger.
+    #[must_use = "the entries are dropped when nothing is locked"]
+    pub(super) fn remove(ctx: &Context, id: u64) -> impl Sized + use<K> {
+        memory::with(ctx, |stores: &mut Stores<K>| stores.by_salt.remove(&id)).map(|mut inner| {
+            if let Some(ledger) = inner.ledger.take().filter(|_| inner.bytes != 0) {
+                ledger.held(0);
+            }
+            inner
+        })
+    }
+
+    /// The key in runtime memory of the state under `salt`.
+    pub(super) fn salt_of(salt: &impl Hash) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        salt.hash(&mut hasher);
+        hasher.finish()
     }
 
     /// The hash of the salt: the key of this store's state in runtime memory, shared by the loader beside it.
@@ -518,16 +567,53 @@ impl<K: TextureKey> TextureStore<K> {
         self.salt
     }
 
-    /// Runs `f` on the store's state under the service lock, then frees the textures `f` removed. `f` makes no
-    /// call that reaches the context.
+    /// Runs `f` on the store's state under the service lock, then frees the textures `f` removed and reports a
+    /// change of the held bytes to the ledger. `f` makes no call that reaches the context.
     fn with<R>(&self, ctx: &Context, f: impl FnOnce(&mut Inner<K>) -> R) -> R {
-        let (out, doomed) = memory::with(ctx, |stores: &mut Stores<K>| {
+        let (out, doomed, report) = memory::with(ctx, |stores: &mut Stores<K>| {
             let inner = stores.by_salt.entry(self.salt).or_insert_with(|| Inner::new(Arc::clone(&self.name), self.options));
+            let before = inner.bytes;
             let out = f(inner);
-            (out, std::mem::take(&mut inner.doomed))
+            let report = inner.ledger.as_ref().filter(|_| inner.bytes != before).map(|ledger| (Arc::clone(ledger), inner.bytes));
+            (out, std::mem::take(&mut inner.doomed), report)
         });
         drop(doomed);
+        // The ledger is app code, which may take its own locks: it hears outside the service lock.
+        if let Some((ledger, bytes)) = report {
+            ledger.held(bytes);
+        }
         out
+    }
+
+    /// Gives the store `ledger` and reports what it holds, unless it has one: as with the options, the first one
+    /// given stays.
+    pub(super) fn set_ledger(&self, ctx: &Context, ledger: Arc<dyn TextureLedger>) {
+        let fresh = self.with(ctx, |inner| {
+            if inner.ledger.is_some() {
+                return None;
+            }
+            inner.ledger = Some(Arc::clone(&ledger));
+            Some(inner.bytes)
+        });
+        if let Some(bytes) = fresh {
+            ledger.held(bytes);
+        }
+    }
+
+    /// At the frame's first `put`, makes room when the ledger asks. A rerun pass shares the frame's number, so it asks
+    /// nothing again.
+    fn answer_ledger(&self, ctx: &Context, frame: u64) {
+        if let Some(ledger) = self.with(ctx, |inner| inner.ledger_due(frame)) {
+            self.make_room(ctx, frame, &*ledger);
+        }
+    }
+
+    /// Drops every unit the previous frame did not show when `ledger` asks for room. At the frame's first call nothing is
+    /// seen yet, so the last finished frame (`frame - 1`) is what "shown" means here: what is on screen stays.
+    fn make_room(&self, ctx: &Context, frame: u64, ledger: &dyn TextureLedger) {
+        if ledger.evict_requested() {
+            self.with(ctx, |inner| inner.drop_units(frame.saturating_sub(1), false));
+        }
     }
 
     /// What `key` shows for `revision` (see `TextureState`), and marks the entry seen this frame.
@@ -536,7 +622,18 @@ impl<K: TextureKey> TextureStore<K> {
     /// - No entry, or an empty or failed one of another revision: `Missing`.
     pub fn state(&self, ctx: &Context, key: &K, revision: Revision) -> TextureState {
         let frame = pass::root_frame_nr(ctx);
-        self.with(ctx, |inner| inner.state(key, revision, frame))
+        // The frame check shares the call's own lock: a store without a ledger takes one lock, as always.
+        let answer = self.with(ctx, |inner| match inner.ledger_due(frame) {
+            Some(ledger) => Err(ledger),
+            None => Ok(inner.state(key, revision, frame)),
+        });
+        match answer {
+            Ok(state) => state,
+            Err(ledger) => {
+                self.make_room(ctx, frame, &*ledger);
+                self.with(ctx, |inner| inner.state(key, revision, frame))
+            }
+        }
     }
 
     /// Stores `image` as `key`'s picture at `revision` and returns it: in place when the key has a texture (same
@@ -555,11 +652,12 @@ impl<K: TextureKey> TextureStore<K> {
 
     fn put_attached(&self, ctx: &Context, key: K, revision: Revision, image: ColorImage, attachment: Option<Attachment>) -> CachedTexture {
         let frame = pass::root_frame_nr(ctx);
+        self.answer_ledger(ctx, frame);
         let side = texture_side(ctx);
         let source = texels(image.size);
         let factor = texture_factor(source, side);
         let image = fit_image(image, side);
-        let (texture, picture) = match self.put_packed(ctx, image, frame, side) {
+        let (texture, picture) = match self.put_packed(ctx, &key, image, frame, side) {
             Ok(packed) => packed,
             Err(image) => {
                 let size = texels(image.size);
@@ -598,7 +696,7 @@ impl<K: TextureKey> TextureStore<K> {
 
     /// Uploads `image` onto a packed page without installing its entry; gives it back when it needs a texture of its
     /// own. Two passes of one frame share its number, so a page drawn from in the first pass is kept in the second.
-    fn put_packed(&self, ctx: &Context, image: ColorImage, frame: u64, side: u32) -> Result<(CachedTexture, Picture), ColorImage> {
+    fn put_packed(&self, ctx: &Context, key: &K, image: ColorImage, frame: u64, side: u32) -> Result<(CachedTexture, Picture), ColorImage> {
         let size = texels(image.size);
         let Some(max_side) = self.options.packed else {
             return Err(image);
@@ -607,7 +705,17 @@ impl<K: TextureKey> TextureStore<K> {
         if size.width == 0 || size.height == 0 || size.width.max(size.height) > max_side.min(page_side) {
             return Err(image);
         }
-        let Some(spot) = self.with(ctx, |inner| inner.spot(size, frame, page_side)) else {
+        let spot = self.with(ctx, |inner| {
+            let limit = self.options.pack_after;
+            if limit > 0 && !inner.packing_started {
+                let entries = inner.entries.len();
+                if entries < limit || (entries == limit && inner.entries.contains_key(key)) {
+                    return None;
+                }
+            }
+            inner.spot(size, frame, page_side)
+        });
+        let Some(spot) = spot else {
             return Err(image);
         };
         // Texture work runs outside the service lock, as `put`'s upload does.
@@ -629,6 +737,19 @@ impl<K: TextureKey> TextureStore<K> {
         textures::replace_region(&mut handle, origin, image, self.options.filter);
         let texture = CachedTexture { id: handle.id(), size, origin, page: PixelSize::new(page_side, page_side) };
         Ok((texture, Picture::Packed { page, origin, size }))
+    }
+
+    /// Keeps `key`'s own texture alive as long as the paint being recorded: a settled memoized view replays shapes that
+    /// hold the texture's id without asking the store again, so the entry can be evicted meanwhile. Call it where the
+    /// texture is painted, after `put`, `get_or_put` or `state`. Does nothing outside a recorded run, for a key with
+    /// no texture, and for a picture on a packed page: it does not hold the page. After eviction, the recorded
+    /// texture's bytes fall outside the store's [`TextureBudget::max_bytes`], statistics and ledger reports.
+    pub fn keep_for_replay(&self, ctx: &Context, key: &K) {
+        if crate::runtime::replay::recording(ctx)
+            && let Some(handle) = self.with(ctx, |inner| inner.handle_of(key))
+        {
+            super::texture_id(ctx, Arc::new(handle));
+        }
     }
 
     /// Updates part of `key`'s picture in place and moves the entry to `revision`: `image` goes at `origin`, both
@@ -714,6 +835,7 @@ impl<K: TextureKey> TextureStore<K> {
 
     fn put_marker(&self, ctx: &Context, key: K, revision: Revision, picture: Picture, attachment: Option<Attachment>) {
         let frame = pass::root_frame_nr(ctx);
+        self.answer_ledger(ctx, frame);
         self.with(ctx, |inner| {
             inner.store(key, Entry { revision, picture, attachment, seen: frame });
             inner.evict(frame);
@@ -841,6 +963,7 @@ impl<K: TextureKey> Inner<K> {
             options,
             entries: HashMap::new(),
             pages: Vec::new(),
+            packing_started: false,
             bytes: 0,
             upload_frame: 0,
             uploads: 0,
@@ -850,6 +973,8 @@ impl<K: TextureKey> Inner<K> {
             name,
             next_name: 0,
             doomed: Vec::new(),
+            ledger: None,
+            ledger_frame: None,
         }
     }
 
@@ -921,6 +1046,7 @@ impl<K: TextureKey> Inner<K> {
         let origin = page.place(size)?;
         self.bytes += byte_size(PixelSize::new(side, side));
         self.pages.push(page);
+        self.packing_started = true;
         Some((self.pages.len() - 1, origin))
     }
 
@@ -1004,25 +1130,39 @@ impl<K: TextureKey> Inner<K> {
         true
     }
 
+    /// The ledger to ask, once per frame: `None` after the frame's first call, or without a ledger.
+    fn ledger_due(&mut self, frame: u64) -> Option<Arc<dyn TextureLedger>> {
+        if self.ledger_frame == Some(frame) {
+            return None;
+        }
+        self.ledger_frame = Some(frame);
+        self.ledger.clone()
+    }
+
     fn within_budget(&self) -> bool {
         self.bytes <= self.options.budget.max_bytes && self.entries.len() <= self.options.budget.max_entries
     }
 
-    /// Drops the least recently seen units until the budget holds, never one seen in `frame` or the frame before. A
-    /// unit is an entry with a texture of its own, an empty or failed entry, or a whole page of a packed store with
-    /// its pictures. A packed entry can release retained source bytes independently; without those bytes it goes
-    /// alone only for the entry count while the byte budget holds.
+    /// Drops the least recently seen units until the budget holds, never one seen in `frame` or the frame before.
     fn evict(&mut self, frame: u64) {
         if self.within_budget() {
             return;
         }
-        let protected = frame.saturating_sub(1);
+        self.drop_units(frame.saturating_sub(1), true);
+    }
+
+    /// Drops the units last seen before the frame `protected`, least recently seen first; with `to_budget`, only until
+    /// the budget holds, else every one. A unit is an entry with a texture of its own, an empty or failed entry, or a
+    /// whole page of a packed store with its pictures. A packed entry can release retained source bytes
+    /// independently; without those bytes, on the way to the budget, it goes alone only for the entry count while the
+    /// byte budget holds.
+    fn drop_units(&mut self, protected: u64, to_budget: bool) {
         let mut units: Vec<(u64, Unit<K>)> =
             self.entries.iter().filter(|(_, entry)| entry.seen < protected).map(|(key, entry)| (entry.seen, Unit::Entry(key.clone()))).collect();
         units.extend(self.pages.iter().filter(|page| page.seen < protected && !page.leased()).map(|page| (page.seen, Unit::Page(page.handle.id()))));
         units.sort_by_key(|(seen, _)| *seen);
         for (_, unit) in units {
-            if self.within_budget() {
+            if to_budget && self.within_budget() {
                 break;
             }
             match unit {
@@ -1030,7 +1170,7 @@ impl<K: TextureKey> Inner<K> {
                     let page_only = self.entries.get(&key).is_some_and(|entry| {
                         matches!(entry.picture, Picture::Packed { .. }) && entry.attachment.as_ref().is_none_or(|attachment| attachment.bytes == 0)
                     });
-                    if page_only && self.bytes > self.options.budget.max_bytes {
+                    if to_budget && page_only && self.bytes > self.options.budget.max_bytes {
                         continue;
                     }
                     if self.remove(&key) {
