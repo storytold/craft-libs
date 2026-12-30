@@ -13,7 +13,8 @@ use craft_theme::Srgba;
 use super::value::{ColorStop, GradientStops, OpacityStop, StopRow, StopRows};
 
 /// Gives the colour, with alpha, of a gradient at a location 0..=1. Draws the ramp and colours
-/// new stops; the default is [`default_sampler`].
+/// new stops; the default is [`default_sampler`]. The midpoint diamonds are where a sampler that
+/// holds a midpoint as [`half_mix`] does mixes two stops half and half.
 pub type Sampler = dyn Fn(&GradientStops, f32) -> Srgba;
 
 /// What an Alt-drag of a colour stop does when it is held over another colour stop.
@@ -174,11 +175,17 @@ pub(crate) fn locations(stops: &GradientStops, row: StopRow) -> Vec<f32> {
     }
 }
 
-/// Where the midpoint after stop `i` of `row` is, 0..=1 of the bar.
+/// Where a segment whose first stop stores `midpoint` mixes half and half, as a share of the segment: the midpoint
+/// held to 0.01..=0.99, and the middle for one that is not a number.
+pub fn half_mix(midpoint: f32) -> f32 {
+    if midpoint.is_nan() { 0.5 } else { midpoint.clamp(0.01, 0.99) }
+}
+
+/// Where the segment after stop `i` of `row` mixes half and half ([`half_mix`]), 0..=1 of the bar.
 #[cfg(feature = "ui")]
 pub(crate) fn midpoint_at(stops: &GradientStops, row: StopRow, i: usize) -> f32 {
     let at = locations(stops, row);
-    at[i] + (at[i + 1] - at[i]) * midpoint(stops, row, i)
+    at[i] + (at[i + 1] - at[i]) * half_mix(midpoint(stops, row, i))
 }
 
 /// Inserts `stop` after the stops at its location. Returns its index.
@@ -344,7 +351,7 @@ fn segment<T: Stop>(list: &[T], location: f32) -> (usize, usize, f32) {
         let (a, b) = (&pair[0], &pair[1]);
         if location <= b.location() {
             let u = (location - a.location()) / (b.location() - a.location()).max(1e-6);
-            let m = a.midpoint().clamp(0.01, 0.99);
+            let m = half_mix(a.midpoint());
             let v = if u < m { 0.5 * u / m } else { 0.5 + 0.5 * (u - m) / (1.0 - m) };
             return (i, i + 1, v);
         }
@@ -381,4 +388,27 @@ pub fn sample(stops: &GradientStops, rows: StopRows, location: f32) -> Srgba {
 /// The default [`Sampler`] for `rows`: [`sample`].
 pub fn default_sampler(rows: StopRows) -> impl Fn(&GradientStops, f32) -> Srgba {
     move |stops, location| sample(stops, rows, location)
+}
+
+#[cfg(all(test, feature = "ui"))]
+pub(crate) mod tests {
+    use super::{ColorStop, GradientStops, OpacityStop, Srgba, StopRow, StopRows, midpoint_at, sample};
+    use craft_ui::testing::trial;
+
+    /// The diamond of a stored midpoint outside 0.01..=0.99, or of one that is not a number, is where the color and the
+    /// opacity are half of each stop.
+    #[trial]
+    fn a_midpoint_marker_is_where_the_segment_mixes_half_and_half() {
+        for (stored, marker) in [(0.25, 0.3), (0.0, 0.204), (-3.0, 0.204), (1.0, 0.596), (f32::INFINITY, 0.596), (f32::NAN, 0.4)] {
+            let color = vec![ColorStop::new(0.2, Srgba::BLACK).with_midpoint(stored), ColorStop::new(0.6, Srgba::WHITE)];
+            let mut stops = GradientStops::new(color);
+            stops.opacity = vec![OpacityStop::new(0.2, 0.0).with_midpoint(stored), OpacityStop::new(0.6, 1.0)];
+            for row in [StopRow::Color, StopRow::Opacity] {
+                let at = midpoint_at(&stops, row, 0);
+                assert!((at - marker).abs() < 1e-5, "{row:?}, stored {stored}: {at}");
+                let mixed = sample(&stops, StopRows::Split, at);
+                assert!((mixed.r - 0.5).abs() < 1e-3 && (mixed.a - 0.5).abs() < 1e-3, "{row:?}, stored {stored}: {mixed:?}");
+            }
+        }
+    }
 }

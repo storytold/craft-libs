@@ -52,7 +52,8 @@ fn opportunities_with(word: &str, lim: &Limits, lang: ProofLang, patterns: &supe
             }
             let (nfc, starts) = composed_chars(run);
             let lower: Vec<char> = nfc.iter().map(|c| c.to_lowercase().next().unwrap_or(*c)).collect();
-            if let Some(points) = super::pack_patterns_fit(lang, patterns, &lower).then(|| patterns.opportunities(&lower)).flatten() {
+            let has_exception = patterns.exception_points_for(&lower).is_some();
+            if let Some(points) = super::pack_patterns_fit(lang, patterns, &lower, has_exception).then(|| patterns.opportunities(&lower)).flatten() {
                 for mut point in points {
                     let Some(at) = starts.get(point.at).copied().flatten() else { continue };
                     let (Some(left), Some(right)) = (run.get(..at), run.get(at..)) else { continue };

@@ -176,6 +176,72 @@ fn typing_in_the_frame_of_a_clicks_release_replaces_the_value() {
     }
 }
 
+/// Text that arrives in one frame with a selecting drag's last move and its release replaces the characters the whole drag
+/// passed, whether typed or pasted, and the caret stays after it.
+#[trial]
+fn text_in_the_frame_a_selecting_drag_ends_replaces_the_whole_drag() {
+    let typed: fn(&str) -> Event = |text| Event::Text(text.to_owned());
+    let pasted: fn(&str) -> Event = |text| Event::Paste(text.to_owned());
+    for policy in [ScrubDrags::LabelOnly, ScrubDrags::Off] {
+        for (way, insert) in [("typed", typed), ("pasted", pasted)] {
+            for select_on_focus in [false, true] {
+                // The digit the press goes down before, the one an earlier frame drags to, and the one the drag ends at.
+                for (from, through, to) in [(1, Some(2), 4), (4, Some(3), 1), (1, None, 4), (4, None, 1)] {
+                    let case = format!("{policy:?}, {way}, select on focus: {select_on_focus}, {from} through {through:?} to {to}");
+                    let value = Rc::new(Cell::new(Some(123456.0)));
+                    let held = Rc::clone(&value);
+                    let mut fixture = Fixture::new(move |ui| {
+                        let mut now = held.get();
+                        let field = NumberField::new("Amount", Bind::bound(&mut now));
+                        if select_on_focus { field.select_on_focus() } else { field }.show(ui);
+                        held.set(now);
+                    });
+                    fixture.root_value(policy).settle();
+                    let run = fixture.texts().iter().find(|run| run.text == "123456").expect("the painted number").rect;
+                    let before = |digit: u8| run.left_center() + Vec2::new(run.width() / 6.0 * f32::from(digit), 0.0);
+                    fixture.frame(vec![moved(before(from)), press(before(from))]);
+                    if let Some(through) = through {
+                        fixture.frame(vec![moved(before(through))]);
+                    }
+                    fixture.frame(vec![moved(before(to)), release(before(to)), insert("7")]).settle();
+                    fixture.type_text("8").key(Key::Enter, Modifiers::NONE).settle();
+                    assert_eq!(value.get(), Some(17856.0), "{case}");
+                }
+            }
+        }
+    }
+}
+
+/// Typing while a selecting drag is held still replaces its range once: what is typed next goes in after it, and a
+/// further move selects again.
+#[trial]
+fn typing_under_a_held_selecting_drag_continues_after_the_typed_text() {
+    for policy in [ScrubDrags::LabelOnly, ScrubDrags::Off] {
+        for moves_on in [false, true] {
+            let value = Rc::new(Cell::new(Some(123456.0)));
+            let held = Rc::clone(&value);
+            let mut fixture = Fixture::new(move |ui| {
+                let mut now = held.get();
+                NumberField::new("Amount", Bind::bound(&mut now)).show(ui);
+                held.set(now);
+            });
+            fixture.root_value(policy).settle();
+            let run = fixture.texts().iter().find(|run| run.text == "123456").expect("the painted number").rect;
+            let before = |digit: f32| run.left_center() + Vec2::new(run.width() / 6.0 * digit, 0.0);
+            fixture.frame(vec![moved(before(1.0)), press(before(1.0))]).frame(vec![moved(before(4.0))]);
+            fixture.type_text("7").type_text("8");
+            let end = if moves_on { before(0.0) } else { before(4.0) };
+            if moves_on {
+                fixture.frame(vec![moved(end)]);
+            }
+            fixture.frame(vec![release(end)]).settle();
+            fixture.type_text("9").key(Key::Enter, Modifiers::NONE).settle();
+            let expected = if moves_on { 97856.0 } else { 178956.0 };
+            assert_eq!(value.get(), Some(expected), "{policy:?}, moves on: {moves_on}");
+        }
+    }
+}
+
 /// A number wider than its field stays where it is under a press that can select, so the drag selects the characters the
 /// pointer passed; a click still selects the whole number.
 #[trial]

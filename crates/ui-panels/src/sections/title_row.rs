@@ -6,8 +6,8 @@ use crate::buttons::{IconButton, IconButtonShape};
 use crate::choice::{Checkbox, Switch};
 use crate::contract::overlay::{Anchor, Trigger};
 use crate::contract::{
-    Access, Bind, BindMut, BodyCx, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, Outcome, PaintUi, PartsCx, Pointer as _, Props as _,
-    Role, ShowContainer as _, Styled as _, WordSetCx as _,
+    Access, Bind, BindMut, BodyCx, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, Outcome, OutlineLevel, PaintUi, PartsCx, Pointer as _,
+    Props as _, Role, ShowContainer as _, Styled as _, WordSetCx as _,
 };
 use crate::controls::disclosure::Disclosure;
 use crate::menu::Menu;
@@ -45,6 +45,9 @@ pub enum HeaderStrength {
     Quiet,
     /// A window's drag bar: one text row high (`size.row.text`), with label text; its action parts shrink to the row.
     Bar,
+    /// A window's drag bar that names the window: one text row high (`size.row.text`), as [`Bar`](Self::Bar), with its
+    /// title in emphasised body text.
+    TitledBar,
     /// A small overline over a group of controls: the caption role, faint, in capitals, with no rule. A document
     /// dialog's group names ("PAGES TO PRINT").
     Overline,
@@ -187,10 +190,11 @@ impl<'a> MenuRows<'a> {
 
     /// Hangs the menu `name` from the header row `shown`. It opens from the row's Menu action, under that action's
     /// part, and from the context request (right click, Menu key, Shift+F10). Returns the row's id when the Menu action
-    /// was taken this pass: the container toggles the popup of that opener in its `finish`.
+    /// was taken this pass: the container toggles the popup of that opener in its `finish`. Its keyed rows are keyed
+    /// under `rows_key` (`<key>.<row key>`), as a docked group keys its panel menu's (`Menu::rows_key`).
     #[doc(hidden)]
-    pub fn hang(&mut self, ui: &mut Ui, shown: &TitleOutput, name: impl Into<Label>) -> Option<Id> {
-        let mut menu = Menu::new(name).opened_by(&shown.edit.response, Trigger::Manual);
+    pub fn hang(&mut self, ui: &mut Ui, shown: &TitleOutput, name: impl Into<Label>, rows_key: Option<std::sync::Arc<str>>) -> Option<Id> {
+        let mut menu = Menu::new(name).opened_by(&shown.edit.response, Trigger::Manual).rows_key(rows_key);
         if let Some(button) = shown.menu_rect {
             menu = menu.anchor(Anchor::Rect(button));
         }
@@ -322,9 +326,9 @@ pub struct TitleRow<'a> {
     #[style_key]
     #[prop(into)]
     tone: Option<Tone>,
-    /// The heading level AccessKit reports.
+    /// The heading level a screen reader says: 2 when unset.
     #[prop]
-    level: usize,
+    level: OutlineLevel,
     /// A note run on after the title, as "· note" in muted body text: a story's name after its component's.
     #[prop(into)]
     note: Option<Label>,
@@ -350,6 +354,10 @@ pub struct TitleRow<'a> {
     /// (a section's own key).
     #[prop(into)]
     lead_key: Option<std::sync::Arc<str>>,
+    /// Names the Menu action's part ([`HeaderAction::Menu`]) for automation with `key`, a whole key the host supplies
+    /// (a dock panel's menu key).
+    #[prop(optional)]
+    menu_key: Option<std::sync::Arc<str>>,
     /// Whether the title band is the grab handle of a reorderable container: it shows the grab cursor and, under
     /// the pointer, a handle mark at its end.
     #[prop]
@@ -397,6 +405,8 @@ pub struct TitleRow<'a> {
     menu_rect: Option<Rect>,
     room: Option<Rect>,
     placed: Option<Placed>,
+    /// The access key the title underlines while Alt is held, and the character it sits on ([`TitleRow::title_access_key`]).
+    access_key: Option<(char, Option<usize>)>,
 }
 
 /// Where the icon, title, note and subtitle sit in the row, decided with the final width in `parts`.
@@ -426,7 +436,7 @@ impl<'a> TitleRow<'a> {
             common,
             strength: HeaderStrength::Normal,
             tone: None,
-            level: 2,
+            level: OutlineLevel::from_one(2),
             note: None,
             subtitle: None,
             icon: None,
@@ -434,6 +444,7 @@ impl<'a> TitleRow<'a> {
             fill: true,
             lead_name: None,
             lead_key: None,
+            menu_key: None,
             handle: false,
             open: None,
             gate: None,
@@ -451,8 +462,30 @@ impl<'a> TitleRow<'a> {
             menu_rect: None,
             room: None,
             placed: None,
+            access_key: None,
         }
         .label(title)
+    }
+
+    /// The title underlines the character that types `letter` while Alt is held, never on macOS, whose Option types
+    /// characters: the character `at` of the title, counted in characters from 0, where it types the letter, else the
+    /// first that does. The row only shows the hint; the app takes the key. It is not `Props::access_key`, which
+    /// reports the letter in the accessibility tree.
+    #[must_use]
+    pub fn title_access_key(mut self, letter: char, at: Option<usize>) -> Self {
+        self.access_key = Some((letter, at));
+        self
+    }
+
+    /// The character of `text` the access key underlines in this pass, if Alt is held.
+    fn shown_access_key(&self, text: &str, cx: &Cx<'_, Self>) -> Option<usize> {
+        let (letter, at) = self.access_key?;
+        let ctx = &cx.core.ctx;
+        if !crate::runtime::pointer::mods(ctx).alt || crate::runtime::windows::os_of(ctx).is_mac() {
+            return None;
+        }
+        let types = |c: char| c.to_uppercase().eq(letter.to_uppercase());
+        at.filter(|at| text.chars().nth(*at).is_some_and(types)).or_else(|| text.chars().position(types))
     }
 
     /// What the lead slot holds.
@@ -640,6 +673,7 @@ impl Component for TitleRow<'_> {
             HeaderStrength::Subheading => (quiet, TypeRole::Label, text.normal),
             HeaderStrength::Quiet => (quiet, TypeRole::Caption, text.muted),
             HeaderStrength::Bar => (cx.tokens.size.row.text, TypeRole::Label, text.normal),
+            HeaderStrength::TitledBar => (cx.tokens.size.row.text, TypeRole::BodyStrong, text.normal),
             HeaderStrength::Overline => (quiet, TypeRole::Caption, text.faint),
             HeaderStrength::Band => (cx.tokens.size.control.sm, TypeRole::Caption, text.normal),
         };
@@ -758,13 +792,15 @@ impl Component for TitleRow<'_> {
                 }
                 ACTION.at(action as u64)
             };
-            // A corner row paints its action squares itself, with no face to report them: the part names its node.
-            let name = (corner && at >= commands + gates)
-                .then(|| action_face(self.actions[at - commands - gates], &cx.words::<SectionWords>(), cx.resolved.label).1);
+            let name =
+                (at >= commands + gates).then(|| action_face(self.actions[at - commands - gates], &cx.words::<SectionWords>(), cx.resolved.label).1);
             if enabled {
                 let part = cx.part(key, rect).sense(Sense::CLICK | Sense::FOCUS).focusable();
+                // An action shows its glyph alone: its name is its hint. A corner row paints its action squares itself,
+                // with no face to report them: the part names its node.
                 if let Some(name) = name {
-                    part.node(Role::BUTTON, name.as_str());
+                    let part = if corner { part.node(Role::BUTTON, name.as_str()) } else { part };
+                    let _ = part.tooltip(name);
                 }
             } else {
                 cx.part(key, rect).sense(Sense::HOVER);
@@ -805,6 +841,11 @@ impl Component for TitleRow<'_> {
             Lead::Disclosure => self.open.as_mut().map(Bind::reborrow),
             Lead::Check => self.gate.as_mut().map(Bind::reborrow),
         }
+    }
+
+    /// The lead and the switch of a gate; the title takes its keys through the lead.
+    fn flips_on_activation(&self, _: &Cx<'_, Self>, part: Option<craft_behavior::PartRef>) -> bool {
+        part.is_some_and(|part| part.key == LEAD || part.key == GATE)
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
@@ -901,7 +942,8 @@ impl Component for TitleRow<'_> {
         }
         let capitals =
             matches!(self.strength, HeaderStrength::Overline | HeaderStrength::Band).then(|| craft_i18n::to_display_upper(cx.resolved.label));
-        let mut title = TextRun::new(capitals.as_deref().unwrap_or(cx.resolved.label)).role(role).elide();
+        let shown = capitals.as_deref().unwrap_or(cx.resolved.label);
+        let mut title = TextRun::mnemonic(shown, self.shown_access_key(shown, cx)).role(role).elide();
         if matches!(self.strength, HeaderStrength::Caption | HeaderStrength::Quiet | HeaderStrength::Overline | HeaderStrength::Band) {
             title = title.color(cx.resolve(&cx.style.text.color));
         }
@@ -920,6 +962,9 @@ impl Component for TitleRow<'_> {
         access.level(self.level);
         if let (Lead::Disclosure, Some(key)) = (self.lead(), &self.lead_key) {
             access.node(LEAD, Role::BUTTON).full_key(key.clone());
+        }
+        if let (Some(at), Some(key)) = (self.actions.iter().position(|action| *action == HeaderAction::Menu), &self.menu_key) {
+            access.node(ACTION.at(at as u64), Role::BUTTON).full_key(key.clone());
         }
         if let Some(note) = &self.note {
             access.description(format!("\u{b7} {}", note.as_str()));

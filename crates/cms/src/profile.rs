@@ -13,6 +13,8 @@ use crate::{CmsError, Intent};
 mod parse;
 
 pub(crate) use parse::Reader;
+#[cfg(test)]
+pub(crate) use parse::parse_lut;
 use parse::parse_profile;
 
 /// Profile/device class (header bytes 12..16).
@@ -510,7 +512,8 @@ impl Profile {
         Self::lut_for(&self.a2b, intent).filter(|l| l.inputs == 3 && l.outputs == 3)
     }
 
-    fn lut_for(luts: &[Option<Lut>; 3], intent: Intent) -> Option<&Lut> {
+    /// The table of `luts` that `intent` uses: its own, or the perceptual one.
+    pub(crate) fn lut_for(luts: &[Option<Lut>; 3], intent: Intent) -> Option<&Lut> {
         let i = match intent {
             Intent::Perceptual => 0,
             Intent::RelativeColorimetric | Intent::AbsoluteColorimetric => 1,
@@ -635,6 +638,18 @@ fn encode_pcs(pcs: Pcs, kind: LutKind) -> Stage {
     }
 }
 
+/// A profile's lazily computed content hash. Whether it has been computed yet depends on who asked
+/// first (a shared built-in profile is hashed by whichever caller runs first), so it never takes part
+/// in a profile's equality.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct HashCache(std::sync::OnceLock<u64>);
+
+impl PartialEq for HashCache {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -680,17 +695,5 @@ mod tests {
         assert_eq!(eval(&cached(&p3, lab, opts).unwrap()), want);
         // Control: sRGB still gets its own transform after the colliding lookup.
         assert_eq!(eval(&cached(srgb, lab, opts).unwrap()), sr);
-    }
-}
-
-/// A profile's lazily computed content hash. Whether it has been computed yet depends on who asked
-/// first (a shared built-in profile is hashed by whichever caller runs first), so it never takes part
-/// in a profile's equality.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct HashCache(std::sync::OnceLock<u64>);
-
-impl PartialEq for HashCache {
-    fn eq(&self, _: &Self) -> bool {
-        true
     }
 }

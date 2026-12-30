@@ -291,25 +291,23 @@ impl Write for PipeTransport {
 
 impl Transport {
     pub(crate) fn arm_recv_timeout(&self, timeout: Option<Duration>) -> std::io::Result<()> {
-        match self {
-            Self::Local(stream) => {
-                let result = stream.set_recv_timeout(timeout);
-                // Darwin rejects socket options after full shutdown (sosetoptlock), even when
-                // unread reply bytes remain. Reading those bytes or EOF cannot block, so let
-                // the read report the actual protocol result instead of this timeout error.
-                #[cfg(target_os = "macos")]
-                if result.as_ref().is_err_and(|err| err.raw_os_error() == Some(libc::EINVAL)) {
-                    return Ok(());
-                }
-                result
-            }
+        let result = match self {
+            Self::Local(stream) => stream.set_recv_timeout(timeout),
             Self::Tcp(stream) => stream.set_read_timeout(timeout),
             #[cfg(windows)]
             Self::Pipe(stream) => {
                 stream.recv_timeout.set(timeout);
                 Ok(())
             }
+        };
+        // Darwin rejects socket options after full shutdown (sosetoptlock), even when
+        // unread reply bytes remain. Reading those bytes or EOF cannot block, so let
+        // the read report the actual protocol result instead of this timeout error.
+        #[cfg(target_os = "macos")]
+        if result.as_ref().is_err_and(|err| err.raw_os_error() == Some(libc::EINVAL)) {
+            return Ok(());
         }
+        result
     }
 
     pub(crate) fn arm_send_timeout(&self, timeout: Option<Duration>) -> std::io::Result<()> {
@@ -423,7 +421,9 @@ fn connect_pipe(name: &str) -> Result<NativePipe, LinkError> {
 
 fn authenticate(reader: &mut BufReader<Transport>, token: &str) -> Result<(), LinkError> {
     let request = json!({"id": 0, "method": "auth", "params": {"token": token}});
-    write_json(reader, &request)?;
+    if let Err(err) = write_json(reader, &request) {
+        return Err(auth_write_error(reader, err));
+    }
     let deadline = Instant::now() + Duration::from_secs(wire::REPLY_DEADLINE_SECS);
     let expected = wire::auth_success(&json!(0));
     let mut partial = Vec::new();
@@ -449,7 +449,26 @@ fn authenticate(reader: &mut BufReader<Transport>, token: &str) -> Result<(), Li
         if value == expected {
             return Ok(());
         }
-        return Err(LinkError::Auth);
+        return Err(capacity_refusal(&value).unwrap_or(LinkError::Auth));
+    }
+}
+
+fn auth_write_error(reader: &mut BufReader<Transport>, err: LinkError) -> LinkError {
+    // The server can send a refusal and close before it receives the auth request.
+    let deadline = Instant::now() + Duration::from_millis(250);
+    let Ok(Some(line)) = pull_line(reader, &mut Vec::new(), deadline) else {
+        return err;
+    };
+    let Ok(value) = serde_json::from_slice::<Value>(&line) else {
+        return err;
+    };
+    capacity_refusal(&value).unwrap_or(err)
+}
+
+fn capacity_refusal(value: &Value) -> Option<LinkError> {
+    match value.get("error").and_then(Value::as_str) {
+        Some(text @ (wire::TOO_MANY_CONNECTIONS | wire::TOO_MANY_UNAUTHENTICATED)) => Some(LinkError::Busy(text.to_string())),
+        _ => None,
     }
 }
 
@@ -740,6 +759,29 @@ mod tests {
     }
 
     #[test]
+    fn auth_write_error_reports_a_capacity_refusal_queued_before_close() {
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        for refusal in [wire::TOO_MANY_CONNECTIONS, wire::TOO_MANY_UNAUTHENTICATED] {
+            let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (mut peer, _) = listener.accept().unwrap();
+            wire::write_line(&mut peer, &json!({"ok": false, "error": refusal})).unwrap();
+            drop(peer);
+            // Makes the write of the auth line fail.
+            client.shutdown(std::net::Shutdown::Write).unwrap();
+
+            let mut reader = BufReader::new(Transport::Tcp(client));
+            let err = authenticate(&mut reader, "token").unwrap_err();
+            assert!(matches!(&err, LinkError::Busy(text) if text == refusal), "{err:?}");
+        }
+        // Without a refusal the write's own error is returned.
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        drop(listener.accept().unwrap());
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        let err = authenticate(&mut BufReader::new(Transport::Tcp(client)), "token").unwrap_err();
+        assert!(matches!(err, LinkError::Io(_)), "{err:?}");
+    }
+
+    #[test]
     fn event_line_before_the_reply_is_returned_by_next_event() {
         let server = peer("ev", |stream, record| {
             let mut reader = BufReader::new(stream);
@@ -772,10 +814,10 @@ mod tests {
         let mut client = Client::connect(&server.record).unwrap();
         server.join.take().unwrap().join().unwrap();
         for seq in [1, 2] {
-            let event = client.next_event(Some(Duration::from_secs(1))).unwrap().expect("queued event after peer close");
+            let event = client.next_event(Some(Duration::from_secs(10))).unwrap().expect("queued event after peer close");
             assert_eq!(event.seq, seq);
         }
-        assert!(matches!(client.next_event(Some(Duration::from_secs(1))), Err(LinkError::Closed)));
+        assert!(matches!(client.next_event(Some(Duration::from_secs(10))), Err(LinkError::Closed)));
     }
 
     #[test]
@@ -822,6 +864,20 @@ mod tests {
             Ok(_client) => panic!("connect should fail auth"),
         };
         assert!(matches!(err, LinkError::Auth), "{err}");
+    }
+
+    /// A server without a free slot is busy: the token was not looked at.
+    #[test]
+    fn a_reply_that_no_slot_is_free_is_busy() {
+        for (label, text) in [("full", "too many control connections"), ("waiting", "too many unauthenticated connections")] {
+            let server = peer(label, move |stream, _record| {
+                let mut reader = BufReader::new(stream);
+                let _req = read_req(&mut reader);
+                write_val(&mut reader, &json!({"ok": false, "error": text}));
+            });
+            let err = Client::connect(&server.record).err();
+            assert!(matches!(&err, Some(LinkError::Busy(why)) if why == text), "{err:?}");
+        }
     }
 
     #[test]

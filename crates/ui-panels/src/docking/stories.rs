@@ -6,11 +6,11 @@ use super::stack::{StackSection, StackSections};
 use super::tree::FrameRules;
 use super::{
     DockCommands, DockGroup, DragUnit, GroupGrip, HANDLE, HeaderPlace, PanelDocument, PanelKey, PanelSpec, PanelSpecs, PanelTitle, SplitArea,
-    Splitter, Titles, WindowMenuRows,
+    Splitter, Titles, WindowMenuRows, ZoneRule,
 };
 use crate::buttons::Button;
 use crate::contract::SizeLimits;
-use crate::contract::{Bind, MemoKey, Props as _, Show as _, ShowContainer as _, Tracked, Validity};
+use crate::contract::{Bind, MemoKey, Props as _, Show as _, ShowContainer as _, Tracked, Validity, clicked};
 use crate::display::Text;
 use crate::menu::{Menu, PanelRow};
 use crate::primitives::IconSpec;
@@ -181,7 +181,7 @@ fn two_panels(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 #[story(DockGroup<'static, usize>, covers = [Default])]
 fn a_group_in_a_window(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let panels = titles(&[LAYERS, CHANNELS]);
-    DockGroup::new(LAYERS, Titles::from_content(panels.clone()), panels[0].key).in_window().show(ui, |_, _| ()).output.into()
+    DockGroup::new(LAYERS, Titles::from_content(panels.clone()), panels[0].key).zones(ZoneRule::Window).show(ui, |_, _| ()).output.into()
 }
 
 /// A group in an iconic column's flyout: its header shows the Float button, which floats the shown panel where the
@@ -295,15 +295,17 @@ fn pill_tabs_and_the_panel_menu(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 fn a_group_with_an_end_header(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let panels = titles(&[LAYERS, CHANNELS]);
     let rows = [DockCommands::FloatPanel, DockCommands::FloatGroup].map(|command| PanelRow::Command(CommandRef::from(command))).to_vec();
-    DockGroup::new(LAYERS, Titles::from_content(panels.clone()), panels[0].key)
+    // A press in the header keeps the focus where it is and the group reports no click of its own: the story reports
+    // its button's.
+    let pressed = std::cell::Cell::new(false);
+    let shown = DockGroup::new(LAYERS, Titles::from_content(panels.clone()), panels[0].key)
         .menu(move || rows.clone())
-        .extra(|ui, _| {
-            Button::new("New Sequence").show(ui);
-        })
+        .extra(|ui, _| pressed.set(pressed.get() | clicked(&Button::new("New Sequence").show(ui))))
         .header_place(HeaderPlace::end(0.4))
-        .show(ui, |_, _| ())
-        .output
-        .into()
+        .show(ui, |_, _| ());
+    let mut output = StoryOutput::from(shown.output);
+    output.clicked |= pressed.get();
+    output
 }
 
 /// VectorCraft 0.24's group header (`DockConfig::tab_look(PanelTabLook::Block)`): the shown tab a square

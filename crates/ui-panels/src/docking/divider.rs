@@ -9,7 +9,9 @@ use crate::runtime::access::SubNode;
 use crate::runtime::env::EnvValue;
 use craft_behavior::dock::DockEdge;
 use craft_behavior::nav::{StepResult, ValueAxes, ValueSteps, step_value};
-use craft_behavior::{Axis, CursorIcon, Flow, HitLevel, HitPriority, HitShape, NavMove, PartKey, PointerButton, PressPhase, Sense};
+use craft_behavior::{
+    Axis, CancelReason, CursorIcon, Flow, HitLevel, HitPriority, HitShape, NavMove, PartKey, PointerButton, PressPhase, PressState, Sense,
+};
 use egui::{Pos2, Rect};
 
 /// The distance a rail's scroll bar clears the divider at its end edge, in points.
@@ -65,6 +67,15 @@ impl Divider {
         }
     }
 
+    /// A pointer coordinate along this divider's axis in reading order.
+    pub(super) fn along(&self, rect: Rect, rtl: bool, pos: Pos2) -> f32 {
+        if self.axis == Axis::X { logical_x(rect, rtl, pos.x) } else { pos.y }
+    }
+
+    fn has_ordered_range(&self) -> bool {
+        self.lo <= self.hi
+    }
+
     fn cursor(&self) -> CursorIcon {
         if self.axis == Axis::X { CursorIcon::ResizeHorizontal } else { CursorIcon::ResizeVertical }
     }
@@ -79,12 +90,14 @@ pub enum Drag {
     Start(f32),
     /// The pointer is at this coordinate along the divider's axis, in reading order.
     To(f32),
-    /// The pointer was released.
+    /// The pointer was released. The drag's last move can come in this pass too: [`pointer_coord`] then has the
+    /// coordinate to move the divider to before the container commits its gesture.
     Release,
 }
 
 impl Drag {
     /// The coordinate the divider is dragged to this pass: the start's and each later move's; `None` for a release.
+    /// [`drag_coord`] also has the last move that comes in the pass of the release.
     pub fn coord(self) -> Option<f32> {
         match self {
             Drag::Start(coord) | Drag::To(coord) => Some(coord),
@@ -163,46 +176,85 @@ pub fn pointer<C: Component>(cx: &Cx<'_, C>, key: PartKey, index: u64, divider: 
     drag(cx.part(key.at(index)).press.phase, cx.rect, cx.flow.is_rtl(), divider)
 }
 
+/// The coordinate the pointer drags the divider `key.at(index)` to this pass ([`drag_coord`]).
+pub fn pointer_coord<C: Component>(cx: &Cx<'_, C>, key: PartKey, index: u64, divider: &Divider) -> Option<f32> {
+    drag_coord(cx.part(key.at(index)).press, cx.rect, cx.flow.is_rtl(), divider)
+}
+
+/// Whether the divider `key.at(index)` is under a drag at the end of this pass: from the pass the drag starts, also in
+/// passes without a move, to the one before its own release or cancel. A key's move of the divider is no drag.
+pub(super) fn dragged<C: Component>(cx: &Cx<'_, C>, key: PartKey, index: u64) -> bool {
+    let phase = cx.part(key.at(index)).press.phase;
+    phase.is_drag() && phase.start().is_some_and(|start| start.button != PointerButton::Secondary)
+}
+
+/// Why the drag of the divider `key.at(index)` ended in this pass without a release, so its sizes go back: Escape, the
+/// window losing the focus and the like. `None` for a press the host ended, as a native dialog does when it opens: that
+/// drag keeps the sizes it reached ([`CancelReason::document_moved`]).
+pub(super) fn canceled<C: Component>(cx: &Cx<'_, C>, key: PartKey, index: u64) -> Option<CancelReason> {
+    let press = cx.part(key.at(index)).press;
+    let PressPhase::Cancel { start, reason, .. } = press.phase else { return None };
+    let reason = CancelReason::from(reason);
+    (press.passed_slop() && start.button != PointerButton::Secondary && !reason.document_moved()).then_some(reason)
+}
+
+/// The coordinate along `divider`'s axis that the press of its part drags it to this pass, for a container `rect` that
+/// is mirrored for right-to-left: where the drag starts, each later move, and in the pass of the release where the
+/// button went up, when the drag's last move came in that pass too. `None` for any other release and for a press that
+/// never moved past slop. A body reads the press from `BodyCx::part_press`.
+pub fn drag_coord(press: PressState, rect: Rect, rtl: bool, divider: &Divider) -> Option<f32> {
+    match (drag(press.phase, rect, rtl, divider)?, press.phase) {
+        (Drag::Release, PressPhase::Release { pos, .. }) => press.final_move().then(|| divider.along(rect, rtl, pos)),
+        (moved, _) => moved.coord(),
+    }
+}
+
 /// What the press phase of a divider's part says the pointer did to `divider`, for a container `rect` that is
 /// mirrored for right-to-left. A body reads the phase from `BodyCx::part_press`. A secondary press moves nothing: a
 /// divider that senses `Sense::CONTEXT_CLICK` takes it only so it does not reach the pane under it.
 pub fn drag(phase: PressPhase, rect: Rect, rtl: bool, divider: &Divider) -> Option<Drag> {
-    let along = |pos: Pos2| if divider.axis == Axis::X { logical_x(rect, rtl, pos.x) } else { pos.y };
     match phase {
         PressPhase::DragStart { start, .. } | PressPhase::Drag { start, .. } | PressPhase::Release { start, .. }
             if start.button == PointerButton::Secondary =>
         {
             None
         }
-        PressPhase::DragStart { pos, .. } => Some(Drag::Start(along(pos))),
-        PressPhase::Drag { pos, .. } => Some(Drag::To(along(pos))),
+        PressPhase::DragStart { pos, .. } => Some(Drag::Start(divider.along(rect, rtl, pos))),
+        PressPhase::Drag { pos, .. } => Some(Drag::To(divider.along(rect, rtl, pos))),
         PressPhase::Release { .. } => Some(Drag::Release),
         _ => None,
     }
 }
 
-/// The coordinate the keys or assistive technology ask the focused divider of `key` to take, with its index: an arrow
-/// press steps by `step`, Shift or Page by `jump`, and a set value is taken as it is. Takes the intent only when one
-/// of `dividers` (each with its index) is focused.
+/// Returns the divider's index and requested coordinate within its range. SetValue targets a divider by its part,
+/// regardless of focus. It is consumed without moving a divider if the component is disabled or read-only, or if
+/// one of these dividers is being dragged. Arrows move the focused divider by `step`, or by `jump` with Shift or Page
+/// keys. A divider whose `lo` is past its `hi` does not move.
 pub fn keys<C: Component>(cx: &mut Cx<'_, C>, key: PartKey, dividers: &[(u64, Divider)], step: f32, jump: f32) -> Option<(u64, f32)> {
-    let focused = cx.active_part().filter(|part| part.key == key).and_then(|part| part.index)?;
-    let (_, divider) = dividers.iter().find(|(index, _)| *index == focused)?;
-    let value = if let Some(set) = cx.intents().take_set_value() {
-        set.clamp(f64::from(divider.lo), f64::from(divider.hi))
-    } else if let Some((mv, mods)) = cx.intents().take_move() {
-        let (axes, mv) = match divider.axis {
-            Axis::X => (ValueAxes::Horizontal, mv),
-            _ => (ValueAxes::Vertical, along_y(mv)),
-        };
-        let steps = ValueSteps::new(f64::from(divider.at), f64::from(divider.lo), f64::from(divider.hi), f64::from(step), f64::from(jump));
-        match step_value(&steps, axes, mv, mods) {
-            StepResult::Set(value) => value,
-            _ => return None,
+    for (index, divider) in dividers {
+        if let Some(value) = cx.intents().take_set_value_at(key.at(*index)) {
+            if !divider.has_ordered_range()
+                || !cx.resolved.enabled
+                || cx.resolved.read_only
+                || dividers.iter().any(|(index, _)| dragged(cx, key, *index))
+            {
+                continue;
+            }
+            return Some((*index, value.clamp(f64::from(divider.lo), f64::from(divider.hi)) as f32));
         }
-    } else {
-        return None;
+    }
+    let focused = cx.active_part().filter(|part| part.key == key).and_then(|part| part.index)?;
+    let (_, divider) = dividers.iter().find(|(index, divider)| *index == focused && divider.has_ordered_range())?;
+    let (mv, mods) = cx.intents().take_move()?;
+    let (axes, mv) = match divider.axis {
+        Axis::X => (ValueAxes::Horizontal, mv),
+        _ => (ValueAxes::Vertical, along_y(mv)),
     };
-    Some((focused, value as f32))
+    let steps = ValueSteps::new(f64::from(divider.at), f64::from(divider.lo), f64::from(divider.hi), f64::from(step), f64::from(jump));
+    match step_value(&steps, axes, mv, mods) {
+        StepResult::Set(value) => Some((focused, value as f32)),
+        _ => None,
+    }
 }
 
 /// The accessibility node of the divider `key.at(index)`: a splitter named `name` whose value is its coordinate. It

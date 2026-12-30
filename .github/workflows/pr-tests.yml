@@ -1,0 +1,352 @@
+# Lints and tests only the crates that one pull request changes, for a push whose commit message has `[skip ci]`, and
+# reports on the pull request's head commit as the commit statuses `lint` and `tests`. Start it with
+# `gh workflow run pr-tests.yml -f pr=<number>`. It does not replace the Workspace workflow, which also runs the crates
+# that depend on the changed ones (docs/development.md, "Checks for one pull request").
+name: Pull request checks
+run-name: "Pull request checks #${{ inputs.pr }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "Pull request number"
+        type: string
+        required: true
+
+permissions: {}
+
+# A dispatched run on main can write main's cache entries unless this says otherwise, and the `lint` and `test` jobs run
+# the pull request's code. GitHub's cache service enforces it.
+cache-mode: read
+
+# A newer run for the same pull request cancels the older one, and starts after the older one's `report` job has ended.
+concurrency:
+  group: pr-tests-${{ inputs.pr }}
+  cancel-in-progress: true
+
+# The environment of workspace.yml's `env`, where each value has its reason, and the settings that drop a stalled git
+# download (scripts/test-git-downloads.py). scripts/test-pr-tests.py compares the values with that file.
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_GIT_FETCH_WITH_CLI: "false"
+  CARGO_NET_RETRY: "5"
+  GIT_HTTP_LOW_SPEED_LIMIT: "10000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+  HTTP_TIMEOUT: "30"
+  RUST_BACKTRACE: 1
+  CRAFT_PRINT_REQUIRE_QUEUE: "0"
+  CRAFT_HOSTILE_DIVISOR: "8"
+  PROPTEST_CASES: "64"
+  PROPTEST_RNG_SEED: "1592629887"
+
+jobs:
+  # craft-common-actions' pr-lint.yml: the lint command on the pull request's head merged with the newest base, reported
+  # as the commit status `lint`. The commands are those of workspace.yml's Linux lint leg, with clippy for the crates that
+  # own a changed file. Every command runs, so one run shows every problem. It picks the pull request's head itself: after a
+  # push in the seconds between that and the `resolve` job, start the workflow again, as after every push.
+  # A build of single crates needs libwayland-dev, here and in the `test` job: the build of the whole workspace has
+  # winit's `dlopen`, which opens libwayland-client when it runs, and without that feature wayland-sys links it.
+  lint:
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write
+    uses: storytold/craft-common-actions/.github/workflows/pr-lint.yml@main
+    with:
+      pr: ${{ inputs.pr }}
+      craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      packages: mesa-vulkan-drivers libvulkan1 libdbus-1-dev libwayland-dev
+      targets: ""
+      tools: ""
+      timeout-minutes: 60
+      unreached-rs-allow: |
+        **/fixtures/**
+        **/fuzz/fuzz_targets/**
+        vendor/**
+        crates/pdf/read-only-contract/**
+      lint-command: |
+        # The selection of this workflow's own commit: a head that conflicts with main can lack the script.
+        git fetch --quiet --no-tags --filter=blob:none origin "$GITHUB_SHA"
+        git show "$GITHUB_SHA:scripts/pr-tests.py" > "$RUNNER_TEMP/pr-tests.py"
+        selected=$(python3 -I "$RUNNER_TEMP/pr-tests.py" lint-packages --compare "$TEST_LINT_BASE")
+        read -ra packages <<<"$selected"
+        failed=0
+        for check in workspace-concurrency wasm-test-targets workspace-tests ci-deny-warnings workflow-profiles \
+          property-seeds git-downloads fetch-test-data pr-tests; do
+          if [ -f "scripts/test-$check.py" ]; then
+            python3 "scripts/test-$check.py" || failed=1
+          else
+            echo "::warning::scripts/test-$check.py is not in this head"
+          fi
+        done
+        cargo run --locked -q -p craft-design-lint -- time-bounds || failed=1
+        cargo fmt --check || failed=1
+        if [ "${#packages[@]}" -gt 0 ]; then
+          python3 scripts/ci-deny-warnings.py cargo clippy "${packages[@]}" --all-targets --locked -- -D warnings || failed=1
+          python3 scripts/ci-deny-warnings.py cargo clippy "${packages[@]}" --all-targets --all-features --locked -- -D warnings || failed=1
+        else
+          echo "No crate changed: clippy does not run."
+        fi
+        exit "$failed"
+
+  # Picks the head once; the other jobs test it and write the status to it.
+  resolve:
+    name: resolve pull request
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      head: ${{ steps.pull.outputs.head }}
+      branch: ${{ steps.pull.outputs.branch }}
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+            github.com:443
+      - name: Pick the head
+        id: pull
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$PR" =~ ^[1-9][0-9]{0,8}$ ]]; then
+            echo "::error::pr must be a pull request number"
+            exit 1
+          fi
+          pull=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '[.state, .head.sha, .base.ref] | join(" ")')
+          read -r state head branch <<<"$pull"
+          if [ "$state" != open ]; then
+            echo "::error::pull request #$PR is $state"
+            exit 1
+          fi
+          if [[ ! "$head" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::expected a commit SHA, got '$head'"
+            exit 1
+          fi
+          echo "Pull request #$PR: head $head, base branch $branch."
+          {
+            echo "head=$head"
+            echo "branch=$branch"
+          } >> "$GITHUB_OUTPUT"
+
+  # The two jobs that write the commit status never check out or run the pull request's code.
+  pending:
+    name: report start
+    needs: resolve
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      statuses: write
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+            github.com:443
+      - name: Set the status to pending
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ needs.resolve.outputs.head }}
+        run: |
+          set -euo pipefail
+          gh api --silent --method POST "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" \
+            -f context=tests -f state=pending -f description="Testing the changed crates, merged with the newest base" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+
+  # Reads the manifests and the list of changed files of the pull request and runs none of its code.
+  select:
+    name: select crates
+    needs: resolve
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      base: ${{ steps.checkout.outputs.base }}
+      note: ${{ steps.checkout.outputs.note }}
+      tests: ${{ steps.select.outputs.tests }}
+      packages: ${{ steps.select.outputs.packages }}
+      crates: ${{ steps.select.outputs.crates }}
+      left: ${{ steps.select.outputs.left }}
+      text: ${{ steps.select.outputs.text }}
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The copy of the commit this workflow runs from, before the pull request's files replace it.
+      - name: Merge the head with the newest base
+        id: checkout
+        shell: bash
+        env:
+          HEAD_SHA: ${{ needs.resolve.outputs.head }}
+          BRANCH: ${{ needs.resolve.outputs.branch }}
+        run: |
+          set -euo pipefail
+          cp scripts/pr-tests.py "$RUNNER_TEMP/pr-tests.py"
+          python3 -I "$RUNNER_TEMP/pr-tests.py" checkout --head="$HEAD_SHA" --branch="$BRANCH"
+      - name: Select the crates
+        id: select
+        shell: bash
+        env:
+          COMPARE: ${{ steps.checkout.outputs.compare }}
+        run: |
+          set -euo pipefail
+          python3 -I "$RUNNER_TEMP/pr-tests.py" select --compare="$COMPARE"
+
+  # This job runs the pull request's code: its token only reads, it has no secrets and it saves no cache.
+  test:
+    name: test the changed crates
+    needs: [resolve, select]
+    if: ${{ needs.select.outputs.tests == 'run' }}
+    # The runner image of the Workspace gate, whose cache entry this job restores.
+    runs-on: ubuntu-latest
+    # The Test step ends its commands after MINUTES and then writes a result. This limit is for a command that does not end.
+    timeout-minutes: 65
+    permissions:
+      contents: read
+    outputs:
+      text: ${{ steps.result.outputs.text }}
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Merge the head with the selected base
+        shell: bash
+        env:
+          HEAD_SHA: ${{ needs.resolve.outputs.head }}
+          BRANCH: ${{ needs.resolve.outputs.branch }}
+          BASE: ${{ needs.select.outputs.base }}
+        run: |
+          set -euo pipefail
+          cp scripts/pr-tests.py "$RUNNER_TEMP/pr-tests.py"
+          python3 -I "$RUNNER_TEMP/pr-tests.py" checkout --head="$HEAD_SHA" --branch="$BRANCH" --base="$BASE"
+      # As workspace.yml's `platforms` job names it.
+      - name: Cache version
+        id: cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "version=v2-$(cat .config/cargo-dev.toml .config/cargo-ci.toml | sha256sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+      # The setup of the gate's Linux leg, with the entry that leg saves on main. Keep the values in step with the
+      # `native` job of workspace.yml (scripts/test-pr-tests.py checks them).
+      - name: Setup
+        uses: storytold/craft-common-actions/actions/gate-setup@main
+        with:
+          craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+          linux-env: WGPU_BACKEND=vulkan
+          dev-strip: "true"
+          packages: mesa-vulkan-drivers libvulkan1 libdbus-1-dev libwayland-dev
+          tools: cargo-nextest@0.9.150
+          cache-version: ${{ steps.cache.outputs.version }}
+          cache-job: gate
+          cache-workspace-crates: "true"
+          cache-save: "false"
+          writes: "false"
+          setup-command: bash scripts/ci-test-inputs.sh
+          cache-paths: |
+            .test-inputs/photocraft/corpus
+            .test-inputs/pdf-test-fonts
+          cache-key: photocraft-corpus
+          cache-key-files: |
+            scripts/ci-test-inputs.sh
+            crates/pdf/tests/fonts.json
+      # `--tests` is every target with tests: the libraries, the programs, the test targets and the two examples that have
+      # some. A crate can have no library, for which `--lib` would fail.
+      # The build and the tests share one end time. At that time `timeout` ends the build with everything it started, as
+      # nextest leaves Cargo running when a signal ends it during a build. For the tests, `--foreground` signals nextest
+      # alone: nextest passes the signal on and prints its summary, and at a second signal it kills its tests at once.
+      - name: Test
+        id: result
+        shell: bash
+        env:
+          MINUTES: 50
+          PACKAGES: ${{ needs.select.outputs.packages }}
+          CRATES: ${{ needs.select.outputs.crates }}
+          LEFT: ${{ needs.select.outputs.left }}
+          NOTE: ${{ needs.select.outputs.note }}
+        run: |
+          set -euo pipefail
+          packages=()
+          for name in $PACKAGES; do packages+=(-p "$name"); done
+          nextest=(cargo nextest run "${packages[@]}" --tests --all-features --locked --profile ci \
+            --config .config/cargo-dev.toml --config .config/cargo-ci.toml)
+          end=$((SECONDS + MINUTES * 60))
+          # The seconds until the end. `timeout` takes 0 as no limit.
+          seconds() { echo $((end > SECONDS ? end - SECONDS : 1)); }
+          status=0
+          timeout --kill-after=60 "$(seconds)" "${nextest[@]}" --no-run 2>&1 | tee "$RUNNER_TEMP/tests.log" || status=$?
+          if [ "$status" = 0 ]; then
+            timeout --foreground --kill-after=60 "$(seconds)" "${nextest[@]}" --no-fail-fast --no-tests=warn 2>&1 \
+              | tee -a "$RUNNER_TEMP/tests.log" || status=$?
+          fi
+          python3 -I "$RUNNER_TEMP/pr-tests.py" result --log="$RUNNER_TEMP/tests.log" --status="$status" \
+            --minutes="$MINUTES" --crates="$CRATES" --left="$LEFT" --note="$NOTE"
+
+  # Runs after a failure and a cancellation too, so no status stays pending.
+  report:
+    name: report result
+    needs: [resolve, pending, select, test]
+    if: ${{ always() && needs.resolve.outputs.head != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      statuses: write
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+            github.com:443
+      - name: Set the status to the result
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ needs.resolve.outputs.head }}
+          SELECTED: ${{ needs.select.result }}
+          TESTS: ${{ needs.select.outputs.tests }}
+          SELECT_TEXT: ${{ needs.select.outputs.text }}
+          RESULT: ${{ needs.test.result }}
+          TEST_TEXT: ${{ needs.test.outputs.text }}
+        run: |
+          set -euo pipefail
+          # The state comes from the results of the jobs: the pull request's code can write the text of the test job.
+          case "$SELECTED:$TESTS:$RESULT" in
+            success:none:skipped | success:full:skipped) state=success text=$SELECT_TEXT ;;
+            success:run:success) state=success text=${TEST_TEXT:-Passed} ;;
+            success:run:failure) state=failure text=${TEST_TEXT:-Failed before the tests started} ;;
+            failure:*) state=failure text="Failed before the tests started" ;;
+            *) state=error text="Canceled before it finished; start the workflow again" ;;
+          esac
+          # GitHub refuses a longer description.
+          text=${text:0:140}
+          for attempt in 1 2 3 4; do
+            if gh api --silent --method POST "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" \
+              -f context=tests -f state="$state" -f description="$text" \
+              -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"; then
+              exit 0
+            fi
+            echo "::warning::Setting the status failed (attempt $attempt)."
+            sleep 5
+          done
+          echo "::error::The tests status could not be set."
+          exit 1

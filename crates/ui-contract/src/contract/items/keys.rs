@@ -3,11 +3,10 @@
 use super::lead::PickBy;
 use super::rows;
 use super::{ItemsHooks, Placement, Typing};
-use crate::contract::collection::{
-    CollectionEvent, CollectionProps, ContextMenuRequest, LeadSource, OpenChange, SelectMode, SpaceAction, ToggleColumn,
-};
+use crate::contract::collection::{CollectionEvent, CollectionProps, LeadSource, OpenChange, SelectMode, SpaceAction, ToggleColumn};
 use crate::contract::{Collection, Cx};
 use crate::runtime::frame;
+use crate::runtime::keys;
 use crate::runtime::memory::sub;
 use craft_behavior::{
     ColumnKey, EditCommand, Granularity, Intent, ItemLayout, MoveMods, NavMove, NavState, NavStep, Outline, SelectionChange, TypeAhead, nav,
@@ -20,7 +19,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let mode = Self::select_mode(comp);
         let cells = layout.column_count() > 0 && Self::selects_cells(comp);
         let page = self.page_rows(layout, view);
-        while !header_held && let Some((mv, mods)) = cx.core.intents.take_move() {
+        // Under `ItemKeys::Cursor` the arrows are the collection's cursor's, which its `update` took before this step:
+        // the ones it left move no lead either.
+        let cursor = comp.items().item_keys == crate::contract::collection::ItemKeys::Cursor;
+        let leads = |mv: NavMove, _: MoveMods| !cursor || !matches!(mv, NavMove::Back | NavMove::Forward | NavMove::Up | NavMove::Down);
+        while !header_held && let Some((mv, mods)) = cx.core.intents.take_move_where(leads) {
             if len == 0 {
                 break;
             }
@@ -137,21 +140,26 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         true
     }
 
-    /// Space, Ctrl+Space, the toggle columns' keys and activation at the lead.
+    /// Space, Ctrl+Space, the toggle columns' keys and activation at the lead. A key that toggles acts at its press, not
+    /// again at the auto-repeats while it is held.
     pub(super) fn intent_actions(&mut self, comp: &C, cx: &mut Cx<'_, C>, props: &CollectionProps, lead_at: Option<usize>, header_held: bool) {
+        let ctx = cx.core.ctx.clone();
         if !header_held
-            && cx.core.intents.take(Intent::Space)
+            && (if Self::space_toggles(comp, props) { cx.core.intents.take_press(&ctx, &Intent::Space) } else { cx.core.intents.take(Intent::Space) })
             && let Some(row) = lead_at
         {
             self.space_key(comp, cx, props, row);
         }
         if !header_held
-            && cx.core.intents.take(Intent::TogglePick)
+            && cx.core.intents.take_press(&ctx, &Intent::TogglePick)
             && let Some(row) = lead_at
         {
             self.pick_by(comp, row, false, true, PickBy::Keys);
         }
-        self.column_keys(cx, lead_at.filter(|_| !header_held));
+        // An open rename that ignores Shift+Enter and Ctrl/Cmd+Enter holds them (`rename_plain_enter`): a toggle column
+        // bound to one of them reads the press and flips nothing.
+        let ignoring = props.rename_plain_enter && self.renaming.key.is_some();
+        self.column_keys(cx, lead_at.filter(|_| !header_held && !ignoring));
         // The pass's `update_inputs` turned an `Activate` intent into the keyed activation.
         let activated = cx.core.intents.take(Intent::Activate) || cx.core.activation.is_some_and(|activation| activation.by_key);
         // The Enter of a rename field that a dropdown's list takes from it commits or ends the rename, which runs until
@@ -187,8 +195,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         self.events.push(CollectionEvent::Activate(key));
     }
 
-    /// The context-menu key at the lead: the event's request is at the row's bottom start corner, and the context
-    /// request a `Trigger::Context` opener reads (9.2 rule 3) is the row's rect. With no lead the intent stays
+    /// The context-menu key at the lead asks for the lead row's menu (`row_menu`). With no lead the intent stays
     /// untaken, so the collection's own context request covers it, as a secondary release on its empty area does.
     pub(super) fn context_key(&mut self, cx: &mut Cx<'_, C>, layout: &C::ItemLayout, at: Placement, lead_at: Option<usize>) {
         // Focus on a part of a row the lead never reached (an access focus straight onto a row's thumbnail button) asks
@@ -204,13 +211,24 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         if let Some(row) = lead_at
             && cx.core.intents.take(Intent::ContextMenu)
         {
-            let rect = self.screen(layout, at.rect, row, at.offset, at.rtl);
-            crate::runtime::keys::request_context(&cx.core.ctx, cx.core.id, rect, None);
-            let place = self.on_screen(rect.left_bottom());
             // A focused part of an item (a row's thumbnail that is a button) is where the key asks, as the part under the
             // pointer is for a secondary click.
             let part = crate::runtime::focus::focused_rec(&cx.core.ctx).filter(|rec| rec.stop.id != cx.core.id).and_then(|rec| rec.stop.part);
-            self.ask_menu(ContextMenuRequest { key: self.source.key(row), at: place, column: None, part, pointer: None });
+            self.row_menu(cx, layout, at, row, None, part);
+        }
+    }
+
+    /// Under `menu_on_click`, this pass's keyed activation of a row the source lets open its menu on a click
+    /// (`ItemSource::menu_on_click`) also asks for that row's menu, as a plain click on it does (`press.rs`); the
+    /// menu sits at the row (`row_menu`), as the context-menu key's does. Other rows only activate.
+    pub(super) fn menu_on_keyed_activation(&mut self, cx: &mut Cx<'_, C>, props: &CollectionProps, layout: &C::ItemLayout, at: Placement) {
+        if !props.menu_on_click {
+            return;
+        }
+        if let Some(row) = self.keyed_activation.as_ref().and_then(|key| self.index_of(key))
+            && self.source.menu_on_click(row)
+        {
+            self.row_menu(cx, layout, at, row, None, None);
         }
     }
 
@@ -271,6 +289,15 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
     }
 
+    /// Whether Space toggles something: a cell, a pick of several, or the preview, which a second Space closes.
+    fn space_toggles(comp: &C, props: &CollectionProps) -> bool {
+        match props.space {
+            SpaceAction::Activate => !matches!(Self::select_mode(comp), SelectMode::None | SelectMode::Single),
+            SpaceAction::ToggleCell | SpaceAction::Preview => true,
+            SpaceAction::PickLead | SpaceAction::ActivateLead | SpaceAction::None => false,
+        }
+    }
+
     /// Space on the lead row `row`, as `CollectionProps.space` says.
     fn space_key(&mut self, comp: &C, cx: &mut Cx<'_, C>, props: &CollectionProps, row: usize) {
         match props.space {
@@ -280,17 +307,22 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     if !self.source.enabled(row) || (self.source.section_stop(row) && !self.source.selectable_section(row)) {
                         return;
                     }
-                    let before = self.selection.clone();
-                    self.pick_by(comp, row, false, false, PickBy::Keys);
-                    if self.selection == before && self.holds(row) {
-                        self.events.push(CollectionEvent::Picked { key: self.source.key(row), mods: craft_keymap::Mods::NONE });
-                    }
+                    self.plain_pick(comp, row, PickBy::Keys);
                 }
                 _ => {
                     if !self.source.enabled(row) {
                         return;
                     }
                     self.pick_by(comp, row, false, true, PickBy::Keys);
+                }
+            },
+            SpaceAction::PickLead => match Self::select_mode(comp) {
+                SelectMode::None => self.events.push(CollectionEvent::Activate(self.source.key(row))),
+                _ => {
+                    if !self.source.enabled(row) || (self.source.section_stop(row) && !self.source.selectable_section(row)) {
+                        return;
+                    }
+                    self.plain_pick(comp, row, PickBy::Keys);
                 }
             },
             SpaceAction::ActivateLead => {
@@ -304,17 +336,36 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
     }
 
-    /// The keys of the toggle columns, claimed while the collection has focus: each flips its column at the lead.
+    /// The keys of the toggle columns, claimed while the collection has focus: each flips its column at the lead. When
+    /// the lead's cell is closed and the lead is selected, the selected rows with an open cell flip. The auto-repeats of a
+    /// held key are taken and flip nothing.
     fn column_keys(&mut self, cx: &mut Cx<'_, C>, lead_at: Option<usize>) {
         let keyed: Vec<_> = self.header.toggle_columns().filter_map(|(column, toggle)| Some((toggle.key?, column, toggle))).collect();
         for (chord, column, toggle) in keyed {
             crate::contract::Focus::claim(cx, chord);
-            while crate::runtime::keys::take_claimed(&cx.core.ctx, cx.core.id, chord) {
-                if let Some(row) = lead_at.filter(|&row| self.source.toggle_enabled(row, &column)) {
+            while let Some((_, place)) = keys::take_first_claimed_placed(&cx.core.ctx, cx.core.id, &[chord]) {
+                if !keys::is_repeat(&cx.core.ctx, place)
+                    && let Some(row) = lead_at.and_then(|lead| self.toggle_from(lead, &column, toggle))
+                {
                     self.toggle_column(cx, row, column.clone(), toggle);
                 }
             }
         }
+    }
+
+    /// The row whose cell of `column` a key flips first with the lead at `lead`: the lead, or the first selected row
+    /// with an open cell when the lead is selected and its own cell is closed. A sub-row leads other sub-rows only, so
+    /// its key does not reach the selected row that holds it. An exclusive column reads the lead only.
+    fn toggle_from(&self, lead: usize, column: &ColumnKey, toggle: ToggleColumn) -> Option<usize> {
+        if self.toggle_open(lead, column) {
+            return Some(lead);
+        }
+        if toggle.exclusive || !self.holds(lead) {
+            return None;
+        }
+        let sub_row = self.source.sub_row(lead).is_some();
+        let open = |at: usize| self.source.sub_row(at).is_some() == sub_row && self.source.enabled(at) && self.toggle_open(at, column);
+        self.placed().rows().into_iter().find(|&at| open(at))
     }
 
     /// Flips the first enabled toggle cell of row `row`.
@@ -324,19 +375,21 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     }
 
     /// Flips the cell of `column` in row `row`; when the row is selected, the same cell of every selected row follows
-    /// to the value the row took, as a sweep would.
+    /// to the value the row took, as a sweep would. The edits name no modifiers: those held belong to the key, not to a
+    /// press on the cell.
     fn toggle_column(&mut self, cx: &mut Cx<'_, C>, row: usize, column: ColumnKey, toggle: ToggleColumn) {
         let selected = self.holds(row);
         let others: Vec<usize> =
             if selected && !toggle.exclusive { self.placed().rows().into_iter().filter(|&at| at != row).collect() } else { Vec::new() };
-        let Some(on) = self.flip_toggle(cx, row, column.clone(), toggle) else { return };
+        let mods = craft_keymap::Mods::NONE;
+        let Some(on) = self.flip_toggle(cx, row, column.clone(), toggle, mods) else { return };
         for at in others {
             if self.source.enabled(at)
                 && !self.source.is_section(at)
                 && self.source.toggle_enabled(at, &column)
                 && self.source.toggled(at, &column) != on
             {
-                self.flip_toggle(cx, at, column.clone(), toggle);
+                self.flip_toggle(cx, at, column.clone(), toggle, mods);
             }
         }
     }
