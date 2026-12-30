@@ -121,6 +121,28 @@ fn a_kind_change_drops_the_presses_about_the_kind_before() {
     assert!(taken.edits.is_empty(), "the Delete of the kind before is dropped: {:?}", taken.edits);
 }
 
+#[trial]
+fn picking_the_displayed_kind_keeps_the_selection_and_queued_press() {
+    let (host, mut fixture) = opened();
+    press(&mut fixture, "Chalk");
+    press(&mut fixture, "Save Set…");
+    press(&mut fixture, "Preset Type");
+    press(&mut fixture, "Brushes");
+    assert_eq!(fields(&host)["selected"], serde_json::json!([1]));
+    let taken = host.borrow_mut().get_mut::<Manager>().map(Manager::take).unwrap_or_default();
+    assert_eq!(taken.kind, Some(0));
+    assert_eq!(taken.item_presses.len(), 1);
+    assert_eq!(taken.item_presses[0].keys, vec![1]);
+    let select = |ctx: &egui::Context| {
+        host.borrow_mut().get_mut::<Manager>().map(|manager| manager.set_json_field(ctx, "selected", serde_json::json!([0])))
+    };
+    assert_eq!(select(fixture.ctx()), Some(Ok(())));
+
+    press(&mut fixture, "Preset Type");
+    press(&mut fixture, "Patterns");
+    assert!(matches!(select(fixture.ctx()), Some(Err(_))));
+}
+
 /// From a kind pick until the app lists the picked kind's presets, the rows shown are those of the kind before: they
 /// take no selection and no press, so a kind pick is never taken together with a press about the other kind's rows.
 #[trial]

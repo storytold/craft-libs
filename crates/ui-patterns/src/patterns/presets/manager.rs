@@ -382,7 +382,7 @@ impl<G: Value> HostedPresetManager<G> {
     /// Sets the names of the picked kind's presets. New names clear the selection and drop the presses of Rename…,
     /// Delete and the item actions not yet taken, since their indices named the old ones.
     ///
-    /// Call it after every kind pick ([`PresetManagerTaken::kind`]), also when the names are the same: from the pick
+    /// Call it after each kind change, even when the names are the same. From the change
     /// until this call the rows shown are those of the kind before, so the manager selects nothing, keeps its buttons
     /// that act on the selection greyed and refuses automation's `selected`.
     pub fn names(&mut self, names: Vec<String>) {
@@ -456,6 +456,7 @@ impl<G: Value + Send + Serialize + DeserializeOwned + 'static> StackDialog for H
 
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
         let selects = self.selects() && !self.awaiting_names;
+        let shown_kind = self.kind.clone();
         let HostedPresetManager { title, kinds, kind, names, rows, actions, item_actions, edit_buttons, selection, awaiting_names, queued, .. } =
             self;
         let source = match rows {
@@ -471,14 +472,15 @@ impl<G: Value + Send + Serialize + DeserializeOwned + 'static> StackDialog for H
             manager = manager.selection(Bind::bound(&mut *selection));
         }
         let mut out = manager.show(ui);
-        if out.taken.kind.is_some() {
+        let changed_kind = out.taken.kind.as_ref().is_some_and(|picked| picked != &shown_kind);
+        if changed_kind {
             // The presses so far named presets of the kind shown before, as the rows do until the app lists the
             // picked kind's.
             queued.drop_selection_presses();
             out.taken.drop_selection_presses();
             *awaiting_names = true;
         }
-        if !out.taken.edits.is_empty() || out.taken.kind.is_some() {
+        if !out.taken.edits.is_empty() || changed_kind {
             *selection = Selection::default();
             // The buttons were drawn for the selection as it was: the next pass greys them.
             ui.ctx().request_repaint();
