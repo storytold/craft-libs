@@ -5,7 +5,7 @@ use std::io::{BufRead, Write};
 use serde_json::{Value, json};
 
 use crate::content::{Contents, text_result};
-use crate::schema::{check_arguments, check_prompt_arguments};
+use crate::schema::{check_arguments, check_prompt_arguments, check_whole_schema};
 
 /// The newest protocol revision we speak; offered when the client asks for one we don't know.
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
@@ -46,6 +46,12 @@ pub trait Tools {
     fn instructions(&self) -> String;
     /// Every tool's definition ([`crate::tool`]), as `tools/list` serves it now.
     fn list(&mut self) -> Vec<Value>;
+    /// Definitions of tools the app knows but does not list now, such as one that needs a window
+    /// when there is none. A call of one is checked and run like a listed tool's, so
+    /// [`Tools::call`] can say why it is not available; without this it is an unknown tool.
+    fn unlisted(&mut self) -> Vec<Value> {
+        Vec::new()
+    }
     /// Run tool `name`. The server calls it right after the [`Tools::list`] its arguments were
     /// checked against ([`crate::check_arguments`]), so it runs the tool as that listing defined
     /// it. Failures are tool results with `isError: true` ([`crate::text_result`]); it never
@@ -116,6 +122,7 @@ pub struct Options {
 pub struct Server<T: Tools> {
     info: Info,
     options: Options,
+    whole_schema: bool,
     tools: T,
     initialized: bool,
 }
@@ -211,12 +218,21 @@ pub fn response(id: Value, result: Value) -> Value {
 
 impl<T: Tools> Server<T> {
     pub fn new(info: Info, tools: T) -> Self {
-        Self { info, options: Options::default(), tools, initialized: false }
+        Self { info, options: Options::default(), whole_schema: false, tools, initialized: false }
     }
     /// This server with `options` ([`Options`]) in place of the defaults.
     #[must_use]
     pub fn with_options(mut self, options: Options) -> Self {
         self.options = options;
+        self
+    }
+    /// Check a call's arguments against the tool's whole schema: also limits (`minimum`,
+    /// `maximum`, `minItems`, `maxItems`) and what lists and objects hold. An argument the schema
+    /// does not name is then refused only where it says `additionalProperties: false`. The default
+    /// is [`crate::check_arguments`], which looks only at the top level.
+    #[must_use]
+    pub fn with_whole_schema(mut self) -> Self {
+        self.whole_schema = true;
         self
     }
     pub fn tools(&mut self) -> &mut T {
@@ -385,7 +401,12 @@ impl<T: Tools> Server<T> {
                     None | Some(Value::Null) => json!({}),
                     Some(a) => a.clone(),
                 };
-                if let Err(e) = check_arguments(&self.tools.list(), name, &args) {
+                let mut defs = self.tools.list();
+                if !defs.iter().any(|d| d["name"] == name) {
+                    defs.extend(self.tools.unlisted());
+                }
+                let check = if self.whole_schema { check_whole_schema } else { check_arguments };
+                if let Err(e) = check(&defs, name, &args) {
                     return if self.options.tool_errors_as_results { Ok(text_result(e, true)) } else { Err((INVALID_PARAMS, e)) };
                 }
                 Ok(self.tools.call(name, &args))

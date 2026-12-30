@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-mcp-server: a call can be checked against the tool's whole schema
+
+- New `Server::with_whole_schema` also checks limits (`minimum`, `maximum`, `minItems`, `maxItems`) and what lists and objects
+  hold. It is off by default, and `check_arguments` is unchanged.
+- New `Tools::unlisted` names tools the app knows but does not list now, so a call of one reaches the app, which can say
+  why it is not available. It is empty by default.
+
 ### craft-design-lint: `test/short-limit` finds a short time limit that a test has to finish within
 
 - `test-lint` reports a test over a socket, a thread or a program that gives the code under test a real time limit under
