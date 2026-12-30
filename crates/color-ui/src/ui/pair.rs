@@ -8,10 +8,10 @@ use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, DragPreview, DropMark, DropOperation, DropTarget, Edit as _, EditResponse, Focus as _, MeasureCx,
     Meta as _, Name, Outcome, Overlay, OverlayUi, Overlays as _, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _, Role, WordSetCx as _,
 };
-use craft_ui::primitives::{Glyph, IconSpec, MixedMark, PaintShape, StrokeWidth};
+use craft_ui::primitives::{DataWidth, Glyph, IconSpec, MixedMark, PaintShape, StrokeWidth};
 use craft_ui::runtime::commands::FireSource;
 use craft_ui::runtime::env::Label;
-use craft_ui::style::{ComponentStyle, Flags, FocusLook, GlyphRole, State, StyleColor, StyleCx, SurfaceEdge, SurfaceStyle, UiTokens};
+use craft_ui::style::{ComponentStyle, Flags, FocusLook, GlyphRole, State, StyleColor, StyleCx, SurfaceEdge, SurfaceStyle, UiTokens, grown, within};
 use egui::emath::GuiRounding as _;
 use egui::{Color32, CornerRadius, Painter, Pos2, Rangef, Rect, Response, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
 use std::f32::consts::FRAC_1_SQRT_2;
@@ -116,37 +116,43 @@ impl PairWell {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SwatchPairStyle {
+    /// The least size and the padding. The wells and the buttons stand at the start edge inside the padding, spaced by
+    /// `step`, at the size the room the padding leaves gives them; `gap` is the front well's.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The side of a well: `size.icon.lg`.
-    well: f32,
+    pub well: f32,
     /// The offset of the secondary well from the primary one on both axes: `size.icon.sm`.
-    step: f32,
-    /// The corners of a well at its own side: the swatch's, or half the side where the theme's wells are round
-    /// (`shape.wells`). A drawn well takes [`SwatchPairStyle::corners`].
-    radius: CornerRadius,
+    pub step: f32,
+    /// The corners of a square well: the swatch's. A round one (`round`) is a circle whatever they are.
+    pub radius: CornerRadius,
     /// Whether the wells are round (`shape.wells`): they take the pointer inside their circle only.
-    round: bool,
-    /// The gap in the panel's colour round the front well: `space.gap.tight`.
-    gap: f32,
-    /// The side of a button: the icon slot of a control.
-    buttons: f32,
+    pub round: bool,
+    /// The gap in the panel's colour round the front well, and between a framed well and its frame: `space.gap.tight`.
+    pub gap: f32,
+    /// `gap` by the tokens.
+    #[style(closed = "it is what `gap` starts from, which tells a gap an adjustment enlarged")]
+    own_gap: f32,
+    /// The side of a button, the icon slot of a control; its glyph keeps the icon button's size.
+    pub buttons: f32,
     /// The outline just outside a well.
-    edge: StyleColor,
+    pub edge: StyleColor,
     /// The outline's width: `stroke.thin`.
-    outline: f32,
+    pub outline: f32,
     /// The frame round the active well where the pair frames it (`frame_active`).
-    frame: StyleColor,
+    pub frame: StyleColor,
     /// The light line just inside a well's edge, so any colour reads against the surface.
-    mark: StyleColor,
+    pub mark: StyleColor,
     /// A swatch's look, for the lines that stand out from a ring well's colour.
+    #[style(closed = "it is the swatch's own style; an `Adjust` of `SwatchStyle` changes both")]
     swatch: SwatchStyle,
     /// The No Color well's fill: the paint chip's.
-    none_fill: StyleColor,
+    pub none_fill: StyleColor,
     /// The No Color well's diagonal: the paint chip's.
-    none_mark: StyleColor,
+    pub none_mark: StyleColor,
 }
 
 impl SwatchPairStyle {
@@ -184,6 +190,11 @@ impl<'a> PickerSetup<'a> {
 #[derive(Clone, Copy, Default)]
 struct Opened(Option<u64>);
 
+/// The start time of the last press that began a payload drag. Kept to that press's release, whose own phase does not
+/// say that it dragged; the time tells it from the release of a later press.
+#[derive(Clone, Copy, Default)]
+struct Dragged(Option<f64>);
+
 /// What a swatch pair reports.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -199,6 +210,10 @@ pub struct SwatchPairOutput<P = ()> {
     pub clicked: Option<Well>,
     /// The well double-clicked in this pass.
     pub double_clicked: Option<Well>,
+    /// The well whose press ended in this pass away from it, over the other well or outside both, and was no click. A
+    /// press let go within the click tolerance of where it went down can be a click wherever that is: it then reports
+    /// `clicked`, not this. A press that dragged the well's payload (`drags`) reports none.
+    pub released_away: Option<Well>,
     /// The edits of the picker in the popup, in order; empty while no popup is open.
     pub events: EditEvents<PickedColor>,
     /// The well `events` belong to: the one whose popup is open.
@@ -305,6 +320,7 @@ pub struct SwatchPair<'a, P: Clone + Send + Sync + 'static = ()> {
     over: Option<Well>,
     clicked: Option<Well>,
     double_clicked: Option<Well>,
+    released_away: Option<Well>,
     activated: bool,
     swap: bool,
     defaults: bool,
@@ -335,6 +351,7 @@ impl<'a> SwatchPair<'a, ()> {
             over: None,
             clicked: None,
             double_clicked: None,
+            released_away: None,
             activated: false,
             swap: false,
             defaults: false,
@@ -367,6 +384,7 @@ impl<'a> SwatchPair<'a, ()> {
             over: None,
             clicked: self.clicked,
             double_clicked: self.double_clicked,
+            released_away: self.released_away,
             activated: self.activated,
             swap: self.swap,
             defaults: self.defaults,
@@ -400,9 +418,15 @@ impl<'a, P: Clone + Send + Sync + 'static> SwatchPair<'a, P> {
         style.buttons * self.scale(style, size).min(1.0)
     }
 
+    /// What the style's padding leaves of `size`: the wells and the buttons are as large as it lets them be.
+    fn inside(style: &SwatchPairStyle, size: Vec2) -> Vec2 {
+        let padding = style.metrics.padding;
+        size - vec2(padding.start + padding.end, padding.top + padding.bottom)
+    }
+
     /// The pair's width in `room`: the wells' full width, or `room` where it is narrower or the pair fills its width.
     fn width_in(&self, style: &SwatchPairStyle, room: f32) -> f32 {
-        if room.is_finite() { room.clamp(0.0, self.most_width(style)) } else { self.wells(style).x }
+        if room.is_finite() { within(room, 0.0, self.most_width(style)) } else { self.wells(style).x }
     }
 
     /// The pair's width in `size`: height limits growth after the buttons and the edges, but never shrinks the wells.
@@ -438,9 +462,10 @@ impl<'a, P: Clone + Send + Sync + 'static> SwatchPair<'a, P> {
         (style.well * scale, style.step * scale)
     }
 
-    /// The room round a well's edge: its outline, and the frame a gap outside it where the pair frames the active well.
+    /// The room round a well's edge: its outline, or a gap an app enlarged, and the frame a gap outside the outline where
+    /// the pair frames the active well.
     fn edge(&self, style: &SwatchPairStyle) -> f32 {
-        if self.frame_active { 2.0 * style.outline + style.gap } else { style.outline }
+        if self.frame_active { 2.0 * style.outline + style.gap } else { style.outline.max(grown(style.gap, style.own_gap)) }
     }
 
     /// The size of the two wells with the room round their edges.
@@ -466,10 +491,16 @@ impl<'a, P: Clone + Send + Sync + 'static> SwatchPair<'a, P> {
         [primary, secondary]
     }
 
-    /// The wells' rects inside `rect` on screen, primary first.
+    /// The place of the wells and the buttons in the pair's `rect` on screen: what the style's padding leaves of it.
+    fn place(style: &SwatchPairStyle, rect: Rect, rtl: bool) -> Flow {
+        Flow::new(Flow::new(rect, rtl).inset(style.metrics.padding), rtl)
+    }
+
+    /// The wells' rects in the pair's `rect` on screen, primary first.
     fn placed(&self, style: &SwatchPairStyle, rect: Rect, rtl: bool) -> [Rect; 2] {
-        let flow = Flow::new(rect, rtl);
-        self.well_rects(style, rect.size()).map(|logical| flow.to_physical(logical.translate(rect.min.to_vec2())))
+        let flow = Self::place(style, rect, rtl);
+        let place = flow.rect();
+        self.well_rects(style, place.size()).map(|logical| flow.to_physical(logical.translate(place.min.to_vec2())))
     }
 }
 
@@ -502,6 +533,7 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
             radius,
             round,
             gap: cx.tokens.space.gap.tight,
+            own_gap: cx.tokens.space.gap.tight,
             buttons: cx.control().icon,
             edge: cx.color(colors.line.control_edge),
             outline: cx.tokens.stroke.thin,
@@ -509,7 +541,7 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
             mark: cx.color(colors.text.normal),
             none_fill: cx.color(colors.surface.sunken),
             none_mark: cx.color(colors.status.bad.solid),
-            swatch: Swatch::style(cx, Swatch::new(Label::default(), Srgba::BLACK).style_key()),
+            swatch: cx.adjusted_style(Swatch::style(cx, Swatch::new(Label::default(), Srgba::BLACK).style_key())),
         }
     }
 
@@ -528,7 +560,7 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
         // (`height_follows_width`).
         let style = cx.style;
         let room = match cx.proposal {
-            Proposal::Width(width) | Proposal::Size(Vec2 { x: width, .. }) if self.fill_width => Some(width),
+            Proposal::Width(width) | Proposal::Size(Vec2 { x: width, .. }) if self.fill_width => Some(Self::inside(style, vec2(width, 0.0)).x),
             _ => cx.room,
         };
         let width = match room {
@@ -539,7 +571,7 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
             None => self.width_in(style, f32::INFINITY),
         };
         let size = match cx.proposal {
-            Proposal::Size(size) if self.fill_width => size,
+            Proposal::Size(size) if self.fill_width => Self::inside(style, size),
             _ => vec2(width, f32::INFINITY),
         };
         let width = self.width_at(style, size);
@@ -553,7 +585,6 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
     }
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
-        let flow = Flow::new(rect, cx.flow.is_rtl());
         let rects = self.placed(cx.style, rect, cx.flow.is_rtl());
         let active = cx.value().copied().unwrap_or_default();
         let on_top = self.front(active);
@@ -564,7 +595,7 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
             let mut flags = Flags::empty();
             flags.set(Flags::MIXED, self.wells[i].paint.same().is_none());
             flags.set(Flags::CHECKED, well == active);
-            let shape = if cx.style.round { HitShape::circle(at.center(), at.width() / 2.0) } else { HitShape::Rect(at) };
+            let shape = well_shape(cx.style, at);
             let part = cx
                 .part(WELL.at(i as u64), shape)
                 .sense(sense)
@@ -578,10 +609,12 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
                 part.pointer_only("Enter opens the picker");
             }
         }
-        let buttons = self.button_rects(cx.style, rect.size());
+        let flow = Self::place(cx.style, rect, cx.flow.is_rtl());
+        let place = flow.rect();
+        let buttons = self.button_rects(cx.style, place.size());
         for (key, button, name) in [(DEFAULT, buttons[0], &self.default_button), (SWAP, buttons[1], &self.swap_button)] {
             if let Some(name) = name {
-                let at = flow.to_physical(button.translate(rect.min.to_vec2()));
+                let at = flow.to_physical(button.translate(place.min.to_vec2()));
                 cx.part(key, at).sense(Sense::CLICK).tooltip(name.clone()).pointer_only("The host's Default Colours and Swap Colours commands");
             }
         }
@@ -598,10 +631,23 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
         for i in 0..2u64 {
             let well = Well::of(i);
             let press = cx.part(WELL.at(i)).press;
-            if matches!(press.phase, PressPhase::DragStart { .. })
+            if let PressPhase::DragStart { start, .. } = press.phase
                 && let Some(payload) = self.payload(i as usize)
             {
+                cx.memory::<Dragged>().0 = Some(start.time);
                 cx.start_drag(payload.clone(), DragPreview::None);
+            }
+            if let PressPhase::Release { start, pos, click: false, .. } = press.phase
+                && cx.memory::<Dragged>().0 != Some(start.time)
+            {
+                let rects = self.placed(cx.style, cx.rect, cx.flow.is_rtl());
+                let front = self.front(active);
+                // A well's clipped-away part is off the well, as it is for the press.
+                let under =
+                    [front, front.other()].into_iter().find(|w| cx.visible.contains(pos) && well_shape(cx.style, rects[w.index() as usize]).hit(pos));
+                if under != Some(well) {
+                    self.released_away = Some(well);
+                }
             }
             if let PressPhase::Release { start, click: true, .. } = press.phase {
                 self.clicked = Some(well);
@@ -712,7 +758,7 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
         // The gap is a patch of the surface the pair sits on (a panel, a tool rail's chrome), fill only. The back well's
         // frame is painted before the front well, which covers it where they overlap. A room too narrow for the wells'
         // edges leaves no wells, so their outlines, frame and gap are not drawn either.
-        if self.scale(style, cx.rect.size()) > 0.0 {
+        if self.scale(style, Self::inside(style, cx.rect.size())) > 0.0 {
             let corners = style.corners(rects[0].width());
             let halo = UiTokens::corner(f32::from(corners.nw) + style.gap);
             let ground = ui.with_style(cx.resolved.variant, |scope| SurfaceStyle {
@@ -757,7 +803,7 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
                 if !shown.ring {
                     let draw = ui.draw();
                     draw.stroke(&PaintShape::Rect(at, corners), StrokeWidth::Thin, style.mark);
-                    draw.stroke(&outline(at, style), StrokeWidth::Thin, style.edge);
+                    draw.stroke(&outline(at, style), DataWidth::points(style.outline), style.edge);
                 }
                 if self.frame_active && well == active {
                     ui.draw().stroke(&frame(at, style), StrokeWidth::Thin, style.frame);
@@ -784,6 +830,7 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
             activated: self.activated,
             clicked: self.clicked,
             double_clicked: self.double_clicked,
+            released_away: self.released_away,
             events: self.edit,
             well: self.edited.unwrap_or_default(),
             swap: self.swap,
@@ -795,6 +842,11 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
             over: self.over,
         }
     }
+}
+
+/// Where a well drawn in `at` takes the pointer.
+fn well_shape(style: &SwatchPairStyle, at: Rect) -> HitShape {
+    if style.round { HitShape::circle(at.center(), at.width() / 2.0) } else { HitShape::Rect(at) }
 }
 
 /// The one drop target of a pair: it takes a payload on the well under the pointer, the front well first where they

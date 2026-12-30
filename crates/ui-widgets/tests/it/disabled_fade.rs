@@ -3,20 +3,20 @@
 //! settled region holding one replays the veiled paint. `DisabledLook::States`: the data colours its `Draw` paints dim
 //! and keep their hues.
 
-use craft_behavior::IconId;
+use craft_behavior::{IconId, keyed};
 use craft_theme::variant::Tone;
 use craft_theme::{Opacity, Srgba};
 use craft_ui::buttons::{Button, IconButton};
-use craft_ui::contract::{MemoProps, MemoView, Props as _, Show as _};
+use craft_ui::contract::{MemoProps, MemoView, Props as _, Show as _, ShowCollection as _};
 use craft_ui::list::ThumbAspect;
 use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::env::Label;
 use craft_ui::style::DataColor;
 use craft_ui::testing::layout::in_region;
-use craft_ui::testing::{Frames, MemoRun, last_frame_memo_runs, trial};
-use craft_ui::tile_grid::{BadgeKind, BadgeSlot, Tile, TileBadge};
+use craft_ui::testing::{Fixture, Frames, MemoRun, last_frame_memo_runs, trial};
+use craft_ui::tile_grid::{BadgeKind, BadgeSlot, Tile, TileBadge, TileGrid};
 use egui::epaint::ColorMode;
-use egui::{Color32, Rect, Shape, Ui, pos2};
+use egui::{Color32, Rect, Shape, Ui, pos2, vec2};
 use std::cell::Cell;
 
 const REGION: Rect = Rect { min: pos2(10.0, 10.0), max: pos2(210.0, 310.0) };
@@ -123,6 +123,23 @@ fn a_disabled_faded_component_paints_its_enabled_look_faded_once() {
         button.iter().filter_map(|shape| if let Shape::Text(text) = shape { Some(text) } else { None }).all(|text| text.opacity_factor == 1.0),
         "a disabled button is not faded"
     );
+}
+
+/// Each tile of a disabled grid lies under one veil, as a tile that is disabled itself does.
+#[trial]
+fn the_tiles_of_a_disabled_grid_are_faded() {
+    let veils = |enabled: bool| {
+        let mut fixture = Fixture::new(move |ui| {
+            let source = keyed(&[0_usize, 1], |key: &usize| *key);
+            let _ = TileGrid::new("Library").enabled(enabled).show_items(ui, &source, &mut |key, _| Tile::new(format!("Tile {key}")));
+        });
+        fixture.room(vec2(500.0, 400.0)).settle();
+        let tiles = ["Tile 0", "Tile 1"].map(|name| fixture.by_label(name).unwrap_or_else(|| panic!("{name} shows")).rect.shrink(1.0));
+        let shapes = fixture.frame_shapes();
+        tiles.map(|tile| shapes.iter().filter(|shape| veil_like(shape) && shape.visual_bounding_rect().contains_rect(tile)).count())
+    };
+    let (on, off) = (veils(true), veils(false));
+    assert_eq!(off, on.map(|count| count + 1), "disabling the grid adds one veil over each tile: {on:?}");
 }
 
 /// A view holding a disabled tile.

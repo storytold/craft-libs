@@ -116,10 +116,12 @@ pub fn undo_count(events: &[CollectionEvent<usize, RowEvent>]) -> Option<usize> 
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct UndoListStyle {
+    /// Padding around the rows and the least size. The gap has no effect.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
 }
 
 /// The undo list: one Tab stop, arrows mark rows through the row, Enter or a click picks it.

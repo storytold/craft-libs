@@ -131,43 +131,52 @@ impl RulerMargins {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct RulersStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
+    #[style(closed = "the strips lie along the edges of the whole canvas")]
     metrics: Metrics,
     /// The strips' thickness and the corner's side.
+    #[style(closed = "the canvas places its view inside strips as thick as the same tokens make them; a `TokenAdjust` changes both")]
     thickness: f32,
     /// Whether the strips are tall or slim: the scope's [`RulerStrip`].
+    #[style(closed = "the strips are as thick as the same value makes them; an app sets `RulerStrip` at its root")]
     strip: RulerStrip,
     /// Between a tick and its label.
-    pad: f32,
+    pub pad: f32,
     /// Above a horizontal label of the edge face: `pad` in a tall strip, at most that in a slim one, where it is what
     /// the label and the short tick under it leave.
-    above: f32,
-    /// How far a vertical label's next character sits below the one before: the label role's size.
+    pub above: f32,
+    /// How far a vertical label's next character sits below the one before: the size of the `Caption` role, less
+    /// where the number would not fit before the next tick.
+    #[style(closed = "the strips are as thick as the same role needs")]
     pitch: f32,
     /// The face: the prop's, else the component set's.
-    face: RulerFace,
+    pub face: RulerFace,
     /// How the left strip writes its numbers: the scope's [`RulerNumbers`].
-    numbers: RulerNumbers,
+    pub numbers: RulerNumbers,
     /// Whether a locked zero point's corner shows its "+": the scope's [`LockedZeroMark`].
-    locked_mark: LockedZeroMark,
+    pub locked_mark: LockedZeroMark,
     /// The strips and the corner.
-    fill: StyleColor,
+    pub fill: StyleColor,
     /// The well: the edge face's margin bands, the centred face's bar.
-    well: StyleColor,
+    pub well: StyleColor,
     /// The centred face's margin bands, shaded as the desk round the page.
-    shade: StyleColor,
-    label: TextLook,
-    marker: StyleColor,
+    pub shade: StyleColor,
+    /// The numbers along the strips. The strips are as thick as the `Caption` role needs, and the characters of a vertical
+    /// number stand at most that role's size apart, whatever the role here.
+    pub label: TextLook,
+    /// The lines on the strips that follow the pointer, and the corner's "+": `text.normal`.
+    pub marker: StyleColor,
     /// The zero point's cross hairs over the view.
-    cross: StyleColor,
+    pub cross: StyleColor,
     /// The halo under the cross hairs, so they read on the paper, the pasteboard and any art.
-    halo: StyleColor,
+    pub halo: StyleColor,
     /// The side of the "+" the corner shows to mark the draggable zero point.
-    origin_mark: f32,
+    pub origin_mark: f32,
 }
 
 impl RulersStyle {
-    /// The room the line `layout` leaves above and below the label role's size, which a slim strip has no room for: a
+    /// The room the line `layout` leaves above and below the `Caption` role's size, which a slim strip has no room for: a
     /// label there stands with it outside its box. 0 in a tall strip.
     fn leading(&self, layout: &TextLayout) -> f32 {
         match self.strip {
@@ -332,9 +341,23 @@ fn round_zero(p: Point) -> Point {
     Point::new(round(p.x), round(p.y))
 }
 
+/// The app's own snapping of the zero point ([`Rulers::origin_snap`]): from the document point where a corner drag would
+/// put it, and the view on screen, to the document point to use.
+pub type OriginSnap<'a> = &'a dyn Fn(Point, &CanvasView) -> Point;
+
 /// The place the units menu hangs from.
 #[derive(Clone, Copy, Default)]
 struct MenuAt(Option<Pos2>);
+
+/// The press of a strip and whether a double press placed a guide when it began, kept so that a change of
+/// [`Rulers::double_press_guide`] while the button is down neither starts that press's guide nor drops its end.
+#[derive(Clone, Copy, Default)]
+struct StripPress {
+    /// The press's time and click count. Its origin is left out: a transform around the canvas that changes while the
+    /// button is down moves it.
+    press: (f64, u32),
+    places_guide: bool,
+}
 
 /// What a units menu row does.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -356,14 +379,16 @@ enum MenuRow {
 ///   ([`ruler_guide`](super::ruler_guide)), one on the left ruler a vertical guide; Alt turns it, Shift snaps it to the ticks, and a release over a ruler or off the document reports no
 ///   position, which removes the guide.
 /// - The corner shows a "+" that marks the zero point. A drag out of the corner moves the zero point: cross hairs show
-///   where it lands, Shift snaps to the ticks (otherwise the canvas's [`Snap`]), dropped back on the corner it stays,
-///   Esc cancels. A double click
+///   where it lands, Shift snaps to the ticks (otherwise the canvas's [`Snap`]), [`origin_snap`](Rulers::origin_snap)
+///   adds the app's own snapping, dropped back on the corner it stays, Esc cancels. A double click
 ///   on the corner and the menu's Reset Zero Point put the zero point back at the document's origin, one edit through the zero bind. The arrow keys move the focused corner. [`origin_locked`](Rulers::origin_locked)
 ///   turns the drag and the reset off.
 /// - A secondary click on a strip or the corner, or the Menu key or Shift+F10 on the focused corner, opens the units
 ///   menu when [`units`](Rulers::units) lists units, and reports [`RulersOutput::context`] either way;
 ///   [`corner_menu`](Rulers::corner_menu) `false` leaves the corner out. [`arrow_pointer`](Rulers::arrow_pointer)
 ///   keeps the default arrow over the strips and the corner. The menu's rows are also the [`RulerCommands`].
+/// - A double press on a strip places a guide at once. With [`double_press_guide`](Rulers::double_press_guide) `false`
+///   it reports the strip in [`RulersOutput::double_pressed`] instead, for an app that opens its ruler settings from it.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(canvas_control, content_painter, overlay)]
 pub struct Rulers<'a> {
@@ -392,6 +417,21 @@ pub struct Rulers<'a> {
     /// across each strip and cross hairs over the corner.
     #[prop]
     arrow_pointer: bool,
+    /// Whether a double press on a strip places a guide at once. On by default; off, it reports the strip in
+    /// [`RulersOutput::double_pressed`] and that press places no guide, also when it goes on as a drag.
+    /// A press keeps the value it began with.
+    #[prop]
+    double_press_guide: bool,
+    /// The app's own snapping of the zero point, for an app whose snap targets are not a [`Snap`]'s. Each step of a
+    /// corner drag, its release too, passes the document point where the zero point would land (after Shift's ticks or
+    /// the canvas's [`Snap`]) with the view on screen in this pass, whose zoom gives the app's snap distance, and takes
+    /// the point this gives. The cross hairs, the readout, the ticks and [`RulersOutput::zero`] have that point in the
+    /// same pass, while the body's [`CanvasSpace`] still has the zero point the pass began with. It is asked before
+    /// the body is shown, only while the drag's edit is open and not while the pointer is over the corner, where the
+    /// zero point goes back to its start. If the point or its screen position is not finite, the zero point lands
+    /// where it would without the app's snapping.
+    #[prop]
+    origin_snap: Option<OriginSnap<'a>>,
     /// The face; unset, the scope's component set picks it ([`RulerFace::of`]).
     #[style_key]
     #[prop]
@@ -402,6 +442,7 @@ pub struct Rulers<'a> {
     guide: Option<GuideDrag>,
     picked: Option<UnitKind>,
     context: Option<RulerPart>,
+    double_pressed: Option<RulerPart>,
     /// Keys the top strip (the x axis' ruler) for automation with `key`, a whole key the host supplies.
     #[prop(into)]
     top_key: Option<Arc<str>>,
@@ -429,12 +470,15 @@ impl<'a> Rulers<'a> {
             units: None,
             corner_menu: true,
             arrow_pointer: false,
+            double_press_guide: true,
+            origin_snap: None,
             face: None,
             space: None,
             snap: None,
             guide: None,
             picked: None,
             context: None,
+            double_pressed: None,
             top_key: None,
             left_key: None,
             unit_scale: (1.0, 1.0),
@@ -514,16 +558,17 @@ impl<'a> Rulers<'a> {
         self.space.map(|space| self.counted(&space)).unwrap_or_default()
     }
 
-    /// Where the zero point lands for the pointer at `pos`: on the nearest tick of the rulers with Shift, else where
-    /// the canvas's snap puts it.
-    fn landing(&self, space: &CanvasSpace, pos: Pos2, mods: Mods, zero: Point) -> Point {
+    /// Where the zero point lands for the pointer at `pos`: with Shift on the nearest tick of the rulers counting from
+    /// `start`, where the drag began, else where the canvas's snap puts it, then where
+    /// [`origin_snap`](Self::origin_snap) moves that point.
+    fn landing(&self, space: &CanvasSpace, pos: Pos2, mods: Mods, start: Point) -> Point {
         let doc = space.view.to_doc(pos);
         let rulers = self.counted(space);
         let snap = self.snap.as_ref();
         let (x, y) = if mods.shift {
             (
-                rulers.x.units.snap_to_tick(doc.x, zero.x, space.view.zoom_x(), LABEL_STEP_MIN),
-                rulers.y.units.snap_to_tick(doc.y, zero.y, space.view.zoom, LABEL_STEP_MIN),
+                rulers.x.units.snap_to_tick(doc.x, start.x, space.view.zoom_x(), LABEL_STEP_MIN),
+                rulers.y.units.snap_to_tick(doc.y, start.y, space.view.zoom, LABEL_STEP_MIN),
             )
         } else if let Some(snap) = snap {
             let at = snap.apply_point(doc, mods, SnapKinds::ALL);
@@ -531,13 +576,38 @@ impl<'a> Rulers<'a> {
         } else {
             (doc.x, doc.y)
         };
-        round_zero(Point::new(x, y))
+        let at = round_zero(Point::new(x, y));
+        self.origin_snap
+            .map(|snap| snap(at, &space.view))
+            .filter(|snapped| snapped.is_finite() && space.view.to_screen(*snapped).is_finite())
+            .unwrap_or(at)
+    }
+
+    /// Whether a double press on the strip `part` places a guide: as asked when its press began, through its release or
+    /// cancel.
+    fn places_guide(&self, part: RulerPart, cx: &mut Cx<'_, Self>) -> bool {
+        let Some(start) = cx.part(part.part()).press.phase.start() else {
+            return self.double_press_guide;
+        };
+        let press = (start.time, start.clicks);
+        let slot = cx.press_slot::<StripPress>();
+        match *slot {
+            Some(held) if held.press == press => held.places_guide,
+            _ => {
+                *slot = Some(StripPress { press, places_guide: self.double_press_guide });
+                self.double_press_guide
+            }
+        }
     }
 
     /// The guide a drag from `part` reports in this pass, if it runs one.
-    fn drag_out(&self, part: RulerPart, cx: &Cx<'_, Self>, space: &CanvasSpace, zero: Point, content: Rect) -> Option<GuideDrag> {
+    /// `places_guide` is [`double_press_guide`](Self::double_press_guide) as the press began.
+    fn drag_out(&self, part: RulerPart, places_guide: bool, cx: &Cx<'_, Self>, space: &CanvasSpace, zero: Point, content: Rect) -> Option<GuideDrag> {
         let press = cx.part(part.part()).press;
         let start = press.phase.start().filter(|start| start.button == PointerButton::Primary)?;
+        if !places_guide && start.clicks >= 2 {
+            return None;
+        }
         let (phase, pos) = match press.phase {
             PressPhase::DragStart { pos, .. } => (GesturePhase::Begin, pos),
             PressPhase::Drag { pos, .. } => (GesturePhase::Update, pos),
@@ -640,6 +710,8 @@ impl Component for Rulers<'_> {
         for (part, strip) in [(RulerPart::Horizontal, top), (RulerPart::Vertical, left)] {
             let declared = cx.part(part.part(), strip).priority(handle).pointer_only("the New Guide... command places a guide by number");
             if self.interactive {
+                // A drag begins a guide under the pointer, so a long hold starts none: a slow click at the strip's edge
+                // would place one.
                 let declared = declared.sense(Sense::DRAG | Sense::CLICK | Sense::CONTEXT_CLICK);
                 if let Some(space) = space.filter(|_| !self.arrow_pointer) {
                     declared.cursor(resize_cursor(&space.view, motion_across(part.guide_along())));
@@ -648,6 +720,7 @@ impl Component for Rulers<'_> {
         }
         let declared = cx.part(CORNER, corner).priority(handle);
         if self.interactive {
+            // A drag puts the zero point under the pointer, so a long hold starts none.
             let sense = if self.origin_locked {
                 Sense::CLICK | Sense::CONTEXT_CLICK
             } else {
@@ -674,8 +747,12 @@ impl Component for Rulers<'_> {
         let popup = cx.popup("menu");
 
         for part in [RulerPart::Horizontal, RulerPart::Vertical] {
-            if let Some(drag) = self.drag_out(part, cx, &space, zero, content) {
+            let places_guide = self.places_guide(part, cx);
+            if let Some(drag) = self.drag_out(part, places_guide, cx, &space, zero, content) {
                 self.guide = Some(drag);
+            }
+            if !places_guide && cx.part(part.part()).press.double_pressed() {
+                self.double_pressed = Some(part);
             }
         }
 
@@ -684,18 +761,18 @@ impl Component for Rulers<'_> {
         if started.is_some() && !self.origin_locked {
             // Every step of the drag proposes where it lands, its start and its release too: a drag of one move lands.
             // A release lands only while the drag's edit is open: a cancelled drag stays cancelled.
-            let land = |pos: Pos2, start: Point| if corner.contains(pos) { start } else { self.landing(&space, pos, press.mods, zero) };
+            let land = |pos: Pos2, start: Point| if corner.contains(pos) { start } else { self.landing(&space, pos, press.mods, start) };
+            if matches!(press.phase, PressPhase::DragStart { .. }) {
+                *cx.press_slot::<Point>() = Some(zero);
+                cx.begin();
+            }
+            let open = matches!(cx.gesture(), Some(GesturePhase::Begin | GesturePhase::Update));
             match press.phase {
-                PressPhase::DragStart { pos, .. } => {
-                    *cx.press_slot::<Point>() = Some(zero);
-                    cx.begin();
-                    cx.propose(land(pos, zero));
-                }
-                PressPhase::Drag { pos, .. } => {
+                PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } if open => {
                     let start = cx.press_slot::<Point>().unwrap_or(zero);
                     cx.propose(land(pos, start));
                 }
-                PressPhase::Release { pos, click: false, .. } if matches!(cx.gesture(), Some(GesturePhase::Begin | GesturePhase::Update)) => {
+                PressPhase::Release { pos, click: false, .. } if open => {
                     let start = cx.press_slot::<Point>().unwrap_or(zero);
                     cx.propose(land(pos, start));
                     cx.commit();
@@ -713,7 +790,15 @@ impl Component for Rulers<'_> {
             && let Some((direction, mods)) = cx.intents().take_nudge()
         {
             let step = if mods.shift { NUDGE_FAR } else { NUDGE };
-            cx.set(round_zero(Point::new(zero.x + f64::from(direction.x) * step, zero.y + f64::from(direction.y) * step)));
+            let mut at = round_zero(Point::new(zero.x + f64::from(direction.x) * step, zero.y + f64::from(direction.y) * step));
+            // The axis the key does not move keeps its exact value, as `origin_snap` may have put it on a target.
+            if direction.x == 0.0 {
+                at.x = zero.x;
+            }
+            if direction.y == 0.0 {
+                at.y = zero.y;
+            }
+            cx.set(at);
         }
 
         // Without the corner's menu the corner still senses the secondary click and takes the Menu key and Shift+F10,
@@ -973,7 +1058,7 @@ impl Component for Rulers<'_> {
     fn finish(self, cx: Cx<'_, Self>) -> RulersOutput {
         let zero = cx.edit_response();
         let content = Rulers::content_rect_of(cx.rect, cx.style.thickness);
-        RulersOutput { zero, guide: self.guide, unit_picked: self.picked, context: self.context, content }
+        RulersOutput { zero, guide: self.guide, unit_picked: self.picked, context: self.context, double_pressed: self.double_pressed, content }
     }
 }
 
@@ -992,13 +1077,16 @@ pub struct RulersOutput {
     pub zero: EditResponse<Point>,
     /// The guide a drag from a strip is placing in this pass. The app forwards it to the guides control; it ends
     /// with a `Commit` or a `Cancel`, and a position of `None` removes the guide. A double press on a strip reports
-    /// one in phase `Commit` without a `Begin` before it.
+    /// one in phase `Commit` without a `Begin` before it, unless [`Rulers::double_press_guide`] is off.
     pub guide: Option<GuideDrag>,
     /// A unit picked from the rulers' own menu ([`Rulers::units`]): the app keeps it as the ruler unit.
     pub unit_picked: Option<UnitKind>,
     /// A strip or the corner was clicked with the secondary button, or the focused corner asked for its menu (the Menu
     /// key, Shift+F10).
     pub context: Option<RulerPart>,
+    /// The strip that was double pressed in this pass, with [`Rulers::double_press_guide`] off. Never the corner, whose
+    /// double click resets [`zero`](Self::zero).
+    pub double_pressed: Option<RulerPart>,
     content: Rect,
 }
 

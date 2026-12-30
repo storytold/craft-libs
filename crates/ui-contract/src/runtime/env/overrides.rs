@@ -6,6 +6,7 @@ use super::host_words::overlaid_words;
 use super::tokens::{same_def, tokens_for};
 use super::{Env, Restore, Scoped};
 use crate::runtime::egui::child;
+use crate::style::TokenChange;
 use craft_behavior::MotionMode;
 use craft_i18n::{Direction, WordRows, Words};
 use craft_theme::{AccentSeeds, Contrast, ControlSize, Mode, Size, ThemeDef};
@@ -26,6 +27,7 @@ pub struct ThemeScope {
     contrast: Option<Contrast>,
     density: Option<Size>,
     message: bool,
+    adjustments: Vec<&'static crate::style::TokenAdjust>,
 }
 
 impl ThemeScope {
@@ -65,10 +67,17 @@ impl ThemeScope {
         self
     }
 
-    /// Resolves the set a message box reads in (`UiTokens::message_box`): FilmCraft's message prompts' text, title and
-    /// answers (`typography.message_body`, `typography.message_title`, `size.dialog.message_button`).
+    /// Resolves the set a message box reads in: FilmCraft's message prompts' text, title and answers
+    /// (`typography.message_body`, `typography.message_title`, `size.dialog.message_button`), as the changes of the
+    /// scopes around this one leave them.
     pub fn message_box(mut self, on: bool) -> Self {
         self.message = on;
+        self
+    }
+
+    /// Changes the scope's resolved tokens with `adjust`, after the changes of the scopes around it.
+    pub fn adjust(mut self, adjust: &'static crate::style::TokenAdjust) -> Self {
+        self.adjustments.push(adjust);
         self
     }
 
@@ -91,9 +100,10 @@ impl ThemeScope {
         if let Some(density) = self.density {
             inputs.density = density;
         }
-        if self.message {
-            inputs.message = true;
+        if self.message && inputs.changes.last() != Some(&TokenChange::MessageBox) {
+            inputs.changes.push(TokenChange::MessageBox);
         }
+        inputs.changes.extend(self.adjustments.iter().copied().map(TokenChange::Adjust));
         let inherited = scoped.inherited_mut();
         inherited.tokens = tokens_for(ctx, &inputs);
         inherited.token_inputs = Arc::new(inputs);
@@ -108,6 +118,7 @@ impl PartialEq for ThemeScope {
             && self.contrast == other.contrast
             && self.density == other.density
             && self.message == other.message
+            && self.adjustments == other.adjustments
     }
 }
 
@@ -120,6 +131,7 @@ impl std::fmt::Debug for ThemeScope {
             .field("contrast", &self.contrast)
             .field("density", &self.density)
             .field("message", &self.message)
+            .field("adjustments", &self.adjustments)
             .finish()
     }
 }
@@ -179,8 +191,17 @@ pub struct Overrides {
     pub words: Option<WordsOverride>,
     /// App values set for the scope.
     pub values: AppValues,
+    /// The tokens the scope resolves: a theme, a mode, a density or a change of its own.
+    pub theme: Option<ThemeScope>,
+    /// The token changes `adjust_tokens` added; they run after those of `theme`.
+    token_adjustments: Vec<&'static crate::style::TokenAdjust>,
+    /// The adjustments `adjust` added.
+    adjustments: Vec<&'static dyn crate::style::AnyAdjust>,
     /// The child `Ui`'s id salt, as `ui.push_id` gives it: the ids of what it shows derive from it.
     pub id_salt: Option<egui::Id>,
+    /// The child `Ui`'s scope id itself, whatever holds it: what it shows keeps its ids, and the focus, when the caller
+    /// moves it from one body to another (a `Row` to a `Stack`). Wins over `id_salt`. One scope of an id shows at a time.
+    pub scope_id: Option<egui::Id>,
 }
 
 /// How a scope changes the built-in text: the only override path for words.
@@ -194,7 +215,24 @@ pub enum WordsOverride {
 }
 
 impl Overrides {
+    /// Changes the resolved tokens of the scope with `adjust`, after those of the scopes around this one.
+    pub fn adjust_tokens(&mut self, adjust: &'static crate::style::TokenAdjust) -> &mut Self {
+        self.token_adjustments.push(adjust);
+        self
+    }
+
+    /// Changes the styles of the adjustment's type in the scope, the components composites are made of included. It
+    /// runs after the app's adjustments and those of the scopes around this one.
+    pub fn adjust(&mut self, adjust: &'static dyn crate::style::AnyAdjust) -> &mut Self {
+        self.adjustments.push(adjust);
+        self
+    }
+
     fn apply(self, ctx: &Context, scoped: &mut Scoped) {
+        if self.theme.is_some() || !self.token_adjustments.is_empty() {
+            let theme = self.theme.unwrap_or_default();
+            self.token_adjustments.iter().fold(theme, |theme, adjust| theme.adjust(adjust)).apply(ctx, scoped);
+        }
         if let Some(size) = self.size {
             scoped.size = size;
         }
@@ -229,6 +267,13 @@ impl Overrides {
             None => {}
         }
         scoped.extend_values(&self.values);
+        if !self.adjustments.is_empty() {
+            let mut values = AppValues::default();
+            let mut adjustments = scoped.values.get::<crate::style::Adjustments>();
+            adjustments.extend(self.adjustments);
+            values.set(adjustments);
+            scoped.extend_values(&values);
+        }
     }
 }
 
@@ -244,7 +289,11 @@ impl Overrides {
 pub fn with_env<R>(ui: &mut Ui, set: impl FnOnce(&mut Overrides), body: impl FnOnce(&mut Ui) -> R) -> R {
     let mut overrides = Overrides::default();
     set(&mut overrides);
-    let id_salt = overrides.id_salt.take();
+    let id = match (overrides.scope_id.take(), overrides.id_salt.take()) {
+        (Some(scope), _) => child::ScopeId::Own(scope),
+        (None, Some(salt)) => child::ScopeId::Salted(salt),
+        (None, None) => child::ScopeId::Unsalted,
+    };
     let outer = Env::of(ui);
     let ctx = ui.ctx().clone();
     // A bar scope's focused text fields take the wheel over what of the scope shows: the clip at its start.
@@ -264,7 +313,7 @@ pub fn with_env<R>(ui: &mut Ui, set: impl FnOnce(&mut Overrides), body: impl FnO
     }
     let direction = (inner.direction != outer.direction).then(|| inner.direction.is_rtl());
     let disabled = !inner.enabled;
-    child::scope(ui, id_salt, disabled, direction, |child| {
+    child::scope(ui, id, disabled, direction, |child| {
         let _restore = Restore { ctx: &ctx, installed: Some(Env::install_for(child, inner)) };
         body(child)
     })

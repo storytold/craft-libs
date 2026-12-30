@@ -6,7 +6,7 @@
 
 use super::{CanvasSpace, EaseToken, MARCH_SECONDS, MARCH_TICK, NavigationOptions, Snap, ToolPath, ViewCommands, ViewTarget, march_shift};
 use crate::canvas_controls::Measure;
-use crate::contract::{DragPreview, Pattern, PatternKind, PatternProbe, Politeness, Tooltip};
+use crate::contract::{DragPreview, Pattern, PatternKind, PatternProbe, Politeness, Tooltip, style_of};
 use crate::primitives::{ContentPainterCx, Draw};
 use crate::runtime::Waker;
 use crate::runtime::env::{Direction, Env, Label, MotionPolicy, PointSize, UnitWords, Units, WordSet, Words};
@@ -263,6 +263,8 @@ pub(crate) struct ToolRequests {
     pub(crate) rotation: Option<f64>,
     /// A valid discrete Zoom click, including a source view that is already at its limit.
     pub(crate) zoom_step: Option<super::ViewZoomStep>,
+    /// What a Zoom tool press did to the view, from [`ToolContext::zoomed`].
+    pub(crate) zoom: Option<super::ViewZoom>,
     /// Rows the Show Transformation Values gate never silences, from [`ToolContext::hud`] or [`ToolContext::hud_at`].
     pub(crate) hud: Option<HudRequest>,
     /// The content a tool handed to a drag session, from [`ToolContext::start_drag`].
@@ -346,16 +348,14 @@ impl<'a> ToolContext<'a> {
     /// Without a paint context or space, paints nothing.
     pub fn paint_marquee(&self, marquee: &crate::canvas_controls::Marquee) {
         let (Some(painter), Some(space), Some(style), Some(env)) = (self.painter, self.space, self.style.as_ref(), self.env) else { return };
-        // PLAN: assumed fn paint_in(&self, painter: &ContentPainterCx<'_>, space: &CanvasSpace, style: &StyleCx<'_>, env: &Env) (canvas-w9)
-        marquee.paint_in(painter, &space, style, env);
+        marquee.paint_in(painter, &space, &style_of(style, marquee), env);
     }
 
     /// Paints complete guides and measurements through the control painter in the scoped style.
     /// Without a paint context or space, paints nothing.
     pub fn paint_smart_guides(&self, guides: &crate::canvas_controls::SmartGuides<'_>) {
         let (Some(painter), Some(space), Some(style), Some(env)) = (self.painter, self.space, self.style.as_ref(), self.env) else { return };
-        // PLAN: assumed fn paint_in(&self, painter: &ContentPainterCx<'_>, space: &CanvasSpace, style: &StyleCx<'_>, env: &Env) (canvas-w9)
-        guides.paint_in(painter, &space, style, env);
+        guides.paint_in(painter, &space, &style_of(style, guides), env);
     }
 
     /// A context over the canvas `rect`, which shows its document through `space` (`None` for a canvas without a
@@ -392,6 +392,11 @@ impl<'a> ToolContext<'a> {
     pub(crate) fn in_pass(mut self, ctx: &'a egui::Context) -> Self {
         self.ctx = Some(ctx);
         self
+    }
+
+    /// Whether the root env's [`ShowReadouts`](super::ShowReadouts) gate allows value readouts to paint.
+    pub(crate) fn readouts_shown(&self) -> bool {
+        self.ctx.is_none_or(super::readout::shown)
     }
 
     /// A waker of the canvas's window, for work the tool started that ends outside a pass (a render on a worker, a
@@ -584,6 +589,11 @@ impl<'a> ToolContext<'a> {
     /// Records a valid discrete click of the built-in Zoom tool, including an unchanged bounded view.
     pub(crate) fn zoom_step(&mut self, out: bool) {
         self.requests.zoom_step = Some(super::ViewZoomStep { out });
+    }
+
+    /// Records what a press of the built-in Zoom tool did to the view.
+    pub(crate) fn zoomed(&mut self, zoom: super::ViewZoom) {
+        self.requests.zoom = Some(zoom);
     }
 
     /// Paints marching ants along `points` (closed when `closed`) in a paint call; it paints nothing in any other.

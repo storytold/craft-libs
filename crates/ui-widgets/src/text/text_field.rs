@@ -3,7 +3,7 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use super::adorn::{self, Adornment};
+use super::adorn::{self, Adornment, FieldLine};
 use super::{FieldStyle, completions, lines_inset, text_part, words};
 use crate::contract::{
     Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, OverlayUi, PaintUi, PartsCx, Pointer as _, Props as _,
@@ -12,7 +12,7 @@ use crate::contract::{
 use crate::primitives::{Completer, IconSpec, LineBreaks, SubmitKey, TabKey, TextOptions, TextRun, Wrap};
 use crate::runtime::env::{EnvView, Label, Message};
 use crate::style::{FieldLook, Span, TypeRole};
-use craft_behavior::{Codec, EditEvent, Granularity, IconId, Insets, Intent, Mixed, PartKey, PlainText, Proposal, Sense};
+use craft_behavior::{Codec, EditEvent, Granularity, IconId, Intent, Mixed, PartKey, PlainText, Proposal, Sense};
 use egui::{Id, Rect, Vec2};
 use smallvec::SmallVec;
 use std::borrow::Cow;
@@ -227,6 +227,14 @@ impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
         self
     }
 
+    /// A click that brings the focus places the caret where it lands, also with
+    /// [`select_on_focus`](Self::select_on_focus), which then selects the text only for focus by key or request.
+    #[must_use]
+    pub fn pointer_caret_on_focus(mut self) -> Self {
+        self.options.pointer_caret_on_focus = true;
+        self
+    }
+
     /// Only the name is selected whenever the field takes focus, the text before its last dot, so typing replaces the
     /// name and keeps a file name's extension. A text with no dot, or with only a leading one, is selected whole.
     #[must_use]
@@ -428,9 +436,18 @@ impl<'a, C: Codec + Clone + 'static> TextField<'a, C> {
         self
     }
 
+    /// The Enter that ends an edit (it commits the typed text, or refuses text the codec does not read) is the field's;
+    /// an Enter with no edit under way goes on to the enclosing dialog's default button. Typing a name, Enter, Enter
+    /// commits it, then presses the dialog's OK (`NumberEnter::EndsEdit` for a number field).
+    #[must_use]
+    pub fn enter_ends_edit(mut self) -> Self {
+        self.options.submits_edit = true;
+        self
+    }
+
     /// Who splits and joins lines at the field's edges ([`LineBreaks`]): under `Host` the single-line field edits one
     /// line of the host's document, and Enter, Backspace at the start and a pasted line break come back as
-    /// `EditResponse::line_break` instead of editing the text.
+    /// `EditResponse::line_break` instead of editing the text. Under `FirstLine` entered text of several lines keeps its first.
     #[must_use]
     pub fn line_breaks(mut self, breaks: LineBreaks) -> Self {
         self.options.breaks = breaks;
@@ -572,7 +589,8 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
             // `held_at` would floor a narrow `width_chars` at.
             let side = cx.tokens.space.gap.tight;
             let least = 2.0 * side + cx.control().icon;
-            style.metrics = style.metrics.padding(Insets::horizontal(side)).least_width(least);
+            style = style.padded(side);
+            style.metrics = style.metrics.least_width(least);
             style.metrics = style.metrics.min_size(Vec2::new(0.0, style.metrics.min_size.y));
         }
         if let Some(chars) = key.width_chars {
@@ -621,7 +639,8 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
         let mut size = cx.field_text(&run);
         let clear = (self.search && self.clear_button).then(|| Self::clear_name(&cx.words::<words::TextWords>()));
         self.leading = self.leading_in_role().into_iter().map(|a| a.measured(cx)).collect();
-        let reserve = adorn::reserve(cx.style, &self.leading, &self.trailing(clear, cx.env.get()));
+        let trailing = self.trailing(clear, cx.env.get());
+        let reserve = adorn::reserve(cx.style, &self.leading, &trailing);
         // A multi-line field takes the height of its lines, and grows past them with longer text, as the editor does, up
         // to `max_lines`; past that its text scrolls inside it (the text part is its scroll owner). The rows are the
         // field's own text wrapped as the editor wraps it, not the codec's width sample, which a plain field leaves
@@ -648,6 +667,7 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
                 size.y = size.y.min(height(most.max(lines)));
             }
         }
+        size.y = size.y.max(adorn::adorned_height(cx.style, &self.leading, &trailing));
         // At its least a field shows a short part of its text and scrolls the rest.
         if cx.proposal == Proposal::Min {
             size.x = 0.0;
@@ -668,6 +688,15 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
             size.x = size.x.max(held);
         }
         size.x += reserve;
+        // The width of a `width_chars` field has the tokens' padding in it; more of it comes on top, so the characters stay
+        // whole.
+        if self.width_chars.is_some() && !self.compact && cx.proposal != Proposal::Min && cx.resolved.sizing() != Some(Sizing::Content) {
+            let (metrics, (start, end)) = (&cx.style.metrics, FieldLine::of(cx.style).own_padding());
+            if metrics.padding.start + metrics.padding.end > start + end {
+                let held = metrics.ideal_width - start - end;
+                size.x = size.x.max(cx.room.map_or(held, |room| held.min(room)));
+            }
+        }
         // Short text keeps a field at `size.length.short`, so a column of fields ends at one edge; a content-sized field
         // takes its text and adornments only, as a content-sized number field does.
         // A compact field has no such floor: its width is its own, as narrow as `width_chars` asks.

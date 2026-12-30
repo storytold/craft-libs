@@ -32,7 +32,7 @@ use egui::{Id, Pos2, Rect, Response, Ui, Vec2, vec2};
 
 pub use backstage::{BackLook, BackstageCommands, BackstageEntry, BackstageEvent, BackstageOutput, BackstageView};
 pub use craft_ui::buttons::{GroupLevel, RibbonBody, RibbonFit, RibbonLook};
-pub use gallery::{Gallery, GalleryFace, GalleryItem, GalleryMore, GalleryOutput};
+pub use gallery::{Gallery, GalleryFace, GalleryItem, GalleryMore, GalleryOutput, GalleryStyle, GalleryTileStyle};
 pub use group::{GroupWords, RibbonGroup};
 pub use plan::{GroupWidths, plan};
 
@@ -550,35 +550,44 @@ impl RibbonMenuRequest {
     }
 }
 
-/// The style of the row's regions: the slide distance and the edge chevrons' width.
 /// How opaque the raised surface lies over the chrome in a looks body fill: 60 %, the old ribbons band (249 over the
 /// 240 bars of the light theme).
 const BODY_LIFT: u8 = 153;
 
+/// The style of the ribbon's group row: its sizes, the fill behind the groups and the distance a tab change slides them.
+/// The row shows in two regions with this style, the outer one around the inner one that slides.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
-struct RegionStyle {
+#[non_exhaustive]
+pub struct RibbonRowStyle {
+    /// `inset` as the padding.
     #[style(metrics)]
+    #[style(closed = "it is the padding of two regions, one inside the other; a `TokenAdjust` changes the spaces they take")]
     metrics: Metrics,
     /// How far the row travels as a tab change slides it in (`motion.slide`).
-    slide: f32,
+    pub slide: f32,
     /// The width of an edge chevron: a hit target's.
-    chevron: f32,
+    pub chevron: f32,
     /// The least height of the group row's body, under which each group's title sits: three controls stacked with the
-    /// row gap between them, the ribbon's three rows of small buttons. Taller content lowers every title with it.
-    body: f32,
+    /// row gap between them, the ribbon's three rows of small buttons. Taller content lowers every title with it. A
+    /// look that sets the height of its rows (`RibbonLook::row`) takes three of those instead.
+    pub body: f32,
     /// The height of a group's title line, directly under its body: one line of the caption role
     /// (`typography.caption.line_height`), or the look's title height where it sets one
     /// (`RibbonLook::title`); the dialog launcher's square also takes it.
-    title: f32,
+    pub title: f32,
     /// The row's inset from its rules at the top and bottom (`RibbonLook::row_pad`); 0 keeps the framework's edge.
-    pad: f32,
+    pub pad: f32,
     /// The room before the first group (`space.pad.regular`), as the old ribbon kept it.
-    start: f32,
+    pub start: f32,
     /// The body's fill selected by `RibbonLook::body`.
-    fill: Option<craft_ui::style::StyleColor>,
-    /// The corner radius of a card body: a surface's, as a card standing inset on the window's surface takes.
-    radius: f32,
+    pub fill: Option<craft_ui::style::StyleColor>,
+    /// The corner radius of a card body (`RibbonBody::Card`): a surface's, as a card standing inset on the window's
+    /// surface takes.
+    pub radius: f32,
     /// The outer region's room around a card (the card's margin), and the inner region's room inside it.
+    #[style(
+        closed = "the outer region keeps the card's margin by it and the inner one the room in the card; a `TokenAdjust` changes the spaces both take"
+    )]
     inset: craft_behavior::Insets,
 }
 
@@ -637,10 +646,10 @@ impl Region {
 impl Component for Region {
     const ROLE: Role = Role::GROUP;
     const ALT_ROLES: &'static [Role] = &[Role::None];
-    type Style = RegionStyle;
+    type Style = RibbonRowStyle;
     type Output = RegionOutput;
 
-    fn style(cx: &StyleCx<'_>, key: RegionStyleKey) -> RegionStyle {
+    fn style(cx: &StyleCx<'_>, key: RegionStyleKey) -> RibbonRowStyle {
         let look = cx.env::<RibbonLook>();
         let body = 3.0 * cx.control().height + 2.0 * cx.tokens.space.gap.row;
         let title = if look.title == 0 { cx.tokens.typography.caption.line_height } else { f32::from(look.title) };
@@ -652,7 +661,7 @@ impl Component for Region {
             (RibbonBody::Card, false) => craft_behavior::Insets::vertical(space.pad.chip),
             _ => craft_behavior::Insets::default(),
         };
-        let mut style = RegionStyle {
+        let mut style = RibbonRowStyle {
             metrics: Metrics::new(),
             slide: cx.tokens.motion.slide as f32,
             chevron: cx.tokens.size.hit.target,

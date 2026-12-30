@@ -9,8 +9,493 @@ use crate::canvas::{MAX_CLIP_PATHS, Obj, Raw, RawTile};
 use crate::combine::MAX_REGION_RECTS;
 use crate::{Picture, budget};
 
+#[test]
+fn clip_convexity_is_independent_of_world_scale() {
+    use crate::cliprect::convex;
+
+    for scale in [1e-8, 1e-6, 1.0, 1e6] {
+        let rect = [(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0)].map(|(x, y)| (x * scale, y * scale));
+        let notch = [(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (2.0, 2.0), (0.0, 4.0)].map(|(x, y)| (x * scale, y * scale));
+        assert_eq!(convex(&rect).as_deref(), Some(rect.as_slice()), "rectangle at scale {scale}");
+        assert!(convex(&notch).is_none(), "concave path at scale {scale}");
+    }
+}
+
+#[test]
+fn mapping_a_clip_keeps_a_shallow_corner() {
+    use crate::geom::Op;
+    use crate::plusclip::Area;
+
+    let n = f64::from(1 << 27);
+    let clip = Area::polygon(vec![(0.0, 0.0), (n, -1.0), (n + 16.0, -1.0), (0.0, 2.0 * n)]);
+    let mapped = clip.map([1.0, 1.0, 0.0, 1.0, 0.0, 0.0]).expect("valid clip after a shear");
+    let [path] = mapped.paths.as_slice() else { panic!("the original corners are retained in a clip path") };
+    assert_eq!(path.ops.as_slice(), &[Op::M((0.0, 0.0)), Op::L((n, n - 1.0)), Op::L((n + 16.0, n + 15.0)), Op::L((0.0, 2.0 * n)), Op::Z]);
+}
+
+#[test]
+fn a_small_convex_clip_cuts_a_larger_fill() {
+    use crate::cliprect::{clip_raw, ops_bbox, rect_poly};
+    use crate::geom::rect;
+
+    let fill = Raw::Path {
+        ops: rect(-0.01, -0.01, 0.01, 0.01),
+        fill: Some([0, 0, 0, 255]),
+        stroke: None,
+        line: crate::LineStyle::default(),
+        even_odd: true,
+        region: Default::default(),
+    };
+    let cut = clip_raw(fill, &rect_poly([0.0, 0.0, 4e-8, 4e-8]));
+    let [Raw::Path { ops, .. }] = cut.as_slice() else { panic!("the clipped fill still has an area") };
+    let [left, top, right, bottom] = ops_bbox(ops).expect("the clipped fill is bounded");
+    assert!(right > left && bottom > top);
+    assert!(right - left < 5e-8 && bottom - top < 5e-8, "the fill is cut to the small clip");
+}
+
+#[test]
+fn an_outside_fill_near_a_long_clip_edge_is_dropped() {
+    use crate::cliprect::clip_raw;
+    use crate::geom::rect;
+
+    let far = (1_u64 << 54) as f64;
+    let clip = [(far, far), (0.0, 0.0), (far, 0.0)];
+    let fill = Raw::Path {
+        ops: rect(32.0, 44.0, 36.0, 48.0),
+        fill: Some([0, 0, 0, 255]),
+        stroke: None,
+        line: crate::LineStyle::default(),
+        even_odd: true,
+        region: Default::default(),
+    };
+    assert!(clip_raw(fill, &clip).is_empty());
+}
+
+#[test]
+fn a_skewed_bitmap_touching_the_clip_survives_rounded_corners() {
+    use crate::cliprect::rect_poly;
+    use crate::dib::Rgba;
+
+    let mut cv = Canvas::new();
+    let edge = -f64::EPSILON / 4.0;
+    cv.modify_world([1.0, 0.0625, 0.0, 1.0, edge, 0.0], 4);
+    cv.set_clip(Some(rect_poly([-2.0, -1.0, edge, 2.0]).into()));
+    cv.bitmap([-2.0, 0.0, 2.0, 1.0], Rgba { w: 1, h: 1, px: vec![0, 0, 0, 255] });
+    assert!(matches!(cv.items.as_slice(), [Raw::Bitmap { .. }]));
+}
+
+#[test]
+fn a_skewed_bitmap_disjoint_from_the_clip_at_a_large_translation_is_dropped() {
+    use crate::cliprect::{clip_raw, rect_poly};
+    use crate::dib::Rgba;
+
+    let far = 4_503_599_627_370_496.0; // 2^52
+    let bitmap = Raw::Bitmap {
+        rect: [far, 0.0, 1.0, 1.125],
+        xf: [1.0, 0.125, 0.0, 1.0, far, 0.0],
+        mapped_bounds: None,
+        img: Rgba { w: 1, h: 1, px: vec![0, 0, 0, 255] },
+        region: Default::default(),
+    };
+    assert!(clip_raw(bitmap, &rect_poly([far - 4.0, -1.0, far - 1.0, 2.0])).is_empty());
+}
+
+#[test]
+fn a_skewed_bitmap_outside_near_the_end_of_a_long_clip_edge_is_dropped() {
+    use crate::cliprect::clip_raw;
+    use crate::dib::Rgba;
+
+    let far = (1_u64 << 54) as f64;
+    let clip = [(far, far), (0.0, 0.0), (far, 0.0)];
+    let bitmap = Raw::Bitmap {
+        rect: [4.0, 8.0, 1.0, 1.0],
+        xf: [1.0, 0.25, 0.0, 0.75, 4.0, 8.0],
+        mapped_bounds: Some([4.0, 8.0, 5.0, 9.0]),
+        img: Rgba { w: 1, h: 1, px: vec![0, 0, 0, 255] },
+        region: Default::default(),
+    };
+    assert!(clip_raw(bitmap, &clip).is_empty());
+}
+
+/// A turned bitmap whose box meets the clip only at a corner that the bitmap leaves empty is dropped, with the corners
+/// in either direction. One that crosses the clip counts for a picture's size with the part the clip shows.
+#[test]
+fn a_turned_bitmap_is_held_against_the_clip_by_its_own_corners() {
+    use crate::cliprect::{clip_raw, rect_poly};
+    use crate::dib::Rgba;
+
+    // The tips of the diamond are at (5, 10), (10, 5), (15, 10) and (10, 15).
+    for xf in [[5.0, -5.0, 5.0, 5.0, 5.0, 10.0], [5.0, 5.0, 5.0, -5.0, 5.0, 10.0]] {
+        let clipped = |clip: [f64; 4]| {
+            let bitmap = Raw::Bitmap {
+                rect: [5.0, 5.0, 10.0, 10.0],
+                xf,
+                mapped_bounds: None,
+                img: Rgba { w: 1, h: 1, px: vec![0, 0, 0, 255] },
+                region: Default::default(),
+            };
+            clip_raw(bitmap, &rect_poly(clip))
+        };
+        assert_eq!(clipped([0.0, 0.0, 6.0, 6.0]).len(), 0, "{xf:?}");
+        let far = (1_u64 << 54) as f64;
+        for clip in [[0.0, 0.0, 20.0, 7.0], [-far, -far, far, 7.0]] {
+            let shown = clipped(clip);
+            assert_eq!(bitmap_clips(&shown), [1], "{xf:?}");
+            let Raw::Bitmap { mapped_bounds: Some([l, t, r, b]), .. } = shown[0] else { panic!("a bitmap with bounds") };
+            assert_eq!(t, 5.0, "the inside tip keeps its original coordinate");
+            let off = [l - 8.0, r - 12.0, b - 7.0].map(f64::abs);
+            assert!(off.into_iter().fold(0.0, f64::max) < 1e-9, "{xf:?}: {:?}", [l, t, r, b]);
+        }
+        budget::start(40);
+        assert!(clipped([0.0, 0.0, 20.0, 7.0]).is_empty());
+        assert!(budget::empty());
+        budget::start(budget::MAX_WORK);
+    }
+}
+
+#[test]
+fn a_turned_bitmap_keeps_its_clip_when_cutting_its_bounds_reaches_the_item_limit() {
+    use crate::cliprect::{clip_raw, convex, pts_bbox};
+    use crate::dib::Rgba;
+
+    // Cutting the diamond down to this polygon grows the cut enough to exhaust the item budget.
+    let vertices = 2048;
+    let clip: Vec<_> = (0..vertices)
+        .map(|i| {
+            let angle = std::f64::consts::TAU * (f64::from(i) + 0.25) / f64::from(vertices);
+            (angle.cos(), angle.sin())
+        })
+        .collect();
+    assert_eq!(convex(&clip).as_deref(), Some(clip.as_slice()));
+    let bitmap = Raw::Bitmap {
+        rect: [-4.0, -4.0, 8.0, 8.0],
+        xf: [4.0, -4.0, 4.0, 4.0, -4.0, 0.0],
+        mapped_bounds: None,
+        img: Rgba { w: 1, h: 1, px: vec![0, 0, 0, 255] },
+        region: Default::default(),
+    };
+    let cut = clip_raw(bitmap, &clip);
+    let [Raw::Bitmap { mapped_bounds, region, .. }] = cut.as_slice() else { panic!("the clipped bitmap stays") };
+    assert_eq!(region.paths.len(), 1);
+    assert_eq!(*mapped_bounds, pts_bbox(&clip));
+}
+
+/// How many clip paths each bitmap in `raws` has.
+fn bitmap_clips(raws: &[Raw]) -> Vec<usize> {
+    raws.iter().map(|raw| if let Raw::Bitmap { region, .. } = raw { region.paths.len() } else { panic!("a bitmap") }).collect()
+}
+
+#[test]
+fn a_turned_bitmap_keeps_visible_bounds_across_a_long_diagonal_clip_edge() {
+    use crate::cliprect::clip_raw;
+    use crate::dib::Rgba;
+
+    let far = (1_u64 << 60) as f64;
+    let clip = [(-far, -far), (far, far), (-far, far)];
+    let bitmap = Raw::Bitmap {
+        rect: [0.0, 0.0, 8.0, 8.0],
+        xf: [4.0, -4.0, 4.0, 4.0, 0.0, 4.0],
+        mapped_bounds: Some([0.0, 0.0, 8.0, 8.0]),
+        img: Rgba { w: 1, h: 1, px: vec![0, 0, 0, 255] },
+        region: Default::default(),
+    };
+    let cut = clip_raw(bitmap, &clip);
+    assert_eq!(bitmap_clips(&cut), [1]);
+    let [Raw::Bitmap { mapped_bounds: Some([l, t, r, b]), .. }] = cut.as_slice() else { panic!("a bitmap with bounds") };
+    // The visible half of the diamond reaches (2, 2) and (6, 6) on the diagonal.
+    assert!(*l <= 0.0 && *t <= 2.0 && *r >= 6.0 && *b >= 8.0, "visible half at {:?}", [l, t, r, b]);
+}
+
+#[test]
+fn a_nested_bitmap_keeps_its_clips_when_the_bounds_scan_reaches_its_item_limit() {
+    use crate::canvas::RawClip;
+    use crate::cliprect::rect_poly;
+    use crate::dib::Rgba;
+    use crate::geom::Op;
+    use crate::plusclip::polygon_path;
+
+    let bounds = [2.0, 2.0, 6.0, 6.0];
+    let mut long = polygon_path(&rect_poly([0.0, 0.0, 8.0, 8.0]));
+    long.ops.pop();
+    long.ops.resize(1 << 16, Op::L((0.0, 8.0)));
+    long.ops.push(Op::Z);
+    let long = Arc::new(long);
+    let mut paths = vec![Arc::new(polygon_path(&rect_poly(bounds)))];
+    paths.extend(std::iter::repeat_n(long, 16));
+    let bitmap = || Raw::Bitmap {
+        rect: [0.0, 0.0, 8.0, 8.0],
+        xf: [8.0, 0.0, 0.0, 8.0, 0.0, 0.0],
+        mapped_bounds: None,
+        img: Rgba { w: 1, h: 1, px: vec![0, 0, 0, 255] },
+        region: RawClip { rects: None, paths: paths.clone() },
+    };
+    budget::start(budget::MAX_WORK);
+    let mut cv = Canvas::new();
+    cv.push_device(bitmap());
+    let [Raw::Bitmap { mapped_bounds: Some(shown), region, .. }] = cv.items.as_slice() else { panic!("the nested bitmap stays") };
+    assert_eq!(*shown, bounds);
+    assert_eq!(region.paths, paths);
+    assert!(!budget::empty() && !cv.full());
+
+    budget::start(100);
+    let mut cv = Canvas::new();
+    cv.push_device(bitmap());
+    assert!(cv.items.is_empty() && cv.full() && budget::empty());
+    budget::start(budget::MAX_WORK);
+}
+
+/// A skewed bitmap so far away that all its rounded corners are on one line stays inside a clip around it, for a
+/// nested metafile's clip path and for a clip polygon, and one beside the clip goes.
+#[test]
+fn a_skewed_bitmap_whose_corners_round_to_a_line_stays_in_its_clip() {
+    use crate::canvas::RawClip;
+    use crate::cliprect::{clip_raw, rect_poly};
+    use crate::dib::Rgba;
+    use crate::plusclip::polygon_path;
+
+    let far = 2f64.powi(54);
+    let clip = |x: f64| rect_poly([x - 8.0, -1.0, x + 8.0, 1.0]);
+    let bitmap = |paths| Raw::Bitmap {
+        rect: [far, 0.0, 1.0, 1.25],
+        xf: [1.0, 0.25, 0.0, 1.0, far, 0.0],
+        mapped_bounds: Some([far, 0.0, far, 1.25]),
+        img: Rgba { w: 1, h: 1, px: vec![0, 0, 0, 255] },
+        region: RawClip { rects: None, paths },
+    };
+    budget::start(budget::MAX_WORK);
+    for (x, kept) in [(far, 1), (far + 64.0, 0)] {
+        let mut cv = Canvas::new();
+        cv.push_device(bitmap(vec![Arc::new(polygon_path(&clip(x)))]));
+        assert_eq!(cv.items.len(), kept, "nested, the clip at {x}");
+        assert_eq!(clip_raw(bitmap(Vec::new()), &clip(x)).len(), kept, "the clip at {x}");
+    }
+}
+
+/// A skewed bitmap has no clip when a corner is on a long diagonal edge of the clip and gets the clip as a path when the
+/// corner is past it, also where the distance from the corner to the ends of the edge is no exact `f64`.
+#[test]
+fn a_skewed_bitmap_at_a_very_long_diagonal_clip_edge_is_clipped_only_past_it() {
+    use crate::cliprect::{clip_raw, convex};
+    use crate::dib::Rgba;
+
+    // The bitmap's corner (3.5, 6.5) is on the first edge, which has the slope 9; (3.125, 5) is 1/8 to the right of the
+    // second one, which has the slope 1.
+    let on = [(-281_474_976_710_652.5, -2_533_274_790_395_897.5), (281_474_976_710_661.0, 2_533_274_790_395_924.0)];
+    let past = [(-2_251_799_813_685_245.0, -2_251_799_813_685_243.0), (2_251_799_813_685_251.0, 2_251_799_813_685_253.0)];
+    for ([a, b], (x, y), paths) in [(on, (3.5, 6.5), 0), (past, (3.125, 5.0), 1), (past, (3.0, 5.0), 0)] {
+        let clip = convex(&[a, b, (a.0, b.1)]).expect("a triangle is convex");
+        let bitmap = Raw::Bitmap {
+            rect: [x - 1.0, y, 1.0, 1.0],
+            xf: [1.0, 0.25, 0.0, 0.75, x - 1.0, y],
+            mapped_bounds: Some([x - 1.0, y, x, y + 1.0]),
+            img: Rgba { w: 1, h: 1, px: vec![0, 0, 0, 255] },
+            region: Default::default(),
+        };
+        assert_eq!(bitmap_clips(&clip_raw(bitmap, &clip)), [paths], "corner ({x}, {y})");
+    }
+}
+
+/// A skewed bitmap past a clip edge gets the clip as a path, and one inside has none, where the widths are ordinary and
+/// the heights are so small that their products with the widths round.
+#[test]
+fn a_skewed_bitmap_at_a_wide_clip_edge_of_almost_no_height_is_clipped_only_past_it() {
+    use crate::cliprect::{clip_raw, convex, rect_poly};
+    use crate::dib::Rgba;
+
+    let unit = f64::from_bits(1);
+    let thin = rect_poly([0.0, 0.0, 1.0, 4.0 * unit]);
+    assert_eq!(convex(&thin), Some(thin), "a rectangle of almost no height is convex");
+    let clip = convex(&[(0.0, -12.0 * unit), (0.75, -11.0 * unit), (0.0, 0.0)]).expect("a triangle is convex");
+    let past = [0.25, -12.0 * unit, 0.375_f64.next_up(), -10.0 * unit];
+    let inside = [0.0, -11.0 * unit, 0.1, -2.0 * unit];
+    for (bounds, paths) in [(past, 1), (inside, 0)] {
+        let bitmap = Raw::Bitmap {
+            rect: [bounds[0], bounds[1], bounds[2] - bounds[0], bounds[3] - bounds[1]],
+            xf: [bounds[2] - bounds[0], unit, 0.0, bounds[3] - bounds[1], bounds[0], bounds[1]],
+            mapped_bounds: Some(bounds),
+            img: Rgba { w: 1, h: 1, px: vec![0, 0, 0, 255] },
+            region: Default::default(),
+        };
+        assert_eq!(bitmap_clips(&clip_raw(bitmap, &clip)), [paths], "bounds {bounds:?}");
+    }
+}
+
+/// `value` as a whole number of the smallest positive `f64`, 2^-1074.
+fn whole(value: f64) -> num_bigint::BigInt {
+    let bits = value.to_bits();
+    let (exponent, fraction) = ((bits >> 52) & 0x7ff, bits & ((1 << 52) - 1));
+    let size = if exponent == 0 { fraction.into() } else { num_bigint::BigInt::from(fraction | 1 << 52) << (exponent - 1) };
+    if value < 0.0 { -size } else { size }
+}
+
+/// The side of generated edges is the one that whole numbers of any size give: for coordinates of every magnitude, with
+/// the point at an end, in the middle or elsewhere and moved by up to two steps of an `f64`.
+#[test]
+fn the_side_of_a_clip_edge_is_the_one_of_whole_number_arithmetic() {
+    use crate::cliprect::{cross, exact_side};
+    use num_bigint::BigInt;
+    use std::cmp::Ordering;
+
+    // SplitMix64 with a fixed seed.
+    let mut state = 11_783_u64;
+    let mut random = move |below: u64| {
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mixed = (state ^ (state >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        let mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        (mixed ^ (mixed >> 31)) % below
+    };
+    let (mut sides, mut misjudged) = ([0; 3], 0);
+    for case in 0..40_000 {
+        // Half the axes have coordinates of one magnitude, the others a magnitude for each coordinate.
+        let middle = random(4);
+        let mut axis = || {
+            let shared = (random(2) == 0).then(|| random(2047));
+            let mut coordinate = || {
+                let exponent = shared.unwrap_or_else(|| random(2047));
+                let digits = random(53);
+                let fraction = (random(1 << 52) >> digits) << digits;
+                f64::from_bits(random(2) << 63 | exponent << 52 | fraction)
+            };
+            let (a, b) = (coordinate(), coordinate());
+            let mut p = [a, b, a / 2.0 + b / 2.0, coordinate()][middle as usize];
+            for _ in 0..random(3) {
+                p = if random(2) == 0 { p.next_up() } else { p.next_down() };
+            }
+            [a, b, p.clamp(-f64::MAX, f64::MAX)]
+        };
+        let (x, y) = (axis(), axis());
+        let [a, b, p] = [0, 1, 2].map(|i| (x[i], y[i]));
+        let ([ax, bx, px], [ay, by, py]) = (x.map(whole), y.map(whole));
+        let turn: BigInt = (bx - &ax) * (py - &ay) - (by - ay) * (px - ax);
+        let side = turn.cmp(&BigInt::ZERO);
+        assert_eq!(exact_side(a, b, p), Some(side), "case {case}: {p:?} at the edge {a:?} to {b:?}");
+        sides[(side as i8 + 1) as usize] += 1;
+        misjudged += usize::from(cross(a, b, p).partial_cmp(&0.0) != Some(side));
+    }
+    assert!(sides.iter().all(|&count| count > 1_000), "points before, on and past the edge: {sides:?}");
+    assert!(misjudged > 1_000, "points whose rounded cross product has another sign: {misjudged}");
+    assert_eq!(exact_side((0.0, 0.0), (1.0, 1.0), (f64::NAN, 0.0)), None::<Ordering>, "no side without a number");
+}
+
+/// The side of an edge is exact where the products of the coordinates are too small or too large for an `f64`, on the
+/// line of a horizontal or vertical edge, and for an edge without a length.
+#[test]
+fn the_side_of_a_clip_edge_is_exact_for_very_small_large_and_straight_edges() {
+    use crate::cliprect::exact_side;
+    use std::cmp::Ordering::{Equal, Greater, Less};
+
+    for scale in [1.0, 2f64.powi(-514), 2f64.powi(-900), 2f64.powi(1000)] {
+        let at = |x: f64, y: f64| (x * scale, y * scale);
+        let near = 3.0 - 2.0 * f64::EPSILON;
+        let cases = [
+            (at(-1.0, -2.0), at(3.0, 3.0), at(near, 3.0 - 10.0 * f64::EPSILON), Less),
+            (at(-1.0, -2.0), at(3.0, 3.0), at(near, 3.0), Greater),
+            (at(-1.0, -2.0), at(3.0, 3.0), at(1.0, 0.5), Equal),
+            // Up, down, right and left: the inside is to the left of the direction, with y up.
+            (at(1.0, 0.0), at(1.0, 5.0), at(1.0, 2.0), Equal),
+            (at(1.0, 0.0), at(1.0, 5.0), at(1.0 + f64::EPSILON, 2.0), Less),
+            (at(1.0, 5.0), at(1.0, 0.0), at(1.0 + f64::EPSILON, 2.0), Greater),
+            (at(0.0, 1.0), at(5.0, 1.0), at(2.0, 1.0 + f64::EPSILON), Greater),
+            (at(5.0, 1.0), at(0.0, 1.0), at(2.0, 1.0 + f64::EPSILON), Less),
+            (at(1.0, 1.0), at(1.0, 1.0), at(2.0, 3.0), Equal),
+        ];
+        for (a, b, p, side) in cases {
+            assert_eq!(exact_side(a, b, p), Some(side), "{p:?} at the edge {a:?} to {b:?}");
+        }
+    }
+}
+
+#[test]
+fn a_line_along_a_very_long_diagonal_clip_edge_is_kept() {
+    use crate::cliprect::{clip_raw, convex};
+    use crate::geom::Op;
+
+    let (a, b) = ((-844_424_930_131_964.5, -2_533_274_790_395_897.5), (844_424_930_131_976.0, 2_533_274_790_395_924.0));
+    let clip = convex(&[a, b, (a.0, b.1)]).expect("a triangle is convex");
+    // Both ends are on the edge; moved right they are outside, and moved left inside.
+    for (dx, kept) in [(0.0, true), (1.0, false), (-1.0, true)] {
+        let ops = vec![Op::M((3.5 + dx, 6.5)), Op::L((6.5 + dx, 15.5))];
+        let path = Raw::Path {
+            ops: ops.clone(),
+            fill: None,
+            stroke: Some(([0, 0, 0, 255], 1.0)),
+            line: crate::LineStyle::default(),
+            even_odd: true,
+            region: Default::default(),
+        };
+        let clipped = clip_raw(path, &clip);
+        let shown: Vec<_> = clipped.iter().map(|raw| if let Raw::Path { ops, .. } = raw { ops.clone() } else { Vec::new() }).collect();
+        assert_eq!(shown, if kept { vec![ops] } else { Vec::new() }, "moved by {dx}");
+    }
+}
+
+#[test]
+fn a_stroked_path_touching_a_diagonal_clip_edge_keeps_its_close() {
+    use crate::cliprect::clip_raw;
+    use crate::geom::{Op, rect};
+
+    let clip = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)];
+    let path = Raw::Path {
+        ops: rect(3.0, 1.0, 6.0, 3.0),
+        fill: None,
+        stroke: Some(([0, 0, 0, 255], 1.0)),
+        line: crate::LineStyle::default(),
+        even_odd: true,
+        region: Default::default(),
+    };
+    let clipped = clip_raw(path, &clip);
+    let [Raw::Path { ops, .. }] = clipped.as_slice() else { panic!("the stroked path is kept") };
+    assert_eq!(ops.last(), Some(&Op::Z));
+}
+
+#[test]
+fn clipping_keeps_the_curve_when_a_path_starts_without_a_move() {
+    use crate::cliprect::{clip_raw, rect_poly};
+    use crate::geom::Op;
+
+    let ops = || vec![Op::Z, Op::C((3.0, 2.0), (7.0, 5.0), (10.0, 0.0)), Op::Z];
+    let path = || Raw::Path {
+        ops: ops(),
+        fill: Some([0, 0, 0, 255]),
+        stroke: None,
+        line: crate::LineStyle::default(),
+        even_odd: true,
+        region: Default::default(),
+    };
+    let pattern =
+        Raw::Pattern { ops: ops(), even_odd: true, tile: Arc::new(RawTile::new(1, 1, vec![0, 0, 0, 255], 1.0)), region: Default::default() };
+    for raw in [path(), pattern] {
+        let cut = clip_raw(raw, &rect_poly([-1.0, -1.0, 5.0, 6.0]));
+        let ([Raw::Path { ops, .. }] | [Raw::Pattern { ops, .. }]) = cut.as_slice() else {
+            panic!("the clipped curve still encloses a fill");
+        };
+        let segs: Vec<_> = ops
+            .iter()
+            .map(|op| match *op {
+                Op::M((x, y)) => Seg::Move(x as f32, y as f32),
+                Op::L((x, y)) => Seg::Line(x as f32, y as f32),
+                Op::Z => Seg::Close,
+                Op::C(..) => panic!("a curve that crossed the clip is flattened"),
+            })
+            .collect();
+        assert!(inside(&segs, true, (4.5, 2.0)));
+        assert!(!inside(&segs, true, (1.0, 0.2)));
+        assert!(!inside(&segs, true, (6.0, 2.0)));
+    }
+
+    for clip in [None, Some(rect_poly([-1.0, -1.0, 11.0, 6.0]).into())] {
+        let mut cv = Canvas::new();
+        cv.set_clip(clip);
+        cv.push_device(path());
+        let frame = crate::Frame { rect: [1.0, 1.0, 12.0, 8.0], size: None };
+        let pic = crate::build(cv.items, Some(frame));
+        let [Item::Path { segs, .. }] = pic.items.as_slice() else { panic!("the unclipped curve is kept") };
+        assert!(matches!(segs.as_slice(), [Seg::Move(2.0, 1.0), Seg::Cubic(..), Seg::Close]));
+    }
+}
+
 /// Whether `(x, y)` is in a path of straight lines, by its fill rule.
-fn inside(segs: &[Seg], even_odd: bool, (x, y): (f32, f32)) -> bool {
+pub(super) fn inside(segs: &[Seg], even_odd: bool, (x, y): (f32, f32)) -> bool {
     let (mut start, mut at) = ((0.0, 0.0), (0.0, 0.0));
     let (mut crossings, mut winding) = (0, 0);
     let mut edge = |a: (f32, f32), b: (f32, f32)| {
@@ -148,8 +633,41 @@ fn a_region_of_many_rectangles_clips_to_all_of_them() {
     assert!(shown(&p, (1.5, 5.0)));
 }
 
+#[test]
+fn a_clip_region_that_cannot_be_read_leaves_the_clip_and_is_counted() {
+    let under = |clip: Vec<u8>| {
+        let p = drawn_under(vec![clip]);
+        (shown(&p, (50.0, 50.0)), p.ignored_clips)
+    };
+    // A region without rectangles hides everything drawn after it.
+    let empty = clip_region(&[], 5);
+    assert_eq!(under(empty.clone()), (false, 0));
+    // The region data starts at 16: a header of 32 bytes, then the rectangles.
+    let one = clip_region(&[[0, 0, 10, 10]], 5);
+    assert_eq!(under(one.clone()), (false, 0));
+    // Without region data the default clip is selected. The mode at 12 has to be there for that too.
+    let none = erec(75, &cat(vec![h32(0), h32(5)]));
+    assert_eq!(under(none.clone()), (true, 0));
+    for (rec, len) in [(&none, 12), (&one, 8), (&one, 12), (&one, 16), (&empty, 28), (&empty, 44), (&one, 60)] {
+        let mut cut = rec[..len].to_vec();
+        cut[4..8].copy_from_slice(&(len as u32).to_le_bytes());
+        assert_eq!(under(cut), (true, 1), "a record of {len} bytes");
+    }
+    // A size that does not hold the header, and another type of region.
+    for (at, value) in [(8, 31u32), (20, 2)] {
+        let mut bad = one.clone();
+        bad[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        assert_eq!(under(bad), (true, 1), "{value} at {at}");
+    }
+    // Rectangles that the size does not hold are left out.
+    let mut short = clip_region(&[[40, 40, 60, 60], [70, 70, 80, 80]], 5);
+    short[8..12].copy_from_slice(&48u32.to_le_bytes());
+    let p = drawn_under(vec![short]);
+    assert!(p.ignored_clips == 0 && shown(&p, (50.0, 50.0)) && !shown(&p, (75.0, 75.0)));
+}
+
 /// CREATEREGION with scans `(top, bottom, x values)`.
-fn wmf_region(scans: &[(i32, i32, &[i32])]) -> Vec<u8> {
+pub(super) fn wmf_region(scans: &[(i32, i32, &[i32])]) -> Vec<u8> {
     let mut b = cat(vec![h16(0), h16(6), h32(0), h16(0), h16(scans.len() as i32), h16(2), h16(0), h16(0), h16(0), h16(0)]);
     for (top, bottom, xs) in scans {
         b.extend(cat(vec![h16(xs.len() as i32), h16(*top), h16(*bottom)]));
@@ -301,10 +819,10 @@ fn pixels(item: &Item) -> (u32, u32, Vec<[u8; 4]>) {
     (*width, *height, rgba.as_chunks::<4>().0.to_vec())
 }
 
-const RED: [u8; 4] = [255, 0, 0, 255];
+pub(super) const RED: [u8; 4] = [255, 0, 0, 255];
 const GREEN: [u8; 4] = [0, 255, 0, 255];
-const BLUE: [u8; 4] = [0, 0, 255, 255];
-const WHITE: [u8; 4] = [255, 255, 255, 255];
+pub(super) const BLUE: [u8; 4] = [0, 0, 255, 255];
+pub(super) const WHITE: [u8; 4] = [255, 255, 255, 255];
 
 fn one(recs: &[Vec<u8>]) -> Picture {
     let p = parse(&emf(recs, [0; 4], [0; 4])).unwrap();
@@ -313,7 +831,7 @@ fn one(recs: &[Vec<u8>]) -> Picture {
 }
 
 /// A red brush in slot 1, selected.
-fn red_brush() -> [Vec<u8>; 2] {
+pub(super) fn red_brush() -> [Vec<u8>; 2] {
     [erec(39, &cat(vec![h32(1), h32(0), h32(0xFF), h32(0)])), erec(37, &h32(1))]
 }
 
@@ -654,7 +1172,7 @@ fn tile() -> RawTile {
 }
 
 /// The color a picture shows at a point (picture units): that of the item's tile there.
-fn tile_at(t: &crate::Tile, (x, y): (f32, f32)) -> [u8; 4] {
+pub(super) fn tile_at(t: &crate::Tile, (x, y): (f32, f32)) -> [u8; 4] {
     let cell = |v: f32, origin: f32, size: f32, n: u32| ((v - origin) / size).floor().rem_euclid(n as f32) as u32;
     let (i, j) = (cell(x, t.origin[0], t.cell[0], t.width), cell(y, t.origin[1], t.cell[1], t.height));
     let at = (j * t.width + i) as usize * 4;

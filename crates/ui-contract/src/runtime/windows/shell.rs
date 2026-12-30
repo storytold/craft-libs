@@ -47,6 +47,27 @@ pub fn os_of(ctx: &Context) -> Os {
     shared(ctx, |shared| shared.shell.as_ref().map(|shell| shell.os)).unwrap_or_else(|| ShellInfo::default().os)
 }
 
+/// Whether what lies behind an OS window shows where the window paints nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SeeThrough {
+    /// Always.
+    Always,
+    /// Where a compositor runs and the graphics driver gives a surface with transparency; the app is not told.
+    WithCompositor,
+    /// Never: the window is opaque where it paints nothing.
+    Never,
+}
+
+/// How the window system of the shell shows the unpainted parts of a window. On Windows wgpu's DX12 surface of a window
+/// has no transparency.
+pub(crate) fn see_through(ctx: &Context) -> SeeThrough {
+    match os_of(ctx) {
+        Os::Mac => SeeThrough::Always,
+        Os::Windows => SeeThrough::Never,
+        _ => SeeThrough::WithCompositor,
+    }
+}
+
 /// Makes the shell run on `os`, as a test of the OS matrix does: the capabilities and the menu placement of a
 /// native build follow it, and so does egui's own OS (its text editing keys).
 #[cfg(feature = "testing")]
@@ -120,6 +141,19 @@ pub(super) fn window_info(ctx: &Context, viewport: ViewportId, base: &ShellInfo)
         info.state = state_of(&facts);
     }
     info
+}
+
+/// Whether `viewport`'s window is maximized, as the platform tells it now; the state the window last reported where the
+/// platform does not tell. False in full screen. See `WindowHost::maximized_now`.
+pub(super) fn maximized_now(ctx: &Context, viewport: ViewportId) -> bool {
+    let viewport = crate::runtime::egui::root::target(ctx, viewport);
+    let reported = window_info(ctx, viewport, &base_shell(ctx)).state;
+    if reported == WindowState::Fullscreen {
+        return false;
+    }
+    let system = shared(ctx, |shared| shared.system.clone());
+    let told = system.zip(viewports::title_of(ctx, viewport)).and_then(|(system, title)| system.window_maximized(&title));
+    told.unwrap_or(reported == WindowState::Maximized)
 }
 
 /// The shell as `viewport` sees it: the OS-level fields from install, the window facts of that viewport.

@@ -40,11 +40,14 @@ pub enum LabelChips {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct TableStyle {
+    /// Padding around the header and the rows and the least size. The gap has no effect.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The width of the leading label column (`label_chip_column`): a row's chip slot and the gap after it.
+    #[style(closed = "it is the rows' `sizes.icon` and `sizes.gap` of `ListRowStyle`, which are open")]
     chip_column: f32,
 }
 
@@ -318,8 +321,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for Table<'_, K> {
     }
 
     fn rename_editor(&mut self, ui: &mut Ui, draft: Bind<'_, String>, label: Rect, name: &str) -> Option<EditResponse<String>> {
-        let field = crate::text::rename_field(draft, name);
-        let field = if self.items.rename_selects_name { field.select_name_on_focus() } else { field };
+        let field = crate::text::collection_rename_field(draft, name, &self.items);
         Some(field.show_at(ui, label))
     }
 

@@ -30,6 +30,7 @@ use super::search::{HelpEntry, MAX_RESULTS, SearchIndex, SearchWords, Synonyms, 
 use super::words::MenuWords;
 use super::{Menu, MenuItem, MenuStep};
 use crate::buttons::face::{self, FaceLook, FaceSpec};
+use crate::contract::overlay::Place;
 use crate::contract::{
     Access, Bind, Common, Component, Cx, Focus as _, MeasureCx, MenuKey, Name, NoValue, Outcome, OverlayUi, Overlays as _, Pad, PaintUi, PartsCx,
     Pointer as _, PopupHandle, PopupKind, Props as _, Role, SetPosition, Show as _, ShowContainer as _,
@@ -46,6 +47,7 @@ use crate::runtime::words::common::CommonWords;
 use crate::style::{ComponentStyle, FocusLook, IconLook, StyleCx, SurfaceLook, TextLook, TypeRole, UiTokens};
 use crate::text::TextField;
 use craft_behavior::fit::{FitItem, FitKeep, fit_items};
+use craft_behavior::overlay::Align;
 use craft_behavior::{Arrows, Flow, Intent, Metrics, NavMove, NavShape, OwnerClass, PartKey, PartRef, PressPhase, Proposal, Roving, Sense};
 use craft_host::target::MenuPlacement;
 use craft_keymap::mnemonic;
@@ -110,17 +112,26 @@ pub enum MenuTitleLook {
 /// highlight (`CommandHighlight`) under the pointer and while its menu is open or the keyboard is on it.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-struct TitleFaceStyle {
+pub struct TitleFaceStyle {
+    /// The surface: clear at rest, the command highlight on the active title.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// The room on each side of the title's text and the title's height, as [`MenuTitleLook`] and [`MenuTitlePad`] set them.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring of a title on its own.
     #[style(focus)]
+    #[style(closed = "the bar rings its titles with `MenuBarStyle::focus`")]
     focus: FocusLook,
+    /// The title, in the type of [`MenuTitleRole`]: `text.normal`, and the command highlight's ink on the active title.
     #[style(text)]
-    text: TextLook,
+    pub text: TextLook,
+    /// The icon look the shared button face takes.
     #[style(icon)]
+    #[style(closed = "a title shows no icon")]
     icon: IconLook,
+    /// The gaps and extra sizes the shared button face takes.
+    #[style(closed = "a title is one word with nothing beside it")]
     face: FaceLook,
 }
 
@@ -222,10 +233,12 @@ impl Component for TitleFace {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct MenuBarStyle {
+    /// Padding around the titles and the least size. The gap has no effect: the titles' own padding sets them apart.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
 }
 
 /// A title's text without its marker, and its mnemonic: the letter and its character index in the text, none for a
@@ -445,6 +458,11 @@ pub struct MenuBar<'a> {
     /// holds it as a submenu.
     #[prop]
     open_menu: Option<usize>,
+    /// Whether each menu hangs with its right edge at its title's right edge, as a system set to right-handed menus
+    /// opens them, instead of from the title's reading start (off by default). The window still keeps the menu inside
+    /// it, and submenus open as before. In a right-to-left bar the menus already hang this way.
+    #[prop]
+    right_aligned: bool,
     open: bool,
     command_opened: Option<usize>,
     /// The width of every title side by side, from this pass's measure or parts step.
@@ -464,6 +482,7 @@ impl<'a> MenuBar<'a> {
             alt_keys: true,
             in_view: false,
             open_menu: None,
+            right_aligned: false,
             open: false,
             command_opened: None,
             natural: 0.0,
@@ -627,10 +646,11 @@ impl Component for MenuBar<'_> {
         Sense::HOVER
     }
 
-    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+    fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
         if !self.in_window(&cx.env) {
             return;
         }
+        let rect = cx.content_rect;
         let (widths, _, more) = self.widths(cx);
         self.natural = widths.iter().sum();
         let fit = fit_titles(&widths, more, rect.width());
@@ -749,7 +769,13 @@ impl Component for MenuBar<'_> {
         let mut stepped = None;
         for slot in &slots {
             let popup = Self::popup(cx, *slot, found);
-            let layer = super::layer(false).anchor(ui.anchor_part(Self::slot_part(*slot)));
+            let mut layer = super::layer(false).anchor(ui.anchor_part(Self::slot_part(*slot)));
+            if self.right_aligned
+                && !ui.is_rtl()
+                && let Place::Anchored { align, .. } = &mut layer.place
+            {
+                *align = Align::End;
+            }
             let name = match slot {
                 Open::Title(at) => texts[*at].0.clone(),
                 Open::More => Self::more_text(&words, found.shown),

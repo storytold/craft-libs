@@ -1,6 +1,7 @@
 //! Where the account service is and how long to wait for it.
 use crate::{
     clock::{Clock, SystemClock},
+    craft_id::{CraftIdClient, SignInWay},
     error::{Error, ErrorKind},
 };
 use std::{net::SocketAddr, sync::Arc, time::Duration};
@@ -20,8 +21,18 @@ pub struct AccountConfig {
     pub request_timeout: Duration,
     /// How long the download of one whole picture may take in all.
     pub download_timeout: Duration,
+    /// How long the request that makes a picture may take in all. ArtCraft calls the model during it.
+    pub generate_timeout: Duration,
+    /// How long the download of a picture made here may take in all.
+    pub made_picture_timeout: Duration,
     /// The time a sign-in waits by, and the age of a session check in the library.
     pub clock: Arc<dyn Clock>,
+    /// The way the next sign-in goes. A sign-in that is saved goes on working after a change: the
+    /// saved one says which way it came from.
+    pub sign_in: SignInWay,
+    /// The app's registration at Craft ID. [`SignInWay::CraftId`] needs it, and so does a saved sign-in
+    /// that came from there, also while [`Self::sign_in`] is [`SignInWay::Website`].
+    pub craft_id: Option<CraftIdClient>,
 }
 
 impl Default for AccountConfig {
@@ -38,7 +49,11 @@ impl AccountConfig {
             connect_timeout: Duration::from_secs(10),
             request_timeout: Duration::from_secs(20),
             download_timeout: Duration::from_secs(120),
+            generate_timeout: Duration::from_secs(180),
+            made_picture_timeout: Duration::from_secs(600),
             clock: Arc::new(SystemClock::default()),
+            sign_in: SignInWay::default(),
+            craft_id: None,
         }
     }
 

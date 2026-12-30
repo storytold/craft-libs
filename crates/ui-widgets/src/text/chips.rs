@@ -101,14 +101,17 @@ impl Codec for ChipCodec {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct ChipFieldStyle {
+    /// The surface: fill, border and corners.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// Padding, the least size, and the gap between chips and between lines.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The least width of the draft, so a full line of chips still leaves room to type.
-    draft_min: f32,
+    pub draft_min: f32,
 }
 
 /// Names the chips only some of the selection carries, by their text.
@@ -335,13 +338,8 @@ impl Component for ChipField<'_> {
     type Output = ChipFieldOutput;
 
     fn style(cx: &StyleCx<'_>, _: ChipFieldStyleKey) -> ChipFieldStyle {
-        let field = FieldStyle::at(cx);
-        ChipFieldStyle {
-            surface: field.surface,
-            metrics: field.metrics.gap(cx.control().gap),
-            focus: cx.focus_look(),
-            draft_min: cx.tokens.size.length.short,
-        }
+        let field = cx.adjusted_style(FieldStyle::at(cx));
+        ChipFieldStyle { surface: field.surface, metrics: field.metrics, focus: cx.focus_look(), draft_min: cx.tokens.size.length.short }
     }
 
     fn sense(&self) -> Sense {

@@ -45,8 +45,10 @@ use std::sync::Arc;
 
 /// The style of a raster display: it has no look of its own.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+#[style(closed = "the picture fills the place the view gives the document")]
 #[non_exhaustive]
 pub struct RasterStyle {
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
     metrics: Metrics,
 }
@@ -608,6 +610,16 @@ impl<'a> RasterDisplay<'a> {
         (image, read)
     }
 
+    /// Discard a display's source textures and retained detail pixels after its document closes, even when the
+    /// display is hidden. Pass the context and the `response.id` from its last [`RasterDisplayOutput`].
+    /// Call this outside the display's show pass, before its id is reused. Showing it again reads the source anew, and
+    /// a `MemoView` that showed it runs again instead of replaying it.
+    pub fn release_cached(ctx: &Context, id: Id) {
+        Self::release(ctx, id);
+        crate::runtime::memory::with_session(ctx, id, |held: &mut Held| *held = Held::default());
+        crate::runtime::invalidate_owner(ctx, id);
+    }
+
     /// Drops every texture of this display.
     fn release(ctx: &Context, id: Id) {
         for (sampling, wrap) in Self::samplings() {
@@ -761,12 +773,18 @@ impl Component for RasterDisplay<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let Some(shown) = &self.shown else { return };
+        let space = canvas_space(&cx.env);
+        let Some(shown) = &self.shown else {
+            // With nothing to show it has no outline either, as a picture painted without one.
+            if let Some(canvas) = space.and_then(|space| space.canvas()) {
+                super::drawn_surround::keep_outline(&cx.response.ctx, canvas, None, false);
+            }
+            return;
+        };
         let painter = ui.content_painter(cx);
         // A display that paints under the controls marks where its shapes start; they move into the canvas's picture
         // slot at the end, in show order with every other picture. Outside a canvas, or in a space with no slot, it
         // paints in place.
-        let space = canvas_space(&cx.env);
         let first = (self.under_controls && space.and_then(|space| space.picture_slot()).is_some()).then(|| PaintSlot::reserve(&painter.painter));
         // The picture's area on screen: the document, or the mapped area. A mapped area with nothing of the unit
         // square in it has no checkerboard and no edge.
@@ -877,10 +895,14 @@ impl Component for RasterDisplay<'_> {
                 }
             }
         }
+        let mark = self.outlined.then(|| PaintSlot::reserve(&painter.painter));
         if self.outlined
             && let Some(corners) = corners
         {
             painter.with_draw(|draw| edge(draw, corners, self.outline_color));
+        }
+        if let Some(canvas) = space.and_then(|space| space.canvas()) {
+            super::drawn_surround::keep_outline(painter.painter.ctx(), canvas, mark, first.is_some());
         }
         if let (Some(first), Some(space)) = (first, space) {
             let ctx = painter.painter.ctx().clone();

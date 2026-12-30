@@ -603,7 +603,7 @@ fn axis_rows(ui: &mut Ui, axis: &mut AxisState, caption: &Label, words: &SliceWo
     let describes = || SideLabel::new().role(FieldLabelRole::Describes);
     Field::new(words.divide_by.clone()).side(describes()).enabled(axis.on).show(ui, |ui, _| {
         RadioGroup::new(in_axis(&words.divide_by), Bind::bound(&mut axis.by_size)).show(ui, |ui, _| {
-            Row::new().show(ui, |ui, _| {
+            Row::new().wrap(true).show(ui, |ui, _| {
                 Radio::new(false).label(words.count.clone()).show(ui);
                 Radio::new(true).label(words.size.clone()).show(ui);
             });
@@ -684,6 +684,19 @@ impl StackDialog for DivideSlicesDialog {
             axis.on = true;
         }
         ctx.request_repaint();
+        Ok(())
+    }
+
+    /// Sets the fields in turn, each over the axes the ones before it left. A refusal puts back both axes as they were
+    /// before the first, the count and size of an axis that is off included: the fields list null for it.
+    fn set_json_fields(&mut self, ctx: &egui::Context, fields: &[(String, serde_json::Value)]) -> Result<(), String> {
+        let before = self.axes;
+        for (field, value) in fields {
+            if let Err(refusal) = self.set_json_field(ctx, field, value.clone()) {
+                self.axes = before;
+                return Err(refusal);
+            }
+        }
         Ok(())
     }
 

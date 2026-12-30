@@ -8,17 +8,17 @@ use craft_behavior::{Axis, CursorIcon, HitLevel, HitPriority, Metrics, NavMove, 
 use craft_ui::canvas::{Rulers, StepLadder, TickRule};
 use craft_ui::contract::Remember as _;
 use craft_ui::contract::{
-    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Name, Numeric, Outcome, PaintUi, PartsCx,
-    Pointer as _, Props, Role, Styled as _, WordSetCx as _,
+    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Meta as _, Name, Numeric, Outcome, PaintUi,
+    PartsCx, Pointer as _, Props, Role, Styled as _, WordSetCx as _,
 };
 use craft_ui::primitives::{PaintShape, RulerFace, StrokeWidth, TextRun, Tick as TickMark, TickEdge, TickRank};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::{ActivateKeys, KeyUse};
-use craft_ui::style::{ComponentStyle, FocusLook, Stateful, StyleColor, StyleCx, TextLook, TypeRole, UiTokens};
+use craft_ui::style::{ComponentStyle, Flags, FocusLook, Stateful, StyleColor, StyleCx, TextLook, TypeRole, UiTokens, grown};
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
 use std::ops::Deref;
 
-use super::markers::{MarkerPlacement, strip_height};
+use super::markers::{MarkerPlacement, MarkerStrip};
 use super::view::{DivisionLook, TimeAxis, TimelineLook, division_look, time_axis, time_divisions};
 use super::{DragEvent, marked_edges, marked_range};
 use crate::clips::{SnapTargets, snap_floor, snap_nearest_cell};
@@ -55,6 +55,8 @@ const HEAD: PartKey = PartKey::new("head");
 
 /// The type role of the tick labels.
 const LABEL_ROLE: TypeRole = TypeRole::Caption;
+/// The type role of the label of a tick that starts a phrase.
+const PHRASE_ROLE: TypeRole = TypeRole::Label;
 
 /// The arm of a split-edit bracket as a share of its height, pointing into the span.
 const SPLIT_ARM_SHARE: f32 = 0.6;
@@ -281,10 +283,15 @@ fn dragged_range(grab: RangeGrab, anchor: TimeRange, moved: Tick, frame: Tick, s
     match grab {
         RangeGrab::Move => TimeRange::new(settle((anchor.start + moved).max(Tick::ZERO)), anchor.duration),
         RangeGrab::Start => {
-            let start = settle((anchor.start + moved).clamp(Tick::ZERO, (anchor.end() - frame).max(Tick::ZERO)));
+            // A settled time can lie past the last start that leaves a frame, when the end is off the frame grid.
+            let latest = (anchor.end() - frame).max(Tick::ZERO);
+            let start = settle((anchor.start + moved).clamp(Tick::ZERO, latest)).min(latest);
             TimeRange::from_bounds(start, anchor.end())
         }
-        RangeGrab::End => TimeRange::from_bounds(anchor.start, settle((anchor.end() + moved).max(anchor.start + frame))),
+        RangeGrab::End => {
+            let earliest = anchor.start + frame;
+            TimeRange::from_bounds(anchor.start, settle((anchor.end() + moved).max(earliest)).max(earliest))
+        }
         // A sweep's anchor is the unsnapped time of its press: the range runs between it and the pointer, whichever
         // side the pointer is on, a frame at least.
         RangeGrab::Sweep => {
@@ -334,67 +341,95 @@ enum Moving {
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct TimelineRulerStyle {
+    /// The least size. The rows are laid out from the rect's top: padding only makes it larger, and it has no gap.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
-    fill: StyleColor,
-    shade: StyleColor,
-    bar: StyleColor,
-    cap: StyleColor,
-    /// Under [`RulerLook::Music`], the loop region's fill across the row.
-    loop_fill: StyleColor,
-    bracket: StyleColor,
-    head: StyleColor,
-    rendered: StyleColor,
-    real_time: StyleColor,
-    needs_render: StyleColor,
-    on_disk: StyleColor,
-    label: TextLook,
+    pub focus: FocusLook,
+    /// The ruler's background: `surface.chrome`.
+    pub fill: StyleColor,
+    /// The shade from the In point to the Out point: `state.selected`.
+    pub shade: StyleColor,
+    /// The work-area bar: `text.muted`, or `text.faint` under [`TimelineLook::Video`].
+    pub bar: StyleColor,
+    /// The caps at the work-area bar's ends, and at the loop region's under [`RulerLook::Music`]: `accent.indicator`, or
+    /// `text.normal` under [`TimelineLook::Video`].
+    pub cap: StyleColor,
+    /// Under [`RulerLook::Music`], the loop region's fill across the row: `accent.soft`.
+    pub loop_fill: StyleColor,
+    /// The split-edit brackets: `text.muted`.
+    pub bracket: StyleColor,
+    /// The playhead, and a monitor's In and Out braces: `data.playhead`, or `line.focus` under [`TimelineLook::Video`].
+    pub head: StyleColor,
+    /// The render bar over a rendered span: `data.green`.
+    pub rendered: StyleColor,
+    /// The render bar over a span that plays in real time: `data.yellow`.
+    pub real_time: StyleColor,
+    /// The render bar over a span that needs rendering: `data.red`.
+    pub needs_render: StyleColor,
+    /// The render bar over a span cached on disk: `data.blue`.
+    pub on_disk: StyleColor,
+    /// The tick labels and the split-edit tags. Their ink only: the rows and the spacing of the labels are made
+    /// for the caption role.
+    pub label: TextLook,
     /// The label of a major tick that starts a phrase, under the view's [`DivisionLook::Phrases`]: larger and in the
-    /// full ink, so a phrase's first bar reads apart.
-    phrase_label: TextLook,
-    /// The tick row: the label line over the split-mark row.
-    body: f32,
-    /// The work-area band above the body.
-    band: f32,
+    /// full ink, so a phrase's first bar reads apart. Its ink only: the row is made for the label role.
+    pub phrase_label: TextLook,
+    /// The tick row of a timeline's ruler: the label line over the split-mark row, or over the ticks under
+    /// [`TimelineLook::Video`].
+    pub body: f32,
+    /// The work-area band above the body, a monitor's row over its In and Out band, and a lane header's room for ticks
+    /// under its labels.
+    pub band: f32,
+    /// `band` by the tokens.
+    #[style(closed = "it is what `band` starts from: a band an adjustment made higher shares no more of the marker row")]
+    own_band: f32,
     /// The render bar under the body.
-    render: f32,
-    /// The playhead head's width.
+    pub render: f32,
+    /// The width of the pentagon head.
+    #[style(closed = "the view keeps room for the head at a fitted strip's ends from the same token; a `TokenAdjust` changes both")]
     head_width: f32,
-    /// The playhead head's height, from its top edge to its point.
-    head_height: f32,
-    /// The side of the standard look's triangular head.
-    head_side: f32,
-    /// The width of a work-area cap.
-    cap_width: f32,
-    /// The width of an end's grab zone.
-    grab: f32,
-    /// Between a tick and its label.
-    pad: f32,
+    /// The height of the pentagon head (a monitor's, and [`TimelineLook::Video`]'s), from its top edge to its point.
+    pub head_height: f32,
+    /// The side of the standard look's triangular head. A ruler lower than a head an app enlarged grows to hold it.
+    pub head_side: f32,
+    /// The width of a cap at the work-area bar's ends.
+    pub cap_width: f32,
+    /// The width of the zone that grabs an end of the work area, or a monitor's In or Out.
+    pub grab: f32,
+    /// Between a tick and its label beside it; the labels stand over their ticks under [`TimelineLook::Video`].
+    pub pad: f32,
     /// How far from a snap target a scrub still snaps to it.
-    reach: f32,
+    pub reach: f32,
     /// The label row's height.
+    #[style(closed = "it is the line of the caption role, which the labels are set in; a `TokenAdjust` changes both")]
     line: f32,
     /// The [`RulerLook::Music`] row's height: the label line, no thinner than a small icon.
-    music: f32,
-    /// The height of a split-edit bracket.
-    bracket_height: f32,
+    pub music: f32,
+    /// The height of a split-edit bracket: that of an audio edit rises from the marks into the labels when it is higher.
+    pub bracket_height: f32,
     /// The marker row along the top under [`MarkerPlacement::InRuler`], as high as the marker strip; none beside.
+    #[style(closed = "it is the height of the marker strip shown in it; an `Adjust` of `MarkerStripStyle` changes both")]
     markers: f32,
     /// How far the markers' hit areas reach below their row, over the work-area bar's top edge.
+    #[style(closed = "the marker strip is shown in the room this adds, and its flags would stand over the work-area bar")]
     marker_reach: f32,
     /// How many label heights apart labelled ticks stand at least.
-    label_gap: f32,
+    pub label_gap: f32,
     /// Under [`TimelineLook::Video`]: the room over the marker row's flags (an empty row a marker strip high and a
-    /// small inset, as production's ruler stood under the timecode's room), and the major ticks' length and the gap
-    /// under them, over the render bar. The other looks use none of them.
-    marker_inset: f32,
+    /// small inset, as production's ruler stood under the timecode's room). The other looks don't use it.
+    pub marker_inset: f32,
+    /// Under [`TimelineLook::Video`]: the major ticks' length, and the height of the row In and Out shade.
+    #[style(closed = "the label line stands over the ticks in `body`, which keeps its height")]
     tick_depth: f32,
+    /// Under [`TimelineLook::Video`]: between the ticks' lower ends and the render bar.
+    #[style(closed = "the label line stands over the ticks in `body`, which keeps its height")]
     tick_gap: f32,
     /// The app's timeline look is [`TimelineLook::Video`]: the pentagon head on the tick row, In and Out shading the
     /// ticks under the labels' line. Else the head is a triangle at the top over a line through the ruler, and In and
     /// Out shade the whole tick row.
+    #[style(closed = "the rows and colours beside it follow the same look: set `TimelineLook`")]
     video: bool,
 }
 
@@ -619,6 +654,16 @@ impl<'a> TimelineRuler<'a> {
         marked_range(self.in_out, axis.format.rate, axis.end)
     }
 
+    fn offers_in_out(&self, part: PartKey) -> bool {
+        let (mark_in, mark_out) = self.in_out;
+        match part {
+            IN_OUT_BAND => self.in_out_body_movable && mark_in.is_some() && mark_out.is_some(),
+            IN_END => mark_in.is_some(),
+            OUT_END => mark_out.is_some(),
+            _ => false,
+        }
+    }
+
     /// The times a drag of `moving` on `axis` snaps to: the app's targets (the playhead's own, when it has them), else
     /// with Shift what the ruler itself shows (the marked span's edges, the work area's ends and the playhead), less the
     /// dragged range's own times.
@@ -828,6 +873,61 @@ impl<'a> TimelineRuler<'a> {
         }
     }
 
+    /// The assistive technology `SetValue` requests: the playhead, or the range part a node stands for, goes to the frame
+    /// nearest the time asked for, or to a limit of its node's range or of a range's shortest length, on a frame or not.
+    /// A request during a drag is dropped. A range part scrolled out of view keeps its node, and takes requests.
+    fn run_set_value(&mut self, cx: &mut Cx<'_, Self>, axis: &TimeAxis, live: bool, in_out_live: bool) {
+        let rate = axis.format.rate;
+        let end = axis.end.max(Tick::ZERO);
+        let own = cx.intents().take_set_value();
+        let head = self.playhead_key.is_some() && cx.part_if_declared(HEAD).is_some();
+        let asked = cx.intents().take_set_value_at(HEAD).filter(|_| head).or(own);
+        let work = self.work_area.filter(|area| live && self.look == RulerLook::Timeline && !area.is_empty());
+        let in_out = self.marked(axis).filter(|_| in_out_live && !self.in_out_fixed);
+        let ranges = [
+            (Moving::WorkArea, RangeGrab::Move, WORK_BAR, work),
+            (Moving::WorkArea, RangeGrab::Start, WORK_START, work),
+            (Moving::WorkArea, RangeGrab::End, WORK_END, work),
+            (Moving::InOut, RangeGrab::Move, IN_OUT_BAND, in_out.filter(|_| self.offers_in_out(IN_OUT_BAND))),
+            (Moving::InOut, RangeGrab::Start, IN_END, in_out.filter(|_| self.offers_in_out(IN_END))),
+            (Moving::InOut, RangeGrab::End, OUT_END, in_out.filter(|_| self.offers_in_out(OUT_END))),
+        ];
+        let asked_range = ranges.into_iter().find_map(|(of, grab, key, range)| Some((of, grab, range?, cx.intents().take_set_value_at(key)?)));
+        let held = cx.press_slot::<RangeHold>().is_some() || cx.press_slot::<SweepHold>().is_some();
+        // A drag that ended in this pass has its own event to report.
+        if held || cx.gesture().is_some() || self.work.is_some() || self.in_out_drag.is_some() {
+            return;
+        }
+        if let Some(value) = asked {
+            let shown = cx.value().copied().unwrap_or(Tick::ZERO);
+            let to = Tick::from_seconds_f64(value).clamp(Tick::ZERO, end);
+            let snapped = rate.snap_nearest(to).min(end);
+            if value != shown.seconds() && to != shown && snapped != shown {
+                cx.set(snapped);
+            }
+        }
+        let Some((of, grab, range, value)) = asked_range else { return };
+        let (from, highest) = match grab {
+            RangeGrab::Move => (range.start, (end - range.duration).max(range.start)),
+            RangeGrab::End => (range.end(), end.max(range.end())),
+            RangeGrab::Start | RangeGrab::Sweep => (range.start, end.max(range.start)),
+        };
+        let to = Tick::from_seconds_f64(value).clamp(Tick::ZERO, highest);
+        // The node still shows the same time, so a range off the frame grid stays where it is.
+        if value == from.seconds() || to == from {
+            return;
+        }
+        let next = dragged_range(grab, range, to - from, rate.frame_duration(), |t| rate.snap_nearest(t).min(highest));
+        let position = if grab == RangeGrab::End { next.end() } else { next.start };
+        if next == range || !(Tick::ZERO..=highest).contains(&position) {
+            return;
+        }
+        match of {
+            Moving::InOut => self.in_out_drag = Some(in_out_event(grab, DragEvent::Set(next))),
+            _ => self.work = Some(DragEvent::Set(next)),
+        }
+    }
+
     /// The keys: a frame (Shift: five) either way, or the start or the end. The ruler keeps its axis (`ltr_axis`), so
     /// Forward is Right Arrow, a later time, in either direction.
     fn step_keys(cx: &mut Cx<'_, Self>, axis: &TimeAxis) {
@@ -928,9 +1028,20 @@ impl TimelineRuler<'_> {
         if self.look == RulerLook::Lane { 0.0 } else { style.markers }
     }
 
+    /// Whether the playhead's head is the standard look's triangle.
+    fn shows_triangle(&self, style: &TimelineRulerStyle) -> bool {
+        !self.hide_playhead
+            && match self.look {
+                RulerLook::Music => true,
+                RulerLook::Monitor => false,
+                RulerLook::Timeline | RulerLook::Lane => !style.video,
+            }
+    }
+
     /// How far below the top the ruler's own rows start. The timeline look's work-area band and the monitor look's top
     /// row share the bottom of the marker row, as production's bars ran under their flags, so the markers make the
-    /// ruler no taller than their row less the band: the monitor's In/Out band starts where the flags end.
+    /// ruler no taller than their row less the band: the monitor's In/Out band starts where the flags end. A band an app made
+    /// higher shares what the shared one does, so the flags keep their room.
     ///
     /// Under [`TimelineLook::Video`] the timeline look's flags stand a small inset below its top and the work-area band
     /// starts under them, as production's: its flags were the marker row's whole height.
@@ -938,7 +1049,7 @@ impl TimelineRuler<'_> {
         let row = self.marker_row(style);
         match self.look {
             RulerLook::Timeline if style.video && row > 0.0 => row + style.marker_inset,
-            RulerLook::Timeline | RulerLook::Monitor => (row - style.band).max(0.0),
+            RulerLook::Timeline | RulerLook::Monitor => (row - style.band.min(style.own_band)).max(0.0),
             RulerLook::Lane | RulerLook::Music => row,
         }
     }
@@ -1057,8 +1168,8 @@ struct ShownTicks {
 /// ink), every other label in the ruler's label look.
 fn label_run<'t>(cx: &Cx<'_, TimelineRuler<'_>>, tick: &TimeTick, text: &'t str, phrases: &[Tick]) -> TextRun<'t> {
     let starts = matches!(tick.rank, TickRank::Major) && phrases.contains(&tick.at);
-    let look = if starts { &cx.style.phrase_label } else { &cx.style.label };
-    TextRun::new(text).role(look.role).color(cx.resolve(&look.color))
+    let (look, role) = if starts { (&cx.style.phrase_label, PHRASE_ROLE) } else { (&cx.style.label, LABEL_ROLE) };
+    TextRun::new(text).role(role).color(cx.resolve(&look.color))
 }
 
 /// The playhead's head. With `pentagon` (the monitor look, and [`TimelineLook::Video`]) a pentagon, square above its point, that stands on the bottom edge
@@ -1157,10 +1268,11 @@ impl Component for TimelineRuler<'_> {
             needs_render: cx.color(c.data.red),
             on_disk: cx.color(c.data.blue),
             label: TextLook::new(LABEL_ROLE, Stateful::new(cx.color(c.text.muted))),
-            phrase_label: TextLook::new(TypeRole::Label, Stateful::new(cx.color(c.text.normal))),
+            phrase_label: TextLook::new(PHRASE_ROLE, Stateful::new(cx.color(c.text.normal))),
             // a video editor's tick body is the label line over the ticks, and its render bar thinner
             body: if video { cx.tokens.typography.get(LABEL_ROLE).line_height + cx.tokens.size.handle.md } else { body_height(cx.tokens) },
             band: handle,
+            own_band: handle,
             render: if video { cx.tokens.stroke.thick } else { cx.tokens.stroke.heavy },
             head_width: cx.tokens.size.icon.glyph_sm,
             head_height: cx.tokens.size.icon.sm,
@@ -1175,7 +1287,12 @@ impl Component for TimelineRuler<'_> {
             bracket_height: handle,
             markers: match cx.env::<MarkerPlacement>() {
                 MarkerPlacement::Beside => 0.0,
-                MarkerPlacement::InRuler => strip_height(cx),
+                MarkerPlacement::InRuler => {
+                    let strip = MarkerStrip::new(Label::default(), &[]);
+                    let strip = cx.adjusted_style(MarkerStrip::style(cx, strip.style_key()));
+                    let padding = strip.metrics.padding;
+                    (strip.height + (padding.top + padding.bottom)).max(strip.metrics.min_size.y)
+                }
             },
             // the bar's top edge: as thick as its caps
             marker_reach: cx.tokens.stroke.thick,
@@ -1194,13 +1311,16 @@ impl Component for TimelineRuler<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let height = match self.look {
+        let rows = match self.look {
             RulerLook::Timeline => cx.style.height(),
             RulerLook::Monitor => cx.style.band + cx.style.line,
             RulerLook::Lane => cx.style.line + cx.style.band,
             RulerLook::Music => cx.style.music,
-        } + self.rows_top(cx.style);
-        Vec2::new(0.0, height)
+        };
+        // The soft edge of the triangle's point reaches about a line's width past it.
+        let head = if self.shows_triangle(cx.style) { grown(cx.style.head_side, cx.tokens.size.handle.sm) } else { 0.0 };
+        let head = if head > 0.0 { head + cx.tokens.stroke.thin } else { 0.0 };
+        Vec2::new(0.0, rows.max(head) + self.rows_top(cx.style))
     }
 
     fn sense(&self) -> Sense {
@@ -1242,7 +1362,7 @@ impl Component for TimelineRuler<'_> {
             if bar.width() > 0.0 {
                 let part = cx
                     .part(WORK_BAR, bar)
-                    .sense(Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS | Sense::CONTEXT_CLICK)
+                    .sense(Sense::DRAG | Sense::CLICK | Sense::HOLD_DRAGS | Sense::TAKE_FOCUS | Sense::CONTEXT_CLICK)
                     .priority(handle)
                     .cursor(CursorIcon::Grab)
                     .pointer_only(reason);
@@ -1347,6 +1467,7 @@ impl Component for TimelineRuler<'_> {
             }
         }
         self.cancel_disabled_holds(cx, live, in_out_live);
+        self.run_set_value(cx, &axis, live, in_out_live);
         // The keys: a frame (Shift: five) either way, or the start or the end.
         if cx.gesture().is_none() {
             Self::step_keys(cx, &axis);
@@ -1444,7 +1565,7 @@ impl Component for TimelineRuler<'_> {
             draw.stroke(&PaintShape::Path(vec![top, Pos2::new(top.x, top.y + style.bracket_height)]), StrokeWidth::Medium, style.bracket);
             draw.stroke(&PaintShape::Path(vec![top, Pos2::new(top.x + arm, top.y)]), StrokeWidth::Medium, style.bracket);
             let tag = if bracket.audio { words.audio_tag.as_str() } else { words.video_tag.as_str() };
-            let layout = draw.layout(&TextRun::new(tag).role(style.label.role).color(color), f32::INFINITY);
+            let layout = draw.layout(&TextRun::new(tag).role(LABEL_ROLE).color(color), f32::INFINITY);
             // The tag sits beside its arm, kept inside the mark row: it is taller than the bracket.
             let at = centre - layout.size() / 2.0;
             let at = Pos2::new(at.x, at.y.min(split_row.bottom() - layout.size().y).max(split_row.top()));
@@ -1460,7 +1581,7 @@ impl Component for TimelineRuler<'_> {
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let Some(axis) = time_axis(&cx.env) else {
             // No time axis around the ruler: it reads nothing, but its slider still has a range.
-            access.numeric(Numeric::empty(0.0..=0.0));
+            access.numeric(Numeric::empty(0.0..=0.0).settable(false));
             return;
         };
         let shown = cx.value().copied().unwrap_or(Tick::ZERO);
@@ -1471,6 +1592,9 @@ impl Component for TimelineRuler<'_> {
         {
             let node = access.node(HEAD, Role::SLIDER);
             node.name = Name::Text(cx.resolved.label.to_owned());
+            if cx.resolved.read_only {
+                node.flags |= Flags::READ_ONLY;
+            }
             node.numeric = Some(playhead.clone());
             node.full_key(key.clone());
         }
@@ -1481,7 +1605,7 @@ impl Component for TimelineRuler<'_> {
             let end = axis.end.max(Tick::ZERO).seconds();
             let (start, stop) = (area.start.seconds(), area.end().seconds());
             // The bar slides as a whole, so its position runs up to the latest start that keeps it inside the sequence.
-            let latest = (end - (stop - start)).max(start);
+            let latest = (axis.end.max(Tick::ZERO) - area.duration).max(area.start).seconds();
             let parts = [
                 (WORK_BAR, &words.work_area, start, latest, format!("{} \u{2013} {}", at(area.start), at(area.end()))),
                 (WORK_START, &words.work_area_start, start, end.max(start), at(area.start)),
@@ -1503,6 +1627,9 @@ impl Component for TimelineRuler<'_> {
                     node.full_key(key.clone());
                 }
                 node.name = Name::Text(name.as_str().to_owned());
+                if cx.resolved.read_only {
+                    node.flags |= Flags::READ_ONLY;
+                }
                 node.numeric = Some(Numeric::new(value, 0.0..=highest).text(text));
             }
         }
@@ -1514,23 +1641,15 @@ impl Component for TimelineRuler<'_> {
             let at = |t: Tick| format_time(t, &axis.format);
             let end = axis.end.max(Tick::ZERO).seconds();
             let (start, stop) = (range.start.seconds(), range.end().seconds());
-            let latest = (end - (stop - start)).max(start);
-            let (mark_in, mark_out) = self.in_out;
+            let latest = (axis.end.max(Tick::ZERO) - range.duration).max(range.start).seconds();
             // The Out mark names its own frame; the range ends after it.
-            let out_text = at(mark_out.unwrap_or(range.end()));
+            let out_text = at(self.in_out.1.unwrap_or(range.end()));
             let parts = [
-                (
-                    IN_OUT_BAND,
-                    self.in_out_body_movable && mark_in.is_some() && mark_out.is_some(),
-                    &words.in_out_range,
-                    start,
-                    latest,
-                    format!("{} \u{2013} {out_text}", at(range.start)),
-                ),
-                (IN_END, mark_in.is_some(), &words.in_point, start, end.max(start), at(range.start)),
-                (OUT_END, mark_out.is_some(), &words.out_point, stop, end.max(stop), out_text.clone()),
+                (IN_OUT_BAND, &words.in_out_range, start, latest, format!("{} \u{2013} {out_text}", at(range.start))),
+                (IN_END, &words.in_point, start, end.max(start), at(range.start)),
+                (OUT_END, &words.out_point, stop, end.max(stop), out_text.clone()),
             ];
-            for (part, _, name, value, highest, text) in parts.into_iter().filter(|part| part.1) {
+            for (part, name, value, highest, text) in parts.into_iter().filter(|part| self.offers_in_out(part.0)) {
                 let node = access.node(part, Role::SLIDER);
                 let suffix = if part == IN_OUT_BAND {
                     "inOutBand"
@@ -1550,6 +1669,9 @@ impl Component for TimelineRuler<'_> {
                     node.full_key(key.clone());
                 }
                 node.name = Name::Text(name.as_str().to_owned());
+                if cx.resolved.read_only {
+                    node.flags |= Flags::READ_ONLY;
+                }
                 node.numeric = Some(Numeric::new(value, 0.0..=highest).text(text));
             }
         }

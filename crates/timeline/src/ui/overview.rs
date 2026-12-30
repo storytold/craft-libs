@@ -5,12 +5,12 @@ pub(crate) mod stories;
 
 use std::ops::Range;
 
-use craft_behavior::scroll::ScrollSpan;
+use craft_behavior::scroll::{ScrollSpan, shifted};
 use craft_behavior::{Axis, GesturePhase, Metrics, PartKey, PartRef, PointerButton, PressPhase, Sense};
 use craft_theme::Opacity;
 use craft_ui::contract::{
-    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, Outcome, PaintUi, PartsCx, Pointer as _, Props as _,
-    Remember as _, Role, THUMB, THUMB_END, THUMB_START,
+    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Outcome, PaintUi, PartsCx, Pointer as _,
+    Props as _, Remember as _, Role, THUMB, THUMB_END, THUMB_START,
 };
 use craft_ui::primitives::{PaintShape, ScrollBar, StrokeWidth};
 use craft_ui::runtime::access::Numeric;
@@ -131,24 +131,26 @@ pub fn overview_runs(tracks: &[Vec<OverviewClip>], span: Tick, width: f32) -> Ov
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct OverviewStyle {
+    /// The least size. The runs cover the whole rect: padding only makes it larger, and it has no gap.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// The box that marks the visible window: its outline, and its fill at [`Opacity::WASH`].
-    window: StyleColor,
+    pub window: StyleColor,
     /// The opacity of the window box's outline: [`Opacity::SECONDARY`] at rest, in full while the bar is hovered or
     /// pressed.
-    outline: Stateful<f32>,
-    /// The recessed well the runs sit in, the scroll part's track.
-    track: StyleColor,
+    pub outline: Stateful<f32>,
+    /// The recessed well the runs sit in, the scroll part's track: `surface.sunken`.
+    pub track: StyleColor,
     /// The playhead's line.
-    playhead: StyleColor,
+    pub playhead: StyleColor,
     /// The well's and the window box's corners.
-    radius: CornerRadius,
+    pub radius: CornerRadius,
     /// How far the window box reaches above and below the runs.
-    overhang: f32,
+    pub overhang: f32,
     /// The overview's height.
-    height: f32,
+    pub height: f32,
     /// The shortest the window box gets, the scroll part's least thumb, so the box and its hit zones agree.
+    #[style(closed = "the scroll part takes its presses by the same token; a `TokenAdjust` changes both")]
     min_thumb: f32,
 }
 
@@ -333,6 +335,20 @@ impl Component for TimelineOverview<'_> {
                 cx.set(next);
             }
         }
+        // An assistive technology `SetValue` request scrolls the window at once. One during a press is dropped.
+        let asked = cx.intents().take_set_value().filter(|_| phase.is_none() && cx.gesture().is_none());
+        if let (Some(span), Some(value)) = (span.as_ref(), asked) {
+            let offset = span.visible.start - span.content.start;
+            let room = (span.content.end - span.content.start - (span.visible.end - span.visible.start)).max(0.0);
+            if value != offset.clamp(0.0, room) {
+                let range = shifted(span, value - offset);
+                let mut next = view;
+                next.start = Tick::from_seconds_f64(range.start);
+                if next != view {
+                    cx.set(next);
+                }
+            }
+        }
         if let Some(PressPhase::Release { .. }) = phase {
             *cx.press_slot::<Frozen>() = None;
             cx.commit();
@@ -377,7 +393,7 @@ impl Component for TimelineOverview<'_> {
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         access.orientation(Axis::X);
         let Some(span) = cx.value().and_then(|view| self.span(view, self.frozen)) else {
-            access.numeric(Numeric::empty(0.0..=0.0));
+            access.numeric(Numeric::empty(0.0..=0.0).settable(false));
             return;
         };
         let room = (span.content.end - span.content.start - (span.visible.end - span.visible.start)).max(0.0);

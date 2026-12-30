@@ -5,8 +5,8 @@
 use super::words::NoticeWords;
 use crate::buttons::{Button, IconButton, Link};
 use crate::contract::{
-    Access, Common, Component, Cx, Hosted, Hosting, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Politeness, Props as _, Role, Show,
-    Styled as _, TooltipSpec, WordSetCx as _,
+    Access, Common, Component, Cx, Hosted, Hosting, MeasureCx, Name, NoValue, Outcome, OutlineLevel, PaintUi, PartsCx, Politeness, Props as _, Role,
+    Show, Styled as _, TooltipSpec, WordSetCx as _,
 };
 use crate::primitives::{HAlign, IconSpec, TextRun, Wrap};
 use crate::runtime::commands::CommandRef;
@@ -265,7 +265,7 @@ const MAX_LINES: usize = 8;
 /// The mark before each bullet line.
 const BULLET: &str = "\u{2022}";
 /// The heading level of the centred title: the empty state's top-level heading.
-const TITLE_LEVEL: usize = 1;
+const TITLE_LEVEL: OutlineLevel = OutlineLevel::from_one(1);
 const DISMISS_ICON: &str = "close";
 /// The icon that keeps room for the spinner of a loading action. It is not drawn.
 const LOADING_SLOT: &str = "refresh";
@@ -276,54 +276,71 @@ const LOADING_SLOT: &str = "refresh";
 pub struct NoticeStyle {
     /// A floating surface in the card layout, none otherwise.
     #[style(surface)]
-    surface: SurfaceLook,
+    pub surface: SurfaceLook,
+    /// Padding, the least size and the gap between parts.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The focus ring.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
     /// The title's role and colour.
     #[style(text)]
-    title: TextLook,
+    pub title: TextLook,
     /// A brand title's role and colour.
     #[style(text)]
-    brand: TextLook,
+    pub brand: TextLook,
     /// The byline beside a brand title.
     #[style(text)]
-    byline: TextLook,
+    pub byline: TextLook,
     /// How far a byline beside a brand title sits above the title's bottom edge.
-    byline_lift: f32,
+    pub byline_lift: f32,
+    /// The type roles of `brand` and `byline` and the lift by the tokens.
+    #[style(closed = "it is what the three start from, which tells a byline an adjustment moved past the title")]
+    own_brand: (TypeRole, TypeRole, f32),
     /// Between the rows of an inline or card notice: its head, each bullet line, the "…and n more" line and the
-    /// actions (at least the gap before the actions); between a centered notice's icon, title, message and hosted leaves.
-    stack: f32,
-    /// Above a centered notice's actions, below its message.
-    lead: f32,
+    /// actions (at least the gap before the actions); between a centered notice's icon, title, message and hosted leaves,
+    /// where it is at least the gap of `metrics`.
+    pub stack: f32,
+    /// Above a centered notice's actions, below its message, at least `stack`.
+    pub lead: f32,
     /// Between a row notice's title and its message.
-    title_gap: f32,
+    pub title_gap: f32,
     /// The least gap above a row notice's actions that stand under its text.
-    action_lead: f32,
+    pub action_lead: f32,
     /// A card's button actions draw the field's box (`ButtonFrame::Dropdown`) in place of the push face.
-    field_actions: bool,
+    pub field_actions: bool,
     /// The message's role and colour.
     #[style(text)]
-    message: TextLook,
+    pub message: TextLook,
     /// The message's role and colour under a title.
     #[style(text)]
-    detail: TextLook,
+    pub detail: TextLook,
     /// The bullet lines' role and colour.
     #[style(text)]
-    line: TextLook,
+    pub line: TextLook,
     /// The colour of the line that stands for the bullet lines left out.
     #[style(text)]
-    more: TextLook,
+    pub more: TextLook,
     /// The icon's side and colour.
     #[style(icon)]
-    icon: IconLook,
+    pub icon: IconLook,
     /// The widest column of the centred layout.
-    reading_width: f32,
+    pub reading_width: f32,
     /// The width of every card of a toast stack, padding included, where the room allows (`size.card.width`).
-    card_width: f32,
+    pub card_width: f32,
     /// The least width of a centred notice's buttons; 0 keeps them as wide as the widest label.
-    actions_least: f32,
+    pub actions_least: f32,
+}
+
+impl NoticeStyle {
+    /// How far a byline `byline` high reaches above and below the title `title` high it sits beside, where an adjustment moved
+    /// it there: the title's block holds both.
+    fn byline_reach(&self, title: f32, byline: f32) -> [f32; 2] {
+        if (self.brand.role, self.byline.role, self.byline_lift) == self.own_brand {
+            return [0.0; 2];
+        }
+        [(byline + self.byline_lift - title).max(0.0), (-self.byline_lift).max(0.0)]
+    }
 }
 
 /// The widest column of a centred notice, in body text sizes: about 460 at the 12 point body, the empty states'
@@ -367,10 +384,17 @@ pub struct Notice<'a> {
     /// arrow keys are left to the surrounding scope.
     #[prop(flag)]
     footer_actions: bool,
-    /// A card's actions are plain push buttons, alike, not links: a decision offers its choices side by side. Other
-    /// layouts ignore it.
+    /// The actions of a card or an inline notice are plain push buttons, alike, not links: a decision offers its choices
+    /// side by side. Where an inline notice has room for them at its reading end, with the text on one line or at least
+    /// half as wide as the notice, they and the icon stand in the middle of the title and message together; else they
+    /// stand under the text. Other layouts ignore it.
     #[prop(flag)]
     button_actions: bool,
+    /// The title reads in the normal ink; the icon, and a card's edge, still carry the tone. For a message that is no
+    /// alarm: being offline, a question.
+    #[style_key]
+    #[prop(flag)]
+    plain_title: bool,
     /// How a centred notice's actions stand; other layouts ignore it.
     #[prop]
     centred_actions: CentredActions,
@@ -422,8 +446,9 @@ struct Plan {
     icon: Option<f32>,
     /// The title's block: a brand title and its byline together.
     title: Option<Vec2>,
-    /// A brand title's size, its byline's, and whether the byline sits beside the title.
-    brand: Option<(Vec2, Vec2, bool)>,
+    /// A brand title's size, its byline's, and how far the byline reaches above and below the title it sits beside; `None`
+    /// where it stands under the title.
+    brand: Option<(Vec2, Vec2, Option<[f32; 2]>)>,
     message: Vec2,
     /// The bullet's width, each shown line's height and the "…and n more" line's height.
     bullet: f32,
@@ -471,6 +496,7 @@ impl<'a> Notice<'a> {
             dismiss: false,
             footer_actions: false,
             button_actions: false,
+            plain_title: false,
             centred_actions: CentredActions::Row,
             announce: None,
             actions: Vec::new(),
@@ -508,8 +534,16 @@ impl<'a> Notice<'a> {
     }
 
     /// Measures the hosted leaves for this pass.
-    fn measure_content(&mut self, cx: &MeasureCx<'_, Self>) {
-        self.content_sizes = self.content.iter_mut().enumerate().map(|(at, item)| item.measure(cx, (CONTENT, at), Proposal::Ideal)).collect();
+    fn measure_content(&mut self, cx: &MeasureCx<'_, Self>, proposal: Proposal) {
+        self.content_sizes = self.content.iter_mut().enumerate().map(|(at, item)| item.measure(cx, (CONTENT, at), proposal)).collect();
+    }
+
+    /// Measures the hosted leaves of an inline or card notice again at `width`, the width they are shown across, so a
+    /// text that wraps there has the height of its lines.
+    fn measure_content_across(&mut self, cx: &MeasureCx<'_, Self>, width: f32) {
+        if self.row() && width.is_finite() && !self.content.is_empty() {
+            self.measure_content(cx, Proposal::Size(Vec2::new(width, f32::INFINITY)));
+        }
     }
 
     /// The texts the notice shows; a [`NoticeLayout::Line`] shows only its message, and its tooltip holds the rest.
@@ -596,13 +630,14 @@ impl<'a> Notice<'a> {
         self.title.is_some() && self.layout != NoticeLayout::Line
     }
 
-    /// The face of a centred or bar notice's action `at`: the first is the primary button. A card's button actions
-    /// (`button_actions`) are plain push buttons, alike, as a decision offers its choices side by side, but for one
-    /// that asks to be the primary button. A plain button asks for no variant, so it takes the app's push button look
-    /// (`PushButtonLook`) as the app's other buttons do.
+    /// The face of a centred or bar notice's action `at`: the first is the primary button. A card's or an inline
+    /// notice's button actions (`button_actions`) are plain push buttons, alike, as a decision offers its choices side
+    /// by side, but for one that asks to be the primary button. A plain button asks for no variant, so it takes the
+    /// app's push button look (`PushButtonLook`) as the app's other buttons do.
     fn button(&self, at: usize, label: Label, field: bool) -> Button<'static> {
         let action = self.actions.get(at);
-        let primary = action.is_some_and(|action| action.primary) || (at == 0 && self.layout != NoticeLayout::Card);
+        let alike = matches!(self.layout, NoticeLayout::Card | NoticeLayout::Inline);
+        let primary = action.is_some_and(|action| action.primary) || (at == 0 && !alike);
         let mut button = Button::new(label);
         if action.is_some_and(|action| action.loading) {
             // The spinner takes the icon's place.
@@ -612,11 +647,11 @@ impl<'a> Notice<'a> {
         if primary { button.variant(Variant::PRIMARY) } else { button }
     }
 
-    /// The actions are links (an inline notice, a line, a toast, a card without `button_actions`), not buttons.
+    /// The actions are links (a line, a toast, an inline notice or a card without `button_actions`), not buttons.
     fn links(&self) -> bool {
         match self.layout {
-            NoticeLayout::Inline | NoticeLayout::Line | NoticeLayout::Toast => true,
-            NoticeLayout::Card => !self.button_actions,
+            NoticeLayout::Line | NoticeLayout::Toast => true,
+            NoticeLayout::Inline | NoticeLayout::Card => !self.button_actions,
             NoticeLayout::Bar | NoticeLayout::Centred => false,
         }
     }
@@ -655,9 +690,20 @@ impl<'a> Notice<'a> {
         let dismiss_width = dismiss.map_or(0.0, |size| size.x + gap);
         let actions_width = actions.iter().map(|size| size.x).sum::<f32>() + gap * actions.len().saturating_sub(1) as f32;
         let remaining = width - icon_width - dismiss_width - actions_width - gap;
+        // Beside an inline notice's buttons the text keeps its one line, or at least half the width; else the buttons go
+        // under it.
+        let least_text = if self.layout == NoticeLayout::Inline && !self.links() && width.is_finite() {
+            let line = |text: &str, role: TypeRole| cx.layout_at(&self.run(text, role), f32::INFINITY).size().x;
+            let detail = if self.titled() { cx.style.detail.role } else { cx.style.message.role };
+            let title = texts.title.as_deref().map_or(0.0, |title| line(title, self.title_look(cx.style).role));
+            // The natural width is a sum that holds this line exactly, but for the rounding of the sum.
+            (title.max(line(texts.message, detail)) - 0.01).min(actions_width.max(width / 2.0))
+        } else {
+            actions_width
+        };
         let inline_actions = matches!(self.layout, NoticeLayout::Inline | NoticeLayout::Line | NoticeLayout::Bar)
             && !actions.is_empty()
-            && (!width.is_finite() || remaining >= actions_width);
+            && (!width.is_finite() || remaining >= least_text);
         let action_width = if inline_actions { actions_width + gap } else { 0.0 };
         let column = if width.is_finite() { (width - icon_width - dismiss_width - action_width).max(0.0) } else { f32::INFINITY };
         let run = |text: &str, role: TypeRole| cx.layout_at(&self.run(text, role), column).size();
@@ -666,11 +712,14 @@ impl<'a> Notice<'a> {
         let mut title = title_layout.as_ref().map(|layout| layout.size());
         let brand = title.zip(texts.byline.as_deref()).map(|(name, byline)| {
             let byline = run(byline, cx.style.byline.role);
-            let beside = name.x + gap + byline.x <= column;
+            let beside = (name.x + gap + byline.x <= column).then(|| cx.style.byline_reach(name.y, byline.y));
             (name, byline, beside)
         });
         if let Some((name, byline, beside)) = brand {
-            title = Some(if beside { Vec2::new(name.x + gap + byline.x, name.y) } else { Vec2::new(name.x.max(byline.x), name.y + gap + byline.y) });
+            title = Some(match beside {
+                Some([above, below]) => Vec2::new(name.x + gap + byline.x, name.y + above + below),
+                None => Vec2::new(name.x.max(byline.x), name.y + gap + byline.y),
+            });
         }
         let message_role = if self.titled() { cx.style.detail.role } else { cx.style.message.role };
         let message_layout = (!texts.message.is_empty()).then(|| cx.layout_at(&self.run(texts.message, message_role), column));
@@ -706,11 +755,14 @@ impl<'a> Notice<'a> {
         // The dismiss button reaches into the padding above and below, so it makes the line no taller where that holds it.
         let padding = cx.style.metrics.padding;
         let dismiss_line = dismiss.map_or(0.0, |size| size.y - 2.0 * padding.top.min(padding.bottom));
-        let line = icon.unwrap_or(0.0).max(dismiss_line).max(first).max(action_line);
-        let text_offset = (line - first) / 2.0;
-        // The head includes the complete wrapped message; details and stacked actions follow it.
         let title_gap = if title.is_some() && message.y > 0.0 { cx.style.title_gap } else { 0.0 };
-        let head = (text_offset + title.map_or(0.0, |size| size.y) + title_gap + message.y).max(line);
+        let text_height = title.map_or(0.0, |size| size.y) + title_gap + message.y;
+        // Beside buttons the whole text stands on that line, not its first line alone.
+        let centred = if inline_actions && self.layout == NoticeLayout::Inline && !self.links() { text_height } else { first };
+        let line = icon.unwrap_or(0.0).max(dismiss_line).max(centred).max(action_line);
+        let text_offset = (line - centred) / 2.0;
+        // The head includes the complete wrapped message; details and stacked actions follow it.
+        let head = (text_offset + text_height).max(line);
         let with_actions = head
             + lines_height
             + leaves_height
@@ -919,6 +971,12 @@ impl Component for Notice<'_> {
                 cx.tokens.space.gap.stack,
             ),
         };
+        // A bar and a toast write their titles in their own ink already.
+        let title = if key.plain_title && matches!(key.layout, NoticeLayout::Inline | NoticeLayout::Card) {
+            TextLook::new(title.role, stateful(normal))
+        } else {
+            title
+        };
         let lead = if key.layout == NoticeLayout::Centred { cx.tokens.space.gap.section } else { 0.0 };
         // The muted and faint inks are tuned for the ordinary surfaces: a bar or a toast paints everything in its own ink.
         let own_ink = matches!(key.layout, NoticeLayout::Bar | NoticeLayout::Toast).then(|| message.color.clone());
@@ -934,6 +992,7 @@ impl Component for Notice<'_> {
             brand,
             byline,
             byline_lift: cx.tokens.space.gap.stack,
+            own_brand: (TypeRole::Display, TypeRole::Label, cx.tokens.space.gap.stack),
             stack,
             lead,
             title_gap: if window { cx.tokens.space.gap.item } else { 0.0 },
@@ -956,7 +1015,7 @@ impl Component for Notice<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        self.measure_content(cx);
+        self.measure_content(cx, Proposal::Ideal);
         let labels = self.action_labels(cx);
         let texts = self.texts(&cx.env, &cx.words::<NoticeWords>(), cx.format(), cx.resolved.label);
         let natural = self.plan(cx, &texts, &labels, f32::INFINITY).needs;
@@ -984,6 +1043,8 @@ impl Component for Notice<'_> {
             }
             (_, None) => column.map_or(natural, |column| natural.min(column)),
         };
+        self.measure_content_across(cx, width);
+        let texts = self.texts(&cx.env, &cx.words::<NoticeWords>(), cx.format(), cx.resolved.label);
         Vec2::new(width, self.plan(cx, &texts, &labels, self.wrap_width(cx, width)).height)
     }
 
@@ -992,9 +1053,10 @@ impl Component for Notice<'_> {
     }
 
     fn parts(&mut self, _rect: Rect, cx: &mut PartsCx<'_, Self>) {
-        self.measure_content(cx);
+        self.measure_content(cx, Proposal::Ideal);
         // The elements sit inside the padding: a card's content is inset from its surface's edge.
         let rect = cx.content_rect;
+        self.measure_content_across(cx, rect.width());
         let rtl = cx.flow.is_rtl();
         let gap = cx.gap();
         let texts = self.texts(&cx.env, &cx.words::<NoticeWords>(), cx.format(), cx.resolved.label);
@@ -1028,10 +1090,10 @@ impl Component for Notice<'_> {
             placed.title = plan.title.map(|size| put(size, step));
             if let (Some(block), Some((name, byline, beside))) = (placed.title, plan.brand) {
                 let (title, rest) = Flow::new(block, rtl).take_start(name.x.min(block.width()));
-                if beside {
+                if let Some([above, below]) = beside {
                     let byline_rect = rest.take_start(gap).1.rect();
-                    let bottom = block.bottom() - cx.style.byline_lift;
-                    placed.title = Some(Rect::from_min_size(title.min, name));
+                    let bottom = block.bottom() - below - cx.style.byline_lift;
+                    placed.title = Some(Rect::from_min_size(title.min + Vec2::new(0.0, above), name));
                     placed.byline =
                         Some(Rect::from_min_max(Pos2::new(byline_rect.left(), bottom - byline.y), Pos2::new(byline_rect.right(), bottom)));
                 } else {

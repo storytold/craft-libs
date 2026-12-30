@@ -1,9 +1,10 @@
-//! `Looks`: the app's style replacements (4.4).
+//! `Looks`: the app-wide changes an app makes to component styles (4.4).
 
 use super::Component;
-use crate::style::{StyleCx, StyleReplacements};
+use crate::style::{AnyAdjust, StyleCx, StyleReplacements};
 
-/// Only apps write `Looks`: a replacement for one component type's style function, keyed by its `StyleKey`.
+/// Only apps write `Looks`: adjustments of component styles, and replacements of a type's style function, keyed by its
+/// `StyleKey`. An adjustment starts from the shared style; a replacement does not follow later changes to it.
 /// Variants and token groups describe themselves and are not registered. `InstallSpec::looks` freezes it.
 #[derive(Default)]
 pub struct Looks {
@@ -19,6 +20,13 @@ impl Looks {
     /// Replaces the style function of `C` app-wide. Two replacements for one style key are an install error.
     pub fn style<C: Component>(&mut self, f: for<'a> fn(&StyleCx<'a>, C::StyleKey) -> C::Style) -> &mut Self {
         self.replacements.push::<C::StyleKey, C::Style>(f);
+        self
+    }
+
+    /// Changes every style of the adjustment's type app-wide, starting from the shared look. Several for one style run
+    /// in the order added.
+    pub fn adjust(&mut self, adjust: &'static dyn AnyAdjust) -> &mut Self {
+        self.replacements.adjust(adjust);
         self
     }
 }

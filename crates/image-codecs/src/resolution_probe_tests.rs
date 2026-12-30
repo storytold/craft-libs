@@ -1,8 +1,11 @@
 #![allow(clippy::unwrap_used)]
 
-use super::{MAX_PPI, file_resolution, usable};
 #[cfg(feature = "webp")]
+use super::file_resolution_with;
+use super::{MAX_PPI, file_resolution, usable};
 use crate::{ChannelLayout, EncodeOptions, Format, Image, SampleType};
+#[cfg(feature = "webp")]
+use crate::{DecodeOptions, Limits};
 
 /// A little- or big-endian classic TIFF whose IFD0 holds XResolution and YResolution
 /// (`x`/1, `y`/1) and, when given, ResolutionUnit.
@@ -33,6 +36,11 @@ fn tiff(le: bool, x: u32, y: u32, unit: Option<u16>) -> Vec<u8> {
         t.extend_from_slice(&u32b(v));
     }
     t
+}
+
+fn orientation_exif(orientation: u8) -> Vec<u8> {
+    let entry = [0x12, 1, 3, 0, 1, 0, 0, 0, orientation, 0, 0, 0];
+    [b"II*\0\x08\0\0\0\x01\0".as_slice(), &entry, &[0; 4]].concat()
 }
 
 fn segment(marker: u8, payload: &[u8]) -> Vec<u8> {
@@ -152,6 +160,121 @@ fn png_phys_in_metres_only_before_image_data() {
     assert_eq!(file_resolution(&png(&[])), None);
 }
 
+#[test]
+fn png_resolution_uses_exif_before_and_after_idat() {
+    let mut img = Image::from_raw(2, 1, ChannelLayout::Rgb, SampleType::U8, vec![10, 20, 30, 40, 50, 60]).unwrap();
+    let rotated = craft_metadata::edit::exif_with_resolution_adding_missing(&orientation_exif(6), (600.0, 72.0)).into_owned();
+    let exif = crc_chunk(b"eXIf", &rotated);
+    let upright = crc_chunk(b"eXIf", &orientation_exif(1));
+    let mut bad_crc = upright.clone();
+    *bad_crc.last_mut().unwrap() ^= 1;
+    let empty_idat = crc_chunk(b"IDAT", &[]).repeat(super::MAX_CHUNKS);
+    for (ppi, expected) in [(Some((300.0, 150.0)), (150.0, 300.0)), (None, (72.0, 600.0))] {
+        img.meta.dpi = ppi;
+        let png = crate::encode(&img, Format::Png, &EncodeOptions::default()).unwrap();
+        let idat = png.windows(4).position(|w| w == b"IDAT").unwrap() - 4;
+        let iend = png.len() - 12;
+        for (before, extra_idat, after) in [(&exif, &[][..], &upright), (&bad_crc, empty_idat.as_slice(), &exif)] {
+            let bytes = [&png[..idat], before.as_slice(), extra_idat, &png[idat..iend], after.as_slice(), &png[iend..]].concat();
+            let decoded = crate::decode_as(Format::Png, &bytes).unwrap();
+            assert_eq!(decoded.dimensions(), (1, 2));
+            assert_eq!(crate::probe_size(&bytes).unwrap(), (1, 2), "the size probe reads the same eXIf");
+            assert_eq!(decoded.meta.dpi, Some(expected));
+            assert_eq!(file_resolution(&bytes), decoded.meta.dpi);
+        }
+    }
+}
+
+#[test]
+fn png_exif_requires_a_header_and_a_complete_chunk_before_iend() {
+    let exif = crc_chunk(b"eXIf", &tiff(true, 300, 150, None));
+    let mut after_iend = png(&[]);
+    after_iend.extend_from_slice(&exif);
+    assert_eq!(file_resolution(&after_iend), None);
+    let signature = &after_iend[..8];
+    assert_eq!(file_resolution(&[signature, &exif].concat()), None);
+    let short_header = crc_chunk(b"IHDR", &[0; 12]);
+    assert_eq!(file_resolution(&[signature, &short_header, &exif].concat()), None);
+    let header = crc_chunk(b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0]);
+    let mut oversized = png_chunk(b"tEXt", &[]);
+    oversized[..4].copy_from_slice(&0x8000_0000u32.to_be_bytes());
+    assert_eq!(file_resolution(&[signature, &header, &oversized, &exif].concat()), None);
+
+    let whole = png(&[exif]);
+    let end = whole.len() - 12;
+    assert_eq!(file_resolution(&whole[..end]), Some((300.0, 150.0)));
+    assert_eq!(file_resolution(&whole[..end - 5]), None);
+    assert_eq!(file_resolution(&whole[..end - 1]), None);
+}
+
+#[test]
+fn png_exif_scan_stops_at_an_unknown_critical_chunk() {
+    let img = Image::from_raw(1, 1, ChannelLayout::Rgb, SampleType::U8, vec![1, 2, 3]).unwrap();
+    let png = crate::encode(&img, Format::Png, &EncodeOptions::default()).unwrap();
+    let iend = png.len() - 12;
+    let exif = crc_chunk(b"eXIf", &tiff(true, 300, 150, None));
+    assert_eq!(file_resolution(&[&png[..iend], &exif, &png[iend..]].concat()), Some((300.0, 150.0)));
+    let unknown = crc_chunk(b"VpAG", &[]);
+    let bytes = [&png[..iend], &unknown, &exif, &png[iend..]].concat();
+    assert_eq!(file_resolution(&bytes), None);
+    if let Ok(decoded) = crate::decode_as(Format::Png, &bytes) {
+        assert_eq!(file_resolution(&bytes), decoded.meta.dpi);
+    }
+}
+
+/// The decoder keeps the pixels of a PNG with a damaged chunk after them and reads no further, so an `eXIf` after
+/// that chunk turns nothing. One after chunks it accepts or skips turns the image.
+#[test]
+fn png_probes_stop_where_the_decoder_stops_after_the_pixels() {
+    let mut img = Image::from_raw(2, 1, ChannelLayout::Rgb, SampleType::U8, vec![10, 20, 30, 40, 50, 60]).unwrap();
+    img.meta.dpi = Some((300.0, 150.0));
+    let png = crate::encode(&img, Format::Png, &EncodeOptions::default()).unwrap();
+    let iend = png.len() - 12;
+    let exif = crc_chunk(b"eXIf", &orientation_exif(6));
+    let control = |sequence: u32, width: u32, x: u32, dispose: u8, blend: u8| {
+        let mut data: Vec<u8> = [sequence, width, 1, x, 0].iter().flat_map(|v| v.to_be_bytes()).collect();
+        data.extend_from_slice(&[0, 1, 0, 1, dispose, blend]);
+        data
+    };
+    let frame = crc_chunk(b"fcTL", &control(0, 2, 0, 0, 0));
+    let pixels = |sequence: u32| crc_chunk(b"fdAT", &[&sequence.to_be_bytes()[..], &[0x78, 0x9c]].concat());
+    let damaged = |mut chunk: Vec<u8>| {
+        *chunk.last_mut().unwrap() ^= 1;
+        chunk
+    };
+    let text = crc_chunk(b"tEXt", b"Title\0a");
+    let palette = crc_chunk(b"PLTE", &[1, 2, 3]);
+    let cases: [(&str, bool, Vec<u8>); 19] = [
+        ("a frame", true, [frame.clone(), pixels(1), pixels(2)].concat()),
+        ("two frames", true, [frame.clone(), pixels(1), crc_chunk(b"fcTL", &control(2, 1, 1, 2, 1)), pixels(3)].concat()),
+        ("text before the frame's pixels", true, [frame.clone(), text.clone(), pixels(1)].concat()),
+        ("a frame header with a wrong CRC", true, damaged(crc_chunk(b"fcTL", &control(9, 2, 0, 0, 0)))),
+        ("a palette", true, palette.clone()),
+        ("a sequence that starts at 5", false, crc_chunk(b"fcTL", &control(5, 2, 0, 0, 0))),
+        ("a frame header cut short", false, crc_chunk(b"fcTL", &control(0, 2, 0, 0, 0)[..25])),
+        ("a frame without width", false, crc_chunk(b"fcTL", &control(0, 0, 0, 0, 0))),
+        ("a frame past the right edge", false, crc_chunk(b"fcTL", &control(0, 2, 1, 0, 0))),
+        ("an unknown dispose operation", false, crc_chunk(b"fcTL", &control(0, 2, 0, 3, 0))),
+        ("an unknown blend operation", false, crc_chunk(b"fcTL", &control(0, 2, 0, 0, 2))),
+        ("pixels without a frame", false, pixels(0)),
+        ("pixels out of sequence", false, [frame.clone(), pixels(2)].concat()),
+        ("pixels cut short", false, [frame.clone(), crc_chunk(b"fdAT", &[0, 0, 1])].concat()),
+        ("pixels in two runs", false, [frame, pixels(1), text.clone(), pixels(2)].concat()),
+        ("image data in two runs", false, [text, crc_chunk(b"IDAT", &[])].concat()),
+        ("two palettes", false, palette.repeat(2)),
+        ("a palette with a wrong CRC", false, damaged(palette)),
+        ("an empty palette", false, crc_chunk(b"PLTE", &[])),
+    ];
+    for (name, turned, tail) in cases {
+        let bytes = [&png[..iend], &tail, &exif, &png[iend..]].concat();
+        let (size, ppi) = if turned { ((1, 2), (150.0, 300.0)) } else { ((2, 1), (300.0, 150.0)) };
+        let decoded = crate::decode_as(Format::Png, &bytes).unwrap();
+        assert_eq!((decoded.dimensions(), decoded.meta.dpi), (size, Some(ppi)), "{name}: decode");
+        assert_eq!(crate::probe_size(&bytes).unwrap(), size, "{name}: probe_size");
+        assert_eq!(file_resolution(&bytes), Some(ppi), "{name}: file_resolution");
+    }
+}
+
 /// What the probe reads is what a full decode reports, for each format the encoder writes with
 /// a resolution.
 #[cfg(feature = "webp")]
@@ -168,6 +291,37 @@ fn agrees_with_decode_for_encoded_files() {
     }
 }
 
+/// An EXIF orientation that turns the image a quarter swaps the resolution with the sides.
+#[test]
+fn agrees_with_decode_for_images_turned_a_quarter() {
+    let entry = |o: u8| [0x12, 1, 3, 0, 1, 0, 0, 0, o, 0, 0, 0];
+    let upright = orientation_exif(1);
+    let mut img = Image::from_raw(2, 1, ChannelLayout::Rgb, SampleType::U8, vec![10, 20, 30, 40, 50, 60]).unwrap();
+    img.meta.dpi = Some((300.0, 150.0));
+    img.meta.exif = Some(craft_metadata::edit::exif_with_resolution_adding_missing(&upright, (300.0, 150.0)).into_owned());
+    for format in [
+        Format::Jpeg,
+        Format::Png,
+        #[cfg(feature = "webp")]
+        Format::WebP,
+    ] {
+        // The encoder writes the image as upright, so the tag is changed in the file.
+        let mut bytes = crate::encode(&img, format, &EncodeOptions::default()).unwrap();
+        while let Some(at) = bytes.windows(12).position(|w| w == entry(1)) {
+            bytes[at..at + 12].copy_from_slice(&entry(6));
+        }
+        if let Some(at) = bytes.windows(4).position(|w| w == b"eXIf") {
+            let len = u32::from_be_bytes(bytes[at - 4..at].try_into().unwrap()) as usize;
+            let chunk = crc_chunk(b"eXIf", &bytes[at + 4..at + 4 + len]);
+            bytes[at - 4..at + 8 + len].copy_from_slice(&chunk);
+        }
+        let decoded = crate::decode_as(format, &bytes).unwrap();
+        assert_eq!((decoded.dimensions(), decoded.meta.dpi), ((1, 2), Some((150.0, 300.0))), "{format:?}");
+        assert_eq!(crate::probe_size(&bytes).unwrap(), (1, 2), "{format:?}");
+        assert_eq!(file_resolution(&bytes), Some((150.0, 300.0)), "{format:?}");
+    }
+}
+
 #[cfg(feature = "webp")]
 #[test]
 fn webp_without_exif_has_none() {
@@ -178,23 +332,105 @@ fn webp_without_exif_has_none() {
     assert_eq!(file_resolution(b"RIFF\x04\0\0\0WEBP"), None);
 }
 
+fn webp_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+    out.extend_from_slice(kind);
+    out.extend_from_slice(&u32::try_from(data.len()).unwrap().to_le_bytes());
+    out.extend_from_slice(data);
+    if data.len() % 2 == 1 {
+        out.push(0);
+    }
+}
+
+#[cfg(feature = "webp")]
+#[test]
+fn webp_later_exif_resolution_uses_first_exif_orientation() {
+    let mut img = Image::from_raw(2, 1, ChannelLayout::Rgb, SampleType::U8, vec![10, 20, 30, 40, 50, 60]).unwrap();
+    let upright = orientation_exif(1);
+    img.meta.exif = Some(upright.clone());
+    let webp = crate::encode(&img, Format::WebP, &EncodeOptions::default()).unwrap();
+    let at = webp.windows(upright.len()).position(|w| w == upright.as_slice()).unwrap();
+    for (first, second, dimensions, dpi) in [(1, 6, (2, 1), (300.0, 150.0)), (6, 1, (1, 2), (150.0, 300.0))] {
+        let mut bytes = webp.clone();
+        bytes[at..at + upright.len()].copy_from_slice(&orientation_exif(first));
+        let exif = craft_metadata::edit::exif_with_resolution_adding_missing(&orientation_exif(second), (300.0, 150.0)).into_owned();
+        webp_chunk(&mut bytes, b"EXIF", &exif);
+        let size = u32::try_from(bytes.len() - 8).unwrap();
+        bytes[4..8].copy_from_slice(&size.to_le_bytes());
+
+        let decoded = crate::decode_as(Format::WebP, &bytes).unwrap();
+        assert_eq!(decoded.dimensions(), dimensions);
+        assert_eq!(decoded.meta.dpi, None);
+        assert_eq!(file_resolution(&bytes), Some(dpi));
+    }
+}
+
+/// A decode whose limits leave the first `EXIF` chunk out keeps the stored axes, so the probe with these limits does too,
+/// also when a later chunk is within them.
+#[cfg(feature = "webp")]
+#[test]
+fn webp_exif_over_the_limit_turns_neither_the_image_nor_its_resolution() {
+    let mut img = Image::from_raw(2, 1, ChannelLayout::Rgb, SampleType::U8, vec![10, 20, 30, 40, 50, 60]).unwrap();
+    let mut exif = craft_metadata::edit::exif_with_resolution_adding_missing(&orientation_exif(1), (300.0, 150.0)).into_owned();
+    exif.resize(1000, 0);
+    img.meta.exif = Some(exif);
+    img.meta.dpi = Some((300.0, 150.0));
+    let mut bytes = crate::encode(&img, Format::WebP, &EncodeOptions::default()).unwrap();
+    // The encoder writes the image as upright, so the tag is changed in the file.
+    let entry = |o: u8| [0x12, 1, 3, 0, 1, 0, 0, 0, o, 0, 0, 0];
+    while let Some(at) = bytes.windows(12).position(|w| w == entry(1)) {
+        bytes[at..at + 12].copy_from_slice(&entry(6));
+    }
+    let chunk = bytes.windows(4).position(|w| w == b"EXIF").unwrap();
+    let size = u64::from(u32::from_le_bytes(bytes[chunk + 4..chunk + 8].try_into().unwrap()));
+    // The same file with the resolution in a second chunk, which is within the limits.
+    let mut two = bytes.clone();
+    let mut first = orientation_exif(6);
+    first.resize(usize::try_from(size).unwrap(), 0);
+    two[chunk + 8..chunk + 8 + first.len()].copy_from_slice(&first);
+    let second = craft_metadata::edit::exif_with_resolution_adding_missing(&orientation_exif(6), (300.0, 150.0)).into_owned();
+    assert!((second.len() as u64) < size - 1, "the second chunk is within both limits");
+    webp_chunk(&mut two, b"EXIF", &second);
+    let riff = u32::try_from(two.len() - 8).unwrap();
+    two[4..8].copy_from_slice(&riff.to_le_bytes());
+
+    for bytes in [bytes, two] {
+        for (max_alloc, dimensions, ppi) in [(size, (1, 2), (150.0, 300.0)), (size - 1, (2, 1), (300.0, 150.0))] {
+            let limits = Limits { max_alloc, ..Limits::default() };
+            let decoded = crate::decode_with(&bytes, &DecodeOptions { limits, ..Default::default() }).unwrap();
+            assert_eq!(decoded.dimensions(), dimensions, "max_alloc {max_alloc}");
+            assert_eq!(file_resolution_with(&bytes, &limits), Some(ppi), "max_alloc {max_alloc}");
+        }
+        assert_eq!(file_resolution(&bytes), Some((150.0, 300.0)), "the default limits");
+    }
+}
+
+/// The decoder ignores the `EXIF` of a WebP without a `VP8X` header, so neither probe turns it.
+#[cfg(feature = "webp")]
+#[test]
+fn simple_webp_exif_orientation_turns_neither_size_nor_resolution() {
+    let img = Image::from_raw(2, 1, ChannelLayout::Rgb, SampleType::U8, vec![10, 20, 30, 40, 50, 60]).unwrap();
+    let mut bytes = crate::encode(&img, Format::WebP, &EncodeOptions { embed_metadata: false, ..Default::default() }).unwrap();
+    assert_eq!(&bytes[12..15], b"VP8");
+    assert_ne!(bytes[15], b'X');
+    let exif = craft_metadata::edit::exif_with_resolution_adding_missing(&orientation_exif(6), (300.0, 150.0)).into_owned();
+    webp_chunk(&mut bytes, b"EXIF", &exif);
+    let size = u32::try_from(bytes.len() - 8).unwrap();
+    bytes[4..8].copy_from_slice(&size.to_le_bytes());
+
+    assert_eq!(crate::decode_as(Format::WebP, &bytes).unwrap().dimensions(), (2, 1));
+    assert_eq!(crate::probe_size(&bytes).unwrap(), (2, 1));
+    assert_eq!(file_resolution(&bytes), Some((300.0, 150.0)));
+}
+
 #[test]
 fn webp_exif_after_many_frames_and_riff_bounds() {
-    let chunk = |out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]| {
-        out.extend_from_slice(kind);
-        out.extend_from_slice(&u32::try_from(data.len()).unwrap().to_le_bytes());
-        out.extend_from_slice(data);
-        if data.len() % 2 == 1 {
-            out.push(0);
-        }
-    };
     let mut body = b"WEBP".to_vec();
-    chunk(&mut body, b"VP8X", &[0; 10]);
-    chunk(&mut body, b"ANIM", &[0; 6]);
+    webp_chunk(&mut body, b"VP8X", &[0; 10]);
+    webp_chunk(&mut body, b"ANIM", &[0; 6]);
     for _ in 0..100 {
-        chunk(&mut body, b"ANMF", &[0; 17]);
+        webp_chunk(&mut body, b"ANMF", &[0; 17]);
     }
-    chunk(&mut body, b"EXIF", &tiff(true, 300, 300, Some(2)));
+    webp_chunk(&mut body, b"EXIF", &tiff(true, 300, 300, Some(2)));
     let riff = |size: usize, trailing: usize| {
         let mut webp = b"RIFF".to_vec();
         webp.extend_from_slice(&u32::try_from(size).unwrap().to_le_bytes());
@@ -220,6 +456,8 @@ fn tiff_tags_in_both_byte_orders_and_units() {
     assert_eq!(file_resolution(&tiff(true, 300, 300, None)), Some((300.0, 300.0)));
     close(file_resolution(&tiff(false, 100, 50, Some(3))), (254.0, 127.0));
     assert_eq!(file_resolution(&tiff(true, 300, 300, Some(1))), None);
+    let truncated = tiff(true, 300, 300, Some(2));
+    assert_eq!(file_resolution(&truncated[..21]), None);
 }
 
 #[test]
@@ -267,7 +505,7 @@ fn png_phys_must_be_a_whole_nine_byte_chunk() {
     assert_eq!(file_resolution(&whole[..crc_at + 4]), Some((300.0, 300.0)));
 }
 
-/// A PNG chunk with its real CRC, for the decoder's own probe, which checks it.
+/// Builds a PNG chunk with a valid CRC.
 fn crc_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
     let mut c = png_chunk(kind, data);
     let body = c.get(4..c.len() - 4).unwrap().to_vec();
@@ -296,7 +534,6 @@ fn png_zero_phys_leaves_the_exif_resolution() {
         let mut p = b"\x89PNG\r\n\x1a\n".to_vec();
         p.extend_from_slice(&crc_chunk(b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0]));
         chunks.iter().for_each(|c| p.extend_from_slice(c));
-        // The decoder's probe reads up to the image data, so there has to be some.
         p.extend_from_slice(&crc_chunk(b"IDAT", &[0x78, 0x9c, 0x63, 0, 0, 0, 1, 0, 1]));
         p.extend_from_slice(&crc_chunk(b"IEND", &[]));
         p

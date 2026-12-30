@@ -2,6 +2,7 @@ use super::*;
 use crate as spool;
 use craft_ui::testing::trial;
 
+pub(crate) mod driver_settings;
 pub(crate) mod windows_native;
 
 #[trial]
@@ -127,6 +128,11 @@ fn a_job_cancels_until_it_starts_reaching_the_spooler() {
     assert_eq!(sending.start_sending(), Ok(()));
     assert!(!sending.cancel(), "a job being sent completes; the system's queue cancels it");
     assert_eq!(sending.start_sending(), Ok(()), "the next copy of the same job");
+    // Nothing was sent after all: cancelling works again, and no cancelled job is reopened.
+    sending.reopen();
+    assert!(sending.cancel());
+    sending.reopen();
+    assert!(sending.start_sending().is_err());
     // A clone is the same token: the UI keeps one while the worker submits with the other.
     let worker = Cancel::new();
     let ui = worker.clone();
@@ -463,12 +469,116 @@ fn a_failed_step_is_named_and_leaves_the_job_unchanged() {
     assert_eq!(no_dialog, job);
 }
 
+/// Driver settings that set these paper fields: the orientation, the paper's number, its width and
+/// its length in tenths of a millimeter. `private` fills the driver's private part.
+fn sheet_settings(turned: Option<i16>, number: Option<i16>, sides: Option<(i16, i16)>, private: u8) -> rgb::DevMode {
+    let mut bytes = dev_mode_bytes(220, 8, 228, 0);
+    let members = [(0x1u32, 76, turned), (0x2, 78, number), (0x4, 80, sides.map(|(_, length)| length)), (0x8, 82, sides.map(|(width, _)| width))];
+    let mut fields = 0u32;
+    for (flag, at, value) in members {
+        if let Some(value) = value {
+            fields |= flag;
+            bytes[at..at + 2].copy_from_slice(&value.to_le_bytes());
+        }
+    }
+    bytes[72..76].copy_from_slice(&fields.to_le_bytes());
+    bytes[220..].fill(private);
+    rgb::DevMode::from_bytes(bytes).unwrap()
+}
+
+/// What `sheet_via` reports for a dialog that opens on `before` and returns `after`, on a driver
+/// that lists Letter (1), A4 (9), A4 again under a number of its own (300) and a custom size (256).
+fn sheet_chosen(before: &rgb::DevMode, after: &rgb::DevMode) -> Option<DriverSheet> {
+    let mut job = Job { printer: Some("Office".into()), ..Job::default() };
+    let sheet = spool::sheet_via(
+        &mut job,
+        None,
+        |_, _| Ok(spool::Seed { dev_mode: before.clone(), replaces_unreadable: false }),
+        |_, _| Ok(Some(after.clone())),
+        |printer| {
+            assert_eq!(printer, "Office");
+            [(1, (2159, 2794)), (9, (2100, 2970)), (300, (2100, 2970)), (256, (0, 0))].map(|(number, size)| rgb::Paper { number, size }).to_vec()
+        },
+    )
+    .unwrap();
+    assert_eq!(job.driver_settings.is_some(), sheet.is_some(), "the job takes the settings a sheet is reported for");
+    sheet
+}
+
+#[trial]
+fn the_driver_dialog_returns_the_paper_and_orientation_the_user_changed() {
+    const LETTER: (i16, i16) = (2159, 2794);
+    const A4: (i16, i16) = (2100, 2970);
+    let a4 = Some(DriverSheet { size: Some((210_000, 297_000)), landscape: None });
+    let unchanged = Some(DriverSheet::default());
+    let letter = sheet_settings(Some(1), Some(1), Some(LETTER), 0);
+    assert_eq!(sheet_chosen(&letter, &sheet_settings(Some(1), Some(9), Some(A4), 0)), a4);
+    assert_eq!(sheet_chosen(&letter, &sheet_settings(Some(1), Some(9), None, 0)), a4, "by its number alone");
+    assert_eq!(
+        sheet_chosen(&letter, &sheet_settings(Some(1), Some(9), Some(LETTER), 0)),
+        a4,
+        "the sides of the paper before it are not the new one's"
+    );
+    let custom = sheet_settings(Some(1), Some(256), Some((1000, 1500)), 0);
+    assert_eq!(sheet_chosen(&letter, &custom), Some(DriverSheet { size: Some((100_000, 150_000)), landscape: None }));
+    let turned = sheet_settings(Some(2), Some(1), Some(LETTER), 0);
+    assert_eq!(sheet_chosen(&letter, &turned), Some(DriverSheet { size: None, landscape: Some(true) }));
+    assert_eq!(sheet_chosen(&turned, &letter), Some(DriverSheet { size: None, landscape: Some(false) }));
+
+    // Another option changed: the app keeps its own paper.
+    assert_eq!(sheet_chosen(&letter, &sheet_settings(Some(1), Some(1), Some(LETTER), 7)), unchanged);
+    assert_eq!(sheet_chosen(&letter, &sheet_settings(Some(1), Some(1), None, 7)), unchanged, "the same paper without its sides");
+    let by_number = sheet_settings(None, Some(9), None, 0);
+    assert_eq!(sheet_chosen(&by_number, &sheet_settings(Some(1), Some(300), Some((2101, 2969)), 0)), unchanged, "the same size under another number");
+
+    let edited = sheet_settings(Some(1), Some(256), Some((1001, 1500)), 0);
+    assert_eq!(
+        sheet_chosen(&custom, &edited),
+        Some(DriverSheet { size: Some((100_100, 150_000)), landscape: None }),
+        "a custom size edited a little"
+    );
+    let a4_sheet = sheet_settings(Some(1), Some(9), Some(A4), 0);
+    let near_a4 = sheet_settings(Some(1), Some(256), Some((2101, 2970)), 0);
+    let wider_a4 = Some(DriverSheet { size: Some((210_100, 297_000)), landscape: None });
+    for number in [None, Some(0)] {
+        let sides = sheet_settings(Some(1), number, Some((2101, 2970)), 0);
+        assert_eq!(sheet_chosen(&a4_sheet, &sides), wider_a4, "to sides under the number {number:?}");
+        assert_eq!(sheet_chosen(&sides, &a4_sheet), a4, "from sides under the number {number:?}");
+    }
+    assert_eq!(sheet_chosen(&a4_sheet, &near_a4), wider_a4, "a listed paper changed to a custom one of nearly its size");
+    assert_eq!(sheet_chosen(&by_number, &near_a4), wider_a4, "a paper given by its number alone");
+    assert_eq!(sheet_chosen(&near_a4, &a4_sheet), a4, "and a custom one changed to the listed paper");
+    assert_eq!(sheet_chosen(&a4_sheet, &sheet_settings(Some(1), Some(256), Some(A4), 0)), unchanged, "a custom size equal to the listed paper");
+    // A paper of the driver's that it doesn't list, given its sides after another option changed.
+    let unlisted = sheet_settings(Some(1), Some(700), None, 0);
+    assert_eq!(sheet_chosen(&unlisted, &sheet_settings(Some(1), Some(700), Some((800, 1200)), 7)), unchanged, "the same number");
+    assert_eq!(sheet_chosen(&unlisted, &sheet_settings(Some(1), Some(9), Some(A4), 0)), a4);
+    let roll = sheet_settings(Some(1), Some(700), Some((800, 0)), 0);
+    let wider = sheet_settings(Some(1), Some(700), Some((1000, 1200)), 0);
+    assert_eq!(sheet_chosen(&roll, &wider), Some(DriverSheet { size: Some((100_000, 120_000)), landscape: None }), "another width");
+
+    // Settings that don't give a size.
+    assert_eq!(sheet_chosen(&letter, &sheet_settings(Some(1), Some(700), None, 0)), unchanged, "a paper the driver doesn't list");
+    assert_eq!(sheet_chosen(&letter, &sheet_settings(Some(1), Some(256), Some((-1000, 0)), 0)), unchanged, "a custom size with no sides");
+    assert_eq!(sheet_chosen(&letter, &letter), None, "settings returned as they were");
+}
+
+#[trial]
+fn canceling_the_drivers_dialog_reports_no_sheet() {
+    let mut job = Job { printer: Some("Office".into()), ..Job::default() };
+    let before = job.clone();
+    let sheet = spool::sheet_via(&mut job, None, |_, _| Ok(seed(1)), |_, _| Ok(None), |_| panic!("no paper to look up"));
+    assert_eq!(sheet, Ok(None));
+    assert_eq!(job, before);
+}
+
 #[cfg(not(windows))]
 #[trial]
 fn the_driver_settings_dialog_opens_only_on_windows() {
     let mut job = Job::default();
     const { assert!(!HAS_DRIVER_SETTINGS_DIALOG) };
     assert!(driver_settings_dialog(&mut job, None).is_err());
+    assert!(driver_settings_dialog_sheet(&mut job, None).is_err());
     assert_eq!(job, Job::default());
 }
 

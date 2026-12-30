@@ -500,6 +500,7 @@ impl HeaderRoom {
 
 /// The empty room has no look of its own.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+#[style(closed = "an unpainted area that only takes the secondary click for the panel's menu")]
 #[non_exhaustive]
 struct HeaderRoomStyle {
     #[style(metrics)]
@@ -2092,6 +2093,7 @@ impl Container for TopStrip {}
 /// The top strip has no look of its own.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
+#[style(closed = "it draws nothing, and its columns line up with the track headers and the lanes, which don't read it")]
 pub struct TopStripStyle {
     #[style(metrics)]
     metrics: Metrics,
