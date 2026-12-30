@@ -578,11 +578,15 @@ struct DragStart {
 impl DragStart {
     /// What a drag that adds, turns or takes out tiles leaves selected of `order`, the tiles shown: `tiles`, and the
     /// photos the filter hides, which the grid does not know. Back on the tiles it found, the drag has changed nothing.
+    /// Whether the shown raw is left out starts over from the press at each step, so tiles the drag passed on its way
+    /// change nothing.
     fn turned(&self, tiles: &[usize], order: &[usize], (selection, apart, swept): (&mut Selection<usize>, &mut bool, &mut Option<bool>)) {
         if order.iter().filter(|index| self.selection.contains(index)).eq(tiles) {
             self.give_back((selection, apart, swept));
         } else {
             selection.items.extend(self.selection.items.iter().filter(|index| !order.contains(index)));
+            *apart = self.apart;
+            *swept = Some(self.swept);
         }
     }
 

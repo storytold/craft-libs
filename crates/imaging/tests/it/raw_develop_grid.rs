@@ -272,6 +272,34 @@ fn a_modified_drag_that_goes_back_keeps_an_unanswered_pick_alone() {
     assert_eq!(marks_of(&host, "selected"), [json!(false), json!(false), json!(true)]);
 }
 
+/// What a Cmd/Ctrl-drag leaves selected follows from the tiles it ends on: the shown raw, outside the selection at its
+/// start, is not added because the drag swept its tile on the way.
+#[trial]
+fn a_modified_drag_that_passed_over_the_shown_raw_ends_as_one_that_did_not() {
+    for over_shown in [false, true] {
+        let (host, mut fixture) = opened();
+        set(&host, &mut fixture, "browse", json!({"grid": true}));
+        sweep_past_the_shown_raw(&mut fixture);
+        assert_eq!(marks_of(&host, "selected"), [json!(false), json!(true), json!(true)]);
+        let (first, second) = (tile_rect(&fixture, "b.CR3"), tile_rect(&fixture, "a.NEF"));
+        // From the gap between the two tiles.
+        let from = second.left_top() - egui::Vec2::splat(2.0);
+        assert!(first.right() < from.x, "the second tile stands beside the first: {first:?}, {second:?}");
+        fixture.hold(Modifiers::COMMAND);
+        if over_shown {
+            fixture.drag_hold_at(from, first.center() - from);
+            assert_eq!(marks_of(&host, "selected"), [json!(true), json!(true), json!(true)], "the drag adds the shown raw");
+            fixture.frame(vec![egui::Event::PointerMoved(second.center())]);
+        } else {
+            fixture.drag_hold_at(from, second.center() - from);
+        }
+        fixture.release_at(second.center()).hold(Modifiers::NONE).idle(4);
+        assert_eq!(marks_of(&host, "selected"), [json!(false), json!(false), json!(true)], "over the shown raw: {over_shown}");
+        fixture.key(Key::Delete, Modifiers::ALT).idle(4);
+        assert_eq!(marks_of(&host, "rejected"), [json!(false), json!(false), json!(true)], "over the shown raw: {over_shown}");
+    }
+}
+
 /// Grid View turned off and on again before a pass draws the preview: the raw a drag left out is selected again, as it is
 /// when the preview was drawn between.
 #[trial]
