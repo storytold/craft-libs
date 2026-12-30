@@ -12,7 +12,7 @@ fn web_safe_bands_follow_the_display_pixels_and_reuse_the_same_size() {
     assert_eq!(colors.len(), 419 * 256);
     assert!(colors[..419].iter().all(|&c| c == Color32::WHITE));
     assert!(colors[255 * 419..].iter().all(|&c| c == Color32::BLACK));
-    let green: Vec<_> = colors.chunks_exact(419).map(|row| row[139]).collect();
+    let green: Vec<_> = colors.as_chunks::<419>().0.iter().map(|row| row[139]).collect();
     assert_eq!(green[12], Color32::WHITE);
     assert_eq!(green[13], Color32::from_rgb(204, 255, 204));
     assert_eq!(green[128], Color32::GREEN);
@@ -35,7 +35,7 @@ fn web_safe_runs_and_picks_agree_for_every_ramp() {
         let colors = ramp.colors(&mut Cache::default(), ends, size);
         let mesh = ramp_mesh(bar, &colors, true, size);
         let mut covered = 0;
-        for quad in mesh.vertices.chunks_exact(4) {
+        for quad in mesh.vertices.as_chunks::<4>().0 {
             let color = quad[0].color;
             assert!(quad.iter().all(|v| v.color == color));
             assert!(color.to_array().into_iter().all(|v| v % 51 == 0));
