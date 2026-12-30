@@ -18,7 +18,7 @@ use craft_ui::layout::RowAlign;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::menu::{Menu, MenuItem, PanelRow};
 use craft_ui::runtime::commands::{CommandRef, CommandState};
-use craft_ui::runtime::env::{Env, Label};
+use craft_ui::runtime::env::{Env, Label, Word};
 use craft_ui::runtime::requests::ColorRequest;
 use egui::{Response, Ui};
 
@@ -1499,7 +1499,7 @@ impl Body<'_> {
         let values = self.values(model);
         let [across, down] = mode.area();
         let names = [channel_name(model, across, &[model]), channel_name(model, down, &[model])];
-        let (area_name, strip_name) = (Label::from(mode.name()), channel_name(model, mode.strip(), &[model]));
+        let (area_name, strip_name) = (Label::from(Word::plain(mode.name())), channel_name(model, mode.strip(), &[model]));
         let (area, strip) = Row::new()
             .fill()
             .show(ui, |ui, _| {
