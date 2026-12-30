@@ -1762,7 +1762,8 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - A container that takes no press itself, such as a tool `Bar`, no longer takes clicks and drags over its whole area for
   its scroll bar's sake: the bar has an egui widget of its own. A press just beside a small plain egui button in the
   container did nothing. A press on empty space in a scrolling container now reaches an egui widget behind it, as it
-  does when the container doesn't scroll.
+  does when the container doesn't scroll. A container whose header reorders it still
+  takes the drags over its area.
 
 ### craft-ui-widgets, craft-ui-panels, craft-ui-patterns: a search can point at where a result lives
 
