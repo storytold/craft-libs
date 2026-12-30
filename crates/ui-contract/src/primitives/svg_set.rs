@@ -506,10 +506,9 @@ pub(crate) fn fill_of(entry: Entry) -> Option<(&'static [u8], [u8; 4])> {
     set.fills.iter().find(|(fill, ..)| *fill == name).map(|&(_, svg, color)| (svg, color))
 }
 
-/// A fill document in white at `px` x `px` physical pixels, drawn as drawn and never mirrored: no app icon is
-/// directional.
-pub(crate) fn rasterise_fill(svg: &[u8], px: u32) -> ColorImage {
-    image(draw(svg, None, None, px, 0.0, false), px, Layer::Silhouette, || "app icon fill".to_owned())
+/// A fill document in white at `px` x `px` physical pixels, flipped with the icon over it when `mirrored`.
+pub(crate) fn rasterise_fill(svg: &[u8], px: u32, mirrored: bool) -> ColorImage {
+    image(draw(svg, None, None, px, 0.0, mirrored), px, Layer::Silhouette, || "app icon fill".to_owned())
 }
 
 /// The position of the icon called `name` in the catalog.

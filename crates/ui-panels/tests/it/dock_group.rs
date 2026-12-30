@@ -3,10 +3,11 @@
 use craft_behavior::{Metrics, PartKey, Sense};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Common, Component, Cx, MeasureCx, PartsCx, Show as _, ShowContainer as _};
-use craft_ui::docking::{DockGroup, DragUnit, GroupGrip, PanelKey, PanelTitle, Titles, ZoneRule};
-use craft_ui::style::{ComponentStyle, StyleCx};
+use craft_ui::docking::{DockGroup, DockGroupStyle, DragUnit, GroupGrip, PanelKey, PanelTitle, Titles, ZoneRule};
+use craft_ui::runtime::env::with_env;
+use craft_ui::style::{Adjust, ComponentStyle, RuleLook, RuleWidth, StyleColor, StyleCx};
 use craft_ui::testing::{Fixture, Frames, pointer, trial};
-use egui::{Pos2, Rect, Response, Vec2};
+use egui::{Color32, Pos2, Rect, Response, Vec2};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -1223,6 +1224,62 @@ fn a_titled_groups_end_tools_wider_than_the_header_wrap_inside_it_and_push_the_b
         assert!(title.rect.center().y < first_bottom, "{case}: the title keeps the first line: {:?}", title.rect);
         let body = fixture.by_label("Body button").expect("the body shows");
         assert!(body.rect.top() >= last_bottom, "{case}: the body starts below the header's last line: {:?}", body.rect);
+    }
+}
+
+static RULED: Adjust<DockGroupStyle> = Adjust::new("test.ruled", |style, _| {
+    style.rule = Some(RuleLook { color: Color32::RED, width: RuleWidth::Points(4.0) });
+    style.current = StyleColor(Color32::BLUE);
+});
+
+// An app's rule stands under the last line of the group's header, and none shows without a header. The current group shows
+// its own rule there, with nothing of the app's thicker one under it.
+#[trial]
+fn one_rule_stands_under_the_last_line_of_a_groups_header() {
+    use craft_ui::docking::HeaderPlace;
+    const TOOLS: [&str; 10] = ["Slide", "Porta", "Pluck", "Scale: Off", "Snap", "Ghosts", "Lock", "Stamp: Off", "View", "Tools"];
+    for (headless, tools, current, expected) in [
+        (false, 1, false, vec![Color32::RED]),
+        (false, TOOLS.len(), false, vec![Color32::RED]),
+        (false, TOOLS.len(), true, vec![Color32::BLUE]),
+        (true, 0, false, Vec::new()),
+    ] {
+        let case = format!("headless: {headless}, {tools} tools, current: {current}");
+        let panels = tabs_of(&[1], &["Piano roll"]);
+        let mut fixture = Fixture::new(move |ui| {
+            let group = DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key).titled().header_place(HeaderPlace::end(0.5));
+            let group = if headless { group.headless() } else { group };
+            let group = if current { group.current() } else { group };
+            let group = group.extra(move |ui, _| {
+                for tool in &TOOLS[..tools] {
+                    Button::new(*tool).show(ui);
+                }
+            });
+            with_env(
+                ui,
+                |scope| _ = scope.adjust(&RULED),
+                |ui| {
+                    let _ = group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(360.0, 300.0)), |ui, _| {
+                        Button::new("Body button").show(ui);
+                    });
+                },
+            );
+        });
+        fixture.in_room(craft_ui::testing::Room::Window).settle();
+        let (colors, tops): (Vec<Color32>, Vec<f32>) = fixture
+            .frame_shapes()
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::LineSegment { points, stroke } if stroke.color == Color32::RED => Some((stroke.color, points[0].y - stroke.width / 2.0)),
+                egui::Shape::Rect(rect) if rect.fill == Color32::BLUE => Some((rect.fill, rect.rect.top())),
+                _ => None,
+            })
+            .unzip();
+        assert_eq!(colors, expected, "{case}");
+        let bottom = |label: &&str| fixture.by_label(label).expect("the tool shows").rect.bottom();
+        let last = TOOLS[..tools].iter().map(bottom).fold(0.0, f32::max);
+        let body = fixture.by_label("Body button").expect("the body shows").rect.top();
+        assert!(tops.iter().all(|top| (last - 0.5..=body).contains(top)), "{case}: the rule at {tops:?} lies between {last} and {body}");
     }
 }
 

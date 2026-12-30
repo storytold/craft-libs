@@ -118,12 +118,23 @@ impl Halo {
     }
 }
 
+/// The side of the halo under a mark in `look` with a rim `rim` wide centred on its outline: `width` past that rim.
+pub(crate) fn halo_side(look: &HandleLook, rim: f32, width: f32) -> f32 {
+    let share = corner_share(look);
+    look.side + share * rim + share * 2.0 * width
+}
+
+/// How far a mark in `look` reaches further for each point its edges move out. A diamond's side is the distance between
+/// its corners, which move out further than its edges.
+pub(super) fn corner_share(look: &HandleLook) -> f32 {
+    if look.shape == Some(HandleShape::Diamond) { std::f32::consts::SQRT_2 } else { 1.0 }
+}
+
 /// A hollow anchor (or a handle end, `circle`) centred on `at` over its `halo`, filled with `fill`, outlined in the
 /// path's colour or the look's stroke. The halo keeps a white fill readable on a light canvas and the rim on a dark one.
 pub(super) fn paint_handle(mut draw: impl Paint, look: &HandleLook, halo: Halo, circle: bool, at: Pos2, fill: Fill, color: Option<Srgba>) {
-    let outer = look.side + look.stroke_width + 2.0 * halo.width;
     let own = if circle { HandleShape::Circle } else { HandleShape::Square };
-    let ring = look.outline(own, at, outer);
+    let ring = look.outline(own, at, halo_side(look, look.stroke_width, halo.width));
     draw.fill(&ring, halo.color);
     let shape = look.outline(own, at, look.side);
     match fill {
@@ -142,7 +153,7 @@ pub(super) fn paint_handle(mut draw: impl Paint, look: &HandleLook, halo: Halo, 
 
 /// A solid handle end centred on `at`: a dot of the look's side over its `halo`, filled with `fill`, with no outline.
 pub(super) fn paint_dot(mut draw: impl Paint, look: &HandleLook, halo: Halo, at: Pos2, fill: Fill, color: Option<Srgba>) {
-    draw.fill(&look.outline(HandleShape::Circle, at, look.side + 2.0 * halo.width), halo.color);
+    draw.fill(&look.outline(HandleShape::Circle, at, halo_side(look, 0.0, halo.width)), halo.color);
     let shape = look.outline(HandleShape::Circle, at, look.side);
     match fill {
         Fill::Style(fill) => draw.fill(&shape, fill),

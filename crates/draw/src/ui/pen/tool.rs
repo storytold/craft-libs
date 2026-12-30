@@ -1228,7 +1228,7 @@ pub(super) fn paint_anchors(draw: &Draw<'_>, look: &PenStyle, view: &CanvasView,
 
 /// The side of an anchor's or a handle end's halo: the mark, its rim and the ring around it.
 fn halo_side(look: &PenStyle) -> f32 {
-    look.handle.side + look.handle.stroke_width + 2.0 * look.halo_width
+    super::bezier::halo_side(&look.handle, look.handle.stroke_width, look.halo_width)
 }
 
 fn square(draw: &Draw<'_>, look: &PenStyle, at: Pos2, fill: StyleColor) {

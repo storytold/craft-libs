@@ -451,7 +451,8 @@ impl BodyHooks<'_> {
         self.egui_cell = env.egui_cell;
         self.content_capped = self.capped(props, env, at);
         self.given.1 |= self.given_room(props, env, at, ui.ctx(), id);
-        self.header_room = header_room_of(props, self.container_look(), self.pads(props, scx.tokens).y);
+        // `props` are as the component gave them; the header's rule is as the container's look leaves it in `self.props`.
+        self.header_room = header_room_of(&self.props, self.container_look(), self.pads(props, scx.tokens).y);
         let frame = self.frame_size(props, scx.tokens, top_band(props, ui.ctx(), id, scx.tokens));
         self.fit_header_room(props, frame.y, scx.tokens);
         let measured = self.measured_body.map(|body| Vec2::new(body.x, self.body_height())).unwrap_or(Vec2::ZERO);

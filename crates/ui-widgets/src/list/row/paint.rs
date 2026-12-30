@@ -13,7 +13,7 @@ use crate::controls::disclosure::Disclosure;
 use crate::display::lamp::{LampInks, lamp_face_unlit};
 use crate::list::toggle::{ToggleFace, ToggleState};
 use crate::notices::tone_icon;
-use crate::primitives::{ContentPainterCx, DocText, Draw, IconSpec, PaintShape, RectSide, RuleKind, Span, StrokeWidth, TextRun, Wrap};
+use crate::primitives::{ContentPainterCx, DocText, Draw, HAlign, IconSpec, PaintShape, RectSide, RuleKind, Span, StrokeWidth, TextRun, Wrap};
 use crate::style::{DataColor, Flags, GlyphRole, Ink, State, StateMix, StateSet, StyleColor};
 use craft_behavior::{Flow, IconId, Mixed, PartRef};
 use craft_theme::{ControlSize, Rgba, Stateful, States, over};
@@ -430,7 +430,21 @@ impl ListRow<'_> {
                     let after = self.detail_after_label();
                     if self.underline == LabelUnderline::Dashed || after.is_some() {
                         let shown = draw.layout(&run, room.width());
-                        let x = draw.text_x(room, &run, &shown);
+                        // The detail takes the room the shown label leaves on its line, a gap after it.
+                        let used = shown.size().x + sizes.gap;
+                        let left = (room.width() - used).max(0.0);
+                        let after = after.filter(|_| left > 0.0).map(|detail| {
+                            let run = TextRun::new(detail.as_str()).look(&style.detail).color(cx.resolve(&style.detail.color)).elide();
+                            draw.layout(&run, left)
+                        });
+                        // A look that centres the label or ends it moves the two as one line.
+                        let aligned = run.align != HAlign::Start;
+                        let text_rtl = cx.env.text_direction().is_rtl();
+                        let label_room = match &after {
+                            Some(detail) if aligned => Flow::new(room, text_rtl).take_end(sizes.gap + detail.size().x).1.rect(),
+                            _ => room,
+                        };
+                        let x = draw.text_x(label_room, &run, &shown);
                         draw.galley(Pos2::new(x, room.top()), &shown);
                         name = Rect::from_x_y_ranges(x..=x + shown.size().x, room.y_range());
                         if self.underline == LabelUnderline::Dashed {
@@ -438,20 +452,18 @@ impl ListRow<'_> {
                             let y = room.top() + shown.size().y;
                             draw.dashed(&[Pos2::new(x, y), Pos2::new(x + shown.size().x, y)], draw.dashes(), StrokeWidth::Thin, ink);
                         }
-                        // The detail takes the room the shown label leaves on its line, a gap after it.
-                        if let Some(detail) = after {
-                            let used = shown.size().x + sizes.gap;
-                            let left = (room.width() - used).max(0.0);
-                            if left > 0.0 {
-                                // The label stands where its paragraph starts, which a row that keeps its axis does not
-                                // turn: with room left, a label off the room's left edge reads from the right.
-                                let from_right = x > room.left();
-                                let start = if from_right { room.left() } else { room.left() + used };
-                                let run = TextRun::new(detail.as_str()).look(&style.detail).color(cx.resolve(&style.detail.color)).elide();
-                                let shown = draw.layout(&run, left);
-                                let x = if from_right { start + left - shown.size().x } else { start };
-                                draw.galley(Pos2::new(x, top + (lines.label - shown.size().y) / 2.0), &shown);
-                            }
+                        if let Some(detail) = &after {
+                            let width = detail.size().x;
+                            // The label stands where its paragraph starts, which a row that keeps its axis does not turn:
+                            // with room left, a label off the room's left edge reads from the right.
+                            let from_right = if aligned { text_rtl } else { x > room.left() };
+                            let at = match (aligned, from_right) {
+                                (true, true) => x - sizes.gap - width,
+                                (true, false) => x + used,
+                                (false, true) => room.left() + left - width,
+                                (false, false) => room.left() + used,
+                            };
+                            draw.galley(Pos2::new(at, top + (lines.label - detail.size().y) / 2.0), detail);
                         }
                     } else {
                         let shown = draw.text(room, &run);

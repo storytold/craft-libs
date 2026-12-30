@@ -4,7 +4,7 @@ use super::swatch::hexagon;
 use super::{CellMarks, Swatch, SwatchShape};
 use crate::contract::{
     ActivateOn, Bind, BindMut, Collection, CollectionEvent, CollectionProps, Common, Component, ContainerProps, Cx, LeadOnOpen, ListDrag, MeasureCx,
-    Meta as _, NoValue, Outcome, Props, Remember as _, Role, SelectMode, ShowCollection as _, Sizing, style_of,
+    Meta as _, NoValue, Outcome, Props, Remember as _, Role, SelectMode, ShowCollection as _, Sizing,
 };
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, FocusLook, StyleCx, SurfaceLook, resolve_style};
@@ -518,7 +518,8 @@ impl<'a> SwatchTable<'a> {
 
     /// The style the table shows in under `cx`: its cells are placed with the spaces an app sets.
     fn shown_style(&self, cx: &StyleCx<'_>) -> Arc<SwatchTableStyle> {
-        style_of(cx, self)
+        // From `cx`: while the table shows, its own adjustments are there and no longer in `self`.
+        resolve_style(cx, self.style_key(), cx.frame_ctx(), Self::style)
     }
 
     /// A table named `label` of `swatches`, each a name and a colour.
@@ -582,7 +583,10 @@ impl<'a> SwatchTable<'a> {
                 let columns = columns.max(1);
                 let spans = self.span && width.is_finite() && width > 0.0;
                 if spans {
-                    let tile = Vec2::new((width - gap * (columns - 1) as f32) / columns as f32, cell);
+                    // A gap that would leave the cells no width takes half of it.
+                    let gaps = (columns - 1) as f32;
+                    let gap = if gap * gaps < width { gap } else { width / 2.0 / gaps };
+                    let tile = Vec2::new((width - gap * gaps) / columns as f32, cell);
                     TileLayout::new(source, width, tile, gap).row_gap(style.row_gap).in_columns(columns)
                 } else {
                     // Cells past the room's edge would be cut off and out of reach: a room for fewer takes more rows.

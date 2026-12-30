@@ -509,13 +509,16 @@ impl Component for IconButton<'_> {
             Some(PopupMark::Menu) => {
                 // The arrow hangs from the glyph's bottom edge, centred on its end edge, so it never covers the glyph.
                 let end = if rtl { glyph.left() } else { glyph.right() };
-                let square = egui::Rect::from_center_size(Pos2::new(end, glyph.bottom()), Vec2::splat(cx.style.arrow));
-                let arrow = DisclosureGlyph::dropdown_form();
-                let points = arrow.path(square, if rtl { Direction::Rtl } else { Direction::Ltr });
-                let top = points.iter().map(|point| point.y).fold(f32::INFINITY, f32::min);
-                let points = points.into_iter().map(|point| point + Vec2::new(0.0, glyph.bottom() - top)).collect();
-                let hung = square.translate(Vec2::new(0.0, glyph.bottom() - top));
+                // An app's icon fills its square, which shrinks to the room the button has under the glyph and beside `end`.
+                let across = if rtl { end - cx.rect.left() } else { cx.rect.right() - end };
+                let side = cx.style.arrow.min(cx.rect.bottom() - glyph.bottom()).min(2.0 * across).max(0.0);
+                let hung = egui::Rect::from_center_size(Pos2::new(end, glyph.bottom() + side / 2.0), Vec2::splat(side));
                 if !draw.own_mark(marks::MENU_BUTTON, hung, cx.style.mark_color) {
+                    let square = egui::Rect::from_center_size(Pos2::new(end, glyph.bottom()), Vec2::splat(cx.style.arrow));
+                    let arrow = DisclosureGlyph::dropdown_form();
+                    let points = arrow.path(square, if rtl { Direction::Rtl } else { Direction::Ltr });
+                    let top = points.iter().map(|point| point.y).fold(f32::INFINITY, f32::min);
+                    let points = points.into_iter().map(|point| point + Vec2::new(0.0, glyph.bottom() - top)).collect();
                     draw.stroke(&PaintShape::Path(points), StrokeWidth::Thin, cx.style.mark_color);
                 }
             }

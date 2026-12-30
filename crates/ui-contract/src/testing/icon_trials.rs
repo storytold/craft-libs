@@ -7,10 +7,10 @@ use crate::primitives::pointer_art::pointer_art;
 use crate::primitives::svg_set::{drawings_checked, icons_split, with_name_cache_borrowed_for_test};
 use crate::primitives::{
     AppIcons, Class, DataMode, Draw, DrawEnv, FlagMark, Glyph, IconSet, IconSpec, Layer, LayerInks, Mirror, PaintRecord, SvgIcon, TextRun, has_icon,
-    icon_names, paint_icon, register_app_icons,
+    icon_names, paint_icon, paint_own_mark, register_app_icons,
 };
 use crate::runtime::env::{Env, RootEnv, ThemeScope};
-use crate::style::{IconPacks, Ink, OwnIcons, OwnLists, StyleColor, TypeRole, UiTokens, ink_color, rgba_color};
+use crate::style::{IconPacks, Ink, OwnIcons, OwnLists, StyleColor, TypeRole, UiTokens, ink_color, marks, rgba_color};
 use crate::testing::style::root_token_resolves;
 use crate::testing::{Frames, style, trial};
 use craft_behavior::{IconId, PaintedCursor};
@@ -959,6 +959,60 @@ fn an_icon_with_a_fill_keeps_its_colour_under_the_tint() {
     }
     let tint = Color32::from_rgb(10, 200, 30);
     assert_eq!(painted(CATALOG_NAME, tint), [tint], "an icon with no fill paints the icon only");
+}
+
+/// An app's icon in place of a mark paints in the mark's one colour, without the fill it has as an icon.
+#[trial]
+fn a_mark_paints_in_one_colour_without_the_fill_of_its_icon() {
+    static LIST: OwnIcons = OwnIcons::new("test.filled-mark", &[(marks::CHECK, FILLED_NAME)]);
+    register_app_icons(&FILLED_SET);
+    let tokens = style::tokens(Mode::Light, Contrast::Standard).with_own_icons(&OwnLists { scopes: vec![&LIST], ..OwnLists::default() });
+    let square = Rect::from_min_size(pos2(10.0, 10.0), vec2(24.0, 24.0));
+    let tint = Color32::from_rgb(10, 200, 30);
+    let shapes = Frames::new().frame_shapes(|ui| {
+        assert!(paint_own_mark(ui.painter(), &tokens, square, marks::CHECK, tint, false), "the app's icon is there");
+    });
+    assert_eq!(textured(&shapes).into_iter().map(|(_, _, tint)| tint).collect::<Vec<_>>(), [tint]);
+}
+
+/// An app's icon that flips in place of a directional one flips with its fill: every image it uploads is the mirror of
+/// the one drawn left to right.
+#[trial]
+fn an_icon_that_flips_flips_its_fill_too() {
+    const HALF_NAME: &str = concat!("zz_k10_", "half");
+    const HALF: &[u8] = LEFT_BAR.as_bytes();
+    static HALF_SET: AppIcons = AppIcons::new("k10-half", None, &[(HALF_NAME, HALF)]).with_fills(&[(HALF_NAME, HALF, FILL_COLOR)]);
+    static LIST: OwnIcons = OwnIcons::new("test.half-arrow", &[("chevron_right", HALF_NAME)]);
+    register_app_icons(&HALF_SET);
+    let tokens = style::tokens(Mode::Light, Contrast::Standard).with_own_icons(&OwnLists { scopes: vec![&LIST], ..OwnLists::default() });
+    // The columns that hold ink, of the fill and then of the icon.
+    let columns = |direction| {
+        let mut frames = Frames::new();
+        frames.record_paint();
+        frames.frame(Vec::new(), |ui| {
+            let square = Rect::from_min_size(pos2(10.0, 10.0), vec2(24.0, 24.0));
+            paint_icon(ui.painter(), &tokens, direction, square, &IconSpec::svg(IconId::new("chevron_right")));
+        });
+        let Some(output) = frames.take_paint() else { return Vec::new() };
+        let shapes = output.shapes.iter().map(|clipped| clipped.shape.clone()).collect::<Vec<_>>();
+        let mut inked = Vec::new();
+        for (texture, _, _) in textured(&shapes) {
+            for delta in output.textures_delta.set.get(&texture).into_iter().flatten() {
+                let egui::ImageData::Color(image) = &delta.image;
+                if image.size == [24, 24] {
+                    inked.push((0..24).filter(|&x| texel(image, x, 12).a() > 0).collect::<Vec<_>>());
+                }
+            }
+        }
+        output.drop_without_applying_deltas();
+        inked
+    };
+    let (ltr, rtl) = (columns(Direction::Ltr), columns(Direction::Rtl));
+    assert!(
+        ltr.len() >= 2 && ltr.iter().all(|inked| !inked.is_empty() && inked.iter().all(|&x| x < 12)),
+        "the bar and its fill are on the left: {ltr:?}"
+    );
+    assert!(rtl.len() >= 2 && rtl.iter().all(|inked| !inked.is_empty() && inked.iter().all(|&x| x >= 12)), "both flip to the right: {rtl:?}");
 }
 
 /// An icon painted in a control with fractional bounds lands on whole pixels inside the control.

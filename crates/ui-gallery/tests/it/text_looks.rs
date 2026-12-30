@@ -70,6 +70,8 @@ struct Row {
     story: Option<&'static str>,
     /// The texts are the user's: they grow and keep their letters.
     values: bool,
+    /// An editor shows the texts, which takes no strike.
+    edited: bool,
     /// Texts of the story that another look sets.
     other: &'static [&'static str],
     /// A ruler leaves out the labels that no longer fit.
@@ -89,6 +91,9 @@ impl Row {
     }
     fn values(self) -> Self {
         Row { values: true, ..self }
+    }
+    fn edited(self) -> Self {
+        Row { edited: true, ..self.values() }
     }
     fn other(self, other: &'static [&'static str]) -> Self {
         Row { other, ..self }
@@ -136,6 +141,7 @@ macro_rules! row {
             },
             story: None,
             values: false,
+            edited: false,
             other: &[],
             thins: false,
             fixed: false,
@@ -167,15 +173,15 @@ fn label_rows() -> Vec<Row> {
 fn field_rows() -> Vec<Row> {
     vec![
         // The `#` is the side label of the field's row.
-        row!("TextField", craft_ui::text::TextField<'static>: [text]).values().other(&["#"]),
-        row!("NumberField", craft_ui::text::NumberField<'static>: [unit, text]).values(),
+        row!("TextField", craft_ui::text::TextField<'static>: [text]).edited().other(&["#"]),
+        row!("NumberField", craft_ui::text::NumberField<'static>: [unit, text]).edited(),
         row!("NumberField", craft_ui::text::NumberField<'static>: [text, fraction]).story("number_field_split_fraction").values(),
         row!("NumberField", craft_ui::text::NumberField<'static>: [text]).story("number_field_readout").values(),
-        row!("AltTextField", craft_ui::text::AltTextField<'static>: [text]).values(),
+        row!("AltTextField", craft_ui::text::AltTextField<'static>: [text]).edited(),
         // The chips and the button are parts with looks of their own.
-        row!("ChipField", craft_ui::text::ChipField<'static>: [text]).values().other(&["kite", "red*", "beach", "Clear All"]).typed("sky"),
-        row!("ComboBox", craft_ui::pickers::ComboBox<'static>: [text]).values(),
-        row!("DatePicker", craft_ui::pickers::DatePicker<'static>: [text]).values(),
+        row!("ChipField", craft_ui::text::ChipField<'static>: [text]).edited().other(&["kite", "red*", "beach", "Clear All"]).typed("sky"),
+        row!("ComboBox", craft_ui::pickers::ComboBox<'static>: [text]).edited(),
+        row!("DatePicker", craft_ui::pickers::DatePicker<'static>: [text]).edited(),
         row!("SelectFace", craft_ui::pickers::SelectFace<'static>: [text, placeholder, caption]),
         row!("Calendar", craft_ui::pickers::Calendar: [title, weekday, text, unavailable]),
     ]
@@ -365,14 +371,24 @@ fn a_canvas_or_panel_names_a_cut_text_as_it_is_written() {
     check_names_of_cut_texts(canvas_rows());
 }
 
-/// What is wrong with the typeset texts of `row`: each of its own texts is in the look's family, struck unless the
-/// user edits it, and taller, stays where it was drawn and covers no other text.
+/// What is wrong with the typeset texts of `row`: each of its own texts still shows, in the look's family, struck unless
+/// an editor shows it, and taller, stays where it was drawn and covers no other text.
 fn typeset_faults(row: &Row, plain: &mut Fixture, set: &mut Fixture) -> Vec<String> {
     let mut faults = Vec::new();
-    let typeset = typeset_texts(&set.frame_shapes(), !row.values);
+    let typeset = typeset_texts(&set.frame_shapes(), !row.edited);
     let (old, new) = (painted(plain), painted(set));
     let ours = |text: &&Painted| !text.text.is_empty() && !row.other.contains(&text.text.as_str());
     let tallest = old.iter().filter(ours).map(|text| text.rect.height()).fold(0.0, f32::max);
+    if !new.iter().any(|text| ours(&text)) {
+        faults.push("shows no text of its own".to_owned());
+    }
+    let count = |texts: &[Painted], text: &str| texts.iter().filter(|shown| shown.text == text).count();
+    for text in old.iter().filter(ours).filter(|_| !row.thins) {
+        let (before, after) = (count(&old, &text.text), count(&new, &text.text));
+        if after != before {
+            faults.push(format!("{:?} is painted {after} times, from {before}", text.text));
+        }
+    }
     for text in new.iter().filter(ours) {
         if !typeset.contains(&text.text) {
             faults.push(format!("{:?} is not set in the look's strike and face", text.text));
@@ -396,7 +412,7 @@ fn typeset_faults(row: &Row, plain: &mut Fixture, set: &mut Fixture) -> Vec<Stri
     faults
 }
 
-/// The texts among `shapes` whose every section is in the family [`TALL`] and, with `struck`, struck through.
+/// The texts among `shapes` whose every section is in the family [`TALL`] and struck through, or not, as `struck` says.
 fn typeset_texts(shapes: &[Shape], struck: bool) -> Vec<String> {
     let set = |shape: &Shape| {
         let Shape::Text(text) = shape else { return None };
@@ -404,7 +420,7 @@ fn typeset_texts(shapes: &[Shape], struck: bool) -> Vec<String> {
         let all = job
             .sections
             .iter()
-            .all(|section| (!struck || section.format.strikethrough.width > 0.0) && section.format.font_id.family == FontFamily::Name(TALL.into()));
+            .all(|section| (section.format.strikethrough.width > 0.0) == struck && section.format.font_id.family == FontFamily::Name(TALL.into()));
         all.then(|| job.text.clone())
     };
     shapes.iter().filter_map(set).collect()
@@ -437,20 +453,33 @@ fn a_canvas_or_panel_takes_its_strike_face_and_line_spacing() {
     check_typeset(canvas_rows());
 }
 
-/// A menu item with room to spare puts its label at the end its look names.
+/// A menu item with room to spare puts its label in the middle or at the end, as its look says: the end is twice as far
+/// from the start as the middle.
 #[trial]
 fn a_text_with_room_follows_the_alignment() {
+    static CENTER: Adjust<StyleOf<craft_ui::menu::MenuItem<'static>>> =
+        Adjust::new("test.center", |style, _| style.text.align = Some(HAlign::Center));
     static END: Adjust<StyleOf<craft_ui::menu::MenuItem<'static>>> = Adjust::new("test.end", |style, _| style.text.align = Some(HAlign::End));
     let registry = craft_ui_gallery::registry();
     let story = registry.stories().iter().find(|found| display_name((found.type_name)()) == "MenuItem").map(|found| &found.story);
     let story = story.expect("a menu item story");
     let starts = |mut fixture: Fixture| {
         fixture.room(Vec2::new(480.0, 300.0)).settle();
-        painted(&fixture).into_iter().map(|text| (text.text, text.rect.left())).collect::<Vec<_>>()
+        painted(&fixture).into_iter().map(|text| text.rect.left()).collect::<Vec<_>>()
     };
     let plain = starts(Fixture::story(story));
-    let ended = starts(Fixture::story_scoped(story, |scope| {
+    let moved = |scope: fn(&mut Overrides)| {
+        let starts = starts(Fixture::story_scoped(story, scope));
+        assert_eq!(starts.len(), plain.len(), "every text still shows");
+        starts.iter().zip(&plain).map(|(is, was)| is - was).collect::<Vec<_>>()
+    };
+    let centred = moved(|scope| {
+        scope.adjust(&CENTER);
+    });
+    let ended = moved(|scope| {
         scope.adjust(&END);
-    }));
-    assert!(plain.iter().zip(&ended).any(|((_, was), (_, is))| *is > was + 1.0), "{ended:?}, from {plain:?}");
+    });
+    // A place may be rounded to a pixel, which twice the middle doubles.
+    assert!(centred.iter().any(|by| *by > 4.0), "a centred label leaves the start: {centred:?}");
+    assert!(ended.iter().zip(&centred).all(|(end, middle)| (end - 2.0 * middle).abs() <= 2.0), "ended {ended:?}, centred {centred:?}");
 }

@@ -370,7 +370,7 @@ pub fn paint_own_mark(painter: &Painter, tokens: &UiTokens, rect: Rect, name: &'
     let Some((own, entry)) = own_mark(tokens.icons(), name) else { return false };
     let side = rect.width().min(rect.height());
     // Only a mark that points along the line flips.
-    let icon = SvgIcon::of_entry(tokens, side, (own, entry), mirrored && crate::style::marks::flips(name));
+    let icon = SvgIcon::of_entry(tokens, side, (own, entry), mirrored && crate::style::marks::flips(name)).unfilled();
     icon.paint_layers(painter, Rect::from_center_size(rect.center(), vec2(side, side)), LayerInks::Single(color));
     true
 }
@@ -571,7 +571,7 @@ impl SvgIcon {
         {
             // The fill's key type keeps its texture apart from the layers'.
             let key = (self.entry, self.set, px, stroke_px, self.mirrored, true);
-            if let Some(tex) = TextureCache::packed_if(ctx, key, || Some(svg_set::rasterise_fill(svg, px))) {
+            if let Some(tex) = TextureCache::packed_if(ctx, key, || Some(svg_set::rasterise_fill(svg, px, self.mirrored))) {
                 let tint = Color32::from_rgba_unmultiplied(r, g, b, a);
                 crate::runtime::egui::textures::paint(painter, tex.id, rect, tex.uv(), tint, egui::CornerRadius::ZERO);
             }

@@ -515,6 +515,15 @@ static BANDS: Adjust<ContainerStyle> = Adjust::new("myapp.section-bands", |style
 /// Wider bars beside what scrolls, everywhere.
 static BARS: Adjust<ScrollStyle> = Adjust::new("myapp.bars", |style, cx| style.docked.thickness = cx.tokens.size.icon.lg);
 
+/// The drawings of the app's own icons. A list passes over a name that no icon has.
+static DRAWINGS: AppIcons = AppIcons::new(
+    "myapp",
+    None,
+    &[("myapp-tick", include_bytes!("../icons/tick.svg")), ("myapp-lock", include_bytes!("../icons/lock.svg"))],
+);
+
+register_app_icons(&DRAWINGS);                                      // once, before the first pass
+
 /// The app's own check mark, and its own icon wherever a shared component shows `lock`.
 static ICONS: OwnIcons = OwnIcons::new("myapp.icons", &[(marks::CHECK, "myapp-tick"), ("lock", "myapp-lock")]);
 

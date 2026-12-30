@@ -11,7 +11,7 @@ use craft_behavior::{
     PressState, Selection, Sense,
 };
 use craft_i18n::Folder;
-use egui::{CornerRadius, Pos2, Rect, Vec2};
+use egui::{Context, CornerRadius, Pos2, Rect, Vec2};
 
 /// The body of a backdrop: a press selects it, a drag moves it.
 pub(super) const BACKDROP: PartKey = PartKey::new("backdrop");
@@ -175,8 +175,8 @@ fn grip_rect(frame: Rect, side: f32) -> Rect {
 
 /// One run of annotation text in the letter case (by the rules of `folder`'s language), weight, strike and family of
 /// `look`, at `size`, in `ink`. A run of document text takes no line spacing.
-fn run<'t>(text: &'t str, (look, folder): (&TextLook, Folder), size: f32, ink: StyleColor) -> [DocRun<'t>; 1] {
-    let font = look.font.clone().unwrap_or_else(FontRef::proportional);
+fn run<'t>(ctx: &Context, text: &'t str, (look, folder): (&TextLook, Folder), size: f32, ink: StyleColor) -> [DocRun<'t>; 1] {
+    let font = look.font.clone().map_or_else(FontRef::proportional, |font| font.or_proportional(ctx));
     let mut run = DocRun::new(look.cased(text, folder), font, size, DataColor::new(ink.egui()));
     run.strikethrough = look.strike;
     [if look.weight == Some(TextWeight::Semibold) { run.bold() } else { run }]
@@ -200,6 +200,7 @@ fn label_rect(pin: Rect, label: Vec2) -> Rect {
 /// Paints the backdrop `backdrop` shown at `frame`: its fill, its edge (wider when selected), the description wrapped
 /// and clipped inside, and the grip. The title above is the caller's, which lays it out to place it.
 fn paint_backdrop(
+    ctx: &Context,
     draw: &Draw<'_>,
     frame: Rect,
     backdrop: &Backdrop<'_>,
@@ -213,7 +214,7 @@ fn paint_backdrop(
     draw.stroke(&shape, if selected { StrokeWidth::Medium } else { StrokeWidth::Thin }, edge);
     if !backdrop.description.is_empty() {
         let inner = frame.shrink(style.grip_side);
-        let runs = run(backdrop.description, (&style.text, folder), text, ink);
+        let runs = run(ctx, backdrop.description, (&style.text, folder), text, ink);
         let text = DocText { wrap: Some(inner.width()), ..DocText::new(&runs) };
         draw.clipped(inner, |draw| {
             draw.doc(inner, &text);
@@ -224,8 +225,8 @@ fn paint_backdrop(
 }
 
 /// Paints the note `note` shown at `frame`: its text in `look` at `size`, wrapped to the rect's width, in `ink`.
-fn paint_note(draw: &Draw<'_>, frame: Rect, note: &Note<'_>, (look, folder, size): (&TextLook, Folder, f32), ink: StyleColor) {
-    let runs = run(note.text, (look, folder), size, ink);
+fn paint_note(ctx: &Context, draw: &Draw<'_>, frame: Rect, note: &Note<'_>, (look, folder, size): (&TextLook, Folder, f32), ink: StyleColor) {
+    let runs = run(ctx, note.text, (look, folder), size, ink);
     draw.doc(frame, &DocText { wrap: Some(frame.width()), ..DocText::new(&runs) });
 }
 
@@ -331,7 +332,7 @@ impl<'a> Layers<'a> {
         }
         for note in self.notes {
             let frame = in_body(origin, note.rect);
-            let runs = run(note.text, (look, folder), text, StyleColor(egui::Color32::PLACEHOLDER));
+            let runs = run(cx.ui.ctx(), note.text, (look, folder), text, StyleColor(egui::Color32::PLACEHOLDER));
             let height = cx.layout_doc(&DocText { wrap: Some(frame.width()), ..DocText::new(&runs) }).size().y;
             let key = AnnotationKey::Note(note.id);
             let covers = note_rect(frame, height);
@@ -374,9 +375,9 @@ impl<'a> Layers<'a> {
             let frame = in_body(origin, backdrop.rect);
             let part = BACKDROP.at(backdrop.id);
             let selected = self.selected == Some(AnnotationKey::Backdrop(backdrop.id));
-            paint_backdrop(&draw, frame, backdrop, text, (style, folder), (cx.resolve_part(part, &style.backdrop_edge), ink, selected));
+            paint_backdrop(&cx.ctx, &draw, frame, backdrop, text, (style, folder), (cx.resolve_part(part, &style.backdrop_edge), ink, selected));
             if let Some(title) = backdrop.title {
-                let runs = run(title, (&style.title, folder), title_size, title_ink);
+                let runs = run(&cx.ctx, title, (&style.title, folder), title_size, title_ink);
                 let text = DocText { wrap: Some(frame.width()), ..DocText::new(&runs) }.elide();
                 let height = cx.layout_doc(&text).size().y;
                 draw.doc(Rect::from_min_size(Pos2::new(frame.left(), frame.top() - height), Vec2::new(frame.width(), height)), &text);
@@ -391,7 +392,14 @@ impl<'a> Layers<'a> {
         let (text, icon) = ui.with_style(cx.resolved.variant, |scx| (style.text.size(&scx.tokens.typography), scx.tokens.size.icon.md));
         let draw = ui.draw();
         for note in self.notes {
-            paint_note(&draw, in_body(origin, note.rect), note, (&style.text, folder, text), cx.resolve_part(NOTE.at(note.id), &style.text.color));
+            paint_note(
+                &cx.ctx,
+                &draw,
+                in_body(origin, note.rect),
+                note,
+                (&style.text, folder, text),
+                cx.resolve_part(NOTE.at(note.id), &style.text.color),
+            );
         }
         for marker in self.markers {
             let pin = pin_rect(origin + marker.at.to_vec2(), icon);

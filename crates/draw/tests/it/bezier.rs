@@ -4,18 +4,20 @@ use craft_behavior::geometry::{SnapKind, SnapOptions, SnapTarget, SnapTargets};
 use craft_behavior::kurbo::{ParamCurve as _, Point, Size, Vec2};
 use craft_behavior::{CanvasView, EditEvent, PartKey};
 use craft_draw::ui::{
-    AnchorDelete, AnchorTool, AnchorsShown, BezierHit, BezierOverlay, BezierTool, EditPath, EditSubpath, HandleSide, HandleStyle, HandlesShown, Knot,
-    KnotRef, PathEdit, PathMode, PathOptionsSettings, PathSelection, PathTool, PenMode, SegmentMark,
+    AnchorDelete, AnchorTool, AnchorsShown, BezierHit, BezierOverlay, BezierStyle, BezierTool, EditPath, EditSubpath, HandleSide, HandleStyle,
+    HandlesShown, Knot, KnotRef, PathEdit, PathMode, PathOptionsSettings, PathSelection, PathTool, PenMode, SegmentMark,
 };
 use craft_keymap::Mods;
 use craft_ui::canvas::{Canvas, Guide, Momentary, NavigationOptions, Snap, ToolHost, tool_pass};
 use craft_ui::canvas_controls::Guides;
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
-use craft_ui::primitives::cancel_press_of;
+use craft_ui::primitives::{HandleShape, cancel_press_of};
 use craft_ui::runtime::access::Role;
+use craft_ui::runtime::env::with_env;
+use craft_ui::style::{Adjust, StyleColor};
 use craft_ui::testing::{Fixture, pointer, trial};
-use egui::{Id, Pos2, Vec2 as ScreenVec, vec2};
-use std::cell::RefCell;
+use egui::{Color32, Id, Pos2, Vec2 as ScreenVec, vec2};
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 fn p(x: f64, y: f64) -> Point {
@@ -3994,5 +3996,59 @@ fn other_drags_from_a_hidden_anchor_still_convert() {
         let at = h.screen(at);
         h.drag(at, vec2(60.0, 25.0));
         assert!(matches!(h.last_change(), Some(PathEdit::Convert { out: Some(_), .. })), "{enabled} {path} {mods:?}");
+    }
+}
+
+static DIAMONDS: Adjust<BezierStyle> = Adjust::new("test.diamonds", |style, _| {
+    for look in [&mut style.anchor, &mut style.control] {
+        look.shape = Some(HandleShape::Diamond);
+        look.stroke_width = 6.0;
+        look.stroke = StyleColor(Color32::BLUE);
+    }
+    (style.halo, style.halo_width) = (StyleColor(Color32::RED), HALO);
+});
+const HALO: f32 = 2.0;
+
+/// The halo of a diamond is as wide as the style says, past the rim of a hollow mark and past a solid handle end, which
+/// has no rim.
+#[trial]
+fn a_diamonds_halo_shows_past_its_rim() {
+    let (anchor, end) = (p(200.0, 150.0), p(100.0, 150.0));
+    for handles in [HandleStyle::Solid, HandleStyle::Hollow] {
+        let marks = Rc::new(Cell::new([Pos2::ZERO; 2]));
+        let shown = Rc::clone(&marks);
+        let knots = vec![Knot::smooth(anchor, p(300.0, 150.0)), Knot::corner(p(200.0, 300.0))];
+        let mut paths = vec![EditPath::new(1, vec![EditSubpath::new(knots, false)])];
+        let options = PathOptionsSettings { handles, ..PathOptionsSettings::default() };
+        let mut fixture = Fixture::new(move |ui| {
+            let view = CanvasView::new(ui.available_rect_before_wrap(), anchor, 1.0);
+            shown.set([anchor, end].map(|at| view.to_screen(at)));
+            with_env(
+                ui,
+                |scope| _ = scope.adjust(&DIAMONDS),
+                |ui| {
+                    Canvas::new("Document").view(view).show(ui, |ui, body| {
+                        let selection = sel(1, &[(0, 0)]);
+                        let _ = BezierOverlay::new("Paths", Bind::bound(&mut paths), &selection).path_options(&options).show_at(ui, body.rect);
+                    });
+                },
+            );
+        });
+        fixture.settle();
+        let shapes = fixture.frame_shapes();
+        for mark in marks.get() {
+            // How far the halo, or the mark over it, reaches square to a diamond's edge.
+            let reach = |halo: bool| {
+                shapes
+                    .iter()
+                    .filter_map(|shape| if let egui::Shape::Mesh(mesh) = shape { Some(&mesh.vertices) } else { None })
+                    .flatten()
+                    .filter(|vertex| vertex.pos.distance(mark) < 30.0 && vertex.color.is_opaque() && (vertex.color == Color32::RED) == halo)
+                    .map(|vertex| (vertex.pos - mark).dot(vec2(1.0, -1.0).normalized()))
+                    .fold(0.0, f32::max)
+            };
+            let (over, halo) = (reach(false), reach(true));
+            assert!(over > 0.0 && (halo - over - HALO).abs() < 0.1, "{handles:?} at {mark:?}: the halo reaches {halo}, the mark {over}");
+        }
     }
 }

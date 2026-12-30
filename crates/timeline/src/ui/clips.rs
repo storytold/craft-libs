@@ -597,7 +597,8 @@ pub struct ClipLook {
     /// A line round every clip, inside its edge, under a selected clip's outline; none by default.
     pub edge: Option<RuleLook>,
     /// A clip's name stands in the band at its top (`name_band`), from the part of the clip in view. Else it stands a
-    /// pad in from the clip's top, in the rest of its height.
+    /// pad in from the clip's top, in the rest of its height. In the music look ([`TimelineLook::Music`]) a lane of
+    /// [`ClipFill::Label`] keeps each name in the band whatever this says.
     pub name_at_top: bool,
     /// A locked track is striped over its whole lane, and a caption lane shaded. Else the stripes cover the clips alone.
     pub lock_covers_lane: bool,
