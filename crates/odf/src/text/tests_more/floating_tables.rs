@@ -274,9 +274,53 @@ fn a_frame_placed_from_the_paragraphs_text_area_opens_as_a_floating_table() {
     let d = import(&package(&content, None)).unwrap();
     assert_eq!(only_float(&d).props.float.map(|f| f.h_rel), Some(Anchor::Column));
     // An indent moves that area away from the column a floating table is placed from.
-    let indented = content.replace("<text:p>The ", r#"<text:p text:style-name="Indented">The "#);
-    let d = import(&package(&indented, None)).unwrap();
-    assert!(d.body.iter().all(|b| b.as_table().is_none()), "the frame moved with the indent");
+    let indented = |start: &str| content.replace("<text:p>The ", &format!("{start}The "));
+    let styled = |name: &str| indented(&format!(r#"<text:p text:style-name="{name}">"#));
+    let listed = |before: &str| {
+        let item = indented(&format!(r#"<text:list><text:list-item>{before}<text:p>"#));
+        item.replace("anchor.</text:p>", "anchor.</text:p></text:list-item></text:list>")
+    };
+    for (what, content, floats) in [
+        ("its own indent", styled("Indented"), false),
+        ("its style's", styled("Quote"), false),
+        ("its style's parent's", styled("Inner_20_quote"), false),
+        ("its style's, taken back", styled("Flush"), true),
+        ("a list item's", listed(""), false),
+        ("a list item's, in its second paragraph", listed("<text:p>first</text:p>"), false),
+    ] {
+        let d = import(&package(&content, Some(&common_styles()))).unwrap();
+        assert_eq!(d.body.iter().any(|b| b.as_table().is_some()), floats, "{what}");
+    }
+}
+
+/// Common styles: two with an indent, one whose child takes it back, and the space every paragraph has below it.
+fn common_styles() -> String {
+    let style = |name: &str, parent: &str, props: &str| {
+        format!(
+            r#"<style:style style:name="{name}" style:family="paragraph" style:parent-style-name="{parent}"><style:paragraph-properties {props}/></style:style>"#
+        )
+    };
+    let styles = [
+        r#"<style:style style:name="Standard" style:family="paragraph"><style:paragraph-properties fo:margin-bottom="8pt"/></style:style>"#
+            .to_string(),
+        style("Quote", "Standard", r#"fo:margin-left="0.5in""#),
+        style("Inner_20_quote", "Quote", r#"fo:text-align="end""#),
+        style("Flush", "Quote", r#"fo:margin-left="0in""#),
+        style("Frame_20_contents", "Standard", r#"fo:text-align="end""#),
+        style("Roomy", "Standard", r#"fo:margin-bottom="30pt""#),
+    ];
+    format!(r#"<office:document-styles {NS_T}><office:styles>{}</office:styles></office:document-styles>"#, styles.concat())
+}
+
+/// The empty paragraph after the table keeps the frame a text box only for space the document's other paragraphs don't have.
+#[test]
+fn the_documents_own_paragraph_spacing_does_not_stop_a_floating_table() {
+    for (style, floats) in [("Standard", true), ("Frame_20_contents", true), ("Roomy", false), ("Below", false)] {
+        let inner = text_box(&format!(r#"{TABLE}<text:p text:style-name="{style}"/>"#));
+        let content = content_of(&framed("", ANCHOR, &inner));
+        let d = import(&package(&content, Some(&common_styles()))).unwrap();
+        assert_eq!(d.body.iter().any(|b| b.as_table().is_some()), floats, "{style}");
+    }
 }
 
 /// A frame in a link stays the text box it is, and a save keeps the link around it.

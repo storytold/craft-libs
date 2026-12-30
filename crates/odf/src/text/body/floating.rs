@@ -2,6 +2,7 @@
 
 use super::{Attrs, Body, FBlock, FTable, Kind, Para, get, model};
 use crate::text::frames::{Graphic, table_float};
+use crate::text::styles::Styles;
 use craft_wordmodel::para::{Anchor, Float};
 use craft_wordmodel::props::{TableFloat, TextVert};
 
@@ -39,20 +40,30 @@ fn is_bare(look: &model::BoxLook) -> bool {
         && look.chain.as_deref().is_none_or(|c| c.next.is_none())
 }
 
-/// Whether paragraph `p` shows nothing: no text, list mark, line, shading or space around it.
+/// Whether paragraph `p` shows nothing: no text, list mark, line or shading.
 fn is_blank(p: &Para) -> bool {
     let shaded = p.extra.as_ref().is_some_and(|x| x.shading.is_some());
-    let spaced = is_set(p.spacing.before) || is_set(p.spacing.after);
-    p.inlines.is_empty() && p.list.is_none() && p.kind != Kind::Rule && p.borders.is_none() && !p.page_break && !shaded && !spaced
+    p.inlines.is_empty() && p.list.is_none() && p.kind != Kind::Rule && p.borders.is_none() && !p.page_break && !shaded
 }
 
-/// Whether paragraph `p` has an indent, so that its text area is not the text column's.
-fn is_indented(p: &Para) -> bool {
-    is_set(p.spacing.left) || is_set(p.spacing.right)
+/// The room a paragraph leaves around its text, by its own formatting, its styles or its list.
+#[derive(Clone, Copy, Default)]
+pub(in crate::text) struct ParaRoom {
+    /// Its text area is not the text column's.
+    indented: bool,
+    /// It has space above or below it, other than every paragraph of the document has.
+    spaced: bool,
 }
 
-fn is_set(length: Option<f32>) -> bool {
-    length.is_some_and(|l| l != 0.0)
+impl ParaRoom {
+    pub(in crate::text) fn of(styles: &Styles, style: Option<&str>, in_list: bool) -> ParaRoom {
+        let is_set = |length: Option<f32>| length.is_some_and(|l| l != 0.0);
+        let (own, usual) = (styles.shown_spacing(style), styles.doc_spacing());
+        ParaRoom {
+            indented: in_list || is_set(own.left) || is_set(own.right),
+            spaced: (is_set(own.before) && own.before != usual.before) || (is_set(own.after) && own.after != usual.after),
+        }
+    }
 }
 
 /// The least height of table `t`, points: its rows' own heights, or a line of text each.
@@ -66,11 +77,11 @@ fn least_height_of(t: &FTable) -> f32 {
     (0..t.rows.len()).map(of_row).sum()
 }
 
-/// The table `blocks` are, alone or before an empty paragraph.
-fn only_table(blocks: &mut Vec<FBlock>) -> Option<&mut FTable> {
-    match blocks.as_mut_slice() {
+/// The table `blocks` are, alone or before an empty paragraph, which leaves the room `last`.
+fn only_table(blocks: &mut [FBlock], last: ParaRoom) -> Option<&mut FTable> {
+    match blocks {
         [FBlock::Table(t)] => Some(t),
-        [FBlock::Table(t), FBlock::Para(p)] if is_blank(p) => Some(t),
+        [FBlock::Table(t), FBlock::Para(p)] if is_blank(p) && !last.spaced => Some(t),
         _ => None,
     }
 }
@@ -81,7 +92,8 @@ impl Body<'_> {
     pub(in crate::text) fn table_frame_of(&self, a: &Attrs, f: &Float, g: &Graphic) -> Option<TableFrame> {
         // A floating table is placed from the column, never from an indented paragraph's text area.
         let from_text_area = f.h_rel == Anchor::Column;
-        let in_paragraph = self.group_at.is_none() && self.para.as_ref().is_some_and(|p| !(from_text_area && is_indented(p)));
+        let moved = from_text_area && self.para_rooms.last().is_some_and(|room| room.indented);
+        let in_paragraph = self.para.is_some() && self.group_at.is_none() && !moved;
         let float = table_float(a, f, g).filter(|_| in_paragraph && self.cur_fmt().link.is_none())?;
         let width_pct =
             get(a, "style:rel-width").and_then(|v| v.trim().strip_suffix('%')?.trim().parse::<f32>().ok()).filter(|p| p.is_finite() && *p > 0.0);
@@ -98,7 +110,7 @@ impl Body<'_> {
         if !is_bare(&self.frame_look) || !description.trim().is_empty() {
             return false;
         }
-        let Some(table) = self.frame_box.as_mut().and_then(only_table) else { return false };
+        let Some(table) = self.frame_box.as_mut().and_then(|blocks| only_table(blocks, self.para_room)) else { return false };
         if least_height > least_height_of(table) {
             return false;
         }

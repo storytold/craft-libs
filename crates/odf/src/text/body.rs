@@ -21,7 +21,7 @@ mod tables;
 mod tracked;
 
 use drawing::{OpenGroup, read_formula};
-use floating::{AnchoredTable, TableFrame};
+use floating::{AnchoredTable, ParaRoom, TableFrame};
 use indexes::{OpenIndex, is_index};
 use notes::{OpenField, OpenNote, balance_comments};
 use tables::TableB;
@@ -303,6 +303,9 @@ pub(super) struct Body<'a> {
     fmt: Vec<Fmt>,
     /// For each paragraph being read: the size its heading, title or code style gives its text.
     para_sizes: Vec<(Option<f32>, bool)>,
+    /// The room the open paragraphs leave around their text, innermost last, and the last ended one's.
+    para_rooms: Vec<ParaRoom>,
+    para_room: ParaRoom,
     /// That size for the paragraph being finished.
     para_size: Option<f32>,
     para: Option<Para>,
@@ -497,6 +500,8 @@ impl<'a> Body<'a> {
             spaces_left: MAX_EXTRA_SPACES,
             para_cont: false,
             para_sizes: Vec::new(),
+            para_rooms: Vec::new(),
+            para_room: ParaRoom::default(),
             para_size: None,
             lists: Vec::new(),
             lists_saved: Vec::new(),
@@ -1238,6 +1243,7 @@ impl Body<'_> {
         }
         let kind_size = matches!(kind, Kind::Code | Kind::Heading(_) | Kind::Title).then(|| style.and_then(|s| self.styles.named_size(s))).flatten();
         self.para_sizes.push((kind_size, style.is_some_and(|s| self.styles.states_size(s))));
+        self.para_rooms.push(ParaRoom::of(self.styles, style, p.list.is_some()));
         self.fmt.push(base);
         // Drawings waiting outside a paragraph come first in it, when it is the text's own (not
         // a text box's, a note's or a cell's).
@@ -1257,6 +1263,7 @@ impl Body<'_> {
         let Some(mut p) = self.para.take() else { return };
         self.glue_connectors(&mut p);
         self.para_size = self.para_sizes.pop().and_then(|(size, stated)| size.filter(|_| stated));
+        self.para_room = self.para_rooms.pop().unwrap_or_default();
         // A paragraph without text has its own text formatting as its mark's: its size is its
         // height, and its drawings' runs have it.
         if let Some(base) = self.fmt.pop()
