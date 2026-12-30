@@ -855,10 +855,16 @@ fn page_keys(ctx: &Context, intents: &mut Intents, takes: bool) {
     }
 }
 
-/// Whether a Page on this part moves its caret: a focused multiline field with no list, completion, step value or
+/// Whether a Page on this part moves its caret: a focused, enabled multiline field with no list, completion, step value or
 /// live composition. The Page's own event decides whether it is plain; every other part keeps its own behavior.
 fn pages_move_caret(input: &AdapterIn<'_>, state: &TextState, multiline: bool) -> bool {
-    input.focused && multiline && state.preedit.is_none() && !input.list_open && !state.completions.open && !input.options.steps_value
+    input.focused
+        && input.enabled
+        && multiline
+        && state.preedit.is_none()
+        && !input.list_open
+        && !state.completions.open
+        && !input.options.steps_value
 }
 
 /// A secondary press inside the selection keeps it for the edit menu it opens: egui's widget moves the caret to

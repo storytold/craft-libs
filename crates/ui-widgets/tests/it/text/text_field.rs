@@ -4,7 +4,7 @@
 
 use craft_behavior::PartKey;
 use craft_host::target::Os;
-use craft_ui::contract::{Bind, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
+use craft_ui::contract::{Bind, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, TooltipSpec};
 use craft_ui::layout_components::Stack;
 use craft_ui::testing::{Fixture, pointer, trial};
 use craft_ui::text::{NumberField, TextField};
@@ -1013,7 +1013,32 @@ fn page_keys_in_a_multiline_field_move_its_caret_and_not_the_form() {
         fixture.key(Key::PageUp, Modifiers::NONE).settle();
         assert_eq!(caret.get(), 0, "Page Up moves the caret to the start");
         assert!((top(&fixture) - field.rect.top()).abs() <= SNAP, "the form stays put on Page Up");
+        fixture.key(Key::PageDown, Modifiers::SHIFT).settle();
+        assert_eq!(caret.get(), 0, "Shift+Page Down leaves the caret");
+        assert!(top(&fixture) < field.rect.top() - 1.0, "Shift+Page Down pages the form");
     }
+}
+
+/// A multi-line field disabled while it has the focus keeps it to show why, and Page Down pages the form around it: its
+/// caret takes no keys.
+#[trial]
+fn page_keys_in_a_disabled_multiline_field_page_the_form() {
+    let enabled = Rc::new(Cell::new(true));
+    let on = Rc::clone(&enabled);
+    let mut text = "first\nsecond".to_owned();
+    let mut fixture = scrolling_form(move |ui| {
+        let reason = TooltipSpec::new("Notes").disabled_text("The document is locked");
+        TextField::new("Notes", Bind::bound(&mut text)).lines(2).enabled(on.get()).tooltip(reason).id_salt("notes").show(ui);
+    });
+    let field = fixture.by_label("Notes").expect("the Notes field");
+    fixture.click(&field).settle();
+    let focused = fixture.focused_stop();
+    enabled.set(false);
+    fixture.idle(2);
+    assert_eq!(fixture.focused_stop(), focused, "the disabled field keeps the focus");
+    fixture.key(Key::PageDown, Modifiers::NONE).settle();
+    let top = fixture.by_label("Notes").expect("the Notes field").rect.top();
+    assert!(top < field.rect.top() - 1.0, "Page Down pages the form");
 }
 
 /// The wheel over a focused check box, which neither senses nor reads the wheel, scrolls the form around it; a range
