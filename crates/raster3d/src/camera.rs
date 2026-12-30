@@ -14,7 +14,7 @@ pub const FIT_FOV_Y: f64 = 30.0;
 /// The fitted extent over the points' projected extent: 5% clear on each side.
 const FIT_MARGIN: f64 = 1.1;
 
-/// The least share of the points' extent along an image axis that the returned camera shows: an eye
+/// The least share of the points' extents in the image that the returned camera shows: an eye
 /// that rounding moved further turns the view edge-on to them.
 const LEAST_KEPT_EXTENT: f64 = 1e-3;
 
@@ -291,13 +291,13 @@ impl Camera {
         // returned camera's own basis.
         let basis = camera.basis()?;
         let [right, upward, forward] = basis;
-        // It can also turn the view until points that `direction` shows apart lie on one line.
-        let spread = |axis: [f64; 3]| {
-            let along = points.clone().map(|p| dot(sub(p, camera.target), axis));
-            let (lo, hi) = along.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| (lo.min(x), hi.max(x)));
-            hi - lo
-        };
-        if [(x1 - x0, right), (y1 - y0, upward)].into_iter().any(|(asked, axis)| asked > floor && spread(axis) < asked * LEAST_KEPT_EXTENT) {
+        // It can also turn the view until points that `direction` shows apart lie on one line or point.
+        let asked = image_extents(points.clone().map(view));
+        let shown = image_extents(points.clone().map(|p| {
+            let r = sub(p, camera.target);
+            [dot(r, right), dot(r, upward), 0.0]
+        }));
+        if asked.into_iter().zip(shown).any(|(asked, shown)| asked > floor && shown < asked * LEAST_KEPT_EXTENT) {
             return Err(CameraError::OutOfRange);
         }
         match camera.projection {
@@ -546,6 +546,32 @@ fn axes(forward: [f64; 3], up: [f64; 3]) -> Result<[[f64; 3]; 3], CameraError> {
         return Err(CameraError::Up);
     }
     Ok([right, cross(right, forward), forward])
+}
+
+/// How far `points`, whose first two coordinates are their place in the image, spread there: the
+/// distance between two that lie far apart, and the farthest that one lies from the line through
+/// those two. No turn in the image changes them; both are 0 for no point.
+fn image_extents(points: impl Iterator<Item = [f64; 3]> + Clone) -> [f64; 2] {
+    let offset = |[x, y, _]: [f64; 3], [from_x, from_y, _]: [f64; 3]| (x - from_x, y - from_y);
+    let distance = |p, from| {
+        let (x, y) = offset(p, from);
+        x.hypot(y)
+    };
+    let farthest = |from| points.clone().fold(from, |far, p| if distance(p, from) > distance(far, from) { p } else { far });
+    let Some(first) = points.clone().next() else { return [0.0; 2] };
+    let one_end = farthest(first);
+    let other_end = farthest(one_end);
+    let length = distance(other_end, one_end);
+    if !(length.is_finite() && length > 0.0) {
+        return [length, 0.0];
+    }
+    let (x, y) = offset(other_end, one_end);
+    let along = (x / length, y / length);
+    let across = points.map(|p| {
+        let (x, y) = offset(p, one_end);
+        (x * along.1 - y * along.0).abs()
+    });
+    [length, across.fold(0.0, f64::max)]
 }
 
 fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {

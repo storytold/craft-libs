@@ -327,6 +327,8 @@ fn an_eye_whose_rounding_turns_the_view_edge_on_is_an_error() {
     let square = |x: f64| Bounds { min: [x, -1.0, -1.0], max: [x, 1.0, 1.0] };
     let direction = [1.0, 0.0, 1.0];
     assert_eq!(bad(Camera::fit(&square(2.0f64.powi(60)), direction, UP, false, 1.0)), CameraError::OutOfRange);
+    // With an up direction off the axes the line the square turns into runs across the image.
+    assert_eq!(bad(Camera::fit(&square(2.0f64.powi(200)), direction, [1.0, 1.0, 0.0], false, 1.0)), CameraError::OutOfRange);
     let near = square(8.0);
     let camera = Camera::fit(&near, direction, UP, false, 1.0).unwrap();
     assert!(ortho_holds(&camera, 1.0, &corners(&near).collect::<Vec<_>>()), "{camera:?}");
