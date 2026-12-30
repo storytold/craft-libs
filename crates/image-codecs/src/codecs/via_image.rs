@@ -145,7 +145,7 @@ const MAX_ICO_ICC_TOTAL: u64 = 64 << 20;
 
 /// Refuses the PNG file that starts at `start` in `b` when its iCCP profile inflates past `cap` bytes, or past
 /// [`MAX_ICO_ICC_TOTAL`] with the `total` already checked. The `png` crate inflates the profile while its decoder is
-/// built, up to the decoder's allocation limit: a few kilobytes of zlib would ask for gigabytes. The profile is
+/// built, up to the decoder's allocation limit: a few megabytes of zlib would ask for gigabytes. The profile is
 /// inflated here into a sink, so the check allocates nothing. `visited` holds the chunk offsets already walked.
 pub(crate) fn png_profile_fits(
     b: &[u8],
