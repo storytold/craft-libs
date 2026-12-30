@@ -238,13 +238,23 @@ impl<'a> BlurPinsOverlay<'a> {
             let Some(result) = cx.part_if_declared(mark.part) else { continue };
             let press = result.press;
             match press.phase {
-                PressPhase::Down { start, .. } if start.button == PointerButton::Primary && press.mods.cmd => {
-                    self.ignored_press = Some(ToolPointer::new(start.origin, start.button, start.time).mods(press.mods).clicks(start.clicks));
-                }
                 PressPhase::Down { start, .. } if start.button == PointerButton::Primary => {
+                    // Only the canvas can stand for the interior. A pin, ring or handle already won its own press.
+                    let mut grab = mark.grab;
+                    if grab == BlurGrab::New
+                        && pins.kind == BlurKind::Spin
+                        && !press.mods.alt
+                        && !press.mods.shift
+                        && let BlurGrab::Pin { pin } = super::grab::grab(pins, view, start.origin, &reach)
+                        && Some(pin) == pins.selected
+                    {
+                        grab = BlurGrab::Pin { pin };
+                    } else if press.mods.cmd {
+                        self.ignored_press = Some(ToolPointer::new(start.origin, start.button, start.time).mods(press.mods).clicks(start.clicks));
+                        continue;
+                    }
                     let from = view.to_doc(start.origin);
                     let mut at = pins.clone();
-                    let mut grab = mark.grab;
                     let mut pending = None;
                     match grab {
                         BlurGrab::New => {
