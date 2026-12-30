@@ -475,7 +475,7 @@ impl Overlay {
 /// Tab stop and an F6 pane; its keys are Premiere's, each an exact chord: Left and Right step the playhead a frame
 /// (Shift: five), Home and End go to the start and the end, Up and Down to the previous and next edit point, and the
 /// [`TimeCommand`]s zoom and fit. The Menu key and Shift+F10 report [`TimelineViewOutput::context_menu`]. Alt+wheel,
-/// a pinch, and a plain vertical wheel over a zoom zone (the ruler) zoom about the pointer.
+/// a pinch, and a plain vertical wheel over a zoom zone (the ruler) or over the bar zoom about the pointer.
 #[derive(Component, Props)]
 #[component(container, content_painter)]
 pub struct TimelineView<'a> {
@@ -576,6 +576,8 @@ pub struct TimelineView<'a> {
     /// The width of the level scale's gutter, measured from its names in the pass's `parts`; the pass's later steps
     /// read it.
     gutter: f32,
+    /// Where the pass's `parts` laid the bar out, so the wheel over it zooms.
+    bar_track: Option<Rect>,
 }
 
 /// How the time area draws its divisions.
@@ -828,6 +830,7 @@ impl<'a> TimelineView<'a> {
             bands: &[],
             level_scale: &[],
             gutter: 0.0,
+            bar_track: None,
         }
         .label(label)
     }
@@ -1065,12 +1068,14 @@ impl<'a> TimelineView<'a> {
     }
 
     /// Reads this pass's wheel into `next`.
-    fn wheel(&mut self, wheel: Wheel, next: &mut TimeView, at: Tick, width: f32) {
+    fn wheel(&mut self, wheel: Wheel, next: &mut TimeView, at: Tick, width: f32, over_bar: bool) {
         let pinched = (f64::from(wheel.zoom) - 1.0).abs() > PINCH_EPSILON;
         // Under `AltWheel::Pane` the Alt wheel belongs to the pane under the pointer (a row's height steps); a pinch and
         // the zoom zone still zoom.
         let alt_zooms = wheel.mods.alt && self.alt_wheel == AltWheel::Zoom;
-        if pinched || ((wheel.zooms || alt_zooms) && wheel.scroll.y != 0.0) {
+        // The plain vertical wheel over the bar zooms, as a video editor's zoom bar does; Shift still scrolls time.
+        let bar_zooms = over_bar && wheel.mods.is_none() && wheel.scroll.y.abs() > wheel.scroll.x.abs();
+        if pinched || ((wheel.zooms || alt_zooms || bar_zooms) && wheel.scroll.y != 0.0) {
             let factor = if pinched { f64::from(wheel.zoom) } else { wheel_zoom_factor(wheel.scroll.y) };
             if factor.is_finite() {
                 self.zoom(next, factor, at, width);
@@ -1311,6 +1316,7 @@ impl Component for TimelineView<'_> {
             return;
         }
         let bar = self.bar_track(row, cx.flow);
+        self.bar_track = Some(bar);
         cx.scroll(BAR, bar, Axis::X, self.span(&view, width));
     }
 
@@ -1362,7 +1368,8 @@ impl Component for TimelineView<'_> {
             // The wheel's own point: over a child (the ruler) the view itself has no hover.
             let pointer = wheel.at.unwrap_or_else(|| cx.rect.center());
             let at = next.time_at(pointer.x.max(left), left);
-            self.wheel(wheel, &mut next, at, width);
+            let over_bar = self.bar_track.is_some_and(|bar| bar.contains(pointer));
+            self.wheel(wheel, &mut next, at, width, over_bar);
         }
         self.keys(cx, &mut next, width);
         if let Some(range) = cx.scroll_moved(BAR) {

@@ -5,6 +5,7 @@ use craft_keymap::Platform;
 use craft_timeline::ui::{TimecodeField, TimecodePanel, TimecodePanelSettings, TimecodeRow, TimecodeRowKind, TimecodeSource, TimecodeText};
 use craft_timeline::{FrameRate, Tick, TimeFormat};
 use craft_ui::contract::{Role, Show as _};
+use craft_ui::runtime::env::{WheelScope, with_env};
 use craft_ui::testing::{Fixture, Story, StoryData, StoryOutput, pointer, trial};
 use egui::{Event, Key, Modifiers, Ui, Vec2};
 
@@ -25,6 +26,34 @@ fn fixture() -> Fixture {
 
 fn time(fixture: &mut Fixture) -> Tick {
     *fixture.data().value("time", start())
+}
+
+/// With `wheel_steps`, each wheel notch over the field steps the time a frame, a turn toward the user forward as a
+/// video editor's timecode does, in a scope that frees the wheel; without it the wheel leaves the time alone.
+#[trial]
+fn the_wheel_steps_a_timecode_field_that_asks_for_it() {
+    fn stepping(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+        let field = TimecodeField::new("Time", data.bind("time", start()), TimeFormat::timecode(FrameRate::FPS_30));
+        let field = field.wheel_steps(true);
+        with_env(ui, |env| env.wheel = Some(WheelScope::Free), |ui| field.show(ui)).edit.into()
+    }
+    for steps in [true, false] {
+        let mut fixture = Fixture::story(&Story::new("timecode", if steps { stepping } else { field }));
+        fixture.settle();
+        let at = fixture.by_role(Role::SPIN_BUTTON).first().copied().expect("the field").rect.center();
+        let frame = Tick::from_seconds_f64(1.0 / 30.0);
+        fixture.frame(vec![pointer::moved(at)]).idle(1);
+        fixture.frame(vec![pointer::wheel_lines(-2.0)]).settle();
+        let toward = time(&mut fixture);
+        fixture.frame(vec![pointer::wheel_lines(1.0)]).settle();
+        let away = time(&mut fixture);
+        if steps {
+            assert_eq!(toward, start() + frame + frame, "two notches toward the user step two frames forward");
+            assert_eq!(away, start() + frame, "a notch away steps a frame back");
+        } else {
+            assert_eq!((toward, away), (start(), start()), "without wheel_steps the wheel steps nothing");
+        }
+    }
 }
 
 #[trial]
