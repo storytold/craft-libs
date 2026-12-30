@@ -62,9 +62,33 @@ fn a_file_of_unknown_duration_lasts_as_long_as_its_samples() {
 
 #[test]
 fn only_the_movie_header_not_knowing_takes_the_longest_track() {
-    let mut file = whole(None);
+    let mut w = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(Brand::Mp4)).unwrap();
+    for samples in [SAMPLES, 2 * SAMPLES] {
+        let v = w.add_track(track()).unwrap();
+        for _ in 0..samples {
+            w.write_sample(v, SAMPLE).unwrap();
+        }
+    }
+    let mut file = w.finish().unwrap().into_inner();
     let known = open(file.as_slice()).unwrap();
     forget_duration(&mut file, b"mvhd");
+    let f = open(file.as_slice()).unwrap();
+    assert_eq!((f.duration, f.tracks[0].duration), (known.duration, known.tracks[0].duration));
+}
+
+/// The edit list shows less than the samples hold, and the movie header says so.
+#[test]
+fn a_known_movie_duration_stays_when_only_the_media_header_does_not_know() {
+    let mut w = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(Brand::Mp4)).unwrap();
+    let mut config = track();
+    config.media_start = Some(6000);
+    let v = w.add_track(config).unwrap();
+    for _ in 0..SAMPLES {
+        w.write_sample(v, SAMPLE).unwrap();
+    }
+    let mut file = w.finish().unwrap().into_inner();
+    let known = open(file.as_slice()).unwrap();
+    forget_duration(&mut file, b"mdhd");
     let f = open(file.as_slice()).unwrap();
     assert_eq!((f.duration, f.tracks[0].duration), (known.duration, known.tracks[0].duration));
 }

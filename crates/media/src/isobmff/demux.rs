@@ -711,8 +711,8 @@ pub fn open<S: ByteSource>(src: S) -> Result<Mp4File> {
         if t.tkhd_duration == UNKNOWN_DURATION {
             t.tkhd_duration = 0;
         }
-        let from_samples = held_only || unknown || (file.fragmented && !moofs.is_empty());
-        if from_samples {
+        let from_samples = held_only || (file.fragmented && !moofs.is_empty());
+        if from_samples || unknown {
             let d: u64 = t.samples.iter().map(|s| s.duration as u64).sum();
             t.duration = if held_only { d.max(shown_until(&t.samples)) } else { t.duration.max(d) };
         }
