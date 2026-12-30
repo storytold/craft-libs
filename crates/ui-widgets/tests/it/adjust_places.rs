@@ -182,19 +182,19 @@ fn a_dimmed_nodes_veil_leaves_its_controls_bare() {
     assert!(aside < plain + SAME, "the veil covers {aside} of the controls, {plain} without the padding");
 }
 
-/// The day of a cell outside the bounds stands in the cell's middle in a larger type too.
+/// The day of a cell outside the bounds stands in the cell's middle in a larger type too, level with the day before it.
 #[trial]
 fn an_unavailable_day_stands_in_the_middle_of_its_cell() {
-    let middle = |change: Change| {
+    let days = |change: Change| {
         let fixture = fixture(Direction::Ltr, change, |ui| {
             let day = PickedDate::day(2026, 2, 10);
             let view = CalendarView::open(Some(day), None, &[DatePrecision::Day], &craft_i18n::DateFormat::from_tag("en-US"));
             Calendar::new("Due date", view, None).max(day).show(ui);
         });
-        fixture.texts().iter().find(|run| run.text == "18").expect("the 18th is painted").rect
+        ["10", "11"].map(|day| fixture.texts().iter().find(|run| run.text == day).expect("the day is painted").rect)
     };
-    let (plain, large) = (middle(|_| {}), middle(|scope| _ = scope.adjust(&LARGE_UNAVAILABLE)));
-    assert!(large.height() > plain.height() && (large.center().y - plain.center().y).abs() < 2.0 * SAME, "{large:?} against {plain:?}");
+    let ([_, plain], [open, large]) = (days(|_| {}), days(|scope| _ = scope.adjust(&LARGE_UNAVAILABLE)));
+    assert!(large.height() > plain.height() && (large.center().y - open.center().y).abs() < 2.0 * SAME, "{large:?} beside {open:?}");
 }
 
 /// A stack of a role's width is as high as the lines its text shows, also with room at its sides that an app adds: the text
