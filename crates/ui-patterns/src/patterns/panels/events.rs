@@ -107,6 +107,7 @@ impl<'a> EventsPanel<'a> {
                 for (level, count, name) in [
                     (EventLevel::Error, counts.error, &words.error_count),
                     (EventLevel::Warning, counts.warning, &words.warning_count),
+                    (EventLevel::Success, counts.success, &words.success_count),
                     (EventLevel::Info, counts.info, &words.message_count),
                 ] {
                     Icon::new(IconSpec::svg(level.icon())).tone(level.tone()).show(ui);

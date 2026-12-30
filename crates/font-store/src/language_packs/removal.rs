@@ -4,7 +4,9 @@
 
 #[cfg(test)]
 use super::tests;
-use super::{Error, FontStore, LANGUAGE_PACKS, Path, PathBuf, Stage, io, is_locale};
+use super::{Error, FontStore, INSTALLED, LANGUAGE_PACKS, Path, PathBuf, Stage, io, is_locale};
+use crate::store::Dir;
+use craft_atomic::AtomicFs as _;
 
 impl FontStore {
     /// Removes the pack for `locale`: its folder disappears at once (one rename) and is deleted
@@ -106,6 +108,9 @@ impl FontStore {
             next = 0;
             end = ids.len();
         }
+        // The removal that wrote this record may have failed to flush it. Until the record lasts, a power loss can
+        // bring back an earlier one that lists the pack, so no backup is deleted before the flush.
+        let mut lasts = false;
         for _ in 0..ATTEMPTS.min(ids.len()) {
             if next == end {
                 next = 0;
@@ -113,6 +118,14 @@ impl FontStore {
             }
             let id = &ids[next];
             next += 1;
+            if !lasts && root.retains_receipt(id) {
+                let record = self.dir().join(INSTALLED);
+                if let Err(error) = flush_record(&record) {
+                    log::warn!("committed Language pack removals are kept: cannot flush the folder of {}: {error}", record.display());
+                    return;
+                }
+                lasts = true;
+            }
             if let Err(error) = root.remove(id, &parent)
                 && error.kind() != std::io::ErrorKind::NotFound
             {
@@ -124,29 +137,55 @@ impl FontStore {
     }
 }
 
+/// The folder an atomic write of `record` flushes: the one that holds the file, past a symbolic link in its place.
+pub(super) fn record_folder(record: &Path) -> std::io::Result<PathBuf> {
+    // Only Unix flushes folders. Elsewhere a link that can't be resolved must not keep the backups for good.
+    let linked = std::fs::symlink_metadata(record)?.file_type().is_symlink() && cfg!(unix);
+    let file = if linked { std::fs::canonicalize(record)? } else { record.to_path_buf() };
+    Ok(match file.parent() {
+        Some(folder) if !folder.as_os_str().is_empty() => folder.to_path_buf(),
+        _ => PathBuf::from("."),
+    })
+}
+
+/// Flushes the folder of `record`, as the atomic write of it does. A file system that cannot flush folders counts as
+/// flushed there and here.
+fn flush_record(record: &Path) -> std::io::Result<()> {
+    let dir = &record_folder(record)?;
+    #[cfg(test)]
+    let flushed = tests::fail_io(tests::IoFailure::FolderFlush)
+        .and_then(|()| tests::fail_io(tests::IoFailure::FolderFlushUnsupported))
+        .and_then(|()| craft_atomic::RealFs.sync_dir(dir));
+    #[cfg(not(test))]
+    let flushed = craft_atomic::RealFs.sync_dir(dir);
+    match flushed {
+        Err(error) if matches!(error.kind(), std::io::ErrorKind::Unsupported | std::io::ErrorKind::InvalidInput) => Ok(()),
+        flushed => flushed,
+    }
+}
+
 /// Keep recovery ancestors open until cleanup ends. Unix operations use directory-relative
 /// handles; Windows directory handles deny deletion and renaming while they remain open.
 /// The caller-selected store is the ambient authority boundary, not an untrusted child path.
 pub(crate) struct PackRemovalRoot {
-    _store: std::fs::File,
-    packs: std::fs::File,
-    recovery: std::fs::File,
-    stage: Option<std::fs::File>,
+    _store: Dir,
+    packs: Dir,
+    recovery: Dir,
+    stage: Option<Dir>,
 }
 
 impl PackRemovalRoot {
     /// Open each named child without following a symlink; preserve every ancestor handle.
     pub(super) fn open(store: &Path) -> std::io::Result<Self> {
-        use cap_primitives::fs::{open_ambient_dir, open_dir_nofollow};
-        let root = open_ambient_dir(store, cap_primitives::ambient_authority())?;
-        let packs = open_dir_nofollow(&root, Path::new(LANGUAGE_PACKS))?;
-        let recovery = open_dir_nofollow(&packs, Path::new(".removing"))?;
+        let root = Dir::open(store)?;
+        let packs = root.open_dir(Path::new(LANGUAGE_PACKS))?;
+        let recovery = packs.open_dir(Path::new(".removing"))?;
         Ok(Self { _store: root, packs, recovery, stage: None })
     }
 
     /// Create a stage folder in the retained recovery directory.
     pub(crate) fn create_stage(&self, id: &str) -> std::io::Result<()> {
-        cap_primitives::fs::create_dir(&self.recovery, Path::new(id), &cap_primitives::fs::DirOptions::new())
+        self.recovery.create_dir(Path::new(id))
     }
 
     /// Pin the new stage itself so pack moves and rollback share the same destination.
@@ -156,7 +195,7 @@ impl PackRemovalRoot {
         let open = || {
             #[cfg(test)]
             tests::fail_io(tests::IoFailure::OpenStage)?;
-            cap_primitives::fs::open_dir_nofollow(&self.recovery, Path::new(id))
+            self.recovery.open_dir(Path::new(id))
         };
         match open() {
             Ok(stage) => {
@@ -164,7 +203,7 @@ impl PackRemovalRoot {
                 Ok(self)
             }
             Err(error) => {
-                let _ = cap_primitives::fs::remove_dir(&self.recovery, Path::new(id));
+                let _ = self.recovery.remove_dir(Path::new(id));
                 Err(error)
             }
         }
@@ -173,21 +212,18 @@ impl PackRemovalRoot {
     /// Move the locale folder into the retained stage without resolving its display path.
     fn move_pack(&self, locale: &str) -> std::io::Result<()> {
         let stage = self.stage.as_ref().ok_or_else(|| std::io::Error::other("missing recovery stage"))?;
-        cap_primitives::fs::rename(&self.packs, Path::new(locale), stage, Path::new(locale))
+        self.packs.rename(Path::new(locale), stage, Path::new(locale))
     }
 
     /// Restore to the original pack parent through the same handles used by the move.
     fn restore_pack(&self, locale: &str) -> std::io::Result<()> {
         let stage = self.stage.as_ref().ok_or_else(|| std::io::Error::other("missing recovery stage"))?;
-        cap_primitives::fs::rename(stage, Path::new(locale), &self.packs, Path::new(locale))
+        stage.rename(Path::new(locale), &self.packs, Path::new(locale))
     }
 
     /// Absence must be observed relative to this directory, never through its display path.
     pub(super) fn retains_receipt(&self, id: &str) -> bool {
-        !matches!(
-            cap_primitives::fs::stat(&self.recovery, Path::new(id), cap_primitives::fs::FollowSymlinks::No),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound
-        )
+        !matches!(self.recovery.find(Path::new(id)), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
     }
 
     /// Release the child lock before deletion while retaining every recovery ancestor.
@@ -200,7 +236,7 @@ impl PackRemovalRoot {
     pub(crate) fn remove(&self, id: &str, _display_parent: &Path) -> std::io::Result<()> {
         #[cfg(test)]
         tests::before_cleanup(&_display_parent.join(id))?;
-        cap_primitives::fs::remove_dir_all(&self.recovery, Path::new(id))
+        self.recovery.remove_dir_all(Path::new(id))
     }
 }
 

@@ -21,6 +21,7 @@ pub use annotation::{AnnotationEvent, AnnotationKey, AnnotationRect, Backdrop, M
 use geometry::GeometryStore;
 pub use kind::{
     NodeEvent, NodeFooter, NodeHeader, NodeId, NodeKind, NodeShape, NodeTextBounds, PortDirection, PortLabels, PortRef, PortSide, Wire, WireDrag,
+    WireLook, WireRoute,
 };
 pub use node::{Node, NodeOutput, NodeStyle};
 
@@ -39,9 +40,12 @@ use craft_behavior::{
     Value,
 };
 use craft_keymap::Mods;
+use craft_theme::Opacity;
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
 use node::port_center;
 use std::cell::Cell;
+use std::collections::HashSet;
+use std::hash::Hash;
 
 const WIRE: PartKey = PartKey::new("wire");
 const WIRE_KEYS: KeyRole = KeyRole::new().moves(true).space(true).multi_select(true);
@@ -64,6 +68,9 @@ const TENSION: f32 = 0.5;
 /// The least reach of a wire's control points, in points, so a short or folded-back wire still leaves its port
 /// along the side's normal.
 const MIN_LEAD: f32 = 30.0;
+
+/// How close in height, in points, the ends of an orthogonal wire that feeds back count as one row (`runs`).
+const ONE_ROW: f32 = 1.0;
 
 /// The outward normal of `side`.
 fn normal(side: PortSide) -> Vec2 {
@@ -128,6 +135,112 @@ fn sampled([from, c1, c2, to]: [Pos2; 4]) -> Vec<Pos2> {
                 .to_pos2()
         })
         .collect()
+}
+
+/// The four points a wire of `route` from `from` to `to` is built on: a curve's control points (`wire_controls`), or
+/// for an orthogonal wire its ends and the points `MIN_LEAD` out from each along its side's normal. Every point of a
+/// curve lies in their bounds; an orthogonal wire whose ends sit on one row detours past them (`runs`), so its bounds
+/// take its corners as well (`geometry`).
+fn route_controls(route: WireRoute, from: Pos2, from_side: PortSide, to: Pos2, to_side: PortSide) -> [Pos2; 4] {
+    match route {
+        WireRoute::Curve => wire_controls(from, from_side, to, to_side),
+        WireRoute::Orthogonal => [from, from + normal(from_side) * MIN_LEAD, to + normal(to_side) * MIN_LEAD, to],
+    }
+}
+
+/// The polyline of a wire of `route` on `controls` (`route_controls`): the wire's hit shape and its paint.
+fn route_points(route: WireRoute, controls: [Pos2; 4]) -> Vec<Pos2> {
+    match route {
+        WireRoute::Curve => sampled(controls),
+        WireRoute::Orthogonal => elbows(controls),
+    }
+}
+
+/// The corners of an orthogonal wire from `from` to `to`, `out` and `into` being the points `MIN_LEAD` out from each
+/// end along its side's normal. Ends on the left or right run horizontally out and in, with a vertical run between
+/// (`runs`); ends on the top or bottom are the same turned a quarter. An end on a side of each kind takes one corner
+/// where its runs meet, when that corner lies strictly ahead of both ends; otherwise (also when the corner is level
+/// with an end, which would leave that end no run along its normal) it leaves along the first end's normal, turns
+/// once to run level with the second end's lead point, and enters along its normal.
+fn elbows([from, out, into, to]: [Pos2; 4]) -> Vec<Pos2> {
+    let flip = |p: Pos2| Pos2::new(p.y, p.x);
+    let ahead = |corner: Pos2, end: Pos2, lead: Pos2| (corner - end).dot(lead - end) > 0.0;
+    let mut points = match ((out - from).y == 0.0, (into - to).y == 0.0) {
+        (true, true) => runs([from, out, into, to]),
+        (false, false) => runs([from, out, into, to].map(flip)).into_iter().map(flip).collect(),
+        (true, false) => {
+            let corner = Pos2::new(to.x, from.y);
+            if ahead(corner, from, out) && ahead(corner, to, into) {
+                vec![from, corner, to]
+            } else {
+                vec![from, out, Pos2::new(out.x, into.y), into, to]
+            }
+        }
+        (false, true) => {
+            let corner = Pos2::new(from.x, to.y);
+            if ahead(corner, from, out) && ahead(corner, to, into) {
+                vec![from, corner, to]
+            } else {
+                vec![from, out, Pos2::new(into.x, out.y), into, to]
+            }
+        }
+    };
+    // Ends at one height leave a middle run of no length.
+    points.dedup();
+    points
+}
+
+/// The corners of an orthogonal wire between ends on the left or right side, as `elbows` takes them.
+///
+/// When both ends face the same way, the vertical run stands at the lead point further out, so ends stacked at one x
+/// still leave their nodes. When the middle between the ends lies strictly ahead of both, the wire runs horizontally
+/// out of `from`, vertically at that middle, and horizontally into `to`. Otherwise the input lies behind the output (a
+/// wire that feeds back to the left) or at its very x, where the middle would leave neither end a run: the wire leaves the
+/// output along its normal to its lead point, runs vertically to the middle height between the ends, across to the
+/// input's lead point, and vertically to the input's height before it enters. The detour keeps both ends leaving and
+/// entering their ports the way a forward wire does, instead of running back through the output's own node. Ends on
+/// one row (less than `ONE_ROW` apart) have no middle height of their own: the across run would lie on their row and
+/// double back over both leads, so it runs `MIN_LEAD` below the lower end instead (right of the column, turned a
+/// quarter). The wire does not route around nodes.
+fn runs([from, out, into, to]: [Pos2; 4]) -> Vec<Pos2> {
+    let middle = (from.x + to.x) / 2.0;
+    let ahead = |x: f32, end: Pos2, lead: Pos2| (x - end.x) * (lead.x - end.x) > 0.0;
+    if (out.x - from.x) * (into.x - to.x) > 0.0 {
+        let x = if out.x > from.x { out.x.max(into.x) } else { out.x.min(into.x) };
+        vec![from, Pos2::new(x, from.y), Pos2::new(x, to.y), to]
+    } else if ahead(middle, from, out) && ahead(middle, to, into) {
+        vec![from, Pos2::new(middle, from.y), Pos2::new(middle, to.y), to]
+    } else {
+        let height = if (from.y - to.y).abs() < ONE_ROW { from.y.max(to.y) + MIN_LEAD } else { (from.y + to.y) / 2.0 };
+        vec![from, out, Pos2::new(out.x, height), Pos2::new(into.x, height), into, to]
+    }
+}
+
+/// Small selections and short runs of lookups are cheaper to scan than to index.
+const INDEX_AFTER: usize = 128;
+
+/// Keep existing selection order, then the first occurrence of each newly swept key in drawing order.
+/// SpatialLayout returns each row just once, so a plain drag with unique keys can take the rows directly.
+fn add_hits<K: Copy + Eq + Hash>(items: &mut Vec<K>, hits: impl Iterator<Item = K>, unique: bool) {
+    if items.is_empty() && unique {
+        items.extend(hits);
+    } else if hits.size_hint().1.is_none_or(|n| n > INDEX_AFTER) {
+        let mut seen: HashSet<_> = items.iter().copied().collect();
+        items.extend(hits.filter(|id| seen.insert(*id)));
+    } else {
+        for id in hits {
+            if !items.contains(&id) {
+                items.push(id);
+            }
+        }
+    }
+}
+
+/// Index large selections once per pass over the visible wires. A selection can change between parts and paint.
+fn membership<K: Copy + Eq + Hash>(selection: Option<&Selection<K>>, checks: usize) -> impl Fn(&K) -> bool + '_ {
+    let items = selection.map_or(&[][..], |held| held.items.as_slice());
+    let index = (items.len() > INDEX_AFTER && checks > INDEX_AFTER).then(|| items.iter().copied().collect::<HashSet<_>>());
+    move |key| index.as_ref().map_or_else(|| items.contains(key), |set| set.contains(key))
 }
 
 /// Writes `edit` of the value `bind` holds as one set event, when it changes the value. A given binding is not
@@ -204,6 +317,8 @@ pub struct NodeGraphStyle {
     grip_side: f32,
     /// The ink of a wire that touches a selected node and is not itself selected.
     hot: StyleColor,
+    /// The ink of a dimmed wire (`WireLook::dimmed`): the resting wire's tone, faded toward whatever lies under it.
+    dimmed: StyleColor,
     /// How far an outside port name stands from its port, and the plate's margin around it.
     label_gap: f32,
     label_pad: f32,
@@ -236,6 +351,14 @@ pub struct NodeGraph<'a, E: 'static = ()> {
     #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
     #[prop]
     frame_timings: Option<&'a Cell<timings::FrameWork>>,
+    /// For a graph with `zoom` set whose cards only draw, share the collection's run across visible nodes.
+    /// A card with a rich tooltip keeps its own run. Leave batching off for cards with inline controls.
+    /// Nodes have fixed rects, so auto-height detail bodies are unavailable in either mode.
+    /// Switching modes or adding or removing a rich tooltip on a batched card changes its accessibility ID.
+    /// Keep both stable while assistive technology is active, or reacquire the target after a change.
+    /// Node selection, port presses, drag and drop, plain tooltips and accessibility remain active.
+    #[prop]
+    batch_nodes: bool,
     declared_wires: Vec<usize>,
     /// The selection, owned by the app.
     #[prop]
@@ -243,7 +366,8 @@ pub struct NodeGraph<'a, E: 'static = ()> {
     /// The wires selected, by `Wire::id`: a plain click selects one alone and clears the nodes; Shift adds, Cmd
     /// toggles; a secondary press on an unselected wire selects it alone; a plain press on a node or on empty space
     /// clears the wires. With the graph focused, Tab can enter the wire group, arrows move between its wires, and
-    /// Space or Enter selects the focused wire. Without this binding no wire is selected.
+    /// Space or Enter selects the focused wire alone and clears the nodes; Control+Space toggles it on every platform and
+    /// keeps the nodes. Without this binding no wire is selected.
     #[prop]
     wire_selection: Option<Bind<'a, Selection<u64>>>,
     /// When the ports' names show; it reaches every node.
@@ -257,6 +381,10 @@ pub struct NodeGraph<'a, E: 'static = ()> {
     /// graph bound to Tab (a node search) runs; Shift+Tab still moves focus back.
     #[prop]
     keeps_tab: bool,
+    /// The path every wire takes between its ports: a curve by default, or straight runs at right angles. A wire's
+    /// paint and its hit shape are the same polyline either way, and so is the wire a drag is making.
+    #[prop]
+    wire_route: WireRoute,
     /// The backdrops, which paint first under the items.
     #[prop]
     backdrops: &'a [Backdrop<'a>],
@@ -373,6 +501,7 @@ impl<'a, E: 'static> NodeGraph<'a, E> {
             row_layout: None,
             #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
             frame_timings: None,
+            batch_nodes: false,
             declared_wires: Vec::new(),
             selection: None,
             wire_selection: None,
@@ -380,6 +509,7 @@ impl<'a, E: 'static> NodeGraph<'a, E> {
             text_bounds: NodeTextBounds::default(),
             zoom,
             keeps_tab: false,
+            wire_route: WireRoute::Curve,
             backdrops: &[],
             notes: &[],
             markers: &[],
@@ -468,35 +598,24 @@ impl<'a, E: 'static> NodeGraph<'a, E> {
         }
         let swept = Rect::from_two_pos(from, to).translate(-origin.to_vec2());
         let keep = own.mods.shift || own.mods.cmd;
-        let mut nodes: Vec<NodeId> =
-            if keep { self.selection.as_ref().and_then(Bind::value).map(|held| held.items.clone()).unwrap_or_default() } else { Vec::new() };
+        let held = self.selection.as_ref().and_then(Bind::value).map_or(&[][..], |held| held.items.as_slice());
+        let mut nodes = if keep { held.to_vec() } else { Vec::new() };
         let mut hits = Vec::new();
         self.geometry.get().nodes.intersecting(swept, &mut hits);
-        for at in hits {
-            let id = NodeId::new(at as u32);
-            if !nodes.contains(&id) {
-                nodes.push(id);
-            }
-        }
-        let held = self.selection.as_ref().and_then(Bind::value).map(|held| held.items.clone()).unwrap_or_default();
+        add_hits(&mut nodes, hits.into_iter().map(|at| NodeId::new(at as u32)), true);
         let changed = (held != nodes).then(|| nodes.clone());
         if let Some(bind) = self.selection.as_mut() {
-            let picked = nodes.clone();
-            edit_selection(bind.reborrow(), cx, |all: &mut Selection<NodeId>| *all = Selection::new(picked, None, None));
+            edit_selection(bind.reborrow(), cx, |all: &mut Selection<NodeId>| *all = Selection::new(nodes, None, None));
         }
         self.marquee = Some((Rect::from_two_pos(start.origin, pos), changed, own.mods));
-        let crossed: Vec<u64> = {
-            let cache = self.geometry.get();
-            cache.wires_in(swept).into_iter().filter(|&i| cache.points(i).is_some_and(|p| crosses(p, swept))).map(|i| self.wires[i].id).collect()
-        };
         // A kept wire selection reads what its memory holds, as `press_wire` reads it.
-        let before = read_held(self.wire_selection.as_mut(), cx).unwrap_or_default();
         let Some(bind) = self.wire_selection.as_mut() else { return };
+        let before = read_held(Some(bind), cx).unwrap_or_default();
         let mut wires = if keep { before.clone() } else { Selection::default() };
-        for id in crossed {
-            if !wires.contains(&id) {
-                wires.items.push(id);
-            }
+        {
+            let cache = self.geometry.get();
+            let crossed = cache.wires_in(swept).into_iter().filter(|&i| cache.points(i).is_some_and(|p| crosses(p, swept))).map(|i| self.wires[i].id);
+            add_hits(&mut wires.items, crossed, cache.by_id.len() == self.wires.len());
         }
         if before != wires {
             edit_selection(bind.reborrow(), cx, |all: &mut Selection<u64>| *all = wires);
@@ -510,7 +629,7 @@ impl<'a, E: 'static> NodeGraph<'a, E> {
 
     /// A press on wire `id`, with `mods`: a plain primary press selects it alone, Shift adds it, Cmd toggles it; a
     /// secondary press selects an unselected wire alone and keeps a selected one's selection. The nodes are cleared
-    /// unless Shift or Cmd is held or the secondary press keeps the selection.
+    /// unless a primary press holds Shift or Cmd or a secondary press keeps the selection.
     fn press_wire(&mut self, cx: &mut Cx<'_, Self>, id: u64, mods: Mods, secondary: bool) {
         let held = read_held(self.wire_selection.as_mut(), cx).is_some_and(|wires| wires.contains(&id));
         let (adds, toggles) = (!secondary && mods.shift, !secondary && mods.cmd);
@@ -549,8 +668,10 @@ impl<'a, E: 'static> NodeGraph<'a, E> {
         let enter = cx.take_part_key_activation(part).map(|activation| activation.mods);
         let mut space = None;
         if cx.active_part() == Some(part) {
+            let ctx = cx.core.ctx.clone();
             let select = cx.intents().take(Intent::Space);
-            let toggle = cx.intents().take(Intent::TogglePick);
+            // A held chord toggles the wire at its press.
+            let toggle = cx.intents().take_press(&ctx, &Intent::TogglePick);
             space = if toggle { Some(Mods::CMD) } else { select.then_some(Mods::NONE) };
         }
         if !cx.resolved.enabled {
@@ -569,9 +690,14 @@ impl<E: 'static> Component for NodeGraph<'_, E> {
         if self.keeps_tab { Self::KEYS.with_keep(KeepKeys::Tab) } else { Self::KEYS }
     }
 
+    /// Ctrl or Cmd with Enter toggles the focused wire in the selection.
+    fn flips_on_activation(&self, _: &Cx<'_, Self>, part: Option<PartRef>) -> bool {
+        part.is_some_and(|part| part.key == WIRE)
+    }
+
     fn style(cx: &StyleCx<'_>, _: NodeGraphStyleKey<E>) -> NodeGraphStyle {
         let color = &cx.tokens.color;
-        let (rest, hover, accent) = (cx.color(color.line.mark), cx.color(color.text.normal), cx.color(color.accent.solid));
+        let (rest, hover, accent) = (cx.color(color.line.mark), cx.color(color.text.normal), cx.color(color.accent.indicator));
         let edge = cx.color(color.line.border);
         NodeGraphStyle {
             metrics: Metrics::new(),
@@ -587,6 +713,7 @@ impl<E: 'static> Component for NodeGraph<'_, E> {
             backdrop_min: Vec2::splat(2.0 * cx.tokens.size.hit.target),
             grip_side: cx.tokens.size.handle.md,
             hot: accent,
+            dimmed: cx.color(color.line.mark.faded(Opacity::DISABLED)),
             label_gap: cx.handle().side / 2.0 + cx.control().pad_x,
             label_pad: cx.control().pad_x / 2.0,
             caption_size: cx.tokens.typography.get(TypeRole::Caption).size,
@@ -634,10 +761,11 @@ impl<E: 'static> Component for NodeGraph<'_, E> {
         {
             self.declared_wires.push(i);
         }
+        let picked = membership(selected, self.declared_wires.len());
         for &i in &self.declared_wires {
             let wire = &self.wires[i];
             let Some(local) = cache.points(i) else { continue };
-            let flags = if selected.is_some_and(|wires| wires.contains(&wire.id)) { Flags::SELECTED } else { Flags::empty() };
+            let flags = if picked(&wire.id) { Flags::SELECTED } else { Flags::empty() };
             let part = cx
                 .in_body(WIRE.at(wire.id), HitShape::shared_path(local.clone(), origin.to_vec2()))
                 .sense(sense)
@@ -747,7 +875,7 @@ impl<E: 'static> Component for NodeGraph<'_, E> {
         let origin = cx.rect.min;
         let from = self.port_in_body(origin, wire.from).map(|port| self.to_layer(origin, port));
         if let (Some(from), Some(side)) = (from, self.port_side(wire.from)) {
-            let points = sampled(wire_controls(from, side, at, opposite(side)));
+            let points = route_points(self.wire_route, route_controls(self.wire_route, from, side, at, opposite(side)));
             ui.draw().stroke(&PaintShape::Path(points), StrokeWidth::Medium, cx.style.loose);
         }
     }
@@ -769,6 +897,10 @@ impl<E: 'static> Collection for NodeGraph<'_, E> {
     type Selection = Selection<NodeId>;
     type Item<'r> = Node<'r, E>;
     type ItemEvent = NodeEvent<E>;
+
+    fn batch_transformed_items(&self) -> bool {
+        self.batch_nodes
+    }
 
     fn items(&self) -> &CollectionProps {
         &self.items
@@ -798,15 +930,16 @@ impl<E: 'static> Collection for NodeGraph<'_, E> {
     }
 
     /// The backdrops, then the wires over them, under the nodes and through the zoom with them. A selected wire is its
-    /// on look and a hovered one its hover look, both thick; a wire that only touches a selected node is `hot`; the wire
-    /// a drag detaches is not drawn.
+    /// on look and a hovered one its hover look, both thick; otherwise a dimmed wire is the `dimmed` tone, a wire with an
+    /// ink of its own is that ink, and a wire that only touches a selected node is `hot`. A dashed wire is dashes in
+    /// every state. The wire a drag detaches is not drawn.
     fn paint_body_under(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         self.layers().paint_under(cx.rect.min, ui, cx);
         #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
         let _wire_paint = timings::span(self.frame_timings, |work| &mut work.wire_paint);
         let detached = cx.dragging::<WireDrag>().and_then(|(drag, _)| drag.detached);
-        let selected = self.held.wires.as_ref();
-        let nodes = self.selection.as_ref().and_then(Bind::value);
+        let selected = membership(self.held.wires.as_ref(), self.declared_wires.len());
+        let nodes = membership(self.selection.as_ref().and_then(Bind::value), self.declared_wires.len());
         let draw = ui.draw();
         let cache = self.geometry.get();
         let origin = cx.rect.min.to_vec2();
@@ -816,19 +949,31 @@ impl<E: 'static> Collection for NodeGraph<'_, E> {
                 continue;
             }
             let Some(local) = cache.points(i) else { continue };
-            let points = local.iter().map(|p| *p + origin).collect();
-            let picked = selected.is_some_and(|wires| wires.contains(&wire.id));
+            let points: Vec<Pos2> = local.iter().map(|p| *p + origin).collect();
+            let picked = selected(&wire.id);
             let hovered = cx.part(WIRE.at(wire.id)).hovered;
             // `parts` declared the wire's flags before `update` changed the selection, so the look reads it as it is now.
             let mut state = cx.part_state(WIRE.at(wire.id));
             state.flags.set(Flags::SELECTED, picked);
             let focused = state.flags.contains(Flags::FOCUS_VISIBLE);
-            let hot = !picked && !hovered && !focused && nodes.is_some_and(|nodes| nodes.contains(&wire.from.node) || nodes.contains(&wire.to.node));
+            let hot = !picked && !hovered && !focused && (nodes(&wire.from.node) || nodes(&wire.to.node));
             let width = draw.width(if picked || hovered || focused { StrokeWidth::Thick } else { StrokeWidth::Medium });
-            let color = if hot { cx.style.hot } else { state.resolve(&cx.style.wire) };
+            let look = wire.look;
+            let color = match look.ink {
+                _ if picked || hovered || focused => state.resolve(&cx.style.wire),
+                _ if look.dimmed => cx.style.dimmed,
+                Some(ink) => draw.role(|colors| colors.get(ink)),
+                None if hot => cx.style.hot,
+                None => state.resolve(&cx.style.wire),
+            };
             // The zoom scales the stroke with the nodes; zoomed out, a wire still keeps one device pixel.
             let width = width.max(draw.width(StrokeWidth::Hairline) / self.zoom.scale.max(f32::MIN_POSITIVE));
-            draw.stroke_path(points, DataWidth::points(width), color);
+            if look.dashed {
+                // The dashes scale with the zoom, as the stroke does.
+                draw.dashed(&points, draw.dashes(), DataWidth::points(width), color);
+            } else {
+                draw.stroke_path(points, DataWidth::points(width), color);
+            }
         }
     }
 

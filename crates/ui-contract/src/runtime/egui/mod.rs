@@ -17,6 +17,7 @@ pub mod files;
 pub(crate) mod fixture;
 pub mod focus;
 pub mod fonts;
+pub(crate) mod graceful_exit;
 pub mod ime;
 pub mod input;
 pub mod memory;

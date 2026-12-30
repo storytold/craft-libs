@@ -361,6 +361,7 @@ fn a_bin_opens_as_the_host_rule_says() {
         (BinView::List, true, true, Modifiers::NONE, OpenHow::NewTab),
         (BinView::Icon, false, true, Modifiers::SHIFT, OpenHow::NewWindow),
         (BinView::Freeform, true, true, Modifiers::NONE, OpenHow::NewTab),
+        (BinView::Freeform, false, false, Modifiers::NONE, OpenHow::InPlace),
         (BinView::List, true, false, Modifiers::NONE, OpenHow::InPlace),
         (BinView::List, true, false, Modifiers::SHIFT, OpenHow::NewTab),
         (BinView::List, true, false, Modifiers::COMMAND, OpenHow::NewWindow),
@@ -599,6 +600,43 @@ impl BinModel<u32> for Durations {
     }
 }
 
+/// Drag Clip B onto the empty folder beside it. Keep only the events that change the project.
+fn drag_to_folder(view: BinView, by_name: bool, target: impl FnOnce(egui::Rect) -> egui::Pos2) -> Vec<BinEvent<u32>> {
+    let seen: Rc<RefCell<Vec<BinEvent<u32>>>> = Rc::default();
+    let events = seen.clone();
+    let mut state = BinState::<u32>::default();
+    state.settings.view = view;
+    state.settings.icon_sort = by_name.then(|| ColumnSort::new(ColumnKey::new("name"), false));
+    let mut fixture = Fixture::new(move |ui| {
+        let out = MediaBin::new("Project", Bind::bound(&mut state), &Durations).show(ui);
+        events.borrow_mut().extend(out.events.into_iter().filter(|event| matches!(event, BinEvent::Reorder(_) | BinEvent::Drop { .. })));
+    });
+    fixture.room(vec2(900.0, 500.0)).settle();
+    let from = fixture.by_label("Clip B").expect("the clip").center();
+    let folder = fixture.by_label(if view == BinView::Icon { "Empty, 0 items" } else { "Empty" }).expect("the folder").rect;
+    fixture.drag_at(from, target(folder) - from).settle();
+    seen.take()
+}
+
+/// A clip dropped on a folder in the same panel moves into it once, even in User Order.
+#[trial]
+fn dragging_a_clip_onto_a_folder_in_the_same_bin() {
+    for (view, by_name) in [(BinView::List, false), (BinView::Icon, true), (BinView::Icon, false)] {
+        let events = drag_to_folder(view, by_name, |folder| folder.center());
+        assert!(matches!(events.as_slice(), [BinEvent::Drop { items, into: Some(3), .. }] if items == &[10]), "{view:?}, by name: {by_name}");
+    }
+}
+
+/// The edge of a folder is still an insertion point in User Order.
+#[trial]
+fn dragging_to_a_folder_edge_reorders_the_clip() {
+    let events = drag_to_folder(BinView::Icon, false, |folder| folder.left_center() + vec2(folder.width() * 0.1, 0.0));
+    assert!(
+        matches!(events.as_slice(), [BinEvent::Reorder(edit)] if edit.value().is_some_and(|mv| mv.key == 10 && mv.to == 2)),
+        "the clip moves before Empty"
+    );
+}
+
 /// The List view's rows from the top, sorted by `column`.
 fn sorted_rows(column: &'static str, descending: bool) -> Vec<&'static str> {
     let mut state = BinState::<u32>::default();
@@ -736,4 +774,37 @@ fn a_sort_value_orders_the_column_by_its_number() {
     let sort = ColumnSort::new(ColumnKey::new("size"), true);
     let sorted = craft_browse::ui::bin::sorted_entries(&Sizes, Some(&sort), &collator, entries);
     assert_eq!(sorted, vec![BinEntry::Item(13), BinEntry::Item(12), BinEntry::Item(10), BinEntry::Item(11)], "descending turns the order");
+}
+
+/// Drag inside one Freeform canvas. A filing operation must not also change card positions.
+fn freeform_drag(source: &str, destination: Option<&str>) -> Vec<BinEvent<u32>> {
+    let seen: Rc<RefCell<Vec<BinEvent<u32>>>> = Rc::default();
+    let events = seen.clone();
+    let mut state = BinState::<u32>::default();
+    state.settings.view = BinView::Freeform;
+    let mut fixture = Fixture::new(move |ui| {
+        let out = MediaBin::new("Project", Bind::bound(&mut state), &Durations).show(ui);
+        events.borrow_mut().extend(out.events.into_iter().filter(|event| matches!(event, BinEvent::FreeformMoved { .. } | BinEvent::Drop { .. })));
+    });
+    fixture.room(vec2(1000.0, 550.0)).settle();
+    let from = fixture.by_label(source).expect("source card").center();
+    let to = destination.map_or(from + vec2(0.0, 260.0), |label| fixture.by_label(label).expect("target card").center());
+    fixture.drag_at(from, to - from).settle();
+    seen.take()
+}
+
+#[trial]
+fn freeform_files_a_clip_or_a_folder_once() {
+    for (source, key) in [("Clip B", 10), ("Audio, 0 items", 2)] {
+        let events = freeform_drag(source, Some("Empty, 0 items"));
+        assert!(matches!(events.as_slice(), [BinEvent::Drop { items, into: Some(3), .. }] if items == &[key]), "{source}: {events:?}");
+    }
+}
+
+#[trial]
+fn freeform_still_positions_clips_on_background_or_other_clips() {
+    for destination in [None, Some("Clip A")] {
+        let events = freeform_drag("Clip B", destination);
+        assert!(matches!(events.as_slice(), [BinEvent::FreeformMoved { keys, .. }] if keys == &[10]), "{events:?}");
+    }
 }

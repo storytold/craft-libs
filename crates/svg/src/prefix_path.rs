@@ -131,8 +131,6 @@ struct PathState {
     last_cubic: Option<Point>,
     /// Last quadratic control point, for smooth curves.
     last_quad: Option<Point>,
-    /// Whether a subpath is open.
-    open: bool,
 }
 
 /// Cap on path elements and whether it has been hit.
@@ -152,7 +150,7 @@ pub fn parse_path_data_bounded(d: &str, max_elements: usize) -> (BezPath, bool) 
     let max_elements = max_elements.min(MAX_PATH_ELEMENTS);
     let mut l = Lex { b: d.as_bytes(), i: 0 };
     let mut p = BezPath::new();
-    let mut state = PathState { current: Point::ZERO, start: Point::ZERO, last_cubic: None, last_quad: None, open: false };
+    let mut state = PathState { current: Point::ZERO, start: Point::ZERO, last_cubic: None, last_quad: None };
     let mut limit = PathLimit { max_elements, exceeded: false };
     let mut cmd: Option<u8> = None;
     loop {
@@ -177,55 +175,56 @@ pub fn parse_path_data_bounded(d: &str, max_elements: usize) -> (BezPath, bool) 
         let rel = c.is_ascii_lowercase();
         let base = if rel { state.current.to_vec2() } else { Vec2::ZERO };
         let pt = |l: &mut Lex| -> Option<Point> { Some(Point::new(l.number()?, l.number()?) + base) };
+        let command = c.to_ascii_uppercase();
+        let before = p.elements().len();
+        // A segment after Z starts from the closed subpath's first point, unless M supplies its own.
+        let implicit_move = command != b'M'
+            && match p.elements().last() {
+                Some(PathEl::ClosePath) => true,
+                None => command != b'Z',
+                _ => false,
+            };
+        if implicit_move && !push_element(&mut p, PathEl::MoveTo(state.current), &mut limit) {
+            break;
+        }
         let ok = (|| -> Option<()> {
-            match c.to_ascii_uppercase() {
+            match command {
                 b'M' => {
                     state.current = pt(&mut l)?;
                     if !push_element(&mut p, PathEl::MoveTo(state.current), &mut limit) {
                         return None;
                     }
                     state.start = state.current;
-                    state.open = true;
                     state.last_cubic = None;
                     state.last_quad = None;
                 }
                 b'Z' => {
-                    if state.open && !push_element(&mut p, PathEl::ClosePath, &mut limit) {
+                    if before != 0 && !push_element(&mut p, PathEl::ClosePath, &mut limit) {
                         return None;
                     }
                     state.current = state.start;
                     state.last_cubic = None;
                     state.last_quad = None;
                 }
-                _ if !state.open => {
-                    // A segment without a preceding moveto starts at the current point.
-                    if !push_element(&mut p, PathEl::MoveTo(state.current), &mut limit) {
-                        return None;
-                    }
-                    state.open = true;
-                    return segment(&mut l, c, base, &mut p, &mut state, &mut limit);
-                }
                 _ => return segment(&mut l, c, base, &mut p, &mut state, &mut limit),
             }
             Some(())
         })();
-        if ok.is_none() {
-            break;
+        let unused_implicit = implicit_move && p.elements().len() == before + 1;
+        // When the first segment is rejected, leave the earlier finite subpaths intact.
+        let rejected_subpath = limit.exceeded
+            && !matches!(command, b'M' | b'Z')
+            && p.elements().len() == before
+            && matches!(p.elements().last(), Some(PathEl::MoveTo(_)));
+        if unused_implicit || rejected_subpath {
+            let _ = p.pop();
         }
-        if limit.exceeded {
+        if ok.is_none() || limit.exceeded {
             break;
         }
         cmd = Some(c);
-        if c.eq_ignore_ascii_case(&b'z') {
-            // After Z a new segment starts from the subpath start (an unused move is dropped
-            // below).
-            if !push_element(&mut p, PathEl::MoveTo(state.start), &mut limit) {
-                break;
-            }
-            state.open = true;
-        }
     }
-    (strip_trailing_moves(p), limit.exceeded)
+    (p, limit.exceeded)
 }
 
 /// Push an element if finite and under the cap; otherwise mark the limit exceeded and return false.
@@ -474,27 +473,43 @@ fn push_arc(path: &mut BezPath, arc: SvgArc, limit: &mut PathLimit) -> bool {
     true
 }
 
-/// Drop move-tos that start no segment (from closepath bookkeeping).
-fn strip_trailing_moves(p: BezPath) -> BezPath {
-    use kurbo::PathEl;
-    let els = p.elements();
-    let mut out = BezPath::new();
-    for (i, e) in els.iter().enumerate() {
-        if let PathEl::MoveTo(_) = e {
-            let next_is_seg = els.get(i + 1).is_some_and(|n| !matches!(n, PathEl::MoveTo(_)));
-            if !next_is_seg {
-                continue;
-            }
-        }
-        out.push(*e);
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use kurbo::PathEl;
+
+    #[test]
+    fn bounded_arc_keeps_explicit_move_only_subpaths() {
+        let source = "M100 100 M0 0 A10 10 0 0 1 20 0 M200 200";
+        let (path, exceeded) = parse_path_data_bounded(source, 5);
+        assert!(!exceeded);
+        let [PathEl::MoveTo(first), PathEl::MoveTo(arc_start), PathEl::CurveTo(..), PathEl::CurveTo(_, _, arc_end), PathEl::MoveTo(last)] =
+            path.elements()
+        else {
+            panic!("expected both move-only subpaths around the arc: {path:?}")
+        };
+        assert_eq!((*first, *arc_start, *arc_end, *last), (Point::new(100.0, 100.0), Point::ZERO, Point::new(20.0, 0.0), Point::new(200.0, 200.0)));
+
+        let (prefix, exceeded) = parse_path_data_bounded(source, 4);
+        assert!(exceeded);
+        assert!(matches!(prefix.elements().last(), Some(PathEl::CurveTo(_, _, end)) if end == arc_end));
+    }
+
+    #[test]
+    fn closepath_only_adds_a_subpath_start_when_followed_by_geometry() {
+        let start = Point::new(1.0, 2.0);
+        let closed = [PathEl::MoveTo(start), PathEl::LineTo(Point::new(3.0, 4.0)), PathEl::ClosePath];
+        let (path, exceeded) = parse_path_data_bounded("M1 2 L3 4 Z", closed.len());
+        assert!(!exceeded);
+        assert_eq!(path.elements(), &closed);
+
+        let path = parse_path_data("M1 2 L3 4 Z l5 6 M9 10");
+        assert_eq!(
+            path.elements(),
+            &[closed[0], closed[1], closed[2], PathEl::MoveTo(start), PathEl::LineTo(Point::new(6.0, 8.0)), PathEl::MoveTo(Point::new(9.0, 10.0))],
+        );
+        assert_eq!(parse_path_data("M1 2 L3 4 Z A2 2 0 0 1 1 2").elements(), &closed);
+    }
 
     #[test]
     /// Huge arc radii stay bounded.
@@ -816,6 +831,9 @@ mod shared_boundary_tests {
         let (path, limited) = parse_path_data_bounded("M1e308 0 l1e308 0", 20);
         assert!(limited);
         assert!(path.elements().is_empty());
+        let (path, limited) = parse_path_data_bounded("M100 100 M1e308 0 l1e308 0", 20);
+        assert!(limited);
+        assert_eq!(path.elements(), &[PathEl::MoveTo(Point::new(100.0, 100.0))]);
         assert!(parse_path_data_bounded("M0 0", 0).1);
         assert!(!parse_path_data_bounded("", 0).1);
     }
