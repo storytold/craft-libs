@@ -601,7 +601,8 @@ fn attr<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
 /// `mso-endnote-id`) in its style names the note, on the reference in the text and on the mark
 /// that starts the note alike. The id, and whether it is an endnote.
 pub(super) fn note_mark(attrs: &[(String, String)]) -> Option<(String, bool)> {
-    // The last declaration decides, as for `mso-element`.
+    // The last declaration decides, as for `mso-element`. One with no value is no declaration,
+    // as in CSS, and leaves the one before it standing.
     decls(attr(attrs, "style")?)
         .filter_map(|(k, v)| {
             let endnote = match k.as_str() {
@@ -609,10 +610,9 @@ pub(super) fn note_mark(attrs: &[(String, String)]) -> Option<(String, bool)> {
                 "mso-endnote-id" => true,
                 _ => return None,
             };
-            Some((v.trim().to_string(), endnote))
+            Some((v.trim().to_string(), endnote)).filter(|(id, _)| !id.is_empty())
         })
         .last()
-        .filter(|(id, _)| !id.is_empty())
 }
 
 /// Give each note reference in `blocks` (an [`Inline::Note`] whose `custom` is a key of `at`)

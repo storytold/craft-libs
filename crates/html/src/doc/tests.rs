@@ -415,6 +415,17 @@ fn a_word_note_mark_takes_its_last_id() {
 }
 
 #[test]
+fn a_word_note_mark_with_an_empty_last_id_keeps_the_id_before_it() {
+    // A declaration with no value is no declaration (CSS drops it), so the one before it stands.
+    let f = parse(
+        "<p>Alpha<a style='mso-footnote-id:ftn1;mso-footnote-id:' href=\"#_ftn1\">[1]</a></p>\
+         <div style='mso-element:footnote-list'><div style='mso-element:footnote' id=ftn1><p>The note</p></div></div>",
+    );
+    assert_eq!(texts(&f), ["NormalNone:Alpha"]);
+    assert_eq!(notes_of(paras(&f)[0]), [(false, String::new(), "The note".to_string())]);
+}
+
+#[test]
 fn font_size_relative_and_absolute() {
     let f = parse("<font size=\"+1\">larger</font><font size=\"-1\">smaller</font><font size=\"5\">huge</font>");
     let inls = match &f.blocks[0] {
