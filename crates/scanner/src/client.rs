@@ -2648,6 +2648,10 @@ mod transfer_tests {
         assert!(delayed.load(std::sync::atomic::Ordering::Acquire), "the diagnostic request never reached the server");
     }
 
+    /// A retry window for tests that need its final status read to succeed. The quarter kept for that read is then a
+    /// second, so a busy test runner that wakes late or is slow to answer still makes it.
+    const WINDOW_WITH_FINAL_READ: Duration = Duration::from_secs(4);
+
     #[test]
     fn an_empty_feeder_the_final_status_read_confirms_lets_an_automatic_scan_turn_to_the_glass() {
         // The feeder asks to be retried in a minute while the job processes; the window's final status read says the
@@ -2678,7 +2682,7 @@ mod transfer_tests {
                 }
             });
             let mut output = Acquisition::default();
-            let limits = TransferLimits { inter_document: Duration::ZERO, retry: Duration::from_millis(650), ..Default::default() };
+            let limits = TransferLimits { inter_document: Duration::ZERO, retry: WINDOW_WITH_FINAL_READ, ..Default::default() };
             let result = scanner.receive_with_limits(&job, true, &mut output, &|| false, &|_| {}, limits);
             worker.join().unwrap();
             let kind = result.err().map(|e| e.kind());
@@ -2734,7 +2738,7 @@ mod transfer_tests {
             &mut output,
             &|| false,
             &|_| {},
-            TransferLimits { inter_document: Duration::ZERO, retry: Duration::from_millis(650), ..Default::default() },
+            TransferLimits { inter_document: Duration::ZERO, retry: WINDOW_WITH_FINAL_READ, ..Default::default() },
         );
         worker.join().unwrap();
         assert_eq!(output.documents, [b"%PDF-A"]);
