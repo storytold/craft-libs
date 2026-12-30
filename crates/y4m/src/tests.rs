@@ -149,6 +149,16 @@ fn a_cut_or_damaged_frame_ends_the_file() {
     assert_eq!(open(b"YUV4MPEG2 W2 H2"), Err(Error::Malformed("no stream header")));
 }
 
+/// `yuv4mpeg(5)` writes an unknown frame rate as `0:0`, which means the same as no `F` parameter. The header is what
+/// dav1d 1.5.5 writes for an IVF file without a length, which aomenc makes when it writes to a pipe.
+#[test]
+fn an_unknown_frame_rate_is_not_an_error() {
+    let bytes = y4m("W4 H4 F0:0 Ip A1:1 C420jpeg", "FRAME", &[planes8(16, 4, 1, 2, 3), planes8(16, 4, 4, 5, 6)]);
+    let s = open(&bytes).unwrap();
+    assert_eq!((s.header.frame_rate, s.header.pixel_aspect, s.frames.len()), (None, Some((1, 1)), 2));
+    assert_eq!(frame(&s, &bytes, 1)[0], 4);
+}
+
 #[test]
 fn bad_headers_are_errors() {
     let h = |header: &str| open(&y4m(header, "FRAME", &[vec![0; 36]]));
@@ -156,7 +166,7 @@ fn bad_headers_are_errors() {
     assert_eq!(h("H4 F25:1"), Err(Error::Malformed("missing or zero size")));
     assert_eq!(h("Wx H4"), Err(Error::Malformed("invalid width")));
     assert_eq!(h("W6 H-4"), Err(Error::Malformed("invalid height")));
-    for rate in ["F0:0", "F25:0", "F-5:1", "F25", "Fa:b"] {
+    for rate in ["F25:0", "F0:1", "F-5:1", "F25", "Fa:b"] {
         assert_eq!(h(&format!("W6 H4 {rate}")), Err(Error::Malformed("invalid frame rate")), "{rate}");
     }
     assert_eq!(h("W6 H4 F25:1 C411"), Err(Error::UnsupportedColourSpace("411".into())));

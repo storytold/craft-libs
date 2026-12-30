@@ -4,7 +4,7 @@
 //! other tools added for high bit depths).
 //!
 //! The file starts with `YUV4MPEG2` and space-separated tagged parameters up to a newline: `W` and
-//! `H` (size), `F` (frame rate, `n:d`), `A` (pixel aspect, `n:d`, `0:0` unknown), `I` (interlacing),
+//! `H` (size), `F` (frame rate, `n:d`, `0:0` unknown), `A` (pixel aspect, `n:d`, `0:0` unknown), `I` (interlacing),
 //! `C` (colour space; `420jpeg` when absent) and `X` (extensions; `XCOLORRANGE=FULL` is read). Each
 //! frame is a `FRAME` line (with optional parameters of its own) followed by the Y, Cb and Cr planes
 //! (and an alpha plane for `444alpha`); samples above 8 bits are 16-bit little-endian.
@@ -146,7 +146,7 @@ pub struct Planes {
 pub struct Header {
     pub width: u32,
     pub height: u32,
-    /// Frame rate as numerator and denominator, both positive; `None` when the file names none.
+    /// Frame rate as numerator and denominator, both positive; `None` when absent or unknown (`0:0`).
     pub frame_rate: Option<(i64, i64)>,
     /// Pixel aspect ratio, both parts positive; `None` when absent or unknown (`0:0`).
     pub pixel_aspect: Option<(u32, u32)>,
@@ -177,6 +177,7 @@ impl Header {
                 'W' => width = v.parse().map_err(|_| Error::Malformed("invalid width"))?,
                 'H' => height = v.parse().map_err(|_| Error::Malformed("invalid height"))?,
                 'F' => match parse_ratio(v) {
+                    Some((0, 0)) => frame_rate = None,
                     Some((n, d)) if n > 0 && d > 0 => frame_rate = Some((n, d)),
                     _ => return Err(Error::Malformed("invalid frame rate")),
                 },
