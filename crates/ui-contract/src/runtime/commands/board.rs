@@ -2513,35 +2513,41 @@ pub fn bound_around<S: CommandSet>(ctx: &Context, at: Id, around: &CommandChain,
 }
 
 /// Whether the keymap binds `chord` to an enabled scoped command of the focused component's command chain, matched
-/// as the key stage matches the press. A key the focused stop would activate with is left to that command.
+/// as the key stage matches the press: a disabled command is passed over for the next binding, in an outer scope. A key
+/// the focused stop would activate with is left to that command.
 pub(crate) fn binds_scoped(ctx: &Context, chord: &Chord) -> bool {
     let viewport = pass::current_viewport(ctx);
     let focused = focus::record(ctx, viewport).focused;
     let layout = keys::layout_of(ctx);
-    let found = with(ctx, |board| {
+    let around = with(ctx, |board| {
         let chain = board.chains.get(&viewport).filter(|(id, _)| Some(*id) == focused).map(|(_, chain)| chain.clone())?;
         let ids: Vec<Id> = chain.ids().collect();
         let keys = board.key_scopes(&ids)?;
-        let hit = keys.press(&layout, &chord_input(chord), false, None)?;
-        // The lookup also ranks panels that share with the focused one and, with fallthrough, every other panel: only a
-        // binding that holds in a scope around the focus counts. That is the command's own scope, or the scope the
-        // binding names: an app command the app binds in a panel's scope (a Script panel's Shift+Right).
-        let platform = keys.keymap.platform();
-        let trigger = hit.trigger.effective(platform);
-        let bound_around = |command: &CommandRef| {
+        Some((chain, keys))
+    });
+    let Some((chain, keys)) = around else { return false };
+    // Key routing runs before the command board refreshes its focus vantage for this pass. Check the actual focused
+    // chain, so a focus that just entered a modal can reach its own commands without opening the modal to outsiders.
+    let enabled = |command: &CommandRef| {
+        let instance = with(ctx, |board| board.innermost(&chain, board.scope_of(command)));
+        resolve_once(ctx, command, instance, Reach::Chain(&chain), None).enabled
+    };
+    let press = Some((&mut Matcher::new(), pass::now(ctx), false, &enabled as &dyn Fn(&CommandRef) -> bool));
+    let Some(hit) = keys.press(&layout, &chord_input(chord), false, press) else { return false };
+    // The lookup also ranks panels that share with the focused one and, with fallthrough, every other panel: only a
+    // binding that holds in a scope around the focus counts. That is the command's own scope, or the scope the
+    // binding names: an app command the app binds in a panel's scope (a Script panel's Shift+Right).
+    let platform = keys.keymap.platform();
+    let trigger = hit.trigger.effective(platform);
+    with(ctx, |board| {
+        std::iter::once(&hit.command).chain(&hit.cycle).any(|command| {
             let home = board.scope_of(command);
             keys.keymap.bindings(command).iter().any(|binding| {
                 let scope = binding.scope.as_ref().map_or(home, |scope| scope.as_str());
                 binding.trigger.effective(platform) == trigger && keys.scopes.contains(&scope)
             })
-        };
-        let command = std::iter::once(&hit.command).chain(&hit.cycle).find(|command| bound_around(command))?.clone();
-        let instance = board.innermost(&chain, board.scope_of(&command));
-        Some((command, instance, chain))
-    });
-    // Key routing runs before the command board refreshes its focus vantage for this pass. Check the actual focused
-    // chain, so a focus that just entered a modal can reach its own commands without opening the modal to outsiders.
-    found.is_some_and(|(command, instance, chain)| resolve_once(ctx, &command, instance, Reach::Chain(&chain), None).enabled)
+        })
+    })
 }
 
 /// Where a shortcut pressed with focus in a menu or on a menu bar matches, and where a hit gives the focus back. The

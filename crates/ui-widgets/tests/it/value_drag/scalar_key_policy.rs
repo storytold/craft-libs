@@ -323,6 +323,44 @@ fn scalar_policy_hovered_row_leaves_an_arrow_to_an_enabled_command_scoped_around
     assert_eq!(down(true, false, Key::ArrowDown), (true, 0), "a command around another control does not take the arrow");
 }
 
+/// A command on Down, declared in a scope around [`ScopedDown`]'s.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, CommandSet)]
+#[command(prefix = "scalarOuterTrial", scope = "trial.scalarOuter")]
+#[non_exhaustive]
+enum OuterDown {
+    #[command(label = "Outer Step", default = "Down")]
+    Step,
+}
+
+const OUTER_DOWN: CommandScope = <OuterDown as CommandSet>::SCOPE;
+
+/// A disabled command in the nearest scope does not hide an enabled one that an outer scope binds to the same arrow.
+#[trial]
+fn scalar_policy_hovered_row_leaves_an_arrow_to_an_outer_scope_past_a_disabled_command() {
+    let state = Rc::new(RefCell::new((0.0, 0_u32)));
+    let held = Rc::clone(&state);
+    let mut fixture = Fixture::new(move |ui| {
+        let (value, ran) = &mut *held.borrow_mut();
+        Stack::new().command_scope(OUTER_DOWN).sizing(Sizing::Content).show(ui, |ui, cx| {
+            cx.publish(OuterDown::Step, CommandState::new());
+            while cx.take_command::<OuterDown>().is_some() {
+                *ran += 1;
+            }
+            Stack::new().command_scope(SCOPED_DOWN).sizing(Sizing::Content).show(ui, |ui, cx| {
+                cx.publish(ScopedDown::Step, CommandState::new().enabled(false));
+                Button::new("Inside").show(ui);
+            });
+        });
+        SliderField::new("Exposure", Bind::bound(value), -4.0..=4.0).step(0.01).key_policy(policy()).show_at(ui, ROWS[1]);
+    });
+    fixture.motion(MotionMode::Off).settle();
+    let focus = fixture.by_label("Inside").expect("the button shows");
+    fixture.access(AccessActionKind::Focus, &focus).settle();
+    fixture.frame(vec![pointer::moved(ROWS[1].min + Vec2::new(8.0, 8.0))]).settle();
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert_eq!(*state.borrow(), (0.0, 1), "the outer command runs and the hovered row keeps its value");
+}
+
 #[trial]
 fn scalar_policy_focused_trigger_does_not_let_hovered_rows_compete() {
     let mut rig = Rig::new(true, Some(ScalarKeyPolicy::new(0.04)));
