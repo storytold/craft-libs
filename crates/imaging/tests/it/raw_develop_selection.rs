@@ -428,3 +428,33 @@ fn beside_the_grid_a_pick_with_the_keys_in_the_filmstrip_is_alone_marked_before_
         assert_eq!(harness.rejected(), [false, true, false, false], "{orientation}");
     }
 }
+
+/// The raw picked is not beside the raw still shown: an edit made before the app answers, whose slider shows the settings
+/// of the raw on screen, changes that raw alone.
+#[trial]
+fn an_edit_made_before_the_app_shows_a_picked_raw_changes_the_raw_shown_alone() {
+    let mut harness = Harness::new(open());
+    harness.click_tile(2, Modifiers::NONE);
+    let _ = harness.events();
+    harness.set("exposure", json!(1.5)).expect("exposure");
+    harness.set("demosaic", json!("bilinear")).expect("demosaic");
+    harness.fixture.idle(4);
+    let held = harness.with(|hosted| {
+        let workspace = hosted.workspace();
+        (workspace.session().exposure, workspace.item_settings(2).map(|settings| settings.exposure), workspace.items()[2].demosaic)
+    });
+    assert_eq!(held, (1.5, Some(-0.5), Some(Demosaic::Ahd)), "the raw picked keeps its settings and demosaic");
+    assert!(!harness.events().iter().any(|event| matches!(event, RawDevelopEvent::Item { .. })), "and none are reported for it");
+}
+
+/// An app that could not open the raw picked selects none beside the raw it still shows: the next mark is that raw's.
+#[trial]
+fn a_pick_the_app_cannot_show_is_given_back_to_the_raw_shown() {
+    let mut harness = Harness::new(open());
+    harness.click_tile(2, Modifiers::NONE);
+    harness.with(|hosted| hosted.workspace_mut().select(&[])).expect("select");
+    harness.fixture.idle(4);
+    assert_eq!(harness.selected(), vec![0]);
+    harness.fixture.key(Key::Delete, Modifiers::ALT).idle(4);
+    assert_eq!(harness.rejected(), [true, false, false, false]);
+}

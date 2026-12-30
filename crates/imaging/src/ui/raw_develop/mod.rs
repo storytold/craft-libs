@@ -251,7 +251,8 @@ impl RawDevelopOpen {
 pub enum RawDevelopEvent {
     /// The settings changed.
     Settings(Box<EditEvent<RawDevelopSettings>>),
-    /// A filmstrip pick: the app keeps the current raw's settings and calls `show_item`.
+    /// A filmstrip pick: the app keeps the current raw's settings and calls `show_item`. When it cannot show the raw it
+    /// calls `select` with no raws, which selects the raw still shown again.
     Show(usize),
     /// An edit of the shown raw, its undo or redo, or a row of the settings menu changed filmstrip raw `index`, selected
     /// beside it: the app keeps its settings and demosaic for that raw.
@@ -825,10 +826,19 @@ impl RawDevelopWorkspace {
         Develop { settings: self.settings.clone(), items: self.items.clone() }
     }
 
+    /// The raws an edit of the shown raw changes too: the others selected. None from a pick until the app answers it: the
+    /// raw picked is no companion of the one still shown.
+    fn edited_beside(&self) -> Vec<usize> {
+        if self.apart && !self.swept {
+            return Vec::new();
+        }
+        self.selected().into_iter().filter(|index| *index != self.current).collect()
+    }
+
     /// Gives the other selected raws what changed from `before` to `after` in the shown raw's settings; each keeps its
     /// other settings. Reports each raw it changed.
     fn sync(&mut self, before: &RawDevelopSettings, after: &RawDevelopSettings) -> Vec<RawDevelopEvent> {
-        let others: Vec<usize> = self.selected().into_iter().filter(|index| *index != self.current).collect();
+        let others = self.edited_beside();
         if before == after || others.is_empty() {
             return Vec::new();
         }
@@ -857,7 +867,7 @@ impl RawDevelopWorkspace {
         if let Some(item) = self.filmstrip.get_mut(self.current) {
             item.demosaic = Some(demosaic);
         }
-        let others: Vec<usize> = self.selected().into_iter().filter(|index| *index != self.current).collect();
+        let others = self.edited_beside();
         let mut events = Vec::new();
         for index in others {
             if let Some(item) = self.filmstrip.get_mut(index)
