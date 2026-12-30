@@ -56,7 +56,13 @@ impl Decoder {
         for u in units {
             match u.code {
                 ParseCode::SequenceHeader => {
-                    self.seq = Some(SequenceHeader::parse(u.payload)?);
+                    let seq = SequenceHeader::parse(u.payload)?;
+                    if self.pending_field.is_some() && self.seq.as_ref() != Some(&seq) {
+                        self.pending_field = None;
+                        self.seq = Some(seq);
+                        return Err(Error::Invalid("VC-2 sequence header changed between the two fields of a frame"));
+                    }
+                    self.seq = Some(seq);
                 }
                 ParseCode::HighQualityPicture | ParseCode::LowDelayPicture => {
                     let seq = self.seq.as_ref().ok_or(Error::Invalid("VC-2 picture before sequence_header"))?;
@@ -71,10 +77,9 @@ impl Decoder {
                         out.push(pic);
                     }
                 }
-                ParseCode::EndOfSequence => {
-                    self.pending_field = None;
-                }
-                ParseCode::AuxiliaryData | ParseCode::PaddingData | ParseCode::Other(_) => {}
+                // Some encoders end the sequence after every field, so a held field stays: the next
+                // picture completes it if its sequence header is the same.
+                ParseCode::EndOfSequence | ParseCode::AuxiliaryData | ParseCode::PaddingData | ParseCode::Other(_) => {}
             }
         }
         Ok(out)
@@ -164,7 +169,7 @@ fn decode_picture_unit(seq: &SequenceHeader, code: ParseCode, payload: &[u8]) ->
         let src = &grids[0][y * py_w..y * py_w + pic_w];
         let dst = &mut frame.y[y * pic_w..(y + 1) * pic_w];
         for (d, &s) in dst.iter_mut().zip(src) {
-            *d = (s + offset).clamp(0, max_sample) as u16;
+            *d = s.saturating_add(offset).clamp(0, max_sample) as u16;
         }
     }
     for y in 0..ch {
@@ -173,10 +178,10 @@ fn decode_picture_unit(seq: &SequenceHeader, code: ParseCode, payload: &[u8]) ->
         let dst_u = &mut frame.cb[y * cw..(y + 1) * cw];
         let dst_v = &mut frame.cr[y * cw..(y + 1) * cw];
         for (d, &s) in dst_u.iter_mut().zip(src_u) {
-            *d = (s + offset).clamp(0, max_sample) as u16;
+            *d = s.saturating_add(offset).clamp(0, max_sample) as u16;
         }
         for (d, &s) in dst_v.iter_mut().zip(src_v) {
-            *d = (s + offset).clamp(0, max_sample) as u16;
+            *d = s.saturating_add(offset).clamp(0, max_sample) as u16;
         }
     }
 

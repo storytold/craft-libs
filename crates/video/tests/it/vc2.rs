@@ -468,3 +468,126 @@ fn hostile_and_invalid_inputs_return_errors_without_panicking() {
     cfg.depth = 6;
     assert!(Encoder::new(cfg).is_err());
 }
+
+/// `fields` coded as the pictures of one field-coded stream, each in a sequence of its own.
+fn field_stream(fields: &[Frame]) -> Vec<u8> {
+    let mut enc = Encoder::new(EncoderConfig::new(64, 32, ChromaFormat::Yuv422, 8)).expect("encoder");
+    let mut out = Vec::new();
+    for f in fields {
+        let packet = enc.encode(f).expect("encode field");
+        let mut seq = probe(&packet).expect("sequence header");
+        seq.height *= 2;
+        seq.interlaced = true;
+        seq.top_field_first = true;
+        seq.picture_coding_mode = 1;
+        for u in split_parse_units(&packet).expect("units") {
+            let payload = if u.code == ParseCode::SequenceHeader { seq.write().expect("header") } else { u.payload.to_vec() };
+            push_unit(&mut out, u.code, &payload);
+        }
+        push_unit(&mut out, ParseCode::EndOfSequence, &[]);
+    }
+    out
+}
+
+fn push_unit(out: &mut Vec<u8>, code: ParseCode, payload: &[u8]) {
+    out.extend_from_slice(&PARSE_INFO_PREFIX);
+    out.push(code.byte());
+    out.extend_from_slice(&(13 + payload.len() as u32).to_be_bytes());
+    out.extend_from_slice(&[0; 4]);
+    out.extend_from_slice(payload);
+}
+
+#[test]
+fn fields_in_sequences_of_their_own_still_make_a_frame() {
+    let fields = [synth_frame(64, 32, ChromaFormat::Yuv422, 8, 0), synth_frame(64, 32, ChromaFormat::Yuv422, 8, 3)];
+    let alone: Vec<Frame> = fields
+        .iter()
+        .map(|f| {
+            let mut enc = Encoder::new(EncoderConfig::new(64, 32, ChromaFormat::Yuv422, 8)).expect("encoder");
+            decode_frame(&enc.encode(f).expect("encode")).expect("decode")
+        })
+        .collect();
+    let frames = Decoder::new().decode(&field_stream(&fields)).expect("decode fields");
+    assert_eq!(frames.len(), 1);
+    for (y, row) in frames[0].y.chunks(64).enumerate() {
+        assert_eq!(row, &alone[y % 2].y[y / 2 * 64..(y / 2 + 1) * 64], "row {y}");
+    }
+}
+
+#[test]
+fn a_field_is_never_paired_across_a_changed_header() {
+    let field = synth_frame(64, 32, ChromaFormat::Yuv422, 8, 0);
+    let mut stream = field_stream(std::slice::from_ref(&field));
+    let mut seq = probe(&stream).expect("sequence header");
+    seq.width *= 2;
+    push_unit(&mut stream, ParseCode::SequenceHeader, &seq.write().expect("header"));
+    assert!(matches!(Decoder::new().decode(&stream), Err(Error::Invalid(_))));
+}
+
+/// `bits` (spaces ignored) as bytes, filled up with `fill`.
+fn bytes_of(bits: &str, fill: char) -> Vec<u8> {
+    let mut b: Vec<char> = bits.chars().filter(|c| !c.is_whitespace()).collect();
+    while !b.len().is_multiple_of(8) {
+        b.push(fill);
+    }
+    b.chunks(8).map(|c| c.iter().fold(0, |v, &x| (v << 1) | u8::from(x == '1'))).collect()
+}
+
+/// `value` as an interleaved Exp-Golomb code.
+fn uint(value: u32) -> String {
+    let digits = format!("{:b}", u64::from(value) + 1);
+    digits[1..].chars().map(|c| format!("0{c}")).collect::<String>() + "1"
+}
+
+/// An 8x8 Haar picture of depth 1 in one slice, with the given luma bytes and header variations.
+fn small_picture(version: u8, extended: &str, scaler: u32, luma: &[u8]) -> Vec<u8> {
+    let mut enc = Encoder::new(EncoderConfig::new(64, 32, ChromaFormat::Yuv444, 8)).expect("encoder");
+    let mut seq = probe(&enc.encode(&synth_frame(64, 32, ChromaFormat::Yuv444, 8, 0)).expect("encode")).expect("sequence header");
+    (seq.width, seq.height, seq.version_major) = (8, 8, version);
+    let mut out = Vec::new();
+    push_unit(&mut out, ParseCode::SequenceHeader, &seq.write().expect("header"));
+    let header = [uint(3), uint(1), extended.into(), uint(1), uint(1), uint(0), uint(scaler), "0".into()].concat();
+    let mut picture = vec![0; 4];
+    picture.extend(bytes_of(&header, '0'));
+    picture.extend([0, u8::try_from(luma.len() / scaler as usize).expect("length")]);
+    picture.extend(luma);
+    picture.extend([0, 0]);
+    push_unit(&mut out, ParseCode::HighQualityPicture, &picture);
+    out
+}
+
+#[test]
+fn slice_size_scaler_may_exceed_one_byte() {
+    let mut luma = bytes_of(&format!("{}0", uint(40)), '1');
+    let small = decode_frame(&small_picture(2, "", 1, &luma)).expect("scaler 1");
+    luma.resize(256, 0xFF);
+    let large = decode_frame(&small_picture(2, "", 256, &luma)).expect("scaler 256");
+    assert_eq!(small.y, large.y);
+    assert_ne!(small.y[0], small.y[63], "the coefficient reaches the picture");
+}
+
+#[test]
+fn a_different_horizontal_wavelet_is_refused_not_ignored() {
+    let same = format!("1{}0", uint(3));
+    let other = format!("1{}0", uint(1));
+    assert!(decode_frame(&small_picture(3, &same, 1, &[])).is_ok());
+    assert!(matches!(decode_frame(&small_picture(3, &other, 1, &[])), Err(Error::Unsupported(_))));
+}
+
+#[test]
+fn extreme_coefficients_and_signal_ranges_do_not_overflow() {
+    // The longest codes: every data bit 0, then every data bit 1, both signs.
+    for pair in ["00", "01"] {
+        for sign in ["0", "1"] {
+            let luma = bytes_of(&format!("{}1{sign}", pair.repeat(31)), '1');
+            let _ = decode_frame(&small_picture(2, "", 1, &luma));
+        }
+    }
+    let stream = small_picture(2, "", 1, &[]);
+    let mut seq = probe(&stream).expect("sequence header");
+    seq.signal_range.luma_offset = i32::MAX;
+    seq.signal_range.luma_excursion = i32::MAX;
+    let mut hostile = Vec::new();
+    push_unit(&mut hostile, ParseCode::SequenceHeader, &seq.write().expect("header"));
+    assert!(matches!(probe(&hostile), Err(Error::Unsupported(_))));
+}

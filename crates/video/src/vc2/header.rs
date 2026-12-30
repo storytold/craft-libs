@@ -177,7 +177,7 @@ pub fn read_sint_bounded(r: &mut BitReader<'_>, bits_left: &mut usize) -> i32 {
             break;
         }
     }
-    let mag = (value - 1) as i32;
+    let mag = i32::try_from(value - 1).unwrap_or(i32::MAX);
     if mag == 0 {
         return 0;
     }
@@ -353,18 +353,19 @@ impl SequenceHeader {
         if r.read_bit().map_err(|_| Error::Truncated)? {
             let idx = read_uint(&mut r)?;
             if idx == 0 {
-                let luma_offset = read_uint(&mut r)? as i32;
-                let luma_excursion = read_uint(&mut r)? as i32;
-                let chroma_offset = read_uint(&mut r)? as i32;
-                let chroma_excursion = read_uint(&mut r)? as i32;
+                let mut bounded = || -> Result<i32> {
+                    let v = read_uint(&mut r)?;
+                    if v > 0xFFFF { Err(Error::Unsupported("VC-2 signal range above 16 bits")) } else { Ok(v as i32) }
+                };
+                let (luma_offset, luma_excursion, chroma_offset, chroma_excursion) = (bounded()?, bounded()?, bounded()?, bounded()?);
                 if luma_excursion <= 0 || chroma_excursion <= 0 {
                     return Err(Error::Invalid("signal range excursion must be positive"));
                 }
                 let max_val = (luma_offset + luma_excursion).max(chroma_offset + chroma_excursion / 2);
-                let bit_depth = (32 - (max_val as u32).leading_zeros()).clamp(8, 16) as u8;
-                if bit_depth > 16 {
+                if max_val > 0xFFFF {
                     return Err(Error::Unsupported("VC-2 bit depth above 16"));
                 }
+                let bit_depth = (32 - (max_val as u32).leading_zeros()).max(8) as u8;
                 let full_range = luma_offset == 0 && luma_excursion == (1 << bit_depth) - 1;
                 signal_range = SignalRange { luma_offset, luma_excursion, chroma_offset, chroma_excursion, bit_depth, full_range };
             } else {
@@ -556,7 +557,7 @@ pub struct TransformParams {
     pub slices_y: usize,
     /// `slice_prefix_bytes` in High Quality (`0xE8`) pictures.
     pub slice_prefix_bytes: usize,
-    /// `slice_size_scaler` in High Quality (`0xE8`) pictures (`1..=255`).
+    /// `slice_size_scaler` in High Quality (`0xE8`) pictures (at least 1).
     pub slice_size_scaler: usize,
     /// `(slice_bytes_numerator, slice_bytes_denominator)` in Low Delay (`0xC8`) pictures.
     pub ld_slice_bytes: (usize, usize),
@@ -583,8 +584,8 @@ impl TransformParams {
         if version_major >= 3 {
             // Extended transform parameters (SMPTE ST 2042-1:2017 §12.4.4): asymmetric horizontal-only transform
             let asym_filter = r.read_bit().map_err(|_| Error::Truncated)?;
-            if asym_filter {
-                let _wavelet_ho = read_uint(&mut r)?;
+            if asym_filter && read_uint(&mut r)? != w_idx {
+                return Err(Error::Unsupported("VC-2 horizontal wavelet different from the vertical one"));
             }
             let asym_depth = r.read_bit().map_err(|_| Error::Truncated)?;
             if asym_depth {
@@ -605,7 +606,7 @@ impl TransformParams {
             ParseCode::HighQualityPicture => {
                 let prefix = read_uint(&mut r)? as usize;
                 let scaler = read_uint(&mut r)? as usize;
-                if scaler == 0 || scaler > 255 || prefix > 1024 {
+                if scaler == 0 || prefix > 1024 {
                     return Err(Error::Invalid("invalid HQ slice_prefix_bytes or slice_size_scaler"));
                 }
                 (prefix, scaler, (0, 1))
