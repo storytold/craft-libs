@@ -13,6 +13,7 @@
 //!   isn't deleted while the record is there, and a later call tries again.
 //! - The install failed, and stopped while it had a file out that it took for its new one. When another program
 //!   had just put that file there, it goes back. It stays for the user when something else has its place by now.
+//!   When it is a copy of the new file, the old one stays for the user first.
 //!
 //! What a later call does to an old file that still waits ([`WaitingFile`]):
 //!
@@ -119,8 +120,12 @@ impl NewFile {
     /// Whether the file at `path` in the temporary folder open as `stage` is this one.
     fn is_at(&self, stage: &Dir, path: &Path) -> std::io::Result<bool> {
         let written = find_staged(stage, path)?.modified().ok().map(|time| time.into_std());
-        Ok((self.written.is_none() || written == self.written)
-            && read_staged(stage, path, MAX_FILE_BYTES)?.is_some_and(|bytes| sha256_hex(&bytes) == self.sha256))
+        Ok((self.written.is_none() || written == self.written) && self.has_bytes_of(stage, path)?)
+    }
+
+    /// Whether the file at `path` in the temporary folder open as `stage` has the same bytes.
+    fn has_bytes_of(&self, stage: &Dir, path: &Path) -> std::io::Result<bool> {
+        Ok(read_staged(stage, path, MAX_FILE_BYTES)?.is_some_and(|bytes| sha256_hex(&bytes) == self.sha256))
     }
 }
 
@@ -213,6 +218,17 @@ impl Record {
         };
         // Before the old files, as it was in their place last.
         for file in &self.files {
+            if file.out.is_none() && !is_held(&file.name) {
+                let is_kept = keep_old_of_copy(stage, dir, file);
+                if !matches!(is_kept, Ok(false)) {
+                    stays.insert(file.name.as_str());
+                }
+                if let Err(error) = is_kept {
+                    // The copy waits with it.
+                    result = result.and(Err(error));
+                    continue;
+                }
+            }
             let theirs = put_theirs_back(&mut folder, stage, dir, &path, file);
             count += usize::from(matches!(theirs, Ok(true)));
             result = result.and(theirs.map(drop));
@@ -231,6 +247,17 @@ impl Record {
         }
         (count, result)
     }
+}
+
+/// Keeps the old file of `file` for the user when what the install took out as its new one is another program's copy
+/// with the same bytes, and tells whether it did. Once that copy is back in the family's folder, nothing tells it from
+/// the install's own file, for which the old one goes.
+fn keep_old_of_copy(stage: &Dir, dir: &Path, file: &NewFile) -> std::io::Result<bool> {
+    let taken = dir.join(new_name(&file.name));
+    if !has_old(stage, &file.name) || !is_staged(stage, &taken)? || file.is_at(stage, &taken)? || !file.has_bytes_of(stage, &taken)? {
+        return Ok(false);
+    }
+    keep_for_user(stage, &dir.join(old_name(&file.name))).map(|()| true)
 }
 
 /// Puts what an install had taken out as its new `file` back into the family's folder at `path`, open as `folder`, when

@@ -122,6 +122,39 @@ fn a_failed_install_records_its_fonts_before_it_takes_them_out() {
     assert_eq!(names, [&serde_json::json!("A.ttf"), &serde_json::json!("B.ttf"), &serde_json::Value::Null]);
 }
 
+/// An install that fails and is cut short takes out another program's copy of its new font, which had replaced one. The
+/// copy goes back, and the replaced font stays for the user.
+#[test]
+fn a_replaced_font_is_kept_when_a_copy_of_the_new_one_has_its_place() {
+    let root = Root(std::env::temp_dir().join(format!("craft-font-store-copied-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&root.0);
+    let (running, family) = (root.0.join("running"), root.0.join("running/family"));
+    std::fs::create_dir_all(&family).unwrap();
+    let font = family.join("A.ttf");
+    std::fs::write(&font, b"old").unwrap();
+    let stage = Stage::new(&running).unwrap();
+    let staged = [stage.write("A.ttf", b"new").unwrap()];
+    let commit = Commit::apply(Folder::ByPath(family), &stage, &staged, &go_on).unwrap();
+    let copy = || {
+        std::fs::remove_file(&font).unwrap();
+        std::fs::write(&font, b"new").unwrap();
+        std::fs::File::options().write(true).open(&font).unwrap().set_modified(SystemTime::UNIX_EPOCH).unwrap();
+    };
+    commit.take_new_out(&commit.moved[0], &copy, &|| {}).unwrap();
+
+    let store = FontStore::new(root.0.join("stopped"), crate::store::Caller::User);
+    copy_folder(&running, &store.dir);
+    let (font, old) = (store.dir.join("family/A.ttf"), store.dir.join(STAGING).join(stage.dir.file_name().unwrap()).join("A.ttf.old"));
+    for _ in 0..2 {
+        drop(store.lock().unwrap());
+        assert_eq!(std::fs::read(&font).unwrap(), b"new");
+        assert_eq!(std::fs::metadata(&font).unwrap().modified().unwrap(), SystemTime::UNIX_EPOCH, "it is the copy");
+        assert_eq!(std::fs::read(&old).unwrap(), b"old");
+    }
+    let staging = open_or_create_folder(&store.dir.join(STAGING)).unwrap();
+    assert!(is_waiting(&staging, Path::new(stage.dir.file_name().unwrap())), "the sweep passes over it");
+}
+
 /// Another program puts its font in the place of a new one right before that one is taken out again, and the process ends
 /// then. Its font goes back, also one with the same bytes, or stays for the user when something else has the place by now.
 #[test]
