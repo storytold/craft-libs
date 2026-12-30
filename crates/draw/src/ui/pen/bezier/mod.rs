@@ -1052,7 +1052,12 @@ impl<'a> BezierOverlay<'a> {
     /// The selection of `anchors` and `segment` of `path`. On the selection's path it keeps the subpaths shown and
     /// adds those of the selected anchors and segment, so a selected anchor always shows.
     fn selecting(&self, path: u64, anchors: Vec<KnotRef>, segment: Option<KnotRef>) -> PathSelection {
-        let shown = self.selection.shown.as_ref().filter(|_| self.selection.path == Some(path)).map(|shown| {
+        Self::selecting_after(self.selection, path, anchors, segment)
+    }
+
+    /// [`selecting`](Self::selecting) with `before` as the selection it follows.
+    fn selecting_after(before: &PathSelection, path: u64, anchors: Vec<KnotRef>, segment: Option<KnotRef>) -> PathSelection {
+        let shown = before.shown.as_ref().filter(|_| before.path == Some(path)).map(|shown| {
             let mut shown = shown.clone();
             for subpath in anchors.iter().chain(&segment).map(|k| k.subpath) {
                 if !shown.contains(&subpath) {
@@ -1723,9 +1728,10 @@ impl<'a> BezierOverlay<'a> {
         self.report.select = Some(self.selecting(path, anchors, None));
     }
 
-    /// Runs the keys that pick a part or select anchors, in the order they were pressed, each from what the ones before
-    /// it left. Returns the focused part and the selection an arrow of the same pass acts on: what the keys before it
-    /// left, not what a later one picks. No selection stands for the one the pass began with.
+    /// Runs the keys that pick a part or select anchors, in the order they were pressed, each from the focused part and
+    /// the selection the ones before it left; the parts to pick from are those the pass began with. Returns the focused
+    /// part and the selection an arrow of the same pass acts on: what the keys before it left, not what a later one
+    /// picks. No selection stands for the one the pass began with.
     fn run_picks<'i>(
         &mut self,
         cx: &mut Cx<'_, Self>,
@@ -1765,7 +1771,7 @@ impl<'a> BezierOverlay<'a> {
                 Intent::Move(mv, mods) => (mv, mods),
                 Intent::Edit(EditCommand::SelectAll) if keyed => {
                     if let Some(path) = Self::focused_path(base.path, paths, focused) {
-                        selection = Some(self.selecting(path.key, path.knot_refs().collect(), None));
+                        selection = Some(Self::selecting_after(base, path.key, path.knot_refs().collect(), None));
                         self.report.select.clone_from(&selection);
                     }
                     continue;
@@ -1792,7 +1798,7 @@ impl<'a> BezierOverlay<'a> {
                 if !anchors.contains(&item.knot) {
                     anchors.push(item.knot);
                 }
-                selection = Some(self.selecting(item.key, anchors, None));
+                selection = Some(Self::selecting_after(base, item.key, anchors, None));
                 self.report.select.clone_from(&selection);
             }
         }

@@ -1293,7 +1293,9 @@ fn an_arrow_before_a_page_key_of_the_same_frame_moves_the_anchor_selected_before
     assert_eq!(h.state.borrow().selection.anchors, [kr(1)]);
 }
 
-// Picking keys of one frame build on each other, as in frames of their own, with an arrow after them or without.
+// Picking keys of one frame each start from the focused part and the selection the one before left, with an arrow after
+// them or without. The parts they step through stay those of the frame's start: a handle that only a new selection shows
+// is not among them.
 #[trial]
 fn picking_keys_of_one_frame_each_go_on_from_the_one_before() {
     let (plain, shift) = (egui::Modifiers::NONE, egui::Modifiers::SHIFT);
@@ -1315,6 +1317,19 @@ fn picking_keys_of_one_frame_each_go_on_from_the_one_before() {
             }
         }
     }
+}
+
+// Select All shows every subpath of the path, and Home in the same frame keeps them shown.
+#[trial]
+fn a_pick_after_select_all_in_one_frame_keeps_the_subpaths_it_showed() {
+    let plain = egui::Modifiers::NONE;
+    let mut h = harness(vec![path_b()]);
+    h.update(|st| st.selection = sel(2, &[(0, 1)]).shown(Some(vec![0])));
+    h.fixture.key(egui::Key::Tab, plain).key(egui::Key::Tab, plain).settle();
+    assert_eq!(h.state.borrow().selection.shown, Some(vec![0]), "one subpath shows at first");
+    h.fixture.frame(presses(&[(egui::Key::A, egui::Modifiers::COMMAND), (egui::Key::Home, plain)]));
+    let picked = h.state.borrow().selection.clone();
+    assert_eq!((picked.anchors, picked.shown), (vec![kr(0)], Some(vec![0, 1])));
 }
 
 // With a handle focused, Home and an arrow in one frame move the anchor Home picked, not the handle left behind.
