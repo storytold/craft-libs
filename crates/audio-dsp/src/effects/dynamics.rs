@@ -753,6 +753,19 @@ mod tests {
         }
     }
 
+    /// Bright material with a true peak of 0 dBTP is turned down by the whole way to the ceiling.
+    #[test]
+    fn limiter_holds_the_true_peak_of_bright_material() {
+        for sr in [48_000.0, 44_100.0] {
+            let mut lim = Limiter::new(sr, 1);
+            lim.set_param("ceiling", -6.0);
+            let mut x = bright_crests(f64::from(sr), 100);
+            lim.process(&mut [&mut x]);
+            let over = 6.0 - lim.gain_reduction_db();
+            assert!(over < 0.15, "{sr} Hz: the true peak ends {over} dB over the ceiling");
+        }
+    }
+
     #[test]
     fn limiter_is_transparent_below_ceiling_with_reported_latency() {
         let mut lim = Limiter::new(SR, 1);

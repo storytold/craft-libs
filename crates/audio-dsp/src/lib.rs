@@ -503,6 +503,18 @@ pub(crate) mod testutil {
         out
     }
 
+    /// `periods` bursts of tones from 12 to 20.1 kHz, 300 Hz apart, that all crest together 3/8 of
+    /// a sample after one: the true peak is 1.0, and no sample reaches it. The rate must be a
+    /// multiple of 300 Hz.
+    pub fn bright_crests(sr: f64, periods: usize) -> Vec<f32> {
+        let period = (sr / 300.0) as usize;
+        let crest = (period / 2) as f64 + 0.375;
+        let tones = (40..=67).map(|k| f64::from(k) * 300.0);
+        let count = tones.clone().count() as f64;
+        let at = |i: usize| tones.clone().map(|f| (2.0 * std::f64::consts::PI * f * (i as f64 - crest) / sr).cos()).sum::<f64>();
+        (0..periods * period).map(|i| (at(i) / count) as f32).collect()
+    }
+
     pub fn sine(freq: f64, amp: f64, sr: f64, n: usize, phase: f64) -> Vec<f32> {
         (0..n).map(|i| (amp * (2.0 * std::f64::consts::PI * freq * i as f64 / sr + phase).sin()) as f32).collect()
     }

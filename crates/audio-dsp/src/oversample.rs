@@ -162,6 +162,25 @@ mod tests {
         assert!((peak - 1.0).abs() < 0.02, "peak {peak}");
     }
 
+    /// Every phase passes a tone of the audio band at its own level, up to 20 kHz.
+    #[test]
+    fn phases_are_flat_up_to_20_khz() {
+        for (rate, factor) in [(48_000.0, 4), (88_200.0, 2), (96_000.0, 2)] {
+            let bank = PolyphaseBank::new(factor);
+            for hz in (1..=20).map(|k| f64::from(k) * 1000.0) {
+                let w = 2.0 * PI * hz / rate;
+                for (p, phase) in bank.coeffs.as_chunks::<TAPS_PER_PHASE>().0.iter().enumerate() {
+                    let (re, im) = phase.iter().enumerate().fold((0.0, 0.0), |(re, im), (j, &c)| {
+                        let (sin, cos) = (w * j as f64).sin_cos();
+                        (re + f64::from(c) * cos, im + f64::from(c) * sin)
+                    });
+                    let db = 20.0 * re.hypot(im).log10();
+                    assert!(db.abs() < 0.05, "{hz} Hz at {rate} Hz, phase {p}: {db} dB");
+                }
+            }
+        }
+    }
+
     /// The previous sequential-sum interpolator.
     fn push_peak_reference(ip: &mut Interpolator, bank: &PolyphaseBank, x: f32) -> f32 {
         ip.pos = if ip.pos == 0 { TAPS_PER_PHASE - 1 } else { ip.pos - 1 };
