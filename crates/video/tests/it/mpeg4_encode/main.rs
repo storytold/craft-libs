@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use craft_video::mpeg4::{ColorConfig, Encoder, EncoderConfig, Error, Packet, RateControl, YuvFrame};
+use craft_video::mpeg4::{AspOptions, ColorConfig, Encoder, EncoderConfig, Error, Packet, RateControl, YuvFrame};
 
 struct Yuv {
     w: usize,
@@ -108,9 +108,13 @@ struct Encoded {
 
 /// Encode `n` frames, keeping the encoder's reconstruction of each in display order.
 fn encode(cfg: EncoderConfig, n: usize) -> Encoded {
+    encode_asp(cfg, AspOptions::default(), n)
+}
+
+fn encode_asp(cfg: EncoderConfig, asp: AspOptions, n: usize) -> Encoded {
     let (w, h) = (cfg.width as usize, cfg.height as usize);
-    let b_frames = cfg.b_frames;
-    let mut enc = Encoder::new(cfg).expect("encoder");
+    let b_frames = asp.b_frames;
+    let mut enc = Encoder::with_asp(cfg, asp).expect("encoder");
     let (mut packets, mut recon, mut src) = (Vec::new(), Vec::new(), Vec::new());
     for t in 0..n {
         let pic = synth(w, h, t);
@@ -138,9 +142,13 @@ fn encode(cfg: EncoderConfig, n: usize) -> Encoded {
 /// ffmpeg decodes the stream without a diagnostic, frame for frame, to the encoder's own
 /// reconstruction (within IDCT rounding) and close to the source.
 fn check_against_ffmpeg(name: &str, cfg: EncoderConfig, n: usize, min_psnr: f64) {
+    check_asp_against_ffmpeg(name, cfg, AspOptions::default(), n, min_psnr);
+}
+
+fn check_asp_against_ffmpeg(name: &str, cfg: EncoderConfig, asp: AspOptions, n: usize, min_psnr: f64) {
     let Some(ff) = ffmpeg() else { return };
     let (w, h) = (cfg.width as usize, cfg.height as usize);
-    let Encoded { packets, recon, src, .. } = encode(cfg, n);
+    let Encoded { packets, recon, src, .. } = encode_asp(cfg, asp, n);
     let path = out_dir(name).join("stream.m4v");
     write_stream(&path, &packets);
     let (diag, dec) = ffmpeg_decode(&ff, &path);
@@ -266,9 +274,10 @@ fn keyframes_follow_keyint_and_requests() {
 #[test]
 fn b_frame_gop_closes_before_the_next_keyframe() {
     let mut cfg = EncoderConfig::new(32, 32, 25, 1);
+    let mut asp = AspOptions::default();
     cfg.keyint = 3;
-    cfg.b_frames = 1;
-    let mut enc = Encoder::new(cfg).expect("encoder");
+    asp.b_frames = 1;
+    let mut enc = Encoder::with_asp(cfg, asp).expect("encoder");
     let frames: Vec<_> = (0..5).map(|t| synth(32, 32, t)).collect();
     let mut packets = Vec::new();
     for frame in &frames {
@@ -279,9 +288,10 @@ fn b_frame_gop_closes_before_the_next_keyframe() {
     assert_eq!(packets.iter().map(|p| (p.pts, p.keyframe)).collect::<Vec<_>>(), [(0, true), (2, false), (1, false), (3, true), (4, false)]);
 
     let mut cfg = EncoderConfig::new(32, 32, 25, 1);
+    let mut asp = AspOptions::default();
     cfg.keyint = 1;
-    cfg.b_frames = 1;
-    let mut enc = Encoder::new(cfg).expect("encoder");
+    asp.b_frames = 1;
+    let mut enc = Encoder::with_asp(cfg, asp).expect("encoder");
     for (pts, frame) in frames.iter().enumerate() {
         let packets = enc.encode_packets(&frame.frame()).expect("encode");
         assert_eq!(packets.len(), 1);
@@ -372,13 +382,14 @@ fn ac_prediction_uses_reconstructed_coefficients_after_clipping() {
     let Some(ff) = ffmpeg() else { return };
     let (w, h) = (16usize, 32usize);
     let mut cfg = EncoderConfig::new(w as u32, h as u32, 25, 1);
+    let mut asp = AspOptions::default();
     cfg.rate = RateControl::Quant(1);
-    cfg.ac_prediction = true;
-    cfg.mpeg_quant = true;
+    asp.ac_prediction = true;
+    asp.mpeg_quant = true;
     let mut intra_matrix = [255u8; 64];
     intra_matrix[0] = 8;
     intra_matrix[1] = 1;
-    cfg.intra_matrix = Some(intra_matrix);
+    asp.intra_matrix = Some(intra_matrix);
 
     let mut y = vec![128u8; w * h];
     for by in 0..4 {
@@ -401,7 +412,7 @@ fn ac_prediction_uses_reconstructed_coefficients_after_clipping() {
     }
     let c = vec![128u8; w * h / 4];
     let frame = YuvFrame { y: &y, u: &c, v: &c, y_stride: w, uv_stride: w / 2 };
-    let mut enc = Encoder::new(cfg).expect("encoder");
+    let mut enc = Encoder::with_asp(cfg, asp).expect("encoder");
     let packet = enc.encode(&frame).expect("encode");
     let recon = enc.reconstruction().expect("reconstruction");
     let want = [recon.y, recon.u, recon.v].concat();
@@ -453,20 +464,22 @@ fn packets_play_from_an_avi_file() {
 #[test]
 fn ffmpeg_decodes_ac_prediction_and_four_mv() {
     let mut cfg = EncoderConfig::new(176, 144, 25, 1);
+    let mut asp = AspOptions::default();
     cfg.rate = RateControl::Quant(3);
     cfg.keyint = 10;
-    cfg.ac_prediction = true;
-    cfg.four_mv = true;
-    check_against_ffmpeg("ac_pred_4mv", cfg, 24, 34.0);
+    asp.ac_prediction = true;
+    asp.four_mv = true;
+    check_asp_against_ffmpeg("ac_pred_4mv", cfg, asp, 24, 34.0);
 }
 
 #[test]
 fn ffmpeg_decodes_mpeg_quant_default_and_custom_matrices() {
     let mut cfg = EncoderConfig::new(160, 120, 25, 1);
+    let mut asp = AspOptions::default();
     cfg.rate = RateControl::Quant(3);
     cfg.keyint = 8;
-    cfg.mpeg_quant = true;
-    check_against_ffmpeg("mpeg_quant_default", cfg.clone(), 20, 33.0);
+    asp.mpeg_quant = true;
+    check_asp_against_ffmpeg("mpeg_quant_default", cfg.clone(), asp.clone(), 20, 33.0);
 
     let mut intra = [16u8; 64];
     intra[0] = 8;
@@ -474,42 +487,44 @@ fn ffmpeg_decodes_mpeg_quant_default_and_custom_matrices() {
         *slot = (12 + (i as u8 % 20)).max(1);
     }
     let non_intra: [u8; 64] = std::array::from_fn(|i| 16 + (i as u8 % 16));
-    cfg.intra_matrix = Some(intra);
-    cfg.non_intra_matrix = Some(non_intra);
-    check_against_ffmpeg("mpeg_quant_custom", cfg, 20, 33.0);
+    asp.intra_matrix = Some(intra);
+    asp.non_intra_matrix = Some(non_intra);
+    check_asp_against_ffmpeg("mpeg_quant_custom", cfg, asp, 20, 33.0);
 }
 
 #[test]
 fn ffmpeg_decodes_quarter_sample_and_video_packets() {
     let mut cfg = EncoderConfig::new(176, 144, 25, 1);
+    let mut asp = AspOptions::default();
     cfg.rate = RateControl::Quant(3);
     cfg.keyint = 10;
-    cfg.quarter_sample = true;
-    cfg.four_mv = true;
-    cfg.ac_prediction = true;
-    cfg.slice_mbs = Some(15);
-    check_against_ffmpeg("qpel_slices", cfg, 20, 34.0);
+    asp.quarter_sample = true;
+    asp.four_mv = true;
+    asp.ac_prediction = true;
+    asp.slice_mbs = Some(15);
+    check_asp_against_ffmpeg("qpel_slices", cfg, asp, 20, 34.0);
 }
 
 #[test]
 fn ffmpeg_decodes_b_frames_and_packed_b_frames() {
     // In-tree ASP roundtrip coverage depends on the MPEG-4 decoder work tracked by #3192/#3188.
     let mut cfg = EncoderConfig::new(160, 112, 25, 1);
+    let mut asp = AspOptions::default();
     cfg.rate = RateControl::Quant(3);
     cfg.keyint = 12;
-    cfg.b_frames = 2;
-    cfg.ac_prediction = true;
-    cfg.four_mv = true;
-    cfg.mpeg_quant = true;
-    cfg.quarter_sample = true;
-    cfg.slice_mbs = Some(14);
-    check_against_ffmpeg("asp_b_frames", cfg.clone(), 19, 32.0);
+    asp.b_frames = 2;
+    asp.ac_prediction = true;
+    asp.four_mv = true;
+    asp.mpeg_quant = true;
+    asp.quarter_sample = true;
+    asp.slice_mbs = Some(14);
+    check_asp_against_ffmpeg("asp_b_frames", cfg.clone(), asp.clone(), 19, 32.0);
 
-    cfg.b_frames = 1;
-    let Encoded { packets: unpacked_pkts, recon: unpacked_recon, .. } = encode(cfg.clone(), 19);
+    asp.b_frames = 1;
+    let Encoded { packets: unpacked_pkts, recon: unpacked_recon, .. } = encode_asp(cfg.clone(), asp.clone(), 19);
     assert!(unpacked_pkts.iter().all(|p| p.quant == 3), "fixed quantiser applies to B-VOPs too");
-    cfg.packed_b_frames = true;
-    let Encoded { packets: packed_pkts, recon: packed_recon, .. } = encode(cfg, 19);
+    asp.packed_b_frames = true;
+    let Encoded { packets: packed_pkts, recon: packed_recon, .. } = encode_asp(cfg, asp, 19);
     assert_eq!(packed_pkts.len(), 19, "packed B-frames with b_frames=1 produce one packet per input frame");
     assert_eq!(unpacked_pkts.len(), 19);
     assert_eq!(packed_recon.len(), unpacked_recon.len());
@@ -524,47 +539,67 @@ fn ffmpeg_decodes_b_frames_and_packed_b_frames() {
     assert!(packed_pkts[2].data.len() <= 8, "N-VOP placeholder is compact");
 
     let mut cfg = EncoderConfig::new(160, 112, 25, 1);
+    let mut asp = AspOptions::default();
     cfg.rate = RateControl::Quant(3);
     cfg.keyint = 12;
-    cfg.b_frames = 2;
-    cfg.packed_b_frames = true;
-    check_against_ffmpeg("asp_packed_two_b_frames", cfg, 20, 32.0);
+    asp.b_frames = 2;
+    asp.packed_b_frames = true;
+    check_asp_against_ffmpeg("asp_packed_two_b_frames", cfg, asp, 20, 32.0);
 }
 
 #[test]
 fn asp_config_validation() {
     let mut cfg = EncoderConfig::new(32, 32, 25, 1);
-    cfg.b_frames = 9;
-    assert!(matches!(Encoder::new(cfg.clone()), Err(Error::InvalidConfig(_))));
-    cfg.b_frames = 0;
-    cfg.slice_mbs = Some(0);
-    assert!(matches!(Encoder::new(cfg.clone()), Err(Error::InvalidConfig(_))));
-    cfg.slice_mbs = None;
-    cfg.intra_matrix = Some([16u8; 64]); // DC entry != 8
-    assert!(matches!(Encoder::new(cfg.clone()), Err(Error::InvalidConfig(_))));
+    let mut asp = AspOptions::default();
+    asp.b_frames = 9;
+    assert!(matches!(Encoder::with_asp(cfg.clone(), asp.clone()), Err(Error::InvalidConfig(_))));
+    asp.b_frames = 0;
+    asp.slice_mbs = Some(0);
+    assert!(matches!(Encoder::with_asp(cfg.clone(), asp.clone()), Err(Error::InvalidConfig(_))));
+    asp.slice_mbs = None;
+    asp.mpeg_quant = true;
+    asp.intra_matrix = Some([16u8; 64]); // DC entry != 8
+    assert!(matches!(Encoder::with_asp(cfg.clone(), asp.clone()), Err(Error::InvalidConfig(_))));
     let mut bad_mat = [16u8; 64];
     bad_mat[0] = 8;
     bad_mat[10] = 0;
-    cfg.intra_matrix = Some(bad_mat);
-    assert!(matches!(Encoder::new(cfg.clone()), Err(Error::InvalidConfig(_))));
+    asp.intra_matrix = Some(bad_mat);
+    assert!(matches!(Encoder::with_asp(cfg.clone(), asp.clone()), Err(Error::InvalidConfig(_))));
 
-    cfg.b_frames = 1;
-    cfg.intra_matrix = None;
+    asp.b_frames = 1;
+    asp.intra_matrix = None;
     cfg.width = 736;
     cfg.height = 576;
-    assert!(matches!(Encoder::new(cfg.clone()), Err(Error::InvalidDimensions(..))));
+    assert!(matches!(Encoder::with_asp(cfg.clone(), asp.clone()), Err(Error::InvalidDimensions(..))));
     cfg.width = 720;
-    assert!(Encoder::new(cfg).is_ok());
+    assert!(Encoder::with_asp(cfg, asp).is_ok());
 }
 
 #[test]
 fn packed_bitrate_groups_keep_the_same_rate_control_as_unpackaged_groups() {
     let mut cfg = EncoderConfig::new(160, 112, 25, 1);
+    let mut asp = AspOptions::default();
     cfg.rate = RateControl::Bitrate { kbps: 500 };
     cfg.keyint = 30;
-    cfg.b_frames = 2;
-    let Encoded { recon: unpacked, .. } = encode(cfg.clone(), 20);
-    cfg.packed_b_frames = true;
-    let Encoded { recon: packed, .. } = encode(cfg, 20);
+    asp.b_frames = 2;
+    let Encoded { recon: unpacked, .. } = encode_asp(cfg.clone(), asp.clone(), 20);
+    asp.packed_b_frames = true;
+    let Encoded { recon: packed, .. } = encode_asp(cfg, asp, 20);
     assert_eq!(packed, unpacked, "packing must not change coded-picture rate accounting");
+}
+
+#[test]
+fn asp_options_that_would_have_no_effect_are_refused() {
+    let mut packed = AspOptions::default();
+    packed.packed_b_frames = true;
+    assert!(matches!(Encoder::with_asp(EncoderConfig::new(32, 32, 25, 1), packed), Err(Error::InvalidConfig(_))), "packing needs B-VOPs");
+    let mut matrix = [16u8; 64];
+    matrix[0] = 8;
+    for non_intra in [false, true] {
+        let mut asp = AspOptions::default();
+        *(if non_intra { &mut asp.non_intra_matrix } else { &mut asp.intra_matrix }) = Some(matrix);
+        assert!(matches!(Encoder::with_asp(EncoderConfig::new(32, 32, 25, 1), asp.clone()), Err(Error::InvalidConfig(_))));
+        asp.mpeg_quant = true;
+        assert!(Encoder::with_asp(EncoderConfig::new(32, 32, 25, 1), asp).is_ok());
+    }
 }

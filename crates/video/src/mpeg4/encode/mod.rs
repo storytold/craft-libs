@@ -27,6 +27,8 @@
 //! let frame = YuvFrame { y: &y, u: &u, v: &v, y_stride: 640, uv_stride: 320 };
 //! let packet = enc.encode(&frame).unwrap();
 //! ```
+//!
+//! The tools beyond that basic configuration are [`AspOptions`], passed to [`Encoder::with_asp`].
 
 #![allow(clippy::needless_range_loop)]
 
@@ -111,6 +113,27 @@ pub struct EncoderConfig {
     /// `.m4v` elementary stream or an AVI file has them. Off for MP4 and Matroska, which carry
     /// them in the track header.
     pub headers_in_band: bool,
+}
+
+impl EncoderConfig {
+    /// Quantiser 4, an I-VOP at least every 250 frames, square pixels, headers in band.
+    pub fn new(width: u32, height: u32, fps_num: u32, fps_den: u32) -> Self {
+        EncoderConfig { width, height, fps_num, fps_den, rate: RateControl::Quant(4), keyint: 250, sar: (1, 1), color: None, headers_in_band: true }
+    }
+}
+
+/// Coding tools beyond the basic [`EncoderConfig`], for [`Encoder::with_asp`]. The default turns
+/// every tool off, which is what [`Encoder::new`] codes.
+///
+/// `b_frames`, `quarter_sample` and `mpeg_quant` make an Advanced Simple Profile stream; the other
+/// tools stay within Simple Profile. An option that would have no effect is refused rather than
+/// ignored: `packed_b_frames` without `b_frames`, and a custom matrix without `mpeg_quant`.
+///
+/// Non-exhaustive, so that a later tool is not a breaking change: start from `default()` and set
+/// fields.
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct AspOptions {
     /// Enable adaptive intra AC prediction (`ac_pred_flag`) with alternate horizontal and
     /// vertical coefficient scans (Tables 7-2 and 7-3).
     pub ac_prediction: bool,
@@ -118,11 +141,11 @@ pub struct EncoderConfig {
     pub four_mv: bool,
     /// Use MPEG quantisation matrices (`quant_type = 1`, §7.4.2.1) instead of H.263 quantisation.
     pub mpeg_quant: bool,
-    /// Custom 8×8 intra quantisation matrix in raster order when `mpeg_quant` is enabled; `None`
-    /// uses the ISO/IEC 14496-2 default intra matrix (Table 7-4).
+    /// Custom 8×8 intra quantisation matrix in raster order; needs `mpeg_quant`. `None` uses the
+    /// ISO/IEC 14496-2 default intra matrix (Table 7-4).
     pub intra_matrix: Option<[u8; 64]>,
-    /// Custom 8×8 non-intra quantisation matrix in raster order when `mpeg_quant` is enabled;
-    /// `None` uses the ISO/IEC 14496-2 default non-intra matrix (Table 7-5).
+    /// Custom 8×8 non-intra quantisation matrix in raster order; needs `mpeg_quant`. `None` uses
+    /// the ISO/IEC 14496-2 default non-intra matrix (Table 7-5).
     pub non_intra_matrix: Option<[u8; 64]>,
     /// Enable quarter-sample (`quarter_sample`, §7.6.2.3) luminance motion estimation and
     /// compensation (Advanced Simple Profile).
@@ -130,40 +153,13 @@ pub struct EncoderConfig {
     /// Number of consecutive B-VOPs between anchor (I/P) VOPs (`0..=MAX_B_FRAMES`, Advanced Simple
     /// Profile when non-zero).
     pub b_frames: u8,
-    /// When `b_frames > 0`, pack each future anchor P-VOP and its B-VOPs into one packet and emit
+    /// Needs `b_frames > 0`. Pack each future anchor P-VOP and its B-VOPs into one packet and emit
     /// non-coded P-VOP placeholders (`vop_coded = 0`) for the remaining slots (DivX/Xvid packed
     /// bitstream).
     pub packed_b_frames: bool,
     /// Insert a video packet resync marker (`resync_marker_disable = 0`, §6.2.5.2) every `n`
     /// macroblocks (`None` disables resync markers).
     pub slice_mbs: Option<usize>,
-}
-
-impl EncoderConfig {
-    /// Quantiser 4, an I-VOP at least every 250 frames, square pixels, headers in band, Simple
-    /// Profile defaults.
-    pub fn new(width: u32, height: u32, fps_num: u32, fps_den: u32) -> Self {
-        EncoderConfig {
-            width,
-            height,
-            fps_num,
-            fps_den,
-            rate: RateControl::Quant(4),
-            keyint: 250,
-            sar: (1, 1),
-            color: None,
-            headers_in_band: true,
-            ac_prediction: false,
-            four_mv: false,
-            mpeg_quant: false,
-            intra_matrix: None,
-            non_intra_matrix: None,
-            quarter_sample: false,
-            b_frames: 0,
-            packed_b_frames: false,
-            slice_mbs: None,
-        }
-    }
 }
 
 /// One coded VOP (or a packed anchor+B packet when `packed_b_frames` is enabled).
@@ -255,6 +251,7 @@ fn crop_recon(r: &Frame, width: u32, height: u32) -> Reconstruction {
 /// The encoder.
 pub struct Encoder {
     cfg: EncoderConfig,
+    asp: AspOptions,
     timing: Timing,
     mb_w: usize,
     mb_h: usize,
@@ -282,18 +279,26 @@ pub struct Encoder {
 }
 
 impl Encoder {
+    /// A Simple Profile encoder with none of the [`AspOptions`] tools. Pictures over 3600
+    /// macroblocks fit no Simple Profile level and are refused.
     pub fn new(cfg: EncoderConfig) -> Result<Encoder, Error> {
+        Encoder::with_asp(cfg, AspOptions::default())
+    }
+
+    /// An encoder using the tools `asp` turns on. In Advanced Simple Profile, pictures are limited
+    /// to 1620 macroblocks (720×576).
+    pub fn with_asp(cfg: EncoderConfig, asp: AspOptions) -> Result<Encoder, Error> {
         let (w, h) = (cfg.width, cfg.height);
         let (mb_w, mb_h) = (w.div_ceil(16) as usize, h.div_ceil(16) as usize);
-        let asp = cfg.b_frames > 0 || cfg.quarter_sample || cfg.mpeg_quant;
-        let macroblock_limit = if asp { MAX_ASP_MACROBLOCKS } else { MAX_SIMPLE_MACROBLOCKS };
+        let asp_profile = asp.b_frames > 0 || asp.quarter_sample || asp.mpeg_quant;
+        let macroblock_limit = if asp_profile { MAX_ASP_MACROBLOCKS } else { MAX_SIMPLE_MACROBLOCKS };
         if w == 0 || h == 0 || w % 2 != 0 || h % 2 != 0 || w > MAX_SIDE || h > MAX_SIDE || mb_w * mb_h > macroblock_limit {
             return Err(Error::InvalidDimensions(w, h));
         }
         if cfg.fps_num == 0 || cfg.fps_den == 0 {
             return Err(Error::InvalidFrameRate(cfg.fps_num, cfg.fps_den));
         }
-        let profile_level = profile_level(mb_w * mb_h, asp).ok_or(Error::InvalidDimensions(w, h))?;
+        let profile_level = profile_level(mb_w * mb_h, asp_profile).ok_or(Error::InvalidDimensions(w, h))?;
         let g = gcd(cfg.fps_num, cfg.fps_den);
         let timing = Timing { resolution: cfg.fps_num / g, increment: cfg.fps_den / g };
         if timing.resolution > 0xFFFF {
@@ -305,13 +310,19 @@ impl Encoder {
         if cfg.sar.0 == 0 || cfg.sar.1 == 0 {
             return Err(Error::InvalidConfig("sample aspect ratio terms must be non-zero".into()));
         }
-        if cfg.b_frames > MAX_B_FRAMES {
-            return Err(Error::InvalidConfig(format!("b_frames {} exceeds maximum {MAX_B_FRAMES}", cfg.b_frames)));
+        if asp.b_frames > MAX_B_FRAMES {
+            return Err(Error::InvalidConfig(format!("b_frames {} exceeds maximum {MAX_B_FRAMES}", asp.b_frames)));
         }
-        if cfg.slice_mbs == Some(0) {
+        if asp.packed_b_frames && asp.b_frames == 0 {
+            return Err(Error::InvalidConfig("packed_b_frames needs b_frames".into()));
+        }
+        if !asp.mpeg_quant && (asp.intra_matrix.is_some() || asp.non_intra_matrix.is_some()) {
+            return Err(Error::InvalidConfig("custom quantisation matrices need mpeg_quant".into()));
+        }
+        if asp.slice_mbs == Some(0) {
             return Err(Error::InvalidConfig("slice_mbs must be at least 1".into()));
         }
-        if let Some(m) = &cfg.intra_matrix {
+        if let Some(m) = &asp.intra_matrix {
             if m[0] != 8 {
                 return Err(Error::InvalidConfig("intra quantisation matrix DC entry must be 8".into()));
             }
@@ -319,7 +330,7 @@ impl Encoder {
                 return Err(Error::InvalidConfig("intra quantisation matrix entries must be non-zero".into()));
             }
         }
-        if let Some(m) = &cfg.non_intra_matrix
+        if let Some(m) = &asp.non_intra_matrix
             && m.contains(&0)
         {
             return Err(Error::InvalidConfig("non-intra quantisation matrix entries must be non-zero".into()));
@@ -335,26 +346,27 @@ impl Encoder {
                 last_qp: [8; 2],
             }),
         };
-        let intra_matrix = cfg.intra_matrix.unwrap_or(DEFAULT_INTRA_MATRIX);
-        let non_intra_matrix = cfg.non_intra_matrix.unwrap_or(DEFAULT_NON_INTRA_MATRIX);
+        let intra_matrix = asp.intra_matrix.unwrap_or(DEFAULT_INTRA_MATRIX);
+        let non_intra_matrix = asp.non_intra_matrix.unwrap_or(DEFAULT_NON_INTRA_MATRIX);
         let headers = headers::sequence_headers(&Sequence {
             width: w,
             height: h,
             timing,
             profile_level,
-            asp,
+            asp: asp_profile,
             sar: cfg.sar,
             color: cfg.color,
-            low_delay: cfg.b_frames == 0,
-            mpeg_quant: cfg.mpeg_quant,
-            intra_matrix: cfg.intra_matrix.as_ref(),
-            non_intra_matrix: cfg.non_intra_matrix.as_ref(),
-            quarter_sample: cfg.quarter_sample,
-            resync_markers: cfg.slice_mbs.is_some(),
-            packed_userdata: cfg.b_frames > 0 && cfg.packed_b_frames,
+            low_delay: asp.b_frames == 0,
+            mpeg_quant: asp.mpeg_quant,
+            intra_matrix: asp.intra_matrix.as_ref(),
+            non_intra_matrix: asp.non_intra_matrix.as_ref(),
+            quarter_sample: asp.quarter_sample,
+            resync_markers: asp.slice_mbs.is_some(),
+            packed_userdata: asp.b_frames > 0 && asp.packed_b_frames,
         });
         Ok(Encoder {
             cfg,
+            asp,
             timing,
             mb_w,
             mb_h,
@@ -468,13 +480,13 @@ impl Encoder {
             mb_h: self.mb_h,
             qp: i32::from(qp),
             rounding: self.rounding,
-            ac_prediction: self.cfg.ac_prediction,
-            four_mv: self.cfg.four_mv,
-            mpeg_quant: self.cfg.mpeg_quant,
+            ac_prediction: self.asp.ac_prediction,
+            four_mv: self.asp.four_mv,
+            mpeg_quant: self.asp.mpeg_quant,
             intra_matrix: &self.intra_matrix,
             non_intra_matrix: &self.non_intra_matrix,
-            quarter_sample: self.cfg.quarter_sample,
-            slice_mbs: self.cfg.slice_mbs,
+            quarter_sample: self.asp.quarter_sample,
+            slice_mbs: self.asp.slice_mbs,
             refresh: &mut refresh,
         }
         .code();
@@ -494,13 +506,13 @@ impl Encoder {
             mb_h: self.mb_h,
             qp: i32::from(qp),
             rounding: false,
-            ac_prediction: self.cfg.ac_prediction,
+            ac_prediction: self.asp.ac_prediction,
             four_mv: false,
-            mpeg_quant: self.cfg.mpeg_quant,
+            mpeg_quant: self.asp.mpeg_quant,
             intra_matrix: &self.intra_matrix,
             non_intra_matrix: &self.non_intra_matrix,
-            quarter_sample: self.cfg.quarter_sample,
-            slice_mbs: self.cfg.slice_mbs,
+            quarter_sample: self.asp.quarter_sample,
+            slice_mbs: self.asp.slice_mbs,
             refresh: &mut refresh,
         }
         .code();
@@ -578,7 +590,7 @@ impl Encoder {
         let p_recon = crop_recon(&p_coded.recon, self.cfg.width, self.cfg.height);
 
         let mut packets = Vec::with_capacity(1 + b_codeds.len());
-        if self.cfg.packed_b_frames && !b_codeds.is_empty() {
+        if self.asp.packed_b_frames && !b_codeds.is_empty() {
             // Packed bitstream: pack P-VOP + B-VOPs into the first packet, then emit one N-VOP
             // placeholder per packed B-VOP (a total of <= 7 bytes).
             let p_bits = p_writer.bit_len();
@@ -652,7 +664,7 @@ impl Encoder {
         self.frame += 1;
         let force_key = std::mem::replace(&mut self.force_key, false);
 
-        if self.cfg.b_frames == 0 || self.reference.is_none() {
+        if self.asp.b_frames == 0 || self.reference.is_none() {
             let (pkt, recon) = self.emit_anchor(display_idx, &src, force_key);
             self.last_recons.push(recon);
             return Ok(vec![pkt]);
@@ -670,7 +682,7 @@ impl Encoder {
             return Ok(out);
         }
 
-        if self.pending_b.len() < usize::from(self.cfg.b_frames) {
+        if self.pending_b.len() < usize::from(self.asp.b_frames) {
             self.pending_b.push((display_idx, src, false));
             return Ok(Vec::new());
         }
@@ -690,7 +702,7 @@ impl Encoder {
 
     /// Encode one picture when `b_frames == 0`.
     pub fn encode(&mut self, frame: &YuvFrame) -> Result<Packet, Error> {
-        if self.cfg.b_frames > 0 {
+        if self.asp.b_frames > 0 {
             return Err(Error::InvalidConfig("use encode_packets() and flush() when b_frames > 0".into()));
         }
         let mut pkts = self.encode_packets(frame)?;
