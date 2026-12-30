@@ -273,7 +273,8 @@ const fn key(frame: i64) -> FrameKey {
     FrameKey { frame, scale_milli: 1000 }
 }
 
-const WAIT: Duration = Duration::from_secs(2);
+/// The time that an ask with an answer gets. A busy runner can need seconds for one.
+const WAIT: Duration = HANG_GUARD;
 
 #[test]
 fn fetch_returns_the_frame_and_the_second_ask_is_a_cache_hit() {

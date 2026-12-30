@@ -1545,6 +1545,9 @@ mod tests {
     use wayland_client::protocol::wl_surface::WlSurface;
     use wayland_server::{Client, DataInit, Display as ServerDisplay, GlobalDispatch, New, Resource};
 
+    /// Ends a test whose compositor does not answer. No answer here comes near it, also on a busy runner.
+    const HANG_GUARD: Duration = Duration::from_secs(60);
+
     mod server {
         use super::*;
         use wayland_server::protocol::wl_compositor::{self, WlCompositor as ServerCompositor};
@@ -2332,7 +2335,7 @@ mod tests {
         let absent_after_deadline = clip.read_offer(&receipt, "image/svg+xml", 1024, Instant::now());
         let listed_after_deadline = clip.read_offer(&receipt, mime, 1024, Instant::now());
         *shared.push_external.lock().unwrap_or_else(PoisonError::into_inner) = Some(vec![(advertised.to_owned(), replacement.clone())]);
-        let replaced = destroyed.recv_timeout(COMMAND_WAIT);
+        let replaced = destroyed.recv_timeout(HANG_GUARD);
         let stale_valid = clip.validate_offer(&receipt, Instant::now() + READ_TIMEOUT);
         let stale_read = clip.read_offer(&receipt, mime, 1024, Instant::now() + READ_TIMEOUT);
         // The stale read's roundtrip has also drained the replacement event and published its identity.
@@ -2428,7 +2431,7 @@ mod tests {
 
         let attempted = clip.write(vec![(mime.to_owned(), b"local".to_vec()), (marker.to_owned(), b"token".to_vec())]);
         *shared.push_external.lock().unwrap_or_else(PoisonError::into_inner) = Some(vec![(mime.to_owned(), foreign.clone())]);
-        let replaced = destroyed.recv_timeout(COMMAND_WAIT);
+        let replaced = destroyed.recv_timeout(HANG_GUARD);
         let formats = clip.formats().unwrap();
         let token = clip.read(marker, 5, Instant::now() + READ_TIMEOUT);
         let selected = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
@@ -2463,7 +2466,7 @@ mod tests {
         let attempted = clip.write(vec![(mime.to_owned(), b"local".to_vec()), (marker.to_owned(), b"token".to_vec())]);
         *shared.push_external.lock().unwrap_or_else(PoisonError::into_inner) =
             Some(vec![(mime.to_owned(), b"external".to_vec()), (marker.to_owned(), b"theirs".to_vec())]);
-        let replaced = destroyed.recv_timeout(COMMAND_WAIT);
+        let replaced = destroyed.recv_timeout(HANG_GUARD);
         let focused = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
         shared.send_leave.store(true, Ordering::SeqCst);
         // The read stops returning the other program's bytes once the client has the leave.
@@ -2518,7 +2521,7 @@ mod tests {
             let mut unfocused = Vec::new();
             for _ in 0..2 {
                 shared.send_enter.store(true, Ordering::SeqCst);
-                let echoed = destroyed.recv_timeout(COMMAND_WAIT).is_ok();
+                let echoed = destroyed.recv_timeout(HANG_GUARD).is_ok();
                 shared.send_leave.store(true, Ordering::SeqCst);
                 // While focused, the read goes through the compositor, whose offer here carries no bytes.
                 let mut read = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
@@ -2558,7 +2561,7 @@ mod tests {
             clip.write(vec![(mime.to_owned(), b"own".to_vec()), (marker.to_owned(), b"token".to_vec())]).unwrap();
             *shared.push_external.lock().unwrap_or_else(PoisonError::into_inner) =
                 Some(vec![(mime.to_owned(), external.clone()), (marker.to_owned(), b"theirs".to_vec())]);
-            let replaced = destroyed.recv_timeout(COMMAND_WAIT).is_ok();
+            let replaced = destroyed.recv_timeout(HANG_GUARD).is_ok();
             let focused = (clip.read(mime, 1024, Instant::now() + READ_TIMEOUT), clip.owns(marker, b"token"));
             let mut unfocused = Vec::new();
             for refocus in [false, true] {
@@ -2566,7 +2569,7 @@ mod tests {
                 if refocus {
                     // With the enter, the compositor offers the other program's selection again.
                     shared.send_enter.store(true, Ordering::SeqCst);
-                    offered_again = destroyed.recv_timeout(COMMAND_WAIT).is_ok();
+                    offered_again = destroyed.recv_timeout(HANG_GUARD).is_ok();
                 }
                 shared.send_leave.store(true, Ordering::SeqCst);
                 // The read stops returning the other program's bytes once the client has the leave.
@@ -2639,7 +2642,7 @@ mod tests {
         window.roundtrip();
         *shared.push_external.lock().unwrap_or_else(PoisonError::into_inner) =
             Some(vec![(mime.to_owned(), external.clone()), (marker.to_owned(), b"theirs".to_vec())]);
-        let replaced = destroyed.recv_timeout(COMMAND_WAIT).is_ok();
+        let replaced = destroyed.recv_timeout(HANG_GUARD).is_ok();
         let focused = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
         shared.send_leave.store(true, Ordering::SeqCst);
         // The read stops returning the other program's bytes once the client has the leave.
@@ -2702,7 +2705,7 @@ mod tests {
                     std::thread::sleep(Duration::from_millis(10));
                 }
                 shared.send_enter.store(true, Ordering::SeqCst);
-                let echoed = destroyed.recv_timeout(COMMAND_WAIT).is_ok();
+                let echoed = destroyed.recv_timeout(HANG_GUARD).is_ok();
                 shared.send_leave.store(true, Ordering::SeqCst);
                 // While focused, the read goes through the compositor, whose offer here carries no bytes.
                 let mut read = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
@@ -2948,14 +2951,14 @@ mod tests {
         let registry = wl_display.get_registry(&qh, ());
         let mut state = State::new(qh);
         let initial_stop = AtomicBool::new(false);
-        sync_bounded(&mut queue, &mut state, &wl_display, STARTUP_WAIT, &initial_stop, None).unwrap();
+        sync_bounded(&mut queue, &mut state, &wl_display, HANG_GUARD, &initial_stop, None).unwrap();
         drop(wl_display);
         state.bind_initial_globals(&registry);
         let mut guard = StartupGuard::new(state, registry, queue, connection, Arc::clone(&window));
         {
             let parts = guard.parts_mut();
             let display_proxy = parts.connection.display();
-            sync_bounded(&mut parts.queue, &mut parts.state, &display_proxy, STARTUP_WAIT, &initial_stop, None).unwrap();
+            sync_bounded(&mut parts.queue, &mut parts.state, &display_proxy, HANG_GUARD, &initial_stop, None).unwrap();
         }
         // Dropping the guard (e.g. if pipe or thread creation fails) must release bound globals.
         drop(guard);

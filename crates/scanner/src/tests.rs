@@ -62,7 +62,7 @@ fn serve_terminal_status(listener: &TcpListener, stopped: &std::sync::mpsc::Rece
         match listener.accept() {
             Ok((mut s, _)) => {
                 s.set_nonblocking(false).unwrap();
-                s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
                 let mut line = String::new();
                 let mut reader = BufReader::new(&s);
                 reader.read_line(&mut line).unwrap();
@@ -126,7 +126,7 @@ fn serve_with_cancel(replies: Vec<Reply>, cancel_on_transfer: Option<std::sync::
                 }
             };
             stream.set_nonblocking(false).unwrap();
-            stream.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
             let mut request = BufReader::new(stream);
             let mut line = String::new();
             request.read_line(&mut line).unwrap();
@@ -1678,7 +1678,7 @@ fn cancelled_transfers_close_before_the_server_releases_headers_or_body() {
             if held == "hold for cancel during body" {
                 let stop = stop.clone();
                 scope.spawn(move || {
-                    receiving.recv_timeout(Duration::from_secs(4)).expect("partial body must reach the client");
+                    receiving.recv_timeout(Duration::from_secs(30)).expect("partial body must reach the client");
                     std::thread::sleep(Duration::from_millis(100));
                     stop.store(true, Ordering::Release);
                 });

@@ -10,18 +10,19 @@ use std::path::{Path, PathBuf};
 
 use craft_design_lint::{
     COMMITTED_TEXT, CONTROL_CLICK, COPIED_SAMPLES, Error, FREEBSD_LINT, HARNESS, HELD_FOLDER, LOGGED_CREDENTIAL, NAME_COUNT, NO_ASSERTION,
-    PRIVATE_MODE, RANDOM_SEED, RANDOM_SOURCE, ROOT_UNCHECKED, SAVE_KEY, SLEEP, SYSTEM_UNWRAP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER,
-    THREAD_JOBS, THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER, WAITING_PLACES, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
+    PRIVATE_MODE, RANDOM_SEED, RANDOM_SOURCE, ROOT_UNCHECKED, SAVE_KEY, SHORT_LIMIT, SLEEP, SYSTEM_UNWRAP, TEMP_PATH_TEXT, TEST_LINT_BASELINE,
+    TEST_MARKER, THREAD_JOBS, THREAD_SPAWN, UNFLUSHED, VISIBLE_CENTER, WAITING_PLACES, WHEEL_FOCUS, WINDOW_OS, analyze_tests, check_tests,
 };
 
 /// Each rule, its fixture's name, and the lines it reports in the reject fixture.
-const RULES: [(&str, &str, &[usize]); 12] = [
+const RULES: [(&str, &str, &[usize]); 13] = [
     (TEMP_PATH_TEXT, "temp-path-text.rs", &[15, 16, 26, 35]),
     (COMMITTED_TEXT, "committed-text.rs", &[14, 19, 25, 31, 37, 38, 43]),
     (THREAD_JOBS, "thread-jobs.rs", &[4, 42, 50, 64, 72]),
     (CONTROL_CLICK, "control-click.rs", &[14, 25, 33, 41, 51, 58, 69]),
     (NO_ASSERTION, "no-assertion.rs", &[8, 13, 22, 25, 30, 38, 43, 48, 57, 63]),
     (SLEEP, "sleep.rs", &[7, 13, 17, 22, 32, 33, 43, 52]),
+    (SHORT_LIMIT, "short-limit.rs", &[12, 23, 32, 49, 58, 59, 60, 69, 71, 82, 89, 97, 116, 117]),
     (SAVE_KEY, "save-key.rs", &[8, 17, 18, 19, 26, 28, 33, 39, 46, 51, 58]),
     (NAME_COUNT, "name-count.rs", &[8, 19, 20, 26, 28, 37, 39, 40, 42, 52, 54, 58, 66, 68, 73, 75]),
     (VISIBLE_CENTER, "visible-center.rs", &[11, 20, 25, 27, 28, 29, 30, 31, 33, 35, 42, 44, 46, 48, 50, 52]),
@@ -1717,6 +1718,86 @@ fn a_marker_names_its_rule_and_needs_a_reason() {
     assert_eq!(hits(&test("// test/no-assertion: allow(another rule)"), &[]), [(TEST_MARKER, 3), (SLEEP, 4)]);
     let above = "// test/sleep: allow(every pause here is measured)\n#[test]\nfn t() {\n    std::thread::sleep(WAIT);\n    std::thread::sleep(WAIT);\n    assert!(done());\n}\n";
     assert_eq!(hits(above, &[]), []);
+}
+
+/// A test does real work through a helper of another file, and not through a function of its own file that only has the
+/// name of one, or through a local or a method with that name.
+#[test]
+fn a_short_limit_counts_in_a_test_whose_helpers_do_real_work() {
+    let test = |scanner: &str| {
+        format!(
+            "#[test]\nfn t() {{\n    let timeout = Duration::from_millis(650);\n    let scanner = {scanner};\n    receive(&scanner, timeout).unwrap();\n}}\n"
+        )
+    };
+    let marked = format!("// test/short-limit: allow(the pipe holds the bytes already)\n{}", test("kit::within()"));
+    let own = format!("fn within() -> Scanner {{\n    Scanner::new()\n}}\n\n#[cfg(test)]\nmod tests {{\n{}}}\n", test("within()"));
+    let helper = "pub fn within() -> Scanner {\n    connected()\n}\n\nfn connected() -> Scanner {\n    let listener = TcpListener::bind(ANY).unwrap();\n    Scanner::at(listener)\n}\n";
+    let tree = Tree::new(
+        "short-limit",
+        &[
+            ("crates/a/tests/it/main.rs", "mod kit;\nmod called;\nmod local;\nmod method;\nmod marked;\n"),
+            ("crates/a/tests/it/kit.rs", helper),
+            ("crates/a/tests/it/called.rs", &test("kit::within()")),
+            ("crates/a/tests/it/local.rs", &test("made(within)")),
+            ("crates/a/tests/it/method.rs", &test("range.within()")),
+            ("crates/a/tests/it/marked.rs", &marked),
+            ("crates/a/src/lib.rs", &own),
+        ],
+    );
+    let report = check_tests(&tree.0).unwrap();
+    let found: Vec<_> = report.findings.iter().map(|f| (f.path.to_string_lossy().replace('\\', "/"), f.rule, f.line)).collect();
+    assert_eq!(found, [("crates/a/tests/it/called.rs".to_owned(), SHORT_LIMIT, 5)]);
+}
+
+#[test]
+fn a_limit_is_short_below_five_seconds_and_goes_by_a_name() {
+    let test = |call: &str| format!("#[test]\nfn t() {{\n    let peer = TcpListener::bind(ANY).unwrap();\n    {call};\n}}\n");
+    for call in [
+        "peer.reply_within(Duration::from_millis(4_999)).unwrap()",
+        "peer.reply(Options { read_timeout: Some(Duration::from_secs_f64(0.5)) }).unwrap()",
+        "peer.reply(PeerLimits { first: Duration::from_millis(250) * 4 }).expect(\"a reply\")",
+        "TcpStream::connect_timeout(&peer, Duration::from_millis(200)).unwrap()",
+        "assert!(matches!(peer.reply_within(Duration::from_secs(1)), Reply::Frame(_)))",
+        "assert_eq!(peer.reply_within(Duration::from_secs(1)), Err(Refused))",
+        "assert_eq!(peer.reply_within(Duration::from_secs(1)).unwrap_err().kind(), ErrorKind::Refused)",
+    ] {
+        assert_eq!(hits(&test(call), &[]), [(SHORT_LIMIT, 4)], "{call}");
+    }
+    let sequences = [
+        "stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); if slow { stream.set_read_timeout(None).unwrap(); } \
+         let n = stream.read(&mut buffer).unwrap()",
+        "watcher.set_timeout(Duration::from_secs(1)); assert!(watcher.settles())",
+        "match replies.recv_timeout(Duration::from_secs(1)) { Ok(_) | Err(RecvTimeoutError::Disconnected) => {} \
+         Err(RecvTimeoutError::Timeout) => panic!(\"no reply\") }",
+        "let limits = PeerLimits { first: Duration::from_secs(1) }; assert!(peer.answers(&limits))",
+        "let mut timeout = LONG; timeout = Duration::from_secs(1); peer.reply(timeout).unwrap()",
+        "match peer.reply_within(Duration::from_secs(1)) { Ok(reply) => check(reply), _ => panic!(\"no reply\") }",
+        "let Ok(reply) = peer.reply_within(Duration::from_secs(1)) else { panic!(\"no reply\") }",
+        "stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); let n = stream.read(&mut buffer).unwrap()",
+    ];
+    for call in sequences {
+        assert_eq!(hits(&test(call), &[]), [(SHORT_LIMIT, 4)], "{call}");
+    }
+    for call in [
+        "let limits = PeerLimits { first: Duration::from_secs(1) }; assert!(limits.is_valid())",
+        "let mut timeout = Duration::from_secs(1); timeout = LONG; peer.reply(timeout).unwrap()",
+        "settings.timeout = Duration::from_secs(1); settings.timeout = LONG; peer.reply(&settings).unwrap()",
+        "let mut limits = PeerLimits { first: Duration::from_secs(1) }; limits.first = LONG; peer.reply(&limits).unwrap()",
+        "match peer.reply_within(Duration::from_secs(1)) { Ok(_) => panic!(\"a reply\"), Err(_) => {} }",
+        "let Ok(reply) = peer.reply_within(Duration::from_secs(1)) else { return }",
+        "stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); assert!(stream.nodelay().unwrap())",
+        "peer.reply_within(Duration::from_secs(5)).unwrap()",
+        "peer.reply_within(Duration::ZERO).unwrap()",
+        "peer.reply_after(Duration::from_millis(5)).unwrap()",
+        "peer.reply(PeerLimits { poll: Duration::from_millis(5) }).unwrap()",
+        "Peer::with_timeout_of(peer).start(Duration::from_millis(5)).unwrap()",
+        "assert_eq!(peer.reply_within(Duration::from_secs(1)).unwrap_err().kind(), ErrorKind::TimedOut)",
+        "assert!(matches!(peer.reply_within(Duration::from_secs(1)), Err(Error::Peer(text)) if text.contains(\"in time\")))",
+        "assert!(matches!(peer.reply_within(Duration::from_secs(1)), Outcome::Hung(_)))",
+        "assert!(matches!(peer.reply_within(Duration::from_secs(1)), Err(_)))",
+    ] {
+        assert_eq!(hits(&test(call), &[]), [], "{call}");
+    }
 }
 
 /// A folder of its own for this test process, removed when the value drops.

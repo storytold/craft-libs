@@ -789,9 +789,11 @@ pub(super) mod tests {
     fn run(script: &str, stop: bool, timeout: Duration) -> Result<String, ScanError> {
         query_command(Command::new("/bin/sh").args(["-c", script]), &|| stop, timeout)
     }
+    /// Long enough that no command which ends by itself reaches it on a busy runner.
+    const NO_LIMIT: Duration = Duration::from_secs(60);
     #[test]
     fn noisy_stderr_preserves_output_and_the_final_error() {
-        let timeout = Duration::from_secs(4);
+        let timeout = NO_LIMIT;
         assert_eq!(run("head -c 600000 /dev/zero >&2; printf devices", false, timeout).unwrap(), "devices");
         let reason = run("head -c 600000 /dev/zero >&2; printf '\\nfinal driver error\\n\\n' >&2; exit 1", false, timeout).unwrap_err();
         assert_eq!(reason.message(), "SANE: final driver error");
@@ -799,7 +801,7 @@ pub(super) mod tests {
     }
     #[test]
     fn a_device_another_program_holds_is_busy_when_inspected_and_other_failures_are_not() {
-        let timeout = Duration::from_secs(4);
+        let timeout = NO_LIMIT;
         for (message, kind) in [
             ("scanimage: open of device test:0 failed: Device busy", ErrorKind::Busy),
             ("scanimage: open of device test:0 failed: Invalid argument", ErrorKind::Other),

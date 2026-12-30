@@ -19,6 +19,17 @@
 //!   panics (`hostile`, `panic`, `crash`, `overflow`) pass, and so do tests that only name types, which the compiler checks;
 //! - `test/sleep`: `thread::sleep` in the body of a test. A sleep in a loop that waits for a condition, in a closure
 //!   or in a helper function passes;
+//! - `test/short-limit`: a real time limit under 5 seconds that a test gives to the code under test and has to finish
+//!   within: `receive(&job, TransferLimits { retry: Duration::from_millis(650), ..limits }).unwrap()`. A limit is a duration
+//!   in a field, a parameter, a function or a local named for one (`timeout`, `deadline`, `retry`, `budget`, `window`,
+//!   `wait` and the like), or in any field of a struct named `*Limits`, `*Timeouts`, `*Budget`, `*Deadlines` or `*Waits`
+//!   except a pace such as `poll`. The rule follows it through locals and a socket's `set_read_timeout(..)` into the call
+//!   that works under it, and from there the result. A test needs the result when it has an `unwrap`, an `expect`, a `?`, a
+//!   `match` or a `let` that panics otherwise, or an assertion of success or of an error that is no timeout. The test uses a
+//!   socket, a thread, a program or a file lock, itself or through functions of its crate's test code or of a test kit. A
+//!   test that expects the limit to end the work passes, and so does one that uses a name with the word `clock` in it, since
+//!   it sets the time itself. A client or a server that is made with a limit is not followed, and neither is a helper that
+//!   takes the limit and unwraps the result inside;
 //! - `test/save-key`: a string literal in `SaveKey::new(..)` or `SaveKey::named(..)` that is not `crate_prefix.name`. The
 //!   call compiles and panics when it runs. This rule also reads code outside tests. A key from a constant or a
 //!   `format!` is not read, and neither are the calls under `#[should_panic]` and in a closure that `catch_unwind(..)` or a
@@ -219,6 +230,7 @@ mod private_mode;
 mod random_seed;
 mod random_source;
 mod root_command;
+mod short_limit;
 mod system_unwrap;
 mod thread_spawn;
 mod ui_rules;
@@ -268,6 +280,8 @@ pub const CONTROL_CLICK: &str = "test/control-click";
 pub const NO_ASSERTION: &str = "test/no-assertion";
 /// Rule id of a sleep in test code.
 pub const SLEEP: &str = "test/sleep";
+/// Rule id of a short real time limit that the code under test has to finish within.
+pub const SHORT_LIMIT: &str = "test/short-limit";
 /// Rule id of a saved slot's key that panics when the code runs.
 pub const SAVE_KEY: &str = "test/save-key";
 /// Rule id of a file that the font store uses by path while it holds the file's folder open.
@@ -310,13 +324,14 @@ pub const TEST_MARKER: &str = "test/marker";
 /// The baseline `craft-design-lint test-lint` reads by default, relative to the root.
 pub const TEST_LINT_BASELINE: &str = "design/test-lint.toml";
 
-const FORMS: [MarkerForm; 23] = [
+const FORMS: [MarkerForm; 24] = [
     MarkerForm { prefix: "test/temp-path-text: allow", rule: TEST_MARKER, covers: "test/temp-path-text finding" },
     MarkerForm { prefix: "test/committed-text: allow", rule: TEST_MARKER, covers: "test/committed-text finding" },
     MarkerForm { prefix: "test/thread-jobs: allow", rule: TEST_MARKER, covers: "test/thread-jobs finding" },
     MarkerForm { prefix: "test/control-click: allow", rule: TEST_MARKER, covers: "test/control-click finding" },
     MarkerForm { prefix: "test/no-assertion: allow", rule: TEST_MARKER, covers: "test/no-assertion finding" },
     MarkerForm { prefix: "test/sleep: allow", rule: TEST_MARKER, covers: "test/sleep finding" },
+    MarkerForm { prefix: "test/short-limit: allow", rule: TEST_MARKER, covers: "test/short-limit finding" },
     MarkerForm { prefix: "test/save-key: allow", rule: TEST_MARKER, covers: "test/save-key finding" },
     MarkerForm { prefix: "test/held-folder: allow", rule: TEST_MARKER, covers: "test/held-folder finding" },
     MarkerForm { prefix: "test/name-count: allow", rule: TEST_MARKER, covers: "test/name-count finding" },
@@ -336,13 +351,14 @@ const FORMS: [MarkerForm; 23] = [
     MarkerForm { prefix: "test/harness: allow", rule: TEST_MARKER, covers: "test/harness finding" },
 ];
 /// The rule that each entry of [`FORMS`] exempts.
-const RULES: [&str; 23] = [
+const RULES: [&str; 24] = [
     TEMP_PATH_TEXT,
     COMMITTED_TEXT,
     THREAD_JOBS,
     CONTROL_CLICK,
     NO_ASSERTION,
     SLEEP,
+    SHORT_LIMIT,
     SAVE_KEY,
     HELD_FOLDER,
     NAME_COUNT,
@@ -364,7 +380,8 @@ const RULES: [&str; 23] = [
 
 const USAGE: &str = "usage:
   craft-design-lint test-lint [--root <dir>] [--baseline <path> | --write-baseline <path> | --all]
-      tests under <root>/crates that pass on one system or by luck of timing, or check nothing, atomic writes that
+      tests under <root>/crates that pass on one system or by luck of timing, that have to finish within a short
+      time limit which they set for the code under test, or that check nothing, atomic writes that
       report a file in place as a failed save, threads whose start panics when the system can start no more, files made
       for their user alone by mode but exposed on Windows or macOS, checks of existing files that go by mode alone
       on macOS, credentials sent without asking whether the log records them, random values made from the time or
@@ -445,6 +462,7 @@ pub fn check_tests(root: &Path) -> Result<Report, Error> {
     report.files = texts.len();
     let mut scans =
         scan_files(&texts, &targets, &|path| may_convert(root, path), &mut report).map_err(|source| Error::Io { path: root.to_owned(), source })?;
+    keep_limits_of_real_work(&mut scans);
     let asserting = Asserting::of(scans.iter_mut().map(|scan| (scan.path.as_path(), std::mem::take(&mut scan.bodies))));
     let mut differences = BTreeMap::new();
     // The threads take the files in any order, and the finding of a crate goes to its first file.
@@ -552,10 +570,31 @@ pub fn analyze_tests(src: &str, path: &Path, test_file: bool, converts: &dyn Fn(
             let ships = !test_file && !is_developer_source(path);
             let file = FileUse { test: test_file, ships, crate_root, systems: Systems::ALL, gap: Gap::None };
             let mut scan = FileScan::of(src, &tree, file, path, converts);
+            keep_limits_of_real_work(std::slice::from_mut(&mut scan));
             let asserting = Asserting::of(std::iter::once((path, std::mem::take(&mut scan.bodies))));
             scan.finish(&asserting)
         }
         Err(e) => vec![parse_finding(&e)],
+    }
+}
+
+/// Keeps the `test/short-limit` findings of the functions that do real work, themselves or through functions of their
+/// crate's test code or of a test kit.
+fn keep_limits_of_real_work(scans: &mut [FileScan]) {
+    let crates: HashSet<PathBuf> = scans.iter().filter(|scan| !scan.limited.is_empty()).map(|scan| crate_of(&scan.path)).collect();
+    if crates.is_empty() {
+        return;
+    }
+    // The question is which functions do real work here, not which assert, and the search through their calls is the same.
+    let real = |body: &Body| Body { asserts: body.calls.iter().any(|call| short_limit::is_real_work(call)), calls: body.calls.clone() };
+    let read = scans.iter().filter(|scan| is_kit(&scan.path) || crates.contains(&crate_of(&scan.path)));
+    let working = Asserting::of(read.map(|scan| (scan.path.as_path(), scan.bodies.iter().map(|(name, body)| (name.clone(), real(body))).collect())));
+    for scan in scans {
+        for (finding, calls) in std::mem::take(&mut scan.limited) {
+            if calls.iter().any(|call| short_limit::is_real_work(call) || working.covers(&scan.path, call)) {
+                scan.findings.push(finding);
+            }
+        }
     }
 }
 
@@ -570,6 +609,8 @@ struct FileScan {
     findings: Vec<Finding>,
     /// The `test/no-assertion` finding of each test that asserts nothing itself, with the names it uses.
     silent: Vec<(Finding, HashSet<String>)>,
+    /// The `test/short-limit` findings, with the calls of the function around each that can tell whether it does real work.
+    limited: Vec<(Finding, HashSet<String>)>,
     /// The markers of each of [`FORMS`].
     markers: [Vec<Marker>; FORMS.len()],
     functions: Vec<FunctionLines>,
@@ -599,6 +640,7 @@ impl FileScan {
         let mut facts = FileFacts::of(tree, src.contains("texture_id"));
         // Both rules follow locals, so they read only the files that can hold a finding.
         facts.ui_rules = ["name_of", "label", "center"].iter().any(|name| src.contains(name)).then(|| ui_rules::name_counters(tree));
+        facts.limits = src.contains("Duration").then(|| short_limit::Declared::of(tree));
         let own = crate_of(path) == Path::new("crates/atomic");
         facts.atomic_writes = (!own && src.contains("craft_atomic")).then(|| AtomicWrites::of(src, tree));
         let mut outside_tests = if src.contains("SaveKey") { ui_rules::save_keys(tree) } else { Vec::new() };
@@ -652,13 +694,20 @@ impl FileScan {
             }),
             findings: outside_tests,
             silent: Vec::new(),
+            limited: Vec::new(),
             functions: Vec::new(),
             bodies: Vec::new(),
             window_uses: src.contains("Windows::").then(Vec::new),
             wheel_focus: ["wheel", "MouseWheel", "trackpad"].iter().any(|word| src.contains(word)).then(|| WheelFocus::of(tree)),
         };
         walk.visit_file(tree);
-        let Walk { mut findings, silent, mut functions, shipped, bodies, window_uses, wheel_focus, .. } = walk;
+        let Walk { mut findings, silent, mut limited, mut functions, shipped, bodies, window_uses, wheel_focus, .. } = walk;
+        if let Some(declared) = &facts.limits {
+            // A function of this file that is no test code is not the one that another file's tests have by that name.
+            for (_, calls) in &mut limited {
+                calls.retain(|call| !declared.declares(call) || bodies.iter().any(|(name, _)| name == call));
+            }
+        }
         findings.extend(window_uses.iter().flat_map(|uses| window_os::check(uses)));
         findings.extend(wheel_focus.into_iter().flat_map(WheelFocus::findings));
         let (random, properties) = random_seed::check(src, tree, test > 0);
@@ -667,7 +716,7 @@ impl FileScan {
         // The walk takes no function for a test that only a `cfg_attr` makes one.
         functions.extend(unrun_functions);
         let markers = FORMS.each_ref().map(|form| markers(form, src, &lines));
-        Self { path: path.to_owned(), findings, silent, markers, functions, shipped, bodies, freebsd }
+        Self { path: path.to_owned(), findings, silent, limited, markers, functions, shipped, bodies, freebsd }
     }
 
     /// The findings after the markers, when `asserting` names the helpers that assert.
@@ -717,6 +766,8 @@ struct FileFacts {
     ui_rules: Option<HashSet<String>>,
     /// `None` when the file cannot break `atomic/unflushed`.
     atomic_writes: Option<AtomicWrites>,
+    /// The durations and the parameters for limits that the file declares; `None` when it names no `Duration`.
+    limits: Option<short_limit::Declared>,
 }
 
 impl FileFacts {
@@ -787,6 +838,7 @@ impl FileFacts {
             sets_jobs,
             ui_rules: None,
             atomic_writes: None,
+            limits: None,
         }
     }
 }
@@ -1302,6 +1354,7 @@ struct Walk<'a> {
     owner: Option<String>,
     findings: Vec<Finding>,
     silent: Vec<(Finding, HashSet<String>)>,
+    limited: Vec<(Finding, HashSet<String>)>,
     functions: Vec<FunctionLines>,
     /// What each rule of [`SHIPPED`] found, and in which functions.
     shipped: [ShippedFunctions; SHIPPED.len()],
@@ -1467,6 +1520,10 @@ impl Walk<'_> {
         body.visit_block(block);
         if let Some(owner) = &self.owner {
             body.resolve_self(owner);
+        }
+        if let Some(declared) = &self.facts.limits {
+            let found = short_limit::check(sig, block, declared).into_iter();
+            self.limited.extend(found.map(|finding| (finding, short_limit::calls(sig, block, &body, self.owner.as_deref()))));
         }
         if let Some(uses) = &mut self.window_uses {
             let family = |a: &Attribute| a.path().is_ident("cfg") && window_os::cfg_family(a.meta.to_token_stream());

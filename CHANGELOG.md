@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-design-lint: `test/short-limit` finds a short time limit that a test has to finish within
+
+- `test-lint` reports a test over a socket, a thread or a program that gives the code under test a real time limit under
+  5 seconds and then expects success. Such a test fails on a busy runner although it compares no time itself. Give it a
+  clock that the test controls, or a limit that no runner reaches.
+
 ### craft-ui-canvas: `RotateViewTool` and `Momentary` can draw an angle guide while rotating
 
 - New `RotateViewOverlay` enum (`Compass` default, `AngleGuide`) configures what `RotateViewTool` paints during a

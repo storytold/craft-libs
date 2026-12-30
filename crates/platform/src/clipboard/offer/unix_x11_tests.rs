@@ -1627,15 +1627,16 @@ fn native_unanswered_text_is_left_to_the_closure() {
 
 fn native_concurrent_publication() {
     use std::sync::mpsc;
+    const HANG_GUARD: Duration = Duration::from_secs(60);
     let (paused, pause) = mpsc::sync_channel(1);
     let (release, resume) = mpsc::sync_channel(1);
     let older = std::thread::spawn(move || {
         super::x11_write::NativeOffer::publish_with(vec![("UTF8_STRING", b"older".to_vec())], move || {
             paused.send(()).unwrap();
-            resume.recv_timeout(Duration::from_secs(5)).unwrap();
+            resume.recv_timeout(HANG_GUARD).unwrap();
         })
     });
-    pause.recv_timeout(Duration::from_secs(2)).unwrap();
+    pause.recv_timeout(HANG_GUARD).unwrap();
     let (started, start) = mpsc::sync_channel(1);
     let (done, finished) = mpsc::sync_channel(1);
     let newer = std::thread::spawn(move || {
@@ -1644,7 +1645,7 @@ fn native_concurrent_publication() {
         done.send(()).unwrap();
         result
     });
-    start.recv_timeout(Duration::from_secs(2)).unwrap();
+    start.recv_timeout(HANG_GUARD).unwrap();
     // This is a causal ordering check, not a speed requirement: the newer write must
     // remain pending until the older publisher is allowed to finish. Allow more than
     // the native setup deadline for a broken publisher to finish before releasing it.
@@ -1655,7 +1656,7 @@ fn native_concurrent_publication() {
     assert!(!completed_while_paused, "a newer write must wait until the older publication finishes");
     static LOGGED: AtomicBool = AtomicBool::new(false);
     let mut reader = Reopen::new(&LOGGED);
-    let bytes = super::x11::read(&mut reader, "UTF8_STRING", 10, Duration::from_secs(2)).unwrap().unwrap();
+    let bytes = super::x11::read(&mut reader, "UTF8_STRING", 10, HANG_GUARD).unwrap().unwrap();
     assert_eq!(bytes, b"newer", "the newer owner must remain readable after both writers return");
 }
 
