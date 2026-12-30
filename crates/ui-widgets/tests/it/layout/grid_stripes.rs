@@ -198,3 +198,27 @@ fn a_striped_grid_with_no_cells_takes_no_room() {
     let empty = rows_of(|| Grid::new(&COLUMNS).striped(true), 0, 400.0, 1.0, Direction::Ltr);
     assert!(empty.grid.size() == Vec2::ZERO && empty.bands.is_empty(), "{}", empty.dump());
 }
+
+/// Columns of no width still take the height of their rows, so what follows a striped grid lies under it.
+#[trial]
+fn a_striped_grid_with_columns_of_no_width_keeps_its_rows_height() {
+    static NO_WIDTH: [ColumnWidth; 2] = [ColumnWidth::Fixed(0.0), ColumnWidth::Fixed(0.0)];
+    let below = |stripes: bool| {
+        let rects = Rects::default();
+        let seen = rects.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            Stack::new().gap(Gap::None).show(ui, |ui, _| {
+                Grid::new(&NO_WIDTH).striped(stripes).show(ui, |ui, _| {
+                    for _ in 0..4 {
+                        ui.allocate_space(Vec2::new(0.0, 20.0));
+                    }
+                });
+                *seen.borrow_mut() = vec![Text::new("Below").show(ui).rect];
+            });
+        });
+        fixture.room(Vec2::new(400.0, 600.0)).settle();
+        rects.borrow()[0].top()
+    };
+    let (plain, striped) = (below(false), below(true));
+    assert!(plain >= 40.0 && striped >= plain, "under a plain grid at {plain}, under a striped one at {striped}");
+}

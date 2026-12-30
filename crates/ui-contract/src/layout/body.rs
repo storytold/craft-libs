@@ -3330,8 +3330,8 @@ fn run_striped_grid<R>(ui: &mut Ui, env: &Env, id: Id, grid: (&[ColumnWidth], Gr
     });
     let inner = run_grid(&mut inside, &inside_env, id, grid, gap, body);
     let cells = inside.min_rect();
-    // A grid with no cells takes no room, striped or not.
-    if !cells.is_positive() {
+    // A grid with no cells takes no room, striped or not; one whose columns have no width still takes its rows' height.
+    if cells.height() <= 0.0 {
         return inner;
     }
     let cells = cells.expand2(inset);
