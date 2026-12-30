@@ -538,7 +538,7 @@ match craft_audio::decode(&bytes, None) {
 | Raw ADTS AAC, AC-3, E-AC-3, MP1/MP2 | native frame sync | — |
 | Raw MP3 | native frame sync; symphonia for the free format | Xing / Info / VBRI frame skipped; LAME tag encoder delay and padding |
 | FLAC | symphonia | — |
-| CAF | native for PCM, AAC, ALAC and MP1/MP2/MP3; symphonia for the others (ADPCM, A-law, µ-law) | packet table: priming, valid frames and remainder |
+| CAF | native for PCM, AAC, ALAC and MP1/MP2/MP3; symphonia for ADPCM, A-law and µ-law; not Opus, AC-3 or HE-AAC under their own format IDs | packet table: priming, valid frames and remainder |
 
 ## Limits
 

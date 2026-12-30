@@ -1,8 +1,9 @@
 //! Native CAF reader (Apple "Core Audio Format Specification" 1.0): big-endian chunks after an 8-byte file header.
 
-use super::source::Src;
+use super::source::{Src, io_error};
 use crate::pcm::{PcmKind, be_u32, be_u64};
-use crate::{ChannelLayout, CodecId, SampleFormat};
+use crate::{AudioError, ChannelLayout, CodecId, Result, SampleFormat};
+use craft_media::ByteSource;
 
 const MAX_SAMPLE_RATE: f64 = 10_000_000.0;
 /// The most chunks read, so a file of empty ones is not walked for long.
@@ -50,8 +51,9 @@ struct Description {
     bits: u32,
 }
 
-/// Read `src`; `None` when it is no CAF file, holds a codec that is not read here, or lacks something it needs.
-pub(super) fn parse(src: &Src<'_>) -> Option<CafFile> {
+/// Read `src`; `None` when it is no CAF file, holds a codec that is not read here, or lacks something it needs. A
+/// chunk header or packet table that the source fails to read is an error.
+pub(super) fn parse(src: &Src<'_>) -> Option<Result<CafFile>> {
     if &src.tag(0)? != b"caff" || src.bytes(4, 2)? != [0, 1] {
         return None;
     }
@@ -60,7 +62,13 @@ pub(super) fn parse(src: &Src<'_>) -> Option<CafFile> {
     let (mut data, mut table, mut cookie, mut layout) = (None, None, Vec::new(), None);
     let mut pos = 8u64;
     for _ in 0..MAX_CHUNKS {
-        let Some(header) = src.bytes(pos, 12) else { break };
+        if total.saturating_sub(pos) < 12 {
+            break;
+        }
+        let header = match src.read(pos, 12) {
+            Ok(header) => header,
+            Err(e) => return Some(Err(e)),
+        };
         let (kind, declared, body) = (header.get(..4)?, be_u64(&header, 4)?, pos + 12);
         let left = total.saturating_sub(body);
         // A size of -1 says that the data runs to the end of the file; a file cut short ends early too.
@@ -70,7 +78,7 @@ pub(super) fn parse(src: &Src<'_>) -> Option<CafFile> {
             b"desc" => desc = desc.or_else(|| description(&src.bytes(body, small)?)),
             // The audio follows a 32-bit edit count.
             b"data" => data = data.or(Some((body + 4, len.saturating_sub(4)))),
-            b"pakt" => table = src.bytes(body, usize::try_from(len).ok()?),
+            b"pakt" => table = Some((body, len)),
             b"kuki" => cookie = src.bytes(body, small)?,
             b"chan" => layout = Some(speakers(&src.bytes(body, small)?)),
             _ => {}
@@ -91,9 +99,29 @@ pub(super) fn parse(src: &Src<'_>) -> Option<CafFile> {
         let (kind, format) = pcm_kind(&desc)?;
         Audio::Pcm { kind, format, start, len }
     } else {
-        Audio::Packets(packets(&desc, cookie, &table?, start, len)?)
+        let (at, size) = table?;
+        let table = match packet_table(src, at, size) {
+            Ok(table) => table,
+            Err(e) => return Some(Err(e)),
+        };
+        let packets = packets(&desc, cookie, &table, start, len)?;
+        if packets.packets.is_empty() && len > 0 {
+            return Some(Err(AudioError::Malformed("the CAF packet table has no packets for the audio".into())));
+        }
+        Audio::Packets(packets)
     };
-    Some(CafFile { rate: desc.rate, channels: desc.channels, layout, audio })
+    Some(Ok(CafFile { rate: desc.rate, channels: desc.channels, layout, audio }))
+}
+
+/// The `len` bytes of the packet table at `at`. Only the file's size limits them, so the memory may not be there.
+fn packet_table(src: &Src<'_>, at: u64, len: u64) -> Result<Vec<u8>> {
+    let too_large = || AudioError::TooLarge("the CAF packet table does not fit in memory".into());
+    let len = usize::try_from(len).map_err(|_| too_large())?;
+    let mut table = Vec::new();
+    table.try_reserve_exact(len).map_err(|_| too_large())?;
+    table.resize(len, 0);
+    src.read_at(at, &mut table).map_err(io_error)?;
+    Ok(table)
 }
 
 fn description(b: &[u8]) -> Option<Description> {
@@ -212,7 +240,10 @@ fn speakers(chan: &[u8]) -> u32 {
     let (Some(tag), Some(bitmap), Some(count)) = (be_u32(chan, 0), be_u32(chan, 4), be_u32(chan, 8)) else { return 0 };
     match (tag >> 16, tag & 0xFFFF) {
         // A list of labels.
-        (0, 0) => chan.get(12..).unwrap_or_default().chunks_exact(20).take(count as usize).map(label).try_fold(0, ordered).unwrap_or(0),
+        (0, 0) => {
+            let labels = chan.get(12..).unwrap_or_default().as_chunks::<20>().0;
+            labels.iter().take(count as usize).map(|l| label(l)).try_fold(0, ordered).unwrap_or(0)
+        }
         (1, 0) => bitmap,
         (100, 1) => 0x4,        // C
         (101 | 102, 2) => 0x3,  // L R

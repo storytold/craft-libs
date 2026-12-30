@@ -661,7 +661,10 @@ fn open_aiff<'a>(src: &Src<'a>) -> Option<Result<Native<'a>>> {
 
 /// A CAF file with PCM, or with AAC, ALAC or MPEG audio packets; `None` for the other codecs.
 fn open_caf<'a>(src: &Src<'a>) -> Option<Result<Native<'a>>> {
-    let caf = caf_file::parse(src)?;
+    let caf = match caf_file::parse(src)? {
+        Ok(caf) => caf,
+        Err(e) => return Some(Err(e)),
+    };
     let file = match caf.audio {
         caf_file::Audio::Pcm { kind, format, start, len } => {
             let frames = len / (kind.bytes() as u64 * u64::from(caf.channels));
@@ -688,14 +691,21 @@ fn open_caf<'a>(src: &Src<'a>) -> Option<Result<Native<'a>>> {
         last.2 = read(&head, u64::from(last.2)).and_then(|n| u32::try_from(n).ok()).unwrap_or(last.2).min(last.2);
     }
     let decoded = packets.iter().map(|p| u64::from(p.2)).sum::<u64>();
-    let skip = output(file.priming);
+    // Band replication brings the sound this much later, and a file that counts in AAC's own frames leaves it out.
+    let late = if dec.codec() == CodecId::HeAac && dec.sample_rate() != caf.rate { aac::SBR_DELAY as u64 } else { 0 };
+    let skip = output(file.priming).saturating_add(late);
     let present = decoded.saturating_sub(skip);
     let frames = match output(file.valid) {
         0 => present.saturating_sub(output(file.remainder)),
         valid => valid.min(present),
     };
     let packets = Packets::Raw { frames: packets, src: src.clone(), next: 0 };
-    Some(Ok(with_decoder(Container::Caf, packets, dec, skip, Some(frames), Some(frames))))
+    let mut n = with_decoder(Container::Caf, packets, dec, skip, Some(frames), Some(frames));
+    // More channels come in the decoder's order, not the file's, but one is where the file says.
+    if n.info.channels == 1 && caf.channels == 1 && caf.layout.mask().is_some() {
+        n.info.layout = caf.layout;
+    }
+    Some(Ok(n))
 }
 
 /// The samples of a WAV, AIFF or CAF file as a PCM track.

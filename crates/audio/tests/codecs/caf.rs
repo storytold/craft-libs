@@ -2,7 +2,9 @@
 
 use craft_audio::alac;
 use craft_audio::craft_media::isobmff;
-use craft_audio::{AudioBuffer, ChannelLayout, CodecId, DecodeOptions, Decoder, EncodeFormat, EncodeOptions, Speaker, decode, encode, probe};
+use craft_audio::{
+    AudioBuffer, AudioError, ChannelLayout, CodecId, DecodeOptions, Decoder, EncodeFormat, EncodeOptions, Speaker, decode, encode, probe,
+};
 
 fn chunk(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
     [&kind[..], &(body.len() as i64).to_be_bytes(), body].concat()
@@ -35,12 +37,18 @@ fn tones(channels: usize, frames: usize) -> AudioBuffer {
 
 /// The packets of the M4A file `m4a` in a CAF file, with what its edit list trims in the packet table.
 fn caf_of(m4a: &[u8]) -> Vec<u8> {
+    caf_with(m4a, None, &[])
+}
+
+/// [`caf_of`], with `asc` in place of the file's own AAC configuration, and `extra` before the other chunks.
+fn caf_with(m4a: &[u8], asc: Option<&[u8]>, extra: &[u8]) -> Vec<u8> {
     let file = isobmff::open(m4a).unwrap();
     let track = &file.tracks[0];
     let params = track.codec_params();
     let packets: Vec<Vec<u8>> = (0..track.samples.len()).map(|i| file.read_sample(m4a, 0, i).unwrap()).collect();
     let (format, per_packet, cookie) = if params.codec == CodecId::Aac {
-        let asc = [&[5, params.extradata.len() as u8][..], &params.extradata].concat();
+        let asc = asc.unwrap_or(&params.extradata);
+        let asc = [&[5, asc.len() as u8][..], asc].concat();
         let config = [&[4, 13 + asc.len() as u8, 0x40, 0x15][..], &[0; 11], &asc].concat();
         (b"aac ", 1024, [&[3, 6 + config.len() as u8, 0, 0, 0][..], &config, &[6, 1, 2]].concat())
     } else {
@@ -57,7 +65,7 @@ fn caf_of(m4a: &[u8]) -> Vec<u8> {
     caf(
         format,
         [0, 0, per_packet as u32, u32::from(params.channels.unwrap()), 0],
-        &[chunk(b"kuki", &cookie), chunk(b"data", &data), chunk(b"pakt", &table)],
+        &[extra.to_vec(), chunk(b"kuki", &cookie), chunk(b"data", &data), chunk(b"pakt", &table)],
     )
 }
 
@@ -85,6 +93,23 @@ fn aac_and_alac_in_caf_decode_as_they_do_in_m4a() {
                 assert!(!got.is_empty() && close, "{name}: channel {c} after a seek to {target}");
             }
         }
+    }
+}
+
+/// macOS counts HE-AAC in frames of its AAC core, at half the rate, and leaves out how much later band replication
+/// brings the sound.
+#[test]
+fn he_aac_in_caf_starts_at_its_first_frame() {
+    let core = AudioBuffer { sample_rate: 24_000, ..tones(2, 19_500) };
+    let m4a = encode(&core, &EncodeOptions::new(EncodeFormat::Aac)).unwrap();
+    // AAC-LC at 24 kHz in stereo, with SBR to 48 kHz.
+    let mut caf = caf_with(&m4a, Some(&[0x2B, 0x11, 0x88, 0x00]), &[]);
+    caf[20..28].copy_from_slice(&24_000f64.to_be_bytes());
+    let (info, out) = decode(&caf, None).unwrap();
+    assert_eq!((info.codec, info.sample_rate, info.frames), (CodecId::HeAac, 48_000, 39_000));
+    for (want, got) in core.channels.iter().zip(&out.channels) {
+        let off = (2_000..18_000).map(|i| (want[i] - got[2 * i]).abs()).fold(0.0, f32::max);
+        assert!(off < 0.02, "{off} off the tone");
     }
 }
 
@@ -118,6 +143,10 @@ fn a_caf_file_names_the_speakers_of_its_channels() {
         assert_eq!(named(&file), []);
     }
     assert_eq!(probe(&pcm(2, None), None).unwrap().layout, ChannelLayout::STEREO);
+    // One channel of packets keeps the speaker the file gives it.
+    let mono = encode(&tones(1, 5_000), &EncodeOptions::new(EncodeFormat::Alac)).unwrap();
+    let lfe = chunk(b"chan", &layout(1 << 16, 0x8, &[]).unwrap());
+    assert_eq!(named(&caf_with(&mono, None, &lfe)), [Speaker::Lfe]);
 }
 
 /// A recording cut off before its size was written says -1, and one cut off in the middle holds less than it says.
@@ -137,4 +166,41 @@ fn a_caf_file_without_an_end_decodes_to_its_last_frame() {
             assert!(buf.frames() as u64 == info.frames && buf.frames() < 20_000, "cut at {end}");
         }
     }
+    // With the table before the audio, a cut loses only the packets after it.
+    let table_at = caf.windows(4).rposition(|w| w == b"pakt").unwrap();
+    let data_at = caf.windows(4).position(|w| w == b"data").unwrap();
+    let table_first = [&caf[..data_at], &caf[table_at..], &caf[data_at..table_at]].concat();
+    let (info, buf) = decode(&table_first[..table_first.len() - 1], None).unwrap();
+    assert!(buf.frames() as u64 == info.frames && (4_096..20_000).contains(&buf.frames()), "{} frames", buf.frames());
+}
+
+/// Audio without a packet in the table is damage, not silence.
+#[test]
+fn a_caf_packet_table_without_packets_is_an_error() {
+    let mut caf = caf_of(&encode(&tones(2, 20_000), &EncodeOptions::new(EncodeFormat::Alac)).unwrap());
+    let count = caf.windows(4).rposition(|w| w == b"pakt").unwrap() + 12;
+    caf[count..count + 8].fill(0);
+    assert!(decode(&caf, None).is_err());
+}
+
+/// A source that fails between two chunks does not open as a file without the later ones.
+#[test]
+fn a_failed_read_of_a_caf_chunk_header_is_an_io_error() {
+    struct Fails(Vec<u8>, u64);
+    impl craft_audio::craft_media::ByteSource for Fails {
+        fn len(&self) -> u64 {
+            self.0.len() as u64
+        }
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+            if offset == self.1 {
+                return Err(std::io::Error::other("the source failed"));
+            }
+            self.0.as_slice().read_at(offset, buf)
+        }
+    }
+    let audio = pcm(3, None);
+    let end = audio.len() as u64;
+    let file = [audio, chunk(b"free", &[0; 8])].concat();
+    let opened = Decoder::open(Fails(file, end), None, &DecodeOptions::default());
+    assert!(matches!(opened, Err(AudioError::Io(_))), "{:?}", opened.err());
 }
