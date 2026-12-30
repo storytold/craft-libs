@@ -285,6 +285,17 @@ Sanitization, animation fitting and numeric output policy remain caller-owned.
 
 `crates/dex` extracts Craft Anything `crates/formats/src/dex.rs` and `dex_ops.rs` at `5979f9b13f16dcf1df3c7ae7f8e7735f452866f2` (MIT OR Apache-2.0). Five source-history ports preserve Brandon Thomas, BFlat and Afloat as primary authors. Five regression imports retain BFlat/Afloat authors and exact source revisions. The checked byte-reader/MUTF-8 subset and synthetic DEX fixture come from that app's `bytes.rs` and `testkit/src/android.rs`; deterministic noise/mutations come from its testkit. No application file I/O, APK logic or execution is imported. Shared neutral errors and workspace wiring are subsequent changes; existing per-file strings, member/handler and bytecode payload budgets are retained.
 
+## Export job schema
+
+`crates/dispatch` moves the job schema, timecode, audio mapping and XMP metadata of el-j's EncoderCraft (MIT OR Apache-2.0) from
+[`job.rs` at ddd596c1](https://github.com/el-j/encoderCraft/blob/ddd596c131416768b26467965ce510a87450d3e8/crates/core/src/job.rs),
+[`timecode.rs` at e586e1e2](https://github.com/el-j/encoderCraft/blob/e586e1e2e120d8dce4ad5f8b1a2f3945f18d2b28/crates/core/src/timecode.rs),
+[`audio.rs` at f4f33af6](https://github.com/el-j/encoderCraft/blob/f4f33af670d5e0f3b8fa3a2bc6739c213548ef13/crates/core/src/audio.rs) and
+[`metadata.rs` at 8d108e05](https://github.com/el-j/encoderCraft/blob/8d108e05f2414e6a4e89db89dd6e2fbd6f88c6c2/crates/core/src/metadata.rs), all in `crates/core/src`.
+`queue.rs` is new and uses the queue method names of EncoderCraft's `crates/dispatch`. Validation was tightened in the move.
+EncoderCraft's notice for this code: "Copyright (c) 2026 ArtCraft Team and the EncoderCraft contributors", licensed MIT OR Apache-2.0,
+the licences of this repository (`LICENSE-MIT`, `LICENSE-APACHE`).
+
 ## EVM bytecode inspection
 
 `crates/evm` extracts Craft Anything `crates/formats/src/evm.rs` at `a31e995858f4312e0f1d59a007112da191ef2d26` (MIT OR Apache-2.0). Eight separate source-history ports preserve Brandon Thomas, Afloat, RRFZ and NetterSilver as primary authors with immutable source references. Synthetic EVM fixtures and deterministic mutation helpers come from the same app source; regression files retain their source provenance. Neutral errors and workspace integration are subsequent changes. No code execution or transaction behavior is imported.

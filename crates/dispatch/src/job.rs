@@ -1603,9 +1603,16 @@ impl CraftJobSpec {
             return Err(DispatchError::InvalidJobSpec("job must define at least one output target".into()));
         }
 
+        let mut seen_ids = std::collections::HashSet::new();
         for (idx, target) in self.targets.iter().enumerate() {
             if target.target_id.trim().is_empty() {
                 return Err(DispatchError::InvalidJobSpec(format!("target at index {idx} has empty targetId")));
+            }
+            if !seen_ids.insert(target.target_id.as_str()) {
+                return Err(DispatchError::InvalidJobSpec(format!(
+                    "duplicate targetId `{}`: queue events could not tell the outputs apart",
+                    target.target_id
+                )));
             }
             if target.output_path.as_os_str().is_empty() {
                 return Err(DispatchError::InvalidJobSpec(format!("target `{}` has empty outputPath", target.target_id)));
@@ -1858,6 +1865,17 @@ mod tests {
             ))
             .is_err()
         );
+    }
+
+    #[test]
+    fn validation_rejects_targets_sharing_an_id() {
+        let mut spec = CraftJobSpec::from_json(&minimal_spec(r#"{"type":"file","path":"/a.mov"}"#, "", "1.0.0")).unwrap();
+        for id in ["b", "c"] {
+            spec.targets.push(OutputTarget { target_id: id.into(), ..spec.targets[0].clone() });
+        }
+        assert!(spec.validate().is_ok());
+        spec.targets[2].target_id = spec.targets[0].target_id.clone();
+        assert!(spec.validate().is_err());
     }
 
     #[test]

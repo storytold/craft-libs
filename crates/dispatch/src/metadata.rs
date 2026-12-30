@@ -274,6 +274,21 @@ mod tests {
     }
 
     #[test]
+    fn start_timecode_must_have_the_exact_smpte_layout() {
+        let with = |label: &str| XmpMetadata {
+            start_timecode: Some(label.into()),
+            start_timecode_rate: Some(Rational64 { num: 30_000, den: 1_001 }),
+            ..Default::default()
+        };
+        for good in ["00:10:00:00", "00:10:00;00"] {
+            assert!(with(good).to_xmp_packet().unwrap().contains(good));
+        }
+        for bad in ["00;10:00:00", "00:10;00:00", "00;10;00;00", " 00:10:00:00", "+0:10:00:00", "00:10:00.00", "0:010:00:00"] {
+            assert!(with(bad).validate().is_err(), "{bad:?} must be refused");
+        }
+    }
+
+    #[test]
     fn start_timecode_requires_a_supported_rate() {
         for meta in [
             XmpMetadata { start_timecode: Some("01:00:00:00".into()), ..XmpMetadata::default() },

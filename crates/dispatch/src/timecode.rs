@@ -137,30 +137,23 @@ impl MediaTimecode {
         format!("{:02}:{:02}:{:02}{}{:02}", self.hours, self.minutes, self.seconds, sep, self.frames)
     }
 
-    /// Parses an SMPTE string like `"01:00:00:00"` or `"01:00:00;00"`.
+    /// Parses an SMPTE label: exactly `HH:MM:SS:FF`, or `HH:MM:SS;FF` for drop-frame.
+    ///
+    /// Any other layout is refused, surrounding whitespace included, as callers write the label
+    /// they validated here unchanged.
     pub fn parse_smpte(s: &str, rate: Rational64) -> Result<Self, DispatchError> {
-        let cleaned = s.trim();
-        if cleaned.len() != 11 {
-            return Err(DispatchError::InvalidJobSpec(format!("invalid timecode string length (expected 11 chars, got {})", cleaned.len())));
-        }
-
-        let is_drop = cleaned.contains(';');
-        let parts: Vec<&str> = cleaned.split([':', ';']).collect();
-        if parts.len() != 4 {
-            return Err(DispatchError::InvalidJobSpec(format!("invalid timecode components in `{cleaned}`")));
-        }
-
-        let parse_part = |idx: usize| -> Result<u8, DispatchError> {
-            parts
-                .get(idx)
-                .and_then(|p| p.parse::<u8>().ok())
-                .ok_or_else(|| DispatchError::InvalidJobSpec(format!("invalid integer in timecode `{cleaned}`")))
+        let &[h1, h0, b':', m1, m0, b':', s1, s0, separator @ (b':' | b';'), f1, f0] = s.as_bytes() else {
+            return Err(DispatchError::InvalidJobSpec(format!("timecode `{s}` is not HH:MM:SS:FF or HH:MM:SS;FF")));
         };
-
-        let hours = parse_part(0)?;
-        let minutes = parse_part(1)?;
-        let seconds = parse_part(2)?;
-        let frames = parse_part(3)?;
+        let pair = |tens: u8, ones: u8| -> Result<u8, DispatchError> {
+            if tens.is_ascii_digit() && ones.is_ascii_digit() {
+                Ok((tens - b'0') * 10 + (ones - b'0'))
+            } else {
+                Err(DispatchError::InvalidJobSpec(format!("invalid digits in timecode `{s}`")))
+            }
+        };
+        let (hours, minutes, seconds, frames) = (pair(h1, h0)?, pair(m1, m0)?, pair(s1, s0)?, pair(f1, f0)?);
+        let is_drop = separator == b';';
 
         let timecode = Self::new(hours, minutes, seconds, frames, is_drop, rate);
         timecode.validate()?;
