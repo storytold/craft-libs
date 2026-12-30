@@ -588,6 +588,8 @@ fn a_let_pattern_with_fields_shadows_the_locals_it_names() {
     }
     let kept = "    let took = start.elapsed();\n    let Report { other, .. } = report();\n    assert!(took < LIMIT);\n";
     assert_eq!(hits(&in_test(kept), false), [(5, TIME_BOUND)]);
+    let read = "    let Some(start) = Some(Instant::now()) else { panic!() };\n    assert!(start.elapsed() < LIMIT);\n";
+    assert_eq!(hits(&in_test(read), false), [(4, TIME_BOUND)]);
 }
 
 #[test]
