@@ -358,6 +358,7 @@ pub(super) struct Ruled<V> {
     pub(super) rule: Rule,
     pub(super) snap: bool,
     pub(super) commit_typed: bool,
+    pub(super) live_expressions: bool,
     pub(super) defer_plain: bool,
     /// Typed text applies on commit only (`NumberField::applies_on_commit`).
     pub(super) on_commit: bool,
@@ -409,6 +410,7 @@ impl<V> Clone for Ruled<V> {
             rule: self.rule.clone(),
             snap: self.snap,
             commit_typed: self.commit_typed,
+            live_expressions: self.live_expressions,
             defer_plain: self.defer_plain,
             on_commit: self.on_commit,
             stepped: self.stepped.clone(),
@@ -666,6 +668,12 @@ impl<V: NumberValue> Codec for Ruled<V> {
             Some(rest) if self.inner.writes_sign() || self.inner.reader().leading_plus_is_absolute() => rest,
             _ => text,
         };
+        // A custom reader may accept relative operators or a ratio. Keep those drafts pending.
+        let live = if self.live_expressions {
+            !plain.trim_start().starts_with(['+', '*', '/', '×', '÷']) && !plain.contains(':')
+        } else {
+            is_plain(plain)
+        };
         // Cleared text waits for the commit, also where the codec reads it as a number (`NumberCodec::empty_as`). A
         // strict field's wrong decimal mark is an invalid entry: it waits for the commit, which reports it.
         !self.snap
@@ -673,7 +681,7 @@ impl<V: NumberValue> Codec for Ruled<V> {
             && !self.on_commit
             && !self.mixed
             && !text.trim().is_empty()
-            && is_plain(plain)
+            && live
             && matches!(self.inner.parse_tagged(text, &None), Ok((Some(_), note)) if !note.wrong_decimal)
             // Text that is no number commits as the field's fallback, but a draft shown invalid proposes nothing.
             && !self.inner.misreads(text, &None)
