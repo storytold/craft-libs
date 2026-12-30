@@ -783,6 +783,7 @@ The dock model: the tree of splits over panel frames, the side of a group a drop
   - `pub fn is_open(&self) -> bool`. A gesture is open: a caller that restores a draft waits for it to end.
   - `pub fn step(&mut self, now: &mut T, step: Step) -> bool`. Steps `now` back or forward.
   - `pub fn take_back(&mut self) -> Option<T>`. Takes back the newest undo step without a redo entry, for an edit that was refused: `settled` returns to the value before the step, which is returned for the caller to apply, and the redo steps stay as they were. `None` when there is no step.
+  - `pub fn rebase(&mut self, mut change: impl FnMut(&mut T))`. Changes every value the history holds, from the oldest undo step to the last redo step, for a change made outside it that undo and redo must not take back.
   - `pub fn can_undo(&self) -> bool`. An undo would change something.
   - `pub fn undo_value(&self) -> Option<&T>`. The value an undo would restore: the value before the latest step.
   - `pub fn can_redo(&self) -> bool`. A redo would change something.
