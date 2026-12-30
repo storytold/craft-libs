@@ -2,7 +2,7 @@
 
 use super::background::background_cells;
 use super::bar::SIDE;
-use super::size_pick::size_select;
+use super::size_pick::{size_select, size_target, targeted};
 use super::{ArtboardBackground, ArtboardItem, ArtboardPreset, ArtboardWords};
 use craft_behavior::EditEvents;
 use craft_behavior::kurbo::Rect;
@@ -13,7 +13,7 @@ use craft_ui::runtime::env::{Env, Label, UnitKind};
 use craft_ui::runtime::requests::ColorRequest;
 use craft_ui::sections::Section;
 use craft_ui::text::NumberField;
-use egui::{Response, Ui};
+use egui::{IdSalt, Response, Ui};
 use std::ops::RangeInclusive;
 
 /// The range of X and Y, in pixels.
@@ -53,12 +53,21 @@ impl Outcome for ArtboardPropertiesOutput {
 pub struct ArtboardProperties<'a> {
     board: &'a ArtboardItem,
     presets: &'a [ArtboardPreset],
+    edit_target: Option<IdSalt>,
 }
 
 impl<'a> ArtboardProperties<'a> {
     /// The section of `board`, with the app's `presets`.
     pub fn new(board: &'a ArtboardItem, presets: &'a [ArtboardPreset]) -> Self {
-        ArtboardProperties { board, presets }
+        ArtboardProperties { board, presets, edit_target: None }
+    }
+
+    /// Identifies the board the fields edit, for boards that can share a name. Changing the key ends a Size pick that
+    /// still previews a preset and discards a value typed into a number field and not yet committed, so neither reaches
+    /// the next board ([`NumberField::edit_target`]). Without a key only the board's name ends the pick.
+    pub fn edit_target(mut self, key: impl egui::AsIdSalt) -> Self {
+        self.edit_target = Some(IdSalt::new(key));
+        self
     }
 
     /// Shows the section.
@@ -73,7 +82,7 @@ impl<'a> ArtboardProperties<'a> {
         let mut preset_picked = None;
         let section = Section::new(words.artboard.clone()).show(ui, |ui, _| {
             FieldGroup::new(words.artboard.clone()).labels(LabelScheme::Inspector).show(ui, |ui, _| {
-                let size = size_select(ui, &words, Some(self.board), self.presets, rect.size());
+                let size = size_select(ui, &words, size_target(self.edit_target, Some(self.board)), self.presets, rect.size());
                 rect_events.extend(size.sizes.map(|size| Rect::from_origin_size(rect.origin(), size)));
                 preset_picked = size.preset;
                 // A glyph-labelled number field; the pairs share a row, as W and H in the shape panel.
@@ -82,12 +91,8 @@ impl<'a> ArtboardProperties<'a> {
                     Field::new(name.clone())
                         .side(side)
                         .show(ui, |ui, _| {
-                            NumberField::new(name.clone(), Bind::given(Some(value)))
-                                .range(range.clone())
-                                .unit_kind(UnitKind::Pixels)
-                                .show(ui)
-                                .edit
-                                .events
+                            let field = NumberField::new(name.clone(), Bind::given(Some(value))).range(range.clone()).unit_kind(UnitKind::Pixels);
+                            targeted(field, self.edit_target).show(ui).edit.events
                         })
                         .inner
                         .unwrap_or_default()

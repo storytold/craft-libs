@@ -31,13 +31,15 @@ enum Widget {
 /// The app: it gives the shown board every size the widget reports, and keeps the events.
 struct App {
     board: &'static str,
+    /// The key it gives the board, for boards that share a name.
+    key: Option<u32>,
     size: Size,
     events: Vec<EditEvent<Size>>,
 }
 
 /// `widget` over a board of `size` whose corner is not at the origin.
 fn shown(widget: Widget, size: Size) -> (Fixture, Rc<RefCell<App>>) {
-    let app = Rc::new(RefCell::new(App { board: "Board", size, events: Vec::new() }));
+    let app = Rc::new(RefCell::new(App { board: "Board", key: None, size, events: Vec::new() }));
     let held = Rc::clone(&app);
     let presets = presets();
     let mut fixture = Fixture::new(move |ui| {
@@ -52,11 +54,15 @@ fn shown(widget: Widget, size: Size) -> (Fixture, Rc<RefCell<App>>) {
             |ui| match widget {
                 Widget::Bar => {
                     Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
-                        events.extend(ArtboardBar::new(ArtboardBarTarget::Board(&board), &presets).show(ui).size);
+                        let bar = ArtboardBar::new(ArtboardBarTarget::Board(&board), &presets);
+                        let bar = if let Some(key) = app.key { bar.edit_target(key) } else { bar };
+                        events.extend(bar.show(ui).size);
                     });
                 }
                 Widget::Section => {
-                    let rects = ArtboardProperties::new(&board, &presets).show(ui).rect;
+                    let section = ArtboardProperties::new(&board, &presets);
+                    let section = if let Some(key) = app.key { section.edit_target(key) } else { section };
+                    let rects = section.show(ui).rect;
                     events.extend(rects.map(|rect| {
                         assert_eq!(rect.origin(), corner.into(), "a preset leaves the corner where it is");
                         rect.size()
@@ -167,12 +173,56 @@ fn a_pick_that_ends_on_custom_leaves_the_old_size() {
 #[trial]
 fn a_size_the_app_sets_during_a_preview_stays() {
     for widget in WIDGETS {
-        let (mut fixture, app) = shown(widget, PHONE);
+        // Phone over another preset; Phone, then Custom, over a size without a preset; Custom over a preset.
+        for (start, keys) in [
+            (PHONE, &[Key::ArrowDown][..]),
+            (ODD, &[Key::ArrowDown]),
+            (ODD, &[Key::ArrowDown, Key::ArrowUp]),
+            (SQUARE, &[Key::ArrowUp, Key::ArrowUp]),
+        ] {
+            for set in [Size::new(71.0, 91.0), SQUARE] {
+                let (mut fixture, app) = shown(widget, start);
+                preview(&mut fixture, keys[0]);
+                for &key in &keys[1..] {
+                    fixture.key(key, Modifiers::NONE).settle();
+                }
+                if app.borrow().size == set {
+                    continue;
+                }
+                app.borrow_mut().size = set;
+                fixture.settle();
+                fixture.key(Key::Escape, Modifiers::NONE).settle();
+                assert_eq!(app.borrow().size, set, "{widget:?} from {start:?}, {keys:?}: {:?}", app.borrow().events);
+            }
+        }
+    }
+}
+
+/// Two boards of one name, told apart by the app's key: a pick and a typed width stay with the board they began on.
+#[trial]
+fn edits_begun_on_one_board_do_not_reach_the_next_of_the_same_name() {
+    for widget in WIDGETS {
+        let (mut fixture, app) = shown(widget, ODD);
+        app.borrow_mut().key = Some(1);
+        fixture.settle();
         preview(&mut fixture, Key::ArrowDown);
-        app.borrow_mut().size = ODD;
+        assert_eq!(app.borrow().size, PHONE);
+        // The next board already has the previewed size.
+        app.borrow_mut().key = Some(2);
         fixture.settle();
         fixture.key(Key::Escape, Modifiers::NONE).settle();
-        assert_eq!(app.borrow().size, ODD, "{widget:?}: {:?}", app.borrow().events);
+        assert_eq!(app.borrow().size, PHONE, "{widget:?}: {:?}", app.borrow().events);
+
+        // And the size the typed width gave the board before it.
+        let width = fixture.by_role(Role::SPIN_BUTTON).first().expect("the W field").rect.center();
+        fixture.click_at(width).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("42").settle();
+        let typed = Size::new(42.0, PHONE.height);
+        assert_eq!(app.borrow().size, typed, "{widget:?}");
+        app.borrow_mut().key = Some(3);
+        fixture.settle();
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(app.borrow().size, typed, "{widget:?}: a typed width: {:?}", app.borrow().events);
     }
 }
 

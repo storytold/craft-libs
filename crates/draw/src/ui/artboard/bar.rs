@@ -1,7 +1,7 @@
 //! [`ArtboardBar`]: the members the Artboard tool adds to the app's options `Bar`.
 
 use super::background::background_cells;
-use super::size_pick::size_select;
+use super::size_pick::{size_select, size_target, targeted};
 use super::{ArtboardBackground, ArtboardItem, ArtboardPreset, ArtboardWords};
 use craft_behavior::IconId;
 use craft_behavior::kurbo::Size;
@@ -15,7 +15,7 @@ use craft_ui::menu::{Menu, MenuItem};
 use craft_ui::runtime::env::{Env, UnitKind};
 use craft_ui::runtime::requests::ColorRequest;
 use craft_ui::text::NumberField;
-use egui::{Response, Ui};
+use egui::{IdSalt, Response, Ui};
 use std::ops::RangeInclusive;
 
 /// The smallest and largest side of a board, in pixels (PhotoCraft's field range).
@@ -65,6 +65,7 @@ impl Outcome for ArtboardBarOutput {
 pub struct ArtboardBar<'a> {
     target: ArtboardBarTarget<'a>,
     presets: &'a [ArtboardPreset],
+    edit_target: Option<IdSalt>,
 }
 
 /// What the bar edits: a selected board, or the next board to place.
@@ -93,7 +94,15 @@ impl ArtboardBarTarget<'_> {
 impl<'a> ArtboardBar<'a> {
     /// The members for `target` with the app's `presets`.
     pub fn new(target: ArtboardBarTarget<'a>, presets: &'a [ArtboardPreset]) -> Self {
-        ArtboardBar { target, presets }
+        ArtboardBar { target, presets, edit_target: None }
+    }
+
+    /// Identifies the board the fields edit, for boards that can share a name. Changing the key ends a Size pick that
+    /// still previews a preset and discards a value typed into a number field and not yet committed, so neither reaches
+    /// the next board ([`NumberField::edit_target`]). Without a key only the board's name ends the pick.
+    pub fn edit_target(mut self, key: impl egui::AsIdSalt) -> Self {
+        self.edit_target = Some(IdSalt::new(key));
+        self
     }
 
     /// Adds the members to the bar's row.
@@ -106,7 +115,8 @@ impl<'a> ArtboardBar<'a> {
         let side = |ui: &mut Ui, caption: &craft_ui::runtime::env::Label, name: &craft_ui::runtime::env::Label, value: f64, width: bool| {
             Field::new(caption.clone())
                 .show(ui, |ui, _| {
-                    let field = NumberField::new(name.clone(), Bind::given(Some(value))).range(SIDE).unit_kind(UnitKind::Pixels).show(ui);
+                    let field = NumberField::new(name.clone(), Bind::given(Some(value))).range(SIDE).unit_kind(UnitKind::Pixels);
+                    let field = targeted(field, self.edit_target).show(ui);
                     field.edit.events.map(|v| {
                         if width { Size::new(v.unwrap_or(shown.width), shown.height) } else { Size::new(shown.width, v.unwrap_or(shown.height)) }
                     })
@@ -114,7 +124,7 @@ impl<'a> ArtboardBar<'a> {
                 .inner
                 .unwrap_or_default()
         };
-        let mut size_events = size_select(ui, &words, board, self.presets, shown).sizes;
+        let mut size_events = size_select(ui, &words, size_target(self.edit_target, board), self.presets, shown).sizes;
         let width = side(ui, &words.width, &words.width_name, shown.width, true);
         let height = side(ui, &words.height, &words.height_name, shown.height, false);
         size_events.extend(width);
