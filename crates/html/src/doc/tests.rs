@@ -351,6 +351,31 @@ fn a_page_break_inside_a_list_item_does_not_end_the_list() {
     assert!(list.contains("break-before:page") || list.contains("page-break-before"), "{out}");
 }
 
+/// A numbered paragraph that begins with a page break is still the item, with its number: only
+/// what follows a break inside an item is the item's further paragraph.
+#[test]
+fn a_page_break_at_the_start_of_a_list_item_leaves_it_the_item() {
+    let plain = import("<ol><li>A</li><li>C</li></ol>");
+    let mut doc = plain.clone();
+    let craft_wordmodel::Block::Para(first) = Arc::make_mut(&mut doc.body[0]) else { panic!("a paragraph") };
+    first.insert_text(0, "\u{000C}", &Default::default()).expect("a place at the start");
+    let items = |d: &Document| -> Vec<(String, bool, Option<u8>, bool)> {
+        let flow = model::from_doc_with(d, model::FlowOpts { lists: true, ..Default::default() });
+        flow.blocks
+            .iter()
+            .filter_map(|b| if let FBlock::Para(p) = b { Some((p.text(), p.list.is_some(), p.item, p.page_break)) } else { None })
+            .collect()
+    };
+    let (was, now) = (items(&plain), items(&doc));
+    // The same two numbered paragraphs, neither a further paragraph of an item; the first starts a page.
+    assert!(was.iter().all(|(_, numbered, item, page)| *numbered && item.is_none() && !page), "{was:?}");
+    assert_eq!(now.len(), was.len(), "{now:?}");
+    assert!(now.iter().all(|(_, numbered, item, _)| *numbered && item.is_none()), "{now:?}");
+    assert!(now[0].3 && !now[1].3, "{now:?}");
+    let out = export(&doc);
+    assert_eq!((out.matches("<ol").count(), out.matches("<li").count()), (1, 2), "{out}");
+}
+
 #[test]
 fn page_break_after_and_before() {
     let f = parse("<p style='page-break-after: always'>First</p><p>Second</p>");

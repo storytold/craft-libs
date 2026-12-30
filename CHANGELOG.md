@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-flow: what follows a page break in a list item stays in the item
+
+- `from_doc` splits a paragraph at a page break. For a list item's paragraph, the piece after the break is now a
+  further paragraph of that item (`Para::item`), where before it was a plain paragraph after the list. The writers that
+  keep an item's further paragraphs in the item are the ones that change: HTML and ODF write it inside the item, and
+  Markdown indents it under the item, so the items after it keep their numbers. RTF and LaTeX write what they wrote
+  before. A break at the very start of the paragraph still leaves the paragraph the item itself.
+
 ### craft-artcraft-account: making a picture from a description
 
 - The new feature `generate` (`artcraft-account-generate` in `craft`) adds `ArtCraftAccount::generator` and the module
