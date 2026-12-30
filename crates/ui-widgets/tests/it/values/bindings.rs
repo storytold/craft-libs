@@ -73,6 +73,17 @@ fn a_check_fixes_values_and_a_refusing_check_blocks_the_commit() {
         drag(&mut frames, &mut show);
         (seen.take(), value, flags.flags.get())
     };
+    let mut frames = Frames::new();
+    let (flags, at, mut value) = (Seen::default(), Pos2::new(AT.left() + 10.0, AT.center().y), INITIAL);
+    let cap = |v: &f32| if *v > CAP { Validity::Fix(CAP) } else { Validity::Ok };
+    let mut show = |ui: &mut Ui| drop(Scrub::new(Bind::bound(&mut value).check(cap)).seen(&flags).id_salt("held").show_at(ui, AT));
+    let far = at + Vec2::new(CAP + 40.0, 0.0);
+    frames.idle(2, &mut show);
+    for event in [moved(at), press(at), moved(far), moved(far), moved(far + Vec2::new(0.0, 1.0))] {
+        frames.frame(vec![event], &mut show);
+    }
+    assert_eq!(flags.shown.get(), Some(CAP), "a drag held past the cap shows the fixed value");
+
     let (events, value, _) = run(|v| if *v > CAP { Validity::Fix(CAP) } else { Validity::Ok });
     assert_eq!(value, CAP, "the fixed value reached the binding");
     assert!(matches!(events.last(), Some(Ev::Commit(v)) if *v == CAP), "{events:?}");

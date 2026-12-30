@@ -162,19 +162,21 @@ impl<V: Value> ValueCx<'_, '_, V> {
             slot.id = fresh;
             slot.before = Some(before.clone());
         }
-        slot.proposal = Some(v.clone());
         let id = slot.id;
         let report = slot.reported.as_ref() != Some(&v);
         if report {
             slot.reported = Some(v.clone());
+            slot.proposal = Some(v.clone());
         }
+        // A repeat reports nothing for the binding's check to see, so what the check made of the value stays shown.
+        let shown = slot.proposal.get_or_insert_with(|| v.clone()).clone();
         if started {
             self.events.push(EditEvent::begin(id, before, label, doc_key));
         }
         if report {
-            self.events.push(EditEvent::update(id, v.clone()));
+            self.events.push(EditEvent::update(id, v));
         }
-        *self.shown = Some(Arc::new(v));
+        *self.shown = Some(Arc::new(shown));
         *self.mixed = false;
         true
     }
@@ -206,6 +208,7 @@ impl<V: Value> ValueCx<'_, '_, V> {
             }
             EditEvent::Update { value, .. } => {
                 slot.proposal = Some(value.clone());
+                slot.reported = Some(value.clone());
                 Some(EditEvent::update(slot.id, value))
             }
             EditEvent::Commit { before, after, .. } => {
