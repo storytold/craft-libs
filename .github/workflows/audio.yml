@@ -17,6 +17,12 @@ env:
   PROPTEST_CASES: "64"
   # The same property test cases on every run (docs/development.md, "Property tests").
   PROPTEST_RNG_SEED: "1592629887"
+  # A stalled git download is dropped and tried again (scripts/test-git-downloads.py).
+  CARGO_NET_GIT_FETCH_WITH_CLI: "false"
+  CARGO_NET_RETRY: "5"
+  GIT_HTTP_LOW_SPEED_LIMIT: "10000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+  HTTP_TIMEOUT: "30"
 
 concurrency:
   # One group per pull request and per branch: a newer push cancels the run it supersedes, on main
@@ -32,13 +38,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@v2.24.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: step-security/dtolnay-rust-toolchain@v1.0.0
+      - uses: step-security/dtolnay-rust-toolchain@8dd607977d06adf4ed49b190381e74c17a9dd25f # v1.0.0
         with:
           toolchain: stable
           components: clippy
@@ -85,24 +91,26 @@ jobs:
       LIB: ${{ matrix.lib }}
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@v2.24.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: step-security/dtolnay-rust-toolchain@v1.0.0
+      - uses: step-security/dtolnay-rust-toolchain@8dd607977d06adf4ed49b190381e74c17a9dd25f # v1.0.0
         with:
           toolchain: stable
       # Pull requests restore the cache but never save one.
-      - uses: step-security/rust-cache@v2.9.3
+      - uses: step-security/rust-cache@1b3ee6282a8cf15b5a9f6e7dca8f9c522280ff34 # v2.9.3
         with:
           key: audio-${{ matrix.full }}-${{ hashFiles('.config/cargo-dev.toml', '.config/cargo-ci.toml') }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test -p craft-audio --no-default-features --features "$FULL" --locked --config .config/cargo-dev.toml --config .config/cargo-ci.toml
       - run: cargo test -p craft-audio --no-default-features --features "$LIB" --locked --lib --config .config/cargo-dev.toml --config .config/cargo-ci.toml
   test:
-    timeout-minutes: 20
+    # About 13 minutes, and up to 32 more for the packages on slow mirrors (docs/development.md,
+    # "Ubuntu packages in CI").
+    timeout-minutes: 50
     name: Audio tests with ffmpeg oracles and the Opus conformance vectors
     # Pinned for the ffmpeg its apt ships (8.0), so the files the oracle tests write do not change
     # with the runner image.
@@ -114,28 +122,28 @@ jobs:
       CARGO_PROFILE_TEST_STRIP: symbols
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@v2.24.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: step-security/dtolnay-rust-toolchain@v1.0.0
+      - uses: step-security/dtolnay-rust-toolchain@8dd607977d06adf4ed49b190381e74c17a9dd25f # v1.0.0
         with:
           toolchain: stable
       # Pull requests restore the cache but never save one. The key names the profile files, which
       # rust-cache does not hash.
-      - uses: step-security/rust-cache@v2.9.3
+      - uses: step-security/rust-cache@1b3ee6282a8cf15b5a9f6e7dca8f9c522280ff34 # v2.9.3
         with:
           key: audio-${{ hashFiles('.config/cargo-dev.toml', '.config/cargo-ci.toml') }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: actions/cache@v6.1.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/media-fixtures/opus/vectors
           # The archive's SHA-256 (scripts/fetch-opus-vectors.sh checks it).
           key: opus-testvectors-rfc8251-6b26a22f
       - name: Install FFmpeg
-        uses: storytold/craft-common-actions/actions/install-apt-packages@18fba6c22626f6eab1745e9059375e57a446eb45
+        uses: storytold/craft-common-actions/actions/install-apt-packages@main
         with:
           packages: ffmpeg
       # Both cargo commands pass the Workspace gate's profile files, so the second one builds nothing.

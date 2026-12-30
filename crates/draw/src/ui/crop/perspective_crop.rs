@@ -627,7 +627,7 @@ impl Component for PerspectiveCropQuad<'_> {
         let Some(quad) = shown(cx.value()) else { return };
         let screen = quad.map(|p| space.view.to_screen(p));
         cx.part(INSIDE, HitShape::Polygon(screen.to_vec()))
-            .sense(Sense::DRAG | Sense::CLICK | Sense::TAKE_FOCUS)
+            .sense(Sense::DRAG | Sense::CLICK | Sense::HOLD_DRAGS | Sense::TAKE_FOCUS)
             .priority(HitPriority::BODY)
             .cursor(CursorIcon::Move)
             .focusable()
@@ -829,7 +829,6 @@ fn wound_clockwise(q: &[Point; 4]) -> bool {
     if !finite(q) {
         return false;
     }
-    let mut area2 = 0.0;
     for i in 0..4 {
         let (a, b, c) = (q[i], q[(i + 1) % 4], q[(i + 2) % 4]);
         let (e1, e2) = (b - a, c - b);
@@ -838,8 +837,9 @@ fn wound_clockwise(q: &[Point; 4]) -> bool {
         if cross.is_nan() || cross <= 1e-3 * e1.hypot() * e2.hypot() {
             return false;
         }
-        area2 += a.x * b.y - b.x * a.y;
     }
+    // The cross product of the diagonals gives twice the signed area.
+    let area2 = (q[2] - q[0]).cross(q[3] - q[1]);
     area2.is_finite() && area2 >= 2.0
 }
 

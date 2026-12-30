@@ -35,6 +35,8 @@ pub const EDIT_MENU: &str = "edit";
 struct TextMemory {
     text: TextState,
     owner: Option<egui::Id>,
+    /// The part whose editor was shown last.
+    part: Option<PartKey>,
 }
 
 /// Nested row owners exist only while their bodies run in this pass.
@@ -103,7 +105,7 @@ pub(crate) fn held_selection(memory: &mut MemoryStage, id: egui::Id) -> Option<(
 
 /// Whether the text part of the component `id` has a typing run open, as its last pass left it.
 pub(crate) fn run_open(memory: &MemoryStage, id: egui::Id) -> bool {
-    memory.recall::<TextMemory>(state_id(id)).text.start.is_some()
+    memory.recall_with(state_id(id), |memory: Option<&TextMemory>| memory.is_some_and(|memory| memory.text.start.is_some()))
 }
 
 /// The draft the text part of the component `id` holds while a typing run is open.
@@ -1352,7 +1354,21 @@ pub(crate) fn target_changed(core: &mut CxCore<'_>, step: &TextStep) -> bool {
 /// Cancels the previous target's gesture and reloads the binding before its text declaration is rebuilt.
 /// Returns whether the target changed.
 pub(crate) fn refresh_target<C: Component>(comp: &mut C, cx: &mut Cx<'_, C>, step: &TextStep) -> bool {
-    let Some(decl) = step.decl.as_ref() else { return false };
+    let Some(decl) = step.decl.as_ref() else {
+        // The host turned the value into one the component shows without an editor, which canceled the typing's gesture.
+        // The draft goes with it, so an editor that returns shows the binding.
+        let cancelled = cx.events.iter().any(|event| matches!(event, EditEvent::Cancel { .. }));
+        if cancelled && run_open(cx.core.memory, cx.core.id) {
+            discard_target_requests(cx.core);
+            let memory = cx.core.memory.shown::<TextMemory>(state_id(cx.core.id));
+            let ended = std::mem::take(&mut memory.text);
+            memory.text.edit_target = ended.edit_target;
+            if let Some(key) = memory.part {
+                adapter::restart(&cx.core.ctx, adapter::text_id(cx.core.id, key));
+            }
+        }
+        return false;
+    };
     // A field with an edit target that was hidden last pass kept no record of its target, so a swipe it owned before
     // it was hidden may belong to another target: momentum that resumes the swipe edits nothing.
     if decl.part.options.edit_target.is_some() && !crate::runtime::memory::shown_last_pass(&cx.core.ctx, cx.core.id) {
@@ -1361,19 +1377,9 @@ pub(crate) fn refresh_target<C: Component>(comp: &mut C, cx: &mut Cx<'_, C>, ste
     if !target_changed(cx.core, step) {
         return false;
     }
-    cx.core.block_wheel_run();
-    cx.cancel(CancelReason::HostChanged);
-    // Step 4 may already have canceled the gesture. Keep its reason, but never restore the old target's value.
-    for event in &mut cx.events {
-        if let EditEvent::Cancel { before, .. } = event {
-            *before = None;
-        }
-    }
+    cx.drop_edit(comp);
     clear_target_state(cx.core, decl.part.key);
     cx.core.memory.shown::<TextMemory>(state_id(cx.core.id)).text.edit_target = decl.part.options.edit_target;
-    let value = super::steps::value(comp, cx.core.memory, cx.core.id, cx.core.command.as_deref());
-    cx.shown = value.value;
-    cx.mixed = value.mixed;
     true
 }
 
@@ -1398,6 +1404,7 @@ fn take_state(core: &mut CxCore<'_>, part: &TextPart) -> (TextMemory, TextState)
     let mut memory = std::mem::take(core.memory.shown::<TextMemory>(state_id(id)));
     memory.owner = Some(with_owners(&ctx, |owners| owners.0.last().copied()).unwrap_or(id));
     let mut state = std::mem::take(&mut memory.text);
+    memory.part = Some(part.key);
     // A part that was not shown last pass lost its focus, and its typing run with it: the run is forgotten (step 4
     // ended its gesture without putting back the value from before it), and the part starts afresh from its value.
     let shown_last_pass = crate::runtime::memory::shown_last_pass(&ctx, id);

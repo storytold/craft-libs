@@ -228,6 +228,8 @@ pub use craft_heif as heif;
 pub use craft_host as host;
 #[cfg(feature = "html")]
 pub use craft_html as html;
+#[cfg(feature = "http-log")]
+pub use craft_http_log as http_log;
 #[cfg(feature = "http-server")]
 pub use craft_http_server as http_server;
 #[cfg(feature = "http-url")]
@@ -309,6 +311,8 @@ pub use craft_media as media;
 pub use craft_media_catalog as media_catalog;
 #[cfg(feature = "media-source")]
 pub use craft_media_source as media_source;
+#[cfg(feature = "memory")]
+pub use craft_memory as memory;
 #[cfg(feature = "menu")]
 pub use craft_menu as menu;
 #[cfg(feature = "mesh")]
@@ -325,6 +329,8 @@ pub use craft_midi as midi;
 pub use craft_mime as mime;
 #[cfg(feature = "naming")]
 pub use craft_naming as naming;
+#[cfg(feature = "native-crash")]
+pub use craft_native_crash as native_crash;
 #[cfg(feature = "nest")]
 pub use craft_nest as nest;
 #[cfg(feature = "nightly")]
@@ -377,6 +383,8 @@ pub use craft_platform as platform;
 pub use craft_plist as plist;
 #[cfg(feature = "plotter")]
 pub use craft_plotter as plotter;
+#[cfg(feature = "plugin-ui")]
+pub use craft_plugin_ui as plugin_ui;
 #[cfg(feature = "png")]
 pub use craft_png as png;
 #[cfg(feature = "ppt-binary")]
@@ -427,6 +435,8 @@ pub use craft_rfb as rfb;
 pub use craft_rtf as rtf;
 #[cfg(feature = "sbs")]
 pub use craft_sbs as sbs;
+#[cfg(feature = "scanner")]
+pub use craft_scanner as scanner;
 #[cfg(feature = "scopes")]
 pub use craft_scopes as scopes;
 #[cfg(feature = "score")]

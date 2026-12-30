@@ -703,11 +703,21 @@ impl<'a> WaveformStrip<'a> {
         let mut values = self.grip_values();
         let drag = ValueDrag::absolute(self.grip_track(axis, cx.rect), 0.0..=1.0);
         let mut events = Vec::new();
+        let dragging = cx.press_slot::<GripDrag>().is_some();
         for (n, grip) in grips.iter().enumerate() {
-            let Some(&value) = values.get(n) else { continue };
+            let Some(mut value) = values.get(n).copied() else { continue };
             let label: Arc<str> = Arc::from(cx.env.resolve(&grip.label).as_str());
             let part = GRIP.at(n as u64);
             let Some(press) = cx.part_if_declared(part).map(|result| result.press) else { continue };
+            // An assistive technology `SetValue` request sets its grip's value. One during a drag is dropped.
+            if let Some(asked) =
+                cx.intents().take_set_value_at(part).map(|asked| asked.clamp(0.0, 1.0)).filter(|asked| *asked != value.clamp(0.0, 1.0))
+                && editable(cx)
+                && !dragging
+            {
+                events.push((n, EditEvent::set(Mixed::Same(value), asked, label.clone(), None)));
+                value = asked;
+            }
             let held = GripPress { n, value, reset: grip.reset, label, drag: &drag };
             if cx.active_part() == Some(part) {
                 self.events.grip_focused = true;
@@ -1080,7 +1090,15 @@ impl Component for WaveformStrip<'_> {
             WaveTool::Envelope | WaveTool::View => None,
         };
         if let Some(reason) = reason {
-            let body = cx.part(BODY, rect).sense(Sense::DRAG | Sense::CLICK).priority(BODY_PRIORITY);
+            let hold = match self.tool {
+                // The press sets the playhead. With a drag source, a slow click that drifts up or down would begin that
+                // drag and take the playhead back.
+                WaveTool::Scrub if self.source.is_none() => Sense::SETS_ON_PRESS,
+                // A drag draws a stroke or selects a range from the press, so a long hold starts none: a slow click would
+                // leave one the size of its drift.
+                _ => Sense::empty(),
+            };
+            let body = cx.part(BODY, rect).sense(Sense::DRAG | Sense::CLICK | hold).priority(BODY_PRIORITY);
             // Only the scrub's body shows the playhead: elsewhere a double click is the tool's (Select's select-all).
             let body = if self.tool == WaveTool::Scrub { body.value_part() } else { body };
             body.pointer_only(reason);
@@ -1098,6 +1116,7 @@ impl Component for WaveformStrip<'_> {
         for n in 0..self.grips.len() {
             let Some(&value) = values.get(n) else { continue };
             let x = grip_x(&track, value);
+            // A drag puts the grip under the pointer, so a long hold starts none: a slow click off its middle would move it.
             cx.part(GRIP.at(n as u64), Rect::from_min_max(pos2(x - half, rect.top()), pos2(x + half, rect.bottom())))
                 .sense(Sense::CLICK | Sense::DRAG | Sense::TAKE_FOCUS)
                 .priority(GRIP_PRIORITY)
@@ -1124,7 +1143,7 @@ impl Component for WaveformStrip<'_> {
         if self.tool == WaveTool::Envelope
             && let Some(info) = &self.envelope
         {
-            ValueLine::new(LineOwner::Strip, info.clone(), cx.rect).access(access, &axis, &cx.style.lines);
+            ValueLine::new(LineOwner::Strip, info.clone(), cx.rect).read_only(cx.resolved.read_only).access(access, &axis, &cx.style.lines);
         }
         let values = self.grip_values();
         for (n, grip) in self.grips.iter().enumerate() {

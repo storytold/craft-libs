@@ -14,6 +14,7 @@ workspace = true
 craft-cfb = { workspace = true }
 craft-codepage = { workspace = true }
 craft-offcrypto = { workspace = true }
+craft-png = { workspace = true }
 craft-wordmodel = { workspace = true }
 image = { version = "0.25", default-features = false, features = ["png", "bmp"] }
 jiff = { workspace = true }
@@ -26,7 +27,10 @@ thiserror = { workspace = true }
 # Test files are written with an independent compound-file writer, so craft-cfb's reader is
 # checked against another implementation's output.
 cfb = "0.15"
+craft-png = { workspace = true, features = ["test-support"] }
 craft-wordmodel = { workspace = true, features = ["test-support"] }
+# An app's build of `image` can read more formats than this crate asks for, icons among them.
+image = { version = "0.25", default-features = false, features = ["ico"] }
 proptest = { workspace = true }
 # The RC4 CryptoAPI key derivation of the encrypted test files, written independently of
 # craft-offcrypto's.

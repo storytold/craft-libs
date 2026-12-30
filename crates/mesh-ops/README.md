@@ -14,6 +14,18 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   operation that adds, copies or drops vertices carries them along, and
   `Mesh::remapped_extra_uvs` does the same for vertices a caller copies.
   `validate` rejects UVs beyond `MAX_UV` (1e6) in any layout.
+  `validate`, `append`, `append_all`, `from_parts`, `try_flat_normals` and the free function
+  `flat_normals` accept at most `MAX_TRIANGLES` (20 million) triangles. Each has a `_with_limit`
+  form that takes another limit, up to `MAX_NUMBERED_TRIANGLES` for every mesh that `u32` triangle
+  numbers can address. Where the indices become a submesh or new vertices, `u32` index counts
+  allow a third of that.
+  `map_material_uvs` and `map_material_uvs_with` map the UVs of one material. They compute the
+  tangents again only when a UV changes and the mesh has tangents.
+  `map_material_uvs_with_options` takes `UvMapOptions`: `keep_tangents` keeps the
+  stored tangents, for a map that only moves the UVs or scales them by one positive factor, and
+  `max_triangles` sets the triangle limit.
+  All three return `GeomError::OutOfMemory` and leave the mesh's contents unchanged when memory cannot be reserved.
+  The capacity of an array reserved before a later reservation failed can be larger. See `Mesh::map_material_uvs` for the exceptions.
   `uv_density` gives the mesh units per UV unit of a material, `bounds_of_material` its bounds,
   and `missing_seam_edges` the hard edges that its UV layout does not split.
   `same_paint_geometry` compares two meshes without their additional layouts.
@@ -52,26 +64,43 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   Two consecutive triangles whose `Mesh::diagonals` mark their shared edge may go to MikkTSpace as
   one face with four corners, so a warped quad gets the frames of the original quad. See
   `Mesh::compute_tangents` for the attribute, geometry, UV gradient and work limits for joining.
+  `try_compute_normals`, `try_smooth_normals`, `try_compute_smooth_normals`, `try_compute_tangents` and
+  `try_compute_tangents_split` return `GeomError::OutOfMemory` and leave the mesh unchanged when memory cannot be reserved. The forms without `try_` end
+  the process. MikkTSpace allocates its own working buffers, and a failed allocation there ends the process in both forms.
+  See `Mesh::try_compute_tangents` for large meshes and the thread pool.
 - **UV unwrapping.** `unwrap::auto_unwrap` makes a non-overlapping layout per material, splitting
   vertices where charts meet. The new layout replaces `uvs`, and the additional layouts keep their
   UVs. It checks the mesh against its size limits and its attribute data
   first and returns an error without changing the mesh when a check fails. Charts are projected
   and packed in `f64`. Overlapping projected interiors get separate charts. Stacked faces
   whose projected interiors overlap are moved apart into separate charts, and when a chart's overlap search runs out of its work
-  budget, each of its remaining faces becomes its own chart. A mesh with many stacked faces, or
+  budget, the parts already checked stay whole and each other face becomes its own chart. A mesh with many stacked faces, or
   one that exhausts the budget, can then fail with "UV charts cannot fit" where a layout with
   overlapping charts would fit. Padding uses the
   requested resolution, with a minimum resolution of 16. A layout that cannot fit returns an
   error without changing the mesh. Missing normals use area-weighted `f64` accumulation and normalization.
   A triangle with one corner far from the other two is projected along its own normal, whichever corner comes first.
+  `auto_unwrap` accepts and produces at most 20 million vertices and accepts at most 4 million triangles, counting
+  a triangle once for each submesh that lists it. `unwrap::auto_unwrap_with_limits` takes those limits as
+  `UnwrapLimits`. `UnwrapLimits::UNLIMITED` allows at most `u32::MAX` vertices and `MAX_NUMBERED_TRIANGLES` triangles
+  in the mesh. The submeshes may list up to `usize::MAX` triangles in all.
+  Both return an error without changing the mesh when the memory for the layout or the new tangents cannot be reserved.
+  The exceptions are MikkTSpace's own working buffer allocations and Rayon's thread pool
+  allocations for starting threads and queuing work. See `Mesh::try_compute_tangents`.
+  `unwrap::try_weld_ids` gives each vertex the id of its position and returns an error when the
+  memory cannot be reserved. It replaces `unwrap::weld_ids`.
 - **UV G-buffer.** `UvGBuffer` records, for each texel of one material's UV space, the triangle
   and barycentrics under the texel center; `surface_at` turns them into a position, normal and
   tangent frame. `UvGBuffer::new` returns an error for a side of 0 or above `MAX_SIDE` (16,384),
   for more than `MAX_TEXELS` texels (8,192 × 8,192), when the triangles touch more than
   `MAX_BAND_ENTRIES` bands of 32 rows in all, and when the memory cannot be reserved.
-  `overlaps` counts the texels under overlapping triangles, each once. `shared_surfaces` is true
-  when a texel belongs to more than one surface, which includes parts that only touch without an
-  indexed edge or corner in common.
+  `UvGBuffer::with_limits` takes those three limits as `GBufferLimits`, for wide strips and
+  atlases of many tiles. `GBufferLimits::UNLIMITED` accepts sides up to `MAX_EXACT_SIDE`
+  (2^29) and every texel and band count that fits in memory.
+  `overlaps` counts the texels under overlapping triangles, each once. Triangles that hold a texel
+  center on their edges or corners are compared exactly there, so an overlap of any width counts and
+  a touch does not. The count stops at `u32::MAX`. `shared_surfaces` is true when a texel belongs to more than one surface, which
+  includes parts that only touch without an indexed edge or corner in common.
 - **Primitives.** Sphere, rounded box, cube, cylinder, torus and plane with UVs and tangents, and
   the built-in scenes in `primitives::BUILTINS`. `primitives::cube` and `primitives::rounded_box`
   return `Result<Mesh>`. They reject non-finite or nonpositive dimensions and dimensions whose

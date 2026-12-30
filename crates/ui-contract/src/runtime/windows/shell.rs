@@ -47,6 +47,27 @@ pub fn os_of(ctx: &Context) -> Os {
     shared(ctx, |shared| shared.shell.as_ref().map(|shell| shell.os)).unwrap_or_else(|| ShellInfo::default().os)
 }
 
+/// Whether what lies behind an OS window shows where the window paints nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SeeThrough {
+    /// Always.
+    Always,
+    /// Where a compositor runs and the graphics driver gives a surface with transparency; the app is not told.
+    WithCompositor,
+    /// Never: the window is opaque where it paints nothing.
+    Never,
+}
+
+/// How the window system of the shell shows the unpainted parts of a window. On Windows wgpu's DX12 surface of a window
+/// has no transparency.
+pub(crate) fn see_through(ctx: &Context) -> SeeThrough {
+    match os_of(ctx) {
+        Os::Mac => SeeThrough::Always,
+        Os::Windows => SeeThrough::Never,
+        _ => SeeThrough::WithCompositor,
+    }
+}
+
 /// Makes the shell run on `os`, as a test of the OS matrix does: the capabilities and the menu placement of a
 /// native build follow it, and so does egui's own OS (its text editing keys).
 #[cfg(feature = "testing")]

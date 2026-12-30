@@ -20,10 +20,13 @@ protocol.
   `{"event":"events.overflow","seq":n,"data":{"since":<seq>}}` and drops events until the client
   catches up.
 - **Bulk connection** (new): a second connection to the same endpoint, used only for frames (section 6).
-- **Connection limit**: 16 concurrent connections per app (existing). Bulk connections count. At most
-  4 of the 16 may be unauthenticated at one time; the other 12 slots go only to peers that sent the
-  right token. A peer past either limit gets one line `{"ok":false,"error":"too many control
-  connections"}` or `"too many unauthenticated connections"` and a close.
+- **Connection limit**: 16 concurrent authenticated connections per app. Bulk connections count. A
+  peer past that limit gets one line `{"ok":false,"error":"too many control connections"}` and a
+  close. Up to 4 connections may wait to authenticate. When another connects, the one that has
+  waited longest gets one line `{"ok":false,"error":"too many unauthenticated connections"}` and
+  closes. The server notices that at the end of its current read, at most 250 ms later, and then has
+  2 s to write the line. While 4 connections wait and 4 others are still closing, a new connection
+  gets that line and a close instead.
 - **Time limits** (server defaults): a connection must send a valid `auth` line within 2 s of the
   accept; a request line that has started must end within 10 s; an authenticated control
   connection with no input for 1 h, no event subscription and no bulk role is closed with
@@ -52,9 +55,11 @@ line gets the same refusal. (Shape copied from PhotoCraft's existing handshake.)
 
 Loopback TCP (`--control <port>`, legacy) runs the same handshake, the same unauthenticated cap and
 the same 2 s auth deadline. It binds 127.0.0.1 only. There is no uid check on TCP, so the token is
-the only proof. The instance record (0600) publishes the port as `tcp_port` next to the `token`;
-a TCP client reads both from the record (`Client::connect_tcp`). Never print the token or put it
-in a config file or on a command line. A TCP client without a token gets the auth refusal.
+the only proof. The instance record is written with mode `0600` on Unix, also without an access
+control list on macOS, and with an access list of the user and SYSTEM only on Windows. A record written by an earlier version on Windows has
+its folder's access list and is still listed. A TCP client reads both `tcp_port` and `token` from
+the record (`Client::connect_tcp`). Never print the token or put it in a config file or on a
+command line. A TCP client without a token gets the auth refusal.
 
 ## 3. Session methods (answered on the connection thread, no UI frame needed)
 

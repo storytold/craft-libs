@@ -14,6 +14,8 @@ use std::ops::Range;
 /// One text editing widget.
 pub(crate) struct Edit<'a> {
     pub id: Id,
+    /// The component that shows the widget: the widget's state outlives it for a while (`text_fields`).
+    pub owner: Id,
     pub rect: Rect,
     /// The buffer; `None` shows `text` read-only.
     pub text: &'a mut String,
@@ -89,6 +91,7 @@ pub(crate) type LineCut<'a> =
 /// What the widget did in one pass.
 pub(crate) struct Shown {
     pub edits: Vec<(usize, usize, usize)>,
+    /// Input changed the text; never set for a read-only text.
     pub changed: bool,
     pub focused: bool,
     pub lost_focus: bool,
@@ -110,6 +113,7 @@ pub(crate) struct Shown {
 pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) -> Shown {
     let Edit {
         id,
+        owner,
         rect,
         text,
         read_only,
@@ -145,6 +149,7 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         cut,
         idle,
     } = edit;
+    super::text_fields::note(ui.ctx(), owner, id);
     let cut = cut.filter(|_| !multiline && galley.is_none());
     // The same font and optical size as a label of the same role: one text path.
     let tokens = &env.tokens;
@@ -161,7 +166,8 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
     // Tab, Shift+Tab or F6 moved the focus in this pass, to this widget's `holder` or away from every stop.
     let keyed_to = (!had_focus && crate::runtime::focus::move_this_pass(ui.ctx()) == crate::runtime::focus::FocusMove::Keys)
         .then(|| super::focus::holder(ui.ctx()));
-    let entered = had_focus && ui.input(|input| input.key_pressed(egui::Key::Enter));
+    let command_enter = crate::runtime::keys::enter_is_commands(ui.ctx());
+    let entered = had_focus && !command_enter && ui.input(|input| input.key_pressed(egui::Key::Enter));
     // A masked text shows dots and a disabled one the disabled colour: neither is coloured.
     let colors = colors.filter(|_| !password && enabled);
     let inks = colors.map(|_| RANGE_INKS.map(|range_ink| (range_ink, ink_of(env, range_ink))));
@@ -224,7 +230,8 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         room.set(width);
         let (galley, cut) = cut_line(&job, width, rtl, &lay);
         elided.set(cut);
-        galley
+        // The adapter notes the full text of the cut line it is given back (`painted::note_elided`).
+        if cut { super::painted::own_run(&galley) } else { galley }
     };
     let hint_text = hint.map(|hint| egui::RichText::new(hint).font(FontId::proportional(font_id.size)));
     // A single-line edit runs in a rect one text row tall, or the part's height when that is taller, placed so the
@@ -318,7 +325,7 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
                     .desired_rows(1)
                     .password(password)
                     .event_filter(filter)
-                    .return_key(if multiline { Some(egui::KeyboardShortcut::new(line_break, egui::Key::Enter)) } else { None })
+                    .return_key((multiline && !command_enter).then_some(egui::KeyboardShortcut::new(line_break, egui::Key::Enter)))
                     .layouter(&mut layouter)
                     .align(align);
                 if let Some(hint) = hint_text.clone() {
@@ -406,7 +413,8 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
     });
     Shown {
         edits,
-        changed: output.response.changed(),
+        // egui reports a change for keys it handled over a read-only buffer too, though the text stays as it was.
+        changed: !read_only && output.response.changed(),
         focused,
         lost_focus: output.response.lost_focus() || (had_focus && !focused),
         entered,
@@ -501,6 +509,26 @@ struct IdlePlace {
 /// The key of a widget's [`IdlePlace`] in its temp data.
 fn idle_key(id: Id) -> Id {
     id.with("craft_text_idle")
+}
+
+/// The key of a multi-line widget's scroll in its temp data, `(offset, most)`: the offset, and the most it can scroll
+/// as its last pass found it. The text part owns both.
+pub(crate) fn scroll_key(id: Id) -> Id {
+    id.with("craft_text_scroll")
+}
+
+/// Drops where the widget's last idle run put its line: the next pass that shows the widget runs it.
+pub(super) fn forget_idle_place(ctx: &Context, id: Id) {
+    drop(super::memory::take_boxed::<IdlePlace>(ctx, idle_key(id)));
+}
+
+/// Drops everything kept of the widget `id`: its caret, selection, undo history and scroll.
+pub(super) fn forget(ctx: &Context, id: Id) {
+    forget_idle_place(ctx, id);
+    discard_display_cursor(ctx, id);
+    drop(super::memory::take_boxed::<(f32, f32)>(ctx, scroll_key(id)));
+    // The removal of a persisted value does not hand it over; the state holds plain data, so it drops under the lock.
+    super::memory::locked(ctx, |data| data.remove::<TextEditState>(id));
 }
 
 /// Whether a line over `text` with the hint `hint`, in a `Ui` the widget leaves enabled (`undisabled`), can be drawn

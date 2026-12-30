@@ -58,8 +58,10 @@ pub(crate) trait ValueSteps<'a> {
     fn cancel(&mut self, reason: CancelReason);
     /// Sets the binding's reset value, unless the value is already that.
     fn reset(&mut self);
-    /// A gesture canceled under its press is live again once `held` is false.
-    fn revive_gesture(&mut self, held: bool);
+    /// A gesture canceled under its press is live again once `held` is false: no press from an earlier pass is down. A
+    /// gesture canceled in the pass its press was `released` in is live again from the next pass on, so the release changes
+    /// nothing.
+    fn revive_gesture(&mut self, held: bool, released: bool);
     /// Reads the component's scrub and keeps it for `kept_scrub`, `scrub_start` and `scrub_to`. False without one.
     fn read_scrub(&mut self) -> bool;
     /// The sources of the scrub `read_scrub` kept, with the pass core beside them. `None` before a scrub was kept.
@@ -158,10 +160,11 @@ impl<'a, V: Value> ValueSteps<'a> for StepsOf<'_, 'a, V> {
     }
 
     #[inline(never)]
-    fn revive_gesture(&mut self, held: bool) {
+    fn revive_gesture(&mut self, held: bool, released: bool) {
         let slot = gesture_key(self.vals.core.id);
+        let ending = released && self.vals.gesture() == Some(GesturePhase::Cancel);
         let gesture = self.vals.core.memory.shown::<Gesture<V>>(slot);
-        if gesture.dead && !held {
+        if gesture.dead && !held && !ending {
             gesture.dead = false;
         }
     }
@@ -193,7 +196,8 @@ impl<'a, V: Value> ValueSteps<'a> for StepsOf<'_, 'a, V> {
     #[inline(never)]
     fn scrub_to(&mut self, start: f64, at: f64) {
         let Some(scrub) = &self.scrub else { return };
-        let next = (scrub.write)(start, at);
+        let write = scrub.part_write.as_ref().filter(|_| super::label::part_pressed(&scrub.parts, self.vals.core)).unwrap_or(&scrub.write);
+        let next = write(start, at);
         self.vals.take_proposal(next);
     }
 
