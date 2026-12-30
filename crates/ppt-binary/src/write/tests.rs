@@ -1000,6 +1000,19 @@ fn text_formatting_the_file_cannot_hold_is_named() {
 }
 
 #[test]
+fn tab_stops_past_the_sixty_fourth_are_named() {
+    let lost = |n: usize| {
+        let mut p = deck();
+        let s = Arc::make_mut(&mut p.slides[0]);
+        let tb = s.shapes.iter_mut().find(|sh| sh.id == ShapeId(1002)).unwrap();
+        let stop = |i: usize| craft_pptx::text::TabStop { pos: 5.0 * i as f64, align: "l".into() };
+        tb.text.as_mut().unwrap().paragraphs[0].props.tabs = Some((1..=n).map(stop).collect());
+        crate::export_report(&p).unwrap().1.iter().any(|l| l.contains("tab stops"))
+    };
+    assert!(!lost(64) && lost(65));
+}
+
+#[test]
 fn placeholders_listed_out_of_order_keep_their_layout_places() {
     let mut p = deck();
     let two = Arc::make_mut(&mut p.masters[0]).layouts.iter_mut().find(|l| l.kind == craft_pptx::LayoutType::TwoContent).unwrap();
