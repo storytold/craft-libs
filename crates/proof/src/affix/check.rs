@@ -622,7 +622,10 @@ impl AffixDict {
             _ if self.is_forbidden_form(&w) => false,
             // A compound may join a capitalized stem to others, and the word start with a
             // capital (`FooQux` from `foo` and `Qux`: right in the CLI).
-            Casing::Mixed => w.chars().next().is_some_and(char::is_uppercase) && self.flag_compound(&decapitalize(&w), keep, true),
+            Casing::Mixed => {
+                let lower = decapitalize(&w);
+                w.chars().next().is_some_and(char::is_uppercase) && !self.is_forbidden_form(&lower) && self.flag_compound(&lower, keep, true)
+            }
             Casing::Initial => {
                 let lower = w.to_lowercase();
                 // CHECKSHARPS: a KEEPCASE word with `ß` may be capitalized (`Gruß` for `Gruß/k`).

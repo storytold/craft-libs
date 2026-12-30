@@ -216,6 +216,17 @@ fn a_form_of_a_forbidden_stem_is_no_compound() {
     }
 }
 
+/// The same with a capital inside the word, whether or not it also starts with one.
+#[test]
+fn a_mixed_case_form_of_a_forbidden_stem_is_no_compound() {
+    let aff = "SET UTF-8\nFORBIDDENWORD F\nCOMPOUNDFLAG C\nCOMPOUNDMIN 2\nSFX A Y 1\nSFX A 0 arna .\n";
+    let d = AffixDict::from_hunspell(aff, "4\nsol/C\nregn/C\nsolStål/FA\nStålarna/C\n", &[]).unwrap();
+    for w in ["solStålarna", "SolStålarna"] {
+        assert!(!d.check(w), "{w} is wrong");
+    }
+    assert!(d.check("regnStålarna") && d.check("RegnStålarna"));
+}
+
 /// craft-libs#483 review: a forbidden word isn't rebuilt from its parts.
 #[test]
 fn compound_never_rebuilds_a_forbidden_word() {
