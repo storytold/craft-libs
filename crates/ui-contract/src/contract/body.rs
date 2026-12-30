@@ -44,6 +44,8 @@ pub use window::{WindowKeys, grip_band, keep_inside};
 #[derive(Clone, Default)]
 struct BodyView {
     view: Option<[f32; 4]>,
+    /// The part of `view` the content scrolled through (`seen_view`), as the pass's input step found it.
+    seen: Option<[f32; 4]>,
 }
 
 pub(super) struct BodyHooks<'b> {
@@ -95,6 +97,11 @@ pub(super) struct BodyHooks<'b> {
     most_width: f32,
     /// How far the widest region wants to exceed the width the room allows, from this pass's measure.
     overflow: f32,
+    /// `overflow`, with what the children that fill the body asked for past their own room (`note_asked`).
+    asked_past: f32,
+    /// The width this run's own measuring run recorded for `asked_past`, zero without one: a probe
+    /// (`layout_memory::probing`) reads no record of it.
+    asked_here: f32,
     /// The room the mount offers, in which a content-sized body runs.
     room: Vec2,
     /// A footer placed in the end region lays its buttons out in a row this pass: the end region's column with the
@@ -112,6 +119,8 @@ pub(super) struct BodyHooks<'b> {
     close: bool,
     /// Why the container closes this pass, the first reason given.
     reason: Option<CloseReason>,
+    /// The close `overlay::end_popups` queued: nothing of the container shows in this run, which writes the close.
+    ended: Option<CloseReason>,
     /// The container is closed and its layer is fading out: the body shows as it was and nothing is written.
     exiting: bool,
     offset: ScrollPos,
@@ -128,12 +137,16 @@ pub(super) struct BodyHooks<'b> {
     scroll_bound: bool,
     moved: bool,
     last: BodyView,
+    /// This pass's `BodyView::seen`.
+    seen: Option<[f32; 4]>,
     /// The content's extent. Step 4 reads the last pass's, kept with the offset it bounds (`ScrollState`): the moves
     /// it applies act on the content that pass showed. A measuring run lays the content out for the extent it sets
     /// (`measure_run`); from step 5 the real run takes what this pass's measuring run found.
     last_extent: (f32, f32),
     /// The height of a scroll strip (`ScrollIndicator::Strips`).
     strip: f32,
+    /// The thickness of a scroll bar and of the lane it takes.
+    bar: f32,
     /// The height of a control: the row a strip scrolls by.
     row: f32,
     /// This pass's sizes, recorded at step 17.
@@ -221,8 +234,11 @@ pub(super) struct BodyHooks<'b> {
     held: bool,
     /// A held fill-width container (`held`) whose content column measured its held children across its width
     /// (`ColumnSweep::Column`): in the column's second sweep and in the real run after one. Its body is laid out
-    /// across that width as if it were given it.
+    /// across that width as if it were given it. It is set with `held` for a container across a grid column (`cell`).
     across: bool,
+    /// The width of the `Grid` column that the container lays its body out across (`BodyHooks::fills_cell`), in the
+    /// grid's sweep at its settled widths and in the real run after one.
+    cell: Option<f32>,
     /// The container is a row of a vertical flow, not a member of a row's line (`label::in_column`), as its parent
     /// flow showed it this run: its own measuring run shows its content in a flow of its own.
     in_column: bool,
@@ -269,6 +285,8 @@ impl<'b> BodyHooks<'b> {
             least_width: 0.0,
             most_width: f32::INFINITY,
             overflow: 0.0,
+            asked_past: 0.0,
+            asked_here: 0.0,
             room: Vec2::ZERO,
             squeezed: false,
             view_room: None,
@@ -279,6 +297,7 @@ impl<'b> BodyHooks<'b> {
             gate_at_read: None,
             close: false,
             reason: None,
+            ended: None,
             exiting: false,
             offset: ScrollPos::default(),
             offset_at_read: ScrollPos::default(),
@@ -290,8 +309,10 @@ impl<'b> BodyHooks<'b> {
             scroll_bound: false,
             moved: false,
             last: BodyView::default(),
+            seen: None,
             last_extent: (0.0, 0.0),
             strip: 0.0,
+            bar: 0.0,
             row: 0.0,
             body_size: None,
             header_size: None,
@@ -332,6 +353,7 @@ impl<'b> BodyHooks<'b> {
             framed: false,
             held: false,
             across: false,
+            cell: None,
             in_column: true,
             egui_cell: false,
             after_rule: false,

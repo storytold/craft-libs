@@ -1,6 +1,6 @@
 //! Absurd but finite or non-finite numeric parameters: no panic, hang or runaway allocation.
 
-use craft_geom::{PathData, Point, SubPath};
+use craft_geom::{PathData, Point, SubPath, signed_area};
 use craft_pathops::*;
 
 const HOSTILE: [f64; 9] = [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0, -0.0, 1e-300, 1e300, -1e300, f64::MAX];
@@ -43,6 +43,38 @@ fn stroke_and_offset_survive_hostile_numbers() {
                     }
                     let _ = offset_path(&paths, w, join, m);
                 }
+            }
+        }
+    }
+}
+
+#[test]
+fn stroke_regions_survive_malformed_outlines() {
+    use kurbo::PathEl::{ClosePath, CurveTo, LineTo, QuadTo};
+    use kurbo::{BezPath, Rect, Shape as _};
+
+    let square = square().to_bezpath();
+    let elsewhere = Rect::new(20.0, 0.0, 30.0, 10.0).to_path(0.0);
+    let leading_close = [&[ClosePath], square.elements()].concat();
+    let trailing_line = [square.elements(), &[LineTo((12.0, 0.0).into())]].concat();
+    let cases: &[&[kurbo::PathEl]] = &[
+        &[ClosePath],
+        &leading_close,
+        &[LineTo((1.0, 0.0).into())],
+        &[QuadTo((0.0, 1.0).into(), (1.0, 0.0).into())],
+        &[CurveTo((0.0, 1.0).into(), (1.0, 1.0).into(), (1.0, 0.0).into())],
+        &trailing_line,
+    ];
+
+    for &elements in cases {
+        let mut outline = BezPath::new();
+        outline.extend(elements.iter().copied());
+        let outlines = [outline, elsewhere.clone()];
+        for inputs in [&outlines[..1], &outlines[..]] {
+            let region = stroke_region(inputs);
+            assert_eq!(region, try_stroke_region(inputs).unwrap(), "{elements:?}");
+            if inputs.len() == 2 {
+                assert!(signed_area(&region.to_bezpath()).abs() >= signed_area(&elsewhere), "{elements:?}");
             }
         }
     }

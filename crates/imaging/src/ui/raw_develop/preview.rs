@@ -67,7 +67,8 @@ pub(super) fn sampler_readouts(
     }
     let mut with_lab = (*readouts).clone();
     for readout in &mut with_lab {
-        let at = readout.position.map(|v| v as f64);
+        // The pixel's centre, where the RGB read above and the automation surface sample.
+        let at = readout.position.map(|v| v as f64 + 0.5);
         readout.lab = match source.sample(at, before, true) {
             Some(ScopeReadout::Lab([l, a, b])) => {
                 Some([l.round().clamp(0.0, 100.0) as i16, a.round().clamp(-128.0, 127.0) as i16, b.round().clamp(-128.0, 127.0) as i16])

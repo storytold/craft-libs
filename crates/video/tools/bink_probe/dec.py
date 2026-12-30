@@ -19,7 +19,7 @@ def read_rle(br, tree, order, n):
         else: out += [out[-1]] * RUNS[s - 12]
     return out
 if __name__ == '__main__':
-    f = probe.parse(sys.argv[1]); pk = probe.video_packet(f, int(sys.argv[2]))
+    f = probe.parse(probe.local_path(sys.argv[1])); pk = probe.video_packet(f, int(sys.argv[2]))
     br = model.BR(pk, 32); tr = model.read_trees(br)
     n = br.get(10); flag = br.get(1); print('btype len', n, 'flag', flag, 'data at', br.pos)
     bt = read_rle(br, tr[0][1], tr[0][2], n)
