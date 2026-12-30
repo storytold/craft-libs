@@ -117,7 +117,7 @@ gh workflow run pr-tests.yml -f pr=<number>
 
 `pr-tests.yml` checks out the pull request's head merged with the newest base, or the head alone when the two conflict, and sets two commit statuses on the head:
 
-- `lint` runs the commands of the Workspace gate's Linux lint leg, with clippy only for the crates that own a changed file, without and with `--all-features`. When the root manifest, the toolchain, `.cargo/`, `.config/` or `clippy.toml` changed, or more than 8 crates did, clippy runs for the whole workspace.
+- `lint` runs the commands of the Workspace gate's Linux lint leg, with clippy only for the crates that own a changed file, without and with `--all-features`. When the root manifest, the toolchain, `.cargo/`, `.config/` or `clippy.toml` changed, or more than 8 crates did, clippy runs for the whole workspace. When a crate's manifest changed, it also checks that the feature list of `crates/craft/Cargo.toml` is up to date.
 - `tests` runs the tests of the crates that own a changed file, or that name it in `[package.metadata.craft] reads`, with `--all-features`. Its text says how many passed or which ones failed. A build or a test run that is not finished after 50 minutes is stopped. The status passes when nothing failed until then, and its text says how many of the tests passed; it fails when a test failed or the build had an error.
 
 A change that is in no crate, such as one to the documentation or the workflows, runs no tests and passes. So does a change to the root manifest, the toolchain, `.cargo/` or `.config/`, one in more than 8 crates, and one to `Cargo.lock`, `craft-i18n.rev` or `vendor/` alone; the text then says that the full CI tests it. `scripts/pr-tests.py` has the limit and the reason for it.
