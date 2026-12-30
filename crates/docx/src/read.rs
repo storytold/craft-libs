@@ -80,6 +80,8 @@ pub(crate) struct Reader<'p> {
     /// Bytes of drawing hyperlink targets copied into this document.
     drawing_link_bytes: usize,
     media_by_path: HashMap<String, String>,
+    /// Last allocated suffix for colliding basenames. Media only grows during this read.
+    media_suffixes: HashMap<String, usize>,
     hf_by_path: HashMap<String, u32>,
     /// Header/footer parts being read right now (see [`MAX_HF_DEPTH`]).
     hf_depth: usize,
@@ -183,6 +185,7 @@ fn read_opened_in(pkg: &Package, chunks: ChunkState) -> Result<(Document, usize,
         moves: MoveCtx::default(),
         drawing_link_bytes: 0,
         media_by_path: HashMap::new(),
+        media_suffixes: HashMap::new(),
         hf_by_path: HashMap::new(),
         hf_depth: 0,
         footnotes: HashMap::new(),
