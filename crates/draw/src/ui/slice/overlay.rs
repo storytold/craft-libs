@@ -607,9 +607,13 @@ impl Component for SliceOverlay<'_> {
                 }
             }
         }
-        let users = if self.pick && !self.locked { self.selected_users() } else { Vec::new() };
+        let mut users = if self.pick && !self.locked { self.selected_users() } else { Vec::new() };
         // The `selected_slice` takes the press where two handles share a point, so its handles are painted last, on top.
-        for user in users.into_iter().rev() {
+        // The others stay in registration order: among equal handles the last registered wins the hit, so it is painted last too.
+        if users.first().is_some_and(|user| self.selected == Some(user.number)) {
+            users.rotate_left(1);
+        }
+        for user in users {
             let look = &style.handle;
             for (handle, part) in Self::handles(user.number) {
                 let square = PaintShape::Rect(
