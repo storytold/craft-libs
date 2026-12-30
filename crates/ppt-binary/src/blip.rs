@@ -28,22 +28,27 @@ pub struct Picture {
 /// entry at most once, and all of them together within [`MAX_TOTAL`] bytes.
 pub struct Store<'a> {
     entries: Vec<Option<Rec<'a>>>,
+    /// The entries a shape has asked for.
+    taken: Vec<bool>,
     budget: usize,
 }
 
 impl<'a> Store<'a> {
     pub fn new(dgg: Option<Rec<'a>>, pictures_stream: &'a [u8]) -> Self {
-        let entries = match dgg.and_then(|d| d.child(rt::BSTORE)) {
+        let entries: Vec<_> = match dgg.and_then(|d| d.child(rt::BSTORE)) {
             Some(bstore) => bstore.children().map(|r| if r.kind == rt::FBSE { fbse(&r, pictures_stream) } else { None }).collect(),
             None => vec![],
         };
-        Store { entries, budget: MAX_TOTAL }
+        Store { taken: vec![false; entries.len()], entries, budget: MAX_TOTAL }
     }
 
-    /// The picture at `index` (0-based; shapes use 1-based ids), taken out of the store. `None`
-    /// for an entry that is empty, can't be read, was taken already, or would pass the budget.
+    /// The picture at `index` (0-based; shapes use 1-based ids), given out once. `None` for
+    /// an entry that is empty, can't be read, was taken already, or would pass the budget.
     pub fn take(&mut self, index: usize) -> Option<Picture> {
-        let blip = self.entries.get_mut(index)?.take()?;
+        let blip = (*self.entries.get(index)?)?;
+        if std::mem::replace(self.taken.get_mut(index)?, true) {
+            return None;
+        }
         self.decode_charged(&blip)
     }
 
@@ -54,8 +59,9 @@ impl<'a> Store<'a> {
         self.decode_charged(&blip)
     }
 
-    /// The device-independent bitmap at `index` (0-based), as the file holds it, left in the store:
-    /// the small bitmap of a pattern fill, which many shapes may share.
+    /// The device-independent bitmap at `index` (0-based), as the file holds it, whether or not
+    /// [`Self::take`] gave its picture out: the small bitmap of a pattern fill, which many shapes may
+    /// share.
     pub fn dib(&self, index: usize) -> Option<&'a [u8]> {
         self.entries.get(index)?.as_ref().and_then(dib)
     }
@@ -299,9 +305,12 @@ mod tests {
             let mut fbse = vec![0u8; 36];
             fbse[20..24].copy_from_slice(&(blip.len() as u32).to_le_bytes());
             let dgg = container(rt::DGG_CONTAINER, 0, &[container(rt::BSTORE, 1, &[atom(rt::FBSE, 6, &fbse)])]);
-            let store = Store::new(Rec::at(&dgg, 0), &blip);
+            let mut store = Store::new(Rec::at(&dgg, 0), &blip);
             assert_eq!((store.dib(0), store.dib(0)), (Some(&b"dib"[..]), Some(&b"dib"[..])));
             assert_eq!(store.dib(1), None);
+            // A shape filled with the bitmap itself takes it, and a pattern after that still finds it.
+            store.take(0);
+            assert_eq!(store.dib(0), Some(&b"dib"[..]));
         }
     }
 
