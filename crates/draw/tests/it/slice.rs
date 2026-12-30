@@ -582,6 +582,7 @@ fn the_select_bar_starts_with_the_stacking_buttons() {
     let expected = ["Bring to front", "Bring forward", "Send backward", "Send to back", "Promote"];
     assert!(names.len() >= expected.len(), "{names:?}");
     assert_eq!(names[..expected.len()], expected, "the stacking buttons come first, named by their tooltips: {names:?}");
+}
 
 /// A slice's accessible name says what its badge's icons say: "image" for the image icon and "linked" for the link
 /// icon, on a user slice as on an auto slice, and neither word without the icon.
