@@ -3,7 +3,7 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-use crate::contract::{Access, Common, Component, Cx, Focus as _, MeasureCx, PaintUi, PartsCx, Props as _, Role, Styled as _};
+use crate::contract::{Access, Common, Component, Cx, Focus as _, InBar, MeasureCx, PaintUi, PartsCx, Props as _, Role, Styled as _};
 use crate::display::{Elide, Shade};
 use crate::primitives::{Span, TextRun, Wrap};
 use crate::runtime::env::Label;
@@ -154,6 +154,9 @@ impl Component for SelectableText<'_> {
         let run = self.run(cx.style.text.role);
         // A wrapping text breaks its lines where a paragraph does: at its column's width, up to the line length.
         if self.wrap == Wrap::Wrap {
+            if cx.proposal == Proposal::Min && !cx.env.get::<InBar>().0 {
+                return cx.least_wrapped(&run);
+            }
             return cx.layout_at(&run, cx.column_room().unwrap_or(f32::INFINITY)).size();
         }
         if !self.wrap.cuts() {

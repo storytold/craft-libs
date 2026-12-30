@@ -281,6 +281,13 @@ pub struct Menu<'a> {
 }
 
 impl<'a> Menu<'a> {
+    /// Resolves this menu, its rows and the submenus they open through `theme`.
+    #[must_use]
+    pub fn theme(mut self, theme: crate::contract::ThemeScope) -> Self {
+        self.props = self.props.theme(theme);
+        self
+    }
+
     /// A modeless bar layer above the menu, in its press family; it closes with the menu, and Escape closes the top
     /// layer first. The bar runs in the menu's end region, which the layer leaves empty in flow, so it takes no room.
     #[must_use]

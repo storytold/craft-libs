@@ -12,6 +12,12 @@ permissions:
   contents: read
 
 env:
+  # A stalled git download is dropped and tried again (scripts/test-git-downloads.py).
+  CARGO_NET_GIT_FETCH_WITH_CLI: "false"
+  CARGO_NET_RETRY: "5"
+  GIT_HTTP_LOW_SPEED_LIMIT: "10000"
+  GIT_HTTP_LOW_SPEED_TIME: "60"
+  HTTP_TIMEOUT: "30"
   # The same property test cases on every run (docs/development.md, "Property tests").
   PROPTEST_RNG_SEED: "1592629887"
 
@@ -25,19 +31,22 @@ concurrency:
 jobs:
   atomic:
     name: Atomic inherited Linux ACLs
-    timeout-minutes: 15
+    # Up to 32 minutes for the package on slow mirrors (docs/development.md, "Ubuntu packages in CI").
+    timeout-minutes: 40
     runs-on: ubuntu-latest
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@v2.24.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
-      - uses: actions/checkout@v7.0.1
-      - uses: step-security/dtolnay-rust-toolchain@v1.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: step-security/dtolnay-rust-toolchain@8dd607977d06adf4ed49b190381e74c17a9dd25f # v1.0.0
         with:
           toolchain: stable
       - name: Install ACL tools
-        run: sudo apt-get update && sudo apt-get install -y acl
+        uses: storytold/craft-common-actions/actions/install-apt-packages@main
+        with:
+          packages: acl
       - name: Check inherited Linux ACLs
         run: cargo test -p craft-atomic --locked -- --ignored --nocapture
 
@@ -45,9 +54,10 @@ jobs:
     name: Atomic WASM
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
+          toolchain: stable
           targets: wasm32-unknown-unknown
       - run: cargo check -p craft-atomic --target wasm32-unknown-unknown
 

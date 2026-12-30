@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Exercise the CRW, Opus and PhotoCraft corpus downloads when a host fails, without network access."""
 
+from collections import Counter
 import hashlib
+import http.client
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
 import re
@@ -13,8 +16,9 @@ import sys
 import tarfile
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 import urllib.error
+import urllib.parse
 
 sys.dont_write_bytecode = True
 SCRIPTS = Path(__file__).resolve().parent
@@ -22,6 +26,8 @@ spec = importlib.util.spec_from_file_location("fetch_crw_samples", SCRIPTS / "fe
 crw = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(crw)
 URL = "https://example.invalid/sample.crw"
+MIRROR = "https://mirror.invalid/sample.crw"
+RAW = hashlib.sha256(b"raw").hexdigest()
 OPUS = "https://opus-codec.org/static/testvectors/opus_testvectors-rfc8251.tar.gz"
 XIPH = "https://downloads.xiph.org/releases/opus/opus_testvectors-rfc8251.tar.gz"
 # The tenth range of the test archive (18000 random bytes and their headers, 2000 bytes a range).
@@ -111,10 +117,27 @@ class CrwTests(unittest.TestCase):
         self.addCleanup(error.close)
         return error
 
+    def fetch(self, *urls, failures=None):
+        return crw.fetch(urls, RAW, Counter() if failures is None else failures)
+
+    def serve(self, answers):
+        """Answer each URL with its bytes, its response, or its error."""
+        def urlopen(url, timeout):
+            answer = answers[url]
+            if isinstance(answer, Exception):
+                raise answer
+            return io.BytesIO(answer) if isinstance(answer, bytes) else answer
+
+        self.urlopen.reset_mock()
+        self.urlopen.side_effect = urlopen
+
+    def asked(self):
+        return [call.args[0] for call in self.urlopen.call_args_list]
+
     def test_an_outage_of_three_minutes_is_waited_out(self):
         self.urlopen.side_effect = [self.busy(), urllib.error.URLError("no route"), TimeoutError("timed out"),
                                     ConnectionResetError("reset"), self.busy(429), self.busy(), io.BytesIO(b"raw")]
-        self.assertEqual(crw.fetch(URL), b"raw")
+        self.assertEqual(self.fetch(URL), b"raw")
         delays = [call.args[0] for call in self.sleep.call_args_list]
         self.assertEqual(len(delays), 6)
         self.assertGreaterEqual(sum(delays), 180)
@@ -125,15 +148,69 @@ class CrwTests(unittest.TestCase):
                 self.urlopen.reset_mock()
                 self.urlopen.side_effect = error
                 with self.assertRaises(type(error)):
-                    crw.fetch(URL)
+                    self.fetch(URL)
                 self.assertEqual(self.urlopen.call_count, 7)
 
     def test_a_missing_file_is_not_retried(self):
         self.urlopen.side_effect = self.busy(404)
         with self.assertRaises(urllib.error.HTTPError):
-            crw.fetch(URL)
+            self.fetch(URL)
         self.assertEqual(self.urlopen.call_count, 1)
         self.sleep.assert_not_called()
+
+    def test_a_sample_the_first_host_does_not_serve_comes_from_the_second(self):
+        # An outage, a removed file, a broken transfer and other bytes under the same URL.
+        broken = MagicMock()
+        broken.__enter__.return_value.read.side_effect = http.client.IncompleteRead(b"r", 2)
+        for answer in (TimeoutError("timed out"), self.busy(404), broken, io.BytesIO(b"<html>")):
+            with self.subTest(answer=answer):
+                self.serve({URL: answer, MIRROR: b"raw"})
+                self.assertEqual(self.fetch(URL, MIRROR), b"raw")
+                self.assertEqual(self.asked(), [URL, MIRROR])
+                self.sleep.assert_not_called()
+
+    def test_a_host_that_failed_is_asked_last_for_the_next_sample(self):
+        self.serve({URL: TimeoutError("timed out"), MIRROR: b"raw"})
+        failures = Counter()
+        for _ in range(3):
+            self.assertEqual(self.fetch(URL, MIRROR, failures=failures), b"raw")
+        self.assertEqual(self.asked(), [URL, MIRROR, MIRROR, MIRROR])
+
+    def test_a_missing_file_does_not_end_the_wait_for_the_other_host(self):
+        self.urlopen.side_effect = [self.busy(), self.busy(404), io.BytesIO(b"raw")]
+        self.assertEqual(self.fetch(URL, MIRROR), b"raw")
+        self.assertEqual(self.asked(), [URL, MIRROR, URL])
+
+    def test_other_bytes_from_every_host_are_refused(self):
+        self.serve({URL: b"other", MIRROR: b"other"})
+        with self.assertRaisesRegex(OSError, "SHA-256 mismatch"):
+            self.fetch(URL, MIRROR)
+        self.assertEqual(self.urlopen.call_count, 14)
+
+    def test_a_response_over_the_size_limit_is_refused(self):
+        self.serve({URL: b"raw", MIRROR: b"raw"})
+        with patch.object(crw, "MAX_BYTES", 2), self.assertRaisesRegex(OSError, "size"):
+            # The digest of the three bytes that are read is the pinned one.
+            self.fetch(URL, MIRROR)
+
+    def test_a_cached_file_with_other_bytes_is_replaced_from_the_archive(self):
+        samples = [{"name": name, "source": URL, "archive": MIRROR, "sha256": RAW, "license": "CC0-1.0"}
+                   for name in ("kept.crw", "changed.crw")]
+        self.serve({URL: self.busy(), MIRROR: b"raw"})
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "kept.crw").write_bytes(b"raw")
+            (Path(folder) / "changed.crw").write_bytes(b"other")
+            with patch.object(crw.json, "loads", return_value=samples), patch.object(sys, "argv", ["fetch", folder]):
+                crw.main()
+            self.assertEqual({path.name: path.read_bytes() for path in Path(folder).iterdir()},
+                             {"kept.crw": b"raw", "changed.crw": b"raw"})
+        self.assertEqual(self.asked(), [URL, MIRROR])
+
+    def test_every_sample_has_two_hosts(self):
+        samples = json.loads((SCRIPTS.parent / "crates/crw/tests/samples.json").read_text(encoding="utf-8"))
+        for sample in samples:
+            hosts = [urllib.parse.urlsplit(sample[key]).netloc for key in ("source", "archive")]
+            self.assertEqual(hosts, ["raw.pixls.us", "web.archive.org"], sample["name"])
 
 
 class OpusTests(ScriptTests):

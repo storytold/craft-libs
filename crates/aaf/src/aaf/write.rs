@@ -1,11 +1,13 @@
 //! Composition model → AAF objects.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use craft_timeline::{FrameRate, Tick};
 
 use super::ids::{ROOT, cls, ddef, def, path, pid};
 use super::store::{self, Auid, Obj, Value, rational, utf16z};
+use crate::grouped::Grouped;
 use crate::model::{CItem, CKind, CMarker, Composition, Document, Gain, Source, ticks_to_units};
 use crate::{Error, Identity, Report, Result};
 
@@ -110,7 +112,18 @@ fn whole_linked_audio(s: &Source) -> bool {
     s.kind == CKind::Sound && s.embedded.is_none() && s.path.is_some() && s.channel.is_none() && s.file_channels > 1
 }
 
-type FileMob = ((Option<String>, usize, CKind, bool), [u8; 32], Vec<Obj>, usize);
+/// Sources with the same key share a file mob: the path, the source when its audio is embedded, the kind,
+/// and [`whole_linked_audio`].
+type FileKey<'a> = (Option<&'a str>, Option<usize>, CKind, bool);
+
+struct FileMob {
+    id: [u8; 32],
+    slots: Vec<Obj>,
+    /// The ids of `slots`.
+    slot_ids: HashSet<u32>,
+    /// The first source of the file.
+    source_index: usize,
+}
 
 struct GroupSlots {
     master_id: [u8; 32],
@@ -127,7 +140,7 @@ struct GroupSlotBuilder<'a, 'b> {
     master_id: [u8; 32],
     tape_id: [u8; 32],
     ids: &'b mut IdGen,
-    files: &'b mut Vec<FileMob>,
+    files: &'b mut Grouped<FileKey<'a>, FileMob>,
     master_slots: &'b mut Vec<Obj>,
     tape_slots: &'b mut Vec<Obj>,
     master_ref: &'b mut HashMap<usize, ([u8; 32], u32)>,
@@ -140,7 +153,7 @@ struct FileSlotInput<'a> {
     has_timecode: bool,
     tape_id: [u8; 32],
     member_index: usize,
-    slots: &'a mut Vec<Obj>,
+    file: &'a mut FileMob,
     rate: (i64, i64),
 }
 
@@ -163,19 +176,16 @@ fn source_rate(s: &Source) -> (i64, i64) {
 }
 
 fn write_media(doc: &Document, w: &mut W<'_>, ids: &mut IdGen) -> MediaOutput {
-    let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+    let mut groups = Grouped::new();
     for (index, source) in doc.sources.iter().enumerate() {
         if source.nested.is_some() {
             continue;
         }
-        match groups.iter_mut().find(|(key, _)| *key == source.key) {
-            Some((_, members)) => members.push(index),
-            None => groups.push((source.key.clone(), vec![index])),
-        }
+        groups.entry(source.key.as_str(), Vec::new).push(index);
     }
 
     let mut output = MediaOutput { mobs: Vec::new(), essence: Vec::new(), master_ref: HashMap::new() };
-    for (_, members) in groups {
+    for members in groups.into_values() {
         write_source_group(doc, &members, w, ids, &mut output);
     }
     output
@@ -210,7 +220,7 @@ fn build_group_slots(doc: &Document, members: &[usize], w: &mut W<'_>, ids: &mut
     if let Some((start, rate)) = timecode {
         tape_slots.push(timecode_slot(members, doc, w, start, rate));
     }
-    let mut files: Vec<FileMob> = Vec::new();
+    let mut files = Grouped::new();
     let mut master_slots = Vec::new();
     let mut master_ref = HashMap::new();
     let mut builder = GroupSlotBuilder {
@@ -226,7 +236,7 @@ fn build_group_slots(doc: &Document, members: &[usize], w: &mut W<'_>, ids: &mut
     for (member_index, &source_index) in members.iter().enumerate() {
         builder.add_source(source_index, member_index, timecode.is_some(), w);
     }
-    GroupSlots { master_id, tape_id, timecode, master_slots, tape_slots, files, master_ref }
+    GroupSlots { master_id, tape_id, timecode, master_slots, tape_slots, files: files.into_values(), master_ref }
 }
 
 fn timecode_slot(members: &[usize], doc: &Document, w: &mut W<'_>, start: i64, rate: FrameRate) -> Obj {
@@ -251,28 +261,13 @@ impl GroupSlotBuilder<'_, '_> {
     fn add_source(&mut self, source_index: usize, member_index: usize, has_timecode: bool, w: &mut W<'_>) {
         let source = &self.doc.sources[source_index];
         let rate = source_rate(source);
-        let embedded_key = if source.embedded.is_some() { source_index } else { usize::MAX };
-        let file_key = (source.path.clone(), embedded_key, source.kind, whole_linked_audio(source));
+        let embedded_key = source.embedded.is_some().then_some(source_index);
+        let file_key = (source.path.as_deref(), embedded_key, source.kind, whole_linked_audio(source));
         let file_slot = source.channel.map_or(1, |channel| channel + 1);
         let len_units = w.u(source.length, rate);
-        let file_index = match self.files.iter().position(|file| file.0 == file_key) {
-            Some(index) => index,
-            None => {
-                self.files.push((file_key, self.ids.next(), Vec::new(), source_index));
-                self.files.len() - 1
-            }
-        };
-        let file_id = self.files[file_index].1;
-        add_file_slot(FileSlotInput {
-            source,
-            file_slot,
-            length: len_units,
-            has_timecode,
-            tape_id: self.tape_id,
-            member_index,
-            slots: &mut self.files[file_index].2,
-            rate,
-        });
+        let file = self.files.entry(file_key, || FileMob { id: self.ids.next(), slots: Vec::new(), slot_ids: HashSet::new(), source_index });
+        let file_id = file.id;
+        add_file_slot(FileSlotInput { source, file_slot, length: len_units, has_timecode, tape_id: self.tape_id, member_index, file, rate });
         if has_timecode {
             let tape_slot_id = 2 + member_index as u32;
             self.tape_slots.push(timeline_slot(
@@ -296,8 +291,8 @@ impl GroupSlotBuilder<'_, '_> {
 }
 
 fn add_file_slot(input: FileSlotInput<'_>) {
-    let FileSlotInput { source, file_slot, length, has_timecode, tape_id, member_index, slots, rate } = input;
-    if slots.iter().any(|slot| slot.u32(pid::SLOT_ID) == Some(file_slot)) {
+    let FileSlotInput { source, file_slot, length, has_timecode, tape_id, member_index, file, rate } = input;
+    if !file.slot_ids.insert(file_slot) {
         return;
     }
     let tape_slot_id = if has_timecode { 2 + member_index as u32 } else { 0 };
@@ -305,25 +300,36 @@ fn add_file_slot(input: FileSlotInput<'_>) {
     let clip = source_clip(source.kind, length, mob_id, tape_slot_id, 0);
     // PhysicalTrackNumber selects a channel. Omit it when the edit uses every channel.
     let physical = if whole_linked_audio(source) { 0 } else { file_slot };
-    slots.push(timeline_slot(file_slot, &slot_name(source.kind, file_slot), physical, rate, clip));
+    file.slots.push(timeline_slot(file_slot, &slot_name(source.kind, file_slot), physical, rate, clip));
 }
 
 fn add_master_markers(doc: &Document, members: &[usize], w: &mut W<'_>, master_slots: &mut Vec<Obj>) {
     let first = &doc.sources[members[0]];
     let marker_rate =
         members.iter().map(|&i| &doc.sources[i]).find(|source| source.kind == CKind::Picture).map(source_rate).unwrap_or_else(|| source_rate(first));
-    let markers: Vec<&CMarker> = members.iter().flat_map(|&i| doc.sources[i].markers.iter()).collect();
+    let mut markers = unique_markers(members.iter().map(|&i| &doc.sources[i].markers));
     if markers.is_empty() {
         return;
     }
-    let mut unique: Vec<CMarker> = markers.into_iter().cloned().collect();
-    unique.sort_by(|a, b| (a.start, &a.name).cmp(&(b.start, &b.name)));
-    unique.dedup();
-    master_slots.push(event_slot(w, members.len() as u32 + 1, marker_rate, &unique));
+    markers.sort_by(|a, b| (a.start, &a.name).cmp(&(b.start, &b.name)));
+    master_slots.push(event_slot(w, members.len() as u32 + 1, marker_rate, markers));
+}
+
+/// The markers in `lists`, each one once. A list that several sources share is gone through once.
+fn unique_markers<'a>(lists: impl Iterator<Item = &'a Arc<[CMarker]>>) -> Vec<&'a CMarker> {
+    let mut lists_seen = HashSet::new();
+    let mut seen = HashSet::new();
+    let mut unique = Vec::new();
+    for list in lists.filter(|list| lists_seen.insert(Arc::as_ptr(list))) {
+        #[cfg(test)]
+        crate::growth_tests::count(size_of_val(&list[..]));
+        unique.extend(list.iter().filter(|m| seen.insert((m.start, m.duration, &m.name, &m.comment, &m.color))));
+    }
+    unique
 }
 
 fn add_file_mobs(doc: &Document, files: Vec<FileMob>, w: &mut W<'_>, output: &mut MediaOutput) {
-    for (_, file_id, slots, source_index) in files {
+    for FileMob { id: file_id, slots, source_index, .. } in files {
         let source = &doc.sources[source_index];
         let desc = descriptor(w, source);
         output.mobs.push(
@@ -337,7 +343,7 @@ fn add_file_mobs(doc: &Document, files: Vec<FileMob>, w: &mut W<'_>, output: &mu
         );
         if let Some(data) = &source.embedded {
             output.essence.push(
-                Obj::new(cls::ESSENCE_DATA).data_prop(pid::ESSENCE_MOB_ID, file_id.to_vec()).with(pid::ESSENCE_STREAM, Value::Stream(data.clone())),
+                Obj::new(cls::ESSENCE_DATA).data_prop(pid::ESSENCE_MOB_ID, file_id.to_vec()).with(pid::ESSENCE_STREAM, Value::Stream(data.to_vec())),
             );
         }
     }
@@ -732,9 +738,9 @@ fn source_clip(kind: CKind, len: i64, source: [u8; 32], slot: u32, start: i64) -
         .data_prop(pid::START_TIME, start.to_le_bytes().to_vec())
 }
 
-fn event_slot(w: &mut W, id: u32, rate: (i64, i64), markers: &[CMarker]) -> Obj {
+fn event_slot<'a>(w: &mut W, id: u32, rate: (i64, i64), markers: impl IntoIterator<Item = &'a CMarker>) -> Obj {
     let comps = markers
-        .iter()
+        .into_iter()
         .map(|m| {
             let pos = w.u(m.start, rate);
             let len = w.u(m.start + m.duration, rate) - pos;

@@ -350,6 +350,9 @@ fn inspect_reads_lengths_area_angles_and_curvature() {
     assert_eq!((i.closed, i.anchors, i.segment), (true, 4, 0));
     assert!(near(i.length, 300.0, 1e-6) && near(i.area, 5000.0, 1e-6) && near(i.segment_length, 100.0, 1e-6));
     assert_eq!((i.radius, i.anchor.is_none()), (None, true));
+    let far = PathData::single(line(&[(1e9, 1e9), (1e9 + 5.0, 1e9), (1e9 + 5.0, 1e9 + 5.0), (1e9, 1e9 + 5.0)], true));
+    let area = inspect(&far, pt(1e9 + 2.0, 1e9), 3.0).unwrap().area;
+    assert!(near(area, 25.0, 1e-6), "{area}");
     let corner = inspect(&rect, pt(99.0, 1.0), 3.0).unwrap().anchor.unwrap();
     assert_eq!(corner.index, 1);
     assert!(near(corner.angle.unwrap(), 90.0, 1e-9));

@@ -279,6 +279,11 @@ fn sign_in_waiting(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 }
 
 #[story(SignInDialog, covers = [], drive = Drive::Never)]
+fn sign_in_waiting_without_code(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    hosted(ui, data, (), || sign_in(SignInStage::Waiting(Approval::without_code(Duration::from_secs(1182)))))
+}
+
+#[story(SignInDialog, covers = [], drive = Drive::Never)]
 fn sign_in_browser_did_not_open(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     hosted(ui, data, (), || sign_in(waiting(Some(WaitTrouble::BrowserDidNotOpen))).replaces(Installation::Shared))
 }
