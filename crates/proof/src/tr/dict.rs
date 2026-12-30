@@ -42,6 +42,12 @@ impl TrDict {
     pub fn contains(&self, word: &str) -> bool {
         self.dict.contains(word)
     }
+
+    /// Does the word in capitals `word` stand for the name `name`? Not when the dictionary forbids
+    /// it so written, or keeps the name in its own letter case (`KEEPCASE`).
+    pub(super) fn capitals_of_name(&self, word: &str, name: &str) -> bool {
+        self.dict.contains(name) && !self.dict.forbids(word) && !self.dict.case_locked(name)
+    }
 }
 
 #[cfg(test)]

@@ -90,7 +90,7 @@ fn check(d: &TrDict, word: &str, opts: &crate::Options) -> bool {
     // An ending after an apostrophe: names (`Ankara'da`) and what the options skip, as the
     // abbreviations written so (`TBMM'nin`, `NASA'nın`).
     if let Some((stem, _suffix)) = w.split_once(['\'', '’'])
-        && (known(d, stem) || crate::accepted_by_options(stem, opts))
+        && (known(d, stem) || crate::accepted_by_options(stem, opts) || crate::in_user_dictionary(&suggest::turkish_to_lower(stem)))
     {
         return true;
     }
@@ -106,7 +106,7 @@ fn known(d: &TrDict, w: &str) -> bool {
         return true;
     }
     let lower = suggest::turkish_to_lower(w);
-    d.contains(&lower) || (crate::spelling::in_capitals(w) && d.contains(&grammar::turkish_capitalize(&lower)))
+    d.contains(&lower) || (crate::spelling::in_capitals(w) && d.capitals_of_name(w, &grammar::turkish_capitalize(&lower)))
 }
 
 #[cfg(test)]
@@ -140,5 +140,25 @@ mod tests {
         for w in ["ISTANBUL", "İSPARTA", "istanbul", "TÜRKİYEE"] {
             assert!(!check(&d, w, &capitals), "{w}");
         }
+    }
+
+    #[test]
+    fn a_name_forbidden_in_capitals_or_kept_in_its_case_is_wrong_in_capitals() {
+        let capitals = crate::Options { ignore_uppercase: false, ..Default::default() };
+        let d = TrDict::from_hunspell("SET UTF-8\nKEEPCASE K\nFORBIDDENWORD F\n", "4\nİstanbul/K\nIsparta\nISPARTA/F\nTürkiye\n").unwrap();
+        for w in ["İstanbul", "Isparta", "TÜRKİYE"] {
+            assert!(check(&d, w, &capitals), "{w}");
+        }
+        for w in ["İSTANBUL", "ISPARTA", "İSTANBUL'DA"] {
+            assert!(!check(&d, w, &capitals), "{w}");
+        }
+    }
+
+    #[test]
+    fn a_user_word_takes_an_ending_after_an_apostrophe() {
+        let d = dict();
+        assert!(!is_correct_with(&d, "Işıkzz'ta"));
+        crate::add_word("ışıkzz");
+        assert!(is_correct_with(&d, "Işıkzz") && is_correct_with(&d, "Işıkzz'ta"));
     }
 }
