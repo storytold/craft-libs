@@ -412,6 +412,22 @@ impl Default for Live {
 }
 
 impl Live {
+    /// The clicked alternative whose wait is over. One still waiting is kept, with a pass asked for at its deadline
+    /// through `wake`; one whose pane is no longer the picture that was clicked is dropped.
+    fn due_variant(&mut self, pictures: &WebPictures, now: f64, wake: impl FnOnce(f64)) -> Option<PendingVariant> {
+        let pending = self.pending_variant.take()?;
+        let ready = pictures.variants[pending.index].as_ref().is_some_and(|variant| variant.revision == pending.revision && variant.picture.is_ok());
+        if pending.revision != self.revision || !ready {
+            return None;
+        }
+        if now >= pending.deadline {
+            return Some(pending);
+        }
+        wake(pending.deadline);
+        self.pending_variant = Some(pending);
+        None
+    }
+
     /// The state of a dialog that opens now: the document `size` and, when saved, the last view.
     fn open(size: PixelSize, saved: Option<&Last>) -> Self {
         Live { started: true, link: LinkedSize::new(size), view: saved.map_or_else(WebView::default, |last| last.view), ..Live::default() }
@@ -925,24 +941,8 @@ impl<'a> SaveForWebDialog<'a> {
                     live.pending_variant =
                         Some(PendingVariant { index: choice.index, revision: live.revision, deadline: cx.now() + delay, select_optimized: true });
                 }
-                let variant = if !measuring {
-                    live.pending_variant.take().and_then(|pending| {
-                        let ready = pictures.variants[pending.index]
-                            .as_ref()
-                            .is_some_and(|variant| variant.revision == pending.revision && variant.picture.is_ok());
-                        if pending.revision != live.revision || !ready {
-                            return None;
-                        }
-                        if cx.now() >= pending.deadline {
-                            return Some(pending);
-                        }
-                        cx.wake_at(pending.deadline);
-                        live.pending_variant = Some(pending);
-                        None
-                    })
-                } else {
-                    None
-                };
+                let now = cx.now();
+                let variant = if measuring { None } else { live.due_variant(&pictures, now, |deadline| cx.wake_at(deadline)) };
                 if let Some(variant) = variant {
                     let [half, quarter] = four_up_variants(options, formats);
                     let selected = if variant.index == 1 { half } else { quarter };
