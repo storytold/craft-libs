@@ -1133,11 +1133,17 @@ fn label_menu(
     (menu.inner.flatten(), menu.output.closed.is_some())
 }
 
-/// The edges of `clips` to snap to. They keep their clip, so a drag skips the edges of what it moves.
-fn clip_targets(clips: &[Vec<ClipInfo<'_>>]) -> SnapTargets {
+/// The edges to snap to of each track's `clips`. They keep their clip, so a drag skips the edges of what it moves. A video
+/// or caption track whose eye is off gives none; on audio the output is a speaker, which hides nothing.
+fn clip_targets(tracks: &[TrackInfo<'_>], clips: &[Vec<ClipInfo<'_>>]) -> SnapTargets {
     let mut targets = SnapTargets::new();
-    for clip in clips.iter().flatten() {
-        targets.owned(clip.id, clip.range);
+    for (track, clips) in tracks.iter().zip(clips) {
+        if matches!(track.kind, TrackKind::Video | TrackKind::Caption) && track.enabled == Some(false) {
+            continue;
+        }
+        for clip in clips {
+            targets.owned(clip.id, clip.range);
+        }
     }
     targets
 }
@@ -1263,7 +1269,7 @@ impl<M: TimelineModel> Timeline<'_, M> {
                 let clip_lines = index_clip_lines(clips.iter().flatten().filter_map(|clip| Some((clip.id, model.clip_line(clip.id)?))));
                 // What the playhead snaps to: every target but itself, which it would stay on.
                 let scrub_targets = {
-                    let mut targets = clip_targets(&clips);
+                    let mut targets = clip_targets(&tracks, &clips);
                     targets.extend(markers.iter().map(|marker| marker.start));
                     targets.extend(marked_edges((mark_in, mark_out), format.rate, duration));
                     targets.ranges(work_area);
