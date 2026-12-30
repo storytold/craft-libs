@@ -1,6 +1,9 @@
 //! Integration, roundtrip, hostile-input, and black-box ffmpeg oracle tests for the clean-room
 //! MPEG-4 Part 2 (`mpeg4-decode`) video decoder.
 
+#[cfg(feature = "mpeg4-encode")]
+mod syntax;
+
 use std::path::Path;
 use std::process::Command;
 
@@ -322,6 +325,92 @@ fn decodes_ffmpeg_advanced_simple_mpeg_quant() {
 #[test]
 fn decodes_ffmpeg_advanced_simple_qpel() {
     check_ffmpeg_stream("asp_qpel", 160, 128, 6, &["-c:v", "mpeg4", "-q:v", "3", "-bf", "0", "-flags", "+qpel", "-f", "m4v"], 44.0);
+}
+
+/// Encode a noisy, rotating clip with ffmpeg's `mpeg4` or `h263` encoder, one packet per picture,
+/// and require every sample within 2 of ffmpeg's decoder with its floating-point IDCT. An average
+/// such as PSNR hides an error confined to a few blocks.
+fn check_every_sample(name: &str, (w, h): (usize, usize), frames: usize, args: &str) {
+    let Some(ff) = craft_media_testkit::ffmpeg_or_skip("mpeg4 decode oracle") else { return };
+    let dir = craft_media_testkit::private_dir(&format!("mpeg4dec-{name}"));
+    let short_header = args.contains("-c:v h263");
+    let path = dir.join(if short_header { "stream.h263" } else { "stream.m4v" });
+    let source = format!("testsrc2=size={}x{}:rate=25,noise=alls=12:allf=t,rotate=0.02*n,crop={w}:{h}", 2 * w, 2 * h);
+    let out = Command::new(&ff)
+        .args(["-hide_banner", "-nostdin", "-y", "-v", "error", "-f", "lavfi", "-i", &source])
+        .args(["-frames:v", &frames.to_string(), "-pix_fmt", "yuv420p", "-threads", "1"])
+        .args(args.split_whitespace())
+        .arg(&path)
+        .output()
+        .expect("run ffmpeg encode");
+    assert!(out.status.success(), "{name}: {}", String::from_utf8_lossy(&out.stderr));
+    let reference = Command::new(&ff)
+        .args(["-hide_banner", "-nostdin", "-v", "error", "-threads", "1", "-idct", "faani", "-i"])
+        .arg(&path)
+        .args(["-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-"])
+        .output()
+        .expect("run ffmpeg decode");
+    assert!(reference.status.success(), "{name}: {}", String::from_utf8_lossy(&reference.stderr));
+    let data = std::fs::read(&path).expect("read stream");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // Start a packet at each picture start code; headers go with the picture after them.
+    let mut starts = vec![0];
+    let mut has_picture = short_header;
+    for i in 1..data.len().saturating_sub(3) {
+        if short_header {
+            if data[i..i + 2] == [0, 0] && data[i + 2] & 0xFC == 0x80 {
+                starts.push(i);
+            }
+        } else if data[i..i + 3] == [0, 0, 1] && std::mem::replace(&mut has_picture, data[i + 3] == 0xB6) {
+            starts.push(i);
+        }
+    }
+    starts.push(data.len());
+    let mut dec = Decoder::new();
+    let mut pics = Vec::new();
+    for (n, s) in starts.windows(2).enumerate() {
+        pics.extend(dec.decode(&data[s[0]..s[1]], n as i64).unwrap_or_else(|e| panic!("{name}: packet {n}: {e}")));
+    }
+    pics.extend(dec.flush());
+
+    let size = w * h * 3 / 2;
+    assert_eq!((pics.len(), reference.stdout.len()), (frames, size * frames), "{name}: picture count");
+    for (n, (pic, want)) in pics.iter().zip(reference.stdout.chunks_exact(size)).enumerate() {
+        let worst = picture_bytes(pic).iter().zip(want).map(|(&a, &b)| a.abs_diff(b)).max();
+        assert!(worst <= Some(2), "{name}: picture {n} ({:?}) is off by {worst:?}", pic.vop_type);
+    }
+}
+
+#[test]
+fn every_sample_matches_ffmpeg_with_b_vops() {
+    check_every_sample("b", (176, 144), 30, "-c:v mpeg4 -q:v 4 -bf 2 -g 12 -flags +mv4+aic -f m4v");
+    check_every_sample("b-matrix", (176, 144), 12, "-c:v mpeg4 -q:v 2 -bf 2 -mpeg_quant 1 -flags +mv4+aic -f m4v");
+    check_every_sample("b-dquant", (176, 144), 12, "-c:v mpeg4 -b:v 400k -bf 2 -mpv_flags +qp_rd -mbd rd -flags +mv4+aic -f m4v");
+}
+
+#[test]
+fn every_sample_matches_ffmpeg_in_quarter_sample_direct_mode() {
+    check_every_sample("qpel-b", (176, 144), 12, "-c:v mpeg4 -q:v 4 -bf 2 -flags +qpel -f m4v");
+}
+
+#[test]
+fn every_sample_matches_ffmpeg_with_field_dct_and_either_scan() {
+    check_every_sample("field-dct", (176, 144), 9, "-c:v mpeg4 -q:v 4 -bf 2 -flags +ildct+aic -mbd rd -f m4v");
+    check_every_sample("alternate-scan", (176, 144), 6, "-c:v mpeg4 -q:v 4 -bf 0 -flags +ildct+aic -alternate_scan 1 -mbd rd -f m4v");
+}
+
+#[test]
+fn every_sample_matches_ffmpeg_with_video_packets() {
+    check_every_sample("packets", (176, 144), 12, "-c:v mpeg4 -q:v 4 -bf 2 -ps 200 -flags +aic -f m4v");
+}
+
+#[test]
+fn every_sample_matches_ffmpeg_in_short_header_p_pictures() {
+    check_every_sample("short-qcif", (176, 144), 12, "-c:v h263 -q:v 4 -f h263");
+    // GOBs of two and four macroblock rows.
+    check_every_sample("short-4cif", (704, 576), 3, "-c:v h263 -q:v 8 -ps 400 -f h263");
+    check_every_sample("short-16cif", (1408, 1152), 2, "-c:v h263 -q:v 12 -ps 400 -f h263");
 }
 
 #[test]

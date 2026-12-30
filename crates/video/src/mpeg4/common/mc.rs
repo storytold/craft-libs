@@ -335,6 +335,26 @@ pub(crate) fn predict_luma(plane: &Plane, origin: (i32, i32), mv: (i32, i32), si
     }
 }
 
+/// Predict a `size × size` block displaced by the global vector `mv`, in units of `1 / s` sample
+/// with `s = 2 << accuracy`, by bilinear interpolation at that precision (§7.8). Quarter-sample
+/// layers use it too: their 8-tap filter is only for local motion.
+#[cfg(feature = "mpeg4-decode")]
+pub(crate) fn predict_gmc(plane: &Plane, origin: (i32, i32), mv: (i32, i32), accuracy: u8, size: usize, rounding: bool, out: &mut [u8]) {
+    let shift = i32::from(accuracy) + 1;
+    let s = 1 << shift;
+    let (ix, iy) = (origin.0 + (mv.0 >> shift), origin.1 + (mv.1 >> shift));
+    let (rx, ry) = (mv.0 & (s - 1), mv.1 & (s - 1));
+    let bias = s * s / 2 - i32::from(rounding);
+    for (j, row) in out.chunks_exact_mut(size).enumerate() {
+        for (i, o) in row.iter_mut().enumerate() {
+            let (x, y) = (ix + i as i32, iy + j as i32);
+            let top = (s - rx) * plane.at(x, y) + rx * plane.at(x + 1, y);
+            let bottom = (s - rx) * plane.at(x, y + 1) + rx * plane.at(x + 1, y + 1);
+            *o = (((s - ry) * top + ry * bottom + bias) >> (2 * shift)) as u8;
+        }
+    }
+}
+
 /// Average two predicted sample buffers (`(a + b + 1) >> 1`, ISO/IEC 14496-2 §7.6.9).
 #[inline]
 #[cfg(feature = "mpeg4-decode")]

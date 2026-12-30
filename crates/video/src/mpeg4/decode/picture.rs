@@ -7,7 +7,9 @@ use super::DecodeError;
 use super::headers::{VolConfig, VopHeader, VopType, try_read_video_packet_header};
 use crate::mpeg4::common::dct::idct;
 use crate::mpeg4::common::dequant_h263;
-use crate::mpeg4::common::mc::{MbMeta, RefFrame, average_pred, chroma_mv_1mv, chroma_mv_4mv, mv_predictor, predict_halfpel, predict_luma};
+use crate::mpeg4::common::mc::{
+    MbMeta, RefFrame, average_pred, chroma_mv_1mv, chroma_mv_4mv, mv_predictor, predict_gmc, predict_halfpel, predict_luma,
+};
 use crate::mpeg4::common::tables::{ALT_HORIZONTAL_SCAN, ALT_VERTICAL_SCAN, ZIGZAG};
 use crate::mpeg4::common::vlc::{
     BMbType, inter_tcoef, intra_tcoef, read_b_mb_type, read_block_coeffs, read_cbpy, read_dc_diff, read_mcbpc_inter, read_mcbpc_intra,
@@ -263,6 +265,16 @@ fn predict_macroblock(
     }
 }
 
+/// Predict a global-motion macroblock (`mcsel` 1, or skipped in an S-VOP) from `reference`.
+fn predict_gmc_macroblock(reference: &RefFrame, accuracy: u8, vop: &VopHeader, mb: (usize, usize), pred: &mut MbPred) {
+    let luma = (vop.gmc_mv.0 << accuracy, vop.gmc_mv.1 << accuracy);
+    let chroma = ((luma.0 >> 1) | (luma.0 & 1), (luma.1 >> 1) | (luma.1 & 1));
+    let (x, y) = ((mb.0 * 8) as i32, (mb.1 * 8) as i32);
+    predict_gmc(&reference.y, (2 * x, 2 * y), luma, accuracy, 16, vop.rounding, &mut pred.y);
+    predict_gmc(&reference.u, (x, y), chroma, accuracy, 8, vop.rounding, &mut pred.c[0]);
+    predict_gmc(&reference.v, (x, y), chroma, accuracy, 8, vop.rounding, &mut pred.c[1]);
+}
+
 struct VopCtx<'a> {
     vol: &'a VolConfig,
     vop: &'a mut VopHeader,
@@ -278,10 +290,15 @@ struct VopCtx<'a> {
 }
 
 impl VopCtx<'_> {
-    fn check_resync(&mut self, r: &mut BitReader<'_>, idx: usize) -> Result<bool, DecodeError> {
+    /// Reads a video packet header if one follows. The packet must start at macroblock `idx`, or
+    /// after a run of macroblocks from `idx` on that are all `implied` and so carry no data.
+    fn check_resync(&mut self, r: &mut BitReader<'_>, idx: usize, implied: impl Fn(usize) -> bool) -> Result<bool, DecodeError> {
         if idx > 0
-            && let Some((_mb_num, new_q)) = try_read_video_packet_header(r, self.vol, self.vop)?
+            && let Some((mb_num, new_q)) = try_read_video_packet_header(r, self.vol, self.vop)?
         {
+            if mb_num < idx || !(idx..mb_num).all(implied) {
+                return Err(DecodeError::Invalid(format!("video packet starts at macroblock {mb_num}, expected {idx}")));
+            }
             self.qp = i32::from(new_q);
             self.running_qp = None;
             self.slice_id += 1;
@@ -322,8 +339,11 @@ impl VopCtx<'_> {
                 0
             };
 
-            let scan = if !ac_pred_flag {
-                if self.vop.alternate_vertical_scan { &ALT_VERTICAL_SCAN } else { &ZIGZAG }
+            // `alternate_vertical_scan_flag` overrides the scan the prediction direction selects.
+            let scan = if self.vop.alternate_vertical_scan {
+                &ALT_VERTICAL_SCAN
+            } else if !ac_pred_flag {
+                &ZIGZAG
             } else if from_top {
                 &ALT_HORIZONTAL_SCAN
             } else {
@@ -417,7 +437,7 @@ impl VopCtx<'_> {
     fn decode_i_vop(&mut self, r: &mut BitReader<'_>) -> Result<(), DecodeError> {
         let total_mbs = self.mb_w * self.mb_h;
         for idx in 0..total_mbs {
-            self.check_resync(r, idx)?;
+            self.check_resync(r, idx, |_| false)?;
             let (mx, my) = (idx % self.mb_w, idx / self.mb_w);
             let (mb_type, cbpc) = read_mcbpc_intra(r)?;
             let ac_pred_flag = if self.vol.short_header { false } else { r.read_bit()? };
@@ -434,26 +454,27 @@ impl VopCtx<'_> {
         Ok(())
     }
 
-    fn decode_ps_vop(&mut self, r: &mut BitReader<'_>, reference: Option<&RefFrame>) -> Result<(), DecodeError> {
+    fn decode_ps_vop(&mut self, r: &mut BitReader<'_>, reference: &RefFrame) -> Result<(), DecodeError> {
         let total_mbs = self.mb_w * self.mb_h;
         let is_svop = self.vop.coding_type == VopType::S;
+        let gmc_accuracy = self.vol.gmc.map_or(0, |g| g.warping_accuracy);
+        // The vector a global-motion macroblock lends to its neighbours and to direct mode.
+        let gmc_unit = if self.vol.quarter_sample { 2 } else { 1 };
+        let gmc_mv = (self.vop.gmc_mv.0 * gmc_unit, self.vop.gmc_mv.1 * gmc_unit);
         'mb: for idx in 0..total_mbs {
-            self.check_resync(r, idx)?;
+            self.check_resync(r, idx, |_| false)?;
             let (mx, my) = (idx % self.mb_w, idx / self.mb_w);
             let (mb_type, cbpc) = loop {
                 if r.read_bit()? {
-                    let gmc_used = is_svop;
                     self.dc_store.set_non_intra(mx, my, self.slice_id);
-                    let mv = if gmc_used { self.vop.gmc_mv } else { (0, 0) };
-                    self.out.mbs[idx] = MbMeta { not_coded: !gmc_used, intra: false, is_4mv: false, mvs: [mv; 4], slice_id: self.slice_id };
-                    if let Some(ref_frame) = reference {
-                        if mv == (0, 0) {
-                            copy_macroblock(ref_frame, &mut self.out, mx, my);
-                        } else {
-                            let mut pred = MbPred::default();
-                            predict_macroblock(ref_frame, self.vol, self.vop.rounding, (mx, my), false, &[mv; 4], &mut pred);
-                            self.decode_inter_residual(r, (mx, my), 0, false, &pred)?;
-                        }
+                    let mv = if is_svop { gmc_mv } else { (0, 0) };
+                    self.out.mbs[idx] = MbMeta { not_coded: !is_svop, intra: false, is_4mv: false, mvs: [mv; 4], slice_id: self.slice_id };
+                    if mv == (0, 0) {
+                        copy_macroblock(reference, &mut self.out, mx, my);
+                    } else {
+                        let mut pred = MbPred::default();
+                        predict_gmc_macroblock(reference, gmc_accuracy, self.vop, (mx, my), &mut pred);
+                        self.decode_inter_residual(r, (mx, my), 0, false, &pred)?;
                     }
                     continue 'mb;
                 }
@@ -497,7 +518,7 @@ impl VopCtx<'_> {
             let grid = (self.mb_w, self.mb_h);
             let mut mvs = [(0, 0); 4];
             if mcsel {
-                mvs = [self.vop.gmc_mv; 4];
+                mvs = [gmc_mv; 4];
                 self.out.mbs[idx].mvs = mvs;
             } else if !is_4mv {
                 let pred_mv = mv_predictor(&self.out.mbs, grid, (mx, my), 0, self.slice_id);
@@ -516,8 +537,10 @@ impl VopCtx<'_> {
             }
 
             let mut pred = MbPred::default();
-            if let Some(ref_frame) = reference {
-                predict_macroblock(ref_frame, self.vol, self.vop.rounding, (mx, my), is_4mv, &mvs, &mut pred);
+            if mcsel {
+                predict_gmc_macroblock(reference, gmc_accuracy, self.vop, (mx, my), &mut pred);
+            } else {
+                predict_macroblock(reference, self.vol, self.vop.rounding, (mx, my), is_4mv, &mvs, &mut pred);
             }
             self.decode_inter_residual(r, (mx, my), cbp, field_dct, &pred)?;
         }
@@ -538,13 +561,14 @@ impl VopCtx<'_> {
                 pmv_f = (0, 0);
                 pmv_b = (0, 0);
             }
-            if self.check_resync(r, idx)? {
+            if self.check_resync(r, idx, |i| bwd_ref.mbs.get(i).is_none_or(|m| m.not_coded))? {
                 pmv_f = (0, 0);
                 pmv_b = (0, 0);
             }
 
             let col = bwd_ref.mbs.get(idx).copied().unwrap_or_default();
-            if col.not_coded && self.vol.gmc.is_none() {
+            // Skipped macroblocks of an S-VOP are motion compensated and not marked `not_coded`.
+            if col.not_coded {
                 copy_macroblock(fwd_ref, &mut self.out, mx, my);
                 self.out.mbs[idx] = MbMeta { not_coded: true, intra: false, is_4mv: false, mvs: [(0, 0); 4], slice_id: self.slice_id };
                 continue;
@@ -583,11 +607,12 @@ impl VopCtx<'_> {
                         mvs_f[b] = (fx, fy);
                         mvs_b[b] = (bx, by);
                     }
-                    let is_4mv = (!col.intra && col.is_4mv) || mvs_f.iter().any(|m| *m != mvs_f[0]) || mvs_b.iter().any(|m| *m != mvs_b[0]);
+                    // Direct mode always predicts 8×8 blocks. With equal vectors that matters only for
+                    // quarter samples, whose filter mirrors at the block edges.
                     let mut fwd_p = MbPred::default();
                     let mut bwd_p = MbPred::default();
-                    predict_macroblock(fwd_ref, self.vol, false, (mx, my), is_4mv, &mvs_f, &mut fwd_p);
-                    predict_macroblock(bwd_ref, self.vol, false, (mx, my), is_4mv, &mvs_b, &mut bwd_p);
+                    predict_macroblock(fwd_ref, self.vol, false, (mx, my), true, &mvs_f, &mut fwd_p);
+                    predict_macroblock(bwd_ref, self.vol, false, (mx, my), true, &mvs_b, &mut bwd_p);
                     average_pred(&fwd_p.y, &bwd_p.y, &mut pred.y);
                     average_pred(&fwd_p.c[0], &bwd_p.c[0], &mut pred.c[0]);
                     average_pred(&fwd_p.c[1], &bwd_p.c[1], &mut pred.c[1]);
@@ -668,7 +693,10 @@ pub(super) fn decode_vop(
     let mut ctx = VopCtx { vol, vop, mb_w, mb_h, qp, slice_id: 0, running_qp: None, dc_store: DcAcStore::new(mb_w, mb_h), out };
     match ctx.vop.coding_type {
         VopType::I => ctx.decode_i_vop(r)?,
-        VopType::P | VopType::S => ctx.decode_ps_vop(r, future_ref.or(past_ref))?,
+        VopType::P | VopType::S => {
+            let reference = future_ref.or(past_ref).ok_or_else(|| DecodeError::Invalid("P- or S-VOP without a reference VOP".into()))?;
+            ctx.decode_ps_vop(r, reference)?;
+        }
         VopType::B => {
             let (Some(fwd_ref), Some(bwd_ref)) = (past_ref, future_ref) else {
                 return Err(DecodeError::Invalid("B-VOP without both forward and backward reference VOPs".into()));

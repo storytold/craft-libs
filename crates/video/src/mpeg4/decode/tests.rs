@@ -633,4 +633,7 @@ fn packed_nvop_placeholder_publishes_held_anchor_with_placeholder_pts() {
     assert_eq!(released.len(), 1);
     assert_eq!((released[0].vop_type, released[0].pts), (VopType::P, 20));
     assert_ne!(released[0].pts, out[1].pts);
+
+    // A packet with two B-VOPs has a second placeholder, which shows nothing new.
+    assert!(dec.decode(&placeholder, 30).expect("decode second placeholder").is_empty());
 }

@@ -25,7 +25,34 @@ ISO/IEC 14496-2:1999 with Amendment 1:2000 is the text cited for the corrections
 decoder's review ([#3192](https://github.com/storytold/craft-libs/pull/3192)). The edition consulted
 for the first version of the code was not recorded.
 
-## API
+## Decoder
+
+`Decoder` reads elementary streams, packed bitstreams and short video headers. Tested against
+`ffmpeg`, sample by sample, unless noted:
+
+- I-, P- and B-VOPs, four vectors per macroblock, AC prediction, `dquant`, both quantisation methods,
+  quarter samples, field DCT, the alternate vertical scan, and video packets.
+- S(GMC)-VOPs with zero or one warping point, at every `sprite_warping_accuracy`.
+- Baseline H.263 pictures from sub-QCIF to 16CIF, with GOB headers.
+
+Refused with `DecodeError::Unsupported`: field motion compensation, two or three warping points,
+static sprites, data partitioning, OBMC, NEWPRED, reduced resolution VOPs, scalability, shapes other
+than rectangular, complexity estimation headers, and samples other than 8-bit 4:2:0. A video packet
+that does not continue where the last one ended is an error; lost macroblocks are not concealed.
+
+Known differences from `ffmpeg`:
+
+- It uses other co-located vectors for some direct macroblocks when four-vector macroblocks meet a
+  packet boundary, and other neighbour vectors beside global motion at half-sample accuracy. Both
+  contradict vectors that the same stream uses elsewhere, so they are not reproduced.
+- When the height is not a multiple of 16, a block predicted entirely from below the picture can
+  differ by a few sample values. This decoder repeats the last row of the macroblock-aligned picture.
+- It recognises early DivX builds by their `user_data` and imitates their quarter-sample chroma
+  vectors. This decoder always follows the standard.
+- Quarter-sample clips drift by a few values within a GOP, as `ffmpeg` does from itself with another
+  `-idct`.
+
+## Encoder API
 
 ```rust
 use craft_video::mpeg4::{Encoder, EncoderConfig, RateControl, YuvFrame};

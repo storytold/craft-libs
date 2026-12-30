@@ -290,7 +290,9 @@ impl Decoder {
     }
 
     fn decode_inner(&mut self, packet: &[u8], pts: i64, out: &mut Vec<Picture>) -> Result<(), DecodeError> {
-        let units = scan_start_codes(packet);
+        // A short video header is looked for first: its payload may contain a start code pattern.
+        let short_header = packet.len() >= 3 && packet[..2] == [0, 0] && packet[2] & 0xFC == 0x80;
+        let units = if short_header { Vec::new() } else { scan_start_codes(packet) };
 
         if units.is_empty() {
             let mut r = BitReader::new(packet);
@@ -397,7 +399,17 @@ impl Decoder {
                             fut.shown = true;
                             out.push(Self::to_picture(&fut.frame, &fut.info));
                         }
-                        let ticks = self.anchor_seconds * res + i64::from(vop.time_increment);
+                        // `modulo_time_base` counts from the last I-, P- or S-VOP, coded or not.
+                        let seconds = if vop.uncoded_b { self.prev_anchor_seconds } else { self.anchor_seconds } + i64::from(vop.modulo_time_base);
+                        if !vop.uncoded_b {
+                            self.anchor_seconds = seconds;
+                        }
+                        let ticks = seconds * res + i64::from(vop.time_increment);
+                        // A packet with several B-VOPs is followed by a placeholder for each. Those
+                        // after the first repeat the time of an anchor that is already out.
+                        if self.future_ref.as_ref().is_some_and(|a| a.shown && a.frame.time_ticks == ticks) {
+                            continue;
+                        }
                         let frame = decode_vop(
                             &mut r,
                             &vol_cfg,

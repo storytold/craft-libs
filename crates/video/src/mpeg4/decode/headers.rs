@@ -104,7 +104,9 @@ pub(super) struct VopHeader {
     pub quant: u8,
     pub fcode_forward: u8,
     pub fcode_backward: u8,
-    /// Translational GMC vector in half-pel units (for 0- or 1-warping-point `S(GMC)` VOPs).
+    /// Set for an uncoded B-VOP, which leaves the time base of the anchors alone.
+    pub uncoded_b: bool,
+    /// Translational GMC vector in half-sample units (for 0- or 1-warping-point `S(GMC)` VOPs).
     pub gmc_mv: (i32, i32),
 }
 
@@ -389,6 +391,10 @@ fn read_gmc_duv(r: &mut BitReader<'_>) -> Result<i32, DecodeError> {
                 return Err(DecodeError::Invalid("invalid GMC duv length".into()));
             }
         }
+        // The longest code of Table B-15 stands for 14 bits.
+        if ones > 11 {
+            return Err(DecodeError::Invalid("invalid GMC duv length".into()));
+        }
         ones + 3
     };
     if size == 0 {
@@ -430,6 +436,7 @@ pub(super) fn parse_vop_header(r: &mut BitReader<'_>, vol: &VolConfig) -> Result
     let vop_coded = r.read_bit()?;
     if !vop_coded {
         return Ok(VopHeader {
+            uncoded_b: coding_type == VopType::B,
             coding_type: VopType::N,
             modulo_time_base,
             time_increment,
@@ -487,6 +494,7 @@ pub(super) fn parse_vop_header(r: &mut BitReader<'_>, vol: &VolConfig) -> Result
         modulo_time_base,
         time_increment,
         vop_coded: true,
+        uncoded_b: false,
         rounding,
         top_field_first,
         alternate_vertical_scan,
@@ -498,23 +506,16 @@ pub(super) fn parse_vop_header(r: &mut BitReader<'_>, vol: &VolConfig) -> Result
     })
 }
 
-/// Read the `sprite_trajectory` of an S(GMC) VOP (or of a video packet header extension) and
-/// convert it to the vector unit of the VOL. Zero warping points carry no trajectory.
+/// Read the `sprite_trajectory` of an S(GMC) VOP (or of a video packet header extension) as a
+/// vector in half samples, its unit whatever `sprite_warping_accuracy` is (§7.8). Zero warping
+/// points carry no trajectory.
 pub(super) fn read_gmc_trajectory(r: &mut BitReader<'_>, vol: &VolConfig) -> Result<(i32, i32), DecodeError> {
     let Some(gmc) = vol.gmc else {
         return Err(DecodeError::Invalid("S-VOP without GMC enabled in VOL".into()));
     };
     match gmc.warping_points {
         0 => Ok((0, 0)),
-        1 => {
-            let dx = read_gmc_duv(r)?;
-            let dy = read_gmc_duv(r)?;
-            // Convert from accuracy (0 = 1/2, 1 = 1/4, 2 = 1/8, 3 = 1/16) to half-pel (or qpel if quarter_sample).
-            let target_shift = if vol.quarter_sample { 1u8 } else { 0u8 };
-            let shift = gmc.warping_accuracy.saturating_sub(target_shift);
-            let up = target_shift.saturating_sub(gmc.warping_accuracy);
-            Ok(((dx << up) >> shift, (dy << up) >> shift))
-        }
+        1 => Ok((read_gmc_duv(r)?, read_gmc_duv(r)?)),
         n => Err(DecodeError::Unsupported(format!("S(GMC) VOP with {n} warping points"))),
     }
 }
@@ -582,6 +583,7 @@ pub(super) fn try_parse_short_video_header(r: &mut BitReader<'_>) -> Result<Opti
         modulo_time_base: 0,
         time_increment: temporal_reference,
         vop_coded: true,
+        uncoded_b: false,
         rounding: false,
         top_field_first: false,
         alternate_vertical_scan: false,
@@ -621,7 +623,8 @@ pub(super) fn try_read_video_packet_header(r: &mut BitReader<'_>, vol: &VolConfi
             if quant == 0 {
                 return Err(DecodeError::Invalid("GOB quant_scale cannot be 0".into()));
             }
-            let mb_row = gob_num * if vol.height > 400 { 2 } else { 1 };
+            // A GOB is one macroblock row up to CIF, two in 4CIF and four in 16CIF (H.263 §5.2).
+            let mb_row = gob_num * vol.mb_height().div_ceil(18);
             return Ok(Some((mb_row * vol.mb_width(), quant)));
         }
         return Ok(None);
