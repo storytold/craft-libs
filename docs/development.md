@@ -16,6 +16,8 @@ How to build, test and look at this workspace without waiting for it. Porting an
 | anything else | `cl cargo <args>` | what you asked for, through the job pool, nothing added |
 | the features `cl` adds for a crate | `cl features <crate>` | nothing |
 
+`cl check craft-ui-contract` and `cl test craft-ui-contract` also select the package `craft-ui-contract-tests`, which builds the tests in `crates/ui-contract/tests/it`. With cargo alone, run them with `cargo test -p craft-ui-contract-tests`. To run them with color glyphs or installed fonts, turn on the feature of the test package, `craft-ui-contract-tests/color_fonts` or `craft-ui-contract-tests/system_fonts`: it turns on the library's feature too, and the tests read it.
+
 For a crate whose tests you build next, skip `cl check`: a check is a separate cargo build (metadata only) of the same crates, so after a framework edit the check and the test build each compile the edited crates' front end, and the test build reports the same errors at about the same point.
 
 `<crate>` is the package name with or without `craft-` (`color`, `craft-ui-widgets`). `cl` uses `<worktree>-target` as the target directory when that directory exists beside the worktree, else `CARGO_TARGET_DIR`, else `target/`.
@@ -119,6 +121,8 @@ gh workflow run pr-tests.yml -f pr=<number>
 
 - `lint` runs the commands of the Workspace gate's Linux lint leg, with clippy only for the crates that own a changed file, without and with `--all-features`. When the root manifest, the toolchain, `.cargo/`, `.config/` or `clippy.toml` changed, or more than 8 crates did, clippy runs for the whole workspace. When a crate's manifest changed, it also checks that the feature list of `crates/craft/Cargo.toml` is up to date.
 - `tests` runs the tests of the crates that own a changed file, or that name it in `[package.metadata.craft] reads`, with `--all-features`. Its text says how many passed or which ones failed. A build or a test run that is not finished after 50 minutes is stopped. The status passes when nothing failed until then, and its text says how many of the tests passed; it fails when a test failed or the build had an error.
+
+A package that builds the tests of another crate, as `craft-ui-contract-tests` does, counts as an owner of that crate's files in both checks.
 
 A change that is in no crate, such as one to the documentation or the workflows, runs no tests and passes. So does a change to the root manifest, the toolchain, `.cargo/` or `.config/`, one in more than 8 crates, and one to `Cargo.lock`, `craft-i18n.rev` or `vendor/` alone; the text then says that the full CI tests it. `scripts/pr-tests.py` has the limit and the reason for it.
 

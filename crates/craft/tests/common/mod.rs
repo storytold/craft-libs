@@ -23,6 +23,7 @@ pub const NOT_IN_FACADE: &[(&str, &str)] = &[
     ("svg-paths", "the former name of craft-svg's geometry reader; re-exports it"),
     ("ui-canvas", "part of craft-ui, which the facade exposes as `ui`"),
     ("ui-contract", "part of craft-ui, which the facade exposes as `ui`"),
+    ("ui-contract-tests", "the integration tests of craft-ui-contract"),
     ("ui-panels", "part of craft-ui, which the facade exposes as `ui`"),
     ("ui-patterns", "part of craft-ui, which the facade exposes as `ui`"),
     ("ui-shell", "part of craft-ui, which the facade exposes as `ui`"),

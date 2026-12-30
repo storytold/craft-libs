@@ -808,11 +808,13 @@ def main():
         if command == "build" and name == "gallery":
             run(top, ["build"] + selected("craft-ui-gallery") + ["--bin", "craft-ui-gallery"] + args)
         pkg, features = canonical(packages, name)
+        # The tests of craft-ui-contract are in the package craft-ui-contract-tests.
+        tests = ["-p", pkg + "-tests"] if pkg + "-tests" in packages else []
         if command == "check":
-            run(top, with_features(["check"] + selected(pkg) + ["--tests"] + own_targets(packages[pkg]), features) + args)
+            run(top, with_features(["check"] + selected(pkg) + tests + ["--tests"] + own_targets(packages[pkg]), features) + args)
         if command == "test":
             mine, theirs = (args[:args.index("--")], args[args.index("--") + 1:]) if "--" in args else (args, [])
-            test(top, packages, with_features(["test"] + selected(pkg) + ["--tests"], features) + mine, theirs)
+            test(top, packages, with_features(["test"] + selected(pkg) + tests + ["--tests"], features) + mine, theirs)
         run(top, with_features(["build"] + selected(pkg) + own_targets(packages[pkg]), features) + args)
     if command == "render":
         if len(rest) < 2:

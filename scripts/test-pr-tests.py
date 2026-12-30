@@ -24,10 +24,12 @@ WORKSPACE = (ROOT / ".github/workflows/workspace.yml").read_text(encoding="utf-8
 BASH = shutil.which("bash")
 HEAD = "a" * 40
 MEMBERS = {
-    "crates/geom": ("craft-geom", []),
-    "crates/pdf": ("craft-pdf", ["crates/fonts/data", "docs/fonts.md"]),
-    "crates/fonts": ("craft-fonts", []),
-    "crates/ui": ("craft-ui", ["."]),
+    "crates/geom": ("craft-geom", [], []),
+    "crates/pdf": ("craft-pdf", ["crates/fonts/data", "docs/fonts.md"], []),
+    "crates/fonts": ("craft-fonts", [], []),
+    "crates/ui": ("craft-ui", ["."], []),
+    "crates/text": ("craft-text", [], []),
+    "crates/text-tests": ("craft-text-tests", [], ["crates/text"]),
 }
 FAILED = """\
    Compiling craft-geom v0.1.0
@@ -104,6 +106,7 @@ class Selection(unittest.TestCase):
             (["crates/fonts/data/a.ttf"], ["craft-fonts", "craft-pdf"]),
             (["crates/fonts/database.rs"], ["craft-fonts"]),
             (["docs/fonts.md"], ["craft-pdf"]),
+            (["crates/text/src/lib.rs"], ["craft-text", "craft-text-tests"]),
         ):
             with self.subTest(changed):
                 self.assertEqual(pr.select(changed, MEMBERS), ("run", packages, 0, ""))
@@ -140,6 +143,8 @@ class Selection(unittest.TestCase):
             (["crates/geom/a.rs", "Cargo.toml"], 8, ["--workspace"]),
             (["Cargo.lock"], 8, ["--workspace"]),
             (["docs/fonts.md"], 8, []),
+            (["crates/text/src/lib.rs"], 8, ["-p", "craft-text", "-p", "craft-text-tests"]),
+            (["crates/text-tests/Cargo.toml"], 8, ["-p", "craft-text-tests"]),
         ):
             with self.subTest(changed):
                 self.assertEqual(pr.lint_packages(changed, MEMBERS, limit), packages)
@@ -147,8 +152,11 @@ class Selection(unittest.TestCase):
     def test_the_manifests_of_this_repository_are_read(self):
         members = pr.workspace(ROOT)
         self.assertEqual(len(members), len(list(ROOT.glob("crates/*/Cargo.toml"))))
-        self.assertEqual(members["crates/theme"], ("craft-theme", ["docs/color-tokens.md"]))
+        self.assertEqual(members["crates/theme"], ("craft-theme", ["docs/color-tokens.md"], []))
         self.assertEqual(pr.select(["docs/color-tokens.md"], members), ("run", ["craft-theme"], 0, ""))
+        contract = ["craft-ui-contract", "craft-ui-contract-tests"]
+        self.assertEqual(pr.owners(["crates/ui-contract/src/lib.rs"], members), (set(contract), []))
+        self.assertEqual([folder for folder, (_, _, tested) in members.items() if tested], ["crates/ui-contract-tests"])
 
     def test_an_unknown_workspace_is_refused(self):
         with tempfile.TemporaryDirectory() as folder:

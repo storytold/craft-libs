@@ -287,7 +287,7 @@ Native-only modules use `#[cfg(not(target_arch = "wasm32"))]`. A crate that cann
 | Infrastructure services | Egui-free logic that families and apps share | `craft-theme`, `craft-theme-store`, `craft-host`, `craft-i18n`, `craft-settings`, `craft-keymap`, `craft-menu`, `craft-automation`, `craft-update`, `craft-cms`, `craft-ai-core`, `craft-atomic`, `craft-docpath`, `craft-font-catalog`, `craft-font-marks`, `craft-font-store`, `craft-font-subset`, `craft-memory`, `craft-pdf`, `craft-prepress`, `craft-proof` |
 | Formats and codecs | Clean-room readers and writers | `craft-audio`, `craft-barcode`, `craft-crw`, `craft-jpeg`, `craft-media`, `craft-doc`, `craft-ecproj-format`, `craft-pcraft-format`, `craft-vectorcraft-format` |
 | Platform adapters | One operating-system, window-system or browser service each | `craft-platform`, `craft-dialogs`, `craft-window`, `craft-win32`, `craft-owner-only`, `craft-font-os-fontconfig`, `craft-font-os-windows`, `craft-native-crash`, `craft-quit`, `craft-print`, `craft-web-api`, `craft-web-host`; next: `craft-gpu` |
-| Tooling | Not shipped in apps | `craft-ui-gallery`, `story-render`, `feature-root`, `craft-ui-bench`, `craft-ui-test-kit`, `craft-design-lint`, `craft-plate-test`, `craft-fonts-build`, `craft-media-testkit` |
+| Tooling | Not shipped in apps | `craft-ui-gallery`, `story-render`, `feature-root`, `craft-ui-bench`, `craft-ui-test-kit`, `craft-ui-contract-tests`, `craft-design-lint`, `craft-plate-test`, `craft-fonts-build`, `craft-media-testkit` |
 
 Six crates allow `unsafe` code, wrapping foreign calls behind a safe API so no other crate needs `unsafe`: `craft-win32` (the Win32 window-procedure subclassing, window-handle, picture-window, file security, socket and caret blink calls), `craft-appkit` (the AppKit, Core Graphics, CoreText and Accessibility calls), `craft-wayland` (the Wayland window, clipboard and tablet calls), `craft-font-os-windows` (the Win32 font registration and font change calls), `craft-font-os-fontconfig` (the fontconfig calls that read its font set) and `craft-native-crash` (signal handlers and the Windows exception filter). The workspace lint table sets `unsafe_code = "forbid"`. These six crates set it to `deny`. The design-lint rule `contract/unsafe-allow` names the `lib.rs` allowances in craft-win32, craft-appkit and craft-wayland. The font crates allow unsafe code on individual functions in `lib.rs` and, in craft-font-os-windows, in `gdi.rs` and `changes.rs`; craft-native-crash allows it on its `unix`, `windows` and `tests` modules. The benchmark's counting allocator (`craft-ui-bench`, `src/alloc.rs`) is the other allowed site. The HarfBuzz FFI behind `craft-font-subset` is outside the workspace ([craft-font-subset](#craft-font-subset)).
 
@@ -1918,7 +1918,7 @@ Release-mode benchmark of the library's performance scenarios: the scenario list
 
 #### craft-ui-contract
 
-The base of the library (layers 2 to 4). The `testing` feature adds `testing`, with the snapshot renderer.
+The base of the library (layers 2 to 4). The `testing` feature adds `testing`, and `snapshot` adds the snapshot renderer to it. The package `craft-ui-contract-tests` builds and runs the tests in `crates/ui-contract/tests/it`. Tests that need another dependency or feature get it in `crates/ui-contract-tests/Cargo.toml`.
 
 | Module | Holds | State |
 | --- | --- | --- |
