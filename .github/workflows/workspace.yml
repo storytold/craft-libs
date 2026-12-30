@@ -178,8 +178,9 @@ jobs:
       # The Linux leg also fails when a file's wall-clock bounds in test code outnumber its entry in
       # design/time-bounds.toml (crates/design-lint/README.md, "Time bounds in tests"), when a job
       # tests a crate of .config/cargo-ci.toml without the gate's profile files, when a job runs
-      # tests without the fixed seed of the property tests, and when a job runs cargo without the
-      # settings that drop a stalled git download.
+      # tests without the fixed seed of the property tests, when a job runs cargo without the
+      # settings that drop a stalled git download, and when pr-tests.yml has other values or lint
+      # commands than this file.
       lint-command: &lint |
         if [ "$RUNNER_OS" = Linux ]; then
           python3 scripts/test-workspace-concurrency.py
@@ -190,6 +191,7 @@ jobs:
           python3 scripts/test-property-seeds.py
           python3 scripts/test-git-downloads.py
           python3 scripts/test-fetch-test-data.py
+          python3 scripts/test-pr-tests.py
           cargo run --locked -q -p craft-design-lint -- time-bounds
         fi
         # One rustfmt call gets every source root of the workspace, which is longer than
