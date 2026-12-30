@@ -20,6 +20,8 @@ pub(crate) mod ends;
 
 pub(crate) mod field_row;
 
+pub(crate) mod from_palettes;
+
 pub(crate) mod icon_row;
 
 pub(crate) mod native;

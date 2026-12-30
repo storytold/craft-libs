@@ -1,6 +1,6 @@
 //! Sizing passes and `request_discard`.
 
-use egui::{Context, Layout, Rect, Ui, UiBuilder, Vec2};
+use egui::{Context, Layout, Ui, UiBuilder, Vec2};
 
 /// The reason of the rerun that delivers an update a given binding held in the pass before. That rerun writes the update to
 /// the host, so the purity check of the suite's fixture lets it change state.
@@ -134,10 +134,11 @@ fn pass_limit(ctx: &Context) -> usize {
 
 /// Runs `f` in an invisible sizing pass `width` wide, at the start of the rest of the parent's region, and returns
 /// what it took.
-/// The parent allocates nothing.
+/// The parent allocates nothing, and the focused widget keeps its focus (`focus::keep_over_hidden_run`).
 pub(crate) fn run_sized<R>(ui: &mut Ui, width: f32, layout: Layout, f: impl FnOnce(&mut Ui) -> R) -> (R, Vec2) {
+    let _focus = crate::runtime::focus::keep_over_hidden_run(ui.ctx());
     // The rest of the parent's region, not its cursor: a right-to-left cursor starts at negative infinity.
-    let room = Rect::from_min_size(ui.available_rect_before_wrap().min, Vec2::new(width, f32::INFINITY));
+    let room = super::alloc::corner_of(ui.available_rect_before_wrap(), Vec2::new(width, f32::INFINITY));
     let mut child = ui.new_child(UiBuilder::new().max_rect(room).layout(layout).sizing_pass().invisible());
     let inner = f(&mut child);
     (inner, child.min_rect().size())

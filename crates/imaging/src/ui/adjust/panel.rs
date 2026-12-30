@@ -7,7 +7,7 @@ use craft_behavior::{Metrics, NavShape, Roving, Sense};
 use craft_ui::buttons::IconButton;
 use craft_ui::contract::{
     BodyLayout, Common, Component, Container, ContainerProps, Cx, Gap, NoValue, Outcome, Pad, Pattern, Props as _, Role, Show as _,
-    ShowContainer as _, Sizing, clicked,
+    ShowContainer as _, Sizing, TooltipSpec, clicked,
 };
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::style::{ComponentStyle, GlyphRole, StyleCx};
@@ -48,18 +48,27 @@ impl Outcome for AdjustmentsPanelOutput {
 pub struct AdjustmentsPanel<'a> {
     label: Label,
     kinds: &'a [AdjustmentKind],
+    disabled: &'a [(AdjustmentKind, Option<Label>)],
     glyphs: Option<GlyphRole>,
 }
 
 impl<'a> AdjustmentsPanel<'a> {
     /// A panel named `label` offering every kind.
     pub fn new(label: impl Into<Label>) -> Self {
-        AdjustmentsPanel { label: label.into(), kinds: &AdjustmentKind::ALL, glyphs: None }
+        AdjustmentsPanel { label: label.into(), kinds: &AdjustmentKind::ALL, disabled: &[], glyphs: None }
     }
 
     /// Offers only `kinds`, in that order.
     pub fn kinds(mut self, kinds: &'a [AdjustmentKind]) -> Self {
         self.kinds = kinds;
+        self
+    }
+
+    /// Disables the buttons of these kinds, each with the reason it can't be used now, when there is one. A disabled
+    /// button keeps its place and is not picked; with a reason it stays in the arrow keys' order, its tooltip shows its
+    /// name and the reason ([`AdjustWords::disabled_reason`]), and the reason is its accessible description.
+    pub fn disabled(mut self, kinds: &'a [(AdjustmentKind, Option<Label>)]) -> Self {
+        self.disabled = kinds;
         self
     }
 
@@ -71,7 +80,7 @@ impl<'a> AdjustmentsPanel<'a> {
 
     /// Draws the grid and reports the picked kind.
     pub fn show(self, ui: &mut Ui) -> AdjustmentsPanelOutput {
-        let AdjustmentsPanel { label, kinds, glyphs } = self;
+        let AdjustmentsPanel { label, kinds, disabled, glyphs } = self;
         let env = Env::of(ui);
         let words = env.words::<AdjustWords>();
         let gap = BUTTON_GAP.points(ui);
@@ -80,8 +89,17 @@ impl<'a> AdjustmentsPanel<'a> {
         let shown = ButtonGrid::new(label, columns, glyphs).show(ui, |ui, _| {
             for &kind in kinds {
                 let name = kind.label(&words);
-                let button = IconButton::new(kind.icon()).id_salt(kind.key()).label(name.clone()).tooltip(name).show(ui);
-                if clicked(&button) {
+                let mut button = IconButton::new(kind.icon()).id_salt(kind.key()).label(name.clone());
+                let mut tooltip = TooltipSpec::new(name.clone());
+                if let Some((_, reason)) = disabled.iter().find(|(refused, _)| *refused == kind) {
+                    button = button.enabled(false);
+                    if let Some(reason) = reason {
+                        let (name, reason) = (env.view().resolve(&name), env.view().resolve(reason));
+                        tooltip = tooltip.disabled_text(words.disabled_reason.fill(&[("name", name.as_str()), ("reason", reason.as_str())]));
+                        button = button.description(reason.as_str());
+                    }
+                }
+                if clicked(&button.tooltip(tooltip).show(ui)) {
                     picked = Some(kind);
                 }
             }

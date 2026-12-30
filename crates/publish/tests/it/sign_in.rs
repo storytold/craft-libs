@@ -41,6 +41,7 @@ fn query_param(url: &str, name: &str) -> String {
 }
 
 /// A fake Google token endpoint: answers a code exchange when the verifier matches `challenge`.
+#[expect(clippy::disallowed_methods, reason = "a test server that starts no child process")]
 fn token_server(challenge: Arc<Mutex<String>>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/token", listener.local_addr().unwrap());
@@ -228,6 +229,72 @@ fn a_long_or_odd_request_head_does_not_drop_the_answer() {
     assert_eq!(code, CODE);
     let page = browser.join().unwrap();
     assert!(page.starts_with("HTTP/1.1 200") && page.contains("is signed in"), "{page}");
+}
+
+/// The browser's answer gets through after a connection closes with an unfinished request line
+/// and more silent connections open than the wait can keep open side by side.
+#[test]
+fn silent_connections_do_not_hold_up_the_answer() {
+    let client = client("http://127.0.0.1:9/token");
+    let (sign_in, loopback) = SignIn::start(&client, UPLOAD_SCOPE, "Test <App>").unwrap();
+    let addr = query_param(&sign_in.url, "redirect_uri").strip_prefix("http://").unwrap().to_string();
+    let state = query_param(&sign_in.url, "state");
+    let browser = std::thread::spawn(move || {
+        let mut unfinished = TcpStream::connect(&addr).unwrap();
+        unfinished.write_all(b"GET /?sta").unwrap();
+        drop(unfinished);
+        let _silent: Vec<TcpStream> = (0..100).map(|_| TcpStream::connect(&addr).unwrap()).collect();
+        browse(&format!("http://{addr}"), &format!("/?state={state}&code=4%2F0Ae-fake-code"))
+    });
+    let code = loopback.wait(&sign_in, &AtomicBool::new(false), Duration::from_secs(20)).unwrap();
+    assert_eq!(code, CODE);
+    let page = browser.join().unwrap();
+    assert!(page.contains("is signed in"), "{page}");
+}
+
+/// Extra bytes in the same write as a complete head don't delay the response. Five requests
+/// answered one after another would use up the sign-in wait if each hit the five-second head limit.
+#[test]
+fn extra_bytes_after_the_head_do_not_delay_the_response() {
+    let client = client("http://127.0.0.1:9/token");
+    let (sign_in, loopback) = SignIn::start(&client, UPLOAD_SCOPE, "Test <App>").unwrap();
+    let redirect = query_param(&sign_in.url, "redirect_uri");
+    let state = query_param(&sign_in.url, "state");
+    let browser = std::thread::spawn(move || {
+        let addr = redirect.strip_prefix("http://").unwrap();
+        let request = format!("GET /favicon.ico HTTP/1.1\r\nHost: {addr}\r\n\r\nextra");
+        for _ in 0..5 {
+            let mut stream = TcpStream::connect(addr).unwrap();
+            stream.write_all(request.as_bytes()).unwrap();
+            let mut page = String::new();
+            // Closing a socket with unread bytes can cause a reset after the page arrives.
+            let _ = stream.read_to_string(&mut page);
+            assert!(page.starts_with("HTTP/1.1 404") && page.ends_with("Not found.</p>"), "{page}");
+        }
+        browse(&redirect, &format!("/?state={state}&code=4%2F0Ae-fake-code"))
+    });
+    let code = loopback.wait(&sign_in, &AtomicBool::new(false), Duration::from_secs(20)).unwrap();
+    assert_eq!(code, CODE);
+    let page = browser.join().unwrap();
+    assert!(page.contains("is signed in"), "{page}");
+}
+
+/// An answer whose request line is in still counts when the rest of its head never comes: at the
+/// end of the wait, and when newer connections take its place.
+#[test]
+fn an_answer_with_an_unfinished_head_still_counts() {
+    let client = client("http://127.0.0.1:9/token");
+    // 20 is a few more connections than the wait reads side by side
+    for (newer, timeout) in [(0, Duration::from_secs(1)), (20, Duration::from_secs(20))] {
+        let (sign_in, loopback) = SignIn::start(&client, UPLOAD_SCOPE, "Test <App>").unwrap();
+        let addr = query_param(&sign_in.url, "redirect_uri").strip_prefix("http://").unwrap().to_string();
+        let state = query_param(&sign_in.url, "state");
+        let mut open = vec![TcpStream::connect(&addr).unwrap()];
+        write!(open[0], "GET /?state={state}&code=4%2F0Ae-fake-code HTTP/1.1\r\nHost: ").unwrap();
+        open.extend((0..newer).map(|_| TcpStream::connect(&addr).unwrap()));
+        let code = loopback.wait(&sign_in, &AtomicBool::new(false), timeout).unwrap();
+        assert_eq!(code, CODE, "{newer} newer connections");
+    }
 }
 
 /// A local connection that sends its request a byte at a time can't hold the wait: Cancel and

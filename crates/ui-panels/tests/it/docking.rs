@@ -2,11 +2,13 @@
 //! it had, also after the float closed and reopened.
 
 use craft_behavior::Axis;
-use craft_behavior::dock::{Column, DockEdge, Group, Layout, Node, PanelPlace, Permissions, SplitSize, Workspace};
+use craft_behavior::dock::{Action, Column, DockEdge, Floating, Group, Layout, Node, PanelPlace, Permissions, SplitSize, Workspace};
 use craft_theme::{Contrast, ControlSize, Mode, Variant};
 use craft_ui::contract::{Role, ShowContainer as _, SizeLimits};
 use craft_ui::docking::tree::{FrameRules, frames};
-use craft_ui::docking::{DockCommands, DockGrid, DockScene, DockSizes, DockTo, DockWords, DragUnit, FloatSpace, actions, dock_states, move_actions};
+use craft_ui::docking::{
+    DockCommands, DockConfig, DockGrid, DockScene, DockSizes, DockTo, DockWords, DragUnit, FloatSpace, PanelSpec, actions, dock_states, move_actions,
+};
 use craft_ui::docking::{SplitArea, SplitFramesCx as _};
 use craft_ui::runtime::env::Env;
 use craft_ui::testing::focus::AccessActionKind;
@@ -29,9 +31,58 @@ fn workspace() -> Workspace<usize> {
     Workspace::new(Layout::new(Some(root), Vec::new()))
 }
 
+fn sizes() -> DockSizes {
+    with_cx(&egui::Context::default(), &tokens(Mode::Light, Contrast::Standard), Variant::SECONDARY, ControlSize::Md, DockSizes::style)
+}
+
 fn space() -> FloatSpace<usize> {
-    let sizes = with_cx(&egui::Context::default(), &tokens(Mode::Light, Contrast::Standard), Variant::SECONDARY, ControlSize::Md, DockSizes::style);
-    FloatSpace::new(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 825.0)), &sizes)
+    FloatSpace::new(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 825.0)), &sizes())
+}
+
+/// Where the dock opens OS windows, a floated panel gets the height of its content under the chrome of its own window:
+/// a panel that keeps to the app window has the band over its title row, and a compact or a grip title row no rule.
+#[trial]
+fn a_float_is_as_tall_as_its_content_under_its_own_windows_chrome() {
+    let sizes = sizes();
+    let source = vec2(240.0, 60.0);
+    let chrome = |library: PanelSpec, config: &DockConfig| {
+        let mut workspace = workspace();
+        let specs = [(EXPLORER, PanelSpec::new("Explorer")), (LIBRARY, library)];
+        let space = space().with_window_chromes(&sizes, config, true, specs.iter().map(|(panel, spec)| (panel, spec)));
+        let actions = {
+            let scene = DockScene::new(workspace.layout(), &space, false, &allow).source(source);
+            actions(&scene, DockCommands::FloatPanel, &LIBRARY).expect("Library floats")
+        };
+        workspace.apply_all(actions, false, allow).expect("the workspace takes the float");
+        workspace.layout().floating.first().expect("Library's window").rect.height() - source.y
+    };
+    let (regular, grip) = (DockConfig::default(), DockConfig::default().floating_grip(true));
+    let library = || PanelSpec::new("Library");
+    let cases = [
+        ("an OS window", chrome(library(), &regular), sizes.window_chrome(false)),
+        ("in the app window", chrome(library().allow_native(false), &regular), sizes.window_chrome(true)),
+        ("compact", chrome(library().compact_window(), &regular), sizes.window_chrome_ruled(false, false)),
+        ("a grip title row", chrome(library(), &grip), sizes.window_chrome_ruled(false, false)),
+    ];
+    for (window, had, wanted) in cases {
+        assert!((had - wanted).abs() < 0.01, "{window}: {had} above the content, not {wanted}");
+    }
+}
+
+/// A panel that a window hides does not decide its chrome, unless the window hides every panel it holds.
+#[trial]
+fn a_hidden_panel_decides_no_chrome_beside_a_shown_one() {
+    let sizes = sizes();
+    let specs = [(EXPLORER, PanelSpec::new("Explorer")), (LIBRARY, PanelSpec::new("Library").compact_window())];
+    let chrome = |hidden: &[usize]| {
+        let space = space().with_window_chromes(&sizes, &DockConfig::default(), false, specs.iter().map(|(panel, spec)| (panel, spec)));
+        space.with_hidden_panels(hidden.iter().copied()).chrome_of(&[EXPLORER, LIBRARY])
+    };
+    let (regular, compact) = (sizes.window_chrome(true), sizes.window_chrome_ruled(true, false));
+    assert_ne!(regular, compact, "a compact title row has no rule");
+    assert_eq!(chrome(&[]), regular, "Explorer asks for no compact window");
+    assert_eq!(chrome(&[EXPLORER]), compact, "Library shows alone");
+    assert_eq!(chrome(&[EXPLORER, LIBRARY]), regular, "neither shows, so both count");
 }
 
 /// Runs `command` on Library's tab menu as the dock does: over the workspace's layout and floated records.
@@ -201,6 +252,46 @@ fn dock_panel_returns_a_floated_panel_to_its_own_split() {
     run(&mut workspace, DockCommands::DockPanel);
     assert_eq!(workspace.layout().root, docked.root, "Library is back below Explorer in its own frame, at the split size it had");
     assert!(workspace.layout().floating.is_empty(), "its window closes");
+}
+
+/// A busy host can deliver the last pointer movements and button-up together. The split ends
+/// where the button went up, even if the pointer already travelled on to another part.
+#[trial]
+fn a_split_drag_uses_the_release_position_when_the_last_moves_share_its_frame() {
+    use craft_ui::runtime::env::Direction;
+    use craft_ui::testing::pointer;
+
+    for (axis, direction, delta) in
+        [(Axis::Y, Direction::Ltr, vec2(0.0, 84.0)), (Axis::X, Direction::Ltr, vec2(84.0, 0.0)), (Axis::X, Direction::Rtl, vec2(-84.0, 0.0))]
+    {
+        let size = Rc::new(Cell::new(SplitSize::Ratio(0.5)));
+        let mut fixture = Fixture::new({
+            let size = size.clone();
+            move |ui| {
+                let limits = |_: &usize| SizeLimits::default();
+                let pair = SplitArea::pair("Pair", axis, (0, 1), size.get(), FrameRules::new(&limits), 0).show(ui, |_, _| ());
+                for event in pair.output.pair_size() {
+                    if let Some(next) = event.value() {
+                        size.set(*next);
+                    }
+                }
+            }
+        });
+        fixture.room(vec2(600.0, 500.0)).direction(direction).settle();
+        let handle = |f: &Fixture| f.by_role(Role::SPLITTER).first().expect("the pair has a divider").center();
+        let from = handle(&fixture);
+        let start = size.get();
+        fixture.frame(vec![pointer::moved(from)]).frame(vec![pointer::press(from)]).release_at(from + delta.normalized()).settle();
+        assert_eq!(size.get(), start, "a click within slop cannot resize the panes");
+        fixture.advance(1.0).frame(vec![pointer::moved(from)]).frame(vec![pointer::press(from)]);
+        let middle = from + delta * 0.5;
+        fixture.frame(vec![pointer::moved(middle)]).settle();
+        assert!(handle(&fixture).distance(middle) <= 1.0, "a drag is in progress");
+        let to = from + delta;
+        fixture.frame(vec![pointer::moved(from + delta * 0.75), pointer::moved(to), pointer::release(to), pointer::moved(to + delta)]).settle();
+        let landed = handle(&fixture);
+        assert!(landed.distance(to) <= 1.0, "{axis:?}: expected the release {to:?}, got {landed:?}");
+    }
 }
 
 /// A pair sized in points: a drag past a pane's limit stops at it, keeps the unit, and a double click on the divider
@@ -445,6 +536,25 @@ fn steps_above_for_height_tries_only_larger_counts() {
     assert_eq!(grid.steps_above_for_height(3, 640.0, height), 4, "a fit at one column does not stop the search");
     assert_eq!(grid.steps_above_for_height(1, 250.0, height), 6, "the most columns when none fits");
     assert_eq!(grid.steps_above_for_height(6, 640.0, height), 6, "a column at its most columns keeps them");
+}
+
+/// The steps of a floated group are read off its window's width by the grid of the first panel shown, and of its first
+/// panel while none is.
+#[trial]
+fn a_floated_toolbar_group_takes_the_steps_of_its_first_shown_panels_grid() {
+    let grid = |panel: &usize| if *panel == EXPLORER { DockGrid::new(100.0, 90.0, 14) } else { DockGrid::new(40.0, 32.0, 14) };
+    let spec = |panel: &usize| PanelSpec::new("Tools").grid(grid(panel));
+    let group = vec![EXPLORER, LIBRARY];
+    let docked = Layout::new(Some(Node::tabs(group.clone(), 0)), Vec::new());
+    let steps = |width: f32, shown: &dyn Fn(&usize) -> bool| {
+        let window = Floating::single(1, group.clone(), 0, Rect::from_min_size(Pos2::ZERO, vec2(width, 300.0)));
+        sizes().missing_steps(&docked, &Layout::new(None, vec![window]), &EXPLORER, &spec, shown)
+    };
+    let given = |steps| Some(Action::set_column_steps(EXPLORER, steps));
+    let library = grid(&LIBRARY).width(2);
+    assert_eq!(steps(library, &|panel| *panel == LIBRARY), given(2), "Library's grid, where Explorer is hidden");
+    assert_eq!(steps(library, &|_| true), given(1), "no step of Explorer's grid is that wide");
+    assert_eq!(steps(grid(&EXPLORER).width(2), &|_| false), given(2), "Explorer's grid, where neither is shown");
 }
 
 /// Whether Library's tab menu offers Float and Float Tab Group.

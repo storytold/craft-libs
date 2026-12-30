@@ -248,6 +248,8 @@ struct Looks {
     whole: bool,
     /// An arrow step keeps the value's decimals (`step_keeps_decimals`).
     keeps: bool,
+    /// Shift nudges the value by the fine step.
+    shift_fine: bool,
 }
 
 impl Rig {
@@ -310,7 +312,7 @@ fn show(
     looks: Looks,
 ) {
     let mut guard = value.borrow_mut();
-    let mut field = NumberField::new("Size", Bind::bound(&mut *guard)).id_salt("size");
+    let mut field = NumberField::new("Size", Bind::bound(&mut *guard)).id_salt("size").shift_fine_arrows(looks.shift_fine);
     if let Some(range) = range {
         field = field.range(range.clone());
     }
@@ -365,6 +367,95 @@ fn arrows_step_to_the_next_multiple_and_stay_in_range() {
     assert_eq!(rig.value(), Some(7.0), "up at the end stays there");
     rig.key(Key::ArrowDown, Modifiers::SHIFT);
     assert_eq!(rig.value(), Some(0.0), "Shift moves ten steps and stops at the start of the range");
+}
+
+#[trial]
+fn shift_can_fine_tune_a_number_without_changing_the_page_step() {
+    let mut rig = Rig::new(START, None);
+    rig.looks.shift_fine = true;
+    rig.looks.keeps = true;
+    rig.focus();
+    rig.key(Key::ArrowUp, Modifiers::SHIFT);
+    let fine = rig.value().unwrap() - START;
+    rig.key(Key::ArrowDown, Modifiers::ALT);
+    assert_eq!(rig.value(), Some(START), "Alt reverses the Shift step");
+    rig.key(Key::ArrowUp, Modifiers::NONE);
+    let plain = rig.value().unwrap() - START;
+    assert!(fine > 0.0 && fine < plain);
+    rig.key(Key::PageUp, Modifiers::NONE);
+    assert!(rig.value().unwrap() - (START + plain) > plain);
+    rig.key(Key::PageDown, Modifiers::NONE);
+    rig.key(Key::ArrowDown, Modifiers::SHIFT);
+    assert!((rig.value().unwrap() - START - (plain - fine)).abs() < 1e-9);
+}
+
+#[trial]
+fn fine_number_arrows_leave_horizontal_commands_to_the_caret_and_step_vertically_by_a_page() {
+    use craft_host::target::Os;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    for os in [Os::Mac, Os::Linux, Os::Windows] {
+        let value = Rc::new(Cell::new(110.25));
+        let shown = value.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = shown.get();
+            NumberField::named("Tempo", Bind::bound(&mut now)).step(1.0).fixed_decimals(3).step_keeps_decimals().shift_fine_arrows(true).show(ui);
+            shown.set(now);
+        });
+        fixture.os(os).settle();
+        let field = fixture.by_label("Tempo").expect("the tempo field");
+        fixture.click(&field).settle();
+        let start = value.get();
+        fixture.key(Key::ArrowLeft, Modifiers::COMMAND).settle();
+        assert_eq!(value.get(), start, "{os:?} horizontal caret motion");
+        fixture.key(Key::PageUp, Modifiers::NONE).settle();
+        let page = value.get();
+        assert!(page > start);
+        fixture.key(Key::ArrowDown, Modifiers::COMMAND).settle();
+        assert_eq!(value.get(), start, "{os:?} command down reverses one page");
+        fixture.key(Key::ArrowUp, Modifiers::COMMAND).settle();
+        assert_eq!(value.get(), page, "{os:?} command up moves one page");
+    }
+}
+
+#[trial]
+fn proportional_field_wheel_preserves_fractional_turns_and_each_events_shift_state() {
+    use craft_ui::runtime::env::{WheelScope, with_env};
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+    let value = Rc::new(Cell::new(50.0_f64));
+    let shown = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = shown.get();
+        with_env(
+            ui,
+            |env| env.wheel = Some(WheelScope::Free),
+            |ui| {
+                NumberField::named("Speed", Bind::bound(&mut now)).range(0.0..=100.0).step(1.0).fixed_decimals(3).proportional_wheel().show(ui);
+            },
+        );
+        shown.set(now);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Speed").expect("the speed field");
+    fixture.frame(vec![Event::PointerMoved(field.center())]);
+    let wheel = |y, modifiers| Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: Vec2::new(0.0, y),
+        modifiers,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+    };
+    let base = value.get();
+    fixture.frame(vec![wheel(0.25, Modifiers::NONE)]);
+    let quarter = value.get() - base;
+    assert!(quarter > 0.0 && quarter < 1.0);
+    fixture.frame(vec![wheel(1.0, Modifiers::SHIFT), wheel(1.0, Modifiers::NONE)]);
+    let mixed = value.get();
+    assert!((mixed - base - quarter * 5.4).abs() < 1e-9);
+    fixture.idle(4);
+    assert_eq!(value.get(), mixed);
 }
 
 /// Left and Right move the caret in the text, with or without Shift, and leave the value alone; Up and Down step it.
@@ -440,6 +531,39 @@ fn arrows_step_a_percent_that_round_trips_through_f32() {
     assert_eq!(fraction.get(), 0.48, "down from 49%, stored a hair above it, goes to 48%");
 }
 
+/// A step of 0.1 widened from an f32 has its multiples at one decimal, so 0.3 is on one and up goes to 0.4.
+#[trial]
+fn arrows_step_by_a_step_widened_from_an_f32() {
+    let value = std::rc::Rc::new(Cell::new(Some(0.3)));
+    let held = std::rc::Rc::clone(&value);
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let mut now = held.get();
+        NumberField::new("Gain", Bind::bound(&mut now)).step(f64::from(0.1_f32)).commit_decimals(1).show(ui);
+        held.set(now);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Gain").expect("the field");
+    fixture.click(&field).key(Key::ArrowUp, Modifiers::NONE).settle();
+    assert_eq!(value.get(), Some(0.4), "up from 0.3 goes to 0.4");
+}
+
+/// 512.02 kept in an f32 and shown as a percent is 51202.001953125, which a field that commits nine decimals could keep
+/// as typed, but is the f32 rounding of 51202: down moves a whole step from it.
+#[trial]
+fn arrows_step_a_percent_whose_f32_rounding_has_few_decimals() {
+    let value = std::rc::Rc::new(Cell::new(Some(f64::from(512.02_f32) * 100.0)));
+    let held = std::rc::Rc::clone(&value);
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let mut now = held.get();
+        NumberField::new("Zoom", Bind::bound(&mut now)).step(1.0).max_decimals(9).commit_decimals(9).show(ui);
+        held.set(now);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Zoom").expect("the field");
+    fixture.click(&field).key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert_eq!(value.get(), Some(51_201.0), "down from 51202.001953125 goes to 51201");
+}
+
 /// A large f64 value a quarter of a step off the grid still goes to the next multiple in the direction of the move.
 #[trial]
 fn arrows_step_a_large_value_off_the_grid_to_the_next_multiple() {
@@ -451,6 +575,55 @@ fn arrows_step_a_large_value_off_the_grid_to_the_next_multiple() {
     rig.focus();
     rig.key(Key::ArrowUp, Modifiers::NONE);
     assert_eq!(rig.value(), Some(10_000_000.0), "up from a quarter below a multiple goes to that multiple");
+}
+
+/// A typed value a millionth below a multiple of the step is off the grid: up goes to that multiple, not past it.
+#[trial]
+fn arrows_step_a_typed_value_next_to_a_multiple_to_it() {
+    let value = std::rc::Rc::new(Cell::new(Some(0.0)));
+    let held = std::rc::Rc::clone(&value);
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let mut now = held.get();
+        NumberField::new("Angle", Bind::bound(&mut now)).step(0.1).max_decimals(11).commit_decimals(11).show(ui);
+        held.set(now);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Angle").expect("the field");
+    for (typed, key, expected) in [
+        ("35.299999", Key::ArrowUp, 35.3),
+        ("35.300001", Key::ArrowDown, 35.3),
+        // Eleven decimals, as many as the field commits.
+        ("35.29999999999", Key::ArrowUp, 35.3),
+        ("35.3", Key::ArrowUp, 35.4),
+    ] {
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(typed);
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(value.get(), typed.parse().ok(), "the field keeps the typed {typed}");
+        fixture.click(&field).key(key, Modifiers::NONE).settle();
+        let stepped = value.get().expect("a number");
+        assert!((stepped - expected).abs() < 1e-9, "{key:?} from {typed}: {stepped}, expected {expected}");
+    }
+}
+
+/// A field sized to its content over a range has room for every decimal it shows, also when it commits fewer.
+#[trial]
+fn a_content_sized_field_has_room_for_the_decimals_it_shows() {
+    use craft_ui::contract::Sizing;
+    use craft_ui::testing::Fixture;
+    let width = |fixed: bool, shown: usize, commit: usize| {
+        let mut fixture = Fixture::new(move |ui| {
+            let field = NumberField::new("Ratio", Bind::given(Some(0.264))).range(0.0..=1.0).sizing(Sizing::Content).commit_decimals(commit);
+            let field = if fixed { field.fixed_decimals(shown) } else { field.display_max_decimals(shown) };
+            field.show(ui);
+        });
+        fixture.settle();
+        fixture.by_label("Ratio").expect("the field").rect.width()
+    };
+    for fixed in [false, true] {
+        let room = width(fixed, 3, 3);
+        assert!(width(fixed, 1, 1) < room, "positive control: more decimals take more room, fixed={fixed}");
+        assert!((width(fixed, 3, 1) - room).abs() < 0.5, "a field that commits one decimal has room for the three it shows, fixed={fixed}");
+    }
 }
 
 /// A field whose steps keep the value's decimals adds or takes away exactly the step from the value as it is, Shift ten
@@ -636,6 +809,39 @@ fn whole_entered(host: Option<Arc<Host>>, text: &str, paste: bool, whole: bool, 
     (value.into_inner(), alert.into_inner())
 }
 
+/// The output says a step ran in the pass of an arrow key, and not for typed text, its commit or an idle pass.
+#[trial]
+fn the_output_tells_a_step_from_typed_text() {
+    let mut frames = Frames::new();
+    let value = RefCell::new(Some(50.0));
+    let steps = Cell::new(0);
+    let at = Cell::new(Pos2::ZERO);
+    let id = Cell::new(egui::Id::NULL);
+    let mut show = |ui: &mut Ui| {
+        let out = NumberField::new("Opacity", Bind::bound(&mut *value.borrow_mut())).show(ui);
+        at.set(out.response.rect.center());
+        id.set(out.response.id);
+        steps.set(steps.get() + usize::from(out.stepped));
+    };
+    frames.idle(3, &mut show);
+    click(&mut frames, at.get(), &mut show);
+    frames.frame(vec![key_press(Key::A, Modifiers::COMMAND)], &mut show);
+    frames.frame(vec![Event::Text("60".into())], &mut show);
+    frames.frame(vec![key_press(Key::Enter, Modifiers::NONE)], &mut show);
+    frames.idle(3, &mut show);
+    assert_eq!((*value.borrow(), steps.get()), (Some(60.0), 0), "typing and Enter are no step");
+    click(&mut frames, at.get(), &mut show);
+    frames.frame(vec![key_press(Key::ArrowUp, Modifiers::NONE)], &mut show);
+    frames.idle(3, &mut show);
+    assert_eq!(*value.borrow(), Some(61.0));
+    assert!(steps.get() > 0, "the arrow key is a step");
+    steps.set(0);
+    let set = craft_ui::testing::focus::set_value(id.get(), 30.0);
+    frames.frame(vec![key_press(Key::ArrowUp, Modifiers::NONE), set], &mut show);
+    frames.idle(3, &mut show);
+    assert_eq!((*value.borrow(), steps.get()), (Some(30.0), 0), "a value set whole after a step in the same pass is no step");
+}
+
 /// A host whose number format is the region `tag`'s, whatever the machine's region is.
 fn region_host(tag: &str) -> Arc<Host> {
     // English is the source language, not a catalog: one catalog loaded, the format set apart.
@@ -685,6 +891,41 @@ fn a_whole_only_field_rounds_a_typed_fraction_and_reports_it() {
         assert!(alert.is_some(), "{text} is reported");
     }
     assert_eq!(whole_typed(Some(region_host("en")), "42"), (Some(42.0), None), "a whole number in range reports nothing");
+}
+
+/// A whole-only field with a fractional range end commits the last whole number inside that end, also where the field
+/// keeps exact ends for its steps. A range with no whole number in it holds the entry to its own ends.
+#[trial]
+fn a_whole_only_field_commits_a_whole_number_at_a_fractional_range_end() {
+    use craft_ui::testing::Fixture;
+
+    let committed = |range: RangeInclusive<f64>, text: &str, exact: bool| {
+        let value = std::rc::Rc::new(Cell::new(Some(*range.start())));
+        let held = value.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.get();
+            let field = NumberField::new("Amount", Bind::bound(&mut now)).range(range.clone()).whole_only(true);
+            let field = if exact { field.stored_offsets(Some(0)) } else { field };
+            field.show(ui);
+            held.set(now);
+        });
+        fixture.settle();
+        let field = fixture.by_label("Amount").expect("the field");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(text).key(Key::Enter, Modifiers::NONE).settle();
+        value.get().expect("the committed value")
+    };
+    for exact in [false, true] {
+        assert_eq!(committed(0.0..=100.6, "101", exact), 100.0, "past the high end, exact={exact}");
+        assert_eq!(committed(0.0..=100.6, "100.55", exact), 100.0, "rounded past the high end, exact={exact}");
+        assert_eq!(committed(-20.4..=0.0, "-21", exact), -20.0, "past the low end, exact={exact}");
+        let zero = committed(-0.4..=5.0, "-3", exact);
+        assert!(zero == 0.0 && zero.is_sign_positive(), "a low end above -1 commits 0, exact={exact}: {zero:?}");
+        assert_eq!(committed(0.2..=0.8, "3", exact), 0.8, "no whole number to hold, exact={exact}");
+        // A low end just above a whole number leaves that number out.
+        assert_eq!(committed(1.0f64.next_up()..=1.8, "3", exact), 1.8, "no whole number above one, exact={exact}");
+        assert_eq!(committed(f64::EPSILON..=0.8, "3", exact), 0.8, "no whole number above zero, exact={exact}");
+        assert_eq!(committed(f64::EPSILON..=5.6, "-3", exact), 1.0, "past a low end just above zero, exact={exact}");
+    }
 }
 
 /// A field that refuses a typed decimal separator ignores ".", "," and the Arabic "\u{66b}": "5.5" typed is 55, with
@@ -850,6 +1091,56 @@ fn enter_closing_a_popup_slider_commits_its_held_chevron_scrub_once() {
     assert_eq!(value.get(), Some(held), "later pointer movement and release kept the committed value");
 }
 
+/// Where a drag of the popup slider's arrow far to the right leaves a field at `start` in `range` whose popup slider has
+/// `track`, with whether the passes of the drag and then those of an arrow key report `NumberOutput::arrow_dragged`.
+fn arrow_drag(start: f64, range: std::ops::RangeInclusive<f64>, track: std::ops::RangeInclusive<f64>) -> (f64, bool, bool) {
+    arrow_drag_of(start, range, track, |field| field)
+}
+
+/// [`arrow_drag`] of a field that `set_up` changes.
+fn arrow_drag_of(
+    start: f64,
+    range: std::ops::RangeInclusive<f64>,
+    track: std::ops::RangeInclusive<f64>,
+    set_up: fn(NumberField<'_>) -> NumberField<'_>,
+) -> (f64, bool, bool) {
+    use std::rc::Rc;
+    let (value, dragged) = (Rc::new(RefCell::new(start)), Rc::new(Cell::new(false)));
+    let (shown, seen) = (Rc::clone(&value), Rc::clone(&dragged));
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let mut held = Some(*shown.borrow());
+        let field = NumberField::new("Offset", Bind::bound(&mut held)).range(range.clone()).step(1.0).fixed_decimals(0);
+        let out = set_up(field.popup_slider(track.clone())).show(ui);
+        *shown.borrow_mut() = held.expect("a value");
+        seen.set(seen.get() || out.arrow_dragged);
+    });
+    fixture.settle();
+    let arrow = fixture.by_role(craft_ui::contract::Role::BUTTON).first().expect("the popup arrow").center();
+    fixture.drag_hold_at(arrow, egui::vec2(400.0, 0.0));
+    let (at, by_drag) = (*value.borrow(), dragged.get());
+    fixture.release_at(arrow + egui::vec2(400.0, 0.0)).settle();
+    assert_eq!(*value.borrow(), at, "the release keeps the value of the drag");
+    dragged.set(false);
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    (at, by_drag, dragged.get())
+}
+
+/// A drag of the popup slider's arrow ends on the track where rounding would leave it, and reports itself apart from a
+/// step of the keys. The field's own range comes first: a track outside it takes the value nowhere past the range.
+#[trial]
+fn a_drag_of_the_slider_arrow_stays_on_the_track_within_the_range() {
+    assert_eq!(arrow_drag(1.0, -10.0..=10.0, 0.6..=1.9), (1.9, true, false), "1.9 would round to 2");
+    assert_eq!(arrow_drag(5.0, 0.0..=10.0, 20.0..=30.0), (10.0, true, false), "the range ends before the track");
+
+    // Points shown in inches. The least value and the track's end are the same number of inches, not of points.
+    let inches: fn(NumberField<'_>) -> NumberField<'_> =
+        |field| field.lengths(craft_ui::runtime::env::LengthUnits::new(UnitKind::Points, UnitKind::Inches, 72.0)).stored_offsets(None);
+    let low = 10.0_f64.next_up();
+    assert_eq!(low * (1.0 / 72.0), 10.0 * (1.0 / 72.0), "CONTROL: the unit does not tell the two apart");
+    assert_eq!(arrow_drag_of(15.0, low..=20.0, 0.0..=10.0, inches), (low, true, false), "the track ends before the range");
+}
+
 /// How the popup slider is closed after a click near its track's end raised the value.
 #[derive(Clone, Copy, Debug)]
 enum SliderClose {
@@ -896,6 +1187,84 @@ fn a_restoring_popup_slider_keeps_its_value_on_enter_or_outside_and_escape_puts_
             SliderClose::Escape => assert_eq!(after, Some(50.0), "Escape puts back the value from before the slider opened"),
             SliderClose::Enter | SliderClose::Outside => assert_eq!(after, Some(set), "{close:?} keeps the slider's value"),
         }
+    }
+}
+
+/// A restoring popup slider's value is rounded to the commit decimals, so a key goes past a stop that they round back to
+/// the value: Left from 0.2 by 0.06 passes 0.18 and gives 0.12, which one decimal keeps as 0.1. A stop right where the
+/// rounding changes counts: ten steps of 0.03 from 0.2 begin at 0.25 and end at 0.52. From the start of a range at 0.22,
+/// 0.23 rounds to 0.2, which the range holds to 0.22, so Right goes on to a stop that gives 0.3. From a start at 0.23, ten
+/// steps begin at 0.25 and end at 0.34. A host that keeps one decimal of a value committed with two rounds twice: 0.345
+/// gives 0.35 and then 0.4, so ten steps from 0.3 begin there and end at 0.435, which gives 0.44 and then 0.4.
+#[trial]
+fn a_key_on_a_restoring_popup_slider_goes_past_a_stop_the_commit_decimals_round_back() {
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use craft_ui::testing::focus::AccessActionKind;
+    use egui::{Key, Modifiers};
+    for (start, low, step, twice, key, modifiers, expected) in [
+        (0.2, 0.0, 0.06, false, Key::ArrowLeft, Modifiers::NONE, 0.1),
+        (0.2, 0.04, 0.03, false, Key::ArrowRight, Modifiers::SHIFT, 0.5),
+        (0.22, 0.22, 0.01, false, Key::ArrowRight, Modifiers::NONE, 0.3),
+        (0.23, 0.23, 0.01, false, Key::ArrowRight, Modifiers::SHIFT, 0.3),
+        (0.3, 0.005, 0.01, true, Key::ArrowRight, Modifiers::SHIFT, 0.4),
+    ] {
+        let value = std::rc::Rc::new(std::cell::Cell::new(Some(start)));
+        let held = std::rc::Rc::clone(&value);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.get();
+            let field = NumberField::new("Offset", craft_ui::contract::Bind::bound(&mut now))
+                .range(low..=1.0)
+                .step(step)
+                .commit_decimals(if twice { 2 } else { 1 })
+                .popup_slider(low..=1.0)
+                .popup_slider_escape(PopupSliderEscape::Restore);
+            let field = if twice { field.stored_offsets(Some(1)) } else { field };
+            field.show(ui);
+            held.set(if twice { now.map(|now| (now * 10.0).round() / 10.0) } else { now });
+        });
+        fixture.settle();
+        let chevron = *fixture.by_role(Role::BUTTON).first().expect("the chevron");
+        fixture.click(&chevron).settle();
+        let slider = *fixture.by_role(Role::SLIDER).first().expect("the click opened the slider");
+        fixture.access(AccessActionKind::Focus, &slider).settle();
+        fixture.key(key, modifiers).settle();
+        assert_eq!(value.get(), Some(expected), "{key:?} with {modifiers:?} from {start} by {step}");
+    }
+}
+
+/// The commit decimals count the unit the field shows: Right from 0 pt by 0.3 in passes the stop that whole inches round
+/// back to 0 and gives one inch, 72 pt. A popup slider with a wider range than its field goes past a stop that the field
+/// holds back to its own start: Right from 0.22 passes 0.23 and gives 0.3.
+#[trial]
+fn a_key_on_a_restoring_popup_slider_goes_by_what_the_field_keeps() {
+    use craft_ui::contract::{Bind, Role};
+    use craft_ui::runtime::env::LengthUnits;
+    use craft_ui::testing::Fixture;
+    use craft_ui::testing::focus::AccessActionKind;
+    for (length, start, expected) in [(true, 0.0, 72.0), (false, 0.22, 0.3)] {
+        let value = std::rc::Rc::new(Cell::new(Some(start)));
+        let held = std::rc::Rc::clone(&value);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.get();
+            let field = NumberField::new("Offset", Bind::bound(&mut now)).popup_slider_escape(PopupSliderEscape::Restore);
+            let field = if length {
+                let field = field.lengths(LengthUnits::new(UnitKind::Points, UnitKind::Inches, 72.0)).step(0.3).commit_decimals(0);
+                field.range(0.0..=144.0).popup_slider(0.0..=144.0)
+            } else {
+                field.step(0.01).commit_decimals(1).range(0.22..=1.0).popup_slider(0.0..=1.0)
+            };
+            field.show(ui);
+            held.set(now);
+        });
+        fixture.settle();
+        let chevron = *fixture.by_role(Role::BUTTON).first().expect("the chevron");
+        fixture.click(&chevron).settle();
+        let slider = *fixture.by_role(Role::SLIDER).first().expect("the click opened the slider");
+        fixture.access(AccessActionKind::Focus, &slider).settle();
+        fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+        let stepped = value.get().expect("a number");
+        assert!((stepped - expected).abs() < 1e-9, "Right from {start}: {stepped}, expected {expected}");
     }
 }
 
@@ -1406,8 +1775,8 @@ enum KeyField {
     NamedOpen,
 }
 
-/// `key` typed over the whole text of a `kind` field showing 25: whether the pass refused it, and the text before and
-/// after.
+/// `key` typed over the whole text of a `kind` field showing 25, in the English number format whatever the machine's
+/// region is: whether the pass refused it, and the text before and after.
 fn key_over(kind: KeyField, key: &str) -> (bool, String, String) {
     use craft_behavior::{NumberCodec, Reader};
     use craft_ui::runtime::frame;
@@ -1434,7 +1803,7 @@ fn key_over(kind: KeyField, key: &str) -> (bool, String, String) {
         };
         shown_id.set(shown);
     });
-    fixture.settle();
+    fixture.host(region_host("en")).settle();
     let field = fixture.by_label("Share").expect("the field");
     fixture.click(&field).settle();
     fixture.key(Key::A, Modifiers::COMMAND).settle();
@@ -1453,20 +1822,22 @@ fn key_over(kind: KeyField, key: &str) -> (bool, String, String) {
 #[trial]
 fn a_whole_percent_field_takes_a_typed_key_only_if_its_draft_keeps_it() {
     use KeyField::{AbsoluteWholePercent, Named, NamedOpen, SignedZoom, WholePercent, Zoom};
-    let rows: [(KeyField, &str, bool); 17] = [
+    let rows: [(KeyField, &str, bool); 19] = [
         (WholePercent, "7", true),
         (WholePercent, "+", false),
         (AbsoluteWholePercent, "+", true),
         (AbsoluteWholePercent, "+7", true),
-        (AbsoluteWholePercent, ".", false),
+        (AbsoluteWholePercent, ".", true),
+        (AbsoluteWholePercent, ",", false),
         (WholePercent, "-", true),
         (WholePercent, "%", true),
-        (WholePercent, ".", false),
+        (WholePercent, ".", true),
+        (WholePercent, ",", false),
         (WholePercent, "a", false),
         (Zoom, "5", true),
         (Zoom, "%", false),
         (Zoom, "-", false),
-        (Zoom, ".", false),
+        (Zoom, ".", true),
         (SignedZoom, "-", true),
         (Named, "5", true),
         (Named, "m", false),
@@ -2047,6 +2418,139 @@ fn a_wheel_run_on_a_field_is_one_edit_gesture() {
     assert_eq!(gestures, ["begin", "commit", "begin", "commit"], "two edit gestures, the first committed: {:?}", steps.borrow());
 }
 
+/// The split face drops its text after focus leaves. The next drag must reach the scrub again.
+#[trial]
+fn a_split_field_scrubs_again_after_typing_focus_left_for_another_field() {
+    use craft_behavior::Axis;
+    use craft_ui::testing::Fixture;
+    use craft_ui::text::NumberFace;
+    use std::rc::Rc;
+
+    let value = Rc::new(Cell::new(Some(START)));
+    let shown = Rc::clone(&value);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut sample = shown.get();
+        NumberField::new("Tempo", Bind::bound(&mut sample))
+            .range(1.0..=999.0)
+            .fixed_decimals(3)
+            .face(NumberFace::SplitFraction)
+            .scrub_axis(Axis::Y)
+            .desktop_scrub()
+            .show(ui);
+        shown.set(sample);
+        NumberField::new("Level", Bind::given(Some(START))).show(ui);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Tempo").expect("the split field").rect.center();
+    let away = fixture.by_label("Level").expect("another field").rect.center();
+    fixture.click_at(field).settle();
+    let editing = fixture.focused().expect("click entered text edit");
+    fixture.click_at(away).settle();
+    assert_ne!(fixture.focused(), Some(editing));
+    assert_eq!(value.get(), Some(START));
+    fixture.drag_at(field, Vec2::new(0.0, -16.0)).settle();
+    assert!(value.get().is_some_and(|next| next > START), "the drag after blur should change the value");
+}
+
+/// A readout is a display you drag, as the settings dials are: with a vertical scrub axis, upward travel raises the
+/// value by the scrub step per point and sideways travel moves nothing; the drag is one edit gesture that commits once,
+/// on release; and the press that started it leaves no text edit behind, so typed digits change nothing.
+#[trial]
+fn a_readout_scrubs_up_by_half_a_step_a_point_and_commits_once_on_release() {
+    use craft_behavior::Axis;
+    use craft_ui::testing::Fixture;
+    use craft_ui::text::NumberFace;
+    use std::rc::Rc;
+    const RATE: f64 = 0.5;
+    const TRAVEL: f32 = 24.0;
+    let value = Rc::new(RefCell::new(Some(START)));
+    let steps: Rc<RefCell<Vec<&'static str>>> = Rc::default();
+    let (held, seen) = (value.clone(), steps.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut guard = held.borrow_mut();
+        let out = NumberField::new("Buffer", Bind::bound(&mut *guard))
+            .id_salt("buffer")
+            .range(0.0..=1000.0)
+            .face(NumberFace::Readout)
+            .scrub_axis(Axis::Y)
+            .scrub_step(RATE)
+            .show(ui);
+        for event in &out.edit.events {
+            seen.borrow_mut().push(step_name(event));
+        }
+    });
+    fixture.settle();
+    let field = fixture.by_label("Buffer").expect("the readout");
+    let from = field.rect.center();
+
+    fixture.drag_at(from, Vec2::new(TRAVEL * 2.0, 0.0)).settle();
+    assert_eq!(*value.borrow(), Some(START), "sideways travel moved a vertical scrub");
+
+    steps.borrow_mut().clear();
+    fixture.drag_hold_at(from, Vec2::new(0.0, -TRAVEL));
+    let raised = value.borrow().unwrap_or(START) - START;
+    assert!(raised > 0.0, "upward travel did not raise the value");
+    assert!(raised <= f64::from(TRAVEL) * RATE + RATE, "the value rose {raised} over {TRAVEL} points, more than the scrub step a point");
+    assert!(!steps.borrow().contains(&"commit"), "the drag committed before its release: {:?}", steps.borrow());
+    fixture.release_at(from - Vec2::new(0.0, TRAVEL)).settle();
+    {
+        let steps = steps.borrow();
+        assert_eq!(steps.iter().filter(|step| **step == "begin").count(), 1, "one gesture: {steps:?}");
+        assert_eq!(steps.iter().filter(|step| **step == "commit").count(), 1, "the release commits once: {steps:?}");
+        assert_eq!(steps.last(), Some(&"commit"), "{steps:?}");
+    }
+
+    let after = *value.borrow();
+    fixture.type_text("5").settle();
+    assert_eq!(*value.borrow(), after, "typing reached a readout as text");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(*value.borrow(), after, "a typed draft committed on a readout");
+}
+
+/// The split face paints its two runs at rest and hands the room to the text part once a click focuses it: typed digits
+/// commit, and with the focus gone the two runs are painted again. A focused readout steps on Up.
+#[trial]
+fn a_split_field_edits_after_a_click_and_paints_its_runs_again_when_focus_leaves_and_a_readout_steps_on_up() {
+    use craft_ui::buttons::Button;
+    use craft_ui::testing::Fixture;
+    use craft_ui::text::NumberFace;
+    use std::rc::Rc;
+    let value = Rc::new(RefCell::new(Some(120.0)));
+    let held = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut guard = held.borrow_mut();
+        NumberField::new("Tempo", Bind::bound(&mut *guard))
+            .id_salt("tempo")
+            .range(20.0..=999.999)
+            .fixed_decimals(3)
+            .face(NumberFace::SplitFraction)
+            .show(ui);
+        Button::new("Elsewhere").show(ui);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Tempo").expect("the split field");
+    fixture.click(&field).settle();
+    fixture.type_text("77").settle();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(*value.borrow(), Some(77.0), "digits typed after a click did not commit");
+    let elsewhere = fixture.by_label("Elsewhere").expect("the other control");
+    fixture.click(&elsewhere).settle();
+    let runs: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+    assert!(runs.iter().any(|text| text == ".000"), "the fraction run is not painted again: {runs:?}");
+    assert!(!runs.iter().any(|text| text == "77.000"), "the plain text stays after focus left: {runs:?}");
+
+    let level = Rc::new(RefCell::new(Some(START)));
+    let held = level.clone();
+    let mut readout = Fixture::new(move |ui| {
+        let mut guard = held.borrow_mut();
+        NumberField::new("Buffer", Bind::bound(&mut *guard)).id_salt("buffer").range(0.0..=1000.0).face(NumberFace::Readout).show(ui);
+    });
+    readout.settle();
+    readout.key(Key::Tab, Modifiers::NONE).settle();
+    readout.key(Key::ArrowUp, Modifiers::NONE).settle();
+    assert!(level.borrow().unwrap_or(START) > START, "Up did not step a focused readout");
+}
+
 /// A host write can change the origin of an offset without changing the displayed number.
 #[trial]
 fn stored_precision_wheel_runs_detect_host_changes_below_display_precision() {
@@ -2560,6 +3064,23 @@ fn whole_popup_wheel_uses_whole_steps_unless_preserving_decimals() {
         fixture.hold(modifiers).frame(vec![moved(field.center()), wheel]).advance(craft_behavior::GESTURE_GAP * 2.0).idle(3);
         assert_eq!(*model.borrow(), Some(expected), "whole={whole}, whole_steps={whole_steps}, keeps={keeps}, step={step}, {modifiers:?}");
     }
+}
+
+/// A whole-only popup steps by a whole step of its own, so a fractional field step must not scale the arrow step.
+#[trial]
+fn a_whole_popup_adds_the_arrow_step_over_a_fractional_field_step() {
+    let model = std::rc::Rc::new(RefCell::new(Some(10.0)));
+    let host = model.clone();
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let mut held = host.borrow_mut();
+        let field = NumberField::new("Depth", Bind::bound(&mut *held)).range(0.0..=20.0).popup_slider(0.0..=20.0);
+        field.step(0.5).arrow_step(2.0).whole_only(true).show(ui);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Depth").expect("the field");
+    fixture.click(&field).settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    assert_eq!(*model.borrow(), Some(12.0));
 }
 
 #[trial]
@@ -3094,8 +3615,9 @@ fn floor_text_keeps_the_underlying_number_editable() {
 }
 
 /// How many times Enter in a focused number field, after a typed 12, reached the scope's default action, and the value
-/// it committed, under the root's `NumberEnter`; and how many times Enter in a plain text field beside it did.
-fn enter_reaches_the_default(enter: craft_ui::text::NumberEnter) -> (u32, Option<f64>, u32) {
+/// it committed, under the root's `NumberEnter`; how many times a second Enter there, with no edit under way, did; and
+/// how many times Enter in a plain text field beside it did.
+fn enter_reaches_the_default(enter: craft_ui::text::NumberEnter) -> (u32, Option<f64>, u32, u32) {
     use craft_ui::text::TextField;
     let value = std::rc::Rc::new(RefCell::new(Some(START)));
     let defaults = std::rc::Rc::new(Cell::new(0u32));
@@ -3117,25 +3639,32 @@ fn enter_reaches_the_default(enter: craft_ui::text::NumberEnter) -> (u32, Option
     fixture.click(&number).settle();
     fixture.key(Key::A, Modifiers::COMMAND).type_text("12").key(Key::Enter, Modifiers::NONE).settle();
     let from_number = defaults.get();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let again = defaults.get() - from_number;
     let name = fixture.by_label("Name").expect("the text field");
     fixture.click(&name).settle();
     fixture.key(Key::Enter, Modifiers::NONE).settle();
     let committed = *value.borrow();
-    (from_number, committed, defaults.get() - from_number)
+    (from_number, committed, again, defaults.get() - from_number - again)
 }
 
 /// board-q151: with the root's `NumberEnter::Commits` (an app whose windows never close on Enter), Enter in a focused
 /// number field commits the typed value and never reaches the scope's default action; by default it goes on to it.
-/// Enter in a plain text field reaches it either way.
+/// Under `NumberEnter::EndsEdit` (LoopCraft q238: production's fields gave up their edit on Enter) the Enter that
+/// commits is the field's and the next one reaches the default action. Enter in a plain text field reaches it always.
 #[trial]
 fn the_roots_number_enter_decides_whether_a_number_fields_enter_reaches_the_default_action() {
     use craft_ui::text::NumberEnter;
-    let (number, committed, text) = enter_reaches_the_default(NumberEnter::Commits);
-    assert_eq!((number, committed), (0, Some(12.0)), "Commits: Enter commits 12 and leaves the default action alone");
+    let (number, committed, again, text) = enter_reaches_the_default(NumberEnter::Commits);
+    assert_eq!((number, committed, again), (0, Some(12.0), 0), "Commits: Enter commits 12 and leaves the default action alone");
     assert!(text > 0, "Commits: Enter in a plain text field still reaches the default action");
-    let (number, committed, text) = enter_reaches_the_default(NumberEnter::DefaultAction);
+    let (number, committed, again, text) = enter_reaches_the_default(NumberEnter::DefaultAction);
     assert!(number > 0 && committed == Some(12.0), "by default Enter commits and goes on to the default action: {number} {committed:?}");
-    assert!(text > 0, "by default Enter in a plain text field reaches the default action");
+    assert!(again > 0 && text > 0, "by default every Enter reaches the default action");
+    let (number, committed, again, text) = enter_reaches_the_default(NumberEnter::EndsEdit);
+    assert_eq!((number, committed), (0, Some(12.0)), "EndsEdit: the Enter that commits 12 is the field's");
+    assert!(again > 0, "EndsEdit: an Enter with no edit under way reaches the default action");
+    assert!(text > 0, "EndsEdit: Enter in a plain text field reaches the default action");
 }
 
 #[trial]
@@ -6142,6 +6671,70 @@ fn whole_field_without_a_popup_can_scrub_to_fractional_bounds() {
     assert_eq!(model.get(), Some(0.8), "the scrub keeps the configured upper bound");
 }
 
+/// A popup slider taken away during its drag commits the drag once and closes. Once the field has a slider again it is
+/// closed, and no pass reports an edit of the slider until it makes one.
+#[trial]
+fn a_popup_slider_removed_during_its_drag_commits_it_and_comes_back_closed() {
+    use craft_behavior::EditEvent;
+    use craft_ui::contract::Role;
+
+    // A press on the arrow of an open popup closes it and still drags the value.
+    for (restores, by_arrow, opened) in
+        [(false, false, true), (true, false, true), (false, true, false), (true, true, false), (false, true, true), (true, true, true)]
+    {
+        let model = std::rc::Rc::new(Cell::new(Some(50.0)));
+        let (removed, slid) = (std::rc::Rc::new(Cell::new(false)), std::rc::Rc::new(Cell::new(false)));
+        let ends = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let (host, host_removed, host_slid, host_ends) = (model.clone(), removed.clone(), slid.clone(), ends.clone());
+        let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+            let mut value = host.get();
+            let escape = if restores { PopupSliderEscape::Restore } else { PopupSliderEscape::KeepLast };
+            let field = NumberField::new("Amount", Bind::bound(&mut value)).range(0.0..=100.0).popup_slider_escape(escape);
+            let field = if host_removed.get() { field } else { field.popup_slider(0.0..=100.0) };
+            let shown = field.show(ui);
+            assert!(!shown.slid || !shown.edit.events.is_empty(), "a pass without an edit reports no slider edit, restores={restores}");
+            host_slid.set(host_slid.get() || shown.slid);
+            let ended = |event: &&EditEvent<_>| matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. });
+            host_ends.borrow_mut().extend(shown.edit.events.iter().filter(ended).map(|event| (event.clone(), shown.slid)));
+            host.set(value);
+        });
+        fixture.settle();
+        let chevron = *fixture.by_role(Role::BUTTON).first().expect("the chevron");
+        if opened {
+            fixture.click(&chevron).settle();
+        }
+        let (from, by) = if by_arrow {
+            (chevron.center(), Vec2::new(30.0, 0.0))
+        } else {
+            let track = fixture.by_role(Role::SLIDER).first().expect("the popup slider").rect;
+            (track.center(), Vec2::new(track.width() * 0.25, 0.0))
+        };
+        let case = format!("restores={restores}, by arrow={by_arrow}, opened={opened}");
+        fixture.drag_hold_at(from, by).settle();
+        assert_eq!(slid.get(), !by_arrow, "a drag of the arrow is the field's own scrub, {case}");
+        let held = model.get();
+        assert!(held.is_some_and(|value| value > 50.0), "the drag moved the value, {case}");
+        assert!(ends.borrow().is_empty(), "the drag still runs, {case}");
+
+        removed.set(true);
+        fixture.frame(Vec::new()).settle();
+        fixture.release_at(from + by).settle();
+        assert!(
+            matches!(ends.borrow().as_slice(), [(EditEvent::Commit { .. }, slid)] if *slid != by_arrow),
+            "the drag commits once, {case}: {:?}",
+            ends.borrow()
+        );
+        assert_eq!(model.get(), held, "the dragged value stays, {case}");
+        slid.set(false);
+        fixture.frame(Vec::new()).settle();
+        assert!(!slid.get(), "a field without a slider reports none of its edits, {case}");
+        removed.set(false);
+        fixture.frame(Vec::new()).settle();
+        assert!(fixture.by_role(Role::SLIDER).is_empty(), "the slider comes back closed, {case}");
+        assert!(!slid.get(), "the slider that is back made no edit, {case}");
+    }
+}
+
 // A popup child owns a separate drag; the field's target cancellation must retire it as well.
 fn number_popup_target_switch(equal: bool, restoring: bool, release_on_switch: bool) {
     use craft_behavior::EditEvent;
@@ -6379,4 +6972,81 @@ fn typing_precision_popup_readout_tracks_field_precision() {
 #[trial]
 fn typing_precision_under_thumb_readout_tracks_field_precision() {
     typing_precision_popup_readout(true);
+}
+
+/// A toolbar can give back the empty space beside a split value without trading away its step
+/// targets, the widest localized number, or text entry. Exercise the same actions by pointer and key.
+#[trial]
+fn toolbar_split_fraction_fits_both_runs_and_keeps_the_step_targets_and_edit() {
+    use craft_theme::{Contrast, Mode, Size, TextSize};
+    use craft_ui::contract::Sizing;
+    use craft_ui::testing::Fixture;
+    use craft_ui::text::{NumberFace, StepArrows};
+    use std::rc::Rc;
+
+    for (mode, contrast, density, text_size, scale, locale, point) in [
+        (Mode::Dark, Contrast::Standard, Size::Comfortable, TextSize::Small, 1.0, "en", '.'),
+        (Mode::Light, Contrast::Standard, Size::Compact, TextSize::Small, 1.5, "de", ','),
+        (Mode::Dark, Contrast::High, Size::Comfortable, TextSize::Large, 2.0, "de", ','),
+    ] {
+        let measure = |face| {
+            let value = Rc::new(Cell::new(999.999_f64));
+            let bound = value.clone();
+            let id = Rc::new(Cell::new(egui::Id::NULL));
+            let seen = id.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                let mut now = bound.get();
+                let out = NumberField::named("Tempo", Bind::bound(&mut now))
+                    .look(FieldLook::Quiet)
+                    .face(face)
+                    .sizing(Sizing::Content)
+                    .range(20.0..=999.999)
+                    .fixed_decimals(3)
+                    .step(1.0)
+                    .step_keeps_decimals()
+                    .shift_fine_arrows(true)
+                    .desktop_scrub()
+                    .step_arrows(StepArrows::Trailing)
+                    .show(ui);
+                bound.set(now);
+                seen.set(out.response.id);
+            });
+            fixture.host(region_host(locale)).theme(mode, contrast).density(density).text_size(text_size).pixels_per_point(scale).settle();
+            let field = fixture.by_label("Tempo").expect("the tempo field").rect;
+            let up = fixture.part_rect(id.get(), NumberField::STEP_UP).expect("increment");
+            let down = fixture.part_rect(id.get(), NumberField::STEP_DOWN).expect("decrement");
+            (fixture, value, field, up, down)
+        };
+        let (_, _, plain, old_up, old_down) = measure(NumberFace::SplitFraction);
+        let (mut fixture, value, field, up, down) = measure(NumberFace::ToolbarSplitFraction);
+        assert!(field.width() < plain.width(), "{locale}: {field:?} against {plain:?}");
+        assert!(field.height() >= plain.height());
+        for (hit, old) in [(up, old_up), (down, old_down)] {
+            assert!(hit.width() + 0.5 >= old.width() && hit.height() + 0.5 >= old.height());
+        }
+        for text in ["999".to_owned(), format!("{point}999")] {
+            let run = fixture.texts().iter().find(|run| run.text == text).expect("a localized split run");
+            assert!(
+                !run.elided && run.rect.left() + 0.5 >= field.left() && run.rect.right() <= up.left() + 0.5,
+                "{text}: {:?} in {field:?}",
+                run.rect
+            );
+        }
+        fixture.click_at(field.center()).settle();
+        fixture.type_text(&format!("77{point}5")).settle();
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(value.get(), 77.5);
+        let edited = fixture.by_label("Tempo").expect("the edited field").rect;
+        assert!((edited.width() - field.width()).abs() <= 0.5, "editing moved the controls");
+        fixture.click_at(up.center()).settle();
+        assert_eq!(value.get(), 78.5);
+        fixture.click_at(down.center()).settle();
+        assert_eq!(value.get(), 77.5);
+        fixture.click_at(field.center()).settle();
+        fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        assert_eq!(value.get(), 78.5);
+        fixture.key(Key::ArrowDown, Modifiers::SHIFT).settle();
+        let fine = value.get();
+        assert!(fine > 77.5 && fine < 78.5);
+    }
 }
