@@ -329,6 +329,8 @@ pub use craft_midi as midi;
 pub use craft_mime as mime;
 #[cfg(feature = "naming")]
 pub use craft_naming as naming;
+#[cfg(feature = "native-crash")]
+pub use craft_native_crash as native_crash;
 #[cfg(feature = "nest")]
 pub use craft_nest as nest;
 #[cfg(feature = "nightly")]
@@ -433,6 +435,8 @@ pub use craft_rfb as rfb;
 pub use craft_rtf as rtf;
 #[cfg(feature = "sbs")]
 pub use craft_sbs as sbs;
+#[cfg(feature = "scanner")]
+pub use craft_scanner as scanner;
 #[cfg(feature = "scopes")]
 pub use craft_scopes as scopes;
 #[cfg(feature = "score")]

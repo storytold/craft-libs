@@ -10,8 +10,8 @@ use super::trailing::{HostedSize, TrailingFace, TrailingItem, TrailingPart, belo
 use super::{HueTarget, LeadAlign, LeadLine, ListRow, ProgressLayout, RowDragSpot, RowInk};
 use crate::buttons::ControlPlace;
 use crate::contract::{
-    Access, Bind, Component, Cx, DragPreview, Focus as _, MAX_EXTENT, MeasureCx, Name, OpenChange, PaintUi, PartsCx, Pointer as _, Props as _, Role,
-    RowPressed, Styled as _, WordSetCx as _,
+    Access, Bind, Component, Cx, DragPreview, Focus as _, MAX_EXTENT, MeasureCx, Name, OpenChange, OutlineLevel, PaintUi, PartsCx, Pointer as _,
+    Props as _, Role, RowPressed, Styled as _, WordSetCx as _,
 };
 use crate::controls::disclosure::Disclosure;
 use crate::display::Progress;
@@ -64,6 +64,10 @@ pub(super) fn named(pattern: &Label, row: &str) -> String {
 
 impl Component for ListRow<'_> {
     const ROLE: Role = Role::LIST_ITEM;
+    fn feedback_role(&self) -> Role {
+        if self.option { Role::LIST_BOX_OPTION } else { Self::ROLE }
+    }
+
     const OVERLAYS: bool = false;
     const ALT_ROLES: &'static [Role] = &[Role::TREE_ITEM, Role::LIST_BOX_OPTION, Role::HEADING, Role::None];
     type Style = ListRowStyle;
@@ -545,7 +549,7 @@ impl Component for ListRow<'_> {
         }
         if self.caption_head {
             // A group's title heads its rows: the top groups at level 1, a nested group one level per depth under it.
-            access.role(Role::HEADING).level(self.depth.unwrap_or(0) + 1);
+            access.role(Role::HEADING).level(OutlineLevel::from_zero(self.depth.unwrap_or(0)));
         }
         let words = cx.words::<ListWords>();
         let label = cx.resolved.label;

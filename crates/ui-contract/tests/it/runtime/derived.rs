@@ -1,7 +1,8 @@
 //! Derived values: built once per key, kept while the key is unchanged, and dropped by the memo rule once absent.
 
 use craft_ui::runtime::derived::{derived, derived_kept};
-use craft_ui::testing::{Fixture, MemoRun, last_frame_memo_runs, last_pass_derived_builds, trial};
+use craft_ui::runtime::measure;
+use craft_ui::testing::{Fixture, Frames, MemoRun, last_frame_memo_runs, last_pass_derived_builds, trial};
 use egui::Id;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -90,6 +91,61 @@ fn an_absent_derived_value_is_dropped_by_the_memo_rule() {
     *ids.borrow_mut() = vec![1];
     fixture.frame(Vec::new());
     assert_eq!(builds(&fixture), 1, "with none shown, every absent value was dropped");
+}
+
+thread_local! {
+    static DROPPED: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+struct DerivesOnDrop(egui::Context);
+
+impl Drop for DerivesOnDrop {
+    fn drop(&mut self) {
+        if matches!(DROPPED.try_with(Cell::get), Ok(Some(_))) {
+            let _ = derived(&self.0, Id::unique("from drop"), &0u32, || 1u32);
+            DROPPED.set(Some(true));
+        }
+    }
+}
+
+#[trial]
+fn only_a_real_lookup_prunes_derived_values_and_their_drops_can_derive() {
+    let mut frames = Frames::new();
+    // One value shows below, which leaves room for two absent ones.
+    frames.frame(Vec::new(), |ui| {
+        for index in 0..3 {
+            let _ = derived(ui.ctx(), Id::unique(("absent caller", index)), &0u32, || DerivesOnDrop(ui.ctx().clone()));
+        }
+    });
+    DROPPED.set(Some(false));
+    frames.idle(2, |_| {});
+    let mut measured = false;
+    frames.frame(Vec::new(), |ui| {
+        let ctx = ui.ctx();
+        let probe = || derived(ctx, Id::unique("current caller"), &0u32, || 0u32);
+        if !measured {
+            let _ = measure::run(ctx, probe);
+            assert_eq!(DROPPED.get(), Some(false), "the measuring lookup keeps the absent values");
+            measured = true;
+        }
+        let _ = probe();
+        assert_eq!(DROPPED.get(), Some(true), "the real lookup drops one in the same frame");
+    });
+    DROPPED.set(None);
+}
+
+#[trial]
+fn a_replaced_derived_value_can_derive_on_drop() {
+    let mut frames = Frames::new();
+    let id = Id::unique("changing key");
+    let lookup = |ui: &mut egui::Ui, key| {
+        let _ = derived(ui.ctx(), id, &key, || DerivesOnDrop(ui.ctx().clone()));
+    };
+    frames.frame(Vec::new(), |ui| lookup(ui, 0u32));
+    DROPPED.set(Some(false));
+    frames.frame(Vec::new(), |ui| lookup(ui, 1u32));
+    let dropped = DROPPED.replace(None);
+    assert_eq!(dropped, Some(true), "replacing the value ran its destructor");
 }
 
 /// A memoized view that replays asks for no derived value, and its values stay kept: when the pointer then runs the

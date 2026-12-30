@@ -22,7 +22,7 @@ use craft_ui::buttons::Link;
 use craft_ui::contract::{BodyCx, CollectionEvent, LeastWidth, Props as _, Scroll, Show as _, ShowCollection as _, ShowContainer as _, clicked};
 use craft_ui::display::Icon;
 use craft_ui::layout_components::{Grid, Row, Stack};
-use craft_ui::primitives::IconSpec;
+use craft_ui::primitives::{IconSpec, Wrap};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::motion::Animate as _;
 use craft_ui::tabs::{DialogTabLook, Tab, TabStrip};
@@ -221,7 +221,7 @@ pub(super) fn warn_link(ui: &mut Ui, text: String, salt: &'static str, n: usize)
     let mut followed = false;
     Row::new().show(ui, |ui, _| {
         Icon::new(IconSpec::svg(IconId::new("warning"))).tone(Tone::Warn).show(ui);
-        followed = clicked(&Link::new(text.clone()).tone(Tone::Warn).id_salt((salt, n)).show(ui));
+        followed = clicked(&Link::new(text.clone()).tone(Tone::Warn).wrap(Wrap::Wrap).id_salt((salt, n)).show(ui));
     });
     followed
 }

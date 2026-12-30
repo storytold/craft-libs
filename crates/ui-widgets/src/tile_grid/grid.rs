@@ -24,7 +24,7 @@ use crate::contract::{
 use crate::controls::disclosure::Disclosure;
 use crate::list::{DropTest, ListRow, ListRowStyle, RowNameCheck, RowTest, ThumbSize, ToggleState};
 use crate::primitives::{IconSpec, PaintShape, RectSide, StrokeWidth};
-use crate::runtime::access::Name;
+use crate::runtime::access::{Name, OutlineLevel};
 use crate::runtime::commands::FireSource;
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, Flags, FocusLook, RuleKind, StyleColor, StyleCx};
@@ -40,7 +40,7 @@ use std::hash::Hash;
 use std::sync::Arc;
 
 /// The heading level of a group header: the grid's groups are its top-level sections.
-const GROUP_LEVEL: usize = 1;
+const GROUP_LEVEL: OutlineLevel = OutlineLevel::from_one(1);
 const TOGGLE: PartKey = PartKey::new("group_toggle");
 /// An insert gap, indexed by the display position it inserts before.
 const GAP: PartKey = PartKey::new("insert_gap");
@@ -130,9 +130,10 @@ pub enum GridEvent<K> {
         /// The destination counted without the moved group.
         to: usize,
     },
-    /// A tile's stars were clicked (the selected tiles when the tile is one of them, else that tile), or a rating key was
-    /// pressed (the selected tiles, or the lead when none is selected): the rating, 0 clears. The one route to a rating; the tile's own `TilePartEvent::Rate` does not
-    /// reach the collection's events.
+    /// A click on a tile's stars or an assistive technology `Increment`, `Decrement`, or `SetValue` request on them
+    /// rates the selected tiles when the tile is one of them, or that tile alone. A rating key rates the selected tiles,
+    /// or the lead when none is selected. A rating of 0 clears it. The grid reports ratings through this event and
+    /// consumes the tile's `TilePartEvent::Rate` before returning the collection's events.
     #[non_exhaustive]
     Rate {
         /// The tiles to rate.

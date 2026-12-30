@@ -251,6 +251,19 @@ fn a_remap_that_keeps_the_tangents_splits_only_different_uvs() {
 }
 
 #[test]
+fn a_remap_that_keeps_the_tangents_reuses_a_copy_for_the_same_uv() {
+    let mut m = quad();
+    m.indices.extend([0, 1, 3]);
+    m.submeshes[0].count = 9;
+    let first_uv = m.uvs[0];
+    // The last two triangles give vertex 0 the same new UV.
+    m.map_material_uvs_with_options(0, KEEP, |c, uv| if c.x < 0.5 && uv == first_uv { uv + Vec2::X } else { uv }).unwrap();
+    assert_eq!(m.indices[3], m.indices[6]);
+    assert_ne!(m.indices[3], m.indices[0]);
+    assert_eq!(m.vertex_count(), 5);
+}
+
+#[test]
 fn a_remap_that_keeps_the_tangents_copies_vertices_of_other_materials() {
     let mut m = quad();
     m.materials.push("second".into());
@@ -266,30 +279,46 @@ fn a_remap_that_keeps_the_tangents_copies_vertices_of_other_materials() {
 
 #[test]
 fn a_remap_reserves_only_what_its_splits_and_tangents_need() {
-    // The room for UVs of split vertices and for the vertices whose tangents are computed again.
+    // The room for UVs of split vertices, for the vertices whose tangents are computed again and
+    // for the triangles whose indices can change.
     let room = |remap: &dyn Fn(&mut Mesh), tangents: usize| {
         let mut m = two_triangles();
         m.tangents = vec![Vec4::new(1.0, 0.0, 0.0, 1.0); tangents];
         let noted = reservations_of(|| remap(&mut m));
         m.validate_attributes(true, MAX_TRIANGLES).unwrap();
         assert_eq!(m.tangents.is_empty(), tangents == 0);
-        ["split UVs", "remapped vertices"].map(|name| noted.iter().filter(|(what, _)| *what == name).map(|(_, capacity)| capacity).sum::<usize>())
+        ["split UVs", "remapped vertices", "remapped triangles"]
+            .map(|name| noted.iter().filter(|(what, _)| *what == name).map(|(_, capacity)| capacity).sum::<usize>())
     };
     let same = |_: Vec2, uv: Vec2| uv;
     let moved = |_: Vec2, uv: Vec2| uv + Vec2::X;
     let split = |c: Vec2, uv: Vec2| if c.x < 1.0 { uv } else { uv + Vec2::X };
 
-    assert_eq!(room(&|m| m.map_material_uvs_with(0, same).unwrap(), 4), [0, 0]);
-    assert_eq!(room(&|m| m.map_material_uvs_with(0, moved).unwrap(), 4), [0, 6]);
+    assert_eq!(room(&|m| m.map_material_uvs_with(0, same).unwrap(), 4), [0, 0, 0]);
+    assert_eq!(room(&|m| m.map_material_uvs_with(0, moved).unwrap(), 4), [0, 6, 2]);
     // Two corners of the second triangle leave the UVs of the vertices they share with the first.
-    assert_eq!(room(&|m| m.map_material_uvs_with(0, split).unwrap(), 4), [2, 6]);
-    assert_eq!(room(&|m| m.map_material_uvs_with(0, split).unwrap(), 0), [2, 0]);
-    assert_eq!(room(&|m| m.map_material_uvs_with_options(0, KEEP, moved).unwrap(), 4), [0, 0]);
-    assert_eq!(room(&|m| m.map_material_uvs_with_options(0, KEEP, split).unwrap(), 4), [2, 0]);
+    assert_eq!(room(&|m| m.map_material_uvs_with(0, split).unwrap(), 4), [2, 6, 2]);
+    assert_eq!(room(&|m| m.map_material_uvs_with(0, split).unwrap(), 0), [2, 0, 2]);
+    assert_eq!(room(&|m| m.map_material_uvs_with_options(0, KEEP, moved).unwrap(), 4), [0, 0, 0]);
+    assert_eq!(room(&|m| m.map_material_uvs_with_options(0, KEEP, split).unwrap(), 4), [2, 0, 2]);
     // The map without the centroid gives each vertex one UV.
-    assert_eq!(room(&|m| m.map_material_uvs(0, |uv| uv).unwrap(), 4), [0, 0]);
-    assert_eq!(room(&|m| m.map_material_uvs(0, |uv| uv + Vec2::X).unwrap(), 4), [0, 4]);
-    assert_eq!(room(&|m| m.map_material_uvs(0, |uv| uv + Vec2::X).unwrap(), 0), [0, 0]);
+    assert_eq!(room(&|m| m.map_material_uvs(0, |uv| uv).unwrap(), 4), [0, 0, 0]);
+    assert_eq!(room(&|m| m.map_material_uvs(0, |uv| uv + Vec2::X).unwrap(), 4), [0, 4, 2]);
+    assert_eq!(room(&|m| m.map_material_uvs(0, |uv| uv + Vec2::X).unwrap(), 0), [0, 0, 0]);
+}
+
+#[test]
+fn a_remap_that_changes_no_index_writes_the_uv_of_the_first_corner() {
+    // The centroid's side gives the shared vertices zeros of different signs.
+    let signed = |c: Vec2, uv: Vec2| Vec2::new(uv.x + 1.0, if c.x < 1.0 { 0.0 } else { -0.0 });
+    let mut m = two_triangles();
+    let before = m.clone();
+    m.map_material_uvs_with_options(0, KEEP, signed).unwrap();
+    assert_eq!((&m.indices, m.vertex_count()), (&before.indices, 4));
+    for (v, uv) in m.uvs.iter().enumerate() {
+        assert_eq!(uv.x, before.uvs[v].x + 1.0);
+        assert_eq!(uv.y.is_sign_negative(), v == 3, "vertex {v}");
+    }
 }
 
 #[test]

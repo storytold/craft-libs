@@ -1826,11 +1826,17 @@ impl<W: WindingNumber> Topology<W> {
     ///
     /// `inside` takes a half-segment and returns whether the face on its clockwise side is in the
     /// set. It must give one answer for sides with equal winding numbers.
+    ///
+    /// When the answers disagree around a point, this returns no contours.
+    /// [`Topology::try_contours_by_side`] reports that case as an error.
     pub fn contours_by_side(&self, inside: impl Fn(HalfOutputSegIdx) -> bool) -> Contours {
         self.try_contours_by_side(inside).unwrap_or_default()
     }
 
-    fn try_contours_by_side(
+    /// Craft patch (sides classified once): the contours that [`Topology::contours_by_side`]
+    /// returns, or [`Error::InconsistentWindingNumbers`] when the answers of `inside` disagree
+    /// around a point.
+    pub fn try_contours_by_side(
         &self,
         inside: impl Fn(HalfOutputSegIdx) -> bool,
     ) -> Result<Contours, Error> {
@@ -3815,7 +3821,24 @@ mod tests {
             let expected = top.contours(|w| *w >= least);
             assert!(!expected.contours.is_empty());
             assert_eq!(top.contours_by_side(|half| sides[half] >= least), expected);
+            assert_eq!(
+                top.try_contours_by_side(|half| sides[half] >= least),
+                Ok(expected)
+            );
         }
+    }
+
+    // Craft patch (sides classified once) test.
+    #[test]
+    fn sides_that_disagree_around_a_point_are_an_error() {
+        let top = Topology::<i32>::from_path(&contour_position_shapes()[0], 1e-6).unwrap();
+        // Only one side of one segment is in the set, so the walk cannot go on from its end.
+        let first = top.segment_indices().next().unwrap().first_half();
+        assert_eq!(
+            top.try_contours_by_side(|half| half == first),
+            Err(crate::Error::InconsistentWindingNumbers)
+        );
+        assert_eq!(top.contours_by_side(|half| half == first), Contours::default());
     }
 
     // Craft patch (positions of some segments) test.
