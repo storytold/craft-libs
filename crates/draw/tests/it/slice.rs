@@ -75,6 +75,126 @@ fn a_slice_is_drawn_by_its_style() {
     }
 }
 
+/// The values the frame painted that end in the pixel unit: the readout's rows, as the canvas paints no other text.
+fn sizes(fixture: &mut ToolFixture<SliceTool>) -> Vec<String> {
+    fixture.fixture().texts().iter().map(|run| run.text.clone()).filter(|text| text.ends_with(" px")).collect()
+}
+
+/// A readout case: its name, mode, style, the modifiers held, Show Transformation Values, and the drag's delta.
+type ReadoutCase = (&'static str, SliceMode, Constraint, Modifiers, bool, (f32, f32));
+
+/// While a slice is drawn the readout beside the pointer shows the width and height the release commits, under each
+/// style and with Shift; it follows Show Transformation Values, and ends with the drag. A drag inside the click slop,
+/// which draws no slice, and the Select tool show none.
+#[trial]
+fn a_drawn_slice_shows_the_size_it_commits() {
+    let cases: [ReadoutCase; 7] = [
+        ("Normal", SliceMode::Slice, Constraint::Free, Modifiers::NONE, true, (79.0, 39.0)),
+        ("Normal with Shift", SliceMode::Slice, Constraint::Free, Modifiers::SHIFT, true, (79.0, 39.0)),
+        ("Fixed Ratio", SliceMode::Slice, Constraint::Ratio(2.0, 1.0), Modifiers::NONE, true, (20.8, 0.0)),
+        ("Fixed Size", SliceMode::Slice, Constraint::Size(20.0, 10.0), Modifiers::NONE, true, (0.0, 0.0)),
+        ("values hidden", SliceMode::Slice, Constraint::Free, Modifiers::NONE, false, (79.0, 39.0)),
+        ("inside the click slop", SliceMode::Slice, Constraint::Free, Modifiers::NONE, true, (1.0, 1.0)),
+        ("Select tool", SliceMode::Select, Constraint::Free, Modifiers::NONE, true, (79.0, 39.0)),
+    ];
+    for (name, mode, style, mods, shown, (dx, dy)) in cases {
+        let mut tool = SliceTool::new();
+        tool.mode(mode).settings(SliceToolSettings::new(style));
+        let mut fixture = ToolFixture::with_view("Slices", tool, view, |_, _| {});
+        fixture.fixture().root_value(craft_ui::canvas::ShowReadouts(shown));
+        fixture.fixture().settle();
+        let from = at(&mut fixture, 50.5, 50.5);
+        let to = from + Vec2::new(dx, dy);
+        fixture.fixture().hold(mods);
+        fixture.press_at(from);
+        if to != from {
+            fixture.move_to(to);
+        }
+        let during = sizes(&mut fixture);
+        fixture.release_at(to);
+        let after = sizes(&mut fixture);
+        let events = fixture.tool_mut().take_events();
+        match drawn(&events) {
+            Some(rect) if shown => {
+                let size = [format!("{} px", rect.width()), format!("{} px", rect.height())];
+                assert_eq!(during, size, "{name}: the readout is the committed slice's size: {events:?}");
+            }
+            Some(_) => assert!(during.is_empty(), "{name}: hidden values show no readout: {during:?}"),
+            None => assert!(during.is_empty(), "{name}: no slice, no readout: {during:?}"),
+        }
+        assert_eq!(drawn(&events).is_some(), mode == SliceMode::Slice && name != "inside the click slop", "{name}: {events:?}");
+        assert!(after.is_empty(), "{name}: the readout ends with the drag: {after:?}");
+    }
+    // A cancelled drag ends its readout too.
+    let mut tool = SliceTool::new();
+    tool.mode(SliceMode::Slice);
+    let mut fixture = ToolFixture::with_view("Slices", tool, view, |_, _| {});
+    let from = at(&mut fixture, 50.5, 50.5);
+    fixture.press_at(from).move_to(from + Vec2::new(79.0, 39.0));
+    assert!(!sizes(&mut fixture).is_empty(), "the drag shows its readout before Escape");
+    fixture.escape();
+    assert!(sizes(&mut fixture).is_empty(), "a cancelled drag shows no readout");
+    // With Lock Slices the press is refused: the drag draws nothing and shows no readout, Fixed Size's press included.
+    let mut tool = SliceTool::new();
+    tool.mode(SliceMode::Slice).settings(SliceToolSettings::new(Constraint::Size(20.0, 10.0))).locked(true);
+    let mut fixture = ToolFixture::with_view("Slices", tool, view, |_, _| {});
+    let from = at(&mut fixture, 50.5, 50.5);
+    let to = from + Vec2::new(79.0, 39.0);
+    fixture.press_at(from).move_to(to);
+    let during = sizes(&mut fixture);
+    fixture.release_at(to);
+    let events = fixture.tool_mut().take_events();
+    assert!(during.is_empty(), "a locked press shows no readout: {during:?}");
+    assert!(events.iter().all(|event| !matches!(event, SliceEvent::Draw(_))), "a locked press draws nothing: {events:?}");
+    assert!(events.contains(&SliceEvent::Refused(SliceRefusal::Locked)), "a locked press is refused: {events:?}");
+}
+
+/// The readout is written in the canvas's ruler units, each axis in its own: on inch rulers a drawn slice shows its
+/// width and height in inches, not in pixels.
+#[trial]
+fn a_drawn_slice_shows_its_size_in_the_ruler_units() {
+    use craft_behavior::{RulerUnits, Ticks};
+    use craft_ui::canvas::{Canvas, RulerText, ToolHost, tool_pass};
+    use craft_ui::contract::ShowContainer as _;
+    use craft_ui::runtime::env::UnitKind;
+    use craft_ui::testing::pointer;
+
+    // Inches per document pixel, different across and down so a row in the other axis' ruler shows.
+    let per_pixel = (0.01, 0.05);
+    let mut slice = SliceTool::new();
+    slice.mode(SliceMode::Slice);
+    let tool = Rc::new(RefCell::new(slice));
+    let hosted = Rc::clone(&tool);
+    let mut fixture = Fixture::new(move |ui| {
+        let inches = |per_doc: f64| RulerText::new(RulerUnits::new(per_doc, Ticks::decimal(false)), UnitKind::Inches);
+        let canvas = Canvas::new("Slices").view(view(ui.available_rect_before_wrap())).rulers(inches(per_pixel.0), inches(per_pixel.1));
+        let _ = canvas.show(ui, |ui, body| {
+            if let Some(pass) = tool_pass(&body.env) {
+                let _ = ToolHost::new().run(ui, &pass, &mut *hosted.borrow_mut());
+            }
+        });
+    });
+    fixture.settle();
+    let from = fixture.by_role(Role::CANVAS)[0].rect.min + Vec2::new(50.5, 50.5);
+    let to = from + Vec2::new(79.0, 39.0);
+    fixture.frame(vec![pointer::moved(from)]).frame(vec![pointer::press(from)]);
+    fixture.frame(vec![pointer::moved(to)]);
+    let texts: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+    fixture.frame(vec![pointer::release(to)]).frame(Vec::new());
+    let events = tool.borrow_mut().take_events();
+    let rect = drawn(&events).unwrap_or_else(|| panic!("the drag draws a slice: {events:?}"));
+    // The readout paints each row as the label's run and then the value's run.
+    let inches_after = |label: &str| -> f64 {
+        let value = texts.iter().position(|text| text == label).and_then(|at| texts.get(at + 1));
+        let number = value.and_then(|value| value.strip_suffix(" in")).and_then(|number| number.parse::<f64>().ok());
+        number.unwrap_or_else(|| panic!("the {label} row is a number of inches: {value:?} in {texts:?}"))
+    };
+    let (width, height) = (inches_after("W:"), inches_after("H:"));
+    assert!((width - rect.width() * per_pixel.0).abs() < 0.01, "the width in the x ruler's inches: {width} of {rect:?}");
+    assert!((height - rect.height() * per_pixel.1).abs() < 0.01, "the height in the y ruler's inches: {height} of {rect:?}");
+    assert!(!texts.iter().any(|text| text.ends_with(" px")), "no pixels on inch rulers: {texts:?}");
+}
+
 /// The overlay in a canvas under a Select tool, with the events the overlay reported.
 struct Board {
     fixture: ToolFixture<SliceTool>,
