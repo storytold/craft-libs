@@ -5,9 +5,12 @@ use craft_ui::display::{Picture, PictureSize};
 use craft_ui::list::ThumbAspect;
 use craft_ui::runtime::env::Scale;
 use craft_ui::testing::{Fixture, trial};
+use egui::emath::TSTransform;
+use egui::epaint::ClippedShape;
 use egui::{Color32, ColorImage, Rect, Shape, Vec2, pos2, vec2};
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// A small valid drawing.
 const MARK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#2a7"/></svg>"##;
@@ -126,25 +129,40 @@ fn a_picture_in_an_egui_disabled_ui_takes_no_veil_of_its_own() {
     assert!(shapes.iter().any(|shape| covers(shape, craft_disabled)), "a picture Craft UI disables keeps its veil");
 }
 
-/// egui dims colours in ordinary shapes but leaves GPU callbacks unchanged.
+/// egui dims colours in ordinary shapes but leaves GPU callbacks unchanged. Each callback, in a shape group or in a
+/// paint chunk, takes its veil next, under its own clip and before the caption.
 #[trial]
-fn a_disabled_host_still_veils_the_callback_inside_a_picture() {
+fn a_disabled_host_still_veils_the_callbacks_inside_a_picture() {
     let area = Rect::from_min_size(pos2(10.0, 10.0), vec2(40.0, 40.0));
-    let preview = area.shrink(8.0);
+    let grouped = Rect::from_min_size(pos2(14.0, 14.0), vec2(12.0, 12.0));
+    let chunked = Rect::from_min_size(pos2(30.0, 30.0), vec2(12.0, 12.0));
     let mut fixture = Fixture::new(move |ui| {
         ui.add_enabled_ui(false, |ui| {
-            Picture::painter("Preview", ThumbAspect::new(1, 1), |cx, _| {
-                let callback = egui::PaintCallback { rect: preview, callback: std::sync::Arc::new(()) };
-                cx.painter.add(Shape::Vec(vec![Shape::Callback(callback)]));
+            Picture::painter("Preview", ThumbAspect::new(1, 1), move |cx, _| {
+                let callback = |rect| Shape::Callback(egui::PaintCallback { rect, callback: Arc::new(()) });
+                cx.painter.add(Shape::Vec(vec![callback(grouped)]));
+                // The chunk's member is shifted into place; its clip is in the painter's coordinates.
+                let shift = vec2(4.0, 4.0);
+                let member = ClippedShape {
+                    clip_rect: chunked.shrink(2.0),
+                    shape: callback(chunked.translate(-shift)),
+                    transform_after_tessellation: TSTransform::from_translation(shift),
+                };
+                cx.painter.add(Shape::PaintChunk(Arc::from([member])));
             })
+            .placeholder("Paused")
             .show_at(ui, area);
         });
     });
     fixture.room(Vec2::new(200.0, 100.0)).settle();
-    let shapes = fixture.frame_shapes();
-    let at = shapes.iter().position(|s| matches!(s, Shape::Callback(c) if c.rect == preview)).expect("the preview draws");
-    assert!(shapes[at + 1..].iter().any(|s| covers(s, preview)), "the callback is dimmed");
-    assert!(!shapes.iter().any(|s| covers(s, area)), "the rest of the picture is already dimmed");
+    let shapes = fixture.frame_clipped_shapes();
+    for preview in [grouped, chunked] {
+        let at = shapes.iter().position(|(_, s)| matches!(s, Shape::Callback(c) if c.rect == preview)).expect("the preview draws");
+        let (clip, next) = &shapes[at + 1];
+        assert!(covers(next, preview), "the callback at {preview:?} is dimmed next: {next:?}");
+        assert_eq!(*clip, shapes[at].0, "the veil takes the callback's clip");
+    }
+    assert!(!shapes.iter().any(|(_, s)| covers(s, area)), "the rest of the picture is already dimmed");
 }
 
 /// Two disabled hosts can have the same final opacity, but only one needs the picture's veil.

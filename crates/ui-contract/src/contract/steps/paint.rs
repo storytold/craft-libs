@@ -11,6 +11,7 @@ use crate::style::{Ink, StateSet, StyleColor, StyleView, surface_style};
 use craft_behavior::HitShape;
 use craft_theme::{Contrast, Opacity};
 use egui::{Color32, CornerRadius, Shape, Ui};
+use std::sync::Arc;
 
 /// The ink the surface reads in: the surface kind of the state, else `inherited`.
 pub(crate) fn surface_ink(look: Option<&crate::style::SurfaceLook>, state: &StateSet, inherited: Ink) -> Ink {
@@ -97,11 +98,27 @@ fn veil_callbacks(shape: &mut Shape, veil: Color32) {
                 veil_callbacks(child, veil);
             }
         }
+        // A chunk shares its members, so they are copied only when one of them holds a callback. The cover stays in
+        // its member, under the member's clip and transform.
+        Shape::PaintChunk(members) if members.iter().any(|member| holds_callback(&member.shape)) => {
+            for member in Arc::make_mut(members) {
+                veil_callbacks(&mut member.shape, veil);
+            }
+        }
         Shape::Callback(callback) => {
             let cover = Shape::rect_filled(callback.rect, CornerRadius::ZERO, veil);
             *shape = Shape::Vec(vec![Shape::Callback(callback.clone()), cover]);
         }
         _ => {}
+    }
+}
+
+fn holds_callback(shape: &Shape) -> bool {
+    match shape {
+        Shape::Callback(_) => true,
+        Shape::Vec(shapes) => shapes.iter().any(holds_callback),
+        Shape::PaintChunk(members) => members.iter().any(|member| holds_callback(&member.shape)),
+        _ => false,
     }
 }
 

@@ -354,7 +354,8 @@ pub enum DisabledLook {
     /// `paint_over`, not its focus ring. Each colour under the veil shows mixed toward that surface by the disabled
     /// share, and its parts do not show through each other. A component that shows data (a picture, a colour, a plot)
     /// takes it, so the data dims with the rest. The children of its body are not under the veil; each shows its own
-    /// disabled look.
+    /// disabled look. A `Ui` egui disabled with its disabled alpha already fades the colours painted in it, so there
+    /// the veil covers only paint callbacks, which egui does not fade.
     Faded,
 }
 
