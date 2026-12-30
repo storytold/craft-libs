@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
 use craft_ipc::client::{Client, HelloClient};
 use craft_ipc::picture::{PICTURES_CAP, PictureClient, PictureFormat, PictureLayout};
@@ -23,6 +24,10 @@ use crate::protocol::{
 /// [`wire::MAX_PICTURES`].
 const KEPT_PICTURES: usize = 4;
 const _: () = assert!(KEPT_PICTURES < wire::MAX_PICTURES);
+
+/// The longest wait for each answer about an installation that was canceled without a connection. The requests of the
+/// app wait behind it.
+const CANCEL_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(crate) enum Command {
     Look {
@@ -59,8 +64,8 @@ struct Session {
 /// A job that the runner has.
 struct Active {
     session: u64,
-    /// The id of the runner.
-    runner: String,
+    /// The runner that has it.
+    runner: InstanceRecord,
     id: JobRef,
     work: Work,
 }
@@ -93,6 +98,11 @@ impl Work {
     }
 }
 
+/// The records of the programs that run now.
+fn scan(runtime: &RuntimeDir) -> Result<Vec<InstanceRecord>, RunnerError> {
+    Discovery::scan(runtime).map_err(|err| RunnerError::Start(err.to_string()))
+}
+
 /// Whether a running program does jobs for the apps and takes the pictures for them.
 fn is_runner(record: &InstanceRecord) -> bool {
     [RUNNER_CAP, PICTURES_CAP].iter().all(|wanted| record.caps().iter().any(|cap| cap == wanted))
@@ -104,14 +114,14 @@ pub(crate) struct Worker {
     session: Option<Session>,
     sessions: u64,
     active: Vec<Active>,
-    /// Canceled installations whose runner has not heard of it, since the connection was lost, each with the id of that
-    /// runner. They go on there without a connection.
-    unheard: Vec<(String, JobRef)>,
+    /// Canceled installations whose runner has not heard of it, since the connection was lost. They go on there without
+    /// a connection.
+    unheard: Vec<(InstanceRecord, JobRef)>,
 }
 
 impl Worker {
     pub(crate) fn new(mut options: RunnerOptions, commands: mpsc::Receiver<Command>) -> Self {
-        options.progress_interval = options.progress_interval.max(std::time::Duration::from_millis(1));
+        options.progress_interval = options.progress_interval.max(Duration::from_millis(1));
         Self { options, commands, session: None, sessions: 0, active: Vec::new(), unheard: Vec::new() }
     }
 
@@ -196,6 +206,7 @@ impl Worker {
 
     /// Make sure there is a connection, and ask what the runner can do now.
     fn connect(&mut self, start: bool) -> Result<Capabilities, RunnerError> {
+        self.cancel_unheard();
         if self.session.is_some() {
             match self.capabilities() {
                 // The runner stopped since the last job: look for one again.
@@ -203,10 +214,7 @@ impl Worker {
                 other => return other,
             }
         }
-        let runtime = match &self.options.runtime {
-            Some(runtime) => runtime.clone(),
-            None => RuntimeDir::resolve().map_err(|err| RunnerError::Start(err.to_string()))?,
-        };
+        let runtime = self.runtime()?;
         if let Some(found) = self.find(&runtime)? {
             return Ok(found);
         }
@@ -226,6 +234,14 @@ impl Worker {
         }
     }
 
+    /// The folder where programs that run leave their records.
+    fn runtime(&self) -> Result<RuntimeDir, RunnerError> {
+        match &self.options.runtime {
+            Some(runtime) => Ok(runtime.clone()),
+            None => RuntimeDir::resolve().map_err(|err| RunnerError::Start(err.to_string())),
+        }
+    }
+
     /// The program that starts the runner. [`RunnerError::NotInstalled`] when there is none.
     fn program(&self) -> Result<Program, RunnerError> {
         match &self.options.program {
@@ -241,10 +257,7 @@ impl Worker {
     /// Connect to a runner that is running, the one started last if there are several. `Ok(None)` when
     /// there is none.
     fn find(&mut self, runtime: &RuntimeDir) -> Result<Option<Capabilities>, RunnerError> {
-        let records = Discovery::scan(runtime).map_err(|err| RunnerError::Start(err.to_string()))?;
-        // The installations of a runner that ended have ended too.
-        self.unheard.retain(|(runner, _)| records.iter().any(|record| record.instance == *runner));
-        let mut runners: Vec<_> = records.into_iter().filter(is_runner).collect();
+        let mut runners: Vec<_> = scan(runtime)?.into_iter().filter(is_runner).collect();
         runners.sort_by_key(|record| std::cmp::Reverse((record.started, record.pid)));
         let mut refusal = None;
         for record in runners {
@@ -261,8 +274,9 @@ impl Worker {
         refusal.map_or(Ok(None), Err)
     }
 
-    fn open(&mut self, record: InstanceRecord) -> Result<(), RunnerError> {
-        let mut client = Client::connect_within(&record, self.options.answer_timeout).map_err(RunnerError::from_link)?;
+    /// A new control connection to the program of `record`, made and answered within `limit`.
+    fn client_of(&self, record: &InstanceRecord, limit: Duration) -> Result<Client, RunnerError> {
+        let mut client = Client::connect_within(record, limit).map_err(RunnerError::from_link)?;
         let identity = HelloClient {
             app: self.options.app.clone(),
             app_version: self.options.app_version.clone(),
@@ -272,11 +286,16 @@ impl Worker {
             protocol_max: wire::PROTOCOL_MAX,
         };
         client.hello(&identity).map_err(RunnerError::from_link)?;
+        Ok(client)
+    }
+
+    fn open(&mut self, record: InstanceRecord) -> Result<(), RunnerError> {
+        let mut client = self.client_of(&record, self.options.answer_timeout)?;
         // A server closes a connection that is quiet for an hour, unless it has a subscription.
         client.subscribe(&["app.closing"]).map_err(RunnerError::from_link)?;
         self.sessions += 1;
         self.session = Some(Session { number: self.sessions, client, record, pictures: Vec::new() });
-        self.cancel_unheard()
+        Ok(())
     }
 
     fn capabilities(&mut self) -> Result<Capabilities, RunnerError> {
@@ -381,7 +400,7 @@ impl Worker {
 
     fn follow(&mut self, id: JobRef, work: Work) {
         match &self.session {
-            Some(session) => self.active.push(Active { session: session.number, runner: session.record.instance.clone(), id, work }),
+            Some(session) => self.active.push(Active { session: session.number, runner: session.record.clone(), id, work }),
             None => work.fail(RunnerError::Lost),
         }
     }
@@ -441,26 +460,31 @@ impl Worker {
         }
         if matches!(active.work, Work::Install(_)) {
             self.unheard.push((active.runner, active.id));
-            // One try now, since the app may ask for nothing more. The next connection to that runner is another one.
-            let _: Result<Capabilities, RunnerError> = self.connect(false);
-            let _: Result<(), RunnerError> = self.cancel_unheard();
+            // One try now, since the app may ask for nothing more. Each later request is another one.
+            self.cancel_unheard();
         }
     }
 
-    /// Tell the connected runner of the installations that were canceled while it had no connection. An error when that
-    /// ends the connection.
-    fn cancel_unheard(&mut self) -> Result<(), RunnerError> {
-        while let Some(session) = &self.session {
-            let Some(at) = self.unheard.iter().position(|(runner, _)| *runner == session.record.instance) else { break };
-            let (runner, id) = self.unheard.swap_remove(at);
-            // The installation can have ended before.
-            let answer: Result<Value, RunnerError> = self.call(method::JOB_CANCEL, &id);
-            if self.session.is_none() {
-                self.unheard.push((runner, id));
-                return answer.map(|_| ());
-            }
+    /// Tell each runner of its installations that were canceled while it had no connection, over a connection of its own:
+    /// the app can have another runner now. Those of a runner that ended have ended too.
+    fn cancel_unheard(&mut self) {
+        if self.unheard.is_empty() {
+            return;
         }
-        Ok(())
+        let Ok(running) = self.runtime().and_then(|runtime| scan(&runtime)) else { return };
+        let mut unheard = std::mem::take(&mut self.unheard);
+        unheard.retain(|(runner, id)| running.iter().any(|record| record.instance == runner.instance) && !self.hears_cancel(runner, id));
+        self.unheard = unheard;
+    }
+
+    /// Whether `runner` answers the cancel of the job `id`, also with a refusal, since the job can have ended before.
+    fn hears_cancel(&self, runner: &InstanceRecord, id: &JobRef) -> bool {
+        let limit = self.options.answer_timeout.min(CANCEL_TIMEOUT);
+        let cancel = |mut client: Client| {
+            let params = serde_json::to_value(id).map_err(|err| RunnerError::Answer(err.to_string()))?;
+            client.call_reply(method::JOB_CANCEL, params, limit).map_err(RunnerError::from_link)
+        };
+        self.client_of(runner, limit).and_then(cancel).is_ok()
     }
 
     fn finish(&mut self, id: &JobRef, work: Work) {
@@ -526,7 +550,7 @@ mod tests {
         let mut worker = Worker::new(options, inbox);
         assert!(matches!(worker.look(false), Ok(Availability::Ready(_))));
         stand_in.pause();
-        worker.options.answer_timeout = std::time::Duration::ZERO;
+        worker.options.answer_timeout = Duration::ZERO;
         assert_eq!(worker.look(false), Err(RunnerError::TimedOut));
         assert!(stand_in.wait_for_call(method::CAPABILITIES, 2), "the request was sent");
         assert!(worker.session.is_none(), "the late answer is not taken for the next one");
@@ -539,13 +563,18 @@ mod tests {
     /// A stand-in that holds an installation, the worker that follows it, and the job of the app.
     fn installing() -> (crate::testing::StandInRunner, Worker, crate::Job<()>) {
         let stand_in = crate::testing::StandInRunner::start().unwrap();
+        let (worker, job) = install_on(&stand_in);
+        (stand_in, worker, job)
+    }
+
+    fn install_on(stand_in: &crate::testing::StandInRunner) -> (Worker, crate::Job<()>) {
         stand_in.hold(None);
         let mut worker = Worker::new(stand_in.options(), mpsc::channel().1);
         let Ok(list) = worker.connect(false).and_then(|_| worker.call::<ModelList>(method::MODEL_LIST, &json!({}))) else { panic!("no models") };
         let (job, promise) = crate::job::job(None);
         worker.handle(Command::Install { model: list.models[0].id.clone(), promise });
         assert_eq!(worker.active.len(), 1);
-        (stand_in, worker, job)
+        (worker, job)
     }
 
     fn cancels(stand_in: &crate::testing::StandInRunner) -> usize {
@@ -559,8 +588,26 @@ mod tests {
         job.cancel();
         let active = worker.active.remove(0);
         assert!(worker.advance(active).is_none());
-        assert_eq!((cancels(&stand_in), worker.sessions, worker.unheard.len()), (1, 2, 0));
+        assert_eq!((cancels(&stand_in), worker.unheard.len()), (1, 0));
         assert_eq!(job.take(), Some(Err(RunnerError::Canceled)));
+    }
+
+    /// The runner that has the installation hears of the cancel, and the connection to the other one stays.
+    #[test]
+    fn a_canceled_installation_ends_on_its_own_runner_when_the_app_has_another_one() {
+        let folder = std::env::temp_dir().join(format!("crn-two-{}", craft_ipc::random_uuid().unwrap()));
+        let first = crate::testing::StandInRunner::start_in(&folder, "first").unwrap();
+        let (mut worker, job) = install_on(&first);
+        let second = crate::testing::StandInRunner::start_in(&folder, "second").unwrap();
+        let record = scan(&worker.runtime().unwrap()).unwrap().into_iter().find(|record| record.app == "second").unwrap();
+        worker.open(record).unwrap();
+        job.cancel();
+        let active = worker.active.remove(0);
+        assert!(worker.advance(active).is_none());
+        assert_eq!((cancels(&first), cancels(&second), worker.unheard.len()), (1, 0, 0));
+        assert_eq!(worker.session.as_ref().map(|session| session.record.app.as_str()), Some("second"));
+        drop((first, second));
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
@@ -580,7 +627,8 @@ mod tests {
                 stand_in.stop();
             }
             assert_eq!(matches!(worker.look(false), Ok(Availability::Ready(_))), !ends);
-            assert_eq!((cancels(&stand_in), worker.unheard.len()), (if ends { 1 } else { 2 }, 0));
+            assert_eq!(worker.unheard.len(), 0, "ends: {ends}");
+            assert!(ends || stand_in.wait_for_call(method::JOB_CANCEL, 2), "the runner was asked again");
         }
     }
 }
