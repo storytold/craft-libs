@@ -306,7 +306,7 @@ pub(crate) use self::feature_off::{TestFeatures, own_features};
 use self::freebsd_lint::Difference;
 use self::unflushed::AtomicWrites;
 use self::wheel_focus::WheelFocus;
-use crate::harness::{self, Gap, HARNESS};
+use crate::harness::{self, HARNESS, is_quoting};
 use crate::report::{Finding, Report};
 use crate::rules::{PARSE, is_test_attr, is_test_support_attr};
 use crate::systems::Systems;
@@ -640,7 +640,7 @@ pub fn analyze_tests(src: &str, path: &Path, test_file: bool, converts: &dyn Fn(
         Ok(tree) => {
             let crate_root = is_crate_root(path, &Targets::default());
             let ships = !test_file && !is_developer_source(path);
-            let file = FileUse { test: test_file, ships, crate_root, systems: Systems::ALL, test_systems: Systems::ALL, gap: Gap::None };
+            let file = FileUse { test: test_file, ships, crate_root, ..FileUse::default() };
             let mut scan = FileScan::of(src, &tree, file, path, converts);
             keep_limits_of_real_work(std::slice::from_mut(&mut scan));
             let asserting = Asserting::of(std::iter::once((path, std::mem::take(&mut scan.bodies))));
@@ -800,7 +800,7 @@ impl FileScan {
         functions.extend(unrun_functions);
         if src.contains("include_") {
             // A comparison of the file is reported once, as a whole.
-            let mut included = fixture_text::check(tree, path, test > 0, converts);
+            let mut included = fixture_text::check(tree, path, file.declared, test > 0, converts);
             included.retain(|(file, include)| {
                 let named = format!("`{file}`");
                 let compares = |f: &Finding| f.rule == COMMITTED_TEXT && (f.line..=f.end_line).contains(&include.line) && f.message.contains(&named);
@@ -1113,7 +1113,7 @@ fn macro_args(mac: &Macro) -> Vec<Expr> {
 /// The expressions a macro evaluates.
 fn evaluated_macro_args(mac: &Macro) -> Vec<Expr> {
     let Some(name) = mac.path.segments.last().map(|name| &name.ident) else { return Vec::new() };
-    if ["stringify", "quote", "quote_spanned"].iter().any(|tokens| name == tokens) {
+    if is_quoting(name) {
         return Vec::new();
     }
     // `vec![value; count]`
@@ -2310,17 +2310,59 @@ impl<'ast> FunctionBody<'_, 'ast> {
 /// of a deeper one are not read.
 const CLOSURES_DEEP: usize = 4;
 
+/// A local of a function: its name, and how many locals the function had declared up to it. A name that the function does
+/// not declare has the number 0.
+type LocalId = (String, usize);
+
+/// The locals that the names at one place of a function stand for. Two locals of one name have different numbers, so what a
+/// rule notes of one by its [`LocalId`] is never taken for the other: after a block, in a closure, or below a `let` that
+/// hides the first one.
+#[derive(Default)]
+struct Scope {
+    /// The number of the local that each name stands for.
+    names: HashMap<String, usize>,
+    /// How many locals the function has declared so far.
+    declared: usize,
+}
+
+impl Scope {
+    /// The local that `name` stands for.
+    fn local(&self, name: &str) -> LocalId {
+        (name.to_owned(), self.names.get(name).copied().unwrap_or_default())
+    }
+
+    /// Whether the function has a local of the name here.
+    fn has(&self, name: &str) -> bool {
+        self.names.contains_key(name)
+    }
+
+    /// Declares a new local, which `name` stands for from here on.
+    fn declare(&mut self, name: &str) -> LocalId {
+        self.declared += 1;
+        self.names.insert(name.to_owned(), self.declared);
+        (name.to_owned(), self.declared)
+    }
+}
+
 /// A closure in a local, which a rule reads where the function calls it.
 struct LocalClosure<T> {
     closure: ExprClosure,
+    /// What the names stood for where the closure was made. Those in its body stand for the same locals wherever it runs.
+    names: HashMap<String, usize>,
     /// What the locals held where a `move` closure was made, since it has its own copies of them.
     copies: Option<T>,
 }
 
 impl<T: Clone> LocalClosure<T> {
-    fn new(closure: &ExprClosure, locals: &T) -> Rc<Self> {
-        Rc::new(Self { closure: closure.clone(), copies: closure.capture.is_some().then(|| locals.clone()) })
+    fn new(closure: &ExprClosure, scope: &Scope, locals: &T) -> Rc<Self> {
+        Rc::new(Self { closure: closure.clone(), names: scope.names.clone(), copies: closure.capture.is_some().then(|| locals.clone()) })
     }
+}
+
+/// Whether a path is that of `std::mem::drop`, in each form that code writes. The function runs nothing of a closure.
+fn is_drop(path: &syn::Path) -> bool {
+    let names: Vec<String> = path.segments.iter().map(|segment| segment.ident.to_string()).collect();
+    matches!(names.join("::").as_str(), "drop" | "mem::drop" | "std::mem::drop" | "core::mem::drop")
 }
 
 /// `expr` without references, dereferences, parentheses, `json!(..)` around one value, and slicing by `..`.
