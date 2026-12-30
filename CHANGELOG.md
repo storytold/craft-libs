@@ -76,6 +76,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `StackDialog::answer_on_cancel` (craft-ui-panels) is the answer a dialog gives when the host closes it from outside.
   By default there is none and the result is `Cancel`, as before. `HostedShortcuts` answers with the saved set.
 
+### craft-pathops: a cut along a straight edge stays exactly on that edge
+
+- Where a straight edge cuts a path, the new anchors lie exactly on that edge. Before, they could be up to 0.0003 pt
+  beside it, so the cut leaned a little, and shapes placed edge to edge along such cuts did not unite. This applies to
+  the Pathfinder operations, booleans, outlined strokes, offsets, and the regions of Divide, Live Paint and Shape
+  Builder. Upright and level edges keep their x or y to the bit.
+- `SubPath::segment_point` (new in craft-geom) gives the point at a parameter of a segment, exactly on an upright or
+  level line. `SubPath::insert_anchor`, Add Anchor Points, Simplify's start point, and `insert_at`, `slice` and
+  `extend_open` of `pathtools` place their anchors on lines with it.
+- `unite_all` and `unite_all_with` leave the anchors of an input that they skip out of the result's refit.
+
 ### craft-theme: a theme can colour each bar of a window
 
 - New colour roles `surface.menu_bar`, `surface.options_bar`, `surface.tool_bar` and `surface.status_bar`

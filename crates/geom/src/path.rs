@@ -401,6 +401,24 @@ impl SubPath {
         let b = &self.anchors[(i % n + 1) % n];
         CubicBez::new(a.p, a.h_out, b.h_in, b.p)
     }
+    /// The point at parameter `t` of segment `i`. On a line it has exactly the x of an upright one and
+    /// the y of a level one, which the cubic's formula can miss by a rounding error.
+    /// A non-finite `t` gives a non-finite value in both coordinates, and any non-finite
+    /// evaluation is returned as it is.
+    /// The index wraps around the anchor count. Panics if the subpath has no anchors.
+    pub fn segment_point(&self, i: usize, t: f64) -> Point {
+        let c = self.segment(i);
+        let mut p = c.eval(t);
+        if p.is_finite() && self.segment_is_line(i) {
+            if c.p0.x == c.p3.x {
+                p.x = c.p0.x;
+            }
+            if c.p0.y == c.p3.y {
+                p.y = c.p0.y;
+            }
+        }
+        p
+    }
     /// True if neither end of segment `i` has a handle on its side of the segment
     /// (the start's outgoing handle and the end's incoming handle). A straight cubic
     /// with an extended handle gives false.
@@ -667,7 +685,7 @@ impl SubPath {
         let i0 = seg % n;
         let i1 = (seg + 1) % n;
         let mid = if line {
-            Anchor::corner(l.p3)
+            Anchor::corner(self.segment_point(seg, t))
         } else {
             self.anchors[i0].h_out = l.p1;
             self.anchors[i1].h_in = r.p2;
@@ -1559,6 +1577,40 @@ mod tests {
         assert_eq!(p.subpaths[0].anchors[1].p, Point::new(5.0, 0.0));
         assert_eq!(p.bounds(), before);
         assert_eq!(p.anchor_count(), 5);
+    }
+
+    #[test]
+    fn anchors_inserted_on_upright_and_level_lines_stay_exactly_on_them() {
+        // 0.1 and 0.7 are no sums of powers of two, so the cubic's formula rounds.
+        let corners = [(0.1, 0.7), (0.1, 90.3), (70.9, 90.3), (70.9, 0.7)].map(Point::from);
+        let sp = SubPath::polyline(&corners, true);
+        let mut rounded = 0;
+        for (seg, t) in (0..4).flat_map(|seg| (1..50).map(move |k| (seg, f64::from(k) / 50.0))) {
+            let mut cut = sp.clone();
+            let i = cut.insert_anchor(seg, t);
+            let (a, b, p) = (corners[seg], corners[(seg + 1) % 4], cut.anchors[i].p);
+            assert!(if a.x == b.x { p.x == a.x } else { p.y == a.y }, "segment {seg} at {t}: {p:?}");
+            assert_eq!(cut.anchors[i], Anchor::corner(p));
+            rounded += usize::from(sp.segment(seg).eval(t) != p);
+        }
+        assert!(rounded > 0, "the formula alone is exact here, so this tests nothing");
+    }
+
+    #[test]
+    fn a_non_finite_segment_evaluation_keeps_its_coordinates() {
+        let start = Point::new(0.1, 0.7);
+        for end in [start, Point::new(0.1, 90.3), Point::new(70.9, 0.7)] {
+            let sp = SubPath::polyline(&[start, end], false);
+            for t in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                let p = sp.segment_point(0, t);
+                assert!(!p.x.is_finite() && !p.y.is_finite(), "{end:?} at {t}: {p:?}");
+            }
+        }
+        let mut upright = SubPath::polyline(&[start, Point::new(start.x, 90.3)], false);
+        upright.anchors[0].h_out.x = f64::NAN;
+        assert!(upright.segment_is_line(0));
+        let p = upright.segment_point(0, 0.5);
+        assert!(p.x.is_nan() && p.y.is_finite(), "{p:?}");
     }
 
     #[test]
