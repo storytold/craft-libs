@@ -44,7 +44,7 @@ pub enum Architecture {
     Aarch64,
 }
 
-/// Guest firmware mode inferred from `QEMU.UEFIBoot` or `Boot`.
+/// Guest firmware mode inferred from `QEMU.UEFIBoot` or `System.Boot`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Firmware {
@@ -112,9 +112,9 @@ pub struct Machine {
     /// Explicit vCPU count when configured; `None` when UTM leaves CPU count automatic (`0`).
     pub cpus: Option<u16>,
     pub memory_mib: u32,
-    /// Optional guest OS label inferred from `Boot.OperatingSystem` or `Information.Icon`.
+    /// Optional guest OS label inferred from `System.Boot.OperatingSystem` or `Information.Icon`.
     pub guest: Option<String>,
-    /// Raw `Boot.OperatingSystem` value when present (Apple backend, e.g. `"Linux"`, `"macOS"`).
+    /// Raw `System.Boot.OperatingSystem` value when present (Apple backend, e.g. `"Linux"`, `"macOS"`).
     pub operating_system: Option<String>,
     /// True when the configuration references a direct Linux kernel boot rather than disk boot.
     pub direct_kernel_boot: bool,
@@ -217,7 +217,11 @@ pub fn parse_config(bytes: &[u8]) -> Result<Machine, Error> {
     };
 
     let system = root.get("System");
-    let architecture = match system.and_then(|d| d.get("Architecture")).and_then(Value::as_str) {
+    let architecture_value = system.and_then(|d| d.get("Architecture"));
+    if architecture_value.is_some_and(|value| value.as_str().is_none()) {
+        return Err(Error::InvalidHardware("Architecture must be a string"));
+    }
+    let architecture = match architecture_value.and_then(Value::as_str) {
         Some(raw) if !raw.trim().is_empty() => Some(parse_architecture(raw)?),
         _ if backend == Backend::Apple => Some(Architecture::Aarch64),
         _ => None,
@@ -249,7 +253,8 @@ pub fn parse_config(bytes: &[u8]) -> Result<Machine, Error> {
     };
 
     let qemu = root.get("QEMU");
-    let boot = root.get("Boot");
+    // UTM's Apple backend nests Boot inside System; there is no root-level Boot.
+    let boot = system.and_then(|d| d.get("Boot"));
     let operating_system = boot
         .and_then(|d| d.get("OperatingSystem"))
         .and_then(Value::as_str)
@@ -280,7 +285,10 @@ pub fn parse_config(bytes: &[u8]) -> Result<Machine, Error> {
         }
     };
 
-    let sound = root.get("Sound").and_then(Value::as_array).is_some_and(|items| !items.is_empty());
+    let sound = match backend {
+        Backend::Qemu => root.get("Sound").and_then(Value::as_array).is_some_and(|items| !items.is_empty()),
+        Backend::Apple => root.get("Virtualization").and_then(|d| d.get("Audio")).and_then(as_bool).unwrap_or(false),
+    };
     let tpm = qemu.and_then(|d| d.get("TPMDevice")).and_then(as_bool).unwrap_or(false);
 
     let icon = info.and_then(|d| d.get("Icon")).and_then(Value::as_str);
@@ -314,19 +322,20 @@ pub fn parse_config(bytes: &[u8]) -> Result<Machine, Error> {
                 }
             }
 
-            let Some(raw_name) = drive.get("ImageName").and_then(Value::as_str).map(str::trim) else {
+            let Some(raw_name) = drive.get("ImageName").and_then(Value::as_str) else {
                 continue;
             };
             if raw_name.is_empty() {
                 continue;
             }
-            // Apple backend drives omit ImageType and distinguish ISOs with ReadOnly or .iso.
-            if image_type.is_none() && (read_only || has_extension_ci(raw_name, "iso")) {
+            // Apple backend drives omit ImageType; optical media is recognised by the .iso extension
+            // only, because ReadOnly also applies to ordinary read-only disk images.
+            if image_type.is_none() && has_extension_ci(raw_name, "iso") {
                 continue;
             }
             validate_filename(raw_name)?;
             let format = DiskFormat::from_filename(raw_name).ok_or_else(|| Error::UnsupportedDiskFormat(raw_name.to_owned()))?;
-            if !seen.insert(raw_name.to_ascii_lowercase()) {
+            if !seen.insert(raw_name.to_lowercase()) {
                 return Err(Error::DuplicateDisk);
             }
             if disks.len() >= MAX_DISKS {
@@ -392,10 +401,11 @@ fn validate_filename(name: &str) -> Result<(), Error> {
         || name == ".."
         || name.starts_with('.')
         || name.ends_with('.')
-        || name.ends_with(' ')
+        || name.trim() != name
         || name.contains('/')
         || name.contains('\\')
         || name.contains(':')
+        || name.contains(['<', '>', '"', '|', '?', '*'])
         || name.chars().any(char::is_control)
         || is_windows_reserved_name(name)
     {
@@ -579,13 +589,6 @@ mod tests {
     <string>Apple</string>
     <key>ConfigurationVersion</key>
     <integer>4</integer>
-    <key>Boot</key>
-    <dict>
-        <key>OperatingSystem</key>
-        <string>Linux</string>
-        <key>UEFIBoot</key>
-        <true/>
-    </dict>
     <key>Information</key>
     <dict>
         <key>Name</key>
@@ -593,10 +596,22 @@ mod tests {
     </dict>
     <key>System</key>
     <dict>
+        <key>Boot</key>
+        <dict>
+            <key>OperatingSystem</key>
+            <string>Linux</string>
+            <key>UEFIBoot</key>
+            <true/>
+        </dict>
         <key>CPUCount</key>
         <integer>0</integer>
         <key>MemorySize</key>
         <integer>2048</integer>
+    </dict>
+    <key>Virtualization</key>
+    <dict>
+        <key>Audio</key>
+        <true/>
     </dict>
     <key>Drive</key>
     <array>
@@ -623,21 +638,51 @@ mod tests {
         assert_eq!(vm.cpus, None);
         assert_eq!(vm.operating_system.as_deref(), Some("Linux"));
         assert_eq!(vm.guest.as_deref(), Some("Linux"));
+        assert!(vm.sound);
         assert!(!vm.direct_kernel_boot);
         assert_eq!(vm.disks.len(), 1);
         assert_eq!(vm.disks[0].image_name, "root.img");
         assert_eq!(vm.disks[0].format, DiskFormat::Raw);
+        assert!(!vm.disks[0].read_only);
+
+        // A read-only disk image is still a disk; only .iso media is skipped.
+        let read_only_root = apple_plist.replace(
+            "<string>root.img</string>\n            <key>ReadOnly</key>\n            <false/>",
+            "<string>root.img</string>\n            <key>ReadOnly</key>\n            <true/>",
+        );
+        let vm = parse_config(read_only_root.as_bytes()).expect("read-only Apple disk");
+        assert_eq!(vm.disks.len(), 1);
+        assert_eq!(vm.disks[0].image_name, "root.img");
+        assert!(vm.disks[0].read_only);
     }
 
     #[test]
     fn rejects_traversal_duplicates_bad_formats_and_oversized_inputs() {
-        for bad in ["../escape.qcow2", "sub/disk.qcow2", r"sub\disk.qcow2", ".hidden.qcow2", "CON.qcow2", "http://a/b.qcow2"] {
+        for bad in [
+            "../escape.qcow2",
+            "sub/disk.qcow2",
+            r"sub\disk.qcow2",
+            ".hidden.qcow2",
+            "CON.qcow2",
+            "http://a/b.qcow2",
+            " vda.qcow2",
+            "vda.qcow2 ",
+            "disk?.qcow2",
+            "disk*.qcow2",
+            "disk|copy.qcow2",
+        ] {
             let xml = ANDROID_ARM64_PLIST.replace("vda.qcow2", bad);
             assert!(matches!(parse_config(xml.as_bytes()), Err(Error::UnsafeDiskLocation)), "bad={bad}");
         }
 
         let dup = ANDROID_ARM64_PLIST.replace("vdb.qcow2", "VDA.QCOW2");
         assert!(matches!(parse_config(dup.as_bytes()), Err(Error::DuplicateDisk)));
+
+        let unicode_dup = ANDROID_ARM64_PLIST.replace("vda.qcow2", "\u{00C4}.qcow2").replace("vdb.qcow2", "\u{00E4}.qcow2");
+        assert!(matches!(parse_config(unicode_dup.as_bytes()), Err(Error::DuplicateDisk)));
+
+        let int_arch = ANDROID_ARM64_PLIST.replace("<string>aarch64</string>", "<integer>1</integer>");
+        assert!(matches!(parse_config(int_arch.as_bytes()), Err(Error::InvalidHardware(_))));
 
         let bad_ext = ANDROID_ARM64_PLIST.replace("vda.qcow2", "vda.vhdx");
         assert!(matches!(parse_config(bad_ext.as_bytes()), Err(Error::UnsupportedDiskFormat(_))));
@@ -684,7 +729,7 @@ mod tests {
 
         let direct_linux = r#"<plist version="1.0"><dict>
             <key>Backend</key><string>Apple</string>
-            <key>Boot</key><dict><key>OperatingSystem</key><string>Linux</string><key>UEFIBoot</key><false/></dict>
+            <key>System</key><dict><key>Boot</key><dict><key>OperatingSystem</key><string>Linux</string><key>UEFIBoot</key><false/></dict></dict>
             <key>Drive</key><array><dict><key>ImageName</key><string>root.img</string><key>ReadOnly</key><false/></dict></array>
         </dict></plist>"#;
         assert!(parse_config(direct_linux.as_bytes()).expect("direct linux").direct_kernel_boot);
