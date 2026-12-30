@@ -242,3 +242,159 @@ fn a_frame_shape_is_written_as_a_border_with_a_hole() {
     let (sx, sy) = (f.w / 200.0, f.h / 100.0);
     assert!(hole.pts.iter().all(|[x, y]| *x >= 9.5 * sx && *x <= 190.5 * sx && *y >= 9.5 * sy && *y <= 90.5 * sy), "{hole:?}");
 }
+
+/// An ellipse holding `label`, its text sitting at `anchor` between its top and bottom, with
+/// inner margins `inset` (EMU; `None` is the default's).
+fn labelled_ellipse(label: &str, anchor: craft_wordmodel::props::VAlign, inset: Option<[u32; 4]>) -> Document {
+    let mut d = Document::new();
+    let mut text = Paragraph::new();
+    text.text.push_str(label);
+    text.runs = vec![craft_wordmodel::para::Run { len: text.text.len(), props: Default::default() }];
+    let story = d.try_add_part(craft_wordmodel::PartKind::TextBox, vec![para_block(text)]).unwrap();
+    let body = &mut d.parts.get_mut(&story).unwrap().body;
+    body.anchor = anchor;
+    body.inset = inset;
+    let mut p = Paragraph::new();
+    p.text.push(OBJ);
+    p.objects.push(InlineObject::Shape {
+        kind: ShapeKind::Ellipse,
+        w: 144.0,
+        h: 72.0,
+        fill: Some(craft_wordmodel::fill::Fill::solid(Rgb(1, 2, 3))),
+        stroke: None,
+        stroke_width: 0.0,
+        float: Default::default(),
+        story: Some(story),
+        freeform: None,
+        effects: Default::default(),
+        extra: Default::default(),
+    });
+    p.runs = vec![craft_wordmodel::para::Run { len: p.text.len(), props: Default::default() }];
+    d.body = vec![para_block(p)];
+    d
+}
+
+/// The text body of the first shape with text in `d`.
+fn label_body(d: &Document) -> craft_wordmodel::TextBody {
+    let story = d.body.iter().filter_map(|b| b.as_para()).flat_map(|p| p.objects.iter()).find_map(|o| o.text_box()).expect("a shape with text");
+    d.parts.get(&story).unwrap().body
+}
+
+#[test]
+fn a_shapes_text_keeps_where_it_sits_between_top_and_bottom() {
+    use craft_wordmodel::props::VAlign;
+    for (anchor, written) in [(VAlign::Center, "middle"), (VAlign::Bottom, "bottom"), (VAlign::Top, "top")] {
+        let odt = export(&labelled_ellipse("Fixture oval", anchor, None)).unwrap();
+        let content = content_of(&odt);
+        // §20.141: what LibreOffice and Word read. The top is said too (a style the written one
+        // derives from may say otherwise).
+        assert!(content.contains(&format!(r#"draw:textarea-vertical-align="{written}""#)), "{anchor:?}: {content}");
+        assert_eq!(label_body(&import(&odt).unwrap()).anchor, anchor);
+    }
+    // A shape without text has none to place, and says nothing of it.
+    let mut bare = labelled_ellipse("", VAlign::Top, None);
+    for b in bare.body.iter_mut() {
+        if let craft_wordmodel::Block::Para(p) = std::sync::Arc::make_mut(b) {
+            for o in &mut p.objects {
+                if let InlineObject::Shape { story, .. } = o {
+                    *story = None;
+                }
+            }
+        }
+    }
+    let content = content_of(&export(&bare).unwrap());
+    assert!(!content.contains("draw:textarea-vertical-align"), "{content}");
+}
+
+/// A text box at the top whose style derives from one of the file's that says the bottom is
+/// still at the top when the paragraph it is in was edited, and so is written from the model
+/// beside the file's styles, kept as read.
+#[test]
+fn text_at_the_top_stays_there_under_a_kept_style_that_says_otherwise() {
+    use craft_wordmodel::props::VAlign;
+    let styles = format!(
+        r#"<office:document-styles {NS_T} {NS_D}><office:styles><style:style style:name="Frame" style:family="graphic"><style:graphic-properties draw:textarea-vertical-align="bottom"/></style:style></office:styles></office:document-styles>"#
+    );
+    let content = format!(
+        r#"<office:document-content {NS_T} {NS_D}><office:automatic-styles><style:style style:name="fr1" style:family="graphic" style:parent-style-name="Frame"><style:graphic-properties draw:textarea-vertical-align="top"/></style:style></office:automatic-styles><office:body><office:text><text:p>Beside <draw:frame draw:style-name="fr1" text:anchor-type="as-char" svg:width="2in" svg:height="1in"><draw:text-box><text:p>box</text:p></draw:text-box></draw:frame></text:p></office:text></office:body></office:document-content>"#
+    );
+    let mut d = import(&package(&content, Some(&styles))).unwrap();
+    assert_eq!(label_body(&d).anchor, VAlign::Top);
+    if let craft_wordmodel::Block::Para(p) = std::sync::Arc::make_mut(&mut d.body[0]) {
+        p.text.insert_str(0, "Edited ");
+        p.runs[0].len += "Edited ".len();
+    }
+    let saved = export(&d).unwrap();
+    assert!(crate::text::tests::styles_of(&saved).contains(r#"draw:textarea-vertical-align="bottom""#), "the file's Frame style is kept");
+    let back = import(&saved).unwrap();
+    assert!(back.body[0].as_para().unwrap().text.starts_with("Edited Beside"));
+    assert_eq!(label_body(&back).anchor, VAlign::Top);
+}
+
+/// A text box whose styles say nothing of where its text sits has it where the file's default
+/// graphic style puts it, as a shape has, and keeps it there when the paragraph it is in was
+/// edited and it is written from the model.
+#[test]
+fn a_text_boxs_text_sits_where_the_default_graphic_style_says() {
+    use craft_wordmodel::props::VAlign;
+    let styles = format!(
+        r#"<office:document-styles {NS_T} {NS_D}><office:styles><style:default-style style:family="graphic"><style:graphic-properties draw:textarea-vertical-align="bottom"/></style:default-style><style:style style:name="Frame" style:family="graphic"><style:graphic-properties fo:padding="0.1in"/></style:style></office:styles></office:document-styles>"#
+    );
+    let content = format!(
+        r#"<office:document-content {NS_T} {NS_D}><office:automatic-styles><style:style style:name="fr1" style:family="graphic" style:parent-style-name="Frame"><style:graphic-properties fo:padding="0.2in"/></style:style></office:automatic-styles><office:body><office:text><text:p>Beside <draw:frame draw:style-name="fr1" text:anchor-type="as-char" svg:width="2in" svg:height="1in"><draw:text-box><text:p>box</text:p></draw:text-box></draw:frame></text:p></office:text></office:body></office:document-content>"#
+    );
+    let mut d = import(&package(&content, Some(&styles))).unwrap();
+    assert_eq!(label_body(&d).anchor, VAlign::Bottom);
+    if let craft_wordmodel::Block::Para(p) = std::sync::Arc::make_mut(&mut d.body[0]) {
+        p.text.insert_str(0, "Edited ");
+        p.runs[0].len += "Edited ".len();
+    }
+    let back = import(&export(&d).unwrap()).unwrap();
+    assert!(back.body[0].as_para().unwrap().text.starts_with("Edited Beside"));
+    assert_eq!(label_body(&back).anchor, VAlign::Bottom);
+}
+
+#[test]
+fn a_shapes_text_alignment_is_read_from_its_style_and_the_styles_parent() {
+    use craft_wordmodel::props::VAlign;
+    let styles = format!(
+        r#"<office:document-styles {NS_T} {NS_D}><office:styles><style:style style:name="Low" style:family="graphic"><style:graphic-properties draw:textarea-vertical-align="bottom"/></style:style></office:styles></office:document-styles>"#
+    );
+    let content = format!(
+        r#"<office:document-content {NS_T} {NS_D}><office:automatic-styles><style:style style:name="g1" style:family="graphic"><style:graphic-properties draw:textarea-vertical-align="middle"/></style:style><style:style style:name="g2" style:family="graphic" style:parent-style-name="Low"><style:graphic-properties draw:fill="none"/></style:style><style:style style:name="g3" style:family="graphic" style:parent-style-name="Low"><style:graphic-properties draw:textarea-vertical-align="justify"/></style:style></office:automatic-styles><office:body><office:text><text:p><draw:ellipse draw:style-name="g1" svg:width="1in" svg:height="1in"><text:p>middle</text:p></draw:ellipse><draw:ellipse draw:style-name="g2" svg:width="1in" svg:height="1in"><text:p>bottom</text:p></draw:ellipse><draw:ellipse draw:style-name="g3" svg:width="1in" svg:height="1in"><text:p>justified</text:p></draw:ellipse><draw:frame draw:style-name="g1" svg:width="1in" svg:height="1in"><draw:text-box><text:p>box</text:p></draw:text-box></draw:frame></text:p></office:text></office:body></office:document-content>"#
+    );
+    let d = import(&package(&content, Some(&styles))).unwrap();
+    let anchors = |d: &Document| -> Vec<VAlign> {
+        d.body[0].as_para().unwrap().objects.iter().filter_map(|o| o.text_box()).map(|id| d.parts.get(&id).unwrap().body.anchor).collect()
+    };
+    // Spread over the height (`justify`) has no WordCraft form: the top, where its first line
+    // is, whatever the style's parent says.
+    assert_eq!(anchors(&d), [VAlign::Center, VAlign::Bottom, VAlign::Top, VAlign::Center]);
+    assert_eq!(anchors(&import(&crate::text::tests::export_model(&d).unwrap()).unwrap()), anchors(&d));
+}
+
+#[test]
+fn a_shape_with_text_and_the_default_inner_margins_states_them() {
+    use craft_wordmodel::props::VAlign;
+    // Word's default margins are not in its file; a reader of the ODT takes unstated padding as none.
+    let odt = export(&labelled_ellipse("Fixture oval", VAlign::Top, None)).unwrap();
+    let default = craft_wordmodel::TextBody::default().insets_pt();
+    assert!(default.iter().all(|v| *v > 0.0));
+    assert_eq!(label_body(&import(&odt).unwrap()).insets_pt(), default, "{}", content_of(&odt));
+    // Its own margins stay its own.
+    let own = [12.0, 6.0, 9.0, 8.0];
+    let odt = export(&labelled_ellipse("Fixture oval", VAlign::Top, Some(own.map(|v| (v * 12_700.0) as u32)))).unwrap();
+    assert_eq!(label_body(&import(&odt).unwrap()).insets_pt(), own);
+    // A shape without text has no padding to state.
+    let mut bare = labelled_ellipse("", VAlign::Top, None);
+    for b in bare.body.iter_mut() {
+        if let craft_wordmodel::Block::Para(p) = std::sync::Arc::make_mut(b) {
+            for o in &mut p.objects {
+                if let InlineObject::Shape { story, .. } = o {
+                    *story = None;
+                }
+            }
+        }
+    }
+    assert!(!content_of(&export(&bare).unwrap()).contains("fo:padding"));
+}

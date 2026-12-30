@@ -1632,7 +1632,9 @@ impl Body<'_> {
                 self.frame_float = Some(super::frames::place(a, w.unwrap_or(0.0), h.unwrap_or(0.0), &g, self.text_size()));
                 self.member_start(a, w.unwrap_or(0.0), h.unwrap_or(0.0), None);
                 // Without a height, a text box in it grows to its text (`fo:min-height` below).
-                self.frame_look = g.look(h.is_none(), &self.styles.defs);
+                // Where a text box's text sits is the default graphic style's when its own styles
+                // do not say, as a shape's is.
+                self.frame_look = g.clone().text_at(&self.styles.shape_graphic(None)).look(h.is_none(), &self.styles.defs);
                 self.frame_name = get(a, "draw:name").map(|n| n.chars().take(256).collect());
                 self.frame_clip = g.clip;
             }

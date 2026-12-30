@@ -29,7 +29,20 @@ pub(in crate::text) fn box_look_attrs(look: &model::BoxLook, defs: &mut crate::t
         craft_wordmodel::props::TextVert::VertLeftToRight => " style:writing-mode=\"tb-lr\"",
         _ => "",
     });
+    a.push_str(valign_attr(look.anchor));
     a
+}
+
+/// Where a shape's or text box's text sits between its top and bottom (§20.141
+/// `draw:textarea-vertical-align`). The top is said too: the style written here may derive from
+/// one of the file's own (Frame, Graphics, the default graphic style), kept as read, whose
+/// alignment would otherwise be the text's.
+fn valign_attr(anchor: craft_wordmodel::props::VAlign) -> &'static str {
+    match anchor {
+        craft_wordmodel::props::VAlign::Top => " draw:textarea-vertical-align=\"top\"",
+        craft_wordmodel::props::VAlign::Center => " draw:textarea-vertical-align=\"middle\"",
+        craft_wordmodel::props::VAlign::Bottom => " draw:textarea-vertical-align=\"bottom\"",
+    }
 }
 
 /// The graphic properties of fill `fill` (§20.118 `draw:fill`, §20.119 `draw:fill-color`,
@@ -151,9 +164,10 @@ pub(in crate::text) fn placement(place: Place<'_>, w: f32, h: f32) -> (String, S
 
 /// A drawing shape's graphic properties for `look`: its line (§20.167 `draw:stroke`,
 /// `svg:stroke-color`, `svg:stroke-width`), fill (§20.118 `draw:fill`, `draw:fill-color`),
-/// whether it grows to its text (§20.105 `draw:auto-grow-height`) and the padding around its
-/// text.
-pub(in crate::text) fn shape_look_attrs(look: &model::BoxLook, defs: &mut crate::text::strokes::DrawDefs, prefix: &str) -> String {
+/// whether it grows to its text (§20.105 `draw:auto-grow-height`), the padding around its text
+/// and where the text sits between its top and bottom. A shape with text (`has_text`) and no
+/// padding of its own has the default's, which a reader of the file would otherwise take as none.
+pub(in crate::text) fn shape_look_attrs(look: &model::BoxLook, has_text: bool, defs: &mut crate::text::strokes::DrawDefs, prefix: &str) -> String {
     let hex = |c: Rgb| format!("#{}", c.hex().to_ascii_lowercase());
     let mut a = match look.line {
         Some((c, w)) if w.is_finite() && w > 0.0 => {
@@ -178,7 +192,7 @@ pub(in crate::text) fn shape_look_attrs(look: &model::BoxLook, defs: &mut crate:
     // Its size is its own unless it resizes to fit its text (LibreOffice otherwise grows and
     // shrinks a shape with text to it).
     a.push_str(&format!(" draw:auto-grow-height=\"{}\" draw:auto-grow-width=\"false\"", look.auto_fit));
-    if let Some(inset) = look.inset {
+    if let Some(inset) = look.inset.or(has_text.then_some(DEFAULT_BOX_INSET)) {
         let [l, t, r, b] = inset.map(|v| if v.is_finite() { v.clamp(0.0, 1584.0) } else { 0.0 });
         a.push_str(&format!(
             " fo:padding-left=\"{}\" fo:padding-top=\"{}\" fo:padding-right=\"{}\" fo:padding-bottom=\"{}\"",
@@ -187,6 +201,10 @@ pub(in crate::text) fn shape_look_attrs(look: &model::BoxLook, defs: &mut crate:
             pt(r),
             pt(b)
         ));
+    }
+    // A shape without text has none to place; one that still says where keeps it.
+    if has_text || look.anchor != craft_wordmodel::props::VAlign::Top {
+        a.push_str(valign_attr(look.anchor));
     }
     a
 }
@@ -455,7 +473,7 @@ impl Writer {
         self.close_ins(out);
         let float = place.float();
         let (anchor, props, xy) = placement(place, size.0, size.1);
-        let look_attrs = shape_look_attrs(look, &mut self.draw_defs, self.prefix);
+        let look_attrs = shape_look_attrs(look, !blocks.is_empty(), &mut self.draw_defs, self.prefix);
         let style = self.graphic_style(format!("{props}{look_attrs}"));
         let body = self.story(blocks);
         self.boxes += 1;
