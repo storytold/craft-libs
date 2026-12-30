@@ -570,6 +570,9 @@ fn a_check_that_is_called_at_once_has_the_helper_of_its_caller() {
         ("type Result<T> = std::result::Result<T, Error>;", "Result::is_ok_and(fs::metadata(path), check)"),
         // `::std` is the crate, whatever `std` is in the file.
         ("use crate::store as std;", "::std::option::Option::is_some_and(found(path), check)"),
+        ("use crate::store as std; use ::std::option::Option;", "Option::is_some_and(found(path), check)"),
+        ("mod std {} use ::std::option::Option;", "Option::is_some_and(found(path), check)"),
+        ("mod std {} type Result<T> = ::std::result::Result<T, Error>;", "Result::is_ok_and(fs::metadata(path), check)"),
         ("impl Store { fn is_some_and(&self) {} }", "found(path).is_some_and(check)"),
         ("impl Store { fn keep(&self, check: Check) {} }", "found(path).is_some_and(&check)"),
     ];
@@ -625,6 +628,15 @@ fn the_order_of_a_mode_with_higher_bits_is_not_the_access_of_others() {
     for compared in ["0o4077 >= 0o4000", "0o4077 >= SPECIAL", "0o7777 >= 0o4000", "0o777 <= SPECIAL", "0o700 <= ZERO"] {
         assert_eq!(found(compared), [], "{compared}");
     }
+    // A mode with the higher bit alone and one with a bit for others are on two sides of these.
+    for compared in ["0o4077 > 0o4000", "0o4077 > SPECIAL", "0o4077 <= 0o4000", "0o4077 >= 0o4001"] {
+        assert_eq!(found(compared), [(PRIVATE_MODE, 4)], "{compared}");
+    }
+    for compared in ["0o4077 < 0o4000", "0o4077 > 0o3777", "0o4077 <= 0o3777"] {
+        assert_eq!(found(compared), [], "{compared}");
+    }
+    let turned = |order: &str| found(&format!("MASK; 0o4000 {order} meta.mode() & 0o4077"));
+    assert_eq!(["<", ">=", "<=", ">"].map(|order| turned(order).len()), [1, 1, 0, 0]);
 }
 
 /// The module that gives an access list counts by its whole path, in a call and in an import.
@@ -980,6 +992,12 @@ fn a_macro_that_nothing_expands_includes_no_file() {
     assert_eq!(hits_at(lib, &format!("{unused}{}", made.replace("modules!();\n", ""))), []);
     assert_eq!(hits_at(lib, &format!("{unused}cfg_if! {{\n    if #[cfg(unix)] {{\n        mod child;\n    }}\n}}\n")), [(COMMITTED_TEXT, 3)]);
     assert_eq!(hits_at(lib, &format!("{unused}{}", made.replace("mod child", "struct Child"))), []);
+    // The code of a module in braces is in the file itself, up to a module in it.
+    assert_eq!(hits_at(lib, &format!("{unused}cfg_if! {{\n    if #[cfg(unix)] {{\n        mod child {{ fn f(); }}\n    }}\n}}\n")), []);
+    assert_eq!(
+        hits_at(lib, &format!("{unused}cfg_if! {{\n    if #[cfg(unix)] {{\n        mod child {{ mod inner; }}\n    }}\n}}\n")),
+        [(COMMITTED_TEXT, 3)]
+    );
 }
 
 /// A module with the name of a root is not one, so the file around it can expand its macros.
@@ -1237,7 +1255,22 @@ fn only_a_frame_makes_a_count_grow() {
     // A closure changes a count where the test calls it.
     let refresh = "let mut refresh = || runs = RUNS.get();";
     for drop in ["drop", "mem::drop", "std::mem::drop", "core::mem::drop"] {
-        assert_eq!(test(mounted, &format!("fixture.settle(); {refresh} {drop}(refresh);"), ""), [(REPLAY_COUNT, 9)], "{drop}");
+        assert_eq!(test(mounted, &format!("fixture.settle(); {refresh} {drop}(refresh);"), "use std::mem;\n"), [(REPLAY_COUNT, 9)], "{drop}");
+    }
+    // Another `mem` can call what it gets.
+    let other_mem = "mod mem {\n    pub fn drop(mut last: impl FnMut()) {\n        last();\n    }\n}\n";
+    for functions in ["", other_mem, "use crate::mem;\n", "use std::mem;\nmod inner {\n    use crate::mem;\n}\n"] {
+        assert_eq!(test(mounted, &format!("fixture.settle(); {refresh} mem::drop(refresh);"), functions), [], "{functions}");
+    }
+    // A name that a pattern binds for a branch, a loop or an arm hides the count there alone.
+    for hides in [
+        "if let Some(runs) = other() { work(runs); }",
+        "if let Some(runs) = other() { work(runs); } else { work(runs); }",
+        "while let Some(runs) = other() { work(runs); }",
+        "for runs in all() { work(runs); }",
+        "match other() { Some(runs) => work(runs), None => {} }",
+    ] {
+        assert_eq!(test(mounted, &format!("fixture.settle(); {hides}"), ""), [(REPLAY_COUNT, 9)], "{hides}");
     }
     // It runs with the fixture that it was made with, also where another local has the name.
     let again = "let mut again = || _ = fixture.settle();";
@@ -1438,6 +1471,12 @@ fn a_scope_waits_where_it_ends() {
     assert_eq!(test("", &format!("{called} {shut}"), "drop(peer);"), [(SOCKET_WAIT, 6)]);
     let renamed = "let workers = s; workers.spawn(|| (&a).read(&mut [0; 1]));";
     assert_eq!(test("", &format!("{renamed} {shut}"), "drop(peer);"), [(SOCKET_WAIT, 6)]);
+    // A copy of the reference is the scope too, and the name of a field in a pattern hides nothing.
+    for same in ["let workers = s.clone(); workers", "let workers = Clone::clone(&s); workers", "s.clone()", "let Sizes { s: size } = sizes; s"] {
+        let copied = format!("{same}{}", read.trim_start_matches('s'));
+        assert_eq!(test("", &format!("{copied} {shut}"), "drop(peer);"), [(SOCKET_WAIT, 6)], "{same}");
+        assert_eq!(test("", &format!("{copied} {shut} drop(peer);"), ""), [], "{same}");
+    }
     // The thread around the inner scope still reads, though one in there had its name.
     let hidden = format!("let own = {read} std::thread::scope(|t| {{ let own = t.spawn(|| (&a).read(&mut [0; 1])); }}); {shut}");
     assert_eq!(test("", &hidden, ""), [(SOCKET_WAIT, 6)]);
@@ -2446,6 +2485,11 @@ fn a_limit_is_short_below_five_seconds_and_goes_by_a_name() {
          else { timeout = Duration::from_secs(1); } peer.reply(timeout).unwrap()",
         "let mut got = first; if got.is_none() { got = peer.next_within(Duration::from_secs(1)); } else { got = peer.next_within(LONG); } \
          got.unwrap()",
+        // One branch sets the error of its work, and the other a result that the limit can fail.
+        "let mut got = first; if got.is_some() { got = peer.reply_within(LONG).err(); } \
+         else { got = peer.reply_within(Duration::from_secs(1)).ok(); } got.unwrap()",
+        "let mut got = first; if got.is_some() { got = peer.reply_within(Duration::from_secs(1)).ok(); } \
+         else { got = peer.reply_within(LONG).err(); } got.unwrap()",
         "let limit = || stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); limit(); stream.read_exact(&mut reply).unwrap()",
         "let limit = |stream: &TcpStream| stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); limit(&stream); \
          stream.read_exact(&mut reply).unwrap()",
@@ -2458,6 +2502,12 @@ fn a_limit_is_short_below_five_seconds_and_goes_by_a_name() {
     for call in [
         "let limits = PeerLimits { first: Duration::from_secs(1) }; assert!(limits.is_valid())",
         "let mut timeout = Duration::from_secs(1); timeout = LONG; peer.reply(timeout).unwrap()",
+        // This `mem` is one of the file, which can call the closure.
+        "mod mem { pub fn drop(last: impl FnOnce()) { last() } } stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); \
+         let clear = || stream.set_read_timeout(None).unwrap(); mem::drop(clear); stream.read_exact(&mut reply).unwrap()",
+        // Both branches set the error of the work.
+        "let mut got = first; if got.is_some() { got = peer.reply_within(LONG).err(); } \
+         else { got = peer.reply_within(Duration::from_secs(1)).err(); } got.unwrap()",
         "settings.timeout = Duration::from_secs(1); settings.timeout = LONG; peer.reply(&settings).unwrap()",
         "let mut limits = PeerLimits { first: Duration::from_secs(1) }; limits.first = LONG; peer.reply(&limits).unwrap()",
         "match peer.reply_within(Duration::from_secs(1)) { Ok(_) => panic!(\"a reply\"), Err(_) => {} }",
@@ -2860,6 +2910,20 @@ fn the_two_lists_of_the_freebsd_lint_name_the_same_crates() {
 
     let equals = freebsd_workflow("a", "craft-a").replace("--target ", "--target=").replace("-p craft-a", "--package=craft-a");
     assert_eq!(found(&equals), []);
+    // A command or a package in quotes is a part of an argument, also where the quotes go on in the next line.
+    let echoed =
+        "        echo 'cargo clippy --all-targets --all-features --target x86_64-unknown-freebsd -p other-b'\n        cargo clippy -p craft-single";
+    assert_eq!(found(&freebsd_workflow("a", "craft-a").replace("        cargo clippy -p craft-single", echoed)), []);
+    for text in ["'env.TEXT=\"-p other-b\"'", "'env.TEXT=\"a \\\n          -p other-b\"'"] {
+        let configured = freebsd_workflow("a", "craft-a").replace("-p craft-a", &format!("--config {text} -p craft-a"));
+        assert_eq!(found(&configured), [], "{text}");
+    }
+    // The quotes around a whole script are those of YAML.
+    let script = "cargo clippy --all-targets --all-features --target x86_64-unknown-freebsd -p craft-a -- -D warnings";
+    let (before, _) = freebsd_workflow("a", "craft-a").split_once("command: |").map(|(a, b)| (a.to_owned(), b.to_owned())).unwrap();
+    for quote in ['\'', '"'] {
+        assert_eq!(found(&format!("{before}command: {quote}{script}{quote}\n")), [], "{quote}");
+    }
     let quoted = ["-p 'craft-a'", "-p \"craft-a\"", "--package='craft-a'", "--config 'env.TEXT=\"a;b\"' -p craft-a"];
     let redirected = ["2>&1 -p craft-a", "&>log -p craft-a"];
     let escaped = ["--config \"env.TEXT=\\\"a;b\\\"\" -p craft-a", "--config a\\;b -p craft-a", "--config '\\' -p craft-a"];
@@ -2882,6 +2946,11 @@ fn the_two_lists_of_the_freebsd_lint_name_the_same_crates() {
         "paths: &paths ['Cargo.toml', 'crates/a/**'] # both\n",
         "paths: [crates/a/**]\n",
         "paths: [\n      'crates/a/**', # files\n      'Cargo.toml',\n    ]\n",
+        // A comma or a bracket in quotes is a part of the entry.
+        "paths: ['docs/a,crates/b/**', 'crates/a/**']\n",
+        "paths: ['docs/[a-c]/**', 'crates/a/**']\n",
+        "paths: [\n      'docs/[a-c]/**',\n      \"crates/a/**\",\n    ]\n",
+        "paths:\n      - 'docs/a,crates/b/**'\n      - 'crates/a/**'\n",
     ] {
         assert_eq!(listed(list), [], "{list}");
     }

@@ -418,6 +418,52 @@ fn before_a_loop_that_a_macro_does_not_leave(ui: &mut Ui, first: bool) {
     Dialog::new("Two").show(ui, body);
 }
 
+/// The braces in the pattern are not the body of the loop.
+fn before_a_loop_with_a_struct_pattern_in_a_macro(ui: &mut Ui, first: bool) {
+    if first {
+        loop {
+            Dialog::new("One").show(ui, body);
+            assert!({
+                for Part { id } in parts {
+                    break;
+                }
+                while let Some(Part { id }) = next() {
+                    break;
+                }
+                while let Part { id: 0..=9 } = next() {
+                    break;
+                }
+                done()
+            });
+        }
+    }
+    Dialog::new("Two").show(ui, body);
+}
+
+/// The macro inside gives the tokens as a value.
+fn before_a_loop_with_a_quoted_break(ui: &mut Ui, first: bool) {
+    if first {
+        loop {
+            Dialog::new("One").show(ui, body);
+            assert!(known(quote!(break)));
+        }
+    }
+    Dialog::new("Two").show(ui, body);
+}
+
+/// The first dialog is on `left` alone, since the branch that gives `right` shows none.
+fn on_a_ui_that_the_branch_does_not_show(left: &mut Ui, right: &mut Ui, moves: bool) {
+    let mut current = &mut *left;
+    if moves {
+        current = &mut *right;
+    }
+    if !moves {
+        Dialog::new("One").show(current, body);
+    }
+    current = &mut *right;
+    Dialog::new("Two").show(current, body);
+}
+
 /// The condition of a `while` runs once in every pass.
 fn asked_before_the_first_round(ui: &mut Ui, again: bool) {
     while {

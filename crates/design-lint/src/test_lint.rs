@@ -2360,9 +2360,41 @@ impl<T: Clone> LocalClosure<T> {
 }
 
 /// Whether a path is that of `std::mem::drop`, in each form that code writes. The function runs nothing of a closure.
-fn is_drop(path: &syn::Path) -> bool {
+/// `std_mem`: what [`has_std_mem`] says of the file.
+fn is_drop(path: &syn::Path, std_mem: bool) -> bool {
     let names: Vec<String> = path.segments.iter().map(|segment| segment.ident.to_string()).collect();
-    matches!(names.join("::").as_str(), "drop" | "mem::drop" | "std::mem::drop" | "core::mem::drop")
+    match names.join("::").as_str() {
+        "drop" | "std::mem::drop" | "core::mem::drop" => true,
+        "mem::drop" => std_mem,
+        _ => false,
+    }
+}
+
+/// Whether `mem` is the module of the standard library in a file: an import gives it, and nothing gives the name another
+/// module.
+fn has_std_mem(tree: &syn::File) -> bool {
+    #[derive(Default)]
+    struct Mem {
+        standard: bool,
+        other: bool,
+    }
+    impl<'ast> Visit<'ast> for Mem {
+        fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
+            for (path, _) in private_mode::imported(&item.tree, &[]).iter().filter(|(_, name)| name == "mem") {
+                let standard = matches!(path.as_slice(), [root, of] if (root == "std" || root == "core") && of == "mem");
+                self.standard |= standard;
+                self.other |= !standard;
+            }
+        }
+
+        fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
+            self.other |= module.ident == "mem";
+            visit::visit_item_mod(self, module);
+        }
+    }
+    let mut mem = Mem::default();
+    mem.visit_file(tree);
+    mem.standard && !mem.other
 }
 
 /// `expr` without references, dereferences, parentheses, `json!(..)` around one value, and slicing by `..`.
