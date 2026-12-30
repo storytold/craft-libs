@@ -315,3 +315,18 @@ fn match_rotation_is_enabled_from_one_document() {
         assert!(Arrangement::MatchRotation.enabled(documents, 1, 0), "{documents} tabbed documents enable Match Rotation");
     }
 }
+
+#[test]
+fn closing_the_front_tab_of_a_group_shows_the_tab_before_it() {
+    let docked = with_column(Column::new(vec![g(&[1, 2, 3, 4], 0)]).with_width(180.0));
+    let floating = Layout::new(None, vec![Floating::stack(100, vec![g(&[1, 2, 3, 4], 0)], WINDOW).unwrap()]);
+    // (front tab, closed tab, front tab afterwards)
+    for (front, closed, shown) in [(3, 3, 2), (1, 1, 2), (4, 4, 3), (1, 3, 1), (4, 2, 4)] {
+        for mut layout in [docked.clone(), floating.clone()] {
+            layout.apply(Action::activate(front)).unwrap();
+            layout.apply(Action::close(closed)).unwrap();
+            let group = layout.group(&layout.place(&shown).unwrap()).unwrap();
+            assert_eq!(group.panels.get(group.active), Some(&shown), "front {front}, closed {closed}");
+        }
+    }
+}

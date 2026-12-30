@@ -902,6 +902,11 @@ Each is off, or as before, unless the app sets it.
 - On-demand font preview requests include composed letters when they fit within the request limit. A loaded preview also
   shows selected document text whose marks it draws with composed letters.
 
+### craft-behavior: closing the front dock tab shows the tab before it
+
+- `Action::Close` on the front tab of a panel group brings the tab before it to the front, not the one after it.
+  Closing the first tab still shows the next one. Frame tabs and moved panels behave as before.
+
 ### craft-dialogs, craft-host: a file that appears after a Save panel closes is asked about
 
 - `FilePanels` looks whether a file is at the answered name as the Save panel closes. When none was there and another
