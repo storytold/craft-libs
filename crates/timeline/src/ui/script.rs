@@ -1451,6 +1451,9 @@ impl<'a> LinedScript<'a> {
         if let Some(range) = cx.scroll_moved(TAKE_SCROLL) {
             takes_x = range.start as f32;
         }
+        if let Some(range) = cx.take_scroll_value(TAKE_SCROLL, &take_span(geometry)) {
+            takes_x = range.start as f32;
+        }
         if let Some((top, bottom)) = self.reveal.and_then(|row| geometry.row_span(row)) {
             rows_y = geometry.content_y((top + bottom) / 2.0) - geometry.body.height() / 2.0;
         }
@@ -1618,7 +1621,6 @@ impl<'a> LinedScript<'a> {
         let draw = ui.draw();
         let sizes = geometry.sizes;
         let muted = draw.role(|c| c.text.muted);
-        let visible = geometry.visible_rows();
         let dragged = match &self.pass.grab {
             Some(Grab::Mark { take, mark, row }) => Some((*take, *mark, *row)),
             _ => None,
@@ -1631,6 +1633,7 @@ impl<'a> LinedScript<'a> {
             }
             let (shift, group) = self.shift_of(place, geometry);
             let dy = if group { shift } else { 0.0 };
+            let visible = geometry.visible_rows_moved(dy);
             let x = column.x;
             let selected = self.selection.take == Some(span.take);
             let height = |row: usize| geometry.row_span(row).map_or(0.0, |(top, bottom)| (bottom - top).max(0.0));
@@ -1639,14 +1642,16 @@ impl<'a> LinedScript<'a> {
             } else {
                 sizes.cap.min(height(span.first)).min(height(span.last))
             };
+            // A selected candle's outline runs around the whole candle, so no line crosses it where rows meet.
+            if selected && let (Some((top, _)), Some((_, bottom))) = (geometry.row_span(span.first), geometry.row_span(span.last)) {
+                let whole = Rect::from_min_max(pos2(x - sizes.halo / 2.0, top + dy), pos2(x + sizes.halo / 2.0, bottom + dy));
+                draw.stroke_placed(&PaintShape::Rect(whole, CornerRadius::ZERO), StrokePlace::Outside, StrokeWidth::Thin, muted);
+            }
             for row in visible.start.max(span.first)..visible.end.min(span.last + 1) {
                 let Some((top, bottom)) = geometry.row_span(row) else { continue };
                 let (top, bottom) = (top + dy, bottom + dy);
                 let halo = Rect::from_min_max(pos2(x - sizes.halo / 2.0, top), pos2(x + sizes.halo / 2.0, bottom));
                 draw.fill(&PaintShape::Rect(halo, CornerRadius::ZERO), muted);
-                if selected {
-                    draw.stroke_placed(&PaintShape::Rect(halo, CornerRadius::ZERO), StrokePlace::Outside, StrokeWidth::Thin, muted);
-                }
                 let candle =
                     PaintShape::Rect(Rect::from_min_max(pos2(x - sizes.candle / 2.0, top), pos2(x + sizes.candle / 2.0, bottom)), CornerRadius::ZERO);
                 let color = take.row_colors.iter().find(|(at, _)| *at == row).map_or(take.color, |(_, color)| *color);
@@ -1955,6 +1960,9 @@ impl Component for LinedScript<'_> {
             let node = access.node(TAKE_SCROLL, Role::SCROLL_BAR);
             node.name = Name::Text(words.take_scroll.as_str().to_owned());
             node.automation_key("takeScroll");
+            if cx.resolved.read_only {
+                node.flags |= Flags::READ_ONLY;
+            }
             node.numeric = Some(Numeric::new(f64::from(geometry.take_scroll), 0.0..=f64::from(geometry.take_most)));
             let node = access.node(TAKE_SCROLL.at(THUMB), Role::GROUP);
             node.name = Name::Text(words.take_scroll_thumb.as_str().to_owned());

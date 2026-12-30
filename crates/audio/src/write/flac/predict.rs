@@ -227,10 +227,12 @@ pub fn window(n: usize) -> Vec<f64> {
 }
 
 /// Linear prediction coefficients of every order 1..=`max` (Levinson–Durbin on the windowed
-/// autocorrelation); empty for a silent or degenerate block.
-fn lpc_orders(x: &[i32], max: usize, w: &[f64]) -> Vec<Vec<f64>> {
+/// autocorrelation), each with its prediction error; empty for a silent or degenerate block.
+fn lpc_orders(x: &[i32], max: usize, w: &[f64]) -> Vec<(Vec<f64>, f64)> {
     let n = x.len();
-    if n <= max || w.len() != n {
+    // a block of up to `max` samples gets the orders it has room for, the same ones at every level
+    let max = max.min(n.saturating_sub(1));
+    if max == 0 || w.len() != n {
         return Vec::new();
     }
     let s: Vec<f64> = x.iter().zip(w).map(|(&v, &w)| f64::from(v) * w).collect();
@@ -257,12 +259,66 @@ fn lpc_orders(x: &[i32], max: usize, w: &[f64]) -> Vec<Vec<f64>> {
             }
         }
         err *= 1.0 - k * k;
-        all.push(a.clone());
+        all.push((a.clone(), err));
         if err <= 0.0 {
             break;
         }
     }
     all
+}
+
+/// Estimated bits of `n` samples coded with linear prediction of order `order`, whose
+/// Levinson–Durbin error is `err`: `0.5 * log2(err / 2n)` bits per residual, plus the warm-up
+/// samples and coefficients. libFLAC ranks orders by the same estimate, but stops the per-residual
+/// part at 0; this one lets it fall further, so that of the orders of a near-silent block (error
+/// below `2n`) the one that predicts best still ranks first, not the lowest.
+fn estimated_bits(err: f64, n: usize, order: usize, bps: u64, precision: u8) -> f64 {
+    let per_residual = match err.partial_cmp(&0.0) {
+        Some(std::cmp::Ordering::Greater) => 0.5 * (err / (2.0 * n as f64)).log2(),
+        Some(std::cmp::Ordering::Equal) => 0.5 * (f64::MIN_POSITIVE / (2.0 * n as f64)).log2(),
+        // a negative error is rounding gone wrong: never prefer that order
+        _ => f64::INFINITY,
+    };
+    n.saturating_sub(order) as f64 * per_residual + (order as u64 * (bps + u64::from(precision))) as f64
+}
+
+/// A coded linear prediction: quantised coefficients, their shift and the residual.
+type Lpc = (Vec<i32>, u8, Residual);
+
+/// The linear predictions worth coding fully: every order up to `effort.max_lpc_order` ranked by
+/// [`estimated_bits`], cheapest estimate first, then quantised and coded until `effort.lpc_coded`
+/// of them fit, and the first one that fits among the orders up to each of `effort.lpc_also` (an
+/// order whose coefficients or residuals do not fit gives its place to the next).
+fn lpc_candidates(x: &[i32], bps: u64, precision: u8, effort: Effort, win: &[f64]) -> Vec<Lpc> {
+    let n = x.len();
+    let mut ranked: Vec<(f64, Vec<f64>)> = lpc_orders(x, effort.max_lpc_order, win)
+        .into_iter()
+        .map(|(coefs, err)| (estimated_bits(err, n, coefs.len(), bps, precision), coefs))
+        .collect();
+    // stable: on a tie the lower order stays first
+    ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // by order - 1: None until the order was tried, then whether it fits
+    let mut coded: Vec<Option<Option<Lpc>>> = vec![None; effort.max_lpc_order];
+    let limits = std::iter::once((effort.max_lpc_order, effort.lpc_coded)).chain(effort.lpc_also.iter().map(|&order| (order, 1)));
+    for (up_to, count) in limits {
+        let mut fitting = 0;
+        for (_, coefs) in ranked.iter().filter(|(_, c)| c.len() <= up_to) {
+            if fitting >= count {
+                break;
+            }
+            let Some(slot) = coded.get_mut(coefs.len() - 1) else { continue };
+            let result = slot.get_or_insert_with(|| {
+                let (q, shift) = quantise(coefs, precision)?;
+                let order = q.len();
+                let r = lpc_fold(x, &q, shift)?;
+                Some((q, shift, code_residual(r, n, order, effort.max_partition_order)))
+            });
+            if result.is_some() {
+                fitting += 1;
+            }
+        }
+    }
+    coded.into_iter().flatten().flatten().collect()
 }
 
 /// Quantise coefficients to `precision`-bit integers with a right shift (0–15), carrying the
@@ -294,20 +350,30 @@ pub struct Effort {
     pub max_lpc_order: usize,
     pub max_partition_order: u8,
     pub stereo: bool,
+    /// How many of the orders up to `max_lpc_order` are coded fully, best estimate first (see
+    /// [`lpc_candidates`]); coding all of them is a little smaller and slower.
+    pub lpc_coded: usize,
+    /// Orders `n` for which the best estimate among the orders up to `n` is coded as well, whether
+    /// or not it is among the first `lpc_coded`: they are the linear prediction a lower level
+    /// codes, so this level never loses to it.
+    pub lpc_also: &'static [usize],
 }
 
 impl Effort {
     pub fn level(level: u8) -> Effort {
-        let (max_lpc_order, max_partition_order, stereo) = match level {
-            0 => (0, 3, false),
-            1 | 2 => (0, 3, true),
-            3 => (6, 4, false),
-            4 => (8, 4, true),
-            5 => (8, 5, true),
-            6 => (8, 6, true),
-            _ => (12, 6, true),
+        let (max_lpc_order, max_partition_order, stereo, lpc_coded, lpc_also): (_, _, _, _, &'static [usize]) = match level {
+            0 => (0, 3, false, 0, &[]),
+            1 | 2 => (0, 3, true, 0, &[]),
+            3 => (6, 4, false, 1, &[]),
+            4 => (8, 4, true, 1, &[]),
+            5 => (8, 5, true, 1, &[]),
+            6 => (8, 6, true, 1, &[]),
+            7 => (12, 6, true, 1, &[]),
+            // the smallest level: the three best estimates (they hold level 7's one) and the best
+            // of the orders up to 8 and up to 6 (levels 3-6), so it codes all that levels 3-7 code
+            _ => (12, 6, true, 3, &[8, 6]),
         };
-        Effort { max_lpc_order, max_partition_order, stereo }
+        Effort { max_lpc_order, max_partition_order, stereo, lpc_coded, lpc_also }
     }
 }
 
@@ -341,12 +407,8 @@ pub fn choose(x: &[i32], bps: u8, effort: Effort, win: &[f64]) -> (Subframe, u64
     }
     // 15-bit coefficients, fewer for short blocks (their side information weighs more)
     let precision: u8 = if n <= 1152 { 12 } else { 15 };
-    for coefs in lpc_orders(x, effort.max_lpc_order, win) {
-        let Some((q, shift)) = quantise(&coefs, precision) else { continue };
-        let order = q.len();
-        let Some(r) = lpc_fold(x, &q, shift) else { continue };
-        let residual = code_residual(r, n, order, effort.max_partition_order);
-        let bits = head + order as u64 * (b + u64::from(precision)) + 4 + 5 + residual.bits;
+    for (q, shift, residual) in lpc_candidates(x, b, precision, effort, win) {
+        let bits = head + q.len() as u64 * (b + u64::from(precision)) + 4 + 5 + residual.bits;
         consider(Subframe::Lpc { coefs: q, precision, shift, residual }, bits);
     }
     best
@@ -369,6 +431,21 @@ mod tests {
             .collect()
     }
 
+    /// Levels 3-7 code only the order with the best estimate and level 8 a few, not every order
+    /// they search: coding them all took over a third of the encoding time.
+    #[test]
+    fn only_the_best_estimated_orders_are_coded_fully() {
+        let x = tones(4096);
+        let win = window(x.len());
+        let estimates: Vec<(f64, usize)> =
+            lpc_orders(&x, 12, &win).into_iter().map(|(c, err)| (estimated_bits(err, x.len(), c.len(), 16, 15), c.len())).collect();
+        let best = estimates.iter().take(8).min_by(|a, b| a.0.total_cmp(&b.0)).map(|e| e.1);
+        let five: Vec<usize> = lpc_candidates(&x, 16, 15, Effort::level(5), &win).iter().map(|c| c.0.len()).collect();
+        assert_eq!(five, best.into_iter().collect::<Vec<_>>(), "estimates {estimates:?}");
+        let eight = lpc_candidates(&x, 16, 15, Effort::level(8), &win);
+        assert!(eight.len() > five.len() && eight.len() < estimates.len(), "level 8 coded {} orders", eight.len());
+    }
+
     #[test]
     fn linear_prediction_beats_the_fixed_predictors() {
         let x = tones(4096);
@@ -376,5 +453,66 @@ mod tests {
         let (_, lpc) = choose(&x, 16, effort, &window(x.len()));
         let (_, fixed) = choose(&x, 16, Effort { max_lpc_order: 0, ..effort }, &window(x.len()));
         assert!(lpc < fixed * 4 / 5, "lpc {lpc} fixed {fixed}");
+    }
+
+    /// Noise through six resonances, from a fixed seed: a block whose best estimated order among
+    /// the first eight is not among the best three of twelve.
+    fn resonant(seed: u32) -> Vec<i32> {
+        let mut state = seed.wrapping_mul(2_654_435_761).wrapping_add(1);
+        let mut noise = move || {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            f64::from(state >> 8) / f64::from(1u32 << 24) - 0.5
+        };
+        // the denominator of the filter: the product of one second-order section per resonance
+        let mut a = vec![1.0f64];
+        for _ in 0..6 {
+            let (radius, angle) = (0.6 + 0.38 * (noise() + 0.5), std::f64::consts::PI * (noise() + 0.5));
+            let mut next = vec![0.0; a.len() + 2];
+            for (i, v) in a.iter().enumerate() {
+                next[i] += v;
+                next[i + 1] -= 2.0 * radius * angle.cos() * v;
+                next[i + 2] += radius * radius * v;
+            }
+            a = next;
+        }
+        let mut y = vec![0.0f64; 64 + 4096];
+        for t in 0..y.len() {
+            let past: f64 = a.iter().enumerate().skip(1).filter(|(k, _)| *k <= t).map(|(k, c)| c * y[t - k]).sum();
+            y[t] = 3000.0 * noise() - past;
+        }
+        y[64..].iter().map(|&v| (v / 4.0) as i32).collect()
+    }
+
+    /// Level 8 codes every linear prediction a lower level codes, so no lower level makes a block
+    /// smaller than it does.
+    #[test]
+    fn level_8_codes_what_the_lower_levels_code() {
+        let x = resonant(111);
+        let win = window(x.len());
+        let orders = |level| -> Vec<usize> { lpc_candidates(&x, 16, 15, Effort::level(level), &win).iter().map(|c| c.0.len()).collect() };
+        let eight = orders(8);
+        for level in 3..8 {
+            let lower = orders(level);
+            assert!(lower.iter().all(|o| eight.contains(o)), "level {level} codes orders {lower:?}, level 8 {eight:?}");
+            assert!(choose(&x, 16, Effort::level(8), &win).1 <= choose(&x, 16, Effort::level(level), &win).1, "level {level}");
+        }
+        // a final block of ten samples: level 3 has room for order 6, so level 8 must code it too
+        let tail = &x[..10];
+        let tail_orders = |level| lpc_candidates(tail, 16, 12, Effort::level(level), &window(10)).len();
+        assert!(tail_orders(3) > 0 && tail_orders(8) > 0, "{} {}", tail_orders(3), tail_orders(8));
+    }
+
+    /// A block that a higher order predicts better is coded with it, though every order's
+    /// estimate falls below one bit per sample: the best order ranks first, not the lowest.
+    #[test]
+    fn a_near_silent_block_keeps_its_best_order() {
+        let pattern = [1, -1, 0, 1, 1, 0, -1, 0];
+        let x: Vec<i32> = (0..4096).map(|i| pattern[i % pattern.len()]).collect();
+        let win = window(x.len());
+        let effort = Effort::level(5);
+        let (sub, bits) = choose(&x, 16, effort, &win);
+        let (_, order_1) = choose(&x, 16, Effort { max_lpc_order: 1, ..effort }, &win);
+        assert!(matches!(&sub, Subframe::Lpc { coefs, .. } if coefs.len() > 1), "coded as {sub:?}");
+        assert!(bits < order_1, "{bits} bits, {order_1} with order 1 at most");
     }
 }

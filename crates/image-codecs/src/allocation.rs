@@ -166,60 +166,96 @@ fn gif_bounds(bytes: &[u8]) -> Result<(u32, u32), CodecError> {
 }
 
 fn webp_bounds(bytes: &[u8]) -> Result<(u32, u32), CodecError> {
+    webp_container(bytes, false).map(|(_, bounds)| bounds)
+}
+
+/// The complete RIFF container, with a picture chunk in the still image or in every frame.
+#[cfg(feature = "webp")]
+pub(crate) fn webp_picture_container(bytes: &[u8]) -> Result<(&[u8], (u32, u32)), CodecError> {
+    webp_container(bytes, true)
+}
+
+fn webp_container(bytes: &[u8], require_picture: bool) -> Result<(&[u8], (u32, u32)), CodecError> {
     let bad = || malformed(Format::WebP, "truncated or malformed WebP frame table");
     if bytes.get(0..4) != Some(b"RIFF") || bytes.get(8..12) != Some(b"WEBP") {
         return Err(bad());
     }
     let riff_len = usize::try_from(u32::from_le_bytes(bytes.get(4..8).ok_or_else(bad)?.try_into().map_err(|_| bad())?)).map_err(|_| bad())?;
     let end = 8usize.checked_add(riff_len).ok_or_else(bad)?;
-    if end > bytes.len() || end < 12 {
-        return Err(bad());
-    }
+    let container = bytes.get(..end).filter(|_| end >= 12).ok_or_else(bad)?;
     let mut max_width = 0u32;
     let mut max_height = 0u32;
-    webp_chunks(bytes, 12, end, false, &mut max_width, &mut max_height)?;
-    if max_width == 0 || max_height == 0 {
+    let has_picture = webp_chunks(container, 12, None, require_picture, &mut max_width, &mut max_height)?;
+    if max_width == 0 || max_height == 0 || (require_picture && !has_picture) {
         return Err(bad());
     }
-    Ok((max_width, max_height))
+    Ok((container, (max_width, max_height)))
 }
 
-fn webp_chunks(bytes: &[u8], mut at: usize, end: usize, nested: bool, max_width: &mut u32, max_height: &mut u32) -> Result<(), CodecError> {
+fn webp_chunks(
+    bytes: &[u8],
+    mut at: usize,
+    frame_size: Option<(u32, u32)>,
+    require_picture: bool,
+    max_width: &mut u32,
+    max_height: &mut u32,
+) -> Result<bool, CodecError> {
     let bad = || malformed(Format::WebP, "truncated or malformed WebP frame table");
+    let end = bytes.len();
+    let mut expected_size = frame_size;
+    let mut has_picture = false;
+    let mut has_alpha = false;
+    let mut expects_alpha = false;
     while at < end {
         let header_end = at.checked_add(8).ok_or_else(bad)?;
-        let header = bytes.get(at..header_end).filter(|_| header_end <= end).ok_or_else(bad)?;
+        let header = bytes.get(at..header_end).ok_or_else(bad)?;
         let size = usize::try_from(u32::from_le_bytes(header.get(4..8).ok_or_else(bad)?.try_into().map_err(|_| bad())?)).map_err(|_| bad())?;
         let from = header_end;
         let to = from.checked_add(size).ok_or_else(bad)?;
-        let payload = bytes.get(from..to).filter(|_| to <= end).ok_or_else(bad)?;
-        match header.get(..4).ok_or_else(bad)? {
+        let payload = bytes.get(from..to).ok_or_else(bad)?;
+        let kind = header.get(..4).ok_or_else(bad)?;
+        if require_picture && frame_size.is_some() && !has_picture {
+            let starts_picture = if has_alpha { kind == b"VP8 " } else { matches!(kind, b"ALPH" | b"VP8 " | b"VP8L") };
+            if !starts_picture {
+                return Err(bad());
+            }
+        }
+        let picture_size = match kind {
             b"VP8 " => {
                 if payload.get(3..6) != Some(&[0x9d, 0x01, 0x2a]) || payload.len() < 10 {
                     return Err(bad());
                 }
+                if require_picture && (payload.len() == 10 || payload[0] & 1 != 0 || (expects_alpha && !has_alpha)) {
+                    return Err(bad());
+                }
                 let w = u32::from(u16::from_le_bytes([payload[6], payload[7]]) & 0x3fff);
                 let h = u32::from(u16::from_le_bytes([payload[8], payload[9]]) & 0x3fff);
-                *max_width = (*max_width).max(w);
-                *max_height = (*max_height).max(h);
+                Some((w, h))
             }
             b"VP8L" => {
                 if payload.len() < 5 || payload[0] != 0x2f {
                     return Err(bad());
                 }
                 let bits = u32::from_le_bytes([payload[1], payload[2], payload[3], payload[4]]);
-                *max_width = (*max_width).max((bits & 0x3fff) + 1);
-                *max_height = (*max_height).max(((bits >> 14) & 0x3fff) + 1);
-            }
-            b"VP8X" => {
-                if nested || payload.len() < 10 {
+                if require_picture && (payload.len() == 5 || bits >> 29 != 0) {
                     return Err(bad());
                 }
-                *max_width = (*max_width).max(read_le24(payload, 4).ok_or_else(bad)?.saturating_add(1));
-                *max_height = (*max_height).max(read_le24(payload, 7).ok_or_else(bad)?.saturating_add(1));
+                Some(((bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1))
+            }
+            b"VP8X" => {
+                if frame_size.is_some() || payload.len() < 10 {
+                    return Err(bad());
+                }
+                let width = read_le24(payload, 4).ok_or_else(bad)? + 1;
+                let height = read_le24(payload, 7).ok_or_else(bad)? + 1;
+                expected_size = Some((width, height));
+                expects_alpha = payload[0] & 0x10 != 0;
+                *max_width = (*max_width).max(width);
+                *max_height = (*max_height).max(height);
+                None
             }
             b"ANMF" => {
-                if nested || payload.len() < 16 {
+                if frame_size.is_some() || payload.len() < 16 {
                     return Err(bad());
                 }
                 let x = read_le24(payload, 0).ok_or_else(bad)?.saturating_mul(2);
@@ -228,9 +264,29 @@ fn webp_chunks(bytes: &[u8], mut at: usize, end: usize, nested: bool, max_width:
                 let h = read_le24(payload, 9).ok_or_else(bad)?.saturating_add(1);
                 *max_width = (*max_width).max(x.saturating_add(w));
                 *max_height = (*max_height).max(y.saturating_add(h));
-                webp_chunks(payload, 16, payload.len(), true, max_width, max_height)?;
+                let frame_has_picture = webp_chunks(payload, 16, Some((w, h)), require_picture, max_width, max_height)?;
+                if require_picture && !frame_has_picture {
+                    return Err(bad());
+                }
+                has_picture |= frame_has_picture;
+                None
             }
-            _ => {}
+            b"ALPH" => {
+                if require_picture && payload.is_empty() {
+                    return Err(bad());
+                }
+                has_alpha = true;
+                None
+            }
+            _ => None,
+        };
+        if let Some((width, height)) = picture_size {
+            if require_picture && (width == 0 || height == 0 || expected_size.is_some_and(|size| size != (width, height))) {
+                return Err(bad());
+            }
+            *max_width = (*max_width).max(width);
+            *max_height = (*max_height).max(height);
+            has_picture = true;
         }
         at = to.checked_add(size & 1).ok_or_else(bad)?;
         if at > end {
@@ -240,7 +296,7 @@ fn webp_chunks(bytes: &[u8], mut at: usize, end: usize, nested: bool, max_width:
     if at != end {
         return Err(bad());
     }
-    Ok(())
+    Ok(has_picture)
 }
 
 fn read_le24(bytes: &[u8], at: usize) -> Option<u32> {
@@ -288,8 +344,13 @@ pub fn probe_stored_size(bytes: &[u8], limits: &crate::Limits) -> Result<(u32, u
         Format::Tiff => image::ImageFormat::Tiff,
         _ => return Err(CodecError::unsupported(format, "stored-size probe is not available for this format")),
     };
+    let jpeg = (format == Format::Jpeg).then(|| crate::codecs::jpeg::DecoderBytes::headers(bytes)).transpose()?;
+    // The reader's copy of the headers is held beside one with the Extended XMP hidden.
+    if jpeg.as_ref().is_some_and(|file| file.is_copy() && u64::try_from(file.len()).map_or(true, |len| len > limits.max_alloc / 2)) {
+        return Err(CodecError::malformed(format, "JPEG input exceeds the allocation budget"));
+    }
     // Preserve detect's BigTIFF selection; image's signature guesser only knows classic TIFF.
-    let mut reader = image::ImageReader::with_format(Cursor::new(bytes), image_format);
+    let mut reader = image::ImageReader::with_format(Cursor::new(jpeg.as_deref().unwrap_or(bytes)), image_format);
     let mut image_limits = image::Limits::default();
     image_limits.max_image_width = Some(limits.max_width);
     image_limits.max_image_height = Some(limits.max_height);

@@ -50,6 +50,24 @@ fn rle_runs_and_raw_packets_cross_lines() {
 }
 
 #[test]
+fn packets_that_hold_more_pixels_than_the_picture_has_are_rejected() {
+    // 1 × 1 24-bit: a run packet and a raw packet that each claim three pixels.
+    let overrun = || Err(Error::Malformed("run-length packet overruns the picture"));
+    let mut f = header(10, 1, 1, 24, 0);
+    f.extend_from_slice(&[0x82, 10, 20, 30]);
+    assert_eq!(dec(&f), overrun());
+    let mut f = header(10, 1, 1, 24, 0);
+    f.extend_from_slice(&[0x02, 10, 20, 30, 40, 50, 60, 70, 80, 90]);
+    assert_eq!(dec(&f), overrun());
+    // The last packet may hold exactly the pixels that remain; one more is rejected.
+    for (count, accepted) in [(4u8, true), (5, false)] {
+        let mut f = header(11, 2, 2, 8, 0);
+        f.extend_from_slice(&[0x80 | (count - 1), 9]);
+        assert_eq!(dec(&f).is_ok(), accepted, "a run packet of {count} pixels in a 2 × 2 picture");
+    }
+}
+
+#[test]
 fn colour_map_and_16_bit_alpha() {
     let mut f = header(1, 2, 1, 8, 0x20);
     f[1] = 1; // colour map present

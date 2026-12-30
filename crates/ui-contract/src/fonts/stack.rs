@@ -17,8 +17,8 @@
 //! that script's face goes first. egui takes a row's height from the first face of a family, so
 //! the UI language's own face sets the row height and its marks aren't clipped. Han, kana and
 //! Hangul sit inside the em square and fit a Latin row, so in Chinese, Japanese and Korean UIs the
-//! Latin face stays first, and rows keep the same height as in a Latin UI: CJK faces sit on the
-//! first face's baseline, scaled down only if a glyph would leave the row ([`CjkRows::Fit`]).
+//! Latin face stays first, and CJK fallbacks fit the first face's baseline and row height when
+//! possible, scaling down only if a sampled glyph would leave the row ([`CjkRows::Fit`]).
 //! Monospace, and every family declared [`Family::monospaced`], always keeps its Latin face first. A
 //! craft face with the `mono` role (craft-fonts' monospace face) leads those families when the app
 //! embeds it, ahead of egui's Hack. The same way, a craft face with the `signature` role leads the
@@ -45,22 +45,25 @@ mod chain;
 mod fit;
 mod install;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use craft_fonts_build::{EmbeddedFace, MONO_ROLE, SIGNATURE_ROLE, ServedFace};
+use craft_fonts_build::{EmbeddedFace, MONO_ROLE, PackedFace, SIGNATURE_ROLE, ServedFace};
 use craft_theme::InterfaceFont;
-use egui::{FontData, FontDefinitions, FontFamily, FontProvider};
+use egui::{FontData, FontDefinitions, FontFamily, FontProvider, FontTweak};
 
 pub(super) use chain::{EM_SQUARE_SCRIPTS, covers, is_cjk};
 pub(crate) use fit::descent;
+pub(in crate::fonts) use fit::{cjk_ink_extent, fit_cjk, fitted_name, into_row, row_face};
 pub(in crate::fonts) use install::record_facts;
-pub(crate) use install::{StackFacts, installed_covers, stack_facts};
+pub(crate) use install::{StackFacts, installed_covers, refresh_system_rows, stack_facts};
 
 use super::FontRef;
 use super::coverage::script_sample;
 use super::faces::FaceList;
 use super::language::{I18nScripts, LanguageScripts};
 use super::on_demand::{FontCandidates, OnDemandFonts, han_for_locale};
+use super::packed::Packed;
 use super::served::loader::FontFetcher;
 use super::system::ui_face;
 
@@ -69,7 +72,7 @@ use super::system::ui_face;
 /// proportional family.
 pub const SEMIBOLD: &str = "semibold";
 
-/// The family [`crate::style`] draws the `TabTitle` type role with (document tab titles in the semibold look), led by the
+/// The family [`crate::style`] draws the `TabTitle` type role with (condensed document tab titles in the semibold look), led by the
 /// craft face with the `tab` role. Without it, that role draws as the semibold roles do.
 pub const TAB_TITLE: &str = "tab-title";
 
@@ -160,8 +163,8 @@ pub struct Emoji {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CjkRows {
-    /// Rows keep the height of the family's first face in every language. CJK glyphs sit on that
-    /// face's baseline, scaled down only if they would leave the row.
+    /// Fits eligible CJK fallbacks, including system and on-demand text faces, to the first face's
+    /// baseline and row height when possible. A fallback that cannot fit keeps its own metrics.
     #[default]
     Fit,
     /// CJK faces keep their own metrics, so rows take their taller line in Chinese, Japanese and
@@ -198,6 +201,8 @@ pub struct UiFonts<'a> {
     craft_faces: Vec<EmbeddedFace>,
     /// For each of `craft_faces`, the served face it stands for, whose data is fetched later.
     served: Vec<Option<ServedFace>>,
+    /// For each of `craft_faces`, the packed face it stands for.
+    packed: Vec<Option<&'static PackedFace>>,
     languages: Vec<String>,
     ui_language: String,
     prefer: Vec<(String, String)>,
@@ -222,6 +227,7 @@ impl<'a> UiFonts<'a> {
             app_scripts: chain::APP_SCRIPTS.iter().map(|s| (*s).to_owned()).collect(),
             craft_faces: Vec::new(),
             served: Vec::new(),
+            packed: Vec::new(),
             languages: Vec::new(),
             ui_language: "en".to_owned(),
             prefer: Vec::new(),
@@ -265,6 +271,23 @@ impl<'a> UiFonts<'a> {
     pub fn craft_faces(mut self, faces: &[EmbeddedFace]) -> Self {
         self.craft_faces.extend_from_slice(faces);
         self.served.resize(self.craft_faces.len(), None);
+        self.packed.resize(self.craft_faces.len(), None);
+        self
+    }
+
+    /// The craft-fonts faces this build stores deflated (see `craft-fonts-build`'s `Embed::pack`); may be empty. They
+    /// take the places embedded faces would. [`Self::stack`] unpacks the faces that lead a family, the UI language's best
+    /// face for each of its scripts that the app's own faces don't cover, and with [`SystemFonts::BeforeCraft`] the faces
+    /// asked after the system fonts. Any other face is unpacked the first time text needs a character that it has and
+    /// the unpacked faces lack, ahead of the installed system fonts. Until then a character it shares with a face later
+    /// in the order draws in that later face if text unpacked it first. Where [`Stack::install`] keeps the context's
+    /// own providers, those are asked before these faces.
+    pub fn packed_faces(mut self, faces: &'static [PackedFace]) -> Self {
+        for face in faces {
+            self.craft_faces.push(face.described());
+            self.packed.push(Some(face));
+        }
+        self.served.resize(self.craft_faces.len(), None);
         self
     }
 
@@ -279,6 +302,7 @@ impl<'a> UiFonts<'a> {
             self.craft_faces.push(chain::without_bytes(face));
             self.served.push(Some(*face));
         }
+        self.packed.resize(self.craft_faces.len(), None);
         self
     }
 
@@ -322,7 +346,7 @@ impl<'a> UiFonts<'a> {
         self
     }
 
-    /// Whether CJK faces after the app's face keep its row height ([`CjkRows::Fit`], the default)
+    /// Whether CJK fallbacks try to fit the first face's row height ([`CjkRows::Fit`], the default)
     /// or keep their own metrics ([`CjkRows::Grow`]).
     pub fn cjk_rows(mut self, rows: CjkRows) -> Self {
         self.cjk_rows = rows;
@@ -381,7 +405,7 @@ impl<'a> UiFonts<'a> {
         let stack = self.stack();
         stack.install(ctx);
         if let Some(candidates) = &self.candidates {
-            OnDemandFonts::new(candidates.clone(), han_for_locale(&self.ui_language, self.os_locale.as_deref())).install(ctx);
+            OnDemandFonts::new(candidates.clone(), han_for_locale(&self.ui_language, self.os_locale.as_deref())).cjk_rows(self.cjk_rows).install(ctx);
         }
         stack
     }
@@ -389,6 +413,14 @@ impl<'a> UiFonts<'a> {
     /// Build the stack without installing it.
     pub fn stack(&self) -> Stack {
         self.stack_with_system_ui(ui_face::resolved())
+    }
+
+    /// Supplies a synthetic face when building a stack that selects the system interface font.
+    #[cfg(feature = "testing")]
+    #[doc(hidden)]
+    pub fn stack_with_test_system_ui(&self, regular: FontData) -> Stack {
+        let face = ui_face::SystemUiFace { family: "Test UI".to_owned(), semibold: regular.clone(), regular, semibold_weight: REGULAR };
+        self.stack_with_system_ui(Some(Some(&face)))
     }
 }
 
@@ -408,11 +440,17 @@ pub struct Stack {
     pub(in crate::fonts) weights: Vec<(FontRef, u16)>,
     /// The served faces in the chains, by name; their data is added as it arrives.
     pub(in crate::fonts) served: Vec<ServedFace>,
+    /// The packed faces in the chains that have not been unpacked, by name. Their names have no data in `definitions`.
+    pub(in crate::fonts) packed: BTreeMap<String, Packed>,
     pub(in crate::fonts) cjk_rows: CjkRows,
     /// Names of the served faces to fetch at install.
     pub(in crate::fonts) ui_downloads: Vec<String>,
-    /// The CJK faces fitted into the rows of the proportional family's first face.
-    cjk_faces: Vec<String>,
+    /// Configured CJK candidates for fitting, including pending downloads and family leads.
+    pub(in crate::fonts) cjk_faces: Vec<String>,
+    /// The configured CJK faces' tweaks before fitting.
+    pub(in crate::fonts) cjk_tweaks: BTreeMap<String, FontTweak>,
+    /// The after-system CJK faces' tweaks before fitting.
+    pub(in crate::fonts) cjk_after_tweaks: BTreeMap<String, FontTweak>,
     /// The stack has [`InterfaceFont::System`] and the system face hasn't resolved yet.
     system_ui_pending: bool,
     pub(in crate::fonts) fetcher: Option<Arc<dyn FontFetcher>>,
@@ -435,6 +473,8 @@ impl Stack {
 
     /// Insert a face into `family`'s chain at `index` (clamped), adding its data.
     pub fn insert(&mut self, family: &FontRef, index: usize, name: &str, data: FontData) {
+        self.packed.remove(name);
+        self.cjk_tweaks.remove(name);
         self.definitions.font_data.insert(name.to_owned(), Arc::new(data));
         let chain = self.definitions.families.entry(family.family()).or_default();
         chain.retain(|n| n != name);
@@ -443,6 +483,9 @@ impl Stack {
 
     /// Replace the data of the face called `name`, wherever it is used.
     pub fn replace(&mut self, name: &str, data: FontData) {
+        self.packed.remove(name);
+        self.cjk_tweaks.remove(name);
+        self.cjk_after_tweaks.remove(name);
         if self.after_system.contains(name) {
             self.after_system.insert(name, data.clone());
         }
@@ -452,11 +495,16 @@ impl Stack {
     /// Remove the face called `name` from every chain, including those asked after the system
     /// fonts.
     pub fn remove(&mut self, name: &str) {
+        self.packed.remove(name);
+        self.cjk_tweaks.remove(name);
+        self.cjk_after_tweaks.remove(name);
         self.definitions.font_data.remove(name);
         for chain in self.definitions.families.values_mut() {
             chain.retain(|n| n != name);
         }
         self.after_system.remove(name);
+        // The face after a removed first one now sets the rows.
+        self.unpack(&[]);
     }
 
     /// Whether the proportional family can draw `language`'s scripts, e.g. to leave a language out
@@ -464,7 +512,8 @@ impl Stack {
     /// provider. The scripts come from the stack's [`LanguageScripts`] for the UI language and
     /// [`UiFonts::languages`], and from craft-i18n for any other language. Each script is checked
     /// with a few of its common letters. A served face counts for the scripts it is tagged with,
-    /// fetched or not, since it is fetched when text needs it.
+    /// fetched or not, since it is fetched when text needs it. A packed face counts for the characters it has, and is
+    /// not unpacked.
     pub fn covers_language(&self, language: &str, with_system: bool) -> bool {
         let scripts = match self.language_scripts.iter().find(|(l, _)| l == language) {
             Some((_, scripts)) => scripts.clone(),
@@ -473,13 +522,19 @@ impl Stack {
         let mut probe = self.probe(with_system);
         let proportional = FontRef::proportional();
         let served = |script: &str| self.served.iter().any(|face| chain::covers(face.scripts, script));
-        scripts.iter().filter(|s| !served(s)).filter_map(|s| script_sample(s)).flat_map(str::chars).all(|c| probe.has(&proportional, c))
+        let mut has = |c| self.packed_maps(&proportional, c) || probe.has(&proportional, c);
+        scripts.iter().filter(|s| !served(s)).filter_map(|s| script_sample(s)).flat_map(str::chars).all(&mut has)
     }
 
     /// The stack as one set of definitions, without providers: each family's chain followed by the
     /// faces asked after the system fonts (emoji and egui's default faces), for a context or
-    /// font set that takes fonts only through definitions.
+    /// font set that takes fonts only through definitions. It unpacks every packed face.
     pub fn flat_definitions(&self) -> FontDefinitions {
+        if !self.packed.is_empty() {
+            let mut stack = self.clone();
+            stack.unpack_all();
+            return stack.flat_definitions();
+        }
         let mut definitions = self.checked_definitions();
         let FontDefinitions { font_data, families, .. } = &mut definitions;
         for (family, chain) in families {
@@ -506,26 +561,41 @@ impl Stack {
         definitions
     }
 
-    /// Fit the CJK faces `names` into the rows of the proportional family's first face, except where
-    /// one of them leads a family. A system face slot without data is passed over: the face after
-    /// it draws until the slot gets its data, which fits them again.
-    pub(in crate::fonts) fn fit_into_rows(&mut self, names: &[String]) {
+    /// The proportional family's first face, passing over an empty system UI slot and waiting for a served lead.
+    pub(in crate::fonts) fn row_primary(&self) -> Option<Arc<FontData>> {
         let font_data = &self.definitions.font_data;
-        let empty_slot = |name: &&String| *name == ui_face::SYSTEM_UI_REGULAR && !font_data.contains_key(name.as_str());
-        let Some(primary) =
-            self.chain_of(&FontFamily::Proportional).iter().find(|name| !empty_slot(name)).and_then(|name| font_data.get(name)).cloned()
-        else {
-            return;
-        };
+        let name = self
+            .chain_of(&FontFamily::Proportional)
+            .iter()
+            .find(|name| name.as_str() != ui_face::SYSTEM_UI_REGULAR || font_data.contains_key(name.as_str()))?;
+        font_data.get(name).cloned()
+    }
+
+    /// Fit the CJK faces `names` into the rows of the proportional family's first face, except where one of them
+    /// leads a family. A face that cannot fit keeps its original tweaks and sits on the baseline. A system face
+    /// slot without data is passed over. Fitting waits for the first remaining face's data.
+    pub(in crate::fonts) fn fit_into_rows(&mut self, names: &[String]) {
         let leads = |name: &String| self.definitions.families.values().any(|chain| chain.first() == Some(name));
+        for name in names.iter().filter(|name| leads(name)) {
+            if let Some(data) = self.definitions.font_data.get_mut(name)
+                && let Some(original) = self.cjk_tweaks.remove(name)
+            {
+                Arc::make_mut(data).tweak = original;
+            }
+        }
         let names: Vec<&String> = names.iter().filter(|name| !leads(name)).collect();
+        let Some(primary) = self.row_primary() else { return };
+        let fit = |name: &String, data: &mut FontData, originals: &mut BTreeMap<String, FontTweak>| {
+            data.tweak = originals.entry(name.clone()).or_insert_with(|| data.tweak.clone()).clone();
+            fit::fit_cjk(&primary, data);
+        };
         for name in names {
             if let Some(data) = self.definitions.font_data.get_mut(name.as_str()) {
-                fit::into_row(&primary, Arc::make_mut(data));
+                fit(name, Arc::make_mut(data), &mut self.cjk_tweaks);
             }
             if let Some(data) = self.after_system.get(name) {
                 let mut data = data.clone();
-                fit::into_row(&primary, &mut data);
+                fit(name, &mut data, &mut self.cjk_after_tweaks);
                 self.after_system.insert(name, data);
             }
         }

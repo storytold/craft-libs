@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use craft_host::{AppInfo, Host};
-use craft_keymap::{Binding, CommandRef, Platform, Policy};
+use craft_keymap::{Binding, CommandRef, Overrides, Platform, Policy};
 use craft_menu::shortcuts::{HoldSetting, Outcome};
 use craft_ui::contract::Role;
 use craft_ui::testing::trial;
@@ -54,7 +54,14 @@ fn the_hold_column_records_a_hold_and_cancel_restores_the_setting() {
     rig.click("Add a hold shortcut to Save");
     rig.press(Modifiers::COMMAND, Key::K);
     assert_eq!(holds_of(&rig, "file.save"), ["Hold K"], "Cmd+K cannot be held, so nothing is written");
-    assert!(says(&rig, "can be held"), "the refusal is said under the table");
+    assert!(says(&rig, "optional Shift and Alt"), "the refusal gives the supported modifiers under the table");
+
+    rig.click("Add a hold shortcut to Save");
+    rig.press(Modifiers::ALT | Modifiers::SHIFT, Key::J);
+    assert!(
+        holds_of(&rig, "file.save").iter().any(|binding| binding == "Hold Alt+Shift+J"),
+        "a hold recorded in the dialog keeps both the Alt and Shift modifiers"
+    );
 
     let field = rig.find("Hold delay (seconds):");
     rig.fixture.click(&field);
@@ -95,6 +102,27 @@ fn toggling_holds_rebuilds_the_rows_and_the_keymap_view() {
 
     rig.click("Hold Shortcuts");
     assert!(rig.has("Save: Hold K"), "switched on again, the hold is back");
+}
+
+#[trial]
+fn the_hold_column_explains_why_it_refuses_backtick() {
+    let mut rig = Rig::with_holds(fixture::keymap(Platform::Mac), fixture::options(), setting(true));
+    rig.click("Add a hold shortcut to Save");
+    rig.press(Modifiers::NONE, Key::Backtick);
+    assert!(holds_of(&rig, "file.save").is_empty(), "Backtick is not recorded as a hold shortcut");
+    assert!(says(&rig, "except Backtick"), "the refusal names the excluded punctuation key");
+}
+
+/// A saved hold the keymap cannot bind is listed with the saved shortcuts that could not be used.
+#[trial]
+fn a_saved_hold_that_cannot_be_held_is_listed() {
+    let mut saved = Overrides::new();
+    saved.insert("file.save", vec!["Hold F1".into()]);
+    let mut rig = Rig::with_holds(fixture::keymap(Platform::Mac).with_overrides(saved), fixture::options(), setting(true));
+    rig.click("1 saved shortcut could not be used");
+    assert!(rig.has("file.save: “Hold F1” cannot be used as a hold shortcut for this command"), "the list names the command and the hold");
+    assert_eq!(rig.bindings("file.save"), ["Cmd+S"], "Save keeps its default shortcut");
+    assert_eq!(holds_of(&rig, "file.save"), ["Hold F1"], "the saved hold stays in the overrides");
 }
 
 #[trial]

@@ -40,8 +40,9 @@ pub(in crate::contract) fn cell_flags(ctx: &Context, item: Id, column: u64) -> F
 }
 
 /// The id a row's measured height is kept under, `item` being the row's `members::item_hash`.
-pub(super) fn measured_id(collection: Id, item: u64) -> Id {
-    sub(collection, ("row_size", item))
+pub(super) fn measured_id(collection: Id, item: u64, height_key: Option<u64>) -> Id {
+    let row = sub(collection, ("row_size", item));
+    height_key.map_or(row, |key| sub(row, key))
 }
 
 /// Runs `f` with a reader of the heights the auto rows of the collection `collection` had in the last pass that built

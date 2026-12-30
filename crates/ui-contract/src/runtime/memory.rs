@@ -96,6 +96,8 @@ pub trait Remember {
     fn saved<T: Savable>(&mut self, key: &SaveKey) -> &mut T;
     /// A read-only copy of the shown slot, for paint.
     fn recall<T: Slot>(&self) -> T;
+    /// A read-only copy of the press slot, for paint: `None` with no press holding it.
+    fn recall_press<T: Slot>(&self) -> Option<T>;
     /// The result of the job `start` returns, one per `key`: it is submitted once, cancelled when the owner is
     /// evicted, and a landed result asks for a pass.
     fn pending<K: Hash, T: Slot, E: Slot>(&mut self, key: K, start: impl FnOnce() -> Job<T, E>) -> &Pending<T, E>;
@@ -119,6 +121,7 @@ struct Wrapped<const TIER: u8, T>(T);
 /// Moves one typed slot out of the map; the caller drops the value outside every lock.
 type Remover = fn(&mut Map, Id) -> Option<Removed>;
 
+#[inline(never)]
 fn remove_slot<const TIER: u8, T: Slot>(data: &mut Map, id: Id) -> Option<Removed> {
     take_raw::<Wrapped<TIER, T>>(data, id)
 }
@@ -150,10 +153,12 @@ struct Persist {
 
 /// The serialized form of a SAVED entry's value, the one the store keeps: TOML has no null, so an `Option` set to
 /// `None` has none.
+#[inline(never)]
 fn saved_form<T: Savable>(value: &(dyn Any + Send + Sync)) -> Option<toml::Value> {
     value.downcast_ref::<Wrapped<SAVED, T>>().and_then(|wrapped| toml::Value::try_from(&wrapped.0).ok())
 }
 
+#[inline(never)]
 fn store_saved<T: Savable>(value: &(dyn Any + Send + Sync), host: &Host, key: &SaveKey) {
     if let Some(wrapped) = value.downcast_ref::<Wrapped<SAVED, T>>() {
         Remembered::<T>::new(key.as_str()).store(host, &wrapped.0);
@@ -169,6 +174,7 @@ fn forget_stored(host: &Host, key: &SaveKey) {
 /// stored value enters context data with its registry record, so later passes take it from there and `forget_saved`
 /// finds it. A stored value that no longer fits `T`, or none, loads as `T::default()`. Without a host the tier is
 /// session only.
+#[inline(never)]
 fn load_saved<T: Savable>(ctx: &Context, key: &SaveKey) {
     let id = key.id();
     if store::exists::<Wrapped<SAVED, T>>(ctx, id) {
@@ -265,6 +271,9 @@ struct SlotRecord {
     remove: Remover,
 }
 
+/// Takes the owners whose shown lives ended (`register_ended_hook`).
+type EndedHook = fn(&Context, &IdSet);
+
 #[derive(Default)]
 pub(crate) struct Registry {
     owners: FastMap<Id, OwnerRecord>,
@@ -278,6 +287,10 @@ pub(crate) struct Registry {
     /// The generation at which each owner's shown life ended, until it registers again: a kept run that registered it
     /// before then showed state that is gone (`ended_since`).
     ended: FastMap<Id, u64>,
+    /// The newest generation `ended` has dropped records of, 0 while it has dropped none.
+    ended_floor: u64,
+    /// What the services above the runtime do when shown lives end (`register_ended_hook`).
+    ended_hooks: FastMap<TypeId, EndedHook>,
     /// Writes of the saved value under each key's id made outside a component's edit (`set_saved_value`,
     /// `forget_saved`), which a saved binding in a memoized view's props feeds.
     saved_writes: FastMap<Id, u64>,
@@ -403,11 +416,13 @@ pub(crate) fn ended_generation(ctx: &Context) -> u64 {
 }
 
 /// Whether the shown life of one of `owners` ended after the generation `since`: a run that registered them showed
-/// shown-tier state (remembered values, drafts, text state) that memory has dropped since.
+/// shown-tier state (remembered values, drafts, text state) that memory has dropped since. A run from before the
+/// generations whose records are dropped (`drop_old_ends`) counts as one whose owner ended: it runs again.
 pub(crate) fn ended_since(ctx: &Context, owners: &[Id], since: u64) -> bool {
-    pass_state::with::<Registry, _>(ctx, |reg| {
-        !reg.ended.is_empty() && owners.iter().any(|owner| reg.ended.get(owner).is_some_and(|ended| *ended > since))
-    })
+    !owners.is_empty()
+        && pass_state::with::<Registry, _>(ctx, |reg| {
+            since < reg.ended_floor || !reg.ended.is_empty() && owners.iter().any(|owner| reg.ended.get(owner).is_some_and(|ended| *ended > since))
+        })
 }
 
 /// How many times the saved value under `key` was written outside a component's edit, and how many times session slots
@@ -421,6 +436,41 @@ fn end_lives(reg: &mut Registry, owners: impl IntoIterator<Item = Id>) {
     reg.ended_generation += 1;
     let generation = reg.ended_generation;
     reg.ended.extend(owners.into_iter().map(|owner| (owner, generation)));
+    drop_old_ends(reg);
+}
+
+/// How many ended owners the registry records at least before it drops the oldest records.
+const ENDED: usize = 1024;
+
+/// Drops the ended owners' records up to and including the median generation once they are more than `ENDED` and more
+/// than twice the owners shown: an owner under an id that never shows again (a closed document's control) leaves no
+/// record for good. The records of owners that ended in one generation go together.
+fn drop_old_ends(reg: &mut Registry) {
+    let count = reg.ended.len();
+    if count <= ENDED.max(2 * reg.owners.len()) {
+        return;
+    }
+    let mut generations: Vec<u64> = reg.ended.values().copied().collect();
+    let (_, &mut floor, _) = generations.select_nth_unstable(count / 2);
+    reg.ended.retain(|_, ended| *ended > floor);
+    reg.ended_floor = floor;
+}
+
+/// Registers what a service of a layer above the runtime does when the shown lives of owners end, once per service
+/// type: it drops what it keeps by their ids.
+pub(crate) fn register_ended_hook(ctx: &Context, key: TypeId, hook: EndedHook) {
+    pass_state::with::<Registry, _>(ctx, |reg| {
+        reg.ended_hooks.entry(key).or_insert(hook);
+    });
+}
+
+/// Drops what the services keep for each of `owners`, whose shown life ended.
+fn forget_owners(ctx: &Context, owners: &IdSet) {
+    crate::runtime::access::text::forget_owners(ctx, owners.iter().copied());
+    let hooks: Vec<EndedHook> = pass_state::with::<Registry, _>(ctx, |reg| reg.ended_hooks.values().copied().collect());
+    for hook in hooks {
+        hook(ctx, owners);
+    }
 }
 
 /// Eviction, run by the end hook. An owner that `owner_due` finds due loses its shown and press entries (a press
@@ -451,7 +501,7 @@ pub(crate) fn evict(ctx: &Context) {
         dead
     });
     if !dead.is_empty() {
-        crate::runtime::access::text::forget_owners(ctx, dead);
+        forget_owners(ctx, &dead);
     }
 }
 
@@ -469,7 +519,7 @@ pub(crate) fn end_shown(ctx: &Context, owner: Id) -> bool {
         })
     });
     if moved.is_some() {
-        crate::runtime::access::text::forget_owners(ctx, [owner]);
+        forget_owners(ctx, &IdSet::from_iter([owner]));
     }
     moved.is_some()
 }
@@ -637,6 +687,12 @@ pub(crate) fn slot_records(ctx: &Context) -> usize {
     pass_state::with::<Registry, _>(ctx, |reg| reg.slots.len())
 }
 
+/// How many owners the registry of `ctx` holds a record of an ended shown life for.
+#[cfg(feature = "testing")]
+pub(crate) fn ended_records(ctx: &Context) -> usize {
+    pass_state::with::<Registry, _>(ctx, |reg| reg.ended.len())
+}
+
 /// How many slot records the registry holds under `id`.
 #[cfg(feature = "testing")]
 pub(crate) fn slot_records_at(ctx: &Context, id: Id) -> usize {
@@ -654,6 +710,11 @@ pub(crate) fn owner_pass(ctx: &Context, owner: Id) -> Option<u64> {
     pass_state::with::<Registry, _>(ctx, |reg| reg.owners.get(&owner).map(|record| owner_stamp(reg, record).pass))
 }
 
+/// The viewport that last registered `owner`, until eviction.
+pub(crate) fn owner_viewport(ctx: &Context, owner: Id) -> Option<ViewportId> {
+    pass_state::with::<Registry, _>(ctx, |reg| reg.owners.get(&owner).map(|record| owner_stamp(reg, record).viewport))
+}
+
 /// Drops the evicted slots, outside every lock and hook, so a slot's `Drop` may touch the `Context`.
 pub(crate) fn dispose_evicted(ctx: &Context) {
     if QUEUED.load(Ordering::Acquire) == 0 {
@@ -664,12 +725,23 @@ pub(crate) fn dispose_evicted(ctx: &Context) {
     drop(queue);
 }
 
+#[inline(never)]
 fn write_back<const TIER: u8, T: Slot>(value: Box<dyn Any + Send + Sync>, data: &mut Map, id: Id) -> Option<Removed> {
     value.downcast::<Wrapped<TIER, T>>().ok().and_then(|wrapped| store::put_boxed(data, id, wrapped))
 }
 
+#[inline(never)]
 fn press_ended<T: Slot>(value: &(dyn Any + Send + Sync)) -> bool {
     value.downcast_ref::<Wrapped<PRESS, Option<T>>>().is_some_and(|wrapped| wrapped.0.is_none())
+}
+
+/// The panic of a slot whose entry holds another type. Every read of a slot holds this path, so it is a call to one
+/// function.
+#[cold]
+#[inline(never)]
+#[expect(clippy::unreachable, reason = "the entry key holds the lifetime and the type, so the downcast cannot fail")]
+fn mistyped() -> ! {
+    unreachable!("an entry's value has the type its key names")
 }
 
 /// Slots move into the stage on first use and back after `finish` returns. It appears in the sealed
@@ -768,6 +840,20 @@ impl MemoryStage {
         store::peek_clone::<Wrapped<SESSION, T>>(ctx, id).map(|wrapped| wrapped.0).unwrap_or_default()
     }
 
+    /// A read-only copy of the session slot of `id`, the default when nothing was written under it. A component that
+    /// only reads the default keeps no slot: a session slot stays after its component is gone.
+    pub(crate) fn recall_session<T: Slot>(&self, id: Id) -> T {
+        let open = self
+            .entries
+            .iter()
+            .find(|entry| entry.key == (SESSION, TypeId::of::<T>(), id))
+            .and_then(|entry| entry.value.downcast_ref::<Wrapped<SESSION, T>>());
+        match open {
+            Some(wrapped) => wrapped.0.clone(),
+            None => Self::peek_session(&self.ctx, id),
+        }
+    }
+
     /// Read-only access to a saved slot, as `peek` does for a shown one.
     #[doc(hidden)]
     pub fn peek_saved<T: Savable>(ctx: &Context, key: &SaveKey) -> T {
@@ -807,8 +893,8 @@ impl MemoryStage {
         &mut self.entries[at]
     }
 
-    #[allow(clippy::unreachable, reason = "the entry key holds the lifetime and the type, so the downcast cannot fail")]
     fn slot<const TIER: u8, T: Slot>(&mut self, id: Id) -> &mut T {
+        #[inline(never)]
         fn create<const TIER: u8, T: Slot>(ctx: &Context, peek: bool, id: Id) -> Entry {
             let (value, recorded): (Box<dyn Any + Send + Sync>, bool) = if peek {
                 (Box::new(store::peek_clone::<Wrapped<TIER, T>>(ctx, id).unwrap_or_default()), false)
@@ -832,7 +918,7 @@ impl MemoryStage {
         let entry = self.entry((TIER, TypeId::of::<T>(), id), create::<TIER, T>);
         match entry.value.downcast_mut::<Wrapped<TIER, T>>() {
             Some(wrapped) => &mut wrapped.0,
-            None => unreachable!("an entry's value has the type its key names"),
+            None => mistyped(),
         }
     }
 
@@ -889,14 +975,20 @@ impl MemoryStage {
 
     #[doc(hidden)]
     pub fn recall<T: Slot>(&self, id: Id) -> T {
+        self.recall_with(id, |slot: Option<&T>| slot.cloned().unwrap_or_default())
+    }
+
+    /// Runs `read` on the shown slot of `id` where it lies, without a copy; `None` when nothing was written under it.
+    /// `read` makes no call that reaches the slot.
+    pub(crate) fn recall_with<T: Slot, R>(&self, id: Id, read: impl FnOnce(Option<&T>) -> R) -> R {
         let open = self
             .entries
             .iter()
             .find(|entry| entry.key == (SHOWN, TypeId::of::<T>(), id))
             .and_then(|entry| entry.value.downcast_ref::<Wrapped<SHOWN, T>>());
         match open {
-            Some(wrapped) => wrapped.0.clone(),
-            None => store::peek_clone::<Wrapped<SHOWN, T>>(&self.ctx, id).map(|wrapped| wrapped.0).unwrap_or_default(),
+            Some(wrapped) => read(Some(&wrapped.0)),
+            None => store::peek_with(&self.ctx, id, |slot: Option<&Wrapped<SHOWN, T>>| read(slot.map(|wrapped| &wrapped.0))),
         }
     }
 
@@ -989,6 +1081,48 @@ pub trait StageAccess: sealed::Sealed {
     }
 }
 
+type ShownWrite = Box<dyn FnOnce(&Context) + Send>;
+
+#[derive(Default)]
+struct ShownWrites(Vec<ShownWrite>);
+
+impl Stored for ShownWrites {}
+
+pub(crate) fn apply_shown_writes(ctx: &Context, viewport: ViewportId, restarted: bool) {
+    if let Some(ShownWrites(writes)) = PerViewport::<ShownWrites>::with_existing(ctx, viewport, std::mem::take)
+        && !restarted
+        && pass::first_of_frame(ctx)
+    {
+        for write in writes {
+            write(ctx);
+        }
+    }
+}
+
+pub(crate) fn remember_when_shown<T: Slot + PartialEq>(
+    access: &mut impl StageAccess,
+    part: impl Hash + Debug,
+    value: T,
+    on_change: impl FnOnce(&Context) + Send + 'static,
+) {
+    face_guard(access.stage());
+    let id = sub(access.base(), ("mem", part));
+    if access.stage().is_peek() || *access.stage_mut().shown::<T>(id) == value {
+        return;
+    }
+    let stage = access.stage();
+    let owner = stage.owner();
+    let ctx = stage.ctx();
+    crate::runtime::replay::block(ctx);
+    let write = move |ctx: &Context| {
+        let mut stage = MemoryStage::open_after(ctx, id, owner);
+        *stage.shown::<T>(id) = value;
+        stage.write_back();
+        on_change(ctx);
+    };
+    PerViewport::<ShownWrites>::with(ctx, pass::current_viewport(ctx), |writes| writes.0.push(Box::new(write)));
+}
+
 impl<X: StageAccess> Remember for X {
     fn key(&self, part: impl Hash + Debug) -> Id {
         self.key_base().with(part)
@@ -1031,6 +1165,10 @@ impl<X: StageAccess> Remember for X {
 
     fn recall<T: Slot>(&self) -> T {
         self.stage().recall(self.base())
+    }
+
+    fn recall_press<T: Slot>(&self) -> Option<T> {
+        self.stage().recall_press(self.base())
     }
 
     fn pending<K: Hash, T: Slot, E: Slot>(&mut self, key: K, start: impl FnOnce() -> Job<T, E>) -> &Pending<T, E> {

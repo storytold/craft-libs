@@ -2,7 +2,7 @@
 //! the gradient, as the file holds them. Boundary points are 2D, in the object coordinate system
 //! of the hatch at its elevation.
 
-use super::{Color, Groups, parse_handle};
+use super::{Color, Groups, outside_app, own_tags, parse_handle};
 use crate::Tag;
 
 /// One edge of a boundary loop made of edges.
@@ -249,9 +249,8 @@ fn edge_path(c: &mut Cur<'_>) -> Option<HatchPath> {
 }
 
 fn pattern_lines(tags: &[Tag]) -> Vec<PatternLine> {
-    let Some(at) = tags.iter().position(|t| t.code == 78) else { return Vec::new() };
     let mut lines: Vec<PatternLine> = Vec::new();
-    for t in tags.iter().skip(at + 1) {
+    for t in outside_app(tags).map(|(_, t)| t).skip_while(|t| t.code != 78).skip(1) {
         if t.code == 53 {
             lines.push(PatternLine { angle: t.f64(), ..PatternLine::default() });
             continue;
@@ -273,12 +272,12 @@ fn pattern_lines(tags: &[Tag]) -> Vec<PatternLine> {
 /// Groups 450–470, when 450 says gradient. Each 463 starts a colour record whose 63 (index) and
 /// 421 (true colour) follow.
 fn gradient(tags: &[Tag]) -> Option<Gradient> {
-    let start = tags.iter().position(|t| t.code == 450)?;
-    if tags.get(start)?.i64() != 1 {
+    let mut own = outside_app(tags).map(|(_, t)| t).skip_while(|t| t.code != 450);
+    if own.next()?.i64() != 1 {
         return None;
     }
     let mut g = Gradient { name: String::new(), angle: 0.0, shift: 0.0, single: false, tint: 0.0, colors: Vec::new() };
-    for t in tags.iter().skip(start + 1).take_while(|t| t.code != 1001) {
+    for t in own.take_while(|t| t.code != 1001) {
         match t.code {
             452 => g.single = t.i64() == 1,
             460 => g.angle = t.f64(),
@@ -308,8 +307,11 @@ impl Hatch {
     /// the data ends inside a loop.
     pub fn read(tags: &[Tag]) -> Option<Hatch> {
         let g = Groups(tags);
-        let n_loops = count(tags.iter().find(|t| t.code == 91)?);
-        let mut c = Cur { tags, at: tags.iter().position(|t| t.code == 91)? + 1 };
+        let (start, loop_count) = outside_app(tags).find(|(_, t)| t.code == 91)?;
+        let n_loops = count(loop_count);
+        // Application-defined groups are usually before the boundary data, which is then not copied.
+        let data = own_tags(tags.get(start + 1..)?);
+        let mut c = Cur { tags: &data, at: 0 };
         let mut loops = Vec::new();
         while loops.len() < n_loops {
             if !c.seek(92) {

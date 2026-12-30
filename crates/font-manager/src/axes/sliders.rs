@@ -72,14 +72,15 @@ fn set_value(values: &mut AxisValues, tag: [u8; 4], value: f32) {
     }
 }
 
-/// Where the optical size axis (`opsz`) takes its value from.
+/// Whether the optical size axis (`opsz`) has a slider. The sliders do not read the font size: without a slider, the
+/// host's text layout sets the axis. A named instance picked from the list still sets its `opsz` coordinate.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum OpticalSize {
-    /// The text layout sets it from the font size: it has no slider.
+    /// It has no slider: for a host whose text layout sets it from the font size.
     #[default]
     FontSize,
-    /// Its own slider, as any axis: for text drawn only to look at the face.
+    /// Its own slider, as any axis: for a host whose layout does not set it, or text drawn only to look at the face.
     Slider,
 }
 

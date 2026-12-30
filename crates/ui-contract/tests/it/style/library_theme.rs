@@ -37,7 +37,7 @@ fn a_root_accent_replaces_the_accent_fill_of_the_theme() {
         let mut frames = Frames::new();
         frames.root(root);
         let mut seen = None;
-        frames.frame(Vec::new(), |ui| seen = Some(Env::of(ui).tokens.tokens().color(ColorToken::AccentSolid)));
+        frames.frame(Vec::new(), |ui| seen = Some(Env::of(ui).tokens.tokens().color(ColorToken::AccentIndicator)));
         seen.expect("a pass ran")
     };
     let (yellow, navy) = (Some(craft_theme::Rgba::rgb(0xff, 0xd8, 0x00)), Some(craft_theme::Rgba::rgb(0x12, 0x18, 0x60)));
@@ -56,7 +56,7 @@ fn a_root_accent_family_takes_each_mode_its_own_seed() {
         let mut frames = Frames::new();
         frames.root(root);
         let mut seen = None;
-        frames.frame(Vec::new(), |ui| seen = Some(Env::of(ui).tokens.tokens().color(ColorToken::AccentSolid)));
+        frames.frame(Vec::new(), |ui| seen = Some(Env::of(ui).tokens.tokens().color(ColorToken::AccentIndicator)));
         seen.expect("a pass ran")
     };
     let (light, dark) = (craft_theme::Rgba::rgb(0xae, 0x54, 0x19), craft_theme::Rgba::rgb(0xe5, 0x8a, 0x4e));

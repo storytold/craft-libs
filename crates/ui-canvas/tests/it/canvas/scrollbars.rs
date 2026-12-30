@@ -14,6 +14,7 @@ use craft_ui::contract::{Bind, Show as _, ShowContainer as _, THUMB};
 use craft_ui::primitives::Draw;
 use craft_ui::runtime::access::Role;
 use craft_ui::runtime::env::Label;
+use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::input::slop;
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Pos2, Rect, Shape, Vec2, pos2, vec2};
@@ -300,6 +301,36 @@ fn track(fixture: &Fixture, axis: Axis) -> Rect {
     bars.into_iter().map(|bar| bar.rect).find(along).expect("the bars show both tracks")
 }
 
+/// Assistive technology sets a bar's number, the start of what shows, and the view scrolls along that bar alone, inside
+/// the document. A request on either bar is dropped while its thumb is held.
+#[trial]
+fn a_set_value_request_on_a_bar_scrolls_the_view_along_it() {
+    let (mut fixture, view, _) = bars_rig(None);
+    let start = view.get();
+    let bars = fixture.by_role(Role::SCROLL_BAR);
+    let vertical = *bars.iter().find(|bar| bar.rect.height() > bar.rect.width()).expect("the vertical bar");
+    let shown = |fixture: &Fixture| fixture.tree().numeric_of(vertical.node).expect("the bar has a range");
+    let most = *shown(&fixture).range.end();
+    assert!(most > 100.0, "the document is longer than the view: {most}");
+    for (asked, expected) in [(100.0, 100.0), (most * 2.0, most), (-5.0, 0.0)] {
+        fixture.access(AccessActionKind::SetValue(asked), &vertical).settle();
+        let value = shown(&fixture).value.expect("the bar has a position");
+        assert!((value - expected).abs() < 0.5, "{asked}: {value}, expected {expected}");
+        assert!((view.get().center.x - start.center.x).abs() < 1e-6 && view.get().zoom == start.zoom, "{:?}", view.get());
+    }
+
+    let before = view.get();
+    let position = shown(&fixture).value.expect("the bar has a position");
+    fixture.access(AccessActionKind::SetValue(position), &vertical).settle();
+    assert_eq!(view.get(), before);
+
+    let threshold = slop(fixture.ctx());
+    fixture.drag_hold_at(grip(vertical.rect, Axis::Y, threshold), Vec2::new(0.0, 3.0 * threshold));
+    let held = view.get();
+    fixture.access(AccessActionKind::SetValue(most), &vertical).settle();
+    assert_eq!(view.get(), held, "a request while the thumb is dragged is dropped");
+}
+
 /// Where a thumb at the start of the track `track` along `axis` is gripped: a little past the track's start.
 fn grip(track: Rect, axis: Axis, slop: f32) -> Pos2 {
     if axis == Axis::Y { track.center_top() + Vec2::new(0.0, slop) } else { track.left_center() + Vec2::new(slop, 0.0) }
@@ -413,6 +444,65 @@ fn large_document_scrollbars(chrome: bool) -> (Fixture, Rc<Cell<CanvasView>>) {
     });
     fixture.room(vec2(760.0, 560.0)).settle();
     (fixture, view)
+}
+
+/// The bar parts a #4146 trial presses: the vertical thumb, its track below the thumb, and the down arrow when the
+/// document chrome shows one.
+const BAR_PARTS: [&str; 3] = ["thumb", "track", "arrow"];
+
+/// Large document scroll bars with `part` pressed and released and the pointer then moved over the canvas, or `None`
+/// for an arrow without the document chrome.
+fn after_bar_press(chrome: bool, part: &str) -> Option<(Fixture, Rc<Cell<CanvasView>>)> {
+    let (mut fixture, view) = large_document_scrollbars(chrome);
+    let track = fixture.by_label("Vertical scroll bar").expect("the vertical track").rect;
+    let at = match part {
+        "thumb" => track.center(),
+        "track" => pos2(track.center().x, track.bottom() - 4.0),
+        _ => fixture.by_label("Scroll down")?.center(),
+    };
+    fixture.frame(vec![pointer::moved(at)]).frame(vec![pointer::press(at)]).frame(vec![pointer::release(at)]).settle();
+    let canvas = view.get().rect.center();
+    fixture.frame(vec![pointer::moved(canvas)]).settle();
+    Some((fixture, view))
+}
+
+/// #4146: after a press on a bar's thumb, track or arrow, the wheel over the canvas still scrolls and zooms the view.
+#[trial]
+fn after_a_bar_press_the_wheel_over_the_canvas_still_scrolls_and_zooms() {
+    for chrome in [false, true] {
+        for part in BAR_PARTS {
+            let Some((mut fixture, view)) = after_bar_press(chrome, part) else { continue };
+            let before = view.get();
+            fixture.frame(vec![pointer::wheel(-30.0)]).settle();
+            let scrolled = view.get();
+            assert!(scrolled.center.y > before.center.y, "chrome {chrome}, {part}: the wheel scrolls the canvas: {before:?} -> {scrolled:?}");
+
+            fixture.frame(vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: vec2(0.0, 1.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::ALT,
+                source: egui::MouseWheelSource::Wheel,
+            }]);
+            fixture.settle();
+            let zoomed = view.get();
+            assert!(zoomed.zoom > scrolled.zoom, "chrome {chrome}, {part}: Alt + wheel zooms the canvas: {scrolled:?} -> {zoomed:?}");
+        }
+    }
+}
+
+/// #4146: after a press on a bar's thumb, track or arrow, Page Down still pages the canvas.
+#[trial]
+fn after_a_bar_press_page_down_still_pages_the_canvas() {
+    for chrome in [false, true] {
+        for part in BAR_PARTS {
+            let Some((mut fixture, view)) = after_bar_press(chrome, part) else { continue };
+            let before = view.get();
+            fixture.key(egui::Key::PageDown, egui::Modifiers::NONE).settle();
+            let paged = view.get();
+            assert!(paged.center.y > before.center.y, "chrome {chrome}, {part}: Page Down pages the canvas: {before:?} -> {paged:?}");
+        }
+    }
 }
 
 /// photocraft#16006: a drag on a thumb moves the view on every pointer move until the release, not only on the first.

@@ -2,7 +2,7 @@
 
 use super::{
     Node, NodeEvent, NodeFooter, NodeGraph, NodeGraphResponse, NodeHeader, NodeId, NodeKind, NodeShape, NodeTextBounds, PortDirection, PortLabels,
-    PortRef, Wire,
+    PortRef, Wire, WireLook, WireRoute,
 };
 use crate::contract::{Bind, CollectionEvent, MeasureCx, PaintUi, Props as _, Role, Show as _, ShowCollection as _};
 use crate::controls::disclosure::Disclosure;
@@ -10,6 +10,7 @@ use crate::primitives::IconSpec;
 use crate::style::{DataColor, StyleCx};
 use crate::testing::{Drive, Fixture, StoryData, StoryOutput, story};
 use craft_behavior::{CanvasTransform, EditEvents, IconId, Selection, keyed};
+use craft_theme::ColorToken;
 use egui::{Color32, Pos2, Rect, Ui, Vec2};
 
 /// How far the zoomed story magnifies the graph.
@@ -19,7 +20,7 @@ const PAN_UP: f32 = 48.0;
 /// How far the bounded-text story shrinks the graph.
 const ZOOMED_OUT: f32 = 0.33;
 /// The screen sizes the bounded-text story holds its titles and footers between.
-const TEXT_BOUNDS: NodeTextBounds = NodeTextBounds { title: (7.0, 16.0), footer: (5.5, 13.0) };
+const TEXT_BOUNDS: NodeTextBounds = NodeTextBounds { title: (7.0, 16.0), footer: (5.5, 13.0), max_local_size: Some(96.0) };
 
 const NODE_WIDTH: f32 = 140.0;
 const NODE_HEIGHT: f32 = 72.0;
@@ -291,6 +292,7 @@ struct Scene<'k> {
     picked: &'static [u64],
     zoom: Option<CanvasTransform>,
     text_bounds: NodeTextBounds,
+    route: WireRoute,
 }
 
 impl<'k> Scene<'k> {
@@ -306,6 +308,7 @@ impl<'k> Scene<'k> {
             picked: &[],
             zoom: None,
             text_bounds: NodeTextBounds::default(),
+            route: WireRoute::Curve,
         }
     }
 
@@ -324,6 +327,7 @@ impl<'k> Scene<'k> {
             .label("Graph")
             .port_labels(self.port_labels)
             .text_bounds(self.text_bounds)
+            .wire_route(self.route)
             .selection(Bind::bound(&mut nodes))
             .wire_selection(Bind::bound(&mut picked));
         if let Some(zoom) = self.zoom {
@@ -405,6 +409,21 @@ fn selected_wires(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let kinds: [&dyn NodeKind<()>; 4] = [&MIX, &MIX, &MIX, &MIX];
     let wires = [mix_wire(0, 0, 1), mix_wire(1, 1, 2), mix_wire(2, 2, 3)];
     Scene { nodes: &[3], picked: &[1], ..Scene::new(&kinds, &wires) }.show(ui, data).into()
+}
+
+/// The flow through node 1 picked out, on right-angled wires: the wire into it in the normal text ink, the wire out of
+/// it dashed in the muted text ink, back to the left on the next row, and the wire between the others dimmed, as is
+/// node 3, which no wire joins to node 1.
+#[story(NodeGraph<'static, ()>, covers = [Many], drive = Drive::Custom(click_first_node))]
+fn highlighted_flow(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let kinds: [&dyn NodeKind<()>; 4] = [&MIX, &MIX, &MIX, &MIX];
+    let wires = [
+        mix_wire(0, 0, 1).look(WireLook::new().ink(ColorToken::TextNormal)),
+        mix_wire(1, 1, 2).look(WireLook::new().ink(ColorToken::TextMuted).dashed(true)),
+        mix_wire(2, 2, 3).look(WireLook::new().dimmed(true)),
+    ];
+    let scene = Scene { nodes: &[1], route: WireRoute::Orthogonal, node: |id, node| node.dimmed(id == NodeId(3)), ..Scene::new(&kinds, &wires) };
+    scene.show(ui, data).into()
 }
 
 /// How far a wire drag moves to end on empty canvas: down out of the first node into the gap between the rows.
