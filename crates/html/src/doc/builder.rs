@@ -1209,33 +1209,47 @@ impl<'r> Builder<'r> {
                 let mut width = dim("width");
                 let mut height = dim("height");
                 // The picture's left and top margins: a clipping box shows the picture from there.
-                // `None` for one counted in the font's size, which is not known: then no crop is
-                // worked out, as for a clipping box of such a size.
+                // `None` for one that is not known (counted in the font's size, or not a length
+                // this reads, such as `calc()`): then no crop is worked out, as for a clipping box
+                // of such a size. So too for a width or height the style states that is not known.
                 let (mut left, mut top) = (Some(0.0), Some(0.0));
-                let (mut rel_width, mut rel_height) = (false, false);
+                let (mut unknown_width, mut unknown_height) = (false, false);
+                let known = |v: &str| {
+                    css_len_pt(v).filter(|_| v.trim().starts_with(|c: char| c.is_ascii_digit() || c == '.') && !v.contains('%') && !font_relative(v))
+                };
                 let clip = self.stack.last().and_then(|e| e.clip);
                 // A percentage margin, the top one too, is of the width of the box the picture is in.
+                // `auto` and a bare zero are no margin.
                 let margin = |v: &str| match v.trim().strip_suffix('%') {
-                    Some(pct) => Some(pct.trim().parse::<f32>().ok().zip(clip).map_or(0.0, |(pct, clip)| pct / 100.0 * clip.0)),
-                    None => (!font_relative(v)).then(|| css_len_pt(v).unwrap_or(0.0)),
+                    Some(pct) => pct.trim().parse::<f32>().ok().map(|pct| clip.map_or(0.0, |clip| pct / 100.0 * clip.0)),
+                    None if font_relative(v) => None,
+                    None if v.trim().eq_ignore_ascii_case("auto")
+                        || v.trim().trim_end_matches(|c: char| c.is_ascii_alphabetic()).parse::<f32>() == Ok(0.0) =>
+                    {
+                        Some(0.0)
+                    }
+                    None => css_len_pt(v).filter(|_| v.trim().starts_with(|c: char| c.is_ascii_digit() || matches!(c, '.' | '-' | '+'))),
                 };
-                if let Some(style) = attr(attrs, "style") {
-                    for (key, value) in decls(style) {
+                // The `!important` declarations win over the others, whichever comes last.
+                if let Some(style) = attr(attrs, "style").map(important_last) {
+                    for (key, value) in decls(&style) {
                         match key.as_str() {
                             "width" => {
-                                rel_width = css_len_pt(value).map_or(rel_width, |_| font_relative(value));
+                                unknown_width = known(value).is_none();
                                 width = css_len_pt(value).or(width);
                             }
                             "height" => {
-                                rel_height = css_len_pt(value).map_or(rel_height, |_| font_relative(value));
+                                unknown_height = known(value).is_none();
                                 height = css_len_pt(value).or(height);
                             }
                             "margin" => {
                                 let sides: Vec<Option<f32>> = value.split_whitespace().map(margin).collect();
                                 (left, top) = match sides.as_slice() {
+                                    // A function's own spaces are not between two sides.
+                                    _ if value.contains('(') => (None, None),
                                     [all] => (*all, *all),
                                     [top, left] | [top, left, _] | [top, _, _, left] => (*left, *top),
-                                    _ => (Some(0.0), Some(0.0)),
+                                    _ => (None, None),
                                 };
                             }
                             "margin-left" => left = margin(value),
@@ -1248,7 +1262,7 @@ impl<'r> Builder<'r> {
                 // cropped picture this crate wrote comes back the size it was, not the whole
                 // picture's size.
                 let size = width.zip(height).filter(|(w, h)| w.is_finite() && h.is_finite() && *w > 0.0 && *h > 0.0);
-                let size = size.filter(|_| !rel_width && !rel_height);
+                let size = size.filter(|_| !unknown_width && !unknown_height);
                 let clipped =
                     clip.zip(size).zip(left.zip(top)).and_then(|((clip, size), margin)| clip_crop(clip, size, margin).map(|crop| (clip, crop)));
                 if let Some((clip, _)) = clipped {

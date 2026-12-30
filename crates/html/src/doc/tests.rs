@@ -2994,6 +2994,44 @@ fn a_clipping_box_sized_in_the_fonts_size_crops_nothing() {
     assert_eq!(boxed("width:10em;width:200px;height:100px", "width:20em;width:400px"), (crop, w, h));
 }
 
+/// A clipped picture whose margin or size the style states in a way that is not read (`calc()`,
+/// a keyword, a percentage size) crops nothing: the margin was taken for none and the size for
+/// the attribute's, which cut the picture somewhere else. And an `!important` declaration wins
+/// over a later one without it, as on the page.
+#[test]
+fn a_clipped_pictures_margin_or_size_that_is_not_known_crops_nothing() {
+    let src = format!("data:image/png;base64,{}", base64_encode(&png_header(400, 200)));
+    let boxed = |img: &str| {
+        let html = format!(
+            "<p><span style=\"display:inline-block;overflow:hidden;width:200px;height:100px\"><img src=\"{src}\" width=\"400\" height=\"200\" \
+             style=\"{img}\"></span></p>"
+        );
+        let picture = &pictures(&html)[0];
+        (picture.crop, picture.w, picture.h)
+    };
+    let unmoved = boxed("");
+    let moved = boxed("margin-left:-50px");
+    assert!(unmoved.0[2] > 0.0 && moved.0[0] > 0.0 && moved.0[2] < unmoved.0[2], "{unmoved:?} {moved:?}");
+    for img in [
+        "margin-left:calc(-50px)",
+        "margin:calc(-50px + 1px) 0",
+        "margin-top:inherit",
+        "margin:0 0 0 0 0",
+        "width:calc(400px)",
+        "height:auto",
+        "width:50%",
+    ] {
+        let got = boxed(img);
+        assert!(got.0.iter().all(|c| *c == 0.0) && got.1 != unmoved.1, "{img}: {got:?}");
+    }
+    for img in ["margin-left:auto", "margin:0", "margin:0 auto", "margin-left:0px", "width:400px !important;width:800px"] {
+        assert_eq!(boxed(img), unmoved, "{img}");
+    }
+    for img in ["margin-left:-50px !important;margin-left:0", "margin:0 0 0 -50px !important;margin-left:0;margin:0"] {
+        assert_eq!(boxed(img), moved, "{img}");
+    }
+}
+
 /// `!important` changes nothing of a clipped picture's margin: it made the margin none, or
 /// another side's in `margin`.
 #[test]
