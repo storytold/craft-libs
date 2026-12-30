@@ -11,6 +11,7 @@ use super::toggle::ToggleCell;
 use super::view::DocumentRows;
 use super::words::ListWords;
 use crate::contract::{Common, OpenChange, RowHeight, RowPressed, RowState, Show};
+use crate::display::Kbd;
 use crate::primitives::{ContentPainterCx, HAlign, IconSpec, Span, TextRun, Wrap};
 use crate::runtime::env::Label;
 use crate::style::StyleColor;
@@ -404,6 +405,8 @@ pub struct ListRow<'a> {
     pub(super) thumb_keys: Vec<(usize, Arc<str>)>,
     /// Whole automation keys of trailing items, by position in `trailing`.
     pub(super) trailing_keys: Vec<(usize, Arc<str>)>,
+    /// Each command shortcut's position in `trailing` and its spoken text for the row's accessible shortcut list.
+    pub(super) chord_items: Vec<(usize, String)>,
     /// Names the lead column for automation with `key`, a whole key the host supplies.
     #[prop(into)]
     pub(super) lead_key: Option<Arc<str>>,
@@ -804,6 +807,7 @@ impl<'a> ListRow<'a> {
             rows: RowHeight::Control,
             thumb_keys: Vec::new(),
             trailing_keys: Vec::new(),
+            chord_items: Vec::new(),
             lead_key: None,
             sub_row: false,
             sub_steps: 0,
@@ -1264,13 +1268,43 @@ impl<'a> ListRow<'a> {
         self
     }
 
-    /// A text at the trailing end that drops out when the label would get narrower than its least width with it. A row
-    /// sized to its content makes room for it.
+    /// A text at the trailing end that drops out when it would leave the label less than its least width, or cut
+    /// the label beside a kept further shortcut. A row sized to its content makes room for it.
     #[must_use]
     pub fn optional(mut self, text: impl Into<Label>) -> Self {
         self.trailing
             .push(Trailing { item: TrailingItem::Text { text: text.into(), name: None, strong: false, short: None, accent: false }, optional: true });
         self
+    }
+
+    /// Shows the command's shortcuts as texts at the trailing end. The first is outermost and always shows. Further
+    /// shortcuts show only when the whole label fits beside them. The row's accessible shortcut includes shortcuts
+    /// that drop out for room. Each pair is `(drawn text, spoken text)`.
+    #[must_use]
+    pub fn trailing_chords(mut self, chords: impl IntoIterator<Item = (String, String)>) -> Self {
+        for (nth, (drawn, spoken)) in chords.into_iter().enumerate() {
+            self.chord_items.push((self.trailing.len(), spoken));
+            self = if nth == 0 { self.trailing(drawn) } else { self.optional(drawn) };
+        }
+        self
+    }
+
+    /// Shows the command's shortcuts as named keycaps, dimmed unless `enabled`. Uses the same placement and
+    /// accessible shortcut list as [`trailing_chords`](Self::trailing_chords). Each pair is `(drawn text, spoken text)`.
+    #[must_use]
+    pub fn trailing_keycaps(mut self, chords: impl IntoIterator<Item = (String, String)>, enabled: bool) -> Self {
+        use crate::contract::Props as _;
+        for (nth, (drawn, spoken)) in chords.into_iter().enumerate() {
+            self.chord_items.push((self.trailing.len(), spoken));
+            let key = Kbd::new(drawn).keycap(true).enabled(enabled);
+            self = if nth == 0 { self.trailing_field(key, |_| ()) } else { self.optional_field(key, |_| ()) };
+        }
+        self
+    }
+
+    /// Whether a further shortcut stands at the row's end, which drops out before the label is cut.
+    pub(super) fn has_further_chords(&self) -> bool {
+        self.chord_items.len() > 1
     }
 
     /// An icon at the trailing end, as wide as the row's icon, in the row's ink (its `trailing_tone` when set) unless the spec names a colour. It

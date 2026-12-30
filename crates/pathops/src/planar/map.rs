@@ -1,6 +1,6 @@
 use super::graph::{
-    Edge, Fill, InputAnchors, Outlines, cycle_bezpath, far_end, find, half_segs, leaving_angle, nearest_for, origin, pin_ends, there_and_back, twin,
-    unshear, without_spurs,
+    Edge, Fill, InputAnchors, Outlines, Places, cycle_bezpath, far_end, find, half_segs, leaving_angle, nearest_for, origin, pin_ends,
+    there_and_back, twin, unshear, without_spurs,
 };
 use super::index::{Crossings, RectIndex, SHEAR, UNSHEAR, copy_mid, mid};
 use super::touch::join_within;
@@ -35,8 +35,8 @@ pub(crate) struct Map {
     pub(super) holes: Vec<(Vec<usize>, BezPath)>,
     pub(super) face_holes: Vec<Vec<usize>>,
     pub(super) tidy: Tidy,
-    /// The inputs' anchors, which results snap back onto.
-    pub(super) anchors: InputAnchors,
+    /// The inputs' anchors and straight edges, which results go back onto.
+    pub(super) places: Places,
 }
 
 /// With `cover`, also finds which inputs cover each sliver, which only [`Map::merge`] reads;
@@ -208,9 +208,8 @@ fn map_capped(shapes: &[Shape], cover: bool, precision: f64, max_edges: usize, f
         })
         .collect();
 
-    // The inputs' anchors, which results land on again up to the sweep's tolerance.
-    let anchors = InputAnchors::new(shapes.iter().flat_map(|s| &s.path.subpaths).flat_map(|sp| sp.anchors.iter().map(|a| a.p)), 2.0 * eps);
-    Some(Map { edges, around, slot_of, faces, face_index, slivers, holes, face_holes, tidy, anchors })
+    let places = Places::new(shapes, &edges, eps);
+    Some(Map { edges, around, slot_of, faces, face_index, slivers, holes, face_holes, tidy, places })
 }
 
 fn sweep_graph(
@@ -622,7 +621,7 @@ impl Map {
             let segs: Vec<Seg> = cycle.iter().flat_map(|&h| half_segs(&self.edges, h)).collect();
             subpaths.push(segs_to_subpath(&tidy_segments(segs, true, &self.tidy), true)?);
         }
-        (!subpaths.is_empty()).then(|| unshear(PathData::new(subpaths), &self.anchors))
+        (!subpaths.is_empty()).then(|| unshear(PathData::new(subpaths), &self.places))
     }
 }
 
@@ -651,7 +650,7 @@ pub(super) fn filled_faces(shapes: &[Shape], precision: f64) -> Option<Vec<Regio
 
 /// The faces of `m`, the map of `shapes`, each with the inputs whose fill covers it.
 fn face_regions(m: &Map, shapes: &[Shape]) -> Vec<Region> {
-    let Map { edges, faces, holes, face_holes, tidy, anchors, .. } = m;
+    let Map { edges, faces, holes, face_holes, tidy, places, .. } = m;
     let fills: Vec<Fill> = shapes.iter().map(Fill::new).collect();
     let subpath = |cycle: &[usize]| {
         let segs: Vec<Seg> = cycle.iter().flat_map(|&h| half_segs(edges, h)).collect();
@@ -663,7 +662,7 @@ fn face_regions(m: &Map, shapes: &[Shape]) -> Vec<Region> {
         .filter_map(|((cycle, _, _), hs)| {
             let mut subpaths = vec![subpath(cycle)?];
             subpaths.extend(hs.iter().filter_map(|&k| holes.get(k)).filter_map(|(c, _)| subpath(c)));
-            let path = unshear(PathData::new(subpaths), anchors);
+            let path = unshear(PathData::new(subpaths), places);
             let sources =
                 interior_point(&path).map(|p| fills.iter().enumerate().filter(|(_, f)| f.contains(p)).map(|(i, _)| i).collect()).unwrap_or_default();
             Some(Region { path, sources })
@@ -672,7 +671,7 @@ fn face_regions(m: &Map, shapes: &[Shape]) -> Vec<Region> {
 }
 
 fn build_from(m: &Map, shapes: &[Shape], art_count: usize) -> Option<Built> {
-    let Map { edges, around, tidy, anchors, .. } = m;
+    let Map { edges, around, tidy, places, .. } = m;
     let regions = face_regions(m, shapes);
 
     // Edges: chains of segments through vertices where nothing else meets.
@@ -681,7 +680,7 @@ fn build_from(m: &Map, shapes: &[Shape], art_count: usize) -> Option<Built> {
             .into_iter()
             .filter_map(|(segs, closed, source)| {
                 let sp = segs_to_subpath(&tidy_segments(segs, closed, tidy), closed)?;
-                Some(Shape::new(unshear(PathData::new(vec![sp]), anchors), FillRule::NonZero, shapes.get(source)?.key))
+                Some(Shape::new(unshear(PathData::new(vec![sp]), places), FillRule::NonZero, shapes.get(source)?.key))
             })
             .collect()
     };

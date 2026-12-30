@@ -12,11 +12,11 @@ use craft_ui::docking::{
     DockCommands, DockConfig, DockGrid, DockScene, DockSizes, DockTo, DockWords, DragUnit, FloatSpace, PanelSpec, actions, dock_states, move_actions,
 };
 use craft_ui::runtime::env::Env;
-use craft_ui::testing::focus::AccessActionKind;
+use craft_ui::testing::focus::{AccessActionKind, access_request_on};
 use craft_ui::testing::input::key_press;
 use craft_ui::testing::memory::global;
 use craft_ui::testing::style::{tokens, with_cx};
-use craft_ui::testing::{Fixture, Target, trial};
+use craft_ui::testing::{Fixture, Target, pointer, trial};
 use egui::{Key, Modifiers, Pos2, Rect, vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -414,6 +414,21 @@ fn set_value_reports_dock_column_group_heights_and_edge_width_to_the_host() {
     let (heights, width) = reported.take();
     assert_eq!(width, Some(requested as f32 - rect.left()), "the host gets the width measured from the column's outer edge");
     assert!(heights.is_empty(), "the edge divider leaves the group heights unchanged");
+
+    // While a group divider is dragged the column keeps its width, and takes a request again after the drag.
+    fixture.settle();
+    fixture.drag_hold_at(groups.center(), vec2(0.0, 40.0));
+    let (dragged, _) = reported.take();
+    assert!(!dragged.is_empty(), "the group divider is dragged");
+    fixture.access(AccessActionKind::SetValue(requested), edge);
+    assert_eq!(reported.borrow().1, None, "a request on the edge is dropped during the drag of a group divider");
+    let release = pointer::release(groups.center() + vec2(0.0, 40.0));
+    fixture.frame(vec![release, access_request_on(AccessActionKind::SetValue(requested), edge)]);
+    assert_eq!(reported.borrow().1, None, "and in the frame that ends the drag");
+    fixture.settle();
+    reported.take();
+    fixture.access(AccessActionKind::SetValue(requested), edge);
+    assert!(reported.take().1.is_some(), "the edge takes a request after the drag");
 
     read_only.set(true);
     fixture.access(AccessActionKind::SetValue(requested), edge);
