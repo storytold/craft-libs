@@ -7,6 +7,7 @@ pub(crate) mod access;
 pub(crate) mod adjust;
 pub(crate) mod adjust_collection_padding;
 pub(crate) mod adjust_controls;
+pub(crate) mod adjust_places;
 pub(crate) mod app_icon;
 pub(crate) mod bars;
 pub(crate) mod body;

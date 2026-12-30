@@ -11,7 +11,7 @@ use crate::primitives::{Draw, HAlign, PaintShape, PaintSlot, StrokeWidth, TextRu
 use crate::style::{
     ComponentStyle, Corners, DataColor, Flags, HandleLook, RuleKind, Stateful, StyleColor, StyleCx, SurfaceKind, SurfaceLook, TypeRole,
 };
-use craft_behavior::{CursorIcon, HitLevel, HitPriority, HitShape, Insets, Metrics, PartKey, PointerButton, PressPhase, PressState, Sense};
+use craft_behavior::{CursorIcon, Flow, HitLevel, HitPriority, HitShape, Insets, Metrics, PartKey, PointerButton, PressPhase, PressState, Sense};
 use craft_theme::{Opacity, Rgba};
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Shape, Vec2};
 use std::any::Any;
@@ -45,7 +45,6 @@ pub struct NodeStyle {
     handle: HandleLook,
     /// How far from a port's centre a press or drop still reaches it.
     pub reach: f32,
-    pad: f32,
     /// The height of the title's row above the controls: the control height.
     pub title_height: f32,
     /// The thin edge of a Dot's circle. A Card's is the border of its `surface`.
@@ -63,8 +62,6 @@ pub struct NodeStyle {
     pub failed: StyleColor,
     /// The width of a bypassed node's strike.
     pub strike: StrokeWidth,
-    /// The sizes of the title's and the footer's roles, which `NodeTextBounds` keeps on screen.
-    text_sizes: (f32, f32),
     /// The look of a dimmed node; `None` for one that is not.
     pub dimmed: Option<DimmedLook>,
 }
@@ -342,16 +339,19 @@ impl<E: 'static> Node<'_, E> {
 
     /// Fills the slot of `lay_veil` with the veil over the node's body: its circle, or its card around `live`, the
     /// bounds of the inline controls it shows, which keep the bare card behind them.
-    fn fill_veil(&self, ctx: &egui::Context, slot: PaintSlot, rect: Rect, style: &NodeStyle, veil: StyleColor, live: Option<Rect>) {
+    fn fill_veil(&self, ctx: &egui::Context, slot: PaintSlot, (rect, rtl): (Rect, bool), style: &NodeStyle, veil: StyleColor, live: Option<Rect>) {
         let veil = veil.egui();
         if self.dot {
             slot.extend(ctx, vec![Shape::circle_filled(rect.center(), rect.width() / 2.0, veil)]);
             return;
         }
         let radius = style.surface.radius;
+        let (pad, flow) = (style.metrics.padding, |rect| Flow::new(rect, rtl));
         // The bare part keeps inside the padding, clear of the card's rounded corners.
-        let inner = rect.shrink(style.pad.max(f32::from(radius.nw.max(radius.ne).max(radius.sw).max(radius.se))));
-        let Some(bare) = live.map(|live| live.expand(style.pad / 2.0).intersect(inner)).filter(Rect::is_positive) else {
+        let corner = f32::from(radius.nw.max(radius.ne).max(radius.sw).max(radius.se));
+        let inner = flow(rect).inset(Insets::new(pad.start.max(corner), pad.end.max(corner), pad.top.max(corner), pad.bottom.max(corner)));
+        let half = Insets::new(-pad.start / 2.0, -pad.end / 2.0, -pad.top / 2.0, -pad.bottom / 2.0);
+        let Some(bare) = live.map(|live| flow(live).inset(half).intersect(inner)).filter(Rect::is_positive) else {
             slot.extend(ctx, vec![Shape::rect_filled(rect, radius, veil)]);
             return;
         };
@@ -387,14 +387,20 @@ impl<E: 'static> Node<'_, E> {
         let (rect, style, variant) = (cx.rect, cx.style, cx.resolved.variant);
         let draw = ui.draw();
         let (bounds, zoom) = self.text;
-        let title_scale = bounds.scale(bounds.title, style.text_sizes.0, zoom);
-        let footer_scale = bounds.scale(bounds.footer, style.text_sizes.1, zoom);
+        let (title_size, footer_size) = ui.with_style(variant, |scx| {
+            let size = |role| scx.tokens.typography.get(role).size;
+            (size(style.role), size(TypeRole::Caption))
+        });
+        let title_scale = bounds.scale(bounds.title, title_size, zoom);
+        let footer_scale = bounds.scale(bounds.footer, footer_size, zoom);
+        // A band's text keeps the node's side padding.
+        let padded = |band: Rect| Rect::from_x_y_ranges(cx.content_rect.x_range(), band.y_range());
         let dimmed = style.dimmed.as_ref();
         match header {
             Some(header) => {
                 let band = Rect::from_min_size(rect.min, Vec2::new(rect.width(), header.height));
                 let cleared = header.overlay && hovered;
-                let mut title = band.shrink2(Vec2::new(style.pad, 0.0));
+                let mut title = padded(band);
                 let mark = header
                     .icon
                     .as_ref()
@@ -447,7 +453,7 @@ impl<E: 'static> Node<'_, E> {
                 }
             }
             None => {
-                let inner = rect.shrink(style.pad);
+                let inner = cx.content_rect;
                 let title = Rect::from_min_size(inner.min, Vec2::new(inner.width(), style.title_height));
                 let run = TextRun::new(self.kind.title()).role(style.role).size_scale(title_scale);
                 draw.text(title, &dimmed.map_or(run.clone(), |dimmed| run.color(dimmed.title)));
@@ -460,7 +466,7 @@ impl<E: 'static> Node<'_, E> {
                 .size_scale(footer_scale)
                 .color(dimmed.map_or_else(|| draw.role(|c| c.text.muted), |dimmed| dimmed.footer))
                 .align(HAlign::Center);
-            draw.text(band.shrink2(Vec2::new(style.pad, 0.0)), &caption.elide());
+            draw.text(padded(band), &caption.elide());
         }
     }
 
@@ -537,13 +543,11 @@ impl<E: 'static> Component for Node<'_, E> {
             role: TypeRole::Label,
             reach: handle.side.max(cx.tokens.size.hit.target) / 2.0,
             handle,
-            pad: control.pad_x,
             title_height: control.height,
             edge,
             dot_fill: StyleColor(raised.fill),
             failed: cx.color(color.status.bad.solid),
             strike: StrokeWidth::Medium,
-            text_sizes: (cx.tokens.typography.get(TypeRole::Label).size, cx.tokens.typography.get(TypeRole::Caption).size),
             dimmed,
         }
     }
@@ -628,7 +632,7 @@ impl<E: 'static> Component for Node<'_, E> {
         let _paint = super::timings::span(self.frame_timings, |t| &mut t.node_paint);
         let (rect, style) = (cx.rect, cx.style);
         let variant = cx.resolved.variant;
-        let inner = rect.shrink(style.pad);
+        let inner = cx.content_rect;
         let (header, tones) = ui.with_style(variant, |scx| {
             (self.kind.header(scx), (0..self.kind.port_count()).map(|port| self.kind.port_tone(port, scx)).collect::<Vec<_>>())
         });
@@ -665,7 +669,7 @@ impl<E: 'static> Component for Node<'_, E> {
                         draw.data_fill(&PaintShape::Rect(band, radius), header.tone);
                         draw.rule(RuleKind::Divider, band.left_bottom(), band.right_bottom());
                     }
-                    below.min.y = band.bottom() + style.pad;
+                    below.min.y = band.bottom() + style.metrics.padding.top;
                 }
                 if let Some(footer) = &footer {
                     below.max.y = below.max.y.min(rect.bottom() - footer.height);
@@ -703,7 +707,7 @@ impl<E: 'static> Component for Node<'_, E> {
         }
         if let Some((slot, veil)) = veil {
             let ctx = &cx.response.ctx;
-            self.fill_veil(ctx, slot, rect, style, veil, ui.children_rect());
+            self.fill_veil(ctx, slot, (rect, cx.flow.is_rtl()), style, veil, ui.children_rect());
         }
     }
 

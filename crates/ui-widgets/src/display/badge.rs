@@ -102,6 +102,11 @@ impl Badge {
 }
 
 impl Badge {
+    /// The look of the label.
+    fn look<'s>(&self, style: &'s BadgeStyle) -> &'s TextLook {
+        if self.muted { &style.muted } else { &style.text }
+    }
+
     /// The width the end mark adds to the content `height` high: the pill's height less the end padding it replaces.
     fn mark_room(&self, style: &BadgeStyle, height: f32) -> f32 {
         let padding = style.metrics.padding;
@@ -139,8 +144,10 @@ impl Component for Badge {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let text = cx.layout(&TextRun::new(cx.resolved.label).role(cx.style.text.role)).size();
-        Vec2::new(text.x + self.mark_room(cx.style, text.y), text.y)
+        let text = cx.layout(&TextRun::new(cx.resolved.label).role(self.look(cx.style).role)).size();
+        let metrics = &cx.style.metrics;
+        let height = text.y.max(metrics.min_size.y - metrics.padding.top - metrics.padding.bottom);
+        Vec2::new(text.x + self.mark_room(cx.style, height), text.y)
     }
 
     fn sense(&self) -> Sense {
@@ -149,7 +156,7 @@ impl Component for Badge {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let draw = ui.draw();
-        let text = if self.muted { &cx.style.muted } else { &cx.style.text };
+        let text = self.look(cx.style);
         // The item's colour is project data. Keep it out of the theme's variant and style cache.
         let ink = if let Some(tint) = self.tint {
             draw.data_fill(&PaintShape::Rect(cx.rect, cx.style.surface.radius), tint);

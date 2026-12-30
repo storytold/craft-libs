@@ -4,7 +4,7 @@
 
 use crate::contract::{Access, Animate as _, Common, Component, Cx, MeasureCx, PaintUi, Role, Styled as _};
 use crate::primitives::{PaintShape, StrokeWidth};
-use crate::style::{ComponentStyle, Flags, IconLook, StyleCx};
+use crate::style::{ComponentStyle, Flags, IconLook, StyleCx, held};
 use craft_behavior::{Metrics, Sense};
 use craft_theme::Stateful;
 use egui::{Pos2, Response, Vec2, vec2};
@@ -35,6 +35,9 @@ pub struct SpinnerStyle {
     /// loads, the arc is at most as large as the place.
     #[style(icon)]
     pub arc: IconLook,
+    /// The arc's side by the tokens.
+    #[style(closed = "it is what `arc` starts from, which tells an arc an adjustment enlarged")]
+    own_side: f32,
     /// How far the arc sits inside the square.
     pub inset: f32,
 }
@@ -99,7 +102,7 @@ impl Component for Spinner {
             Some(SpinnerSize::Lg) => icon.lg,
             Some(SpinnerSize::Control) => control.md,
         };
-        SpinnerStyle { metrics: Metrics::new(), arc: IconLook::new(side, cx.host_ink(ink)), inset: cx.tokens.space.gap.tight }
+        SpinnerStyle { metrics: Metrics::new(), arc: IconLook::new(side, cx.host_ink(ink)), own_side: side, inset: cx.tokens.space.gap.tight }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
@@ -123,8 +126,9 @@ impl Component for Spinner {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let centre = cx.rect.center();
-        let radius = (cx.style.arc.side / 2.0 - cx.style.inset).max(0.0);
+        let centre = cx.content_rect.center();
+        let side = held(cx.style.arc.side, cx.style.own_side, cx.content_rect.size().min_elem());
+        let radius = (side / 2.0 - cx.style.inset).max(0.0);
         let start = cx.phase(PERIOD, None).map_or(0.0, |turn| turn * TAU);
         // Still, the arc is at its widest.
         let sweep = cx.phase(BREATH, None).map_or(SWEEP, |breath| SWEEP * (breath * TAU).sin());
