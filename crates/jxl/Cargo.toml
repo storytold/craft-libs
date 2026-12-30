@@ -23,7 +23,7 @@ jxl-oxide = { workspace = true, optional = true }
 # The error of jxl-oxide's allocation tracker, told apart from the errors of a damaged file.
 jxl-grid = { workspace = true, optional = true }
 # Inflates the Brotli-compressed metadata boxes under a limit (see brob.rs).
-brotli-decompressor = { version = "5", optional = true }
+brotli-decompressor = { version = "6", optional = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]

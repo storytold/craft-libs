@@ -38,4 +38,4 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 [dev-dependencies]
 craft-png = { workspace = true, features = ["test-support"] }
 # Exact integers, to check the side of a clip edge against.
-num-bigint = "0.4.8"
+num-bigint = "0.5.1"
