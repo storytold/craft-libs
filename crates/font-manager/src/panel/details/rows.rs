@@ -15,7 +15,7 @@ use craft_ui::contract::{
 use craft_ui::display::Progress;
 use craft_ui::primitives::{RectSide, TextRun};
 use craft_ui::runtime::env::Label;
-use craft_ui::style::{ComponentStyle, Metrics, RuleKind, Stateful, StyleCx, TextLook, TypeRole, Variant};
+use craft_ui::style::{ComponentStyle, Insets, Metrics, RuleKind, Stateful, StyleCx, TextLook, TypeRole, Variant, grown};
 use egui::{Rect, Response, Vec2};
 
 use super::{CancelFocus, DetailsWords};
@@ -168,12 +168,13 @@ pub(super) enum Pressed {
     Apply,
 }
 
-/// The style of the list: no look of its own.
+/// The style of the list of a family's styles.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-pub(super) struct StyleListStyle {
+pub struct FontStyleListStyle {
+    /// Padding around the rows, none by default; the least size and the gap do nothing.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
 }
 
 /// The style rows of one family.
@@ -201,11 +202,11 @@ impl StyleList {
 
 impl Component for StyleList {
     const ROLE: Role = Role::LIST;
-    type Style = StyleListStyle;
+    type Style = FontStyleListStyle;
     type Output = CollectionResponse<LineKey, Pressed>;
 
-    fn style(_: &StyleCx<'_>, _: StyleListStyleKey) -> StyleListStyle {
-        StyleListStyle::default()
+    fn style(_: &StyleCx<'_>, _: StyleListStyleKey) -> FontStyleListStyle {
+        FontStyleListStyle::default()
     }
 
     fn finish(self, mut cx: Cx<'_, Self>) -> Self::Output {
@@ -233,22 +234,27 @@ impl Collection for StyleList {
     }
 }
 
-/// The style of a row.
+/// The style of a row of the details sheet: one style of the font family, its action and its sample.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-pub(super) struct StyleRowStyle {
+pub struct FontStyleRowStyle {
+    /// The least size. The row draws over its whole rect: a padding only makes it larger.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
     /// The style's name.
     #[style(text)]
-    name: TextLook,
-    /// The least height of the sample, the name and the controls.
-    height: f32,
+    pub name: TextLook,
+    /// The least height of the sample, the name and the controls: a control's, or that of a button an app made higher. A
+    /// name in a higher type makes the row higher.
+    pub height: f32,
     /// Space between the pieces of a row.
-    gap: f32,
+    pub gap: f32,
     /// Space over and under them.
-    pad: f32,
+    pub pad: f32,
 }
+
+/// The type role of a style's name.
+const NAME_ROLE: TypeRole = TypeRole::Caption;
 
 /// What a row returns.
 #[non_exhaustive]
@@ -365,14 +371,14 @@ impl<'r> StyleRow<'r> {
 
 impl Component for StyleRow<'_> {
     const ROLE: Role = Role::LIST_ITEM;
-    type Style = StyleRowStyle;
+    type Style = FontStyleRowStyle;
     type Output = RowOut;
 
-    fn style(cx: &StyleCx<'_>, _: StyleRowStyleKey) -> StyleRowStyle {
-        StyleRowStyle {
+    fn style(cx: &StyleCx<'_>, _: StyleRowStyleKey) -> FontStyleRowStyle {
+        FontStyleRowStyle {
             metrics: Metrics::new(),
-            name: TextLook::new(TypeRole::Caption, Stateful::new(cx.color(cx.tokens.color.text.muted))),
-            height: cx.control().height,
+            name: TextLook::new(NAME_ROLE, Stateful::new(cx.color(cx.tokens.color.text.muted))),
+            height: lines::control_height(cx, &[Variant::SECONDARY]),
             gap: cx.tokens.space.gap.inline,
             pad: cx.tokens.space.pad.control,
         }
@@ -396,7 +402,7 @@ impl Component for StyleRow<'_> {
             .collect();
         let sample = cx.child("sample", &mut self.sample_leaf(), Proposal::Ideal);
         let ideal = sample.x + style.gap + name + pieces.iter().map(|(_, width)| width + style.gap).sum::<f32>();
-        let room = lines::given_width(cx.proposal, cx.room).unwrap_or(ideal);
+        let room = lines::given_width(cx.proposal, cx.room, Insets::default()).unwrap_or(ideal);
         for (piece, width) in &mut pieces {
             if *piece == Piece::Progress {
                 *width = width.min(room * PROGRESS_SHARE);
@@ -404,7 +410,9 @@ impl Component for StyleRow<'_> {
         }
         self.name = name.min(room * NAME_SHARE);
         self.pieces = pieces;
-        Vec2::new(room, sample.y.max(style.height) + 2.0 * style.pad)
+        let line_height = |role: TypeRole| cx.tokens.typography.get(role).line_height;
+        let name_height = grown(line_height(style.name.role), line_height(NAME_ROLE));
+        Vec2::new(room, sample.y.max(style.height).max(name_height) + 2.0 * style.pad)
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {

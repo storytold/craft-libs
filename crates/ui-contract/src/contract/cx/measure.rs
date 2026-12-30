@@ -78,18 +78,34 @@ impl<C: Component> MeasureCx<'_, C> {
     /// row's shrink step decides who gives way. A container that sets a wrap width (a dialog's) caps it there.
     /// `None` when the width is unbounded and no wrap width is set.
     pub fn column_room(&self) -> Option<f32> {
-        let room = self.room.or_else(|| {
-            // The column is an input of this measure call besides its room (step 5 opens the call), and of the calls
-            // around it that measure it.
-            let ctx = self.ui.ctx();
-            let width = crate::layout::row_alone_room(self.scope).unwrap_or_else(|| crate::layout::flow_room(self.ui, self.scope).x);
-            let width = layout_memory::read_input(ctx, layout_memory::calls_from(ctx), self.id.with("column_room"), width);
-            Some(width).filter(|width| width.is_finite())
-        });
+        self.capped(self.room.or_else(|| self.column_width()))
+    }
+
+    /// [`column_room`](Self::column_room), less the style's padding where the parent offers no width. A width the parent
+    /// offers is without the padding already; the padding a caller adds with `Props::pad` stays in the column's own width.
+    pub fn content_room(&self) -> Option<f32> {
+        let padding = self.style.metrics().padding;
+        self.capped(self.room.or_else(|| self.column_width().map(|width| (width - padding.start - padding.end).max(0.0))))
+    }
+
+    /// `room`, at most the enclosing container's reading width.
+    fn capped(&self, room: Option<f32>) -> Option<f32> {
         match (room, self.env.measure()) {
             (Some(room), Some(measure)) => Some(room.min(measure)),
             (room, measure) => room.or(measure),
         }
+    }
+
+    /// The width the column has, or in a row the width the row has, `None` when it is unbounded.
+    fn column_width(&self) -> Option<f32> {
+        // The column is an input of this measure call besides its room (step 5 opens the call), and of the calls
+        // around it that measure it.
+        let ctx = self.ui.ctx();
+        let width = crate::layout::row_alone_room(self.scope)
+            .or_else(|| crate::layout::spread_alone_room(ctx, self.scope))
+            .unwrap_or_else(|| crate::layout::flow_room(self.ui, self.scope).x);
+        let width = layout_memory::read_input(ctx, layout_memory::calls_from(ctx), self.id.with("column_room"), width);
+        Some(width).filter(|width| width.is_finite())
     }
 
     /// Whether the component is a direct child of a `Row` body, a bar's included. A component that could wrap into
@@ -176,6 +192,41 @@ impl<C: Component> MeasureCx<'_, C> {
     /// ([`TextRun::READABLE_CHARACTERS`]): what an elidable text reports at `Proposal::Min`. Each is laid out once.
     pub fn least(&self, run: &TextRun<'_>) -> LeastLayout {
         run.least(self.ui.ctx(), &self.text_env())
+    }
+
+    /// The width of the widest word of `run`, up to the reading-width cap ([`wrap_limit`](Self::wrap_limit)): a line
+    /// breaks between words, so a run that wraps is no narrower. A no-break space ends no word.
+    pub fn widest_word(&self, run: &TextRun<'_>) -> f32 {
+        let widest = run.words().iter().map(|word| self.layout_at(word, f32::INFINITY).size().x).fold(0.0, f32::max);
+        widest.min(self.wrap_limit().unwrap_or(f32::INFINITY))
+    }
+
+    /// The width at which a text that wraps breaks its lines at `Proposal::Min`, where `widest` is its least width.
+    /// A component that fills the height of a column (`Sizing::Fill`) breaks them at the column's width, less its
+    /// padding: the column gives it no less height than it reports. Any other, and one in a column of unbounded
+    /// width, breaks them at `widest`.
+    pub fn least_band(&self, widest: f32) -> f32 {
+        let along_y = self.scope.fill_body.is_some_and(|(_, along)| along == craft_behavior::Axis::Y);
+        if !along_y || self.resolved.sizing() != Some(crate::contract::Sizing::Fill) {
+            return widest;
+        }
+        let padding = crate::contract::steps::padding(self.style.metrics().padding, self.resolved.pad);
+        self.column_width().map_or(widest, |width| (width - padding.start - padding.end).max(0.0))
+    }
+
+    /// The least size of `run`, a run that wraps: what a wrapping text reports at `Proposal::Min`. It is as wide as its
+    /// [`widest_word`](Self::widest_word) and as tall as its lines are at [`least_band`](Self::least_band).
+    pub fn least_wrapped(&self, run: &TextRun<'_>) -> Vec2 {
+        let width = self.widest_word(run);
+        Vec2::new(width, self.layout_at(run, self.least_band(width)).size().y)
+    }
+
+    /// The size document `text` takes at its least: a text that wraps is as wide as its widest word, and one that elides
+    /// is at its readable least. Neither reads the text's own `wrap`. The first has the cap and the lines of
+    /// [`least_wrapped`](Self::least_wrapped).
+    pub fn least_doc(&self, text: &crate::primitives::DocText<'_>) -> Vec2 {
+        let band = |widest: f32| self.least_band(widest);
+        text.least(self.ui.ctx(), self.tokens, self.env.text_direction(), (self.wrap_limit(), &band))
     }
 
     fn text_env(&self) -> TextEnv<'_> {
@@ -266,12 +317,12 @@ impl<C: Component> MeasureCx<'_, C> {
     /// The size `measure` gives, kept across passes: a later call of the same component with an equal `key` takes the
     /// kept size and does not run `measure`. `key` holds what `measure` reads besides what the call keys on itself:
     /// whether the proposal is `Min` (what [`face`](Self::face) reads of it), the resolved `enabled`, `size` and
-    /// sizing, the order of its axis (`Props::ltr_axis`), the ink, the scope's style and inherited values, and egui's
-    /// fonts. A `measure` that reads the room, or more of the proposal than whether it is `Min`, feeds what it reads
-    /// into `key`. A scope whose key cannot follow its inputs (an item's facts, an inside label) keeps nothing, and
-    /// `measure` runs on every call. Each component keeps the sizes of its last two keys, so a component asked at its
-    /// least and its ideal in turn keeps both. A `measure` that reads the width of the column around it (`column_room`,
-    /// `picture_size`) is not kept: a kept size reads nothing.
+    /// sizing, the order of its axis (`Props::ltr_axis`), the ink, the scope's style and inherited values, the instance's
+    /// adjustments, and egui's fonts. A `measure` that reads the room, or more of the proposal than whether it is `Min`,
+    /// feeds what it reads into `key`. A scope whose key cannot follow its inputs (an item's facts, an inside label)
+    /// keeps nothing, and `measure` runs on every call. Each component keeps the sizes of its last two keys, so a
+    /// component asked at its least and its ideal in turn keeps both. A `measure` that reads the width of the column
+    /// around it (`column_room`, `content_room`, `picture_size`) is not kept: a kept size reads nothing.
     pub fn kept(&self, key: impl Hash, measure: impl FnOnce() -> Vec2) -> Vec2 {
         let (scope, follows) = self.scope.scope_key(self.ui.ctx());
         if !follows {
@@ -282,6 +333,9 @@ impl<C: Component> MeasureCx<'_, C> {
         (scope, self.scope.key, self.ink, self.enabled_size, self.resolved.sizing.as_ref().map(std::mem::discriminant)).hash(&mut hasher);
         // What it measures inside itself takes the order of its axis (`under`).
         (self.proposal == Proposal::Min, self.resolved.ltr_axis).hash(&mut hasher);
+        if let Some(own) = self.resolved.adjust {
+            own.hash(&mut hasher);
+        }
         let key = std::hash::Hasher::finish(&hasher);
         let ctx = self.ui.ctx();
         let fonts = ctx.fonts_mut(|fonts| fonts.cache_revision_and_mark_used());

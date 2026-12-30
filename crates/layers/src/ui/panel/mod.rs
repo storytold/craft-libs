@@ -20,6 +20,7 @@ pub use events::{
     ActivateOn, LayerColumn, LayerDrop, LayerMove, LayerPosition, LayerSelect, LayerToggle, LayersEvent, MaskMove, MenuTarget, RowTransfer,
     SubRowMove,
 };
+pub use filter_rule::FilterRuleStyle;
 pub use footer::{LayersFooterAction, LayersFooterButton};
 pub use menu::{LayersMenuAction, LayersPanelCommands, LayersPanelKeys, panel_rows};
 #[cfg(feature = "screen-testing")]
@@ -359,7 +360,8 @@ pub enum LayerRowLook {
     #[default]
     EyeLabel,
     /// VectorCraft: each row shows `LayerInfo::color` as a stripe, `Heavy` on `LayerKind::Layer` rows and `Thick` on
-    /// the others; the active layer's row gets a corner mark and no target brackets, and the eye cell no label fill.
+    /// the others; the active layer's row gets a corner mark and no target brackets, the eye cell no label fill, and
+    /// empty top-level layers keep the disclosure column so their thumbnails and names line up with non-empty layers.
     ColorBar,
 }
 

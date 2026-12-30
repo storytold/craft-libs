@@ -397,6 +397,8 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
 - [`craft-naming`](crates/naming/README.md): file-name templates: `{name}`, `{num}`, `{seq:3}`,
   `{date:%Y%m%d}`, folder and photo-metadata tokens and typed text, expanded into a name every file
   system can hold, and safe folder levels. The caller fills the input; no I/O. From LightCraft.
+- [`craft-native-crash`](crates/native-crash/src/lib.rs): crashes that are not Rust panics (fatal signals, unhandled
+  Windows exceptions), written to the crash log that `craft_platform::logs::crash` writes panics to.
 - [`craft-nest`](crates/nest/README.md): nesting, packing shapes onto a sheet or roll: the bottom-left
   box skyline, and the voxel skyline for concave shapes. No I/O and no units of its own; which
   shapes, which rotations and what to do with one that does not fit stay in the apps. From
@@ -490,11 +492,18 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
 - [`craft-rtf`](crates/rtf/README.md): Rich Text Format: a tokenizer, text decoding in the file's code pages
   (`\uN`, `\'hh`, single-byte and East Asian multibyte pages), escaping and dates, and a reader and writer
   for a small neutral model (paragraphs, character formatting, outline levels, tables).
+- [`craft-runner`](crates/runner/README.md): the apps' side of an optional runner, a program on the same
+  computer that does jobs for the apps, such as finding an object in a picture. It finds the runner or
+  starts it, sends the picture, and gives back a job that the app looks at when it draws. The
+  message types build for `wasm32`; the client is native only. The `testing` feature has a stand-in runner.
 
 - [`craft-review`](crates/review/README.md): review: the comments panel, comment pins, thread
   popover and composer, Acrobat's annotation tool, the signature pad, version history and the
   revisions panel, presence, voting, cursor chat and join over the app's own transport (`ui`
   feature).
+- [`craft-scanner`](crates/scanner/README.md): document acquisition from local eSCL addresses, installed
+  Windows scanners and Linux SANE drivers. On Windows, supply the eSCL address directly.
+  Choosing a device and building the PDF stay in each app. From PdfCraft.
 - [`craft-artcraft-ui`](crates/artcraft-ui/README.md): the ArtCraft account screens: the sign-in dialog with its code,
   "Is this you?", the account page and row with the credits and their notices, and signing out. Also a panel with the
   person's own pictures and folders, and the Generate Image panel with its dialogs. They take plain data and report the

@@ -194,6 +194,8 @@ token surface.control
 token surface.inverse
 token surface.knob
 token surface.lane
+token surface.menu_bar
+token surface.options_bar
 token surface.page
 token surface.panel
 token surface.primary
@@ -203,8 +205,10 @@ token surface.primary_pressed
 token surface.raised
 token surface.scrim
 token surface.shadow
+token surface.status_bar
 token surface.sunken
 token surface.title
+token surface.tool_bar
 token text.disabled
 token text.faint
 token text.muted
