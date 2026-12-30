@@ -101,6 +101,12 @@ impl Snap {
         self.rounded(snapped)
     }
 
+    /// Whether [`apply_at`](Self::apply_at) has a target in reach for `position` over `across`. Unlike `apply_at`, this
+    /// tells an edge already on a target (it stays where it is) from an edge with no target.
+    pub fn has_target_at(&self, along: Axis, position: f64, across: (f64, f64), mods: Mods, kinds: craft_behavior::geometry::SnapKinds) -> bool {
+        self.reach(mods, false).is_some_and(|tolerance| self.targets.nearest_at(along, position, across, tolerance, kinds).is_some())
+    }
+
     /// Whether the target [`apply_at`](Self::apply_at) snaps `position` to over `across` also pulls over `moved`, where a
     /// snap on the other axis takes what moves; true where it snaps to none.
     pub fn holds_over(

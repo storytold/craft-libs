@@ -336,6 +336,7 @@ pub(crate) fn handle_point(rect: Rect, handle: [i8; 2]) -> Point {
 
 type SnapAt<'a> = Box<dyn Fn(Axis, f64, (f64, f64)) -> f64 + 'a>;
 type HoldsOver<'a> = Box<dyn Fn(Axis, f64, (f64, f64), (f64, f64)) -> bool + 'a>;
+type Found<'a> = Box<dyn Fn(Axis, f64, (f64, f64)) -> bool + 'a>;
 
 /// The canvas's snapping as the slice and artboard drags take it, its modifiers and kinds given.
 pub(crate) struct EdgeSnap<'a> {
@@ -343,11 +344,20 @@ pub(crate) struct EdgeSnap<'a> {
     pub(crate) at: SnapAt<'a>,
     /// `Snap::holds_over`: whether the target `at` takes over the first extent also pulls over the second.
     pub(crate) holds: HoldsOver<'a>,
+    /// `Snap::has_target_at`: whether `at` has a target in reach, which tells an edge already on a target from an edge
+    /// with none. Without it every edge counts as having one.
+    pub(crate) found: Option<Found<'a>>,
 }
 
 impl<'a> EdgeSnap<'a> {
     pub(crate) fn new(at: impl Fn(Axis, f64, (f64, f64)) -> f64 + 'a, holds: impl Fn(Axis, f64, (f64, f64), (f64, f64)) -> bool + 'a) -> Self {
-        Self { at: Box::new(at), holds: Box::new(holds) }
+        Self { at: Box::new(at), holds: Box::new(holds), found: None }
+    }
+
+    /// This snapping, with `found` saying whether a position has a target in reach ([`EdgeSnap::found`]).
+    pub(crate) fn finding(mut self, found: impl Fn(Axis, f64, (f64, f64)) -> bool + 'a) -> Self {
+        self.found = Some(Box::new(found));
+        self
     }
 }
 
@@ -385,13 +395,22 @@ pub(crate) fn snapped_handle(rect: Rect, handle: [i8; 2], point: Point, snap: &E
 
 /// The offset a rectangle dragged by `by` moves with after snapping: each pair of edges snaps per axis through `snap`
 /// (the position along the axis the guide would run along and the rectangle's extent across it, as `Snap::apply_at`
-/// takes them), and the nearer snap of the two edges wins. Both axes settle as in `Snap::apply_point` ([`snap_both`]).
+/// takes them), and the nearer snap of the two edges wins, the low edge on a tie. Where the snapping tells
+/// ([`EdgeSnap::found`]), an edge already on a target is the nearest snap and keeps the box in place, and an edge with no
+/// target never wins over one that has, so a box snaps by its far edge too (storytold/photocraft#26588). Both axes settle
+/// as in `Snap::apply_point` ([`snap_both`]).
 pub(crate) fn snapped_move(rect: Rect, by: Vec2, snap: &EdgeSnap<'_>) -> Vec2 {
     let rect = rect.abs();
     // The edge of `a..b` whose snap is nearer, and by how much it snaps.
     let nearer = |along: Axis, (a, b): (f64, f64), across: (f64, f64)| {
         let (da, db) = ((snap.at)(along, a, across) - a, (snap.at)(along, b, across) - b);
-        if da.abs() <= db.abs() { (a, da) } else { (b, db) }
+        let has = |edge: f64| snap.found.as_ref().is_none_or(|found| found(along, edge, across));
+        match (has(a), has(b)) {
+            (true, false) => (a, da),
+            (false, true) => (b, db),
+            _ if da.abs() <= db.abs() => (a, da),
+            _ => (b, db),
+        }
     };
     // The move lands on whole pixels, so that is where a guide's extent is judged.
     let xs = |dx: f64| (rect.x0 + dx.round(), rect.x1 + dx.round());

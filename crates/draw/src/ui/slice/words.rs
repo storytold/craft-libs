@@ -16,6 +16,12 @@ craft_ui::words! {
         new_slice: "sliceTool.newSlice" = "New Slice";
         move_slice: "sliceTool.moveSlice" = "Move Slice";
         resize_slice: "sliceTool.resizeSlice" = "Resize Slice";
+        /// The labels of the readout of a running drag: the offset of a move across and down, and the size an edge
+        /// handle changes.
+        readout_dx: "sliceTool.readoutDx" = "→:";
+        readout_dy: "sliceTool.readoutDy" = "↓:";
+        readout_width: "sliceTool.readoutWidth" = "W:";
+        readout_height: "sliceTool.readoutHeight" = "H:";
         /// The tool's name for assistive technology.
         tool: "sliceTool.tool" = "Slice";
         handle_top_left: "sliceTool.handleTopLeft" = "Top left handle";

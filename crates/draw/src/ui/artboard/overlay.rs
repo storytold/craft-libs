@@ -129,6 +129,10 @@ impl ShiftLock {
             move |along, at, across| if held(along) { at } else { (snap.at)(along, at, across) },
             move |along, at, across, moved| held(along) || (snap.holds)(along, at, across, moved),
         );
+        let free = match &snap.found {
+            Some(found) => free.finding(move |along, at, across| !held(along) && found(along, at, across)),
+            None => free,
+        };
         let snapped = whole(snapped_move(rect, locked, &free));
         DocVec::new(if locked.x == 0.0 { 0.0 } else { snapped.x }, if locked.y == 0.0 { 0.0 } else { snapped.y })
     }
@@ -309,6 +313,9 @@ impl<'a> ArtboardOverlay<'a> {
                     snap.is_none_or(|snap| snap.holds_over(along, position, across, moved, mods, SnapKinds::ALL))
                 },
             )
+            .finding(move |along: Axis, position: f64, across: (f64, f64)| {
+                snap.is_some_and(|snap| snap.has_target_at(along, position, across, mods, SnapKinds::ALL))
+            })
         };
         let items = self.items;
         let pressed = (0..items.len()).flat_map(|index| {
