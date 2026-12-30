@@ -1,15 +1,15 @@
 //! `GraphScale`: the scale beside an inline graph (`GraphLayout::Inline`), in its property row's list cell: the graph's
 //! name with the legend of its curves, and the ends of its range.
 
-use craft_behavior::{Axis, Flow, Metrics, Sense};
+use craft_behavior::{Axis, Flow, Metrics, Selection, Sense};
 use craft_theme::Stateful;
-use craft_ui::contract::{Common, Component, Cx, MeasureCx, PaintUi, Props as _, Role, Styled as _};
+use craft_ui::contract::{Bind, Common, Component, Cx, MeasureCx, Meta as _, PaintUi, Props as _, Role, Styled as _};
 use craft_ui::primitives::TextRun;
 use craft_ui::runtime::env::Label;
-use craft_ui::style::{ComponentStyle, StyleColor, StyleCx, TextLook, TypeRole};
+use craft_ui::style::{ComponentStyle, StyleColor, StyleCx, TextLook, TypeRole, UiTokens, grown};
 use egui::{Pos2, Response, Vec2};
 
-use super::{GraphMode, VALUE_ROLE, dimension_inks};
+use super::{GraphEditor, GraphLayout, GraphMode, GraphRange, VALUE_ROLE};
 
 /// The look of a graph's scale: the name in the body type, the range's ends and the legend in the graph's value type.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
@@ -71,6 +71,13 @@ impl GraphScale {
         GraphScale::new("Value", GraphMode::Value, "1532.0").low("168.0").legend(["X", "Y"])
     }
 
+    /// The height the texts take in the roles `name` and `end`: an end of the range at the top and at the bottom, and
+    /// between them the name over the legend.
+    fn lines(tokens: &UiTokens, name: TypeRole, end: TypeRole) -> f32 {
+        let line = |role: TypeRole| tokens.typography.get(role).line_height;
+        (line(name) + line(end)).max(2.0 * line(end))
+    }
+
     fn name_run<'t>(name: &'t str, style: &GraphScaleStyle) -> TextRun<'t> {
         TextRun::new(name).role(style.name.role)
     }
@@ -86,11 +93,14 @@ impl Component for GraphScale {
     fn style(cx: &StyleCx<'_>, _: GraphScaleStyleKey) -> GraphScaleStyle {
         let c = &cx.tokens.color;
         let tokens = cx.tokens;
+        let selection = Selection::default();
+        let graph = GraphEditor::new(Label::default(), Bind::given(GraphRange::default()), &[], &selection).layout(GraphLayout::Inline);
+        let graph = cx.adjusted_style(GraphEditor::style(cx, graph.style_key()));
         GraphScaleStyle {
             metrics: Metrics::new(),
             name: TextLook::new(TypeRole::Body, Stateful::new(cx.color(c.text.normal))),
             end: TextLook::new(VALUE_ROLE, Stateful::new(cx.color(c.text.muted))),
-            dimensions: dimension_inks(cx),
+            dimensions: graph.dimensions,
             control: cx.control().height,
             gap: tokens.space.gap.inline,
         }
@@ -104,7 +114,8 @@ impl Component for GraphScale {
         Some(Axis::X)
     }
 
-    /// As high as the graph beside it, and as wide as the widest of its texts.
+    /// As high as the graph beside it, or as its texts where an app gave them a larger role, and as wide as the widest
+    /// of its texts.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let style = cx.style;
         let width = [
@@ -115,7 +126,8 @@ impl Component for GraphScale {
         ]
         .into_iter()
         .fold(0.0, f32::max);
-        Vec2::new(width, style.control * super::inline_plot(self.mode).controls())
+        let lines = grown(Self::lines(cx.tokens, style.name.role, style.end.role), Self::lines(cx.tokens, TypeRole::Body, VALUE_ROLE));
+        Vec2::new(width, (style.control * super::inline_plot(self.mode).controls()).max(lines))
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {

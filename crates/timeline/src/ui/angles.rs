@@ -98,7 +98,6 @@ pub struct AngleGridStyle {
     /// controls stand in from its picture area.
     #[style(closed = "the Record chip is placed by the same token; a `TokenAdjust` changes both")]
     record_inset: f32,
-    chip_horizontal_padding: f32,
     /// The corners of the name chips and of the plate behind the Record control.
     pub radius: CornerRadius,
 }
@@ -274,11 +273,12 @@ fn picture_rect(rect: Rect, picture: Option<(TextureId, Vec2)>) -> Rect {
 
 impl AngleCells<'_> {
     fn sample() -> Self {
-        let cells = Cow::Owned(vec![AngleCell::new("Camera 1"), AngleCell::new("Camera 2")]);
+        // One angle: the story's cell is small, and half of it has no room for a name's chip in larger margins.
+        let cells = Cow::Owned(vec![AngleCell::new("Camera 1")]);
         Self {
             common: Common::new(),
             cells,
-            cols: 2,
+            cols: 1,
             rows: 1,
             picture: None,
             active: None,
@@ -323,7 +323,6 @@ impl Component for AngleCells<'_> {
             chip_padding: t.space.gap.tight,
             chip_margin: t.space.gap.tight,
             record_inset: t.space.pad.regular,
-            chip_horizontal_padding: 2.0 * t.space.gap.tight,
             radius: cx.field().radius,
         }
     }
@@ -412,11 +411,9 @@ impl Component for AngleCells<'_> {
             let caption = cx.env.resolve(&cell.caption);
             let run = TextRun::new(caption.as_str()).role(TypeRole::Caption).color(cx.style.caption).elide();
             let room = r.shrink(outline + cx.style.chip_margin);
-            let layout = draw.layout(&run, (room.width() - cx.style.chip_horizontal_padding).max(0.0));
-            let chip = Rect::from_min_size(
-                pos2(room.left(), room.bottom() - layout.size().y - cx.style.chip_horizontal_padding),
-                layout.size() + Vec2::splat(cx.style.chip_horizontal_padding),
-            );
+            let padding = 2.0 * cx.style.chip_padding;
+            let layout = draw.layout(&run, (room.width() - padding).max(0.0));
+            let chip = Rect::from_min_size(pos2(room.left(), room.bottom() - layout.size().y - padding), layout.size() + Vec2::splat(padding));
             draw.fill(&PaintShape::Rect(chip, cx.style.radius), cx.style.chip);
             draw.galley(chip.min + Vec2::splat(cx.style.chip_padding), &layout);
         }

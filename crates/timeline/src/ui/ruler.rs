@@ -8,17 +8,17 @@ use craft_behavior::{Axis, CursorIcon, HitLevel, HitPriority, Metrics, NavMove, 
 use craft_ui::canvas::{Rulers, StepLadder, TickRule};
 use craft_ui::contract::Remember as _;
 use craft_ui::contract::{
-    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Name, Numeric, Outcome, PaintUi, PartsCx,
-    Pointer as _, Props, Role, Styled as _, WordSetCx as _,
+    Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Meta as _, Name, Numeric, Outcome, PaintUi,
+    PartsCx, Pointer as _, Props, Role, Styled as _, WordSetCx as _,
 };
 use craft_ui::primitives::{PaintShape, RulerFace, StrokeWidth, TextRun, Tick as TickMark, TickEdge, TickRank};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::{ActivateKeys, KeyUse};
-use craft_ui::style::{ComponentStyle, FocusLook, Stateful, StyleColor, StyleCx, TextLook, TypeRole, UiTokens};
+use craft_ui::style::{ComponentStyle, FocusLook, Stateful, StyleColor, StyleCx, TextLook, TypeRole, UiTokens, grown};
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
 use std::ops::Deref;
 
-use super::markers::{MarkerPlacement, strip_height};
+use super::markers::{MarkerPlacement, MarkerStrip};
 use super::view::{DivisionLook, TimeAxis, TimelineLook, division_look, time_axis, time_divisions};
 use super::{DragEvent, marked_edges, marked_range};
 use crate::clips::{SnapTargets, snap_floor, snap_nearest_cell};
@@ -55,6 +55,8 @@ const HEAD: PartKey = PartKey::new("head");
 
 /// The type role of the tick labels.
 const LABEL_ROLE: TypeRole = TypeRole::Caption;
+/// The type role of the label of a tick that starts a phrase.
+const PHRASE_ROLE: TypeRole = TypeRole::Label;
 
 /// The arm of a split-edit bracket as a share of its height, pointing into the span.
 const SPLIT_ARM_SHARE: f32 = 0.6;
@@ -375,6 +377,9 @@ pub struct TimelineRulerStyle {
     /// The work-area band above the body, a monitor's row over its In and Out band, and a lane header's room for ticks
     /// under its labels.
     pub band: f32,
+    /// `band` by the tokens.
+    #[style(closed = "it is what `band` starts from: a band an adjustment made higher shares no more of the marker row")]
+    own_band: f32,
     /// The render bar under the body.
     pub render: f32,
     /// The width of the pentagon head.
@@ -953,9 +958,20 @@ impl TimelineRuler<'_> {
         if self.look == RulerLook::Lane { 0.0 } else { style.markers }
     }
 
+    /// Whether the playhead's head is the standard look's triangle.
+    fn shows_triangle(&self, style: &TimelineRulerStyle) -> bool {
+        !self.hide_playhead
+            && match self.look {
+                RulerLook::Music => true,
+                RulerLook::Monitor => false,
+                RulerLook::Timeline | RulerLook::Lane => !style.video,
+            }
+    }
+
     /// How far below the top the ruler's own rows start. The timeline look's work-area band and the monitor look's top
     /// row share the bottom of the marker row, as production's bars ran under their flags, so the markers make the
-    /// ruler no taller than their row less the band: the monitor's In/Out band starts where the flags end.
+    /// ruler no taller than their row less the band: the monitor's In/Out band starts where the flags end. A band an app made
+    /// higher shares what the shared one does, so the flags keep their room.
     ///
     /// Under [`TimelineLook::Video`] the timeline look's flags stand a small inset below its top and the work-area band
     /// starts under them, as production's: its flags were the marker row's whole height.
@@ -963,7 +979,7 @@ impl TimelineRuler<'_> {
         let row = self.marker_row(style);
         match self.look {
             RulerLook::Timeline if style.video && row > 0.0 => row + style.marker_inset,
-            RulerLook::Timeline | RulerLook::Monitor => (row - style.band).max(0.0),
+            RulerLook::Timeline | RulerLook::Monitor => (row - style.band.min(style.own_band)).max(0.0),
             RulerLook::Lane | RulerLook::Music => row,
         }
     }
@@ -1082,8 +1098,8 @@ struct ShownTicks {
 /// ink), every other label in the ruler's label look.
 fn label_run<'t>(cx: &Cx<'_, TimelineRuler<'_>>, tick: &TimeTick, text: &'t str, phrases: &[Tick]) -> TextRun<'t> {
     let starts = matches!(tick.rank, TickRank::Major) && phrases.contains(&tick.at);
-    let look = if starts { &cx.style.phrase_label } else { &cx.style.label };
-    TextRun::new(text).role(look.role).color(cx.resolve(&look.color))
+    let (look, role) = if starts { (&cx.style.phrase_label, PHRASE_ROLE) } else { (&cx.style.label, LABEL_ROLE) };
+    TextRun::new(text).role(role).color(cx.resolve(&look.color))
 }
 
 /// The playhead's head. With `pentagon` (the monitor look, and [`TimelineLook::Video`]) a pentagon, square above its point, that stands on the bottom edge
@@ -1182,10 +1198,11 @@ impl Component for TimelineRuler<'_> {
             needs_render: cx.color(c.data.red),
             on_disk: cx.color(c.data.blue),
             label: TextLook::new(LABEL_ROLE, Stateful::new(cx.color(c.text.muted))),
-            phrase_label: TextLook::new(TypeRole::Label, Stateful::new(cx.color(c.text.normal))),
+            phrase_label: TextLook::new(PHRASE_ROLE, Stateful::new(cx.color(c.text.normal))),
             // a video editor's tick body is the label line over the ticks, and its render bar thinner
             body: if video { cx.tokens.typography.get(LABEL_ROLE).line_height + cx.tokens.size.handle.md } else { body_height(cx.tokens) },
             band: handle,
+            own_band: handle,
             render: if video { cx.tokens.stroke.thick } else { cx.tokens.stroke.heavy },
             head_width: cx.tokens.size.icon.glyph_sm,
             head_height: cx.tokens.size.icon.sm,
@@ -1200,7 +1217,12 @@ impl Component for TimelineRuler<'_> {
             bracket_height: handle,
             markers: match cx.env::<MarkerPlacement>() {
                 MarkerPlacement::Beside => 0.0,
-                MarkerPlacement::InRuler => strip_height(cx),
+                MarkerPlacement::InRuler => {
+                    let strip = MarkerStrip::new(Label::default(), &[]);
+                    let strip = cx.adjusted_style(MarkerStrip::style(cx, strip.style_key()));
+                    let padding = strip.metrics.padding;
+                    (strip.height + (padding.top + padding.bottom)).max(strip.metrics.min_size.y)
+                }
             },
             // the bar's top edge: as thick as its caps
             marker_reach: cx.tokens.stroke.thick,
@@ -1219,13 +1241,16 @@ impl Component for TimelineRuler<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let height = match self.look {
+        let rows = match self.look {
             RulerLook::Timeline => cx.style.height(),
             RulerLook::Monitor => cx.style.band + cx.style.line,
             RulerLook::Lane => cx.style.line + cx.style.band,
             RulerLook::Music => cx.style.music,
-        } + self.rows_top(cx.style);
-        Vec2::new(0.0, height)
+        };
+        // The soft edge of the triangle's point reaches about a line's width past it.
+        let head = if self.shows_triangle(cx.style) { grown(cx.style.head_side, cx.tokens.size.handle.sm) } else { 0.0 };
+        let head = if head > 0.0 { head + cx.tokens.stroke.thin } else { 0.0 };
+        Vec2::new(0.0, rows.max(head) + self.rows_top(cx.style))
     }
 
     fn sense(&self) -> Sense {
@@ -1469,7 +1494,7 @@ impl Component for TimelineRuler<'_> {
             draw.stroke(&PaintShape::Path(vec![top, Pos2::new(top.x, top.y + style.bracket_height)]), StrokeWidth::Medium, style.bracket);
             draw.stroke(&PaintShape::Path(vec![top, Pos2::new(top.x + arm, top.y)]), StrokeWidth::Medium, style.bracket);
             let tag = if bracket.audio { words.audio_tag.as_str() } else { words.video_tag.as_str() };
-            let layout = draw.layout(&TextRun::new(tag).role(style.label.role).color(color), f32::INFINITY);
+            let layout = draw.layout(&TextRun::new(tag).role(LABEL_ROLE).color(color), f32::INFINITY);
             // The tag sits beside its arm, kept inside the mark row: it is taller than the bracket.
             let at = centre - layout.size() / 2.0;
             let at = Pos2::new(at.x, at.y.min(split_row.bottom() - layout.size().y).max(split_row.top()));

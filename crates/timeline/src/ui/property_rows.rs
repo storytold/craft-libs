@@ -14,7 +14,7 @@ use craft_ui::buttons::{ActiveLook, IconButton, ToggleButton};
 use craft_ui::contract::{
     Access, Bind, BodyCx, Collection, CollectionEvent, CollectionProps, CollectionResponse, ColumnEvent, ColumnSpec, Common, Component,
     ContainerProps, Cx, ItemKeys, ItemOutput, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props, Role, Scroll, SelectMode,
-    Show as _, ShowCollection as _, ShowContainer as _, Sizing, clicked,
+    Show as _, ShowCollection as _, ShowContainer as _, Sizing, Styled as _, clicked,
 };
 use craft_ui::controls::disclosure::Disclosure;
 use craft_ui::layout_components::Stack;
@@ -1045,7 +1045,7 @@ impl Component for RowItem<'_> {
         let color = &cx.tokens.color;
         RowItemStyle {
             metrics: Metrics::new(),
-            name: TextLook::new(NAME_ROLE, Stateful::new(cx.color(color.text.normal))),
+            name: TextLook::new(NAME_ROLE, Stateful::new(cx.ink(cx.surface_ink))),
             icon: cx.color(color.accent.indicator),
             icon_side: cx.tokens.size.icon.sm,
             selected: cx.color(color.accent.soft),
@@ -1125,7 +1125,7 @@ impl Component for RowItem<'_> {
         }
         if let Some(name) = places.name {
             let role = if matches!(self.info.kind, RowKind::Heading) { HEADING_ROLE } else { NAME_ROLE };
-            draw.text(name, &TextRun::new(self.info.label.as_str()).role(role).elide());
+            draw.text(name, &TextRun::new(self.info.label.as_str()).role(role).color(cx.resolve(&style.name.color)).elide());
         }
     }
 

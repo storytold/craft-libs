@@ -16,7 +16,7 @@ use craft_ui::layout_components::{Row, Stack};
 use craft_ui::primitives::TextRun;
 use craft_ui::runtime::access::part_key;
 use craft_ui::runtime::env::{Env, Label};
-use craft_ui::style::{ComponentStyle, FocusLook, StyleColor, StyleCx};
+use craft_ui::style::{ComponentStyle, StyleColor, StyleCx};
 use egui::{Rect, Response, TextureId, Ui, Vec2, pos2};
 use std::sync::Arc;
 
@@ -113,8 +113,7 @@ pub struct TrimMonitorStyle {
     #[style(metrics)]
     #[style(closed = "the drag area is shown over the pictures' own rects")]
     metrics: Metrics,
-    #[style(focus)]
-    focus: FocusLook,
+    /// How far the pointer drags for one frame of trim, in points: `size.handle.sm`.
     pub step: f32,
     /// The number of frames shown during a drag: the trim kind's tone.
     pub ink: StyleColor,
@@ -363,7 +362,7 @@ impl Component for TrimDrag {
     type Output = TrimMonitorOutput;
 
     fn style(cx: &StyleCx<'_>, key: TrimDragStyleKey) -> TrimMonitorStyle {
-        TrimMonitorStyle { metrics: Metrics::new(), focus: cx.focus_look(), step: cx.tokens.size.handle.sm, ink: cx.tone(key.tone) }
+        TrimMonitorStyle { metrics: Metrics::new(), step: cx.tokens.size.handle.sm, ink: cx.tone(key.tone) }
     }
 
     fn sense(&self) -> Sense {
