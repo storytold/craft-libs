@@ -13,5 +13,6 @@ IDs through `Layer.members`; the independent, ordered `Document.operations` hold
 passes with their own `OperationSettings` and shape memberships. A shape may belong to multiple
 layers or operations. Dangling or duplicate memberships are pruned on load and save.
 
-Only format version 2 is supported. Files using the obsolete development schema (version 1) or
-any unsupported version are rejected; there is no migration or downgrade path.
+Format versions 2 to 4 are read. A file is written as version 2 unless its content needs a newer
+one (`Document::required_format_version`). Files using the obsolete development schema (version 1)
+or any unsupported version are rejected; there is no migration or downgrade path.

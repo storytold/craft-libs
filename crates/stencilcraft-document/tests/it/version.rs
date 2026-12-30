@@ -1,12 +1,13 @@
 //! Which format version a saved document carries, and what a reader of each version does with
 //! it. A document that uses nothing newer than the base version saves exactly as it always did.
-//! One that uses a newer feature saves under the newest version, so a build that reads only the
-//! base version refuses it by its header instead of reading part of it and saving the shorter
+//! One that uses a newer feature saves under the version that holds it, so a build that does not
+//! know that version refuses it by its header instead of reading part of it and saving the shorter
 //! document over the user's file.
 
 use craft_stencilcraft_document::{
-    DocError, Document, FORMAT_VERSION, Grid, Guide, GuideAxis, IMAGE_MEMBER_SINCE, Layer, NEWEST_FORMAT_VERSION, Operation, OperationKind,
-    OperationSettings, RasterImage, RasterMode, RasterSettings, STRATEGY_SINCE, Strategy, SweepSettings, TURNED_IMAGE_SINCE,
+    CombineOp, DocError, Document, FORMAT_VERSION, Grid, GroupKind, Guide, GuideAxis, IMAGE_MEMBER_SINCE, LINE_STYLE_SINCE, Layer, LineCap, LineJoin,
+    NEWEST_FORMAT_VERSION, Operation, OperationKind, OperationSettings, RasterImage, RasterMode, RasterSettings, STRATEGY_SINCE, ShapeProduction,
+    SourceGroup, Strategy, StrokeAlign, SweepSettings, TURNED_IMAGE_SINCE,
 };
 use kurbo::BezPath;
 use serde_json::{Value, json};
@@ -82,6 +83,16 @@ fn features() -> Vec<Feature> {
             let id = d.images[0].id;
             d.operations[1].members.push(id);
         }),
+        ("a corner join", |d| d.shapes[0].production.line_join = LineJoin::Bevel),
+        ("an end cap", |d| d.shapes[0].production.line_cap = LineCap::Round),
+        ("a stroke position", |d| d.shapes[0].production.line_position = StrokeAlign::Outside),
+        ("a dash pattern", |d| d.shapes[0].production.line_dash_mm = vec![2.0, 1.5]),
+        ("a line style on a shape a Combine keeps", |d| {
+            let mut member = d.shapes[0].clone();
+            member.production.line_join = LineJoin::Round;
+            let path = member.path.clone();
+            d.shapes[1].production.group = Some(Box::new(SourceGroup { kind: GroupKind::Combine(CombineOp::Unite), members: vec![member], path }));
+        }),
     ]
 }
 
@@ -96,6 +107,11 @@ fn newest_document() -> Result<Document, Box<dyn std::error::Error>> {
     photo.settings.strategy = Some(Strategy::Raster);
     photo.settings.raster = Some(raster());
     doc.operations.push(photo);
+    let line = &mut doc.shapes[0].production;
+    line.line_join = LineJoin::Bevel;
+    line.line_cap = LineCap::Round;
+    line.line_position = StrokeAlign::Outside;
+    line.line_dash_mm = vec![2.0, 1.5];
     Ok(doc)
 }
 
@@ -124,13 +140,13 @@ fn a_document_with_nothing_newer_keeps_the_base_version_byte_for_byte() -> TestR
 }
 
 #[test]
-fn each_newer_feature_on_its_own_moves_the_file_to_the_newest_version() -> TestResult {
-    for (name, apply) in features() {
+fn each_newer_feature_on_its_own_moves_the_file_to_its_version() -> TestResult {
+    for ((name, apply), (_, since)) in features().into_iter().zip(expected_rows()) {
         let mut doc = base_document()?;
         apply(&mut doc);
-        assert_eq!(doc.required_format_version(), NEWEST_FORMAT_VERSION, "{name}");
+        assert_eq!(doc.required_format_version(), since, "{name}");
         let saved = doc.save_json()?;
-        assert_eq!(header_version(&saved)?, NEWEST_FORMAT_VERSION, "{name}");
+        assert_eq!(header_version(&saved)?, since, "{name}");
         // The new reader reads it back whole, and saving again changes nothing.
         let back = Document::load_json(&saved)?;
         assert_eq!(back, doc, "{name}: round trip");
@@ -158,7 +174,7 @@ fn the_version_follows_the_content_in_both_directions() -> TestResult {
     for (name, apply) in features() {
         let mut doc = base_document()?;
         apply(&mut doc);
-        assert_eq!(doc.required_format_version(), NEWEST_FORMAT_VERSION, "{name}");
+        assert_ne!(doc.required_format_version(), FORMAT_VERSION, "{name}");
         // Take the feature away again and the file goes back to the base version and its bytes:
         // no blanket bump, and nothing newer than the content needs.
         let mut undone = Document::load_json(&doc.save_json()?)?;
@@ -168,6 +184,9 @@ fn the_version_follows_the_content_in_both_directions() -> TestResult {
         undone.operations[1].settings.raster = None;
         let image = undone.images[0].id;
         undone.operations[1].members.retain(|id| *id != image);
+        for shape in &mut undone.shapes {
+            shape.production = ShapeProduction::default();
+        }
         assert_eq!(undone.required_format_version(), FORMAT_VERSION, "{name}");
         assert_eq!(undone.save_json()?, BASE_GOLDEN, "{name}");
     }
@@ -200,11 +219,13 @@ fn newer_fields_in_a_base_version_file_are_kept_and_the_file_is_promoted_on_save
     value["images"][0]["rotation_deg"] = json!(45.0);
     value["operations"][1]["settings"]["strategy"] = json!("fill");
     value["operations"][1]["settings"]["fill"] = json!({"line_interval_mm": 0.3});
+    value["shapes"][0]["production"]["line_join"] = json!("round");
     assert_eq!(value["stencilcraft"]["version"], FORMAT_VERSION);
     let doc = Document::load_json(&value.to_string())?;
     assert_eq!(doc.images[0].rotation_deg, 45.0);
     assert_eq!(doc.operations[1].settings.strategy, Some(Strategy::Fill));
     assert_eq!(doc.operations[1].settings.fill.as_ref().map(|s| s.line_interval_mm), Some(0.3));
+    assert_eq!(doc.shapes[0].production.line_join, LineJoin::Round);
     let saved = doc.save_json()?;
     assert_eq!(header_version(&saved)?, NEWEST_FORMAT_VERSION);
     assert_eq!(Document::load_json(&saved)?, doc);
@@ -220,7 +241,7 @@ fn an_image_member_is_kept_whichever_supported_version_the_file_names() -> TestR
         value["stencilcraft"]["version"] = json!(version);
         let doc = Document::load_json(&value.to_string())?;
         assert_eq!(doc.operations[1].members.len(), 2, "version {version}: the image stays a member");
-        assert_eq!(header_version(&doc.save_json()?)?, NEWEST_FORMAT_VERSION);
+        assert_eq!(header_version(&doc.save_json()?)?, IMAGE_MEMBER_SINCE);
     }
     Ok(())
 }
@@ -290,6 +311,11 @@ fn expected_rows() -> Vec<(&'static str, u64)> {
         ("a strategy override or Fill or Raster settings", STRATEGY_SINCE),
         ("a strategy override or Fill or Raster settings", STRATEGY_SINCE),
         ("an image held by an operation", IMAGE_MEMBER_SINCE),
+        ("a line style", LINE_STYLE_SINCE),
+        ("a line style", LINE_STYLE_SINCE),
+        ("a line style", LINE_STYLE_SINCE),
+        ("a line style", LINE_STYLE_SINCE),
+        ("a line style", LINE_STYLE_SINCE),
     ]
 }
 
@@ -328,7 +354,7 @@ fn saving_at_a_version_below_what_the_content_needs_is_refused_and_names_it() ->
         let (feature, _) = doc.newer_format_features().remove(0);
         assert!(message.contains(feature), "{name}: {message}");
         // At the version it needs, the same bytes as `save_json`; nothing was dropped to fit.
-        assert_eq!(doc.save_json_at(NEWEST_FORMAT_VERSION)?, doc.save_json()?, "{name}");
+        assert_eq!(doc.save_json_at(doc.required_format_version())?, doc.save_json()?, "{name}");
     }
     Ok(())
 }
@@ -339,7 +365,8 @@ fn saving_at_a_higher_version_than_needed_writes_the_asked_header_and_nothing_el
     assert_eq!(doc.save_json_at(FORMAT_VERSION)?, BASE_GOLDEN);
     let forced = doc.save_json_at(NEWEST_FORMAT_VERSION)?;
     assert_eq!(header_version(&forced)?, NEWEST_FORMAT_VERSION);
-    assert_eq!(forced.replace("\"version\": 3", "\"version\": 2"), BASE_GOLDEN, "only the header differs");
+    let newest_header = format!("\"version\": {NEWEST_FORMAT_VERSION}");
+    assert_eq!(forced.replace(&newest_header, "\"version\": 2"), BASE_GOLDEN, "only the header differs");
     assert_eq!(Document::load_json(&forced)?, doc);
     assert!(!base_version_reader_accepts(&forced));
     Ok(())

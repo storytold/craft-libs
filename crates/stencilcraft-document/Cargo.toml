@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 craft-atomic = { workspace = true }
+craft-draw = { workspace = true }
 craft-stencilcraft-format = { workspace = true }
 craft-svg = { workspace = true }
 kurbo = { workspace = true, features = ["serde"] }

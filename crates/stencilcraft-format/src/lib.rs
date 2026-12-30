@@ -38,7 +38,7 @@ pub const FORMAT_VERSION: u64 = 2;
 /// emits a version above [`FORMAT_VERSION`] only for content a base-version reader would lose
 /// ([`File::to_json_pretty_at`]), so a build that reads only the base version refuses that file
 /// by its version instead of silently dropping what it does not know.
-pub const NEWEST_FORMAT_VERSION: u64 = 3;
+pub const NEWEST_FORMAT_VERSION: u64 = 4;
 /// The first version whose files may hold an image turned by `rotation_deg`.
 pub const TURNED_IMAGE_SINCE: u64 = 3;
 /// The first version whose operations may carry a strategy override, Fill settings or Raster
@@ -46,6 +46,9 @@ pub const TURNED_IMAGE_SINCE: u64 = 3;
 pub const STRATEGY_SINCE: u64 = 3;
 /// The first version whose operations may hold an image among their members.
 pub const IMAGE_MEMBER_SINCE: u64 = 3;
+/// The first version whose shapes may carry a corner join, end cap, stroke position or dash
+/// pattern other than the default.
+pub const LINE_STYLE_SINCE: u64 = 4;
 /// The top-level member containing the format header.
 pub const HEADER_KEY: &str = "stencilcraft";
 
@@ -602,11 +605,11 @@ mod tests {
         assert!(matches!(File::<TypedFields>::read_typed(wrong_header), Err(Error::NotStencilCraft)));
         assert!(matches!(File::<TypedFields>::read_typed_from(Cursor::new(wrong_header)), Err(Error::NotStencilCraft)));
 
-        let future_version = r#"{"stencilcraft":{"name":"stencilcraft","version":4},"board":{}}"#;
-        assert!(matches!(File::<TypedFields>::read_typed(future_version), Err(Error::Version { found: 4, supported: NEWEST_FORMAT_VERSION })));
+        let future_version = r#"{"stencilcraft":{"name":"stencilcraft","version":5},"board":{}}"#;
+        assert!(matches!(File::<TypedFields>::read_typed(future_version), Err(Error::Version { found: 5, supported: NEWEST_FORMAT_VERSION })));
         assert!(matches!(
             File::<TypedFields>::read_typed_from(Cursor::new(future_version)),
-            Err(Error::Version { found: 4, supported: NEWEST_FORMAT_VERSION })
+            Err(Error::Version { found: 5, supported: NEWEST_FORMAT_VERSION })
         ));
 
         let obsolete = r#"{"stencilcraft":{"name":"stencilcraft","version":1}}"#;

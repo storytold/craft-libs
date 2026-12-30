@@ -5114,6 +5114,7 @@ name = "craft-stencilcraft-document"
 version = "0.1.0"
 dependencies = [
  "craft-atomic",
+ "craft-draw",
  "craft-stencilcraft-format",
  "craft-svg",
  "kurbo",

@@ -3,11 +3,12 @@
 Reader and writer for the versioned `.stencilcraft` JSON file. The file is a v2 envelope: a
 JSON header `{"stencilcraft":{"name":"stencilcraft","version":2}}` (`FORMAT_VERSION` 2) with
 the document fields sharing the top-level object with the header. `FORMAT_VERSION` (2) is
-the base version, written unless the content needs more; `NEWEST_FORMAT_VERSION` (3) is the
-newest the crate reads. Readers accept versions 2 and 3 and reject every other version. A
-writer picks version 3 only for content a version 2 reader would lose (`File::to_json_pretty_at`;
-`craft-stencilcraft-document` chooses), so a build that reads only version 2 refuses that file by
-its header instead of reading part of it. `DocumentFields` owns field names,
+the base version, written unless the content needs more; `NEWEST_FORMAT_VERSION` (4) is the
+newest the crate reads. Readers accept versions 2 to 4 and reject every other version. A
+writer picks a higher version only for content an older reader would lose
+(`File::to_json_pretty_at`; `craft-stencilcraft-document` chooses), so an older build refuses
+that file by its header instead of reading part of it. Version 3 holds turned images, strategy
+settings and images in operations; version 4 holds line styles. `DocumentFields` owns field names,
 flattening, required fields, defaults, and omission of default
 canvas members. Its type parameters let consumers use their typed model fields directly;
 `File::<DocumentFields<...>>::read_typed` and `to_json_pretty` handle the shared schema and
