@@ -251,7 +251,8 @@ pub fn unknown_tokens(template: &str) -> Vec<String> {
 /// Expand `template` for `input` (sequence number `seq`) into a file name with `input`'s
 /// extension. A template that comes out empty keeps the original name (`photo` if that is empty
 /// too). In a name too long for a file system, the longest values taken from the file are cut to
-/// fit; typed text, numbers and dates stay.
+/// fit; typed text, numbers and dates stay. Typed text too long alone is cut with all that follows
+/// it, so files that differ only in a number there get the same name.
 pub fn expand(template: &str, input: &NameInput, seq: usize) -> String {
     let (stem, ext) = split_ext(&input.file_name);
     let limit = NameLimit::beside(&input.file_name);

@@ -20,6 +20,8 @@ metadata that is.
 - A name stays within the 255 bytes a file system holds (255 UTF-16 code units when the original has
   more bytes than that): the longest values taken from the file are cut, and typed text, numbers and
   dates stay, so numbered files keep different names. Folder levels and names from parts do the same.
+  Only typed text too long alone is cut with all that follows it, numbers too, so such names can be
+  the same.
 - `expand_folder` gives folder levels for a folder template; a value can never add a level or climb
   out, and `folder_template_error` says why a template can't be used.
 - `expand_tokens` / `expand_tokens_with` replace the tokens only, the second with the caller's extra

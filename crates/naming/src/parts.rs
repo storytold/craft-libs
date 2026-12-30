@@ -135,7 +135,9 @@ fn clean_ext(ext: &str) -> String {
 /// The name of the file at `index` (from 0) in a list saved with `parts`, the serial number
 /// `serial` and the extension `ext` (with or without its dot; empty for none). Characters a file
 /// name can't hold become `-`; parts that come out empty (no parts, or only an empty date) keep the
-/// original name. A name too long for a file system has the document name cut to fit.
+/// original name. A name too long for a file system has the document name cut to fit;
+/// typed text too long alone is cut with all that follows it, the serial number too. `ext` is never
+/// cut, so one that leaves no room for a name (250 bytes or more) can give a longer name.
 pub fn name_from_parts(parts: &[NamePart], input: &NameInput, serial: u32, index: usize, ext: &str) -> String {
     let (stem, _) = split_ext(&input.file_name);
     let limit = NameLimit::beside(&input.file_name);

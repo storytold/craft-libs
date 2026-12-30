@@ -282,8 +282,6 @@ fn windows_device_names_become_ordinary_names() {
     }
 }
 
-/// The extension asked for is kept as it is, even one that spells a device name; the device check
-/// is for the part before the first dot.
 /// Names a file system refuses can't be saved. What tells the files apart stays.
 #[test]
 fn a_long_value_is_cut_to_a_name_a_file_system_holds() {
@@ -309,8 +307,17 @@ fn a_long_value_is_cut_to_a_name_a_file_system_holds() {
     let name = name_from_parts(&parts, &long, 7, 0, "jpeg");
     assert!(name.len() <= 255 && name.starts_with("NNN") && name.ends_with("N_web_07.jpeg"), "{name}");
     // Typed text alone.
-    assert!(name_from_parts(&[NamePart::Text("t".repeat(400))], &long, 7, 0, "jpeg").ends_with("t.jpeg"));
+    let name = name_from_parts(&[NamePart::Text("t".repeat(400))], &long, 7, 0, "jpeg");
+    assert!(name.len() <= 255 && name.ends_with("t.jpeg"), "{name}");
+    // Cut to a device name, which gains a dash.
+    let name = name_from_parts(&[NamePart::Text("CONTEST".into())], &long, 7, 0, &"e".repeat(251));
+    assert!(name.len() <= 255 && name.starts_with("CO"), "{name}");
     assert!(expand(&"t".repeat(400), &long, 1).len() <= 255);
+    // Spaces at the start are dropped, so they don't use up the length.
+    let mut spaced = NameInput::sample();
+    spaced.title = " ".repeat(256) + &"A".repeat(256);
+    assert!(expand("{title}", &spaced, 1).starts_with("AAA"));
+    assert!(expand_folder("{title}", &spaced, 1)[0].starts_with("AAA"));
     // The end of the original name isn't lost to a cut.
     let numbered = NameInput::new(format!("{}0042.CR3", "n".repeat(247)));
     assert!(expand("{name} {num}", &numbered, 1).ends_with("n 0042.CR3"));
@@ -322,6 +329,8 @@ fn a_long_value_is_cut_to_a_name_a_file_system_holds() {
     assert!(units(&name) <= 255 && units(&name) > 240 && name.ends_with("_1.CR3"), "{name}");
 }
 
+/// The extension asked for is kept as it is, even one that spells a device name; the device check
+/// is for the part before the first dot.
 #[test]
 fn an_extension_is_kept_even_when_it_spells_a_device_name() {
     let input = &shoot(1)[0];

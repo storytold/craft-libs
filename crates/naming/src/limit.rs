@@ -43,11 +43,13 @@ impl NameLimit {
     pub(crate) fn fit(self, extension: &str, build: impl Fn(usize) -> String) -> String {
         let taken = if extension.is_empty() { 0 } else { self.len(extension) + 1 };
         let room = MAX_NAME.saturating_sub(taken).max(1);
-        let whole = sanitize(&build(usize::MAX));
+        let built = build(usize::MAX);
+        let whole = sanitize(&built);
         if self.len(&whole) <= room {
             return whole;
         }
-        let (mut fits, mut too_long) = (None, room + 1);
+        // Not `room`: spaces and dots at the start of a value don't count, as `sanitize` drops them.
+        let (mut fits, mut too_long) = (None, self.len(&built) + 1);
         let mut least = 0;
         while least < too_long {
             let most = least + (too_long - least) / 2;
@@ -59,6 +61,8 @@ impl NameLimit {
                 too_long = most;
             }
         }
-        fits.unwrap_or_else(|| sanitize(self.cut(&whole, room)))
+        // A cut that leaves a device name gains a `-`, which may no longer fit.
+        let cuts = || (1..=room).rev().map(|n| sanitize(self.cut(&whole, n))).find(|name| self.len(name) <= room);
+        fits.or_else(cuts).unwrap_or_default()
     }
 }
