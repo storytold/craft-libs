@@ -19,6 +19,9 @@ use super::words::RawDevelopWords;
 /// The least distance on screen, in points, that shows.
 const VISIBLE: f64 = 0.1;
 
+/// The least width and height, in points, of each of two pictures.
+const LEAST_PANE: f32 = 8.0;
+
 /// How the preview shows the picture before and after the settings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -76,10 +79,12 @@ impl RawBeforeAfter {
         }
     }
 
-    /// The rects of the two pictures in `ui`, `None` for a view of one picture.
+    /// The rects of the two pictures in `ui`, `None` for a view of one picture, or where there is no room for two: the
+    /// picture after the settings shows alone then.
     pub(super) fn panes(self, ui: &Ui) -> Option<[Rect; 2]> {
         let two = self != RawBeforeAfter::Single && !self.is_split();
-        two.then(|| self.parts(ui.available_rect_before_wrap(), ui.spacing().item_spacing.x))
+        let panes = two.then(|| self.parts(ui.available_rect_before_wrap(), ui.spacing().item_spacing.x));
+        panes.filter(|panes| panes.iter().all(|pane| pane.is_finite() && pane.size().min_elem() >= LEAST_PANE))
     }
 
     /// Over the picture after the settings in the canvas `rect`: the half before them, in a split view, and the names of

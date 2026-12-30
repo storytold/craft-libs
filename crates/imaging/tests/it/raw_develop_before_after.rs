@@ -287,3 +287,61 @@ fn a_refused_batch_leaves_a_drag_of_the_before_picture_alone() {
     assert_eq!(field(&host, "beforeAfter"), "single");
     assert!((center(&host, &fixture) - start).hypot() < 1.0, "a batch that succeeds ends the drag");
 }
+
+#[trial]
+fn a_drag_of_either_picture_that_the_grid_key_hides_does_not_come_back_later() {
+    for two in [true, false] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let mut fixture = fixture(&host, &Rc::new(Cell::new(false)));
+        let source = Source::new();
+        host.borrow_mut().open(HostedWorkspace::new(RawDevelopWorkspace::new(open(RawTarget::OpenRaw)), source.clone()));
+        fixture.idle(10);
+        let start = if two {
+            dragging(&host, &mut fixture, &source).0
+        } else {
+            focus_canvas(&mut fixture);
+            for _ in 0..4 {
+                fixture.key(Key::Equals, Modifiers::COMMAND).idle(2);
+            }
+            let start = center(&host, &fixture);
+            let preview = canvases(&fixture)[0];
+            fixture.drag_hold_at(preview.center(), Vec2::new(-40.0, -20.0)).idle(2);
+            start
+        };
+        let at = canvases(&fixture)[0].center();
+        fixture.key(Key::G, Modifiers::NONE).idle(4);
+        assert_eq!(field(&host, "browse")["grid"], true);
+        fixture.frame(vec![pointer::release(at)]).idle(4);
+        set_all(&host, &mut fixture, &source, &[("browse", json!({"grid": false}))]).expect("the field");
+        assert!((center(&host, &fixture) - start).hypot() < 1.0, "two {two}: the preview is where the drag found it");
+        set_all(&host, &mut fixture, &source, &[("view", json!(400.0))]).expect("the field");
+        fixture.key(Key::Z, Modifiers::NONE).idle(4);
+        assert_eq!(field(&host, "view"), 400.0, "two {two}: a later zoom stays");
+    }
+}
+
+#[trial]
+fn a_window_too_narrow_for_two_pictures_shows_the_one_after_the_settings() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let mut fixture = fixture(&host, &Rc::new(Cell::new(false)));
+    let source = Source::new();
+    host.borrow_mut().open(HostedWorkspace::new(RawDevelopWorkspace::new(open(RawTarget::OpenRaw)), source.clone()));
+    fixture.idle(4);
+    for view in ["leftRight", "topBottom", "leftRightSplit", "topBottomSplit"] {
+        set(&host, &mut fixture, &source, json!(view)).expect("a view");
+        let mut counts = Vec::new();
+        // Down to the narrowest the window goes, and wide again.
+        for width in [1400.0, 900.0, 880.0, 860.0, 760.0, 700.0, 640.0, 1400.0] {
+            fixture.room(Vec2::new(width, 480.0)).idle(4);
+            for pane in canvases(&fixture) {
+                fixture.frame(vec![pointer::moved(pane.center())]).frame(vec![pointer::zoom_wheel(120.0)]).idle(4);
+            }
+            counts.push(canvases(&fixture).len());
+            assert!(field(&host, "view").as_f64().is_some_and(|zoom| zoom > 0.0) || field(&host, "view") == "fit", "{view} at {width}");
+        }
+        assert!(counts.iter().all(|count| *count > 0), "{view}: a picture shows at every width: {counts:?}");
+        if view == "leftRight" {
+            assert_eq!((counts[0], counts[1], counts[7]), (2, 1, 2), "two where there is room: {counts:?}");
+        }
+    }
+}

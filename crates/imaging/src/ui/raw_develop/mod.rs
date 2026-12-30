@@ -992,6 +992,18 @@ impl RawDevelopWorkspace {
         };
     }
 
+    /// Where the grid, `on`, hides the pictures, a drag on one ends: the view it began with would come back when the
+    /// pictures show again, over any zoom made meanwhile.
+    fn hide_pictures(&mut self, ctx: &Context, on: bool) {
+        if !on || self.canvas.is_none() {
+            return;
+        }
+        self.end_gesture(ctx, CancelReason::Removed);
+        if let Some(back) = self.canvas.take().and_then(|canvas| FullWindowCanvas::take_cancelled_view(ctx, canvas)) {
+            self.view = self.view.took(back);
+        }
+    }
+
     /// Applies what the Color Sampler tool asked for to the points.
     fn take_sampler_events(&mut self) {
         let size = [self.size.width, self.size.height];
@@ -1370,8 +1382,6 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                         _ => {}
                     }
                 }
-                // A command that ended a drag of the before picture put the view back.
-                view = w.view;
 
                 // One develop for each settings, demosaic, visible part and zoom: Before and a samplers change start none.
                 // A develop still running for older settings runs on and shows; the newest settings' job is submitted
@@ -1431,6 +1441,9 @@ impl FullWindowWorkspace for RawDevelopWorkspace {
                     let browse = browse.borrow();
                     (browse.orientation == StripOrientation::Vertical, show_strip && browse.grid)
                 };
+                w.hide_pictures(&ctx, grid_on);
+                // A command, or the grid, that ended a drag of a picture put the view back.
+                view = w.view;
                 let marks_on = w.target == RawTarget::OpenRaw && !items.is_empty();
                 let offers_save = !w.save_formats.is_empty();
                 let current = Cell::new(w.current);
