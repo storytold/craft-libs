@@ -289,6 +289,9 @@ pub(crate) fn pf(p: &ParaProps, cx: &mut TextCtx) -> Vec<u8> {
     }
     if let Some(tabs) = &p.tabs {
         mask |= 1 << 20;
+        if tabs.len() > 64 {
+            cx.lost.push("tab stops past a paragraph's sixty-fourth");
+        }
         let tabs = &tabs[..tabs.len().min(64)];
         body.extend_from_slice(&(tabs.len() as u16).to_le_bytes());
         for t in tabs {
