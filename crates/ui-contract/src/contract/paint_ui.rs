@@ -247,9 +247,13 @@ impl PaintUi<'_> {
     /// The label step of `labelled`, with the label column `column` says.
     fn label_step<C: Show>(&mut self, key: impl Hash + Debug, rect: Rect, label: Label, side: SideLabel, child: C, column: Column) -> C::Output {
         let id = self.id.with(key);
-        self.note_shown(rect);
         let env = Env::of(self.ui);
+        // A change can make the child inert, so it runs before the check. It runs once: `child_with` finds it done.
         let mut child = super::changed(child, &env);
+        if label::drops_inert(&env, id, &child) {
+            return self.child_with(id, rect, child, None, None);
+        }
+        self.note_shown(rect);
         let under = label::leaf_under(&env, &side, &child, (self.enabled, self.size));
         let beside = side.layout == label::FieldLayout::Beside;
         // A label joins the group's column only where the column, the gap and the child's least fit `rect`; in a

@@ -127,6 +127,9 @@ pub(crate) trait ShapeHooks<C: Component> {
     /// Where steps 6 to 16 run.
     fn host(&mut self, comp: &C, at: HostCx<'_>) -> Box<dyn Host>;
 
+    /// The component is inert in this pass, so `host` is not asked: a layer it showed before is hidden.
+    fn unhosted(&self, _comp: &C, _ctx: &Context, _id: Id) {}
+
     /// The host asked the component to close after its passes (a dismissal rule of the layer fired).
     fn dismissed(&mut self, _comp: &mut C, _cx: &mut Cx<'_, C>, _why: CloseReason) {}
 
@@ -621,6 +624,7 @@ pub(crate) trait Erased {
     fn extent(&mut self, ui: &Ui, place: &Env, at: ShowAt, id: Id, scx: &StyleCx<'_>) -> Vec2;
     fn pad(&self, tokens: &UiTokens) -> f32;
     fn host(&mut self, at: HostCx<'_>) -> Box<dyn Host>;
+    fn unhosted(&self, ctx: &Context, id: Id);
     fn record(&mut self, stage: &mut MemoryStage, ctx: &Context, id: Id);
 }
 
@@ -2541,8 +2545,15 @@ fn run_passes(
     core.pointer_group = Some(env.sweep_group.unwrap_or_else(|| ui.scope_id()));
     core.faded = begun.facts.faded && !resolved.enabled;
     // 6 to 16, in the host's `Ui`, once per call of the host.
-    let mut host: Box<dyn Host> =
-        if begun.inert { Box::new(Inline) } else { t.host(HostCx { ui: &*ui, env, id, label: &begun.step1.label, size: sizes.size }) };
+    let mut host: Box<dyn Host> = if begun.inert {
+        // The host of its shape does not run, so nothing else ends the layer it showed in the pass before.
+        if !begun.sizing {
+            t.unhosted(&begun.ctx, id);
+        }
+        Box::new(Inline)
+    } else {
+        t.host(HostCx { ui: &*ui, env, id, label: &begun.step1.label, size: sizes.size })
+    };
     let mut real = false;
     t.with_cx(&mut core, &*begun.style, &mut |e| {
         real = passes(e, &mut *host, ui, (at, tip.take()), (begun, resolved, sizes));

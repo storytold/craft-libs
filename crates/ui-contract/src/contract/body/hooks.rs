@@ -126,6 +126,14 @@ impl<C: Container> ShapeHooks<C> for BodyHooks<'_> {
         self.host_in(comp.props(Internal::new()), at)
     }
 
+    #[inline(never)]
+    fn unhosted(&self, comp: &C, ctx: &Context, id: Id) {
+        let props = comp.props(Internal::new());
+        if matches!(props.mount, Mount::Layer(_) | Mount::FullWindow | Mount::Viewport { .. }) {
+            crate::contract::overlay::forget_layer(ctx, id, props.owner.unwrap_or(id));
+        }
+    }
+
     /// A container that is an instance of its command scope sees itself in its own context's chain, so a focused
     /// container (a canvas) is the instance its chords and the commands it takes reach.
     #[inline(never)]

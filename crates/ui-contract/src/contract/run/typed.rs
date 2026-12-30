@@ -358,6 +358,11 @@ impl<C: Component> Erased for Typed<'_, '_, C> {
     }
 
     #[inline(never)]
+    fn unhosted(&self, ctx: &Context, id: Id) {
+        self.hooks.unhosted(self.comp.get_ref(), ctx, id);
+    }
+
+    #[inline(never)]
     fn record(&mut self, stage: &mut MemoryStage, ctx: &Context, id: Id) {
         self.hooks.record(stage, ctx, id);
     }

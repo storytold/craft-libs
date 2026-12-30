@@ -21,4 +21,6 @@ pub use props::{
     HeadCaptionColon, InsideLabel, InspectorLabelColumn, LabelGap, LabelKind, LabelPress, LabelScheme, LinkLabelInk, LinkLabelUnderline, Scrub,
     SideLabel, UncaptionedRows, child_inset,
 };
-pub(crate) use step::{LabelIn, LeafLabel, Trailing, flow_leaf, in_column, leaf, leaf_under, report_after_reach, run, show_leaf_in_flow};
+pub(crate) use step::{
+    LabelIn, LeafLabel, Trailing, drops_inert, flow_leaf, in_column, leaf, leaf_under, report_after_reach, run, show_leaf_in_flow,
+};

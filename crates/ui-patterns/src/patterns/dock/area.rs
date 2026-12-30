@@ -384,10 +384,10 @@ struct AreaMemory<P> {
     window_floor: u64,
     /// The group that last held key focus, by the panel it showed: the current group when the host names none.
     focused: Option<P>,
-    /// How many passes ran a memoized column ([`Report::column_ran`]). A stepped column's kept height
-    /// ([`Pass::stepped_key`]) follows it, so the column is measured again after a run that may have changed what it
-    /// shows (input reached it, or its version changed).
-    column_runs: u64,
+    /// How many passes ran each memoized column, by its first panel ([`Report::columns_ran`]). A stepped column's kept
+    /// height ([`Pass::stepped_key`]) follows its own count, so the column is measured again after a run that may have
+    /// changed what it shows (input reached it, or its version changed), and not after a run of another column.
+    column_runs: HashMap<PanelKey, u64>,
     /// Whether the config laid the docks over the canvas in the last pass ([`DockConfig::docks_over_canvas`]).
     docks_over: Option<bool>,
 }
@@ -620,7 +620,7 @@ impl<P> Default for AreaMemory<P> {
             ended_drag: None,
             window_floor: 0,
             focused: None,
-            column_runs: 0,
+            column_runs: HashMap::new(),
             docks_over: None,
         }
     }
@@ -774,8 +774,8 @@ struct Report<P> {
     /// Whether the dividers of the docked tree showed over the canvas ([`Pass::over_dividers`]) this pass; `None` when none
     /// showed.
     dividers: Option<bool>,
-    /// Whether a memoized column ran this pass rather than replaying ([`column_view`]).
-    column_ran: bool,
+    /// The first panels of the memoized columns that ran this pass rather than replaying ([`column_view`]).
+    columns_ran: Vec<PanelKey>,
     /// The docks and groups that lie over the canvas ([`TreeAt::over`]), each with its frame: the tree lays them out and
     /// the area shows them after the views shown apart from the tree, so they show over the canvas.
     over: Vec<Over>,
@@ -1104,7 +1104,7 @@ struct Scene<'s, P> {
     /// The style of the `Ui` the area was shown in, which the bodies of `PanelSpec::host_body` panels lay out with.
     host_style: &'s HostStyle,
     /// [`AreaMemory::column_runs`] as the pass began.
-    column_runs: u64,
+    column_runs: HashMap<PanelKey, u64>,
     /// The workspace is locked (`DockArea::locked`).
     locked: bool,
 }
@@ -1418,7 +1418,7 @@ fn column_view<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(view: &mut 
     let cell = view.at.cell;
     // A run of the replay audit stands in for a replay, which leaves the stepped heights as they are.
     if !crate::runtime::in_audit_run(ui.ctx()) {
-        view.pass.report.column_ran = true;
+        view.pass.report.columns_ran.extend(view.column.panels().next().map(PanelKey::of));
     }
     view.pass.column(ui, &view.name, view.column, view.at.clone(), view.id);
     // The column takes no room in flow; the run covers its cell, so the pointer over it runs it again.
@@ -2224,7 +2224,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         floated: current.floated(),
         rail_footer,
         host_style,
-        column_runs: memory.column_runs,
+        column_runs: memory.column_runs.clone(),
         locked: model.locked,
     };
     let host: RefCell<&mut dyn DockPanels<P>> = RefCell::new(panels);
@@ -2252,7 +2252,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
             picks: Vec::new(),
             split: EditEvents::new(),
             dividers: None,
-            column_ran: false,
+            columns_ran: Vec::new(),
             over: Vec::new(),
         },
         dock: id,
@@ -2380,8 +2380,9 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     }
     pass.fit_icon_drag(ui, body);
     let mut report = pass.report;
-    if report.column_ran {
-        memory.column_runs = memory.column_runs.wrapping_add(1);
+    for first in std::mem::take(&mut report.columns_ran) {
+        let runs = memory.column_runs.entry(first).or_insert(0);
+        *runs = runs.wrapping_add(1);
     }
     let label: Arc<str> = Arc::from(body.words::<DockWords>().move_window.as_str());
     let moved = moved.map(|mut moved| {
@@ -4556,7 +4557,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     }
 
     /// The key of the height of the stepped `column` measured at `width` ([`Pass::stepped_height`]): the area's
-    /// ([`Pass::area_key`]), the dock's sizes, the width, the scale, the area's column runs
+    /// ([`Pass::area_key`]), the dock's sizes, the width, the scale, the column's own runs
     /// ([`AreaMemory::column_runs`]), what the scope hands down ([`Env::inherited_key`]), the column's groups and what
     /// it shows ([`Pass::feed_column`]: whether each group shows apart, and the versions of the panels it shows). `None` where one of those panels has no version ([`DockPanels::content`]), where
     /// the active panel of one of its groups is the app's own egui code (`PanelSpec::host_body`: its measure takes the style of the `Ui` the
@@ -4568,7 +4569,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         }
         let mut key = self.area_key(None);
         scene.sizes.key(&mut key);
-        key.feed_hash(&(width.to_bits(), in_window, ui.ctx().pixels_per_point().to_bits(), scene.column_runs));
+        let runs = column.panels().next().and_then(|first| scene.column_runs.get(&PanelKey::of(first)));
+        key.feed_hash(&(width.to_bits(), in_window, ui.ctx().pixels_per_point().to_bits(), runs));
         key.feed_hash(&Env::of(ui).inherited_key(ui.ctx())?);
         for group in &column.groups {
             let panels: Vec<PanelKey> = group.panels.iter().map(PanelKey::of).collect();

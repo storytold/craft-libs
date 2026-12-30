@@ -15,6 +15,74 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - The New Set and Rename forms close when the app takes the sets away, switches to command lists, or makes the dialog
   read-only, and then no longer take Escape.
 
+### craft-ui-contract, craft-ui-patterns: inert controls, dialog heights, canceled drags and tool rails
+
+- An inert control that a side label names (`BodyCx::labelled`, `BodyCx::labelled_with`, `PaintUi::labelled` and its
+  variants) shows no label and takes no room. Before, its label stayed.
+- A dialog, or another layer in the same window, that turns inert while it is open closes the popups that were opened from
+  inside it. Before, they were open again when the layer came back.
+- A resizable dialog never opens taller in a shorter window. Before, it grew by about 40 points where the window became
+  too short for a gap above and below it.
+- A drag of a control that turns read-only while it runs puts the value back that the control had before the drag.
+  Before, the binding kept the preview, for example when `PaintChip` changed to `display_only`.
+- A floating tool rail keeps its measured height while other dock columns run. Before, the dock measured every rail again
+  after a run of any column.
+
+### craft-raster3d: a fit that shows the points from their edge is an error
+
+- `Camera::fit` and the fit of a scene return `BadCamera` where rounding turns the view edge-on to points far from the
+  origin. Before, an orthographic fit returned a camera that shows them as a line.
+
+### craft-mesh-ops: tiles, preview tangents and memory errors
+
+- The UV tile of a triangle is the same for every order of its corners, also where large UVs cancel.
+- The tangents of `preview_orb` at its poles and at the centers of its base follow U, as those of the vertices beside
+  them do.
+- The UV G-buffer reports memory that it cannot reserve as `GeomError::OutOfMemory`. Before, it was `Invalid`.
+
+### craft-media: an empty picture beyond the duration of an MXF track takes no frame
+
+- When a file with a damaged package link holds one picture with data for each frame of the track, extra elements
+  without data are skipped. Before, each one moved the later pictures by a frame.
+
+### craft-platform: long file lists, x32 libraries and opened files
+
+- On Linux and the BSDs, a clipboard file limit above the default also reads a list that long, and a list may name
+  `localhost` in each of its URIs. Before, such a list could be refused as too large.
+- The library search of an x86-64 build with 32-bit pointers looks in the x32 folders. Before, it looked in those of
+  64-bit libraries.
+- `open_file` waits for the opener on its own thread outside Windows, so no ended process stays until the app exits.
+
+### craft-design-lint: `time-bound` reads typed clock locals and patterns with fields
+
+- `let start: Instant = helper();` is read as a parameter of that type is, so `start.elapsed()` under a limit is found.
+- A `let` pattern with fields, such as `let Report { took, .. } = report();`, hides an earlier clock reading of the same
+  name. Before, a comparison of the new local was reported.
+
+### craft-font-store: fonts stay while a removal or an install can still be undone
+
+- A removal deletes its files only once the manifest that no longer lists them is flushed to the disk. When that fails,
+  they stay in `.removing/`, and the next call that locks the store tries again. Before, a power loss could bring back a
+  manifest that lists fonts which were deleted.
+- An install that fails takes its new fonts out again. When another program had just replaced one of them and the process
+  ended at that moment, the other program's file was deleted an hour later. Now the next call puts it back, or keeps it
+  in the temporary folder when something else has its place.
+- The files that a failed removal kept for the user stay, also when the removal's record can be neither deleted nor
+  emptied. Before, the next call finished the removal and deleted them.
+
+### craft-flow: the header of a new sublist is in it after an item further out
+
+- A paragraph without a number that is the header of a deeper list stays in that list when an item further out ended an
+  earlier list of the same level. Before, it was compared with the earlier list and could become body text, also in the
+  HTML, Markdown and OpenDocument files that are written.
+
+### craft-aaf: a later channel that is the only one used of a file comes back
+
+- `aaf::read` and `omf::read` give a source one channel when it is the only sound slot of its file mob and the slot's
+  physical track is the second channel of the file or a later one. Before, the source had all channels, so an edit that
+  used only channel 2 of a file, or any OMF file with separate channels that `omf::write` made, came back with the whole
+  file. The first channel alone still reads as the whole file, since other programs number the whole file 1 too.
+
 ### craft-geom, craft-pathops: small shapes on paths that go far away keep their area
 
 - New `polygon_area` in `craft-geom` gives the signed area of a polygon. It, `signed_area`, `SubPath::signed_area` and
