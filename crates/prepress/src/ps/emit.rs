@@ -822,7 +822,9 @@ fn coverage(geometry: &GradientGeometry, bounds: Rect) -> Option<BezPath> {
     // Equal radii sweep a constant-width strip; a nonzero radius change sweeps a wedge from the
     // apex unless both radii are positive and the radius change across `bounds` stays negligible
     // in page space (or the apex overflows).
-    let n_scale = (*transform * (*start + n) - *transform * *start).hypot();
+    // The transform's linear part alone: far from the origin, two mapped points a unit apart round to one.
+    let [xx, yx, xy, yy, ..] = transform.as_coeffs();
+    let n_scale = Vec2::new(xx * n.x + xy * n.y, yx * n.x + yy * n.y).hypot();
     let max_dr = reach(*start) * (dr.abs() / len);
     let apex = (dr != 0.0).then(|| *start + dc * (-start_radius / dr)).filter(|a| a.x.is_finite() && a.y.is_finite());
     let strip = match apex {
@@ -1015,6 +1017,19 @@ mod tests {
         assert!(to_zero.contains(Point::new(50.0, 54.0)) && !to_zero.contains(Point::new(50.0, 56.0)));
         let widened = coverage(&scaled(1.0, 1.5), page).unwrap();
         assert!(widened.contains(Point::new(100.0, 64.0)), "taper reaches y=65 at x=100, beyond a radius-1 strip");
+        // The taper shows as well where the gradient lies so far out that a unit step across it rounds away.
+        let far = 2f64.powi(54);
+        assert_eq!(far + 1.0, far, "a unit step rounds away");
+        let distant = GradientGeometry::Radial {
+            start: Point::new(0.0, far),
+            start_radius: 96.0,
+            end: Point::new(1e9, far),
+            end_radius: 120.0,
+            extend: [true, true],
+            transform: Affine::new([1e-7, 0.0, 0.0, 1.0, 0.0, -far]),
+        };
+        let distant = coverage(&distant, Rect::new(0.0, 0.0, 100.0, 200.0)).unwrap();
+        assert!(distant.contains(Point::new(90.0, 112.0)), "the radius is near 118 at x=90, beyond a radius-96 strip");
     }
 
     #[test]
