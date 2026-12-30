@@ -93,14 +93,17 @@ impl SingleThreadedDispatcher {
     /// ([`StripStorage::room_for_path`]). Once it hasn't, the path and every later one are left
     /// out, and [`Dispatcher::coverage_full`] says so.
     fn room_for_path(&mut self) -> bool {
+        // Full stays full: a single path may still fit where two did not.
+        self.coverage_full = self.coverage_full || !self.fits(1);
+        !self.coverage_full
+    }
+
+    /// Craft patch (image masks and the soft mask): whether the coverage of `paths` more paths, each
+    /// over the whole surface, stays within the most that the scene keeps.
+    fn fits(&self, paths: usize) -> bool {
         let (width, height) = (self.strip_generator.width(), self.strip_generator.height());
-        let room = self
-            .strip_storage
-            .room_for_path_within(width, height, self.max_coverage);
-        if !room {
-            self.coverage_full = true;
-        }
-        room
+        self.strip_storage
+            .room_for_paths_within(width, height, paths, self.max_coverage)
     }
 
     /// Rasterizes the scene using f32 precision (high quality).
@@ -347,7 +350,11 @@ impl SingleThreadedDispatcher {
             // Special handling for filtered layer composition.
             // Filtered layers have already been rendered and stored in layer_manager.
             // Here we composite them into the current buffer, with special handling for clipping.
-            if let Cmd::PushBuf(LayerKind::Filtered(child_layer_id), _) = cmd {
+            if let Cmd::PushBuf(
+                LayerKind::Filtered(child_layer_id) | LayerKind::ShapedFiltered(child_layer_id),
+                _,
+            ) = cmd
+            {
                 // Unlike above, the unwrap is safe here because as long as the filtered layer
                 // is referenced in the wide tile, it must have associated layer ranges.
                 let filtered_ranges = wtile.layer_cmd_ranges.get(child_layer_id).unwrap();
@@ -729,8 +736,56 @@ impl Dispatcher for SingleThreadedDispatcher {
         // No-op for single-threaded dispatcher (no work queue to flush).
     }
 
+    fn set_alpha_is_shape(&mut self, alpha_is_shape: bool) {
+        self.wide.set_alpha_is_shape(alpha_is_shape);
+    }
+
+    fn start_knockout_group(&mut self, over_backdrop: bool) {
+        self.wide.start_knockout_group(over_backdrop);
+    }
+
     fn coverage_full(&self) -> bool {
         self.coverage_full
+    }
+
+    fn room_to_draw_twice(
+        &mut self,
+        path: &BezPath,
+        stroke: Option<&Stroke>,
+        fill_rule: Fill,
+        transform: Affine,
+        aliasing_threshold: Option<u8>,
+    ) -> bool {
+        if self.coverage_full || self.fits(2) {
+            return !self.coverage_full;
+        }
+        // A path that covers nothing inside the clip isn't missing when it is left out, so the paths
+        // after it are still drawn. Its strips tell, which bounding boxes can't for every clip. They
+        // cost what one of the two draws would, and are dropped here.
+        let mut covered = StripStorage::default();
+        let clip = self.clip_context.get();
+        if let Some(stroke) = stroke {
+            self.strip_generator.generate_stroked_path(
+                path,
+                stroke,
+                transform,
+                aliasing_threshold,
+                &mut covered,
+                clip,
+            );
+        } else {
+            self.strip_generator.generate_filled_path(
+                path,
+                fill_rule,
+                transform,
+                aliasing_threshold,
+                &mut covered,
+                clip,
+            );
+        }
+        self.coverage_full =
+            covered.covers_surface(self.strip_generator.width(), self.strip_generator.height());
+        false
     }
 
     fn set_max_coverage(&mut self, max: usize) {
@@ -923,10 +978,18 @@ fn save_filtered_layer_debug(pixmap: &Pixmap, layer_id: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "f32_pipeline")]
+    use crate::fine::F32Kernel;
+    use crate::fine::U8Kernel;
     use crate::kurbo::Rect;
+    use crate::peniko::{Compose, Mix};
+    use alloc::{format, vec, vec::Vec};
     use vello_common::color::palette::css::BLUE;
+    use vello_common::color::{AlphaColor, Srgb};
+    use vello_common::fearless_simd::{Fallback, dispatch};
+    use vello_common::filter_effects::FilterFunction;
     use vello_common::kurbo::Shape;
-    use vello_common::paint::PremulColor;
+    use vello_common::paint::{NoOpImageResolver, PremulColor};
 
     /// Verifies that `reset()` properly clears all internal buffers and state.
     ///
@@ -958,5 +1021,330 @@ mod tests {
         assert!(dispatcher.strip_storage.alphas.is_empty());
         assert!(dispatcher.wide.get(0, 0).cmds.is_empty());
         assert_eq!(dispatcher.layer_id_next, 0);
+    }
+
+    /// Craft patch (knockout groups): scenes of `WIDTH` x `HEIGHT` pixels, three wide tiles in a row.
+    const WIDTH: u16 = 600;
+    const HEIGHT: u16 = 40;
+
+    fn fill(dispatcher: &mut SingleThreadedDispatcher, rect: Rect, color: [u8; 4], mask: Option<Mask>) {
+        let [r, g, b, a] = color;
+        dispatcher.fill_path(
+            &rect.to_path(0.1),
+            Fill::NonZero,
+            Affine::IDENTITY,
+            Paint::Solid(PremulColor::from_alpha_color(AlphaColor::<Srgb>::from_rgba8(
+                r, g, b, a,
+            ))),
+            BlendMode::default(),
+            None,
+            mask,
+            &[],
+        );
+    }
+
+    fn push(dispatcher: &mut SingleThreadedDispatcher, mix: Mix, opacity: f32, mask: Option<Mask>) {
+        dispatcher.push_layer(
+            None,
+            Fill::NonZero,
+            Affine::IDENTITY,
+            BlendMode::new(mix, Compose::SrcOver),
+            opacity,
+            None,
+            mask,
+            None,
+        );
+    }
+
+    /// A page with a group whose elements have partial coverage, opacities, masks, blend modes and a
+    /// nested group, over a page color. With `knockout` it is a knockout group, over the page or not,
+    /// and so is the nested one.
+    fn scene(knockout: Option<bool>, alpha_is_shape: bool) -> SingleThreadedDispatcher {
+        let mut d = SingleThreadedDispatcher::new(WIDTH, HEIGHT, Level::baseline());
+        let fades = (0..usize::from(WIDTH) * usize::from(HEIGHT))
+            .map(|i| (i * 7 % 256) as u8)
+            .collect();
+        let mask = Mask::from_parts(fades, WIDTH, HEIGHT);
+        fill(&mut d, Rect::new(0.0, 0.0, 580.0, 40.0), [200, 40, 90, 230], None);
+        push(&mut d, Mix::Normal, 1.0, None);
+        if let Some(over_backdrop) = knockout {
+            d.start_knockout_group(over_backdrop);
+        }
+        d.set_alpha_is_shape(alpha_is_shape);
+        fill(&mut d, Rect::new(3.3, 2.4, 420.6, 33.7), [10, 200, 30, 255], None);
+        push(&mut d, Mix::Multiply, 0.6, Some(mask.clone()));
+        fill(&mut d, Rect::new(20.5, 5.5, 560.2, 20.3), [120, 90, 240, 128], None);
+        fill(&mut d, Rect::new(90.1, 1.2, 300.9, 39.5), [250, 250, 5, 200], Some(mask.clone()));
+        d.pop_layer();
+        push(&mut d, Mix::Difference, 0.8, None);
+        if knockout.is_some() {
+            d.start_knockout_group(false);
+        }
+        push(&mut d, Mix::Screen, 0.5, None);
+        fill(&mut d, Rect::new(150.4, 10.6, 590.3, 30.1), [70, 180, 220, 255], None);
+        d.pop_layer();
+        push(&mut d, Mix::Normal, 1.0, Some(mask));
+        fill(&mut d, Rect::new(200.7, 0.0, 340.2, 25.8), [255, 0, 128, 90], None);
+        d.pop_layer();
+        d.pop_layer();
+        d.pop_layer();
+        d
+    }
+
+    fn pixels<S: Simd, F: FineKernel<S>>(simd: S, d: &SingleThreadedDispatcher) -> Vec<u8> {
+        let mut buffer = vec![0; usize::from(WIDTH) * usize::from(HEIGHT) * 4];
+        d.rasterize_simple::<S, F>(simd, &mut buffer, WIDTH, HEIGHT, &[], &NoOpImageResolver);
+        buffer
+    }
+
+    /// The scenes of the tests: no knockout group, a transparent backdrop and the page as backdrop.
+    const KNOCKOUT: [Option<bool>; 3] = [None, Some(false), Some(true)];
+
+    /// Craft patch (knockout groups): the scalar code and the SIMD code draw the same pixels.
+    #[test]
+    fn a_knockout_group_is_the_same_at_every_simd_level() {
+        let mut seen = Vec::new();
+        for knockout in KNOCKOUT {
+            for alpha_is_shape in [false, true] {
+                let d = scene(knockout, alpha_is_shape);
+                let what = format!("{knockout:?}, alpha is shape: {alpha_is_shape}");
+                let scalar = pixels::<_, U8Kernel>(Fallback::new(), &d);
+                for level in [Level::baseline(), Level::new()] {
+                    let vector = dispatch!(level, simd => pixels::<_, U8Kernel>(simd, &d));
+                    assert!(vector == scalar, "{what}, {level:?}");
+                }
+                #[cfg(feature = "f32_pipeline")]
+                {
+                    let exact = pixels::<_, F32Kernel>(Fallback::new(), &d);
+                    for level in [Level::baseline(), Level::new()] {
+                        let vector = dispatch!(level, simd => pixels::<_, F32Kernel>(simd, &d));
+                        let off = vector.iter().zip(&exact).map(|(a, b)| a.abs_diff(*b)).max();
+                        assert!(off <= Some(1), "{what}, {level:?}, f32: {off:?}");
+                    }
+                    // The 8-bit pixels round at each of up to a dozen steps.
+                    let off = scalar.iter().zip(&exact).map(|(a, b)| a.abs_diff(*b)).max();
+                    assert!(off <= Some(8), "{what}: u8 and f32 differ by {off:?}");
+                }
+                seen.push(scalar);
+            }
+        }
+        // Outside a knockout group the shape changes nothing, inside each it does.
+        assert!(seen[0] == seen[1], "no knockout group");
+        for (a, b) in [(0, 2), (2, 3), (2, 4), (4, 5)] {
+            assert!(seen[a] != seen[b], "scenes {a} and {b} differ");
+        }
+    }
+
+    /// Craft patch (knockout groups): the pixels at `xs` in row 20, with the filters of the scene drawn.
+    /// The scalar and the SIMD code draw the same ones.
+    fn row<const N: usize>(d: &SingleThreadedDispatcher, xs: [usize; N]) -> [[u8; 4]; N] {
+        fn all<S: Simd>(simd: S, d: &SingleThreadedDispatcher) -> Vec<u8> {
+            let mut buffer = vec![0; usize::from(WIDTH) * usize::from(HEIGHT) * 4];
+            d.rasterize_with::<S, U8Kernel>(simd, &mut buffer, WIDTH, HEIGHT, &[], &NoOpImageResolver);
+            buffer
+        }
+        let scalar = all(Fallback::new(), d);
+        for level in [Level::baseline(), Level::new()] {
+            assert!(dispatch!(level, simd => all(simd, d)) == scalar, "{level:?}");
+        }
+        xs.map(|x| {
+            let at = (20 * usize::from(WIDTH) + x) * 4;
+            scalar[at..at + 4].try_into().expect("four channels")
+        })
+    }
+
+    /// Pushes a layer with a clip path, a filter that changes nothing (a blur of radius 0), or both.
+    fn push_special(d: &mut SingleThreadedDispatcher, clip: Option<Rect>, filter: bool) {
+        d.push_layer(
+            clip.map(|rect| rect.to_path(0.1)).as_ref(),
+            Fill::NonZero,
+            Affine::IDENTITY,
+            BlendMode::default(),
+            1.0,
+            None,
+            None,
+            filter.then(|| Filter::from_function(FilterFunction::Blur { radius: 0.0 })),
+        );
+    }
+
+    const RED_PIXEL: [u8; 4] = [255, 0, 0, 255];
+    const BLUE_PIXEL: [u8; 4] = [0, 0, 255, 255];
+
+    /// Craft patch (knockout groups): in a layer with a clip and a filter the buffer of the next layer
+    /// is pushed at once, before `start_knockout_group` says that it starts from what is under it.
+    #[test]
+    fn a_knockout_group_in_a_clipped_filter_layer_starts_from_what_is_under_it() {
+        for knockout in KNOCKOUT {
+            let mut d = SingleThreadedDispatcher::new(WIDTH, HEIGHT, Level::baseline());
+            push_special(&mut d, Some(Rect::new(5.0, 5.0, 500.0, 35.0)), true);
+            fill(&mut d, Rect::new(0.0, 0.0, 600.0, 40.0), BLUE_PIXEL, None);
+            push(&mut d, Mix::Normal, 1.0, None);
+            if let Some(over_backdrop) = knockout {
+                d.start_knockout_group(over_backdrop);
+            }
+            push(&mut d, Mix::Normal, 1.0, None);
+            fill(&mut d, Rect::new(20.0, 0.0, 40.0, 40.0), RED_PIXEL, None);
+            d.pop_layer();
+            d.pop_layer();
+            d.pop_layer();
+            // Outside the clip, blue beside the element, the element, and blue in other wide tiles.
+            let expected = [[0; 4], BLUE_PIXEL, RED_PIXEL, BLUE_PIXEL, BLUE_PIXEL, [0; 4]];
+            assert_eq!(row(&d, [2, 10, 30, 100, 400, 550]), expected, "{knockout:?}");
+        }
+    }
+
+    /// Craft patch (knockout groups): the shape of a layer with a filter is what the filter leaves,
+    /// whether the layer is the element itself or a part of it, and with a clip path or without.
+    #[test]
+    fn a_filter_layer_replaces_what_is_under_its_result() {
+        for over_backdrop in [false, true] {
+            for (nested, clip) in [(false, false), (true, false), (false, true), (true, true)] {
+                let mut d = SingleThreadedDispatcher::new(WIDTH, HEIGHT, Level::baseline());
+                push(&mut d, Mix::Normal, 1.0, None);
+                d.start_knockout_group(over_backdrop);
+                push(&mut d, Mix::Normal, 1.0, None);
+                fill(&mut d, Rect::new(0.0, 0.0, 600.0, 40.0), RED_PIXEL, None);
+                d.pop_layer();
+                if nested {
+                    push(&mut d, Mix::Normal, 1.0, None);
+                }
+                push_special(&mut d, clip.then(|| Rect::new(5.0, 5.0, 400.0, 35.0)), true);
+                fill(&mut d, Rect::new(20.0, 0.0, 500.0, 40.0), BLUE_PIXEL, None);
+                d.pop_layer();
+                if nested {
+                    d.pop_layer();
+                }
+                d.pop_layer();
+                let clipped = if clip { RED_PIXEL } else { BLUE_PIXEL };
+                let what = format!("over the backdrop: {over_backdrop}, nested: {nested}, clip: {clip}");
+                let expected = [RED_PIXEL, BLUE_PIXEL, BLUE_PIXEL, clipped, RED_PIXEL];
+                assert_eq!(row(&d, [10, 30, 300, 450, 550]), expected, "{what}");
+            }
+        }
+    }
+
+    /// Craft patch (knockout groups): an element that is only clipped keeps its shape too. Half opaque
+    /// blue leaves nothing of the red inside the clip, and all of it outside.
+    #[test]
+    fn an_element_with_a_clip_path_replaces_what_is_inside_it() {
+        for (over_backdrop, page) in [(false, [0; 4]), (true, [0, 255, 0, 255])] {
+            let mut d = SingleThreadedDispatcher::new(WIDTH, HEIGHT, Level::baseline());
+            fill(&mut d, Rect::new(0.0, 0.0, 600.0, 40.0), page, None);
+            push(&mut d, Mix::Normal, 1.0, None);
+            d.start_knockout_group(over_backdrop);
+            push(&mut d, Mix::Normal, 1.0, None);
+            fill(&mut d, Rect::new(0.0, 0.0, 600.0, 40.0), RED_PIXEL, None);
+            d.pop_layer();
+            push_special(&mut d, Some(Rect::new(20.0, 5.0, 400.0, 35.0)), false);
+            fill(&mut d, Rect::new(0.0, 0.0, 600.0, 40.0), [0, 0, 255, 128], None);
+            d.pop_layer();
+            d.pop_layer();
+            let faded = if over_backdrop { [0, 127, 128, 255] } else { [0, 0, 128, 128] };
+            let expected = [RED_PIXEL, faded, faded, RED_PIXEL];
+            assert_eq!(row(&d, [10, 30, 300, 450]), expected, "over the backdrop: {over_backdrop}");
+        }
+    }
+
+    /// Craft patch (knockout groups): the shape buffers that one wide tile of the scene needs at most,
+    /// and whether memory was allocated for them.
+    fn shape_buffers(d: &SingleThreadedDispatcher) -> (usize, bool) {
+        let mut fine = Fine::<_, U8Kernel>::new(Fallback::new());
+        let mut most = 0;
+        for x in 0..d.wide.width_tiles() {
+            for y in 0..d.wide.height_tiles() {
+                let tile = d.wide.get(x, y);
+                fine.set_coords(x, y);
+                fine.clear(tile.bg);
+                for cmd in &tile.cmds {
+                    let alphas = &d.strip_storage.alphas;
+                    fine.run_cmd(cmd, alphas, &[], &NoOpImageResolver, &d.wide.attrs);
+                    most = most.max(fine.shape_buf.len());
+                }
+                assert_eq!((fine.blend_buf.len(), fine.shape_buf.len()), (1, 0));
+            }
+        }
+        (most, fine.shape_buf.capacity() > 0)
+    }
+
+    /// Craft patch (knockout groups): a scene without a knockout group allocates no shape, and has no
+    /// command for one. In a knockout group only the element that is drawn and what is in it have one:
+    /// here the nested group and one element of it, but not the outer group.
+    #[test]
+    fn only_a_knockout_group_allocates_shapes() {
+        for alpha_is_shape in [false, true] {
+            assert_eq!(shape_buffers(&scene(None, alpha_is_shape)), (0, false));
+            assert_eq!(shape_buffers(&scene(Some(false), alpha_is_shape)), (2, true));
+            assert_eq!(shape_buffers(&scene(Some(true), alpha_is_shape)), (2, true));
+        }
+        let commands = |d: &SingleThreadedDispatcher| {
+            let tiles = (0..d.wide.width_tiles())
+                .flat_map(|x| (0..d.wide.height_tiles()).map(move |y| (x, y)));
+            let shape = |cmd: &&Cmd| {
+                matches!(
+                    cmd,
+                    Cmd::Shape(_) | Cmd::PushBuf(LayerKind::Shaped(_) | LayerKind::OverBackdrop(_), _)
+                )
+            };
+            tiles.map(|(x, y)| d.wide.get(x, y).cmds.iter().filter(shape).count()).sum::<usize>()
+        };
+        assert_eq!(commands(&scene(None, true)), 0);
+        assert!(commands(&scene(Some(true), true)) > 0);
+    }
+
+    /// Craft patch (knockout groups): the compositing step against its formula
+    /// (`FineKernel::knock_out`), for elements of all shapes and opacities over several backdrops.
+    #[test]
+    fn knocking_out_keeps_what_the_shape_leaves() {
+        const LEVELS: [u8; 8] = [0, 1, 63, 64, 127, 128, 254, 255];
+        // Premultiplied pixels whose color is a part of their alpha.
+        let pixel = |alpha: u8, i: usize| {
+            let part = |of: usize| (usize::from(alpha) * of / 255) as u8;
+            [part(i * 37 % 256), part(i * 91 % 256), part(255), alpha]
+        };
+        let (mut group, mut element, mut shape, mut backdrop) = (vec![], vec![], vec![], vec![]);
+        let mut expected = vec![vec![], vec![]];
+        let mut i = 0;
+        for f in LEVELS {
+            for q in LEVELS.into_iter().filter(|q| *q <= f) {
+                for (g, d) in [(0, 0), (255, 0), (90, 40), (200, 255), (255, 255), (17, 180), (40, 90)] {
+                    i += 1;
+                    let (g, d, source) = (pixel(g, i), pixel(d, i + 50), pixel(q, i + 9));
+                    group.extend(g);
+                    shape.extend([f; 4]);
+                    backdrop.extend(d);
+                    for c in 0..4 {
+                        // The element over the backdrop, with source-over compositing.
+                        let over = f64::from(source[c]) + (1.0 - f64::from(q) / 255.0) * f64::from(d[c]);
+                        element.push([source[c], over.round() as u8]);
+                        let left = 1.0 - f64::from(f) / 255.0;
+                        expected[0].push(f64::from(source[c]) + left * f64::from(g[c]));
+                        expected[1].push(over + left * (f64::from(g[c]) - f64::from(d[c])));
+                    }
+                }
+            }
+        }
+        // The kernels take whole vectors.
+        let len = group.len().next_multiple_of(32);
+        for buffer in [&mut group, &mut shape, &mut backdrop] {
+            buffer.resize(len, 0);
+        }
+        element.resize(len, [0; 2]);
+        for (over_backdrop, expected) in [false, true].into_iter().zip(&expected) {
+            let element: Vec<u8> = element.iter().map(|e| e[usize::from(over_backdrop)]).collect();
+            let backdrop = over_backdrop.then_some(backdrop.as_slice());
+            let mut scalar = group.clone();
+            U8Kernel::knock_out(Fallback::new(), &mut scalar, &element, &shape, backdrop);
+            assert_eq!(expected.len(), 4 * i);
+            for (at, (got, exact)) in scalar.iter().zip(expected).enumerate() {
+                let off = (f64::from(*got) - exact).abs();
+                assert!(off <= 2.0, "over the backdrop: {over_backdrop}, {at}: {got}, not {exact}");
+                assert!(*got <= scalar[at / 4 * 4 + 3], "a color above its alpha at {at}");
+            }
+            for level in [Level::baseline(), Level::new()] {
+                let mut vector = group.clone();
+                dispatch!(level, simd => U8Kernel::knock_out(simd, &mut vector, &element, &shape, backdrop));
+                assert_eq!(vector, scalar, "over the backdrop: {over_backdrop}, {level:?}");
+            }
+        }
     }
 }

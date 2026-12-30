@@ -7,7 +7,7 @@ use std::sync::Arc;
 use craft_behavior::ColumnWidth;
 use craft_behavior::nav::NavShape;
 use craft_behavior::{Metrics, PartKey, Roving, Sense};
-use craft_keymap::{Binding, Chord, CommandRef, Holder, Key, Keymap, Mods, Overrides, Platform, Scope, Trigger};
+use craft_keymap::{Binding, Chord, CommandRef, Holder, Key, Keymap, KeymapBasis, Mods, Overrides, Platform, Scope, Trigger};
 use craft_theme::Variant;
 use craft_theme::variant::{Emphasis, Tone};
 use craft_ui::buttons::{Button, ToggleButton};
@@ -21,7 +21,7 @@ use craft_ui::primitives::{PaintShape, StrokeWidth, TextRun, Wrap};
 use craft_ui::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceKind, SurfaceStyle, TextLook, TypeRole};
 use egui::{CornerRadius, Rect, Response, Ui, Vec2, vec2};
 
-use super::state::{DialogState, Env};
+use super::state::{DialogState, Env, join_names};
 use super::words::Say;
 use super::{CapNames, KeyboardPlace};
 
@@ -273,13 +273,20 @@ pub(crate) struct KeyboardState {
     pub mods: Mods,
     /// The key whose shortcuts are listed.
     pub key: Option<Key>,
-    /// Every binding by effective chord, rebuilt when the overrides change.
-    index: Option<Arc<(Overrides, Index)>>,
+    /// Every binding by effective chord, rebuilt when the overrides change or the app shows another keymap.
+    index: Option<Arc<(IndexKey, Index)>>,
+}
+
+/// What the index was built from.
+#[derive(Clone, Debug)]
+struct IndexKey {
+    basis: KeymapBasis,
+    overrides: Overrides,
 }
 
 impl KeyboardState {
-    fn index(&mut self, keymap: &Keymap) -> Arc<(Overrides, Index)> {
-        if let Some(i) = self.index.as_ref().filter(|i| i.0 == *keymap.overrides()) {
+    fn index(&mut self, keymap: &Keymap) -> Arc<(IndexKey, Index)> {
+        if let Some(i) = self.index.as_ref().filter(|i| i.0.overrides == *keymap.overrides() && keymap.has_basis(&i.0.basis)) {
             return i.clone();
         }
         let platform = keymap.platform();
@@ -294,7 +301,7 @@ impl KeyboardState {
                 map.entry(chord.effective(platform)).or_default().push(KeyHolder { holder, scope });
             }
         }
-        let index = Arc::new((keymap.overrides().clone(), map));
+        let index = Arc::new((IndexKey { basis: keymap.basis(), overrides: keymap.overrides().clone() }, map));
         self.index = Some(index.clone());
         index
     }
@@ -597,14 +604,17 @@ fn cap_legend(say: &Say, key: Key, platform: Platform) -> String {
     printed.to_owned()
 }
 
-/// The holder's label, with its scope when that is not Application.
-fn holder_text(say: &Say, keymap: &Keymap, h: &KeyHolder) -> String {
-    let label = say.label_of(keymap, &h.holder.command);
-    if h.scope.is_app() {
-        label
-    } else {
-        say.words().label_scope.fill(&[("label", label.as_str()), ("scope", say.scope_name(keymap.scopes(), &h.scope).as_str())])
-    }
+/// The holders' names, each with its scope when that is not Application.
+fn holder_texts(env: &Env<'_>, holders: &[&KeyHolder]) -> Vec<String> {
+    let commands: Vec<&CommandRef> = holders.iter().map(|h| &h.holder.command).collect();
+    let texts = holders.iter().zip(env.command_names(&commands)).map(|(h, label)| {
+        if h.scope.is_app() {
+            return label;
+        }
+        let scope = env.text.scope_name(env.keymap.scopes(), &h.scope);
+        env.text.words().label_scope.fill(&[("label", label.as_str()), ("scope", scope.as_str())])
+    });
+    texts.collect()
 }
 
 /// Every cap of the layout with its colour, legend and name for `mods`.
@@ -650,18 +660,10 @@ fn cap_views(env: &Env<'_>, state: &KeyboardState, index: &Index, mods: Mods) ->
                     view.legend = cap_legend(say, key, platform);
                     let spoken =
                         if mods.is_none() { say.key_word(key, platform) } else { say.trigger(&Trigger::single(Chord { mods, key }), platform) };
-                    let mut names: Vec<String> = Vec::new();
-                    for h in holders {
-                        let t = holder_text(say, env.keymap, h);
-                        if !names.contains(&t) {
-                            names.push(t);
-                        }
-                    }
-                    view.name = if names.is_empty() {
-                        spoken
-                    } else {
-                        words.chord_label.fill(&[("chord", spoken.as_str()), ("label", names.join(", ").as_str())])
-                    };
+                    let texts = holder_texts(env, &holders.iter().collect::<Vec<_>>());
+                    let names = join_names(holders.iter().map(|h| &h.holder.command).zip(texts));
+                    view.name =
+                        if names.is_empty() { spoken } else { words.chord_label.fill(&[("chord", spoken.as_str()), ("label", names.as_str())]) };
                     view.description = match view.class {
                         Class::Free => words.not_assigned.as_str(),
                         Class::App => words.application.as_str(),
@@ -800,12 +802,13 @@ fn key_list(ui: &mut Ui, env: &Env<'_>, state: &DialogState, index: &Index, mods
         return;
     }
     let current = Chord { mods, key }.effective(platform);
-    for (at, (chord, holder)) in entries.iter().enumerate() {
+    let names = holder_texts(env, &entries.iter().map(|(_, holder)| *holder).collect::<Vec<_>>());
+    for (at, ((chord, holder), name)) in entries.iter().zip(names).enumerate() {
         Row::new().show(ui, |ui, _| {
             let text = say.trigger(&holder.holder.binding.trigger, platform);
             let shade = if *chord == current { craft_ui::display::Shade::Normal } else { craft_ui::display::Shade::Muted };
             Text::new(text).shade(shade).id_salt(("shortcuts.keyChord", at)).show(ui);
-            if clicked(&craft_ui::buttons::Link::new(holder_text(say, env.keymap, holder)).id_salt(("shortcuts.keyHolder", at)).show(ui)) {
+            if clicked(&craft_ui::buttons::Link::new(name.clone()).wrap(Wrap::Wrap).id_salt(("shortcuts.keyHolder", at)).show(ui)) {
                 *go = Some(holder.holder.command.clone());
             }
         });

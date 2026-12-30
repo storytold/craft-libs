@@ -507,6 +507,19 @@ fn an_accessibility_click_switches_the_step_it_names() {
     assert!(!bars.fixture.tree().declares_key(group, Declared::Click), "nor does the lane of bars take one");
 }
 
+#[trial]
+fn bars_without_bar_controls_report_a_value_and_offer_no_numeric_actions() {
+    let lane = Lane::new(vec![Some(0.5), None], StepFace::Bars);
+    let tree = lane.fixture.tree();
+    for (n, shown) in [Some(0.5), None].into_iter().enumerate() {
+        let bar = lane.fixture.part(lane.id.get(), STEP.at(n as u64)).expect("a step");
+        assert_eq!(tree.numeric_of(bar.node).expect("the step has a numeric node").value, shown);
+        for action in [Declared::SetValue, Declared::Increment, Declared::Decrement] {
+            assert!(!tree.declares_key(bar.node, action), "step {n}: {action:?}");
+        }
+    }
+}
+
 /// Production LoopCraft's rack row (#108, e2d7051): inside a group that names the channel, an unlabelled lane's steps
 /// are "Step n" alone, so no step repeats the channel's name.
 #[trial]

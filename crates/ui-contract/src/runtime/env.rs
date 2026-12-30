@@ -59,8 +59,8 @@ pub(crate) use tokens::root_token_resolves;
 use tokens::tokens_for;
 pub use values::EnterConfirms;
 pub use values::{
-    AltCodeKeys, AltCodePages, ArenaId, ColumnAlign, InBar, InDialogButtonRow, MotionPolicy, PaneEdge, PopupRegion, PressKeepsFocus, RowPressed,
-    Scale, ScaleChoice, WheelSpeed,
+    AltCodeKeys, AltCodePages, ArenaId, ColumnAlign, InBar, InDialogButtonRow, ListItemMotion, MotionPolicy, PaneEdge, PopupRegion, PressKeepsFocus,
+    RowPressed, Scale, ScaleChoice, WheelSpeed,
 };
 pub use view::EnvView;
 
@@ -172,8 +172,9 @@ pub(crate) struct Flow {
     start: Option<bool>,
     /// The bits of the gap, so the facts compare exactly.
     gap: Option<u32>,
-    /// The width bits and content sizing of the `Grid` cell the view takes (`Scoped::view_cell`).
-    cell: Option<(u32, bool)>,
+    /// The width bits of the `Grid` cell the view takes (`Scoped::view_cell`), and its content sizing, whether its column
+    /// is a `Fill` one and whether the grid measures its cells at settled widths.
+    cell: Option<(u32, [bool; 3])>,
     /// Top relative to the view's room, and height, of the settled grid row its Fill child takes.
     grid_row: Option<(u32, u32)>,
     /// The bits of the centre and height, and whether the row line a memoized view's children take their slots on
@@ -200,6 +201,10 @@ pub(crate) struct ViewCell {
     pub width: f32,
     /// Whether the column lets the child widen its cell.
     pub content: bool,
+    /// Whether the app declared the column as `Fill`.
+    pub shares: bool,
+    /// Whether the grid measures its cells at the widths its columns settled on (`layout::settled_cell_width`).
+    pub settled: bool,
     /// Whether this view's known content is one Fill child in the grid's own cell.
     pub fill: bool,
     /// The settled row in which a Fill child is placed.
@@ -213,10 +218,12 @@ impl Flow {
     }
 
     /// These facts for a view that stands at `start` in the flow of the body around it (`layout::flow_start`), with
-    /// `gap` the gap a `Stack` body leaves before it (`Scoped::flow_gap`) and `cell` the width and content sizing of the
-    /// `Grid` cell it takes (`layout::view_cell`).
+    /// `gap` the gap a `Stack` body leaves before it (`Scoped::flow_gap`) and `cell` the `Grid` cell it takes
+    /// (`layout::view_cell`), of which they hold the width, the content sizing, whether its column is a `Fill` one and
+    /// whether that width is settled.
     pub(crate) fn in_flow(self, start: Option<bool>, gap: Option<f32>, cell: Option<ViewCell>) -> Flow {
-        Flow { start, gap: gap.map(f32::to_bits), cell: cell.map(|cell| (cell.width.to_bits(), cell.content)), ..self }
+        let cell = cell.map(|cell| (cell.width.to_bits(), [cell.content, cell.shares, cell.settled]));
+        Flow { start, gap: gap.map(f32::to_bits), cell, ..self }
     }
 
     pub(crate) fn grid_row(self, room_top: f32) -> Option<egui::Rangef> {
@@ -344,6 +351,9 @@ pub struct Scoped {
     /// The body whose flow places the scope's direct children: the flow start a child reads (`layout::flow_start`)
     /// and the one a child placed in flow closes.
     pub(crate) flow_body: Option<Id>,
+    /// The body of the container whose header, footer or end region places the scope's direct children. A collection
+    /// there reports to it, as one in the body does (`layout::report_view_held_cell`).
+    pub(crate) region_of: Option<Id>,
     /// The `Stack` body that places the scope's direct children in flow and the gap it leaves between them; it holds
     /// only while that body is the scope's flow (`flow_of`).
     pub(crate) stack_gap: Option<(Id, f32)>,
@@ -408,9 +418,10 @@ pub struct Scoped {
     /// The width a body that sizes its width from its content was offered this pass, less its padding: the room its
     /// direct children share across a column or along a row, wider than the body's own band before it measured them.
     pub(crate) offered: Option<f32>,
-    /// The least width the content-sized body that encloses the scope is shown at: its container's least width, less
-    /// the regions beside the body and a side label's column. The body's column, measured narrower, is shown across it,
-    /// so it measures its held children at that width (`run_column`).
+    /// The least width the enclosing content-sized body shows at, inside the padding and less the regions beside the
+    /// body and a side label's column. A stack uses the container's least width to measure its held children
+    /// (`run_column`). When measuring a grid, the width also accounts for the region sizes already known
+    /// (`run_grid`). A region measured only after the body, such as a footer on the first sweep, is left out.
     pub(crate) shown_least: Option<f32>,
     /// The line length of paragraphs: the wrap width (`ContainerProps::wrap_width`) of the innermost container that
     /// declares one and takes its width from its content. A wrapping text in a wider room breaks its lines there, so
@@ -651,12 +662,15 @@ pub struct ItemFacts {
 
 /// The innermost body that owns the scroll of a scope (`Scoped::scroll_owner`).
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ScrollOwner {
     pub(crate) id: Id,
     /// The owner shows its body through a view of its own (a canvas with a view, `ContainerProps::scroll_owner`),
     /// not through a scroll region: a stop in the body is on a document, with its key role.
     pub(crate) view: bool,
+    /// The height at the top of the owner's view that covers the scope, in the scope's space: a collection's frozen
+    /// rows over a scrolled row. A reveal shows what it is asked for below it.
+    pub(crate) covered: f32,
 }
 
 impl Scoped {
@@ -750,6 +764,8 @@ impl Scoped {
         self.inherited_mut().values.set(PressKeepsFocus(false));
         self.inherited_mut().values.set(EnterConfirms(false));
         self.inherited_mut().values.set(windows::OnMoveBand(false));
+        self.inherited_mut().values.set(crate::style::PanelRules::Theme);
+        self.inherited_mut().values.set(crate::style::BarRules(None));
     }
 
     /// Keep the outermost fitting row in this strip view as the reveal target, in the view's layer.
@@ -774,6 +790,7 @@ impl Scoped {
         self.row_line = None;
         self.first_line = None;
         self.flow_body = None;
+        self.region_of = None;
         self.view_flow = None;
         self.view_cell = None;
         self.view_line = None;
@@ -801,6 +818,7 @@ impl Scoped {
             || self.row_line.is_some()
             || self.first_line.is_some()
             || self.flow_body.is_some()
+            || self.region_of.is_some()
             || self.view_flow.is_some()
             || self.view_cell.is_some()
             || self.view_line.is_some()
@@ -930,7 +948,8 @@ impl Scoped {
             // The OS, which `EnvView::os` reads without subscribing to `Input::Shell`: a measuring replay has no place to
             // compare `EnvKey`, so a size measured for another OS must not match.
             key.feed_hash(&self.os);
-            key.feed_hash(&(self.arena, self.roving, self.item, self.row, self.scroll_owner.map(|owner| (owner.id, owner.view)), self.page_keys));
+            let owner = self.scroll_owner.map(|owner| (owner.id, owner.view, owner.covered.to_bits()));
+            key.feed_hash(&(self.arena, self.roving, self.item, self.row, owner, self.page_keys));
             key.feed_hash(&self.sweep_group);
             // The scale only: a zoom re-measures, a pan moves the settled region, which the layer's transform places.
             key.feed_hash(&self.view_scale.to_bits());
@@ -945,6 +964,7 @@ impl Scoped {
             }
             key.feed_hash(&(
                 std::mem::discriminant(&self.motion.mode),
+                self.motion.controls,
                 self.canvas_pattern,
                 self.tab_toggles_chrome,
                 self.escape_leaves_fields,
@@ -1097,6 +1117,7 @@ impl Env {
         let tokens = tokens_for(ctx, &inputs);
         let mut motion = MotionPolicy::new(motion_mode(ctx, resolved.motion), tokens.tokens().motion);
         motion.caret = system::caret_blink(ctx);
+        motion.controls = root.control_motion;
         let os = windows::os_of(ctx);
         let scale = Scale(pixels_per_point);
         let line_ratio = crate::fonts::stack_facts(ctx).line_ratio;
@@ -1172,6 +1193,7 @@ impl Env {
                 row_line: None,
                 first_line: None,
                 flow_body: None,
+                region_of: None,
                 stack_gap: None,
                 view_flow: None,
                 view_cell: None,
@@ -1225,6 +1247,12 @@ impl Env {
     pub fn of(ui: &Ui) -> Env {
         #[cfg(feature = "testing")]
         WALKS.with(|walks| walks.set(walks.get() + 1));
+        // Outside every component the walk's reads share one hold of the pass state, as a component's run does.
+        crate::runtime::pass_state::in_tree(ui.ctx(), || Env::walk(ui))
+    }
+
+    /// The body of [`Env::of`].
+    fn walk(ui: &Ui) -> Env {
         let ctx = ui.ctx();
         let viewport = pass::current_viewport(ctx);
         // The root env stands for an entry above the whole stack.
@@ -1232,7 +1260,7 @@ impl Env {
             let stack::Found { value, grid } = stack::nearest(ui, |node| envs.entries.get(&node).cloned());
             (value.or_else(|| envs.root.clone().map(|env| (env, false))), grid)
         });
-        let (env, own) = found.unwrap_or_else(|| (Env::from_root(ctx, &RootEnv::fallback(ctx), None, scale::pixels_per_point(ctx)), false));
+        let (env, own) = found.unwrap_or_else(|| (Env::fallback_root(ctx, viewport), false));
         let egui_cell = env.egui_cell || grid;
         let env = if own || !(env.scoped.has_room() || egui_cell != env.egui_cell) {
             env
@@ -1252,7 +1280,37 @@ impl Env {
     pub fn of_root(ctx: &Context) -> Env {
         let viewport = pass::current_viewport(ctx);
         let found = PerViewport::<ViewportEnvs>::with(ctx, viewport, |envs| envs.root.clone());
+        // A context-only query can run between passes, when the env the last pass kept (`fallback_root`) may be out of
+        // date: it builds its own, and only a lookup with a Ui, inside its pass, keeps one.
         found.unwrap_or_else(|| Env::from_root(ctx, &RootEnv::fallback(ctx), None, scale::pixels_per_point(ctx)))
+    }
+
+    /// The root env of `viewport` when no begin hook installed one (an app that shows craft components in its own egui
+    /// UI): built from the default root once per pass, as a begin hook builds an installed root once per pass, so every
+    /// `Env::of` after the first is a lookup. The viewport's next pass starts without it, and a new scale builds it
+    /// again.
+    fn fallback_root(ctx: &Context, viewport: ViewportId) -> Env {
+        let ppp = scale::pixels_per_point(ctx);
+        let kept = PerViewport::<ViewportEnvs>::with(ctx, viewport, |envs| {
+            envs.fallback.as_ref().filter(|kept| kept.ppp == ppp).map(|kept| kept.env.clone())
+        });
+        if let Some(env) = kept {
+            return env;
+        }
+        // Built outside the lock: building reaches the context.
+        #[cfg(feature = "testing")]
+        FALLBACK_BUILDS.with(|builds| builds.set(builds.get() + 1));
+        let env = Env::from_root(ctx, &RootEnv::fallback(ctx), None, ppp);
+        let kept = FallbackRoot { ppp, env: env.clone() };
+        pass::forget_fallback_each_pass(ctx);
+        PerViewport::<ViewportEnvs>::with(ctx, viewport, |envs| envs.fallback = Some(kept));
+        env
+    }
+
+    /// Drops the default root kept for `viewport`, as a pass of it starts. A pass number cannot tell the passes apart:
+    /// egui counts them from zero again in a child viewport that closed and opened again.
+    pub(crate) fn forget_fallback(ctx: &Context, viewport: ViewportId) {
+        PerViewport::<ViewportEnvs>::with_existing(ctx, viewport, |envs| envs.fallback = None);
     }
 
     /// How far from a handle, point or edge a press still takes it, in screen points: the theme's `size.hit.target` as
@@ -1303,8 +1361,9 @@ impl Env {
     }
 
     /// This env for a body that starts a layout room of its own (a layer, a pane): the flow grid and the content
-    /// column of the room around it do not reach in. When opened inside a bar, it leaves the bar (`InBar(false)`) and
-    /// recomputes the env key so styles do not reuse the bar's cache entries.
+    /// column of the room around it do not reach in. When opened inside a bar or a tool rail, it leaves the bar
+    /// (`InBar(false)`) and the look of its rules (`BarRules(None)`) and recomputes the env key so styles do not reuse
+    /// the bar's cache entries.
     pub(crate) fn new_room(&self) -> Env {
         let reset = |scoped: &mut Scoped| {
             scoped.start_room();
@@ -1312,11 +1371,12 @@ impl Env {
             scoped.lazy = None;
             scoped.measure = None;
         };
-        if self.get::<InBar>().0 {
+        if self.get::<InBar>().0 || self.get::<crate::style::BarRules>().0.is_some() {
             self.derive(|scoped| {
                 reset(scoped);
                 // A pane opened from a bar is not the bar's line.
                 scoped.inherited_mut().values.set(InBar(false));
+                scoped.inherited_mut().values.set(crate::style::BarRules(None));
             })
         } else {
             self.derive_local(reset)
@@ -1408,12 +1468,32 @@ pub fn env_walks() -> u64 {
     WALKS.with(std::cell::Cell::get)
 }
 
+#[cfg(feature = "testing")]
+thread_local! {
+    static FALLBACK_BUILDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times this thread built the default root env of a viewport with no root installed (`Env::fallback_root`).
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub fn fallback_root_builds() -> u64 {
+    FALLBACK_BUILDS.with(std::cell::Cell::get)
+}
+
 /// One viewport's env entries by the `Ui` they are installed for, and its root env. The lock is held only to
 /// install or look up an entry or clone an `Arc`.
 #[derive(Default)]
 pub(crate) struct ViewportEnvs {
     entries: FastMap<Id, Env>,
     root: Option<Env>,
+    /// The default root built for a viewport with no `root`, kept until the viewport's next pass starts.
+    fallback: Option<FallbackRoot>,
+}
+
+/// The default root env of one pass at one scale (`Env::fallback_root`).
+struct FallbackRoot {
+    ppp: f32,
+    env: Env,
 }
 
 /// What `install_for` replaced.

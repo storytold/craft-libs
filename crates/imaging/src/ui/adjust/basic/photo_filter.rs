@@ -232,6 +232,8 @@ impl std::ops::Deref for PhotoFilterOutput {
 ///   one is a `Set` of its colour.
 /// - The swatch asks for a colour through [`PhotoFilterOutput::pick_color`].
 /// - Density 0..100 %, default 25 on a reset; Preserve Luminosity a `Set`.
+/// - In a dialog the checkbox reads "Preserve luminosity", as the reference application's Photo Filter dialog writes
+///   it; the Properties panel keeps "Preserve Luminosity".
 #[must_use = "show the editor with `show`"]
 #[derive(Pattern)]
 pub struct PhotoFilterEditor<'a> {
@@ -257,6 +259,7 @@ impl<'a> PhotoFilterEditor<'a> {
         let PhotoFilterEditor { label, mut value, context } = self;
         let words = words(ui);
         let mut out = None;
+        let preserve_label = if context.is_dialog() { &words.photo_filter_preserve_luminosity } else { &words.preserve_luminosity };
         let shown = editor_group(ui, label, context, |ui, cx| {
             let now = read(&mut value, cx).unwrap_or_default();
             let preset = PhotoFilterPreset::of(now.color);
@@ -297,7 +300,7 @@ impl<'a> PhotoFilterEditor<'a> {
             }
             let density = AdjustField::new("density", words.density.clone(), 0.0..=100.0, DENSITY_DEFAULT).unit_kind(UnitKind::Percent);
             run.slider_row(ui, cx, &density, now.density, |now, density| PhotoFilter { density, ..*now });
-            let preserve = Checkbox::new(Bind::given(now.preserve_luminosity)).label(words.preserve_luminosity.clone()).show(ui);
+            let preserve = Checkbox::new(Bind::given(now.preserve_luminosity)).label(preserve_label.clone()).show(ui);
             run.push(cx, preserve, |now, on| PhotoFilter { preserve_luminosity: *on, ..*now });
             let memory = cx.memory::<FilterMemory>();
             memory.began = run.began();

@@ -1091,6 +1091,56 @@ fn enter_closing_a_popup_slider_commits_its_held_chevron_scrub_once() {
     assert_eq!(value.get(), Some(held), "later pointer movement and release kept the committed value");
 }
 
+/// Where a drag of the popup slider's arrow far to the right leaves a field at `start` in `range` whose popup slider has
+/// `track`, with whether the passes of the drag and then those of an arrow key report `NumberOutput::arrow_dragged`.
+fn arrow_drag(start: f64, range: std::ops::RangeInclusive<f64>, track: std::ops::RangeInclusive<f64>) -> (f64, bool, bool) {
+    arrow_drag_of(start, range, track, |field| field)
+}
+
+/// [`arrow_drag`] of a field that `set_up` changes.
+fn arrow_drag_of(
+    start: f64,
+    range: std::ops::RangeInclusive<f64>,
+    track: std::ops::RangeInclusive<f64>,
+    set_up: fn(NumberField<'_>) -> NumberField<'_>,
+) -> (f64, bool, bool) {
+    use std::rc::Rc;
+    let (value, dragged) = (Rc::new(RefCell::new(start)), Rc::new(Cell::new(false)));
+    let (shown, seen) = (Rc::clone(&value), Rc::clone(&dragged));
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let mut held = Some(*shown.borrow());
+        let field = NumberField::new("Offset", Bind::bound(&mut held)).range(range.clone()).step(1.0).fixed_decimals(0);
+        let out = set_up(field.popup_slider(track.clone())).show(ui);
+        *shown.borrow_mut() = held.expect("a value");
+        seen.set(seen.get() || out.arrow_dragged);
+    });
+    fixture.settle();
+    let arrow = fixture.by_role(craft_ui::contract::Role::BUTTON).first().expect("the popup arrow").center();
+    fixture.drag_hold_at(arrow, egui::vec2(400.0, 0.0));
+    let (at, by_drag) = (*value.borrow(), dragged.get());
+    fixture.release_at(arrow + egui::vec2(400.0, 0.0)).settle();
+    assert_eq!(*value.borrow(), at, "the release keeps the value of the drag");
+    dragged.set(false);
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    (at, by_drag, dragged.get())
+}
+
+/// A drag of the popup slider's arrow ends on the track where rounding would leave it, and reports itself apart from a
+/// step of the keys. The field's own range comes first: a track outside it takes the value nowhere past the range.
+#[trial]
+fn a_drag_of_the_slider_arrow_stays_on_the_track_within_the_range() {
+    assert_eq!(arrow_drag(1.0, -10.0..=10.0, 0.6..=1.9), (1.9, true, false), "1.9 would round to 2");
+    assert_eq!(arrow_drag(5.0, 0.0..=10.0, 20.0..=30.0), (10.0, true, false), "the range ends before the track");
+
+    // Points shown in inches. The least value and the track's end are the same number of inches, not of points.
+    let inches: fn(NumberField<'_>) -> NumberField<'_> =
+        |field| field.lengths(craft_ui::runtime::env::LengthUnits::new(UnitKind::Points, UnitKind::Inches, 72.0)).stored_offsets(None);
+    let low = 10.0_f64.next_up();
+    assert_eq!(low * (1.0 / 72.0), 10.0 * (1.0 / 72.0), "CONTROL: the unit does not tell the two apart");
+    assert_eq!(arrow_drag_of(15.0, low..=20.0, 0.0..=10.0, inches), (low, true, false), "the track ends before the range");
+}
+
 /// How the popup slider is closed after a click near its track's end raised the value.
 #[derive(Clone, Copy, Debug)]
 enum SliderClose {
@@ -6999,4 +7049,32 @@ fn toolbar_split_fraction_fits_both_runs_and_keeps_the_step_targets_and_edit() {
         let fine = value.get();
         assert!(fine > 77.5 && fine < 78.5);
     }
+}
+
+/// Horizontal and upward movement on a diagonal count in the same edit.
+#[trial]
+fn a_number_scrub_can_add_both_axes_and_commit_once() {
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let value = Rc::new(RefCell::new(Some(100.0)));
+    let steps: Rc<RefCell<Vec<&'static str>>> = Rc::default();
+    let (held, seen) = (value.clone(), steps.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut guard = held.borrow_mut();
+        let out = NumberField::new("Width", Bind::bound(&mut *guard)).scrub_both_axes().range(0.0..=1000.0).scrub_step(1.0).show(ui);
+        for event in &out.edit.events {
+            seen.borrow_mut().push(step_name(event));
+        }
+    });
+    fixture.settle();
+    let from = fixture.by_label("Width").expect("width field").rect.center();
+    let delta = Vec2::new(20.0, -20.0);
+    fixture.drag_hold_at(from, delta);
+    assert_eq!(*value.borrow(), Some(140.0), "right and upward travel add");
+    assert!(!steps.borrow().contains(&"commit"));
+    fixture.release_at(from + delta).settle();
+    assert_eq!(*value.borrow(), Some(140.0));
+    assert_eq!(steps.borrow().iter().filter(|step| **step == "begin").count(), 1);
+    assert_eq!(steps.borrow().iter().filter(|step| **step == "commit").count(), 1);
 }

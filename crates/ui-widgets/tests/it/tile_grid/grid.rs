@@ -181,6 +181,7 @@ fn a_group_menu_keeps_its_key_until_the_menu_closes() {
     });
     fixture.room(Vec2::new(500.0, 500.0)).settle();
     let header = fixture.by_label("Album").expect("group header");
+    assert_eq!(fixture.tree().level_of(header.node), Some(0), "a group header is a top-level heading, 0 as AccessKit counts");
     fixture.frame(vec![pointer::moved(header.center()), pointer::secondary(header.center(), true)]);
     fixture.frame(vec![pointer::secondary(header.center(), false)]).settle();
     assert_eq!(request.get(), Some(100), "the held request names the group key");

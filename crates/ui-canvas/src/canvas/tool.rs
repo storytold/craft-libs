@@ -396,6 +396,11 @@ impl<'a> ToolContext<'a> {
         self
     }
 
+    /// Whether the root env's [`ShowReadouts`](super::ShowReadouts) gate allows value readouts to paint.
+    pub(crate) fn readouts_shown(&self) -> bool {
+        self.ctx.is_none_or(super::readout::shown)
+    }
+
     /// A waker of the canvas's window, for work the tool started that ends outside a pass (a render on a worker, a
     /// stroke the engine applies later): the tool keeps the waker, never the context. `None` in a context built by
     /// hand.

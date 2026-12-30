@@ -98,6 +98,7 @@ pub use members::{item_node, item_node_in};
 mod output;
 mod press;
 mod rename;
+mod retained;
 mod reveal;
 
 /// The rows the item step builds in a pass and where it puts them: what `PartsCx::rect_of`, `offset` and `rows_view`
@@ -182,6 +183,10 @@ struct Renaming<K> {
     held: bool,
     /// The field opened with a draft the collection proposed that differs from the row's text.
     proposed: bool,
+    /// The collection's label, which a rename's begin event carries.
+    label: Arc<str>,
+    /// The rename goes on after a Shift+Enter commit and its name has not changed since: its begin event is not reported.
+    unbegun: bool,
     /// Whether the rename began from the keyboard, or with the focus ring showing (`focus::request_rings`): with
     /// `Some(false)` its end leaves the ring hidden, whatever was typed in the field. With no `key` it is the answer of
     /// the rename that ended, for the one that continues it. A start that replaces an open rename continues it too: the
@@ -200,6 +205,8 @@ impl<K> Default for Renaming<K> {
             focused: false,
             held: false,
             proposed: false,
+            label: Arc::default(),
+            unbegun: false,
             ring: None,
         }
     }
@@ -315,6 +322,9 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     /// run, the width in every run except the real run of a collection held in a content-sized column, which shows
     /// across the width the column settles on.
     from_content: (bool, bool),
+    /// The largest row and the rows side by side as this run measured them, for a probe, which reads no record
+    /// (`ItemsHooks::largest`).
+    rows_measured: Option<(Vec2, super::collection::Line)>,
     scrolls: bool,
     /// The collection senses the wheel itself (a tab strip stepping its tabs): the wheel is its own, not the rows'
     /// scroll.
@@ -390,12 +400,15 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     header: Header,
     drags: Drags<C::Key>,
     /// The row a key move brought to the lead in a collection without its own scroll: the page's scroll owner shows it.
-    page_reveal: Option<usize>,
+    /// With it, when that was asked.
+    page_reveal: Option<(usize, crate::runtime::moment::Moment)>,
+    /// When what this pass's input asks of the rows was asked (`input_moment`).
+    input_at: crate::runtime::moment::Moment,
     /// What this pass scrolls into view, placed before the rows are built (`place_reveal`).
     revealing: Option<Revealing>,
-    /// The row an AccessKit Scroll Into View brings into the collection's own view this pass: once placed, its visible
-    /// piece goes to the scroll owner around the collection (`content`), as a scroll body passes a reveal on.
-    reveal_around: Option<usize>,
+    /// The row brought into the collection's own view this pass, and when that was asked: once placed, its visible piece
+    /// goes to the scroll owner around the collection (`content`), as a scroll body passes a reveal on.
+    reveal_around: Option<(usize, crate::runtime::moment::Moment)>,
     /// The row the collection's own press is held on this pass, and where on it.
     pressed: Option<(usize, crate::contract::collection::RowPressed)>,
     /// The rows above and below the edge-press band declared this pass.
@@ -410,9 +423,17 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
 enum Revealing {
     /// The row at this index.
     Row(usize),
-    /// A span of the body below the rows (`Collection::show_tail_body`) that a control in it asked to show: its top
-    /// and bottom, down from the body's top.
-    Tail(f32, f32),
+    /// A span of the body below the rows (`Collection::show_tail_body`) that a control in it asked to show.
+    Tail(TailSpan),
+}
+
+/// A span of the body below the rows, its top and bottom down from the body's top, and when a control in the body asked
+/// to show it.
+#[derive(Clone, Copy, Debug)]
+struct TailSpan {
+    top: f32,
+    bottom: f32,
+    asked: crate::runtime::moment::Moment,
 }
 
 /// The primary-ness, click count, position in the layout's coordinates and scroll offset of a press on a row.
@@ -447,6 +468,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             room: Vec2::ZERO,
             indent_step: 0.0,
             from_content: (false, false),
+            rows_measured: None,
             scrolls: true,
             own_wheel: false,
             in_view: false,
@@ -488,6 +510,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             header: Header::default(),
             drags: Drags::default(),
             page_reveal: None,
+            input_at: crate::runtime::moment::Moment::default(),
             revealing: None,
             reveal_around: None,
             lead_at_read: None,

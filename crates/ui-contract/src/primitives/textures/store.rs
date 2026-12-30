@@ -522,11 +522,29 @@ impl<K: TextureKey> TextureStore<K> {
     /// The store of `ctx` under `salt`, made with `options` the first time. Later calls with the same salt get the
     /// same store and ignore `options`.
     pub fn in_context(ctx: &Context, salt: impl Hash + Debug, options: TextureStoreOptions) -> Self {
-        let mut hasher = DefaultHasher::new();
-        salt.hash(&mut hasher);
-        let probe = Self { salt: hasher.finish(), name: format!("{salt:?}").into(), options, key: PhantomData };
+        let probe = Self { salt: Self::salt_of(&salt), name: format!("{salt:?}").into(), options, key: PhantomData };
         let options = probe.with(ctx, |inner| inner.options);
         Self { options, ..probe }
+    }
+
+    /// Takes the store of `ctx` under `id` ([`Self::salt_of`]) out of the context and returns its entries and pages for
+    /// the caller to drop: they hold app keys, sources and leases, whose destructors can make the store again. A store
+    /// that held bytes reports to its ledger that it holds none now, before a new one can report to the same ledger.
+    #[must_use = "the entries are dropped when nothing is locked"]
+    pub(super) fn remove(ctx: &Context, id: u64) -> impl Sized + use<K> {
+        memory::with(ctx, |stores: &mut Stores<K>| stores.by_salt.remove(&id)).map(|mut inner| {
+            if let Some(ledger) = inner.ledger.take().filter(|_| inner.bytes != 0) {
+                ledger.held(0);
+            }
+            inner
+        })
+    }
+
+    /// The key in runtime memory of the state under `salt`.
+    pub(super) fn salt_of(salt: &impl Hash) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        salt.hash(&mut hasher);
+        hasher.finish()
     }
 
     /// The hash of the salt: the key of this store's state in runtime memory, shared by the loader beside it.

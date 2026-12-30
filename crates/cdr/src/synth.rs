@@ -1069,8 +1069,15 @@ impl TxPara {
     }
 }
 
-/// The body of a `txsm` chunk of `v` (7 to 15) holding `t` (R81, R82, R83).
+/// The body of a `txsm` chunk of `v` (7 to 15) holding `t` (R81, R82, R83). The frame of paragraph
+/// text holds zeros.
 pub fn txsm(v: V, t: &TxText) -> Vec<u8> {
+    txsm_columns(v, t, &[])
+}
+
+/// [`txsm`], with the frame of paragraph text counting `columns`, each a width and the gap after it
+/// in coordinate units (R5). Without any the frame is that of one column and holds zeros.
+pub fn txsm_columns(v: V, t: &TxText, columns: &[(i32, i32)]) -> Vec<u8> {
     let version = v.0;
     let u32s = |vals: &[u32]| -> Vec<u8> { vals.iter().flat_map(|x| x.to_le_bytes()).collect() };
     let mut b = u32s(&[if t.artistic { u32::MAX } else { 0 }]);
@@ -1090,17 +1097,25 @@ pub fn txsm(v: V, t: &TxText) -> Vec<u8> {
         }
     }
     if !t.artistic {
-        b.extend(vec![
-            0;
-            match version {
-                1500.. => 40,
-                1400.. => 36,
-                801.. => 34,
-                800 if t.frame_34 => 34,
-                800 => 32,
-                _ => 36,
+        let size = match version {
+            1500.. => 40,
+            1400.. => 36,
+            801.. => 34,
+            800 if t.frame_34 => 34,
+            800 => 32,
+            _ => 36,
+        };
+        let mut block = Vec::new();
+        if !columns.is_empty() {
+            block.extend(vec![0; if version >= 1500 { 8 } else { 4 }]);
+            block.extend(u32s(&[columns.len() as u32]));
+            if version >= 800 {
+                block.extend([0; 2]);
             }
-        ]);
+            block.extend(columns.iter().flat_map(|(width, gap)| [*width, *gap]).flat_map(i32::to_le_bytes));
+        }
+        block.resize(size + 8 * columns.len().saturating_sub(1), 0);
+        b.extend(block);
     } else if version >= 1500 {
         b.extend([0; 4]);
     }
@@ -1311,8 +1326,14 @@ impl Tx16Text {
 }
 
 /// The body of a `txsm` chunk of `v` (16 and later) holding `t` (R108, R109): JSON texts in UTF-16
-/// in version 16 and in UTF-8 after it.
+/// in version 16 and in UTF-8 after it. The frame of paragraph text has one column.
 pub fn txsm16(v: V, t: &Tx16Text) -> Vec<u8> {
+    txsm16_framed(v, t, "\"columns\":\"1000,0\"")
+}
+
+/// [`txsm16`], with `frame` as the members of the frame's own style in paragraph text (R118):
+/// `"name":"value"` text separated by commas.
+pub fn txsm16_framed(v: V, t: &Tx16Text, frame: &str) -> Vec<u8> {
     let u32s = |vals: &[u32]| -> Vec<u8> { vals.iter().flat_map(|x| x.to_le_bytes()).collect() };
     let format = match v.0 {
         ..1700 => 12,
@@ -1343,7 +1364,7 @@ pub fn txsm16(v: V, t: &Tx16Text) -> Vec<u8> {
         b.extend([0; 2]);
     } else {
         b.extend([0; 28]);
-        b.extend(doc("{\"frame\":{\"columns\":\"1000,0\"}}"));
+        b.extend(doc(&format!("{{\"frame\":{{{frame}}}}}")));
         b.extend(u32s(&[count, 1]));
         b.push(0);
     }
