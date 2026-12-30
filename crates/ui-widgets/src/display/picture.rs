@@ -5,8 +5,7 @@ use super::{EmptyFace, display_sense, empty_edge};
 use crate::contract::{Access, Common, Component, Cx, DisabledLook, MeasureCx, PaintUi, Props as _, Role};
 use crate::list::{ThumbAspect, ThumbSize};
 use crate::primitives::{
-    ContentPainterCx, Priority, Revision, TextureState, TextureStore, TextureStoreOptions, ThumbPaint, ThumbRequest, ThumbSource, Thumbnails,
-    fit_rect, svg_tree,
+    ContentPainterCx, Priority, Revision, TextureStore, TextureStoreOptions, ThumbPaint, ThumbRequest, ThumbSource, Thumbnails, fit_rect, svg_tree,
 };
 use crate::primitives::{HAlign, TextRun};
 use crate::runtime::env::Label;
@@ -164,6 +163,9 @@ impl<'a> Picture<'a> {
                 paint: Box::new(move |ctx, painter, rect, checker, priority| {
                     let request = ThumbRequest::for_cell(rect.width().max(rect.height()), ctx.pixels_per_point());
                     let state = thumbnails.state(ctx, source, &key, &request, priority);
+                    if priority < Priority::VISIBLE && state.shown().is_some() {
+                        thumbnails.cache().keep_for_replay(ctx, &key);
+                    }
                     thumbnails.paint(painter, rect, &state, &ThumbPaint::default().checker(checker));
                 }),
             },
@@ -200,7 +202,6 @@ impl<'a> Picture<'a> {
                 let store = store(&cx.ctx);
                 let key = (cx.resolved.id, *key);
                 let texture = store.get_or_put(&cx.ctx, key, self.revision, &**image);
-                store.keep_for_replay(&cx.ctx, &key);
                 let target = fit_rect(rect, texture.size_vec2());
                 // The store packs, so the texture is the picture's part of a shared page.
                 ui.content_painter(cx).picture(texture.id, target, texture.uv(), 0.0);
@@ -215,7 +216,6 @@ impl<'a> Picture<'a> {
                 let store = store(&cx.ctx);
                 let key = (cx.resolved.id, sized_key(*key, side));
                 let texture = store.get_or_put(&cx.ctx, key, self.revision, || image(side));
-                store.keep_for_replay(&cx.ctx, &key);
                 let target = fit_rect(rect, texture.size_vec2());
                 // The store packs, so the texture is the picture's part of a shared page.
                 ui.content_painter(cx).picture(texture.id, target, texture.uv(), 0.0);
@@ -235,19 +235,16 @@ impl<'a> Picture<'a> {
                 let (width, height) = (width as u32, height as u32);
                 let store = store(&cx.ctx);
                 let key = (cx.resolved.id, svg_key(svg, width, height));
-                let texture = match store.state(&cx.ctx, &key, self.revision) {
-                    TextureState::Ready(texture) => texture,
-                    TextureState::Empty | TextureState::Failed { .. } => return,
-                    _ => match svg_tree::rasterise(svg, width, height) {
-                        Some(image) => store.put(&cx.ctx, key, self.revision, image),
-                        None => {
-                            log::error!("picture {:?}: the SVG is refused or does not draw at {width}x{height}", cx.resolved.id);
-                            store.put_empty(&cx.ctx, key, self.revision);
-                            return;
-                        }
-                    },
+                let texture = store.get_or_put_if(&cx.ctx, key, self.revision, || {
+                    let image = svg_tree::rasterise(svg, width, height);
+                    if image.is_none() {
+                        log::error!("picture {:?}: the SVG is refused or does not draw at {width}x{height}", cx.resolved.id);
+                    }
+                    image
+                });
+                let Some(texture) = texture else {
+                    return;
                 };
-                store.keep_for_replay(&cx.ctx, &key);
                 let target = fit_rect(rect, texture.size_vec2());
                 // The store packs, so the texture is the picture's part of a shared page.
                 ui.content_painter(cx).picture(texture.id, target, texture.uv(), 0.0);
