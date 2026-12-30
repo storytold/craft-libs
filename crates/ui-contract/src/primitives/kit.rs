@@ -584,6 +584,17 @@ fn rounded_columns(marks: &[(f32, Color32)], corners: &[(f32, bool)], length: f3
 /// Most lines a grid draws along one axis.
 pub const MAX_LINES: usize = 10_000;
 
+/// Most places [`steps`] gives and most dashes [`dashed`] draws on one segment: far more than a view shows, and few enough
+/// for one frame.
+const MOST_STEPS: usize = 100_000;
+
+/// The places from `from` to before `to`, `step` apart, for lines or dashes whose distance a style field gives: none where
+/// `step` is not above 0, and never without end where it is too small to move on.
+pub fn steps(from: f32, to: f32, step: f32) -> impl Iterator<Item = f32> {
+    let first = (step > 0.0).then_some(from);
+    std::iter::successors(first, move |at| Some(at + step)).take_while(move |at| *at < to).take(MOST_STEPS)
+}
+
 /// The smallest step, in screen points, at which a grid axis draws.
 const MIN_STEP: f64 = 6.0;
 
@@ -913,13 +924,12 @@ pub fn dashed(points: &[Pos2], pattern: Dashes, width: f32, color: Color32, clip
             // phase of zero or more.
             let period_nr = ((s0 - phase) / period).floor();
             let period_nr = if phase >= 0.0 { period_nr.max(0.0) } else { period_nr };
-            let mut s = phase + period_nr * period;
-            while s < s1 {
+            let first = phase + period_nr * period;
+            for s in std::iter::successors(Some(first), |s| Some(s + period)).take_while(|s| *s < s1).take(MOST_STEPS) {
                 let (from, to) = (s.max(s0), (s + dash).min(s1));
                 if to > from {
                     shapes.push(Shape::line_segment([at(from), at(to)], stroke));
                 }
-                s += period;
             }
         }
         start += length;
@@ -969,13 +979,13 @@ struct Ants {
 }
 
 impl Ants {
-    /// Ants of `stroke.dash` line widths, a line width being a whole number of device pixels (one at 100 percent,
-    /// two up to 200 percent), marched `phase` points.
-    fn new(tokens: &UiTokens, ppp: f32, phase: f32) -> Self {
+    /// Ants of `dash` line widths, a line width being a whole number of device pixels (one at 100 percent, two up to
+    /// 200 percent), marched `phase` points.
+    fn new(dash: f32, ppp: f32, phase: f32) -> Self {
         let ppp = if ppp.is_finite() && ppp > 0.0 { ppp } else { 1.0 };
         // A hair over a whole scale (a windowing system's rounding) is still that scale.
         let width = ((ppp - 0.01).ceil() as i64).clamp(1, 8);
-        let dash = (tokens.stroke.dash.round().max(1.0) as i64) * width;
+        let dash = (dash.round() as i64).clamp(1, LONG_EDGE as i64) * width;
         let phase = if phase.is_finite() { (f64::from(phase) * f64::from(ppp)).round().rem_euclid((2 * dash) as f64) as i64 } else { 0 };
         Ants { ppp, width, dash, phase }
     }
@@ -993,13 +1003,19 @@ impl Ants {
     }
 }
 
-/// Marching ants along `points` (closed when `closed`) inside `clip`: bands of the marquee colour with dark dashes in
-/// the halo colour, shifted by `phase` points along the path. The pattern is fixed to the screen's device pixels, so
-/// each horizontal or vertical edge is a band of whole pixels (one at 100 percent, two up to 200 percent) at any
-/// fractional scale and one mesh of pixel-aligned quads; a slanted edge stays a line shape.
+/// [`marching_ants_of`] at the theme's dash length, `stroke.dash`.
 pub fn marching_ants(tokens: &UiTokens, points: &[Pos2], closed: bool, phase: f32, clip: Rect, pixels_per_point: f32) -> Vec<Shape> {
+    marching_ants_of(tokens, points, closed, tokens.stroke.dash, phase, clip, pixels_per_point)
+}
+
+/// Marching ants along `points` (closed when `closed`) inside `clip`: bands of the marquee colour with dark dashes in
+/// the halo colour, each `dash` line widths long and at least one, shifted by `phase` points along the path. The pattern
+/// is fixed to the screen's device pixels, so each horizontal or vertical edge is a band of whole pixels (one at 100
+/// percent, two up to 200 percent) at any fractional scale and one mesh of pixel-aligned quads; a slanted edge stays a
+/// line shape.
+pub fn marching_ants_of(tokens: &UiTokens, points: &[Pos2], closed: bool, dash: f32, phase: f32, clip: Rect, pixels_per_point: f32) -> Vec<Shape> {
     let (light, dark) = (rgba_color(tokens.color.overlay.marquee), rgba_color(tokens.color.overlay.halo));
-    let ants = Ants::new(tokens, pixels_per_point, phase);
+    let ants = Ants::new(dash, pixels_per_point, phase);
     let Ants { ppp, width: w, dash, .. } = ants;
     let mut mesh = egui::Mesh::default();
     let mut slanted = Vec::new();
@@ -1245,7 +1261,12 @@ impl ContentPainterCx<'_> {
 
     /// Paints marching ants along `points`, shifted `phase` points; see [`marching_ants`].
     pub fn marching_ants(&self, points: &[Pos2], closed: bool, phase: f32) {
-        self.painter.extend(marching_ants(self.tokens, points, closed, phase, self.painter.clip_rect(), self.ppp()));
+        self.marching_ants_of(points, closed, self.tokens.stroke.dash, phase);
+    }
+
+    /// Paints marching ants of the dash length `dash` along `points`, shifted `phase` points; see [`marching_ants_of`].
+    pub fn marching_ants_of(&self, points: &[Pos2], closed: bool, dash: f32, phase: f32) {
+        self.painter.extend(marching_ants_of(self.tokens, points, closed, dash, phase, self.painter.clip_rect(), self.ppp()));
     }
 
     /// The device pixels per point of the surface being painted.

@@ -4,13 +4,13 @@ use super::props::{AfterInk, CaptionInk, FieldLayout, Glyph, GlyphColon, LabelKi
 use crate::contract::InBar;
 use crate::contract::Tooltip;
 use crate::contract::{Component, Props};
-use crate::contract::{Cx, MeasureCx, PaintUi, PartsCx, Styled as _};
-use crate::primitives::{IconSpec, PaintShape, Span, StrokeWidth, TextRun, Wrap};
+use crate::contract::{Cx, MeasureCx, Meta as _, PaintUi, PartsCx, Styled as _};
+use crate::primitives::{DataWidth, IconSpec, PaintShape, Span, TextRun, Wrap};
 use crate::runtime::access::{Access, Name};
 use crate::runtime::env::{Env, Label};
 use crate::runtime::words::CommonWords;
 use crate::style::{ComponentStyle, Hue, ResetMarkLook, Stateful, StyleColor, StyleCx, SurfaceKind, TextLook, TypeRole};
-use craft_behavior::{Flow, IconId, Metrics, PartKey, PressState, Sense};
+use craft_behavior::{Flow, IconId, Insets, Metrics, PartKey, PressState, Sense};
 use craft_theme::States;
 use egui::{Rect, Response, Vec2};
 use std::cell::Cell;
@@ -46,6 +46,14 @@ pub struct LabelStyle {
     /// The width (`stroke.thin`) of a one-line link's underline where the label draws it inside its rect
     /// ([`LinkLabelUnderline::Inside`]); `None` where egui draws it with the text.
     pub underline: Option<f32>,
+}
+
+impl LabelStyle {
+    /// The style of the caption before or above a control, as the app adjusts it: for a component whose measure keeps room for
+    /// its caption. Not the style of a link's label, nor of the text after a check box.
+    pub fn caption(cx: &StyleCx<'_>) -> LabelStyle {
+        cx.adjusted_style(LabelLeaf::style(cx, LabelLeaf::new(Label::default(), 0.0).style_key()))
+    }
 }
 
 /// What the label leaf reports.
@@ -94,9 +102,11 @@ pub(super) struct LabelLeaf {
     /// the one text a narrow room elides.
     pub(super) colon: Option<String>,
     pub(super) baseline: Cell<f32>,
-    /// The height of the label's first line: the name's line, the icon and the trailing content. A control placed
-    /// after the label is centred on it.
+    /// The height of the label's first line: the name's line, the icon and the trailing content, with the padding over it
+    /// on both sides, so half of it is where the line's middle lies. A control placed after the label is centred on it.
     pub(super) first_line: Cell<f32>,
+    /// The padding of the style the label measured with.
+    padding: Cell<Insets>,
     /// The label sits after its control, as a check box's or a radio's text: the name reads in body type at full ink
     /// and wraps in its room instead of eliding.
     #[style_key]
@@ -158,7 +168,26 @@ impl LabelLeaf {
         self.info.is_some() || self.icon.is_some()
     }
 
-    /// The cell of the dot in `flow`, the label's rect: the slot without the `gap` that sets it off the text.
+    /// The rect `label` the measured label is placed at, less its padding: its text, trailing content and reset dot.
+    pub(super) fn content(&self, label: Rect, rtl: bool) -> Flow {
+        Flow::new(Flow::new(label, rtl).inset(self.padding.get()), rtl)
+    }
+
+    /// The width at the end of the label that is the reset dot's own to press, from its `cell` ([`reset_cell`]).
+    pub(super) fn dot_width(&self, cell: f32) -> f32 {
+        if cell > 0.0 { cell + self.padding.get().end } else { cell }
+    }
+
+    /// Notes the first line of a label whose content has it `first` high with its text's baseline at `baseline`. `least`
+    /// is the least height of a label that stands its one line in the middle of it.
+    fn note_line(&self, baseline: f32, first: f32, least: f32) {
+        let pad = self.padding.get();
+        let spare = (least - first - pad.top - pad.bottom).max(0.0);
+        self.baseline.set(baseline + pad.top + spare / 2.0);
+        self.first_line.set(first + 2.0 * pad.top + spare);
+    }
+
+    /// The cell of the dot in `flow`, the label's content: the slot without the `gap` that sets it off the text.
     fn mark_cell(&self, flow: Flow, gap: f32) -> Rect {
         flow.take_end((self.slot - gap).max(0.0)).0
     }
@@ -183,6 +212,7 @@ impl LabelLeaf {
             colon: None,
             baseline: Cell::new(0.0),
             first_line: Cell::new(0.0),
+            padding: Cell::new(Insets::uniform(0.0)),
             after: false,
             wrap_name: false,
             link: false,
@@ -264,6 +294,8 @@ impl Component for LabelLeaf {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        let (padding, least) = (cx.style.metrics.padding, cx.style.metrics.min_size.y);
+        self.padding.set(padding);
         let line = cx.layout(&TextRun::new(cx.resolved.label).role(cx.style.name.role));
         let name = line.size();
         if let Some(glyph) = &self.glyph {
@@ -278,18 +310,16 @@ impl Component for LabelLeaf {
                     (run.size() + Vec2::new(colon, 0.0), run.first_baseline)
                 }
             };
-            self.baseline.set(baseline);
-            self.first_line.set(shown.y);
+            self.note_line(baseline, shown.y, least);
             return Vec2::new(shown.x + self.slot, shown.y);
         }
         if !self.named {
             let height = self.trailing.y.max(name.y);
-            self.baseline.set(line.first_baseline + (height - name.y) / 2.0);
-            self.first_line.set(height);
+            self.note_line(line.first_baseline + (height - name.y) / 2.0, height, least);
             return Vec2::new(self.trailing.x + self.slot, height);
         }
         let room = match cx.proposal {
-            craft_behavior::Proposal::Width(width) => Some(width),
+            craft_behavior::Proposal::Width(width) => Some(width - padding.start - padding.end),
             _ => cx.room,
         };
         let colon = self.colon.as_deref().map_or(0.0, |colon| cx.layout(&TextRun::new(colon).role(cx.style.name.role)).size().x);
@@ -331,12 +361,10 @@ impl Component for LabelLeaf {
         height = height.max(self.trailing.y);
         if wrapped {
             // A wrapped name starts on the first line, which the icon and the content share.
-            self.baseline.set(line.first_baseline + (first - line.size().y) / 2.0);
-            self.first_line.set(first);
+            self.note_line(line.first_baseline + (first - line.size().y) / 2.0, first, 0.0);
         } else {
             // The text sits at the row's vertical centre, so an icon taller than the text moves the baseline down.
-            self.baseline.set(line.first_baseline + (height - name.y) / 2.0);
-            self.first_line.set(height);
+            self.note_line(line.first_baseline + (height - name.y) / 2.0, height, least);
         }
         Vec2::new(width + self.slot, height)
     }
@@ -363,8 +391,9 @@ impl Component for LabelLeaf {
     }
 
     fn parts(&mut self, _rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        let content = Flow::new(cx.content_rect, cx.flow.is_rtl());
         if self.slot > 0.0 && self.differs {
-            let mark = self.mark_cell(cx.flow, cx.style.gap);
+            let mark = self.mark_cell(content, cx.style.gap);
             let words = cx.env.words::<CommonWords>();
             let tip = match &self.default {
                 Some(value) => words.reset_to_value.fill(&[("value", value.as_str())]),
@@ -375,7 +404,7 @@ impl Component for LabelLeaf {
         if let Some(info) = self.info.clone() {
             // A hover-only part: it shows its tooltip and senses no press, so it needs no stop of its own; the
             // control's description carries its text to the keyboard.
-            let (mark, _) = cx.flow.take_start(cx.style.icon);
+            let (mark, _) = content.take_start(cx.style.icon);
             cx.part(INFO, mark).tooltip(info);
         }
     }
@@ -388,7 +417,7 @@ impl Component for LabelLeaf {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let flow = Flow::new(cx.rect, cx.core.env.direction().is_rtl());
+        let flow = Flow::new(cx.content_rect, cx.core.env.direction().is_rtl());
         let mark = self.mark_cell(flow, cx.style.gap);
         let mut rest = flow.take_end(self.slot).1;
         // A hue inks the name and the glyph in place of their tone, read against the surface the label sits on; a
@@ -410,7 +439,7 @@ impl Component for LabelLeaf {
         };
         let line = line.y;
         let first = line.max(if self.has_lead() { cx.style.icon } else { 0.0 }).max(self.trailing.y);
-        let middle = if wrapped { cx.rect.top() + first / 2.0 } else { cx.rect.center().y };
+        let middle = if wrapped { cx.content_rect.top() + first / 2.0 } else { cx.content_rect.center().y };
         if self.trailing.x > 0.0 {
             rest = rest.take_end(self.trailing_width(cx.style.gap)).1;
         }
@@ -471,7 +500,11 @@ impl Component for LabelLeaf {
             if let Some(width) = underline {
                 // egui's underline lies on the text box's bottom edge, which a rect shorter than the box would clip.
                 let y = name_at.bottom().min(cx.rect.bottom()) - width / 2.0;
-                draw.stroke(&PaintShape::Path(vec![egui::pos2(name_at.left(), y), egui::pos2(name_at.right(), y)]), StrokeWidth::Thin, name_ink);
+                draw.stroke(
+                    &PaintShape::Path(vec![egui::pos2(name_at.left(), y), egui::pos2(name_at.right(), y)]),
+                    DataWidth::points(width),
+                    name_ink,
+                );
             }
             let after = match colon {
                 Some(run) => {

@@ -85,6 +85,11 @@ pub(crate) fn rule_look(tokens: &UiTokens, kind: RuleKind) -> RuleLook {
     }
 }
 
+/// The one builder of the focus ring, read from `tokens`.
+pub(crate) fn focus_look(tokens: &UiTokens) -> super::FocusLook {
+    super::FocusLook::new(egui::Stroke::new(tokens.stroke.focus, style_color(tokens.color.line.focus).egui()), 0.0)
+}
+
 /// The line of a resize divider: a split handle between panes, a table column's edge.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]

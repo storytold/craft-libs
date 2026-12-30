@@ -321,6 +321,9 @@ pub struct SurfaceLook {
     pub ring: Option<Stateful<StyleColor>>,
     /// The ring width.
     pub ring_width: f32,
+    /// Whether an adjustment changed a style whose surface told the keyboard focus (`style::focus`): where this one doesn't,
+    /// the component gets a ring.
+    pub(super) guarded: bool,
 }
 
 impl SurfaceLook {
@@ -339,6 +342,7 @@ impl SurfaceLook {
             border_replaces_edge: false,
             ring: None,
             ring_width: 0.0,
+            guarded: false,
         }
     }
 
@@ -627,12 +631,15 @@ pub struct FocusLook {
     pub stroke: Stroke,
     /// How far the ring sits outside the shape.
     pub offset: f32,
+    /// Whether an adjustment changed a style whose ring showed (`style::focus`): where this one doesn't and the surface
+    /// doesn't tell the focus, the shared ring is drawn.
+    pub(super) guarded: bool,
 }
 
 impl FocusLook {
     /// A focus look.
     pub const fn new(stroke: Stroke, offset: f32) -> Self {
-        FocusLook { stroke, offset }
+        FocusLook { stroke, offset, guarded: false }
     }
 }
 
@@ -664,6 +671,39 @@ pub trait ComponentStyle: Clone + PartialEq + Send + Sync + 'static {
     /// The component's layout metrics.
     fn metrics(&self) -> Metrics;
 
+    /// Keeps the keyboard focus visible after an adjustment changed the style from `was` (`style::focus`).
+    #[doc(hidden)]
+    fn keep_focus(&mut self, was: &Self, cx: &super::StyleCx<'_>) {
+        let _ = (was, cx);
+    }
+
+    /// Calls `visit` with the name and the value of each open field, for the suite's check of adjusted looks. A style of
+    /// an app lists none.
+    #[cfg(feature = "suite")]
+    #[doc(hidden)]
+    fn open_fields(&mut self, visit: &mut dyn FnMut(&'static str, &mut dyn std::any::Any)) {
+        let _ = visit;
+    }
+}
+
+/// `ComponentStyle::open_fields` of a style of this repository, as its derive writes it; nothing without the suite.
+#[doc(hidden)]
+#[macro_export]
+#[cfg(feature = "suite")]
+macro_rules! __open_style_fields {
+    ($($field:ident)*) => {
+        fn open_fields(&mut self, visit: &mut dyn FnMut(&'static str, &mut dyn ::std::any::Any)) {
+            $(visit(stringify!($field), &mut self.$field);)*
+        }
+    };
+}
+
+/// `ComponentStyle::open_fields` of a style of this repository, as its derive writes it; nothing without the suite.
+#[doc(hidden)]
+#[macro_export]
+#[cfg(not(feature = "suite"))]
+macro_rules! __open_style_fields {
+    ($($field:ident)*) => {};
 }
 
 /// The part of a `ComponentStyle` the pipeline reads, as a trait object: the pipeline is compiled once for every

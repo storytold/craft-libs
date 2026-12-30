@@ -50,6 +50,8 @@ pub struct Common {
     pub(crate) fill_weight: Option<f32>,
     /// `CanvasControl::canvas_layer`: where a canvas control paints among the canvas's controls.
     pub(crate) canvas_layer: super::CanvasLayer,
+    /// `Props::adjust`.
+    pub(crate) adjust: Option<crate::style::Adjustments>,
 }
 
 /// Whether a control's value is being written live, as it plays: a mixer's automation mode while its lane records.
@@ -92,6 +94,7 @@ impl Common {
             live: Live::Idle,
             fill_weight: None,
             canvas_layer: super::CanvasLayer::Shown,
+            adjust: None,
         }
     }
 }
@@ -168,6 +171,17 @@ pub trait Props: Meta + Sized {
     /// The variant; one the component does not accept gives its default.
     fn variant(mut self, variant: impl Into<Variant>) -> Self {
         self.common_mut(Internal::new()).variant = Some(variant.into());
+        self
+    }
+
+    /// Changes this instance's style with `adjust`, after the app-wide adjustments and those of the scopes around it.
+    /// Several run in the order added.
+    /// It reaches the component's own style; `Overrides::adjust` also reaches the components a composite is made of.
+    fn adjust(mut self, adjust: &'static crate::style::Adjust<Self::Style>) -> Self
+    where
+        Self: super::Component,
+    {
+        self.common_mut(Internal::new()).adjust.get_or_insert_default().extend([adjust as &'static dyn crate::style::AnyAdjust]);
         self
     }
 
@@ -321,6 +335,8 @@ pub struct Resolved<'p> {
     pub(crate) canvas_layer: super::CanvasLayer,
     /// `Common.sizing`: a leaf's own sizing.
     pub(crate) sizing: Option<Sizing>,
+    /// `Common.adjust`.
+    pub(crate) adjust: Option<&'p crate::style::Adjustments>,
     /// The padding the shape's props add on every side, over the style's: a collection's `ContainerProps::pad`.
     pub(crate) pad: f32,
     /// `Common.description`.

@@ -138,6 +138,8 @@ pub use sampler::{CanvasGesture, Sampler};
 pub use settle::SettleCx;
 #[doc(hidden)]
 pub use steps::scrub_press_blocked as edit_target_press_blocked;
+#[doc(hidden)]
+pub use steps::style_of;
 pub use text::{EDIT_MENU, drafts_parse, retire_drafts, selection_click_of, with_draft_owner};
 pub use values::{Bind, BindCheck, BindMut, EditResponse, Hover, ItemOutput, NoValue, Outcome, Validity, ValueOf, clicked, pressed, response_of};
 

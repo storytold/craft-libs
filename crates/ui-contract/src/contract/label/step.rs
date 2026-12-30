@@ -317,9 +317,9 @@ fn decide_step(ui: &mut Ui, env: &Env, input: &LabelIn<'_>) -> Decided {
     let mut placed = decide(&ctx, env, input, &kids, &mut leaf, glyph, flow);
     if input.trailing.x > 0.0 {
         // The label without its reset dot, which keeps its own press; the content sits at its end, on the first line.
-        let (_, unslotted) = Flow::new(placed.label, rtl).take_end(slot);
+        let (_, unslotted) = leaf.content(placed.label, rtl).take_end(slot);
         let cell = unslotted.take_end(input.trailing.x).0;
-        let middle = cell.top() + leaf.first_line.get() / 2.0;
+        let middle = placed.label.top() + leaf.first_line.get() / 2.0;
         placed.trailing = Rect::from_min_size(egui::pos2(cell.min.x, middle - input.trailing.y / 2.0), input.trailing);
     }
     Decided { placed, leaf: Some(DecidedLeaf { leaf, kids, installed, reset }), facts }
@@ -340,7 +340,7 @@ fn show(ui: &mut Ui, env: &Env, input: &LabelIn<'_>, decided: Decided, trailing:
     let slot = reset_slot(env, input.side, reset.is_some());
     // The label without its reset dot, which keeps its own press. The gap before the dot stays with the label, so a
     // control that claims the label takes a press there.
-    let (_, unslotted) = Flow::new(placed.label, rtl).take_end(reset_cell(env, slot));
+    let (_, unslotted) = Flow::new(placed.label, rtl).take_end(leaf.dot_width(reset_cell(env, slot)));
     // A label and its control show together when the scroll view has room for the whole row or bar member.
     let strip_view = env.lazy.filter(|view| view.whole_rows);
     let row = scroll_row(placed.label, placed.control, placed.trailing, strip_view.is_some());

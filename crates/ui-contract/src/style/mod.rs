@@ -1,9 +1,11 @@
 //! The style layer: the state set and its resolver, style parts and `ComponentStyle`, tokens (`UiTokens`,
 //! `StyleCx`), the token-group cache and the style cache.
 
+mod adjust;
 mod app_icons;
 pub(crate) mod cache;
 pub(crate) mod cx;
+mod focus;
 mod icon_packs;
 mod key;
 mod look;
@@ -16,6 +18,8 @@ mod surround;
 pub(crate) mod text_measure;
 mod tokens;
 
+pub use adjust::{Adjust, AnyAdjust, TokenAdjust, TokenCx, grown, held, within};
+pub(crate) use adjust::{Adjustments, TokenChange};
 pub use app_icons::{AppIconArt, AppIconDrawing, AppIconSet, AppIconSets};
 pub(crate) use app_icons::{Art, SetEntry, small_index};
 pub use cache::{Accepted, accepted_variant};
@@ -27,6 +31,9 @@ pub use craft_theme::{FlagMask, Flags, Mix, Resolve, State, StateMix, Stateful, 
 pub use craft_ui_macros::{ComponentStyle, TokenGroup};
 pub(crate) use cx::control_metrics;
 pub use cx::{GlyphRole, StyleCx, VariantParts};
+pub(crate) use focus::lacks_focus;
+#[doc(hidden)]
+pub use focus::{FocusMark, GuardFocus};
 pub(crate) use icon_packs::PackIcon;
 pub use icon_packs::{IconPack, IconPacks, Icons};
 pub use key::{EnvKey, Ink, StyleKey, TextInk};
@@ -39,7 +46,7 @@ pub use paint::{
     AutoScrollMarkLook, HandleLook, MarkerLook, ResetMarkLook, ResizeLineLook, RuleKind, RuleLook, RuleWidth, ScrollBarKind, ScrollBarLook,
     resize_line_look,
 };
-pub(crate) use paint::{auto_scroll_mark_look, min_thumb, scroll_bar_look, scroll_bar_look_at, scroll_bar_thickness};
+pub(crate) use paint::{auto_scroll_mark_look, focus_look, min_thumb, scroll_bar_look, scroll_bar_look_at, scroll_bar_thickness};
 pub use replacements::{DuplicateStyle, StyleReplacements};
 pub use span::Span;
 pub use state::StateSet;

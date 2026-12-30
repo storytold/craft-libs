@@ -22,6 +22,7 @@ pub(crate) struct EnvStep {
     /// The bound command gave the label.
     pub label_from_command: bool,
     pub command: Option<Arc<ResolvedCommand>>,
+    pub adjust: Option<crate::style::Adjustments>,
 }
 
 /// The variant `asked` for, else `C`'s default in `env`, else the style's first, and the variant `C` accepts for it.
@@ -59,6 +60,7 @@ pub(crate) fn env(
         label,
         label_from_command,
         command,
+        adjust: common.adjust.clone(),
     }
 }
 
@@ -82,6 +84,7 @@ pub(crate) fn resolved<'p>(id: Id, step: &'p EnvStep, common: &'p Common) -> Res
         ltr_axis: common.ltr_axis,
         canvas_layer: common.canvas_layer,
         sizing: common.sizing,
+        adjust: common.adjust.as_ref(),
         pad: 0.0,
         description: common.description.as_deref(),
         tooltip: common.tooltip.as_ref(),

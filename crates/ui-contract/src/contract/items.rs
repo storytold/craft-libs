@@ -261,7 +261,7 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     previous: Option<Arc<C::ItemLayout>>,
     content: Vec2,
     room: Vec2,
-    /// One step of a tree's indent: the icon side at the collection's size, as its rows indent.
+    /// One level of a sub-row's indent (`Collection::sub_row_indent`).
     indent_step: f32,
     /// The axes (x, y) the collection takes from its content under a body sized from its content: the height in every
     /// run, the width in every run except the real run of a collection held in a content-sized column, which shows

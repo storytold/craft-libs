@@ -46,9 +46,14 @@ pub(crate) fn fade(ui: &Ui, env: &Env, core: &mut CxCore<'_>) -> Option<Fade> {
     }
     let layer = ui.layer_id();
     let covered = env.values.get::<UnderVeil>().0 == Some(layer);
-    let fade = Fade { layer, from: next_shape(ui), ground: surface_style(&env.tokens, env.surface).fill, covered };
+    let fade = Fade { layer, from: next_shape(ui), ground: ground(env), covered };
     core.fade = Some(fade);
     Some(fade)
+}
+
+/// The fill of the surface a component sits on.
+fn ground(env: &Env) -> Color32 {
+    surface_style(&env.tokens, env.surface).fill
 }
 
 /// Lays the veil over what the component painted since `fade`: one rect of the ground at `1 - Opacity::DISABLED`,
@@ -116,21 +121,34 @@ pub(crate) fn paint_part_layers(ui: &Ui, env: &Env, core: &CxCore<'_>) {
 /// component's own ring takes the shape it declared (`Cx::focus_shape`), else its rect with its surface's corners. Never
 /// on `Well` surfaces. A collection with no active part rings itself, empty or not, around the shape it declared
 /// (`Collection::rings_lead`), else its rect.
-pub(crate) fn paint_focus(ui: &Ui, core: &CxCore<'_>, style: &dyn StyleView) {
-    let Some(look) = style.focus() else { return };
-    let ppp = ui.ctx().pixels_per_point();
+///
+/// Where an adjustment left nothing of the focus (`style::focus`), the shared ring stands in for a ring that doesn't show,
+/// and a component whose surface doesn't tell the focus has a ring, a well and a field without a ring look included.
+pub(crate) fn paint_focus(ui: &Ui, env: &Env, core: &CxCore<'_>, style: &dyn StyleView) {
     let flags = core.state.flags;
-    let well = style.surface().is_some_and(|surface| surface.kind == Some(crate::style::SurfaceKind::Well));
-    if let Some(part) = core.active.filter(|_| FocusRing::visible(flags)) {
+    if !FocusRing::visible(flags) {
+        return;
+    }
+    let (own, surface) = (style.focus(), style.surface());
+    let shown = own.filter(|look| !look.lost());
+    let shared = || crate::style::focus_look(&env.tokens);
+    let (look, outline) = if let (Some(_), Some(part)) = (own, core.active) {
         let rect = core.part(part).rect;
         let declared = core.focus_shapes.iter().find(|((key, index), _)| craft_behavior::PartRef { key: *key, index: *index } == part);
         let outline = declared.map_or(PaintShape::Rect(rect, egui::CornerRadius::ZERO), |(_, shape)| FocusRing::outline(shape, rect));
-        ui.painter().extend(FocusRing::shapes(look, FocusKind::Ring, &outline, ppp));
-    } else if FocusRing::visible(flags) && !well {
+        (shown.copied().unwrap_or_else(shared), outline)
+    } else {
+        let well = surface.is_some_and(|surface| surface.kind == Some(crate::style::SurfaceKind::Well));
+        let look = match shown {
+            Some(look) if !well => *look,
+            _ if crate::style::lacks_focus(own, surface, &env.tokens, flags, ground(env)) => shown.copied().unwrap_or_else(shared),
+            _ => return,
+        };
         let outline = match &core.focus_shape {
             Some(shape) => FocusRing::outline(shape, core.rect),
-            None => PaintShape::Rect(core.rect, style.surface().map_or(egui::CornerRadius::ZERO, |surface| surface.radius)),
+            None => PaintShape::Rect(core.rect, surface.map_or(egui::CornerRadius::ZERO, |surface| surface.radius)),
         };
-        ui.painter().extend(FocusRing::shapes(look, FocusKind::Ring, &outline, ppp));
-    }
+        (look, outline)
+    };
+    ui.painter().extend(FocusRing::shapes(&look, FocusKind::Ring, &outline, ui.ctx().pixels_per_point()));
 }
