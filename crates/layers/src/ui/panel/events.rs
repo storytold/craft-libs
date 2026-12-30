@@ -189,6 +189,15 @@ pub enum LayersEvent<K> {
         /// Whether the drop operation is Copy.
         copy: bool,
     },
+    /// A payload of the host's type released on the empty mask slot of the layer `target`
+    /// ([`LayersPanel::mask_slot_takes`](super::LayersPanel::mask_slot_takes)).
+    #[non_exhaustive]
+    MaskSlotDrop {
+        /// The payload dragged.
+        payload: DropPayload,
+        /// The layer whose slot took it.
+        target: K,
+    },
 }
 
 // `#[non_exhaustive]` variants have no struct literal outside the crate: these constructors are what the

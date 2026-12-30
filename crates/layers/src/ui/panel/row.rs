@@ -301,13 +301,18 @@ fn paint_stack_badge(painter: &ContentPainterCx<'_>, rect: Rect, open: bool) {
     painter.icon(glyph, &IconSpec::glyph(arrow).ink(SurfaceKind::Well.ink()));
 }
 
-/// The empty mask slot: a sunken well with the add glyph, standing for the layer mask a click adds.
-fn paint_mask_slot(painter: &ContentPainterCx<'_>, rect: Rect) {
+/// The empty mask slot: a sunken well with the add glyph, standing for the layer mask a click adds. While a drag it
+/// takes is held (`offered`), a frame in the glyph's ink stands around it.
+fn paint_mask_slot(painter: &ContentPainterCx<'_>, rect: Rect, offered: bool) {
     let rect = rect.round_to_pixels(painter.pixels_per_point());
     painter.surface(rect, SurfaceKind::Sunken, Corners::None);
     let side = painter.style_cx().tokens.size.icon.glyph_sm.min(rect.width().min(rect.height()));
     let at = Rect::from_center_size(rect.center(), vec2(side, side));
     painter.icon(at, &IconSpec::svg(IconId::new("plus")).ink(SurfaceKind::Sunken.ink()));
+    if offered {
+        let frame = Stroke::new(painter.stroke_width(StrokeWidth::Thin), painter.ink_on(SurfaceKind::Sunken));
+        painter.painter.rect_stroke(rect, 0.0, frame, StrokeKind::Inside);
+    }
 }
 
 /// The size of a sub-row's picture: one step below the layer rows' `size`, none at size None.
@@ -640,7 +645,17 @@ fn layer_row<'r, T: LayerTree>(cx: &'r PanelContext<'r, T>, id: &T::Id) -> ListR
         // on it opens the row menu at the mask (body/map.rs, `LayerInfo::is_mask_slot`).
         if info.shows_mask_slot() {
             let target = ThumbTarget::Extra(masks_from + info.masks.len());
-            row = row.extra_thumb(paint_mask_slot).thumb_name(target, words.add_mask.clone(), None).thumb_button(target, None);
+            let layer = id.clone();
+            let slot = move |painter: &ContentPainterCx<'_>, rect: Rect| {
+                let offered = cx.slot_drops.is_some_and(|drops| drops.offered(painter.painter.ctx(), &layer));
+                if offered {
+                    let mut slots = cx.slots.borrow_mut();
+                    slots.retain(|(shown, _)| *shown != layer);
+                    slots.push((layer, rect));
+                }
+                paint_mask_slot(painter, rect, offered);
+            };
+            row = row.extra_thumb(slot).thumb_name(target, words.add_mask.clone(), None).thumb_button(target, None);
         }
         if active && !bar {
             match cx.selection.target {
