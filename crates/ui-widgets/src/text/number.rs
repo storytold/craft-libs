@@ -429,6 +429,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// The axis a scrub drag reads; `Axis::Y` raises the value on upward travel.
     #[prop]
     scrub_axis: craft_behavior::Axis,
+    /// Add horizontal and upward travel when scrubbing. The default reads only the scrub axis.
+    #[prop(flag)]
+    scrub_both_axes: bool,
     /// Keep at least the desktop click radius before a drag on the field body starts a scrub.
     #[prop(flag)]
     desktop_scrub: bool,
@@ -814,6 +817,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             readout_align: HAlign::Center,
             least_width: None,
             scrub_axis: craft_behavior::Axis::X,
+            scrub_both_axes: false,
             desktop_scrub: false,
             format: None,
             status_zoom: false,
@@ -2293,6 +2297,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let step = self.scrub_step.filter(|step| step.is_finite() && *step > 0.0).unwrap_or(rule.step);
         let drag = ValueDrag::relative(step, rule.bounds())
             .axis(self.scrub_axis)
+            .both_axes(self.scrub_both_axes)
             .hold_pointer(true)
             .coarse(LARGE_STEPS)
             .fine(1.0 / LARGE_STEPS)
