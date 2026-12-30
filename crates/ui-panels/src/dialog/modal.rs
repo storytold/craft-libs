@@ -21,6 +21,7 @@ use crate::runtime::words::CommonWords;
 use crate::sections::{DialogRole, FooterButton};
 use crate::style::{ComponentStyle, StyleCx};
 use craft_behavior::{CancelRule, Metrics, Sense};
+use craft_host::target::Os;
 use craft_theme::variant::Tone;
 use egui::{Align2, Context, Id, Pos2, Rangef, Rect, Response, Ui, Vec2, ViewportId};
 
@@ -64,6 +65,22 @@ pub enum DialogPlacement {
     Layer,
     /// In a window of its own where available, with the same fallback layer as [`Dialog::viewport`].
     Viewport,
+}
+
+/// Where a dialog opens as a window of its own: on every desktop ([`Everywhere`](Self::Everywhere), the default) or
+/// only on macOS ([`MacOnly`](Self::MacOnly)). Set it in `RootEnv::values` to give one app source a per-OS mount
+/// policy; a narrower scope can restore the default. It shapes only what [`Dialog::viewport`],
+/// [`Dialog::viewport_with`] and [`DialogPlacement`] ask for: on a desktop the policy excludes, the dialog keeps
+/// the layer the viewport mount falls back to, title row and all.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum DialogWindows {
+    /// In a window of its own on every desktop where viewports are available.
+    #[default]
+    Everywhere,
+    /// In a window of its own on macOS only; on other desktops the dialog shows on the layer its viewport mount
+    /// falls back to, so one app source gives native own windows on macOS and today's in-layer dialog elsewhere.
+    MacOnly,
 }
 
 /// Where a dialog's buttons stand. Wherever they stand, the dialog shows them: their roles, the platform's order,
@@ -742,6 +759,17 @@ impl Container for Dialog<'_> {
         match env.get::<DialogPlacement>() {
             DialogPlacement::Layer => self.props.restore_layer(),
             DialogPlacement::Viewport => self.props.prefer_viewport(),
+        }
+        // A per-OS mount policy: on a desktop the policy excludes, a viewport mount keeps the layer it falls back
+        // to, so one app source opens native own windows on macOS and today's in-layer dialog elsewhere. The
+        // restore first recovers an implicit viewport's own layer; the match then folds an explicit one back to
+        // its fallback. Done before the title rule below, so a dialog kept on its layer keeps its title row.
+        if env.get::<DialogWindows>() == DialogWindows::MacOnly && env.view().os() != Os::Mac {
+            self.props.restore_layer();
+            self.props.mount = match std::mem::take(&mut self.props.mount) {
+                Mount::Viewport { fallback, .. } => Mount::Layer(fallback),
+                mount => mount,
+            };
         }
         // In an OS window of its own whose frame the OS draws, the OS title bar carries the dialog's title and stands
         // for its title row (`HeaderRegion::os_title`); on a layer, or in a window the app frames, the dialog keeps

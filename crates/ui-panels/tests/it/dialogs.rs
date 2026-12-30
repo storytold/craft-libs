@@ -8,9 +8,9 @@ use craft_ui::contract::overlay::{Dismiss, OpenFilter, Outside, UnfocusedEscape,
 use craft_ui::contract::{Bind, Common, Component, Cx, MeasureCx, PartsCx, Props as _, Role, Show as _, ShowContainer as _};
 use craft_ui::dialog::stories::hosted;
 use craft_ui::dialog::{
-    Alert, ChildDialog, CloseAnswer, CloseScope, Dialog, DialogHost, DialogId, DialogPlacement, DialogResult, DialogStack, HoldsOk, HostedAlert,
-    HostedUnsavedChangesDialog, JobAnswer, JobProgress, Prompt, PromptChoice, PromptKind, RecoveredDocument, RecoveryAnswer, RecoveryChoice,
-    RecoveryDialog, StackDialog, StandardPrompt, StartupStage, UnsavedChangesDialog, dialog_id,
+    Alert, ChildDialog, CloseAnswer, CloseScope, Dialog, DialogHost, DialogId, DialogPlacement, DialogResult, DialogStack, DialogWindows,
+    HoldsOk, HostedAlert, HostedUnsavedChangesDialog, JobAnswer, JobProgress, Prompt, PromptChoice, PromptKind, RecoveredDocument, RecoveryAnswer,
+    RecoveryChoice, RecoveryDialog, StackDialog, StandardPrompt, StartupStage, UnsavedChangesDialog, dialog_id,
 };
 use craft_ui::display::Text;
 use craft_ui::notices::{Notice, NoticeLayout};
@@ -4415,6 +4415,53 @@ fn an_os_framed_window_dialog_is_measured_with_its_title_note() {
     let noted = opening(Some(NOTE));
     // One muted body line and the gap under it; without the measuring run rendering the note the two are equal.
     assert!(noted.y > plain.y + 8.0, "the window is measured with the note: {noted:?} against {plain:?} without one");
+}
+
+/// `DialogWindows::MacOnly` gives one app source its per-OS mount policy: the same viewport mount opens an own
+/// window on macOS and keeps the fallback layer on other desktops. The default ([`DialogWindows::Everywhere`])
+/// changes nothing: on another desktop the same mount still opens its own window.
+#[trial]
+fn a_viewport_dialog_follows_the_per_os_window_policy() {
+    use craft_host::target::{Caps, ShellInfo};
+    use craft_ui::runtime::env::RootEnv;
+    use craft_ui::runtime::windows::WindowSpec;
+
+    // The rule is the OS frame's: the shell runs on the given OS whatever the OS the trial runs on.
+    let opens_own_window = |os: Os, policy: Option<DialogWindows>| {
+        let shell = ShellInfo::default().os(os).caps(Caps::native(os));
+        let windows = craft_ui_test_kit::windows::Windows::with(craft_ui::runtime::InstallSpec::new(
+            shell,
+            Arc::new(craft_ui::testing::windows::FakeSystem::new()),
+        ));
+        windows.child_info(window_at(Rect::from_min_size(Pos2::new(100.0, 100.0), vec2(900.0, 700.0))));
+        if let Some(policy) = policy {
+            let mut root = RootEnv::default();
+            root.values.set(policy);
+            windows.root_env(root);
+        }
+        let first = windows.frame(vec![], vec![], |ui| {
+            let mut open = true;
+            Dialog::new("Options")
+                .viewport_with(WindowSpec::dialog().chrome(WindowChrome::Native))
+                .opened(Bind::bound(&mut open))
+                .buttons([FooterButton::new("Cancel", DialogRole::Cancel), FooterButton::new("OK", DialogRole::Accept)])
+                .show(ui, |ui, _| {
+                    ui.allocate_exact_size(WINDOW_CONTENT, egui::Sense::hover());
+                });
+        });
+        first.builders.iter().any(|(_, builder)| builder.title.as_deref() == Some("Options"))
+    };
+    for (os, own_window) in [(Os::Mac, true), (Os::Linux, false), (Os::Windows, false)] {
+        assert_eq!(
+            opens_own_window(os, Some(DialogWindows::MacOnly)),
+            own_window,
+            "MacOnly on {os:?}: the viewport mount opens an own window only on macOS"
+        );
+    }
+    assert!(
+        opens_own_window(Os::Linux, None),
+        "the default policy leaves another desktop as it was: the mount still opens its own window"
+    );
 }
 
 /// A resizable dialog in a window of its own opens at its content's size, which is the least the window may be

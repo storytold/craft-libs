@@ -894,3 +894,41 @@ fn about_stays_inside_a_small_window_on_contributors_and_comes_back_to_the_middl
     let back = dialog(&fixture);
     assert!((back.center().y - screen.center().y).abs() < 1.0, "back on About the dialog is centred again: {back:?} in {screen:?}");
 }
+
+/// The app shapes the internal dialog through [`AboutDialog::shaped`]: a mount the pattern has no setter for reaches
+/// the built `Dialog`, so the About opens as its own OS window where the app asks for one.
+#[trial]
+fn about_dialog_takes_its_window_mount_from_the_app() {
+    use craft_host::target::{Caps, Os, ShellInfo, WindowChrome};
+    use craft_ui::runtime::InstallSpec;
+    use craft_ui::runtime::windows::WindowSpec;
+    use craft_ui_test_kit::windows::Windows;
+    use egui::{Pos2, Rect, vec2};
+    use std::sync::Arc;
+
+    // The rule is the OS frame's: the shell runs on macOS whatever the OS the trial runs on.
+    let shell = ShellInfo::default().os(Os::Mac).caps(Caps::native(Os::Mac));
+    let info = AboutInfo::new("App", "An app", "1");
+    let rect = Rect::from_min_size(Pos2::new(100.0, 100.0), vec2(900.0, 700.0));
+    let opens_own_window = |shaped: bool| {
+        let windows = Windows::with(InstallSpec::new(shell.clone(), Arc::new(craft_ui::testing::windows::FakeSystem::new())));
+        windows.child_info(egui::ViewportInfo {
+            inner_rect: Some(rect),
+            outer_rect: Some(rect),
+            native_pixels_per_point: Some(1.0),
+            ..Default::default()
+        });
+        let first = windows.frame(vec![], vec![], |ui| {
+            let about = AboutDialog::new(&info, &CREDITS);
+            let about = if shaped {
+                about.shaped(|dialog| dialog.viewport_with(WindowSpec::dialog().chrome(WindowChrome::Native)))
+            } else {
+                about
+            };
+            let _ = about.show(ui);
+        });
+        first.builders.iter().any(|(_, builder)| builder.title.as_deref() == Some("About App"))
+    };
+    assert!(opens_own_window(true), "the shaped mount opens the About as its own window");
+    assert!(!opens_own_window(false), "unshaped, the About stays in the layer");
+}

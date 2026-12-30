@@ -352,6 +352,8 @@ pub struct AboutDialog<'a> {
     /// Whether the dialog is a tool window that leaves the app usable behind it (`Dialog::modeless`); modal by default.
     #[prop]
     modeless: bool,
+    /// Changes the built [`Dialog`] before it shows ([`shaped`](Self::shaped)); unset by default.
+    shaped: Option<Box<dyn FnOnce(Dialog<'a>) -> Dialog<'a> + 'a>>,
 }
 
 impl<'a> AboutDialog<'a> {
@@ -370,12 +372,20 @@ impl<'a> AboutDialog<'a> {
             open_links: false,
             action: None,
             modeless: false,
+            shaped: None,
         }
+    }
+
+    /// Changes the built [`Dialog`] before it shows, for the `Dialog` settings this type has no setter for
+    /// (`Dialog::viewport_with`, say). It runs after the settings `AboutDialog` makes itself.
+    pub fn shaped(mut self, shape: impl FnOnce(Dialog<'a>) -> Dialog<'a> + 'a) -> Self {
+        self.shaped = Some(Box::new(shape));
+        self
     }
 
     /// Shows the dialog.
     pub fn show(self, ui: &mut Ui) -> AboutOutput {
-        let AboutDialog { info, credits, open, tab, licenses, mut app_tabs, layout, column, pages, open_links, action, modeless } = self;
+        let AboutDialog { info, credits, open, tab, licenses, mut app_tabs, layout, column, pages, open_links, action, modeless, shaped } = self;
         let single = pages == AboutPages::Single;
         // The app's button reports and leaves the dialog open; it stands with the other outcomes in the footer's order.
         let action = action.map(|button| button.stays_open(true));
@@ -415,6 +425,9 @@ impl<'a> AboutDialog<'a> {
         // FilmCraft's production sized it: its body asks for that width in the pass that shows the tab.
         if matches!(layout, AboutLayout::Listed | AboutLayout::Branded) {
             dialog = dialog.least_width(LeastWidth::WideDialog);
+        }
+        if let Some(shape) = shaped {
+            dialog = shape(dialog);
         }
         let shown_dialog = dialog.show(ui, |ui, cx| {
             let mut kept = if cx.appeared() { View::default() } else { cx.memory::<View>().clone() };
@@ -1154,6 +1167,7 @@ impl StackDialog for HostedAbout {
             open_links: self.open_links,
             action: self.action.clone(),
             modeless: self.modeless,
+            shaped: None,
         }
         .show(ui);
         self.acted |= shown.action;
