@@ -812,6 +812,7 @@ static ENDLESS_ROOM: Adjust<ContainerStyle> = Adjust::new("test.endless-room", |
 static ENDLESS_RULE: Adjust<ContainerStyle> = Adjust::new("test.endless-rule", |style, _| {
     style.header_rule = true;
     style.rule = Some(RuleLook { color: egui::Color32::RED, width: RuleWidth::Points(f32::INFINITY) });
+    style.header_lead = Some(8.0);
 });
 
 /// A room or a rule width that is not finite counts as none in the height a dock keeps above a body, docked or
