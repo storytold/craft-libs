@@ -543,6 +543,9 @@ pub(crate) struct Place {
     /// The opacity everything painted in the room is faded to (`Ui::opacity`, a layer fading in or out): the run's
     /// colours hold it.
     pub(crate) opacity: f32,
+    /// The same final opacity can come from a disabled fade or an ordinary layer fade. Only the former replaces
+    /// the component's disabled veil.
+    pub(crate) fades_disabled: bool,
     /// Exiting overlays do not register wheel takers. Reopening at the same opacity must register them again.
     pub(crate) overlay_exiting: bool,
     /// The scope's environment (`Env::key`): its tokens (theme, density), scale, direction, language and whether the
@@ -578,7 +581,7 @@ impl Place {
     }
 
     /// How a run at this place that took `rect` replays at `now`, or `None` when it cannot. The room may have moved;
-    /// its size, layer, parent, layout, scale, font atlas, AccessKit state and mapping, opacity, overlay exit state, flow,
+    /// its size, layer, parent, layout, scale, font atlas, AccessKit state and mapping, opacity, disabled fade, overlay exit state, flow,
     /// and environment match the run. A pinned record replays only at the room and clip of its run (`Record::pinned`). Any
     /// other record moves by the room's move when that keeps where a run places content (`keeps_placement`, so a moved record is what a run
     /// there gives) and, for a move, the record holds nothing a move cannot place (`Record::movable`: no paint
@@ -603,6 +606,7 @@ impl Place {
             && now.access == self.access
             && now.access_map == self.access_map
             && now.opacity == self.opacity
+            && now.fades_disabled == self.fades_disabled
             && now.overlay_exiting == self.overlay_exiting
             && now.env == self.env
             && now.flow == self.flow;
