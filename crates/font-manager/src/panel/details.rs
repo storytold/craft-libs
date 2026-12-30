@@ -39,6 +39,7 @@ use craft_ui::text::TextField;
 use egui::{Id, Response, Ui};
 
 use self::hero::SampleWell;
+pub use self::hero::SampleWellStyle;
 use self::rows::{Action, Lines, Pressed, StyleKey, StyleLine, StyleList, StyleRow};
 pub use self::rows::{FontStyleListStyle, FontStyleRowStyle};
 use crate::axes::{AxisSliders, AxisValues, FontAxis, OpticalSize, read_axes, shown_axes};

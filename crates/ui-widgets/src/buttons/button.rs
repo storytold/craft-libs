@@ -63,9 +63,11 @@ pub struct ButtonStyle {
     /// The state overlay a tinted face carries over its fill.
     pub overlay: Stateful<StyleColor>,
     /// Whether a tinted face shows without its tint while disabled.
+    #[style(closed = "`text` and `icon` hold the disabled ink that goes with it, for the tint or for the plain fill, and would keep the other")]
     loses_tint: bool,
-    /// Whether the tint and its overlay stay inside the face's edge, so neither covers it (`face::tinted_look`).
-    tint_inside: bool,
+    /// Whether the tint of a tinted face and its overlay stay inside the face's edge, so the edge shows around them: at high
+    /// contrast, where the tint does not stand out from the panel.
+    pub tint_inside: bool,
 }
 
 impl ButtonStyle {

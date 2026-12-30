@@ -289,6 +289,7 @@ pub struct BarGripStyle {
     #[style(icon)]
     pub icon: IconLook,
     /// How far past the grip a docked bar's drag strip runs: the space a bar keeps after its leading group.
+    #[style(closed = "a longer strip takes the presses of the control after the grip, which the bar places by its own gap")]
     after: f32,
 }
 

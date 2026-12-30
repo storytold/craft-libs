@@ -150,9 +150,10 @@ pub struct SwatchStyle {
     #[style(closed = "the mixed well is drawn from the same token, and this only picks the inks that read on it; a `TokenAdjust` changes both")]
     mixed: StyleColor,
     /// The ink of a mixed ring's mark and of a ring's caption, which stand on the surface behind the well: the ink that
-    /// reads on it.
-    ring_mark: StyleColor,
+    /// reads on it. The part over the ring's color or the checkerboard is black or white where this ink does not read there.
+    pub ring_mark: StyleColor,
     /// The least contrast a caption needs against what it lies on.
+    #[style(closed = "it is the contrast the theme asks of text, which only picks between `ring_mark` and black or white")]
     text_contrast: f64,
     /// The size of a [`SwatchShape::Bar`] well: `size.stroke.heavy` wide, `size.icon.md` high.
     pub bar: Vec2,

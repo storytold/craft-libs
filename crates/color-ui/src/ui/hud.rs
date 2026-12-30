@@ -2,6 +2,7 @@
 //! the host's press.
 
 use self::ring::HueRing;
+pub use self::ring::HueRingStyle;
 use super::strip;
 use super::{ColorArea, ColorStrip, WheelGeometry};
 use crate::AreaMode;

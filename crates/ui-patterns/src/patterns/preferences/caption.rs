@@ -10,15 +10,19 @@ use craft_behavior::{Metrics, Sense};
 use craft_theme::Stateful;
 use egui::{Rect, Response, Vec2};
 
-/// The style of the description line's text: the muted caption role and the focus ring.
+/// The style of the description line's text under a preferences page.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
-pub(super) struct CaptionTextStyle {
+#[non_exhaustive]
+pub struct CaptionTextStyle {
+    /// The padding around the text and the least size.
     #[style(metrics)]
-    metrics: Metrics,
+    pub metrics: Metrics,
+    /// The description: the muted caption role. The line is as high as three lines of it, or lower.
     #[style(text)]
-    text: TextLook,
+    pub text: TextLook,
+    /// The ring round the part of the text the line shows, while the text has keyboard focus.
     #[style(focus)]
-    focus: FocusLook,
+    pub focus: FocusLook,
 }
 
 /// The wrapped text of the description line, shown in the line's scroll region. The keys it leaves untaken go to that

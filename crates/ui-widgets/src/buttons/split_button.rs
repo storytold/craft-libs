@@ -61,12 +61,13 @@ pub struct SplitButtonStyle {
     /// The sizes of a stacked button and, in a ribbon, the arrow's room.
     #[style(closed = "the button is measured from the same tokens, not from this field; a `TokenAdjust` changes both")]
     face: FaceLook,
-    /// The ink of a half that is disabled while the other is not, which stands on the enabled fill: at high contrast, over
-    /// an opaque fill, the disabled ink moved to read there. `None` for the variant's own disabled ink.
-    half_ink: Option<StyleColor>,
-    /// The broken outline of that half: its ink, or on a clear fill the ink of the accent fill or picture that shows
-    /// through, else `text.disabled`.
-    half_outline: StyleColor,
+    /// The label, icon, chevron and broken outline of a half that is disabled while the other is not, which stands on the
+    /// enabled fill: at high contrast, over an opaque fill, the disabled ink moved to read there. `None` for the variant's own
+    /// disabled ink and an outline in `half_outline`.
+    pub half_ink: Option<StyleColor>,
+    /// The broken outline high contrast draws around that half where `half_ink` is `None`: the ink of the accent fill or
+    /// picture that shows through a clear fill, else `text.disabled`.
+    pub half_outline: StyleColor,
     /// What each part adds over the surface, in the surface's corners: clear at rest, the variant's hover and pressed fills.
     pub part_fill: Stateful<StyleColor>,
     /// The chevron: the variant's secondary-glyph ink, muted on a neutral button without fill.
@@ -77,8 +78,9 @@ pub struct SplitButtonStyle {
     pub divider_width: RuleWidth,
     /// The divider's gap from the top and bottom edges.
     pub divider_inset: f32,
-    /// Whether the parts' fills stay inside the button's edge, so none of them covers it (`face::needs_edge`).
-    fill_inside: bool,
+    /// Whether the parts' hover and pressed fills stay inside the button's edge, so the edge shows around them: at high
+    /// contrast, where the button's fill does not stand out from the panel.
+    pub fill_inside: bool,
 }
 
 impl SplitButtonStyle {
@@ -277,7 +279,7 @@ impl<T: Value + 'static> Component for SplitButton<'_, T> {
             surface,
             own_pad: metrics.padding,
             half_ink,
-            half_outline: half_ink.unwrap_or(through),
+            half_outline: through,
             metrics,
             focus: face::focus(cx),
             text,
@@ -475,7 +477,7 @@ impl<T: Value + 'static> SplitButton<'_, T> {
         // The arrow part is as narrow as its chevron, so its outline stands closer to its sides.
         let inset = cx.style.divider_inset;
         let sides = if self.arrangement == Arrangement::Stacked { inset } else { inset / 4.0 };
-        let ink = cx.style.half_outline;
+        let ink = cx.style.half_ink.unwrap_or(cx.style.half_outline);
         draw.disabled_outline_in(main.0.shrink(inset), main.1, &self.main_state(cx), ink);
         draw.disabled_outline_in(arrow.0.shrink2(Vec2::new(sides, inset)), arrow.1, &self.arrow_state(cx), ink);
     }

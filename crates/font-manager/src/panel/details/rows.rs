@@ -15,7 +15,7 @@ use craft_ui::contract::{
 use craft_ui::display::Progress;
 use craft_ui::primitives::{RectSide, TextRun};
 use craft_ui::runtime::env::Label;
-use craft_ui::style::{ComponentStyle, Metrics, RuleKind, Stateful, StyleCx, TextLook, TypeRole, Variant, grown};
+use craft_ui::style::{ComponentStyle, Insets, Metrics, RuleKind, Stateful, StyleCx, TextLook, TypeRole, Variant, grown};
 use egui::{Rect, Response, Vec2};
 
 use super::{CancelFocus, DetailsWords};
@@ -402,7 +402,7 @@ impl Component for StyleRow<'_> {
             .collect();
         let sample = cx.child("sample", &mut self.sample_leaf(), Proposal::Ideal);
         let ideal = sample.x + style.gap + name + pieces.iter().map(|(_, width)| width + style.gap).sum::<f32>();
-        let room = lines::given_width(cx.proposal, cx.room).unwrap_or(ideal);
+        let room = lines::given_width(cx.proposal, cx.room, Insets::default()).unwrap_or(ideal);
         for (piece, width) in &mut pieces {
             if *piece == Piece::Progress {
                 *width = width.min(room * PROGRESS_SHARE);

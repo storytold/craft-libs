@@ -115,6 +115,9 @@ pub struct IconButtonStyle {
     /// The state layer over the scrim, below the glyph.
     pub overlay: Option<Stateful<StyleColor>>,
     /// How far the arc of a spinner as large as the glyph sits inside it: half its stroke.
+    #[style(
+        closed = "only a button as wide as its glyph and one drawn as the face of another component's part read it; any other shows a `Spinner`, which has `SpinnerStyle::inset`"
+    )]
     busy_inset: f32,
 }
 
@@ -476,7 +479,7 @@ impl Component for IconButton<'_> {
         if self.loading && cx.part_if_declared(SPINNER).is_some() {
             ui.face_in(SPINNER, Spinner::new().size(cx.resolved.size), &cx.style.glyph.color);
         } else if self.loading {
-            // A button that is the face of another component's part declares no parts of its own either.
+            // A button as wide as its glyph, or one that is the face of another component's part, has no spinner part.
             spinner::draw(ui, cx, glyph, cx.style.busy_inset, ink);
         } else {
             ui.draw().icon(glyph, &tinted(&self.icon, ink));

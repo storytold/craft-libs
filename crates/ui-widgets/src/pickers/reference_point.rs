@@ -80,8 +80,8 @@ pub struct ReferencePointStyle {
     pub square: f32,
     /// The width of the `Squares` line and of the unpicked squares' outline.
     pub line: StrokeWidth,
-    /// Whether the line between the squares is broken while the picker is disabled: at high contrast.
-    breaks: bool,
+    /// Whether the line between the squares of the `Squares` look is broken while the picker is disabled: at high contrast.
+    pub breaks: bool,
     /// The length of a long text bar of an alignment cell.
     pub bar: f32,
     /// The length of an alignment cell's short text bar.

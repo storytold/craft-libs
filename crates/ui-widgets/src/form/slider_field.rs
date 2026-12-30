@@ -102,11 +102,14 @@ pub struct SliderFieldStyle {
     /// The width of a stacked row with no more room offered: the same for every row, so a column of rows lines up.
     pub width: f32,
     /// The width of the number cell at the end of a stacked row's caption line.
+    #[style(closed = "the caption line gives the number field its cell by the same token; a `TokenAdjust` changes both")]
     number: f32,
     /// The least room between a stacked row's caption and its number cell: the widest gap a label can keep to its
     /// control, in a bar (`space.gap.item`) or by the scope's [`LabelGap`](crate::contract::LabelGap).
+    #[style(closed = "the caption line keeps its gap by the same tokens, and this only bounds the row's least width; a `TokenAdjust` changes both")]
     caption_gap: f32,
     /// The width the reset dot and the gap before it take after a stacked row's caption.
+    #[style(closed = "the label keeps the reset dot's room from the same tokens; a `TokenAdjust` changes both")]
     reset_slot: f32,
     /// The type role of the caption, which the least width of a stacked row holds.
     #[style(closed = "it is the label's; an `Adjust` of `LabelStyle` changes both")]

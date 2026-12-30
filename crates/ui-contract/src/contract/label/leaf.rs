@@ -49,9 +49,10 @@ pub struct LabelStyle {
     /// ([`LinkLabelUnderline::Inside`]); `None` where egui draws it with the text.
     pub underline: Option<f32>,
     /// The width (`stroke.thin`) of the line under an access key's letter.
+    #[style(closed = "a label with room under its text shows the text's own underline, which the same token gives; a `TokenAdjust` changes both")]
     key_line: f32,
-    /// A disabled link label drops its underline: at high contrast.
-    drops_underline: bool,
+    /// Whether a disabled link label shows no underline: at high contrast.
+    pub drops_underline: bool,
 }
 
 impl LabelStyle {

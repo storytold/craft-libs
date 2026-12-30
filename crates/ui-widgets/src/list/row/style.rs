@@ -36,8 +36,9 @@ pub struct ListRowStyle {
     /// The ink of a strong trailing text part by the part's own state (`part_enabled`): none of its own while enabled,
     /// so the part reads in the row's muted ink, and `text.disabled` while disabled.
     pub part_text: Stateful<Option<StyleColor>>,
-    /// The ink of a disabled part by the row's state: `text.disabled`, moved to read on the row's fill at high contrast.
-    pub(super) part_on_fill: Stateful<StyleColor>,
+    /// The ink of the row's buttons, lamp toggles and disclosure arrow while they are disabled, on a fill that `fill_ink` is
+    /// for: `text.disabled`, moved to read on that fill at high contrast.
+    pub part_on_fill: Stateful<StyleColor>,
     /// The ink of the row's buttons and its disclosure arrow on a fill that replaces the panel under the row: the
     /// selection's, or the accent's on a command highlight, as `text` has it for the label there: change the two
     /// together. `None` on a row that sits on the panel or under a hover tint, where they keep their own ink.

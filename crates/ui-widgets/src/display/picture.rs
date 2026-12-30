@@ -58,8 +58,8 @@ pub struct PictureStyle {
     /// The picture's height. A picture that takes its size from its room or its pixels (`PictureSize::Fill`, `Fit`,
     /// `FitCentred`, `DevicePixels`) uses it only where the room has no bound, or not at all.
     pub height: f32,
-    /// The edge of an empty face.
-    empty_edge: StyleColor,
+    /// The thin edge of an empty face ([`Picture::empty_face`]), dashed for something not made yet.
+    pub empty_edge: StyleColor,
 }
 
 /// A content painter that paints into the picture's rect.

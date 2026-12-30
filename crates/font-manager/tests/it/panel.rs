@@ -18,8 +18,8 @@ use craft_font_manager::index::{Index, ProblemKind, SourceProblem};
 use craft_font_manager::store::SuiteStore;
 use craft_font_manager::store::{Call, Conflict, FakeStore, Installer as _, RemoveRequest};
 use craft_font_manager::{
-    CATALOGS, Catalog, FontEnv, FontSources, FontStyleRowStyle, FontsCommand, FontsPanel, FontsPanelSettings, FontsPanelView, Options, ShowFilter,
-    Tab,
+    CATALOGS, Catalog, ConsentAnswersStyle, FontEnv, FontSources, FontStyleRowStyle, FontsCommand, FontsPanel, FontsPanelSettings, FontsPanelView,
+    Options, ShowFilter, Tab,
 };
 use craft_font_store::preview::{Fetch, Previews};
 use craft_font_store::{Cancel, FetchError};
@@ -5072,4 +5072,32 @@ fn a_styles_row_holds_a_larger_name() {
     assert!(large.height() > name.height(), "{large:?} against {name:?}");
     let within = row.y_range().expand(0.5);
     assert!(within.contains(large.top()) && within.contains(large.bottom()), "{large:?} in {row:?}");
+}
+
+static WIDE_SIDES: Adjust<ConsentAnswersStyle> = Adjust::new("test.wide-sides", |style, _| {
+    (style.metrics.padding.start, style.metrics.padding.end) = (20.0, 20.0);
+});
+
+/// The answers to the question about downloads lie in the room their card gives them, side by side or one over the other,
+/// also with a padding an app made wider.
+#[trial]
+fn the_answers_lie_in_their_room_with_a_wider_padding() {
+    let root = root("wide-answers");
+    let store = root.join("store");
+    std::fs::create_dir_all(&store).unwrap();
+    let store = Arc::new(FakeStore::new(store, HashMap::from([(HACK.to_owned(), epaint_default_fonts::HACK_REGULAR.to_vec())])));
+    let panel = FontsPanel::new(Options::new(catalog(&root), store.clone(), Ok(index())));
+    let host = host_with(Arc::new(MemorySections::default()), Arc::new(InlineJobs));
+    let mut rig = show_in(panel, store, host, |scope| _ = scope.adjust(&WIDE_SIDES));
+    rig.type_into("Search", "Hack");
+    rig.click("Install");
+    let mut lines = BTreeSet::new();
+    for width in (240..=440).step_by(20) {
+        rig.fx.room(Vec2::new(width as f32, DIALOG_ROOM.y)).settle();
+        let room = rig.named(Role::GROUP, "Allow font downloads?").rect.expand(0.5);
+        let [not_now, allow] = ["Not Now", "Allow Downloads"].map(|name| rig.answer(name).rect);
+        assert!(room.contains_rect(not_now) && room.contains_rect(allow), "{width}: {not_now:?} and {allow:?} in {room:?}");
+        lines.insert(if allow.top() < not_now.bottom() { 1 } else { 2 });
+    }
+    assert_eq!(lines, BTreeSet::from([1, 2]), "the widths show both forms");
 }

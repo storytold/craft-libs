@@ -450,10 +450,12 @@ pub struct TileStyle {
     /// The text face in the picture area.
     #[style(text)]
     pub glyph: TextLook,
-    /// The text face of a summary card. The empty face does not change it.
-    summary_glyph: TextLook,
-    /// The icon face of a summary card. The empty face does not change it.
-    summary_face: IconLook,
+    /// The text face of a summary card, cut to the square of `summary_face`: change its role together with that side. The
+    /// empty face does not change it.
+    pub summary_glyph: TextLook,
+    /// The icon face of a summary card, at most as large as the card's picture area. A card that sizes itself grows with
+    /// the icon, but not a source card ([`CardText::Source`]). The empty face does not change it.
+    pub summary_face: IconLook,
     /// The name of an offline tile, in the room `name` has.
     #[style(text)]
     pub name_failed: TextLook,
@@ -497,7 +499,7 @@ pub struct TileStyle {
     pub placeholder_on_sunken: StyleColor,
     /// The edge of an empty face: on a selected tile whose selection fills the ground behind the picture, an ink that
     /// reads on that fill.
-    empty_edge: Stateful<StyleColor>,
+    pub empty_edge: Stateful<StyleColor>,
     /// The veil over a dimmed, rejected or hidden picture, and over one on a sunken surface: the scrim, or for a
     /// framed picture the surface under the grid, which the picture fades into.
     pub dim: StyleColor,

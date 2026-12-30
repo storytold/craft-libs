@@ -3,7 +3,7 @@
 use craft_behavior::{Axis, IconId, Sense};
 use craft_theme::{Contrast, Rgba, identifiable_outline, over};
 use craft_ui::buttons::{ButtonOutput, IconButton};
-use craft_ui::contract::{ActivateOn, Bind, BindMut, Props as _, RowState, Styled as _, TooltipSpec, clicked};
+use craft_ui::contract::{ActivateOn, Bind, BindMut, Meta as _, Props as _, RowState, Styled as _, TooltipSpec, clicked};
 use craft_ui::display::Elide;
 use craft_ui::primitives::{IconSpec, PaintShape, RectSide, StrokeWidth};
 use craft_ui::runtime::access::PopupKind;
@@ -238,32 +238,33 @@ pub struct FamilyCardStyle {
     pub name: TextLook,
     /// The family name of a card without a sample.
     #[style(text)]
-    bare: TextLook,
+    pub bare: TextLook,
     /// Category and styles.
     #[style(text)]
     pub meta: TextLook,
-    /// The download icon at rest.
-    quiet: StyleColor,
-    /// The check of an installed family.
-    good: StyleColor,
-    /// The warning icon of a failure.
-    bad: Stateful<StyleColor>,
+    /// The download icon of a card at rest.
+    pub quiet: StyleColor,
+    /// The check of an installed family. The word beside it is a `Text` in the good tone.
+    pub good: StyleColor,
+    /// The warning icon of a failure. The reason beside it is a `Text` in the bad tone.
+    pub bad: Stateful<StyleColor>,
     /// The fill of the card under the pointer.
-    hover: StyleColor,
+    pub hover: StyleColor,
     /// The fill of the selected card.
-    selected: StyleColor,
-    /// The outline of the selected card in high contrast, so a shape shows the selection as well as its fill.
-    outline: Option<StyleColor>,
+    pub selected: StyleColor,
+    /// The outline of the selected card, in high contrast only by default: there a shape shows the selection as well as
+    /// its fill.
+    pub outline: Option<StyleColor>,
     /// Space round the card's contents.
     pub pad: f32,
     /// Space between the card's parts.
     pub gap: f32,
-    /// Space between the name and the caption, and between the facts of the caption.
-    tight: f32,
+    /// Space between the name and the caption, between the facts of the caption, and after the check and the warning icon.
+    pub tight: f32,
     /// The header's least height: a control's, or that of a button an app made higher.
     pub line: f32,
-    /// The side of the check in the slot.
-    check: f32,
+    /// The side of the check of an installed family.
+    pub check: f32,
 }
 
 /// What the caption under the name shows after the category and styles, or in their place.
@@ -597,7 +598,7 @@ impl Component for FamilyCard {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let style = cx.style;
-        let width = match lines::given_width(cx.proposal, cx.room) {
+        let width = match lines::given_width(cx.proposal, cx.room, cx.style.metrics.padding) {
             Some(width) => width,
             None => {
                 let ideal = self.plan(cx, 0.0);
@@ -749,6 +750,7 @@ const PLACEHOLDER_CAPTION: f32 = 0.5;
 
 /// The style of a card's placeholder: the measures of a [`FamilyCard`].
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
+#[style(closed = "they are the measures of the card it stands for; an `Adjust` of `FamilyCardStyle` changes both")]
 #[non_exhaustive]
 pub(crate) struct CardPlaceholderStyle {
     #[style(metrics)]
@@ -761,6 +763,10 @@ pub(crate) struct CardPlaceholderStyle {
     tight: f32,
     /// The least height of the name and the caption together.
     line: f32,
+    /// The type of the name.
+    name: TypeRole,
+    /// The type of the caption.
+    caption: TypeRole,
 }
 
 /// A block for the sample, the name and the caption of a card that is still loading, each where the card shows it and
@@ -793,7 +799,7 @@ impl CardPlaceholder {
     fn heights(&self, cx: &MeasureCx<'_, Self>, width: f32) -> [f32; 3] {
         let line = |role| cx.layout(&TextRun::new(BETWEEN).role(role)).size().y;
         let mut sample = FontSample::new(Label::Empty, "", HeldFace::sample(None), self.points);
-        [cx.child("sample", &mut sample, Proposal::Width(width)).y, line(TypeRole::BodyStrong), line(TypeRole::Caption)]
+        [cx.child("sample", &mut sample, Proposal::Width(width)).y, line(cx.style.name), line(cx.style.caption)]
     }
 }
 
@@ -805,13 +811,15 @@ impl Component for CardPlaceholder {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, _: CardPlaceholderStyleKey) -> CardPlaceholderStyle {
-        let space = &cx.tokens.space;
+        let card = cx.adjusted_style(FamilyCard::style(cx, FamilyCard::new(CardData::empty()).style_key()));
         CardPlaceholderStyle {
-            metrics: Metrics::new(),
-            pad: space.pad.regular,
-            gap: space.gap.inline,
-            tight: space.gap.tight,
-            line: lines::control_height(cx, &[Variant::PRIMARY, Variant::SECONDARY]),
+            metrics: card.metrics,
+            pad: card.pad,
+            gap: card.gap,
+            tight: card.tight,
+            line: card.line,
+            name: card.name.role,
+            caption: card.meta.role,
         }
     }
 
@@ -828,13 +836,14 @@ impl Component for CardPlaceholder {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let width = lines::given_width(cx.proposal, cx.room).unwrap_or(0.0);
+        let width = lines::given_width(cx.proposal, cx.room, cx.style.metrics.padding).unwrap_or(0.0);
         let [sample, name, caption] = self.heights(cx, width);
         Vec2::new(width, 2.0 * cx.style.pad + sample + cx.style.gap + (name + cx.style.tight + caption).max(cx.style.line))
     }
 
-    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
-        let inner = rect.shrink(cx.style.pad);
+    fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
+        let inner = cx.content_rect.shrink(cx.style.pad);
+        let inner = Rect::from_min_max(inner.min, inner.max.max(inner.min));
         let [sample, name, caption] = self.heights(&*cx, inner.width());
         let band = |top: f32, height: f32| Rect::from_min_size(Pos2::new(inner.left(), top), Vec2::new(inner.width(), height));
         let header = Rect::from_min_max(Pos2::new(inner.left(), inner.top() + sample + cx.style.gap), inner.max);
@@ -845,13 +854,13 @@ impl Component for CardPlaceholder {
     fn paint(&mut self, ui: &mut craft_ui::contract::PaintUi<'_>, cx: &Cx<'_, Self>) {
         let of = [
             ("sample", PlaceholderSize::Control, PLACEHOLDER_SAMPLES[self.at % PLACEHOLDERS]),
-            ("name", PlaceholderSize::Line(TypeRole::BodyStrong), PLACEHOLDER_NAME),
-            ("caption", PlaceholderSize::Line(TypeRole::Caption), PLACEHOLDER_CAPTION),
+            ("name", PlaceholderSize::Line(cx.style.name), PLACEHOLDER_NAME),
+            ("caption", PlaceholderSize::Line(cx.style.caption), PLACEHOLDER_CAPTION),
         ];
         for ((key, size, width), rect) in of.into_iter().zip(self.placed) {
             ui.child(key, rect, PlaceholderBlock::new(size).width(width).edgeless().nth(self.at, PLACEHOLDERS));
         }
-        ui.draw().edge_rule(RuleKind::Divider, cx.rect, RectSide::Bottom);
+        ui.draw().edge_rule(RuleKind::Divider, cx.content_rect, RectSide::Bottom);
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {

@@ -44,8 +44,9 @@ pub struct Sizes {
     /// The label's least width, before the indent and the optional items give way: three control heights, or the small control
     /// height under `LabelLeast::Short`.
     pub min_label: f32,
-    /// The least width of a label that elides before its row's indent narrows ([`TreeLeaves::NoDisclosure`]).
-    short_label: f32,
+    /// The least width of a label that elides before its row's indent narrows ([`TreeLeaves::NoDisclosure`]), at most
+    /// `min_label`: the small control height.
+    pub short_label: f32,
     /// The height of a small, a medium and a large thumbnail: `size.thumb`.
     pub thumbs: [f32; 3],
     /// The room a row adds to its thumbnail's height, above and below in total.

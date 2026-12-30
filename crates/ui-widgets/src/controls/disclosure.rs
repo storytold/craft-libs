@@ -244,8 +244,8 @@ pub struct DisclosureStyle {
     /// The triangle, and the side of the square it turns in ([`Disclosure::side`]).
     #[style(icon)]
     pub glyph: IconLook,
-    /// A disabled triangle is an outline: at high contrast.
-    hollows: bool,
+    /// Whether a disabled triangle is an outline in place of a filled one: at high contrast.
+    pub hollows: bool,
 }
 
 /// How a [`Disclosure`] turns between closed and open.

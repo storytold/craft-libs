@@ -40,15 +40,17 @@ pub struct CommentRowStyle {
     pub bar: StyleColor,
     /// The surface of a balloon card, and its soft accent fill while selected.
     pub card: Stateful<StyleColor>,
-    /// The cast shadow under a balloon card and its vertical offset.
-    shadow: StyleColor,
+    /// The cast shadow under a balloon card.
+    pub shadow: StyleColor,
+    /// How far under a balloon card its shadow reaches: `stroke.thin`.
+    #[style(closed = "the row is clipped to the offset of the same token; a `TokenAdjust` changes both")]
     shadow_offset: f32,
-    /// The corner radius of a balloon card.
-    card_corners: CornerRadius,
-    /// The width of a balloon card's leading author-colour stripe.
-    stripe_width: f32,
-    /// The ink of a resolved label on a balloon card.
-    resolved: StyleColor,
+    /// The corner radius of a balloon card, its shadow and its stripe: `shape.radius.control`.
+    pub card_corners: CornerRadius,
+    /// The width of a balloon card's leading author-colour stripe, which its content keeps `pad` from: `stroke.heavy`.
+    pub stripe_width: f32,
+    /// The ink of the "Resolved" label on a balloon card: `status.good.on_neutral`.
+    pub resolved: StyleColor,
     /// The disc behind the kind icon and behind the initials of a reply's author: `line.border`.
     pub avatar: StyleColor,
     /// The initials on a reply's avatar: `text.normal`.

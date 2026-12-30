@@ -4,7 +4,7 @@ use craft_behavior::Proposal;
 use craft_ui::buttons::{Button, ButtonStyle, IconButtonStyle};
 use craft_ui::contract::{Component as _, Meta as _};
 use craft_ui::runtime::env::Label;
-use craft_ui::style::{StyleCx, Variant, grown};
+use craft_ui::style::{Insets, StyleCx, Variant, grown};
 use egui::Vec2;
 
 /// The height of a line of controls: a control's, or that of an icon button or of a button of `variants` where an app's
@@ -27,10 +27,11 @@ pub(super) fn control_height(cx: &StyleCx<'_>, variants: &[Variant]) -> f32 {
     buttons.fold(line, f32::max)
 }
 
-/// The width a card or row is measured at: the one its list proposes, else the room it is offered.
-pub(super) fn given_width(proposal: Proposal, room: Option<f32>) -> Option<f32> {
+/// The width the content of a card or row is measured at: the one its list proposes less the style's `padding`, else the
+/// room it is offered, which is the content's.
+pub(super) fn given_width(proposal: Proposal, room: Option<f32>, padding: Insets) -> Option<f32> {
     match proposal {
-        Proposal::Width(width) | Proposal::Size(Vec2 { x: width, .. }) => Some(width),
+        Proposal::Width(width) | Proposal::Size(Vec2 { x: width, .. }) => Some((width - padding.start - padding.end).max(0.0)),
         _ => room,
     }
 }

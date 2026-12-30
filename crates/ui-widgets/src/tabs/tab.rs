@@ -207,8 +207,8 @@ pub struct Sizes {
     /// document tab in [`DocumentTabLook::Underline`](super::DocumentTabLook::Underline).
     pub underlined: bool,
     /// Whether the shown tab's underline lies on the tab's bottom edge under the label and the detail: a text tab taller
-    /// than its line ([`TextTabHeight`](super::TextTabHeight)).
-    underline_on_edge: bool,
+    /// than its line ([`TextTabHeight`](super::TextTabHeight)). Else it lies `underline_gap` under the label.
+    pub underline_on_edge: bool,
     /// Whether the label stands in the middle of the tab's height: a ribbon tab, whose strip is a bar, and a text tab
     /// taller than its line.
     pub middle: bool,
@@ -309,6 +309,7 @@ pub struct TabStyle {
     /// Document tabs in [`DocumentTabLook::Fitting`](super::DocumentTabLook::Fitting): at their least the title's first
     /// `MIN_LETTERS` letters and the ellipsis, and a modified tab's `*` after the whole title, outside the text
     /// the ellipsis cuts.
+    #[style(closed = "the strip fits its tabs by the same `DocumentTabLook`, which an app sets")]
     fitting: bool,
     /// A label too long for the tab is clipped at its edge, as panel tabs that shrink to their first letters are
     /// in most looks ([`PanelTabLook::clips_label`]), instead of ending in an ellipsis.

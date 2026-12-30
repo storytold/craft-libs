@@ -38,9 +38,9 @@ pub struct LinkStyle {
     pub text: TextLook,
     /// A link standing alone is underlined (`LinkLook::Underlined`); one in a sentence always is.
     pub underline: bool,
-    /// A disabled link drops its underline, wherever it stands: at high contrast, where its color alone stands only a
+    /// Whether a disabled link shows no underline, wherever it stands: at high contrast, where its color alone stands only a
     /// small step from an enabled one's.
-    drops_underline: bool,
+    pub drops_underline: bool,
 }
 
 /// What `parts` found of a link in a sentence, for `update` and `access`.

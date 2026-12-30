@@ -48,6 +48,7 @@ pub struct FontSampleStyle {
     #[style(closed = "the note is set in the caption role, whose line height this is; a `TokenAdjust` changes both")]
     note_line: f32,
     /// The height of the block that stands for a sample whose face loads (`FontSample::shows_wait`).
+    #[style(closed = "the block in it is a control high by its own style; a `TokenAdjust` changes both")]
     waiting: f32,
 }
 
