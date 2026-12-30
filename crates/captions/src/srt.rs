@@ -69,8 +69,14 @@ pub fn parse(text: &str) -> Result<Document> {
         let mut text_lines: Vec<&str> = Vec::new();
         while i < lines.len() {
             let l = lines[i];
-            if l.trim().is_empty() {
+            // An empty line ends a cue once it has text. ffmpeg writes a caption line without words as one space or as an
+            // empty line, also before the line that has the words.
+            if l.is_empty() && !text_lines.is_empty() {
                 break;
+            }
+            if l.trim().is_empty() {
+                i += 1;
+                continue;
             }
             if parse_timing_line(l).is_some() {
                 break;
@@ -136,6 +142,21 @@ mod tests {
         assert_eq!(d.cues[0].end, ms(2500));
         assert_eq!(d.cues[0].text, "Hello\n<i>World</i>");
         assert_eq!(write(&d), "1\n00:00:01,000 --> 00:00:02,500\nHello\n<i>World</i>\n\n2\n00:00:03,000 --> 00:00:04,000\nBye\n\n");
+    }
+
+    /// What ffmpeg makes of YouTube's automatic captions: a line without words is one space or empty.
+    #[test]
+    fn a_line_of_spaces_does_not_end_a_cue() {
+        let src = "1\n00:00:00,000 --> 00:00:00,500\n\n[Music]\n\n2\n00:00:00,500 --> 00:00:01,000\n\n \n\n\
+            3\n00:00:01,000 --> 00:00:02,000\n \nso this is\n\n4\n00:00:02,000 --> 00:00:03,000\nso this is\n \n\n\
+            5\n00:00:03,000 --> 00:00:04,000\nspaces\n \n6\n00:00:04,000 --> 00:00:05,000\nbetween cues\n";
+        for src in [src.to_string(), src.replace('\n', "\r\n")] {
+            let d = parse(&src).unwrap();
+            let texts: Vec<&str> = d.cues.iter().map(|c| c.text.as_str()).collect();
+            assert_eq!(texts, ["[Music]", "", "so this is", "so this is", "spaces", "between cues"]);
+            assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+            assert_eq!(parse(&write(&d)).unwrap().cues, d.cues);
+        }
     }
 
     #[test]
