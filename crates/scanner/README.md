@@ -240,7 +240,11 @@ that nothing loads, then lists and opens, and asks for a glass scan while the fe
 is refused where the driver senses paper in its feeder, and otherwise scans the glass's one page.
 It then cancels a feeder scan after its first page and, once the device has rested, scans the glass
 again, for one page. Where that is refused, as the driver senses sheets the cancel left in the feeder,
-the test scans those sheets instead. A scan that is not cancelled must finish without a failure.
+the test scans those sheets instead. A scan that is not cancelled must finish without a failure, except that the
+scan after the cancel is tried up to three times while the driver reports an error without saying which.
+It prints a line for each step, then a summary block to paste into the pull request, also when a step
+fails: the commit, the device, the driver's width, the settings, each scan's page count, the steps and
+each try that failed.
 
 ## Shared contract and maintenance
 
@@ -373,10 +377,15 @@ copies the workspace lints with `unsafe_code = "deny"` instead of `"forbid"`, al
   wait and between pages. A page transfer in progress cannot be interrupted, since TWAIN offers no way to abort it.
   A caller that needs a hard time bound runs the scan where it can abandon it, such as another process. The scan runs on a
   thread of its own, which handles the driver's window messages, so the calling thread's own messages stay in its
-  queue. `report` and `cancelled` still run on the calling thread. Read `TwainScan::stop` for retained pages and
+  queue. `report` and `cancelled` still run on the calling thread, and a panic in either goes on there once the
+  scan has ended; a panic in the scan itself is an `ErrorKind::Other` with no pages, and with the check that the
+  scanner is idle once the driver was told to start. Read `TwainScan::stop` for retained pages and
   `ScanError::stop_outcome` for a failed scan, as for Windows: `StopOutcome::Cancelled` means the driver disabled
   the scan after the stop, and `StopOutcome::Unconfirmed` that it did not, so the scanner may still be running.
   A scan stopped before the driver was told to start is `ErrorKind::Cancelled` with no stop outcome.
+  A driver whose windows are off can report a failure without saying which (`ErrorKind::Other`), as a Brother
+  MFC-L8900CDW does to a scan started a few seconds after a three-sheet feeder scan was stopped: ask the user to
+  check the scanner and offer a retry rather than treating it as final.
   When the driver showed its own window, where the person may change the source, `TwainScan::source` and
   `ScanError::stop_outcome` name the one the driver reported once a page was ready, and the one asked for when it
   reported none, as in a scan stopped before then. A driver that cannot say which source it uses after showing that

@@ -668,7 +668,7 @@ fn a_source_that_does_not_close_keeps_its_pages_but_makes_the_device_rest() {
     };
     let (_dir, marker) = marker();
     let held = Held { session: Stuck, marker: marker.begin(&DriverLoad::Listing).unwrap(), lease: guard::lease(&key).unwrap(), handle: None };
-    let ended = held.finish(Ok(scan)).expect("the pages are kept");
+    let ended = held.run(|_| Ok(scan)).expect("the pages are kept");
     assert_eq!(ended.files.len(), 1);
     assert!(ended.warning.is_some_and(|w| w.contains("close")), "the caller is told the driver did not close");
     let next = guard::lease(&key);
@@ -676,29 +676,68 @@ fn a_source_that_does_not_close_keeps_its_pages_but_makes_the_device_rest() {
 }
 
 #[test]
-fn a_scan_that_unwinds_with_a_source_that_does_not_close_keeps_the_marker_and_asks_for_a_check() {
-    /// Stands for a session whose Source or manager refuses to close.
-    struct Stuck;
-    impl Close for Stuck {
+fn a_scan_that_unwinds_asks_for_a_check_and_keeps_the_marker_of_a_source_that_does_not_close() {
+    /// Stands for a session that closes, or whose Source or manager refuses to.
+    struct Closes(bool);
+    impl Close for Closes {
         fn close(&mut self) -> Result<(), ScanError> {
-            Err("TWRC_FAILURE".into())
+            if self.0 { Ok(()) } else { Err("TWRC_FAILURE".into()) }
         }
         fn asked_to_enable(&self) -> bool {
             true
         }
     }
-    let key = format!("twain-test-{}", line!());
-    let (_dir, marker) = marker();
-    let held = Held { session: Stuck, marker: marker.begin(&DriverLoad::Listing).unwrap(), lease: guard::lease(&key).unwrap(), handle: None };
-    // The scan's thread unwinds while it holds the session, so `finish` never runs.
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-        let _held = held;
-        std::panic::resume_unwind(Box::new("the scan unwinds"));
-    }));
-    assert!(unwound.is_err());
-    assert_eq!(marker.begin(&DriverLoad::Listing).err().map(|e| e.kind()), Some(ErrorKind::ConfirmReload), "the next load does not ask first");
-    let refused = guard::lease(&key).err().expect("the device takes no job yet");
-    assert!(refused.check_before_retry().is_some(), "the refusal names no check that the scanner is idle: {refused}");
+    for closes in [false, true] {
+        let key = format!("twain-test-{}-{closes}", line!());
+        let (_dir, marker) = marker();
+        let held =
+            Held { session: Closes(closes), marker: marker.begin(&DriverLoad::Listing).unwrap(), lease: guard::lease(&key).unwrap(), handle: None };
+        // The scan's thread unwinds while it holds the session, before `run` has ended the job.
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _held = held;
+            std::panic::resume_unwind(Box::new("the scan unwinds"));
+        }));
+        assert!(unwound.is_err());
+        let asks = marker.begin(&DriverLoad::Listing).err().map(|e| e.kind());
+        assert_eq!(asks, (!closes).then_some(ErrorKind::ConfirmReload), "closes {closes}: whether the next load asks first");
+        let refused = guard::lease(&key).err().expect("the device takes no job yet");
+        assert!(refused.check_before_retry().is_some(), "closes {closes}: no check that the scanner is idle: {refused}");
+    }
+}
+
+#[test]
+fn a_scan_that_panics_is_an_error_naming_the_check_its_device_needs() {
+    /// Stands for a session whose Source was asked to enable or not, and which closes or refuses to.
+    struct Closes {
+        enabled: bool,
+        closes: bool,
+    }
+    impl Close for Closes {
+        fn close(&mut self) -> Result<(), ScanError> {
+            if self.closes { Ok(()) } else { Err("TWRC_FAILURE".into()) }
+        }
+        fn asked_to_enable(&self) -> bool {
+            self.enabled
+        }
+    }
+    // Only a panic before the job started, with the driver closed after it, leaves nothing to check.
+    for (enabled, closes, checks) in [(true, true, true), (true, false, true), (false, false, true), (false, true, false)] {
+        let key = format!("twain-test-{}-{enabled}-{closes}", line!());
+        let (_dir, marker) = marker();
+        let held = Held {
+            session: Closes { enabled, closes },
+            marker: marker.begin(&DriverLoad::Listing).unwrap(),
+            lease: guard::lease(&key).unwrap().before_sending(),
+            handle: None,
+        };
+        let error = held.run(|_| std::panic::resume_unwind(Box::new("the scan panics"))).err().expect("no scan");
+        assert_eq!(error.check_before_retry().is_some(), checks, "enabled {enabled}, closes {closes}: {error}");
+        assert_eq!(marker.left_over().unwrap().is_some(), !closes, "enabled {enabled}, closes {closes}: the marker");
+        let next = guard::lease(&key).map(guard::Lease::unused);
+        assert_eq!(next.is_err(), checks, "enabled {enabled}, closes {closes}: the next job");
+        // The refusal asks for the same check as the scan's error, so one answer clears it.
+        assert_eq!(next.err().as_ref().and_then(ScanError::check_before_retry), error.check_before_retry(), "enabled {enabled}, closes {closes}");
+    }
 }
 
 #[test]
@@ -725,7 +764,7 @@ fn a_setting_the_driver_refuses_before_the_source_is_enabled_starts_no_rest() {
             lease: guard::lease(&key).unwrap().before_sending(),
             handle: None,
         };
-        let result = held.finish(Err(ScanError::new(ErrorKind::Unsupported, "The TWAIN driver refused the setting.")));
+        let result = held.run(|_| Err(ScanError::new(ErrorKind::Unsupported, "The TWAIN driver refused the setting.")));
         assert!(
             result.is_err_and(|e| e.kind() == ErrorKind::Unsupported && e.message().contains("refused") && e.message().contains("close") != closes)
         );
@@ -820,7 +859,7 @@ fn a_job_under_a_device_id_holds_the_drivers_own_lease_too() {
             stopping: false,
             check: None,
         };
-        let check = held.finish(Ok(scan)).expect("the scan").check;
+        let check = held.run(|_| Ok(scan)).expect("the scan").check;
         for key in [&device, &driver] {
             let next = guard::lease(key);
             if confirmed {
@@ -1070,6 +1109,21 @@ fn a_progress_report_that_panics_stops_the_scan_and_returns_its_panic() {
     assert!(panicked, "the report's panic reaches the caller");
     // The scan's thread is joined before the panic goes on, so its answer is in.
     assert_eq!(told.load(Ordering::Acquire), 2, "the scan was let go but not told to stop");
+}
+
+#[test]
+fn a_panic_on_the_scans_own_thread_is_an_error_for_the_caller() {
+    // Panics after an event, as a fault in reading a page would, and with nothing reported, as one while loading.
+    for events in [1, 0] {
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            on_own_thread(&|| false, &|_| {}, |_, report| {
+                (0..events).for_each(|_| report(ScanEvent::Scanning));
+                std::panic::resume_unwind(Box::new("the scan panics"));
+            })
+        }));
+        let Ok(ended) = unwound else { panic!("the scan's panic went on to the caller") };
+        assert_eq!(ended.map_err(|e: ScanError| e.kind()), Err::<(), _>(ErrorKind::Other));
+    }
 }
 
 #[test]
@@ -2121,7 +2175,7 @@ fn the_marker_clears_after_a_clean_cancel_or_close_and_stays_after_a_failed_clos
         let load = DriverLoad::Driver("Office feeder".into());
         let held =
             Held { session: Closes(closes), marker: marker.begin(&load).unwrap(), lease: guard::lease(&key).unwrap().before_sending(), handle: None };
-        let _ = held.finish(result);
+        let _ = held.run(|_| result);
         marker.left_over().unwrap()
     };
     assert_eq!(left_after("cancel", true, Err(ScanError::cancelled())), None, "a clean cancel left the marker");
@@ -2150,7 +2204,7 @@ fn a_stop_the_driver_did_not_confirm_keeps_the_device_from_other_jobs_until_it_i
         let key = format!("twain-test-{}-{label}", line!());
         let held =
             Held { session: Closes(closes), marker: marker.begin(&DriverLoad::Listing).unwrap(), lease: guard::lease(&key).unwrap(), handle: None };
-        let scan = held.finish(Ok(scan)).expect("the page is kept");
+        let scan = held.run(|_| Ok(scan)).expect("the page is kept");
         let next = guard::lease(&key);
         if held_back {
             let check = scan.check_before_retry().expect("the app is asked to check the scanner");
@@ -2181,16 +2235,18 @@ fn a_manager_that_fails_to_open_clears_the_marker_only_once_it_has_closed() {
     assert_eq!(left_after(false).map(|left| left.load), Some(DriverLoad::Listing), "a manager that did not close cleared the marker");
 }
 
-/// RFC-0137 §2.4.2: where TWAIN or a scanner may be absent, as on CI runners, listing returns the drivers or a typed
-/// error and never panics. Where TWAIN drivers are installed, it loads each of them briefly.
+/// RFC-0137 §2.4.2: where TWAIN is absent, as it may be on CI runners, listing is a typed error and never panics. Where
+/// it is installed, listing would load each installed driver, which only the opt-in hardware test does.
 #[test]
-fn listing_returns_the_drivers_or_a_typed_error_without_panicking() {
+fn listing_without_the_twain_manager_is_a_typed_error_and_leaves_no_marker() {
+    use craft_testkit::skip::{REQUIRED_VAR, skip};
+    if ffi::manager_files().any(|file| file.exists()) && !skip("a TWAIN manager is installed; the hardware test lists with it", REQUIRED_VAR) {
+        return;
+    }
     let _slot = slot_tests();
     let (_dir, marker) = marker();
-    match installed(&marker) {
-        Ok(_) => assert_eq!(marker.left_over().unwrap(), None, "a listing that succeeded left the marker"),
-        Err(e) => assert_ne!(e.kind(), ErrorKind::ConfirmReload, "{e}"),
-    }
+    assert_eq!(installed(&marker).err().map(|e| e.kind()), Some(ErrorKind::NotInstalled));
+    assert_eq!(marker.left_over().unwrap(), None, "a manager that never loaded left the marker");
 }
 
 #[test]

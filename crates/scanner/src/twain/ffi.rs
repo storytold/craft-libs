@@ -338,6 +338,13 @@ fn system_folder() -> Option<PathBuf> {
     path.get(..length).filter(|path| !path.is_empty()).map(|path| OsString::from_wide(path).into())
 }
 
+/// Where the TWAIN manager may load from: the app's own folder, else the Windows system folder, the only places
+/// RFC-0137 §2.2.2 lets it come from, so one planted on PATH or in the working folder is never loaded.
+pub(super) fn manager_files() -> impl Iterator<Item = PathBuf> {
+    let app = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
+    [app, system_folder()].into_iter().flatten().map(|folder| folder.join("TWAINDSM.dll"))
+}
+
 /// The loaded TWAINDSM.dll, freed on drop.
 struct Library(HMODULE);
 
@@ -351,17 +358,11 @@ impl Library {
         unsafe { LoadLibraryExW(&HSTRING::from(file), None, LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32) }.ok().map(Self)
     }
 
-    /// Load the manager from the app's own folder, else from the Windows system folder: the only places RFC-0137 §2.2.2
-    /// lets it come from, so one planted on PATH or in the working folder is never loaded.
+    /// Load the manager from the first of [`manager_files`] that loads.
     #[allow(unsafe_code)]
     fn load() -> Result<(Self, DsmEntry), ScanError> {
         const MISSING: &str = "TWAIN is not installed: the TWAIN manager (TWAINDSM.dll) is not in the application or Windows system folder.";
-        let app = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
-        let library = [app, system_folder()]
-            .into_iter()
-            .flatten()
-            .find_map(|folder| Self::open(&folder.join("TWAINDSM.dll")))
-            .ok_or_else(|| ScanError::new(ErrorKind::NotInstalled, MISSING))?;
+        let library = manager_files().find_map(|file| Self::open(&file)).ok_or_else(|| ScanError::new(ErrorKind::NotInstalled, MISSING))?;
         // SAFETY: `library` was just loaded and the name is a valid NUL-terminated string.
         let entry = unsafe { GetProcAddress(library.0, s!("DSM_Entry")) }.ok_or_else(|| ScanError::new(ErrorKind::NotInstalled, MISSING))?;
         // SAFETY: the specification declares DSM_Entry with exactly `DsmEntry`'s parameters, return type and the
@@ -407,7 +408,7 @@ fn next_message() -> Option<MSG> {
 /// Hand a message the Source did not claim to its window, as an ordinary message loop does.
 #[allow(unsafe_code)]
 fn dispatch(message: &MSG) {
-    // SAFETY: `message` is a MSG PeekMessageW filled for this thread and has not been altered.
+    // SAFETY: `message` is a MSG PeekMessageW filled for this thread, and nothing in this file has altered it.
     unsafe {
         let _ = TranslateMessage(message);
         DispatchMessageW(message);
@@ -488,10 +489,10 @@ impl Memory {
         if handle.is_null() {
             return None;
         }
-        // SAFETY: on Windows a TWAIN memory handle is a global-memory handle (the DSM allocates with GlobalAlloc), and
-        // `handle` is a live one; GlobalSize only reads its size, and answers 0 for one it does not know.
+        // SAFETY: this relies on the Source returning a handle the DSM allocated, as TWAIN 2 requires; nothing here can
+        // check it. On Windows that is a global-memory handle, whose size GlobalSize only reads.
         let extent = unsafe { GlobalSize(HGLOBAL(handle)) };
-        // SAFETY: `handle` is a live block the DSM allocated for this Source's reply.
+        // SAFETY: as above, `handle` is taken to be a live block the DSM allocated for this Source's reply.
         let base = unsafe { (self.lock)(handle) }.cast::<u8>().cast_const();
         let bytes = (!base.is_null() && prefix <= extent)
             .then(|| {

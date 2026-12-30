@@ -447,6 +447,10 @@ fn absent(error: &ScanError) -> bool {
     error.kind() == ErrorKind::Unsupported && error.message() == CAP_ABSENT
 }
 
+/// What the error of a driver that reports a failure and not which (TWCC_BUMMER, TWCC_OPERATIONERROR) starts with. With
+/// its windows off, as here, a driver tells the person nothing either (TWAIN 2.4 chapter 10, CAP_INDICATORS).
+const UNNAMED: &str = "The TWAIN driver reported an error without saying which";
+
 /// A failed TWAIN call said plainly: its return code and, for TWRC_FAILURE, its condition code (TWAIN 2.4 chapter 11).
 pub(crate) fn condition(rc: u16, code: Option<u16>) -> ScanError {
     use ErrorKind::{Busy, Cancelled, CoverOpen, DoubleFeed, FeederEmpty, NotInstalled, Offline, Other, PaperJam, Unsupported};
@@ -472,9 +476,10 @@ pub(crate) fn condition(rc: u16, code: Option<u16>) -> ScanError {
         (_, Some(27)) => (Other, "The page is too light to scan."),
         (_, Some(28)) => (Other, "The page is too dark to scan."),
         (_, Some(29)) => (FeederEmpty, "There is no paper to scan. Load the pages and scan again."),
-        (_, Some(code)) if code != 0 && code != 1 && code != 5 => {
-            return ScanError::new(Other, format!("The TWAIN driver reported condition {code}."));
+        (_, Some(code @ (1 | 5))) => {
+            return ScanError::new(Other, format!("{UNNAMED} (condition {code}). Check the scanner and its pages, then try again."));
         }
+        (_, Some(code)) if code != 0 => return ScanError::new(Other, format!("The TWAIN driver reported condition {code}.")),
         _ => (Other, "The TWAIN driver reported an error."),
     };
     ScanError::new(kind, text)
@@ -1412,11 +1417,16 @@ impl<S: Close> Held<S> {
         std::iter::once(&mut self.lease).chain(self.handle.as_mut())
     }
 
-    /// End the job: close the session while the lease is held, then record how the job went. A session that does
-    /// not close cleanly keeps the pages but makes the scan a failure, and the device rests before its next job, as
-    /// after any failed job the Source was asked to start. A refusal before that, such as a setting the driver would not
-    /// take, closed cleanly, started no job, so it starts no rest.
-    fn finish(mut self, mut result: Result<TwainScan, ScanError>) -> Result<TwainScan, ScanError> {
+    /// Run `scan` on the session and end the job: close the session while the lease is held, then record how the job
+    /// went. A session that does not close cleanly keeps the pages but makes the scan a failure, and the device rests
+    /// before its next job, as after any failed job the Source was asked to start. A refusal before that, such as a
+    /// setting the driver would not take, closed cleanly, started no job, so it starts no rest. A panic in `scan` is
+    /// the job's error. How far a job the Source was asked to start had got is then unknown, so the device takes no
+    /// job until the app has checked that it is idle, however the driver closes.
+    fn run(mut self, scan: impl FnOnce(&mut S) -> Result<TwainScan, ScanError>) -> Result<TwainScan, ScanError> {
+        let scanned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scan(&mut self.session)));
+        let lost = scanned.is_err() && self.session.asked_to_enable();
+        let mut result = scanned.unwrap_or_else(|_| Err(broken_off()));
         let closed = self.session.close();
         let unclosed = closed.is_err();
         if let Err(e) = closed {
@@ -1433,7 +1443,7 @@ impl<S: Close> Held<S> {
             Ok(scan) => scan.stop,
             Err(error) => error.stop_outcome().map(|(_, stop)| stop),
         };
-        let running = unclosed || stop == Some(StopOutcome::Unconfirmed);
+        let running = lost || unclosed || stop == Some(StopOutcome::Unconfirmed);
         if running {
             // The job may still be running: the device, by this route or another, takes no job until the app has
             // checked that it is idle.
@@ -1454,20 +1464,31 @@ impl<S: Close> Held<S> {
 }
 
 impl<S: Close> Drop for Held<S> {
-    /// On unwind too, a session whose Source was asked to enable ends its lease as a job. `finish` did not run then,
-    /// so the session is closed here, where the marker and the leases still hear how that went: one that does not
-    /// close keeps the marker for the next run to ask about, and the device takes no job until the app has checked
-    /// that it is idle, as after `finish`. The refusal of the next job names that check.
+    /// On unwind too, a session whose Source was asked to enable ends its lease as a job. `run` did not end it then, so
+    /// the session is closed here, where the marker and the leases still hear how that went: one that does not close
+    /// keeps the marker for the next run to ask about. As after `run`, the device of that session, and of one whose job
+    /// was started, takes no job until the app has checked that it is idle. The refusal of its next job names that check.
     fn drop(&mut self) {
-        if self.session.asked_to_enable() {
+        let started = self.session.asked_to_enable();
+        if started {
             self.leases().for_each(guard::Lease::sent);
         }
-        if std::thread::panicking() && self.session.close().is_err() {
-            self.marker.keep();
-            let check = crate::DeviceCheck::pending();
-            self.leases().for_each(|lease| lease.submitting(&check));
+        if std::thread::panicking() {
+            let closed = self.session.close().is_ok();
+            if !closed {
+                self.marker.keep();
+            }
+            if started || !closed {
+                let check = crate::DeviceCheck::pending();
+                self.leases().for_each(|lease| lease.submitting(&check));
+            }
         }
     }
+}
+
+/// The error of a scan that panicked: a fault in this library, which the app's own thread does not take over.
+fn broken_off() -> ScanError {
+    ScanError::new(ErrorKind::Other, "The TWAIN scan stopped on an internal error. Any page it had received is lost.")
 }
 
 /// Run `work` on a thread of its own while the calling thread runs `report` for each event and passes `cancelled`
@@ -1476,7 +1497,8 @@ impl<S: Close> Drop for Held<S> {
 ///
 /// Each event is handed over and waited for, so a cancel made in `report`, such as in the `Scanning` callback, is
 /// seen by `work` before its next step. If `report` or `cancelled` panics, the scan is told to stop, and the panic
-/// goes on once it has. A thread the system will not start is an error, and `work` does not run.
+/// goes on once it has. A panic in `work` is an error. So is a thread the system will not start, and `work` does not
+/// run then.
 fn on_own_thread<T: Send>(
     cancelled: &dyn Fn() -> bool,
     report: &dyn Fn(ScanEvent),
@@ -1534,7 +1556,7 @@ fn on_thread_from<T: Send>(
                 Err(RecvTimeoutError::Disconnected) => break,
             }
         }
-        Ok(worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+        worker.join().map_err(|_| broken_off())
     })
 }
 
@@ -1579,9 +1601,7 @@ impl TwainJob {
         let marker = self.scanner.marker.begin(&DriverLoad::Driver(self.scanner.name.clone()))?;
         on_own_thread(&cancelled, &report, |cancelled, report| {
             let session = load()?;
-            let mut held = Held { session, marker, lease, handle };
-            let result = self.scan(&mut held.session, cancelled, report);
-            held.finish(result)
+            Held { session, marker, lease, handle }.run(|session| self.scan(session, cancelled, report))
         })?
     }
 
