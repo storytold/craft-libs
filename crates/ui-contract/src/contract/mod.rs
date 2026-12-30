@@ -537,9 +537,9 @@ pub trait Component: Meta + Sized {
         craft_behavior::WheelNotch::DEFAULT
     }
 
-    /// Only the wheel shares named by `Sense` require the exact modifiers in `Mods`. Other shares remain
-    /// available, so gating zoom on Alt still allows ordinary vertical scrolling without Alt.
-    /// An empty `Sense` gates every share the taker senses. The default `None` leaves all shares ungated.
+    /// Only the wheel shares named by `Sense` (empty: every share the taker senses) require the modifiers in `Mods`,
+    /// matched exactly except that Shift counts only when the gate names it. Other shares remain available, so gating
+    /// zoom on Alt still allows ordinary vertical scrolling without Alt. The default `None` leaves all shares ungated.
     /// See `WheelTaker::only_with` (L-95).
     fn wheel_gate(&self) -> Option<(craft_keymap::Mods, craft_behavior::Sense)> {
         None

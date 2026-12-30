@@ -2306,7 +2306,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `fn cut_first(&self) -> bool`. Whether the content is made to be cut where it does not fit: an elided line or a path.
   - `fn sense(&self) -> Sense`. The root's sense; the shape's default unless a canvas control.
   - `fn wheel_notch(&self) -> craft_behavior::WheelNotch`. The distance one wheel line scrolls the component when it senses the wheel itself: the service converts the device's lines to points with it.
-  - `fn wheel_gate(&self) -> Option<(craft_keymap::Mods, craft_behavior::Sense)>`. Only the wheel shares named by `Sense` require the exact modifiers in `Mods`.
+  - `fn wheel_gate(&self) -> Option<(craft_keymap::Mods, craft_behavior::Sense)>`. Only the wheel shares named by `Sense` (empty: every share the taker senses) require the modifiers in `Mods`, matched exactly except that Shift counts only when the gate names it.
   - `fn parts(&mut self, _rect: Rect, _cx: &mut PartsCx<'_, Self>)`. Named sub-rects: thumbs, chevrons, handles, segments and the roving groups over them.
   - `fn bind(&mut self) -> Option<BindMut<'_, ValueOf<Self>>>`. Value components return their binding; the same binding on every call, with no side effects.
   - `fn same_value(&self, proposed: &ValueOf<Self>, host: &ValueOf<Self>) -> bool`. Whether `host`, a value the app wrote back, is the value `proposed` as the component holds values: a host that stores a proposal rounded to the component's precision has not changed the document under a gesture.
