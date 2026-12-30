@@ -278,6 +278,9 @@ pub struct SliderField<'a> {
     /// rounds to zero unsigned: the slider and its field show that value the same way.
     #[prop(flag)]
     explicit_plus: bool,
+    /// Treats a leading plus in the number field as a sign. The default adds to the current value.
+    #[prop(flag)]
+    leading_plus_absolute: bool,
     /// The number field takes whole numbers only ([`NumberField::whole_only`]): a typed number with a fraction commits
     /// rounded to the nearest whole number, then held to the whole numbers in the range, and is reported like one past
     /// the range, in [`SliderFieldOutput::out_of_range`]. A drag on the number field's body scrubs by whole numbers
@@ -415,6 +418,7 @@ impl<'a> SliderField<'a> {
             select_on_focus: false,
             after_slider: AfterSlider::Stay,
             explicit_plus: false,
+            leading_plus_absolute: false,
             whole_only: false,
             refuse_typed_decimal: false,
             truncate_typed: false,
@@ -535,6 +539,7 @@ impl<'a> SliderField<'a> {
             short: self.short,
             select_on_focus: self.select_on_focus,
             explicit_plus: self.explicit_plus,
+            leading_plus_absolute: self.leading_plus_absolute,
             whole_only: self.whole_only,
             refuse_typed_decimal: self.refuse_typed_decimal,
             truncate_typed: self.truncate_typed,
@@ -593,6 +598,7 @@ struct Look {
     short: bool,
     select_on_focus: bool,
     explicit_plus: bool,
+    leading_plus_absolute: bool,
     whole_only: bool,
     refuse_typed_decimal: bool,
     truncate_typed: bool,
@@ -746,6 +752,7 @@ impl Look {
         let step = self.field_step();
         let typed_decimals = self.typed_decimals.map(|places| places.min(12));
         let field = NumberField::new(name.clone(), bind)
+            .leading_plus_absolute(self.leading_plus_absolute)
             .unit_placement(self.unit_placement)
             .range(typed_range)
             .round_trip_f32(self.round_trip_f32)
