@@ -28,7 +28,7 @@ use craft_ui::testing::access::Declared;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::pointer::{self, moved};
 use craft_ui::testing::{Fixture, Room, Target, trial};
-use egui::{Key, Modifiers, Vec2};
+use egui::{Key, Modifiers, Pos2, Vec2};
 
 const RED: Srgba = Srgba::rgb(1.0, 0.0, 0.0);
 const BLUE: Srgba = Srgba::rgb(0.0, 0.0, 1.0);
@@ -232,6 +232,11 @@ fn slider(rig: &PanelRig, n: usize) -> Target {
     rig.fixture.by_role(Role::SLIDER).into_iter().nth(n).expect("the channel slider")
 }
 
+/// The point `share` of the way along `slider`.
+fn along(slider: &Target, share: f32) -> Pos2 {
+    slider.rect.lerp_inside(Vec2::new(share, 0.5))
+}
+
 /// The model values of the last committed gesture: before and after.
 fn committed(rig: &PanelRig) -> (Vec<f32>, Vec<f32>) {
     let edits = rig.edits.borrow();
@@ -354,6 +359,29 @@ fn a_web_color_drag_back_to_its_start_keeps_an_off_level_channel_of_a_float_mode
     assert!(moved_to.iter().any(|c| c.r < start.r), "the drag moved red away first ({moved_to:?})");
     let end = rig.colors.get()[0];
     assert_eq!(end, start, "red is back where it began, and so is green");
+}
+
+/// With a Float32 working RGB model, a Web Color drag that passes between the web levels stays one edit: every value it
+/// reports is a level, the host that applies them does not end it, and the release commits the level under the pointer.
+#[trial]
+fn a_web_color_drag_of_a_float_model_commits_where_it_is_released() {
+    for model in [FloatRgbModel::bounded(), FloatRgbModel::raw()] {
+        let state = ColorPanelState { mode: ColorPanelMode::WebColorSliders, ..Default::default() };
+        let mut rig = PanelRig::with_model(state, COLOR_ROOM, true, true, Some(model));
+        rig.set_colors([Srgba::rgb(0.6, 0.2, 0.0), BLUE]);
+        let red = slider(&rig, 0);
+        let from = along(&red, 0.6);
+        rig.fixture.drag_hold_at(from, along(&red, 0.33) - from);
+        assert_eq!(last_values(&rig)[0], 0.4, "0.33 is nearest to the level 0.4");
+        rig.fixture.frame(vec![moved(along(&red, 0.47))]);
+        rig.fixture.frame(vec![moved(along(&red, 0.75))]);
+        rig.fixture.release_at(along(&red, 0.75)).settle();
+        let cancels = rig.edits.borrow().iter().filter(|(_, edit)| matches!(edit, EditEvent::Cancel { .. })).count();
+        assert_eq!(cancels, 0, "the host only applied what the panel reported");
+        let (before, after) = committed(&rig);
+        assert_eq!((before[0], after[0]), (0.6, 0.8), "one edit from red's start to the level it was released at");
+        assert_eq!(rig.colors.get()[0], Srgba::rgb(0.8, 0.2, 0.0), "red alone moved");
+    }
 }
 
 /// Dragged up with Shift held, an RGB slider lifts a channel at zero by as much as it moved, and scales the others.
