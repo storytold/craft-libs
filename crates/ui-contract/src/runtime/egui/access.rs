@@ -141,10 +141,11 @@ pub(crate) fn note_layout_body(ctx: &Context, id: Id) {
 /// Whether a tree fault in a pass that egui keeps triggers a panic.
 const PANIC_ON_TREE_FAULT: bool = cfg!(any(debug_assertions, feature = "testing"));
 
-/// Reports the tree fault of a pass that egui keeps: it panics when debug assertions or the `testing` feature are
-/// enabled, and other builds log the first report. Reports include node labels only with the `testing` feature.
-fn report_fault(wrong: &str) {
-    assert!(!PANIC_ON_TREE_FAULT, "the AccessKit nodes of the pass are not one tree: {wrong}");
+/// Reports the tree fault of a pass that egui keeps: it panics where `panics` ([`PANIC_ON_TREE_FAULT`]) says so, with
+/// debug assertions or the `testing` feature, and other builds log the first report. Reports include node labels only
+/// with the `testing` feature.
+fn report_fault(wrong: &str, panics: bool) {
+    assert!(!panics, "the AccessKit nodes of the pass are not one tree: {wrong}");
     crate::style::log_once("access tree".to_owned(), || log::warn!("the AccessKit nodes of a pass were not one tree: {wrong}"));
 }
 
@@ -153,7 +154,7 @@ fn report_fault(wrong: &str) {
 pub(crate) fn report_kept_fault(ctx: &Context, rerun: Option<ViewportId>) {
     let fault = memory::with::<Settled, _>(ctx, |settled| settled.fault.take());
     if let Some((_, wrong)) = fault.filter(|(viewport, _)| Some(*viewport) != rerun) {
-        report_fault(&wrong);
+        report_fault(&wrong, PANIC_ON_TREE_FAULT);
     }
 }
 
@@ -175,7 +176,7 @@ pub(crate) fn settle_output(ctx: &Context, output: &mut egui::FullOutput, discar
                 ctx.request_repaint();
             }
         } else {
-            report_fault(&wrong);
+            report_fault(&wrong, PANIC_ON_TREE_FAULT);
         }
     }
     settle_focus(output);
