@@ -438,12 +438,14 @@ wait"""
         self.assertGreater(len(names), 8)
         for name in names:
             (self.folder / f"scripts/test-{name}.py").touch()
-        self.program("git", "")
+        self.program("git", 'case "$1" in diff) echo "${MANIFESTS:-}" ;; esac')
         self.program("python3", 'case "$*" in *lint-packages*) echo "$SELECTED" ;; *"$BROKEN"*) exit 1 ;; esac')
-        self.program("cargo", "")
+        self.program("cargo", 'case "$*" in *"$BROKEN"*) exit 1 ;; esac')
         given = {"GITHUB_SHA": HEAD, "TEST_LINT_BASE": "b" * 40}
         checks = [f"python3 scripts/test-{name}.py" for name in names]
-        checks += ["cargo run --locked -q -p craft-design-lint -- time-bounds", "cargo fmt --check"]
+        checks += ["cargo run --locked -q -p craft-design-lint -- time-bounds", "cargo fmt --check",
+                   f"git diff --name-only {'b' * 40} HEAD -- crates/*/Cargo.toml"]
+        features = "cargo test --locked -q -p craft --tests -- integration::features"
         clippy = [f"python3 scripts/ci-deny-warnings.py cargo clippy -p craft-a --all-targets {features}--locked -- -D warnings"
                   for features in ("", "--all-features ")]
         code, calls, _ = self.run_step(source, SELECTED="-p craft-a", BROKEN="no such command", **given)
@@ -452,6 +454,11 @@ wait"""
         self.assertEqual((code, calls[3:]), (1, checks + clippy))
         code, calls, _ = self.run_step(source, SELECTED="", BROKEN="no such command", **given)
         self.assertEqual((code, calls[3:]), (0, checks))
+        manifest = "crates/a/Cargo.toml"
+        code, calls, _ = self.run_step(source, SELECTED="-p craft-a", BROKEN="no such command", MANIFESTS=manifest, **given)
+        self.assertEqual((code, calls[3:]), (0, [*checks, features, *clippy]))
+        code, calls, _ = self.run_step(source, SELECTED="-p craft-a", BROKEN="integration::features", MANIFESTS=manifest, **given)
+        self.assertEqual((code, calls[3:]), (1, [*checks, features, *clippy]))
 
     def test_the_values_are_those_of_the_workspace_gate(self):
         gate, setup = "  native:\n", "      - name: Setup\n"

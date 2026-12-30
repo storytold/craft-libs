@@ -290,7 +290,8 @@ fn arrange<K: Value + Ord + std::fmt::Display>(cx: &MeasureCx<'_, WordRun<'_, K>
     let widest = (cx.proposal == Proposal::Min).then(|| wants.iter().copied().fold(0.0, f32::max));
     let mut placement = place(&wants, widest.map_or(room, |width| cx.least_band(width.min(room))), space);
     if let Some(width) = widest {
-        placement.extent = placement.extent.min(width);
+        // The band can be wider than the room: a filled column's width past the reading-width cap.
+        placement.extent = placement.extent.min(width.min(room));
     }
     Arranged { placement, wants, line }
 }

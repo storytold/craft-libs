@@ -154,7 +154,7 @@ fn straight_mid(segs: &[Seg], flat: f64) -> Option<Point> {
 /// covering too many cells (a long diagonal's bounds take in most of the art, so an index of the
 /// bounds alone scanned a diagonal hatch whole for every point) is filed under the cells of a
 /// smaller footprint instead ([`Self::with_footprint`]), or, failing that, scanned for every point.
-pub(super) struct RectIndex<T> {
+pub(crate) struct RectIndex<T> {
     items: Vec<(kurbo::Rect, T)>,
     /// The grid's top-left corner, cell size and column count; `cells` lists the items touching
     /// each cell, row by row.
@@ -203,7 +203,7 @@ impl<T> RectIndex<T> {
     /// lookup's tolerance of it. The bounds themselves (`new`) suit items as compact as their
     /// bounds; a long diagonal segment is better filed under the bounds of its pieces, about a
     /// cell long each, which take in the cells along it rather than every cell its bounds cover.
-    pub(super) fn with_footprint(items: Vec<(kurbo::Rect, T)>, footprint: impl Fn(&kurbo::Rect, &T, f64) -> Vec<kurbo::Rect>) -> Self {
+    pub(crate) fn with_footprint(items: Vec<(kurbo::Rect, T)>, footprint: impl Fn(&kurbo::Rect, &T, f64) -> Vec<kurbo::Rect>) -> Self {
         let n = items.len().max(1);
         let all = items.iter().map(|(r, _)| *r).filter(kurbo::Rect::is_finite).reduce(|a, b| a.union(b)).unwrap_or(kurbo::Rect::ZERO);
         // A cell's side holds one rectangle on average; a grid of collinear rectangles (zero area)
@@ -263,7 +263,7 @@ impl<T> RectIndex<T> {
 
     /// The items whose rectangle, grown by `tol`, holds `p` (and, with a footprint, one of whose
     /// footprint rectangles is within `tol` of it).
-    pub(super) fn at(&self, p: Point, tol: f64) -> impl Iterator<Item = &T> {
+    pub(crate) fn at(&self, p: Point, tol: f64) -> impl Iterator<Item = &T> {
         let mut found: Vec<usize> = self.listed(p, tol).collect();
         found.sort_unstable();
         found.dedup();
@@ -294,7 +294,7 @@ impl<T> RectIndex<T> {
 
 /// A segment's footprint in a [`RectIndex`]: the bounds of its pieces about a cell long, so a long
 /// diagonal is filed under the cells along it, not under every cell its bounds cover.
-pub(super) fn segment_footprint(bounds: &kurbo::Rect, seg: &PathSeg, cell: f64) -> Vec<kurbo::Rect> {
+pub(crate) fn segment_footprint(bounds: &kurbo::Rect, seg: &PathSeg, cell: f64) -> Vec<kurbo::Rect> {
     let pieces = (bounds.width().max(bounds.height()) / cell).ceil();
     // A count past the cap gives longer pieces, each filed under more cells.
     if pieces.is_nan() || pieces <= 1.0 {

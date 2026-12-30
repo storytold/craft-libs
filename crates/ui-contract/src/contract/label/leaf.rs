@@ -526,13 +526,13 @@ impl Component for LabelLeaf {
             let thin = cx.style.key_line;
             if let Some(at) = key.filter(|_| !wrapped && !underlined)
                 && name_at.bottom() + thin / 2.0 > cx.rect.bottom()
-                && let Some(row) = painted.galley.rows.first()
-                && let Some(glyph) = row.row.glyphs.get(at)
-                && cx.core.resolved.label.chars().nth(at) == Some(glyph.chr)
+                && let Some((text, row, runs)) = painted.painted_lines(ui.ui.ctx(), ui.ui.layer_id()).into_iter().next()
+                && cx.core.resolved.label.chars().nth(at).is_some_and(|letter| text.chars().nth(at) == Some(letter))
+                && let Some((x, width)) = runs.iter().flat_map(|run| run.positions.iter().zip(&run.widths)).nth(at)
             {
-                let left = name_at.left() + row.pos.x + glyph.pos.x;
+                let left = draw.text_x(name_at, &run, &painted) + row.min.x + x;
                 let y = cx.rect.bottom() - thin / 2.0;
-                draw.stroke(&PaintShape::Path(vec![egui::pos2(left, y), egui::pos2(left + glyph.advance_width, y)]), StrokeWidth::Thin, name_ink);
+                draw.stroke(&PaintShape::Path(vec![egui::pos2(left, y), egui::pos2(left + width, y)]), StrokeWidth::Thin, name_ink);
             }
             if let Some(width) = underline {
                 // egui's underline lies on the text box's bottom edge, which a rect shorter than the box would clip.

@@ -94,6 +94,9 @@ struct CycleSearch<'a, 'input> {
 
 impl<'a, 'input: 'a> CycleSearch<'a, 'input> {
     fn visit(&mut self, node: SvgNode<'a, 'input>) {
+        if has_no_region(node) {
+            return;
+        }
         let mut stack = Vec::new();
         let content = self.with_content(node);
         if !self.visits.contains_key(&content.id) {
@@ -132,6 +135,8 @@ impl<'a, 'input: 'a> CycleSearch<'a, 'input> {
             let target = self.doc.get(target);
             let content = self.with_content(target);
             match self.visits.get(&content.id) {
+                // The conversion ends at the region, before the content.
+                _ if has_no_region(target) => {}
                 Some(Visit::InProgress) => {
                     log::warn!(
                         "Circular reference to '{}' via '{}' ignored.",
@@ -244,12 +249,14 @@ struct Inherited {
     marker_end: Option<NodeId>,
     is_hidden: bool,
     in_clip_path: bool,
+    is_decorated: bool,
 }
 
 impl Inherited {
     /// Returns the values at `node`, a child of the element with the values `self`.
     fn at(mut self, node: SvgNode) -> Self {
         self.in_clip_path |= node.tag_name() == Some(EId::ClipPath);
+        self.is_decorated |= has_decoration(node);
         for attribute in node.attributes() {
             let aid = attribute.name;
             match aid {
@@ -306,9 +313,7 @@ impl Content {
             Content::Nothing => false,
             Content::Text => match child.tag_name() {
                 Some(EId::Tspan) => true,
-                Some(EId::TextPath) => child
-                    .try_attribute::<SvgNode>(AId::Href)
-                    .is_some_and(is_shape),
+                Some(EId::TextPath) => is_converted_text_path(child),
                 _ => false,
             },
             Content::Use => {
@@ -558,6 +563,87 @@ fn is_shape(node: SvgNode) -> bool {
     )
 }
 
+/// A `textPath` is read as a direct child of a `text` and with a shape to follow.
+fn is_converted_text_path(node: SvgNode) -> bool {
+    node.parent_element()
+        .is_some_and(|parent| parent.tag_name() == Some(EId::Text))
+        && node
+            .try_attribute::<SvgNode>(AId::Href)
+            .is_some_and(is_shape)
+}
+
+/// Whether a size is zero or negative wherever it is used. A negative font size can turn the sign of
+/// one in `em` or `ex`.
+fn is_no_size(size: svgtypes::Length) -> bool {
+    use svgtypes::LengthUnit::{Em, Ex};
+    size.number == 0.0 || (size.number < 0.0 && !matches!(size.unit, Em | Ex))
+}
+
+/// Whether the conversion of a resource certainly ends before its content because its region has no
+/// area. The size that a pattern or filter takes from another one is not looked up.
+fn has_no_region(node: SvgNode) -> bool {
+    let sizes = match node.tag_name() {
+        Some(EId::Mask | EId::Pattern | EId::Filter) => [AId::Width, AId::Height],
+        Some(EId::Marker) => [AId::MarkerWidth, AId::MarkerHeight],
+        _ => return false,
+    };
+    // A pattern without a size has none. The others have a default.
+    let needs_size = node.tag_name() == Some(EId::Pattern) && !node.has_attribute(AId::Href);
+    sizes.into_iter().any(|aid| {
+        node.attribute::<svgtypes::Length>(aid)
+            .map_or(needs_size, is_no_size)
+    })
+}
+
+/// Whether the conversion of a shape certainly gives no path, so that its paint and its markers are
+/// not read.
+fn has_no_path(shape: SvgNode) -> bool {
+    let size = |aid| shape.attribute::<svgtypes::Length>(aid);
+    match shape.tag_name() {
+        Some(EId::Rect) => [AId::Width, AId::Height]
+            .into_iter()
+            .any(|aid| size(aid).is_none_or(is_no_size)),
+        Some(EId::Circle) => size(AId::R).is_none_or(is_no_size),
+        Some(EId::Ellipse) => {
+            // A negative radius counts as missing, and the other one is used for both then.
+            let mut radii = [AId::Rx, AId::Ry]
+                .into_iter()
+                .filter_map(size)
+                .filter(|radius| !radius.number.is_sign_negative())
+                .peekable();
+            radii.peek().is_none() || radii.any(is_no_size)
+        }
+        Some(EId::Polyline | EId::Polygon) => shape
+            .attribute::<&str>(AId::Points)
+            .is_none_or(|points| svgtypes::PointsParser::from(points).take(2).count() < 2),
+        // A single command is a start without a line.
+        Some(EId::Path) => shape.attribute::<&str>(AId::D).is_none_or(|data| {
+            let commands = svgtypes::SimplifyingPathParser::from(data);
+            commands.take_while(Result::is_ok).take(2).count() < 2
+        }),
+        _ => false,
+    }
+}
+
+/// Whether `node` sets one of the lines that are drawn with a text.
+fn has_decoration(node: SvgNode) -> bool {
+    node.attribute::<&str>(AId::TextDecoration)
+        .is_some_and(|value| {
+            value
+                .split(' ')
+                .any(|v| matches!(v, "underline" | "overline" | "line-through"))
+        })
+}
+
+/// Whether the conversion reads the paint of `node`, a text or a part of one: for the characters right
+/// in it when it is drawn, and for the lines of the parts inside it. `is_decorated` tells whether it or
+/// an element around it sets such a line. A line set outside of a text has the paint of the `text`.
+fn is_text_paint_read(node: SvgNode, is_decorated: bool, opt: &Options) -> bool {
+    has_decoration(node)
+        || (is_decorated && node.tag_name() == Some(EId::Text))
+        || (node.children().any(|child| !child.is_element()) && node.is_visible_element(opt))
+}
+
 impl Collector<'_, '_, '_, '_> {
     /// Reads the references of an element that is no resource.
     fn push_references(&mut self, node: SvgNode, inherited: Inherited) {
@@ -575,7 +661,7 @@ impl Collector<'_, '_, '_, '_> {
             }
         }
 
-        let is_shape = is_shape(node);
+        let is_shape = is_shape(node) && !has_no_path(node);
         // The conversion reads the paint of shapes, the parts of a text and `use` elements, and not
         // of groups. A text is not converted without the `text` feature.
         let is_painted = is_shape
@@ -584,7 +670,8 @@ impl Collector<'_, '_, '_, '_> {
                 && matches!(
                     node.tag_name(),
                     Some(EId::Text | EId::Tspan | EId::TextPath)
-                ));
+                )
+                && is_text_paint_read(node, inherited.is_decorated, self.opt));
         if is_painted {
             self.push(node, AId::Fill, inherited.fill);
             self.push(node, AId::Stroke, inherited.stroke);
@@ -668,12 +755,18 @@ mod tests {
 
         impl Search {
             fn visit(&mut self, node: SvgNode, opt: &Options) {
+                if has_no_region(node) {
+                    return;
+                }
                 let node = with_content(node);
                 if self.done.contains(&node.id) {
                     return;
                 }
                 self.in_progress.push(node.id);
                 for (user, aid, target) in self.references(node, opt) {
+                    if has_no_region(target) {
+                        continue;
+                    }
                     if self.in_progress.contains(&with_content(target).id) {
                         self.cut.insert((user.id, aid));
                     } else {
@@ -714,7 +807,7 @@ mod tests {
                         }
                     }
                     _ => {
-                        self.own(node, &mut found);
+                        self.own(node, opt, &mut found);
                         self.content(node, opt, false, &mut found);
                     }
                 }
@@ -751,10 +844,7 @@ mod tests {
                     let child_tag = child.tag_name();
                     let is_converted = if is_text {
                         child_tag == Some(EId::Tspan)
-                            || (child_tag == Some(EId::TextPath)
-                                && child
-                                    .try_attribute::<SvgNode>(AId::Href)
-                                    .is_some_and(is_shape))
+                            || (child_tag == Some(EId::TextPath) && is_converted_text_path(child))
                     } else {
                         (!in_clip_path && tag == EId::Use && child_tag == Some(EId::Symbol))
                             || is_converted_element(child, opt, in_clip_path)
@@ -765,7 +855,7 @@ mod tests {
                     if in_clip_path {
                         link(child, AId::ClipPath, EId::ClipPath, found);
                     } else {
-                        self.own(child, found);
+                        self.own(child, opt, found);
                     }
                     self.content(child, opt, in_clip_path, found);
                 }
@@ -774,6 +864,7 @@ mod tests {
             fn own<'a, 'input: 'a>(
                 &mut self,
                 node: SvgNode<'a, 'input>,
+                opt: &Options,
                 found: &mut Found<'a, 'input>,
             ) {
                 let doc = node.document();
@@ -796,9 +887,13 @@ mod tests {
                     node.tag_name(),
                     Some(EId::Text | EId::Tspan | EId::TextPath)
                 );
-                if is_shape(node)
+                let is_decorated = is_text && node.ancestors().any(has_decoration);
+                let is_drawn_shape = is_shape(node) && !has_no_path(node);
+                if is_drawn_shape
                     || node.tag_name() == Some(EId::Use)
-                    || (cfg!(feature = "text") && is_text)
+                    || (cfg!(feature = "text")
+                        && is_text
+                        && is_text_paint_read(node, is_decorated, opt))
                 {
                     for aid in [AId::Fill, AId::Stroke] {
                         let value = self.inherited::<&str>(node, aid).unwrap_or_default();
@@ -814,7 +909,7 @@ mod tests {
                     }
                 }
 
-                if is_shape(node)
+                if is_drawn_shape
                     && self
                         .inherited::<Visibility>(node, AId::Visibility)
                         .unwrap_or_default()
@@ -954,7 +1049,24 @@ mod tests {
                 3 => svg.push_str(r#" systemLanguage="xx""#),
                 4 => svg.push_str(r#" transform="scale(0)""#),
                 5 => svg.push_str(r#" visibility="wrong""#),
+                6 => svg.push_str(r#" text-decoration="underline""#),
                 _ => {}
+            }
+            // Most resources have a region, and most shapes a size.
+            let size = ["", "0", "-1"]
+                .get(numbers.below(12))
+                .copied()
+                .unwrap_or("9");
+            let sized = match tag {
+                "marker" => ["markerWidth", "markerHeight"],
+                _ => ["width", "height"],
+            };
+            for name in sized.into_iter().filter(|_| !size.is_empty()) {
+                write!(svg, r#" {name}="{size}""#).unwrap();
+            }
+            if tag == "path" {
+                let line = if size == "9" { "H9" } else { "" };
+                write!(svg, r#" d="M0 0{line}""#).unwrap();
             }
             let link = match tag {
                 "pattern" | "filter" => tag,
@@ -974,9 +1086,10 @@ mod tests {
                 }
                 "text" => {
                     let (fill, path) = (numbers.id("pattern"), numbers.id("path rect g"));
+                    let hidden = ["", r#" display="none""#][numbers.below(2)];
                     write!(
                         svg,
-                        r##"a<tspan fill="url(#{fill})">b<tspan>c</tspan></tspan><textPath href="#{path}">d</textPath>"##
+                        r##"a<tspan{hidden} fill="url(#{fill})">b<tspan>c</tspan></tspan><textPath href="#{path}">d</textPath>"##
                     )
                     .unwrap();
                 }
@@ -1392,8 +1505,87 @@ mod tests {
             r#"<mask id="a"><text><tspan mask="url(#a)">x</tspan></text><rect width="9" height="9"/></mask><rect width="9" height="9" mask="url(#a)"/>"#,
             // A text path without a target does not resolve its paint.
             r##"<pattern id="a" width="9" height="9"><text><textPath href="#missing" fill="url(#a)">x</textPath></text><rect width="9" height="9"/></pattern><rect width="9" height="9" fill="url(#a)"/>"##,
+            // A text path in a part of a text is not read.
+            r##"<path id="p" d="M0 0H9"/><pattern id="a" width="9" height="9"><text><tspan><textPath href="#p" fill="url(#a)">x</textPath></tspan></text><rect width="9" height="9"/></pattern><rect width="9" height="9" fill="url(#a)"/>"##,
+            // A part of a text that is not displayed does not resolve its paint, and neither does one without characters.
+            r#"<pattern id="a" width="9" height="9"><rect width="9" height="9" mask="url(#b)"/></pattern><mask id="b"><text>x<tspan display="none" fill="url(#a)">x</tspan></text></mask><rect width="9" height="9" fill="url(#a)"/>"#,
+            r#"<pattern id="a" width="9" height="9"><rect width="9" height="9" mask="url(#b)"/></pattern><mask id="b"><text fill="url(#a)"><tspan fill="red">x</tspan></text></mask><rect width="9" height="9" fill="url(#a)"/>"#,
         ] {
             assert_eq!(cut(content), Vec::<String>::new(), "{content}");
+        }
+        // Resources whose region has no area do not convert their content.
+        for (tag, attribute, size) in [
+            ("mask", "mask", r#"width="0""#),
+            ("mask", "mask", r#"height="-5%""#),
+            ("pattern", "fill", r#"width="0" height="9""#),
+            ("pattern", "fill", r#"width="9""#),
+            ("filter", "filter", r#"width="0""#),
+            ("marker", "marker-start", r#"markerHeight="0""#),
+        ] {
+            let inner = if tag == "filter" {
+                r##"<feImage href="#g"/>"##
+            } else {
+                r#"<path d="M0 0H9V9" mask="url(#b)"/>"#
+            };
+            let content = format!(
+                r#"<{tag} id="a" {size}>{inner}</{tag}><path id="g" d="M0 0H9V9" mask="url(#b)"/><mask id="b"><path d="M0 0H9V9" {attribute}="url(#a)"/><path d="M0 0H9"/></mask><path d="M0 0H9V9" mask="url(#b)"/>"#
+            );
+            assert_eq!(cut(&content), Vec::<String>::new(), "{content}");
+        }
+        // Shapes without a path do not resolve their paint and their markers.
+        for shape in [
+            r#"<rect width="0" height="9""#,
+            r#"<rect width="9""#,
+            r#"<circle r="-1""#,
+            r#"<ellipse"#,
+            r#"<ellipse rx="0" ry="9""#,
+            r#"<ellipse rx="-1" ry="-1""#,
+            r#"<polyline points="1 2""#,
+            r#"<polygon"#,
+            r#"<path d="M1 2""#,
+            r#"<path"#,
+        ] {
+            let content = |shape: &str| {
+                format!(
+                    r#"<pattern id="a" width="9" height="9">{shape} fill="url(#b)" marker-start="url(#c)"/><rect width="9" height="9"/></pattern><pattern id="b" width="9" height="9"><rect width="9" height="9" mask="url(#m)"/></pattern><marker id="c"><rect width="9" height="9" mask="url(#m)"/></marker><mask id="m"><rect width="9" height="9" fill="url(#a)"/></mask><rect width="9" height="9" fill="url(#a)"/>"#
+                )
+            };
+            assert_eq!(cut(&content(shape)), Vec::<String>::new(), "{shape}");
+            // The mask is cut once a shape has a path.
+            let drawn = content(r#"<rect width="9" height="9""#);
+            assert_eq!(cut(&drawn).len(), 1, "{drawn}");
+        }
+    }
+
+    /// The lines of a text have the paint of the part that sets them, also when that part has no
+    /// characters or is not displayed, and one set outside of the text has the paint of the `text`.
+    #[cfg(feature = "text")]
+    #[test]
+    fn a_loop_through_the_paint_of_a_text_decoration_is_cut() {
+        for (outer, text, part, id) in [
+            (
+                "",
+                r#" id="t" fill="url(#a)" text-decoration="underline""#,
+                r#" fill="red""#,
+                "t",
+            ),
+            (
+                r#" text-decoration="overline""#,
+                r#" id="t" fill="url(#a)""#,
+                r#" fill="red""#,
+                "t",
+            ),
+            (
+                "",
+                "",
+                r#" id="s" fill="url(#a)" display="none" text-decoration="line-through""#,
+                "s",
+            ),
+        ] {
+            let content = format!(
+                r#"<pattern id="a" width="9" height="9"><g{outer}><text{text}><tspan{part}><tspan fill="red">x</tspan></tspan></text></g></pattern><rect width="9" height="9" fill="url(#a)"/>"#
+            );
+            assert_eq!(cut(&content), [format!("{id} fill")], "{content}");
         }
     }
 

@@ -2119,7 +2119,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let in_cell = fills_cell && !gives_width;
         let settled = in_cell.then(|| crate::layout::settled_cell_width(ui, env)).flatten();
         if in_cell && let Some(width) = settled.or_else(|| crate::layout::held_cell_width(ui, env, id).map(|(_, column)| column)) {
-            room.x = room.x.min(width);
+            // The part of the column in the grid's room: the flow's room is only what the other columns leave.
+            room.x = width;
         }
         // The layout reads the component's own motion memory (`StyleCx::exiting`): an item leaving its source keeps
         // its room until its exit ends.

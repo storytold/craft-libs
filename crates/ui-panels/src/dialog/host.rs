@@ -154,6 +154,13 @@ pub trait StackDialog: Any + Send {
     /// dialog's own Cancel button does this itself before it returns. Does nothing by default.
     fn cancelled(&mut self, _ctx: &Context) {}
 
+    /// The answer the dialog keeps when the host closes it from outside: a dialog whose own Cancel answers
+    /// [`DialogResult::Ok`] after the user saved something in it returns that answer here, before or after
+    /// [`cancelled`](Self::cancelled). `None` (the default) answers [`DialogResult::Cancel`].
+    fn answer_on_cancel(&self) -> Option<Self::Result> {
+        None
+    }
+
     /// The requests the dialog raised for its app since the last call (a list edit that takes effect at once, say),
     /// each taken once. The host keeps what is undelivered when the dialog closes, however it closes
     /// ([`DialogHost::take_actions`]). Empty by default.
@@ -310,7 +317,8 @@ trait AnyStackDialog: Send {
     fn show_erased(&mut self, ui: &mut Ui, stack: &DialogStack) -> Option<Box<dyn Any + Send>>;
     /// [`StackDialog::take_child`], unwrapped.
     fn take_child_erased(&mut self) -> Option<Box<dyn AnyStackDialog>>;
-    /// `DialogResult::<D::Result>::Cancel`, boxed, for a dialog closed from outside.
+    /// The result of a dialog closed from outside, boxed: [`StackDialog::answer_on_cancel`], else
+    /// `DialogResult::<D::Result>::Cancel`.
     fn cancelled(&self) -> Box<dyn Any + Send>;
     /// [`StackDialog::cancelled`].
     fn release(&mut self, ctx: &Context);
@@ -398,7 +406,7 @@ impl<D: StackDialog> AnyStackDialog for D {
     }
 
     fn cancelled(&self) -> Box<dyn Any + Send> {
-        Box::new(DialogResult::<D::Result>::Cancel)
+        Box::new(self.answer_on_cancel().map_or(DialogResult::Cancel, DialogResult::Ok))
     }
 
     fn preview_color(&mut self, key: &str, color: Option<craft_theme::Srgba>) {
@@ -1164,7 +1172,7 @@ impl DialogHost {
     }
 
     /// Closes the open `D` with [`DialogResult::Cancel`] (and its children), as Esc would, and runs
-    /// [`StackDialog::cancelled`] on each.
+    /// [`StackDialog::cancelled`] on each. A dialog with a [`StackDialog::answer_on_cancel`] answers that instead.
     pub fn cancel<D: StackDialog>(&mut self, ctx: &Context) -> bool {
         match self.position::<D>() {
             Some(at) => self.cancel_at(ctx, at),
