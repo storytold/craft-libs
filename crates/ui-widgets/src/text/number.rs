@@ -2212,6 +2212,9 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                 if width > room {
                     // Try only the extra places. A nonzero value must never shrink to a visible zero.
                     let number = self.shown_number(Some(value)).unwrap_or_default();
+                    // The shortest nonzero reading tried: when none fits, the field rests at it (the regular precision
+                    // for a long value) rather than at every extra place.
+                    let mut shortest = None;
                     for places in (self.decimals()..ruled.inner.decimals()).rev() {
                         ruled.inner = ruled.inner.at_most(places);
                         let text = ruled.format(value);
@@ -2225,6 +2228,11 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                             fitted = Some(text);
                             return shorter;
                         }
+                        shortest = Some((text, shorter));
+                    }
+                    if let Some((text, shorter)) = shortest {
+                        fitted = Some(text);
+                        return shorter;
                     }
                 }
             }

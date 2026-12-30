@@ -250,6 +250,18 @@ fn fitting_extra_places_does_not_turn_a_tiny_reading_into_zero() {
     }
 }
 
+/// A value too long for the cell even at the regular precision rests at that precision, the option's lower limit, not
+/// at every extra place.
+#[trial]
+fn fitting_extra_places_stops_at_the_regular_precision_when_nothing_fits() {
+    let mut fixture = Fixture::new(move |ui| {
+        NumberField::new("Scale", Bind::given(Some(1234567.123456789_f64))).display_max_decimals(9).fit_display_decimals(true).show(ui);
+    });
+    fixture.root_value(NumberLook::Plain);
+    fixture.settle();
+    assert!(fixture.texts().iter().any(|run| run.text == "1234567.123"), "the regular-precision reading at rest: {:?}", fixture.texts());
+}
+
 /// A reading that formats as `0.00000001` at eight places fits a cell that has no room for the full `0.000000005`: the
 /// half step is only a zero for the codec when it rounds the stored binary value down, and this one rounds up.
 #[trial]
