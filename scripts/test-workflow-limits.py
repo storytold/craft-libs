@@ -25,7 +25,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 OWN_LIMIT = {"house-rules"}
 EXPRESSION = re.compile(r"\$\{\{.*\}\}")
-CACHE = re.compile(r"\s*(?:- )?(?P<quote>[\"']?)uses(?P=quote):\s*[\"']?actions/cache(?P<part>/save)?@")
+CACHE = re.compile(r"\s*(?:- )?(?P<quote>[\"']?)uses(?P=quote):\s*(?:&[\w-]+\s+)?[\"']?actions/cache(?P<part>/save)?@")
 SAVES_FOR = ("github.ref == 'refs/heads/main' && ", "github.event_name != 'pull_request' && ")
 
 
@@ -127,9 +127,11 @@ def entry_findings(workflows):
 
 def file_findings(text):
     """(line number, problem) of each step with actions/cache that saves files for a pull request."""
-    lines, found = text.splitlines(), []
+    raw, found = text.splitlines(), []
+    expanded = list(SEEDS.expanded(raw, SEEDS.anchors_of(raw)))
+    lines = [line for _, line in expanded]
     literal = SEEDS.literal_lines(lines)
-    for index, line in enumerate(lines):
+    for index, (source, line) in enumerate(expanded):
         match = None if index in literal else CACHE.match(line)
         if match is None:
             continue
@@ -140,10 +142,11 @@ def file_findings(text):
         step += itertools.takewhile(lambda line: line.startswith(" " * column) or not line.strip()
                                     or line.lstrip().startswith("#"), lines[index + 1:])
         condition = value(step, " " * column + "if:") or ""
+        number = source + 1
         if match["part"] is None:
-            found.append((index + 1, "saves in every run; restore with actions/cache/restore and save with actions/cache/save"))
+            found.append((number, "saves in every run; restore with actions/cache/restore and save with actions/cache/save"))
         elif not condition.startswith(SAVES_FOR) or "||" in condition:
-            found.append((index + 1, "this save step needs an `if` on one line, without `${{ }}`, that starts with "
+            found.append((number, "this save step needs an `if` on one line, without `${{ }}`, that starts with "
                           + " or ".join(f"`{start}..`" for start in SAVES_FOR)))
     return found
 
@@ -239,6 +242,15 @@ class WorkflowLimits(unittest.TestCase):
                 step = f"      - {key}: actions/cache/save@v6\n"
                 self.assertEqual([number for number, _ in file_findings(head + step)], [4])
                 self.assertEqual(file_findings(f"{head}{step}        if: {condition}\n"), [])
+
+    def test_cache_anchors_and_aliases_are_read(self):
+        head = "jobs:\n  a:\n    steps:\n"
+        guard = SAVES_FOR[0] + "steps.files.outputs.cache-hit != 'true'"
+        for condition, expected in (("", [5, 6, 7]), (f"        if: {guard}\n", [])):
+            with self.subTest(condition):
+                text = (f"{head}      - &step\n        uses: &save actions/cache/save@v6\n{condition}"
+                        f"      - uses: *save\n{condition}      - *step\n")
+                self.assertEqual([number for number, _ in file_findings(text)], expected)
 
     def test_cache_text_in_a_block_scalar_is_skipped(self):
         text = ("jobs:\n  a:\n    steps:\n      - run: |\n"
