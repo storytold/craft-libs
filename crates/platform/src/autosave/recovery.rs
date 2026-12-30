@@ -357,8 +357,10 @@ pub(super) fn remove_key(dir: &Path, key: &str) -> std::io::Result<()> {
 }
 
 /// Creates `dir` readable by its owner only (0o700 on Unix). A folder that already exists with
-/// group or other access is narrowed to 0o700; when that fails (another user owns it), this is an
-/// error, so no private copy is written into a folder others can read.
+/// group or other access is narrowed to 0o700. When that fails and the folder is another user's,
+/// this is an error, so no private copy is written into a folder others can read. A file system
+/// without Unix modes (FAT, exFAT, CIFS without Unix extensions) refuses or ignores the change for
+/// the user's own folder, which is used as before.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();
@@ -369,15 +371,30 @@ pub(super) fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(dir)?.permissions().mode();
-        if mode & 0o077 != 0 {
-            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
-            if std::fs::metadata(dir)?.permissions().mode() & 0o077 != 0 {
+        let meta = std::fs::metadata(dir)?;
+        if meta.permissions().mode() & 0o077 != 0 {
+            let narrowed = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).is_ok()
+                && std::fs::metadata(dir)?.permissions().mode() & 0o077 == 0;
+            if !narrowed && !owned_by_this_user(dir, &meta)? {
                 return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "the recovery folder stays readable by other users"));
             }
         }
     }
     Ok(())
+}
+
+/// Whether `dir` (with its metadata `meta`) belongs to the user this process runs as: the owner of a file it
+/// creates there. std has no `geteuid`, and a file system without Unix modes reports one owner for everything on
+/// it. The probe is created exclusively, so a link planted in another user's folder is not followed.
+#[cfg(unix)]
+fn owned_by_this_user(dir: &Path, meta: &std::fs::Metadata) -> std::io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let nanos = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let probe = dir.join(format!(".owner-{:x}-{nanos:x}.craft_tmp", std::process::id()));
+    let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&probe)?;
+    let owner = file.metadata().map(|m| m.uid());
+    let _ = std::fs::remove_file(&probe);
+    Ok(owner? == meta.uid())
 }
 
 /// Removes temp files of an interrupted atomic write that were last touched `min_age` ago.
