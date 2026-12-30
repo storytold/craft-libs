@@ -151,6 +151,27 @@ fn exif_round_trips_through_a_tiff_in_either_byte_order() {
     }
 }
 
+/// TIFF's ASCII fields hold 7-bit text only: one with an accent is left out, in every directory and whether the value is
+/// inline or not. The fields around it stay, and so do such bytes in a field of another type.
+#[test]
+fn exif_texts_that_are_not_ascii_are_left_out_of_a_tiff() {
+    for le in [true, false] {
+        let b = Block { le };
+        let text = |tag: u16, s: &str| (tag, 2, s.len() as u32 + 1, [s.as_bytes(), b"\0"].concat());
+        let iso = (34855, 3, 1, b.u16(400).to_vec());
+        let comment = (37510, 7, 2, "é".as_bytes().to_vec());
+        let ifd0 = vec![text(270, "é"), text(271, "Testmaker"), text(315, "A. Person"), text(33432, "© 2026 A. Person")];
+        let exif = vec![iso.clone(), comment.clone(), text(42036, "Objectif 50 mm à bague")];
+        let mut img = Image::from_raw(2, 2, ChannelLayout::Rgb, SampleType::U8, vec![90; 12]).unwrap();
+        img.meta.exif = Some(b.build(ifd0, exif, vec![text(29, "é")]));
+        let tiff = encode(&img, Format::Tiff, &EncodeOptions::default()).unwrap();
+        let (kept_le, ifd0, exif, gps) = dirs(&decode(&tiff).unwrap().meta.exif.expect("EXIF read back"));
+        assert_eq!(normalized(&ifd0, kept_le), [text(271, "Testmaker"), text(315, "A. Person")], "IFD0 (le {le})");
+        assert_eq!(normalized(&exif, kept_le), normalized(&[iso, comment], le), "Exif directory (le {le})");
+        assert_eq!(gps, [], "GPS directory (le {le})");
+    }
+}
+
 #[test]
 fn a_tiff_without_exif_directories_reads_no_exif() {
     let mut img = Image::from_raw(2, 2, ChannelLayout::Gray, SampleType::U8, vec![0; 4]).unwrap();

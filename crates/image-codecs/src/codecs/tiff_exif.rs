@@ -31,6 +31,8 @@ const TAG_INTEROP_IFD: u16 = 40965;
 /// Software, DateTime, Artist, Copyright. Structure, resolution and orientation belong to the
 /// image and are written from it.
 const IFD0_TAGS: [u16; 7] = [270, 271, 272, 305, 306, 315, 33432];
+/// The field type of a text.
+const TYPE_ASCII: u16 = 2;
 /// At most this many entries are copied from one directory.
 const MAX_FIELDS: usize = 1024;
 /// At most this many value bytes are copied from one stream, over all its directories. Real EXIF
@@ -61,6 +63,15 @@ impl ExifDirs {
     /// Whether there is an Exif or GPS directory (IFD0's descriptive tags alone are not EXIF).
     pub fn has_directories(&self) -> bool {
         !self.exif.is_empty() || !self.gps.is_empty()
+    }
+
+    /// Without the ASCII fields that hold anything else, such as a caption with an accent in UTF-8: TIFF 6.0 allows 7-bit
+    /// codes only, and strict readers refuse the field.
+    pub fn with_ascii_texts_only(mut self) -> Self {
+        for dir in [&mut self.ifd0, &mut self.exif, &mut self.gps] {
+            dir.retain(|f| f.ty != TYPE_ASCII || f.value.is_ascii());
+        }
+        self
     }
 }
 
