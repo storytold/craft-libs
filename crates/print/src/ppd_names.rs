@@ -2,8 +2,8 @@
 //! any part of a name as hexadecimal codes, `ausw<E4>hlen`, in the encoding its `*LanguageEncoding`
 //! states.
 
-/// Longest name read, in characters: enough for every letter of the longest label kept
-/// ([`crate::ppd_label`]) to be written as codes, and a bound on the work a broken file causes.
+/// Longest name read, in characters: a bound on the work a broken file causes, well above the
+/// longest label kept ([`crate::ppd_label`]).
 const MAX_WRITTEN: usize = 2048;
 
 /// What the codes in a PPD's names stand for.
@@ -27,16 +27,32 @@ impl Encoding {
         }
     }
 
+    /// The name to show for `key`: `name` with its hexadecimal parts read, or `key` when that is
+    /// blank.
+    pub(crate) fn read(self, key: &str, name: &str) -> String {
+        let read = self.read_parts(name);
+        if read.trim().is_empty() { key.to_owned() } else { read }
+    }
+
     /// `name` with its hexadecimal parts read. A part that is not pairs of digits, or whose codes
     /// this encoding gives no letters for, stays as written.
-    pub(crate) fn read(self, name: &str) -> String {
+    fn read_parts(self, name: &str) -> String {
         let name = name.char_indices().nth(MAX_WRITTEN).map_or(name, |(end, _)| &name[..end]);
         let mut out = String::with_capacity(name.len());
         let mut rest = name;
         while let Some((before, after)) = rest.split_once('<') {
             out.push_str(before);
-            let part = after.split_once('>').and_then(|(codes, after)| Some((self.letters(&hex_bytes(codes)?)?, after)));
-            if let Some((letters, after)) = part {
+            // The bytes of one letter may be in parts of their own, `<C3><B1>`.
+            let part = hex_part(after);
+            let mut parts = part.clone();
+            while let Some((bytes, after)) = &mut parts
+                && let Some((more, next)) = after.strip_prefix('<').and_then(hex_part)
+            {
+                bytes.extend(more);
+                *after = next;
+            }
+            let read = |(bytes, after): (Vec<u8>, _)| Some((self.letters(&bytes)?, after));
+            if let Some((letters, after)) = parts.and_then(read).or_else(|| part.and_then(read)) {
                 out.push_str(&letters);
                 rest = after;
             } else {
@@ -46,7 +62,7 @@ impl Encoding {
         }
         out.push_str(rest);
         // A line break written as a code would break the one line a name is shown on.
-        let breaks = |c: char| c.is_ascii_control();
+        let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
         if out.contains(breaks) { out.replace(breaks, " ").split_whitespace().collect::<Vec<_>>().join(" ") } else { out }
     }
 
@@ -58,6 +74,12 @@ impl Encoding {
             _ => None,
         }
     }
+}
+
+/// The bytes of the hexadecimal part whose `<` comes right before `text`, and the text after it.
+fn hex_part(text: &str) -> Option<(Vec<u8>, &str)> {
+    let (codes, after) = text.split_once('>')?;
+    Some((hex_bytes(codes)?, after))
 }
 
 /// The bytes of `codes`: pairs of hexadecimal digits, with spaces and tabs ignored.

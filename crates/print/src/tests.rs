@@ -250,6 +250,11 @@ fn codes_in_a_ppd_name_are_read() {
     assert_eq!(names(latin, "A<20 2F\t20>B"), "A / B", "spaces between the digits don't count");
     assert_eq!(names("*LanguageEncoding: UTF-8\r\n", "<E7BA B8E5BC A0>"), "纸张");
     assert_eq!(names(latin, "User Id<0A> (up to 8)"), "User Id (up to 8)", "a name is one line");
+    assert_eq!(names("*LanguageEncoding: UTF-8\n", "Tray<E280A8>One"), "Tray One", "whatever the line break is");
+    assert_eq!(names("*LanguageEncoding: UTF-8\n", "Tama<C3><B1>o<zz>"), "Tamaño<zz>", "one letter in two parts");
+    assert_eq!(names(latin, "<E4><80>"), "ä<80>");
+    let blank = spool::parse_ppd("*OpenUI *K/<0A>: PickOne\n*K C/<20>: \"\"\n*CloseUI: *K\n").remove(0);
+    assert_eq!((blank.label.as_str(), blank.choices[0].1.as_str()), ("K", "C"), "a blank name shows the keyword");
     // Not codes, or codes without a letter here: as written.
     for as_written in ["Dense <thick>", "Weight <20", "<> none", "<E> odd"] {
         assert_eq!(names(latin, as_written), as_written);

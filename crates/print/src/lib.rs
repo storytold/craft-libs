@@ -530,7 +530,7 @@ pub fn parse_ppd(ppd: &str) -> Vec<PrinterOption> {
         let line = line.trim_end_matches('\r');
         if let Some(rest) = line.strip_prefix("*OpenGroup:") {
             let (k, l) = name_label(rest);
-            (group_key, group) = (k.to_string(), ppd_label(&names.read(l)));
+            (group_key, group) = (k.to_string(), ppd_label(&names.read(k, l)));
         } else if line.starts_with("*CloseGroup") {
             (group_key, group) = (String::new(), String::new());
         } else if let Some(rest) = line.strip_prefix("*OpenUI") {
@@ -538,7 +538,7 @@ pub fn parse_ppd(ppd: &str) -> Vec<PrinterOption> {
             let (key, label) = name_label(head.trim().trim_start_matches('*'));
             open = is_ppd_keyword(key).then(|| PrinterOption {
                 key: key.to_string(),
-                label: ppd_label(&names.read(label)),
+                label: ppd_label(&names.read(key, label)),
                 group: group.clone(),
                 choices: Vec::new(),
                 default: String::new(),
@@ -561,7 +561,7 @@ pub fn parse_ppd(ppd: &str) -> Vec<PrinterOption> {
                 let head = rest.split_once(':').map_or(rest, |(h, _)| h);
                 let (choice, label) = name_label(head);
                 if is_ppd_keyword(choice) && o.choices.len() < MAX_CHOICES && o.choices.iter().all(|(c, _)| c != choice) {
-                    o.choices.push((choice.to_string(), ppd_label(&names.read(label))));
+                    o.choices.push((choice.to_string(), ppd_label(&names.read(choice, label))));
                 }
             }
         }
