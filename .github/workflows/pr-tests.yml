@@ -286,7 +286,7 @@ jobs:
           set -euo pipefail
           packages=()
           for name in $PACKAGES; do packages+=(-p "$name"); done
-          nextest=(cargo nextest run "${packages[@]}" --tests --all-features --locked --profile ci
+          nextest=(cargo nextest run "${packages[@]}" --tests --all-features --locked --profile ci \
             --config .config/cargo-dev.toml --config .config/cargo-ci.toml)
           end=$((SECONDS + MINUTES * 60))
           # The seconds until the end. `timeout` takes 0 as no limit.
