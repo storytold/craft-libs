@@ -516,6 +516,12 @@ fn table_cells_and_borders_that_do_not_fit_the_grid_stay_a_group() {
     let t = crate::table::from_shapes(&outlined, None).expect("a table");
     assert!((0..4).all(|k| shows_side(&t.rows[0].cells[1], k)), "{:?}", t.rows[0].cells[1].borders);
     assert!(shows_side(&t.rows[0].cells[0], 1) || shows_side(&t.rows[0].cells[1], 0));
+    // A border line that isn't drawn leaves the cells' outlines alone, wherever it lies.
+    let clear = |s: Shape| Shape { line: Some(Line { fill: Some(Fill::None), ..Default::default() }), ..s };
+    let mut kids = outlined.clone();
+    kids.extend([clear(border(40.0, 0.0, 40.0, 0.0, 0)), clear(border(3.0, 7.0, 11.0, 0.0, 0))]);
+    let t = crate::table::from_shapes(&kids, None).expect("a table");
+    assert!((0..4).all(|k| shows_side(&t.rows[0].cells[1], k)), "{:?}", t.rows[0].cells[1].borders);
     // Stored row heights that would drop a cell edge give way to the cells' own rows.
     let rows = [at(0.0, 0.0, 10.0, 1.0, "a"), at(0.0, 1.0, 10.0, 0.75, "b"), at(0.0, 1.75, 10.0, 1.25, "c")];
     assert_eq!(crate::table::from_shapes(&rows, Some(&[1.375, 1.625])).map(|t| t.n_rows()), Some(3));
@@ -1013,6 +1019,19 @@ fn text_formatting_the_file_cannot_hold_is_named() {
     for want in ["strikethrough", "font names past 31"] {
         assert!(lost.iter().any(|l| l.contains(want)), "{want}: {lost:?}");
     }
+}
+
+#[test]
+fn tab_stops_past_the_sixty_fourth_are_named() {
+    let lost = |n: usize| {
+        let mut p = deck();
+        let s = Arc::make_mut(&mut p.slides[0]);
+        let tb = s.shapes.iter_mut().find(|sh| sh.id == ShapeId(1002)).unwrap();
+        let stop = |i: usize| craft_pptx::text::TabStop { pos: 5.0 * i as f64, align: "l".into() };
+        tb.text.as_mut().unwrap().paragraphs[0].props.tabs = Some((1..=n).map(stop).collect());
+        crate::export_report(&p).unwrap().1.iter().any(|l| l.contains("tab stops"))
+    };
+    assert!(!lost(64) && lost(65));
 }
 
 #[test]

@@ -235,7 +235,8 @@ fn place_lines(t: &mut Table, xs: &[f64], ys: &[f64], children: &[Shape], outlin
     let ends = |lines: &[f64], a: f64, b: f64| Some((at(lines, a.min(b))?, at(lines, a.max(b))?));
     let mut diagonals = vec![];
     for s in children.iter().filter(|s| is_border(s)) {
-        let (Some(x), Some(line)) = (s.xfrm, s.line.as_ref()) else { continue };
+        // A line that isn't drawn borders nothing, as for the cells' outlines.
+        let (Some(x), Some(line)) = (s.xfrm, &visible(s.line.as_ref())) else { continue };
         if x.rot != 0.0 {
             return None;
         }
