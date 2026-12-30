@@ -76,7 +76,8 @@ pub fn parse_date(s: &str) -> Option<DateTime> {
     let s = strip_comments(s);
     // The weekday, when present, ends at the first comma.
     let s = match s.split_once(',') {
-        Some((day, rest)) if is_weekday(day) || day.trim().is_empty() => rest,
+        // Only the weekday itself: in `Tue Jul 1, 2003` the comma comes after the day.
+        Some((day, rest)) if day.trim().is_empty() || (is_weekday(day) && day.split_whitespace().count() == 1) => rest,
         _ => s.as_str(),
     };
     let mut it = s.split_whitespace().peekable();
@@ -93,9 +94,11 @@ pub fn parse_date(s: &str) -> Option<DateTime> {
                 let next = it.next()?;
                 if next.contains(':') {
                     // The time comes before the year, and a zone before or after the year.
+                    let is_year = |word: &str| word.bytes().all(|b| b.is_ascii_digit());
                     match (it.next()?, it.next()) {
-                        (zone, Some(year)) if !zone.bytes().all(|b| b.is_ascii_digit()) => (day, month, year, next, Some(zone)),
-                        (year, zone) => (day, month, year, next, zone),
+                        (year, zone) if is_year(year) => (day, month, year, next, zone),
+                        (zone, Some(year)) if is_year(year) => (day, month, year, next, Some(zone)),
+                        _ => return None,
                     }
                 } else {
                     (day, month, next.strip_suffix(',').unwrap_or(next), it.next()?, it.next())
@@ -115,8 +118,8 @@ pub fn parse_date(s: &str) -> Option<DateTime> {
         y => y.parse::<u16>().ok()?.into(),
     };
     let (clock, zone) = match clock.find(['+', '-']) {
-        Some(at) => (clock.get(..at)?, clock.get(at..)),
-        None => (clock, zone),
+        Some(at) if at > 0 => (clock.get(..at)?, clock.get(at..)),
+        _ => (clock, zone),
     };
     let mut clock = clock.split(':');
     let hour: u8 = clock.next()?.parse().ok()?;
@@ -213,15 +216,19 @@ mod tests {
         assert_eq!(parse_date("Tue Jul  1 08:52:37 +0200 2003"), date(120));
         assert_eq!(parse_date("Tue Jul  1 08:52:37 2003 +0200"), date(120));
         assert_eq!(parse_date("Tuesday, July 1, 2003 08:52:37 +0200"), date(120), "month first");
+        assert_eq!(parse_date("Tue Jul 1, 2003 08:52:37 +0200"), date(120), "comma only after the day");
         assert_eq!(parse_date("Tuesday, 01-Jul-03 08:52:37 GMT"), date(0), "RFC 850");
         assert_eq!(parse_date("1-Jul-2003 08:52:37 +0200"), date(120));
         assert_eq!(parse_date("Tue, 1 Jul 2003 08:52:37+0200"), date(120), "zone right after the time");
+        assert_eq!(parse_date("1 Jul 2003 +08:52:37"), date(0), "a sign before the time is no zone");
         for bad in [
             "Tue",
             "Tue Jul",
             "Tue Jul 1",
             "Jul 1 08:52:37",
             "Jul 1 08:52:37 EST",
+            "Jul 1 08:52:37 +0200",
+            "Jul 1 08:52:37 EST +0200",
             "Jul 1 2003",
             "1-Jul 08:52:37",
             "1-Jul-2003",
