@@ -29,6 +29,9 @@ const _: () = assert!(KEPT_PICTURES < wire::MAX_PICTURES);
 /// app wait behind it.
 const CANCEL_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// The time between two tries to cancel such an installation while the app asks for nothing.
+const CANCEL_RETRY: Duration = Duration::from_secs(10);
+
 pub(crate) enum Command {
     Look {
         start: bool,
@@ -117,20 +120,28 @@ pub(crate) struct Worker {
     /// Canceled installations whose runner has not heard of it, since the connection was lost. They go on there without
     /// a connection.
     unheard: Vec<(InstanceRecord, JobRef)>,
+    /// How long to wait between two tries to tell a runner of them, while the app asks for nothing: [`CANCEL_RETRY`].
+    cancel_retry: Duration,
 }
 
 impl Worker {
     pub(crate) fn new(mut options: RunnerOptions, commands: mpsc::Receiver<Command>) -> Self {
         options.progress_interval = options.progress_interval.max(Duration::from_millis(1));
-        Self { options, commands, session: None, sessions: 0, active: Vec::new(), unheard: Vec::new() }
+        Self { options, commands, session: None, sessions: 0, active: Vec::new(), unheard: Vec::new(), cancel_retry: CANCEL_RETRY }
     }
 
     /// Work until the app has dropped its [`crate::Runner`] and its pictures, and no job is left.
     pub(crate) fn run(mut self) {
         loop {
-            if self.active.is_empty() {
+            if self.active.is_empty() && self.unheard.is_empty() {
                 let Ok(command) = self.commands.recv() else { return };
                 self.handle(command);
+            } else if self.active.is_empty() {
+                match self.commands.recv_timeout(self.cancel_retry) {
+                    Ok(command) => self.handle(command),
+                    Err(mpsc::RecvTimeoutError::Timeout) => self.cancel_unheard(),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                }
             } else {
                 match self.commands.recv_timeout(self.options.progress_interval) {
                     Ok(command) => self.handle(command),
@@ -460,7 +471,6 @@ impl Worker {
         }
         if matches!(active.work, Work::Install(_)) {
             self.unheard.push((active.runner, active.id));
-            // One try now, since the app may ask for nothing more. Each later request is another one.
             self.cancel_unheard();
         }
     }
@@ -608,6 +618,28 @@ mod tests {
         assert_eq!(worker.session.as_ref().map(|session| session.record.app.as_str()), Some("second"));
         drop((first, second));
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// The app asks for nothing after the cancel, and the runner answers again later.
+    #[test]
+    fn an_idle_worker_tells_the_runner_of_a_canceled_installation_once_it_answers() {
+        let (stand_in, mut worker, job) = installing();
+        let limit = std::mem::take(&mut worker.options.answer_timeout);
+        stand_in.pause();
+        job.cancel();
+        let active = worker.active.remove(0);
+        assert!(worker.advance(active).is_none());
+        assert_eq!(worker.unheard.len(), 1);
+        assert!(stand_in.wait_for_call(method::JOB_CANCEL, 1), "the request was sent");
+        stand_in.resume();
+        worker.options.answer_timeout = limit;
+        worker.cancel_retry = Duration::ZERO;
+        let (commands, inbox) = mpsc::channel();
+        worker.commands = inbox;
+        let running = std::thread::spawn(move || worker.run());
+        assert!(stand_in.wait_for_call(method::JOB_CANCEL, 2), "the runner was asked again");
+        drop(commands);
+        running.join().unwrap();
     }
 
     #[test]
