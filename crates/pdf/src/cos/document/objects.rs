@@ -1220,24 +1220,27 @@ impl HeaderIndex {
         for &p in self.positions.get(&num).into_iter().flatten() {
             visit(p);
         }
-        // Recover later definitions without retaining an unbounded spill table.
+        // Recover later definitions without retaining an unbounded spill table. Candidates that
+        // reach one `obj` token are one header: keep the last, as `index_headers` does.
         let (word, bit) = number_bit(num);
-        let mut previous = None;
+        let mut pending: Option<(usize, usize)> = None;
         for block in &self.overflow {
             if block.numbers[word] & bit == 0 {
                 continue;
             }
-            scan_headers(
-                data,
-                block.start..block.end,
-                |_| {},
-                |number, body, p| {
-                    if number == num && previous != Some(body) {
-                        previous = Some(body);
-                        visit(p);
+            scan_headers(data, block.start..block.end, |_| {}, |number, body, p| {
+                if number == num {
+                    if let Some((previous, earlier)) = pending
+                        && previous != body
+                    {
+                        visit(earlier);
                     }
-                },
-            );
+                    pending = Some((body, p));
+                }
+            });
+        }
+        if let Some((_, p)) = pending {
+            visit(p);
         }
     }
 }
@@ -1353,6 +1356,11 @@ fn a_dense_header_index_still_recovers_late_definitions() {
     let mut found = Vec::new();
     index.visit(&bytes, 3, |p| found.push(p));
     assert_eq!(found, [late]);
+    // Two candidates reaching one `obj` token are one header, and the later one is kept.
+    bytes.extend_from_slice(b"\n3 0 % 3 1 %\nobj 8 endobj");
+    let mut found = Vec::new();
+    header_positions(&bytes).visit(&bytes, 3, |p| found.push(p));
+    assert_eq!(found, [late, late + 23]);
 }
 
 #[cfg(test)]
