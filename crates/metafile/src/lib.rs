@@ -44,6 +44,7 @@ mod plusclip;
 mod rop;
 mod size;
 mod text;
+mod tiff;
 mod units;
 mod wmf;
 
@@ -597,9 +598,10 @@ fn bbox(raw: &[Raw]) -> Option<[f64; 4]> {
                     }
                 }
             }
-            Raw::Bitmap { rect, .. } => {
-                grow((rect[0], rect[1]));
-                grow((rect[0] + rect[2], rect[1] + rect[3]));
+            Raw::Bitmap { rect: [x, y, w, h], mapped_bounds, .. } => {
+                let [l, t, r, b] = mapped_bounds.unwrap_or([*x, *y, x + w, y + h]);
+                grow((l, t));
+                grow((r, b));
             }
             Raw::Text { text: t, .. } => grow((t.transform[4], t.transform[5])),
         }

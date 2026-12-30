@@ -96,6 +96,81 @@ fn a_quicktime_image_that_fails_to_decode_leaves_the_pictures_pixels_alone() {
     assert_eq!((q.items.len(), q.dropped_images, q.pixels_left), (1, 1, 0));
 }
 
+/// [`red_blocks`] with a 4 × 4 matte whose format is `codec`.
+fn matted(codec: &[u8; 4], matte: &[u8]) -> Vec<u8> {
+    let mut data = red_blocks();
+    let size = (matte.len() as u32).to_be_bytes();
+    let mut coded = data[72..158].to_vec();
+    coded[4..8].copy_from_slice(codec);
+    coded[44..48].copy_from_slice(&size);
+    coded.extend_from_slice(matte);
+    data[42..46].copy_from_slice(&size);
+    data.splice(72..72, coded);
+    let size = data.len() as u32 - 4;
+    data[..4].copy_from_slice(&size.to_be_bytes());
+    data
+}
+
+#[test]
+fn a_matte_asks_for_room_beside_its_image() {
+    // One strip whose only block is black.
+    let frame: [u8; 10] = [0, 0, 0, 35, 0, 4, 0, 4, 0, 1];
+    let strip: [u8; 25] = [0x10, 0, 0, 25, 0, 0, 0, 0, 0, 4, 0, 4, 0x26, 0, 0, 8, 0, 0, 0, 0, 0x32, 0, 0, 5, 0];
+    let cinepak = [&frame[..], &strip].concat();
+    // Two colors and a first frame of 8 × 8 pixels, which the decoder keeps beside the image. Its
+    // pixels are cut short.
+    let gif = [&b"GIF89a\x04\0\x04\0\x80\0\0"[..], &[0; 6], b"\x2C\0\0\0\0\x08\0\x08\0\0\x02\0\x3B"].concat();
+    let frames = 2 * craft_video::cinepak::picture_bytes(4, 4).unwrap() as usize;
+    // A fax image. Its decoder holds two copies of the rows, each up to twice their 4 bytes, and 64 bytes a column.
+    let mut fax = craft_tiff::IfdBuilder::new();
+    for (tag, value) in [(256, 4), (257, 4), (258, 1), (259, 4), (262, 0), (277, 1)] {
+        fax.set(tag, craft_tiff::Value::Short(vec![value]));
+    }
+    let strip = craft_stream_codecs::encode_g4(&[0xF0; 4], 4, 4).unwrap();
+    fax.image = Some(craft_tiff::ImageData::Strips { rows_per_strip: 4, strips: vec![strip] });
+    let fax = craft_tiff::TiffWriter::new(craft_tiff::ByteOrder::Little, false).write(&[fax]).unwrap();
+    let mattes = [
+        (matted(b"rpza", &red_blocks()[158..]), 64),
+        (matted(b"cvid", &cinepak), frames),
+        (matted(b"gif ", &gif), (16 + 64) * 4),
+        (matted(b"tiff", &fax), 64 + 4 * 4 + 64 * 4),
+    ];
+    for (data, bytes) in mattes {
+        let read = |q: &mut Pict| {
+            dib::set_decode_budget(dib::MAX_DECODE_PIXELS);
+            q.items.reserve_exact(1);
+            q.used_bytes -= limits::bytes_of::<(Raw, Option<Blend>)>(q.items.capacity());
+            let _ = q.op(0x8200, &mut Be::new(&data, 0));
+            assert_eq!(q.items.len(), if limits::refused() { 0 } else { 1 });
+        };
+        // The 64 bytes are the image's.
+        assert!(!refused(64 + bytes, read));
+        assert!(refused(64 + bytes - 1, read));
+    }
+}
+
+#[test]
+fn a_matte_takes_its_pixels_from_the_pictures_budget() {
+    let mut data = matted(b"rpza", &red_blocks()[158..]);
+    let mut q = picture();
+    q.pixels_left = 48;
+    play(&mut q, 0x8200, &data);
+    assert_eq!((q.items.len(), q.ignored_clips, q.pixels_left), (1, 0, 16));
+    // The image fits what is left and its matte does not.
+    play(&mut q, 0x8200, &data);
+    assert_eq!((q.items.len(), q.ignored_clips, q.pixels_left), (2, 1, 0));
+    // A source rectangle that shows nothing of the image.
+    data[56..64].fill(0);
+    q.pixels_left = 48;
+    play(&mut q, 0x8200, &data);
+    assert_eq!((q.items.len(), q.ignored_clips, q.pixels_left), (2, 1, 32));
+    // The decoded matte does not cover the source, so only the image takes picture pixels.
+    data[46..54].copy_from_slice(&[0, 0, 0, 0, 0, 1, 0, 1]);
+    data[56..64].copy_from_slice(&[0, 0, 0, 0, 0, 4, 0, 4]);
+    play(&mut q, 0x8200, &data);
+    assert_eq!((q.items.len(), q.ignored_clips, q.pixels_left), (3, 2, 16));
+}
+
 #[test]
 fn quicktime_images_draw_on_the_files_decode_budget() {
     let mut q = picture();
@@ -148,7 +223,7 @@ fn a_quicktime_image_past_the_pixel_cap_is_not_read_whatever_the_picture_may_tak
         let mut data = red_blocks();
         let at = data.windows(4).position(|b| b == b"rpza").unwrap() + 28;
         data[at..at + 4].copy_from_slice(&[w.to_be_bytes(), h.to_be_bytes()].concat());
-        quicktime::compressed(&data[4..]).unwrap().image().is_some()
+        quicktime::compressed(&data[4..]).unwrap().coded.image().is_some()
     };
     assert!(read(8000, 5000));
     assert!(!read(8000, 5001));

@@ -23,7 +23,9 @@ pub(crate) mod tab_menu;
 pub(crate) mod split;
 
 pub(crate) mod drop;
+pub(crate) mod drop_areas;
 pub(crate) mod drop_lines;
+pub(crate) mod drop_marks;
 pub(crate) mod drop_names;
 pub(crate) mod drop_preview;
 pub(crate) mod drop_session;
@@ -59,6 +61,7 @@ pub(crate) mod workspace_dialogs;
 pub(crate) mod native;
 pub(crate) mod native_drag;
 pub(crate) mod native_float;
+pub(crate) mod native_stack;
 pub(crate) mod panes;
 pub(crate) mod tool_window_keys;
 

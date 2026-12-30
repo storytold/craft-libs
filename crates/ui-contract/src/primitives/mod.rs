@@ -5,7 +5,7 @@ pub use app_icon_art::{AppIconSlot, check_app_icon_drawing};
 mod auto_scroll_mark;
 pub mod backdrop;
 mod color_ranges;
-mod content;
+pub(crate) mod content;
 mod disabled_outline;
 mod draw;
 mod face;

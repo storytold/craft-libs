@@ -34,6 +34,8 @@ pub struct PaintUi<'a> {
     pub(crate) id: Id,
     pub(crate) rect: Rect,
     pub(crate) record: &'a RefCell<PaintRecord>,
+    /// Button faces share their group's motion and lifetime without opening a stage of their own.
+    pub(crate) button_stage: Option<&'a crate::runtime::memory::MemoryStage>,
     /// The part results of this pass; faces read their part's state from here.
     pub(crate) results: &'a PartResults,
     pub(crate) response: &'a Response,
@@ -90,7 +92,7 @@ impl PaintUi<'_> {
             self.draw().text(rect, run);
             return;
         }
-        let (layout, at) = self.draw().place_text(rect, run, false);
+        let (mut layout, at, _) = self.draw().place_text(rect, run, false);
         {
             let mut record = self.record.borrow_mut();
             record.baseline.get_or_insert(at.y + layout.first_baseline);
@@ -98,7 +100,7 @@ impl PaintUi<'_> {
                 record.elided = Some(layout.full().to_owned());
             }
         }
-        crate::primitives::text::note_painted(self.ui.ctx(), self.ui.layer_id(), &layout);
+        layout.galley = crate::primitives::text::note_painted(self.ui.ctx(), std::sync::Arc::clone(&layout.galley), &layout);
         let widget = super::text::selection_id(self.id, part);
         let ink = crate::style::ink_color(&self.env.tokens, self.ink);
         let can_activate = self.enabled && !self.read_only;
@@ -464,6 +466,7 @@ impl PaintUi<'_> {
         let focus = self.active.filter(|(active, _)| *active == part).map(|(_, visible)| visible);
         let source = FaceSource {
             id: self.id,
+            button_stage: self.button_stage,
             result,
             focus,
             response: self.response,

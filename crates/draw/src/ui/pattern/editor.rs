@@ -48,8 +48,9 @@ impl Outcome for PatternFillOutput {
 /// Bitmap mode ([`PatternFillOptions::colors`] `None`, Photoshop's Pattern Fill):
 /// - The pattern picker: a thumbnail field opening a grid of every swatch, names in tooltips; "No patterns" when the
 ///   list is empty. "Snap to Origin" beside it sets the phase to (0, 0).
-/// - "Angle": an angle dial, -180 to 180. "Scale": a percent number field, [`PatternFillOptions::SCALE`]. "Link
-///   with Layer" check box.
+/// - "Angle": an angle dial, -180 to 180, tooltip "Rotate the pattern". "Scale": a percent number field,
+///   [`PatternFillOptions::SCALE`], tooltip "Set the pattern scaling". Each tooltip is also its control's accessible
+///   description. "Link with Layer" check box.
 ///
 /// Preset mode (`colors` set, PowerPoint's Pattern fill): a grid of the swatches, then Foreground and Background
 /// colour chips.
@@ -137,7 +138,7 @@ impl<'a> PatternFillEditor<'a> {
                 let angle = Field::new(words.angle.clone())
                     .id_salt("angle")
                     .side(SideLabel::new().scrub(true))
-                    .show(ui, |ui, _| AngleDial::new(Bind::given(current.angle)).range(ANGLE_RANGE).show(ui).events)
+                    .show(ui, |ui, _| AngleDial::new(Bind::given(current.angle)).range(ANGLE_RANGE).tooltip(words.angle_tip.clone()).show(ui).events)
                     .inner
                     .unwrap_or_default();
                 take(angle.map(|v| edited(&current, |o| o.angle = v.clamp(*ANGLE_RANGE.start(), *ANGLE_RANGE.end()))));
@@ -150,6 +151,7 @@ impl<'a> PatternFillEditor<'a> {
                             .unit_kind(UnitKind::Percent)
                             .codec(NumberCodec::new(units.reader(Some(UnitKind::Percent)), SCALE_DECIMALS))
                             .scrub_by_label()
+                            .tooltip(words.scale_tip.clone())
                             .show(ui)
                             .edit
                             .events

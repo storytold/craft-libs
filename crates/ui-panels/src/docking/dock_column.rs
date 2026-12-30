@@ -7,7 +7,10 @@
 
 use super::divider::{self, Divider, EdgeReach};
 use super::group::strip_surface;
-use super::{CardInset, DividerKind, DockCommands, DockSizes, DockSpot, DockTargets, DockWords, DragUnit, PanelKey, PanelSpec, Splitter};
+use super::{
+    CardInset, ColumnBeside, ColumnsBeside, DividerKind, DockCommands, DockSizes, DockSpot, DockTargets, DockWords, DragUnit, PanelKey, PanelSpec,
+    Splitter,
+};
 use crate::contract::{
     Access, BodyCx, Common, Component, Container, ContainerProps, Cx, NoValue, Outcome, Pad, PaintUi, PartsCx, Pointer as _, Props as _, Role,
     ShowContainer as _, Sizing, WordSetCx as _,
@@ -19,7 +22,7 @@ use crate::style::{ComponentStyle, Corners, FocusLook, StyleCx, SurfaceEdge, Sur
 use crate::tabs::PanelTabLook;
 use craft_behavior::divider::{self as push, Segment};
 use craft_behavior::dock::{Column, DockEdge, Group};
-use craft_behavior::{Axis, DockSide, Flow, Metrics, PartKey, Sense, Value};
+use craft_behavior::{Axis, CancelReason, DockSide, Flow, Metrics, PartKey, Sense, Value};
 use egui::{Context, Id, Pos2, Rect, Response, Ui};
 use std::fmt::Debug;
 use std::hash::Hash;
@@ -160,6 +163,12 @@ pub struct DockColumnOutput<P> {
     /// The dividers drawn this pass: between each two open groups and on the inner edge, each with the rect of its
     /// handle and the id of the handle's accessibility node.
     pub dividers: Vec<(DividerKind<P>, Rect, Id)>,
+    /// The divider the pointer drags, also in a pass without a move; `None` in the pass of its release and for a key's
+    /// move.
+    pub dragged: Option<DividerKind<P>>,
+    /// The drag of one of the dividers ended in this pass without a release, by Escape for one, and why: the host gives
+    /// the column back the sizes the drag began with. `None` when the host ended the press, which keeps the sizes.
+    pub canceled: Option<CancelReason>,
     /// Set while the pointer drags the divider between two of the column's groups, and in the pass a key moves it: the
     /// shown height of each open group but the last that was never resized, named by the group's first panel. A host
     /// that scrolls the column makes it no shorter until the drag ends, so the scroll does not move the divider away
@@ -202,10 +211,11 @@ pub struct DockColumnStyle {
 /// open groups resizes them by pointer or with the arrow keys.
 ///
 /// The column registers the drop bands of its two edges (`DockSpot::column`) and of the seams between its groups
-/// (`DockSpot::seam`) with the dock `dock` every pass.
+/// (`DockSpot::seam`), its bar (a group above the first) and the empty room under its last group (a group below it) with
+/// the dock `dock` every pass.
 ///
 /// In a floating window ([`ColumnBar::Window`]) the window's title row is the column's bar and the window's edges
-/// size it: the column shows its groups and their dividers only, and registers its seams.
+/// size it: the column shows its groups and their dividers only, and registers its seams and its empty room.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(container, probe(DockColumn<'static, u8>))]
 pub struct DockColumn<'a, P: Value + Hash + 'static> {
@@ -248,6 +258,9 @@ pub struct DockColumn<'a, P: Value + Hash + 'static> {
     /// sit inside the card, inset by that on its outer side and by [`DockSizes::card`] on its top and bottom.
     #[prop]
     card: Option<CardInset>,
+    /// What stands beside this column, whose icons the bands of the shared edges keep clear of.
+    #[prop]
+    beside: ColumnsBeside,
     /// The column's body scrolls: each open group keeps its minimum or its finite saved height, whichever is taller, and
     /// the last one fills the body, no shorter than its minimum. The divider above the last one may move down past that
     /// minimum and make the groups longer than the body.
@@ -270,6 +283,10 @@ pub struct DockColumn<'a, P: Value + Hash + 'static> {
     width: Option<f32>,
     /// The bar's chevron was clicked this pass: the column collapses to icons.
     collapse: bool,
+    /// What [`DockColumnOutput::dragged`] reports.
+    dragged: Option<DividerKind<P>>,
+    /// What [`DockColumnOutput::canceled`] reports.
+    canceled: Option<CancelReason>,
     /// What [`DockColumnOutput::dividing`] reports.
     dividing: Option<Vec<(P, f32)>>,
 }
@@ -292,6 +309,7 @@ impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
             arrow: ColumnArrow::Collapse,
             within: Rect::NOTHING,
             card: None,
+            beside: ColumnsBeside::default(),
             saved_height_floors: false,
             source_key: None,
             source_hint: None,
@@ -300,6 +318,8 @@ impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
             resized: Vec::new(),
             width: None,
             collapse: false,
+            dragged: None,
+            canceled: None,
             dividing: None,
         }
         .label(label)
@@ -665,6 +685,9 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
         });
         let dividers = base.dividers(base.divider_room(rect, rtl), sizes.reach);
         let keyed: Vec<(u64, Divider)> = dividers.iter().map(|(key, _, divider)| (*key, *divider)).collect();
+        let under_drag = keyed.iter().find(|(key, _)| divider::dragged(cx, DIVIDER, *key));
+        self.dragged = under_drag.and_then(|(key, _)| self.anchor(usize::try_from(*key).ok()?).cloned()).map(DividerKind::Groups);
+        self.canceled = keyed.iter().find_map(|(key, _)| divider::canceled(cx, DIVIDER, *key));
         if let Some((key, coord)) = divider::keys(cx, DIVIDER, &keyed, sizes.step, sizes.jump)
             && let Some((_, index, divider)) = dividers.iter().find(|(at, ..)| *at == key)
         {
@@ -689,6 +712,10 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
         }
         if own {
             let edge = self.edge_divider(rect, &sizes);
+            if divider::dragged(cx, EDGE, 0) {
+                self.dragged = self.anchor(0).cloned().map(DividerKind::ColumnEdge);
+            }
+            self.canceled = self.canceled.or_else(|| divider::canceled(cx, EDGE, 0));
             if let Some(coord) = divider::pointer_coord(cx, EDGE, 0, &edge) {
                 self.move_edge(rect, &edge, coord);
             }
@@ -781,6 +808,8 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
             after_commands: Vec::new(),
             resized: self.resized,
             width: self.width,
+            dragged: self.dragged,
+            canceled: self.canceled,
             dividing: self.dividing,
         }
     }
@@ -796,22 +825,29 @@ pub(super) fn column_grip<P: Value + Hash>(column: &Column<P>, spec: &dyn Fn(&P)
     Some(ColumnGrip { unit: DragUnit::Column(anchor.clone()), active, ghost, name })
 }
 
-/// Registers the drop bands of the two edges of the column in `rect` with the dock `dock`: a drop there makes a new
-/// column beside the one that holds `anchor`.
+/// Registers the drop bands of the two edges of a docked column with the dock `dock`: a drop there makes a new column
+/// beside the one that holds `anchor`. `reach` is how far a band reaches into the column ([`DockSizes::edge_reach`]);
+/// over a column beside it a band reaches as far as that column's own, and elsewhere it takes the rest of its width. The
+/// edge between a rail and the rest of its column has no band.
 pub(super) fn register_edges<P: Clone + Send + Sync + PartialEq + Debug + 'static>(
     ctx: &Context,
     dock: Id,
     anchor: &P,
-    rect: Rect,
+    (rect, reach): (Rect, f32),
+    beside: ColumnsBeside,
     rtl: bool,
     sizes: &DockSizes,
 ) {
     let flow = Flow::new(rect, rtl);
-    // A narrow column keeps a third of its width between its two edge bands, so a drop inside it still reaches its
-    // groups.
-    let band = sizes.column_edge_band.min(rect.width() * 2.0 / 3.0);
-    for (side, x) in [(DockSide::Start, rect.left()), (DockSide::End, rect.right())] {
-        let edge = Rect::from_x_y_ranges((x - band * 0.5)..=(x + band * 0.5), rect.y_range());
+    let past = |beside: ColumnBeside| match beside {
+        ColumnBeside::Nothing => Some(sizes.column_edge_band - reach),
+        ColumnBeside::Column(reach) => Some(reach),
+        ColumnBeside::OwnPart => None,
+    };
+    let start = past(beside.start).map(|past| (DockSide::Start, rect.left(), (past, reach)));
+    let end = past(beside.end).map(|past| (DockSide::End, rect.right(), (reach, past)));
+    for (side, x, (before, after)) in start.into_iter().chain(end) {
+        let edge = Rect::from_x_y_ranges((x - before)..=(x + after), rect.y_range());
         let line = Rect::from_x_y_ranges(x..=x, rect.y_range());
         DockTargets::register_band(
             ctx,
@@ -825,9 +861,9 @@ pub(super) fn register_edges<P: Clone + Send + Sync + PartialEq + Debug + 'stati
 }
 
 impl<P: Value + Debug + Hash + 'static> DockColumn<'_, P> {
-    /// Registers the drop bands of the column's two edges, for a dock column, and of the seams between its groups. A
-    /// stepped column with an active tool-rail panel grid valid after resolution in a group that is not minimized
-    /// keeps a drag's name off its icons.
+    /// Registers the drop spots of the column's own parts: the bands of its two edges and its bar, for a dock column, the
+    /// seams between its groups and the empty room under the last one. A stepped column with an active tool-rail panel
+    /// grid valid after resolution in a group that is not minimized keeps a drag's name off its icons.
     fn register(&self, ctx: &Context, rect: Rect, rtl: bool, plan: &Plan, sizes: &DockSizes) {
         let Some(first) = self.anchor(0) else { return };
         let rail = |panel: &P| (self.spec)(panel).grid.is_some_and(|grid| grid.is_rail() && grid.resolved(sizes).valid());
@@ -836,15 +872,31 @@ impl<P: Value + Debug + Hash + 'static> DockColumn<'_, P> {
             DockTargets::<P>::register_icons(ctx, self.dock, rect);
         }
         if self.bar == ColumnBar::Own {
-            register_edges(ctx, self.dock, first, rect, rtl, sizes);
+            register_edges(ctx, self.dock, first, (rect, sizes.edge_reach(false, rect.width())), self.beside, rtl, sizes);
         }
-        let (mut before, half) = (first, sizes.seam_band * 0.5);
-        for (at, group) in plan.groups.iter().enumerate().skip(1) {
-            let Some(after) = self.anchor(at) else { continue };
-            let seam = Rect::from_x_y_ranges(rect.x_range(), (group.top() - half)..=(group.top() + half));
-            let line = Rect::from_x_y_ranges(rect.x_range(), group.top()..=group.top());
+        // What lies over the first group and under the last, up to the column's own edges past its card's.
+        if let Some(top) = plan.groups.first() {
+            let bar = Rect::from_x_y_ranges(plan.bar.x_range(), rect.top()..=plan.bar.bottom());
+            DockTargets::register_in(ctx, self.dock, DockSpot::group(first.clone(), DockSide::Top), bar, *top);
+        }
+        if let (Some(bottom), Some(last)) = (plan.groups.last(), self.anchor(plan.groups.len().saturating_sub(1))) {
+            let room = Rect::from_x_y_ranges(plan.body.x_range(), bottom.bottom()..=rect.bottom());
+            DockTargets::register_in(ctx, self.dock, DockSpot::group(last.clone(), DockSide::Bottom), room, *bottom);
+        }
+        for (at, pair) in plan.groups.windows(2).enumerate() {
+            let (Some(before), Some(after)) = (self.anchor(at), self.anchor(at + 1)) else { continue };
+            let (over, y) = (pair[0], pair[1].top());
+            let closed = self.column.groups.get(at).is_some_and(|group| group.minimized);
+            let seam = if closed {
+                // The group above shows only its tab row, so the band takes a little of both rows.
+                (y - sizes.strip_reach * 0.5)..=(y + sizes.strip_reach * 0.5)
+            } else {
+                // A rect contains its bottom line, so the band stops short of the line the tab row below starts on.
+                (y - (sizes.seam_band * 0.5).min((over.height() - sizes.strip).max(0.0) / 3.0))..=y.next_down()
+            };
+            let seam = Rect::from_x_y_ranges(rect.x_range(), seam);
+            let line = Rect::from_x_y_ranges(rect.x_range(), y..=y);
             DockTargets::register_band(ctx, self.dock, DockSpot::seam(before.clone(), after.clone()), seam, line, sizes.strip_reach);
-            before = after;
         }
     }
 }

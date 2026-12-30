@@ -8,7 +8,9 @@ craft_ui::words! {
         no_patterns: "patternFill.noPatterns" = "No patterns";
         snap_to_origin: "patternFill.snapToOrigin" = "Snap to Origin";
         angle: "patternFill.angle" = "Angle";
+        angle_tip: "patternFill.angleTip" = "Rotate the pattern";
         scale: "patternFill.scale" = "Scale";
+        scale_tip: "patternFill.scaleTip" = "Set the pattern scaling";
         link: "patternFill.link" = "Link with Layer";
         foreground: "patternFill.foreground" = "Foreground";
         background: "patternFill.background" = "Background";

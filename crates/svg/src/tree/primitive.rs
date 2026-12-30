@@ -33,6 +33,10 @@ fn samples() -> impl Iterator<Item = f64> {
 /// The basic shape `segments` draw, if they draw one.
 pub fn recognize(segments: &[Segment]) -> Option<Primitive> {
     let (ends, points) = contour(segments)?;
+    // `min` and `max` below leave out a coordinate that is not a number.
+    if !points.as_flattened().iter().all(|v| v.is_finite()) {
+        return None;
+    }
     let (mut min, mut max) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
     for p in &points {
         for axis in 0..2 {
@@ -147,12 +151,14 @@ fn contour(segments: &[Segment]) -> Option<(Points, Points)> {
     (closed || ends_at_start).then_some((ends, points))
 }
 
-/// The signed area of the polygon through `points`.
+/// The signed area of the polygon through `points`, measured from the first one, so a small shape far from the origin
+/// keeps its area.
 fn area(points: &[[f64; 2]]) -> f64 {
-    let n = points.len();
-    (0..n)
-        .map(|i| {
-            let (a, b) = (points[i], points[(i + 1) % n]);
+    let Some(&[x, y]) = points.first() else { return 0.0 };
+    points
+        .windows(2)
+        .map(|pair| {
+            let [a, b] = [pair[0], pair[1]].map(|p| [p[0] - x, p[1] - y]);
             a[0] * b[1] - b[0] * a[1]
         })
         .sum::<f64>()
