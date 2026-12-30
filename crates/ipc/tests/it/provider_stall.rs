@@ -239,6 +239,10 @@ fn stuck_helpers_are_capped_and_the_server_says_busy() {
     }
     let busy_at = busy_at.expect("the server kept starting helper threads past its cap");
     assert_eq!(busy_at, 33, "32 stuck helpers are allowed, the next call is refused");
+    // A call can time out before its helper thread has reached the gate.
+    while rig.gate.entered.load(Ordering::SeqCst) < 32 {
+        std::thread::sleep(Duration::from_millis(10));
+    }
     assert_eq!(rig.gate.entered.load(Ordering::SeqCst), 32, "a refused call starts no thread");
     // A call that needs no helper still works while the cap is full.
     let hello = rig.call(100, "link.hello", json!({"protocol": {"min": 1, "max": 1}}));
