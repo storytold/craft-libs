@@ -1,6 +1,7 @@
-//! The public fields of a driver's DEVMODE that a job's own choices also set: colour and
-//! two-sided. Plain bytes (DEVMODEW's documented layout), so they are read and corrected on every
-//! platform and in tests; the driver's private part, after the public fields, is never touched.
+//! The public fields of a driver's DEVMODE that a job's own choices also set: colour, two-sided
+//! and, for a job the application draws, paper, orientation, scale and copies. Plain bytes
+//! (DEVMODEW's documented layout), so they are read and corrected on every platform and in tests;
+//! the driver's private part, after the public fields, is never touched.
 
 #[cfg(any(test, windows))]
 use crate::OutputColor;
@@ -56,7 +57,7 @@ pub(crate) fn duplex(dev_mode: &rgb::DevMode) -> Option<Duplex> {
 
 // DevMode accepts a public part from 76 bytes, which ends before dmDuplex; such settings leave
 // two-sided to the driver even when dmFields names it.
-fn declared_duplex(dev_mode: &rgb::DevMode) -> Result<Option<Duplex>, crate::Error> {
+pub(crate) fn declared_duplex(dev_mode: &rgb::DevMode) -> Result<Option<Duplex>, crate::Error> {
     let public = public_part(dev_mode.as_bytes());
     if fields(public) & DM_DUPLEX == 0 {
         return Ok(None);
@@ -115,4 +116,167 @@ pub(crate) fn with_color(dev_mode: &rgb::DevMode, color: OutputColor) -> rgb::De
     };
     bytes[COLOR_AT..COLOR_AT + 2].copy_from_slice(&value.to_le_bytes());
     rgb::DevMode::from_bytes(bytes).unwrap_or_else(|_| dev_mode.clone())
+}
+
+/// `dmOrientation`: `DMORIENT_PORTRAIT` (1) or `DMORIENT_LANDSCAPE` (2).
+#[cfg(any(test, windows))]
+const ORIENTATION_AT: usize = 76;
+/// `dmPaperSize`: a `DMPAPER_*` number.
+#[cfg(any(test, windows))]
+const PAPER_AT: usize = 78;
+/// `dmPaperLength` and `dmPaperWidth`: the sides of the upright paper in tenths of a millimeter.
+#[cfg(any(test, windows))]
+const LENGTH_AT: usize = 80;
+#[cfg(any(test, windows))]
+const WIDTH_AT: usize = 82;
+/// `dmScale`: the size the driver prints at, in percent.
+#[cfg(any(test, windows))]
+const SCALE_AT: usize = 84;
+#[cfg(any(test, windows))]
+const COPIES_AT: usize = 86;
+/// `dmCollate`: `DMCOLLATE_FALSE` (0) or `DMCOLLATE_TRUE` (1).
+#[cfg(any(test, windows))]
+const COLLATE_AT: usize = 100;
+/// `dmNup` (32 bits): who puts several pages on a sheet.
+#[cfg(any(test, windows))]
+const NUP_AT: usize = 180;
+#[cfg(any(test, windows))]
+const DM_ORIENTATION: u32 = 0x0000_0001;
+#[cfg(any(test, windows))]
+const DM_PAPERSIZE: u32 = 0x0000_0002;
+#[cfg(any(test, windows))]
+const DM_PAPERLENGTH: u32 = 0x0000_0004;
+#[cfg(any(test, windows))]
+const DM_PAPERWIDTH: u32 = 0x0000_0008;
+#[cfg(any(test, windows))]
+const DM_SCALE: u32 = 0x0000_0010;
+#[cfg(any(test, windows))]
+const DM_NUP: u32 = 0x0000_0040;
+#[cfg(any(test, windows))]
+const DM_COPIES: u32 = 0x0000_0100;
+#[cfg(any(test, windows))]
+const DM_COLLATE: u32 = 0x0000_8000;
+#[cfg(any(test, windows))]
+const DM_FORMNAME: u32 = 0x0001_0000;
+/// The paper number of a size given by its sides.
+#[cfg(any(test, windows))]
+const DMPAPER_USER: i16 = 256;
+/// The caller arranges the pages of a sheet itself, so the spooler and the driver put one page on
+/// each.
+#[cfg(any(test, windows))]
+const DMNUP_ONEUP: u32 = 2;
+
+/// The most of a driver's papers of one size that a job tries.
+#[cfg(any(test, windows))]
+const SAME_SIZE_PAPERS: usize = 16;
+
+/// The settings with the public field at `at` set and named in `dmFields`; unchanged when their
+/// public part ends before the field.
+#[cfg(any(test, windows))]
+fn with_field(dev_mode: &rgb::DevMode, flag: u32, at: usize, value: &[u8]) -> rgb::DevMode {
+    if public_part(dev_mode.as_bytes()).len() < at + value.len() {
+        return dev_mode.clone();
+    }
+    let mut bytes = dev_mode.as_bytes().to_vec();
+    bytes[at..at + value.len()].copy_from_slice(value);
+    with_fields(bytes, |fields| fields | flag).unwrap_or_else(|| dev_mode.clone())
+}
+
+#[cfg(any(test, windows))]
+fn with_fields(mut bytes: Vec<u8>, change: impl FnOnce(u32) -> u32) -> Option<rgb::DevMode> {
+    let changed = change(fields(&bytes)).to_le_bytes();
+    bytes.get_mut(FIELDS_AT..FIELDS_AT + 4)?.copy_from_slice(&changed);
+    rgb::DevMode::from_bytes(bytes).ok()
+}
+
+/// The settings with the two-sided choice `duplex`, everything else as it was.
+#[cfg(any(test, windows))]
+pub(crate) fn with_duplex(dev_mode: &rgb::DevMode, duplex: Duplex) -> rgb::DevMode {
+    let value: i16 = match duplex {
+        Duplex::Off => 1,
+        Duplex::LongEdge => 2,
+        Duplex::ShortEdge => 3,
+    };
+    with_field(dev_mode, DM_DUPLEX, DUPLEX_AT, &value.to_le_bytes())
+}
+
+/// The settings at full size with one page on each sheet, where they set a scale or name who
+/// arranges the pages.
+#[cfg(any(test, windows))]
+pub(crate) fn unscaled(dev_mode: &rgb::DevMode) -> rgb::DevMode {
+    let set = fields(dev_mode.as_bytes());
+    let mut out = dev_mode.clone();
+    if set & DM_SCALE != 0 {
+        out = with_field(&out, DM_SCALE, SCALE_AT, &100i16.to_le_bytes());
+    }
+    if set & DM_NUP != 0 {
+        out = with_field(&out, DM_NUP, NUP_AT, &DMNUP_ONEUP.to_le_bytes());
+    }
+    out
+}
+
+/// Whether the settings print at another size than 100 %.
+#[cfg(any(test, windows))]
+pub(crate) fn scaled(dev_mode: &rgb::DevMode) -> bool {
+    let bytes = public_part(dev_mode.as_bytes());
+    fields(bytes) & DM_SCALE != 0 && word(bytes, SCALE_AT).is_some_and(|scale| scale != 100)
+}
+
+/// The settings for one uncollated copy, for a caller that sends every copy itself.
+#[cfg(any(test, windows))]
+pub(crate) fn one_copy(dev_mode: &rgb::DevMode) -> rgb::DevMode {
+    let one = with_field(dev_mode, DM_COPIES, COPIES_AT, &1i16.to_le_bytes());
+    with_field(&one, DM_COLLATE, COLLATE_AT, &0i16.to_le_bytes())
+}
+
+/// The settings with the paper turned (`landscape`) or upright.
+#[cfg(any(test, windows))]
+pub(crate) fn with_orientation(dev_mode: &rgb::DevMode, landscape: bool) -> rgb::DevMode {
+    let value: i16 = if landscape { 2 } else { 1 };
+    with_field(dev_mode, DM_ORIENTATION, ORIENTATION_AT, &value.to_le_bytes())
+}
+
+/// Tenths of a millimeter for `points`.
+#[cfg(any(test, windows))]
+fn tenths(points: f64) -> f64 {
+    (points * 254.0 / 72.0).round()
+}
+
+/// A side of paper as a DEVMODE holds it; `None` for one it cannot hold.
+#[cfg(any(test, windows))]
+fn side(points: f64) -> Option<i16> {
+    let tenths = tenths(points);
+    (tenths >= 1.0 && tenths <= f64::from(i16::MAX)).then_some(tenths as i16)
+}
+
+/// Settings that ask for a sheet of `size` (points, as printed), in the order to try them: the
+/// settings' own paper as they turn it and turned the job's way, the driver's `papers` of that
+/// size, and the size by its sides, turned and upright. A driver can ignore any of them, so the
+/// caller asks it for the resulting page.
+#[cfg(any(test, windows))]
+pub(crate) fn paper_requests(dev_mode: &rgb::DevMode, size: (f64, f64), papers: &[rgb::Paper]) -> Vec<rgb::DevMode> {
+    let landscape = size.0 > size.1;
+    let mut requests = vec![dev_mode.clone(), with_orientation(dev_mode, landscape)];
+    // The form's name and the size fields that a request does not set would contradict its paper.
+    let with_paper = |number: i16, sides: Option<(i16, i16)>, landscape: bool| {
+        let bare = with_fields(dev_mode.as_bytes().to_vec(), |f| f & !(DM_FORMNAME | DM_PAPERLENGTH | DM_PAPERWIDTH))?;
+        let mut request = with_field(&bare, DM_PAPERSIZE, PAPER_AT, &number.to_le_bytes());
+        if let Some((width, length)) = sides {
+            request = with_field(&request, DM_PAPERWIDTH, WIDTH_AT, &width.to_le_bytes());
+            request = with_field(&request, DM_PAPERLENGTH, LENGTH_AT, &length.to_le_bytes());
+        }
+        Some(with_orientation(&request, landscape))
+    };
+    let (short, long) = (tenths(size.0.min(size.1)), tenths(size.0.max(size.1)));
+    // Half a millimeter: sizes given in points or inches round differently.
+    let near = |side: i32, asked: f64| (f64::from(side) - asked).abs() <= 5.0;
+    let same_size = papers.iter().filter(|p| near(p.size.0.min(p.size.1), short) && near(p.size.0.max(p.size.1), long));
+    // A paper that is wide when upright, as an engraver's bed can be, is turned for a tall sheet.
+    requests.extend(same_size.take(SAME_SIZE_PAPERS).filter_map(|p| with_paper(p.number, None, (p.size.0 > p.size.1) != landscape)));
+    let (Some(width), Some(height)) = (side(size.0), side(size.1)) else { return requests };
+    requests.extend(with_paper(DMPAPER_USER, Some((width.min(height), width.max(height))), landscape));
+    if landscape {
+        requests.extend(with_paper(DMPAPER_USER, Some((width, height)), false));
+    }
+    requests
 }

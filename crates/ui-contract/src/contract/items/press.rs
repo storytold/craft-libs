@@ -1,6 +1,6 @@
 //! Presses on rows: select, activate, ask for a row's menu, and the parts an item opens menus from.
 
-use super::drag::{LabelPress, SlowClick};
+use super::drag::{ItemPartPress, LabelPress, SlowClick};
 use super::lead::PickBy;
 use super::{ItemsHooks, Placement, RowPress, SECTION, section_part};
 use crate::contract::collection::{ActivateOn, CollectionEvent, CollectionProps, ContextMenuRequest, LeadSource, OpenChange, RowPressed, SelectMode};
@@ -11,7 +11,8 @@ use crate::runtime::focus;
 use crate::runtime::frame;
 use crate::runtime::memory::sub;
 use crate::runtime::motion::Animate as _;
-use craft_behavior::{Flow, ItemLayout, MiddleButton, PointerButton, PressPhase, SelectionChange, Sense};
+use craft_behavior::{ColumnKey, Flow, ItemLayout, MiddleButton, PointerButton, PressPhase, ScrollPos, SelectionChange, Sense};
+use craft_keymap::Mods;
 use egui::{Context, Id, Pos2, Rect, Ui, Vec2};
 
 impl<C: Collection> ItemsHooks<'_, '_, C> {
@@ -52,6 +53,21 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         } else if on_release {
             self.drags.activate = Some(key);
         }
+    }
+
+    /// A click that picks the row `at` on a part of it (a thumbnail, a section's surface). The press may have moved the
+    /// lead to the row, so a range with no anchor starts from the lead the press found, as on the row's own area.
+    fn part_click_pick(&mut self, comp: &C, at: usize, mods: Mods) {
+        let key = self.source.key(at);
+        let before = self.drags.part_press.as_ref().filter(|press| press.key == key).map(|press| {
+            let (lead, position) = &press.lead_before;
+            // A lead that left the source since the press counts by its position, inside the rows there are now.
+            lead.as_ref().and_then(|lead| self.index_of(lead)).unwrap_or_else(|| (*position).min(self.source.len().saturating_sub(1)))
+        });
+        let lead = self.lead.at;
+        self.lead.at = before.unwrap_or(lead);
+        self.click_pick(comp, at, mods.shift, mods.cmd, mods);
+        self.lead.at = lead;
     }
 
     /// Keeps where the item `key` painted its name this pass, for a `rename_on_name_only` collection. A name with no
@@ -222,7 +238,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 }
             }
         }
-        // A press that a part of an item won leaves the selection alone and moves the lead to its row. A press on the
+        // A press that a part of an item won leaves the selection alone and moves the lead to its row, unless its click
+        // picks beside the current item, which leaves the lead as on the row's own area. A press on the
         // part of a section row (`section_part`) is the section's own, so the lead goes to it as well. Key focus goes
         // to the collection's stop with the lead, as a press on the row's own area takes it, unless the part takes
         // focus itself or keeps it where it is. A press on a part of the collection's own outside the rows (a graph's
@@ -238,8 +255,18 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 .filter(|_| target.owner != cx.core.id || target.part.is_some_and(|part| part.key == SECTION));
             if let Some(at) = row {
                 let key = self.source.key(at);
-                self.drags.part_press = Some((key.clone(), self.lead.key.as_ref() == Some(&key)));
-                self.move_lead(at, LeadSource::Pointer);
+                let was_lead = self.lead.key.as_ref() == Some(&key);
+                self.drags.part_press = Some(ItemPartPress { key, was_lead, lead_before: (self.lead.key.clone(), self.lead.at) });
+                // The host follows the lead to the current item, which a pick beside it counts and ranges from.
+                let picks_beside = props.picks_beside_current
+                    && props.thumb_modified_picks
+                    && start.button == PointerButton::Primary
+                    && target.sense.contains(Sense::PICKS_ITEM)
+                    && (mods_now.shift || mods_now.cmd)
+                    && !(props.command_click && mods_now.cmd);
+                if !picks_beside {
+                    self.move_lead(at, LeadSource::Pointer);
+                }
             }
             if (row.is_some() || target.owner == cx.core.id)
                 && props.focus_on_press
@@ -253,13 +280,13 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             && start.button == PointerButton::Primary
             && target.owner == cx.core.id
             && target.part.is_some_and(|part| part.key == SECTION)
-            && let Some((key, _)) = &self.drags.part_press
-            && target.part == Some(section_part(key))
-            && let Some(at) = self.index_of(key)
+            && let Some(press) = &self.drags.part_press
+            && target.part == Some(section_part(&press.key))
+            && let Some(at) = self.index_of(&press.key)
             && self.source.selectable_section(at)
         {
             let mods = crate::runtime::pointer::frame(&ctx).pick_mods;
-            self.click_pick(comp, at, mods.shift, mods.cmd, mods);
+            self.part_click_pick(comp, at, mods);
         }
         // While a part of an item holds the press, and in the pass it ends, the row reads it with whether it held the lead
         // when the press began.
@@ -267,7 +294,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             Some(PressPhase::Down { .. } | PressPhase::Held { .. } | PressPhase::Release { .. })
                 if outcome.target.is_some_and(|target| target.part.is_some()) =>
             {
-                if let Some((key, was_lead)) = self.drags.part_press.clone()
+                if let Some(ItemPartPress { key, was_lead, .. }) = self.drags.part_press.clone()
                     && let Some(at) = self.index_of(&key)
                 {
                     self.pressed = Some((at, RowPressed::Part { was_lead }));
@@ -284,14 +311,22 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             && in_rows(start.origin)
             && let Some(at) = layout.hit(local(start.origin), offset).filter(|&at| self.source.enabled(at) && layout.shown(at))
         {
-            // A modified click is a command on the thumbnail (load as selection, and so on), not a pick.
+            // A modified click is a command on the thumbnail (load as selection, and so on), not a pick, unless the
+            // collection takes it as one.
             let mods = click_mods;
             if !(mods.shift || mods.cmd || mods.alt) {
+                // A press with modifiers that picks beside the current item left the lead; a click that ends without
+                // them is a plain one, which takes it.
+                if props.picks_beside_current && props.thumb_modified_picks && self.lead.key.as_ref() != Some(&self.source.key(at)) {
+                    self.move_lead(at, LeadSource::Pointer);
+                }
                 if !self.keeps_pick(at, start.clicks) {
                     self.click_pick(comp, at, false, false, mods);
                 }
             } else if props.command_click && mods.cmd {
                 self.events.push(CollectionEvent::CommandClick { key: self.source.key(at), mods });
+            } else if props.thumb_modified_picks {
+                self.part_click_pick(comp, at, mods);
             }
         }
         match cx.core.press.phase {
@@ -309,8 +344,18 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                         .hover
                         .find(|hit| hit.part.is_some() && hit.sense.takes_press())
                         .is_none()
-                    && let Some(row) = layout.hit(local(pos), offset).filter(|&row| self.source.enabled(row) && layout.shown(row))
+                    && let Some(row) =
+                        layout.hit(local(pos), offset).filter(|&row| self.source.enabled(row) && layout.shown(row) && self.source.menu_on_click(row))
                 {
+                    // Recorded as a context request at the pointer, so a `Trigger::Context` menu on the collection
+                    // opens there as it does for a secondary click.
+                    crate::runtime::keys::request_context(
+                        &ctx,
+                        cx.core.id,
+                        egui::Rect::from_min_size(pos, egui::Vec2::ZERO),
+                        None,
+                        crate::runtime::keys::ContextSource::Pointer,
+                    );
                     let request = self.menu_request(layout, Placement { rect, offset, rtl }, row, pos, local(pos));
                     self.ask_menu(request);
                 }
@@ -383,35 +428,39 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
         // A secondary release on a row asks for its menu (9.2 rule 3); the row joins the selection unless it is in it.
         // Something over the collection, or a part of a row or of the collection, or a component in a row, that takes
-        // the secondary click itself (its own menu: L-198, `pointer::takes_context_clicks`) and is under the pointer,
-        // keeps the request away; a part that picks its item (a thumbnail) is the row's, and the request names it.
+        // the secondary click itself (its own menu: L-198, `pointer::takes_context_clicks`) keeps the request away, also
+        // under a part on top that leaves it the secondary click (a clip's body under its value line): what the
+        // secondary press goes to decides, not what hovers. A part that picks its item (a thumbnail) is the row's, and
+        // the request names it.
         let released = crate::runtime::pointer::frame_raw(&ctx);
         let hover = crate::primitives::sensing::read_outcome(&ctx, ArenaId::new(cx.core.id)).hover;
         if let Some(start) = released.press.filter(|start| start.button == PointerButton::Secondary) {
             self.drags.secondary_origin = rect.contains(start.origin).then_some(start.origin);
+            // What the press landed on, for `ContextMenuRequest::click`: the release can drift within slop onto another.
+            let point = local(start.origin);
+            self.drags.secondary_target = layout.hit(point, offset).map(|at| (self.source.key(at), self.column_under(layout, at, offset, point)));
         }
         if let (Some(origin), Some(pos)) = (self.drags.secondary_origin, released.pos)
             && origin.distance(pos) > released.slop
         {
             self.drags.secondary_origin = None;
         }
+        let press_origin = self.drags.secondary_origin;
         let secondary_click =
             if released.release == Some(PointerButton::Secondary) { self.drags.secondary_origin.take().and(released.pos) } else { None };
-        let menu_at = if cx.core.response.hovered()
-            && hover
-                .find(|hit| {
-                    (hit.part.is_some() || hit.owner != cx.core.id)
-                        && hit.sense.contains(Sense::CONTEXT_CLICK)
-                        && !hit.sense.contains(Sense::PICKS_ITEM)
-                        && !(hit.owner == cx.core.id && hit.part.is_some_and(|part| part.key == SECTION))
-                })
-                .is_none()
-        {
-            // On screen, as `in_rows`: under a body transform a shown row's layer point can lie outside `rect`.
-            secondary_click.filter(|pos| rect.contains(*pos))
-        } else {
-            None
-        };
+        // On screen, as `in_rows`: under a body transform a shown row's layer point can lie outside `rect`.
+        let menu_at = secondary_click.filter(|pos| rect.contains(*pos) && cx.core.response.hovered()).filter(|pos| {
+            let targets = crate::runtime::pointer::pass_pointer(&ctx).press_targets;
+            let taker = crate::runtime::pointer::press_winners(&ctx, *pos, targets, PointerButton::Secondary).click;
+            // The row's own shapes are the row's, under its item id: only a component inside it is "in a row".
+            let row = layout.hit(local(*pos), offset).map(|at| super::members::item_id(&ctx, cx.core.id, &self.source.key(at)));
+            !taker.is_some_and(|(hit, _)| {
+                (hit.part.is_some() || (hit.owner != cx.core.id && Some(hit.owner) != row))
+                    && hit.sense.contains(Sense::CONTEXT_CLICK)
+                    && !hit.sense.contains(Sense::PICKS_ITEM)
+                    && !(hit.owner == cx.core.id && hit.part.is_some_and(|part| part.key == SECTION))
+            })
+        });
         let menu_row = menu_at.map(|pos| (pos, layout.hit(local(pos), offset)));
         // A secondary release on the empty space asks for the collection's own menu, which no item's menu is.
         if let Some((pos, None)) = menu_row {
@@ -431,6 +480,18 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             self.move_lead(at, LeadSource::Pointer);
             let mut request = self.menu_request(layout, Placement { rect, offset, rtl }, at, pos, local(pos));
             request.part = hover.find(|hit| hit.owner != cx.core.id).and_then(|hit| hit.part);
+            // The click is where the button went up, not where the pointer is at the end of the pass: a release on
+            // another row that the pointer leaves again in the same pass is no click on the first. A release the host
+            // added because the button was lost is no click either.
+            let up = released.releases.iter().rev().find(|up| up.button == PointerButton::Secondary).filter(|up| !up.synthesized);
+            let up_target = up.zip(press_origin).filter(|(up, origin)| origin.distance(up.pos) <= released.slop).and_then(|(up, _)| {
+                let point = local(up.pos);
+                layout.hit(point, offset).map(|at| (self.source.key(at), self.column_under(layout, at, offset, point)))
+            });
+            // The request names the row under the pointer's final position, and a host acts on `request.key` when
+            // `click` is set: the press and the release must be on that row and column too.
+            let asked = (request.key.clone(), request.column.clone());
+            request.click = self.drags.secondary_target.take().is_some_and(|press| press == asked && up_target.as_ref() == Some(&press));
             self.ask_menu(request);
         }
         self.slow_click_due(comp, cx);
@@ -462,10 +523,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
     }
 
-    /// Where the item `key` shows its label this pass: a slow click waiting on it counts only when it landed there.
-    pub(super) fn slow_click_label(&mut self, key: &C::Key, label: Rect) {
+    /// Where the item `key` shows its label this pass, if it has one: a slow click waiting on it counts only when it
+    /// landed there, so a tile without a caption opens no rename.
+    pub(super) fn slow_click_label(&mut self, key: &C::Key, label: Option<Rect>) {
         if let Some(slow) = self.drags.slow.as_mut().filter(|slow| slow.key == *key && slow.released.is_none()) {
-            slow.on_label = label.contains(slow.at);
+            slow.on_label = label.is_some_and(|label| label.contains(slow.at));
         }
     }
 
@@ -474,8 +536,13 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     fn menu_request(&self, layout: &C::ItemLayout, at: Placement, row: usize, pointer: Pos2, point: Pos2) -> ContextMenuRequest<C::Key> {
         let Placement { rect, offset, rtl } = at;
         let place = self.on_screen(self.screen(layout, rect, row, offset, rtl).left_bottom());
-        let column = self.row_cells(layout, row, offset).into_iter().find(|(_, cell)| cell.contains(point)).map(|(column, _)| column);
-        ContextMenuRequest { key: self.source.key(row), at: place, column, part: None, pointer: Some(pointer) }
+        let column = self.column_under(layout, row, offset, point);
+        ContextMenuRequest { key: self.source.key(row), at: place, column, part: None, pointer: Some(pointer), click: false }
+    }
+
+    /// The column of the row `row` that `point`, in the layout's coordinates, lies in.
+    fn column_under(&self, layout: &C::ItemLayout, row: usize, offset: ScrollPos, point: Pos2) -> Option<ColumnKey> {
+        self.row_cells(layout, row, offset).into_iter().find(|(_, cell)| cell.contains(point)).map(|(column, _)| column)
     }
 
     /// Reports a request for the menu of a row; the row keeps its menu button shown while a menu hung from the
@@ -491,8 +558,15 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             self.events.push(CollectionEvent::Open(OpenChange { key: key.clone(), open: ask.open, all: ask.all }));
         }
         if let Some(rect) = output.menu_request() {
-            crate::runtime::keys::request_context(ctx, id, rect, None);
-            self.ask_menu(ContextMenuRequest { key: key.clone(), at: self.on_screen(rect.left_bottom()), column: None, part: None, pointer: None });
+            crate::runtime::keys::request_context(ctx, id, rect, None, crate::runtime::keys::ContextSource::Component);
+            self.ask_menu(ContextMenuRequest {
+                key: key.clone(),
+                at: self.on_screen(rect.left_bottom()),
+                column: None,
+                part: None,
+                pointer: None,
+                click: false,
+            });
         }
         if let Some(event) = output.into_event() {
             self.events.push(CollectionEvent::Item(key.clone(), event));

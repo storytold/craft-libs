@@ -2,7 +2,7 @@
 
 use super::words::PanelWords;
 use crate::contract::{
-    Bind, CollectionEvent, ColumnSpec, ListDrag, NoValue, Outcome, Pattern, Props as _, RowHeight, ScrollAnchor, SelectMode, Show as _,
+    Bind, CollectionEvent, ColumnSpec, ListDrag, NoValue, Outcome, Pattern, Props as _, RowHeight, RowPreview, ScrollAnchor, SelectMode, Show as _,
     ShowCollection as _, ShowContainer as _, Sizing, ToggleColumn, request_rename,
 };
 use crate::layout_components::Stack;
@@ -15,6 +15,7 @@ use crate::sections::{FooterAction, FooterBar};
 use craft_behavior::{ColumnKey, ColumnWidth, GesturePhase, IconId, Selection, SelectionChange, keyed};
 use craft_keymap::Mods;
 use egui::{Response, Ui};
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -235,6 +236,9 @@ enum Slot {
 }
 
 /// The history panel: `rows` with the `current` one marked, thumbnails of the snapshots and a footer of buttons.
+///
+/// A double click on a snapshot's name, F2 on its row and Rename in its menu open a field that holds the name. A
+/// double click on a state, or on the blank part of a snapshot's row, only selects the row.
 #[must_use = "show the panel with `show`"]
 #[derive(Pattern)]
 pub struct HistoryPanel<'a> {
@@ -391,6 +395,8 @@ impl<'a> HistoryPanel<'a> {
                 .row_height(RowHeight::Tree)
                 .select(SelectMode::Single)
                 .rename(true)
+                .label_double_click_rename(true)
+                .drag_preview(RowPreview::None)
                 .can_rename(|key: &HistoryKey| matches!(key, HistoryKey::Snapshot(_)))
                 .empty(words.history_empty.clone())
                 .selection(Bind::bound(&mut held))
@@ -412,7 +418,11 @@ impl<'a> HistoryPanel<'a> {
                 RedoStepInk::Disabled => RowInk::Disabled,
                 _ => RowInk::Dimmed,
             };
-            let items = keyed(rows, |row: &HistoryRow| row.key).with_toggled(move |row, _| source == Some(row.key));
+            // The rename field starts with the name as the row shows it, a translated one included.
+            let shown_name = |row: &HistoryRow| env.view().resolve(&row.label).as_str().to_owned();
+            let items = keyed(rows, |row: &HistoryRow| row.key)
+                .with_text(|row| Cow::Owned(shown_name(row)))
+                .with_toggled(move |row, _| source == Some(row.key));
             let out = list.show_items(ui, &items, &mut |_, icx| {
                 let row = &rows[icx.at];
                 let mut item = ListRow::new(row.label.clone()).cells(icx.cells()).state(icx.row.clone());
@@ -477,7 +487,7 @@ impl<'a> HistoryPanel<'a> {
                             && let HistoryKey::Snapshot(snapshot) = rename.key
                         {
                             let text = rename.name.trim();
-                            let changed = rows.iter().find(|row| row.key == rename.key).is_some_and(|row| row.label.as_str() != text);
+                            let changed = rows.iter().find(|row| row.key == rename.key).is_some_and(|row| shown_name(row) != text);
                             if changed && !text.is_empty() {
                                 picked.push(HistoryEvent::Rename { snapshot, text: text.to_owned() });
                             }

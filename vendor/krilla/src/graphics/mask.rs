@@ -36,6 +36,8 @@ pub struct Mask {
     backdrop: Option<RegularColor>,
     /// `/TR`: the transfer function from group alpha or luminosity to mask value.
     transfer: Option<TransferFunction>,
+    /// Whether the mask group draws only grayscale values (such as an opacity shading).
+    luma_group: bool,
 }
 
 impl Mask {
@@ -48,6 +50,7 @@ impl Mask {
             custom_bbox: None,
             backdrop: None,
             transfer: None,
+            luma_group: false,
         }
     }
 
@@ -128,6 +131,7 @@ impl Mask {
             custom_bbox: Some(bbox),
             backdrop: None,
             transfer: None,
+            luma_group: true,
         })
     }
 }
@@ -170,12 +174,15 @@ impl Cacheable for Mask {
         chunk_container: &mut ChunkContainer,
         root_ref: Ref,
     ) {
-        // Under RGB blending a mask source group is written like a content group, so
+        // Under RGB blending a non-luma mask source group is written like a content group, so
         // keeping the content role there leaves object deduplication as it was.
-        let role = match (sc.serialize_settings().group_color_space, self.custom_bbox.is_some()) {
-            (GroupColorSpace::Rgb, true) => GroupRole::GradientOpacity,
-            (GroupColorSpace::Rgb, false) => GroupRole::Content,
-            (GroupColorSpace::Cmyk, _) => GroupRole::MaskSource,
+        let role = if self.luma_group {
+            GroupRole::GradientOpacity
+        } else {
+            match sc.serialize_settings().group_color_space {
+                GroupColorSpace::Rgb => GroupRole::Content,
+                GroupColorSpace::Cmyk => GroupRole::MaskSource,
+            }
         };
         let x_object = sc.register_cacheable(
             chunk_container,
@@ -187,10 +194,14 @@ impl Cacheable for Mask {
             .filter(|_| self.mask_type == MaskType::Luminosity)
             .map(|color| {
                 let settings = sc.serialize_settings();
-                match settings.group_color_space {
-                    GroupColorSpace::Rgb => backdrop_rgb(color).to_vec(),
-                    GroupColorSpace::Cmyk if settings.no_device_cs => vec![backdrop_gray(color)],
-                    GroupColorSpace::Cmyk => backdrop_cmyk(color).to_vec(),
+                if self.luma_group {
+                    vec![backdrop_gray(color)]
+                } else {
+                    match settings.group_color_space {
+                        GroupColorSpace::Rgb => backdrop_rgb(color).to_vec(),
+                        GroupColorSpace::Cmyk if settings.no_device_cs => vec![backdrop_gray(color)],
+                        GroupColorSpace::Cmyk => backdrop_cmyk(color).to_vec(),
+                    }
                 }
             });
 

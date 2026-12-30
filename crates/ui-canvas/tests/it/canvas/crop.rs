@@ -6,7 +6,8 @@ use craft_behavior::geometry::{
 use craft_behavior::kurbo::{Point, Rect};
 use craft_behavior::{Axis, CancelReason, CanvasView, EditEvent};
 use craft_ui::canvas::{
-    Canvas, CanvasTool, CropApply, CropOutside, CropOverlay, CropScope, Snap, ToolAction, ToolContext, ToolHost, ToolPath, ToolPointer, tool_pass,
+    Canvas, CanvasTool, CropApply, CropOutside, CropOverlay, CropScope, CropShield, Snap, ToolAction, ToolContext, ToolHost, ToolPath, ToolPointer,
+    tool_pass,
 };
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::primitives::Draw;
@@ -37,6 +38,8 @@ const GUIDE_MIN: f32 = 40.0;
 struct Setup {
     ratio: Option<f64>,
     default_frame: bool,
+    from_selection: bool,
+    shield: CropShield,
     image_mode: bool,
     auto_center: bool,
     fills_uncovered: bool,
@@ -67,6 +70,8 @@ impl Setup {
         Setup {
             ratio: None,
             default_frame: false,
+            from_selection: false,
+            shield: CropShield::default(),
             image_mode: false,
             auto_center: false,
             fills_uncovered: false,
@@ -113,6 +118,7 @@ impl Setup {
 struct Seen {
     applied: Option<CropApply>,
     discarded: bool,
+    revealed: bool,
     straightened: Option<f64>,
     snapped: Vec<SnapLine>,
     picked: Option<BoxPart>,
@@ -239,6 +245,10 @@ impl Rig {
                 if s.default_frame {
                     overlay = overlay.default_frame();
                 }
+                overlay = overlay.shield(s.shield.clone());
+                if s.from_selection {
+                    overlay = overlay.from_selection();
+                }
                 if s.image_mode {
                     overlay = overlay.image_mode();
                 }
@@ -287,6 +297,7 @@ impl Rig {
                 }
                 seen.applied = out.apply.or(seen.applied);
                 seen.discarded |= out.discard;
+                seen.revealed |= out.reveal;
                 seen.straightened = out.straightened.or(seen.straightened);
                 seen.snapped = out.snapped;
                 seen.picked = out.picked;
@@ -637,6 +648,41 @@ fn an_untouched_default_frame_shows_no_shield_or_guide_until_a_drag_changes_it()
 }
 
 #[trial]
+fn a_selections_untouched_frame_shows_a_lighter_shield_and_escape_discards_it() {
+    let alpha = |rig: &mut Rig| rig.shield_meshes().iter().flat_map(|mesh| mesh.vertices.iter().map(|v| v.color.a())).max();
+    let mut setup = Setup::untouched();
+    setup.from_selection = true;
+    let mut rig = Rig::new(CropBox::upright(RECT), setup.clone());
+    let look = rig.look();
+    assert!(look.shield > 0 && look.dashes == 0 && look.outline.is_some(), "a shield and a solid outline");
+    assert!(look.guides.is_empty(), "no guide lines yet");
+    let offered = alpha(&mut rig).expect("a shield");
+    setup.default_frame = false;
+    let started = alpha(&mut Rig::new(CropBox::upright(RECT), setup.clone())).expect("a shield");
+    let half = f32::from(offered) / f32::from(started);
+    assert!((0.4..0.6).contains(&half), "about half of a started crop's shield: {offered} of {started}");
+
+    // Show Cropped Area and Auto Adjust Opacity count from the start of the crop.
+    let mut other = setup.clone();
+    other.default_frame = true;
+    other.shield.show_cropped_area = false;
+    other.shield.auto_adjust = false;
+    assert_eq!(alpha(&mut Rig::new(CropBox::upright(RECT), other.clone())), Some(offered));
+    other.shield.enabled = false;
+    assert_eq!(alpha(&mut Rig::new(CropBox::upright(RECT), other)), None, "no shield, no dimming");
+
+    rig.frame(vec![input::key_press(egui::Key::Escape, Modifiers::NONE)]);
+    assert!(rig.seen.borrow().discarded, "Escape gives the selection's frame up");
+    // Hidden, it shows nothing and leaves Escape alone, as the canvas's own untouched frame does.
+    setup.default_frame = true;
+    setup.hidden = true;
+    let mut rig = Rig::new(CropBox::upright(RECT), setup);
+    assert_eq!(rig.look().shield, 0);
+    rig.frame(vec![input::key_press(egui::Key::Escape, Modifiers::NONE)]);
+    assert!(!rig.seen.borrow().discarded, "a hidden frame leaves Escape to the window");
+}
+
+#[trial]
 fn a_handle_held_past_the_edge_scrolls_and_a_turn_does_not() {
     let past = Pos2::new(ROOM.x + 20.0, 150.0);
     // A resize past the edge asks to scroll at the pointer, in every pass of the frames while it is held.
@@ -800,6 +846,48 @@ fn escape_ends_an_armed_straighten_before_it_discards_the_crop() {
     rig.frame(vec![input::key_press(egui::Key::Escape, Modifiers::NONE)]);
     assert!(rig.seen.borrow().discarded, "with no Straighten armed Escape discards the started crop");
     assert_eq!(rig.seen.borrow().straighten_ended, 0);
+}
+
+/// X held on the focused frame swaps its sides once, so the frame is not left turned or not by chance.
+#[trial]
+fn a_held_x_swaps_the_frames_sides_once() {
+    for marked in [true, false] {
+        let mut rig = Rig::upright();
+        rig.click(rig.at(200.0, 150.0));
+        let before = rig.crop();
+        let press = || input::key_press(egui::Key::X, Modifiers::NONE);
+        let repeat = if marked { input::key_repeat(egui::Key::X, Modifiers::NONE) } else { press() };
+        rig.frame(vec![press()]);
+        rig.frame(Vec::new());
+        assert!(near(&rig.crop(), &before.swapped()), "X swaps the sides at its press: {:?}", rig.crop());
+        rig.frame(vec![repeat.clone()]);
+        rig.frame(Vec::new());
+        assert!(near(&rig.crop(), &before.swapped()), "a repeat is left out, marked: {marked}");
+        rig.frame(vec![repeat.clone(), repeat.clone()]);
+        rig.frame(vec![repeat]);
+        rig.frame(Vec::new());
+        assert!(near(&rig.crop(), &before.swapped()), "the later repeats are left out, marked: {marked}");
+        rig.frame(vec![focus::key_release(egui::Key::X, Modifiers::NONE)]);
+        rig.frame(vec![press()]);
+        rig.frame(Vec::new());
+        assert!(near(&rig.crop(), &before), "the next press of X swaps them back");
+    }
+}
+
+// A click reveals only when its press found the frame hidden: a frame the host hides under the held button stays hidden.
+#[trial]
+fn a_click_reveals_only_a_frame_that_was_hidden_at_its_press() {
+    for hidden_at_press in [false, true] {
+        let mut setup = Setup::new();
+        setup.hidden = hidden_at_press;
+        let mut rig = Rig::new(CropBox::upright(RECT), setup);
+        let at = rig.at(200.0, 150.0);
+        rig.press(at);
+        rig.setup.borrow_mut().hidden = true;
+        rig.frame(Vec::new());
+        rig.release(at);
+        assert_eq!(rig.seen.borrow().revealed, hidden_at_press, "hidden at the press: {hidden_at_press}");
+    }
 }
 
 #[trial]
