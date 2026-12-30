@@ -138,8 +138,10 @@ fn stated_size(v: &str, limit: Option<f32>) -> Stated {
     match (v.as_str(), limit) {
         ("none", Some(most)) if most.is_infinite() => Stated::Known(most),
         ("auto", Some(least)) if least == 0.0 => Stated::Known(least),
+        // A most is never `auto` (nor a least `none`, which is no length below).
+        ("auto", Some(_)) => Stated::Dropped,
         (v, Some(nothing)) if resets(v) => Stated::Known(nothing),
-        ("auto" | "inherit" | "min-content" | "max-content" | "fit-content" | "stretch", _) => Stated::Unknown,
+        ("auto", None) | ("inherit" | "min-content" | "max-content" | "fit-content" | "stretch", _) => Stated::Unknown,
         (v, None) if resets(v) => Stated::Unknown,
         // A size is not negative.
         (v, _) => match stated_length(v) {
