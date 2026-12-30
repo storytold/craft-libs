@@ -8,7 +8,7 @@ use craft_ui::buttons::Button;
 use craft_ui::contract::{CommandSet, Show as _, ShowContainer as _};
 use craft_ui::dialog::Dialog;
 use craft_ui::layout_components::Stack;
-use craft_ui::runtime::commands::Commands as _;
+use craft_ui::runtime::commands::{Commands as _, focus_within};
 use craft_ui::runtime::env::{AltCodeKeys, RootEnv};
 use craft_ui::runtime::focus::DialogFocus;
 use craft_ui::sections::{DialogRole, FooterButton};
@@ -158,4 +158,33 @@ fn whole_dialog_keys_work_in_a_dialog_that_opens_with_nothing_focused() {
     fixture.root(root).idle(6);
     assert_eq!(fixture.focused_stop(), None, "the dialog opens with nothing focused");
     assert_eq!(alt_3(&mut fixture, &taken), (1, 0));
+}
+
+/// The keys reach the panel from the footer, but the focus is not inside it.
+#[trial]
+fn a_whole_dialog_panel_holds_the_focus_only_when_it_is_inside() {
+    for modeless in [false, true] {
+        let within = Rc::new(Cell::new(None));
+        let seen = Rc::clone(&within);
+        let taken = Taken::default();
+        let counted = taken.clone();
+        let mut fixture = window(move |ui| {
+            let dialog = Dialog::new("Levels").buttons(footer());
+            let dialog = if modeless { dialog.modeless() } else { dialog };
+            dialog.show(ui, |ui, _| {
+                let ctx = ui.ctx().clone();
+                Stack::new().command_scope(Wide::SCOPE).show(ui, |ui, cx| {
+                    seen.set(Some(focus_within(&ctx, cx.resolved.id)));
+                    while cx.take_command::<Wide>().is_some() {
+                        counted.wide.set(counted.wide.get() + 1);
+                    }
+                    Button::new("Wide panel").show(ui);
+                });
+            });
+        });
+        for (part, inside) in [("Wide panel", true), ("Auto", false)] {
+            assert_eq!(at(&mut fixture, &taken, part), (1, 0), "modeless {modeless}, from {part}");
+            assert_eq!(within.get(), Some(inside), "modeless {modeless}, from {part}");
+        }
+    }
 }
