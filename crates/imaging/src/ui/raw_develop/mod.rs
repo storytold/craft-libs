@@ -427,8 +427,8 @@ pub struct RawDevelopWorkspace {
     demosaic: Option<Demosaic>,
     history: EditHistory<Develop>,
     filmstrip: Vec<RawFilmItem>,
-    /// The demosaic each filmstrip raw came with: another one was chosen in the dialog.
-    came_demosaics: Vec<Option<Demosaic>>,
+    /// The marks and demosaic each filmstrip raw came with: a different one was chosen in the dialog.
+    came: Vec<Came>,
     current: usize,
     /// The filmstrip raws selected beside the current one, which always stays among them.
     selected: Selection<usize>,
@@ -526,7 +526,7 @@ impl RawDevelopWorkspace {
             settings: open.settings,
             original: open.original,
             demosaic: open.demosaic,
-            came_demosaics: open.filmstrip.iter().map(|item| item.demosaic).collect(),
+            came: open.filmstrip.iter().map(Came::of).collect(),
             filmstrip: open.filmstrip,
             current: open.current,
             navigation: open.navigation,
@@ -706,8 +706,8 @@ impl RawDevelopWorkspace {
         }
         if let Some(item) = self.filmstrip.get_mut(current) {
             // The app's own news about a raw still loading is no choice made in the dialog.
-            if let Some(came) = self.came_demosaics.get_mut(current).filter(|came| **came == item.demosaic) {
-                *came = demosaic;
+            if let Some(came) = self.came.get_mut(current).filter(|came| came.demosaic == item.demosaic) {
+                came.demosaic = demosaic;
             }
             item.demosaic = demosaic;
         }
@@ -856,32 +856,40 @@ impl RawDevelopWorkspace {
     }
 
     /// Puts `item` in place of filmstrip tile `index`: the app's news about a raw that was [`RawFilmState::Loading`]. The
-    /// stars, label, marks and demosaic given to the tile meanwhile stay, and so do its settings once an edit reached them;
-    /// otherwise it takes those of `item`, and so do the steps of the history from before. The raw shown takes its own with
-    /// [`show_item`](Self::show_item). `save_input` is what the file names of Save Images read from it.
+    /// stars, label, marks and demosaic given to the tile meanwhile stay, and so does what an edit changed in its settings;
+    /// everything else is what `item` brings, also in the steps of the history from before. An edited raw is reported again
+    /// ([`RawDevelopEvent::Item`]), since its settings now hold those of `item` too. An `item` without a picture keeps the
+    /// tile's. The raw shown takes its settings with [`show_item`](Self::show_item). `save_input` is what the file names of
+    /// Save Images read from it.
     pub fn set_item(&mut self, index: usize, item: RawFilmItem, save_input: NameInput) {
         let (Some(tile), Some(held)) = (self.filmstrip.get_mut(index), self.items.get(index)) else { return };
         if let Some(input) = self.save_inputs.get_mut(index) {
             *input = save_input;
         }
-        let edited = *held != tile.settings;
-        if tile.settings != item.settings {
+        let edited = index != self.current && *held != tile.settings;
+        let moved = tile.settings != item.settings;
+        if moved {
             let mut last = None;
             self.history.rebase(|step| loaded(&mut step.items, index, &tile.settings, &item.settings, &mut last));
-            if !edited && index != self.current {
+            if index != self.current {
                 loaded(&mut self.items, index, &tile.settings, &item.settings, &mut last);
             }
         }
-        let came = self.came_demosaics.get_mut(index).map(|came| std::mem::replace(came, item.demosaic));
-        let chosen = came.is_some_and(|came| came != tile.demosaic);
+        let came = self.came.get_mut(index).map_or_else(|| Came::of(tile), |came| std::mem::replace(came, Came::of(&item)));
+        let given = Came::of(tile);
         *tile = RawFilmItem {
-            rating: tile.rating,
-            label: tile.label,
-            rejected: tile.rejected,
-            delete: tile.delete,
-            demosaic: if chosen { tile.demosaic } else { item.demosaic },
+            rating: if given.rating == came.rating { item.rating } else { given.rating },
+            label: if given.label == came.label { item.label } else { given.label },
+            rejected: if given.rejected == came.rejected { item.rejected } else { given.rejected },
+            delete: if given.delete == came.delete { item.delete } else { given.delete },
+            demosaic: if given.demosaic == came.demosaic { item.demosaic } else { given.demosaic },
+            picture: item.picture.or(tile.picture),
+            edited: item.edited || (edited && tile.edited),
             ..item
         };
+        if edited && moved {
+            self.queued.push(self.item_event(index));
+        }
     }
 
     /// Sets the picture of filmstrip tile `index` and whether the raw is edited.
@@ -1124,8 +1132,24 @@ struct Batch {
 /// Every raw's settings before and after a raw had loaded, shared by the history's steps: `loaded` copies them once.
 type LoadedItems = Option<[Arc<Vec<Option<RawDevelopSettings>>>; 2]>;
 
-/// Gives raw `index` in `items` the settings `opens` it opens with where it still has `placeholder`, the ones it had while
-/// it was loading. `last` is what the call before changed.
+/// The marks and the demosaic of a filmstrip raw as the app gave them.
+#[derive(Clone, Copy)]
+struct Came {
+    rating: u8,
+    label: Option<RawLabel>,
+    rejected: bool,
+    delete: bool,
+    demosaic: Option<Demosaic>,
+}
+
+impl Came {
+    fn of(item: &RawFilmItem) -> Self {
+        Came { rating: item.rating, label: item.label, rejected: item.rejected, delete: item.delete, demosaic: item.demosaic }
+    }
+}
+
+/// Gives raw `index` in `items` the settings `opens` it opens with in place of `placeholder`, the ones it had while it was
+/// loading. What an edit changed from the placeholder stays. `last` is what the call before changed.
 fn loaded(
     items: &mut Arc<Vec<Option<RawDevelopSettings>>>,
     index: usize,
@@ -1137,14 +1161,26 @@ fn loaded(
         *items = after.clone();
         return;
     }
-    if items.get(index) != Some(placeholder) {
-        return;
-    }
+    let Some(held) = items.get(index) else { return };
+    let next = if held == placeholder { opens.clone() } else { edited_over(placeholder, held, opens) };
     let before = items.clone();
     if let Some(slot) = Arc::make_mut(items).get_mut(index) {
-        slot.clone_from(opens);
+        *slot = next;
     }
     *last = Some([before, items.clone()]);
+}
+
+/// `opens` with what changed from `placeholder` to `held`: an edit made before the raw had loaded must not take the
+/// place of the settings it did not touch.
+fn edited_over(
+    placeholder: &Option<RawDevelopSettings>,
+    held: &Option<RawDevelopSettings>,
+    opens: &Option<RawDevelopSettings>,
+) -> Option<RawDevelopSettings> {
+    let value = |settings: &Option<RawDevelopSettings>| serde_json::to_value(settings.clone().unwrap_or_default());
+    let (Ok(old), Ok(new), Ok(mut merged)) = (value(placeholder), value(held), value(opens)) else { return held.clone() };
+    merge_changes(&old, &new, &mut merged);
+    serde_json::from_value(merged).map_or_else(|_| held.clone(), Some)
 }
 
 /// What a batch of automation fields can change, kept so a refused batch puts it back.

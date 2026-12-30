@@ -7,7 +7,7 @@ use std::rc::Rc;
 use craft_behavior::PixelSize;
 use craft_imaging::raw::{Demosaic, RawDevelopSettings};
 use craft_imaging::save_images::NameInput;
-use craft_imaging::ui::raw_develop::{RawDevelopEvent, RawDevelopOpen, RawDevelopWorkspace, RawFilmItem, RawFilmState, RawTarget};
+use craft_imaging::ui::raw_develop::{RawDevelopEvent, RawDevelopOpen, RawDevelopWorkspace, RawFilmItem, RawFilmState, RawLabel, RawTarget};
 use craft_ui::dialog::{DialogHost, FullWindowWorkspace as _, HostedWorkspace, dialog_id};
 use craft_ui::runtime::access::Role;
 use craft_ui::testing::{Fixture, trial};
@@ -120,4 +120,52 @@ fn a_raw_that_has_loaded_keeps_the_demosaic_chosen_meanwhile() {
     });
     let demosaics = with(&host, |workspace| workspace.items().iter().map(|item| item.demosaic).collect::<Vec<_>>());
     assert_eq!(demosaics, [Some(Demosaic::Bilinear), Some(Demosaic::Bilinear), Some(Demosaic::Mhc)]);
+}
+
+#[trial]
+fn an_edit_made_while_a_raw_loads_keeps_the_rest_of_the_settings_it_opens_with() {
+    use RawFilmState::{Loading, Ready};
+    let (host, mut fixture) = opened([Ready, Loading, Loading]);
+    set(&host, &mut fixture, "select", json!([1]));
+    set(&host, &mut fixture, "exposure", json!(1.0));
+    let _ = host.borrow_mut().get_mut::<Hosted>().map(Hosted::take_events);
+    let opens = RawDevelopSettings { exposure: 0.5, contrast: 30.0, ..Default::default() };
+    with(&host, |workspace| workspace.set_item(1, RawFilmItem::new("two.NEF").settings(opens), NameInput::new("two.NEF")));
+    fixture.idle(4);
+    let held = || with(&host, |workspace| workspace.item_settings(1).map(|settings| (settings.exposure, settings.contrast)));
+    assert_eq!(held(), Some((1.0, 30.0)), "only the exposure was edited");
+    // The app holds what the edit reported before: it is told what the raw has now.
+    let events = host.borrow_mut().get_mut::<Hosted>().map(Hosted::take_events).unwrap_or_default();
+    let told = events.iter().find_map(|event| match event {
+        RawDevelopEvent::Item { index: 1, settings, .. } => Some((settings.exposure, settings.contrast)),
+        _ => None,
+    });
+    assert_eq!(told, held(), "{events:?}");
+
+    set(&host, &mut fixture, "undo", json!(true));
+    assert_eq!(held(), Some((0.5, 30.0)));
+    set(&host, &mut fixture, "redo", json!(true));
+    assert_eq!(held(), Some((1.0, 30.0)));
+}
+
+#[trial]
+fn a_raw_that_has_loaded_brings_the_marks_not_given_meanwhile_and_keeps_its_picture() {
+    use RawFilmState::{Loading, Ready};
+    let (host, mut fixture) = opened([Ready, Loading, Loading]);
+    set(&host, &mut fixture, "select", json!([1]));
+    set(&host, &mut fixture, "label", json!("review"));
+    let texture = egui::TextureId::User(7);
+    with(&host, |workspace| {
+        workspace.set_item_picture(1, egui::load::SizedTexture::new(texture, egui::vec2(3.0, 2.0)), false);
+        let mut item = RawFilmItem::new("two.NEF");
+        (item.rating, item.label, item.rejected) = (4, Some(RawLabel::Select), true);
+        workspace.set_item(1, item, NameInput::new("two.NEF"));
+    });
+    let (rating, label, rejected, picture) = with(&host, |workspace| {
+        let item = &workspace.items()[1];
+        (item.rating, item.label, item.rejected, item.picture.map(|picture| picture.id))
+    });
+    assert_eq!((rating, rejected), (4, true), "the marks the file has");
+    assert_eq!(label, Some(RawLabel::Review), "but the label given meanwhile");
+    assert_eq!(picture, Some(texture), "the picture shown while it loaded stays until there is another");
 }
