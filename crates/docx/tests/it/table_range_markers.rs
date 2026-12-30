@@ -72,8 +72,7 @@ fn custom_xml(content: &str) -> String {
     format!(r#"<w:customXml w:element="part">{content}</w:customXml>"#)
 }
 
-/// Alternate content choosing `content`; the fallback (no text, no markers) shows if it is read
-/// instead.
+/// The reader understands `w14`, so it should read `content` rather than `fallback`.
 fn alternate(content: &str, fallback: &str) -> String {
     format!(r#"<mc:AlternateContent><mc:Choice Requires="w14">{content}</mc:Choice><mc:Fallback>{fallback}</mc:Fallback></mc:AlternateContent>"#)
 }
@@ -169,6 +168,7 @@ fn document_xml(docx: &[u8]) -> String {
 }
 
 /// A word, or a range's start or end: (kind, name).
+#[derive(Debug, PartialEq)]
 enum Token {
     Word(String),
     Start(&'static str, String),
@@ -369,12 +369,12 @@ fn range_markers_between_table_rows_and_cells_change_no_rows_cells_or_controls()
 /// take the place of a missed comment end.
 #[test]
 fn revisions_in_a_table_or_row_keep_both_ranges_around_the_cell() {
-    let ends = r#"<w:permEnd w:id="2"/><w:commentRangeEnd w:id="1"/>"#;
+    let ends = r#"<w:permEnd w:id="3"/><w:commentRangeEnd w:id="1"/>"#;
     let revision = |kind: &str, content: &str| format!(r#"<w:{kind} w:id="9" w:author="A">{content}</w:{kind}>"#);
     let mut problems = Vec::new();
     for (level, item, cols) in [("w:tr", cell("a"), None), ("w:tr", cell("a"), Some([0, 0])), ("w:tbl", row(&cell("a")), Some([0, 0]))] {
         let attrs = if cols.is_some() { r#" w:colFirst="0" w:colLast="0""# } else { "" };
-        let starts = format!(r#"<w:commentRangeStart w:id="1"/><w:permStart w:id="2" w:edGrp="everyone"{attrs}/>"#);
+        let starts = format!(r#"<w:commentRangeStart w:id="1"/><w:permStart w:id="3" w:edGrp="everyone"{attrs}/>"#);
         let read = |before: &str, after: &str| {
             let content = format!("{before}{item}{after}");
             let rows = if level == "w:tr" { row(&content) } else { content };
@@ -385,9 +385,15 @@ fn revisions_in_a_table_or_row_keep_both_ranges_around_the_cell() {
         };
         let direct = read(&starts, ends);
         let expected = layout(&direct.body);
+        let mut direct_tokens = Vec::new();
+        read_tokens(&direct, &direct.body, &mut BTreeMap::new(), &mut direct_tokens);
         // Only the chosen branch counts. Even a misplaced row or cell in run content must not
-        // become part of the table or take a content control with it.
-        let nested = sdt(&alternate(&format!("{starts}{item}"), &starts));
+        // become part of the table or take a content control with it. Both branches share the
+        // permission end after `a`, but the Fallback names one editor and uses the second comment.
+        let other = format!(
+            r#"<w:commentRangeStart w:id="2"/><w:permStart w:id="3" w:ed="another-editor"{attrs}/><w:commentRangeEnd w:id="2"/><w:r><w:commentReference w:id="2"/></w:r>"#
+        );
+        let nested = sdt(&alternate(&format!("{starts}{item}"), &other));
         for (case, mut d) in [
             ("direct", direct),
             ("ins", read(&starts, &revision("ins", ends))),
@@ -401,6 +407,9 @@ fn revisions_in_a_table_or_row_keep_both_ranges_around_the_cell() {
                 assert_eq!(layout(&d.body), expected, "{label}");
                 let mut tokens = Vec::new();
                 read_tokens(&d, &d.body, &mut BTreeMap::new(), &mut tokens);
+                if tokens != direct_tokens {
+                    problems.push(format!("{label}: reads {tokens:?}; the direct case reads {direct_tokens:?}"));
+                }
                 let comment = covered(&tokens, COMMENT, ENDS);
                 let ranges = d.perm_ranges();
                 if comment != ["a"] || !matches!(ranges.as_slice(), [r] if r.everyone() && r.cols == cols && range_words(&d, r) == ["a"]) {
