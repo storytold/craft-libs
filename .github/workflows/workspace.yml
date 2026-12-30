@@ -189,7 +189,8 @@ jobs:
       # tests a crate of .config/cargo-ci.toml without the gate's profile files, when a job runs
       # tests without the fixed seed of the property tests, when a job runs cargo without the
       # settings that drop a stalled git download, when a job has no time limit or two gate calls
-      # save the same cache entry, and when pr-tests.yml has other values or lint commands than this
+      # save the same cache entry, when the jobs of pdf.yml or docs.yml leave out a part
+      # (scripts/test-split-jobs.py), and when pr-tests.yml has other values or lint commands than this
       # file.
       lint-command: &lint |
         if [ "$RUNNER_OS" = Linux ]; then
@@ -201,6 +202,7 @@ jobs:
           python3 scripts/test-property-seeds.py
           python3 scripts/test-git-downloads.py
           python3 scripts/test-workflow-limits.py
+          python3 scripts/test-split-jobs.py
           python3 scripts/test-fetch-test-data.py
           python3 scripts/test-pr-tests.py
           cargo run --locked -q -p craft-design-lint -- time-bounds
