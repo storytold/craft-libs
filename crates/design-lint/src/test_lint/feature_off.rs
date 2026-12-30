@@ -92,16 +92,16 @@ impl Condition {
         }
     }
 
-    /// Its value when the features `on` are on and nothing is known about the others and the rest of the build. `harness`:
-    /// the build is one for the standard test harness, which sets `test`.
-    fn value(&self, on: &BTreeSet<String>, harness: bool) -> Option<bool> {
+    /// Its value when the features `on` are on and nothing is known about the others and the rest of the build. `tested`:
+    /// the build sets `test`.
+    fn value(&self, on: &BTreeSet<String>, tested: bool) -> Option<bool> {
         let settled = |parts: &[Self], by: bool| {
-            let values: Vec<Option<bool>> = parts.iter().map(|part| part.value(on, harness)).collect();
+            let values: Vec<Option<bool>> = parts.iter().map(|part| part.value(on, tested)).collect();
             if values.contains(&Some(by)) { Some(by) } else { (!values.contains(&None)).then_some(!by) }
         };
         match self {
             Self::Feature(name) => on.contains(name).then_some(true),
-            Self::Test => harness.then_some(true),
+            Self::Test => tested.then_some(true),
             Self::Other => None,
             Self::All(parts) => settled(parts, false),
             Self::Any(parts) => settled(parts, true),
@@ -123,10 +123,10 @@ impl Condition {
 pub(super) struct Gated {
     name: String,
     /// A `#[trial]` that no `cfg(test)` is around: the tests of a crate that uses the library can run it, in a build with
-    /// other features.
+    /// other features. Every build of another test has `test`: a `cfg(test)` is around it, or the standard harness runs it.
     shared: bool,
-    /// Whether the standard harness runs it, as `#[test]`. A `#[trial]` has no build of its own that sets `test`.
-    harness: bool,
+    /// Whether the product compiles its file, which can be the library's in a folder other than `src`.
+    ships: bool,
     /// The first and the last line of its name, and the column where it starts.
     place: (usize, usize, usize),
     conditions: Vec<Condition>,
@@ -134,8 +134,9 @@ pub(super) struct Gated {
 }
 
 /// The tests of a file under a `cfg` that names a feature. The `cfg` of a module declaration in another file is not read.
-pub(super) fn gated(tree: &syn::File) -> Vec<Gated> {
-    let mut tests = Tests { conditions: conditions(&tree.attrs), under_test: tree.attrs.iter().any(is_test_attr), found: Vec::new() };
+/// `ships`: the product compiles the file.
+pub(super) fn gated(tree: &syn::File, ships: bool) -> Vec<Gated> {
+    let mut tests = Tests { conditions: conditions(&tree.attrs), under_test: tree.attrs.iter().any(is_test_attr), ships, found: Vec::new() };
     tests.visit_file(tree);
     tests.found
 }
@@ -147,9 +148,9 @@ pub(super) fn check(path: &Path, gated: Vec<Gated>, features: &TestFeatures) -> 
     let library = path.starts_with(folder.join("src"));
     let nothing = BTreeSet::new();
     let mut found = (Vec::new(), Vec::new());
-    for test in gated.into_iter().filter(|test| !(library && test.shared)) {
+    for test in gated.into_iter().filter(|test| !(test.shared && (library || test.ships))) {
         // A condition that holds nowhere anyway is not about the features.
-        let off = |c: &&Condition| c.value(on, test.harness) == Some(false) && c.value(&nothing, test.harness) != Some(false);
+        let off = |c: &&Condition| c.value(on, !test.shared) == Some(false) && c.value(&nothing, !test.shared) != Some(false);
         let Some(condition) = test.conditions.iter().find(off) else { continue };
         let mut names = BTreeSet::new();
         condition.features(&mut names);
@@ -173,6 +174,7 @@ struct Tests {
     conditions: Vec<Condition>,
     /// Whether a `cfg(test)` is around the current item.
     under_test: bool,
+    ships: bool,
     found: Vec<Gated>,
 }
 
@@ -196,11 +198,10 @@ impl<'ast> Visit<'ast> for Tests {
         self.conditions.iter().for_each(|condition| condition.features(&mut names));
         if is_test_fn(&f.attrs) && !names.is_empty() {
             let (start, end) = (f.sig.ident.span().start(), f.sig.ident.span().end());
-            let harness = f.attrs.iter().any(is_test_harness);
             self.found.push(Gated {
                 name: f.sig.ident.to_string(),
-                shared: !self.under_test && !harness,
-                harness,
+                shared: !self.under_test && !f.attrs.iter().any(is_test_harness),
+                ships: self.ships,
                 place: (start.line, end.line, start.column + 1),
                 conditions: self.conditions.clone(),
                 lines: function_lines(&f.attrs, &f.vis, &f.sig, f.span()),

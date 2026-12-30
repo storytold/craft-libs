@@ -3,11 +3,11 @@
 use std::ops::RangeInclusive;
 
 use craft_behavior::nav::NavShape;
-use craft_behavior::{HitLevel, HitPriority, Metrics, PartKey, PressPhase, PressState, Roving, Sense};
+use craft_behavior::{HitLevel, HitPriority, Metrics, PartKey, PressState, Roving, Sense};
 use craft_theme::{Flags, Opacity, over};
 use craft_ui::contract::{
     Access, CollectionResponse, Common, Component, Cx, Focus as _, Input, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props,
-    Role,
+    Remember as _, Role,
 };
 use craft_ui::primitives::{DataStrokeWidth, DataWidth, Draw, HAlign, PaintShape, StrokeWidth, TextRun, Wrap};
 use craft_ui::runtime::commands::FireSource;
@@ -16,7 +16,7 @@ use craft_ui::runtime::focus::KeyUse;
 use craft_ui::style::{ComponentStyle, DataColor, FocusLook, StyleColor, StyleCx, TypeRole};
 use egui::{CornerRadius, Rect, Response, Vec2, pos2, vec2};
 
-use super::pads::momentary::{Momentary, MomentaryEvent};
+use super::pads::momentary::{Momentary, MomentaryEvent, Struck};
 use super::pads::{PadEvent, PadSlide};
 
 #[cfg(feature = "suite")]
@@ -394,13 +394,6 @@ impl Component for PianoKeys<'_> {
             .find(|press| press.phase.is_press())
             .or_else(|| self.pads.as_ref().map(|(slide, _)| slide.press))
             .unwrap_or(PressState::IDLE);
-        // The pass's own movement: a pass that runs again within a frame reads no new Down, move or Release, so it
-        // strikes and releases nothing twice.
-        let delta = match press.phase {
-            PressPhase::Drag { delta, .. } => delta,
-            PressPhase::DragStart { start, pos, .. } => pos - start.origin,
-            _ => Vec2::ZERO,
-        };
         let lead = cx
             .active_part()
             .filter(|part| part.key == KEY)
@@ -419,7 +412,8 @@ impl Component for PianoKeys<'_> {
                 pads.shown.iter().find(|pad| pad.rect.contains(pos)).map(|pad| (pad.key, pad.rect))
             })
         };
-        let events = Momentary::new().slides(true).read(&cx.ctx, &press, delta, hit, lead, activated);
+        let ctx = cx.ctx.clone();
+        let events = Momentary::new().slides(true).read(&ctx, &press, cx.keep::<Struck<u8>>(), hit, lead, activated);
         // Every event of the pass is reported, so a tap that strikes and releases inside one pass still sounds.
         for event in events {
             self.edges.push(match event {

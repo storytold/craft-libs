@@ -11,7 +11,8 @@
 //!   `CARGO_MANIFEST_DIR` and literals. Without fixed line endings, two more files are reported where `include_str!` or
 //!   `include_bytes!` names them: in test code, a file in a folder for fixtures (`testdata`, `fixtures`, `golden`,
 //!   `snapshots` and the like) that is no Rust source, and anywhere, a file for Linux by its extension (`.sh`, `.repo`,
-//!   `.sources`, `.service`, `.desktop`, `.install`, `.flatpakrepo`);
+//!   `.sources`, `.service`, `.desktop`, `.install`, `.flatpakrepo`). In `lib.rs` and `main.rs`, the definition of a
+//!   macro that nothing expands includes no file;
 //! - `test/thread-jobs`: `Host::builder(..)` without `.jobs(..)`, in a test that settles or idles a fixture and reads
 //!   `texture_id`, itself or through functions of its file. The default jobs run on threads, so a picture's job can
 //!   finish after the fixture stops;
@@ -28,10 +29,12 @@
 //!   `wait` and the like), or in any field of a struct named `*Limits`, `*Timeouts`, `*Budget`, `*Deadlines` or `*Waits`
 //!   except a pace such as `poll`. The rule follows it through locals and a socket's `set_read_timeout(..)` into the call
 //!   that works under it, and from there the result. A test needs the result when it has an `unwrap`, an `expect`, a `?`, a
-//!   `match` or a `let` that panics otherwise, or an assertion of success or of an error that is no timeout. The test uses a
-//!   socket, a thread, a program or a file lock, itself or through functions of its crate's test code or of a test kit. A
-//!   test that expects the limit to end the work passes, and so does one that uses a name with the word `clock` in it, since
-//!   it sets the time itself. A client or a server that is made with a limit is not followed, and neither is a helper that
+//!   `match` or a `let` that otherwise panics or returns an error from the test, or an assertion of success or of an error
+//!   that is no timeout. A limit that one branch of an `if` leaves counts after it, and what a closure in a local sets counts
+//!   where the test calls it. The test uses a socket, a thread, a program or a file lock, itself or through functions of its
+//!   crate's test code or of a test kit. A test that expects the limit to end the work passes, also when its
+//!   `#[should_panic]` can take the panic after the limit, and so does one that uses a name with the word `clock` in it,
+//!   since it sets the time itself. A client or a server that is made with a limit is not followed, and neither is a helper that
 //!   takes the limit and unwraps the result inside;
 //! - `test/save-key`: a string literal in `SaveKey::new(..)` or `SaveKey::named(..)` that is not `crate_prefix.name`. The
 //!   call compiles and panics when it runs. This rule also reads code outside tests. A key from a constant or a
@@ -234,7 +237,8 @@
 //!   test passes when it, the view or a function of the file that it calls names `in_audit_run`, or `audit_replays` other
 //!   than to turn the audit on;
 //! - `test/socket-wait`: in a test that Windows compiles, `shutdown(Shutdown::Both)` or `Shutdown::Read` on a socket that a
-//!   thread reads, when the test then waits for a thread. On Windows, `shutdown` does not end a read that has begun.
+//!   thread reads, when the test then waits for a thread. The end of a `std::thread::scope` waits for the threads that the
+//!   scope started, and for no other. On Windows, `shutdown` does not end a read that has begun.
 //!   `cancel_io`, `CancelIoEx` or `CancelSynchronousIo` on the same socket after the shutdown ends it. On an open socket
 //!   the read can start to wait again. Where a test cancels a read, the rule reports
 //!   `read.join().unwrap().unwrap()` on the reading thread, since a canceled read returns no bytes on some versions of
@@ -283,6 +287,7 @@ use std::fs::File;
 use std::io::{BufRead as _, BufReader, Read as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
@@ -292,14 +297,16 @@ use quote::ToTokens as _;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned as _;
 use syn::visit::{self, Visit};
-use syn::{Attribute, BinOp, Block, Expr, ExprCall, ExprMethodCall, Item, Lit, Macro, Member, Pat, Signature, Token, Type, UseTree, Visibility};
+use syn::{
+    Attribute, BinOp, Block, Expr, ExprCall, ExprClosure, ExprMethodCall, Item, Lit, Macro, Member, Pat, Signature, Token, Type, UseTree, Visibility,
+};
 
 use self::feature_off::Gated;
 pub(crate) use self::feature_off::{TestFeatures, own_features};
 use self::freebsd_lint::Difference;
 use self::unflushed::AtomicWrites;
 use self::wheel_focus::WheelFocus;
-use crate::harness::{self, Gap, HARNESS};
+use crate::harness::{self, HARNESS, is_quoting};
 use crate::report::{Finding, Report};
 use crate::rules::{PARSE, is_test_attr, is_test_support_attr};
 use crate::systems::Systems;
@@ -633,7 +640,7 @@ pub fn analyze_tests(src: &str, path: &Path, test_file: bool, converts: &dyn Fn(
         Ok(tree) => {
             let crate_root = is_crate_root(path, &Targets::default());
             let ships = !test_file && !is_developer_source(path);
-            let file = FileUse { test: test_file, ships, crate_root, systems: Systems::ALL, test_systems: Systems::ALL, gap: Gap::None };
+            let file = FileUse { test: test_file, ships, crate_root, ..FileUse::default() };
             let mut scan = FileScan::of(src, &tree, file, path, converts);
             keep_limits_of_real_work(std::slice::from_mut(&mut scan));
             let asserting = Asserting::of(std::iter::once((path, std::mem::take(&mut scan.bodies))));
@@ -793,7 +800,7 @@ impl FileScan {
         functions.extend(unrun_functions);
         if src.contains("include_") {
             // A comparison of the file is reported once, as a whole.
-            let mut included = fixture_text::check(tree, path, test > 0, converts);
+            let mut included = fixture_text::check(tree, path, file.declared, test > 0, converts);
             included.retain(|(file, include)| {
                 let named = format!("`{file}`");
                 let compares = |f: &Finding| f.rule == COMMITTED_TEXT && (f.line..=f.end_line).contains(&include.line) && f.message.contains(&named);
@@ -802,7 +809,7 @@ impl FileScan {
             findings.extend(included.into_iter().map(|(_, finding)| finding));
         }
         let markers = FORMS.each_ref().map(|form| markers(form, src, &lines));
-        let gated = if src.contains("feature") { feature_off::gated(tree) } else { Vec::new() };
+        let gated = if src.contains("feature") { feature_off::gated(tree, file.ships) } else { Vec::new() };
         Self { path: path.to_owned(), findings, silent, limited, markers, functions, shipped, bodies, freebsd, gated }
     }
 
@@ -1106,7 +1113,7 @@ fn macro_args(mac: &Macro) -> Vec<Expr> {
 /// The expressions a macro evaluates.
 fn evaluated_macro_args(mac: &Macro) -> Vec<Expr> {
     let Some(name) = mac.path.segments.last().map(|name| &name.ident) else { return Vec::new() };
-    if ["stringify", "quote", "quote_spanned"].iter().any(|tokens| name == tokens) {
+    if is_quoting(name) {
         return Vec::new();
     }
     // `vec![value; count]`
@@ -1609,7 +1616,7 @@ impl Walk<'_> {
             body.resolve_self(owner);
         }
         if let Some(declared) = &self.facts.limits {
-            let found = short_limit::check(sig, block, declared).into_iter();
+            let found = short_limit::check(attrs, sig, block, declared).into_iter();
             self.limited.extend(found.map(|finding| (finding, short_limit::calls(sig, block, &body, self.owner.as_deref()))));
         }
         if let Some(uses) = &mut self.window_uses {
@@ -2297,6 +2304,65 @@ impl<'ast> FunctionBody<'_, 'ast> {
             _ => None,
         }
     }
+}
+
+/// How many closures in locals a rule follows into one another. Each one can call the one before it twice, and the calls
+/// of a deeper one are not read.
+const CLOSURES_DEEP: usize = 4;
+
+/// A local of a function: its name, and how many locals the function had declared up to it. A name that the function does
+/// not declare has the number 0.
+type LocalId = (String, usize);
+
+/// The locals that the names at one place of a function stand for. Two locals of one name have different numbers, so what a
+/// rule notes of one by its [`LocalId`] is never taken for the other: after a block, in a closure, or below a `let` that
+/// hides the first one.
+#[derive(Default)]
+struct Scope {
+    /// The number of the local that each name stands for.
+    names: HashMap<String, usize>,
+    /// How many locals the function has declared so far.
+    declared: usize,
+}
+
+impl Scope {
+    /// The local that `name` stands for.
+    fn local(&self, name: &str) -> LocalId {
+        (name.to_owned(), self.names.get(name).copied().unwrap_or_default())
+    }
+
+    /// Whether the function has a local of the name here.
+    fn has(&self, name: &str) -> bool {
+        self.names.contains_key(name)
+    }
+
+    /// Declares a new local, which `name` stands for from here on.
+    fn declare(&mut self, name: &str) -> LocalId {
+        self.declared += 1;
+        self.names.insert(name.to_owned(), self.declared);
+        (name.to_owned(), self.declared)
+    }
+}
+
+/// A closure in a local, which a rule reads where the function calls it.
+struct LocalClosure<T> {
+    closure: ExprClosure,
+    /// What the names stood for where the closure was made. Those in its body stand for the same locals wherever it runs.
+    names: HashMap<String, usize>,
+    /// What the locals held where a `move` closure was made, since it has its own copies of them.
+    copies: Option<T>,
+}
+
+impl<T: Clone> LocalClosure<T> {
+    fn new(closure: &ExprClosure, scope: &Scope, locals: &T) -> Rc<Self> {
+        Rc::new(Self { closure: closure.clone(), names: scope.names.clone(), copies: closure.capture.is_some().then(|| locals.clone()) })
+    }
+}
+
+/// Whether a path is that of `std::mem::drop`, in each form that code writes. The function runs nothing of a closure.
+fn is_drop(path: &syn::Path) -> bool {
+    let names: Vec<String> = path.segments.iter().map(|segment| segment.ident.to_string()).collect();
+    matches!(names.join("::").as_str(), "drop" | "mem::drop" | "std::mem::drop" | "core::mem::drop")
 }
 
 /// `expr` without references, dereferences, parentheses, `json!(..)` around one value, and slicing by `..`.

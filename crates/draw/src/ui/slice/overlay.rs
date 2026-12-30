@@ -3,7 +3,7 @@
 //! slice has eight handle parts, so a press on a slice stays with the overlay and one elsewhere reaches the tool.
 
 use super::{EdgeSnap, Run, SliceEvent, SliceItem, SliceOrigin, SliceRules, SliceToolWords, handle_point, snapped_handle, snapped_move, whole};
-use crate::geometry::slice::{HANDLES, resized_rect};
+use crate::geometry::slice::{HANDLES, resized_rect, resized_rect_keep_ratio};
 use craft_behavior::geometry::SnapKinds;
 use craft_behavior::geometry::geom::clip_segment;
 use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
@@ -164,6 +164,10 @@ enum Held {
         number: usize,
         rect: DocRect,
         handle: [i8; 2],
+        /// Shift has stayed held since the press: a corner keeps the slice's proportions. Cleared on the first pass
+        /// that sees Shift up, before the drag starts or during it, so pressing it again later does not bring the
+        /// ratio back.
+        shift_held: bool,
         run: Run<DocRect>,
     },
 }
@@ -179,8 +183,8 @@ enum Held {
 ///   [`SliceRules::multi_select`]); a drag on a user slice moves the whole slice, also when the press hit a covered
 ///   piece of it, snapped by the canvas's snapping (under [`SliceRules::move_modifiers`] Shift keeps the move
 ///   horizontal or vertical and Alt held at the press makes it a copy); auto and layer slices only select. A double
-///   click opens the slice's options. The selected user slice has eight handles that resize it; a click on a handle
-///   resizes nothing.
+///   click opens the slice's options. The selected user slice has eight handles that resize it; Shift on a corner, held
+///   from the press, keeps the slice's proportions; a click on a handle resizes nothing.
 /// - Keys on the focused slice: the arrows move a user slice one pixel (Shift ten), Delete and Backspace delete a
 ///   stored slice (the key is taken, so the app's Delete Layer never sees it; on an auto slice nothing), Enter opens
 ///   its options. Escape cancels a drag.
@@ -352,12 +356,20 @@ impl<'a> SliceOverlay<'a> {
                             number: user.number,
                             rect: user.rect,
                             handle,
+                            shift_held: press.mods.shift,
                             run: Run::new(next_id(cx), words.resize_slice.as_str().into(), user.rect),
                         });
                     }
+                    PressPhase::Held { .. } => {
+                        if let Some(Held::Resize { shift_held, .. }) = held.as_mut() {
+                            *shift_held &= press.mods.shift;
+                        }
+                    }
                     PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } => {
-                        if let Some(Held::Resize { number, rect, handle, run }) = held.as_mut() {
-                            let now = resized_to(&space.view, *rect, *handle, pos, &snapping(press.mods));
+                        if let Some(Held::Resize { number, rect, handle, shift_held, run }) = held.as_mut() {
+                            *shift_held &= press.mods.shift;
+                            let keep_ratio = *shift_held;
+                            let now = resized_to(&space.view, *rect, *handle, pos, keep_ratio, &snapping(press.mods));
                             if now != *rect || run.began() {
                                 let events = run.follow(now);
                                 self.events.extend(events.into_iter().map(|event| SliceEvent::Resize { number: *number, event }));
@@ -365,8 +377,9 @@ impl<'a> SliceOverlay<'a> {
                         }
                     }
                     PressPhase::Release { pos, .. } => match held.take() {
-                        Some(Held::Resize { number, rect, handle, run }) => {
-                            let now = resized_to(&space.view, rect, handle, pos, &snapping(press.mods));
+                        Some(Held::Resize { number, rect, handle, shift_held, run }) => {
+                            let keep_ratio = shift_held && press.mods.shift;
+                            let now = resized_to(&space.view, rect, handle, pos, keep_ratio, &snapping(press.mods));
                             if now != rect || run.began() {
                                 self.events.extend(run.commit(now).into_iter().map(|event| SliceEvent::Resize { number, event }));
                             }
@@ -427,11 +440,13 @@ fn next_id<C: Component>(cx: &Cx<'_, C>) -> GestureId {
 }
 
 /// `rect` with `handle` dragged to the pointer at screen position `pos`: the travel is measured from the handle's own
-/// point, so a snapped pointer is where the edge ends up.
-fn resized_to(view: &craft_behavior::CanvasView, rect: DocRect, handle: [i8; 2], pos: Pos2, snap: &EdgeSnap<'_>) -> DocRect {
+/// point, so a snapped pointer is where the edge ends up. With `keep_ratio` (Shift) a corner keeps the slice's
+/// proportions at the press ([`resized_rect_keep_ratio`]).
+fn resized_to(view: &craft_behavior::CanvasView, rect: DocRect, handle: [i8; 2], pos: Pos2, keep_ratio: bool, snap: &EdgeSnap<'_>) -> DocRect {
     let doc = view.to_doc(pos);
     let to = snapped_handle(rect, handle, doc, snap);
-    resized_rect(rect, handle, to - handle_point(rect, handle))
+    let by = to - handle_point(rect, handle);
+    if keep_ratio { resized_rect_keep_ratio(rect, handle, by) } else { resized_rect(rect, handle, by) }
 }
 
 impl Component for SliceOverlay<'_> {
