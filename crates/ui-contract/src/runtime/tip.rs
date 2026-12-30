@@ -19,6 +19,10 @@ pub struct TooltipSpec {
     pub text: Label,
     /// The text shown while the control is disabled; the control then stays focusable.
     pub disabled_text: Option<Label>,
+    /// A second row under the text, in the secondary text colour: what a key or a click does there. It shows with
+    /// the text, not with the disabled text, and on the tooltip's card only: the frame's hovered hint
+    /// ([`hovered_hint`]) and a canvas tool's `ToolResponse::tip` carry the text without it.
+    pub hint: Option<Label>,
     /// Where it appears.
     pub at: TooltipAt,
     /// When it appears.
@@ -55,6 +59,7 @@ impl TooltipSpec {
         TooltipSpec {
             text: text.into(),
             disabled_text: None,
+            hint: None,
             at: TooltipAt::Control,
             when: TooltipWhen::Hover,
             delay: None,
@@ -65,6 +70,15 @@ impl TooltipSpec {
     /// The text shown while the control is disabled.
     pub fn disabled_text(mut self, text: impl Into<Label>) -> Self {
         self.disabled_text = Some(text.into());
+        self
+    }
+
+    /// A second row under the text, set apart from it and in the secondary text colour: a link's address with
+    /// "Ctrl+Click to follow link" under it. The tooltip's accessible name is the text, a line break and the hint.
+    /// The row shows on the card only: the frame's hovered hint ([`hovered_hint`]), which a status bar's hint well
+    /// reads, and a canvas tool's `ToolResponse::tip` still carry the text alone.
+    pub fn hint(mut self, text: impl Into<Label>) -> Self {
+        self.hint = Some(text.into());
         self
     }
 
