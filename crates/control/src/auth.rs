@@ -265,14 +265,7 @@ fn writer_exited(pid: u32, start: Option<u64>) -> bool {
 pub(crate) fn process_running(pid: u32) -> Option<bool> {
     #[cfg(target_os = "linux")]
     {
-        if !Path::new("/proc/self").exists() {
-            return None;
-        }
-        match std::fs::metadata(format!("/proc/{pid}")) {
-            Ok(_) => Some(true),
-            Err(e) if e.kind() == ErrorKind::NotFound => Some(false),
-            Err(_) => None,
-        }
+        linux_process_running(pid, Path::new("/proc"), Path::new("/.flatpak-info"))
     }
     #[cfg(all(unix, not(target_os = "linux")))]
     {
@@ -304,13 +297,36 @@ pub(crate) fn process_running(pid: u32) -> Option<bool> {
     }
 }
 
+/// [`process_running`] from the process folder `proc`. Each Flatpak sandbox, which has a
+/// `flatpak_info` file, numbers its own processes, so there an id read from a file tells nothing.
+/// A process that has exited stays in `proc` as a zombie until its parent collects it.
+#[cfg(target_os = "linux")]
+fn linux_process_running(pid: u32, proc: &Path, flatpak_info: &Path) -> Option<bool> {
+    if flatpak_info.exists() || !proc.join("self").exists() {
+        return None;
+    }
+    let dir = proc.join(pid.to_string());
+    match std::fs::metadata(&dir) {
+        Ok(_) => Some(process_stat(&dir).is_none_or(|stat| stat.split_whitespace().next() != Some("Z"))),
+        Err(e) if e.kind() == ErrorKind::NotFound => Some(false),
+        Err(_) => None,
+    }
+}
+
+/// The fields after the program's name in the `stat` file of the process folder `dir`: the state first.
+#[cfg(target_os = "linux")]
+fn process_stat(dir: &Path) -> Option<String> {
+    let mut stat = Vec::new();
+    std::fs::File::open(dir.join("stat")).ok()?.take(4096).read_to_end(&mut stat).ok()?;
+    // The name may hold any bytes.
+    Some(String::from_utf8_lossy(&stat).rsplit_once(')')?.1.to_string())
+}
+
 /// Linux: the process's start time (clock ticks after boot), which tells a reused id apart.
 fn process_start(pid: u32) -> Option<u64> {
     #[cfg(target_os = "linux")]
     {
-        let mut stat = String::new();
-        std::fs::File::open(format!("/proc/{pid}/stat")).ok()?.take(4096).read_to_string(&mut stat).ok()?;
-        stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()
+        process_stat(Path::new(&format!("/proc/{pid}")))?.split_whitespace().nth(19)?.parse().ok()
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -748,6 +764,24 @@ mod tests {
             let reused = ClientToken { token: "t".into(), file: source(Some((std::process::id(), reused))), app: TEST };
             assert!(reused.explain_error("unauthorized").contains("stale token file"));
         }
+    }
+
+    /// A process that has exited but that its parent hasn't collected counts as stopped, and in a
+    /// Flatpak sandbox, which doesn't show other sandboxes' processes, nothing is known.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_zombie_has_stopped_and_a_flatpak_cannot_tell() {
+        let dir = tempfile::tempdir().unwrap();
+        let (proc, flatpak_info) = (dir.path().join("proc"), dir.path().join("flatpak-info"));
+        std::fs::create_dir_all(proc.join("self")).unwrap();
+        for (pid, state) in [(7, "S"), (8, "Z")] {
+            std::fs::create_dir(proc.join(pid.to_string())).unwrap();
+            std::fs::write(proc.join(format!("{pid}/stat")), format!("{pid} (an) app) {state} 1 1")).unwrap();
+        }
+        let running = |pid| linux_process_running(pid, &proc, &flatpak_info);
+        assert_eq!([running(7), running(8), running(9)], [Some(true), Some(false), Some(false)]);
+        std::fs::write(&flatpak_info, "").unwrap();
+        assert_eq!([running(7), running(8), running(9)], [None; 3]);
     }
 
     /// The token file is the user's alone, and a client reads it back.

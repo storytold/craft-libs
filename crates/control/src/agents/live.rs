@@ -370,7 +370,7 @@ impl<W: Clone, H: Clone> Live<W, H> {
 /// `None` when no app accepts agents there. `app_name` names the app in errors.
 ///
 /// Another program can take the port of an app that crashed, so the token is read only while the
-/// app's own process still runs. A system that doesn't tell counts as running. The process id may
+/// app's own process still runs. Where that can't be told, as in a Flatpak, it counts as running. The process id may
 /// belong to another program by now, so authenticate with a challenge, which gives the token to no
 /// listener that doesn't hold it.
 pub fn find_window(dir: &Path, app_name: &str) -> Result<Option<Window>, String> {
