@@ -444,6 +444,27 @@ fn word_toc_gallery_with_field_end_after_entries_round_trips_without_update() {
     }
 }
 
+/// Word shows the paragraph that holds only the field's end as an empty line below the entries: it
+/// stays, once, however often the file is opened and saved.
+#[test]
+fn the_empty_line_below_a_word_toc_stays() {
+    let style = |s: &str, inner: &str| format!(r#"<w:p><w:pPr><w:pStyle w:val="{s}"/></w:pPr>{inner}</w:p>"#);
+    let begin = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> TOC \o "1-3" \h \z \u </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>"#;
+    let content = format!(
+        "{}{}<w:p><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>",
+        style("TOCHeading", &t("Contents")),
+        style("TOC1", &format!("{begin}{}", t("Chapter One\t1"))),
+    );
+    let pr = r#"<w:id w:val="-1234567"/><w:docPartObj><w:docPartGallery w:val="Table of Contents"/><w:docPartUnique/></w:docPartObj>"#;
+    let mut bytes = package(&format!("{}{}", sdt(pr, &content), p(&t("Chapter One"))));
+    for pass in 0..3 {
+        let d = read(&bytes).unwrap();
+        let lines: Vec<String> = d.body.iter().filter_map(|b| b.as_para()).map(|p| p.plain_text()).collect();
+        assert_eq!(lines, ["Contents", "Chapter One\t1", "", "Chapter One"], "pass {pass}");
+        bytes = write(&d).unwrap();
+    }
+}
+
 #[test]
 fn range_toc_without_control_stays_unwrapped_and_section_break_toc_control_hands_over() {
     let style = |s: &str, inner: &str| format!(r#"<w:p><w:pPr><w:pStyle w:val="{s}"/></w:pPr>{inner}</w:p>"#);
