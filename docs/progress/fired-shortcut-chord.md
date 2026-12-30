@@ -1,0 +1,1 @@
+A command fired by the keyboard exposes the shortcut chord that matched it. A tap or hold keeps that chord when another key or a timer settles it, so an editor can distinguish letters from function-key shortcuts in the same pass.

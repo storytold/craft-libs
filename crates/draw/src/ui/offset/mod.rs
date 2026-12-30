@@ -345,7 +345,8 @@ pub(crate) fn offset_contour(points: &[Point], by: f64) -> Vec<Point> {
     if n < 3 {
         return points.to_vec();
     }
-    let area: f64 = (0..n).map(|i| points[i].x * points[(i + 1) % n].y - points[(i + 1) % n].x * points[i].y).sum();
+    // Measured from the first point, so a small outline far from the origin keeps its turn direction.
+    let area: f64 = points.windows(2).map(|pair| (pair[0] - points[0]).cross(pair[1] - points[0])).sum();
     let sign = if area >= 0.0 { 1.0 } else { -1.0 };
     (0..n)
         .map(|i| {
@@ -354,4 +355,24 @@ pub(crate) fn offset_contour(points: &[Point], by: f64) -> Vec<Point> {
             if length == 0.0 { points[i] } else { points[i] + DocVec::new(tangent.y, -tangent.x) * (sign * by / length) }
         })
         .collect()
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::{Point, offset_contour};
+    use craft_ui::testing::trial;
+
+    #[trial]
+    fn a_small_contour_far_from_the_origin_moves_outward_for_either_winding() {
+        for at in [0.0, 1e9] {
+            let mut square = [(0.0, 0.0), (5.0, 0.0), (5.0, 5.0), (0.0, 5.0)].map(|(x, y)| Point::new(at + x, at + y));
+            let centre = Point::new(at + 2.5, at + 2.5);
+            for winding in ["clockwise", "counter-clockwise"] {
+                for (point, moved) in square.iter().zip(offset_contour(&square, 1.0)) {
+                    assert!(moved.distance(centre) > point.distance(centre) + 0.5, "{winding} at {at}: {point:?} to {moved:?}");
+                }
+                square.reverse();
+            }
+        }
+    }
 }

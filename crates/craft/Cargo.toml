@@ -964,6 +964,7 @@ plotter-serde = ["plotter", "craft-plotter/serde"]
 plugin-ui = ["dep:craft-plugin-ui"]
 
 png = ["dep:craft-png"]
+png-test-support = ["png", "craft-png/test-support"]
 
 ppt-binary = ["dep:craft-ppt-binary"]
 

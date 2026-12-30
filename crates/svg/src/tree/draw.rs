@@ -16,11 +16,12 @@
 //! the layers of its ancestors (which are alive while it is drawn) and nothing else, and each
 //! shared definition is walked once per size class, so the walk is linear in the file.
 //!
-//! The allocation counts were read from resvg 0.45.1 (PhotoCraft's `svg/limits.rs`, where this
-//! comes from). This crate does not depend on resvg; a caller that draws with another version
-//! should treat the byte figures as an estimate with the same shape.
+//! The allocation counts come from PhotoCraft's `svg/limits.rs`, based on resvg 0.45.1.
+//! The `draw` feature uses the version of resvg pinned in Cargo.toml.
 
 use std::collections::HashMap;
+#[cfg(feature = "draw")]
+use std::{collections::HashSet, sync::Arc};
 
 use usvg::Transform;
 
@@ -161,21 +162,34 @@ struct Walk {
     shared: HashMap<Key, Profile>,
     clips: HashMap<usize, usize>,
     masks: HashMap<usize, usize>,
+    /// Addresses of shared PNG data that passed the palette check during this walk.
+    #[cfg(feature = "draw")]
+    checked_pngs: HashSet<*const Vec<u8>>,
 }
 
 /// Check that drawing `nodes` at `ts` onto a `width × height` pixmap keeps the RGBA8 buffers alive
 /// at once inside `budget` bytes, given `held` bytes already in use (anything the caller keeps;
 /// the target itself is counted here).
+/// With `draw`, also checks the palettes of visible embedded PNGs.
 pub fn check(nodes: &[usvg::Node], ts: Transform, width: u32, height: u32, held: u64, budget: u64) -> Result<(), Refusal> {
     let target = f64::from(width) * f64::from(height);
     let cx = Cx { live: held as f64 + target * 4.0, layer: target, cap: 25.0 * target, depth: 0, patterns: 0, images: 0, nest: 0 };
-    let mut walk = Walk { budget: budget as f64, visited: 0, shared: HashMap::new(), clips: HashMap::new(), masks: HashMap::new() };
+    let mut walk = Walk {
+        budget: budget as f64,
+        visited: 0,
+        shared: HashMap::new(),
+        clips: HashMap::new(),
+        masks: HashMap::new(),
+        #[cfg(feature = "draw")]
+        checked_pngs: HashSet::new(),
+    };
     walk.nodes(nodes, ts, cx).map(|_| ())
 }
 
 /// Draws a complete tree onto a transparent pixmap after checking the peak RGBA allocation.
 /// `held` is caller-owned RGBA storage that remains live during the draw; the target itself is
-/// charged by this function.
+/// charged by this function. A panic in resvg returns an error in builds where panics unwind.
+/// Refuses visible embedded PNGs that fail the palette check.
 #[cfg(feature = "draw")]
 pub fn render(tree: &usvg::Tree, ts: Transform, width: u32, height: u32, held: u64, budget: u64) -> Result<tiny_skia::Pixmap, Refusal> {
     check_filter_cost(tree, ts, 2_000_000_000, 10_000_000, 200)?;
@@ -191,16 +205,30 @@ pub fn render(tree: &usvg::Tree, ts: Transform, width: u32, height: u32, held: u
         memory: true,
         message: format!("the {width}×{height} px target pixmap could not be allocated"),
     })?;
-    resvg::render(tree, ts, &mut pixmap.as_mut());
+    caught(|| resvg::render(tree, ts, &mut pixmap.as_mut()))?;
     Ok(pixmap)
 }
 
 /// Draws one node onto `target` after checking the peak RGBA allocation. The node remains in its
-/// parent's coordinate space, matching `resvg::render_node`.
+/// parent's coordinate space, matching `resvg::render_node`. A panic in resvg returns an error in
+/// builds where panics unwind, and `target` may hold a part of the drawing.
+/// Refuses visible embedded PNGs that fail the palette check.
 #[cfg(feature = "draw")]
 pub fn render_node(node: &usvg::Node, ts: Transform, target: &mut tiny_skia::Pixmap, held: u64, budget: u64) -> Result<bool, Refusal> {
     check(std::slice::from_ref(node), ts, target.width(), target.height(), held, budget)?;
-    Ok(resvg::render_node(node, ts, &mut target.as_mut()).is_some())
+    caught(|| resvg::render_node(node, ts, &mut target.as_mut()).is_some())
+}
+
+/// Runs `draw`, with a panic in it as an error. resvg 0.48.1 panics in a lighting, displacement map
+/// or arithmetic composite primitive whose input is not as large as the filter region: a layer that
+/// is rounded to one pixel more, or one that covers the regions of several filters.
+#[cfg(feature = "draw")]
+fn caught<T>(draw: impl FnOnce() -> T) -> Result<T, Refusal> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(draw)).map_err(|_| Refusal {
+        complex: false,
+        memory: false,
+        message: "the drawing has a part that cannot be drawn, such as a filter".into(),
+    })
 }
 
 /// Refuse a tree whose filters would exceed `max_work` pixel reads, or whose referenced roots
@@ -446,6 +474,20 @@ impl Walk {
     /// resvg draws an embedded SVG on a pixmap the size of the current one, with its own 5 × 5 clamp.
     #[inline(never)]
     fn image(&mut self, image: &usvg::Image, ts: Transform, cx: Cx) -> Result<Profile, Refusal> {
+        if !image.is_visible() {
+            return Ok(Profile::default());
+        }
+        #[cfg(feature = "draw")]
+        if let usvg::ImageKind::PNG(data) = image.kind()
+            && !self.checked_pngs.contains(&Arc::as_ptr(data))
+        {
+            craft_png::check_palette(data).map_err(|error| Refusal {
+                complex: false,
+                memory: false,
+                message: format!("an embedded PNG image failed the palette check ({error})"),
+            })?;
+            self.checked_pngs.insert(Arc::as_ptr(data));
+        }
         let usvg::ImageKind::SVG(tree) = image.kind() else { return Ok(Profile::default()) };
         if cx.images >= MAX_IMAGE_DEPTH {
             return Err(limit("embedded SVG images are nested too deeply", MAX_IMAGE_DEPTH));
@@ -668,6 +710,35 @@ fn deeper(cx: Cx) -> Result<(), Refusal> {
 
 #[cfg(all(test, feature = "tree-render"))]
 mod decoder_edges;
+
+#[cfg(all(test, feature = "draw"))]
+mod caught_tests {
+    use super::*;
+
+    /// A light on a filter region that is smaller than the layer of the shape.
+    #[test]
+    fn a_filter_that_resvg_cannot_draw_is_an_error() {
+        let light = |second: &str| {
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="99" height="99">
+                  <filter id="small" x="0" y="0" width="1" height="1"><feDiffuseLighting><feDistantLight elevation="40"/></feDiffuseLighting></filter>
+                  <filter id="large" x="-1" y="-1" width="3" height="3"><feOffset/></filter>
+                  <rect id="r" x="30" y="30" width="30" height="30" filter="url(#small) {second}"/>
+                </svg>"#
+            );
+            usvg::Tree::from_str(&svg, &usvg::Options::default()).unwrap()
+        };
+        let mut target = tiny_skia::Pixmap::new(99, 99).unwrap();
+        for (second, drawn) in [("", true), ("url(#large)", false)] {
+            let tree = light(second);
+            let error = render(&tree, Transform::default(), 99, 99, 0, 1 << 30).err();
+            assert_eq!(error.is_none(), drawn, "{error:?}");
+            assert!(!error.is_some_and(|e| e.memory || e.complex));
+            let node = &tree.root().children()[0];
+            assert_eq!(render_node(node, Transform::default(), &mut target, 0, 1 << 30).is_ok(), drawn);
+        }
+    }
+}
 
 #[cfg(test)]
 mod filter_work_tests {

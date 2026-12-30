@@ -140,11 +140,7 @@ impl Lazy {
         // new content runs it once and the discard pass its new size asks for replays that run. A view that fills the
         // row takes no part in its shrink step, as a body that fills it does not.
         let shrink = env.shrink.filter(|_| memo);
-        let cap = match shrink {
-            Some(Shrink::Apply(row)) if share.is_none() => crate::layout::shrink_cap(&ctx, row, id).filter(|cap| cap.narrowed),
-            _ => None,
-        };
-        let available = room_of(ui, &env, (id, memo), cap.map(|cap| cap.width));
+        let available = room_of(ui, &env, (id, memo), narrowed_width(&ctx, shrink.filter(|_| share.is_none()), id));
         let wrap_offset = (real && memo)
             .then(|| lazy::last_extent(&ctx, id))
             .flatten()
@@ -210,6 +206,8 @@ impl Lazy {
         let place = build_place(&ctx, ui, &env, (id, memo, real), content_room, wrap_line);
         if real && memo {
             crate::runtime::memory::claim_id(&ctx, id, "two memoized views share an id in one pass");
+            #[cfg(feature = "testing")]
+            lazy::show_handed(&ctx, id, content_room.width());
         }
         let call = if real { Call::Real(place) } else { Call::Measuring { room: sizing.then_some(available), flow: place.flow } };
         // Scroll owners with queued moves wake the settled regions holding them, as routed intents do.
@@ -251,6 +249,12 @@ impl Lazy {
         let edits = if run.recording { lazy::edits(&ctx) } else { 0 };
         let seen = if run.recording { crate::runtime::inputs::seen(&ctx) } else { Default::default() };
         if run.recording {
+            // The audited run takes the place of a replay, so its content and its room are the ones its last sizing run
+            // served, which may be of an earlier pass.
+            #[cfg(feature = "testing")]
+            if audited.is_some() {
+                lazy::recall_handed(&ctx, id, (key, &env), content_room.width());
+            }
             open_record(&ctx, audited.is_some());
         }
         if memo {
@@ -392,6 +396,7 @@ fn build_place(
         access,
         access_map: access.then(|| crate::runtime::egui::areas::to_parent(ctx, layer)).flatten(),
         opacity: ui.opacity(),
+        fades_disabled: crate::runtime::egui::style::fades_disabled(ui),
         overlay_exiting: real && memo && crate::runtime::overlay::drawing_exiting(ctx),
         env: env.key,
         flow: flow_around(ui, env, memo, id, ui.is_sizing_pass(), real.then_some(room.top())).on_wrap_line(wrap_line),
@@ -476,6 +481,10 @@ fn place_skipped(ui: &mut Ui, env: &Env, (id, memo): (egui::Id, bool), rect: Rec
     // The remembered minimum stands for the requested width, and for the content of a view that fills its column.
     content_facts.asked_width = lazy::AskedWidth::default();
     content_facts.fills_cell = content_facts.fills_cell.map(|_| rect.width());
+    // A skipped view keeps its collection markers and leaves out its measured widths.
+    content_facts.held_widths = content_facts
+        .held_widths
+        .map(|widths| if widths.min == f32::NEG_INFINITY { egui::Rangef::new(f32::NEG_INFINITY, f32::NEG_INFINITY) } else { egui::Rangef::NOTHING });
     let took = place_view(ui, env, rect, (own, content_facts));
     if let Some(Shrink::Count(row)) = env.shrink {
         let width = rect.width();
@@ -573,6 +582,12 @@ fn flow_around(ui: &Ui, env: &Env, memo: bool, id: egui::Id, sizing: bool, room_
 /// Where content of `size` starts in `region`: at its start edge, the right one in a right-to-left layout.
 fn at_start(region: Rect, rtl: bool, size: Vec2) -> Pos2 {
     Pos2::new(if rtl { region.max.x - size.x } else { region.min.x }, region.min.y)
+}
+
+/// The width that the shrinking row of `shrink` narrows its unit `id` to, when its shrink step does.
+fn narrowed_width(ctx: &egui::Context, shrink: Option<Shrink>, id: egui::Id) -> Option<f32> {
+    let Some(Shrink::Apply(row)) = shrink else { return None };
+    crate::layout::shrink_cap(ctx, row, id).filter(|cap| cap.narrowed).map(|cap| cap.width)
 }
 
 /// The room of the child `id` in `ui`, a memoized view's when `memo`: the flow region at most `cap` wide. A memoized
@@ -743,11 +758,13 @@ fn place_unit(
 /// `Grid` or spread `Row` body that encloses `ui` directly the view takes the next cell at its extent, as its content
 /// starts a layout room of its own and takes none; elsewhere the flow moves past `rect`, and in a wrapping `Row` the view
 /// counts on its line (`layout::take_view_in_flow`), where a memoized view whose content holds it counts it `own` tall.
-/// Once placed, it forwards the width its direct children asked for to the body or the view that holds it. A view whose
-/// direct children all fill a content column fills its cell, as such a child shown there directly does: in a real run what
-/// its content needs past the settled column runs past the cell and does not widen the column.
+/// The view reports its children's requested widths and the widths their collections measure at. A view whose
+/// children all fill a content column fills its cell. Overflow leaves the column width alone.
 fn place_view(ui: &mut Ui, env: &Env, rect: Rect, (own, content): (f32, lazy::ContentFacts)) -> Rect {
     let mut cell = rect.size();
+    if let Some(widths) = content.held_widths {
+        crate::layout::report_view_held_cell(ui.ctx(), env, widths);
+    }
     if let Some(width) = content.fills_cell {
         crate::layout::fills_next_cell(ui.ctx(), env, width);
         let real = !ui.is_sizing_pass() && !crate::runtime::measure::active(ui.ctx());
