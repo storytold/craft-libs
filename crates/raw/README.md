@@ -86,8 +86,12 @@ decoder allocate. Each has a test.
 
 | Limit | Default | Checked |
 |---|---|---|
-| `max_samples` | 2³⁰ (the crate's own ceiling, `MAX_SAMPLES`) | against `width × height × samples per pixel` before any allocation, in the header probe too |
+| `max_samples` | 2³⁰ (the crate's own ceiling, `MAX_SAMPLES`) | against `width × height × samples per pixel` before any allocation, in the header probe too; an image that only this refuses is `RawError::OverSamples` |
 | `max_lossy_tile_samples` | 2²⁶ | against a lossy tile's own JPEG header before it is decoded |
+
+`RawError::OverSamples { declared, allowed }` means the caller's `max_samples` alone refused the image, so a higher
+one would let it through. `RawError::Limit` is a limit of the decoder itself (`MAX_SAMPLES`,
+or a lower one of a format), which most often means a damaged file.
 
 Independent of the limits, sizes are checked against the bytes present: an image must have a chunk
 for every tile or strip, its chunks may not be much larger than the image, and no coding may claim

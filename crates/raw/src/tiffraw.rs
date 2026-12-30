@@ -33,10 +33,7 @@ pub(crate) enum ChunkPx {
 pub(crate) fn check_image(data: &[u8], info: &ImageInfo, limits: &Limits) -> Result<usize> {
     let (w, h) = (info.width as usize, info.height as usize);
     let cpp = info.samples_per_pixel as usize;
-    let total = w.checked_mul(h).and_then(|v| v.checked_mul(cpp)).ok_or(RawError::Limit("image too large"))?;
-    if total > limits.samples() || total == 0 {
-        return Err(RawError::Limit("image too large"));
-    }
+    let total = limits.admit(w.checked_mul(h).and_then(|v| v.checked_mul(cpp)).filter(|&n| n > 0))?;
     let chunks = info.chunks(data.len() as u64);
     if chunks.is_empty() {
         return Err(RawError::Corrupt("no image data chunks".into()));
@@ -327,10 +324,7 @@ fn decode_chunk(
 ) -> Result<ChunkPx> {
     let src = chunk_bytes(data, c).ok_or_else(|| RawError::Corrupt("chunk offset past end of file".into()))?;
     let (cw, ch, vw, vh) = chunk_dims(info, c);
-    let n = cw.checked_mul(ch).and_then(|v| v.checked_mul(cpp)).ok_or(RawError::Limit("chunk too large"))?;
-    if n > limits.samples() {
-        return Err(RawError::Limit("chunk too large"));
-    }
+    let n = limits.admit(cw.checked_mul(ch).and_then(|v| v.checked_mul(cpp)))?;
     match info.compression {
         comp::NONE => {
             // Require every visible sample. Nominal edge-tile padding may be absent, but

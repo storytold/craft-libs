@@ -690,9 +690,7 @@ fn compressed(bytes: &[u8], info: &ImageInfo, mn: Option<&makernote::MakerNote>,
         return Err(RawError::Unsupported(format!("Nikon compressed NEF with {} samples per pixel", info.samples_per_pixel)));
     }
     let bits = info.bits() as u32;
-    if u64::from(info.width).saturating_mul(u64::from(info.height)) > limits.samples() as u64 {
-        return Err(RawError::Limit("image too large"));
-    }
+    limits.admit((info.width as usize).checked_mul(info.height as usize))?;
     let table = nefc::parse_table(table.0, table.1, bits)?;
     // one strip in every sample; several would be contiguous parts of the same bit stream
     let chunks = info.chunks(bytes.len() as u64);
@@ -721,9 +719,7 @@ fn packed(bytes: &[u8], info: &ImageInfo, rows: usize, stated: bool, limits: &Li
     let src = craft_tiff::image::chunk_bytes(bytes, c)
         .filter(|src| u64::try_from(src.len()).ok() == Some(c.len))
         .ok_or_else(|| RawError::Corrupt("NEF: incomplete image strip".into()))?;
-    if (w as u64).saturating_mul(h as u64) > limits.samples() as u64 {
-        return Err(RawError::Limit("image too large"));
-    }
+    limits.admit(w.checked_mul(h))?;
     Ok(RawData::U16(unpack_packed(src, w, rows.min(h), bits, layout)))
 }
 
@@ -806,7 +802,7 @@ fn small_raw(bytes: &[u8], tiff: &Tiff, info: &ImageInfo, strip: craft_tiff::ima
     use rayon::prelude::*;
     let (w, h) = (info.width as usize, info.height as usize);
     let stride = w.checked_mul(3).ok_or(RawError::Limit("image too large"))?;
-    let count = stride.checked_mul(h).filter(|n| *n > 0 && *n <= limits.samples()).ok_or(RawError::Limit("image too large"))?;
+    let count = limits.admit(stride.checked_mul(h).filter(|&n| n > 0))?;
     let src = craft_tiff::image::chunk_bytes(bytes, &strip)
         .filter(|src| u64::try_from(src.len()).ok() == Some(strip.len))
         .ok_or_else(|| RawError::Corrupt("NEF: incomplete image strip".into()))?;

@@ -124,7 +124,7 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
     let m = parse(bytes).ok_or_else(|| RawError::Corrupt("Mrw block header".into()))?;
     let p = prd(m.block(b"PRD").ok_or_else(|| RawError::Unsupported("Mrw file without a PRD block".into()))?)?;
     let (w, h) = p.sensor;
-    let n = w.checked_mul(h).filter(|n| *n <= limits.samples()).ok_or(RawError::Limit("image too large"))?;
+    let n = limits.admit(w.checked_mul(h))?;
     let need = if p.packed { n / 2 * 3 } else { n * 2 };
     let src = bytes
         .get(m.data_offset..)

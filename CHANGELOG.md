@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-raw: an image over the caller's sample limit has its own error
+
+- `decode_with` and `probe_info_with` return the new `RawError::OverSamples { declared, allowed }` when an image has more
+  samples than `Limits::max_samples` allows. `RawError::Limit` remains for the decoder's own limits, including images
+  over `MAX_SAMPLES`. An app can now tell "too large for this computer" from a damaged file. Before, both were
+  `RawError::Limit`, and decoding a CR2 over the limit gave `RawError::Corrupt`.
+- A `match` on `RawError` that names every variant needs the new one.
+
 ### craft-ui-canvas: `RotateViewTool` and `Momentary` can draw an angle guide while rotating
 
 - New `RotateViewOverlay` enum (`Compass` default, `AngleGuide`) configures what `RotateViewTool` paints during a

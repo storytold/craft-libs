@@ -198,7 +198,7 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
     if w == 0 || hgt == 0 || !(8..=16).contains(&bits) {
         return Err(RawError::Corrupt(format!("RAF raw IFD: {w}x{hgt}, {bits} bits")));
     }
-    let n = w.checked_mul(hgt).filter(|n| *n <= limits.samples()).ok_or(RawError::Limit("image too large"))?;
+    let n = limits.admit(w.checked_mul(hgt))?;
     let src = raw
         .get(off..off.checked_add(len).ok_or_else(|| RawError::Corrupt("RAF strip size overflow".into()))?)
         .ok_or_else(|| RawError::Corrupt("RAF strip outside file".into()))?;

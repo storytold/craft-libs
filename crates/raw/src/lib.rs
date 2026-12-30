@@ -189,7 +189,8 @@ pub const MAX_SAMPLES: usize = 1 << 30;
 #[non_exhaustive]
 pub struct Limits {
     /// Most samples (`width × height × samples per pixel`) an image may declare. Values above [`MAX_SAMPLES`]
-    /// are held to it. Default: [`MAX_SAMPLES`].
+    /// are held to it. An image that only this refuses gives [`RawError::OverSamples`]; one over a limit of the
+    /// decoder, [`MAX_SAMPLES`] included, gives [`RawError::Limit`]. Default: [`MAX_SAMPLES`].
     pub max_samples: usize,
     /// Most samples one lossy (baseline) JPEG tile may decode to; the JPEG's own header sizes that buffer, not
     /// the tile's tags. Default: 2²⁶.
@@ -206,6 +207,17 @@ impl Limits {
     /// [`Self::max_samples`] held to [`MAX_SAMPLES`].
     pub(crate) fn samples(&self) -> usize {
         self.max_samples.min(MAX_SAMPLES)
+    }
+
+    /// The samples an image declares (`None` for a size that is no picture, or overflows), when they may be
+    /// decoded. A size that only [`Self::max_samples`] refuses is [`RawError::OverSamples`]; one that no caller
+    /// can allow is [`RawError::Limit`].
+    pub(crate) fn admit(&self, declared: Option<usize>) -> Result<usize> {
+        let declared = declared.filter(|&n| n <= MAX_SAMPLES).ok_or(RawError::Limit("image too large"))?;
+        if declared > self.max_samples {
+            return Err(RawError::OverSamples { declared, allowed: self.max_samples });
+        }
+        Ok(declared)
     }
 }
 
@@ -347,8 +359,12 @@ pub enum RawError {
     Unsupported(String),
     #[error("corrupt raw data: {0}")]
     Corrupt(String),
+    /// The file breaks one of the decoder's own limits: raising [`Limits::max_samples`] does not help.
     #[error("limit exceeded: {0}")]
     Limit(&'static str),
+    /// The image is larger than the caller's [`Limits::max_samples`]; a higher one would let it through.
+    #[error("the image has {declared} samples, and at most {allowed} are allowed")]
+    OverSamples { declared: usize, allowed: usize },
     #[error(transparent)]
     Tiff(#[from] TiffError),
 }

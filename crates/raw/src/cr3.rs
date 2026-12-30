@@ -203,7 +203,7 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
         return Err(RawError::Unsupported(format!("Canon CR3 encoding {} with {} planes", coding.encoding, coding.planes)));
     }
     let (width, height) = (coding.width as usize, coding.height as usize);
-    let samples = width.checked_mul(height).filter(|&n| n > 0 && n <= limits.samples()).ok_or(RawError::Limit("CR3 sensor dimensions"))?;
+    let samples = limits.admit(Some(crx::image_size(&coding)?))?;
     let cfa = cfa(coding.cfa_pattern).ok_or_else(|| RawError::Unsupported(format!("Canon CR3 CFA {}", coding.cfa_pattern)))?;
     let (offset, len) = track.data.ok_or_else(|| RawError::Corrupt("CR3 raw sample outside file".into()))?;
     let sample =
@@ -480,6 +480,20 @@ mod tests {
         ]
         .concat();
         box_bytes(b"trak", &box_bytes(b"mdia", &box_bytes(b"minf", &box_bytes(b"stbl", &tables))))
+    }
+
+    /// Raising the caller's limit helps only for a size the CRX decoder takes.
+    #[test]
+    fn a_size_over_the_crx_ceiling_is_not_the_callers_limit() {
+        let file = synthetic_header();
+        let size = |w: u32, h: u32| [w.to_be_bytes(), h.to_be_bytes()].concat();
+        let at = file.windows(8).position(|b| b == size(64, 48)).unwrap();
+        let huge = [&file[..at], &size(20_000, 20_000), &file[at + 8..]].concat();
+        let low = Limits { max_samples: 1000, ..Limits::default() };
+        for mode in [Mode::Header, Mode::Full] {
+            assert_eq!(decode(&file, mode, &low).err(), Some(RawError::OverSamples { declared: 64 * 48, allowed: 1000 }), "{mode:?}");
+            assert!(matches!(decode(&huge, mode, &low), Err(RawError::Limit(_))), "{mode:?}");
+        }
     }
 
     fn synthetic_header() -> Vec<u8> {

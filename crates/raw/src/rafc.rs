@@ -60,7 +60,7 @@ pub(crate) fn decode(src: &[u8], width: usize, height: usize, bits: u32, xtrans:
     {
         return Err(corrupt("inconsistent compression dimensions"));
     }
-    let n = width.checked_mul(height).filter(|&n| n <= limits.samples()).ok_or(RawError::Limit("image too large"))?;
+    let n = limits.admit(width.checked_mul(height))?;
     let table_end = 16 + count * 4;
     let mut offset = table_end.div_ceil(16) * 16;
     let quantizer_start = offset;

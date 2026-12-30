@@ -161,6 +161,10 @@ fn hostile_dimensions_are_rejected_from_the_header() {
     // decoded or the picture is allocated
     let r = craft_raw::decode(&dng(60000));
     assert_eq!(r.err(), Some(craft_raw::RawError::Limit("image too large")));
+    // still the decoder's limit when the caller's is lower: no caller could raise theirs enough
+    let mut low = craft_raw::Limits::default();
+    low.max_samples = 1000;
+    assert_eq!(craft_raw::decode_with(&dng(60000), &low).err(), Some(craft_raw::RawError::Limit("image too large")));
     // the same file at a size within the limit gets past that check and fails on its tile instead
     let r = craft_raw::decode(&dng(600));
     assert!(r.as_ref().is_err_and(|e| *e != craft_raw::RawError::Limit("image too large")), "{r:?}");

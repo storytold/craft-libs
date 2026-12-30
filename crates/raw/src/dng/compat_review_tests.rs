@@ -116,7 +116,7 @@ fn decoded_notices_record_actual_crop_gain_table_and_cfa_decisions() {
     .unwrap();
     assert!(!tagged.notices.assumed_cfa);
     let limits = Limits { max_samples: 47, ..Default::default() };
-    assert!(matches!(decode_as(&linear(&[]), Mode::Full, RawFormat::Dng, &limits), Err(RawError::Limit(_))));
+    assert!(matches!(decode_as(&linear(&[]), Mode::Full, RawFormat::Dng, &limits), Err(RawError::OverSamples { .. })));
 }
 
 /// A 16-bit CFA DNG of `width` x `height` whose strip holds every row in full but whose `StripByteCounts` says
