@@ -134,6 +134,12 @@ impl Art {
         self.marks.push(mark);
     }
 
+    /// The art with the marks of `above` drawn over it.
+    pub(crate) fn under(mut self, above: Art) -> Self {
+        self.marks.extend(above.marks);
+        self
+    }
+
     /// The art `factor` times its size about the hotspot; the art unchanged for a factor of one.
     pub(crate) fn scaled(self, factor: f32) -> Self {
         if factor == 1.0 {

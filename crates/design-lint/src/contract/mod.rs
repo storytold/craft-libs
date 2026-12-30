@@ -6,6 +6,7 @@
 mod access;
 mod allocate;
 mod containers;
+mod dialog_id;
 mod egui_import;
 mod egui_widget;
 mod entry;
@@ -61,7 +62,6 @@ pub(crate) const IDS: [&str; 43] = [
     platform::ID,
     test_rules::LAYOUT,
     test_rules::KIT,
-    test_rules::HARNESS,
     test_rules::CFG_TEST,
     test_rules::LITERAL_SIZE,
     test_rules::IGNORED,
@@ -88,12 +88,13 @@ pub(crate) const IDS: [&str; 43] = [
     registry_expansion::ID,
     global_state::ID,
     radio_row::ID,
+    dialog_id::ID,
 ];
 
 type Check = fn(&Cx<'_>, &mut Vec<Finding>);
 
 /// REGISTRY: add a rule by adding its `check` here and its ids to [`IDS`].
-const REGISTRY: [Check; 25] = [
+const REGISTRY: [Check; 26] = [
     egui_import::check,
     runtime_egui::check,
     text_edit::check,
@@ -119,6 +120,7 @@ const REGISTRY: [Check; 25] = [
     registry_expansion::check,
     global_state::check,
     radio_row::check,
+    dialog_id::check,
 ];
 
 /// One file as the rules see it.

@@ -19,6 +19,16 @@ match craft_affinity::read(bytes, craft_affinity::Limits::default()) {
 file. The source must be `Sync`. They read the header, the tables and the entries the document uses, or only the preview. A
 source that can't be read gives `Error::Io`.
 
+The reader calls `ByteSource::check_memory` before it allocates memory for a range of the file, the
+tables of the archive, an unpacked entry, the objects of a stream, and the pixels of a layer or an
+embedded image, those of embedded documents included. An error from it ends the read with `Error::Io`
+and the kind of that error. By default every allocation may go ahead. Allocations smaller than 1 MiB
+for the tables and objects are announced together, 1 MiB at a time. A buffer or list that is outgrown
+is replaced by a larger one, and the whole size of the new one is announced. Memory that is given back
+is not announced. The decoders' own buffers (the zstd window is at most 64 MiB) and the `Document` made
+from the objects are not announced either. When one of the announced allocations fails, also in `read`
+and `stream::parse`, the error is `Error::Io(ErrorKind::OutOfMemory)`.
+
 `is_affinity` recognises the container by its signature. `Document::warnings` lists what was
 left out or approximated, one line per kind with a count.
 

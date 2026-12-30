@@ -160,9 +160,13 @@ fn unix_uri_paths(bytes: &[u8], expected: usize) -> Vec<PathBuf> {
         .collect()
 }
 
-fn image_matches(bytes: &[u8], hash: u64, width: u32, height: u32, rgba_bytes: u64) -> bool {
+/// Checks the PNG palette, then decodes with allocation limits and compares the dimensions, RGBA byte count, and pixel hash.
+pub(super) fn image_matches(bytes: &[u8], hash: u64, width: u32, height: u32, rgba_bytes: u64) -> bool {
     use image::ImageDecoder;
 
+    if craft_png::check_palette(bytes).is_err() {
+        return false;
+    }
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(width);
@@ -218,6 +222,9 @@ pub(super) struct State {
     deferred_image_stall: Duration,
     /// How long a deferred read lasts, [`x11::PIECES_WAIT`], or what a test sets.
     pub(super) deferred_wait: Duration,
+    /// How long the X11 owner may take to begin its answer to a content request: [`x11::READ_WAIT`], or
+    /// [`x11::TEXT_REPLY_WAIT`] while text or HTML is read.
+    reply_wait: Duration,
     #[cfg(test)]
     fake: Option<FakeOffer>,
 }
@@ -338,6 +345,7 @@ impl State {
             deferred: false,
             deferred_image_stall: x11::PIECES_WAIT,
             deferred_wait: x11::PIECES_WAIT,
+            reply_wait: x11::READ_WAIT,
             #[cfg(test)]
             fake: None,
         }
@@ -434,6 +442,10 @@ impl State {
     }
 
     fn ask_content(&mut self, target: &str, limit: u64) -> Result<x11::Content, ClipboardError> {
+        #[cfg(test)]
+        if let Some(fake) = &self.fake {
+            return Ok(fake.payloads.get(target).cloned().map_or(x11::Content::Unavailable, x11::Content::Bytes));
+        }
         let end = self.read_deadline();
         if self.first_target.is_none() {
             self.first_target = Some(target.to_owned());
@@ -445,7 +457,16 @@ impl State {
                 .entry(target.to_owned())
                 .or_insert_with(|| Reopen::new(&X11_CONTENT_LOGGED).named("the X11 connection for clipboard content"))
         };
-        x11::ask_until(cache, target, limit, end)
+        x11::ask_until(cache, target, limit, end, self.reply_wait)
+    }
+
+    /// Runs `read`, a read of text or HTML, which gives the owner up to [`x11::TEXT_REPLY_WAIT`] to answer, within
+    /// [`State::read_deadline`].
+    fn read_as_text<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> T {
+        let previous = std::mem::replace(&mut self.reply_wait, x11::TEXT_REPLY_WAIT);
+        let result = read(self);
+        self.reply_wait = previous;
+        result
     }
 
     fn content_targets(&mut self) -> (Vec<String>, bool) {
@@ -460,6 +481,32 @@ impl State {
             return None;
         }
         x11::reopened(&mut self.x11, Asker::User, Instant::now, || x11::Targets::connect_until(end))?.listed_until(end)
+    }
+
+    /// Whether arboard reads the X11 selection: outside Wayland, and once the compositor is known to have no data
+    /// control, which is asked here when no read has found out yet.
+    fn arboard_reads_x11(&mut self) -> bool {
+        #[cfg(test)]
+        if self.fake.is_some() {
+            return true;
+        }
+        if std::env::var_os("WAYLAND_DISPLAY").is_none() {
+            return true;
+        }
+        if self.data_control.is_none() {
+            data_control_types(self, Asker::User, self.read_end);
+        }
+        self.data_control == Some(false)
+    }
+
+    /// The formats the X11 selection's owner lists, from the read's list `offered`, and whether the list is whole. `None`
+    /// for an empty list, which may be one the owner didn't give, and where arboard doesn't read the X11 selection.
+    fn x11_list<'a>(&mut self, offered: &'a mut Option<Offered>) -> Option<(&'a [String], bool)> {
+        if !self.arboard_reads_x11() {
+            return None;
+        }
+        let offered = offered.get_or_insert_with(|| content_offered(self));
+        (!offered.wayland && !offered.formats.is_empty()).then_some((offered.formats.as_slice(), offered.whole))
     }
 
     pub(super) fn set_deferred(&mut self, deferred: bool) {
@@ -733,15 +780,7 @@ pub(in crate::clipboard) fn read_x11_paste(
 ) -> Result<SystemPaste, ClipboardError> {
     with_x11_offer(state, offer, |state| {
         let (formats, cut) = x11_formats(state)?;
-        let mut text = None;
-        for mime in ["UTF8_STRING", UTF8_TEXT, "text/plain", "STRING"] {
-            if let Some(bytes) = read_x11_format(state, &formats, cut, mime, text_limit)?
-                && let Some(decoded) = decode_clipboard_text(bytes, mime == "STRING", text_limit)?
-            {
-                text = Some(decoded);
-                break;
-            }
-        }
+        let text = x11_text(state, &formats, cut, &["UTF8_STRING", UTF8_TEXT, "text/plain", "STRING"], text_limit)?;
         // An empty document is no artwork, so the files are read instead.
         let svg = read_x11_format(state, &formats, cut, SVG, text_limit)?.filter(|svg| !svg.is_empty());
         let files = if svg.is_none() { x11_files(state, &formats, cut, file_limit)? } else { None };
@@ -801,6 +840,52 @@ fn read_x11_format(state: &mut State, formats: &[String], cut: bool, mime: &str,
         x11::Content::Lost => Err(ClipboardError::TimedOut),
         content => Ok(content.bytes()),
     }
+}
+
+/// The text of an X11 offer, from the first name in `order` that gives text. `STRING` is Latin-1; the others are read as
+/// UTF-8.
+fn x11_text(state: &mut State, formats: &[String], cut: bool, order: &[&str], limit: u64) -> Result<Option<String>, ClipboardError> {
+    for &mime in order {
+        if let Some(bytes) = read_x11_format(state, formats, cut, mime, limit)?
+            && let Some(text) = decode_clipboard_text(bytes, mime == "STRING", limit)?
+        {
+            return Ok(Some(text));
+        }
+    }
+    Ok(None)
+}
+
+/// The text of an X11 owner by a name it lists, and `None` where arboard reads it: when `UTF8_STRING` is listed, and when
+/// no listed name gives text but the list is cut or has `TEXT`, whose encoding the owner picks. arboard requests
+/// `UTF8_STRING` first, whatever the owner lists, and fails when the owner answers with another type instead of
+/// refusing, as `xclip` does.
+pub(super) fn read_x11_text(state: &mut State, limit: u64, offered: &mut Option<Offered>) -> Option<Result<Option<String>, ClipboardError>> {
+    let (formats, whole) = state.x11_list(offered)?;
+    if formats.iter().any(|name| name == "UTF8_STRING") {
+        return None;
+    }
+    match state.read_as_text(|state| x11_text(state, formats, false, &["UTF8_STRING", UTF8_TEXT, "STRING", "text/plain"], limit)) {
+        Ok(None) if !whole || offered_name(formats, "TEXT").is_some() => None,
+        text => Some(text),
+    }
+}
+
+/// The HTML of an X11 owner by a name it lists, and `None` where arboard, which requests only `text/html`, reads it: when
+/// that name is listed, and when no listed name gives HTML but the list is cut.
+pub(super) fn read_x11_html(state: &mut State, limit: u64, offered: &mut Option<Offered>) -> Option<Result<Option<String>, ClipboardError>> {
+    let (formats, whole) = state.x11_list(offered)?;
+    if formats.iter().any(|name| name == HTML) {
+        return None;
+    }
+    match state.read_as_text(|state| x11_text(state, formats, false, &HTML_ALIASES, limit)) {
+        Ok(None) if !whole => None,
+        html => Some(html),
+    }
+}
+
+/// Whether an X11 owner lists its formats without PNG, the only bitmap arboard requests.
+pub(super) fn x11_lacks_image(state: &mut State, offered: &mut Option<Offered>) -> bool {
+    state.x11_list(offered).is_some_and(|(formats, whole)| whole && offered_name(formats, PNG).is_none())
 }
 
 fn x11_files(state: &mut State, formats: &[String], cut: bool, limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
@@ -1520,6 +1605,7 @@ pub(super) fn read_deferred_image(state: &mut State, limit: u64) -> Option<Resul
 }
 
 pub(super) fn decode_image_bytes(bytes: &[u8], format: image::ImageFormat, limit: u64) -> Result<ClipboardImage, ClipboardError> {
+    craft_png::check_palette(bytes).map_err(|_| ClipboardError::Undecodable)?;
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(limit.max(64 * 1024));
@@ -1711,7 +1797,10 @@ fn content_offered(state: &mut State) -> Offered {
     if let Some((backend, formats)) = resolve_wayland_in_read(state) {
         return wayland_offered(formats, backend.is_data_device());
     }
-    Offered { formats: state.content_targets().0, data_device: false, wayland: false, whole: false }
+    let (formats, cut) = state.content_targets();
+    // An empty list may be one the owner didn't give.
+    let whole = !cut && !formats.is_empty();
+    Offered { formats, data_device: false, wayland: false, whole }
 }
 
 /// [`offered`] for the paste probe, which retries a failed X11 or data-control connection after the growing wait.
@@ -1809,7 +1898,9 @@ mod x11 {
     pub(super) const ANSWER_WAIT: Duration = Duration::from_millis(250);
     /// How long a content read waits for the selection's owner to answer, and for each piece of a
     /// transfer sent in pieces.
-    const READ_WAIT: Duration = Duration::from_secs(1);
+    pub(super) const READ_WAIT: Duration = Duration::from_secs(1);
+    /// How long a read of text or HTML waits for the owner to answer, as long as arboard's read of them.
+    pub(super) const TEXT_REPLY_WAIT: Duration = crate::clipboard::backend::TEXT_WAIT;
     /// How long a synchronous transfer sent in pieces may take in all (on the calling thread).
     pub(super) const SYNC_PIECES_WAIT: Duration = Duration::from_secs(2);
     /// How long a deferred transfer sent in pieces may take in all (off the UI thread).
@@ -2292,7 +2383,8 @@ mod x11 {
     pub(super) enum Content {
         /// The whole content.
         Bytes(Vec<u8>),
-        /// The owner refused the target, nobody owns the selection, or the answer has no bytes to read.
+        /// The owner refused the target, nobody owns the selection, or the answer has no bytes to read or holds
+        /// another type's content.
         Unavailable,
         /// No whole answer arrived in time, or there is no connection to ask on.
         Lost,
@@ -2308,6 +2400,23 @@ mod x11 {
         }
     }
 
+    /// Whether an answer of the type `kind` holds other content than the requested `target`: `kind` is a MIME type that
+    /// differs from it in more than letter case and parameters, and is no other name of RTF for an RTF target. Owners
+    /// also answer with the type of the encoding (`STRING`, `UTF8_STRING`) or `text/plain`, which don't tell.
+    pub(super) fn is_other_content(target: &str, kind: &str) -> bool {
+        let essence = |name: &str| name.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
+        let (target, kind) = (essence(target), essence(kind));
+        let both_rtf = [&target, &kind].into_iter().all(|name| super::RTF_MIMES.contains(&name.as_str()));
+        kind.contains('/') && kind != "text/plain" && kind != target && !both_rtf
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum ReadEnd {
+        Incomplete,
+        Complete,
+        OtherContent,
+    }
+
     /// A hidden window the selection's owner writes a conversion into.
     pub(super) struct Reader {
         conn: x11_wire::Connection,
@@ -2315,7 +2424,9 @@ mod x11 {
         clipboard: Atom,
         property: Atom,
         deadline: Instant,
-        completed: bool,
+        /// How long the owner may take to begin its answer.
+        reply_wait: Duration,
+        read_end: ReadEnd,
     }
 
     impl Reader {
@@ -2340,14 +2451,14 @@ mod x11 {
             )
             .ok()?;
             let (clipboard, property) = (atom(&conn, b"CLIPBOARD")?, atom(&conn, property.as_bytes())?);
-            Some(Self { conn, window, clipboard, property, deadline: end, completed: false })
+            Some(Self { conn, window, clipboard, property, deadline: end, reply_wait: READ_WAIT, read_end: ReadEnd::Incomplete })
         }
 
         /// The selection converted to `target`, read as at most one unit past `cap` bytes so a
         /// larger value shows in its length or `bytes_after`; `None` when the owner refuses or
         /// doesn't answer in time.
         fn convert(&mut self, target: Atom, cap: usize) -> Option<GetPropertyReply> {
-            let end = self.deadline.min(Instant::now() + READ_WAIT);
+            let end = self.deadline.min(Instant::now() + self.reply_wait);
             self.conn.stream().deadline(end);
             self.conn.convert_selection(self.window, self.clipboard, target, self.property, CURRENT_TIME).ok()?;
             self.conn.flush().ok()?;
@@ -2364,7 +2475,7 @@ mod x11 {
                             && event.time == CURRENT_TIME =>
                     {
                         if event.property == NONE {
-                            self.completed = true;
+                            self.read_end = ReadEnd::Complete;
                             return None;
                         }
                         if event.property != self.property {
@@ -2383,10 +2494,12 @@ mod x11 {
 
         /// The pieces of an INCR transfer, at most `cap` bytes in all. Deleting the INCR property
         /// ([`convert`](Self::convert) reads it with delete) asks the owner for the first piece, and
-        /// deleting each piece asks for the next; an empty piece ends the transfer. `Ok(None)` when
-        /// the owner stops sending or exceeds the read's total deadline.
-        fn pieces(&self, cap: usize, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
-            collect_pieces(cap, limit, self.deadline, Instant::now, |remaining, end| {
+        /// deleting each piece asks for the next; an empty piece ends the transfer. [`Content::Lost`] when
+        /// the owner stops sending or exceeds the read's total deadline, and [`Content::Unavailable`] when
+        /// a piece holds other content than `target`, whose name is `name`.
+        fn pieces(&self, target: Atom, name: &str, cap: usize, limit: u64) -> Result<Content, ClipboardError> {
+            let mut other = false;
+            let bytes = collect_pieces(cap, limit, self.deadline, Instant::now, |remaining, end| {
                 let wait = end.min(Instant::now() + READ_WAIT);
                 self.conn.stream().deadline(wait);
                 loop {
@@ -2407,18 +2520,38 @@ mod x11 {
                 }
                 // In 32-bit units, one past what still fits, so a larger piece shows in `bytes_after`.
                 let units = u32::try_from(remaining / 4 + 1).unwrap_or(u32::MAX);
-                self.conn.get_property(true, self.window, self.property, AtomEnum::ANY, 0, units).ok()?.reply().ok()
+                let piece = self.conn.get_property(true, self.window, self.property, AtomEnum::ANY, 0, units).ok()?.reply().ok()?;
+                if self.holds_other_content(&piece, target, name) {
+                    other = true;
+                    return None;
+                }
+                Some(piece)
+            })?;
+            Ok(match bytes {
+                Some(bytes) => Content::Bytes(bytes),
+                None if other => Content::Unavailable,
+                None => Content::Lost,
             })
         }
 
-        fn read(&mut self, target: &str, limit: u64, end: Instant) -> Result<Content, ClipboardError> {
-            self.completed = false;
+        /// Whether `reply`, the owner's answer to a request for `target`, whose name is `name`, holds other content
+        /// ([`is_other_content`]).
+        fn holds_other_content(&self, reply: &GetPropertyReply, target: Atom, name: &str) -> bool {
+            if reply.type_ == target || reply.value.is_empty() {
+                return false;
+            }
+            let kind = self.conn.get_atom_name(reply.type_).ok().and_then(|kind| kind.reply().ok());
+            kind.and_then(|kind| String::from_utf8(kind.name).ok()).is_some_and(|kind| is_other_content(name, &kind))
+        }
+
+        fn read(&mut self, name: &str, limit: u64, end: Instant) -> Result<Content, ClipboardError> {
+            self.read_end = ReadEnd::Incomplete;
             self.deadline = end;
             self.conn.stream().deadline(end);
             let cap = usize::try_from(limit).unwrap_or(usize::MAX);
-            let (Some(target), Some(incr)) = (atom(&self.conn, target.as_bytes()), atom(&self.conn, b"INCR")) else { return Ok(Content::Lost) };
+            let (Some(target), Some(incr)) = (atom(&self.conn, name.as_bytes()), atom(&self.conn, b"INCR")) else { return Ok(Content::Lost) };
             let Some(reply) = self.convert(target, cap) else {
-                return Ok(if self.completed { Content::Unavailable } else { Content::Lost });
+                return Ok(if self.read_end == ReadEnd::Complete { Content::Unavailable } else { Content::Lost });
             };
             if Instant::now() >= end {
                 return Ok(Content::Lost);
@@ -2427,11 +2560,23 @@ mod x11 {
                 if reply.format != 32 {
                     return Ok(Content::Unavailable);
                 }
-                let content = self.pieces(cap, limit)?.map_or(Content::Lost, Content::Bytes);
-                self.completed = matches!(content, Content::Bytes(_));
+                let content = self.pieces(target, name, cap, limit)?;
+                self.read_end = match content {
+                    Content::Bytes(_) => ReadEnd::Complete,
+                    Content::Unavailable => ReadEnd::OtherContent,
+                    Content::Lost => ReadEnd::Incomplete,
+                };
                 return Ok(content);
             }
-            self.completed = reply.bytes_after == 0;
+            if reply.bytes_after == 0 {
+                self.read_end = ReadEnd::Complete;
+            }
+            if self.holds_other_content(&reply, target, name) {
+                if reply.bytes_after != 0 {
+                    self.read_end = ReadEnd::OtherContent;
+                }
+                return Ok(Content::Unavailable);
+            }
             if reply.format != 8 {
                 return Ok(Content::Unavailable);
             }
@@ -2538,26 +2683,35 @@ mod x11 {
     /// The CLIPBOARD selection as `target`, at most `limit` bytes. Copies too large to send at
     /// once arrive in pieces (INCR), read as [`Reader::pieces`] says within `pieces_wait`.
     pub(super) fn read(cache: &mut Reopen<Reader>, target: &str, limit: u64, pieces_wait: Duration) -> Result<Option<Vec<u8>>, ClipboardError> {
-        ask_until(cache, target, limit, Instant::now() + pieces_wait).map(Content::bytes)
+        ask_until(cache, target, limit, Instant::now() + pieces_wait, READ_WAIT).map(Content::bytes)
     }
 
-    /// As [`read`], with a whole answer by `end`, telling a target the owner refused from one it didn't answer.
-    pub(super) fn ask_until(cache: &mut Reopen<Reader>, target: &str, limit: u64, end: Instant) -> Result<Content, ClipboardError> {
+    /// As [`read`], with an answer that begins within `reply_wait` and is whole by `end`, telling a target the owner
+    /// refused from one it didn't answer.
+    pub(super) fn ask_until(
+        cache: &mut Reopen<Reader>,
+        target: &str,
+        limit: u64,
+        end: Instant,
+        reply_wait: Duration,
+    ) -> Result<Content, ClipboardError> {
         if Instant::now() >= end {
             return Ok(Content::Lost);
         }
-        let (result, completed) =
+        let (result, read_end) =
             match cache.get(Asker::User, Instant::now, || Reader::new(end).ok_or_else(|| "no X11 display".to_string()), |_| "X11") {
                 Some(reader) => {
+                    reader.reply_wait = reply_wait;
                     let result = reader.read(target, limit, end);
-                    (result, reader.completed)
+                    (result, reader.read_end)
                 }
                 None => return Ok(Content::Lost),
             };
-        if completed {
-            cache.healthy();
-        } else {
-            cache.retire(Instant::now(), "the content read did not complete");
+        match read_end {
+            ReadEnd::Complete => cache.healthy(),
+            // Destroy the window to clear unread content and stop unfinished transfers.
+            ReadEnd::OtherContent => cache.discard(),
+            ReadEnd::Incomplete => cache.retire(Instant::now(), "the content read did not complete"),
         }
         result
     }

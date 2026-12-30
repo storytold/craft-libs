@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-exclude = ["vendor/bzip2-rs", "vendor/krilla", "vendor/hayro", "vendor/hayro-interpret", "vendor/hayro-syntax", "vendor/hayro-jbig2", "vendor/hayro-cmap", "vendor/hayro-postscript", "vendor/linesweeper", "vendor/vello_common", "vendor/vello_cpu", "vendor/kurbo", "vendor/skrifa", "vendor/craft-skrifa", "vendor/simplecss", "vendor/usvg", "vendor/jxl-color", "vendor/jxl-frame", "vendor/jxl-oxide", "vendor/jxl-render"]
+exclude = ["vendor/bzip2-rs", "vendor/krilla", "vendor/krilla-svg","vendor/hayro", "vendor/hayro-interpret", "vendor/hayro-syntax", "vendor/hayro-jbig2", "vendor/hayro-cmap", "vendor/hayro-postscript", "vendor/linesweeper", "vendor/vello_common", "vendor/vello_cpu", "vendor/kurbo", "vendor/skrifa", "vendor/craft-skrifa", "vendor/simplecss", "vendor/usvg", "vendor/jxl-color", "vendor/jxl-frame", "vendor/jxl-oxide", "vendor/jxl-render"]
 
 [workspace.package]
 version = "0.1.0"
@@ -32,6 +32,7 @@ craft-http-server = { path = "crates/http-server" }
 craft-usd = { path = "crates/usd" }
 craft-smime = { path = "crates/smime" }
 craft-ssip = { path = "crates/ssip" }
+craft-scanner = { path = "crates/scanner" }
 craft-ber = { path = "crates/ber" }
 craft-proto = { path = "crates/proto" }
 craft-render-parity = { path = "crates/render-parity" }
@@ -405,16 +406,16 @@ jxl-color = { path = "vendor/jxl-color" }
 jxl-frame = { path = "vendor/jxl-frame" }
 jxl-oxide = { path = "vendor/jxl-oxide" }
 jxl-render = { path = "vendor/jxl-render" }
-ecolor = { git = "https://github.com/storytold/egui.git", rev = "3825167ffcd80f99c1c72993f084d7cd86c50ba9" }
-emath = { git = "https://github.com/storytold/egui.git", rev = "3825167ffcd80f99c1c72993f084d7cd86c50ba9" }
-epaint = { git = "https://github.com/storytold/egui.git", rev = "3825167ffcd80f99c1c72993f084d7cd86c50ba9" }
-epaint_default_fonts = { git = "https://github.com/storytold/egui.git", rev = "3825167ffcd80f99c1c72993f084d7cd86c50ba9" }
-egui = { git = "https://github.com/storytold/egui.git", rev = "3825167ffcd80f99c1c72993f084d7cd86c50ba9" }
-egui-winit = { git = "https://github.com/storytold/egui.git", rev = "3825167ffcd80f99c1c72993f084d7cd86c50ba9" }
-egui-wgpu = { git = "https://github.com/storytold/egui.git", rev = "3825167ffcd80f99c1c72993f084d7cd86c50ba9" }
-egui_glow = { git = "https://github.com/storytold/egui.git", rev = "3825167ffcd80f99c1c72993f084d7cd86c50ba9" }
-egui_kittest = { git = "https://github.com/storytold/egui.git", rev = "3825167ffcd80f99c1c72993f084d7cd86c50ba9" }
-eframe = { git = "https://github.com/storytold/egui.git", rev = "3825167ffcd80f99c1c72993f084d7cd86c50ba9" }
+ecolor = { git = "https://github.com/storytold/egui.git", rev = "45d00d3c4099ede1ba4ea4c9e4f97f3106422df7" }
+emath = { git = "https://github.com/storytold/egui.git", rev = "45d00d3c4099ede1ba4ea4c9e4f97f3106422df7" }
+epaint = { git = "https://github.com/storytold/egui.git", rev = "45d00d3c4099ede1ba4ea4c9e4f97f3106422df7" }
+epaint_default_fonts = { git = "https://github.com/storytold/egui.git", rev = "45d00d3c4099ede1ba4ea4c9e4f97f3106422df7" }
+egui = { git = "https://github.com/storytold/egui.git", rev = "45d00d3c4099ede1ba4ea4c9e4f97f3106422df7" }
+egui-winit = { git = "https://github.com/storytold/egui.git", rev = "45d00d3c4099ede1ba4ea4c9e4f97f3106422df7" }
+egui-wgpu = { git = "https://github.com/storytold/egui.git", rev = "45d00d3c4099ede1ba4ea4c9e4f97f3106422df7" }
+egui_glow = { git = "https://github.com/storytold/egui.git", rev = "45d00d3c4099ede1ba4ea4c9e4f97f3106422df7" }
+egui_kittest = { git = "https://github.com/storytold/egui.git", rev = "45d00d3c4099ede1ba4ea4c9e4f97f3106422df7" }
+eframe = { git = "https://github.com/storytold/egui.git", rev = "45d00d3c4099ede1ba4ea4c9e4f97f3106422df7" }
 # egui-winit at the egui rev above calls `with_tool_window` and the X11 `with_skip_taskbar`, which
 # this winit rev adds. Move the two pins together; craft::egui_fork::{WINIT_GIT, WINIT_REV} must equal this entry.
 winit ={ git = "https://github.com/storytold/winit.git", rev = "b760984a9ed185e0ad3458b5f958f03a05a4cc61" }

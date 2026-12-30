@@ -240,9 +240,11 @@ impl Component for Text {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        // Asked for its size in a rect, the text wraps at that rect's width, as it does when it is shown there.
+        // A parent measuring a paragraph before placing it can offer a narrower width than its own column.
         let wrap = match cx.proposal {
-            Proposal::Size(room) if room.x.is_finite() => Some(cx.wrap_limit().map_or(room.x, |limit| limit.min(room.x))),
+            Proposal::Width(width) | Proposal::Size(Vec2 { x: width, .. }) if width.is_finite() => {
+                Some(cx.wrap_limit().map_or(width, |limit| limit.min(width)))
+            }
             _ => cx.column_room(),
         };
         if !self.spans.is_empty() {
@@ -276,7 +278,8 @@ impl Component for Text {
         if let Some(width) = sample
             && matches!(cx.proposal, Proposal::Ideal | Proposal::Min)
         {
-            let height = cx.layout_at(&self.run(role, cx.resolved.label), f32::INFINITY).size().y;
+            let band = if cx.proposal == Proposal::Min && self.elide == Elide::Off { cx.least_band(f32::INFINITY) } else { f32::INFINITY };
+            let height = cx.layout_at(&self.run(role, cx.resolved.label), band).size().y;
             return Vec2::new(width, height);
         }
         // A line breaks between words, never inside one: a wrapped text is never narrower than its widest word, up to
@@ -317,7 +320,7 @@ impl Component for Text {
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         if let Some(value) = self.numeric {
-            access.numeric(Numeric::new(value, value..=value).text(cx.resolved.label));
+            access.numeric(Numeric::new(value, value..=value).settable(false).text(cx.resolved.label));
         }
     }
 

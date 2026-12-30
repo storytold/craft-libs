@@ -2,6 +2,7 @@ use super::*;
 use crate as spool;
 use craft_ui::testing::trial;
 
+pub(crate) mod driver_settings;
 pub(crate) mod windows_native;
 
 #[trial]

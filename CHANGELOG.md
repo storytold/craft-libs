@@ -4,6 +4,642 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-canvas: `RotateViewTool` and `Momentary` can draw an angle guide while rotating
+
+- New `RotateViewOverlay` enum (`Compass` default, `AngleGuide`) configures what `RotateViewTool` paints during a
+  Rotate View drag. `AngleGuide` paints a straight-up reference line, rotated-up line, swept arc, pivot dot, and a
+  themed degree label (gated by `ShowReadouts`) instead of the compass rose and pointer-tracking readout.
+- Added `RotateViewTool::overlay`, `RotateViewTool::set_overlay`, `Momentary::rotate_overlay`, and
+  `Momentary::set_rotate_overlay`. The overlay latches at press so changing it mid-drag takes effect on the next drag.
+
+### craft-ui-contract: each paragraph of a right-to-left interface's text has its own reading order
+
+- In a right-to-left interface, a text with an untranslated English paragraph and a Hebrew, Arabic or neutral one laid
+  out both from right to left, so `Show:` appeared as `:Show`. Each paragraph that a line break separates now has its own
+  direction, and its lines still start at the right edge. Apps change nothing.
+- `Wrap::ElideStart` shows the last paragraph of a text with several paragraphs, and `Wrap::ElideMiddle` the first and
+  the last, with the ellipsis between them. Before, they showed one earlier paragraph with an ellipsis at its end.
+
+### craft-color-ui, craft-draw: a midpoint diamond stays where the gradient mixes half and half
+
+- In `GradientEditor` and `GradientOverlay`, a stop whose stored midpoint is below 0.01 or above 0.99 shows its diamond
+  at 1% or 99% of the way to the next stop, where `sample` mixes the two colors evenly. Before, the diamond was drawn at
+  the stored value, which could be on a stop or outside the bar. The stored midpoint does not change.
+- New `stops::half_mix` gives that share of the way for a stored midpoint. `gradient_line::midpoint_location` uses it.
+- `GradientRamp::colors` also samples that place, so the bar draws the turn in the ramp.
+- `sample` centers a midpoint that is not a number. Before, it gave a color that was not a number.
+
+### craft-image-codecs: the resolution of a TIFF with only an XResolution, and of the page that opens
+
+- `decode`, `decode_tiff_page` and `tiff_directory_resolution` use a TIFF directory's XResolution for both axes when its
+  YResolution is absent or cannot be read. They gave no resolution.
+- `file_resolution` reads the TIFF page that `decode` opens, so a thumbnail stored before it no longer gives its own
+  resolution. It reads BigTIFF files too. Like `decode`, it assumes inches when the page's ResolutionUnit cannot be
+  read. Previously, `file_resolution` gave no resolution in that case.
+- `file_resolution` swaps the horizontal and vertical values of a JPEG, PNG, WebP or TIFF whose orientation turns it a
+  quarter, as `decode` and `probe_size` do. It gave them as stored.
+- New `file_resolution_with(bytes, limits)` for an app that decodes with its own `Limits`. The WebP decoder leaves out
+  an `EXIF` chunk larger than `max_alloc` and does not turn the image, so the values then stay as stored.
+- `probe_size` turns a PNG whose orientation is in an `eXIf` chunk after the image data, as `decode` does. It gave the
+  stored size.
+
+### craft-host, craft-ui-contract: an app can remove the thumbnails of a closed document
+
+- New `Thumbnails::remove(ctx, salt)`, called as `Thumbnails::<Key>::remove(ctx, salt)`. It frees everything that
+  `Thumbnails::in_context` stored under `salt`: the pictures, the jobs, the options and the record itself. Before,
+  `Thumbnails::retain` could drop the pictures and the jobs, but the options and an empty record stayed in the context
+  for each closed document.
+- `JobQueue` frees the jobs it drops, and the results it discards, after it has released its lock, and
+  `Thumbnails::retain` does the same with finished pictures. Before, a value in a job whose destructor called the queue
+  again, such as a `ThumbSource::revision_guard` that asks for a thumbnail, could lock up the thread.
+
+### craft-ui-patterns: a double click on a snapshot's name in `HistoryPanel` renames it
+
+- A double click on the name of a snapshot opens it for editing, as F2 and Rename in the row's menu do. Before, it only
+  selected the snapshot. A double click on a state, or on the blank part of a snapshot's row, still only selects the row.
+- The rename field starts with the snapshot's name, selected. Before, it was empty.
+
+### Memory no longer grows while a window is covered
+
+- Repinned egui at `45d00d3c4099ede1ba4ea4c9e4f97f3106422df7`, matching `craft::egui_fork::REV`. The winit pin does not
+  change. The new pin brings these changes:
+  - storytold/egui#153: freed textures leave GPU memory also while a window is covered, hidden or minimized. A texture
+    that is freed while an immediate viewport is shown stays until the outermost pass is painted, so its parent can
+    still draw it. `TexturesDelta::append` keeps the images of freed textures. Code that appends changes and replaces
+    the older shapes calls the new `TexturesDelta::discard_freed` first.
+  - storytold/egui#156: `FrameCache` keeps a value while any open window gets it. `FramePublisher` keeps a value while
+    any open window sets it. egui's texture loader and the SVG loader in `egui_extras` keep an image size while any
+    open window uses it. Two windows that show one SVG at two sizes no longer make it again on every pass.
+    `BytesLoader`, `ImageLoader`, `TextureLoader` and `CacheTrait` have a new method, `end_viewport_pass`, whose
+    default calls the old method. Custom loaders and custom `CacheTrait` types keep their old behavior until they
+    implement `end_viewport_pass`. `Loaders::end_pass` is deprecated.
+  - storytold/egui#154: on X11, a paste from a program that answers a text request with a picture is logged at debug
+    level and not as an error.
+  - storytold/egui#143: a text run ends where the Unicode script changes, so an Indic label that begins with Latin
+    letters gets its conjuncts and vowel signs. There is no kerning across a script boundary. Hiragana and Katakana
+    count as one script.
+- `testing::Frames::record_paint` and `testing::Fixture::record_paint` keep the images of textures the last frame can
+  draw, including a texture freed in that frame. They drop the images of textures freed before that frame.
+  `TexturesDelta::append` in the new pin no longer drops those images.
+- `testing::snapshot::Renderer::finish` frees the textures of the finished context before it returns. With the new pin,
+  egui's test renderer keeps a freed texture until its next step.
+
+### craft-ui-contract: a `Grid` row of tiles ends at the tiles it shows
+
+- In a `Grid` sized from its content or in an unbounded room, a collection such as `TileGrid` that fills a `Content`
+  or `Even` column sets its row height from the items that fit across that column. This also applies to collections in
+  memoized views and to grids with `GridFit::Fixed`.
+- In a grid sized from its content, the collection keeps to its column beside a `Fill` column.
+- In a `Fill` column of a grid sized from its content, the collection lays its items out across the column. Before, it
+  used the width it asks for.
+- A container that fills its width and holds such a collection, for example a `Stack` with a tile grid, lays its
+  content out across the column that the grid's cells give it, and the row is as high as that content. Before, its tiles
+  stayed at the width the container asks for, or the row kept the height of a wider layout. A stack with a width of its
+  own (`Stack::width`), or with content wider than the column, keeps its width. This also applies to a container with
+  the collection in its header, footer or end region.
+- An `Even` column that reaches past the grid's room gives a child that fills its width only the part in the room.
+  Before, the child was as wide as the column, so its end was outside the grid. A child whose content is wider than that
+  part keeps its width. `GridCursor::fill_room`, `cell` and `next_cell` give these widths.
+- A footer below or beside a container's body gives a collection in it, such as a `TileGrid`, the height the collection
+  measures, also outside a grid, and so does the end region of a container sized from its content. Before, the
+  collection got no height there and showed no items.
+- `GridCursor::in_fill_column` tells whether the next child goes in a `Fill` column, and `GridCursor::widths` gives the
+  width of each column.
+
+### craft-png and the crates that decode PNG: a palette that ends inside a color is an error
+
+- An indexed PNG whose palette ends inside a color made the decoder panic. It is now an image that can't be read in
+  `craft-affinity`, `craft-doc-binary`, `craft-fcproj-format`, `craft-metafile`, `craft-platform` (clipboard),
+  `craft-review`, `craft-rtf`, `craft-svg` (`tree::draw::validate_raster`), `craft-testkit`, `vendor/krilla` and
+  `vendor/vello_common`. `craft-image-codecs` returns an error for an icon that holds such a PNG, and
+  `craft_svg::tree::draw::render`, `render_node` and `check` (feature `draw`) refuse a drawing that shows one.
+- New: `craft_png::check_palette` returns an error for such a PNG and for an icon that holds one, without decoding it.
+  An app calls it before it gives an untrusted file to the `image` crate or to `png`. `check_icon_palettes` does the
+  same for a file that the app reads as an icon whatever its first bytes are.
+- On X11, the clipboard library decodes a copied PNG itself. A panic there made every later image, text and HTML read of
+  the same `SystemClipboard` time out. It is now an error of that one read.
+- An app that takes `vendor/krilla` or `vendor/vello_common` through its own `[patch.crates-io]` entry moves that entry
+  to get the change.
+
+### craft-host, craft-ui-contract: `JobQueue` drops discarded jobs and results outside its lock
+
+- A job that `submit` replaces, that `reprioritize`, `shutdown` or the queue's own drop removes, and the result of a
+  canceled job are dropped after the queue's lock is released. A destructor that called the same queue deadlocked, and a
+  slow one blocked every other call.
+- A canceled job counts as running until its result has been dropped, and `shutdown` waits for it within its timeout.
+- When the function given to `reprioritize` panics, the waiting jobs it had not rejected stay in the queue. They were
+  dropped.
+- `TextureLoader::retain` and `Thumbnails::retain` drop the leases of retired results after they release the loader's
+  lock, so a lease may call the loader when it is dropped. When they drop the last waiting job, the loader no longer
+  keeps a context alive that the app has dropped.
+
+### craft-pathops: a stroke region that lacks an outline can be told from a complete one
+
+- New `try_stroke_region` returns a `PathOpsError` when an outline is too complex to sweep, on its own or together with
+  the others, or has a coordinate that is not finite. `stroke_region` still leaves out an outline that it cannot sweep,
+  and gives an empty path when it cannot sweep the outlines together.
+- `stroke_region` closes an open subpath that starts after a `ClosePath` without a `MoveTo`. Before, it could
+  leave the whole outline out. An outline that starts with a `ClosePath` no longer makes it panic.
+
+### craft-pathops: a trap that cannot be made can be told from a trap that is not needed
+
+- New `try_trap_band` returns a `PathOpsError` when the shapes are too complex to combine, or when a size or a needed
+  coordinate is not finite. `trap_band` still gives an empty path then, which looks the same as two shapes that need no
+  trap.
+
+### vendor/usvg: a compound emoji in a span with another font no longer ends the app
+
+- An SVG text whose `tspan` has another font is read when the two fonts draw a character with different numbers of glyphs,
+  such as an emoji of several code points or a letter with a combining accent. Before, reading it could panic, or leave
+  out or repeat the glyphs next to that character. In right-to-left text, a letter could lose its dots.
+- A fallback font gives the characters it has also when it draws the text with another number of glyphs. Before, those
+  characters stayed empty boxes. When a font lacks an accent and a fallback font has both the letter and the accent, the
+  letter comes from the fallback font too.
+- The search for fallback fonts goes on after a character that no font has, up to 16 of them. Before, it ended at the first
+  one.
+- An app gets this with the `usvg` entry in its `[patch.crates-io]`. craft-pdf's `write-svg` parses with usvg 0.47, which
+  the entry does not change.
+
+### vendor/usvg, craft-svg: a drawing whose references form a loop no longer hangs or ends the app
+
+- A gradient, pattern or filter whose `href` leads into a loop further on is read. Before, reading it never ended.
+- A loop of clip paths, masks, patterns, filters and markers is cut at the reference that closes it, however long it is
+  and also when it goes through different kinds. Before, a loop of three or more, and a pattern whose shape inherits the
+  pattern as its paint, overflowed the stack.
+- Drawings with such a loop that did open can look different: a mask, pattern or marker outside the loop is drawn where it
+  was left out.
+- An app gets this with the `usvg` entry in its `[patch.crates-io]`, at the same revision as craft-svg.
+- `tree::draw::render` and `render_node` return a `Refusal` when resvg panics while it draws, for example at a light on a
+  filter region that is smaller than the layer of the shape. Before, the panic reached the caller. After such an error the
+  target of `render_node` may hold a part of the node.
+
+### craft-pathops: a straight cubic over a line keeps the faces beside it
+
+- `live_paint`, `shape_builder`, `adjacency` and the other functions that map paths could lose the faces beside a line
+  when a straight cubic lay over it, such as one with a handle at only one end. The cubic and the line are now one edge.
+
+### craft-metafile: QuickTime mattes, Cinepak and Planar RGB images in QuickDraw pictures are read
+
+- A matte of a `CompressedQuickTime` or `UncompressedQuickTime` image becomes the alpha of its pixels. Before, the image
+  was drawn without it and `ignored_clips` counted it. That count now holds only the mattes that cannot be read or do
+  not fit their image.
+- Images in the Cinepak (`cvid`) and Planar RGB (`8BPS`) formats are drawn. Before, `dropped_images` counted them. It
+  still counts a Cinepak image whose strips do not code every block of 4 by 4 pixels once.
+- `craft-metafile` depends on `craft-video` with its `cinepak-decode` feature.
+
+### craft-pathops: small shapes far from the origin are kept
+
+- Boolean and Pathfinder operations, `regions`, `live_paint` and the Shape Builder no longer drop a small shape as debris
+  when it is far from the origin. A 5 by 5 square at (1e9, 1e9) measured as empty.
+- `area`, `adjacency`, `encloses_area`, `circle_of`, `bridge_many`, `interior_point` and `inspect` measure such shapes to
+  their own scale as well, and so does `stencil_bridges` within its coordinate limit of 1e7.
+
+### craft-geom, craft-prepress, craft-stencilcraft-document: small shapes far from the origin keep their area
+
+- New `craft_geom::signed_area` gives the signed area of a `BezPath` and measures each subpath from its own start.
+  `kurbo::Shape::area` measures from the origin, so a 5 by 5 square at (1e9, 1e9) has an area of 0.
+- `SubPath::signed_area` and `SubPath::area` measure from the first anchor. `SubPath::area` now closes an open subpath with
+  a line to its start, as `signed_area` does; before, its value depended on where the subpath was.
+- The transparency flattener of craft-prepress keeps small regions far from the origin and gives them their area, and
+  all faces of one look turn the same way there.
+- `signed_area` of craft-stencilcraft-document measures from the first point.
+- craft-libs' own `clippy.toml` disallows `kurbo::Shape::area`. An app can add the same entry.
+
+### craft-draw, craft-behavior, craft-imaging, craft-mesh, craft-svg, craft-material-graph: small outlines far from the origin keep their area and direction
+
+- craft-draw: `OffsetHandles` places a handle with a positive offset outside a small outline far from the origin,
+  whichever way the outline runs. `is_valid` accepts a small perspective crop quad there, so it can be applied.
+- craft-behavior: `outside_pieces` gives all pieces of a small canvas far from the origin. Before, some or all
+  of them were missing.
+- craft-imaging: `cell_order` finds the turned-over cells of a warp far from the origin, and never takes a cell with a
+  corner at infinity for one. `PreviewMesh::clipped_to_quad` keeps the part of the picture in a small quad there.
+- craft-mesh: `Part::triangles_in` cuts a small concave face far from the origin along its outline. Before, the
+  triangles could cover its notch.
+- craft-svg: the primitive check recognizes a small rectangle or ellipse from segments far from the origin. A path with a
+  point that is not finite is no primitive. Before, one with a NaN on an edge could be a rectangle.
+- craft-material-graph: `stroke` builds segment quads with the same winding as the joint discs, so overlapping pieces
+  of thin strokes in large images no longer cancel each other out.
+
+### craft-pathops: Pathfinder operations keep faces that a failed contour pass left out
+
+- On rare near-degenerate outlines, Divide, Trim, Merge, Crop, Hard Mix, Soft Mix and `regions` could lose faces of
+  several shapes at once because the outlines of one of them could not be found. The other faces are now found on their
+  own. `try_pathfinder_woven` and `try_regions_woven` return `PathOpsError::Degenerate` when a face is still missing.
+  Before, they returned the faces that were left.
+- `try_normalize_in_parts` returns the sweep's own error, such as `Degenerate`, when the sweep of a part fails. Before,
+  it returned `TooComplex`.
+- `vendor/linesweeper`: `Topology::try_contours_by_side` is public. It returns an error where `contours_by_side` returns
+  no contours.
+
+### craft-mesh-ops: a UV remap and smooth normals can return an out-of-memory error
+
+- `Mesh::map_material_uvs`, `Mesh::map_material_uvs_with` and `Mesh::map_material_uvs_with_options` return
+  `GeomError::OutOfMemory` and leave the mesh's contents unchanged when memory for the vertex copies or the new tangents
+  cannot be reserved. The capacity of an array reserved before a later reservation failed can be larger. Before, the
+  process ended. A failed allocation inside MikkTSpace still ends the process. When a material has 16,384 triangles or
+  more, an allocation failure in Rayon's global thread pool can end the process or cause a panic.
+- New `Mesh::try_smooth_normals` and `Mesh::try_compute_smooth_normals` return the same error. `smooth_normals` and
+  `compute_smooth_normals` still end the process.
+
+### craft-behavior, craft-ui-contract: a tool's pointer can have the outline of its brush round it
+
+- `PaintedCursor::ringed(rings)` puts rings round a tool's own pointer, such as an icon beside a crosshair. A
+  window that takes cursor images gets both as one, so the brush does not trail the pointer as an outline drawn on the
+  canvas does. Where it takes none, as in the browser, both are painted in the same frame. Each `CursorRing` is a closed
+  ring in screen points, solid or dashed, for example the brush size and its strength inside it.
+- The rings keep their size and the pointer takes the tool cursor size. `PaintedCursor::toned` sets the colors of the
+  rings. Rings too large for a cursor image, or cut off by the canvas's edge, are painted as those of a brush tip are.
+
+### craft-pathops: an open path whose lobes cancel encloses an area
+
+- `encloses_area` is true for an open path that crosses itself so that the signed areas of its lobes add up to zero,
+  such as a bow tie or an S curve. Before, it was false. A path too complex to measure and a path that only
+  retraces itself still enclose nothing.
+- `cut_out` with `fill_closes` cuts a piece that runs over the edge that closes such a path.
+
+### craft-geom, craft-pathops: an open path fills up to the straight line between its ends
+
+- Path operations close a filled open path with a straight line, as a fill draws it: `try_boolean`, `unite_all`,
+  `area`, `pathfinder` (but for Divide, which cuts along open paths), `regions`, `thinner_than`, `stencil_bridges`, `encloses_area` and `cut_out` with `fill_closes`.
+  Before, the outgoing handle of the last anchor and the incoming handle of the first one bent that line. A path drawn
+  with a pen tool can have such handles. The operations that build the fill do not read those two handles, so one that
+  is not a finite number no longer gives `PathOpsError::NonFinite`.
+- `SubPath::closed_for_fill` gives a subpath closed that way. A caller that closes a filled open subpath itself uses it
+  instead of setting `closed`, which makes those two handles part of the outline.
+
+### craft-ui-contract: closed documents leave less in the interface's memory
+
+- An app that shows a panel under a new id for each document kept the panel's memoized views, `Lazy` children and
+  collection rows after the document had closed, for as long as it ran. Now the 32 scroll areas that left the
+  screen last keep them. The areas that leave in one frame count as one. A tab that is shown again after that runs its
+  views again and takes the extents of its rows from their estimates until they show.
+- A container that never changed its window mode, and one that does not collapse and was never closed, no longer leaves a
+  memory slot when it goes. When such a container was hidden for a while and shows again with
+  `Collapse::initially_open(false)`, it starts closed.
+- The records of components that have gone and of their popups are dropped.
+- Dropping a memoized view's returned value or a derived value whose destructor uses the interface's memory (such as
+  `reset_scroll`) no longer panics.
+
+### craft-platform: a picture copied by a program that offers only the picture pastes on X11
+
+- Some X11 programs, such as `xclip`, answer a request for a format they don't have with the content they do have. A
+  read of text or HTML from such a picture failed with `ClipboardError::Other`, and so did a read of a bitmap from such
+  a text. The read now gives `None`, so a paste goes on to the next format. A read of text or HTML from an owner that
+  doesn't answer still fails with `ClipboardError::TimedOut`.
+- Text that a program lists only as `text/plain`, `text/plain;charset=utf-8` or `STRING` is read from those programs
+  too, and HTML that any X11 program lists only as `text/html;charset=utf-8` is read.
+
+### craft-design-lint: `contract/dialog-id` finds a dialog whose automatic id depends on another dialog
+
+- The lint reports a `Dialog` with an automatic id that is shown after another one in the same scope, when the first one
+  is not shown in every pass, such as behind an `if`. The second dialog's id changes when the first one opens or closes,
+  and it loses its place, size and kept state.
+- It reads the parts of `a || b` and `a && b` one by one and follows each round of a `for` over an array written in the
+  loop. A dialog behind `a || b` and one behind `!a && !b` count as one on every way, and so do the rounds of
+  `for n in [1, 2] { if n == 2 { .. } }`.
+- To fix a finding, give the reported dialog an `.id_salt(..)` or an `.id(..)`, or show the first one in every pass with
+  `.opened(..)`.
+
+### craft-pdf, craft-prepress: the see-through stroke of text replaces the fill below it
+
+- Text that is filled and stroked by one operator (text rendering modes 2 and 6) is drawn as a knockout group, as a path
+  is, when it has an opacity, a soft mask, a blend mode or a pattern. Before, the fill showed through the stroke. Page
+  renders and the plates of `craft-prepress` change for such text.
+- With text knockout off (`/TK false`), such glyphs of one operator that overlap composite one after the other, each with
+  its own fill and stroke.
+- Where the alpha is shape (`/AIS true`), `craft-prepress` keeps the part of the fill that a see-through stroke of the
+  same operator leaves, for text and for paths. Before, the stroke of a path removed all of the fill below it.
+- Outside the knockout groups of the file, a see-through stroke in the `None` colorant no longer removes the fill of the
+  same operator below it, for text and for paths. On a plate it has no ink for, neither does an overprinting stroke with
+  the opacity of the fill, in renders with `InterpreterSettings::plate` and in `craft-prepress`.
+- A color of an `Indexed` space over the `None` colorant paints nothing. Before, it was drawn in the alternate color.
+- `craft-prepress` paints a tiling pattern at the opacity of the graphics state (`/ca`, `/CA`), which it left out before,
+  and a glyph of a Type 3 font in any pattern. It no longer applies the nonzero overprint mode (`/OPM 1`) to gradients.
+- New in `hayro-interpret`: `Device::groups_text_fill_and_stroke`. A device that returns `true` gets the group. The
+  default is `false`, and such a device gets the same calls as before.
+
+### craft-metafile: TIFF images with fax or JPEG compression are read
+
+- EMF+ and QuickDraw pictures show TIFF images with fax compression (modified Huffman, Group 3 and Group 4) and JPEG
+  compression (7), in strips or tiles. Before, these images were left out.
+- The cost of such an image is known before a pixel is decoded, and counts in the decode budget of the file. A JPEG strip
+  is charged for the size in its own header. The limits are in the README of the crate.
+- The crate now depends on `craft-tiff`, `craft-stream-codecs` and `craft-jpeg`. The API does not change.
+
+### craft-svg: the depth check follows inherited paint and loops of references
+
+- `tree::height`, and with it `tree::parse` and `tree::preflight`, counts a pattern or marker that a shape in a pattern,
+  marker or mask inherits from an element around the definition. Before, a chain of thousands of such patterns
+  passed the check, and the conversion went as deep as the chain.
+- An element of a loop of references counts with everything the loop leads to. Before, the depth depended on where the
+  check entered the loop, and could be less than what is converted.
+- `clip-path`, `mask` and `filter` with the value `inherit` count with what the parent names. The paint of a shape counts
+  in its markers when the drawing uses `context-fill` or `context-stroke`, and the paint and markers of a `<use>` count
+  in what it copies, in its mask and in its filters.
+- The check reads styles as the conversion does: the first of two `!important` values holds, and an `inherit` holds
+  against a later value when the parent's value is `!important`. A rule whose selector the conversion does not read, such
+  as `:last-child`, takes the place of nothing. Before, the check could follow a value that the conversion does not use.
+- A property that names an id several elements have counts with the deepest of them, because the conversion follows the
+  last one. An attribute in another namespace, such as `x:fill`, no longer hides the one that is converted, and one in
+  the SVG namespace under a prefix, such as `s:fill`, counts as the attribute without a prefix does.
+- An id in `url()` or `href` is read as the conversion reads it, also with a space after the quote or a `)` in the quotes.
+- The style sheets are read and matched by the parser that the conversion uses. A drawing now opens when its style
+  sheets name elements and have a selector that is not supported, an `@media` block, another medium, more than 10,000
+  rules or a rule that the end of the sheet cuts short. Before, these were refused with `Error::Stylesheet`.
+- The steps that a selector makes back to a farther ancestor take nothing from the 5,000,000 selector tests of a drawing,
+  and neither does a selector that the conversion does not read.
+- A drawing whose references form a long loop can now be refused with `Error::TooDeep`: its depth is an upper limit.
+  In a loop, what a marker or context paint can bring back counts each time.
+
+### craft-svg: a selector with several steps finds every element it matches
+
+- In the style sheets that `paths::import` reads, a descendant step or a `~` step tries the farther elements when the
+  nearest one does not lead to a match. Before, `.a > .b .c` missed a `.c` whose nearest `.b` has another parent, so a
+  shape could lose its style.
+- An attribute selector keeps a quote inside its value, as in `[id="a'"]`.
+
+### craft-menu: the rows and the keyboard of the Keyboard Shortcuts dialog tell commands of the same name apart
+
+- The accessible description of a table row has the submenus that the row shows before its label. The row's name
+  still leaves the menus out. A row with a description now also keeps the hint about recording a shortcut.
+  Previously, a row that shares a shortcut lost the hint.
+- With `Options::keyboard`, the accessible name of a key and the links beside the keys name commands of the same label
+  with their menus. Before, a key named two commands of one label as one.
+- In `Layout::CommandLists`, rows of the Commands list that have the same label show their menus under it.
+- The line under the New Shortcut field in `Layout::CommandLists` also names the commands that keep the shortcut after
+  Assign, such as one that has it in another scope. Before, it said "Not used by any command" when there were only such
+  commands. The line also names the selected command when it alone holds the recorded shortcut.
+- The detail pane names the selected command under "Currently assigned to" when it alone has the recorded shortcut.
+  Before, it said "Not assigned".
+- In both places, "both work" stands only after a command that has the shortcut in another scope. Before,
+  the detail pane also wrote it after a command that has the shortcut in the same scope.
+
+### craft-metafile: turned EMF+ images at a clip edge and more hatch styles are drawn
+
+- A turned or skewed EMF+ image that crosses a convex clip keeps its pixels and gets the clip as a path in `clips`.
+  Before, it was left out and not counted. A picture without a frame takes its size from the part of a clipped image
+  that shows, also when the image is in a nested picture.
+- EMF+ hatch styles 18 to 29 (light, dark, wide and narrow lines) and 48 to 51 (the small grid, both checkerboards and
+  the outlined diamond) are pattern tiles. Before, they filled with a blend of their two colors.
+- Up to 1,024 nested EMF+ `Save` and container records are kept, as for `SAVEDC`, and one more stops the parse and sets
+  `Picture::truncated`. Before, a save past the 64th was ignored without a count, and the drawing after its `Restore`
+  kept the wrong transform and clip.
+
+### craft-ui-patterns: Save for Web tells the app which preset was picked
+
+- Picking a preset in Save for Web files a `ColorTableEdit::Preset(name)` event after any `Restore` from the pick's
+  settings. An app that keeps color table edits with its presets replaces its table with the preset's table, or
+  restores the generated table when the preset has none. Other apps can ignore the event.
+- A preset pick requests fresh encodes with a new revision even when the settings stay the same.
+- `SaveForWebResult::table_events` contains the table events still pending when a hosted dialog confirms the settings.
+  Apply them before using the result's options.
+
+### craft-font-catalog, craft-ui-contract: a Linux or FreeBSD system without installed fonts causes no panic
+
+- When fontconfig has no font, `system::collection()` holds the font store's fonts, and the catalog lists the store's
+  files with it. Before, fontique panicked and the collection was empty. A panic hook reported that as an internal
+  error at startup.
+- When fontique can't read the system's fonts for another reason, the collection still holds the font store's fonts, on
+  every platform.
+- With the `system_fonts` feature, the index of the installed fonts in `craft-ui-contract` is empty on such a system.
+  Before, building it panicked.
+- New `has_fonts` in `craft-font-os-fontconfig` tells whether fontconfig has any font.
+
+### craft-image-codecs: the rows of a PNG can be read from a saved place
+
+- New: `PngDecodeRows::seek_rows` gives a `PngSeekRows`, which reads rows one at a time from the last saved place at or
+  above a row. It saves places in a `PngRestarts` as it reads, spread evenly over the image and within the bytes the
+  caller sets, so a later read of rows far down a large image does not decompress the file from the top. The rows have
+  the samples that `PngDecodeRows::step_stream` gives. Interlaced and animated files are refused.
+- A palette PNG whose palette is cut inside a color or has more than 256 colors is an error. It made the decoder panic.
+
+### craft-ui-contract, craft-ui-canvas, craft-timeline, craft-draw, craft-pages, craft-imaging, craft-audio: `SetValue` reaches every control that offers it
+
+- An AccessKit `SetValue` request now edits these controls, which offered it and ignored it. The value is kept inside
+  the control's range, and a request during a drag of the control does nothing.
+  - `CanvasScrollbars`, the bar of a `TimelineView`, the take bar of a `LinedScript`, and `TimelineOverview` scroll.
+  - `Guides` moves a guide.
+  - `TimelineRuler` moves the playhead, the work area, the In/Out range and their ends, each to a frame or to
+    a limit of its range, which can be off the frame grid.
+  - `MarkerStrip` sets where a marker ends, and `WaveformStrip` sets a grip.
+  - A clip's gain and fade handles, the level of a flat value line and the bends of a value line report one `Set`.
+  - `SymmetryHandles` turns the axes, `OffsetHandles` sets a handle's value, `VerticalRuler` moves a row border, and
+    `BlurPinsOverlay` sets a pin's amount and selects the pin.
+- `Numeric::settable(false)` marks a number that is only shown: its node offers no `SetValue`. `Progress`, a `Text` with a
+  number, the audio `LevelMeter`, `LoadHistory`, the hue control of `ColorHud`, the pins of the warp overlays and
+  `StepLane` bars without `bar_controls` use it. Those step lane bars and the hue ring of `ColorHud` also offer no
+  Increment or Decrement. A read-only control's numeric parts offer none of `SetValue`, Increment or Decrement.
+  Code that builds a `Numeric` with a struct literal has to give the new field `settable`.
+- In a browser, the accessibility mirror shows an enabled slider that offers no `SetValue` as an element with the
+  role `slider` in place of a range input, which the browser moved without the app. A disabled slider stays a disabled
+  range input.
+- `VerticalRuler`: the lowest value of a row border's node is the border before it.
+- `TimelineRuler`: a drag of one end of a work area or an In/Out range that is off the frame grid leaves a frame at
+  least. Before, the end could snap closer to the other end.
+- `Guides`: a guide outside its movement range stays where it is when it takes the keyboard focus. Before, the focus
+  moved it to the nearest end of the range.
+- `Cx::take_scroll_value` reads the request on a scroll bar that a component declares with `PartsCx::scroll` and
+  publishes as a numeric accessibility node offering `SetValue` for the same part.
+- `ValueLine::read_only` marks a line whose host takes no edits: its nodes offer no numeric action.
+
+### craft-affinity, craft-media: an app can end a read when memory runs out
+
+- New `craft_media::ByteSource::check_memory`. `craft_affinity::read_from`, `preview_from` and `Archive::open_from` ask
+  it before they allocate memory for a range of the file, the tables of the archive, an unpacked entry, the objects of a
+  stream, or the pixels of a layer or an embedded image. An error from it ends the read with `Error::Io` and the kind
+  of that error. By default every allocation may go ahead, so other implementations of `ByteSource` compile unchanged.
+- When one of these allocations fails, the read ends with `Error::Io(ErrorKind::OutOfMemory)`. Before, most of them ended
+  the process, and a list of values gave `Error::Limit("not enough memory for the document stream")`.
+- `craft-affinity` has a text of its own for each pixel limit. `Error::Limit("embedded image pixels")` is now "embedded
+  images beyond the pixels one document may hold" when `max_pixel_bytes` runs out, and "an embedded image of more than 64
+  megapixels" for one image. A layer that is too large even at the lowest resolution has the warning "pixel layers too
+  large to read at any resolution (left out)". The warning "pixel layers too large to read (left out)" stays for a layer
+  whose stored tiles don't fit in what is left of `max_total`.
+
+### craft-svg, `vendor/usvg`: a filter primitive covers its inputs by default, and one without an area stays alone
+
+- In an SVG filter, a primitive that reads only the results of other primitives takes the `x`, `y`, `width` and `height`
+  it lacks from the union of their subregions. Before, it took them from the filter region. A blur of a small `feFlood`
+  is now cut at the edges of the flood, and a drawing with such a filter can look different. A primitive that reads
+  `SourceGraphic` or another standard input still covers the filter region, and so do `feFlood`, `feImage`,
+  `feTurbulence` and `feTile`.
+- A primitive with a zero or negative width or height gives a transparent result, and the primitives after it are drawn.
+  Before, the filter ended there. An `feTile` of a result outside the filter region is transparent too, and before it
+  cleared the whole filter. The parsed tree has such a primitive as a transparent `feFlood`.
+- An `feConvolveMatrix` with an `order` such as 65536 gives a transparent result. Before, reading it panicked in a debug
+  build, and a release build kept a matrix without values.
+- Drawing refuses a filter whose region, or the subregion of a primitive in it, reaches more than 2^29 pixels from the
+  origin. Before, a subregion that did not fit in 32 bits panicked in `resvg`.
+- `usvg::Tree::to_string` writes `x`, `y`, `width` and `height` for every primitive.
+- An app that takes `vendor/usvg` through its own `[patch.crates-io]` entry moves that entry to get the change.
+
+### craft-svg: the checks and the path reader use a plain `href` before `xlink:href`
+
+- Of two references on one element the plain `href` counts, in either order, as in usvg 0.48. The depth check of
+  `craft_svg::tree` followed both, so it could refuse a drawing with `Error::TooDeep` over a reference that isn't used.
+  `ImageResolver::check_document` counted a damaged image in the reference that isn't used and missed one in the
+  reference that is.
+- `craft_svg::paths` took the first of the two on a `<use>`, so it could read another shape than the one that is drawn. An
+  `href` in a namespace other than that of XLink is no longer read as a reference.
+- An app that checks a drawing with `craft_svg::tree` and converts it with a usvg of its own needs usvg 0.48 or later:
+  0.47 takes `xlink:href` first, and the depth check no longer follows that one.
+
+### craft-ui-contract, craft-ui-widgets, craft-ui-panels, craft-ui-canvas: `SetValue` for ratings and dividers
+
+- An AccessKit `SetValue` request with NaN or infinity does not reach a component and does not move the focus, so
+  `Intents::take_set_value` and `take_set_value_at` return only finite numbers. A component of your own needs no check
+  for them. Before, NaN and negative infinity picked the first entry of a `Select`, and positive infinity picked
+  its last. A plain egui widget, such as `egui::DragValue`, still gets the request.
+- `Rating`, and the stars of a tile in a `TileGrid`: an AccessKit `SetValue` request sets the rating. Before, only
+  Increment and Decrement worked. The browser's accessibility mirror offers no field that sends this request for them.
+- An AccessKit `SetValue` request moves a divider in `DockColumn`, `IconicColumn`, `SplitArea`, `StackSections`, and
+  `SplitViews`. Before, only Increment and Decrement worked.
+- Clicking the stars of a read-only tile in a `TileGrid` leaves its rating unchanged.
+
+### craft-pdf: an app sets how much of a PDF's structure opening it reads
+
+- `syntax::DecodeLimits`, which `OpenOptions` holds, has three more limits: `with_max_xref_entries` (the objects the
+  cross-reference data locates), `with_max_xref_sections` (its sections) and `with_max_page_tree_entries`. The defaults
+  are the numbers that were fixed before: 8,388,607, 256 and 100,000. An app that opens larger files raises them after
+  it has checked the size of the file and the free memory.
+- New `syntax::Pdf::objects_left_out_at_limit`: the file was read from its object headers and has more objects than the
+  limit, so some of them read as missing. An app can warn, or open the file again with a higher limit.
+- In such a file, an object stream past the limit no longer changes which object stream other objects are read from, and
+  a later copy of an object in an object stream still replaces the earlier one. An encrypted file whose encryption
+  dictionary is past the limit does not open; it is not read as an unencrypted one.
+- When a file read from its object headers has two copies of an object stream, an object that is only in the earlier copy
+  reads as missing. Before, it could read as another object of the later copy.
+- An encrypted file that is read from its object headers gives `LoadPdfError::Decryption` for a wrong password or an
+  unsupported encryption. Before, it gave `Invalid`, so an app could not ask for the password.
+- A file whose last update is cut off does not open when the page tree of that update is past the limit. Before, the
+  pages from before the update were shown.
+- A file with many cross-reference sections takes no more of the stack than one with a single section, and only one
+  section is held in memory beside the table it is added to.
+
+### craft-font-store: only the user removes a source, and one address is one source
+
+- `FontStore::remove_user_source` returns `Error::NotAllowed` for an agent, as `add_user_source` and
+  `replace_user_source` do.
+- `fetch_indexes`, `update_indexes` and `refresh_indexes` leave out a source that another app removed while a later
+  source was downloading.
+- After checking the caller and any new address, `add_user_source`, `replace_user_source` and `remove_user_source`
+  return `Error::Io` if `settings.json` can't be read and leave the file as it is. Adding a source used to write a new
+  file without the sources it had, and changing one returned `Error::SourceNotListed`.
+- An address that sends the same request as a listed one, such as one with another `#fragment`, is already listed.
+- New `is_source_address` tells whether an address can be added, and `same_source_address` whether two are one source.
+  `craft-font-manager`'s `FakeStore` uses both, so it refuses a bad port or percent escape too.
+
+### craft-menu: the shortcut summary names a command's submenus
+
+- `summary::text`, `summary::text_for` and `summary::html` write the submenus of a command before its label, as the
+  Keyboard Shortcuts table shows them: `Scripts › Print › Run` under File. Before, they wrote the label alone, so two
+  scripts of the same name in two folders had the same name in the summary.
+- The message about a shortcut in use dropped a holder whose shown name matched another's. The message and the detail
+  pane now name holders of the same label with their menus when they have any.
+- In `Layout::CommandLists` the line under the New Shortcut field names every command that the shortcut conflicts
+  with. Before, it named the first one.
+- Empty parts of a menu path are left out of the names in the table and the summary.
+- Where the summary writes the scope of a shortcut that has another scope than its command, it names a panel by the
+  label from `Scopes::with_labelled_panel`. Before, it used the panel's id.
+- The table and the message about a shortcut in use name the application scope with the dialog's own word for it
+  (`keyboardShortcuts.application`). Before, they looked for a row `Application` in the app's catalog.
+
+### craft-pdf: SVG in a PDF is read with the usvg of craft-svg
+
+- `craft_pdf::write::svg` parses with usvg 0.48.1, the version craft-svg uses, where it had usvg 0.47.0 from crates.io.
+  The fixes in `vendor/usvg` now reach drawings in a PDF too, with the same `usvg` and `simplecss` entries in your
+  `[patch.crates-io]` as for craft-svg. `write::svg::usvg` is `craft_svg::tree::usvg`, so the options and the font
+  database are the types that craft-svg takes.
+- `vendor/krilla-svg` is a copy of krilla-svg 0.8.1 that draws from this usvg. It needs no entry in your
+  `[patch.crates-io]`. `write::svg::SvgSettings` is the type of this copy. An app that names usvg 0.47, fontdb 0.23 or
+  krilla-svg for this module takes the types from `write::svg` and `write::svg::usvg` instead. Fonts the database names
+  by file (`Source::File`) are read into memory and share a 512 MiB read limit per drawing. `Document::draw` returns
+  `Error::Draw` if a file that `Document::parse` could read can't be read within the limit any more or contains invalid
+  font data by then. Already mapped fonts (`Source::SharedFile`) and in-memory fonts (`Source::Binary`) are used as is.
+- With usvg 0.48, a drawing with a `viewBox` and only a width or only a height keeps the proportions of the `viewBox`,
+  and a plain `href` goes before `xlink:href`. Text of weight 400 in a variable font is drawn at 400, also when the
+  font's own default is another weight, and the underline and the baseline follow the axes that the drawing sets.
+- `max_style_parts` of the options also counts for the SVGs embedded in the drawing, and one past it is left out and
+  counted in `Document::omitted_svgs`. The new `craft_svg::tree::EmbeddedAllowance::check_text_for` takes the limit and
+  the style sheet from the options of the conversion.
+
+### craft-geom: the compiler warns when the answer of a smoothing call is dropped
+
+- `SubPath::smooth_anchor` and `Anchor::smooth_between` are `#[must_use]`. They return `false` and change nothing when
+  the neighbors give no direction. Code that ignores the result now gets the `unused_must_use` warning, which is an
+  error in a build that denies warnings. Handle `false`, or write `let _ =` where the result does not matter. An anchor
+  that is already smooth with both handles still gives `true`.
+- When computing new handles, both return `false` if a neighbor is non-finite or a new handle would be.
+- For a subpath with anchors, `usize::MAX` no longer panics with overflow checks. `smooth_anchor` returns `false`,
+  and `segment` and `segment_is_line` wrap the index around the anchor count.
+
+### craft-keymap, craft-menu: an open Keyboard Shortcuts dialog follows a replaced keymap
+
+- When an app replaces the keymap while the dialog is open, the table shows the new names, menu paths and icons of
+  commands that keep their ids and places, and the keyboard pane shows new default shortcuts. Before, both kept the old
+  content until the view or the user's shortcuts changed.
+- New `Keymap::basis` and `Keymap::has_basis` tell a cache built from a keymap whether the catalog, the scopes, the
+  platform, the reserved chords or the shared tool keys are still the same.
+- A second `Keymap::with_reserved` brings back the default shortcuts that only the first call's chords dropped. Before,
+  they stayed dropped.
+
+### craft-pathops: Pathfinder operations can report shapes they cannot combine
+
+- New `try_pathfinder_woven` and `try_regions_woven` return a `PathOpsError` when the edges of the shapes cross too often
+  or the shapes are not valid. `pathfinder_woven` and `regions_woven` still give no shapes then, which looks the same as
+  an operation that leaves nothing. For Unite, `try_pathfinder_woven` also fails when only one of the shapes is refused,
+  which `pathfinder_woven` leaves out of the union.
+
+### craft-ui-widgets, craft-ui-contract, craft-behavior: a slider bound to NaN or infinity has no value
+
+- `Slider`, `SliderField`'s slider, `RangeSlider`, `AngleDial` and `PointPicker` treat a bound NaN or infinity as a mixed
+  value: they show no thumb, fill or needle where a mixed value shows none, and the first step counts from the same place.
+  Before, an arrow key on a slider bound to NaN went to the start of its range. `ThumbRow` already did this.
+- A `Fader` bound to infinity shows no cap, and its value does not read `floor_text`; the marks on its scale stay. Bind a
+  silent fader to the start of its range.
+- Assistive technology gets no number for a `Numeric` whose value is NaN or infinite.
+- A drag that starts at NaN can commit even when the app keeps NaN until release.
+- A drag of one end of a `RangeSlider` goes on when the other end is NaN, and when the app stores the ends in `f32`.
+  Dragging the body requires two finite ends.
+- `same_in_f32` and `same_in_f32_at` treat two NaNs as the same value and match infinity only to itself.
+
+### craft-dwg: the unpacked size of a DWG section follows the DWG limit
+
+- With `StreamLimits::max_dwg_bytes` or `Limits::max_dwg_bytes` over 512 MiB, one section of the drawing may unpack to
+  twice that limit. Before, a drawing whose objects unpack to more than 1 GiB was refused whatever limits the caller
+  set. With the default limits a section still unpacks to at most 1 GiB.
+
+### craft-svg, `vendor/usvg`: a filter primitive in box units covers the filter region by default
+
+- In an SVG filter with `primitiveUnits="objectBoundingBox"`, an `feFlood` or `feImage` without `x`, `y`, `width` and
+  `height` covers the filter region. Before, it covered only the object's box, which cut a drop shadow made with
+  `feFlood` at the edges of the object.
+- An attribute that is present is a part of the object's box for every primitive. Before, primitives other than
+  `feFlood` and `feImage` took parts of the filter region, so a drawing that sets these attributes can look different.
+  `resvg` still draws `feOffset` without a cut at its own attributes.
+- The SVG writer of `craft-pdf` reads drawings with usvg 0.47 and does not have this change.
+- An app that takes `vendor/usvg` through its own `[patch.crates-io]` entry moves that entry to get the change.
+
+### craft-font-catalog, craft-font-manager: hidden characters and combining marks do not decide the font
+
+- `cluster_face` keeps a font that lacks a character the shaper hides, such as a zero-width space, a word joiner, a
+  direction mark, a combining grapheme joiner or a Mongolian variation selector. Before, such a character moved its whole
+  cluster to a fallback font. A cluster of hidden characters alone needs glyphs for those characters or a font with a
+  space. A cluster made only of controls, joiners, or the variation selectors skipped by `drawable_characters` needs
+  no glyph.
+- New: `cluster_face_with_rules` is `cluster_face` with the `ShaperRules` of each face, which decide the few Bengali,
+  Devanagari, Hebrew and Tamil letters that compose only in some fonts. `ShaperRules::in_face` reads them from the
+  face's file data. `cluster_face` uses the default rules. In both functions, Hebrew, Arabic, Telugu, Thai and Tibetan
+  marks are now ordered as the shaper orders them.
+- New: `is_hidden`, `cluster_characters`, which gives the characters a font draws a cluster with, and
+  `composition_characters`, which gives the letters and parts a font cut to a text needs and can include characters
+  already in the text.
+- The font picker shows a sample typed with combining marks, such as `e` followed by U+0301, in a family that has the
+  letter and the composed letter and no glyph for the mark. Hidden characters in the sample no longer replace it with the
+  family's name. A sample cut from a large font file has the composed letters too.
+- On-demand font preview requests include composed letters when they fit within the request limit. A loaded preview also
+  shows selected document text whose marks it draws with composed letters.
+
 ### craft-dialogs, craft-host: a file that appears after a Save panel closes is asked about
 
 - `FilePanels` looks whether a file is at the answered name as the Save panel closes. When none was there and another
@@ -26,6 +662,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A link that wraps, document text (`Text::spans`), `SelectableText` with `multiline` and `DetailText` with `wraps`
   report their widest word as their least width, and document text that elides its readable least. Before, they
   reported their whole line, so a short row cut the button beside them.
+- A `StatusCard` reports the widest word of its text and of the texts it reserves room for as its least width, so in a
+  short row it takes more lines before the button beside it is cut. In a bar nothing changes.
+- A text that wraps and fills the height of a column (`Sizing::Fill`) uses the column's width for its least height,
+  including `WordRun` and a button's wrapped detail. Before, wrapping at the least width could push later items out
+  of the column, and a wrapping text with a sample kept only one line. `MeasureCx::least_band` gives the wrapping width.
 - An elided text in a `RowAlign::SpaceBetween` row narrows before a button inside a `Row` or a `Stack` in that row. Before,
   the button could be cut in a row a few points too narrow.
 - A container inside a short row is measured again when the row gives it more room and a text or a label in it was cut.
@@ -7110,6 +7751,151 @@ Breaking (migrate as shown):
   `wasm32` a range whose sum overflows `usize` is reported as out of range instead of
   overflowing. The remaps rely on this check.
 
+### craft-scanner: document acquisition
+
+- Move the reusable part of PdfCraft's scanner work (storytold/pdfcraft#9274) into a shared crate.
+  Query capabilities before submitting a job. Acquire from a local eSCL address, an installed Windows
+  scanner or a Linux SANE driver. Apps choose the scanner, confirm the scan and build the document.
+- Linux, Android and macOS discovery checks the OS route and binds each TCP socket to the receiving
+  interface. Elsewhere use a known local address or an installed scanner where supported. TWAIN is
+  outside this extraction.
+- Retain completed transfers on cancellation and report partial results. Jobs sharing a device ID
+  share a lease and cooldown within one process. A separate app can still submit a job.
+- Keep discovery routes scoped to their link and host. Keep the capability peer through eSCL acquisition
+  and cleanup. Both documents and errors expose `check_before_retry()` when the job is unconfirmed.
+  The device stays reserved after cooldown until the caller independently checks and confirms it is idle.
+  Report the source after an uncertain feeder check and preserve transfer counts and feeder faults.
+- Keep the device reserved during pending Linux cleanup. On Windows, retry completed files after a stop
+  and tell the caller which temporary folder to check if cleanup is pending or fails.
+- Pass every discovered route intact to the scanner client, numeric addresses and their `mdns-link`
+  fragments included, so it can check the link and the destination.
+  Check the OS route before each discovered connection, including IPv6. Keep automatic source selection
+  and retries on one peer. Withhold the HTTPS hostname when the host also advertises loopback.
+  Windows retains the device and scan folder until the watcher confirms that the job ended. An unfinished
+  feeder job blocks glass fallback.
+- Report whether Windows confirmed cancellation, completed the scan, returned an error or
+  left the stop unconfirmed. Preserve that outcome with recovered pages and on failure.
+- Separate restricted scanner routes, retain shared manual reservations and check PDF framing at cancellation.
+  Publish expired discovery routes promptly, use child-only Linux interrupt masks and keep NetBSD browsing unsupported.
+- Keep eSCL endpoint reservations and complete framed PDFs during cancellation. Track both
+  address families and listen on both discovery sockets. Use Linux acquisition evidence for
+  hardware settings. Check Windows cropping support and recover the final list after status loss.
+- Keep numeric routes for UTF-8 scanner names, exclude departed links from follow-up queries
+  and report route verification timeouts. Preserve Windows stop outcomes after a status read fails.
+- Check Windows scan limits during transfer and at completion, including pending files.
+  Apps can select a spool directory with `WindowsJob::acquire_in`. Windows can continue
+  writing after cancellation, so the scan limits cannot enforce a disk quota. The scanning process
+  holds its scan folder open against deletion until the job has ended, and Windows closes that handle
+  when the process ends; add `windows_scan::scan_folder_in_use`, so an app, also after a restart,
+  deletes a left folder only once no running scan holds it. A scan whose folder cannot be held does
+  not start.
+- Keep IPv4 discovery active alongside IPv6, validate service hosts and retry missed questions on
+  the correct links. Bound route checks by the transfer deadline and retain independent diagnostics.
+  A missing completed Linux feeder page blocks automatic glass fallback.
+- Make the Windows Runtime ready through `windows-core`'s safe factory call, so the crate builds for 32-bit
+  Windows again. A thread outside any apartment joins the process's multithreaded apartment; a caller's own
+  apartment is kept.
+- Report WIA's reason when Windows refuses to open a scanner. A device still finishing a cancelled job
+  now fails as `Busy`, which a caller can retry, instead of `Other`.
+- Wait out a busy or locked Windows scanner when it opens: `WindowsScanner::open_with_busy_wait` retries that
+  refusal for up to 30 seconds by default, `with_open_busy_wait` sets the wait for the reopen of `prepare` and
+  acquisition, and zero makes one attempt. Only the opening is retried, for WIA's busy and device-locked codes, and
+  only while the open operation has not started or has ended; a warming-up scanner, a failed status read, the
+  capability probes, configuration and submission are never retried, so no job is submitted twice. A busy refusal
+  in those steps names the step it came from. `prepare_until` takes a cancel callback, and an exhausted wait
+  returns the last busy refusal, never `Resting` or `Offline`.
+- Report Windows' own error code beside the kind: `ScanError::windows_code` and `WindowsScan::windows_code`.
+  Windows can report a failure as an unspecified error with nothing scanned.
+- Add `SaneJob::acquire_in`, so an app chooses where `scanimage` writes its pages, as `WindowsJob::acquire_in`
+  does on Windows.
+- On Linux, name a scan folder the crate could not remove in the scan's warning or error, also when an automatic
+  scan goes on to the glass. A driver still stopping, or a group member that outlives a kill, keeps the folder and the
+  lease until no process of the group is left, and the warning says so; the folder stays until the scan has collected
+  its pages. A clean scan or query stops any group member that outlives its driver. The folder is marked with its
+  driver's group and the scanning process before the driver starts, and a scan whose folder cannot be marked does not
+  start. Add
+  `linux_scan::scan_folder_in_use`, so an app, also after a restart, deletes a left folder only once neither the
+  instance that ran the scan nor any process of its driver group runs. Whether they run is asked with an empty signal,
+  which reaches another user's processes even where `/proc` hides them: only "no such process" counts as ended. A folder
+  written from another process namespace, such as another container, from another system sharing the directory, or before
+  this system last started, is always in use. Add `linux_scan::scan_folder_from_another_boot`, which says whether a
+  folder's marker names another boot ID than the current one. That alone does not free the folder: another system, or
+  a container with its own boot ID such as systemd-nspawn gives each one, may still be scanning into it; only an app
+  that knows neither uses the directory may delete such a folder after a restart. Add `linux_scan::take_unremoved_scan_folders`, which names each folder whose removal,
+  left until its driver stopped, then failed, with the reason. It does not count the calling
+  process, so an app also leaves alone the folders its own scans are still using.
+- On Linux, a clean scan whose group leader is slow to exit keeps its lease and folder, so no cooldown follows it; a
+  driver that exits successfully without a page has its group stopped; a page density of zero reports an unconfirmed
+  resolution, not 0 dpi; a relative `SANE_CONFIG_DIR` still works while `scanimage` runs in the scan folder, as does
+  a configuration in the app's working directory, which SANE searches by default, and a relative one that cannot be
+  resolved there is refused before the scan starts; a size
+  the driver does not read back no longer counts as covering the paper; a size, source or colour the device sets
+  itself is read back too, and a change since it was listed that would crop the paper or scan another source or colour
+  is refused when the job is prepared, as is a source, colour or sides the job sets that the driver does not keep;
+  the scan then reports them as unconfirmed, with its source as the device's
+  default, since they may still change before the scan; a note that a setting was not confirmed starts no rest of the
+  device on its own; a driver that fails after saying the feeder is out of documents still reports that failure with
+  the pages it kept, and with no page that failure is the scan's error, not an empty feeder an automatic scan would
+  answer with the glass; a driver that had to be killed while it still ran, a scan ended by a panic included, leaves a
+  check that the scanner is idle with the scan or its error (`SaneScan::check_before_retry`) and with the refusal of
+  the device's next job, as its job on the scanner may still be open; a job holds its driver's own device name as
+  well as a device ID given with `with_device_id`, so jobs prepared before and after that call exclude one another;
+  a completed page that cannot be read no longer costs the pages completed after it; a feeder's own duplex switch
+  is checked when the job is prepared, and leaves the scan's source unconfirmed; a PNG chunk length that would
+  overflow a 32-bit address gives an unknown resolution, not a panic; and a scan folder path past the system limit
+  is refused before the driver starts, counting the `.part` suffix a page's file has while it is written.
+  `SaneScanner::open` and `SaneScanner::prepare` start a driver that opens the scanner, so they take the device's
+  slot first: they return `Busy` while a job of the device runs in this process, and `CheckRequired` while one that
+  may still be running waits for its check, as a settings change does on Windows. A rest alone does not refuse them.
+  `SaneScanner::open_with_device_id` opens under a physical device ID, so opening is also refused beside another
+  route's job on that device.
+  A scan folder's marker is removed last, so a folder whose removal stops part-way still says whose it was.
+  A driver that offers only one of `--x-resolution` and `--y-resolution` keeps its resolutions, and the pages' own
+  density then says what the scan's resolution was. A source, colour or sides setting the driver reads back as
+  inactive is reported as unconfirmed. A page is returned
+  only when its chunks make a whole PNG file, checksums included; the image itself is not decoded.
+- On Windows, the feeder's whole area is found with larger page sizes and both orientations; a fault while reading a
+  scanner's settings or probing its resolutions or its cropping, such as the device being busy, is reported instead of
+  "unsupported" when no setting survives; a page size and orientation
+  are selected in whichever order the driver takes; a stop that ends in a Windows error, such as a jam, keeps that
+  error's reason and code; the folder of pages a stop keeps lies inside the scan folder and is removed, or named,
+  with it; a file the final list cannot name is read from the scan folder, when the job completed, and the list's
+  failure keeps Windows'
+  code; a page saved before a stop stays in the scan, in its place and with a warning, when the final list leaves it
+  out; the file limit, when it falls among complete files created at one moment, keeps those up to it; a final list
+  that names no file no longer costs the completed files still in the scan folder; a file known to be completed
+  before a stop is read again after it also when later files were created at its moment; a kept file the driver still
+  had open as the stop was asked for is read again once the job has stopped; a final list that names fewer files
+  than Windows counted no longer costs the completed files still in the scan folder, which are kept in their places
+  with a warning; a link put in a scan file's place is refused, not followed; a page saved before a stop keeps its
+  place when the final list can be read only in part; a final list that fails with no page read gives its own
+  kind of error; a scan whose kept pages rest on Windows' count of completed files alone, with no list naming them,
+  says so in its warning; a page saved before a stop that the final list names is read again from its file, so
+  bytes saved while the driver was still writing it are not returned, also when a later entry of the list cannot
+  be read; such a page whose file is still there and cannot be read again is tried once more, then keeps its saved
+  bytes and fails the list; a file the final list names that cannot be read no longer costs the other completed
+  files still in the scan folder, and one that is gone leaves its place to no file the driver had not finished; a
+  completed page that still cannot be read when a stopped scan returns is said in the warning; and a settings
+  change is refused
+  with `CheckRequired` while a job that may still be running waits for its check.
+- Merged capabilities offer an automatic source only from one native driver that has both a glass and a feeder.
+- eSCL replies are limited after decompression as well; the connection time is shared only by addresses that pass
+  the route check, and checking an alternative, also one that passes, leaves a verified address at least half of
+  it; a job the scanner reports cancelled keeps a feeder fault reported with it in its reason; a cancel the scanner
+  reported keeps the reason of a document rejected with it; discovery keeps its HTTPS hostname routes when a host also
+  has a link-local address, publishes route changes that arrive without a reply, also before an exchange that sent
+  nothing is retried, gives a target whose name a URL host cannot hold, such as one with an underscore, its numeric
+  routes, and reports `Unsupported` where the system cannot bind a socket to an interface; a timed read from a
+  discovered scanner that a signal interrupts is tried again within the time left, not reported as unreachable; and
+  a hostname route for one advertised address connects to that address, also when a lookup of the name would return
+  only another of the host's addresses; the document size limit holds for the PDF an inspector returns as well; and
+  discovery counts the services and hosts it remembers for each link, so one network's records cannot keep another
+  network's scanners out; a scanner whose host name has a backslash in it, or is as long as DNS allows, is
+  listed; and an eSCL scanner known to count pages whose count is larger than the documents received, with no PDF
+  inspector to count their pages, returns its PDFs with a `warning` that the scan could not be confirmed complete.
+- A Linux scanner driver that a signal ends while it scans, with no stop asked for or by another signal than the
+  interrupt a stop sent, leaves the device waiting for its check (`check_before_retry`), as a driver killed here does.
+
 ### craft-scraft-format: a plugin's own values of driven parameters
 
 - `Insert::own_params: BTreeMap<String, f32>`: the plugin's own values of parameters the host was driving when `state`
@@ -7147,6 +7933,28 @@ Breaking (migrate as shown):
 - `BoxReadout`, set once at the app's root, picks how a `TransformBox` writes the readout beside the pointer. `Compact`
   shows whole pixels in pixel rulers, a move as an arrow and a distance along each axis, and a turn as the angle alone.
   The default, `Labelled`, reads as before.
+
+### Image readers: an OpenEXR display window counts at its image's size, and AVIF skips an impossible crop
+
+- `craft-image-codecs`: `Limits::max_alloc` counts an OpenEXR image that opens on its display window at its own channels
+  and sample size. Before, every pixel of the window counted as 16 bytes, so a gray half-float image was refused at an
+  eighth of the limit. `exr_stream` counts the two or four F32 channels of its bands. `exr_info`, `decode_exr_channels`
+  and `decode_cryptomatte` do not use the display window's size and no longer refuse a file because of it.
+- `probe_size` and the decoder skip the clean aperture (`clap`) of an AVIF file when it is smaller than one pixel on a
+  side or ends half a pixel or more outside the image. The file opens uncropped, and its rotation and mirroring still
+  apply. Before, an aperture outside the image was moved or cut to fit.
+- `craft-design-lint`: `test-lint` has the new rule `image/copied-samples`. It reports `Image::from_u16`, `from_f16` and
+  `from_f32` outside test code in `craft-image-codecs` and `craft-raster-codecs`, because they copy the samples that a
+  decoder just filled. A `// image/copied-samples: allow(<reason>)` marker exempts a call.
+
+### craft-heif: an impossible clean aperture opens the whole image
+
+- `probe`, `decode`, `decode_ne_bytes` and `decode_thumbnail` skip a clean aperture (`clap`) that is smaller than one
+  pixel on a side or reaches outside the image after it is rounded to whole pixels. The image opens uncropped, and its
+  rotation and mirroring still apply. Before, `decode` returned `Error::Malformed`, and `probe` returned the size of the
+  crop for an aperture that was only shifted outside the image. `craft-image-codecs` opens such HEIF files too.
+- A photo whose `clap` has a zero denominator is still refused with `Error::Malformed`, as an AVIF file is. A thumbnail
+  with such a box is still passed over.
 
 ## v0.1.0 — 2026-10-12
 
