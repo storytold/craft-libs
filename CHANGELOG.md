@@ -4,6 +4,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-timeline: an FCPXML export with a frame rate of zero no longer panics
+
+- A project can hold media or a sequence with a frame rate of zero, for example from a damaged file. The FCPXML writer
+  divided by it. It now writes such an item at the default rate, which the crate already counts its frames at.
+
 ### craft-theme: a theme can colour each bar of a window
 
 - New colour roles `surface.menu_bar`, `surface.options_bar`, `surface.tool_bar` and `surface.status_bar`

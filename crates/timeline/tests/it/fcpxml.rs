@@ -1328,3 +1328,23 @@ fn a_time_map_too_slow_to_tell_from_zero_is_a_freeze() {
         assert!(clip.speed > 0.0, "{value}: speed {}", clip.speed);
     }
 }
+
+/// A project can hold a frame rate of zero, on a clip's media or on the sequence. Export then
+/// counts and writes at the default rate, as the rest of the crate does, and does not divide by zero.
+#[trial]
+fn a_frame_rate_of_zero_exports_at_the_default_rate() {
+    for (media_rate, seq_rate) in [(FrameRate { num: 0, den: 1 }, FrameRate::FPS_25), (FrameRate::FPS_25, FrameRate { num: 0, den: 0 })] {
+        let mut p = Project::new("zero");
+        let m = media(&mut p, "/media/a.mov", true, false, media_rate);
+        p.item_mut(m).and_then(|i| i.as_media_mut()).unwrap().info.start_timecode = Some(10);
+        let s = sequence(&mut p, "cut", seq_rate, false);
+        clip(&mut p, s, TrackKind::Video, 0, m, 0..50, 0);
+        let (imported, text, report) = roundtrip(&p, s, Format::Fcpxml, &xopts());
+        assert!(!report.mentions("invalid frameDuration"), "{text}");
+        let read = imported.project.sequence(only_seq(&imported)).unwrap();
+        assert_eq!(read.settings.frame_rate, seq_rate.sane());
+        assert_eq!(read.video_tracks[0].items[0].duration, seq_rate.tick_of(50));
+        let info = &imported.project.items.values().find_map(|i| i.as_media()).unwrap().info;
+        assert_eq!((info.video.as_ref().unwrap().frame_rate, info.start_timecode), (media_rate.sane(), Some(10)));
+    }
+}
