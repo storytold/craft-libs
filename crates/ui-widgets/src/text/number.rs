@@ -506,6 +506,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     format: Option<NumberFormat<'a>>,
     /// The app's text form, read from the resolved props at the start of each step that writes a number.
     app_text: Option<&'static ValueText>,
+    /// The least and most decimals that text gives the field.
+    app_decimals: Option<RangeInclusive<usize>>,
     /// The unit of a number whose unit the host shows as a control of its own ([`unit_beside`](Self::unit_beside)).
     unit_beside: Option<UnitKind>,
     #[style_key]
@@ -895,6 +897,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             desktop_scrub: false,
             format: None,
             app_text: None,
+            app_decimals: None,
             unit_beside: None,
             status_zoom: false,
             field_look: super::FieldLook::default(),
@@ -1186,6 +1189,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let bar = self.keys.unwrap_or_else(|| env.get()) == NumberKeys::Bar;
         self.options.enter_leaves |= inline || bar;
         self.options.restore_on_escape = bar;
+        self.app_decimals = self.app_text.and_then(|_| self.number_codec(&env.units()).text_decimals());
     }
 
     fn shown_kind(&self) -> Option<UnitKind> {
@@ -1556,7 +1560,9 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             };
             let max_decimals = self.display_max_decimals.or(self.typing_decimals).or(self.max_decimals);
             let codec = NumberCodec::new(reader, *self.shown_decimals(max_decimals).end());
-            if self.fixed_decimals.is_some() || self.step_decimals(max_decimals).is_some() || self.percent_decimals(max_decimals).is_some() {
+            if let Some(decimals) = &self.app_decimals {
+                codec.at_least(*decimals.start())
+            } else if self.fixed_decimals.is_some() || self.step_decimals(max_decimals).is_some() || self.percent_decimals(max_decimals).is_some() {
                 codec.fixed()
             } else {
                 codec
@@ -1564,9 +1570,12 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         })
     }
 
-    /// The decimals the field shows: its codec's (all of them at the stepped precision), fixed or maximum precision,
-    /// its step's at the stepped precision, a percent field's own, else its unit kind's.
+    /// The decimals the field shows: those of the app's text, its codec's (all of them at the stepped precision), fixed
+    /// or maximum precision, its step's at the stepped precision, a percent field's own, else its unit kind's.
     fn shown_decimals(&self, max_decimals: Option<usize>) -> RangeInclusive<usize> {
+        if let Some(app) = &self.app_decimals {
+            return app.clone();
+        }
         if let Some(step) = self.step_decimals(max_decimals) {
             return step..=step;
         }
@@ -1857,9 +1866,11 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             let whole_popup = self.whole_only && self.popup_slider.is_some() && !self.step_keeps_decimals && self.stepper.is_none();
             let (low, high) = if whole_popup { whole_bounds(rule.low, rule.high, self.scale) } else { (rule.low, rule.high) };
             let step = if whole_popup { whole_step(rule.step) } else { rule.step };
+            // Alt's tenth would leave a digit the app's text does not show, so the notch is a whole step, as a key's is.
+            let hides_tenth = self.app_decimals.is_some() && !fine_shows && !proportional;
             let fine_step = if whole_popup {
                 (step / LARGE_STEPS).round().max(1.0)
-            } else if self.stepper.is_none() && !proportional && !self.stores_offset(step / LARGE_STEPS) {
+            } else if hides_tenth || (self.stepper.is_none() && !proportional && !self.stores_offset(step / LARGE_STEPS)) {
                 step
             } else {
                 step / LARGE_STEPS
@@ -1914,7 +1925,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 None if self.wheel_steps_on_grid(cx) => wheel_notches(&steps, ValueAxes::Both, &wheel, rtl, wheel_rule)
                     .and_then(|turn| {
                         let notches = turn.direction * turn.count.min(MOST_WHEEL_NOTCHES) as i32;
-                        let scale = if self.whole_steps { turn.scale.max(1.0) } else { turn.scale };
+                        let scale = if self.whole_steps || hides_tenth { turn.scale.max(1.0) } else { turn.scale };
                         let next = if whole_popup {
                             self.whole_popup_step(rule, from, notches, scale, false)?
                         } else {
@@ -1942,7 +1953,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             };
             self.stepper = stepper;
             let notch = wheel_notches(&steps, ValueAxes::Both, &wheel, rtl, wheel_rule).filter(|_| !proportional).and_then(|turn| {
-                let scale = if self.whole_steps { turn.scale.max(1.0) } else { turn.scale };
+                let scale = if self.whole_steps || hides_tenth { turn.scale.max(1.0) } else { turn.scale };
                 self.edit_step(rule, scale)
             });
             // A checked walk can return to its origin before the final binding correction; keep that proposal.

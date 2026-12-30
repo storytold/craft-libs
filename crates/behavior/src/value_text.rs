@@ -4,6 +4,11 @@ use crate::codec::{NumberCodec, ParseNote};
 use std::cell::Cell;
 use std::ops::RangeInclusive;
 
+/// The most decimals a field shows.
+const MOST_DECIMALS: usize = 12;
+
+type DecimalsOf = fn(&TextCx<'_>) -> Option<RangeInclusive<usize>>;
+
 /// How an app reads and writes a number's text, in place of the field's own way. A constant of the app, compared by its
 /// id, so a field that gets it anew each frame counts as unchanged.
 ///
@@ -21,13 +26,14 @@ pub struct ValueText {
     read: fn(&str, &TextCx<'_>) -> Option<f64>,
     write: fn(f64, &TextCx<'_>) -> String,
     unit: Option<fn(&str, &TextCx<'_>) -> String>,
+    decimals: Option<DecimalsOf>,
 }
 
 impl ValueText {
     /// The text form `id`, `"app.name"` and unique in the app. `read` gets the trimmed text, never empty; `None` means it is
     /// no value. `write` gives the text of a value.
     pub const fn new(id: &'static str, read: fn(&str, &TextCx<'_>) -> Option<f64>, write: fn(f64, &TextCx<'_>) -> String) -> Self {
-        ValueText { id, read, write, unit: None }
+        ValueText { id, read, write, unit: None, decimals: None }
     }
 
     /// `unit` gives the unit to show in place of the one the field would write after the number, with its space (" pt",
@@ -35,6 +41,19 @@ impl ValueText {
     #[must_use]
     pub const fn unit(mut self, unit: fn(&str, &TextCx<'_>) -> String) -> Self {
         self.unit = Some(unit);
+        self
+    }
+
+    /// `decimals` gives the least and most decimals the field shows, zeros written only up to the least; `None` leaves
+    /// the unit's usual ones. [`TextCx::write`] and the field's steps follow them, so a step changes a digit the text
+    /// shows: under a whole "12%" Alt with Up or the wheel steps by one, not by a tenth. Not called for a field with
+    /// decimals or a codec of its own ([`TextCx::own_decimals`]), which keeps those. A typed value keeps the decimals it
+    /// was typed with.
+    ///
+    /// `write` has to show these decimals. When it writes others of its own, a step can leave a value it doesn't show.
+    #[must_use]
+    pub const fn decimals(mut self, decimals: fn(&TextCx<'_>) -> Option<RangeInclusive<usize>>) -> Self {
+        self.decimals = Some(decimals);
         self
     }
 }
@@ -122,5 +141,11 @@ impl AppText {
 
     pub(crate) fn unit(self, codec: &NumberCodec, unit: &str) -> Option<String> {
         self.text.unit.map(|write| write(unit, &self.cx(codec, None)))
+    }
+
+    /// The least and most decimals the app shows in a field without decimals of its own.
+    pub(crate) fn decimals(self, codec: &NumberCodec) -> Option<RangeInclusive<usize>> {
+        let decimals = self.text.decimals.filter(|_| !self.own_decimals)?;
+        decimals(&self.cx(codec, None)).map(|decimals| (*decimals.start()).min(MOST_DECIMALS)..=(*decimals.end()).min(MOST_DECIMALS))
     }
 }

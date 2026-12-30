@@ -677,6 +677,12 @@ impl NumberCodec {
         self.app.and_then(|app| app.unit(self, unit))
     }
 
+    /// The least and most decimals the app's text gives a field that has none of its own.
+    #[doc(hidden)]
+    pub fn text_decimals(&self) -> Option<RangeInclusive<usize>> {
+        self.app.and_then(|app| app.decimals(self))
+    }
+
     /// Whether `text` with a leading `+` stands for one number whatever the value was: with an app's text, when it
     /// reads the same from two values.
     #[doc(hidden)]

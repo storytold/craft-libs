@@ -3,25 +3,37 @@
 //!
 //! The requests by their number here: 42, 43, 45: craft-libs#4278; 92: designcraft#4206; 233: craft-libs#5715; 441:
 //! craft-libs#4301; 735: craft-libs#4789; 736: craft-libs#6933; 739: craft-libs#9032; 742: craft-libs#3321; 921:
-//! craft-libs#7965; 980: craft-libs#10286.
+//! craft-libs#7965; 734: craft-libs#7732; 980: craft-libs#10286.
 
 use super::hooks::{focused, press, shown_text, turned, typed};
-use craft_behavior::{Intent, TextCx, ValueText};
-use craft_ui::contract::{Bind, Change, EditCause, EditReply, Entry, HookProps as _, InputReply, MemoProps, Props as _, Show as _};
+use craft_behavior::{Intent, NavMove, TextCx, ValueText};
+use craft_ui::contract::{
+    Bind, Change, EditCause, EditReply, Entry, HookProps as _, InputReply, MemoProps, Props as _, Show as _, input_for_app, select_text,
+};
 use craft_ui::runtime::env::{EnvValue, Overrides, UnitKind, with_env};
 use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Fixture, trial};
-use craft_ui::text::{NumberField, NumberLook, NumberPick, NumberValue, NumberWheelSteps, PresetClick};
+use craft_ui::text::{NumberField, NumberLook, NumberPick, NumberPrecision, NumberValue, NumberWheelSteps, PresetClick};
 use egui::{Key, Modifiers};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-/// 42: a click on a font size's text opens its list, and typing then replaces the number.
-fn font_size<'a>(value: Bind<'a, Option<f64>>, sizes: &'a [Entry<NumberPick>]) -> NumberField<'a> {
-    NumberField::new("Size", value).presets(sizes).select_on_focus().before_input(|input| match input.intent {
-        Intent::Activate => InputReply::Instead(Intent::Open),
+/// 42: a click on a font size's text opens its list and selects the number, so typing replaces it.
+fn font_size(ui: &mut egui::Ui, value: &mut Option<f64>, sizes: &[Entry<NumberPick>]) {
+    // Made anew in each pass, so it says whether the hook saw a click in this one.
+    let clicked = Rc::new(Cell::new(false));
+    let note = clicked.clone();
+    let out = NumberField::new("Size", Bind::bound(value)).presets(sizes).id_salt("size").before_input(move |input| match input.intent {
+        Intent::Activate => {
+            note.set(true);
+            InputReply::Instead(Intent::Open)
+        }
         _ => InputReply::Control,
-    })
+    });
+    let out = out.show(ui);
+    if clicked.get() {
+        select_text(&out.edit.response);
+    }
 }
 
 /// 43: inches take the inch mark.
@@ -29,15 +41,8 @@ static INCH_MARK: ValueText = ValueText::new("app.inch-mark", |text, cx| cx.read
     .unit(|unit, cx| if UnitKind::of(cx) == Some(UnitKind::Inches) { "\u{2033}".into() } else { unit.into() });
 
 /// 45: whole percentages, and at most two decimals for other units.
-static ROUNDED: ValueText = ValueText::new(
-    "app.rounded",
-    |text, cx| cx.read(text),
-    |value, cx| match UnitKind::of(cx) {
-        _ if cx.own_decimals() => cx.write(value),
-        Some(UnitKind::Percent) => cx.number(value, 0..=0),
-        _ => cx.number(value, 0..=2),
-    },
-);
+static ROUNDED: ValueText = ValueText::new("app.rounded", |text, cx| cx.read(text), |value, cx| cx.write(value))
+    .decimals(|cx| Some(if UnitKind::of(cx) == Some(UnitKind::Percent) { 0..=0 } else { 0..=2 }));
 
 /// 92: picas and points, "1p6", and ciceros the same way, "2c6".
 static PICAS: ValueText =
@@ -111,6 +116,31 @@ fn pages(value: Bind<'_, Option<f64>>) -> NumberField<'_> {
     })
 }
 
+/// 734: Up and Down step the typed draft to the next whole percentage and select it, so typing replaces it.
+fn opacity(ui: &mut egui::Ui, value: &mut Option<f64>) {
+    let over_blank = Rc::new(Cell::new(false));
+    let note = over_blank.clone();
+    let field = layer_opacity(Bind::bound(value)).before_input(move |input| match input.intent {
+        Intent::Move(NavMove::Up | NavMove::Down, _) => {
+            note.set(input.draft.is_some_and(|draft| draft.trim().is_empty()));
+            InputReply::App
+        }
+        _ => InputReply::Control,
+    });
+    let out = field.show(ui);
+    for taken in input_for_app(&out.edit.response) {
+        // A typed number is the value already. Typed text that is no number left the last one.
+        let from = if over_blank.get() { 0.0 } else { value.unwrap_or(0.0) };
+        let next = if matches!(taken, Intent::Move(NavMove::Up, _)) { (from + 1.0).floor() } else { (from - 1.0).ceil() };
+        *value = Some(next.clamp(0.0, 100.0));
+        select_text(&out.edit.response);
+    }
+}
+
+fn layer_opacity(value: Bind<'_, Option<f64>>) -> NumberField<'_> {
+    NumberField::new("Size", value).unit_kind(UnitKind::Percent).range(0.0..=100.0).step(1.0).popup_slider(0.0..=100.0).id_salt("size")
+}
+
 /// 742: the app hears of typed text that a commit refused. No hook: `EditResponse::rejected` says it.
 fn width(value: Bind<'_, Option<f64>>) -> NumberField<'_> {
     NumberField::new("Size", value).cancel_rejected_submit()
@@ -141,7 +171,8 @@ static WHEEL_ON_STEPS: Change<NumberField<'static, Option<f64>>> = wheel_on_step
 
 // Trials.
 
-/// The first click opens the list and typing replaces the number, as with the option.
+/// Each click opens the list and typing replaces the number, as with the option: the first click, and one while the
+/// field is still in edit.
 #[trial]
 fn r42_a_click_opens_the_list_and_typing_replaces_the_number() {
     for own in [true, false] {
@@ -150,20 +181,26 @@ fn r42_a_click_opens_the_list_and_typing_replaces_the_number() {
         let sizes = vec![Entry::new(NumberPick::Number(12.0), "12 px"), Entry::new(NumberPick::Number(24.0), "24 px")];
         let mut fixture = Fixture::new(move |ui| {
             let mut now = held.get();
-            let bind = Bind::bound(&mut now);
-            let field =
-                if own { font_size(bind, &sizes) } else { NumberField::new("Size", bind).presets(&sizes).preset_click(PresetClick::OpensList) };
-            field.id_salt("size").show(ui);
+            if own {
+                font_size(ui, &mut now, &sizes);
+            } else {
+                NumberField::new("Size", Bind::bound(&mut now)).presets(&sizes).preset_click(PresetClick::OpensList).id_salt("size").show(ui);
+            }
             held.set(now);
         });
         fixture.settle();
         let at = fixture.by_label("Size").expect("the field").rect.left_center() + egui::vec2(12.0, 0.0);
-        fixture.click_at(at).settle();
-        assert!(fixture.by_label("12 px").is_some(), "own: {own}");
-        fixture.frame(typed("3"));
-        fixture.frame(typed("0"));
-        fixture.settle();
-        assert_eq!(value.get(), Some(30.0), "own: {own}");
+        for (keys, expected) in [(["3", "0"], 30.0), (["4", "5"], 45.0)] {
+            fixture.click_at(at).settle();
+            assert!(fixture.by_label("12 px").is_some(), "own: {own}, before {expected}");
+            for key in keys {
+                fixture.frame(typed(key)).settle();
+            }
+            assert_eq!(value.get(), Some(expected), "own: {own}");
+            fixture.key(Key::Escape, Modifiers::NONE).settle();
+            assert!(fixture.by_label("12 px").is_none(), "own: {own}, Escape closes the list");
+            assert_eq!(value.get(), Some(expected), "own: {own}, and leaves the typing open");
+        }
     }
 }
 
@@ -223,6 +260,58 @@ fn r43_a_typed_inch_mark_reads() {
     fixture.frame(press(Key::Enter));
     fixture.settle();
     assert_eq!(value.get(), Some(2.5));
+}
+
+/// What a trial does to a field.
+type Act<'a> = &'a dyn Fn(&mut Fixture);
+
+/// The value and the text after `act` on a field over 12, by the app's text or by the option craft-libs#4278 added.
+fn over_twelve(own: bool, kind: UnitKind, act: Act<'_>) -> (Option<f64>, String) {
+    let value = Rc::new(Cell::new(Some(12.0)));
+    let held = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = held.get();
+        let set = |over: &mut Overrides| {
+            if own {
+                over.change(&ALL_ROUNDED);
+            } else {
+                over.values.set(NumberPrecision::Hundredths);
+            }
+        };
+        with_env(ui, set, |ui| NumberField::new("Size", Bind::bound(&mut now)).select_on_focus().unit_kind(kind).id_salt("size").show(ui));
+        held.set(now);
+    });
+    fixture.settle();
+    let at = fixture.by_label("Size").expect("the field");
+    fixture.click(&at).settle();
+    fixture.frame(vec![moved(at.rect.center())]);
+    act(&mut fixture);
+    fixture.settle();
+    (value.get(), shown_text(&mut fixture))
+}
+
+/// A step changes what the text shows: Alt steps a whole percentage by one and a length by a tenth. The option does the
+/// same but for the wheel with Alt over a percentage, which it lets leave 12.1 under "12%".
+#[trial]
+fn r45_a_step_never_leaves_what_the_text_hides() {
+    let alt_up = |fixture: &mut Fixture| _ = fixture.key(Key::ArrowUp, Modifiers::ALT);
+    let alt_wheel = |fixture: &mut Fixture| _ = fixture.hold(Modifiers::ALT).frame(vec![turned(1.0, Modifiers::ALT)]);
+    let up = |fixture: &mut Fixture| _ = fixture.key(Key::ArrowUp, Modifiers::NONE);
+    let typed_text = |fixture: &mut Fixture| _ = fixture.frame(typed("7.256")).frame(press(Key::Enter));
+    let acts: [(&str, Act<'_>); 4] = [("Alt+Up", &alt_up), ("Alt and the wheel", &alt_wheel), ("Up", &up), ("typing", &typed_text)];
+    for kind in [UnitKind::Percent, UnitKind::Inches] {
+        for (name, act) in acts {
+            let own = over_twelve(true, kind, act);
+            if name.starts_with("Alt") && kind == UnitKind::Percent {
+                assert_eq!(own, (Some(13.0), "13%".to_owned()), "{name}");
+            } else {
+                assert_eq!(own, over_twelve(false, kind, act), "{name}, {kind:?}");
+            }
+            if name == "typing" {
+                assert_eq!(own.0, Some(7.256), "a typed value keeps its decimals, {kind:?}");
+            }
+        }
+    }
 }
 
 #[trial]
@@ -318,6 +407,40 @@ fn r736_a_typed_separator_never_reaches_the_text() {
     assert_eq!(value.get(), Some(36.0));
 }
 
+/// Up and Down over a typed number, a blank and text that is no number: the value and the text they leave match the
+/// option craft-libs#7732 added, and the next digit replaces the number.
+#[trial]
+fn r734_up_and_down_step_the_typed_draft() {
+    for (draft, key) in [("33.6", Key::ArrowUp), ("33.6", Key::ArrowDown), ("", Key::ArrowUp), ("abc", Key::ArrowUp), ("9", Key::ArrowUp)] {
+        let [own, option] = [true, false].map(|own| {
+            let value = Rc::new(Cell::new(Some(51.0)));
+            let held = value.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                let mut now = held.get();
+                if own {
+                    opacity(ui, &mut now);
+                } else {
+                    layer_opacity(Bind::bound(&mut now)).step_from_typed().show(ui);
+                }
+                held.set(now);
+            });
+            fixture.settle();
+            let at = fixture.by_label("Size").expect("the field");
+            fixture.click(&at).key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).settle();
+            if !draft.is_empty() {
+                fixture.frame(typed(draft)).settle();
+            }
+            fixture.key(key, Modifiers::NONE).settle();
+            let stepped = (value.get(), shown_text(&mut fixture));
+            fixture.frame(typed("4")).settle();
+            fixture.key(Key::Enter, Modifiers::NONE).settle();
+            assert_eq!(value.get(), Some(4.0), "over {draft:?}, own: {own}: typing replaces the number");
+            stepped
+        });
+        assert_eq!(own, option, "over {draft:?}, {key:?}");
+    }
+}
+
 /// Types text that is no number into a field over 10, then sends `end`: how often it was reported as refused, whether
 /// it is still marked invalid, and the text left.
 fn refused(field: fn(Bind<'_, Option<f64>>) -> NumberField<'_>, end: Key) -> (usize, bool, String) {
@@ -380,7 +503,8 @@ fn wheeled(own: bool, start: f64, step: f64, lines: f32, held: Modifiers) -> Opt
 
 /// The app's code lands on a multiple of the step, where the option lands too in all but three of these cases. The hook
 /// sees the value after the field rounded it to Alt's tenth and held it to the range: from 30.25 Alt lands one tenth
-/// further, and a Shift turn past the range's end stops at the last ten, where the option goes to the end.
+/// further, and a Shift turn past the range's end stops at the last ten, where the option goes to the end. No rule can
+/// match all of them: from 30.25 one Shift notch and three ask the same, 40.3 by a step of 10.
 #[trial]
 fn r980_the_wheel_lands_where_the_option_does() {
     let mut apart = Vec::new();
