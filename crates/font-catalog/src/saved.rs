@@ -299,6 +299,7 @@ pub(crate) fn encode<'a>(files: impl IntoIterator<Item = (&'a Path, &'a Identity
 /// with a private one.
 fn is_open_to_others(meta: &Metadata) -> bool {
     #[cfg(unix)]
+    // file/private-mode: allow(both callers ask about the mode alone, and on macOS `read` tries to remove the access control list)
     return std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o077 != 0;
     #[cfg(not(unix))]
     {

@@ -6,11 +6,14 @@ use core::fmt;
 
 use log::warn;
 
+use crate::index::Key;
 use crate::stream::Stream;
 use crate::Error;
 
+// Craft patch (index of a sheet): the types of a selector are `Eq` and `Hash`, so a caller can find
+// the rules that repeat one.
 /// An attribute selector operator.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum AttributeOperator<'a> {
     /// `[attr]`
     Exists,
@@ -44,7 +47,7 @@ impl AttributeOperator<'_> {
 }
 
 /// A pseudo-class.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[allow(missing_docs)]
 pub enum PseudoClass<'a> {
     FirstChild,
@@ -88,25 +91,25 @@ pub trait Element: Sized {
     fn pseudo_class_matches(&self, class: PseudoClass<'_>) -> bool;
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum SimpleSelectorType<'a> {
     Type(&'a str),
     Universal,
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum SubSelector<'a> {
     Attribute(&'a str, AttributeOperator<'a>),
     PseudoClass(PseudoClass<'a>),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
 struct SimpleSelector<'a> {
     kind: SimpleSelectorType<'a>,
     subselectors: Vec<SubSelector<'a>>,
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Combinator {
     None,
     Descendant,
@@ -114,7 +117,7 @@ enum Combinator {
     AdjacentSibling,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
 struct Component<'a> {
     /// A combinator that precede the selector.
     combinator: Combinator,
@@ -122,7 +125,7 @@ struct Component<'a> {
 }
 
 /// A selector.
-#[derive(Clone, Debug)]
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct Selector<'a> {
     components: Vec<Component<'a>>,
     // Craft patch (order of a sheet)
@@ -149,6 +152,28 @@ impl<'a> Selector<'a> {
         crate::craft_tests::count(1);
 
         self.specificity
+    }
+
+    // Craft patch (index of a sheet)
+    /// What the selector asks of the element it styles, as far as an index can look it up.
+    pub(crate) fn keys(&self) -> impl Iterator<Item = Key<'a>> + '_ {
+        let last = self.components.last().map(|component| &component.selector);
+        let kind = last.and_then(|selector| match selector.kind {
+            SimpleSelectorType::Type(name) => Some(Key::Type(name)),
+            SimpleSelectorType::Universal => None,
+        });
+        let subselectors = last.into_iter().flat_map(|selector| &selector.subselectors);
+        let subselectors = subselectors.filter_map(|sub| match *sub {
+            SubSelector::Attribute(name, AttributeOperator::Matches(value)) => {
+                Some(Key::Value(name, value))
+            }
+            SubSelector::Attribute(name, AttributeOperator::Contains(word)) => {
+                Some(Key::Word(name, word))
+            }
+            SubSelector::Attribute(name, _) => Some(Key::Attribute(name)),
+            SubSelector::PseudoClass(_) => None,
+        });
+        kind.into_iter().chain(subselectors)
     }
 
     /// Checks that the provided element matches the current selector.

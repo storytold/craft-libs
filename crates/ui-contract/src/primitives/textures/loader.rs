@@ -145,16 +145,44 @@ type GuardedResult = (Revision, LoadResult, RevisionGuard);
 type Finished<K> = (K, Revision, LoadResult, RevisionGuard);
 type Waiting<K> = Arc<Mutex<Vec<Finished<K>>>>;
 
-struct Pool<K> {
+/// A loader's jobs: the queue and what goes with it.
+struct Work<K> {
     lanes: usize,
     queue: Arc<JobQueue<K, GuardedResult>>,
     /// The queue's wake, armed while its lanes run jobs.
     wake: JobWake,
+    /// Finished results waiting for upload allowance, oldest first.
+    waiting: Waiting<K>,
+}
+
+impl<K> Clone for Work<K> {
+    fn clone(&self) -> Self {
+        Self { lanes: self.lanes, queue: Arc::clone(&self.queue), wake: self.wake.clone(), waiting: Arc::clone(&self.waiting) }
+    }
+}
+
+impl<K: TextureKey> Work<K> {
+    /// Takes the results that wait for upload allowance and the ones on the queue, oldest first.
+    fn take_finished(&self) -> Vec<Finished<K>> {
+        let mut results = std::mem::take(&mut *self.waiting.lock().unwrap_or_else(PoisonError::into_inner));
+        while let Some(finished) = self.queue.try_recv() {
+            let (revision, result, guard) = finished.result;
+            results.push((finished.key, revision, result, guard));
+        }
+        results
+    }
+
+    /// Puts `results`, taken before, back in front of the waiting ones.
+    fn put_back(&self, results: Vec<Finished<K>>) {
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner).splice(0..0, results);
+    }
+}
+
+struct Pool<K> {
+    work: Work<K>,
     asked: HashMap<K, Asked>,
     /// The frame the pass work last ran in, so it runs once per frame.
     polled: Option<u64>,
-    /// Finished results waiting for upload allowance, oldest first.
-    waiting: Waiting<K>,
 }
 
 /// The loaders of one context and key type, by salt.
@@ -189,21 +217,14 @@ impl<K> Default for Pools<K> {
 /// - **Without lanes** (`lanes == 0`) the first call in a frame runs one job inline.
 pub struct TextureLoader<K: TextureKey> {
     store: TextureStore<K>,
-    queue: Arc<JobQueue<K, GuardedResult>>,
-    wake: JobWake,
-    lanes: usize,
-    waiting: Waiting<K>,
+    /// The jobs this handle was made with. `Thumbnails::remove` can have taken them out of the context since, so a
+    /// call that has the context uses `TextureLoader::work`.
+    made_with: Work<K>,
 }
 
 impl<K: TextureKey> Clone for TextureLoader<K> {
     fn clone(&self) -> Self {
-        Self {
-            store: self.store.clone(),
-            queue: Arc::clone(&self.queue),
-            wake: self.wake.clone(),
-            lanes: self.lanes,
-            waiting: Arc::clone(&self.waiting),
-        }
+        Self { store: self.store.clone(), made_with: self.made_with.clone() }
     }
 }
 
@@ -224,10 +245,8 @@ impl<K: TextureKey> TextureLoader<K> {
             store.set_ledger(ctx, ledger);
         }
         let id = store.salt();
-        let known = memory::with(ctx, |pools: &mut Pools<K>| {
-            pools.by_salt.get(&id).map(|pool| (Arc::clone(&pool.queue), pool.wake.clone(), pool.lanes, Arc::clone(&pool.waiting)))
-        });
-        let (queue, wake, lanes, waiting) = match known {
+        let known = memory::with(ctx, |pools: &mut Pools<K>| pools.by_salt.get(&id).map(|pool| pool.work.clone()));
+        let made_with = match known {
             Some(known) => known,
             None => {
                 let jobs = options.jobs.unwrap_or_else(|| Env::jobs_of(ctx));
@@ -237,13 +256,11 @@ impl<K: TextureKey> TextureLoader<K> {
                     wake.wake(),
                     QueueOptions { lanes: options.lanes, name: "craft-textures", ..QueueOptions::default() },
                 ));
-                memory::with(ctx, |pools: &mut Pools<K>| {
-                    let pool = pools.by_salt.entry(id).or_insert_with(|| Pool::new(queue, wake, options.lanes));
-                    (Arc::clone(&pool.queue), pool.wake.clone(), pool.lanes, Arc::clone(&pool.waiting))
-                })
+                let work = Work { lanes: options.lanes, queue, wake, waiting: Arc::default() };
+                memory::with(ctx, |pools: &mut Pools<K>| pools.by_salt.entry(id).or_insert_with(|| Pool::new(work)).work.clone())
             }
         };
-        Self { store, queue, wake, lanes, waiting }
+        Self { store, made_with }
     }
 
     /// The loader's store: `state`, `forget`, `retain` and `statistics` work on it as on any store.
@@ -314,16 +331,20 @@ impl<K: TextureKey> TextureLoader<K> {
         let stand_in = self.store.state(ctx, &key, revision).shown();
         let frame = pass::root_frame_nr(ctx);
         let queued = pass::now(ctx);
-        self.with(ctx, |pool| pool.asked.insert(key.clone(), Asked { revision, priority, frame, queued }));
-        self.wake.arm(ctx);
-        let mut live = self.wake.job();
+        let work = self.with(ctx, |pool| {
+            pool.asked.insert(key.clone(), Asked { revision, priority, frame, queued });
+            pool.work.clone()
+        });
+        // Counted before the wake is armed, so a `retain` on another thread sees the job that is about to be queued.
+        let mut live = work.wake.job();
+        work.wake.arm(ctx);
         // A panicking job is a failure, not a key that stays Loading for good.
-        self.queue.submit(key, priority, move |cancel| {
+        work.queue.submit(key, priority, move |cancel| {
             live.started();
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(cancel))).unwrap_or(Err(LoadFailure::Panicked));
             (revision, result, guard)
         });
-        if self.lanes == 0 {
+        if work.lanes == 0 {
             // The job runs in the next frame's `run_frame_work`; the web repaints only on input.
             repaint::request(ctx);
         }
@@ -332,8 +353,16 @@ impl<K: TextureKey> TextureLoader<K> {
     }
 
     /// Whether [`submit`](Self::submit) can run the job on the calling thread (`JobQueue::runs_inline`).
+    ///
+    /// Answers for the jobs this handle was made with: a handle kept from before `Thumbnails::remove` does not see the
+    /// ones its salt was made again with.
     pub fn runs_inline(&self) -> bool {
-        self.queue.runs_inline()
+        self.made_with.queue.runs_inline()
+    }
+
+    /// Like `runs_inline`, for the jobs `submit` uses now.
+    pub(super) fn runs_inline_now(&self, ctx: &Context) -> bool {
+        self.work(ctx).queue.runs_inline()
     }
 
     /// Retire a document's queued, running and completed work as well as its uploaded pictures.
@@ -342,37 +371,77 @@ impl<K: TextureKey> TextureLoader<K> {
         let keys = self.with(ctx, |p| p.asked.keys().cloned().collect::<Vec<_>>());
         let removed: std::collections::HashSet<_> = keys.into_iter().filter(|k| !keep(k)).collect();
         self.with(ctx, |p| p.asked.retain(|k, _| !removed.contains(k)));
-        self.queue.reprioritize(|k, priority| (!removed.contains(k)).then_some(priority));
-        let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
-        while let Some(finished) = self.queue.try_recv() {
-            let (revision, result, guard) = finished.result;
-            waiting.push((finished.key, revision, result, guard));
+        let work = self.work(ctx);
+        work.queue.reprioritize(|k, priority| (!removed.contains(k)).then_some(priority));
+        // A job dropped unrun calls no wake, so an armed wake would hold the context.
+        work.wake.arm_while(ctx, || {
+            let counts = work.queue.counts();
+            counts.queued + counts.running
+        });
+        if Self::discard_unasked(ctx, self.store.salt(), &work) {
+            // The disarmed wake may have missed the end of the job that made the result.
+            repaint::request(ctx);
         }
-        waiting.retain(|(k, _, _, _)| !removed.contains(k));
-        drop(waiting);
         self.store.retain(ctx, keep);
+    }
+
+    /// Drops the finished results of `work` that nobody asks for now, with no lock held. The guard of a job dropped
+    /// just before can have asked for its key again, and a lane can have finished that new job already: its result
+    /// stays, because the request would wait for it without end. Returns whether any result stays.
+    fn discard_unasked(ctx: &Context, id: u64, work: &Work<K>) -> bool {
+        let finished = work.take_finished();
+        let asked: HashMap<K, Revision> = memory::with(ctx, |pools: &mut Pools<K>| {
+            let pool = pools.by_salt.get(&id).filter(|pool| Arc::ptr_eq(&pool.work.queue, &work.queue));
+            pool.map(Pool::asked_revisions).unwrap_or_default()
+        });
+        let (kept, unasked): (Vec<_>, Vec<_>) = finished.into_iter().partition(|(key, revision, _, _)| asked.get(key) == Some(revision));
+        let stays = !kept.is_empty();
+        work.put_back(kept);
+        drop(unasked);
+        stays
     }
 
     /// Stops the loader's queue: waiting jobs are dropped, running ones are cancelled, and the call waits up to
     /// `timeout` for them to end. Returns whether every job has. For an app about to exit the process.
+    ///
+    /// Stops the jobs this handle was made with: a handle kept from before `Thumbnails::remove` does not stop the ones
+    /// its salt was made again with, so call it on a handle from the latest `in_context`.
     pub fn shutdown(&self, timeout: std::time::Duration) -> bool {
-        let stopped = self.queue.shutdown(timeout);
-        self.wake.disarm();
-        let waiting = std::mem::take(&mut *self.waiting.lock().unwrap_or_else(PoisonError::into_inner));
-        drop(waiting);
-        while let Some(finished) = self.queue.try_recv() {
-            drop(finished);
-        }
+        let work = &self.made_with;
+        let stopped = work.queue.shutdown(timeout);
+        work.wake.disarm();
+        drop(work.take_finished());
         stopped
     }
 
-    /// Runs `f` on the loader's state under the service lock. `f` runs no app code and makes no call that reaches
-    /// the context.
+    /// Removes the loader of `ctx` under `salt` and its store: waiting jobs are dropped, running ones are cancelled
+    /// without waiting for them, and finished results are discarded. A store without a loader goes too.
+    pub(super) fn remove(ctx: &Context, salt: impl Hash) {
+        let id = TextureStore::<K>::salt_of(&salt);
+        let pool = memory::with(ctx, |pools: &mut Pools<K>| pools.by_salt.remove(&id));
+        // Both are out of the context before anything of the app is dropped: a guard's destructor can make the
+        // thumbnails of this salt again, and those stay.
+        let entries = TextureStore::<K>::remove(ctx, id);
+        if let Some(Pool { work, .. }) = pool {
+            // No later pass takes this queue's results, so a job still running must not hold the context. Before the
+            // jobs go: a dropped guard can ask a kept handle again, which arms the wake for its new job.
+            work.wake.disarm();
+            work.queue.reprioritize(|_, _| None);
+            Self::discard_unasked(ctx, id, &work);
+        }
+        drop(entries);
+    }
+
+    /// The jobs of the loader's salt now. They are other ones than this handle was made with when the salt was removed
+    /// and made again, and the next removal looks only at these.
+    fn work(&self, ctx: &Context) -> Work<K> {
+        self.with(ctx, |pool| pool.work.clone())
+    }
+
+    /// Runs `f` on the loader's state under the service lock; a handle whose salt was removed puts its own jobs back.
+    /// `f` runs no app code and makes no call that reaches the context.
     fn with<R>(&self, ctx: &Context, f: impl FnOnce(&mut Pool<K>) -> R) -> R {
-        memory::with(ctx, |pools: &mut Pools<K>| {
-            let pool = pools.by_salt.entry(self.store.salt()).or_insert_with(|| Pool::new(Arc::clone(&self.queue), self.wake.clone(), self.lanes));
-            f(pool)
-        })
+        memory::with(ctx, |pools: &mut Pools<K>| f(pools.by_salt.entry(self.store.salt()).or_insert_with(|| Pool::new(self.made_with.clone()))))
     }
 
     /// In the first call of a frame, runs the frame's work: an inline job when there are no lanes, dropping the jobs
@@ -385,26 +454,26 @@ impl<K: TextureKey> TextureLoader<K> {
         if !first {
             return;
         }
-        let wanted: HashMap<K, (Revision, Priority)> = self.with(ctx, |pool| {
+        let wanted: HashMap<K, Priority> = self.with(ctx, |pool| {
             let recent = frame.saturating_sub(1);
             pool.asked.retain(|_, asked| asked.frame >= recent);
-            pool.asked.iter().map(|(key, asked)| (key.clone(), (asked.revision, asked.priority))).collect()
+            pool.asked.iter().map(|(key, asked)| (key.clone(), asked.priority)).collect()
         });
         // Cancellation can drop app-owned leases; their destructors must run outside runtime memory's lock.
-        self.queue.reprioritize(|key, _| wanted.get(key).map(|(_, priority)| *priority));
-        self.wake.arm_while(ctx, || {
-            let counts = self.queue.counts();
+        let work = self.work(ctx);
+        work.queue.reprioritize(|key, _| wanted.get(key).copied());
+        work.wake.arm_while(ctx, || {
+            let counts = work.queue.counts();
             counts.queued + counts.running
         });
-        if self.lanes == 0 {
-            self.queue.run_inline(1);
+        if work.lanes == 0 {
+            work.queue.run_inline(1);
         }
-        let mut waiting = std::mem::take(&mut *self.waiting.lock().unwrap_or_else(PoisonError::into_inner));
-        while let Some(finished) = self.queue.try_recv() {
-            let (revision, result, guard) = finished.result;
-            waiting.push((finished.key, revision, result, guard));
-        }
-        let mut batch = waiting.into_iter().filter(|(key, revision, _, _)| wanted.get(key).is_some_and(|(asked, _)| asked == revision));
+        let finished = work.take_finished();
+        // Read after the jobs were dropped: a dropped guard can have asked for its key again, and that job can be among
+        // the finished ones.
+        let asked = self.with(ctx, |pool| pool.asked_revisions());
+        let mut batch = finished.into_iter().filter(|(key, revision, _, _)| asked.get(key) == Some(revision));
         let mut stored = Vec::new();
         let mut deferred = Vec::new();
         while let Some((key, revision, result, guard)) = batch.next() {
@@ -428,12 +497,17 @@ impl<K: TextureKey> TextureLoader<K> {
                 pool.asked.remove(key);
             }
         });
-        self.waiting.lock().unwrap_or_else(PoisonError::into_inner).splice(0..0, deferred);
+        work.put_back(deferred);
     }
 }
 
 impl<K: TextureKey> Pool<K> {
-    fn new(queue: Arc<JobQueue<K, GuardedResult>>, wake: JobWake, lanes: usize) -> Self {
-        Self { lanes, queue, wake, asked: HashMap::new(), polled: None, waiting: Arc::new(Mutex::new(Vec::new())) }
+    fn new(work: Work<K>) -> Self {
+        Self { work, asked: HashMap::new(), polled: None }
+    }
+
+    /// The revision last asked for of each key.
+    fn asked_revisions(&self) -> HashMap<K, Revision> {
+        self.asked.iter().map(|(key, asked)| (key.clone(), asked.revision)).collect()
     }
 }

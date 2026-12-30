@@ -94,8 +94,7 @@ pub fn stencil_bridges(art: &[(&PathData, FillRule)], spec: BridgeSpec) -> Resul
     if too_large(art) {
         return Err(PathOpsError::TooComplex);
     }
-    let closed: Vec<PathData> =
-        art.iter().map(|(p, _)| PathData::new(p.subpaths.iter().map(|sp| SubPath { closed: true, ..sp.clone() }).collect())).collect();
+    let closed: Vec<PathData> = art.iter().map(|(p, _)| PathData::new(p.subpaths.iter().map(SubPath::closed_for_fill).collect())).collect();
     let refs: Vec<(&PathData, FillRule)> = closed.iter().zip(art).map(|(p, (_, r))| (p, *r)).collect();
     bridge_region(try_unite_all(&refs)?, spec)
 }
@@ -278,9 +277,11 @@ fn follow(bp: &BezPath, tolerance: f64, room: usize) -> Result<Vec<Point>, PathO
     Ok(points)
 }
 
+/// The signed area of the polygon `points`, measured from its first point so that a small area far
+/// from the origin is not rounded away.
 fn signed_area(points: &[Point]) -> f64 {
-    let n = points.len();
-    (0..n).map(|i| points[i].to_vec2().cross(points[(i + 1) % n].to_vec2())).sum::<f64>() / 2.0
+    let Some(&first) = points.first() else { return 0.0 };
+    points.windows(2).map(|w| (w[0] - first).cross(w[1] - first)).sum::<f64>() / 2.0
 }
 
 /// Whether `p` is inside contour `c` (even-odd).

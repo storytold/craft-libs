@@ -1,13 +1,16 @@
 //! The `Pointer` trait: presses, hover, drags and cursors, on `CxCore` and `Cx`.
 
 use super::context::{Activation, Cx, CxCore};
+use super::scroll::{THUMB, THUMB_END, THUMB_START};
 use crate::contract::{Component, Hover};
 use crate::primitives::PartResult;
 pub use crate::runtime::drag::DragEnd;
 use crate::runtime::drag::{self, DragPreview, DropTarget, DropZone, Typed, WindowDropTarget};
 use crate::runtime::egui::areas;
 use crate::runtime::{cursor, frame, pointer, wheel};
-use craft_behavior::{Cursor, CursorPriority, MultiTap, PartKey, PartRef, PointerButton, PressCancel, PressState, Sense, Wheel, WheelPhase};
+use craft_behavior::{
+    Cursor, CursorPriority, MultiTap, PartKey, PartRef, PointerButton, PressCancel, PressState, ScrollSpan, Sense, Wheel, WheelPhase, scroll,
+};
 use egui::{Id, Pos2, Vec2};
 use std::any::{Any, TypeId};
 use std::ops::Range;
@@ -249,18 +252,19 @@ impl Pointer for CxCore<'_> {
 
     fn window_drop_target<P: Send + Sync + 'static, T: WindowDropTarget<P>>(&mut self, target: &T) -> Option<T::Drop> {
         let ordinal = drag::take_ordinal(&self.ctx, self.id);
-        if target.requires_pointer() && self.dragging::<P>().is_none() {
+        let covered = drag::window_covered(&self.ctx);
+        if target.requires_pointer() && !covered && self.dragging::<P>().is_none() {
             return None;
         }
-        // A target under the pointer in another window takes the drop of a drag that left this one.
+        // A target under the pointer in another window has the drop of a drag that left this one.
         let payload = drag::active::<P>(&self.ctx)
-            .filter(|_| !drag::moves_viewport(&self.ctx) && !drag::held_elsewhere(&self.ctx) && drag::reaches_window(&self.ctx))?;
+            .filter(|_| !drag::moves_viewport(&self.ctx) && drag::held_elsewhere(&self.ctx).is_none() && drag::reaches_window(&self.ctx))?;
         let op = drag::current_operation(&self.ctx, craft_behavior::CopyKeys::Alt);
         let drop = target.accept(&payload, op)?;
-        let reach = drag::TargetReach { window: true, under_modal: target.under_modal() };
-        let shown = drag::Marked { mark: target.mark(&drop), beside: None };
+        let reach = drag::TargetReach { window: true, under_modal: target.under_modal(), covered, refuses: false };
+        let shown = drag::Marked { mark: target.mark(&drop), beside: None, place: None };
         drag::register(&self.ctx, (self.id, ordinal), self.response.layer_id, shown, op, self.env.shared_tokens(), reach);
-        drag::take_drop(&self.ctx, self.id, ordinal, op, TypeId::of::<P>()).then_some(drop)
+        (!covered && drag::take_drop(&self.ctx, self.id, ordinal, op, TypeId::of::<P>())).then_some(drop)
     }
 
     fn drag_ended<P: Clone + Send + Sync + 'static>(&self) -> Option<DragEnd<P>> {
@@ -295,6 +299,13 @@ impl CxCore<'_> {
     /// The active drag payload whose type is `payload` and the pointer in this component's egui layer space.
     pub(crate) fn dragging_of(&self, payload: TypeId) -> Option<(Arc<dyn Any + Send + Sync>, Pos2)> {
         let (payload, at) = drag::dragging_of(&self.ctx, payload)?;
+        Some((payload, areas::layer_map(&self.ctx, self.response.layer_id).map_or(at, |map| map.to_layer(at))))
+    }
+
+    /// [`dragging_of`](Self::dragging_of) while another window of the app keeps the pointer from this one: only a drop target
+    /// registers with it (`TargetReach::covered`), and nothing else shows or follows the drag.
+    pub(crate) fn covered_drag_of(&self, payload: TypeId) -> Option<(Arc<dyn Any + Send + Sync>, Pos2)> {
+        let (payload, at) = drag::covered_drag_of(&self.ctx, payload)?;
         Some((payload, areas::layer_map(&self.ctx, self.response.layer_id).map_or(at, |map| map.to_layer(at))))
     }
 
@@ -409,6 +420,29 @@ impl<C: Component> Pointer for Cx<'_, C> {
 }
 
 impl<C: Component> Cx<'_, C> {
+    /// Takes the AccessKit `SetValue` request on the node of the scroll bar `key`, whose value is where the visible range
+    /// of `span` starts past the start of its content, and gives the range it asks for, kept inside the content. `None`
+    /// without a request or for the place the bar already shows. It also takes the request and returns `None` if this
+    /// pass does not declare the bar, the component is read-only or disabled, or a press holds the bar.
+    /// The component must publish a numeric accessibility node that offers `SetValue` for the same part.
+    pub fn take_scroll_value(&mut self, key: PartKey, span: &ScrollSpan) -> Option<Range<f64>> {
+        let value = self.core.intents.take_set_value_at(key)?;
+        if self.core.refuses_edits() || self.core.part_if_declared(key).is_none() {
+            return None;
+        }
+        let parts = [PartRef::from(key), key.at(THUMB), key.at(THUMB_START), key.at(THUMB_END)];
+        if parts.into_iter().any(|part| self.core.part_if_declared(part).is_some_and(|result| result.press.phase.is_press())) {
+            return None;
+        }
+        let offset = span.visible.start - span.content.start;
+        let room = (span.content.end - span.content.start - (span.visible.end - span.visible.start)).max(0.0);
+        if value == offset.clamp(0.0, room) {
+            return None;
+        }
+        let range = scroll::shifted(span, value - offset);
+        (range.start != span.visible.start).then_some(range)
+    }
+
     /// Whether the primary press that goes down on one of this component's parts in this pass (`press` reads
     /// `PressPhase::Down`) is the component's alone: no other component wins its click or its drag, and egui gives it
     /// to no widget of the app's own. A part under controls that others show asks this, as a press whose drag a control
