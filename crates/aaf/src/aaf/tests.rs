@@ -701,6 +701,7 @@ fn media_composer_tracks_that_show_the_track_below_are_all_read() {
         picture(cls::SELECTOR).with(pid::LENGTH, length(20)).with(pid::SELECTED, selected)
     });
     assert_eq!(items(&muted[..1]), items(&want[..1]));
+    assert_eq!(items(&muted[1..2]), [vec![gap(10), gap(20), gap(30)]], "the clip is a gap of its length");
     assert!(report.to_string().contains("imported as a gap"), "{report}");
 }
 
