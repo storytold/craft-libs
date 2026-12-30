@@ -5540,6 +5540,25 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
   groups a row stands in.
 - `BrushPickerState::reveal` asks the open Brush Preset picker for both, for a preset the user just made.
 
+### craft-ui: an app sets a text's capitals, weight and size, and the options of inner controls
+
+- `TextLook` has `case`, `weight` and `scale`, and `TextRun::look` applies them with the role. Every component that has a
+  `TextLook` for a text in its style measures and draws the text with all of it, so an `Adjust` can set menu headings in
+  capitals or a tab's label larger. The accessible name stays as written, and text a user edits or copies keeps its
+  letters. A look that sets none of the three measures and paints as before.
+- Texts in capitals follow the interface's language: in Turkish and Azerbaijani an `i` keeps its dot (`İ`).
+  `TextRun::spans` holds the text as written also in a role in capitals, and `TextRun::full_text` gives the capitals.
+- `Change` runs an app's code on every component of one type in a `with_env` scope (`Overrides::change`), those a dialog, a
+  panel or another composite builds inside included: `Select::change("myapp.every-mode", |select, _| ..)`. The component is
+  measured with the changes it is shown with.
+- A composite of an app's own that builds a component only to measure it passes it to `MeasureCx::built_child`,
+  `built_labelled`, `built_container` or `measure_built_item`, so that an app's changes count there too. `child`,
+  `labelled`, `container` and `measure_item` work as before.
+- `MenuItemStyle::heading` is the look of a heading row.
+- `craft_ui::display::grown_look` replaces `grown_role`, which is deprecated.
+- `TextOptions` has four more public fields. An app that builds one field by field adds `..TextOptions::new()`.
+- The rule `style/text-role` of craft-design-lint flags a `TextLook` read for its role alone. It checks this workspace.
+
 ### craft-ui: five layouts that kept another size than they drew
 
 - An icon-only `ToggleButton` with a trailing icon has room for both icons and the gap between them, in a row and stacked. It

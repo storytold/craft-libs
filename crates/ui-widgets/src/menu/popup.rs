@@ -821,11 +821,9 @@ impl Component for MenuFieldRow<'_> {
     fn style(cx: &StyleCx<'_>, _: MenuFieldRowStyleKey) -> MenuFieldRowStyle {
         // The label stands on the labels of the menu's other rows, in their type.
         let row = cx.adjusted_style(MenuItem::style(cx, MenuItem::new(Label::default()).style_key()));
-        MenuFieldRowStyle {
-            surface: cx.command_row_look(),
-            metrics: row.metrics,
-            text: TextLook::new(row.text.role, cx.command_row_ink(cx.tokens.color.text.normal)),
-        }
+        let mut text = row.text;
+        text.color = cx.command_row_ink(cx.tokens.color.text.normal);
+        MenuFieldRowStyle { surface: cx.command_row_look(), metrics: row.metrics, text }
     }
 
     /// The label after the level's mark and icon columns, the gap, and the field.
@@ -835,7 +833,7 @@ impl Component for MenuFieldRow<'_> {
         register_row(cx.ui.ctx(), &level, cx.id, cx.resolved.label, None, cx.resolved.enabled);
         self.measure_field(cx);
         let text = mnemonic::marked(cx.resolved.label, &cx.env.folder()).0;
-        let label = cx.layout_at(&TextRun::new(text.as_str()).role(cx.style.text.role), f32::INFINITY).size();
+        let label = cx.layout_at(&TextRun::new(text.as_str()).look(&cx.style.text), f32::INFINITY).size();
         let width = label_start(cx.ui.ctx()) + label.x + cx.gap() + self.size.x;
         Vec2::new(cx.room.map_or(width, |room| width.min(room)), label.y.max(self.size.y))
     }
@@ -900,7 +898,7 @@ impl Component for MenuFieldRow<'_> {
         let text = mnemonic::marked(cx.resolved.label, &cx.env.folder()).0;
         let mnemonic = if level.keyboard() || cx.modifiers().alt { level.mnemonic_of(cx.id).and_then(|(_, at)| at) } else { None };
         let look = &cx.style.text;
-        let run = TextRun::mnemonic(text.as_str(), mnemonic).elide().role(look.role).color(cx.resolve(&look.color));
+        let run = TextRun::mnemonic(text.as_str(), mnemonic).elide().look(look).color(cx.resolve(&look.color));
         let line = self.label_rect(cx.content_rect, rtl, label_start(&cx.core.ctx), cx.style.metrics.gap);
         {
             let draw = ui.draw();

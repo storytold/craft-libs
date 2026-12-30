@@ -1232,13 +1232,18 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
             .filter_map(|span| span.caption.as_ref())
             .map(|caption| {
                 let text = cx.env.resolve(caption);
-                cx.layout(&TextRun::new(text.as_str()).role(cx.style.caption.role)).size().y
+                cx.layout(&TextRun::new(text.as_str()).look(&cx.style.caption)).size().y
             })
             .fold(0.0_f32, f32::max);
         let size = &cx.tokens.size;
         let drop = self.tip_drop(cx.style, cx.ui.ctx().pixels_per_point());
         let parts = (grown(cx.style.thumb.y, cx.style.own_thumb) + drop).max(grown(cx.style.span, size.ramp.groove));
-        let height = cx.icon().max(caption_height).max(parts);
+        let row = if self.value_texts.is_some() {
+            crate::display::row_for(cx.icon(), &cx.style.caption, track::MARK_TEXT, &cx.tokens.typography)
+        } else {
+            cx.icon()
+        };
+        let height = row.max(caption_height).max(parts);
         let height = if self.span_face == SpanFace::Blocks { height.max(cx.style.block) } else { height };
         Vec2::new(cx.style.length, height + groove)
     }
@@ -1509,7 +1514,7 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
             .filter_map(|span| span.caption.as_ref())
             .map(|caption| {
                 let text = cx.env.resolve(caption);
-                draw.layout(&TextRun::new(text.as_str()).role(style.caption.role), f32::INFINITY).size().y
+                draw.layout(&TextRun::new(text.as_str()).look(&style.caption), f32::INFINITY).size().y
             })
             .fold(style.span, f32::max);
         let blocks = self.span_face == SpanFace::Blocks;
@@ -1529,7 +1534,7 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
                 }
                 if let Some(caption) = &span.caption {
                     let text = cx.env.resolve(caption);
-                    let run = TextRun::new(text.as_str()).role(style.caption.role).color(cx.resolve(&style.caption.color));
+                    let run = TextRun::new(text.as_str()).look(&style.caption).color(cx.resolve(&style.caption.color));
                     let size = draw.layout(&run, f32::INFINITY).size();
                     if size.x <= rect.width() {
                         draw.text(Rect::from_center_size(rect.center(), size), &run);
@@ -1565,7 +1570,7 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
         if let Some(texts) = &self.value_texts {
             for i in 0..N {
                 let text = cx.env.resolve(&texts[i]);
-                let run = TextRun::new(text.as_str()).role(style.caption.role).color(cx.resolve(&style.caption.color));
+                let run = TextRun::new(text.as_str()).look(&style.caption).color(cx.resolve(&style.caption.color));
                 let size = draw.layout(&run, f32::INFINITY).size();
                 // beside a blocks thumb's line, beside a triangle's edge otherwise
                 let half = if blocks { 0.0 } else { style.thumb.x / 2.0 };

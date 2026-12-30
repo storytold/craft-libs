@@ -15,7 +15,7 @@ pub(super) fn control_height(cx: &StyleCx<'_>, variants: &[Variant]) -> f32 {
         return line;
     }
     let height = |cx: &StyleCx<'_>, style: &ButtonStyle| {
-        let (padding, line) = (style.metrics.padding, cx.tokens.typography.get(style.text.role).line_height);
+        let (padding, line) = (style.metrics.padding, style.text.line_height(&cx.tokens.typography));
         (line + padding.top + padding.bottom).max(style.metrics.min_size.y)
     };
     let buttons = variants.iter().map(|variant| {

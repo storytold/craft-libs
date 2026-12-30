@@ -115,8 +115,8 @@ pub(crate) struct FaceSpec<'a> {
     /// How the icon and label are laid out.
     pub arrangement: Arrangement,
     pub label: &'a str,
-    /// The type role of the label; `None` for the label role.
-    pub role: Option<TypeRole>,
+    /// The label's look.
+    pub text: &'a TextLook,
     pub lead: Option<&'a IconSpec<'a>>,
     /// A picture in the leading icon's place, as high as the leading icon and this many times as wide. The face
     /// reserves its box and paints nothing there: the button shows the picture in that box (`lead_rect`).
@@ -137,11 +137,7 @@ pub(crate) struct FaceSpec<'a> {
 
 impl FaceSpec<'_> {
     fn run(&self) -> TextRun<'_> {
-        let run = TextRun::mnemonic(self.label, self.mnemonic).elide();
-        match self.role {
-            Some(role) => run.role(role),
-            None => run,
-        }
+        TextRun::mnemonic(self.label, self.mnemonic).elide().look(self.text)
     }
 
     /// Whether the face has a leading part: an icon or a picture.
@@ -226,11 +222,7 @@ impl<'a> FaceSpec<'a> {
 
     /// One line of a stacked label: `text` with its character `at` marked.
     fn line(&self, text: &'a str, at: Option<usize>) -> TextRun<'a> {
-        let run = TextRun::mnemonic(text, at).elide();
-        match self.role {
-            Some(role) => run.role(role),
-            None => run,
-        }
+        TextRun::mnemonic(text, at).elide().look(self.text)
     }
 
     /// The lines of a stacked label: broken where the label breaks its line itself (`"Page\nNumber"`, as the ribbon's
@@ -905,9 +897,10 @@ fn icon_at(slot: Rect, area: Rect, side: f32) -> Rect {
 }
 
 /// The top of a label in `area`: its baseline sits where the baseline of centred body text sits, the text of the
-/// labels and fields beside a control, so a row of controls shares one baseline whatever the label's own role.
-fn text_top(draw: &crate::primitives::Draw<'_>, area: Rect, text: &crate::primitives::TextLayout) -> f32 {
-    let body = draw.layout(&TextRun::new("x").role(TypeRole::Body), f32::INFINITY);
+/// labels and fields beside a control, so a row of controls shares one baseline whatever the label's own role. The
+/// body text is taken at `scale`, the label look's factor on its size, so a scaled label stays centred in its row.
+fn text_top(draw: &crate::primitives::Draw<'_>, area: Rect, text: &crate::primitives::TextLayout, scale: f32) -> f32 {
+    let body = draw.layout(&TextRun::new("x").role(TypeRole::Body).size_scale(scale), f32::INFINITY);
     area.center().y - body.size().y / 2.0 + body.first_baseline - text.first_baseline
 }
 
@@ -918,7 +911,7 @@ fn text_top(draw: &crate::primitives::Draw<'_>, area: Rect, text: &crate::primit
 pub(crate) fn paint<C: Component>(
     ui: &PaintUi<'_>,
     cx: &Cx<'_, C>,
-    ink: (&TextLook, &IconLook),
+    icon_look: &IconLook,
     look: &FaceLook,
     spec: &FaceSpec<'_>,
     area: Rect,
@@ -929,10 +922,9 @@ pub(crate) fn paint<C: Component>(
     }
     let spec = &spec.at(level);
     if spec.arrangement == Arrangement::Stacked {
-        return paint_stacked(ui, cx, ink, look, spec, area);
+        return paint_stacked(ui, cx, icon_look, look, spec, area);
     }
-    let (text_look, icon_look) = ink;
-    let (text_color, icon_color, side) = (cx.resolve(&text_look.color), cx.resolve(&icon_look.color), icon_look.side);
+    let (text_color, icon_color, side) = (cx.resolve(&spec.text.color), cx.resolve(&icon_look.color), icon_look.side);
     let draw = ui.draw();
     let trail_side = look.arrow.unwrap_or(side);
     let gap = look.gap(&cx.style.metrics());
@@ -963,10 +955,10 @@ pub(crate) fn paint<C: Component>(
     if let (Some(text), Some(slot)) = (&text, slots.text)
         && !(spec.loading && !spec.leads())
     {
-        draw.galley(pos2(slot.min.x, text_top(&draw, row, text)), text);
+        draw.galley(pos2(slot.min.x, text_top(&draw, row, text, spec.text.factor())), text);
     }
     if let (Some(chord), Some(slot)) = (&chord, slots.chord) {
-        draw.galley(pos2(slot.min.x, text_top(&draw, row, chord)), chord);
+        draw.galley(pos2(slot.min.x, text_top(&draw, row, chord, spec.text.factor())), chord);
     }
     if let (Some(trail), Some(slot)) = (spec.trail, slots.trail) {
         draw.icon(icon_at(slot, row, trail_side), &tinted(trail, icon_color));
@@ -987,13 +979,12 @@ pub(crate) fn paint<C: Component>(
 fn paint_stacked<C: Component>(
     ui: &PaintUi<'_>,
     cx: &Cx<'_, C>,
-    ink: (&TextLook, &IconLook),
+    icon_look: &IconLook,
     look: &FaceLook,
     spec: &FaceSpec<'_>,
     area: Rect,
 ) -> Option<Rect> {
-    let (text_look, icon_look) = ink;
-    let (text_color, icon_color) = (cx.resolve(&text_look.color), cx.resolve(&icon_look.color));
+    let (text_color, icon_color) = (cx.resolve(&spec.text.color), cx.resolve(&icon_look.color));
     let side = look.arrow.unwrap_or(icon_look.side);
     let gap = look.gap(&cx.style.metrics());
     let draw = ui.draw();

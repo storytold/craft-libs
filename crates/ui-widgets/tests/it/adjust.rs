@@ -1,18 +1,23 @@
 //! `Adjust`: an app changes a component's style from the shared one, in the whole app, in a scope or on one instance.
 
+use craft_behavior::keyed;
 use craft_host::target::ShellInfo;
 use craft_theme::{Contrast, Mode, Size};
 use craft_ui::InstallSpec;
 use craft_ui::buttons::{Button, ButtonStyle};
 use craft_ui::choice::{SegmentStyle, Segmented};
-use craft_ui::contract::{Bind, Entry, Looks, MemoProps, MemoView, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft_ui::contract::{Bind, Entry, Looks, MemoProps, MemoView, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
 use craft_ui::layout_components::{LayoutStyle, Stack};
+use craft_ui::list::{ListRow, ListRowStyle, UndoList};
+use craft_ui::menu::{MenuItem, MenuItemStyle};
 use craft_ui::pickers::{Select, SelectStyle};
 use craft_ui::popover::Popover;
 use craft_ui::runtime::env::{Env, Overrides, ThemeScope, with_env};
-use craft_ui::style::{Adjust, Stateful, TokenAdjust};
+use craft_ui::style::{Adjust, LetterCase, Stateful, TextWeight, TokenAdjust, TypeRole};
 use craft_ui::testing::windows::FakeSystem;
 use craft_ui::testing::{Fixture, trial};
+use craft_ui::text::{FieldStyle, TextField};
+use craft_ui::tile_grid::{CaptionPlace, Tile, TileGrid, TileStyle};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -379,4 +384,118 @@ fn an_instance_takes_and_loses_its_adjustment_between_frames() {
         assert!((adjusted[at] - plain[at] - by).abs() < 1.0, "{name}: {} against {}", adjusted[at], plain[at]);
     }
     assert_eq!(back, plain, "the shared look comes back");
+}
+
+/// Menu headings in small capitals.
+static CAPITALS: Adjust<MenuItemStyle> = Adjust::new("test.capitals", |style, _| style.heading.case = Some(LetterCase::Upper));
+
+#[trial]
+fn an_app_sets_menu_headings_in_capitals_and_keeps_their_name() {
+    let mut fixture = Fixture::new(|ui| {
+        with_env(
+            ui,
+            |scope| _ = scope.adjust(&CAPITALS),
+            |ui| {
+                Stack::new().show(ui, |ui, _| {
+                    MenuItem::heading("Add effect").show(ui);
+                    MenuItem::new("Blur").show(ui);
+                });
+            },
+        );
+    });
+    fixture.room(egui::vec2(300.0, 200.0)).settle();
+    let painted: Vec<&str> = fixture.texts().iter().map(|text| text.text.as_str()).collect();
+    assert!(painted.contains(&"ADD EFFECT") && painted.contains(&"Blur"), "only the heading is in capitals: {painted:?}");
+    assert!(fixture.by_label("Add effect").is_some(), "its name stays as written");
+}
+
+static HUGE: Adjust<FieldStyle> = Adjust::new("test.huge", |style, _| style.text.scale = 1e30);
+
+#[trial]
+fn a_text_scale_beyond_any_text_stops_neither_a_value_nor_a_placeholder() {
+    for value in ["", "Wide"] {
+        let show = |ui: &mut egui::Ui| drop(TextField::new("Name", Bind::given(value.to_owned())).placeholder("Hint").show(ui));
+        Fixture::new(move |ui| with_env(ui, |scope| _ = scope.adjust(&HUGE), show)).settle();
+    }
+}
+
+static TALL_ROWS: Adjust<ListRowStyle> = Adjust::new("test.tall-rows", |style, _| style.text.scale = 3.0);
+
+/// Every row of an undo list is as high as the next, whatever it holds, and higher only in a larger text.
+#[trial]
+fn an_undo_lists_rows_are_as_high_as_a_line_of_their_text() {
+    let height = |detail: bool, change: fn(&mut Overrides)| {
+        let seen = Rc::new(Cell::new(0.0));
+        let out = seen.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            with_env(ui, change, |ui| {
+                let list = UndoList::new("Undo").sizing(Sizing::Content);
+                let shown = list.show_items(ui, &keyed(&[0_usize, 1, 2], |key| *key), &mut |key, _| {
+                    let row = ListRow::new(format!("Step {key}"));
+                    if detail { row.detail("12:00") } else { row }
+                });
+                out.set(shown.response.rect.height());
+            });
+        });
+        fixture.settle();
+        seen.get()
+    };
+    let (plain, detail, tall) = (height(false, |_| {}), height(true, |_| {}), height(false, |scope| _ = scope.adjust(&TALL_ROWS)));
+    assert_eq!(detail, plain);
+    assert!(tall > plain, "{tall} in the larger text, {plain} without it");
+}
+
+static ROW_STRONG: Adjust<ListRowStyle> = Adjust::new("test.row-strong", |style, _| style.text.role = TypeRole::BodyStrong);
+static ROW_REGULAR: Adjust<ListRowStyle> = Adjust::new("test.row-regular", |style, _| style.text.weight = Some(TextWeight::Regular));
+static FIELD_STRONG: Adjust<FieldStyle> = Adjust::new("test.field-strong", |style, _| style.text.role = TypeRole::BodyStrong);
+static FIELD_REGULAR: Adjust<FieldStyle> = Adjust::new("test.field-regular", |style, _| style.text.weight = Some(TextWeight::Regular));
+
+/// A text in a semibold role that an app sets regular measures and paints as one in the regular role of that size.
+#[trial]
+fn an_app_sets_a_semibold_role_in_the_regular_weight() {
+    let shown = |change: fn(&mut Overrides), show: fn(&mut egui::Ui) -> egui::Rect| {
+        let rect = Rc::new(Cell::new(egui::Rect::NOTHING));
+        let out = rect.clone();
+        let mut fixture = Fixture::new(move |ui| out.set(with_env(ui, change, show)));
+        // Loaded as an app loads them, so there is a semibold face.
+        craft_ui::fonts::load(fixture.ctx(), craft_ui::fonts::deflated_default_definitions());
+        fixture.settle();
+        let text = fixture.texts().iter().find(|text| text.text == "Wavelength").expect("the text is painted").rect;
+        (rect.get().size(), text.width())
+    };
+    let row: fn(&mut egui::Ui) -> egui::Rect = |ui| ListRow::new("Wavelength").show(ui).response.rect;
+    let field: fn(&mut egui::Ui) -> egui::Rect = |ui| TextField::new("Name", Bind::given("Wavelength".to_owned())).show(ui).response.rect;
+    type Case = (fn(&mut egui::Ui) -> egui::Rect, fn(&mut Overrides), fn(&mut Overrides));
+    let cases: [Case; 2] = [
+        (row, |scope| _ = scope.adjust(&ROW_STRONG), |scope| _ = scope.adjust(&ROW_STRONG).adjust(&ROW_REGULAR)),
+        (field, |scope| _ = scope.adjust(&FIELD_STRONG), |scope| _ = scope.adjust(&FIELD_STRONG).adjust(&FIELD_REGULAR)),
+    ];
+    for (show, strong, regular) in cases {
+        let (plain, strong, regular) = (shown(|_| {}, show), shown(strong, show), shown(regular, show));
+        assert_eq!(regular, plain);
+        assert!(strong.1 > plain.1, "{strong:?} in the semibold role, {plain:?} in the regular one");
+    }
+}
+
+static BIG_DETAIL: Adjust<TileStyle> = Adjust::new("test.big-detail", |style, _| style.detail.scale = 4.0);
+
+/// A grid keeps room for a detail an app enlarged where it stands beside the name, as a tile alone does.
+#[trial]
+fn a_grid_keeps_room_for_an_enlarged_detail_beside_the_name() {
+    let height = |change: fn(&mut Overrides)| {
+        let rect = Rc::new(Cell::new(egui::Rect::NOTHING));
+        let out = rect.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let grid = TileGrid::new("Items").sizing(Sizing::Content).caption(CaptionPlace::BelowInline);
+            let keys = keyed(&[0_usize], |key| *key);
+            let shown = with_env(ui, change, |ui| grid.show_items(ui, &keys, &mut |_, _| Tile::new("Name").detail("Detail")));
+            out.set(shown.response.response.rect);
+        });
+        fixture.settle();
+        let detail = fixture.texts().iter().find(|text| text.text == "Detail").expect("the detail is painted").rect;
+        assert!(rect.get().expand(0.5).contains_rect(detail), "the detail {detail:?} lies in the grid {:?}", rect.get());
+        rect.get().height()
+    };
+    let (plain, grown) = (height(|_| {}), height(|scope| _ = scope.adjust(&BIG_DETAIL)));
+    assert!(grown > plain + 10.0, "{grown} with a detail four times as large, {plain} without");
 }

@@ -15,7 +15,7 @@ use crate::runtime::frame;
 use crate::runtime::keys::{ScalarKeyPolicy, ScalarRow, register_scalar};
 use crate::runtime::memory::with_shown;
 use crate::runtime::pointer::press_state;
-use crate::style::{ComponentStyle, StyleCx, TypeRole, grown};
+use crate::style::{ComponentStyle, StyleCx, TextLook, TypeRole, grown};
 use crate::text::number::OffsetPrecision;
 use crate::text::{NumberField, RangeAlert, UnitPlacement};
 use crate::value_drag::{Slider, SliderFill, SliderScale, SliderThumb, TrackFace, TrackPress};
@@ -111,9 +111,9 @@ pub struct SliderFieldStyle {
     /// The width the reset dot and the gap before it take after a stacked row's caption.
     #[style(closed = "the label keeps the reset dot's room from the same tokens; a `TokenAdjust` changes both")]
     reset_slot: f32,
-    /// The type role of the caption, which the least width of a stacked row holds.
+    /// The caption's text, which the least width of a stacked row holds.
     #[style(closed = "it is the label's; an `Adjust` of `LabelStyle` changes both")]
-    caption: TypeRole,
+    caption: TextLook,
     /// The room the caption keeps clear at its two sides, together.
     #[style(closed = "it is the label's; an `Adjust` of `LabelStyle` changes both")]
     caption_pad: f32,
@@ -128,9 +128,12 @@ pub struct SliderFieldStyle {
 /// The height of a caption in `label` where an adjustment made it higher than the tokens do, a line of the label role, else 0
 /// ([`grown`]).
 pub(crate) fn grown_caption(cx: &StyleCx<'_>, label: &LabelStyle) -> f32 {
-    let line = |role: TypeRole| cx.tokens.typography.get(role).line_height;
+    let sizes = &cx.tokens.typography;
     let metrics = &label.metrics;
-    grown((line(label.name.role) + metrics.padding.top + metrics.padding.bottom).max(metrics.min_size.y), line(TypeRole::Label))
+    grown(
+        (label.name.line_height(sizes) + metrics.padding.top + metrics.padding.bottom).max(metrics.min_size.y),
+        sizes.get(TypeRole::Label).line_height,
+    )
 }
 
 impl SliderFieldStyle {
@@ -899,7 +902,7 @@ impl Component for SliderField<'_> {
             number: control.number,
             caption_gap: cx.tokens.space.gap.section.max(cx.tokens.space.gap.item).max(cx.tokens.space.gap.inline),
             reset_slot: cx.tokens.space.gap.inline + cx.tokens.size.handle.sm,
-            caption: label.name.role,
+            caption: label.name.clone(),
             caption_pad: label.metrics.padding.start + label.metrics.padding.end,
             caption_least: label.metrics.min_size.x,
             caption_height: grown_caption(cx, &label),
@@ -928,8 +931,8 @@ impl Component for SliderField<'_> {
         let shown = shown_of(cx.value());
         let name = parts_name(cx.label(), cx.field_label());
         let look = self.look();
-        let slider = cx.child("slider", &mut look.slider(&name, look.on_track(shown), None, None), Proposal::Ideal);
-        let field = cx.child("field", &mut look.field(&name, shown, None, look.length_scale(&cx.env)), Proposal::Ideal);
+        let slider = cx.built_child("slider", look.slider(&name, look.on_track(shown), None, None), Proposal::Ideal);
+        let field = cx.built_child("field", look.field(&name, shown, None, look.length_scale(&cx.env)), Proposal::Ideal);
         // The field is measured at its ideal under any proposal (a label after the control measures it at its least),
         // so every measure records the size `paint` gives it.
         self.field_size = field;
@@ -941,9 +944,9 @@ impl Component for SliderField<'_> {
                 // its least, so the slider ends inside its container instead of past its edge.
                 let icon = if self.caption_icon.is_some() { cx.style.caption_icon } else { 0.0 };
                 let slot = if self.shows_reset_dot(cx.resolved.enabled, cx.resolved.read_only) { cx.style.reset_slot } else { 0.0 };
-                let caption = icon + cx.layout(&TextRun::new(cx.resolved.label).role(cx.style.caption)).size().x + slot;
+                let caption = icon + cx.layout(&TextRun::new(cx.resolved.label).look(&cx.style.caption)).size().x + slot;
                 let caption = (caption + cx.style.caption_pad).max(cx.style.caption_least);
-                let least_slider = cx.child("least", &mut look.slider(&name, look.on_track(shown), None, None), Proposal::Min);
+                let least_slider = cx.built_child("least", look.slider(&name, look.on_track(shown), None, None), Proposal::Min);
                 // The line gives a number field sized to its content the whole number cell.
                 let least = (caption + cx.style.caption_gap + field.x.max(cx.style.number)).max(least_slider.x);
                 let ideal = slider.x.max(cx.style.width).max(least);

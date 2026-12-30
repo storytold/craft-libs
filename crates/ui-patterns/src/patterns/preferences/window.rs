@@ -562,7 +562,7 @@ impl<'a> PreferencesWindow<'a> {
                     escaped = shown.escaped;
                     description = shown.description;
                     if let Some(text) = last.text.as_ref().filter(|_| descriptions) {
-                        let three_lines = CaptionText::new("M\nM\nM".into(), false).measure_in(ui, Proposal::Ideal).y;
+                        let three_lines = CaptionText::new("M\nM\nM".into(), false).with_changes(ui).measure_in(ui, Proposal::Ideal).y;
                         let height = three_lines.min(body.rect.height().max(0.0) / 3.0);
                         let caption = Stack::new().id(caption_id).label(env.words::<PreferencesCaptionWords>().label.clone());
                         let caption = caption.fill_width().scroll(Scroll::vertical()).room_height(height);

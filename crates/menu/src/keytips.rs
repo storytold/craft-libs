@@ -465,7 +465,7 @@ impl Component for Keytips<'_> {
         let color = cx.resolve(&style.text.color);
         let at_rest = StateSet::default();
         for (control, badge) in &self.badges {
-            let run = TextRun::new(badge.clone()).role(style.text.role).color(color);
+            let run = TextRun::new(badge.clone()).look(&style.text).color(color);
             let layout = draw.layout(&run, f32::INFINITY);
             let rect = badge_rect(*control, layout.size(), style.metrics.padding, rtl);
             draw.surface_look(rect, &style.badge, &at_rest);

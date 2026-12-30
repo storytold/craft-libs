@@ -289,7 +289,7 @@ impl Component for FindingsSummary<'_> {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let words = cx.words::<FindingsWords>();
-        let text = cx.layout(&TextRun::new(self.text(&words, cx.format())).role(cx.style.text.role)).size();
+        let text = cx.layout(&TextRun::new(self.text(&words, cx.format())).look(&cx.style.text)).size();
         let dot = self.dot(cx.style).side;
         Vec2::new(text.x + dot + cx.gap(), text.y.max(dot))
     }
@@ -307,7 +307,7 @@ impl Component for FindingsSummary<'_> {
         draw.fill(&glyph::dot(mark.center(), look.side), cx.resolve(&look.color));
         let words = cx.words::<FindingsWords>();
         let look = &cx.style.text;
-        draw.text(rest.rect(), &TextRun::new(self.text(&words, cx.format())).role(look.role).color(cx.resolve(&look.color)).elide());
+        draw.text(rest.rect(), &TextRun::new(self.text(&words, cx.format())).look(look).color(cx.resolve(&look.color)).elide());
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {

@@ -15,6 +15,11 @@ use std::sync::Arc;
 const LEAST_SIZE: f32 = 0.01;
 const LARGEST_SIZE: f32 = 4096.0;
 
+/// `size` as egui can lay it out.
+pub(crate) fn drawable_size(size: f32) -> f32 {
+    if size.is_nan() { LEAST_SIZE } else { size.clamp(LEAST_SIZE, LARGEST_SIZE) }
+}
+
 /// Lays `job` out with the context's fonts. A section with no line height gets its face's row height rounded up to a
 /// whole number of points: egui rounds a row to whole physical pixels, so a fractional height would give rows of
 /// different logical heights at different interface scales (14.5 at scale 2, 15 at scale 1), and a wrapped text would
@@ -33,8 +38,7 @@ pub(crate) fn layout_with(fonts: &mut FontsView<'_>, mut job: LayoutJob) -> Arc<
 
 fn set_line_heights(fonts: &mut FontsView<'_>, job: &mut LayoutJob) {
     for section in &mut job.sections {
-        let size = &mut section.format.font_id.size;
-        *size = if size.is_nan() { LEAST_SIZE } else { size.clamp(LEAST_SIZE, LARGEST_SIZE) };
+        section.format.font_id.size = drawable_size(section.format.font_id.size);
         if section.format.line_height.is_none() {
             section.format.line_height = Some(fonts.row_height(&section.format.font_id).ceil());
         }

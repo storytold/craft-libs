@@ -327,9 +327,9 @@ fn signed(number: &dyn Fn(f64, usize) -> String, n: f64, decimals: usize) -> Str
     }
 }
 
-/// A caption run of `text` in the plot's caption role and `ink`.
-fn label(text: &str, role: TypeRole, ink: StyleColor) -> TextRun<'_> {
-    TextRun::new(text).role(role).color(ink)
+/// A caption run of `text` in the plot's caption look and `ink`.
+fn label<'t>(text: &'t str, look: &TextLook, ink: StyleColor) -> TextRun<'t> {
+    TextRun::new(text).look(look).color(ink)
 }
 
 /// Paints `run` with its top start corner where `place` puts it for the run's size.
@@ -347,7 +347,7 @@ impl ResponsePlot<'_> {
         let words = cx.words::<ResponseWords>();
         let format = cx.format();
         let number = |n: f64, decimals: usize| format.number(n, decimals);
-        let role = style.caption.role;
+        let look = &style.caption;
 
         // The vertical lines: the fixed frequencies of a log axis, else every step of the linear one.
         let verticals: Vec<f64> = match &self.x {
@@ -369,7 +369,7 @@ impl ResponsePlot<'_> {
                 } else {
                     number(value, 0)
                 };
-                let run = label(&text, role, ink);
+                let run = label(&text, look, ink);
                 let width = draw.layout(&run, f32::INFINITY).size().x;
                 if x - width / 2.0 >= free_from {
                     free_from = x + width / 2.0 + style.gap;
@@ -392,7 +392,7 @@ impl ResponsePlot<'_> {
             }
             if self.y_labels && !on_edge {
                 let text = signed(&number, value, decimals);
-                let run = label(&text, role, ink);
+                let run = label(&text, look, ink);
                 let height = draw.layout(&run, f32::INFINITY).size().y;
                 if y - height >= free_below {
                     free_below = y;
@@ -404,8 +404,8 @@ impl ResponsePlot<'_> {
             draw.rule(RuleKind::Edge, area.left_bottom(), area.right_top());
         }
         if let Some((start, end)) = &self.corner_labels {
-            caption(draw, &label(start.as_str(), role, ink), |_| pos2(area.left() + style.gap, area.top() + style.gap));
-            caption(draw, &label(end.as_str(), role, ink), |size| pos2(area.right() - style.gap - size.x, area.bottom() - style.gap - size.y));
+            caption(draw, &label(start.as_str(), look, ink), |_| pos2(area.left() + style.gap, area.top() + style.gap));
+            caption(draw, &label(end.as_str(), look, ink), |size| pos2(area.right() - style.gap - size.x, area.bottom() - style.gap - size.y));
         }
     }
 
@@ -545,7 +545,7 @@ impl Component for ResponsePlot<'_> {
             // widened only to hold a name wider than it (HP, LP). Ring and name read in the band's state: light while it
             // is on, faint while it is off.
             let ink = if on { style.node_on } else { style.node_off };
-            let name = label(shown.as_str(), style.caption.role, ink);
+            let name = label(shown.as_str(), &style.caption, ink);
             let width = draw.layout(&name, f32::INFINITY).size().x;
             caption(&draw, &name, |size| center - size / 2.0);
             let mut look = style.marker;

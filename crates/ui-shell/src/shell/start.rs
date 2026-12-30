@@ -1016,8 +1016,8 @@ impl StartScreen<'_> {
         // lists the links after the sections. That is the sections' natural width (`Proposal::Ideal`), not their least,
         // where a wrapping line counts as its longest word.
         let rail = !links.is_empty() && {
-            let rail_width = rail_stack().measure_in(ui, Proposal::Ideal, |ui, _| rail_body(ui)).x;
-            let sections_width = page_content().measure_in(ui, Proposal::Ideal, |ui, cx| page_body(ui, cx, true, None)).x;
+            let rail_width = rail_stack().with_changes(ui).measure_in(ui, Proposal::Ideal, |ui, _| rail_body(ui)).x;
+            let sections_width = page_content().with_changes(ui).measure_in(ui, Proposal::Ideal, |ui, cx| page_body(ui, cx, true, None)).x;
             ui.available_width() >= rail_width + env.tokens.space.gap.section + sections_width
         };
 
@@ -1073,7 +1073,7 @@ impl HomeLayout<'_> {
                     room
                 } else {
                     let width = if wide { home_columns(room.with_max_y(room.top()), rtl).1.width() } else { room.width().min(HOME_COMPACT_WIDTH) };
-                    let height = stack().measure_in(ui, Proposal::Width(width), |ui, cx| body(ui, cx, room.top())).y;
+                    let height = stack().with_changes(ui).measure_in(ui, Proposal::Width(width), |ui, cx| body(ui, cx, room.top())).y;
                     let inset = if wide { 2.0 * HOME_DESKTOP_INSET.y } else { 0.0 };
                     Rect::from_min_size(room.min, vec2(room.width(), height + inset))
                 };
@@ -1110,6 +1110,7 @@ impl HomeLayout<'_> {
         // A short window scrolls the entire rail so the fixed footer cannot crowd the opening buttons out.
         let footer_fits = !self.footer_links.is_empty()
             && stack()
+                .with_changes(ui)
                 .measure_in(ui, Proposal::Ideal, |ui, _| {
                     top(ui);
                     footer(ui);

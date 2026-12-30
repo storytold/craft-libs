@@ -3,13 +3,14 @@
 use craft_behavior::{Axis, Insets, Proposal, Sense};
 use craft_theme::{Stateful, States};
 use craft_ui::contract::{Common, Component, Cx, Input, LeastWidth, MeasureCx, PaintUi, Props, Role, Show, Styled as _};
-use craft_ui::display::grown_role;
+use craft_ui::display::grown_look;
 use craft_ui::fonts::FontRef;
 use craft_ui::primitives::{DocRun, DocText, Span, TextLayout, TextRun};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::{ActivateKeys, KeyUse};
 use craft_ui::style::{ComponentStyle, DataColor, FocusLook, Metrics, StyleColor, StyleCx, SurfaceLook, TextLook, TypeRole};
 use egui::{Pos2, Response, Vec2};
+use std::borrow::Cow;
 
 /// The look of a readout: the time in the timecode type, the caption under it.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
@@ -21,11 +22,11 @@ pub struct TimecodeReadoutStyle {
     /// The focus ring.
     #[style(focus)]
     pub focus: FocusLook,
-    /// The time: mono with tabular figures, in the accent ink on the panel's first row. A row with a `fill` and
-    /// a toolbar clock take its ink only, and a [`TimecodeScale::Grown`] first row grows from its role.
+    /// The time: mono with tabular figures, in the accent ink on the panel's first row. A row with a `fill`
+    /// takes its ink only, and a [`TimecodeScale::Grown`] first row grows from its role.
     #[style(text)]
     pub value: TextLook,
-    /// The caption: muted caption type. A toolbar clock takes its ink only.
+    /// The caption: muted caption type.
     #[style(text)]
     pub caption: TextLook,
     /// Between the time and the caption.
@@ -110,12 +111,17 @@ impl<'a> TimecodeReadout<'a> {
         .label(spoken)
     }
 
-    fn value_run(&self, role: TypeRole) -> TextRun<'a> {
-        TextRun::spans(vec![Span::new(self.value).mono().at_role_size().tabular()]).role(role)
+    fn value_run(&self, look: &TextLook) -> TextRun<'a> {
+        TextRun::spans(vec![Span::new(self.value).mono().at_role_size().tabular()]).look(look)
     }
 
-    fn caption_run(&self, role: TypeRole) -> TextRun<'a> {
-        TextRun::new(self.caption).role(role)
+    fn caption_run(&self, look: &TextLook) -> TextRun<'a> {
+        TextRun::new(self.caption).look(look)
+    }
+
+    /// The time's `look` in the largest role up to the display type whose line `room` holds, as `layout` lays it out.
+    fn grown(&self, look: &TextLook, room: Vec2, sizes: &craft_theme::TypeTokens, layout: impl Fn(&TextRun<'_>) -> TextLayout) -> TextLook {
+        grown_look(|look| layout(&self.value_run(look)).size(), look, TypeRole::Display, room, sizes)
     }
 
     /// A filling row's time at `size` points, in the mono face (its figures are tabular), laid out by `layout`.
@@ -147,12 +153,12 @@ pub fn toolbar_clock<'a>(value: &'a str, caption: &'a str, sample: &'a str, widt
     clock
 }
 
-fn clock_digits(text: &str) -> TextRun<'_> {
-    TextRun::spans(vec![Span::new(text).tabular()]).role(TypeRole::PageTitle).size_scale(14.0 / 13.0)
+fn clock_digits<'t>(text: &'t str, look: &TextLook) -> TextRun<'t> {
+    TextRun::spans(vec![Span::new(text).tabular()]).look(look).size_scale(14.0 / 13.0)
 }
 
-fn clock_caption(text: &str) -> TextRun<'_> {
-    TextRun::new(text).role(TypeRole::Caption).size_scale(0.8)
+fn clock_caption<'t>(text: &'t str, look: &TextLook) -> TextRun<'t> {
+    TextRun::new(text).look(look).size_scale(0.8)
 }
 
 /// Stack the painted glyphs, without the font's extra leading between the lines. Both the
@@ -235,14 +241,15 @@ impl Component for TimecodeReadout<'_> {
     /// stack right after it; the other rows and a least measure keep the timecode type.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         if self.clock.is_some() {
-            let value = cx.layout_at(&clock_digits(self.value), f32::INFINITY);
-            let sample = cx.layout_at(&clock_digits(self.sample), f32::INFINITY);
-            let caption = cx.layout_at(&clock_caption(self.caption), f32::INFINITY);
+            let style = cx.style;
+            let value = cx.layout_at(&clock_digits(self.value, &style.value), f32::INFINITY);
+            let sample = cx.layout_at(&clock_digits(self.sample, &style.value), f32::INFINITY);
+            let caption = cx.layout_at(&clock_caption(self.caption, &style.caption), f32::INFINITY);
             let width = value.size().x.max(sample.size().x).max(caption.size().x);
             let height = clock_ink(&value).1.max(clock_ink(&sample).1) + cx.style.gap + clock_ink(&caption).1;
             return Vec2::new(width, height);
         }
-        let caption = if self.captions { cx.layout(&self.caption_run(cx.style.caption.role)).size() } else { Vec2::ZERO };
+        let caption = if self.captions { cx.layout(&self.caption_run(&cx.style.caption)).size() } else { Vec2::ZERO };
         let below = if self.captions { cx.style.gap + caption.y } else { 0.0 };
         if let Some(fill) = cx.style.fill {
             // The ink does not change the measure.
@@ -257,17 +264,14 @@ impl Component for TimecodeReadout<'_> {
             let value = self.fill_layout(size, color, |text| cx.layout_doc(text)).size();
             return Vec2::new(value.x.max(caption.x), value.y + below);
         }
-        let role = match (self.accent && self.scale == TimecodeScale::Grown, cx.proposal, cx.room) {
-            (true, Proposal::Ideal | Proposal::Size(_), Some(width)) if width.is_finite() => grown_role(
-                |role| cx.layout_at(&self.value_run(role), f32::INFINITY).size(),
-                cx.style.value.role,
-                TypeRole::Display,
-                Vec2::new(width, f32::INFINITY),
-                &cx.tokens.typography,
-            ),
-            _ => cx.style.value.role,
+        let own = &cx.style.value;
+        let look = match (self.accent && self.scale == TimecodeScale::Grown, cx.proposal, cx.room) {
+            (true, Proposal::Ideal | Proposal::Size(_), Some(width)) if width.is_finite() => {
+                Cow::Owned(self.grown(own, Vec2::new(width, f32::INFINITY), &cx.tokens.typography, |run| cx.layout_at(run, f32::INFINITY)))
+            }
+            _ => Cow::Borrowed(own),
         };
-        let value = cx.layout(&self.value_run(role)).size();
+        let value = cx.layout(&self.value_run(&look)).size();
         Vec2::new(value.x.max(caption.x), value.y + below)
     }
 
@@ -276,8 +280,9 @@ impl Component for TimecodeReadout<'_> {
         let draw = ui.draw();
         if let Some(well) = &cx.style.well {
             draw.surface_look(cx.rect, well, cx.state());
-            let caption = draw.layout(&clock_caption(self.caption).color(cx.resolve(&cx.style.caption.color)), f32::INFINITY);
-            let value = draw.layout(&clock_digits(self.value).color(cx.resolve(&cx.style.value.color)), f32::INFINITY);
+            let (time, name) = (&cx.style.value, &cx.style.caption);
+            let caption = draw.layout(&clock_caption(self.caption, name).color(cx.resolve(&name.color)), f32::INFINITY);
+            let value = draw.layout(&clock_digits(self.value, time).color(cx.resolve(&time.color)), f32::INFINITY);
             let end = |run: &TextLayout| if cx.flow.is_rtl() { rect.left() } else { rect.right() - run.size().x };
             let (above, height) = clock_ink(&caption);
             let (offset, digits) = clock_ink(&value);
@@ -288,7 +293,7 @@ impl Component for TimecodeReadout<'_> {
         }
         let centred = |top: f32, size: Vec2| Pos2::new(rect.left() + (rect.width() - size.x).max(0.0) / 2.0, top);
         let caption =
-            self.captions.then(|| draw.layout(&self.caption_run(cx.style.caption.role).color(cx.resolve(&cx.style.caption.color)), rect.width()));
+            self.captions.then(|| draw.layout(&self.caption_run(&cx.style.caption).color(cx.resolve(&cx.style.caption.color)), rect.width()));
         let caption_height = caption.as_ref().map_or(0.0, |caption| caption.size().y + cx.style.gap);
         let room = Vec2::new(rect.width(), (rect.height() - caption_height).max(0.0));
         if let Some(fill) = cx.style.fill {
@@ -301,18 +306,13 @@ impl Component for TimecodeReadout<'_> {
             }
             return;
         }
-        let role = if self.scale == TimecodeScale::Grown {
-            grown_role(
-                |role| draw.layout(&self.value_run(role), f32::INFINITY).size(),
-                cx.style.value.role,
-                TypeRole::Display,
-                room,
-                &ui.env.tokens.typography,
-            )
+        let own = &cx.style.value;
+        let look = if self.scale == TimecodeScale::Grown {
+            Cow::Owned(self.grown(own, room, &ui.env.tokens.typography, |run| draw.layout(run, f32::INFINITY)))
         } else {
-            cx.style.value.role
+            Cow::Borrowed(own)
         };
-        let value = draw.layout(&self.value_run(role).color(cx.resolve(&cx.style.value.color)), rect.width());
+        let value = draw.layout(&self.value_run(&look).color(cx.resolve(&cx.style.value.color)), rect.width());
         draw.galley(centred(rect.top(), value.size()), &value);
         if let Some(caption) = caption {
             draw.galley(centred(rect.top() + value.size().y + cx.style.gap, caption.size()), &caption);

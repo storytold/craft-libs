@@ -367,7 +367,8 @@ pub struct TextRulerStyle {
     pub marker_off: StyleColor,
     /// The markers' lines and the mark in the tab selector; the picked stop takes the accent.
     pub marker: Stateful<StyleColor>,
-    /// The tick numbers, and the column widths while a table column is dragged.
+    /// The tick numbers, a line of which deepens the strip where it needs more, and the column widths while a table column
+    /// is dragged.
     #[style(text)]
     pub label: TextLook,
     /// The tab selector's box: the column's colour, the state layer over it under the pointer and pressed.
@@ -690,7 +691,9 @@ impl Component for TextRuler<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::new(cx.style.length, cx.style.thickness)
+        // As deep as a line of numbers an app made larger.
+        let line = cx.style.label.grown_line(TypeRole::Caption, &cx.tokens.typography);
+        Vec2::new(cx.style.length, cx.style.thickness.max(line))
     }
 
     fn sense(&self) -> Sense {
