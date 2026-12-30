@@ -167,6 +167,12 @@ fn every_unwrapped_row_of_radio_buttons_is_flagged() {
     assert_eq!(found.iter().map(|f| f.line).collect::<Vec<_>>(), [4, 11, 20, 30, 37, 45, 53, 63, 75], "{found:?}");
 
     let row = "Row::new().show(ui, |ui, _| { Radio::new(1).show(ui); Radio::new(2).show(ui); });";
+    // Each guard is read once. To read each one twice would take a trillion steps here.
+    let first = "Radio::new(1).show(ui).clicked()".to_owned();
+    let guards = (0..40).fold(first, |inner, _| format!("match n {{ _ if {inner} => true, _ => false }}"));
+    let guarded = row.replace("Radio::new(1).show(ui)", &guards);
+    let guarded = analyze_contract(&format!("fn f(ui: &mut Ui) {{ {guarded} }}"), Path::new(FAMILY), &scope(), false);
+    assert_eq!(guarded.iter().filter(|f| f.rule == "layout/radio-row").count(), 1, "{guarded:?}");
     for test in [
         format!("#[cfg(test)] mod tests {{ fn f(ui: &mut Ui) {{ {row} }} }}"),
         format!("#[test] fn f() {{ {row} }}"),

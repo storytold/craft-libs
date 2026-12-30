@@ -16,7 +16,7 @@ use crate::style::AppIconArt;
 use craft_behavior::{Cursor, CursorIcon, CursorPriority};
 use craft_host::target::{Backend, Caps, EdgeInsets, Os, ShellInfo, WindowChrome, WindowKind, WindowState};
 use craft_window::desktop::Desktop;
-use craft_window::native::NativeWindow;
+use craft_window::native::{Corners, NativeWindow};
 use craft_window::policy::{Captions, Decision, Frame, LayoutWatch};
 use craft_window::restore::Store;
 use craft_window::system::{HeldButtons, WindowSystem};
@@ -959,6 +959,8 @@ pub(crate) struct Record {
     native: Option<NativeWindow>,
     /// The pass of the last failed search for the OS window, so the search repeats only every `SEARCH_EVERY` passes.
     searched: Option<u64>,
+    /// The last corner preference accepted by Windows.
+    rounded: Option<Corners>,
     /// The opacity the window was last set to; 1 is opaque.
     opacity: Option<f32>,
     /// Windows keeps an existing palette in place with zero opacity while an inline popup covers it.
