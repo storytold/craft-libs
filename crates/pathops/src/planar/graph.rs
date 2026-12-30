@@ -348,14 +348,15 @@ pub(super) struct Places {
 }
 
 impl Places {
-    /// The places for the vertices of `edges`, a map of `shapes` swept with tolerance `eps`.
-    pub(super) fn new(shapes: &[Shape], edges: &[Edge], eps: f64) -> Self {
+    /// The places for the vertices of `edges`, a map of `shapes` swept with tolerance `eps` and refit to
+    /// `precision`. No vertex moves further than [`stub_limits`] for the two.
+    pub(super) fn new(shapes: &[Shape], edges: &[Edge], eps: f64, precision: f64) -> Self {
         // The anchors that results land on again are up to the sweep's tolerance away.
         let own = shapes.iter().flat_map(|s| &s.path.subpaths).flat_map(|sp| sp.anchors.iter().map(|a| a.p));
         let anchors = InputAnchors::new(own, 2.0 * eps);
         let outlines: Vec<BezPath> = shapes.iter().map(|s| s.path.to_bezpath()).collect();
         let straights = Straights::of(&outlines);
-        let limits = stub_limits(eps, DEFAULT_PRECISION);
+        let limits = stub_limits(eps, precision);
         let pieces = edges.iter().flat_map(|e| &e.segs).filter(|s| s.line).map(|s| [UNSHEAR * s.c.p0, UNSHEAR * s.c.p3]);
         // Several pieces end at each point.
         let near = std::cell::RefCell::new(HashMap::new());
