@@ -149,8 +149,11 @@ pub struct Fmt {
 impl Fmt {
     /// Makes this text, a link's, look like one, for formats whose links do so without saying it
     /// (HTML, Markdown): in the document's Hyperlink style, over which other formatting goes.
+    /// Text whose link goes nowhere is no link in the document, so it stays as it is.
     pub fn show_as_link(&mut self) {
-        self.extra.get_or_insert_default().style = Some("Hyperlink".to_string());
+        if self.link.as_deref().is_some_and(|l| !l.is_empty()) {
+            self.extra.get_or_insert_default().style = Some("Hyperlink".to_string());
+        }
     }
 }
 

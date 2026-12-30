@@ -208,7 +208,6 @@ fn styles_and_links() {
     assert!(p.text().ends_with("l\nn"));
 }
 
-/// The paragraphs of every cell of the first table, row by row.
 /// Each run of `d`'s first paragraph that is a link: its text, colour and whether it is underlined,
 /// as shown.
 fn links_shown(d: &craft_wordmodel::Document) -> Vec<(String, craft_wordmodel::props::TextColor, bool)> {
@@ -232,8 +231,18 @@ fn a_link_looks_like_one_unless_its_css_says_otherwise() {
     let red = TextColor::Rgb(craft_wordmodel::Rgb(0xCC, 0, 0));
     assert!(shown[0].1 != TextColor::Auto && shown[0].1 != red, "{shown:?}");
     assert!(shown[1..].iter().all(|(_, c, _)| *c == red), "{shown:?}");
+    // A line through a link replaces its underline; one through text inside it does not.
+    let d = import(
+        r#"<p><a href="https://a.example/" style="text-decoration:line-through">own</a> <a href="https://a.example/"><span style="text-decoration:line-through">inside</span></a> <a href="https://a.example/" style="text-decoration:underline line-through">both</a></p>"#,
+    );
+    let underlined: Vec<(String, bool)> = links_shown(&d).into_iter().map(|(t, _, u)| (t, u)).collect();
+    assert_eq!(underlined, [("own".to_string(), false), ("inside".to_string(), true), ("both".to_string(), true)]);
+    // The colour of the text around a link is not the link's.
+    let around = links_shown(&import(r#"<p style="color:#cc0000">Text <a href="https://a.example/">plain</a></p>"#));
+    assert_eq!(around[0].1, shown[0].1);
 }
 
+/// The paragraphs of every cell of the first table, row by row.
 fn cell_paras(f: &Flow) -> Vec<Vec<Vec<Para>>> {
     let Some(FBlock::Table(t)) = f.blocks.iter().find(|b| matches!(b, FBlock::Table(_))) else { panic!("no table") };
     t.rows

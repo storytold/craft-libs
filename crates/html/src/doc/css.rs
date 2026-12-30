@@ -502,10 +502,14 @@ pub(super) enum OwnBackground {
     Colour(Rgb),
 }
 
-/// What an element inherits from its parent: its font size and the colour it paints.
+/// What an element's CSS builds on: its parent's font size and the colour it paints, and whether
+/// the element is a link.
 pub(super) struct ParentStyle {
     pub(super) font_size: Option<f32>,
     pub(super) background: Option<Rgb>,
+    /// The element is a link itself, so its `text-decoration` replaces a link's underline; one
+    /// inside a link adds to it.
+    pub(super) own_link: bool,
 }
 
 /// Underline `f` or not, over what a link's style says too ([`Fmt::show_as_link`]).
@@ -539,6 +543,8 @@ pub(super) fn apply_style(
                 }
                 if lv.contains("underline") {
                     set_underline(f, true);
+                } else if parent.own_link && lv.contains("line-through") && !f.underline {
+                    set_underline(f, false);
                 }
                 if lv.contains("line-through") {
                     f.strike = true;

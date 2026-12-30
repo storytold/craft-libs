@@ -74,6 +74,10 @@ fn links_look_like_links_in_the_document() {
     let links: Vec<_> = p.run_ranges().map(|(_, props)| d.styles.resolve_char(None, props)).filter(|c| c.link.is_some()).collect();
     assert_eq!(links.len(), 3);
     assert!(links.iter().all(|c| c.underline != craft_wordmodel::props::Underline::None && c.color != craft_wordmodel::props::TextColor::Auto));
+    // One that goes nowhere is plain text in the document.
+    let d = import("[text]()\n");
+    let p = d.body[0].as_para().unwrap();
+    assert!(p.run_ranges().all(|(_, props)| props.link.is_none() && props.style.is_none()));
 }
 
 #[test]

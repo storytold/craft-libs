@@ -1207,7 +1207,9 @@ impl<'r> Builder<'r> {
             "a" => {
                 if let Some(href) = attr(attrs, "href").filter(|h| craft_wordmodel::link::is_safe_href(h)) {
                     fmt.link = model::kept_link(href.trim());
-                    if fmt.link.is_some() {
+                    if fmt.link.as_deref().is_some_and(|l| !l.is_empty()) {
+                        // A link has a colour of its own, not the one of the text around it.
+                        fmt.color = None;
                         fmt.show_as_link();
                     }
                 }
@@ -1249,7 +1251,7 @@ impl<'r> Builder<'r> {
             // inside a `<mark>` inherits the mark's yellow as it did when it was a background.
             e.fmt.highlight.and_then(craft_wordmodel::props::Highlight::rgb).or(e.fmt.background).or(e.block_background)
         });
-        let parent = ParentStyle { font_size: inherited_font_size, background: parent_bg };
+        let parent = ParentStyle { font_size: inherited_font_size, background: parent_bg, own_link: name == "a" && fmt.link.is_some() };
         let inherited_shading = fmt.background;
         let own = apply_style(css, &mut fmt, &mut align, &mut preserve, &mut page_break, &mut page_break_after, parent);
         if kind != ElKind::Inline {
