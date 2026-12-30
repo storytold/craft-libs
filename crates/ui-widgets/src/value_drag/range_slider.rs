@@ -12,7 +12,7 @@ use crate::contract::{
 use crate::primitives::PaintShape;
 use crate::runtime::env::Label;
 use crate::runtime::focus::{ActivateKeys, FocusShape, KeepKeys, KeyUse};
-use crate::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceStyle, TextLook, TrackLook};
+use crate::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceStyle, TextLook, TrackLook, grown};
 use craft_behavior::{AccessAction, Flow, HitLevel, HitPriority, Metrics, Mixed, MoveMods, NavMove, PartKey, PressPhase, PressState, Sense};
 use craft_theme::Stateful;
 use egui::{Pos2, Rect, Vec2};
@@ -270,10 +270,9 @@ impl Component for RangeSlider<'_> {
 
     fn style(cx: &StyleCx<'_>, key: RangeSliderStyleKey) -> RangeSliderStyle {
         let control = cx.control();
-        let length = cx.tokens.size.length.track;
-        let height = if key.form == RangeSliderForm::Axis { cx.track().thickness } else { control.height };
+        let height = if key.form == RangeSliderForm::Axis { 0.0 } else { control.height };
         RangeSliderStyle {
-            metrics: Metrics::new().min_size(Vec2::new(length, height)),
+            metrics: Metrics::new().min_size(Vec2::new(0.0, height)),
             focus: cx.focus_look(),
             mark_text: track::mark_text(cx),
             track: cx.track(),
@@ -282,7 +281,7 @@ impl Component for RangeSlider<'_> {
             ring: ThumbRing::new(cx),
             thumb_width: cx.tokens.size.handle.sm,
             thumb_height: track::knob_size(cx, craft_behavior::Axis::X).y,
-            length,
+            length: cx.tokens.size.length.track,
             bar_height: cx.tokens.size.handle.sm,
             series: std::array::from_fn(|i| cx.track_fill(cx.color(cx.tokens.color.data.series[i]))),
         }
@@ -291,7 +290,13 @@ impl Component for RangeSlider<'_> {
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         self.marks.lay_out(&cx.style.mark_text, cx.style.space, |label| cx.env.resolve(label), |run| track::label_measure(&cx.layout(run)));
         // Over its labels a slider keeps a control's height, so its groove lies on the line of a field beside it.
-        let height = if self.form == RangeSliderForm::Axis { cx.style.track.thickness } else { cx.icon().max(cx.style.metrics.min_size.y) };
+        let style = cx.style;
+        let groove = track::grown_groove(cx.tokens, &style.track, self.track_face.is_some());
+        let height = match self.form {
+            RangeSliderForm::Axis => style.track.thickness,
+            RangeSliderForm::Span => cx.icon().max(style.metrics.min_size.y).max(grown(style.bar_height, cx.tokens.size.handle.sm)),
+            RangeSliderForm::Thumbs => cx.icon().max(style.metrics.min_size.y).max(style.thumb_height).max(groove),
+        };
         let labels = self.marks.least_width(&self.track_scale());
         Vec2::new(cx.style.length.max(labels), height + self.marks.below(&cx.style.track, craft_behavior::Axis::X))
     }
@@ -303,13 +308,13 @@ impl Component for RangeSlider<'_> {
     }
 
     /// The track, and a thumb each that is its own Tab stop and takes the arrow keys.
-    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+    fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
         if self.form == RangeSliderForm::Axis {
             return;
         }
         self.marks.lay_out(&cx.style.mark_text, cx.style.space, |label| cx.env.resolve(label), |run| track::label_measure(&cx.layout(run)));
         let scale = self.track_scale();
-        let along = self.along(rect, cx.style, cx.flow);
+        let along = self.along(cx.content_rect, cx.style, cx.flow);
         let pair = cx.value().cloned().unwrap_or((Mixed::Mixed, Mixed::Mixed));
         let (lower, upper) = self.shown(&scale, &pair);
         if self.form == RangeSliderForm::Span {
@@ -347,7 +352,7 @@ impl Component for RangeSlider<'_> {
             return;
         }
         let scale = self.track_scale();
-        let along = self.along(cx.rect, cx.style, cx.flow);
+        let along = self.along(cx.content_rect, cx.style, cx.flow);
         let rtl = cx.flow.is_rtl();
         let length = along.length().max(1.0);
         let marks = &self.marks;
@@ -577,7 +582,7 @@ impl Component for RangeSlider<'_> {
         let style = cx.style;
         let flow = cx.flow;
         let scale = self.track_scale();
-        let along = self.along(cx.rect, style, flow);
+        let along = self.along(cx.content_rect, style, flow);
         let pair = Self::current(cx);
         let (lower, upper) = self.shown(&scale, &pair);
         let fill_color = self.series.map_or(&style.track.filled, |i| &style.series[i % style.series.len()]);
@@ -598,7 +603,7 @@ impl Component for RangeSlider<'_> {
                 draw.surface_styled(end, &handle);
             }
             let ink = MarkInk { marks: cx.resolve(&style.track.mark_color), labels: cx.resolve(&style.mark_text.color), role: style.mark_text.role };
-            track::paint_marks(&draw, &style.track, &self.marks, &scale, along, cx.rect, &ink);
+            track::paint_marks(&draw, &style.track, &self.marks, &scale, along, cx.content_rect, &ink);
             return;
         }
         let faced = match &self.track_face {
@@ -612,13 +617,13 @@ impl Component for RangeSlider<'_> {
         let thumbs = [(LOWER, lower, &pair.0), (UPPER, upper, &pair.1)]
             .map(|(key, value, end)| (key, along.centre(scale.position(value)), end.same().is_some()));
         if !faced {
-            let reach = |centre: Pos2| (centre.x - flow.start_x()).abs();
+            let reach = |value: f64| along.reach(scale.position(value));
             let both = thumbs[0].2 && thumbs[1].2;
-            let fill = (both && self.fill).then(|| Fill { color: cx.resolve(fill_color), from: reach(thumbs[0].1), to: reach(thumbs[1].1) });
+            let fill = (both && self.fill).then(|| Fill { color: cx.resolve(fill_color), from: reach(lower), to: reach(upper) });
             track::paint(&draw, &style.track, along, cx.resolve(&style.track.unfilled), fill);
         }
         let ink = MarkInk { marks: cx.resolve(&style.track.mark_color), labels: cx.resolve(&style.mark_text.color), role: style.mark_text.role };
-        track::paint_marks(&draw, &style.track, &self.marks, &scale, along, cx.rect, &ink);
+        track::paint_marks(&draw, &style.track, &self.marks, &scale, along, cx.content_rect, &ink);
         let running = cx.gesture().and_then(|_| cx.recall::<Held>().drag.map(|(_, press)| press));
         let hovered = [LOWER, UPPER, TRACK]
             .into_iter()
