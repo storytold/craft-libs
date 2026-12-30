@@ -331,6 +331,29 @@ fn text_at_the_top_stays_there_under_a_kept_style_that_says_otherwise() {
     assert_eq!(label_body(&back).anchor, VAlign::Top);
 }
 
+/// A text box whose styles say nothing of where its text sits has it where the file's default
+/// graphic style puts it, as a shape has, and keeps it there when the paragraph it is in was
+/// edited and it is written from the model.
+#[test]
+fn a_text_boxs_text_sits_where_the_default_graphic_style_says() {
+    use craft_wordmodel::props::VAlign;
+    let styles = format!(
+        r#"<office:document-styles {NS_T} {NS_D}><office:styles><style:default-style style:family="graphic"><style:graphic-properties draw:textarea-vertical-align="bottom"/></style:default-style><style:style style:name="Frame" style:family="graphic"><style:graphic-properties fo:padding="0.1in"/></style:style></office:styles></office:document-styles>"#
+    );
+    let content = format!(
+        r#"<office:document-content {NS_T} {NS_D}><office:automatic-styles><style:style style:name="fr1" style:family="graphic" style:parent-style-name="Frame"><style:graphic-properties fo:padding="0.2in"/></style:style></office:automatic-styles><office:body><office:text><text:p>Beside <draw:frame draw:style-name="fr1" text:anchor-type="as-char" svg:width="2in" svg:height="1in"><draw:text-box><text:p>box</text:p></draw:text-box></draw:frame></text:p></office:text></office:body></office:document-content>"#
+    );
+    let mut d = import(&package(&content, Some(&styles))).unwrap();
+    assert_eq!(label_body(&d).anchor, VAlign::Bottom);
+    if let craft_wordmodel::Block::Para(p) = std::sync::Arc::make_mut(&mut d.body[0]) {
+        p.text.insert_str(0, "Edited ");
+        p.runs[0].len += "Edited ".len();
+    }
+    let back = import(&export(&d).unwrap()).unwrap();
+    assert!(back.body[0].as_para().unwrap().text.starts_with("Edited Beside"));
+    assert_eq!(label_body(&back).anchor, VAlign::Bottom);
+}
+
 #[test]
 fn a_shapes_text_alignment_is_read_from_its_style_and_the_styles_parent() {
     use craft_wordmodel::props::VAlign;

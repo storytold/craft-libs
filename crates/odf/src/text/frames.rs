@@ -139,6 +139,12 @@ pub(super) fn contour_xml(p: &craft_wordmodel::wrap::WrapPolygon, w: f32, h: f32
 }
 
 impl Graphic {
+    /// This with `default`'s place for its text between top and bottom where it states none.
+    pub(super) fn text_at(mut self, default: &Graphic) -> Graphic {
+        self.valign = self.valign.or(default.valign);
+        self
+    }
+
     /// A `style:graphic-properties` element.
     pub(super) fn read(a: &Attrs) -> Graphic {
         let s = |k: &str| get(a, k).map(|v| v.trim().to_string());
