@@ -182,7 +182,8 @@ pub fn uu_decode(input: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(input.len() / 4 * 3);
     // `end`, like any other line with a letter in lower case, is not data.
     for line in lines.take_while(|line| line.iter().all(|c| (b' '..=b'`').contains(c))) {
-        let Some((&count, data)) = line.split_first() else { continue };
+        // An empty line is the last one, its count of zero a space that was stripped.
+        let Some((&count, data)) = line.split_first() else { break };
         let count = six(count) as usize;
         if count == 0 {
             break;
@@ -204,8 +205,8 @@ pub fn uu_decode(input: &[u8]) -> Option<Vec<u8>> {
 fn is_uu_begin(line: &[u8]) -> bool {
     let mut words = line.splitn(3, |b| *b == b' ');
     words.next() == Some(b"begin")
-        && words.next().is_some_and(|mode| (3..=4).contains(&mode.len()) && mode.iter().all(|c| (b'0'..=b'7').contains(c)))
-        && words.next().is_some()
+        && words.next().is_some_and(|mode| (1..=4).contains(&mode.len()) && mode.iter().all(|c| (b'0'..=b'7').contains(c)))
+        && words.next().is_some_and(|name| !name.trim_ascii().is_empty())
 }
 
 /// Undo a content transfer encoding named as `Content-Transfer-Encoding` names it (any letter
@@ -286,6 +287,10 @@ mod tests {
         assert_eq!(uu_decode(more).as_deref(), Some(&b"\0\0\x01Ca"[..]));
         // Stripped of the spaces that end its lines, and cut short: what is there.
         assert_eq!(uu_decode(b"begin 644 a\n#\n\"0V$").as_deref(), Some(&b"\0\0\0Ca"[..]));
+        // The space that is the last line's count, stripped as well.
+        assert_eq!(uu_decode(b"begin 644 a\n#0V%T\n\n#1&]G\nend\n").as_deref(), Some(&b"Cat"[..]));
+        // A short mode, after a line that names no file.
+        assert_eq!(uu_decode(b"begin 644 \nbegin 64 a\n#0V%T\n`\nend\n").as_deref(), Some(&b"Cat"[..]));
         // Empty lines that each say 63 bytes don't blow up.
         assert_eq!(uu_decode(format!("begin 644 a\n{}", "_\n".repeat(1000)).as_bytes()), None);
         // Not a file: left as it is.
