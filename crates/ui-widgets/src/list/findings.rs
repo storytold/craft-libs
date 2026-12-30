@@ -307,7 +307,7 @@ impl Component for FindingsSummary<'_> {
         draw.fill(&glyph::dot(mark.center(), look.side), cx.resolve(&look.color));
         let words = cx.words::<FindingsWords>();
         let look = &cx.style.text;
-        draw.text(rest.rect(), &TextRun::new(self.text(&words, cx.format())).role(look.role).color(cx.resolve(&look.color)).elide());
+        draw.text(rest.rect(), &TextRun::new(self.text(&words, cx.format())).look(look).color(cx.resolve(&look.color)).elide());
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {
