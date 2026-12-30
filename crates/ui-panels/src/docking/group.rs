@@ -20,7 +20,7 @@ use crate::display::{Elide, Shade, Text};
 use crate::layout_components::{Row, Stack};
 use crate::menu::{GroupItem, Menu, PanelMenu, PanelRow};
 use crate::primitives::{IconSpec, PaintShape, StrokeWidth, TextRun};
-use crate::runtime::commands::{self, CommandSet as _, CommandState, Commands as _};
+use crate::runtime::commands::{self, CommandChain, CommandSet as _, CommandState, Commands as _, take_around};
 use crate::runtime::env::{EnvValue, Label};
 use crate::runtime::focus::{self, FocusRequest, FocusTarget};
 use crate::runtime::layout_memory;
@@ -288,6 +288,13 @@ const MENU_BEHIND: &str = "menu_behind";
 #[derive(Clone, Copy, Default)]
 struct MenuBehind(Option<PanelKey>);
 
+/// The menu this group showed last, when it was that of a tab behind the shown one, and that tab's panel: a dock command
+/// from its rows reaches the menu a pass after the click, when it has closed.
+const BEHIND_ROWS: &str = "behind_rows";
+
+#[derive(Clone, Copy, Default)]
+struct BehindRowsFor(Option<(Id, PanelKey)>);
+
 /// Whether the open menu (a group's, or a column bar's) shows the rows the user hid: its Show All Menu Items ran. The
 /// menu's next opening hides them again.
 pub(super) const SHOW_HIDDEN: &str = "menu_show_hidden";
@@ -325,6 +332,9 @@ type SourceKeyFn<'a, P> = &'a dyn Fn(&super::sources::SourceKind<P>) -> Option<A
 /// The rows of a group's menu, built while the menu is open: the panel menu button and a context request on a tab open
 /// it.
 pub struct MenuRows<'a>(MenuRowsFn<'a>);
+
+/// The states of the panel commands for a tab behind the shown one: [`DockGroup::behind_command_states`].
+type BehindStatesFn<'a> = &'a dyn Fn(PanelKey) -> Vec<(DockCommands, CommandState)>;
 
 type BehindRowsFn<'a> = Box<dyn FnMut(PanelKey) -> Vec<PanelRow> + 'a>;
 
@@ -397,6 +407,9 @@ pub struct DockGroupOutput {
     pub item_panel: Option<PanelKey>,
     /// The panel commands that reached the group's scope this pass, from a menu row, a key or the palette.
     pub commands: Vec<DockCommands>,
+    /// The panel commands run this pass from the menu of a tab behind the shown one, each with that tab's panel
+    /// ([`behind_command_states`](DockGroup::behind_command_states)).
+    pub behind_commands: Vec<(PanelKey, DockCommands)>,
     /// The collapse arrow, or a double click on the band or the strip's empty room, asked to minimize or expand the
     /// group.
     pub toggle_minimized: bool,
@@ -461,6 +474,7 @@ struct Reported {
     item: Option<GroupItem>,
     item_panel: Option<PanelKey>,
     commands: Vec<DockCommands>,
+    behind_commands: Vec<(PanelKey, DockCommands)>,
     toggle_minimized: bool,
     title_double_pressed: bool,
     float: bool,
@@ -537,12 +551,18 @@ pub struct DockGroup<'a, P: Clone + Hash + Send + Sync + 'static> {
     #[prop]
     tab_menu: Vec<PanelRow>,
     /// A right click on the tab of a panel behind the shown one opens the rows `rows` gives for that panel and leaves
-    /// the shown panel in front, with or without a tab menu for the shown one. Its command rows still reach the shown
-    /// panel's scope, so the rows that act on the panel are item rows, which come back with
-    /// [`DockGroupOutput::item_panel`]. Without this, for a request without a pointer (the keyboard, assistive
-    /// technology) and on a document's tab, a group with a tab menu shows the panel first and opens that menu.
+    /// the shown panel in front, with or without a tab menu for the shown one. Its item rows come back with
+    /// [`DockGroupOutput::item_panel`]. With [`behind_command_states`](DockGroup::behind_command_states) its panel
+    /// commands act on that panel too; without it they reach the shown panel's scope. Without this, for a request
+    /// without a pointer (the keyboard, assistive technology) and on a document's tab, a group with a tab menu shows the
+    /// panel first and opens that menu.
     #[prop(func = "FnMut(PanelKey) -> Vec<PanelRow>")]
     behind_menu: Option<BehindRows<'a>>,
+    /// The state of each panel command for the panel of a tab behind the shown one, which that tab's menu
+    /// ([`behind_menu`](DockGroup::behind_menu)) publishes in a scope of its own: a panel command among its rows reads
+    /// that panel and comes back in [`DockGroupOutput::behind_commands`].
+    #[prop]
+    behind_command_states: Option<BehindStatesFn<'a>>,
     /// Whether the panel menu button shows beside the tabs; a context request on a tab opens the menu either way.
     #[prop]
     panel_menu_shown: bool,
@@ -633,6 +653,7 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
             menu: None,
             tab_menu: Vec::new(),
             behind_menu: None,
+            behind_command_states: None,
             panel_menu_shown: true,
             menu_at_start: false,
             panel_menu_icon: IconId::new("more"),
@@ -743,6 +764,14 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
     /// panel in front ([`behind_menu`](Self::behind_menu)).
     fn opens_behind(&self) -> bool {
         self.behind_menu.is_some()
+    }
+
+    /// Takes the panel commands run from the menu of a tab behind the shown one, for the panel its rows were built for.
+    fn take_behind_commands(&mut self, cx: &mut Cx<'_, Self>) {
+        let Some((menu, key)) = cx.core.memory.shown::<BehindRowsFor>(sub(cx.core.id, BEHIND_ROWS)).0 else { return };
+        while let Some((command, _)) = take_around::<DockCommands>(&cx.core.ctx, menu, &CommandChain::default()) {
+            self.reported.behind_commands.push((key, command));
+        }
     }
 
     fn centered_close(&self) -> Option<&PanelTitle> {
@@ -1063,6 +1092,7 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
     /// other context request opens the tab menu when the dock gave one, and the group menu otherwise; the button always
     /// opens the group menu. Its rows are built only while it is open.
     fn overlay(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {
+        self.take_behind_commands(cx);
         let behind_id = sub(cx.core.id, MENU_BEHIND);
         if self.menu.is_none() && self.tab_menu.is_empty() && self.behind_menu.is_none() {
             // Every row was withdrawn: the request of a tab behind the shown one ends with them, so rows that come back
@@ -1106,12 +1136,30 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         // node takes none.
         let rows_key = self.menu_rows_key.clone().or_else(|| self.menu_key.clone());
         let layer = crate::menu::layer(false).anchor(anchor);
-        if let Some(Some(shown)) = ui.show(popup, layer, |ui, _| {
-            Menu::inline(name.clone())
-                .rows_key(rows_key.clone())
-                .show(ui, |ui, _| PanelMenu::new(Vec::new(), rows.clone()).show_hidden(show_hidden).show(ui))
-                .inner
-        }) {
+        // A panel command in the menu of a tab behind the shown one resolves in the menu, not in the group, whose scope is
+        // the shown panel's.
+        let states = behind.zip(self.behind_command_states).map(|(key, states)| states(key));
+        let mut menu_id = None;
+        let shown = ui.show(popup, layer, |ui, _| {
+            let mut menu = Menu::inline(name.clone()).rows_key(rows_key.clone());
+            if states.is_some() {
+                menu = menu.command_scope(DockCommands::SCOPE);
+            }
+            let menu = menu.show(ui, |ui, cx| {
+                // The states come before the rows that read them.
+                for (command, state) in states.iter().flatten() {
+                    cx.publish(*command, state.clone());
+                }
+                PanelMenu::new(Vec::new(), rows.clone()).show_hidden(show_hidden).show(ui)
+            });
+            menu_id = Some(menu.output.response.id);
+            menu.inner
+        });
+        if let Some(menu) = menu_id {
+            let built_for = behind.filter(|_| states.is_some()).map(|key| (menu, key));
+            cx.core.memory.shown::<BehindRowsFor>(sub(cx.core.id, BEHIND_ROWS)).0 = built_for;
+        }
+        if let Some(Some(shown)) = shown {
             if shown.picked.is_some() {
                 self.reported.item = shown.picked;
                 self.reported.item_panel = behind;
@@ -1259,6 +1307,7 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
             item,
             item_panel,
             commands,
+            behind_commands,
             toggle_minimized,
             title_double_pressed,
             float,
@@ -1280,6 +1329,7 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
             item,
             item_panel,
             commands,
+            behind_commands,
             toggle_minimized,
             title_double_pressed,
             float,

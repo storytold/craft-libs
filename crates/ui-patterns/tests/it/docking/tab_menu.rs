@@ -882,3 +882,71 @@ fn a_column_bar_s_dock_command_rows_act_on_the_first_panel() {
         assert!(floats(1) && !floats(2), "the submenu's row floats the column's first panel");
     }
 }
+
+/// A dock command among the host's rows of the menu of a tab behind the shown one reads and runs on that tab's panel, and
+/// the shown panel stays: in a dock column, a floating window and the flyout of a collapsed column
+/// (storytold/craft-libs#12128).
+#[trial]
+fn a_dock_command_row_of_a_tab_behind_acts_on_that_tab_s_panel() {
+    for place in ["docked", "floating", "flyout"] {
+        let mut column = Column::new(vec![Group::new(vec![0, 1, 4, 5], 0)]);
+        column.iconic = place == "flyout";
+        let others = Node::tabs(vec![2, 3], 0);
+        let layout = if place == "floating" {
+            let mut window = Floating::single(1, vec![0], 0, Rect::from_min_size(Pos2::new(700.0, 100.0), Vec2::new(360.0, 300.0)));
+            window.column = column;
+            Layout::new(Some(others), vec![window])
+        } else {
+            let width = if column.iconic { ICONIC_COLUMN } else { EXPANDED_COLUMN };
+            let dock = Node::dock(DockEdge::Start, vec![column]);
+            Layout::new(Some(Node::split(Axis::X, SplitSize::FixedFirst(width), dock, others)), Vec::new())
+        };
+        let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(layout))));
+        let held = Rc::new(RefCell::new(Vec::new()));
+        let (shared, specs, asked) = (Rc::clone(&workspace), Tracked::new(Specs::default()), Rc::clone(&held));
+        let mut flyout = None;
+        let mut fixture = Fixture::new(move |ui| {
+            let mut shown = shared.borrow().clone();
+            let mut panels = Commands { held: Rc::clone(&asked) };
+            DockArea::new("Dock", Bind::bound(&mut shown), &specs, &mut panels, option_on()).flyout(Bind::bound(&mut flyout)).show(ui);
+            *shared.borrow_mut() = shown;
+        });
+        fixture.room(Vec2::new(1200.0, 600.0)).settle();
+        if place == "flyout" {
+            let icon = fixture.by_label("Panel 0").expect("the collapsed column's icon");
+            fixture.click(&icon).idle(3);
+        }
+        let has = |panel: usize| workspace.borrow().layout().panels().contains(&&panel);
+        let alone = |panel: usize| workspace.borrow().layout().floating.iter().any(|window| window.panels().eq([&panel]));
+        let open_menu = |fixture: &mut Fixture, name: &str| {
+            let tabs = fixture.by_role(Role::TAB);
+            let tab = tabs.into_iter().find(|tab| fixture.tree().name_of(tab.node) == Some(name)).expect(name).center();
+            right_click(fixture, tab);
+        };
+        let pick = |fixture: &mut Fixture, name: &str| {
+            let row = fixture.by_label(name).expect(name);
+            fixture.click(&row).idle(3);
+        };
+
+        open_menu(&mut fixture, "Panel 1");
+        pick(&mut fixture, "Host Shut");
+        assert!(has(0), "{place}: the shown panel stays");
+        assert!(!has(1), "{place}: the row closes the clicked tab's panel");
+        assert!([2, 3, 4, 5].into_iter().all(has), "{place}: and no other");
+
+        // The row follows the hold on the clicked tab's panel, not the one on the shown panel.
+        open_menu(&mut fixture, "Panel 4");
+        for (holds, greyed) in [(4, true), (0, false)] {
+            *held.borrow_mut() = vec![holds];
+            fixture.idle(3);
+            let row = fixture.by_label("Host Shut").expect("the menu stays open");
+            assert_eq!(fixture.tree().is_disabled_key(row.node), greyed, "{place}: the host holds panel {holds}");
+        }
+
+        // A command in a submenu.
+        pick(&mut fixture, "Host More");
+        pick(&mut fixture, "Host Float");
+        assert!(alone(4), "{place}: the submenu's row floats the clicked tab's panel: {:?}", workspace.borrow().layout());
+        assert!(has(0) && !alone(0), "{place}: the shown panel stays in its group");
+    }
+}
