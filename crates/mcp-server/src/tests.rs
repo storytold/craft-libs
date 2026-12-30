@@ -712,3 +712,50 @@ fn a_known_tool_that_is_not_listed_answers_for_itself() {
     assert_eq!(s.handle(call_msg(2, "look", json!({}))).unwrap()["result"]["isError"], true);
     assert_eq!(s.handle(call_msg(3, "nope", json!({}))).unwrap()["error"]["code"], -32602);
 }
+
+fn accepts(schema: Value, args: Value) -> bool {
+    crate::schema::check_whole_schema(&[json!({"name":"test","inputSchema":schema})], "test", &args).is_ok()
+}
+
+#[test]
+fn whole_schema_root_constraints_treat_null_arguments_as_absent() {
+    let choice = json!({"anyOf":[{"required":["a"]},{"required":["b"]}]});
+    assert!(!accepts(choice.clone(), json!({})));
+    assert!(!accepts(choice.clone(), json!({"a":null})));
+    assert!(accepts(choice, json!({"b":1})));
+    assert!(!accepts(json!({"enum":[{}]}), json!({"b":1})));
+    assert!(accepts(json!({"enum":[{}]}), json!({"a":null})));
+}
+
+#[test]
+fn whole_schema_boolean_alternatives_and_items() {
+    let schema = json!({"properties":{"xs":{"items":false},"a":{"anyOf":[false,{"type":"string"}]},"b":true}});
+    assert!(!accepts(schema.clone(), json!({"xs":[1]})));
+    assert!(!accepts(schema.clone(), json!({"a":1})));
+    assert!(accepts(schema, json!({"xs":[],"a":"ok","b":1})));
+}
+
+#[test]
+fn whole_schema_distinguishes_adjacent_large_integers() {
+    let n = 1_i64 << 53;
+    let schema = json!({"properties":{"a":{"maximum":n},"b":{"minimum":-n}}});
+    assert!(!accepts(schema.clone(), json!({"a":n+1})));
+    assert!(!accepts(schema.clone(), json!({"b":-n-1})));
+    assert!(accepts(schema, json!({"a":n,"b":-n})));
+}
+
+#[test]
+fn whole_schema_array_counts_allow_zero_fractions() {
+    let schema = json!({"properties":{"xs":{"minItems":1.0,"maxItems":1.0}}});
+    assert!(!accepts(schema.clone(), json!({"xs":[]})));
+    assert!(!accepts(schema.clone(), json!({"xs":[1,2]})));
+    assert!(accepts(schema, json!({"xs":[1]})));
+}
+
+#[test]
+fn whole_schema_enums_compare_numbers_by_value() {
+    let schema = json!({"properties":{"xs":{"items":{"type":"integer","enum":[2]}}}});
+    assert!(accepts(schema, json!({"xs":[2.0]})));
+    assert!(accepts(json!({"enum":[{"xs":[2.0]}]}), json!({"xs":[2]})));
+    assert!(!accepts(json!({"enum":[{"a":u64::MAX}]}), json!({"a":u64::MAX-1})));
+}
