@@ -2949,6 +2949,7 @@ fn the_two_lists_of_the_freebsd_lint_name_the_same_crates() {
         // A comma or a bracket in quotes is a part of the entry.
         "paths: ['docs/a,crates/b/**', 'crates/a/**']\n",
         "paths: ['docs/[a-c]/**', 'crates/a/**']\n",
+        "paths: [docs/what's-new/**, crates/a/**]\n",
         "paths: [\n      'docs/[a-c]/**',\n      \"crates/a/**\",\n    ]\n",
         "paths:\n      - 'docs/a,crates/b/**'\n      - 'crates/a/**'\n",
     ] {

@@ -350,7 +350,8 @@ fn entries_in_brackets(line: &str) -> (Vec<&str>, bool) {
         match quote {
             Some(open) if c == open => quote = None,
             Some(_) => {}
-            None if c == '\'' || c == '"' => quote = Some(c),
+            // A quote inside an entry such as `docs/what's-new/**` is a character of it.
+            None if (c == '\'' || c == '"') && line.get(start..at).is_some_and(|before| before.trim().is_empty()) => quote = Some(c),
             None if c == ',' || c == ']' => {
                 entries.extend(line.get(start..at));
                 start = at + 1;
