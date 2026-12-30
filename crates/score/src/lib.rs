@@ -273,7 +273,6 @@ pub fn svg_budgeted(parts: &[Part], setup: &ScoreSetup, budget: usize) -> Result
     let sys_h = parts.len().max(1) as f64 * STAFF_GAP + SYSTEM_GAP;
     let top = 110.0;
     let h = top + systems as f64 * sys_h + MARGIN;
-    let leads: Vec<f64> = (0..n_measures).map(|mi| first_chord_room(parts, mi)).collect();
     let mut o = String::new();
     let _ =
         writeln!(o, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{W}\" height=\"{h:.0}\" viewBox=\"0 0 {W} {h:.0}\" font-family=\"serif\">");
@@ -285,6 +284,8 @@ pub fn svg_budgeted(parts: &[Part], setup: &ScoreSetup, budget: usize) -> Result
     }
     over_budget(&o, budget)?;
     let bar_w = (staff_x1 - staff_x0) / per as f64;
+    // At most half of what the notes have, so they stay in order inside a narrow bar.
+    let leads: Vec<f64> = (0..n_measures).map(|mi| first_chord_room(parts, mi).min((bar_w - 16.0) / 2.0)).collect();
     for sys in 0..systems {
         let y_sys = top + sys as f64 * sys_h;
         for (pi, p) in parts.iter().enumerate() {
@@ -395,13 +396,14 @@ pub fn svg_budgeted(parts: &[Part], setup: &ScoreSetup, budget: usize) -> Result
                         }
                     }
                     for pitch in &it.tie_start {
+                        let head = it.pitches.iter().zip(&offsets).find(|(p2, _)| *p2 == pitch).map_or(0.0, |(_, offset)| offset.head);
                         let above = it.pitches.first().is_some_and(|low| pitch > low);
                         let direction = if above { -1.0 } else { 1.0 };
                         let y = bottom - f64::from(staff_step(*pitch, p.bass)) * SP / 2.0 + direction * 6.0;
                         let _ = writeln!(
                             o,
                             "<path d=\"M{:.1} {y:.1} q 8 {} 16 0\" fill=\"none\" stroke=\"black\" stroke-width=\"0.9\"/>",
-                            x + 3.0,
+                            x + head + 3.0,
                             direction * 5.0
                         );
                     }
@@ -571,10 +573,37 @@ mod tests {
         both[1].measures[0].items[0].pitches = vec![60];
         let drawn = svg(&both, &setup()).unwrap();
         let stems: Vec<&str> = drawn.lines().filter(|l| l.contains("stroke-width=\"1\"")).filter_map(|l| l.split('"').nth(1)).collect();
-        let mut distinct = stems.clone();
-        distinct.sort_unstable();
-        distinct.dedup();
-        assert_eq!(stems.len(), distinct.len() * 2, "{stems:?}");
+        // One part is drawn after the other, each from left to right.
+        let (first, second) = stems.split_at(stems.len() / 2);
+        assert!(!first.is_empty() && first == second, "{stems:?}");
+    }
+    /// A tie starts at its own notehead, also when that is on the other side of the stem.
+    #[test]
+    fn a_tie_starts_at_a_shifted_notehead() {
+        for tied in [72, 74] {
+            let item = Item { pitches: vec![72, 74], units: 4, tie_start: vec![tied], tie_stop: vec![] };
+            let part = Part { name: String::new(), bass: false, measures: vec![Measure { numerator: 4, denominator: 4, items: vec![item] }] };
+            let drawn = svg(&[part], &setup()).unwrap();
+            let heads: Vec<f64> =
+                drawn.lines().filter(|l| l.starts_with("<ellipse")).map(|l| l.split('"').nth(1).unwrap().parse().unwrap()).collect();
+            let tie = drawn.lines().find(|l| l.contains("stroke-width=\"0.9\"")).unwrap();
+            let start: f64 = tie.split(['M', ' ']).nth(2).unwrap().parse().unwrap_or_else(|_| panic!("{tie}"));
+            let head = heads[usize::from(tied == 74)];
+            assert!((head - 4.6..=head + 4.6).contains(&start), "{tied}: {start} {heads:?}");
+        }
+    }
+    /// The room for a wide first chord never pushes the notes past the bar line or out of order.
+    #[test]
+    fn notes_after_a_wide_first_chord_stay_in_order_in_a_narrow_bar() {
+        let item = |pitches: &[u8]| Item { pitches: pitches.to_vec(), units: 4, tie_start: vec![], tie_stop: vec![] };
+        let measure = Measure { numerator: 4, denominator: 4, items: vec![item(&[73, 75, 78]), item(&[72]), item(&[72]), item(&[72])] };
+        let part = Part { name: "Keys".into(), bass: false, measures: vec![measure] };
+        let drawn = svg(&[part], &ScoreSetup { bars_per_system: 16, show_track_names: true, ..setup() }).unwrap();
+        let x = |l: &str| -> f64 { l.split('"').nth(1).unwrap().parse().unwrap() };
+        // The bar line comes first, then a stem for each item.
+        let lines: Vec<f64> = drawn.lines().filter(|l| l.ends_with("stroke-width=\"1\"/>")).map(x).take(5).collect();
+        let (bar_line, stems) = lines.split_first().unwrap();
+        assert!(stems.len() == 4 && stems.is_sorted_by(|a, b| a < b) && stems.iter().all(|s| s < bar_line), "{lines:?}");
     }
     #[test]
     fn byte_budgets_and_hostile_durations_fail() {
