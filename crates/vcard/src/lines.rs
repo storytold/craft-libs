@@ -59,7 +59,10 @@ pub(crate) fn text_from_bytes(bytes: &[u8]) -> String {
             out.push_str(&String::from_utf8_lossy(head));
             line.get(colon..).unwrap_or(&[])
         } else {
-            charset.clear();
+            // A blank line may stand ahead of a folded one (see [`Lines::next_line`]).
+            if !line.is_empty() {
+                charset.clear();
+            }
             line
         };
         out.push_str(&value_text(value, &charset));
@@ -331,6 +334,13 @@ mod tests {
         assert_eq!(lines("NOTE:Lun\n\tch\n  twice\n", false), ["NOTE:Lunch twice"]);
         assert_eq!(lines("\u{feff}BEGIN:VCARD\r\n\r\nEND:VCARD", false), ["BEGIN:VCARD", "", "END:VCARD"]);
         assert!(lines("", false).is_empty());
+    }
+
+    #[test]
+    fn a_folded_value_keeps_its_charset_past_blank_lines() {
+        let card = b"BEGIN:VCARD\r\n\r\nVERSION:2.1\r\n\r\nFN;CHARSET=WINDOWS-1251:\xC0\r\n\r\n \xC1\r\n\r\nEND:VCARD\r\n";
+        let text = text_from_bytes(card);
+        assert!(lines(&text, true).iter().any(|line| line.ends_with(":\u{410} \u{411}")), "{text:?}");
     }
 
     #[test]
