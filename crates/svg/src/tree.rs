@@ -392,6 +392,12 @@ fn own_work(n: XNode) -> u64 {
 
 const WORK_LIMIT: &str = "the SVG's references expand past the limit on path data and elements";
 
+/// Visits and child scans the work walk may make: a cut loop, a hidden subtree or a definition
+/// skipped as a child adds no work, so a small file could otherwise keep the walk busy for minutes
+/// under [`MAX_EXPANDED_WORK`]. Generous for anything the limit admits: an element costs 32 and
+/// takes about three steps.
+const MAX_WALK_STEPS: u64 = MAX_EXPANDED_WORK / 8;
+
 /// Stream the same simplified segments usvg uses. The start and end apply to the
 /// entire path. Interior moves count as vertices, including between subpaths.
 fn marker_counts(n: XNode) -> (u64, u64) {
@@ -454,45 +460,57 @@ struct References {
 
 /// Measure only rendered content, with a separate active set for the current reference chain.
 /// A back edge is omitted in that chain alone. Never reuse a total that depended on such a cut.
+///
+/// A visit carries whether it is under a clip path in the tree usvg converts, where a `<use>`
+/// holds a copy of its target: a shape defined in a clip path draws no markers there, but a
+/// `<use>` of it elsewhere does.
 fn expanded_work(xml: &roxmltree::Document<'_>, references: &HashMap<Id, References>) -> Result<(), Error> {
     enum Visit {
-        Enter(Id, u64, Paints),
-        Leave(Id, u64, Paints),
+        Enter(Id, u64, Paints, bool),
+        Leave(Id, u64, Paints, bool),
     }
-    let mut memo = HashMap::<(Id, Paints), u64>::new();
+    let mut memo = HashMap::<(Id, Paints, bool), u64>::new();
     let mut geometry = HashMap::new();
     let original = |id: Id| references.get(&id).map_or([None; 5], |r| r.parent);
     let mut active = std::collections::HashSet::new();
-    let mut stack = vec![Visit::Enter(xml.root_element().id(), 1, [None; 5])];
+    let mut stack = vec![Visit::Enter(xml.root_element().id(), 1, [None; 5], false)];
     let mut sums = vec![(0u64, true)];
+    let mut steps = 0u64;
     while let Some(visit) = stack.pop() {
+        steps += 1;
+        if steps > MAX_WALK_STEPS {
+            return Err(Error::Parse(WORK_LIMIT.into()));
+        }
         let (cost, complete) = match visit {
-            Visit::Enter(id, copies, parent) => {
+            Visit::Enter(id, copies, parent, clipped) => {
                 let refs = references.get(&id);
                 if refs.is_some_and(|r| r.hidden) {
                     continue;
                 }
+                let Some(n) = xml.get_node(id) else { continue };
+                let clipped = clipped || n.tag_name().name() == "clipPath";
                 let paints = refs.map_or(parent, |r| resolve(parent, &r.local));
-                if let Some(&cost) = memo.get(&(id, paints)) {
+                if let Some(&cost) = memo.get(&(id, paints, clipped)) {
                     (cost.saturating_mul(copies), true)
                 } else if !active.insert(id) {
                     (0, false)
                 } else {
-                    let Some(n) = xml.get_node(id) else { continue };
-                    stack.push(Visit::Leave(id, copies, paints));
+                    stack.push(Visit::Leave(id, copies, paints, clipped));
                     sums.push((own_work(n), true));
                     stack.extend(
                         n.children()
                             .filter(|c| {
+                                steps += 1;
                                 c.is_element()
                                     && !matches!(c.tag_name().name(), "defs" | "marker" | "symbol" | "clipPath" | "mask" | "pattern" | "filter")
                             })
-                            .map(|c| Visit::Enter(c.id(), 1, paints)),
+                            .map(|c| Visit::Enter(c.id(), 1, paints, clipped)),
                     );
                     if let Some(refs) = refs {
-                        stack.extend(
-                            refs.links.iter().map(|&(target, inherit)| Visit::Enter(target, 1, if inherit { paints } else { original(target) })),
-                        );
+                        stack.extend(refs.links.iter().map(|&(target, inherit)| {
+                            let (paints, clipped) = if inherit { (paints, clipped) } else { (original(target), false) };
+                            Visit::Enter(target, 1, paints, clipped)
+                        }));
                     }
                     let [fill, stroke, start, mid, end] = paints;
                     // Containers pass paint to their descendants but consume none of it.
@@ -503,31 +521,30 @@ fn expanded_work(xml: &roxmltree::Document<'_>, references: &HashMap<Id, Referen
                         for target in [fill, stroke].into_iter().flatten() {
                             // A zero-sized tile can still supply children to a sized pattern via href.
                             if !references.get(&target).is_some_and(|r| r.empty_tile) {
-                                stack.push(Visit::Enter(target, 1, original(target)));
+                                stack.push(Visit::Enter(target, 1, original(target), false));
                             }
                         }
                     }
-                    if (start.is_some() || mid.is_some() || end.is_some()) && !n.ancestors().any(|ancestor| ancestor.tag_name().name() == "clipPath")
-                    {
+                    if !clipped && (start.is_some() || mid.is_some() || end.is_some()) {
                         let (ends, mids) = *geometry.entry(id).or_insert_with(|| marker_counts(n));
                         for (target, count) in [(start, ends), (mid, mids), (end, ends)] {
                             if let Some(target) = target
                                 && count != 0
                             {
-                                stack.push(Visit::Enter(target, count, original(target)));
+                                stack.push(Visit::Enter(target, count, original(target), false));
                             }
                         }
                     }
                     continue;
                 }
             }
-            Visit::Leave(id, copies, paints) => {
+            Visit::Leave(id, copies, paints, clipped) => {
                 active.remove(&id);
                 let Some((total, complete)) = sums.pop() else { continue };
                 // A use can supply a different style for every visit to a shared
                 // subtree. Limit cache space independently of rendered work.
                 if complete && memo.len() < 262_144 {
-                    memo.insert((id, paints), total);
+                    memo.insert((id, paints, clipped), total);
                 }
                 (total.saturating_mul(copies), complete)
             }
@@ -607,8 +624,10 @@ pub fn height(xml: &roxmltree::Document<'_>, most: usize) -> Result<Option<usize
             }
         }
         for (name, value) in computed_style(n, &nothing, &rules, &MARKERS, &mut checks, true) {
+            // usvg compares the attribute as written, so `display=" none"` still renders.
             if name == "display"
                 && value.trim() == "none"
+                && n.attribute("display").is_none_or(|raw| raw == "none")
                 && matches!(n.tag_name().name(), "g" | "use" | "path" | "rect" | "line" | "polyline" | "polygon" | "circle" | "ellipse" | "text")
             {
                 uses.hidden = true;
