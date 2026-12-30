@@ -74,7 +74,7 @@ jobs:
         read -ra packages <<<"$selected"
         failed=0
         for check in workspace-concurrency wasm-test-targets workspace-tests ci-deny-warnings workflow-profiles \
-          property-seeds git-downloads fetch-test-data pr-tests; do
+          property-seeds git-downloads workflow-limits fetch-test-data pr-tests; do
           if [ -f "scripts/test-$check.py" ]; then
             python3 "scripts/test-$check.py" || failed=1
           else
@@ -244,13 +244,15 @@ jobs:
           set -euo pipefail
           cp scripts/pr-tests.py "$RUNNER_TEMP/pr-tests.py"
           python3 -I "$RUNNER_TEMP/pr-tests.py" checkout --head="$HEAD_SHA" --branch="$BRANCH" --base="$BASE"
-      # As workspace.yml's `platforms` job names it.
+      # As workspace.yml names it, with the command of the `profile` step of scripts/ci-workspace-tests.sh. A head that
+      # conflicts with main can lack that step.
       - name: Cache version
         id: cache
         shell: bash
         run: |
           set -euo pipefail
-          echo "version=v2-$(cat .config/cargo-dev.toml .config/cargo-ci.toml | sha256sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+          profile=$(cat .config/cargo-dev.toml .config/cargo-ci.toml | sha256sum | cut -c1-12)
+          echo "version=v2-$profile" >> "$GITHUB_OUTPUT"
       # The setup of the gate's Linux leg, with the entry that leg saves on main. Keep the values in step with the
       # `native` job of workspace.yml (scripts/test-pr-tests.py checks them).
       - name: Setup
