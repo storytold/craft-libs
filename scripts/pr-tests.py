@@ -4,7 +4,9 @@
     pr-tests.py checkout --head SHA --branch NAME [--base SHA]   check out the head merged with the base branch
     pr-tests.py select --compare SHA                             the crates to test, or why none is tested
     pr-tests.py lint-packages --compare SHA                      the packages to pass to clippy
-    pr-tests.py result --log FILE --status N --crates N [--left N] [--note TEXT]   the text for a finished test run
+    pr-tests.py result --log FILE --status N --minutes N --crates N [--left N] [--note TEXT]
+                                                                 the text for a test run that ended, or that
+                                                                 `timeout` stopped after so many minutes
 
 The workflow runs the copy of this file from its own commit on `main`, not the pull request's. `checkout`, `select` and
 `result` write their values to $GITHUB_OUTPUT.
@@ -25,6 +27,8 @@ from pathlib import Path
 
 # The most crates one run tests. 98 of 100 merges change no more: of the last 300 merges into `main` on 2026-12-29,
 # 62% changed at most 1 crate, 94% at most 4 and 98% at most 8. The others are mostly groups of pull requests.
+# 8 crates fit in the workflow's 50 minutes: on 2026-12-30 the longest build here took 9 minutes, and in the Workspace
+# run 52694781730 the tests of the 8 slowest crates took about 24 minutes together.
 LIMIT = 8
 # A change to one of these reaches every crate.
 EVERY = ("Cargo.toml", "rust-toolchain", "rust-toolchain.toml", ".cargo/*", ".config/*")
@@ -37,10 +41,17 @@ DESCRIPTION = 140
 NAME = re.compile(r"[A-Za-z0-9_-]+")
 SHA = re.compile(r"[0-9a-f]{40}")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
-SUMMARY = re.compile(r"\s*Summary \[\s*[0-9.]+s\] (?:\d+/)?\d+ tests? run: (?P<passed>\d+) passed\b")
+# `3908/19541 tests run` has the number of all tests too, when some did not start.
+SUMMARY = re.compile(r"\s*Summary \[\s*[0-9.]+s\] (?P<ran>\d+)(?:/(?P<all>\d+))? tests? run: (?P<passed>\d+) passed\b")
 # A test in the list after nextest's summary, such as `FAIL [   0.307s] (1/2) craft-geom::it turns::a_turn`.
-ENDED = re.compile(r"\s+(?P<how>[A-Z][A-Z0-9 +-]*?) \[\s*[0-9.]+s\] (?:\(\s*\d+/\d+\) )?\S+ (?P<test>\S.*?)\s*$")
+ENDED = re.compile(r"\s+(?P<how>[A-Z][A-Z0-9 +-]*?) \[\s*[0-9.]+s\] (?:\(\s*\d+/\d+\) )?(?P<binary>\S+) (?P<test>\S.*?)\s*$")
 NOT_FAILED = {"PASS", "SLOW", "LEAK", "FLAKY"}
+# The exit status of `timeout` for a command that it stopped.
+TIMED_OUT = 124
+# nextest got the signal of `timeout` and passes it to the tests that still run. It kills those that need over 10 s more.
+CANCELED = re.compile(r"\s*Cancelling due to signal\b")
+STOPPED = {"SIGTERM", "SIGKILL"}
+STARTED = re.compile(r"\s*Starting \d+ tests?\b")
 ERROR = re.compile(r"error(?:\[E\d+\])?: .+")
 
 
@@ -162,8 +173,37 @@ def lint_packages(changed, members, limit=LIMIT):
     return [word for name in sorted(owned) for word in ("-p", name)]
 
 
-def result(log, status, crates, left=0, note=""):
-    """(whether the run passed, the text for the status) from nextest's output and exit status."""
+def unfinished(lines, minutes):
+    """`result` for a build or a test run that `timeout` stopped after `minutes`. It passes when nothing failed before.
+    A test that the signal of `timeout` ended has not failed; one that a signal ended before that has."""
+    time = f"finished in {minutes} minute{'s' * (minutes != 1)}"
+    summary = next((at for at, line in reversed(list(enumerate(lines))) if SUMMARY.match(line)), None)
+    if summary is None:
+        if any(STARTED.match(line) for line in lines):
+            return False, f"Not {time}, and the tests gave no result"
+        if error := next((line for line in lines if ERROR.match(line)), None):
+            return False, f"The build failed: {error}; not {time}"
+        return True, f"Not {time}: the build of the tests takes longer; the full CI tests it"
+    canceled = next((at for at, line in enumerate(lines[:summary]) if CANCELED.match(line)), summary)
+    before = {match.group("binary", "test") for line in lines[:canceled] if (match := ENDED.match(line)) and match["how"] in STOPPED}
+    stopped, failed = set(), []
+    for match in filter(None, map(ENDED.match, lines[summary:])):
+        if match["how"] in STOPPED and match.group("binary", "test") not in before:
+            stopped.add(match.group("binary", "test"))
+        elif match["how"] not in NOT_FAILED:
+            failed.append(match["test"])
+    counts = SUMMARY.match(lines[summary])
+    passed = f"{int(counts['passed']):,} of {int(counts['all'] or counts['ran']):,} tests passed"
+    if failed:
+        return False, f"{len(failed):,} failed: {', '.join(failed)}; not {time}: {passed}"
+    if int(counts["passed"]) + len(stopped) != int(counts["ran"]):
+        return False, f"The test run failed; its log says why; not {time}: {passed}"
+    return True, f"Not {time}: {passed}, none failed; the full CI tests it"
+
+
+def result(log, status, minutes, crates, left=0, note=""):
+    """(whether the run passed, the text for the status) from nextest's output and the exit status. `timeout` stops a run
+    after `minutes`."""
     lines = [ANSI.sub("", line) for line in log.splitlines()]
     summaries = [(at, match) for at, line in enumerate(lines) if (match := SUMMARY.match(line))]
     passed, failed = "", []
@@ -173,7 +213,11 @@ def result(log, status, crates, left=0, note=""):
         ended = [match for line in lines[at:] if (match := ENDED.match(line))]
         failed = [match["test"] for match in ended if match["how"] not in NOT_FAILED]
     good = status == 0 and passed != "" and not failed
-    if good:
+    if status == TIMED_OUT:
+        good, text = unfinished(lines, minutes)
+        # The text of an unfinished run that passes leaves the whole change to the full CI.
+        left = 0 if good else left
+    elif good:
         text = passed
     elif failed:
         text = f"{len(failed):,} failed: {', '.join(failed)}; {passed}"
@@ -199,6 +243,7 @@ def main():
     ended = commands.add_parser("result")
     ended.add_argument("--log", required=True, type=Path)
     ended.add_argument("--status", required=True, type=int)
+    ended.add_argument("--minutes", required=True, type=int)
     ended.add_argument("--crates", required=True, type=int)
     ended.add_argument("--left", default=0, type=int)
     ended.add_argument("--note", default="")
@@ -214,7 +259,7 @@ def main():
         print(" ".join(lint_packages(changed_files(root, arguments.compare), workspace(root))))
     else:
         passed, text = result(arguments.log.read_text(encoding="utf-8", errors="replace"), arguments.status,
-                              arguments.crates, arguments.left, arguments.note)
+                              arguments.minutes, arguments.crates, arguments.left, arguments.note)
         output(text=text)
         return 0 if passed else 1
     return 0
