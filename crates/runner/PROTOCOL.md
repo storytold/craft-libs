@@ -57,7 +57,7 @@ cannot tell. An app treats a number outside that range as absent. `error` is a t
 ### `segment`
 
 `picture` is the ticket of `picture.open`. The picture is `rgba8_premul` and has arrived before `job.start`. `prompt` is
-one of these:
+exactly one of these, and a request with both or with neither is `bad_params`:
 
 - `{"clicks":[{"x","y","include"}]}`: 1 to 256 points in pixels from the top left corner, none outside the
   picture, and at least one with `include` `true`.

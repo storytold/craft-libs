@@ -112,7 +112,7 @@ impl PictureDesk {
             return Err(LinkError::PayloadInvalid("the picture is not the one that picture.open announced".into()));
         }
         entry.state = Arrival::Arriving;
-        Ok(Incoming { desk: self, ticket, layout, delivered: false })
+        Ok(Incoming { desk: self, ticket, layout, offered: false, delivered: false })
     }
 
     fn result(&self, ticket: &str, header: &Map<String, Value>) -> Result<Picture, LinkError> {
@@ -148,6 +148,9 @@ struct Incoming<'a> {
     desk: &'a PictureDesk,
     ticket: &'a str,
     layout: PictureLayout,
+    /// The app was given the picture, whatever it answered.
+    offered: bool,
+    /// The app took the picture.
     delivered: bool,
 }
 
@@ -156,7 +159,9 @@ impl Incoming<'_> {
         if !self.desk.has(self.ticket) {
             return Err(unknown_ticket());
         }
-        self.desk.app.receive(self.ticket, Picture::new(self.layout, pixels)?)?;
+        let picture = Picture::new(self.layout, pixels)?;
+        self.offered = true;
+        self.desk.app.receive(self.ticket, picture)?;
         self.delivered = true;
         // The ticket can close while the app takes the picture in. The app then releases it.
         if self.desk.has(self.ticket) { Ok(()) } else { Err(unknown_ticket()) }
@@ -172,8 +177,9 @@ impl Drop for Incoming<'_> {
             }
             None => true,
         };
-        // The app was told about the end of the ticket before it got this picture.
-        if closed && self.delivered {
+        // The app was told about the end of the ticket before it was done with this picture. It can hold
+        // a part of a picture that it refused.
+        if closed && self.offered {
             self.desk.app.close(self.ticket);
         }
     }
@@ -262,9 +268,10 @@ mod tests {
 
     use super::*;
 
-    /// Records picture calls and closes the ticket during a call if a desk is set.
+    /// Records picture calls and closes the ticket during a call if a desk is set. It refuses each
+    /// picture if the last field is set.
     #[derive(Default)]
-    struct Diary(Mutex<Vec<&'static str>>, OnceLock<Weak<PictureDesk>>);
+    struct Diary(Mutex<Vec<&'static str>>, OnceLock<Weak<PictureDesk>>, AtomicBool);
 
     impl Pictures for Diary {
         fn open(&self, _ticket: &str, _layout: &PictureLayout) -> Result<(), LinkError> {
@@ -276,7 +283,7 @@ mod tests {
             if let Some(desk) = self.1.get().and_then(Weak::upgrade) {
                 desk.close(1, &json!({"ticket": ticket}))?;
             }
-            Ok(())
+            if self.2.load(Ordering::SeqCst) { Err(LinkError::Busy("no room".into())) } else { Ok(()) }
         }
 
         fn result(&self, ticket: &str, _id: &str) -> Result<Picture, LinkError> {
@@ -343,6 +350,25 @@ mod tests {
         assert!(incoming.deliver(vec![0; 8]).is_err());
         // The second call comes after the app has the picture.
         assert_eq!(*lock(&diary.0), ["receive", "close", "close"]);
+    }
+
+    #[test]
+    fn a_refused_picture_is_released_if_its_ticket_closed_and_can_be_sent_again_if_not() {
+        let announced = json!({"w": 2, "h": 1, "stride": 8, "format": "rgba8_premul", "len": 8});
+        let header = announced.as_object().unwrap();
+        for closes in [true, false] {
+            let diary = Arc::new(Diary::default());
+            diary.2.store(true, Ordering::SeqCst);
+            let desk = Arc::new(PictureDesk::new(Arc::clone(&diary) as Arc<dyn Pictures>));
+            if closes {
+                assert!(diary.1.set(Arc::downgrade(&desk)).is_ok());
+            }
+            let ticket = desk.open(1, &announced).unwrap()["ticket"].as_str().unwrap().to_string();
+            assert!(desk.begin(&ticket, header, 8).unwrap().deliver(vec![0; 8]).is_err());
+            let calls: &[&str] = if closes { &["receive", "close", "close"] } else { &["receive"] };
+            assert_eq!(*lock(&diary.0), calls);
+            assert_eq!(desk.begin(&ticket, header, 8).is_ok(), !closes);
+        }
     }
 
     #[test]

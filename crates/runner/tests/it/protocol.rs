@@ -51,6 +51,30 @@ fn a_newer_message_is_read_and_one_that_hides_where_the_work_was_done_is_not() {
 }
 
 #[test]
+fn a_prompt_of_a_newer_app_is_read_and_has_exactly_one_kind() {
+    let read = |prompt: Value| {
+        let start = json!({"job": "segment", "picture": "ticket", "prompt": prompt, "extra": 1});
+        serde_json::from_value::<JobRequest>(start).map(|request| match request {
+            JobRequest::Segment(segment) => segment.prompt,
+            other => panic!("{other:?}"),
+        })
+    };
+    let click = json!({"x": 1.0, "y": 2.0, "include": true, "extra": true});
+    assert_eq!(read(json!({"clicks": [click], "extra": {"a": 1}})).unwrap(), Prompt::Clicks(vec![Click::include(1.0, 2.0)]));
+    assert_eq!(read(json!({"extra": true, "description": "red car"})).unwrap(), Prompt::Description("red car".into()));
+    for wrong in [
+        json!({"clicks": [click], "description": "red car"}),
+        json!({"clicks": null, "description": "red car"}),
+        json!({"extra": true}),
+        json!({}),
+        json!([null, "red car"]),
+        json!("clicks"),
+    ] {
+        assert!(read(wrong.clone()).is_err(), "{wrong}");
+    }
+}
+
+#[test]
 fn two_programs_use_the_newest_version_they_both_speak() {
     let range = |min, max| ProtocolRange { min, max };
     for (app, runner, version) in [

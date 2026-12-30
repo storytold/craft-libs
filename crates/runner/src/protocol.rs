@@ -3,7 +3,8 @@
 //! These types hold only data, and they build for `wasm32`. A reader ignores fields it does not
 //! know. The structs are `non_exhaustive`: build one with its `new` and set the optional fields.
 
-use serde::{Deserialize, Serialize};
+use serde::de::{Error as _, IgnoredAny, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// The oldest protocol version that this crate speaks.
 pub const PROTOCOL_MIN: u32 = 1;
@@ -234,8 +235,9 @@ impl SegmentRequest {
     }
 }
 
-/// What a `segment` job looks for.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// What a `segment` job looks for. A message has exactly one of the kinds. Fields that this version
+/// does not know are ignored.
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Prompt {
@@ -243,6 +245,42 @@ pub enum Prompt {
     Clicks(Vec<Click>),
     /// Everything that a short description fits, such as `red car`.
     Description(String),
+}
+
+/// The decoder that serde derives for the enum refuses an object with a second field, so this one
+/// reads the fields itself.
+impl<'de> Deserialize<'de> for Prompt {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_map(PromptVisitor)
+    }
+}
+
+struct PromptVisitor;
+
+impl<'de> Visitor<'de> for PromptVisitor {
+    type Value = Prompt;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("an object with either `clicks` or `description`")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut fields: A) -> Result<Prompt, A::Error> {
+        let mut found = None;
+        while let Some(name) = fields.next_key::<String>()? {
+            let prompt = match name.as_str() {
+                "clicks" => Prompt::Clicks(fields.next_value()?),
+                "description" => Prompt::Description(fields.next_value()?),
+                _ => {
+                    fields.next_value::<IgnoredAny>()?;
+                    continue;
+                }
+            };
+            if found.replace(prompt).is_some() {
+                return Err(A::Error::custom("the prompt has more than one of `clicks` and `description`"));
+            }
+        }
+        found.ok_or_else(|| A::Error::custom("the prompt has neither `clicks` nor `description`"))
+    }
 }
 
 impl Prompt {

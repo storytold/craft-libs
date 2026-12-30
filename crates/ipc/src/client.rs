@@ -9,8 +9,8 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
+use interprocess::local_socket::Stream;
 use interprocess::local_socket::prelude::*;
-use interprocess::local_socket::{ConnectOptions, GenericFilePath, Stream};
 use serde_json::{Map, Value, json};
 
 use crate::error::{ErrorObject, LinkError};
@@ -55,9 +55,9 @@ impl Client {
         Self::connect_within(record, Duration::from_secs(wire::REPLY_DEADLINE_SECS))
     }
 
-    /// Connect to the endpoint and limit the wait for authentication. Use the same timeout for
-    /// replies to [`Client::call`] and methods such as [`Client::hello`]. The timeout is capped at
-    /// [`wire::REPLY_DEADLINE_SECS`].
+    /// Connect to the endpoint and limit the wait for the connection and authentication. Use the same
+    /// timeout for replies to [`Client::call`] and methods such as [`Client::hello`]. The timeout is
+    /// capped at [`wire::REPLY_DEADLINE_SECS`].
     pub fn connect_within(record: &InstanceRecord, timeout: Duration) -> Result<Self, LinkError> {
         let reply_timeout = timeout.min(Duration::from_secs(wire::REPLY_DEADLINE_SECS));
         let reader = open_reader(record, Instant::now() + reply_timeout)?;
@@ -404,7 +404,7 @@ pub(crate) fn open_reader(record: &InstanceRecord, deadline: Instant) -> Result<
 
 fn open_transport(endpoint: &Endpoint, wait: Duration) -> Result<(Transport, bool), LinkError> {
     match endpoint {
-        Endpoint::Unix { path } => Ok((Transport::Local(connect_unix(path)?), true)),
+        Endpoint::Unix { path } => Ok((Transport::Local(connect_unix(path, wait)?), true)),
         Endpoint::Pipe { name } => {
             #[cfg(windows)]
             {
@@ -426,9 +426,56 @@ fn open_transport(endpoint: &Endpoint, wait: Duration) -> Result<(Transport, boo
     }
 }
 
-fn connect_unix(path: &str) -> Result<Stream, LinkError> {
+/// Connect to a Unix socket. A blocking connect to a server whose queue is full waits on Linux with no
+/// limit, so this one does not block and is tried again until `wait` is over.
+///
+/// `interprocess` has a time limit of its own, but on Linux it returns a socket that is not
+/// connected when the queue is full.
+#[cfg(unix)]
+fn connect_unix(path: &str, wait: Duration) -> Result<Stream, LinkError> {
+    use socket2::{Domain, SockAddr, Socket, Type};
+
+    // A path that starts with NUL is a name outside the file system on Linux.
+    if path.contains('\0') {
+        return Err(LinkError::Invalid("the socket path contains a NUL character".into()));
+    }
+    let address = SockAddr::unix(path)?;
+    let socket = connect_before(Instant::now() + wait, || {
+        let socket = Socket::new(Domain::UNIX, Type::STREAM, None)?;
+        socket.set_nonblocking(true)?;
+        socket.connect(&address)?;
+        Ok(socket)
+    })?;
+    socket.set_nonblocking(false)?;
+    let stream = interprocess::os::unix::uds_local_socket::Stream::from(std::os::fd::OwnedFd::from(socket));
+    Ok(stream.into())
+}
+
+/// Call `connect` until it gives something else than `WouldBlock`, which means that the server's queue
+/// is full, or until the deadline.
+#[cfg(unix)]
+fn connect_before<T>(deadline: Instant, mut connect: impl FnMut() -> std::io::Result<T>) -> Result<T, LinkError> {
+    loop {
+        match connect() {
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(CONNECT_POLL.min(time_left(deadline)?));
+                time_left(deadline)?;
+            }
+            result => return Ok(result?),
+        }
+    }
+}
+
+/// The pause between two tries of [`connect_before`].
+#[cfg(unix)]
+const CONNECT_POLL: Duration = Duration::from_millis(5);
+
+#[cfg(not(unix))]
+fn connect_unix(path: &str, wait: Duration) -> Result<Stream, LinkError> {
+    use interprocess::local_socket::{ConnectOptions, GenericFilePath};
+
     let name = path.to_fs_name::<GenericFilePath>().map_err(LinkError::io)?;
-    ConnectOptions::new().name(name).connect_sync().map_err(LinkError::io)
+    Ok(ConnectOptions::new().name(name).wait_mode(interprocess::ConnectWaitMode::Timeout(wait)).connect_sync()?)
 }
 
 /// Named pipes are the Windows endpoint. Other platforms cannot open one.
@@ -796,6 +843,53 @@ mod tests {
         assert_eq!(pull_line_with(&mut reader, &mut partial, |_| Ok(())).unwrap().unwrap(), b"{}");
         assert_eq!(pull_line_with(&mut reader, &mut partial, |_| Ok(())).unwrap().unwrap(), b"x");
         assert!(pull_line_with(&mut reader, &mut partial, |_| Ok(())).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_connect_is_tried_again_while_the_queue_is_full_and_until_the_deadline() {
+        let full = || std::io::Error::from(std::io::ErrorKind::WouldBlock);
+        let mut tries = 0;
+        let connected = connect_before(Instant::now() + Duration::from_secs(3600), || {
+            tries += 1;
+            if tries < 3 { Err(full()) } else { Ok(tries) }
+        });
+        assert_eq!(connected, Ok(3));
+        assert_eq!(connect_before(Instant::now(), || Err::<(), _>(full())), Err(LinkError::Timeout));
+
+        let mut tries = 0;
+        let refused = connect_before(Instant::now() + Duration::from_secs(3600), || {
+            tries += 1;
+            Err::<(), _>(std::io::ErrorKind::ConnectionRefused.into())
+        });
+        assert!(matches!(refused, Err(LinkError::Io(_))), "{refused:?}");
+        assert_eq!(tries, 1, "only a full queue is worth another try");
+    }
+
+    #[test]
+    fn a_socket_path_with_a_nul_character_is_refused() {
+        for path in ["\0name", "/tmp/a\0b"] {
+            assert!(matches!(connect_unix(path, Duration::from_secs(5)), Err(LinkError::Invalid(_))), "{path:?}");
+        }
+    }
+
+    // Other systems refuse a connection to a full queue at once.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_connect_to_a_full_queue_ends_with_the_time_limit() {
+        use socket2::{Domain, SockAddr, Socket, Type};
+
+        let path = sock_path("full");
+        let listener = Socket::new(Domain::UNIX, Type::STREAM, None).unwrap();
+        listener.bind(&SockAddr::unix(&path).unwrap()).unwrap();
+        // The queue has room for one connection.
+        listener.listen(0).unwrap();
+        let text = path.to_str().unwrap();
+        let _first = connect_unix(text, Duration::from_secs(5)).unwrap();
+        let second = connect_unix(text, Duration::from_millis(20));
+        assert!(matches!(second, Err(LinkError::Timeout)), "{second:?}");
+        let _accepted = listener.accept().unwrap();
+        assert!(connect_unix(text, Duration::from_secs(5)).is_ok(), "there is room again");
+        std::fs::remove_file(&path).unwrap();
     }
 
     struct Peer {

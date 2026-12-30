@@ -20,8 +20,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   server made from it. A server takes pictures when it is started with `Server::start_with_pictures`, and it then lists
   `pictures` in `caps`. Other servers and the frame transfer work as before.
 - `Client::call_reply` returns an error that the server sent as an `ErrorObject` with its code and data.
-- `Client::connect_within` sets how long the client waits for authentication and replies from methods such as
-  `Client::call` and `Client::hello`.
+- `Client::connect_within` sets how long the client waits for the connection, authentication and replies from methods such
+  as `Client::call` and `Client::hello`. On Linux a connection to a server whose queue is full now ends with
+  `LinkError::Timeout`. Before, it waited with no limit.
 - On Windows `launch::resolve` finds `<app>.exe` in a folder of `PATH`. Before, it looked only for `<app>`, and only when
   the variable was spelled `PATH`.
 - `launch::resolve` no longer panics when an environment variable is not Unicode. `cache::private_cache_dir` no longer

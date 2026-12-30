@@ -219,7 +219,8 @@ pub trait Pictures: Send + Sync {
     fn result(&self, ticket: &str, id: &str) -> Result<Picture, LinkError>;
 
     /// The client closed the picture or its control connection ended. Release everything held for
-    /// the ticket. This is called a second time when the ticket closed while the picture arrived.
+    /// the ticket. This is called a second time when the ticket closed during [`Pictures::receive`],
+    /// after `receive` has returned, also when it returned an error.
     fn close(&self, ticket: &str);
 }
 
