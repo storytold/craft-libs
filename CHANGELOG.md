@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract, craft-window: no black corners around dialogs and menus above the palettes on Windows
+
+- On Windows, a dialog, menu or tooltip that shows in a window of its own had black corners outside its rounded frame.
+  The frame's fill now reaches the window's corners, and Windows 11 is asked to round the window. Where the system
+  does not round it, as on Windows 10, the window and its outline are square, and a rounded bevel stays rounded. Apps
+  change nothing.
+- New `craft_window::native::NativeWindow::round_corners` and `Corners`: `round_corners` asks Windows 11 to cut the
+  corners. Other systems do nothing. New `NativeWindow::untitled_at` finds a window without a title by its place on Windows.
+
 ### craft-design-lint: `test/short-limit` finds a short time limit that a test has to finish within
 
 - `test-lint` reports a test over a socket, a thread or a program that gives the code under test a real time limit under

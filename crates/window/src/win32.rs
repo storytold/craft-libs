@@ -1,11 +1,11 @@
 //! The Win32 side of [`crate::native`]: a window procedure that answers `WM_NCHITTEST` from the app's frame parts and
 //! reports the maximize button's pointer events, finding an app window among the thread's windows, layered-window
-//! opacity, the borderless guard of an undecorated window, the Z order of the app's windows, and the window of [`RectsWindow`].
+//! opacity, rounded corners, the borderless guard of an undecorated window, the Z order of the app's windows, and the window of [`RectsWindow`].
 //!
 //! No `unsafe` here: craft-win32 holds the subclassing and handle calls, and winsafe wraps the rest.
 
 use crate::Button;
-use crate::native::{CaptionEvent, Hits, ORIGIN_SLOP, hit_code, near_origin};
+use crate::native::{CaptionEvent, Corners, Hits, ORIGIN_SLOP, hit_code, near_origin};
 use crate::system::{FilledRect, RectsWindow, ShownRects};
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
@@ -135,6 +135,16 @@ pub(crate) fn set_opacity(hwnd: Hwnd, opacity: f32) -> bool {
     }
     let alpha = (opacity.max(0.0) * 255.0).round() as u8;
     window.SetLayeredWindowAttributes(w::COLORREF::from_rgb(0, 0, 0), alpha, co::LWA::ALPHA).is_ok()
+}
+
+/// Asks the window manager to round the window's corners as `corners` says. Windows 10 and older know no such attribute.
+pub(crate) fn round_corners(hwnd: Hwnd, corners: Corners) -> bool {
+    let preference = match corners {
+        Corners::Square => co::DWMWCP::DONOTROUND,
+        Corners::Small => co::DWMWCP::ROUNDSMALL,
+        Corners::Round => co::DWMWCP::ROUND,
+    };
+    hwnd.handle().DwmSetWindowAttribute(w::DwmAttr::WindowCornerPreference(preference)).is_ok()
 }
 
 /// One pass of the borderless guard of an undecorated window (`crate::borderless`): takes off the caption and the thin
