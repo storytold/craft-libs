@@ -108,6 +108,10 @@ impl EncoderConfig {
     }
 }
 
+/// Longest High Quality slice component: a one-byte length in units of a `slice_size_scaler` of at
+/// most 255 bytes.
+const MAX_HQ_COMPONENT_BYTES: usize = 255 * 255;
+
 /// Stateful SMPTE ST 2042-1 (VC-2) encoder.
 #[derive(Debug, Clone)]
 pub struct Encoder {
@@ -220,6 +224,9 @@ impl Encoder {
 
     /// Encode one [`Frame`] into a VC-2 access unit containing a `SequenceHeader` (`0x00`) and a
     /// picture unit (`0xE8` or `0xC8`).
+    ///
+    /// Coefficients are never dropped to fit a slice: when the slice grid and rate leave one more
+    /// data than its length field or byte budget holds, this returns [`Error::Input`].
     pub fn encode(&mut self, frame: &Frame) -> Result<Vec<u8>> {
         if frame.width != self.cfg.width || frame.height != self.cfg.height {
             return Err(Error::Input(format!(
@@ -259,8 +266,8 @@ impl Encoder {
         }
 
         let (pic_code, pic_payload) = match self.cfg.profile {
-            Profile::HighQuality => (ParseCode::HighQualityPicture, self.encode_hq_picture(&dims, &grids)),
-            Profile::LowDelay => (ParseCode::LowDelayPicture, self.encode_ld_picture(&dims, &grids)),
+            Profile::HighQuality => (ParseCode::HighQualityPicture, self.encode_hq_picture(&dims, &grids)?),
+            Profile::LowDelay => (ParseCode::LowDelayPicture, self.encode_ld_picture(&dims, &grids)?),
         };
 
         let seq_unit_len = (PARSE_INFO_LEN + self.seq_payload.len()) as u32;
@@ -286,7 +293,7 @@ impl Encoder {
         out
     }
 
-    fn encode_hq_picture(&self, dims: &[(usize, usize); 3], grids: &[Vec<i32>; 3]) -> Vec<u8> {
+    fn encode_hq_picture(&self, dims: &[(usize, usize); 3], grids: &[Vec<i32>; 3]) -> Result<Vec<u8>> {
         let num_slices = self.cfg.slices_x * self.cfg.slices_y;
         let slice_target = match self.cfg.rate {
             RateControl::QuantIndex(_) => None,
@@ -317,7 +324,13 @@ impl Encoder {
             }
         }
 
-        let scaler = max_comp_len.div_ceil(255).clamp(1, 255);
+        // A component's length is one byte counting `scaler` units, so a longer one cannot be written.
+        if max_comp_len > MAX_HQ_COMPONENT_BYTES {
+            return Err(Error::Input(format!(
+                "a slice component codes to {max_comp_len} bytes, more than the {MAX_HQ_COMPONENT_BYTES} a High Quality slice can hold; use a finer slice grid or coarser quantisation"
+            )));
+        }
+        let scaler = max_comp_len.div_ceil(255).max(1);
 
         let mut w = BitWriter::new();
         w.write_bits(self.picture_number, 32);
@@ -343,14 +356,14 @@ impl Encoder {
         for slice in raw_slices {
             out.push(slice.qindex);
             for mut comp in slice.comps {
-                let units = comp.len().div_ceil(scaler).min(255);
+                let units = comp.len().div_ceil(scaler);
                 let padded_len = units * scaler;
                 comp.resize(padded_len, 0xFF);
                 out.push(units as u8);
                 out.extend_from_slice(&comp);
             }
         }
-        out
+        Ok(out)
     }
 
     fn choose_hq_slice_qindex(&self, slice: (usize, usize), dims: &[(usize, usize); 3], grids: &[Vec<i32>; 3], target_bytes: usize) -> u8 {
@@ -415,7 +428,7 @@ impl Encoder {
         w.finish()
     }
 
-    fn encode_ld_picture(&self, dims: &[(usize, usize); 3], grids: &[Vec<i32>; 3]) -> Vec<u8> {
+    fn encode_ld_picture(&self, dims: &[(usize, usize); 3], grids: &[Vec<i32>; 3]) -> Result<Vec<u8>> {
         let depth = self.cfg.depth;
         let num_slices = self.cfg.slices_x * self.cfg.slices_y;
         let mut ll_recon = [
@@ -497,6 +510,13 @@ impl Encoder {
         for slice in slice_payloads {
             let y_bits = measure_sint_bits(&slice.y_coeffs);
             let c_bits = measure_sint_bits(&slice.c_coeffs);
+            let used = header_bits + y_bits + c_bits;
+            if used > total_bits {
+                return Err(Error::Input(format!(
+                    "a Low Delay slice needs {} bytes at the coarsest quantiser, more than its {slice_bytes}; raise the target frame size or lower the quantisation matrix",
+                    used.div_ceil(8)
+                )));
+            }
             w.write_bits(u32::from(slice.qindex), 7);
             w.write_bits(y_bits as u32, len_bits);
             for &c in &slice.y_coeffs {
@@ -505,13 +525,12 @@ impl Encoder {
             for &c in &slice.c_coeffs {
                 write_sint(&mut w, c);
             }
-            let used = header_bits + y_bits + c_bits;
             for _ in used..total_bits {
                 w.write_bit(true);
             }
         }
 
-        w.finish()
+        Ok(w.finish())
     }
 
     fn collect_ld_slice_coeffs(

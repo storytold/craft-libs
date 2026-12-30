@@ -1,4 +1,5 @@
-//! Clean-room pure-Rust SMPTE VC-2 / Dirac Pro video codec, implemented from SMPTE ST 2042-1.
+//! Clean-room pure-Rust SMPTE VC-2 / Dirac Pro video codec, implemented from
+//! SMPTE ST 2042-1:2017.
 //!
 //! - **Decoder** (feature `vc2-decode`: [`Decoder`], [`decode_frame`], [`probe`]):
 //!   decodes VC-2 streams and access units (`BBCD` parse info blocks), supporting High Quality

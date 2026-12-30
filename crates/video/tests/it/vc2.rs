@@ -395,6 +395,44 @@ fn ffmpeg_decodes_our_vc2_encoder_bit_exactly() {
     }
 }
 
+/// High-frequency samples, so that no component quantises to all zeros.
+fn noise_frame(width: u32, height: u32) -> Frame {
+    let mut f = synth_frame(width, height, ChromaFormat::Yuv444, 8, 0);
+    let mut state = 0x2545_f491u32;
+    for v in f.y.iter_mut().chain(f.cb.iter_mut()).chain(f.cr.iter_mut()) {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        *v = (state >> 24) as u16;
+    }
+    f
+}
+
+#[test]
+fn oversized_slices_are_refused_and_never_truncated() {
+    // Low Delay reaches the limit with a matrix that cancels the quantiser at every index.
+    for (profile, rate, matrix) in [
+        (Profile::HighQuality, RateControl::QuantIndex(0), QuantMatrixMode::Flat),
+        (Profile::LowDelay, RateControl::TargetFrameBytes(1024), QuantMatrixMode::Custom(vec![127; 7])),
+    ] {
+        let mut cfg = EncoderConfig::new(512, 512, ChromaFormat::Yuv444, 8);
+        cfg.profile = profile;
+        cfg.wavelet = WaveletFilter::LeGall5_3;
+        cfg.depth = 2;
+        cfg.quant_matrix = matrix;
+        cfg.rate = rate;
+        (cfg.slices_x, cfg.slices_y) = (1, 1);
+        let src = noise_frame(512, 512);
+        let mut enc = Encoder::new(cfg.clone()).unwrap();
+        assert!(matches!(enc.encode(&src), Err(Error::Input(_))), "{profile:?} must refuse a slice it cannot hold");
+
+        // The same picture is exact once the slices are small enough.
+        (cfg.slices_x, cfg.slices_y) = (4, 4);
+        cfg.rate = RateControl::QuantIndex(0);
+        cfg.quant_matrix = QuantMatrixMode::Flat;
+        let dec = decode_frame(&Encoder::new(cfg).unwrap().encode(&src).unwrap()).unwrap();
+        assert!(dec.y == src.y && dec.cb == src.cb && dec.cr == src.cr, "{profile:?} is lossless");
+    }
+}
+
 #[test]
 fn hostile_and_invalid_inputs_return_errors_without_panicking() {
     assert_eq!(decode_frame(&[]), Err(Error::Truncated));
