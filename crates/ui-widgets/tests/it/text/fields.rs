@@ -334,6 +334,41 @@ fn a_field_that_reports_up_and_down_keeps_them_and_hands_each_back() {
     }
 }
 
+/// A single-line field that reports Tab still moves its caret with Left and Right and selects with Shift, and Tab is
+/// reported and leaves the focus in the field (#3163).
+#[trial]
+fn a_field_that_reports_tab_moves_its_caret_with_left_and_right() {
+    let mut rig = Rig::new("ad");
+    rig.focus();
+    let frame = |rig: &mut Rig, events: Vec<Event>| {
+        let (text, seen) = (&mut rig.text, &mut rig.seen);
+        let mut tab = None;
+        rig.frames.frame(events, |ui| {
+            let out = TextField::new("Name", Bind::bound(&mut *text)).id_salt("name").tab_reports().show(ui);
+            seen.id = out.response.id;
+            tab = tab.or(out.tab);
+        });
+        tab
+    };
+    let press = |rig: &mut Rig, key: Key, modifiers: Modifiers| {
+        let tab = frame(rig, vec![key_press(key, modifiers)]);
+        frame(rig, vec![]);
+        tab
+    };
+    press(&mut rig, Key::Home, Modifiers::NONE);
+    press(&mut rig, Key::ArrowRight, Modifiers::NONE);
+    frame(&mut rig, vec![Event::Text("bc".into())]);
+    assert_eq!(rig.text, "abcd", "Right put the caret after the first letter");
+    press(&mut rig, Key::ArrowLeft, Modifiers::NONE);
+    press(&mut rig, Key::ArrowLeft, Modifiers::SHIFT);
+    frame(&mut rig, vec![Event::Text("x".into())]);
+    assert_eq!(rig.text, "axcd", "Left moved the caret back and Shift+Left selected the letter before it");
+    let focus = craft_ui::testing::focus::egui_focused(&rig.frames.ctx);
+    assert_eq!(press(&mut rig, Key::Tab, Modifiers::NONE), Some(true), "Tab is still reported");
+    assert_eq!(craft_ui::testing::focus::egui_focused(&rig.frames.ctx), focus, "Tab stays in the field");
+    assert_eq!(rig.text, "axcd", "Tab changes no text");
+}
+
 /// With `RootEnv::escape_leaves_fields` Escape takes the focus from a field clicked into, with typing to revert or none;
 /// without it the field keeps the focus, as before.
 #[trial]
