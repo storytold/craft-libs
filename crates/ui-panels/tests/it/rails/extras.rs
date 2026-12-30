@@ -174,6 +174,23 @@ fn the_edit_toolbar_button_is_pressed_while_its_tool_is_current() {
     assert_eq!(pressed(false), None, "and reports no pressed state otherwise");
 }
 
+#[trial]
+fn a_selected_edit_toolbar_button_keeps_its_label_tooltip_without_extra_tools() {
+    let slots = Tracked::new(vec![ToolSlot::new(0, tools(&[UNDO]))]);
+    let extras = Tracked::new(ToolSlot::new(9, tools(&[])));
+    let last = Tracked::new(LastUsed::default());
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = ToolRail::new("Tools", &slots, &UNDO, &last).extras(&extras).edit_toolbar(EDIT).edit_toolbar_current().show_rail(ui, |_, _| {});
+    });
+    fixture.room(egui::Vec2::new(300.0, 600.0)).settle();
+    let button = fixture.by_label(EDIT).expect("the rail shows its Edit Toolbar button");
+
+    fixture.frame(vec![moved(button.center())]);
+    fixture.advance(craft_ui::contract::tooltip::DELAY);
+    fixture.settle();
+    assert!(fixture.texts().iter().any(|run| run.text == EDIT), "resting on the selected button shows its label tooltip");
+}
+
 /// Without extra tools the cell is a flyout slot of its own (photocraft#17831): a press held past the flyout's hold,
 /// like any slot's, opens a flyout of the one Edit Toolbar row, checked, beside the rail; it stays open after the
 /// release, which opens no drawer and selects nothing.
