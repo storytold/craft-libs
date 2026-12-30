@@ -51,7 +51,7 @@ fn a_tooltip_lists_every_shortcut_of_its_command() {
         });
         let mut overrides = craft_keymap::Overrides::new();
         assert!(overrides.insert(CommandRef::from(HintCommand::Save).key(), shortcuts.iter().map(|key| (*key).to_owned()).collect()));
-        fixture.room(Vec2::new(160.0, 400.0)).overrides(std::sync::Arc::new(overrides)).settle();
+        fixture.window(Vec2::new(160.0, 400.0)).overrides(std::sync::Arc::new(overrides)).settle();
         let button = fixture.by_label("Save").expect("the button");
         fixture.frame(vec![moved(button.center())]);
         fixture.advance(DELAY).settle();
