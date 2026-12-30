@@ -18,7 +18,7 @@ fn spool_error(e: impl std::fmt::Display) -> Error {
 
 /// Points to micrometres; `None` for a size no printer takes (at most 200 inches, so the
 /// conversion can't overflow).
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 pub(crate) fn micrometres(points: f64) -> Option<u32> {
     (points.is_finite() && points > 0.0 && points <= 14_400.0).then(|| (points * 25_400.0 / 72.0).round() as u32)
 }
@@ -247,6 +247,54 @@ pub(crate) fn dialog_xml(job: &Job, grey: Grey) -> Result<String, Error> {
     without_schema_names(&ticket_xml_with(job, false, false, grey), |name| {
         !(matches!(name, "JobCopiesAllDocuments" | "DocumentCollate") || (job.output_color().is_some() && name == "PageOutputColor"))
     })
+}
+
+/// The paper the driver's dialog opens on ([`crate::DialogPaper`]) as a ticket of its own, which
+/// the dialog's seed merges last ([`seed_layers`]): the earlier settings lose their paper and
+/// orientation to [`driver_settings_xml`], and the driver's default would otherwise show its own.
+/// It holds the paper's `PageOrientation`, and with `custom_size` a `PageMediaSize` of the
+/// paper's size as a `CustomMediaSize`, portrait, in micrometres, for a driver with no option of
+/// that size (the driver's own option is merged with the orientation otherwise). `None` for a
+/// size no printer takes.
+#[cfg(any(windows, test))]
+pub(crate) fn dialog_paper_xml(paper: crate::DialogPaper, custom_size: bool) -> Option<String> {
+    let (a, b) = (dialog_side(paper.width)?, dialog_side(paper.height)?);
+    let (width, height) = (a.min(b), a.max(b));
+    let orientation = if paper.landscape { "Landscape" } else { "Portrait" };
+    let size = if custom_size {
+        format!(
+            r#"
+ <psf:Feature name="psk:PageMediaSize"><psf:Option name="psk:CustomMediaSize">
+  <psf:ScoredProperty name="psk:MediaSizeWidth"><psf:ParameterRef name="psk:PageMediaSizeMediaSizeWidth"/></psf:ScoredProperty>
+  <psf:ScoredProperty name="psk:MediaSizeHeight"><psf:ParameterRef name="psk:PageMediaSizeMediaSizeHeight"/></psf:ScoredProperty>
+ </psf:Option></psf:Feature>
+ <psf:ParameterInit name="psk:PageMediaSizeMediaSizeWidth"><psf:Value xsi:type="xsd:integer">{width}</psf:Value></psf:ParameterInit>
+ <psf:ParameterInit name="psk:PageMediaSizeMediaSizeHeight"><psf:Value xsi:type="xsd:integer">{height}</psf:Value></psf:ParameterInit>"#
+        )
+    } else {
+        String::new()
+    };
+    Some(format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<psf:PrintTicket version="1" xmlns:psf="{NS_PSF}" xmlns:psk="{NS_PSK}" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">{size}
+ <psf:Feature name="psk:PageOrientation"><psf:Option name="psk:{orientation}"/></psf:Feature>
+</psf:PrintTicket>"#
+    ))
+}
+
+/// A side of the paper the dialog opens on in micrometres, as [`micrometres`] gives it; `None`
+/// also for a side so short it rounds to no micrometre at all (0.001 pt), which no paper has.
+#[cfg(any(windows, test))]
+fn dialog_side(points: f64) -> Option<u32> {
+    micrometres(points).filter(|side| *side > 0)
+}
+
+/// The tickets the driver dialog's seed merges over the driver's default, in order, each over
+/// the ones before: the job's earlier settings, its options ([`dialog_xml`]), then the paper to
+/// open on ([`dialog_paper_xml`]), so that paper wins over both and over the default.
+#[cfg(any(windows, test))]
+pub(crate) fn seed_layers<T>(earlier: Option<T>, options: T, paper: Vec<T>) -> Vec<T> {
+    earlier.into_iter().chain(std::iter::once(options)).chain(paper).collect()
 }
 
 fn gray_option_in(root: roxmltree::Node<'_, '_>) -> bool {
@@ -488,10 +536,50 @@ fn integer(document: &roxmltree::Document<'_>, node: roxmltree::Node<'_, '_>, ta
 /// refused whatever the request names (INV-5). The fallback is logged (INV-7).
 pub(crate) fn verify_ticket(xml: &str, paper: Option<(u32, u32)>, landscape: bool) -> Result<(u32, u32), Error> {
     let document = crate::xml::parse(xml).map_err(spool_error)?;
-    let feature = |name: &str| document.root_element().children().find(|n| n.has_tag_name((NS_PSF, "Feature")) && named(*n, name));
+    let size = verify_paper(&document, paper, landscape)?;
+    if let Some(scaling) = feature(&document, "PageScaling") {
+        // Microsoft's IPP class driver names its "None" in a namespace of its own.
+        if !scaling.children().any(|n| n.has_tag_name((NS_PSF, "Option")) && n.attribute("name").and_then(|v| v.rsplit(':').next()) == Some("None")) {
+            return Err(spool_error("the printer's driver would scale the sheets; nothing was sent"));
+        }
+    }
+    Ok(size)
+}
+
+/// Whether the driver's dialog seed `xml` is on `paper`: its size, either way round, and its
+/// orientation, checked as [`verify_ticket`] checks a job's. Windows may put another paper in
+/// place of the one merged and still report success (`S_PT_CONFLICT_RESOLVED`), so the seed
+/// tries its next way to the paper instead of opening the dialog on that one.
+///
+/// A job's check takes the side a driver left out from the paper asked for (storytold/craft-libs#7230);
+/// a seed doesn't, as an A4 the driver put in place of an A3 shares its 297 mm side with it. The
+/// seed holds both sides, or `option`, the driver's own option for the paper that it merged
+/// (namespace and name), is the one it is still on.
+#[cfg(any(windows, test))]
+pub(crate) fn seed_is_on(xml: &str, paper: crate::DialogPaper, option: Option<(&str, &str)>) -> bool {
+    let (Some(width), Some(height)) = (dialog_side(paper.width), dialog_side(paper.height)) else { return false };
+    let Ok(document) = crate::xml::parse(xml) else { return false };
+    let confirmed = feature(&document, "PageMediaSize").is_some_and(|media| {
+        let side = |name: &str| integer(&document, media, "ScoredProperty", name).is_some_and(|side| side > 0);
+        (side("MediaSizeWidth") && side("MediaSizeHeight"))
+            || option.is_some_and(|(namespace, name)| {
+                media.children().find(|n| n.has_tag_name((NS_PSF, "Option"))).is_some_and(|n| named_in(n, namespace, name))
+            })
+    });
+    confirmed && verify_paper(&document, Some((width, height)), paper.landscape).is_ok()
+}
+
+/// The top-level Print Schema feature of this keyword name.
+fn feature<'a>(document: &'a roxmltree::Document<'a>, name: &str) -> Option<roxmltree::Node<'a, 'a>> {
+    document.root_element().children().find(|n| n.has_tag_name((NS_PSF, "Feature")) && named(*n, name))
+}
+
+/// The paper and orientation part of [`verify_ticket`].
+fn verify_paper(document: &roxmltree::Document<'_>, paper: Option<(u32, u32)>, landscape: bool) -> Result<(u32, u32), Error> {
+    let feature = |name: &str| feature(document, name);
     let media = feature("PageMediaSize").ok_or_else(|| spool_error("the printer's driver did not confirm the paper size; nothing was sent"))?;
-    let width = integer(&document, media, "ScoredProperty", "MediaSizeWidth").filter(|w| *w > 0);
-    let height = integer(&document, media, "ScoredProperty", "MediaSizeHeight").filter(|h| *h > 0);
+    let width = integer(document, media, "ScoredProperty", "MediaSizeWidth").filter(|w| *w > 0);
+    let height = integer(document, media, "ScoredProperty", "MediaSizeHeight").filter(|h| *h > 0);
     let without_a_size = spool_error("the printer's driver gave a paper without a size (a roll?); nothing was sent");
     let size = match (width, height, paper) {
         (Some(w), Some(h), _) => (w, h),
@@ -516,12 +604,6 @@ pub(crate) fn verify_ticket(xml: &str, paper: Option<(u32, u32)>, landscape: boo
     let orientation = feature("PageOrientation").and_then(|f| f.children().find(|n| n.has_tag_name((NS_PSF, "Option"))));
     if !orientation.is_some_and(|n| named(n, if landscape { "Landscape" } else { "Portrait" })) {
         return Err(spool_error("the printer's driver changed the orientation; nothing was sent"));
-    }
-    if let Some(scaling) = feature("PageScaling") {
-        // Microsoft's IPP class driver names its "None" in a namespace of its own.
-        if !scaling.children().any(|n| n.has_tag_name((NS_PSF, "Option")) && n.attribute("name").and_then(|v| v.rsplit(':').next()) == Some("None")) {
-            return Err(spool_error("the printer's driver would scale the sheets; nothing was sent"));
-        }
     }
     Ok(size)
 }
