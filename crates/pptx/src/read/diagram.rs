@@ -12,7 +12,8 @@ mod text;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
 
 use craft_xml::{El, Local, value};
 
@@ -21,6 +22,13 @@ const MM: f64 = 72.0 / 25.4;
 /// Most presentation points drawn.
 const MAX_NODES: usize = 2000;
 const MAX_DEPTH: usize = 40;
+/// Most elements of the layout looked at to find the nodes the points were made from.
+const MAX_LOOKED_AT: usize = 4_000_000;
+/// Most text, and most XML of the drawing, copied from the parts, as [`weigh`] counts it. Many
+/// points can show the same text.
+const MAX_COPIED: usize = 32 << 20;
+/// Font sizes, in points, as DrawingML allows them.
+const FONTS: (f64, f64) = (1.0, 4000.0);
 
 /// One shape of the drawing, in points from the corner of the frame.
 #[derive(Clone, Debug)]
@@ -77,6 +85,8 @@ struct Point<'a> {
     parent: Option<usize>,
     /// What hangs from it, in order: for each child its transition, itself and the gap after it.
     children: Vec<usize>,
+    /// How many levels of nodes hang from it.
+    height: usize,
 }
 
 /// A layout node of the tree PowerPoint made.
@@ -133,7 +143,11 @@ impl<'a> Node<'a> {
 }
 
 struct Layout<'a> {
-    root: &'a El,
+    /// The loops of the layout that others refer to.
+    loops: HashMap<&'a str, &'a El>,
+    /// What is left of [`MAX_LOOKED_AT`] and of [`MAX_COPIED`].
+    looks: Cell<usize>,
+    room: usize,
     points: Vec<Point<'a>>,
     nodes: Vec<Node<'a>>,
     /// The size of the whole.
@@ -148,14 +162,27 @@ struct Layout<'a> {
     eased: HashMap<usize, f64>,
 }
 
+/// The search for the layout node a presentation point was made from.
+struct Search<'b> {
+    /// The node whose child it is.
+    i: usize,
+    name: &'b str,
+    /// The data point it is for.
+    ctx: Option<usize>,
+    /// Only by the branches that hold.
+    choose: bool,
+    /// The loops already looked in, which can refer to each other.
+    seen: HashSet<*const El>,
+}
+
 pub(super) use shape::tree;
 
-/// The shapes of a diagram `w` by `h` points.
-fn draw<'a>(data: &'a El, layout: &'a El, w: f64, h: f64) -> Vec<Drawn<'a>> {
-    let Some(mut l) = Layout::open(data, layout) else { return vec![] };
+/// The shapes of a diagram `w` by `h` points; `None` if it has no presentation points to draw.
+fn draw<'a>(data: &'a El, layout: &'a El, w: f64, h: f64) -> Option<Vec<Drawn<'a>>> {
     if !(w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite()) {
-        return vec![];
+        return None;
     }
+    let mut l = Layout::open(data, layout)?;
     // The text and the boxes depend on each other: lay out, fit the text, and again.
     // Fewer for a very large diagram.
     for _ in 0..(20_000 / l.nodes.len().max(1)).clamp(2, 80) {
@@ -165,7 +192,56 @@ fn draw<'a>(data: &'a El, layout: &'a El, w: f64, h: f64) -> Vec<Drawn<'a>> {
         }
     }
     l.lay(w, h);
-    l.emit()
+    Some(l.emit())
+}
+
+/// What is left of `room`, in bytes, after a copy of `e`; `None` if it doesn't fit.
+fn weigh(e: &El, room: usize) -> Option<usize> {
+    let own = 64 + e.name.len() + e.attrs.iter().map(|a| 48 + a.0.len() + a.1.len()).sum::<usize>();
+    e.children.iter().try_fold(room.checked_sub(own)?, |left, c| match c {
+        craft_xml::Node::El(c) => weigh(c, left),
+        craft_xml::Node::Text(t) | craft_xml::Node::CData(t) => left.checked_sub(t.len()),
+        _ => Some(left),
+    })
+}
+
+/// Leave no point under itself, and list them all, each after its parent.
+fn top_down(parent: &mut [Option<usize>]) -> Vec<usize> {
+    let mut kids: Vec<Vec<usize>> = vec![vec![]; parent.len()];
+    for (c, p) in parent.iter().enumerate() {
+        if let Some(k) = p.and_then(|p| kids.get_mut(p)) {
+            k.push(c);
+        }
+    }
+    let mut seen = vec![false; parent.len()];
+    let mut out = Vec::with_capacity(parent.len());
+    let tops: Vec<usize> = parent.iter().enumerate().filter(|p| p.1.is_none()).map(|p| p.0).collect();
+    for start in tops.into_iter().chain(0..parent.len()) {
+        if seen.get(start) != Some(&false) {
+            continue;
+        }
+        // With no top above it there is a circle: open it where it closes.
+        let mut at = start;
+        let mut here = HashSet::new();
+        while let Some(Some(up)) = parent.get(at).copied() {
+            if !here.insert(at) {
+                if let Some(p) = parent.get_mut(at) {
+                    *p = None;
+                }
+                break;
+            }
+            at = up;
+        }
+        let mut stack = vec![at];
+        while let Some(p) = stack.pop() {
+            if let Some(s) = seen.get_mut(p).filter(|s| !**s) {
+                *s = true;
+                out.push(p);
+                stack.extend(kids.get(p).into_iter().flatten());
+            }
+        }
+    }
+    out
 }
 
 fn number(e: &El, attr: &str) -> Option<f64> {
@@ -186,7 +262,7 @@ impl<'a> Layout<'a> {
                 _ => Kind::Node,
             };
             by_id.insert(el.attr_local("modelId")?, points.len());
-            points.push(Point { el, kind, parent: None, children: vec![] });
+            points.push(Point { el, kind, parent: None, children: vec![], height: 0 });
         }
         let mut links: Vec<(&str, usize, usize, u32, &El)> = vec![];
         for c in data.child(Local("cxnLst"))?.children(Local("cxn")) {
@@ -199,22 +275,41 @@ impl<'a> Layout<'a> {
         links.sort_by_key(|l| (l.1, l.3));
         let mut pres_children: HashMap<usize, Vec<usize>> = HashMap::new();
         let mut shows: HashMap<usize, Vec<usize>> = HashMap::new();
-        let mut under = std::collections::HashSet::new();
+        let mut under = HashSet::new();
+        // Each point hangs from one other, the first that claims it.
+        let mut parent: Vec<Option<usize>> = vec![None; points.len()];
+        let mut hang: Vec<(usize, usize)> = vec![];
         for (kind, from, to, _, c) in &links {
             match *kind {
                 "parOf" => {
                     let id = |a: &str| c.attr_local(a).and_then(|i| by_id.get(i)).copied();
                     for p in [id("parTransId"), Some(*to), id("sibTransId")].into_iter().flatten() {
-                        points.get_mut(p)?.parent = Some(*from);
-                        points.get_mut(*from)?.children.push(p);
+                        if let Some(up) = parent.get_mut(p).filter(|up| up.is_none() && p != *from) {
+                            *up = Some(*from);
+                            hang.push((p, *from));
+                        }
                     }
                 }
                 "presParOf" => {
-                    pres_children.entry(*from).or_default().push(*to);
-                    under.insert(*to);
+                    if from != to && under.insert(*to) {
+                        pres_children.entry(*from).or_default().push(*to);
+                    }
                 }
                 "presOf" => shows.entry(*to).or_default().push(*from),
                 _ => {}
+            }
+        }
+        let order = top_down(&mut parent);
+        for (p, from) in hang {
+            if parent.get(p) == Some(&Some(from)) {
+                points.get_mut(p)?.parent = Some(from);
+                points.get_mut(from)?.children.push(p);
+            }
+        }
+        for p in order.into_iter().rev() {
+            let Point { kind, parent, height, .. } = *points.get(p)?;
+            if let Some(up) = parent.filter(|_| matches!(kind, Kind::Node | Kind::Assistant)).and_then(|q| points.get_mut(q)) {
+                up.height = up.height.max(height + 1);
             }
         }
         let data_of = |p: &Point| p.el.child(Local("prSet")).and_then(|s| s.attr_local("presAssocID")).and_then(|i| by_id.get(i)).copied();
@@ -223,8 +318,16 @@ impl<'a> Layout<'a> {
                 && !under.contains(i)
         })?;
         let def = layout.child(Local("layoutNode"))?;
+        let mut loops = HashMap::new();
+        for f in layout.find_all(Local("forEach")) {
+            if let Some(name) = f.attr_local("name") {
+                loops.entry(name).or_insert(f);
+            }
+        }
         let mut l = Layout {
-            root: layout,
+            loops,
+            looks: Cell::new(MAX_LOOKED_AT),
+            room: MAX_COPIED,
             points,
             nodes: vec![],
             frame: (0.0, 0.0),
@@ -254,12 +357,17 @@ impl<'a> Layout<'a> {
         let Some(p) = self.points.get(point) else { return };
         let data = data_of(p);
         let mut text: Vec<(usize, u32)> = vec![];
-        for t in shows.get(&point).into_iter().flatten() {
+        let mut shown = HashSet::new();
+        for t in shows.get(&point).into_iter().flatten().filter(|t| shown.insert(**t)) {
+            let Some(p) = self.points.get(*t) else { continue };
+            self.room = weigh(p.el, self.room).unwrap_or(0);
+            if self.room == 0 {
+                break;
+            }
             text.push((*t, self.depth(*t) as u32));
         }
         // In the order of the outline, whatever the order of the links.
-        text.sort_by_key(|(t, _)| self.outline_order(*t));
-        text.dedup();
+        text.sort_by_cached_key(|(t, _)| self.outline_order(*t));
         let least = text.iter().map(|t| t.1).min().unwrap_or(0);
         text.iter_mut().for_each(|t| t.1 -= least);
         let i = self.nodes.len();
@@ -299,7 +407,8 @@ impl<'a> Layout<'a> {
             let Some(p) = self.points.get(c) else { continue };
             let Some(name) = p.el.child(Local("prSet")).and_then(|s| s.attr_local("presName")) else { continue };
             let ctx = data_of(p);
-            let found = self.find_def(i, def, name, ctx, true, 0).or_else(|| self.find_def(i, def, name, ctx, false, 0));
+            let find = |choose| self.find_def(def, &mut Search { i, name, ctx, choose, seen: HashSet::new() }, 0);
+            let found = find(true).or_else(|| find(false));
             if let Some(d) = found {
                 self.add(c, d, Some(i), pres, shows, data_of, depth + 1);
             }
@@ -372,24 +481,25 @@ impl<'a> Layout<'a> {
     }
 
     /// The layout node called `name` that a child of node `i` is made from.
-    fn find_def(&self, i: usize, body: &'a El, name: &str, ctx: Option<usize>, choose: bool, depth: usize) -> Option<&'a El> {
+    fn find_def(&self, body: &'a El, s: &mut Search, depth: usize) -> Option<&'a El> {
         if depth > 12 {
             return None;
         }
         for e in body.elements() {
+            self.looks.set(self.looks.get().checked_sub(1)?);
             let found = match e.local() {
-                "layoutNode" => (e.attr_local("name") == Some(name)).then_some(e),
+                "layoutNode" => (e.attr_local("name") == Some(s.name)).then_some(e),
                 "forEach" => {
                     let to = e.attr_local("ref").filter(|r| !r.is_empty());
-                    let e = to.and_then(|r| self.root.find_all(Local("forEach")).find(|f| f.attr_local("name") == Some(r))).unwrap_or(e);
-                    self.find_def(i, e, name, ctx, choose, depth + 1)
+                    let e = to.and_then(|r| self.loops.get(r)).copied().unwrap_or(e);
+                    if s.seen.insert(std::ptr::from_ref(e)) { self.find_def(e, s, depth + 1) } else { None }
                 }
-                "choose" if choose => {
+                "choose" if s.choose => {
                     // Outside a loop a choice is about the node; inside, about what it goes over.
-                    let at = if depth == 0 { self.nodes.get(i).and_then(|n| n.data) } else { ctx };
-                    self.branch(i, e, at).and_then(|b| self.find_def(i, b, name, ctx, choose, depth + 1))
+                    let at = if depth == 0 { self.nodes.get(s.i).and_then(|n| n.data) } else { s.ctx };
+                    self.branch(s.i, e, at).and_then(|b| self.find_def(b, s, depth + 1))
                 }
-                "choose" => e.elements().find_map(|b| self.find_def(i, b, name, ctx, choose, depth + 1)),
+                "choose" => e.elements().find_map(|b| self.find_def(b, s, depth + 1)),
                 _ => None,
             };
             if found.is_some() {
@@ -431,7 +541,7 @@ impl<'a> Layout<'a> {
             "posEven" => usize::from(place(false).is_multiple_of(2)),
             "posOdd" => place(false) % 2,
             "depth" => self.depth(first),
-            "maxDepth" => set.iter().chain(ctx.iter()).map(|p| self.height(*p, 0)).max().unwrap_or(0),
+            "maxDepth" => set.iter().chain(ctx.iter()).filter_map(|p| self.points.get(*p)).map(|p| p.height).max().unwrap_or(0),
             _ => return false,
         } as f64;
         let v = value::to_f64(val).unwrap_or(0.0);
@@ -448,14 +558,6 @@ impl<'a> Layout<'a> {
 
     fn is_node(&self, p: usize) -> bool {
         self.points.get(p).is_some_and(|p| matches!(p.kind, Kind::Node | Kind::Assistant))
-    }
-
-    fn height(&self, p: usize, depth: usize) -> usize {
-        if depth > MAX_DEPTH {
-            return 0;
-        }
-        let kids = self.points.get(p).map(|p| p.children.as_slice()).unwrap_or_default();
-        kids.iter().filter(|c| self.is_node(**c)).map(|c| 1 + self.height(*c, depth + 1)).max().unwrap_or(0)
     }
 
     /// A variable of the layout (its direction, the branch style), as the nearest node has it.
@@ -494,18 +596,18 @@ impl<'a> Layout<'a> {
             let mut next = vec![];
             for p in set {
                 let mut got: Vec<usize> = self.step(p, axis).into_iter().filter(|q| self.of_type(*q, kind)).collect();
-                let start = (int(&st, k, 1) - 1).max(0) as usize;
+                let start = int(&st, k, 1).saturating_sub(1).max(0) as usize;
                 got = got.split_off(start.min(got.len()));
                 let n = int(&cnt, k, 0);
                 if n > 0 {
                     got.truncate(n as usize);
                 }
-                next.extend(got);
+                next.extend(got.into_iter().take(MAX_NODES.saturating_sub(next.len())));
+                if next.len() >= MAX_NODES {
+                    break;
+                }
             }
             set = next;
-            if set.len() > MAX_NODES {
-                break;
-            }
         }
         set
     }
@@ -515,13 +617,13 @@ impl<'a> Layout<'a> {
         let parent = self.points.get(p).and_then(|x| x.parent);
         let des = |p: usize| {
             let mut out = vec![];
-            let mut stack: Vec<usize> = kids(p).into_iter().rev().collect();
+            let mut stack: Vec<usize> = kids(p).into_iter().take(MAX_NODES).rev().collect();
             while let Some(q) = stack.pop() {
                 out.push(q);
-                if out.len() > MAX_NODES {
+                if out.len() >= MAX_NODES {
                     break;
                 }
-                stack.extend(kids(q).into_iter().rev());
+                stack.extend(kids(q).into_iter().take(MAX_NODES).rev());
             }
             out
         };
@@ -656,7 +758,7 @@ impl<'a> Layout<'a> {
     /// The font size of a node, in points.
     fn font(&self, i: usize) -> f64 {
         let Some(n) = self.nodes.get(i) else { return 0.0 };
-        let most = n.val.get("primFontSz").copied().unwrap_or(65.0);
+        let most = n.val.get("primFontSz").copied().unwrap_or(65.0).clamp(FONTS.0, FONTS.1);
         most.min(self.sizes.get(&n.fonts).copied().unwrap_or(f64::MAX))
     }
 
@@ -681,14 +783,12 @@ impl<'a> Layout<'a> {
             }
             let op = c.attr_local("op").unwrap_or("none");
             let to = self.targets(i, whom, c.attr_local("forName"), c.attr_local("ptType"));
-            // Two limits that say the same only repeat what the value is.
+            // Two limits that say the same only repeat what the value is, where it is that already.
             let twin = |o: &str| {
-                let alike = ["type", "for", "forName", "ptType", "refType", "refFor", "refForName", "refPtType", "fact"];
+                let alike = ["type", "for", "forName", "ptType", "refType", "refFor", "refForName", "refPtType", "fact", "val"];
                 list.iter().any(|d| d.attr_local("op") == Some(o) && alike.iter().all(|a| c.attr_local(a) == d.attr_local(a)))
             };
-            if (op == "lte" && twin("gte")) || (op == "gte" && twin("lte")) {
-                continue;
-            }
+            let twin = (op == "lte" && twin("gte")) || (op == "gte" && twin("lte"));
             let from = c.attr_local("refType").filter(|r| !matches!(*r, "" | "none"));
             let val = c.attr_local("val");
             if from.is_none() && val == Some("INF") {
@@ -712,6 +812,9 @@ impl<'a> Layout<'a> {
                 continue;
             }
             for t in to {
+                if twin && self.get(t, what).is_some_and(|x| (x - v).abs() <= 1e-6 * v.abs().max(1.0)) {
+                    continue;
+                }
                 self.apply(i, t, c, v, level);
             }
         }

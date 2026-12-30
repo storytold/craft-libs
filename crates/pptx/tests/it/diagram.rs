@@ -103,10 +103,12 @@ fn a_save_does_not_write_the_drawing() {
     let first = import(&pptx());
     let saved = export(&first);
     let kept = std::cell::Cell::new(0);
+    // The same content, however the declaration and the empty elements are written.
+    let was: Vec<_> = parts().iter().map(|(_, x)| craft_xml::parse(x.as_bytes()).unwrap()).collect();
     rewrite(
         &saved,
         |name, data| {
-            let known = parts().iter().any(|(_, x)| x.as_bytes() == data) || String::from_utf8_lossy(data).contains("<dgm:dataModel");
+            let known = name.ends_with(".xml") && craft_xml::parse(data).is_ok_and(|x| was.contains(&x));
             kept.set(kept.get() + usize::from(known));
             assert!(known || !String::from_utf8_lossy(data).contains("dsp:"), "{name}");
             Some(data.to_vec())
