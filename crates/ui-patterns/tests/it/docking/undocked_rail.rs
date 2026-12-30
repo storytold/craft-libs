@@ -2,7 +2,7 @@
 //! column shows the double arrow, is as wide as whole steps and, floating, as tall as its tools.
 
 use craft_behavior::Axis;
-use craft_behavior::dock::{Action, Column, DockEdge, Floating, Group, Layout, Node, Permissions, SplitSize, Workspace};
+use craft_behavior::dock::{Action, Column, DockEdge, Floating, Group, Layout, Node, Permissions, SplitSize, Target, Workspace};
 use craft_ui::contract::{Bind, BodyCx, Pad, PlainData, Role, Tracked};
 use craft_ui::docking::{
     DockCommands, DockConfig, DockGrid, DockPanels, DockSource, DragUnit, GroupAt, GroupDrag, HidePanels, PanelKey, PanelSpec, PanelSpecs,
@@ -105,7 +105,10 @@ impl DockPanels<usize> for Panels {
 
     /// Shown with `DockConfig::tab_context_menu` only.
     fn tab_rows(&mut self, _: &usize) -> Vec<PanelRow> {
-        vec![PanelRow::Labelled(Label::from("Host Float"), CommandRef::from(DockCommands::FloatPanel))]
+        vec![
+            PanelRow::Labelled(Label::from("Host Float"), CommandRef::from(DockCommands::FloatPanel)),
+            PanelRow::Labelled(Label::from("Host Float Group"), CommandRef::from(DockCommands::FloatGroup)),
+        ]
     }
 
     fn group_view(&mut self, panels: &[usize], _: usize, _: &mut Ui, at: GroupAt, _: &mut BodyCx<'_>) -> Option<f32> {
@@ -406,6 +409,33 @@ fn a_group_dragged_out_of_a_flyout_opens_at_the_steps_of_its_shown_tab() {
     assert_eq!(window.groups().first().and_then(Group::active_panel), Some(&TALL), "the window shows the flyout's tab");
     assert_eq!(window.column.steps, Some(2));
     assert!((mark.width() - grid().width(2)).abs() <= 1.0, "the outline ({mark:?}) is two steps wide");
+}
+
+/// A group floated from the menu of a tab behind the one its flyout shows is measured with that tab, which its window
+/// shows: a tall toolbar floats at the two steps it needs in this area.
+#[trial]
+fn a_group_floated_from_a_tab_behind_in_a_flyout_opens_at_the_steps_of_that_tab() {
+    let groups = vec![Group::new(vec![OPTIONS, TALL], 0), Group::new(vec![PLAIN], 0)];
+    let layout = Layout::new(Some(beside(Column::new(groups).with_width(300.0).with_iconic(true))), Vec::new());
+    let mut bed = bed_opening(Some(OPTIONS), None, layout, DockConfig::default().tab_context_menu(true), Specs::default());
+    bed.fixture.room(Vec2::new(ROOM.x, rows(grid().width(1)))).settle();
+    let tabs = bed.fixture.by_role(Role::TAB);
+    let tab = tabs.into_iter().find(|tab| bed.fixture.tree().name_of(tab.node) == Some("Tall")).expect("the flyout shows the tab").center();
+    bed.fixture.frame(vec![pointer::moved(tab)]).frame(vec![pointer::secondary(tab, true)]).frame(vec![pointer::secondary(tab, false)]).idle(3);
+    let float = bed.fixture.by_label("Host Float Group").expect("the host's row");
+    bed.fixture.click(&float).settle();
+    let layout = bed.layout();
+    let window = layout.floating.iter().find(|window| window.contains(&TALL)).expect("the group floats");
+    assert!(window.contains(&OPTIONS), "both tabs float together: {window:?}");
+    assert_eq!(window.groups().first().and_then(Group::active_panel), Some(&TALL), "the window shows the clicked tab");
+    // The column's steps set the window's width in the frames after, whatever it opened at.
+    let actions = bed.actions.borrow();
+    let opened = actions.iter().find_map(|action| match action {
+        Action::MoveGroup { to: Target::Float { rect, .. }, .. } => Some(*rect),
+        _ => None,
+    });
+    let opened = opened.expect("the dock reports the float");
+    assert!((opened.width() - grid().width(2)).abs() <= 1.0, "the window opens ({opened:?}) two steps wide");
 }
 
 /// Where the dock opens its windows as OS windows, the outline of a toolbar that keeps to the app window is as tall as

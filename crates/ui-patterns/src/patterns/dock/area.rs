@@ -1111,30 +1111,37 @@ struct Scene<'s, P> {
 
 /// What leaves the group of `anchor`, which shows `shown`, in this pass by a drag that starts, a tab torn off, a Float
 /// command, also one from the menu of a tab behind the shown one, or a press of the flyout's Float button, which counts
-/// while `floats_out`.
+/// while `floats_out`; and the panel a group that leaves shows then: `shown`, or the panel of that tab.
 fn leaving<P: Clone + Eq + Hash + Send + Sync + 'static>(
     scene: &Scene<'_, P>,
     output: &DockGroupOutput,
     (anchor, shown): (&P, &P),
     floats_out: bool,
-) -> Option<DragUnit<P>> {
+) -> Option<(DragUnit<P>, P)> {
     let panel = |key: PanelKey| scene.panel(key).cloned().map(DragUnit::Panel);
+    let with_shown = |unit| (unit, shown.clone());
     if output.drag_started {
         let tab = drag::active::<PanelDrag>(&output.response.ctx).and_then(|drag| panel(drag.panel));
-        return Some(tab.unwrap_or_else(|| DragUnit::Group(anchor.clone())));
+        return Some(with_shown(tab.unwrap_or_else(|| DragUnit::Group(anchor.clone()))));
     }
     if let Some(torn) = &output.torn_off {
-        return panel(torn.grabbed);
+        return panel(torn.grabbed).map(with_shown);
     }
     let runs = |command| output.commands.contains(&command);
-    let behind = |command| output.behind_commands.iter().find(|(_, run)| *run == command).map(|(key, _)| *key);
-    if runs(DockCommands::FloatGroup) || behind(DockCommands::FloatGroup).is_some() {
-        return Some(DragUnit::Group(anchor.clone()));
+    if runs(DockCommands::FloatGroup) {
+        return Some(with_shown(DragUnit::Group(anchor.clone())));
     }
     if runs(DockCommands::FloatPanel) || output.float && floats_out {
-        return Some(DragUnit::Panel(shown.clone()));
+        return Some(with_shown(DragUnit::Panel(shown.clone())));
     }
-    behind(DockCommands::FloatPanel).and_then(panel)
+    output.behind_commands.iter().find_map(|&(key, command)| {
+        let behind = scene.panel(key)?.clone();
+        match command {
+            DockCommands::FloatGroup => Some((DragUnit::Group(anchor.clone()), behind)),
+            DockCommands::FloatPanel => Some((DragUnit::Panel(behind.clone()), behind)),
+            _ => None,
+        }
+    })
 }
 
 /// The spec of `panel` in `specs`, or `unnamed`.
@@ -3554,8 +3561,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                         }
                         // Measured in the group's own `Ui`: a measure takes ids of the `Ui` it runs in, and what the
                         // parent shows after the group keeps its ids in the pass something leaves the group.
-                        let stepped =
-                            leaving(scene, &output, (anchor, shown), floats_out).and_then(|unit| self.stepped_out(ui, body, &unit, Some(shown)));
+                        let stepped = leaving(scene, &output, (anchor, shown), floats_out)
+                            .and_then(|(unit, front)| self.stepped_out(ui, body, &unit, Some(&front)));
                         Some((output, stepped))
                     }
                 }
