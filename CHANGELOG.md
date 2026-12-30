@@ -917,6 +917,16 @@ Each is off, or as before, unless the app sets it.
 - `SaveFlow::write_unasked` tells the same about the write that a `SaveFlow` asked for.
 - `ScriptedFiles::saving_unasked` makes the scripted Save answers count as such.
 
+### craft-ui-panels, craft-ui-patterns: a dock command in the menu of a tab behind runs on that tab's panel
+
+- With `DockConfig::tab_context_menu`, a dock command (`DockCommands`) among the host's `DockPanels::tab_rows` in the menu
+  of a tab behind the shown one reads the state of that tab's panel and runs on it, under the host's hold on it. Before,
+  it read and ran on the shown panel, so Close closed a panel the user had not clicked. A host's own commands still run
+  with the shown panel in front.
+- The new `DockGroup::behind_command_states` gives such a menu a scope of its own, and the new
+  `DockGroupOutput::behind_commands` gives its commands back with the tab's panel. A `DockGroup` shown without it works as
+  before.
+
 ### craft-ui-widgets: a text that wraps takes more lines before the button beside it is cut
 
 - In a row too short for its children that does not wrap, a text that wraps narrows to its widest word before a button

@@ -1110,26 +1110,38 @@ struct Scene<'s, P> {
 }
 
 /// What leaves the group of `anchor`, which shows `shown`, in this pass by a drag that starts, a tab torn off, a Float
-/// command or a press of the flyout's Float button, which counts while `floats_out`.
+/// command, also one from the menu of a tab behind the shown one, or a press of the flyout's Float button, which counts
+/// while `floats_out`; and the panel a group that leaves shows then: `shown`, or the panel of that tab.
 fn leaving<P: Clone + Eq + Hash + Send + Sync + 'static>(
     scene: &Scene<'_, P>,
     output: &DockGroupOutput,
     (anchor, shown): (&P, &P),
     floats_out: bool,
-) -> Option<DragUnit<P>> {
+) -> Option<(DragUnit<P>, P)> {
     let panel = |key: PanelKey| scene.panel(key).cloned().map(DragUnit::Panel);
+    let with_shown = |unit| (unit, shown.clone());
     if output.drag_started {
         let tab = drag::active::<PanelDrag>(&output.response.ctx).and_then(|drag| panel(drag.panel));
-        return Some(tab.unwrap_or_else(|| DragUnit::Group(anchor.clone())));
+        return Some(with_shown(tab.unwrap_or_else(|| DragUnit::Group(anchor.clone()))));
     }
     if let Some(torn) = &output.torn_off {
-        return panel(torn.grabbed);
+        return panel(torn.grabbed).map(with_shown);
     }
     let runs = |command| output.commands.contains(&command);
     if runs(DockCommands::FloatGroup) {
-        return Some(DragUnit::Group(anchor.clone()));
+        return Some(with_shown(DragUnit::Group(anchor.clone())));
     }
-    (runs(DockCommands::FloatPanel) || output.float && floats_out).then(|| DragUnit::Panel(shown.clone()))
+    if runs(DockCommands::FloatPanel) || output.float && floats_out {
+        return Some(with_shown(DragUnit::Panel(shown.clone())));
+    }
+    output.behind_commands.iter().find_map(|&(key, command)| {
+        let behind = scene.panel(key)?.clone();
+        match command {
+            DockCommands::FloatGroup => Some((DragUnit::Group(anchor.clone()), behind)),
+            DockCommands::FloatPanel => Some((DragUnit::Panel(behind.clone()), behind)),
+            _ => None,
+        }
+    })
 }
 
 /// The spec of `panel` in `specs`, or `unnamed`.
@@ -2803,7 +2815,8 @@ fn panel_tab_menu_rows<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &mut 
 
 /// The rows of the tab menu of `panel`, whose tab is behind its group's shown one: those of [`panel_tab_menu_rows`]
 /// without the Minimize row, and in a `flyout`, whose column is collapsed already, without Collapse to Icons. The
-/// group's command scope is the shown panel's, so the dock's rows are item rows, which [`Pass::pick`] runs on `panel`.
+/// group's command scope is the shown panel's, so the dock's rows are item rows, which [`Pass::pick`] runs on `panel`. A
+/// dock command among the host's rows resolves in the menu's own scope and runs on `panel` too.
 fn behind_tab_menu_rows<P: Clone + Eq + Hash>(
     scene: &Scene<'_, P>,
     panels: &mut dyn DockPanels<P>,
@@ -3017,6 +3030,28 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     self.float_open(shown, float.action);
                 }
             }
+        }
+    }
+
+    /// Runs the dock `commands` from the menu of a tab behind the shown one of the group of `members`, each on that tab's
+    /// panel. It leaves a group of size `size` and floats in `space`, from the size `fitted` gives for it and the panels
+    /// that leave with it. A command whose panel is gone is dropped, as an item row's pick is.
+    fn run_behind(
+        &mut self,
+        commands: Vec<(PanelKey, DockCommands)>,
+        members: &[P],
+        size: Vec2,
+        space: &FloatSpace<P>,
+        fitted: impl Fn(&P, &[P]) -> Vec2,
+    ) {
+        let scene = self.scene;
+        for (panel, command) in commands.into_iter().filter_map(|(key, command)| Some((scene.panel(key)?, command))) {
+            let source = match command {
+                DockCommands::FloatPanel => fitted(panel, std::slice::from_ref(panel)),
+                DockCommands::FloatGroup => fitted(panel, members),
+                _ => size,
+            };
+            self.run_shown(panel, vec![command], Some(source), space);
         }
     }
 
@@ -3308,6 +3343,12 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         // The host's key of each source the group emits (its tabs and its bar), asked while the group reports its nodes:
         // the borrow lasts the call, never across the header hook, which borrows the host mutably.
         let source_key = |kind: &SourceKind<P>| panels.borrow().source_key(kind);
+        // The dock commands among the host's rows of the menu of a tab behind the shown one read that tab's panel.
+        let behind_states = |key: PanelKey| {
+            let mut states = scene.panel(key).map_or_else(Vec::new, |panel| menu_states(scene, &**panels.borrow(), panel));
+            names.retitle(&mut states, &command_words);
+            states
+        };
         let dock = self.dock;
         // The group with `members[at]` shown: as it shows, or as it is measured.
         let make = |at: usize, minimized: bool| {
@@ -3361,11 +3402,13 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             // have a tab menu. A floating window's group has the rows of a docked one.
             let behind = if look.flyout.is_some() { scene.config.tab_context_menu } else { !tab.is_empty() };
             if behind && !scene.locked {
-                group = group.behind_menu(move |key| {
-                    scene
-                        .panel(key)
-                        .map_or_else(Vec::new, |panel| behind_tab_menu_rows(scene, &mut **panels.borrow_mut(), words, panel, look.flyout.is_some()))
-                });
+                group = group
+                    .behind_menu(move |key| {
+                        scene.panel(key).map_or_else(Vec::new, |panel| {
+                            behind_tab_menu_rows(scene, &mut **panels.borrow_mut(), words, panel, look.flyout.is_some())
+                        })
+                    })
+                    .behind_command_states(&behind_states);
             }
             if let Some(id) = look.id {
                 group = group.id(id);
@@ -3521,8 +3564,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                         }
                         // Measured in the group's own `Ui`: a measure takes ids of the `Ui` it runs in, and what the
                         // parent shows after the group keeps its ids in the pass something leaves the group.
-                        let stepped =
-                            leaving(scene, &output, (anchor, shown), floats_out).and_then(|unit| self.stepped_out(ui, body, &unit, Some(shown)));
+                        let stepped = leaving(scene, &output, (anchor, shown), floats_out)
+                            .and_then(|(unit, front)| self.stepped_out(ui, body, &unit, Some(&front)));
                         Some((output, stepped))
                     }
                 }
@@ -3654,6 +3697,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             self.pick(target, item);
         }
         self.run_shown(shown, output.commands, Some(source), &space);
+        self.run_behind(output.behind_commands, members, rect.size(), &space, |panel, leaves| fitted(ui, panel, leaves));
         // A double click on the grip or the empty tab strip runs Minimize, so the host's hold stops it too.
         if output.toggle_minimized && !self.held(shown, DockCommands::ToggleMinimized) {
             self.report.actions.push(
