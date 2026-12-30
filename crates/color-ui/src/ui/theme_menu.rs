@@ -7,11 +7,14 @@ use craft_behavior::Selection;
 use craft_drawingml::color::{ColorScheme, ColorTransform, Rgba, STANDARD_COLORS, SchemeSlot, VARIANT_ROWS, variants_of};
 use craft_theme::Srgba;
 use craft_ui::choice::{SwatchSpacing, SwatchTable};
-use craft_ui::contract::{Bind, BodyCx, Gap, LeastWidth, NoValue, Outcome, Pattern, Props as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{
+    Bind, BodyCx, Gap, LeadOnOpen, LeastWidth, NoValue, Outcome, Pattern, Props as _, Remember as _, Show as _, ShowContainer as _,
+};
 use craft_ui::display::{Divider, Text};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::menu::MenuItem;
 use craft_ui::runtime::env::Label;
+use craft_ui::runtime::overlay;
 use craft_ui::runtime::requests::{EyedropperRequest, HostAnswer};
 use craft_ui::style::TypeRole;
 use craft_ui::text::HexField;
@@ -89,6 +92,7 @@ pub struct ThemeColorMenu<'a> {
     scheme: &'a ColorScheme,
     none: Option<Label>,
     key: String,
+    current: Option<(ColorPick, Rgba)>,
 }
 
 impl<'a> ThemeColorMenu<'a> {
@@ -96,7 +100,7 @@ impl<'a> ThemeColorMenu<'a> {
     pub fn new(label: impl Into<Label>, scheme: &'a ColorScheme) -> Self {
         let label = label.into();
         let key = label.as_str().to_owned();
-        Self { label, scheme, none: None, key }
+        Self { label, scheme, none: None, key, current: None }
     }
 
     /// Adds a row for choosing no colour.
@@ -108,6 +112,16 @@ impl<'a> ThemeColorMenu<'a> {
     /// Names the eyedropper request; the label's text is the default key.
     pub fn key(mut self, key: impl Into<String>) -> Self {
         self.key = key.into();
+        self
+    }
+
+    /// Marks the swatch matching `pick` and seeds More Colors with the resolved RGB digits on opening.
+    ///
+    /// Scheme picks match by style alias and transforms; Lt1, Dk1, Lt2 and Dk2 count as Bg1, Tx1, Bg2 and Tx2. RGB picks match only exact standard swatches.
+    /// A custom RGB value can seed the field without selecting a swatch. `ColorPick::None` resets to
+    /// neutral. This display state reports no pick until the user chooses or submits a value.
+    pub fn current_color(mut self, pick: ColorPick, resolved: Rgba) -> Self {
+        self.current = (pick != ColorPick::None).then_some((pick, resolved));
         self
     }
 
@@ -145,6 +159,20 @@ impl<'a> ThemeColorMenu<'a> {
             }
         }
         let standard: Vec<_> = STANDARD_COLORS.iter().map(|(color, name)| (Label::from(*name), MenuColor::from(*color).swatch())).collect();
+        // The rows carry style aliases, so a caller's Lt1, Dk1, Lt2 or Dk2 compares as its alias.
+        let current = self.current.as_ref().map(|(pick, _)| match pick {
+            ColorPick::Scheme { slot, mods } => ColorPick::Scheme { slot: style_slot(*slot), mods: mods.clone() },
+            other => other.clone(),
+        });
+        let current = current.as_ref();
+        let theme_selection = picks.iter().position(|pick| Some(pick) == current);
+        let standard_selection = match current {
+            Some(ColorPick::Rgb(rgb)) => STANDARD_COLORS.iter().position(|(color, _)| color == rgb),
+            _ => None,
+        };
+        let hex_seed = self.current.as_ref().map(|(pick, color)| (MenuColor::from(*color).0, pick));
+        // With a colour shown, Enter on opening must not pick the first cell of a table that shows no selection.
+        let theme_lead = if self.current.is_some() { LeadOnOpen::Selected } else { LeadOnOpen::First };
         let stack = Stack::new().id(cx.id.with("theme-color-menu")).gap(Gap::None).least_width(LeastWidth::Popup);
         let mut shown = stack.show(ui, |ui, _| {
             let mut eyedropper = None;
@@ -154,21 +182,22 @@ impl<'a> ThemeColorMenu<'a> {
                     Text::new(words.theme.clone()).role(TypeRole::BodyStrong).show(ui);
                     let table = SwatchTable::new(words.theme_table.fill(&[("label", label.as_str())]), &theme)
                         .per_row(slots.len())
-                        .selection(Bind::given(Selection::default()))
+                        .selection(Bind::given(theme_selection.map_or_else(Selection::default, Selection::single)))
+                        .lead_on_open(theme_lead)
                         .tips(true)
                         .spacing(SwatchSpacing::Spaced)
                         .show_all(ui);
-                    table.selected.and_then(|at| picks.get(at).cloned())
+                    table.selected.or(table.open).and_then(|at| picks.get(at).cloned())
                 });
                 let standard = Stack::new().gap(Gap::None).show(ui, |ui, _| {
                     Text::new(words.standard.clone()).role(TypeRole::BodyStrong).show(ui);
                     let table = SwatchTable::new(words.standard_table.fill(&[("label", label.as_str())]), &standard)
                         .per_row(STANDARD_COLORS.len())
-                        .selection(Bind::given(Selection::default()))
+                        .selection(Bind::given(standard_selection.map_or_else(Selection::default, Selection::single)))
                         .tips(true)
                         .spacing(SwatchSpacing::Spaced)
                         .show_all(ui);
-                    table.selected.and_then(|at| STANDARD_COLORS.get(at)).map(|(color, _)| MenuColor::from(*color).pick())
+                    table.selected.or(table.open).and_then(|at| STANDARD_COLORS.get(at)).map(|(color, _)| MenuColor::from(*color).pick())
                 });
                 standard.inner.flatten().or(themed.inner.flatten())
             });
@@ -179,19 +208,7 @@ impl<'a> ThemeColorMenu<'a> {
             {
                 pick = Some(ColorPick::None);
             }
-            let hex = Row::new().gap(Gap::Tight).show(ui, |ui, body| {
-                Text::new(words.more.clone()).show(ui);
-                let hash = HexField::hash_label_in(ui);
-                body.labelled(ui, "hex", words.more.clone(), hash, HexField::hex(words.more.clone(), Bind::kept()).placeholder("RRGGBB"))
-            });
-            // Text submission is emitted by contract/text.rs for End::Submit; blur and Tab are separate signals.
-            if let Some(hex) = hex.inner
-                && hex.submitted
-                && !hex.unparsed
-                && let Some(color) = hex.shown.as_ref().and_then(|value| value.same())
-            {
-                pick = Some(MenuColor::from(**color).pick());
-            }
+            pick = more_colors(ui, &words.more, hex_seed).or(pick);
             if MenuItem::new(words.eyedropper.clone()).tooltip(words.eyedropper_tip.clone()).show(ui).ran {
                 eyedropper = Some(EyedropperRequest::new(self.key.clone()));
             }
@@ -213,6 +230,48 @@ impl<'a> ThemeColorMenu<'a> {
             _ => None,
         }
     }
+}
+
+/// The opt-in hex draft lives for one menu opening, including blur and refocus.
+#[derive(Clone, Copy, Default)]
+struct HexDraft {
+    value: Option<craft_theme::Rgba>,
+    opening: u64,
+}
+
+fn more_colors(ui: &mut Ui, label: &Label, current: Option<(craft_theme::Rgba, &ColorPick)>) -> Option<ColorPick> {
+    // The six-digit field holds RGB only; confirming it unchanged keeps the current pick, with its theme link and alpha.
+    let seed = current.map(|(color, _)| craft_theme::Rgba::rgb(color.0[0], color.0[1], color.0[2]));
+    let hex = Row::new().gap(Gap::Tight).show(ui, |ui, body| {
+        let mut state = body.recall::<HexDraft>();
+        let mut draft = seed.map(|seed| {
+            let opening = overlay::drawing_parent(ui.ctx()).map_or_else(|| body.appeared(), |layer| overlay::opening(ui.ctx(), layer));
+            if opening {
+                state = HexDraft { value: Some(seed), opening: ui.ctx().cumulative_frame_nr() };
+            }
+            state.value.unwrap_or(seed)
+        });
+        let value = draft.as_mut().map_or_else(Bind::kept, Bind::bound);
+        Text::new(label.clone()).show(ui);
+        let hash = HexField::hash_label_in(ui);
+        // The previous field can still own raw text during an exit fade, even if the RGB seed is unchanged.
+        let hex = HexField::hex(label.clone(), value).placeholder("RRGGBB");
+        let field = if seed.is_some() {
+            body.labelled(ui, ("hex", state.opening), label.clone(), hash, hex)
+        } else {
+            body.labelled(ui, "hex", label.clone(), hash, hex)
+        };
+        if draft.is_some() {
+            *body.memory::<HexDraft>() = HexDraft { value: draft, ..state };
+        }
+        field
+    });
+    // Blur and Tab can commit a draft to the field. Only explicit submission picks a colour.
+    let hex = hex.inner.filter(|hex| hex.submitted && !hex.unparsed)?;
+    hex.shown.as_ref().and_then(|value| value.same()).map(|color| match current {
+        Some((_, pick)) if Some(**color) == seed => pick.clone(),
+        _ => MenuColor::from(**color).pick(),
+    })
 }
 
 /// The menu's one pick or eyedropper request of this pass.

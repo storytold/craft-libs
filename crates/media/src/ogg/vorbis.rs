@@ -317,8 +317,10 @@ fn setup_modes(h: &[u8], channels: u8) -> Option<Vec<bool>> {
     }
     let mut b = Bits { data: &h[7..], pos: 0 };
     let codebooks = b.read(8)? + 1;
+    // whether each codebook has a value mapping (lookup type 1 or 2), which residue books need
+    let mut mapped = Vec::with_capacity(codebooks as usize);
     for _ in 0..codebooks {
-        codebook(&mut b)?;
+        mapped.push(codebook(&mut b)?);
     }
     for _ in 0..b.read(6)? + 1 {
         b.zero(16)?;
@@ -329,7 +331,7 @@ fn setup_modes(h: &[u8], channels: u8) -> Option<Vec<bool>> {
     }
     let residues = b.read(6)? + 1;
     for _ in 0..residues {
-        residue(&mut b, codebooks)?;
+        residue(&mut b, &mapped)?;
     }
     let mappings = b.read(6)? + 1;
     for _ in 0..mappings {
@@ -349,8 +351,8 @@ fn setup_modes(h: &[u8], channels: u8) -> Option<Vec<bool>> {
     (b.read(1)? == 1).then_some(long)
 }
 
-/// Passes over one codebook (§3.2.1).
-fn codebook(b: &mut Bits<'_>) -> Option<()> {
+/// Passes over one codebook (§3.2.1); `true` when it has a value mapping (lookup type 1 or 2).
+fn codebook(b: &mut Bits<'_>) -> Option<bool> {
     if b.read(24)? != 0x56_4342 {
         return None;
     }
@@ -377,7 +379,7 @@ fn codebook(b: &mut Bits<'_>) -> Option<()> {
         }
     }
     match b.read(4)? {
-        0 => {}
+        0 => Some(false),
         kind @ (1 | 2) => {
             // minimum value and delta, then the value width and the sequence flag
             b.skip(32 + 32)?;
@@ -389,10 +391,10 @@ fn codebook(b: &mut Bits<'_>) -> Option<()> {
                 _ => u64::from(entries) * u64::from(dims),
             };
             b.skip(values.checked_mul(width)?)?;
+            Some(true)
         }
-        _ => return None,
+        _ => None,
     }
-    Some(())
 }
 
 /// Passes over one floor configuration (§6.2.1, §7.2.2), whose books are among `codebooks`.
@@ -414,15 +416,16 @@ fn floor(b: &mut Bits<'_>, codebooks: u32) -> Option<()> {
     }
 }
 
-/// Passes over one residue configuration (§8.6.1), whose books are among `codebooks`.
-fn residue(b: &mut Bits<'_>, codebooks: u32) -> Option<()> {
+/// Passes over one residue configuration (§8.6.1). Its classbook is one of the codebooks, and each
+/// of its cascade books is one of the codebooks with a value mapping (`mapped[book]` is `true`).
+fn residue(b: &mut Bits<'_>, mapped: &[bool]) -> Option<()> {
     if b.read(16)? > 2 {
         return None;
     }
     // begin, end, partition size, then the classifications and the classbook
     b.skip(24 + 24 + 24)?;
     let classifications = b.read(6)? + 1;
-    if b.read(8)? >= codebooks {
+    if b.read(8)? as usize >= mapped.len() {
         return None;
     }
     let mut books = 0u64;
@@ -432,7 +435,7 @@ fn residue(b: &mut Bits<'_>, codebooks: u32) -> Option<()> {
         books += u64::from((high << 3 | low).count_ones());
     }
     for _ in 0..books {
-        if b.read(8)? >= codebooks {
+        if !*mapped.get(b.read(8)? as usize)? {
             return None;
         }
     }

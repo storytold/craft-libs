@@ -45,6 +45,16 @@ pub struct Roving {
     pub keeps_lead_moves: bool,
     /// Whether a move with `MoveMods.extend` reaches the focused member instead of moving the focus.
     pub keeps_extend_moves: bool,
+    /// In a shape with columns (`WrappedGrid`, `BoundedGrid`) each row is its own Tab entry at its first stop; Tab and
+    /// Shift+Tab leave the row, arrows still cross rows. Other shapes ignore it.
+    pub row_stops: bool,
+    /// A member stop that keeps `BlockArrows` keeps `VerticalArrows` instead, so the group takes Left and Right from
+    /// it; other members keep their keys.
+    pub vertical_members: bool,
+    /// The grid this group is one row of, by name: every group that names it is a row, in document order, and rows may
+    /// differ in length. Each row is a Tab entry of its own, entered at the member it last held the focus at; Up and
+    /// Down go to the same place in the row beside it.
+    pub grid: Option<&'static str>,
 }
 
 /// Which arrow keys a roving group moves its lead with.
@@ -77,7 +87,30 @@ impl Roving {
             no_lead: false,
             keeps_lead_moves: false,
             keeps_extend_moves: false,
+            row_stops: false,
+            vertical_members: false,
+            grid: None,
         }
+    }
+
+    /// Whether each row of a grid shape is its own Tab entry.
+    pub const fn row_stops(mut self, on: bool) -> Self {
+        self.row_stops = on;
+        self
+    }
+
+    /// Whether member stops that keep `BlockArrows` keep `VerticalArrows` instead.
+    pub const fn vertical_members(mut self, on: bool) -> Self {
+        self.vertical_members = on;
+        self
+    }
+
+    /// The group is one row of the grid `name` (`grid`): the group takes Left and Right, and the grid Up and Down. Rows
+    /// of two grids may stand between each other, as the controls and the steps of each channel of a step sequencer do.
+    pub const fn grid_row(mut self, name: &'static str) -> Self {
+        self.grid = Some(name);
+        self.arrows = Arrows::Horizontal;
+        self
     }
 
     /// Whether moves wrap.
@@ -139,6 +172,28 @@ impl Roving {
     pub const fn no_lead(mut self, on: bool) -> Self {
         self.no_lead = on;
         self
+    }
+
+    /// The row of the member at `member` when each row is its own Tab entry (`row_stops` on a shape with columns), as
+    /// the grid step lays members out: after the blank cells of `first_column` in the first row. `None` for every other
+    /// group, which is one Tab entry.
+    pub const fn row_of(&self, member: usize) -> Option<usize> {
+        if !self.row_stops {
+            return None;
+        }
+        let columns = match self.shape {
+            NavShape::WrappedGrid { columns, .. } => columns,
+            NavShape::BoundedGrid { columns, .. } => columns,
+            _ => return None,
+        };
+        if columns == 0 {
+            return None;
+        }
+        let blanks = match self.first_column {
+            Some(column) => column % columns,
+            None => 0,
+        };
+        Some((member + blanks) / columns)
     }
 
     /// The state a step over this group starts from, at `lead`, or from no lead when the group has none.

@@ -4,10 +4,10 @@
 
 use crate::contract::{Access, Animate as _, Common, Component, Cx, MeasureCx, PaintUi, Role, Styled as _};
 use crate::primitives::{PaintShape, StrokeWidth};
-use crate::style::{ComponentStyle, Flags, IconLook, StyleCx};
+use crate::style::{ComponentStyle, Flags, IconLook, StyleColor, StyleCx};
 use craft_behavior::{Metrics, Sense};
 use craft_theme::Stateful;
-use egui::{Pos2, Response, Vec2, vec2};
+use egui::{Pos2, Rect, Response, Vec2, vec2};
 use std::f32::consts::{PI, TAU};
 
 #[cfg(feature = "suite")]
@@ -121,21 +121,26 @@ impl Component for Spinner {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let centre = cx.rect.center();
-        let radius = (cx.style.arc.side / 2.0 - cx.style.inset).max(0.0);
-        let start = cx.phase(PERIOD, None).map_or(0.0, |turn| turn * TAU);
-        // Still, the arc is at its widest.
-        let sweep = cx.phase(BREATH, None).map_or(SWEEP, |breath| SWEEP * (breath * TAU).sin());
-        let points: Vec<Pos2> = (0..=POINTS)
-            .map(|at| {
-                let angle = start + sweep * at as f32 / POINTS as f32;
-                centre + radius * vec2(angle.cos(), angle.sin())
-            })
-            .collect();
-        ui.draw().stroke(&PaintShape::Path(points), StrokeWidth::Heavy, cx.resolve(&cx.style.arc.color));
+        let square = Rect::from_center_size(cx.rect.center(), Vec2::splat(cx.style.arc.side));
+        draw(ui, cx, square, cx.style.inset, cx.resolve(&cx.style.arc.color));
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {
         cx.response.clone()
     }
+}
+
+/// Draws the arc in `square`, `inset` from its edges, in `color`, turning by the motion clock of `cx`.
+pub(crate) fn draw<C: Component>(ui: &PaintUi<'_>, cx: &Cx<'_, C>, square: Rect, inset: f32, color: StyleColor) {
+    let radius = (square.width() / 2.0 - inset).max(0.0);
+    let start = cx.phase(PERIOD, None).map_or(0.0, |turn| turn * TAU);
+    // Still, the arc is at its widest.
+    let sweep = cx.phase(BREATH, None).map_or(SWEEP, |breath| SWEEP * (breath * TAU).sin());
+    let points: Vec<Pos2> = (0..=POINTS)
+        .map(|at| {
+            let angle = start + sweep * at as f32 / POINTS as f32;
+            square.center() + radius * vec2(angle.cos(), angle.sin())
+        })
+        .collect();
+    ui.draw().stroke(&PaintShape::Path(points), StrokeWidth::Heavy, color);
 }

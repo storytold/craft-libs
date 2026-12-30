@@ -259,6 +259,8 @@ enum Grab {
 struct Drag {
     id: GestureId,
     transition: u64,
+    /// The transition as the drag began, for a pass whose lane lists it no longer.
+    info: Option<TransitionInfo>,
     grab: Grab,
     origin: f32,
     span: TimeRange,
@@ -428,7 +430,15 @@ impl<'a> TransitionSpans<'a> {
     pub fn update<C: Component>(&mut self, _row: Rect, axis: &TimeAxis, look: &ClipLook, cx: &mut Cx<'_, C>) -> TransitionSpanEvents {
         let mut out = TransitionSpanEvents::default();
         // A ghost shares its transition's id, so it must not read the transition's parts a second time.
-        for info in self.transitions.iter().filter(|info| !info.copy) {
+        let listed = || self.transitions.iter().filter(|info| !info.copy);
+        // The host lists what is in view, and a zoom or a scroll may carry the held transition out of it: its press
+        // still ends the drag.
+        let held = cx.press_slot::<Drag>().as_ref().and_then(|drag| drag.info.clone());
+        let gone = held.filter(|held| listed().all(|info| info.id != held.id));
+        if self.transitions.is_empty() && gone.is_none() {
+            return out;
+        }
+        for info in listed().chain(&gone) {
             for (key, grab) in [
                 (TRANSITION, Grab::Slide),
                 (TRANSITION_IN, Grab::In),
@@ -468,6 +478,7 @@ impl<'a> TransitionSpans<'a> {
                         *cx.press_slot::<Drag>() = Some(Drag {
                             id,
                             transition: info.id,
+                            info: Some(info.clone()),
                             grab,
                             origin: start.origin.x,
                             span: info.span,
@@ -551,7 +562,7 @@ impl<'a> TransitionSpans<'a> {
             }
             if self.face == TransitionFace::Outlined {
                 draw.fill(&PaintShape::Rect(rect, CornerRadius::ZERO), draw.role(|c| c.surface.sunken));
-                draw.stroke(&PaintShape::Rect(rect, CornerRadius::ZERO), StrokeWidth::Medium, draw.role(|c| c.accent.solid));
+                draw.stroke(&PaintShape::Rect(rect, CornerRadius::ZERO), StrokeWidth::Medium, draw.role(|c| c.accent.indicator));
                 draw.text(rect, &TextRun::new(info.name.as_str()).elide());
                 continue;
             }
@@ -564,8 +575,11 @@ impl<'a> TransitionSpans<'a> {
             if info.kind == TransitionKind::Audio {
                 draw.stroke(&PaintShape::Path(vec![rect.left_bottom(), rect.right_top()]), StrokeWidth::Hairline, look.outline);
             }
-            let edge =
-                if info.selected || info.copy { (StrokeWidth::Medium, draw.role(|c| c.accent.solid)) } else { (StrokeWidth::Hairline, look.outline) };
+            let edge = if info.selected || info.copy {
+                (StrokeWidth::Medium, draw.role(|c| c.accent.indicator))
+            } else {
+                (StrokeWidth::Hairline, look.outline)
+            };
             draw.stroke(&PaintShape::Rect(rect, CornerRadius::ZERO), edge.0, edge.1);
             let run = TextRun::new(info.name.as_str()).role(TypeRole::Caption).color(look.outline);
             let size = draw.layout(&run, f32::INFINITY).size();

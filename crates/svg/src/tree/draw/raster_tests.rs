@@ -19,6 +19,14 @@ fn encoded(format: Format) -> Vec<u8> {
     craft_image_codecs::encode(&image, format, &Default::default()).unwrap()
 }
 
+#[test]
+fn a_png_with_a_cut_palette_is_invalid() {
+    use craft_png::test_support::{cut_palette_png, indexed_png};
+    let validate = |png| validate_raster(&kind(Format::Png, png), 4, &mut 4);
+    assert_eq!(validate(indexed_png(2, 2, &[10, 20, 30]).unwrap()), Ok(()));
+    assert_eq!(validate(cut_palette_png(2, 2).unwrap()), Err(RasterValidationFailure::Invalid));
+}
+
 fn segment(out: &mut Vec<u8>, marker: u8, payload: &[u8]) {
     out.extend_from_slice(&[0xff, marker]);
     out.extend_from_slice(&u16::try_from(payload.len() + 2).unwrap().to_be_bytes());

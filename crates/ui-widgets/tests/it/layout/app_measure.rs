@@ -29,3 +29,19 @@ fn rows_an_app_measures_itself_and_shows_at_a_rect_settle_to_one_pass() {
     assert_eq!(frames.frame(vec![], rows), 1, "a settled frame runs one pass");
     assert_eq!(frames.frame(vec![], rows), 1, "and the next one too");
 }
+
+/// A dialog can offer less width than its parent while the dialog measures its body.
+#[trial]
+fn a_paragraph_wraps_at_the_width_the_app_proposes() {
+    use craft_ui::display::Text;
+
+    let mut frames = Frames::new();
+    frames.frame(vec![], |ui| {
+        let mut text = Text::new("A short paragraph with several words.");
+        let wide = text.measure_in(ui, Proposal::Width(600.0));
+        let narrow = text.measure_in(ui, Proposal::Width(100.0));
+        let in_rect = text.measure_in(ui, Proposal::Size(vec2(100.0, 400.0)));
+        assert!(narrow.y > wide.y, "a narrower measure needs more lines");
+        assert_eq!(narrow, in_rect, "the paragraph must fit when shown in its measured room");
+    });
+}

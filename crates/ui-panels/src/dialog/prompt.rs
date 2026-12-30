@@ -90,17 +90,14 @@ pub(super) fn buttons(env: &Env, replies: Vec<Reply>) -> Vec<FooterButton> {
         .collect()
 }
 
-/// Adds the "Apply to All" box (`label`) under `prompt`'s message while `remaining`, the documents still asked about
-/// this one included, is above one. `hosted` is the dialog's own field on the dialog host; without one the box keeps
-/// its state in memory. `ticked` starts at the hosted state and holds the box's state once the prompt is shown.
-pub(super) fn apply_to_all<'a>(prompt: Prompt<'a>, label: Label, remaining: usize, hosted: Option<&'a mut bool>, ticked: &'a mut bool) -> Prompt<'a> {
-    if remaining <= 1 {
-        return prompt;
-    }
+/// Adds the "Apply to All" box (`label`) under `prompt`'s message. `hosted` is the dialog's own field on the dialog host;
+/// without one the box keeps its state in memory. `ticked` starts at the hosted state and holds the box's state once the
+/// prompt is shown. `enabled` is off while the prompt's answers wait, so the box cannot change an answer already given.
+pub(super) fn apply_to_all<'a>(prompt: Prompt<'a>, label: Label, hosted: Option<&'a mut bool>, ticked: &'a mut bool, enabled: bool) -> Prompt<'a> {
     let mut hosted = hosted;
     prompt.extras(move |ui| {
         let bind = hosted.as_mut().map_or_else(Bind::kept, |value| Bind::bound(&mut **value));
-        if let Some(Mixed::Same(shown)) = Checkbox::new(bind).label(label.clone()).show(ui).shown {
+        if let Some(Mixed::Same(shown)) = Checkbox::new(bind).enabled(enabled).label(label.clone()).show(ui).shown {
             *ticked = *shown;
         }
     })
@@ -221,8 +218,8 @@ pub enum PromptLook {
     Message,
 }
 
-/// A question with answers: a dialog on the modal preset, centred and not movable, with a message, optional extras
-/// and one footer button per answer. [`PromptLook`] sets its layout.
+/// A modal question with a message, optional extras and one footer button per answer. It opens centred and
+/// moves by its title band. [`PromptLook`] sets its layout.
 ///
 /// - Answers: `FooterButton`s with a `DialogRole` each, placed in the platform's order. A bare letter given with
 ///   `FooterButton::letter` answers while the focus is inside the prompt and no text part owns keys; on Windows and
@@ -247,6 +244,12 @@ pub struct Prompt<'a> {
     /// The role whose answer Escape and the close action give, instead of the default choice.
     #[prop]
     escape: Option<DialogRole>,
+    /// Whether Escape closes the prompt.
+    #[prop(vis = "pub(super)")]
+    close_on_escape: bool,
+    /// Whether the prompt offers a title-bar close button.
+    #[prop(vis = "pub(super)")]
+    show_close_button: bool,
     /// Whether the dialog reports the alert-dialog role, described by the message and any tone.
     alert: bool,
     dismiss: bool,
@@ -285,6 +288,8 @@ impl<'a> Prompt<'a> {
             icon: None,
             open: None,
             escape: None,
+            close_on_escape: true,
+            show_close_button: true,
             alert: false,
             dismiss: false,
             automation_key: None,
@@ -380,6 +385,8 @@ impl<'a> Prompt<'a> {
             icon,
             open,
             escape,
+            close_on_escape,
+            show_close_button,
             alert,
             dismiss,
             automation_key,
@@ -402,6 +409,7 @@ impl<'a> Prompt<'a> {
             .buttons(answers)
             .initial_focus(initial)
             .close_on_enter(enter_at.is_some())
+            .closable(show_close_button)
             .overlay(|overlay| overlay.role(layer_role));
         if let Some(key) = automation_key {
             dialog = dialog.automation_key(key);
@@ -445,6 +453,9 @@ impl<'a> Prompt<'a> {
         };
         if let Some(width) = box_width {
             dialog = dialog.least_width(width);
+        }
+        if !close_on_escape {
+            dialog = dialog.ignore_escape();
         }
         let mut extras = extras;
         let show = |ui: &mut Ui| {

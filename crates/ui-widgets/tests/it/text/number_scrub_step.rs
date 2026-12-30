@@ -4,8 +4,8 @@ use craft_ui::contract::{Bind, Show as _, ShowContainer as _, SideLabel};
 use craft_ui::form::Field;
 use craft_ui::testing::pointer::{moved, press, release, wheel_lines};
 use craft_ui::testing::{Fixture, trial};
-use craft_ui::text::NumberField;
-use egui::{Key, Modifiers, vec2};
+use craft_ui::text::{NumberField, NumberWheelSteps};
+use egui::{Key, Modifiers, Pos2, vec2};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -48,6 +48,25 @@ fn a_separate_scrub_rate_keeps_fine_key_and_wheel_steps() {
     fixture.frame(vec![moved(field.center())]);
     fixture.frame(vec![wheel_lines(1.0)]).settle();
     assert_eq!(value.get(), Some(80.02), "one wheel notch still adds one hundredth");
+}
+
+#[trial]
+fn a_compact_display_can_keep_more_scrub_decimals() {
+    let value = Rc::new(Cell::new(Some(120.24)));
+    let shown = Rc::clone(&value);
+    let mut fixture = Fixture::new(move |ui| {
+        Field::new("Weight").side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
+            let mut current = shown.get();
+            NumberField::new("Weight", Bind::bound(&mut current)).max_decimals(1).scrub_decimals(3).scrub_by_label().show(ui);
+            shown.set(current);
+        });
+    });
+    fixture.settle();
+    assert!(fixture.texts().iter().any(|text| text.text == "120.2"));
+    let caption = fixture.texts().iter().find(|text| text.text == "Weight").expect("the visible scrub caption").rect;
+    fixture.drag_at(caption.center(), vec2(20.0, 0.0)).settle();
+    assert_eq!(value.get(), Some(140.24));
+    assert!(fixture.texts().iter().any(|text| text.text == "140.2"));
 }
 
 /// What one input gives on a field by 1 that holds 30.25 and shows two decimals, set up by `setup`.
@@ -115,6 +134,50 @@ fn whole_steps_give_alt_no_tenth_and_the_wheel_the_keys_landing() {
     assert!(moved == scrub(|field| field) && (moved - 32.25).abs() < 1e-9, "an Alt scrub moves a tenth per point: {moved}");
 }
 
+/// A drawing app can land wheel turns on the number's step grid without taking away the field's fine
+/// steps or changing its behavior when the field explicitly keeps offsets.
+#[trial]
+fn number_wheel_grid_lands_without_focus_and_preserves_explicit_offsets() {
+    use craft_ui::runtime::env::{WheelScope, with_env};
+
+    let turn = |landing: NumberWheelSteps, keep: bool, lines: f32, modifiers: Modifiers| {
+        let value = Rc::new(Cell::new(Some(30.25)));
+        let shown = Rc::clone(&value);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut current = shown.get();
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.wheel = Some(WheelScope::Free);
+                    overrides.values.set(landing);
+                },
+                |ui| {
+                    let field = NumberField::new("Ink", Bind::bound(&mut current)).step(1.0).max_decimals(2).range(0.0..=100.0);
+                    if keep { field.step_keeps_decimals() } else { field }.show(ui);
+                },
+            );
+            shown.set(current);
+        });
+        fixture.settle();
+        let field = fixture.by_label("Ink").expect("the Ink number field");
+        fixture.frame(vec![moved(field.center())]);
+        let mut notch = wheel_lines(lines);
+        if let egui::Event::MouseWheel { modifiers: own, .. } = &mut notch {
+            *own = modifiers;
+        }
+        fixture.hold(modifiers).frame(vec![notch]).settle();
+        value.get().expect("a number")
+    };
+    for (lines, result) in [(1.0, 31.0), (-1.0, 30.0), (3.0, 33.0)] {
+        assert_eq!(turn(NumberWheelSteps::Grid, false, lines, Modifiers::NONE), result);
+    }
+    assert_eq!(turn(NumberWheelSteps::Grid, false, 1.0, Modifiers::ALT), 30.3);
+    // The default shown-unit offset rounds to the fine step (a tenth here).
+    let offset = turn(NumberWheelSteps::Offset, false, 1.0, Modifiers::NONE);
+    assert_eq!(offset, 31.3);
+    assert_eq!(turn(NumberWheelSteps::Grid, true, 1.0, Modifiers::NONE), offset);
+}
+
 /// A slider field passes `whole_steps` to its number field, a length one included.
 #[trial]
 fn a_slider_fields_whole_steps_reach_its_number_field() {
@@ -143,14 +206,17 @@ fn a_slider_fields_whole_steps_reach_its_number_field() {
     }
 }
 
-/// A field of `range`, `step` and `decimals` decimals, shown in its own `Field` so its caption scrubs it.
-fn caption_field(start: f64, range: std::ops::RangeInclusive<f64>, step: f64, decimals: usize) -> (Fixture, Rc<Cell<Option<f64>>>) {
+/// A field of `range`, `step` and `decimals` decimals, shown in its own `Field` so its caption scrubs it; `truncate`
+/// turns on `truncate_scrubbed`.
+fn caption_field(start: f64, range: std::ops::RangeInclusive<f64>, step: f64, decimals: usize, truncate: bool) -> (Fixture, Rc<Cell<Option<f64>>>) {
     let value = Rc::new(Cell::new(Some(start)));
     let shown = Rc::clone(&value);
     let mut fixture = Fixture::new(move |ui| {
         Field::new("Opacity").side(SideLabel::new().scrub(true)).show(ui, |ui, _| {
             let mut current = shown.get();
-            NumberField::new("Opacity", Bind::bound(&mut current)).range(range.clone()).step(step).fixed_decimals(decimals).scrub_by_label().show(ui);
+            let field =
+                NumberField::new("Opacity", Bind::bound(&mut current)).range(range.clone()).step(step).fixed_decimals(decimals).scrub_by_label();
+            if truncate { field.truncate_scrubbed() } else { field }.show(ui);
             shown.set(current);
         });
     });
@@ -163,7 +229,7 @@ fn caption_field(start: f64, range: std::ops::RangeInclusive<f64>, step: f64, de
 /// keeps the range's end after rounding, as a typed value does, rather than sending the value past its range.
 #[trial]
 fn a_scrub_into_a_range_finer_than_the_precision_keeps_the_range_end() {
-    let (mut fixture, value) = caption_field(0.0, 0.0..=0.005, 0.01, 0);
+    let (mut fixture, value) = caption_field(0.0, 0.0..=0.005, 0.01, 0, false);
     let caption = fixture.texts().iter().find(|text| text.text == "Opacity").expect("the visible scrub caption").rect;
     fixture.drag_at(caption.center(), vec2(60.0, 0.0)).settle();
     let scrubbed = value.get().expect("the field holds a value");
@@ -209,4 +275,123 @@ fn an_omitted_or_invalid_scrub_rate_uses_the_field_step() {
         scrub_caption(&mut fixture);
         assert_eq!(value.get(), Some(30.50), "the fallback rate for {rate:?} is 0.01 per point");
     }
+}
+
+/// An opacity field from 20, one step per point, whose caption scrubs it; `truncate` turns on `truncate_scrubbed`.
+fn opacity_field(truncate: bool) -> (Fixture, Rc<Cell<Option<f64>>>) {
+    opacity_field_from(20.0, 0.0..=100.0, truncate)
+}
+
+/// The same field from `start`, in `range`.
+fn opacity_field_from(start: f64, range: std::ops::RangeInclusive<f64>, truncate: bool) -> (Fixture, Rc<Cell<Option<f64>>>) {
+    caption_field(start, range, 1.0, 0, truncate)
+}
+
+/// Scrubs the caption of `fixture` through `segments`, each a modifier held while the pointer moves right by its
+/// points, and releases; the field's value after.
+fn scrub_segments(fixture: &mut Fixture, value: &Cell<Option<f64>>, segments: &[(Modifiers, f32)]) -> f64 {
+    let from = fixture.texts().iter().find(|text| text.text == "Opacity").expect("the visible scrub caption").rect.center();
+    fixture.frame(vec![moved(from)]);
+    fixture.frame(vec![press(from)]);
+    let mut x = 0.0;
+    for &(mods, by) in segments {
+        fixture.hold(mods);
+        for _ in 0..4 {
+            x += by / 4.0;
+            fixture.frame(vec![moved(from + vec2(x, 0.0))]);
+        }
+    }
+    fixture.frame(vec![release(Pos2::new(from.x + x, from.y))]);
+    fixture.hold(Modifiers::NONE).settle();
+    value.get().expect("the field holds a value")
+}
+
+/// With `truncate_scrubbed`, the half step an Alt scrub leaves is dropped, not rounded up: Alt +5 points from 20 keeps
+/// 20, and Alt +15 then plain +1 ends one below the rounding field (photocraft#19750). A field without it still rounds.
+#[trial]
+fn a_truncating_scrub_drops_the_fine_fraction_instead_of_rounding_it_up() {
+    let alt_half = [(Modifiers::ALT, 5.0)];
+    let (mut fixture, value) = opacity_field(false);
+    let rounded = scrub_segments(&mut fixture, &value, &alt_half);
+    assert!(rounded > 20.0, "a field that rounds takes the half step up: {rounded}");
+    let (mut fixture, value) = opacity_field(true);
+    assert_eq!(scrub_segments(&mut fixture, &value, &alt_half), 20.0, "the half step is dropped");
+
+    let alt_then_plain = [(Modifiers::ALT, 15.0), (Modifiers::NONE, 1.0)];
+    let (mut fixture, value) = opacity_field(false);
+    let rounded = scrub_segments(&mut fixture, &value, &alt_then_plain);
+    let (mut fixture, value) = opacity_field(true);
+    let truncated = scrub_segments(&mut fixture, &value, &alt_then_plain);
+    assert_eq!(truncated, rounded - 1.0, "the fine segment's half step is not rounded into the plain one: {truncated} vs {rounded}");
+}
+
+/// A truncating scrub cuts toward where it started, not toward zero: an Alt drag of 5 points either way keeps 20, and
+/// keeps -20 in a field whose range is below zero, while a whole step of Alt travel still moves a whole step.
+#[trial]
+fn a_truncating_scrub_cuts_toward_the_start_in_either_direction_and_sign() {
+    for (start, range) in [(20.0, 0.0..=100.0), (-20.0, -100.0..=0.0)] {
+        for by in [5.0, -5.0] {
+            let (mut fixture, value) = opacity_field_from(start, range.clone(), true);
+            assert_eq!(scrub_segments(&mut fixture, &value, &[(Modifiers::ALT, by)]), start, "Alt {by:+} points from {start} keeps it");
+        }
+        let (mut fixture, value) = opacity_field_from(start, range.clone(), true);
+        let right = scrub_segments(&mut fixture, &value, &[(Modifiers::ALT, 15.0)]);
+        let (mut fixture, value) = opacity_field_from(start, range.clone(), true);
+        let left = scrub_segments(&mut fixture, &value, &[(Modifiers::ALT, -15.0)]);
+        assert_eq!(right - start, start - left, "a longer Alt drag moves the same either way from {start}: {left} {right}");
+    }
+}
+
+/// On a field with decimals, a plain drag of whole steps lands where the rounding field does: the float error of the
+/// travel from the start does not cut it one step short.
+#[trial]
+fn a_truncating_scrub_keeps_whole_steps_on_a_decimal_field() {
+    for (start, step, decimals, by) in [(100.0, 0.1, 1, -11.0), (20.0, 0.01, 2, -24.0)] {
+        let drag = [(Modifiers::NONE, by)];
+        let (mut fixture, value) = caption_field(start, 0.0..=200.0, step, decimals, false);
+        let rounded = scrub_segments(&mut fixture, &value, &drag);
+        assert!(rounded < start, "the drag moved the value down from {start}: {rounded}");
+        let (mut fixture, value) = caption_field(start, 0.0..=200.0, step, decimals, true);
+        assert_eq!(scrub_segments(&mut fixture, &value, &drag), rounded, "{by} points from {start} by {step}");
+    }
+}
+
+/// Presses the caption of `fixture`, drags it right by `by` points with no modifier in one move, which starts the
+/// scrub, then holds `mods` for the next pass with the pointer still; the field's value after that pass.
+fn value_after_a_still_pass(fixture: &mut Fixture, value: &Cell<Option<f64>>, by: f32, mods: Modifiers) -> f64 {
+    let from = fixture.texts().iter().find(|text| text.text == "Opacity").expect("the visible scrub caption").rect.center();
+    fixture.frame(vec![moved(from)]);
+    fixture.frame(vec![press(from)]);
+    fixture.frame(vec![moved(from + vec2(by, 0.0))]);
+    fixture.hold(mods);
+    fixture.frame(vec![moved(from + vec2(by, 0.0))]);
+    let after = value.get().expect("the field holds a value");
+    fixture.frame(vec![release(from + vec2(by, 0.0))]);
+    fixture.hold(Modifiers::NONE).settle();
+    after
+}
+
+/// Shift or Alt pressed on the first pass after the scrub starts, with the pointer still, scales none of the travel
+/// made before it: the value is the one the same drag gives with no modifier (photocraft#19750).
+#[trial]
+fn a_modifier_pressed_right_after_the_scrub_starts_keeps_the_value() {
+    let (mut fixture, value) = opacity_field(false);
+    let plain = value_after_a_still_pass(&mut fixture, &value, 10.0, Modifiers::NONE);
+    assert!(plain > 20.0, "the plain drag moved the value: {plain}");
+    for mods in [Modifiers::SHIFT, Modifiers::ALT] {
+        let (mut fixture, value) = opacity_field(false);
+        let held = value_after_a_still_pass(&mut fixture, &value, 10.0, mods);
+        assert_eq!(held, plain, "pressing {mods:?} without moving keeps the plain value");
+    }
+}
+
+/// Shift held for the first 2 points, still within the press's slop, and released before the scrub starts scales those
+/// 2 points: the drag ends past the same 7 points made with no modifier (photocraft#19750).
+#[trial]
+fn a_modifier_released_before_the_scrub_starts_scales_the_travel_made_while_it_was_down() {
+    let (mut fixture, value) = opacity_field(false);
+    let plain = scrub_segments(&mut fixture, &value, &[(Modifiers::NONE, 7.0)]);
+    let (mut fixture, value) = opacity_field(false);
+    let shifted = scrub_segments(&mut fixture, &value, &[(Modifiers::SHIFT, 2.0), (Modifiers::NONE, 5.0)]);
+    assert!(shifted > plain, "the 2 points under Shift moved faster: {shifted} vs {plain}");
 }

@@ -38,7 +38,7 @@ craft_ui::words! {
     }
 }
 
-/// The app's two rows after Warp: Content-Aware Scale, and Puppet Warp disabled while the box is open.
+/// The app's two rows before Rotate Object: Content-Aware Scale, and Puppet Warp disabled while the box is open.
 fn app_rows(words: &TransformStoryWords) -> Vec<Entry<String>> {
     vec![
         Entry::new("content-aware-scale".to_owned(), words.content_aware_scale.clone()),
@@ -88,7 +88,7 @@ fn transform_phase(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     run_session(ui, data, false)
 }
 
-/// The same session with the app's two menu rows after Warp in the box's right-click menu.
+/// The same session with the app's two menu rows before Rotate Object in the box's right-click menu.
 #[story(TransformOverlay<'static, ()>, covers = [Default])]
 fn transform_app_rows(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     run_session(ui, data, true)

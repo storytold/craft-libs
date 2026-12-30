@@ -64,6 +64,104 @@ fn a_length_field_types_and_steps_in_the_shown_unit() {
     assert!((stepped - tenth_up).abs() < SAME, "an arrow moves a tenth of an inch: {stepped} against {tenth_up}");
 }
 
+#[trial]
+fn a_length_field_falls_back_to_the_stored_unit_when_resolution_is_missing() {
+    let lengths = LengthUnits::new(UnitKind::Inches, UnitKind::Pixels, 0.0).bare_in(UnitKind::Millimetres);
+    let bare = in_lengths(lengths, START, type_and_commit("2"));
+    let spelled = in_lengths(lengths, START, type_and_commit("2 in"));
+    assert_eq!(bare, 2.0, "bare text uses the stored unit when resolution is missing");
+    assert_eq!(spelled, bare, "the stored unit can be typed explicitly");
+    let stepped = in_lengths(lengths, bare, |frames, show| {
+        frames.frame(vec![key_press(Key::ArrowUp, Modifiers::NONE)], show);
+    });
+    assert!((stepped - bare - UnitKind::Inches.step()).abs() < SAME, "the default step uses the stored unit: {stepped}");
+}
+
+#[trial]
+fn a_length_popup_slider_uses_its_effective_step_when_snapping() {
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use egui::vec2;
+    use std::rc::Rc;
+
+    let inches = LengthUnits::new(UnitKind::Points, UnitKind::Inches, START);
+    let fallback = LengthUnits::new(UnitKind::Inches, UnitKind::Pixels, 0.0);
+    for (lengths, high, explicit, step, snap) in [
+        (inches, 720.0, None, UnitKind::Inches.step() * START, true),
+        (inches, 720.0, None, UnitKind::Inches.step() * START, false),
+        (inches, 720.0, Some(0.5), 0.5 * START, true),
+        (fallback, 10.0, None, UnitKind::Inches.step(), true),
+    ] {
+        let value = Rc::new(Cell::new(Some(high / 2.0)));
+        let held = value.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.get();
+            let field =
+                NumberField::length("Width", Bind::bound(&mut now), lengths).range(0.0..=high).popup_slider(0.0..=high).snap_popup_slider(snap);
+            let field = if let Some(step) = explicit { field.step(step) } else { field };
+            field.show(ui);
+            held.set(now);
+        });
+        fixture.settle();
+        let chevron = *fixture.by_role(Role::BUTTON).first().expect("the popup button");
+        fixture.click(&chevron).settle();
+        let track = fixture.by_role(Role::SLIDER).first().expect("the popup slider").rect;
+        let on_step = |value: f64| (value / step - (value / step).round()).abs() < SAME;
+        let mut landings = Vec::new();
+        for share in [0.213, 0.373, 0.617] {
+            let at = egui::pos2(track.left() + track.width() * share, track.center().y);
+            fixture.click_at(at).settle();
+            landings.push(value.get().expect("a click sets the length"));
+            fixture.drag_at(at, vec2(track.width() * 0.073, 0.0)).settle();
+            landings.push(value.get().expect("a drag sets the length"));
+        }
+        assert!(landings.windows(2).all(|pair| pair[1] > pair[0]), "clicks and drags move along the track: {landings:?}");
+        if snap {
+            assert!(landings.iter().copied().all(on_step), "the popup lands on its {step} step grid: {landings:?}");
+        } else {
+            assert!(landings.iter().copied().any(|value| !on_step(value)), "the popup can land between steps: {landings:?}");
+        }
+    }
+}
+
+#[trial]
+fn a_length_field_writes_the_exact_bound_from_text_and_its_popup() {
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use craft_ui::text::PopupSliderEscape;
+    use egui::vec2;
+    use std::rc::Rc;
+
+    let lengths = LengthUnits::new(UnitKind::Inches, UnitKind::Pixels, 30.0);
+    let end = 1.077;
+    for escape in [PopupSliderEscape::KeepLast, PopupSliderEscape::Restore] {
+        let value = Rc::new(Cell::new(Some(0.5)));
+        let held = value.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.get();
+            NumberField::length("Width", Bind::bound(&mut now), lengths)
+                .range(0.0..=end)
+                .popup_slider(0.0..=end)
+                .popup_slider_escape(escape)
+                .snap_popup_slider(false)
+                .show(ui);
+            held.set(now);
+        });
+        fixture.settle();
+        let field = *fixture.by_role(Role::SPIN_BUTTON).first().expect("the field");
+        for (typed, expected) in [("40", end), ("15", 0.5)] {
+            fixture.click(&field).settle();
+            fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).key(Key::Enter, Modifiers::NONE).settle();
+            assert_eq!(value.get(), Some(expected), "typing {typed} writes the exact stored value");
+        }
+        let chevron = *fixture.by_role(Role::BUTTON).first().expect("the popup button");
+        fixture.click(&chevron).settle();
+        let track = fixture.by_role(Role::SLIDER).first().expect("the popup slider").rect;
+        fixture.drag_at(track.center(), vec2(track.width(), 0.0)).settle();
+        assert_eq!(value.get(), Some(end), "the popup track writes the exact stored bound");
+    }
+}
+
 /// Left and Right, with or without Shift, move the caret in a length field and leave the length alone.
 #[trial]
 fn horizontal_arrows_leave_a_length() {

@@ -44,6 +44,8 @@ pub(crate) mod via_image;
 #[cfg(feature = "webp")]
 pub(crate) mod vp8;
 #[cfg(feature = "webp")]
+pub(crate) mod vp8l;
+#[cfg(feature = "webp")]
 pub(crate) mod webp;
 #[cfg(feature = "xpm")]
 pub(crate) mod xpm;

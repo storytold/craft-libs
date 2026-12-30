@@ -47,17 +47,17 @@ pub struct Dial<'a> {
     common: Common,
     value: Bind<'a, f64>,
     seen: &'a RefCell<Seen>,
-    warping: bool,
+    holding: bool,
 }
 
 impl<'a> Dial<'a> {
     pub fn new(value: &'a mut f64, seen: &'a RefCell<Seen>) -> Self {
-        Dial { common: Common::new(), value: Bind::bound(value).reset(RESET), seen, warping: false }
+        Dial { common: Common::new(), value: Bind::bound(value).reset(RESET), seen, holding: false }
     }
 
-    /// The label scrub warps the pointer at the window edge and hides it.
-    pub fn warping(mut self) -> Self {
-        self.warping = true;
+    /// The label scrub holds the pointer: hidden, with no window edge to stop it, back at the press point at the end.
+    pub fn holding(mut self) -> Self {
+        self.holding = true;
         self
     }
 }
@@ -85,7 +85,7 @@ impl Component for Dial<'_> {
 
     fn scrub(&self) -> Option<Scrub<f64>> {
         let drag = ValueDrag::relative(RATE, RANGE);
-        let drag = if self.warping { drag.warp(true).hide_cursor(true) } else { drag };
+        let drag = drag.hold_pointer(self.holding);
         Some(Scrub::new(drag, |value| *value, |value| value).by_label())
     }
 
@@ -141,6 +141,42 @@ impl Component for Field {
 }
 
 impl Container for Field {}
+
+/// A control with one width, which it neither shrinks from nor grows past.
+#[derive(Component)]
+pub struct Fixed {
+    #[common]
+    common: Common,
+    width: f32,
+}
+
+impl Fixed {
+    pub fn new(width: f32) -> Self {
+        Fixed { common: Common::new(), width }
+    }
+}
+
+impl Component for Fixed {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: FixedStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+        Vec2::new(self.width, SIZE.y)
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::HOVER
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
 
 /// A control that fills the width it is offered and can shrink to `WIDE_MIN`.
 #[derive(Component)]

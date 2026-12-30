@@ -58,7 +58,12 @@ impl Types {
     }
 }
 
-/// Every item of the file, inline modules included; test code is left out.
+/// [`flat_items`] of a whole file: none for a file that is test code itself (`#![cfg(test)]`).
+pub(crate) fn file_items(file: &syn::File) -> Vec<&Item> {
+    if file.attrs.iter().any(is_test_attr) { Vec::new() } else { flat_items(&file.items) }
+}
+
+/// Every item of the list, inline modules included; test code is left out.
 pub(crate) fn flat_items<'a>(items: impl IntoIterator<Item = &'a Item>) -> Vec<&'a Item> {
     let mut out = Vec::new();
     walk(items, &mut out);
