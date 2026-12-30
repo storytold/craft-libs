@@ -1782,3 +1782,43 @@ fn an_edit_keeps_the_heights_of_two_areas_apart() {
         assert_heights(&workspace, &[(1, canvas), (third, 800.0 - canvas)], name);
     }
 }
+
+#[test]
+fn restoring_through_closed_tabs_preserves_distinct_panel_groups() {
+    let dock = |columns| Node::split(Axis::X, SplitSize::FixedSecond(320.0), tabs(&[1], 0), Node::dock(DockEdge::End, columns));
+    let a = g(&[2, 3], 0);
+    let b = g(&[4, 5], 0);
+    let stacked = dock(vec![Column::new(vec![a.clone(), b.clone()])]);
+    let columns = dock(vec![Column::new(vec![a]), Column::new(vec![b])]);
+    let frames = Node::split(
+        Axis::Y,
+        SplitSize::FixedSecond(320.0),
+        tabs(&[1], 0),
+        Node::split(Axis::X, SplitSize::Ratio(0.4), tabs(&[2, 3], 0), tabs(&[4, 5], 0)),
+    );
+    for (kind, root) in [("groups", stacked), ("columns", columns), ("split", frames)] {
+        let original = Layout::new(Some(root), Vec::new());
+        for close in [[2, 3, 4, 5], [4, 5, 2, 3]] {
+            for reopen in [[2, 4], [4, 2]] {
+                let mut workspace = Workspace::new(original.clone());
+                for panel in close {
+                    workspace.set_visible(panel, false, None, false, allow).unwrap();
+                }
+                for panel in reopen {
+                    workspace.set_visible(panel, true, None, false, allow).unwrap();
+                }
+                let case = format!("{kind}, closed {close:?}, reopened {reopen:?}");
+                assert_eq!(group_members(workspace.layout(), 2), [2], "{case}");
+                assert_eq!(group_members(workspace.layout(), 4), [4], "{case}");
+                for panel in [3, 5] {
+                    workspace.set_visible(panel, true, None, false, allow).unwrap();
+                }
+                assert_eq!(group_members(workspace.layout(), 2), [2, 3], "{case}: first group's other tab");
+                assert_eq!(group_members(workspace.layout(), 4), [4, 5], "{case}: second group's other tab");
+                for panel in [2, 4] {
+                    assert_eq!(workspace.layout().place(&panel), original.place(&panel), "{case}: restored group of {panel}");
+                }
+            }
+        }
+    }
+}

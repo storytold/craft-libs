@@ -669,13 +669,41 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
         // the chain leads to an open one. A neighbour's location brings the panel's own group
         // and column state (height, width, icon-only), not the neighbour's.
         let own = chain.first().and_then(|(_, location)| location.group.clone());
+        let joins_tabs = |location: &Location<P>| matches!(location.placement, DockPlacement::Tab { .. } | DockPlacement::Split(DockSide::Center));
         let used = (0..chain.len())
             .rev()
             .find_map(|i| {
-                let location = Location { group: own.clone().or_else(|| chain[i].1.group.clone()), ..chain[i].1.clone() };
+                let end = &chain[i].1;
+                // The tail of tab links only finds a shown member of the neighbour's group. Restore beside
+                // that member at the last group, column or split boundary, not inside the neighbour's tabs.
+                let boundary = end.anchor.as_ref().filter(|anchor| layout.contains(anchor)).and_then(|_| {
+                    chain[..=i].iter().rposition(|(_, location)| !joins_tabs(location)).filter(|&at| {
+                        at < i
+                            && matches!(
+                                chain[at].1.placement,
+                                DockPlacement::Group { .. }
+                                    | DockPlacement::Column { .. }
+                                    | DockPlacement::Split(_)
+                                    | DockPlacement::SplitSized { .. }
+                            )
+                    })
+                });
+                let at = boundary.unwrap_or(i);
+                let mut location = chain[at].1.clone();
+                if let (Some(_), Some(anchor)) = (boundary, &end.anchor) {
+                    if !location.sibling.is_empty() {
+                        // The shown tab stands in for the hidden representative of the saved sibling subtree.
+                        location.sibling.retain(|p| Some(p) != location.anchor.as_ref());
+                        if !location.sibling.contains(anchor) {
+                            location.sibling.push(anchor.clone());
+                        }
+                    }
+                    location.anchor = Some(anchor.clone());
+                }
+                location.group = own.clone().or(location.group);
                 match layout.restore(panel.clone(), &location) {
                     Err(DockError::MissingTarget) => None,
-                    result => Some(result.map(|()| i)),
+                    result => Some(result.map(|()| at)),
                 }
             })
             .unwrap_or(Err(DockError::MissingTarget))?;
