@@ -350,14 +350,17 @@ class Steps(unittest.TestCase):
         self.assertGreater(len(passed), 5)
         env = WORKFLOW[WORKFLOW.index("\nenv:\n"):WORKFLOW.index("\njobs:\n")]
         self.assertEqual({name: value(env, "env:", name) for name in passed}, passed)
-        for key in ("craft-fonts-ref", "linux-env", "dev-strip", "packages", "tools", "cache-workspace-crates", "setup-command", "cache-key"):
+        for key in ("craft-fonts-ref", "linux-env", "dev-strip", "tools", "cache-workspace-crates", "setup-command", "cache-key"):
             with self.subTest(key):
                 self.assertEqual(value(WORKFLOW, setup, key), value(WORKSPACE, gate, key))
         for key in ("cache-paths", "cache-key-files"):
             with self.subTest(key):
                 self.assertEqual(block(WORKFLOW, setup, key), re.sub(r"(?m)^#.*\n", "", block_of_anchor(WORKSPACE, key)))
-        for key in ("craft-fonts-ref", "packages"):
-            self.assertEqual(value(WORKFLOW, "  lint:\n", key), value(WORKSPACE, gate, key))
+        self.assertEqual(value(WORKFLOW, "  lint:\n", "craft-fonts-ref"), value(WORKSPACE, gate, "craft-fonts-ref"))
+        # A build of single crates links libwayland-client, which the build of the whole workspace opens when it runs.
+        for job in ("  lint:\n", setup):
+            with self.subTest(job):
+                self.assertEqual(value(WORKFLOW, job, "packages"), value(WORKSPACE, gate, "packages") + " libwayland-dev")
         self.assertEqual(block(WORKFLOW, "  lint:\n", "unreached-rs-allow"), block(WORKSPACE, gate, "unreached-rs-allow"))
 
     def test_the_code_of_a_pull_request_gets_no_write_token_and_no_expression_reaches_a_shell(self):
