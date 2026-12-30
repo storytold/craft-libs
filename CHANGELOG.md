@@ -6,8 +6,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-aaf: Bento values are bounded in total
 
-- An OMF container hands out at most 256 MiB of Bento values in all (each value was already capped at 16 MiB), so
-  many objects pointing at one large range cannot add up to gigabytes of copies.
+- An OMF import reads at most 256 MiB of metadata values in all (each value was already capped at 16 MiB), and at most
+  the file's own length of embedded audio, so many objects pointing at one large range cannot add up to gigabytes of
+  copies. `omf::read` returns an error for a file that passes either limit.
 
 ### craft-ui-panels, craft-ui-patterns: a panel floated from an open flyout stays open
 
