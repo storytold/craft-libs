@@ -2,6 +2,7 @@
 
 use craft_pbr::{
     ColorEncoding, EnvImage, Environment, Limits, MAX_RADIANCE, PbrError, PrefilterOptions, hammersley, irradiance, sh_basis, try_prefilter, try_sh9,
+    uv_of,
 };
 
 use crate::{env_from, limits, opts};
@@ -78,8 +79,8 @@ fn prefiltering_over_the_byte_or_work_budget_is_refused() {
     // One level is only a copy, so the sample table is not counted.
     let copy = try_prefilter(&tiny, &opts(|o| (o.levels, o.samples) = (1, 100_000_000)), &many).unwrap();
     assert_eq!(copy, vec![tiny.clone()]);
-    // A raised level count is counted without listing the levels first: 2^32 − 2 levels of
-    // 1 × 1 are refused for their bytes, and for their work when bytes are not limited.
+    // A raised level count is counted without listing the levels first: 2^32 − 2 filtered levels
+    // of 1 × 1 are refused for their bytes.
     let deep = limits(|l| {
         l.max_levels = u32::MAX;
         l.max_work = u64::MAX;
@@ -89,8 +90,37 @@ fn prefiltering_over_the_byte_or_work_budget_is_refused() {
         l.max_levels = u32::MAX;
         l.max_bytes = u64::MAX;
     });
-    let needed = (u64::from(u32::MAX) - 1) * 128;
-    assert_eq!(try_prefilter(&tiny, &opts(|o| o.levels = u32::MAX), &unbounded), Err(PbrError::TooMuchWork { needed, limit: 1 << 28 }));
+    // 2^18 + 1 filtered levels at 1024 samples each are over the work limit. Their bytes stay far
+    // below `isize::MAX` on a 32-bit target too, so the work is what is refused there as well.
+    let needed = ((1 << 18) + 1) * 1024;
+    let options = opts(|o| (o.levels, o.samples) = ((1 << 18) + 2, 1024));
+    assert_eq!(try_prefilter(&tiny, &options, &unbounded), Err(PbrError::TooMuchWork { needed, limit: 1 << 28 }));
+}
+
+#[test]
+fn halving_and_resampling_do_not_count_the_borrowed_source_in_the_byte_budget() {
+    // The source is 1536 bytes, and the caller holds it before and after the call. Its half is 384.
+    let env = env_from(16, 8, |_, _| [1.0; 3]);
+    let exact = limits(|l| l.max_bytes = 1536);
+    let half = env.try_half(&exact).unwrap();
+    assert_eq!((half.width(), half.height()), (8, 4));
+    let same = env.try_resampled(16, 8, &exact).unwrap();
+    assert_eq!((same.width(), same.height()), (16, 8));
+    // The source and the result are each checked against the limit.
+    let short = limits(|l| l.max_bytes = 1535);
+    assert_eq!(env.try_half(&short), Err(PbrError::TooLarge(16, 8)));
+    assert_eq!(half.try_resampled(16, 8, &short), Err(PbrError::TooLarge(16, 8)));
+}
+
+#[test]
+fn the_horizontal_coordinate_stays_below_one_at_the_seam() {
+    // A tiny negative azimuth rounds to a full turn, which is column 0.
+    for z in [-1e-8, -f32::MIN_POSITIVE, -f32::from_bits(1), -0.0, 0.0] {
+        assert_eq!(uv_of([1.0, 0.0, z])[0], 0.0, "{z:e}");
+    }
+    // An azimuth that does not round to a full turn stays at the other end of the range.
+    let [u, _] = uv_of([1.0, 0.0, -1e-3]);
+    assert!((u - (1.0 - 1e-3 / std::f32::consts::TAU)).abs() < 1e-6, "{u}");
 }
 
 #[test]

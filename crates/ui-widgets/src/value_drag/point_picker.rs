@@ -3,6 +3,7 @@
 //! and Page Down move it a tenth of the height, Home and End to the left and right edges. The X and Y fields are
 //! `NumberField`s the caller shows beside it, bound to the same value.
 
+use super::track;
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, Focus as _, Input, MeasureCx, Numeric, PaintUi, PartsCx,
     Pointer as _, Props as _, Remember as _, Role, WordSetCx as _,
@@ -223,8 +224,13 @@ struct PointerMark {
 impl PointerMark {
     /// The point to mark for `value` in `context`.
     fn point_for(&self, value: &[Mixed<f64>; 2], context: u64) -> Option<[f64; 2]> {
-        self.point.filter(|_| self.value == Some((*value, context)))
+        self.point.filter(|_| self.value.is_some_and(|(kept, key)| key == context && same_point(&kept, value)))
     }
+}
+
+/// Exact equality on each axis, with two NaNs treated as equal.
+fn same_point(a: &[Mixed<f64>; 2], b: &[Mixed<f64>; 2]) -> bool {
+    a.iter().zip(b).all(|(a, b)| a == b || matches!((a, b), (Mixed::Same(a), Mixed::Same(b)) if a.is_nan() && b.is_nan()))
 }
 
 impl<'a> PointPicker<'a> {
@@ -250,7 +256,8 @@ impl<'a> PointPicker<'a> {
     pub const WELL: PartKey = PartKey::new("well");
 
     /// A picker of `value` over `x` and `y`. A range written from its larger bound to its smaller (`100..=0`) puts the
-    /// larger bound at the left or top edge: `0..=100` over `100..=0` is a plot with y up.
+    /// larger bound at the left or top edge: `0..=100` over `100..=0` is a plot with y up. An axis bound to NaN or infinity
+    /// has no number to show and is treated as a mixed one.
     pub fn new(value: Bind<'a, [Mixed<f64>; 2]>, x: RangeInclusive<f64>, y: RangeInclusive<f64>) -> Self {
         let order = |range: RangeInclusive<f64>| {
             let (start, end) = (*range.start(), *range.end());
@@ -325,10 +332,11 @@ impl<'a> PointPicker<'a> {
         grid.map_or(value.clamp(min, max), |step| snap_to_step(value, step, min, min..=max))
     }
 
-    /// Where the point stands on each axis: a mixed axis stands in the middle of its range.
+    /// Where the point stands on each axis: an axis that is mixed or not a finite number stands in the middle of its
+    /// range.
     fn placed(&self, value: &[Mixed<f64>; 2]) -> [f64; 2] {
         let middle = self.middle();
-        [0, 1].map(|axis| *value[axis].or(&middle[axis]))
+        [0, 1].map(|axis| track::finite(value[axis].same()).unwrap_or(middle[axis]))
     }
 
     /// The range of `axis` as the drag reads it: from the value at the start edge to the value at the end edge.
@@ -492,7 +500,7 @@ impl Component for PointPicker<'_> {
     /// A host that settles a pick on a point that is the same to it (`same`: a web colour's own point for a pick inside
     /// its cell) has not changed the value under the gesture, so the drag runs on.
     fn same_value(&self, proposed: &[Mixed<f64>; 2], host: &[Mixed<f64>; 2]) -> bool {
-        if proposed == host {
+        if same_point(proposed, host) {
             return true;
         }
         let points = (proposed.each_ref().map(Mixed::same), host.each_ref().map(Mixed::same));
@@ -610,7 +618,9 @@ impl Component for PointPicker<'_> {
                 // The first value after the pick is the host's answer to it; any later change forgets the point.
                 match mark.value {
                     None if !running => mark.value = value,
-                    Some(kept) if Some(kept) != value => *mark = PointerMark::default(),
+                    Some((kept, key)) if value.is_none_or(|(current, context)| key != context || !same_point(&kept, &current)) => {
+                        *mark = PointerMark::default();
+                    }
                     _ => {}
                 }
             }
@@ -647,7 +657,7 @@ impl Component for PointPicker<'_> {
             }
         }
         for (axis, key) in AXES.into_iter().enumerate() {
-            if let Some(next) = cx.intents().take_set_value_at(key).filter(|next| next.is_finite() && !running) {
+            if let Some(next) = cx.intents().take_set_value_at(key).filter(|_| !running) {
                 now = with_axis(&now, axis, self.settle(axis, next, self.grid(axis, false)));
                 cx.set(now);
             }
@@ -670,7 +680,7 @@ impl Component for PointPicker<'_> {
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let words = cx.words::<PointPickerWords>();
         let value = cx.value().unwrap_or(&ALL_MIXED);
-        let number = |axis: usize| value[axis].same().map(|n| cx.format().number(*n, decimals_for_step(self.small(axis))));
+        let number = |axis: usize| track::finite(value[axis].same()).map(|n| cx.format().number(n, decimals_for_step(self.small(axis))));
         if let (Some(x), Some(y)) = (number(0), number(1)) {
             access.value(words.value.fill(&[("x", x.as_str()), ("y", y.as_str())]));
         }

@@ -26,7 +26,7 @@ concurrency:
 jobs:
   # Whether this run needs the macOS and Windows legs, and which tests every leg runs
   # (craft-common-actions' select-platforms). A pull request runs the Linux legs only, unless it
-  # has the full-ci label (see native-platforms); every other event runs the macOS and Windows legs
+  # has the full-ci label (see native-windows); every other event runs the macOS and Windows legs
   # too. The tests are those of the crates a change reaches: the crates that own a changed file,
   # the crates whose Cargo.toml declares a read of it
   # (`[package.metadata.craft] reads`, which this job checks is complete), and every crate that
@@ -107,7 +107,11 @@ jobs:
 
   # The Linux leg keeps the compiled workspace crates between runs (`cache-workspace-crates`): each
   # main run saves a rolling cache entry of its own, every run restores the newest one, and Cargo
-  # rebuilds only the crates a change reaches. `cache-prune` keeps the newest entry. The midnight
+  # rebuilds only the crates a change reaches. `cache-prune` keeps the newest entry. The builds record
+  # the units they use (scripts/ci-workspace-tests.sh, `recorded`), so an entry holds one build and
+  # nothing of older Cargo.lock files. `cache-max-size` leaves out the largest test executables over
+  # 12 GB on disk, about 3 GB in the cache; the next run links those again. That leaves room for the
+  # macOS and Windows entries, also while an old and a new Linux entry are both there. The midnight
   # scheduled run builds from source (`cold-build`) and starts the entry afresh. The macOS and
   # Windows legs keep a dependency-only entry: their workspace crates would not fit the 10 GB cache
   # budget beside Linux's. The lint legs keep no cache (`lint-cache: false`) for the same reason; a
@@ -120,13 +124,16 @@ jobs:
     with:
       os: '["ubuntu-latest"]'
       cache-workspace-crates: true
+      cache-max-size: "12"
       cache-version: &cache-version v2-${{ needs.platforms.outputs.profile }}
       cold-build: ${{ github.event.schedule == '17 0 * * *' }}
       lint-cache: false
       # The vendored crates are on the workspace `exclude` list and craft-pdf's read-only contract is a
-      # workspace of its own (pdf.yml tests it), so unreached-rs has no module tree for them.
+      # workspace of its own (pdf.yml tests it), as is each crate's fuzz directory, whose Cargo.toml lists its
+      # targets. unreached-rs has no module tree for them.
       unreached-rs-allow: |
         **/fixtures/**
+        **/fuzz/fuzz_targets/**
         vendor/**
         crates/pdf/read-only-contract/**
       timeout-minutes: &timeout 120
@@ -141,29 +148,48 @@ jobs:
       # The fuzz-style tests run a fraction of their cases here: every hostile-input hammer and
       # sweep 1/8 (craft-testkit's CRAFT_HOSTILE_DIVISOR), every proptest without its own case
       # count 64 cases instead of 256. nightly.yml runs them all in full.
+      # PROPTEST_RNG_SEED gives every property test the same cases on every run, so none fails a change
+      # that has nothing to do with it (docs/development.md, "Property tests").
       # CRAFT_TESTS and CRAFT_TEST_FILTER are the `platforms` job's test selection, or every test
       # when that job did not succeed.
+      # With the two GIT_HTTP variables a stalled git download of the setup fails, and the setup tries it
+      # again (scripts/test-git-downloads.py).
       env: &env |
+        GIT_HTTP_LOW_SPEED_LIMIT=10000
+        GIT_HTTP_LOW_SPEED_TIME=60
         CRAFT_PRINT_REQUIRE_QUEUE=0
         CRAFT_HOSTILE_DIVISOR=8
         PROPTEST_CASES=64
+        PROPTEST_RNG_SEED=1592629887
         CRAFT_TESTS=${{ needs.platforms.result == 'success' && needs.platforms.outputs.tests || 'all' }}
         CRAFT_TEST_FILTER=${{ needs.platforms.result == 'success' && needs.platforms.outputs.filter || 'all()' }}
         CRAFT_IMAGE_CODECS=${{ needs.platforms.result == 'success' && needs.platforms.outputs.codecs || 'true' }}
       setup-command: &setup bash scripts/ci-test-inputs.sh
-      # The PhotoCraft corpora, keyed on the script that pins them: a hit skips the PhotoCraft
-      # checkout and its xtask build (1:51 on Windows).
-      cache-paths: &cache-paths .test-inputs/photocraft/corpus
+      # The PhotoCraft corpora and the PDF test fonts, keyed on the files that pin them: a hit skips
+      # the PhotoCraft checkout, its xtask build (1:51 on Windows) and the font downloads.
+      cache-paths: &cache-paths |
+        .test-inputs/photocraft/corpus
+        .test-inputs/pdf-test-fonts
       cache-key: &cache-key photocraft-corpus
-      cache-key-files: &cache-key-files scripts/ci-test-inputs.sh
+      cache-key-files: &cache-key-files |
+        scripts/ci-test-inputs.sh
+        crates/pdf/tests/fonts.json
       # A `lint (<os>)` leg beside each `gate (<os>)` leg, so clippy is off the tests' critical path.
       # The Linux leg also fails when a file's wall-clock bounds in test code outnumber its entry in
-      # design/time-bounds.toml (crates/design-lint/README.md, "Time bounds in tests").
+      # design/time-bounds.toml (crates/design-lint/README.md, "Time bounds in tests"), when a job
+      # tests a crate of .config/cargo-ci.toml without the gate's profile files, when a job runs
+      # tests without the fixed seed of the property tests, and when a job runs cargo without the
+      # settings that drop a stalled git download.
       lint-command: &lint |
         if [ "$RUNNER_OS" = Linux ]; then
           python3 scripts/test-workspace-concurrency.py
+          python3 scripts/test-wasm-test-targets.py
           python3 scripts/test-workspace-tests.py
           python3 scripts/test-ci-deny-warnings.py
+          python3 scripts/test-workflow-profiles.py
+          python3 scripts/test-property-seeds.py
+          python3 scripts/test-git-downloads.py
+          python3 scripts/test-fetch-test-data.py
           cargo run --locked -q -p craft-design-lint -- time-bounds
         fi
         # One rustfmt call gets every source root of the workspace, which is longer than
@@ -180,33 +206,38 @@ jobs:
       # nextest archive per shard and then runs the doctests; shard legs run them in parallel: two
       # hash partitions of every selected test outside the replay audit's crates, those crates (run
       # plainly, then with the audit), the crates with default features, and craft-image-codecs
-      # without TIFF when selected. Any other selection (and every macOS and Windows leg) builds and
-      # runs in one leg, with `shards` 0. scripts/ci-workspace-tests.sh holds every step and the
-      # shard count. When `platforms` did not succeed, every test runs, so these take the values of
-      # that full selection: the audit on, codecs on, and 5 shards (the last two are the default-feature
-      # crates and craft-image-codecs without TIFF).
+      # without TIFF when selected. Any other selection builds and runs in one leg, with `shards` 0.
+      # scripts/ci-workspace-tests.sh holds every step and the shard count. When `platforms` did not
+      # succeed, every test runs, so these take the values of that full selection: the audit on,
+      # codecs on, and 5 shards (the last two are the default-feature crates and craft-image-codecs
+      # without TIFF).
       test-shards: ${{ fromJSON(needs.platforms.result == 'success' && needs.platforms.outputs.shards || '5') }}
       shard-archives: ${{ needs.platforms.result != 'success' || needs.platforms.outputs.audit == 'true' }}
       archive-command: ${{ (needs.platforms.result != 'success' || needs.platforms.outputs.audit == 'true') && 'bash scripts/ci-workspace-tests.sh archive' || '' }}
       after-archive-command: bash scripts/ci-workspace-tests.sh doctest
       shard-command: bash scripts/ci-workspace-tests.sh shard
-      command: &command bash scripts/ci-workspace-tests.sh run
+      command: bash scripts/ci-workspace-tests.sh run
 
   # The macOS and Windows legs, with the Linux leg's inputs. They take 1.5-2 hours against the Linux
   # leg's 15-40 minutes, so a pull request does not wait for them: they run after the merge, on
   # every push to main and on main's scheduled runs.
   # A pull request that needs them before it merges gets the full-ci label.
   # They also run when `platforms` did not succeed, so a failed selection never skips the gate.
-  native-platforms:
+  # Each system builds once in a `build` job and runs its tests in two shard legs, so no job comes
+  # near the time limit; `gate (<os>)` passes only when the build and both shards did. Two shards
+  # start after the build, so a system never holds more runners at once than its build and lint legs
+  # do. One job per system, since the shards of a call wait for all of its builds; not a matrix,
+  # which would add the system to the name of every check.
+  native-windows:
     name: Workspace
     needs: platforms
-    if: ${{ !cancelled() && (needs.platforms.result != 'success' || (needs.platforms.outputs.platform == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')))) }}
+    if: &platforms-if ${{ !cancelled() && (needs.platforms.result != 'success' || (needs.platforms.outputs.platform == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')))) }}
     uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
     with:
-      os: '["windows-latest","macos-latest"]'
+      os: '["windows-latest"]'
       lint-cache: false
       # Named by the dependency settings alone (`deps-profile`).
-      cache-version: v2-${{ needs.platforms.outputs.deps-profile }}
+      cache-version: &platforms-cache-version v2-${{ needs.platforms.outputs.deps-profile }}
       timeout-minutes: *timeout
       tools: *tools
       craft-fonts-ref: *craft-fonts
@@ -223,7 +254,56 @@ jobs:
       cache-key: *cache-key
       cache-key-files: *cache-key-files
       lint-command: *lint
-      command: *command
+      test-shards: &platforms-shards 2
+      archive-command: &platforms-archive bash scripts/ci-workspace-tests.sh platform-archive
+      after-archive-command: &platforms-rest bash scripts/ci-workspace-tests.sh platform-rest
+      shard-command: &platforms-shard bash scripts/ci-workspace-tests.sh platform-shard
+
+  # The same for macOS.
+  native-macos:
+    name: Workspace
+    needs: platforms
+    if: *platforms-if
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      os: '["macos-latest"]'
+      lint-cache: false
+      cache-version: *platforms-cache-version
+      timeout-minutes: *timeout
+      tools: *tools
+      craft-fonts-ref: *craft-fonts
+      dev-strip: true
+      env: *env
+      setup-command: *setup
+      cache-paths: *cache-paths
+      cache-key: *cache-key
+      cache-key-files: *cache-key-files
+      lint-command: *lint
+      test-shards: *platforms-shards
+      archive-command: *platforms-archive
+      after-archive-command: *platforms-rest
+      shard-command: *platforms-shard
+
+  # The one test that adds a font to the user's own font folder, font registry key and session, so it
+  # is ignored everywhere but here. Its own job, so a pull request that reaches craft-font-store
+  # runs it without the Windows leg above. It also runs when `platforms` did not succeed.
+  font-install:
+    name: Windows font install
+    needs: platforms
+    if: ${{ !cancelled() && (needs.platforms.result != 'success' || needs.platforms.outputs.tests == 'all' || contains(needs.platforms.outputs.filter, 'package(=craft-font-store)')) }}
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      cache-name: font-install
+      os: '["windows-latest"]'
+      targets: ""
+      tools: *tools
+      craft-fonts-ref: ""
+      require-craft-fonts: false
+      timeout-minutes: 30
+      env: |
+        CRAFT_FONT_STORE_REAL_INSTALL=1
+        PROPTEST_RNG_SEED=1592629887
+      command: cargo nextest run -p craft-font-store --lib --locked --profile ci --run-ignored only -E 'test(/^store::own::tests::windows::/)'
 
   # Each main run's Linux leg saves a rolling cache entry of its own (`cache-workspace-crates`), and
   # every run restores only the newest. This deletes the older ones as soon as the Linux leg is

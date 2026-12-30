@@ -94,9 +94,8 @@ fn a_box_within_the_first_one_measures_through_its_own_centre() {
 
 /// A box beside the first on one axis, its span on the other within the first box's (photocraft#19835): only the gap
 /// is measured, through the shared span. Above and centred, the second box's first edge continues to the first box's far
-/// edge and its near edge back to the first box's first edge; off-centre or on another side, both edges continue to the
-/// far edge as before.
-/// A touching box or one whose span sticks out keeps its like-edge distances.
+/// edge and its near edge back to the first box's first edge; on another side, both edges continue to the far edge.
+/// A touching box, or one on another side whose span sticks out, keeps its like-edge distances.
 #[trial]
 fn one_axis_neighbour_measures_only_the_gap() {
     let run = |a: Rect, b: Rect| {
@@ -124,10 +123,10 @@ fn one_axis_neighbour_measures_only_the_gap() {
     let (m, e) = run(selected, Rect::new(600.0, 600.0, 700.0, 650.0));
     assert_eq!(m.len(), 1);
     assert_eq!(e, vec![(p(700.0, 600.0), p(700.0, 400.0))]);
-    // Left of B's centre (not measured): one gap, both edges continued to B's far edge as before, nothing back.
+    // Left of B's centre: one gap, and the extensions leave F's right corner, where B's centre lies.
     let (m, e) = run(selected, Rect::new(610.0, 150.0, 660.0, 250.0));
     assert_eq!(m, vec![(p(635.0, 250.0), p(635.0, 400.0), "150".into())]);
-    assert_eq!(e, vec![(p(610.0, 250.0), p(610.0, 520.0)), (p(660.0, 250.0), p(660.0, 520.0))]);
+    assert_eq!(e, vec![(p(660.0, 250.0), p(660.0, 520.0)), (p(660.0, 250.0), p(750.0, 250.0))]);
     // As wide as B (not measured): the gap without extensions, as before.
     let (m, e) = run(selected, Rect::new(600.0, 150.0, 750.0, 250.0));
     assert_eq!(m.len(), 1);
@@ -147,8 +146,8 @@ fn one_axis_neighbour_measures_only_the_gap() {
     // Touching B's top: no gap to measure, so the like-edge distances stay.
     let (m, _) = run(selected, Rect::new(650.0, 300.0, 700.0, 400.0));
     assert_eq!(m.len(), 2);
-    // Wider than B on x: like-edge distances as before.
-    let (m, _) = run(selected, Rect::new(550.0, 150.0, 700.0, 250.0));
+    // Below B with a span that sticks out (not measured): like-edge distances as before.
+    let (m, _) = run(selected, Rect::new(550.0, 600.0, 700.0, 650.0));
     assert_eq!(m.len(), 3);
 }
 
@@ -721,4 +720,26 @@ fn an_angle_that_rounds_to_zero_reads_zero_never_minus_zero() {
     assert_eq!(angle(Point::new(300.0, 100.0)), "0.0°", "a horizontal line: atan2(-0.0, dx)");
     assert_eq!(angle(Point::new(700.0, 100.4)), "0.0°", "an angle that rounds to zero");
     assert_eq!(angle(Point::new(300.0, 150.0)), "-14.0°", "a real angle keeps its sign");
+}
+
+/// A box above the first one that shares only part of its width, or is wider (photocraft#28969): one
+/// distance, the gap, and dotted extensions that leave the one lower corner on the side of the first box's centre.
+#[trial]
+fn a_box_above_that_shares_part_of_the_width_measures_only_the_gap() {
+    let hovered = Rect::new(100.0, 100.0, 300.0, 260.0);
+    let run = |selected: Rect| {
+        let (lines, measures) = box_distances(selected, hovered, |len, _| format!("{len}"));
+        let [gap] = measures.as_slice() else { panic!("one distance: {measures:?}") };
+        assert_eq!((gap.a.x, gap.a.y, gap.b.y), (gap.b.x, hovered.y1, selected.y0));
+        assert!(lines.iter().all(|l| l.extension && l.dotted));
+        lines.into_iter().map(|l| (l.a, l.b)).collect::<Vec<_>>()
+    };
+    let p = Point::new;
+    // The first box sticks out to the right; it is narrower, its centre to the left; it is wider, its centre to the right.
+    let right = vec![(p(300.0, 260.0), p(300.0, 520.0)), (p(300.0, 260.0), p(400.0, 260.0))];
+    assert_eq!(run(Rect::new(250.0, 400.0, 400.0, 520.0)), right);
+    assert_eq!(run(Rect::new(150.0, 400.0, 200.0, 520.0)), vec![(p(100.0, 260.0), p(100.0, 520.0))]);
+    assert_eq!(run(Rect::new(50.0, 400.0, 400.0, 520.0)), right);
+    // Sticking out to the left mirrors the first case.
+    assert_eq!(run(Rect::new(0.0, 400.0, 150.0, 520.0)), vec![(p(100.0, 260.0), p(100.0, 520.0)), (p(100.0, 260.0), p(0.0, 260.0))]);
 }

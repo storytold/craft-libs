@@ -111,6 +111,8 @@ pub struct Section<'a> {
     level: u8,
     /// The section's resolved key, which its header's disclosure carries under `SectionKeyOn::Disclosure`.
     key: Option<std::sync::Arc<str>>,
+    /// The access key the title underlines while Alt is held ([`Section::title_access_key`]).
+    access_key: Option<(char, Option<usize>)>,
 }
 
 impl<'a> Section<'a> {
@@ -142,8 +144,18 @@ impl<'a> Section<'a> {
             nudged: None,
             level: 0,
             key: None,
+            access_key: None,
         }
         .label(title)
+    }
+
+    /// The title underlines the character that types `letter` while Alt is held ([`TitleRow::title_access_key`]). The
+    /// section only shows the hint; the app takes the key. It is not `Props::access_key`, which reports the letter in
+    /// the accessibility tree.
+    #[must_use]
+    pub fn title_access_key(mut self, letter: char, at: Option<usize>) -> Self {
+        self.access_key = Some((letter, at));
+        self
     }
 
     /// A gate for the section: the body is disabled while it is off, as a `GroupBox`'s gate does. A collapsible
@@ -308,6 +320,10 @@ impl Container for Section<'_> {
             .actions(self.actions.iter().copied())
             .gate_look(self.gate_look)
             .gate_mixed(cx.gate_is_mixed());
+        let row = match self.access_key {
+            Some((letter, at)) => row.title_access_key(letter, at),
+            None => row,
+        };
         // The row edits the shown copies of the open state and the gate, which step 15 applies.
         let (open, gate) = cx.open_and_gate();
         // Under `SectionKeyOn::Disclosure` a collapsible section's key names its disclosure, the part a click opens and
@@ -327,7 +343,7 @@ impl Container for Section<'_> {
         }
         if let Some(rows) = self.menu.as_mut() {
             let title = cx.env.resolve(&cx.label());
-            self.menu_opener = rows.hang(ui, &shown, cx.words::<SectionWords>().menu_of(title.as_str()));
+            self.menu_opener = rows.hang(ui, &shown, cx.words::<SectionWords>().menu_of(title.as_str()), None);
         }
     }
 }

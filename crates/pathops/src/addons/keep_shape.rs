@@ -36,13 +36,13 @@ fn merged(prev: &Anchor, cur: &Anchor, next: &Anchor) -> CubicBez {
 /// How far `fitted` strays from the run of segments `original` it replaces, measured both ways
 /// (pt): the farthest a sampled point of either lies from the other.
 fn deviation(original: &[&CubicBez], fitted: &CubicBez) -> f64 {
-    deviation_until(original, fitted, &mut || false).unwrap_or(f64::INFINITY)
+    deviation_until(original.iter().copied(), fitted, &mut || false).unwrap_or(f64::INFINITY)
 }
 
-fn deviation_until(original: &[&CubicBez], fitted: &CubicBez, stop: &mut impl FnMut() -> bool) -> Option<f64> {
+fn deviation_until<'a>(original: impl Iterator<Item = &'a CubicBez> + Clone, fitted: &CubicBez, stop: &mut impl FnMut() -> bool) -> Option<f64> {
     let t = |k: usize| k as f64 / SAMPLES as f64;
     let mut worst: f64 = 0.0;
-    for c in original {
+    for c in original.clone() {
         if stop() {
             return None;
         }
@@ -53,7 +53,7 @@ fn deviation_until(original: &[&CubicBez], fitted: &CubicBez, stop: &mut impl Fn
     for k in 1..SAMPLES {
         let p = fitted.eval(t(k));
         let mut nearest = f64::INFINITY;
-        for c in original {
+        for c in original.clone() {
             if stop() {
                 return None;
             }
@@ -213,11 +213,10 @@ impl<'a> Reducer<'a> {
 
     /// The original segments between original anchors `from` and `to`, round the end of a closed
     /// path.
-    fn span(&self, from: usize, to: usize) -> Option<Vec<&CubicBez>> {
-        Some(match from < to {
-            true => self.segments.get(from..to)?.iter().collect(),
-            false => self.segments.get(from..)?.iter().chain(self.segments.get(..to)?).collect(),
-        })
+    fn span(&self, from: usize, to: usize) -> Option<impl Iterator<Item = &CubicBez> + Clone> {
+        let (first, second): (&[CubicBez], &[CubicBez]) =
+            if from < to { (self.segments.get(from..to)?, &[]) } else { (self.segments.get(from..)?, self.segments.get(..to)?) };
+        Some(first.iter().chain(second))
     }
 
     /// Anchor `i` of what is left, if it may go: (how far its removal strays, the segment that
@@ -229,7 +228,7 @@ impl<'a> Reducer<'a> {
         let (prev, next) = neighbours(self.cur.anchors.len(), self.cur.closed, i)?;
         let a = &self.cur.anchors;
         let c = merged(a.get(prev)?, a.get(i)?, a.get(next)?);
-        let e = deviation_until(&self.span(*self.origin.get(prev)?, *self.origin.get(next)?)?, &c, stop)?;
+        let e = deviation_until(self.span(*self.origin.get(prev)?, *self.origin.get(next)?)?, &c, stop)?;
         (e <= tolerance).then_some((e, c))
     }
 
@@ -288,6 +287,15 @@ mod tests {
     use kurbo::{ParamCurveNearest, Point, Vec2};
 
     use super::{remove_anchor_keep_shape, simplify_keep_shape};
+
+    #[test]
+    fn original_span_keeps_order_across_the_closed_path_seam() {
+        let path = circle(100.0, 4);
+        let reducer = super::Reducer::new(&path, false);
+        assert_eq!(reducer.span(1, 3).unwrap().copied().collect::<Vec<_>>(), [path.segment(1), path.segment(2)]);
+        assert_eq!(reducer.span(3, 1).unwrap().copied().collect::<Vec<_>>(), [path.segment(3), path.segment(0)]);
+        assert_eq!(reducer.span(2, 2).unwrap().copied().collect::<Vec<_>>(), [path.segment(2), path.segment(3), path.segment(0), path.segment(1)]);
+    }
 
     #[test]
     fn cancellation_discards_an_in_progress_refit() {
