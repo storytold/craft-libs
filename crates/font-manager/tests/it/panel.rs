@@ -26,7 +26,7 @@ use craft_font_store::{Cancel, FetchError};
 use craft_host::{AppInfo, Host, InlineJobs, Jobs, MemorySections};
 use craft_i18n::I18n;
 use craft_theme::{Contrast, Mode};
-use craft_ui::buttons::IconButtonStyle;
+use craft_ui::buttons::{ButtonStyle, IconButtonStyle};
 use craft_ui::contract::Role;
 use craft_ui::runtime::commands::{FireSource, fire};
 use craft_ui::runtime::env::{Overrides, with_env};
@@ -5057,6 +5057,15 @@ static BIG_BUTTONS: Adjust<IconButtonStyle> = Adjust::new("test.big-buttons", |s
 fn a_styles_row_holds_a_larger_button() {
     let [button, row, _] = style_row("big-buttons", |scope| _ = scope.adjust(&BIG_BUTTONS));
     assert!(button.height() > 59.0 && row.expand(0.5).contains_rect(button), "{button:?} in {row:?}");
+}
+
+static LARGE_WORDS: Adjust<ButtonStyle> = Adjust::new("test.large-words", |style, _| style.text.scale = 2.5);
+
+/// A style's row in the details is as high as a button whose text an app made larger.
+#[trial]
+fn a_styles_row_holds_a_button_with_a_larger_text() {
+    let [button, row, _] = style_row("large-words", |scope| _ = scope.adjust(&LARGE_WORDS));
+    assert!(button.height() > 39.0 && row.expand(0.5).contains_rect(button), "{button:?} in {row:?}");
 }
 
 static LARGE_NAME: Adjust<FontStyleRowStyle> = Adjust::new("test.large-name", |style, _| {

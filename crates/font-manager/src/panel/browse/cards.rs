@@ -239,7 +239,7 @@ pub struct FamilyCardStyle {
     /// The family name of a card without a sample.
     #[style(text)]
     pub bare: TextLook,
-    /// Category and styles.
+    /// Category and styles. The state of a job, the reason of a failure and the facts after them are `Text`s in its role.
     #[style(text)]
     pub meta: TextLook,
     /// The download icon of a card at rest.
@@ -513,8 +513,9 @@ impl FamilyCard {
         let style = cx.style;
         let words = cx.env.words::<FontsBrowseWords>();
         let inner = (width - 2.0 * style.pad).max(0.0);
-        let name = cx.layout(&TextRun::new(self.data.name.as_str()).role(self.name_look(style).role)).size();
-        let caption_run = |text: &str| cx.layout(&TextRun::new(text).role(style.meta.role)).size();
+        let name = cx.layout(&TextRun::new(self.data.name.as_str()).look(self.name_look(style))).size();
+        let caption_run = |text: &str| cx.layout(&TextRun::new(text).look(&style.meta)).size();
+        let role = text_role(&style.meta);
         let caption = match self.caption(&words) {
             Caption::Meta => caption_run(self.data.meta.as_str()),
             Caption::Running(text) => cx.child("caption", &mut running_text(text, style.meta.role, Shade::Muted), Proposal::Ideal),
@@ -546,6 +547,13 @@ impl FamilyCard {
         }
         .label(label)
     }
+}
+
+/// The role of `look` for a `Text` or a placeholder that stands in its place: both take a role, and the rest of a
+/// `Text`'s look is its own style's.
+fn text_role(look: &TextLook) -> TypeRole {
+    // design: allow[style/text-role](a `Text` takes a role; an app changes the rest with an `Adjust` of `TextStyle`)
+    look.role
 }
 
 /// The caption of a running job.
@@ -678,15 +686,15 @@ impl Component for FamilyCard {
                 draw.fill(&PaintShape::Rect(cx.content_rect, CornerRadius::ZERO), if selected { style.selected } else { style.hover });
             }
             let look = self.name_look(style);
-            draw.text(placed.name, &TextRun::new(self.data.name.as_str()).role(look.role).color(cx.resolve(&look.color)).elide());
+            draw.text(placed.name, &TextRun::new(self.data.name.as_str()).look(look).color(cx.resolve(&look.color)).elide());
             let mut state = *cx.state();
             state.flags.set(Flags::SELECTED, selected);
             let quiet = state.resolve(&style.meta.color);
             if matches!(caption, Caption::Meta) {
-                draw.text(placed.caption, &TextRun::new(self.data.meta.as_str()).role(style.meta.role).color(quiet).elide());
+                draw.text(placed.caption, &TextRun::new(self.data.meta.as_str()).look(&style.meta).color(quiet).elide());
             }
             for (separator, _) in &placed.notes {
-                draw.text(*separator, &TextRun::new(BETWEEN).role(style.meta.role).color(quiet));
+                draw.text(*separator, &TextRun::new(BETWEEN).look(&style.meta).color(quiet));
             }
             if let Some(warning) = placed.warning {
                 draw.icon(warning, &IconSpec::svg(IconId::new("warning")).color(state.resolve(&style.bad)));
@@ -708,16 +716,16 @@ impl Component for FamilyCard {
         let running = match caption {
             Caption::Meta => None,
             Caption::Running(text) => {
-                let child = running_text(text.clone(), style.meta.role, if selected { Shade::Normal } else { Shade::Muted });
+                let child = running_text(text.clone(), text_role(&style.meta), if selected { Shade::Normal } else { Shade::Muted });
                 ui.child("caption", placed.caption, child);
                 Some(text)
             }
             Caption::Failed(reason) => {
-                ui.child("caption", placed.caption, failed_text(reason, style.meta.role, selected));
+                ui.child("caption", placed.caption, failed_text(reason, text_role(&style.meta), selected));
                 None
             }
         };
-        for (at, (note, (_, rect))) in self.notes(&words, style.meta.role).into_iter().zip(&placed.notes).enumerate() {
+        for (at, (note, (_, rect))) in self.notes(&words, text_role(&style.meta)).into_iter().zip(&placed.notes).enumerate() {
             ui.child(("note", at), *rect, note);
         }
         if let (Some(progress), Some(text)) = (placed.progress, running) {
@@ -763,10 +771,10 @@ pub(crate) struct CardPlaceholderStyle {
     tight: f32,
     /// The least height of the name and the caption together.
     line: f32,
-    /// The type of the name.
-    name: TypeRole,
-    /// The type of the caption.
-    caption: TypeRole,
+    /// The text of the name.
+    name: TextLook,
+    /// The text of the caption.
+    caption: TextLook,
 }
 
 /// A block for the sample, the name and the caption of a card that is still loading, each where the card shows it and
@@ -797,9 +805,9 @@ impl CardPlaceholder {
 
     /// The heights of the sample, the name and the caption.
     fn heights(&self, cx: &MeasureCx<'_, Self>, width: f32) -> [f32; 3] {
-        let line = |role| cx.layout(&TextRun::new(BETWEEN).role(role)).size().y;
+        let line = |look: &TextLook| cx.layout(&TextRun::new(BETWEEN).look(look)).size().y;
         let mut sample = FontSample::new(Label::Empty, "", HeldFace::sample(None), self.points);
-        [cx.child("sample", &mut sample, Proposal::Width(width)).y, line(cx.style.name), line(cx.style.caption)]
+        [cx.child("sample", &mut sample, Proposal::Width(width)).y, line(&cx.style.name), line(&cx.style.caption)]
     }
 }
 
@@ -818,8 +826,8 @@ impl Component for CardPlaceholder {
             gap: card.gap,
             tight: card.tight,
             line: card.line,
-            name: card.name.role,
-            caption: card.meta.role,
+            name: card.name,
+            caption: card.meta,
         }
     }
 
@@ -854,8 +862,8 @@ impl Component for CardPlaceholder {
     fn paint(&mut self, ui: &mut craft_ui::contract::PaintUi<'_>, cx: &Cx<'_, Self>) {
         let of = [
             ("sample", PlaceholderSize::Control, PLACEHOLDER_SAMPLES[self.at % PLACEHOLDERS]),
-            ("name", PlaceholderSize::Line(cx.style.name), PLACEHOLDER_NAME),
-            ("caption", PlaceholderSize::Line(cx.style.caption), PLACEHOLDER_CAPTION),
+            ("name", PlaceholderSize::Line(text_role(&cx.style.name)), PLACEHOLDER_NAME),
+            ("caption", PlaceholderSize::Line(text_role(&cx.style.caption)), PLACEHOLDER_CAPTION),
         ];
         for ((key, size, width), rect) in of.into_iter().zip(self.placed) {
             ui.child(key, rect, PlaceholderBlock::new(size).width(width).edgeless().nth(self.at, PLACEHOLDERS));
