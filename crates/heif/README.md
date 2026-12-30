@@ -46,7 +46,7 @@ let heic = encode(width, height, Pixels::Rgb16(&rgb), &options)?;
 ```
 
 `craft-video`'s HEVC encoder codes the picture as 512 × 512 tiles in parallel, 8- or 10-bit 4:2:0, full range with the
-BT.601 matrix. An odd size is written a pixel larger with a `clap` crop. No alpha, thumbnail item or gain map yet.
+BT.601 matrix. An odd size is written a pixel larger with a `clap` crop. `options.thumbnail = 320` adds a thumbnail item. No alpha or gain map yet.
 
 Features: `encode` adds the writer. `decode` (default) is the decoder above. `metadata` adds `craft_heif::items`, which reads
 the `Exif` and XMP items from the box structure alone (`pitm`, `iinf`, `iref`, `iloc`, `idat`),

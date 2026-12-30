@@ -1,12 +1,12 @@
 //! What [`crate::encode`] writes, read back by this crate's decoder.
 
 use crate::encode::{Colour, Depth, EncodeOptions, Pixels, TILE, encode};
-use crate::{Options, decode, probe, read_metadata};
+use crate::{Options, decode, decode_thumbnail, probe, read_metadata};
 
 const SRGB: Colour<'static> = Colour::Cicp { primaries: 1, transfer: 13 };
 
 fn options(quality: u8, depth: Depth) -> EncodeOptions<'static> {
-    EncodeOptions { quality, depth, colour: SRGB, exif: None, xmp: None }
+    EncodeOptions { quality, depth, colour: SRGB, exif: None, xmp: None, thumbnail: 0 }
 }
 
 /// Smooth colour that differs across the picture, so a misplaced or repeated tile shows.
@@ -137,4 +137,30 @@ fn a_picture_that_cannot_be_written_is_an_error() {
     let profile = vec![0u8; (1 << 29) + 1];
     let options = EncodeOptions { colour: Colour::Icc(&profile), ..options };
     assert!(encode(8, 8, Pixels::Rgb8(&[0; 8 * 8 * 3]), &options).unwrap_err().to_string().contains("profile"));
+}
+
+/// A thumbnail of the asked size and the picture's shape, in the picture's colours; none when the picture is as small.
+#[test]
+fn a_thumbnail_is_the_picture_scaled_down() {
+    for (w, h) in [(TILE * 2, TILE + 100), (101, 301)] {
+        let source = picture(w, h);
+        let options = EncodeOptions { thumbnail: 64, ..options(95, Depth::Ten) };
+        let file = encode(w, h, Pixels::Rgb16(&source), &options).unwrap();
+        assert!(worst(w, h, &source, &file) < 0.06);
+        let t = decode_thumbnail(&file, 1, &Options::default()).unwrap().unwrap();
+        assert_eq!(t.width.max(t.height), 64);
+        assert!((f64::from(t.width) / f64::from(t.height) - f64::from(w) / f64::from(h)).abs() < 0.05);
+        let channels = t.data.len() / (t.width as usize * t.height as usize);
+        for y in 0..t.height {
+            for x in 0..t.width {
+                let at = (((y * h + h / 2) / t.height) * w + (x * w + w / 2) / t.width) as usize * 3;
+                let got = &t.data[(y * t.width + x) as usize * channels..][..3];
+                let off = got.iter().zip(&source[at..at + 3]).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+                assert!(off < 5000, "{w} x {h} at {x},{y}: off by {off}");
+            }
+        }
+    }
+    let options = EncodeOptions { thumbnail: 64, ..options(80, Depth::Eight) };
+    let file = encode(64, 40, Pixels::Rgb16(&picture(64, 40)), &options).unwrap();
+    assert!(decode_thumbnail(&file, 1, &Default::default()).unwrap().is_none());
 }

@@ -1,5 +1,5 @@
 //! Writing HEIC stills (feature `encode`): 8- or 10-bit 4:2:0 HEVC, with an ICC profile or a `nclx` colour
-//! description, Exif and XMP.
+//! description, Exif, XMP and a thumbnail.
 //!
 //! The picture is cut into [`TILE`] x [`TILE`] tiles, each an HEVC intra picture of its own, joined by a `grid` item
 //! (ISO/IEC 23008-12 6.6.2.3), as phones store photos: the tiles encode in parallel, and a reader can decode a part.
@@ -69,12 +69,15 @@ pub struct EncodeOptions<'a> {
     pub exif: Option<&'a [u8]>,
     /// An XMP packet.
     pub xmp: Option<&'a [u8]>,
+    /// The long edge of a thumbnail item to write, at most [`TILE`]: a picture no larger than that gets none, and so
+    /// does 0. Phones write one of about 320.
+    pub thumbnail: u32,
 }
 
 impl<'a> EncodeOptions<'a> {
-    /// 8-bit, without metadata.
+    /// 8-bit, without metadata or a thumbnail.
     pub fn new(quality: u8, colour: Colour<'a>) -> Self {
-        EncodeOptions { quality, depth: Depth::Eight, colour, exif: None, xmp: None }
+        EncodeOptions { quality, depth: Depth::Eight, colour, exif: None, xmp: None, thumbnail: 0 }
     }
 }
 
@@ -131,8 +134,8 @@ pub fn encode(width: u32, height: u32, pixels: Pixels<'_>, options: &EncodeOptio
     if width.div_ceil(TILE) > MAX_TILES || height.div_ceil(TILE) > MAX_TILES {
         return Err(invalid(format!("{width} x {height}: a HEIC holds at most {} pixels a side", MAX_TILES * TILE)));
     }
-    // every item has a 16-bit id: the tiles, the grid, Exif and XMP
-    if u64::from(width.div_ceil(TILE)) * u64::from(height.div_ceil(TILE)) > u64::from(u16::MAX) - 3 {
+    // every item has a 16-bit id: the tiles, the grid, the thumbnail, Exif and XMP
+    if u64::from(width.div_ceil(TILE)) * u64::from(height.div_ceil(TILE)) > u64::from(u16::MAX) - 4 {
         return Err(invalid(format!("{width} x {height}: more tiles than a HEIC can hold")));
     }
     let samples = (width as usize).checked_mul(height as usize).and_then(|n| n.checked_mul(3));
@@ -145,14 +148,68 @@ pub fn encode(width: u32, height: u32, pixels: Pixels<'_>, options: &EncodeOptio
     {
         return Err(invalid("the colour profile is too large for a HEIC file"));
     }
+    let source = |i: usize| pixels.rgb(i * 3);
+    let picture = code(&source, (width, height), &config(options.depth, options.colour, options.quality))?;
+    let thumbnail = thumbnail_size((width, height), options.thumbnail)
+        .map(|size| {
+            let small = shrink(&pixels, (width, height), size);
+            let source = |i: usize| small.get(i).copied().unwrap_or_default();
+            code(&source, size, &config(Depth::Eight, options.colour, options.quality))
+        })
+        .transpose()?;
+    write(picture, thumbnail, options)
+}
+
+/// The thumbnail's size: `edge` on the long side, the shape kept. None when the picture is that small already.
+fn thumbnail_size((width, height): (u32, u32), edge: u32) -> Option<(u32, u32)> {
+    let (edge, long) = (edge.min(TILE), width.max(height));
+    let side = |v: u32| ((u64::from(v) * u64::from(edge) + u64::from(long) / 2) / u64::from(long)).max(1) as u32;
+    (edge > 0 && long > edge).then(|| (side(width), side(height)))
+}
+
+/// The picture scaled down to `to`, each pixel the mean of those it covers.
+fn shrink(pixels: &Pixels<'_>, (width, height): (u32, u32), to: (u32, u32)) -> Vec<[f32; 3]> {
+    let span = |i: u32, from: u32, to: u32| {
+        let at = |i: u32| (u64::from(i) * u64::from(from) / u64::from(to)) as usize;
+        at(i)..at(i + 1).max(at(i) + 1)
+    };
+    let row = |y: u32| {
+        (0..to.0).map(move |x| {
+            let (xs, ys) = (span(x, width, to.0), span(y, height, to.1));
+            let count = (xs.len() * ys.len()) as f32;
+            let sum = ys.flat_map(|sy| xs.clone().map(move |sx| (sy * width as usize + sx) * 3)).fold([0f32; 3], |mut sum, i| {
+                sum.iter_mut().zip(pixels.rgb(i)).for_each(|(s, v)| *s += v);
+                sum
+            });
+            sum.map(|s| s / count)
+        })
+    };
+    (0..to.1).flat_map(row).collect()
+}
+
+/// A picture coded as tiles.
+struct Coded {
+    layout: Layout,
+    tiles: Vec<Vec<u8>>,
+    /// The tiles' shared `hvcC`.
+    hvcc: Vec<u8>,
+    bits: u8,
+}
+
+/// The pixel `i` of a picture, rows without padding, 0..=1.
+type Source<'a> = dyn Fn(usize) -> [f32; 3] + Sync + 'a;
+
+/// Code a picture of `size`; `config` says all but the size of the coded pictures.
+fn code(source: &Source<'_>, size: (u32, u32), config: &EncoderConfig) -> Result<Coded, EncodeError> {
     // 4:2:0 needs even sizes: an odd one is written a pixel larger and cropped (`clap`)
-    let (even_w, even_h) = (width.next_multiple_of(2), height.next_multiple_of(2));
-    let single = even_w <= TILE && even_h <= TILE;
-    let (tile_w, tile_h) = if single { (even_w, even_h) } else { (TILE, TILE) };
-    let (cols, rows) = (even_w.div_ceil(tile_w), even_h.div_ceil(tile_h));
-    let config = config(tile_w, tile_h, options);
+    let even = (size.0.next_multiple_of(2), size.1.next_multiple_of(2));
+    let single = even.0 <= TILE && even.1 <= TILE;
+    let (tile_w, tile_h) = if single { even } else { (TILE, TILE) };
+    let (cols, rows) = (even.0.div_ceil(tile_w), even.1.div_ceil(tile_h));
+    let mut config = config.clone();
+    (config.width, config.height) = (tile_w, tile_h);
     let origins: Vec<(u32, u32)> = (0..rows).flat_map(|r| (0..cols).map(move |c| (c * tile_w, r * tile_h))).collect();
-    let tile = |&(x, y): &(u32, u32)| encode_tile(&pixels, (width, height), (x, y), &config);
+    let tile = |&(x, y): &(u32, u32)| encode_tile(source, size, (x, y), &config);
     #[cfg(not(target_arch = "wasm32"))]
     let tiles: Result<Vec<Vec<u8>>, EncodeError> = {
         use rayon::prelude::*;
@@ -160,32 +217,38 @@ pub fn encode(width: u32, height: u32, pixels: Pixels<'_>, options: &EncodeOptio
     };
     #[cfg(target_arch = "wasm32")]
     let tiles: Result<Vec<Vec<u8>>, EncodeError> = origins.iter().map(tile).collect();
+    let bits = config.profile.bit_depth();
     // (the parameter sets depend on the settings alone, so every tile shares them)
     let hvcc = Encoder::new(config).map_err(|e| invalid(format!("{e:?}")))?.hvcc();
-    let layout = Layout { size: (width, height), even: (even_w, even_h), tile: (tile_w, tile_h), cols, rows };
-    write(&layout, tiles?, &hvcc, options)
+    let layout = Layout { size, even, tile: (tile_w, tile_h), cols, rows };
+    Ok(Coded { layout, tiles: tiles?, hvcc, bits })
 }
 
-fn config(width: u32, height: u32, options: &EncodeOptions<'_>) -> EncoderConfig {
-    let mut c = EncoderConfig::new(width, height, 1, 1);
-    c.profile = match options.depth {
+/// The settings of the coded pictures, their size left to [`code`].
+fn config(depth: Depth, colour: Colour<'_>, quality: u8) -> EncoderConfig {
+    let mut c = EncoderConfig::new(TILE, TILE, 1, 1);
+    c.profile = match depth {
         Depth::Eight => Profile::Main,
         Depth::Ten => Profile::Main10,
     };
-    c.rate = RateControl::ConstantQp(qp(options.quality));
+    c.rate = RateControl::ConstantQp(qp(quality));
     c.keyint = 1;
     c.full_range = true;
-    // 2: unspecified, the ICC profile says
-    (c.colour_primaries, c.transfer_characteristics) = match options.colour {
-        Colour::Icc(_) => (2, 2),
-        Colour::Cicp { primaries, transfer } => (primaries, transfer),
-    };
+    (c.colour_primaries, c.transfer_characteristics) = code_points(colour);
     c.matrix_coeffs = MATRIX;
     c
 }
 
+/// The primaries and transfer of a `nclx`; 2 is unspecified, the ICC profile says.
+fn code_points(colour: Colour<'_>) -> (u8, u8) {
+    match colour {
+        Colour::Icc(_) => (2, 2),
+        Colour::Cicp { primaries, transfer } => (primaries, transfer),
+    }
+}
+
 /// One tile of the picture whose top left pixel is `at`, its edges repeated past the picture's.
-fn encode_tile(pixels: &Pixels<'_>, size: (u32, u32), at: (u32, u32), config: &EncoderConfig) -> Result<Vec<u8>, EncodeError> {
+fn encode_tile(source: &Source<'_>, size: (u32, u32), at: (u32, u32), config: &EncoderConfig) -> Result<Vec<u8>, EncodeError> {
     let (w, h) = (config.width as usize, config.height as usize);
     let max = f32::from((1u16 << config.profile.bit_depth()) - 1);
     let mid = f32::from(1u16 << (config.profile.bit_depth() - 1));
@@ -194,7 +257,7 @@ fn encode_tile(pixels: &Pixels<'_>, size: (u32, u32), at: (u32, u32), config: &E
     let rgb = |col: isize, row: usize| {
         let x = (at.0 as usize).saturating_add_signed(col).min(size.0 as usize - 1);
         let y = (at.1 as usize + row).min(size.1 as usize - 1);
-        pixels.rgb((y * size.0 as usize + x) * 3)
+        source(y * size.0 as usize + x)
     };
     let luma = |[r, g, b]: [f32; 3]| KR * r + (1.0 - KR - KB) * g + KB * b;
     let y: Vec<u16> =
@@ -258,71 +321,102 @@ struct Item {
     mime: Option<&'static str>,
 }
 
-/// The file: `ftyp`, `meta` and the coded data.
-fn write(layout: &Layout, tiles: Vec<Vec<u8>>, hvcc: &[u8], options: &EncodeOptions<'_>) -> Result<Vec<u8>, EncodeError> {
-    let bits = match options.depth {
-        Depth::Eight => 8,
-        Depth::Ten => 10,
-    };
-    let mut props: Vec<Vec<u8>> = Vec::new();
-    let mut prop = |b: Vec<u8>| {
-        props.push(b);
-        props.len() as u8
-    };
-    let hvcc = prop(boxed(b"hvcC", hvcc));
-    let tile_size = prop(full_box(b"ispe", 0, 0, &be32(&[layout.tile.0, layout.tile.1])));
-    let pixi = prop(full_box(b"pixi", 0, 0, &[3, bits, bits, bits]));
-    // the colour description always says the matrix and the range; an ICC profile says the rest
-    let (primaries, transfer) = match options.colour {
-        Colour::Icc(_) => (2u8, 2u8),
-        Colour::Cicp { primaries, transfer } => (primaries, transfer),
-    };
-    let nclx = prop(boxed(b"colr", &[b"nclx".as_slice(), &[0, primaries, 0, transfer, 0, MATRIX, 0x80]].concat()));
-    let mut shown = vec![(pixi, false), (nclx, false)];
-    if let Colour::Icc(icc) = options.colour {
-        shown.push((prop(boxed(b"colr", &[b"prof".as_slice(), icc].concat())), false));
-    }
-    let single = tiles.len() == 1;
-    let mut tail = Vec::new();
-    if layout.size != layout.even {
-        // the crop's centre lies this far from the written picture's: half of what is cut, to the left and up
-        let offset = |even: u32, size: u32| (size as i32 - even as i32) as u32;
-        let clap = [layout.size.0, 1, layout.size.1, 1, offset(layout.even.0, layout.size.0), 2, offset(layout.even.1, layout.size.1), 2];
-        tail.push((prop(boxed(b"clap", &be32(&clap))), true));
-    }
-    let mut items: Vec<Item> = tiles
-        .into_iter()
-        .map(|data| Item { kind: b"hvc1", data, props: vec![(hvcc, true), (tile_size, false)], hidden: !single, mime: None })
-        .collect();
-    let mut references = Vec::new();
-    let tile_ids: Vec<u16> = (1..=items.len()).map(|i| i as u16).collect();
-    if single {
-        if let Some(only) = items.first_mut() {
-            only.props.extend(shown.into_iter().chain(tail));
-        }
-    } else {
-        let size = prop(full_box(b"ispe", 0, 0, &be32(&[layout.even.0, layout.even.1])));
-        let mut grid = vec![0, 1, (layout.rows - 1) as u8, (layout.cols - 1) as u8]; // 32-bit sizes
-        grid.extend(be32(&[layout.even.0, layout.even.1]));
-        let props = std::iter::once((size, false)).chain(shown).chain(tail).collect();
-        items.push(Item { kind: b"grid", data: grid, props, hidden: false, mime: None });
-        references.push((b"dimg", items.len() as u16, tile_ids));
-    }
-    let primary = items.len() as u16;
-    if let Some(exif) = options.exif {
-        // (the offset of the TIFF header in what follows)
-        items.push(Item { kind: b"Exif", data: [&[0u8; 4], exif].concat(), props: Vec::new(), hidden: true, mime: None });
-        references.push((b"cdsc", items.len() as u16, vec![primary]));
-    }
-    if let Some(xmp) = options.xmp {
-        let mime = Some("application/rdf+xml");
-        items.push(Item { kind: b"mime", data: xmp.to_vec(), props: Vec::new(), hidden: true, mime });
-        references.push((b"cdsc", items.len() as u16, vec![primary]));
-    }
-    file(&items, &props, &references, primary, options.depth)
+/// The items, their properties and the references between them.
+#[derive(Default)]
+struct Meta {
+    items: Vec<Item>,
+    props: Vec<Vec<u8>>,
+    references: Vec<(&'static [u8; 4], u16, Vec<u16>)>,
 }
 
-fn file(items: &[Item], props: &[Vec<u8>], references: &[(&[u8; 4], u16, Vec<u16>)], primary: u16, depth: Depth) -> Result<Vec<u8>, EncodeError> {
+impl Meta {
+    /// Adds a property, returning its index.
+    fn prop(&mut self, boxed: Vec<u8>) -> u8 {
+        self.props.push(boxed);
+        self.props.len() as u8
+    }
+
+    /// Adds an item, returning its id.
+    fn item(&mut self, kind: &'static [u8; 4], data: Vec<u8>, props: Vec<(u8, bool)>, hidden: bool) -> u16 {
+        self.items.push(Item { kind, data, props, hidden, mime: None });
+        self.items.len() as u16
+    }
+
+    fn ispe(&mut self, (width, height): (u32, u32)) -> u8 {
+        self.prop(full_box(b"ispe", 0, 0, &be32(&[width, height])))
+    }
+
+    fn pixi(&mut self, bits: u8) -> u8 {
+        self.prop(full_box(b"pixi", 0, 0, &[3, bits, bits, bits]))
+    }
+
+    /// The colour description: the `nclx` always says the matrix and the range; an ICC profile says the rest.
+    fn colour(&mut self, colour: Colour<'_>) -> Vec<(u8, bool)> {
+        let (primaries, transfer) = code_points(colour);
+        let nclx = self.prop(boxed(b"colr", &[b"nclx".as_slice(), &[0, primaries, 0, transfer, 0, MATRIX, 0x80]].concat()));
+        let mut all = vec![(nclx, false)];
+        if let Colour::Icc(icc) = colour {
+            all.push((self.prop(boxed(b"colr", &[b"prof".as_slice(), icc].concat())), false));
+        }
+        all
+    }
+
+    /// Adds a coded picture as one image item, or as tiles joined by a `grid`, and returns the id of the item that is
+    /// the whole picture. `colour` are the properties of its colour description.
+    fn picture(&mut self, picture: Coded, colour: &[(u8, bool)], hidden: bool) -> u16 {
+        let Coded { layout, tiles, hvcc, bits } = picture;
+        let hvcc = self.prop(boxed(b"hvcC", &hvcc));
+        let tile_size = self.ispe(layout.tile);
+        let mut shown = vec![(self.pixi(bits), false)];
+        shown.extend_from_slice(colour);
+        if layout.size != layout.even {
+            // the crop's centre lies this far from the written picture's: half of what is cut, to the left and up
+            let offset = |even: u32, size: u32| (size as i32 - even as i32) as u32;
+            let clap = [layout.size.0, 1, layout.size.1, 1, offset(layout.even.0, layout.size.0), 2, offset(layout.even.1, layout.size.1), 2];
+            shown.push((self.prop(boxed(b"clap", &be32(&clap))), true));
+        }
+        let single = tiles.len() == 1;
+        let coded = vec![(hvcc, true), (tile_size, false)];
+        let tile_ids: Vec<u16> = tiles.into_iter().map(|data| self.item(b"hvc1", data, coded.clone(), hidden || !single)).collect();
+        if let ([only], Some(item)) = (&tile_ids[..], self.items.last_mut()) {
+            item.props.extend(shown);
+            return *only;
+        }
+        let props = std::iter::once((self.ispe(layout.even), false)).chain(shown).collect();
+        let mut grid = vec![0, 1, (layout.rows - 1) as u8, (layout.cols - 1) as u8]; // 32-bit sizes
+        grid.extend(be32(&[layout.even.0, layout.even.1]));
+        let id = self.item(b"grid", grid, props, hidden);
+        self.references.push((b"dimg", id, tile_ids));
+        id
+    }
+}
+
+/// The file: `ftyp`, `meta` and the coded data.
+fn write(picture: Coded, thumbnail: Option<Coded>, options: &EncodeOptions<'_>) -> Result<Vec<u8>, EncodeError> {
+    let mut meta = Meta::default();
+    let colour = meta.colour(options.colour);
+    let primary = meta.picture(picture, &colour, false);
+    if let Some(thumbnail) = thumbnail {
+        let id = meta.picture(thumbnail, &colour, false);
+        meta.references.push((b"thmb", id, vec![primary]));
+    }
+    if let Some(exif) = options.exif {
+        // (the offset of the TIFF header in what follows)
+        let id = meta.item(b"Exif", [&[0u8; 4], exif].concat(), Vec::new(), true);
+        meta.references.push((b"cdsc", id, vec![primary]));
+    }
+    if let Some(xmp) = options.xmp {
+        let id = meta.item(b"mime", xmp.to_vec(), Vec::new(), true);
+        if let Some(item) = meta.items.last_mut() {
+            item.mime = Some("application/rdf+xml");
+        }
+        meta.references.push((b"cdsc", id, vec![primary]));
+    }
+    file(&meta, primary, options.depth)
+}
+
+fn file(meta: &Meta, primary: u16, depth: Depth) -> Result<Vec<u8>, EncodeError> {
+    let Meta { items, props, references } = meta;
     // `heic` promises the Main profile, `heix` allows Main 10
     let brand: &[u8] = match depth {
         Depth::Eight => b"heic",
@@ -375,9 +469,9 @@ fn file(items: &[Item], props: &[Vec<u8>], references: &[(&[u8; 4], u16, Vec<u16
         }
         full_box(b"iloc", 0, 0, &locations)
     };
-    let meta = |start: u32| full_box(b"meta", 0, 0, &[&hdlr[..], &pitm, &iloc(start), &iinf, &iref, &iprp].concat());
-    let start = ftyp.len() + meta(0).len() + 8;
-    let mut out = [ftyp, meta(start as u32)].concat();
+    let meta_box = |start: u32| full_box(b"meta", 0, 0, &[&hdlr[..], &pitm, &iloc(start), &iinf, &iref, &iprp].concat());
+    let start = ftyp.len() + meta_box(0).len() + 8;
+    let mut out = [ftyp, meta_box(start as u32)].concat();
     out.extend((total.unwrap_or(0) + 8).to_be_bytes());
     out.extend_from_slice(b"mdat");
     items.iter().for_each(|item| out.extend_from_slice(&item.data));
