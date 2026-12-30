@@ -39,8 +39,8 @@ pub fn import(bytes: &[u8]) -> Result<Imported, Error> {
     let drawing = crate::model::Document::read(&tags);
     let unit_to_mm = units_to_mm(drawing.header.insunits(), drawing.header.measurement());
     let layer_visibility: std::collections::HashMap<_, _> =
-        drawing.layers().into_iter().map(|layer| (name_key(&layer.name), layer.on && !layer.frozen)).collect();
-    let blocks: std::collections::HashMap<_, _> = drawing.blocks.iter().map(|b| (name_key(b.name), b)).collect();
+        by_name(drawing.layers().into_iter().map(|layer| (layer.name, layer.on && !layer.frozen)));
+    let blocks: std::collections::HashMap<_, _> = by_name(drawing.blocks.iter().map(|b| (b.name.to_owned(), b)));
     let mut state = State { paths: Vec::new(), unsupported: 0, elements: 0, layers: &layer_visibility, blocks: &blocks };
     let mut warnings = Vec::new();
     for record in &drawing.entities {
@@ -73,19 +73,37 @@ struct State<'s, 'a> {
     blocks: &'s std::collections::HashMap<String, &'s crate::model::Block<'a>>,
 }
 
-/// A block or layer name as a lookup key: DXF names are the same in capitals and small letters.
+/// A block or layer name as a lookup key: DXF names are the same in capitals and small letters. A
+/// sigma at the end of a word has a small letter of its own.
 fn name_key(name: &str) -> String {
-    name.trim().to_lowercase()
+    name.trim().to_lowercase().replace('ς', "σ")
+}
+
+/// Definitions to [`find`] by name. Each is under its own name too, for files whose names differ only in capitals; other
+/// spellings of such a name give the first of them, unless one is spelled as the key.
+fn by_name<T: Copy>(definitions: impl Iterator<Item = (String, T)>) -> std::collections::HashMap<String, T> {
+    let definitions: Vec<(String, T)> = definitions.collect();
+    let mut map = std::collections::HashMap::new();
+    for (name, value) in &definitions {
+        map.entry(name_key(name)).or_insert(*value);
+    }
+    map.extend(definitions);
+    map
+}
+
+/// The definition of [`by_name`] that `name` means: the one spelled the same, or else in other capitals.
+fn find<T: Copy>(definitions: &std::collections::HashMap<String, T>, name: &str) -> Option<T> {
+    definitions.get(name.trim()).or_else(|| definitions.get(&name_key(name))).copied()
 }
 
 /// Convert one entity record through `transform`, expanding block inserts.
 fn convert(state: &mut State<'_, '_>, record: &crate::model::EntityRecord<'_>, transform: kurbo::Affine, depth: usize) -> Result<(), Error> {
     let entity = crate::model::Entity::read(record);
-    if !entity.common.visible || state.layers.get(&name_key(&entity.common.layer)) == Some(&false) {
+    if !entity.common.visible || find(state.layers, &entity.common.layer) == Some(false) {
         return Ok(());
     }
     if let crate::model::EntityKind::Insert(insert) = &entity.kind {
-        let Some(block) = state.blocks.get(&name_key(&insert.block)).copied() else {
+        let Some(block) = find(state.blocks, &insert.block) else {
             state.unsupported = state.unsupported.saturating_add(1);
             return Ok(());
         };
@@ -1026,6 +1044,15 @@ mod insert_tests {
         let got = import(&dxf(&blocks, &insert("0"))).unwrap();
         assert_eq!(ends(&got), vec![(0.0, 0.0, 10.0, 0.0)]);
         assert!(got.warnings.is_empty(), "{:?}", got.warnings);
+
+        // A capital sigma is one letter for both small ones.
+        let insert_of = |name: &'static str| vec![("0", "INSERT"), ("8", "0"), ("2", name), ("10", "0"), ("20", "0"), ("30", "0")];
+        assert_eq!(import(&dxf(&block("ΟΣ", "0", "0", "10"), &insert_of("οσ"))).unwrap().paths.len(), 1);
+        // Two blocks that differ only in capitals are each found by their own spelling.
+        let both = [block("DOOR", "0", "0", "10"), block("Door", "0", "0", "20")].concat();
+        for (name, end) in [("DOOR", 10.0), ("Door", 20.0)] {
+            assert_eq!(ends(&import(&dxf(&both, &insert_of(name))).unwrap()), vec![(0.0, 0.0, end, 0.0)], "{name}");
+        }
 
         // A layer that is off (a negative colour) hides what names it, whatever the capitals.
         let table = "0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n0\nLAYER\n2\nHidden\n70\n0\n62\n-7\n0\nENDTAB\n0\nENDSEC\n";
