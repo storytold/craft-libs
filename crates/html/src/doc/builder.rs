@@ -51,24 +51,29 @@ struct El {
     /// The width and height (points) of a box that hides what sticks out of it
     /// (`overflow:hidden` with a stated size): a picture right inside it shows only that much.
     clip: Option<(f32, f32)>,
+    /// The element reads right to left (`dir` or `direction`, its own or the one it is in).
+    rtl: bool,
 }
 
 /// The size (points) of the box `css` makes of an element that hides what sticks out of it:
-/// `overflow:hidden` with a width and a height, on an element that takes a size (a block, or
-/// `display:inline-block` or `block`).
+/// `overflow:hidden` both across and down with a width and a height, on an element that takes a
+/// size (a block, or `display:inline-block` or `block`).
 fn clip_box(css: &str, kind: ElKind) -> Option<(f32, f32)> {
-    let (mut hidden, mut sized, mut w, mut h) = (false, kind != ElKind::Inline, None, None);
+    let (mut across, mut down, mut sized, mut w, mut h) = (false, false, kind != ElKind::Inline, None, None);
+    let hides = |v: &str| v.trim().eq_ignore_ascii_case("hidden");
     let len = |v: &str| css_len_pt(v).filter(|x| *x > 0.0 && v.trim().starts_with(|c: char| c.is_ascii_digit() || c == '.') && !v.contains('%'));
     for (k, v) in decls(css) {
         match k.as_str() {
-            "overflow" => hidden = v.trim().eq_ignore_ascii_case("hidden"),
+            "overflow" => (across, down) = (hides(v), hides(v)),
+            "overflow-x" => across = hides(v),
+            "overflow-y" => down = hides(v),
             "display" => sized = matches!(v.trim().to_ascii_lowercase().as_str(), "inline-block" | "block"),
             "width" => w = len(v),
             "height" => h = len(v),
             _ => {}
         }
     }
-    if hidden && sized { w.zip(h) } else { None }
+    if across && down && sized { w.zip(h) } else { None }
 }
 
 /// The crop (fractions of the whole picture cut off its left, top, right and bottom) that shows
@@ -1478,6 +1483,16 @@ impl<'r> Builder<'r> {
         let spacing =
             if (kind != ElKind::Inline || self.page) && !matches!(name, "body" | "html") { block_spacing(&css) } else { Spacing::default() };
         let auto_margins = self.page && (name == "p" || matches!(kind, ElKind::Heading(_)));
+        let mut rtl = match attr(attrs, "dir").map(|d| d.trim().to_ascii_lowercase()).as_deref() {
+            Some("rtl") => true,
+            Some("ltr") => false,
+            _ => self.stack.last().is_some_and(|e| e.rtl),
+        };
+        for (k, v) in decls(&css) {
+            if k == "direction" {
+                rtl = v.trim().eq_ignore_ascii_case("rtl");
+            }
+        }
         self.stack.push(El {
             name: name.to_string(),
             kind,
@@ -1490,7 +1505,10 @@ impl<'r> Builder<'r> {
             page_break,
             page_break_after,
             used: false,
-            clip: clip_box(&css, kind),
+            // A box that reads right to left places a picture wider than itself from its right
+            // edge, whatever the left margin says: which part shows is not worked out, so no crop.
+            clip: if rtl { None } else { clip_box(&css, kind) },
+            rtl,
         });
     }
 

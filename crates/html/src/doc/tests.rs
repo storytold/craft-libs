@@ -2981,3 +2981,47 @@ fn a_cropped_pictures_box_reads_left_to_right() {
     }
     assert!(!export(&picture_doc([0.0; 4])).contains("direction:"), "a whole picture needs none");
 }
+
+/// A box crops its picture only when it hides what sticks out both across and down: a later
+/// `overflow-x` or `overflow-y` that shows it again leaves the picture whole, and the two
+/// longhands hide as the shorthand does.
+#[test]
+fn a_box_whose_overflow_shows_again_is_no_crop() {
+    let src = format!("data:image/png;base64,{}", base64_encode(&png_header(200, 100)));
+    let img = format!("<img src=\"{src}\" style=\"width:200px;height:100px\">");
+    let whole = pictures(&format!("<p>{img}</p>"));
+    let boxed = |overflow: &str| {
+        let found = pictures(&format!("<p><span style=\"display:inline-block;{overflow};width:100px;height:100px\">{img}</span></p>"));
+        (found[0].w, found[0].h, found[0].crop)
+    };
+    let cut = boxed("overflow:hidden");
+    assert!(cut.2[2] > 0.0 && cut.0 < whole[0].w, "{cut:?}");
+    for shown in ["overflow:hidden;overflow-x:visible;overflow-y:visible", "overflow:hidden;overflow-x:visible", "overflow-y:hidden"] {
+        assert_eq!(boxed(shown), (whole[0].w, whole[0].h, [0.0; 4]), "{shown}");
+    }
+    assert_eq!(boxed("overflow-x:hidden;overflow-y:hidden"), cut);
+}
+
+/// A clipping box that reads right to left shows another part of a picture wider than itself, so
+/// its picture is not read as cropped from the left; the box this crate writes states
+/// `direction:ltr` and is still read inside right-to-left text.
+#[test]
+fn a_right_to_left_box_is_not_read_as_a_crop() {
+    let src = format!("data:image/png;base64,{}", base64_encode(&png_header(200, 100)));
+    let img = format!("<img src=\"{src}\" style=\"display:block;margin:0;width:200px;height:100px\">");
+    let whole = pictures(&format!("<p>{img}</p>"));
+    let boxed = |outer: &str, attr: &str, css: &str| {
+        let html = format!(
+            "<div {outer}><p><span {attr} style=\"display:inline-block;overflow:hidden;{css}width:100px;height:100px\">{img}</span></p></div>"
+        );
+        let found = pictures(&html);
+        (found[0].w, found[0].h, found[0].crop)
+    };
+    let cut = boxed("", "", "");
+    assert!(cut.2[2] > 0.0, "{cut:?}");
+    for (outer, attr, css) in [("", "", "direction:rtl;"), ("", "dir=\"rtl\"", ""), ("dir=\"rtl\"", "", ""), ("style=\"direction:rtl\"", "", "")] {
+        assert_eq!(boxed(outer, attr, css), (whole[0].w, whole[0].h, [0.0; 4]), "{outer} {attr} {css}");
+    }
+    assert_eq!(boxed("dir=\"rtl\"", "", "direction:ltr;"), cut);
+    assert_eq!(boxed("dir=\"rtl\"", "dir=\"ltr\"", ""), cut);
+}
