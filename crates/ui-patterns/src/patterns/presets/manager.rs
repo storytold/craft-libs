@@ -532,9 +532,12 @@ impl<G: Value + Send + Serialize + DeserializeOwned + 'static> StackDialog for H
                 self.kinds.iter().filter_map(|entry| entry.value()).filter_map(|kind| serde_json::to_value(kind).ok()).collect();
             return Err(format!("`kind` can't take {value}: the manager shows {}", serde_json::Value::from(accepted)));
         };
+        // The kind shown again changes no rows: the selection stays and nothing waits for names.
+        if self.kind != kind {
+            self.kind_changed();
+        }
         self.kind = kind.clone();
         self.queued.kind = Some(kind);
-        self.kind_changed();
         Ok(())
     }
 

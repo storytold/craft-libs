@@ -147,6 +147,12 @@ fn nothing_is_selected_or_pressed_until_the_picked_kinds_names_arrive() {
     press(&mut fixture, "Hard Edge");
     press(&mut fixture, "Delete");
     assert_eq!(edits(&host), vec![PresetManagerEdit::Delete(vec![2])], "Delete names a preset of the picked kind");
+
+    // The kind shown again changes no rows, so a selection in the same batch is taken.
+    let batch = [("kind".to_owned(), serde_json::json!(1)), ("selected".to_owned(), serde_json::json!([0]))];
+    let same = host.borrow_mut().get_mut::<Manager>().map(|manager| manager.set_json_fields(fixture.ctx(), &batch));
+    assert_eq!(same, Some(Ok(())), "the kind shown waits for no names");
+    assert_eq!(fields(&host)["selected"], serde_json::json!([0]), "the selection of that batch is kept");
 }
 
 /// Automation's `selected` holds each row once, and a refused batch leaves the manager as it was: the selection kept
