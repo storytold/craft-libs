@@ -397,6 +397,9 @@ struct Plain {
     /// Page controls found among the text of the region's runs (see [`PAGE_CONTROLS`]), as a run
     /// of their own to write after the rewritten text; empty when there are none.
     tail: String,
+    /// A run stays after the last text run when the text is written again: one of objects or
+    /// controls, or the page controls of `tail`.
+    kept_after: bool,
 }
 
 /// Controls that act on the page or section, not at a place in the text: nothing of them is in
@@ -582,6 +585,7 @@ impl Section {
                 segments.push(((start, self.node(last).map(|n| n.end).unwrap_or(start)), (from, to)));
             }
         }
+        let kept_after = !tail.is_empty() || runs.last() != text_runs.last();
         let (region, key) = match (text_runs.first(), text_runs.last()) {
             (Some(&first), Some(&last)) => {
                 let first_cpr = self.attr(first, "charPrIDRef", "0");
@@ -622,7 +626,7 @@ impl Section {
         let open_key = open_run.map(|o| {
             ((self.attr(o, "charPrIDRef", "0"), String::new()), self.node(o).map_or_else(|| format!("{}:run", self.pfx), |n| n.name.clone()))
         });
-        Ok(Plain { chars, region, key, lineseg, tab_raw, open_key, segments, lead, tail })
+        Ok(Plain { chars, region, key, lineseg, tab_raw, open_key, segments, lead, tail, kept_after })
     }
 
     /// Text runs for the characters; consecutive ones with one key share a run. With `open_key`
@@ -972,8 +976,8 @@ impl Job<'_> {
         }
     }
 
-    /// Whether the runs up to the paragraph's last text run were written again (so an empty
-    /// run at its end is gone).
+    /// Whether the paragraph's runs were written again to its end (so an empty run at its end is
+    /// gone, and no other run stays after the text).
     fn modify(&mut self, m: Mark, before: &str, after: &str) -> bool {
         let Some(sec) = self.sections.get(m.1) else {
             self.skip(m, "paragraph not found in the original");
@@ -1001,7 +1005,7 @@ impl Job<'_> {
         }
         let Some(sec) = self.sections.get(m.1) else { return false };
         let mut edits: Vec<Edit> = Vec::new();
-        let mut end_written = plain.segments.is_empty();
+        let mut end_written = plain.segments.is_empty() && !plain.kept_after;
         if plain.segments.is_empty() {
             let runs = sec.runs_xml(&chars, &plain.key, plain.tab_raw.as_deref(), plain.open_key.as_ref());
             edits.push((plain.region.0, plain.region.1, plain.lead.clone() + &runs + &plain.tail));
@@ -1020,7 +1024,7 @@ impl Job<'_> {
                 }
                 let key = old.first().map(|c| c.1.clone()).unwrap_or_else(|| plain.key.clone());
                 let open = if k == 0 { plain.open_key.as_ref() } else { None };
-                end_written |= k + 1 == plain.segments.len();
+                end_written |= k + 1 == plain.segments.len() && !plain.kept_after;
                 edits.push((region.0, region.1, sec.runs_xml(new, &key, plain.tab_raw.as_deref(), open)));
             }
         }
