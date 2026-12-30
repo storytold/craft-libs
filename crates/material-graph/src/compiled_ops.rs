@@ -498,6 +498,27 @@ mod tests {
         }
     }
 
+    /// As many keys as the table holds, along y = x²: the drawn curve follows it from edge to edge.
+    #[test]
+    fn a_curve_with_as_many_keys_as_its_table_follows_them() {
+        let step = 1.0 / (MAX_CURVE_KEYS - 1) as f32;
+        let keys: String = (0..MAX_CURVE_KEYS)
+            .map(|k| {
+                let (x, d) = (k as f32 * step, step / 3.0);
+                let (y, slope) = (x * x, 2.0 * x);
+                format!(" x{k}={x} y{k}={y} lx{k}={} ly{k}={} rx{k}={} ry{k}={}", x - d, y - slope * d, x + d, y + slope * d)
+            })
+            .collect();
+        let size = 64;
+        let t = eval(&format!("node 1 color r=0 g=0 b=0\nnode 2 curve_keys in=@1 ramp=1 n={MAX_CURVE_KEYS}{keys}\noutput o 2\n"));
+        for at in 0..size {
+            let value = t.px[(size / 2) * size + at][0];
+            // Somewhere in the pixel, whichever point of it is sampled.
+            let [low, high] = [at, at + 1].map(|edge| (edge * edge) as f32 / (size * size) as f32);
+            assert!((low - 0.01..=high + 0.01).contains(&value), "column {at}: {value} outside {low}..{high}");
+        }
+    }
+
     fn eval(body: &str) -> Tex {
         Graph::parse(&format!("size 64\n{body}")).unwrap_or_else(|e| panic!("{e}")).evaluate(Some(64)).unwrap()["o"].clone()
     }
