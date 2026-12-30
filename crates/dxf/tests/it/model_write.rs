@@ -665,8 +665,30 @@ fn a_handle_at_the_end_of_the_range_leaves_room_to_number_the_rest() {
     let handles: Vec<u64> = d.entities.iter().filter_map(|e| Entity::read(e).common.handle).collect();
     assert_eq!((handles.len(), handles.iter().collect::<HashSet<_>>().len()), (4, 4), "each entity has its own handle: {handles:X?}");
     assert_eq!(handles[2], 0x40, "a handle with room above it is kept");
-    let seed = tags.iter().skip_while(|t| t.str() != "$HANDSEED").find(|t| t.code == 5).and_then(|t| u64::from_str_radix(&t.str(), 16).ok());
+    let seed_of =
+        |tags: &[Tag]| tags.iter().skip_while(|t| t.str() != "$HANDSEED").find(|t| t.code == 5).and_then(|t| u64::from_str_radix(&t.str(), 16).ok());
+    let seed = seed_of(&tags);
     assert!(handles.iter().all(|h| Some(*h) < seed), "the next free handle {seed:X?} is above {handles:X?}");
+
+    // A handle that other records may point to is kept, and new handles step over it and over that of an object in the
+    // root dictionary, which is written as it is.
+    let last_with_room = u64::MAX - (1 << 32);
+    let (linked, object) = (last_with_room + 1, last_with_room + 2);
+    let d = Drawing {
+        entities: [Some(last_with_room), Some(linked), None, None]
+            .into_iter()
+            .map(|handle| Entity { common: Common { handle, ..common("0") }, kind: EntityKind::Text(text("a")) })
+            .collect(),
+        root_entries: vec![("MINE".into(), object)],
+        raw_objects: vec![Tag::s(0, "DICTIONARY"), Tag::s(5, format!("{object:X}"))],
+        ..Drawing::default()
+    };
+    let (tags, _) = d.tags();
+    let header_end = tags.iter().position(|t| t.code == 0 && t.str() == "ENDSEC").unwrap();
+    let handles: Vec<u64> = tags[header_end..].iter().filter(|t| t.code == 5).filter_map(|t| u64::from_str_radix(&t.str(), 16).ok()).collect();
+    assert_eq!(handles.iter().collect::<HashSet<_>>().len(), handles.len(), "each record has its own handle: {handles:X?}");
+    assert!(handles.contains(&linked));
+    assert!(handles.iter().all(|h| Some(*h) < seed_of(&tags)), "{:X?}", seed_of(&tags));
 
     // One entity numbered from the caller's counter: a counter with too little left writes nothing.
     let insert = sample(true).remove(19);

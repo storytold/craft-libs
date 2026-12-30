@@ -6,8 +6,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ### craft-dxf: writing a drawing with a handle at the end of the range
 
-- `model::write::Drawing::tags` gives a handle in the last 2^32 of the 64-bit range a new number, as it does a handle
-  that is taken. A drawing with the handle `FFFFFFFFFFFFFFFF` never finished writing.
+- `model::write::Drawing::tags` gives the handle `FFFFFFFFFFFFFFFF` a new number, as it does a handle that is taken, and
+  numbers new records around other handles near the end of the 64-bit range. A drawing with that handle never finished
+  writing.
 - `model::write::entity_tags` returns no tags when `next_handle` is too close to `u64::MAX` to number the entity. It
   never returned.
 

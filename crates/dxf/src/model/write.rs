@@ -99,7 +99,7 @@ impl From<Version> for Format {
 
 /// The handles of the objects every drawing has. Handles given with the content are kept when
 /// they are [`fixed::FIRST_FREE`] or more and not taken; anything else gets a new one, and so
-/// does a handle in the last 2^32 of the range, which leaves room to number the rest.
+/// does `u64::MAX`, which no handle seed can come after.
 pub mod fixed {
     pub const LAYER_TABLE: u64 = 0x1;
     pub const LTYPE_TABLE: u64 = 0x2;
@@ -1298,9 +1298,11 @@ fn heavy(p: &LwPolyline) -> Polyline {
     }
 }
 
-/// The largest handle a drawing's content keeps. New handles are numbered above the kept ones, so
-/// those must leave room: 2^32 is more records than a drawing in memory can have.
-const LAST_KEPT: u64 = u64::MAX - (1 << 32);
+/// The largest handle a drawing's content keeps: the handle seed comes after it.
+const LAST_KEPT: u64 = u64::MAX - 1;
+/// New handles are numbered above the given ones up to this. Above it there may be no room for them,
+/// so larger ones are stepped over: 2^32 is more records than a drawing in memory can have.
+const LAST_WITH_ROOM: u64 = u64::MAX - (1 << 32);
 
 /// Handles: those given are kept when free, the rest are numbered after them.
 struct Ids {
@@ -1309,6 +1311,8 @@ struct Ids {
     next: u64,
     /// The handles that content may keep.
     kept: RangeInclusive<u64>,
+    /// Given handles above [`LAST_WITH_ROOM`], which new ones step over.
+    high: HashSet<u64>,
     /// Content without a handle was left without one: `next` reached the end of the range.
     exhausted: bool,
 }
@@ -1316,10 +1320,20 @@ struct Ids {
 impl Ids {
     fn new(given: impl Iterator<Item = u64>) -> Ids {
         let mut next = fixed::FIRST_FREE;
-        for h in given.filter(|h| *h <= LAST_KEPT) {
-            next = next.max(h + 1);
+        let mut high = HashSet::new();
+        for h in given {
+            if h <= LAST_WITH_ROOM {
+                next = next.max(h + 1);
+            } else {
+                high.insert(h);
+            }
         }
-        Ids { used: (0..fixed::FIRST_FREE).collect(), next, kept: fixed::FIRST_FREE..=LAST_KEPT, exhausted: false }
+        Ids { used: (0..fixed::FIRST_FREE).collect(), next, kept: fixed::FIRST_FREE..=LAST_KEPT, high, exhausted: false }
+    }
+    /// The handle seed: a number above every handle, once all are taken.
+    fn seed(&mut self) -> u64 {
+        let next = self.take(None);
+        self.high.iter().map(|h| h.saturating_add(1)).fold(next, u64::max)
     }
     fn take(&mut self, given: Option<u64>) -> u64 {
         if let Some(h) = given.filter(|h| self.kept.contains(h) && self.used.insert(*h)) {
@@ -1327,7 +1341,7 @@ impl Ids {
         }
         // The largest number is never given out: a counter there means none are left.
         while self.next < u64::MAX {
-            if self.used.insert(self.next) {
+            if !self.high.contains(&self.next) && self.used.insert(self.next) {
                 return self.next;
             }
             self.next += 1;
@@ -1401,7 +1415,7 @@ impl Ids {
 /// and when `next_handle` is too close to `u64::MAX` to number the entity.
 pub fn entity_tags(e: &Entity, format: Format, owner: u64, next_handle: &mut u64) -> Vec<Tag> {
     let mut w = W { v: format, t: Vec::new(), blocks: HashMap::new() };
-    let mut ids = Ids { used: HashSet::new(), next: *next_handle, kept: 0..=u64::MAX, exhausted: false };
+    let mut ids = Ids { used: HashSet::new(), next: *next_handle, kept: 0..=u64::MAX, high: HashSet::new(), exhausted: false };
     let written = ids.entity(&mut w, e, owner);
     *next_handle = ids.next.saturating_add(1);
     if written && !ids.exhausted { w.t } else { Vec::new() }
@@ -1569,7 +1583,7 @@ impl Drawing<'_> {
             self.objects(&mut body, mleader_h.as_ref(), table_h.as_ref());
         }
 
-        self.header(&mut w, ids.take(None));
+        self.header(&mut w, ids.seed());
         if v.handles() {
             let all = || self.entities.iter().chain(self.blocks.iter().flat_map(|b| &b.entities));
             let mut classes = Vec::new();
