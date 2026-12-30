@@ -76,6 +76,8 @@ pub(crate) fn fmt_time(t: Tick, rate: FrameRate) -> String {
     if t == Tick::ZERO {
         return "0s".into();
     }
+    // The rate `frame_at` and `tick_of` count with: a project can hold a rate of zero.
+    let rate = rate.sane();
     let f = rate.frame_at(t);
     if rate.tick_of(f) == t {
         let num = f as i128 * rate.den as i128;
@@ -1353,6 +1355,7 @@ impl Exp<'_, '_> {
     }
 
     fn format(&mut self, rate: FrameRate, w: u32, h: u32) -> String {
+        let rate = rate.sane();
         if let Some(f) = self.formats.iter().find(|f| f.1 == rate && f.2 == w && f.3 == h) {
             return f.0.clone();
         }
