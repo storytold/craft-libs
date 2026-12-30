@@ -254,6 +254,7 @@ impl EditorHandle {
         let selection = state.selection.or(Some((state.caret_at, state.caret_at)));
         Some(TextFacts {
             edit_target: None,
+            edit_text: None,
             editor: true,
             editor_edits: state.text_edits.map(|edits| edits.to_vec()),
             widget: self.widget,

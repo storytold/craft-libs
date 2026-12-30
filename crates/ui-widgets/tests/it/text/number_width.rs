@@ -3,7 +3,7 @@
 use craft_ui::contract::{Bind, Props as _, Show as _, Sizing};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::{NumberFace, NumberField, NumberLook, StepArrows};
-use egui::Rect;
+use egui::{Event, Rect};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -247,5 +247,105 @@ fn fitting_extra_places_does_not_turn_a_tiny_reading_into_zero() {
         fixture.settle();
         let full = value.to_string();
         assert!(fixture.texts().iter().any(|run| run.text == full), "keep {full} visible even in a narrow cell");
+    }
+}
+
+/// A reading that formats as `0.00000001` at eight places fits a cell that has no room for the full `0.000000005`: the
+/// half step is only a zero for the codec when it rounds the stored binary value down, and this one rounds up.
+#[trial]
+fn fitting_extra_places_keeps_a_nonzero_reading_that_fits() {
+    use craft_ui::contract::LeastWidth;
+    let mut fixture = Fixture::new(move |ui| {
+        NumberField::new("Scale", Bind::given(Some(5e-9_f64)))
+            .display_max_decimals(9)
+            .fit_display_decimals(true)
+            .least_width(LeastWidth::Points(80))
+            .show(ui);
+    });
+    fixture.root_value(NumberLook::Plain);
+    fixture.settle();
+    assert!(fixture.texts().iter().any(|run| run.text == "0.00000001"), "the eight-place reading fits: {:?}", fixture.texts());
+}
+
+/// A reading that fits once the gap beside the step arrows is gone keeps all its places: the arrows' gap is no reason to
+/// round it, as the field's own layout drops it before it takes any padding.
+#[trial]
+fn fitting_extra_places_waits_for_the_gap_beside_the_step_arrows_to_go() {
+    use craft_ui::contract::LeastWidth;
+    let value = 1.23456789_f64;
+    let mut fixture = Fixture::new(move |ui| {
+        NumberField::new("Scale", Bind::given(Some(value)))
+            .display_max_decimals(8)
+            .fit_display_decimals(true)
+            .step_arrows(StepArrows::Trailing)
+            .least_width(LeastWidth::Points(90))
+            .show(ui);
+    });
+    fixture.root_value(NumberLook::Plain);
+    fixture.settle();
+    let full = value.to_string();
+    assert!(fixture.texts().iter().any(|run| run.text == full), "the whole reading shows beside the arrows: {:?}", fixture.texts());
+}
+
+/// A focused field keeps the width calculation of an unfitted one: its full text is painted whole inside the field, where
+/// the layout takes the padding the text needs, though its reading at rest was rounded to fit.
+#[trial]
+fn a_focused_field_is_not_narrowed_to_the_fitted_reading() {
+    let value = 1.23456789_f64;
+    let mut fixture = Fixture::new(move |ui| {
+        NumberField::new("Scale", Bind::given(Some(value))).display_max_decimals(8).fit_display_decimals(true).id_salt("scale").show(ui);
+    });
+    fixture.root_value(NumberLook::Plain);
+    fixture.settle();
+    let full = value.to_string();
+    assert!(fixture.texts().iter().all(|run| run.text != full), "the reading at rest is rounded to fit");
+    fixture.key(egui::Key::Tab, egui::Modifiers::NONE);
+    fixture.settle();
+    let run = fixture.texts().iter().find(|run| run.text == full).expect("the full text while editing");
+    assert!(!run.elided, "the full text is not cut");
+    assert!(run.clip.expand(SLACK).contains_rect(run.rect), "the full text {:?} is painted whole inside its clip {:?}", run.rect, run.clip);
+}
+
+/// Selecting the whole fitted reading through AccessKit selects the whole number, in either direction, so replacing it
+/// leaves none of the digits the reading left out ("7", not "7123").
+#[trial]
+fn replacing_the_whole_fitted_reading_replaces_the_whole_number() {
+    use egui::accesskit::{Action, ActionData, ActionRequest, NodeId, Role, TextPosition, TextSelection, TreeId};
+    let value = 12.345678123_f64;
+    for backwards in [false, true] {
+        let stored = Rc::new(Cell::new(Some(value)));
+        let saved = stored.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut scale = saved.get();
+            NumberField::new("Scale", Bind::bound(&mut scale)).display_max_decimals(9).fit_display_decimals(true).id_salt("scale").show(ui);
+            saved.set(scale);
+        });
+        fixture.root_value(NumberLook::Plain);
+        fixture.settle();
+        let field = fixture.by_label("Scale").expect("the field");
+        let reading = fixture.tree().value_of(field.node).expect("the reading").to_owned();
+        let full = value.to_string();
+        assert!(reading != full && full.starts_with(&reading), "the reading {reading:?} leaves out digits of {full:?}");
+        let target = NodeId(field.node.raw());
+        let run = {
+            let tree = fixture.tree();
+            let nodes = &tree.update().nodes;
+            let node = |id: NodeId| nodes.iter().find(|(at, _)| *at == id).map(|(_, node)| node);
+            let children = node(target).expect("the field's node").children();
+            children.iter().copied().find(|id| node(*id).is_some_and(|node| node.role() == Role::TextRun)).expect("a text run")
+        };
+        let end = reading.chars().count();
+        let (anchor, focus) = if backwards { (end, 0) } else { (0, end) };
+        let position = |character_index| TextPosition { node: run, character_index };
+        let selection = TextSelection { anchor: position(anchor), focus: position(focus) };
+        let request =
+            |action, data| Event::AccessKitActionRequest(ActionRequest { action, target_tree: TreeId::ROOT, target_node: target, data: Some(data) });
+        fixture
+            .frame(vec![
+                request(Action::SetTextSelection, ActionData::SetTextSelection(selection)),
+                request(Action::ReplaceSelectedText, ActionData::Value("7".into())),
+            ])
+            .settle();
+        assert_eq!(stored.get(), Some(7.0), "the whole reading was replaced (backwards: {backwards})");
     }
 }

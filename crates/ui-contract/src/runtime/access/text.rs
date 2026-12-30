@@ -40,6 +40,8 @@ pub(crate) struct Line {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TextFacts {
     pub edit_target: Option<egui::IdSalt>,
+    /// The value's own text, when `text` is the part's resting text drawn in its place (a number fitted to its field).
+    pub edit_text: Option<String>,
     /// Whether the text belongs to a multi-line editor rather than a field.
     pub editor: bool,
     pub editor_edits: Option<Vec<(usize, usize, usize)>>,
@@ -116,6 +118,8 @@ pub(crate) struct Report {
     pub owner: u64,
     pub edit_target: Option<egui::IdSalt>,
     pub text: String,
+    /// The value's own text, when `text` is the part's resting text drawn in its place.
+    pub edit_text: Option<String>,
     pub editor: bool,
     entries: Vec<Entry>,
 }
@@ -288,7 +292,14 @@ pub(crate) fn report_text(ctx: &Context, (owner, clip): (Id, Rect), facts: &Text
             for entry in &entries {
                 tables.owners.insert(entry.node, owner);
             }
-            let report = Report { owner, edit_target: facts.edit_target, text: facts.text.clone(), editor: facts.editor, entries };
+            let report = Report {
+                owner,
+                edit_target: facts.edit_target,
+                text: facts.text.clone(),
+                edit_text: facts.edit_text.clone(),
+                editor: facts.editor,
+                entries,
+            };
             tables.reports.insert(owner, Arc::new(report));
         }
     });

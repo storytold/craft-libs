@@ -2200,19 +2200,25 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
                 && self.display_max_decimals.is_some()
                 && self.fixed_decimals.is_none()
                 && self.custom_codec().is_none()
+                && !cx.is_focused()
                 && !self.rests_apart(value, &cx.env)
             {
-                let room = place(cx.content_rect, &cx.style.field, &self.leading, &self.trailing, rtl).text.width();
+                // The room the text has once the adornment gaps are gone and the padding is whole: what `laid_out`
+                // gives a reading before it takes any of the padding.
+                let mut bare = cx.style.field.clone();
+                bare.metrics.gap = 0.0;
+                let room = place(cx.content_rect, &bare, &self.leading, &self.trailing, rtl).text.width();
                 if width > room {
                     // Try only the extra places. A nonzero value must never shrink to a visible zero.
                     let number = self.shown_number(Some(value)).unwrap_or_default();
                     for places in (self.decimals()..ruled.inner.decimals()).rev() {
-                        // Multiplication can round up to the half step even when formatting would round down to zero.
-                        if number != 0.0 && number.abs() * 10_f64.powi(places as i32) <= 0.5 {
-                            break;
-                        }
                         ruled.inner = ruled.inner.at_most(places);
                         let text = ruled.format(value);
+                        // The codec rounds the binary value itself, which a scaled product can misjudge at the half
+                        // step: stop when it writes no nonzero digit for a nonzero number.
+                        if number != 0.0 && number.is_finite() && !text.bytes().any(|byte| matches!(byte, b'1'..=b'9')) {
+                            break;
+                        }
                         let shorter = measure(&text);
                         if shorter <= room {
                             fitted = Some(text);

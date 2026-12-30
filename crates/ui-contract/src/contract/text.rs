@@ -582,8 +582,13 @@ fn serve_access(core: &mut CxCore<'_>, state: &mut TextState, widget: egui::Id, 
                 .and_then(|report| report.selection_chars(&request))
                 .or_else(|| state.rows.as_ref().map(|rows| (rows.reported_chars(anchor), rows.reported_chars(focus))));
             if let Some((anchor, focus)) = chars {
-                // A selection keeps out text inserted at either of its ends; a caret goes after it.
-                let (anchor, focus) = Splice::selection(edits, anchor, focus);
+                // A selection keeps out text inserted at either of its ends; a caret goes after it. A selection of the
+                // whole resting text, which AccessKit read in place of the value's own text, is the whole of that text
+                // however the two differ, in either direction.
+                let (anchor, focus) = match whole_resting(report.as_deref(), &displayed(state, &decl.shown), anchor, focus) {
+                    Some(whole) => whole,
+                    None => Splice::selection(edits, anchor, focus),
+                };
                 adapter::select_displayed(&ctx, state, widget, &decl.shown, anchor, focus);
                 selected = true;
             }
@@ -614,6 +619,19 @@ fn serve_access(core: &mut CxCore<'_>, state: &mut TextState, widget: egui::Id, 
         state.held_selection = adapter::selection(&ctx, widget);
     }
     selected
+}
+
+/// The selection that takes the whole of `now`, from `anchor` to `focus` in the direction the request gave, when the
+/// request selects the whole of the text AccessKit read and that text was the part's resting text, drawn in place of the
+/// value's own text, which `now` still is. A resting text that leaves digits out of the value's text (a number fitted to
+/// its field) then cannot leave them outside the selection a replacement acts on.
+fn whole_resting(report: Option<&text_access::Report>, now: &str, anchor: usize, focus: usize) -> Option<(usize, usize)> {
+    let report = report?;
+    if report.edit_text.as_deref() != Some(now) || (anchor.min(focus), anchor.max(focus)) != (0, report.text.chars().count()) {
+        return None;
+    }
+    let end = now.chars().count();
+    Some(if anchor <= focus { (0, end) } else { (end, 0) })
 }
 
 /// Replaces the selection with `text` for an AccessKit request and commits the draft. Returns false when none of `text`
@@ -758,6 +776,8 @@ fn end_composition(
 
 /// What a field says about itself to AccessKit besides its text.
 struct FieldFacts {
+    /// The value's own text, when the text shown is the part's resting text in its place.
+    edit_text: Option<String>,
     masked: bool,
     read_only: bool,
     enabled: bool,
@@ -765,7 +785,7 @@ struct FieldFacts {
 
 /// The text facts AccessKit reads this pass, built only while AccessKit runs.
 fn facts(core: &CxCore<'_>, state: &mut TextState, widget: egui::Id, out: &adapter::AdapterOut, field: FieldFacts) {
-    let FieldFacts { masked, read_only, enabled } = field;
+    let FieldFacts { edit_text, masked, read_only, enabled } = field;
     if !text_access::exposed(&core.ctx, widget) {
         state.rows = None;
         return;
@@ -777,6 +797,7 @@ fn facts(core: &CxCore<'_>, state: &mut TextState, widget: egui::Id, out: &adapt
     *core.text_access.borrow_mut() = Some(text_access::TextFacts {
         editor_edits: None,
         edit_target: state.edit_target,
+        edit_text,
         editor: false,
         widget,
         text,
@@ -1525,7 +1546,9 @@ fn after_resolve(core: &mut CxCore<'_>, part: &TextPart, pass: TextPass, end: Ru
         crate::runtime::focus::note_draft(&ctx, id);
     }
     let enabled = core.resolved.enabled && part.options.enabled;
-    facts(core, &mut state, widget, &out, FieldFacts { masked: part.options.mask, read_only, enabled });
+    let edit_text =
+        part.options.resting.as_deref().filter(|resting| state.draft.is_none() && out.layout.full() == *resting).map(|_| part.shown.clone());
+    facts(core, &mut state, widget, &out, FieldFacts { edit_text, masked: part.options.mask, read_only, enabled });
     core.text_invalid = state.invalid;
     core.text_misread = state.misread;
     core.text_unparsed = part.options.unparsed.clone().filter(|_| state.invalid);
