@@ -4313,7 +4313,8 @@ These change `SystemClipboard`'s `capture_offer`, `read_paste_from` and `read_fi
 - Selecting a board of another name ends a pick that still previews a preset, and the new board keeps its size.
   `ArtboardBar::edit_target` and `ArtboardProperties::edit_target` are new: with a key for each board, boards that share
   a name are told apart too, for the Size pick and for a value typed into a number field.
-- A size the app sets while a pick previews a preset or Custom ends the pick and stays.
+- A size the app sets while a pick previews a preset or Custom ends the pick and stays. A previewed size the app stores in
+  whole pixels is still the preview.
 
 ### craft-draw: Alt draws an artboard from its centre
 

@@ -15,11 +15,14 @@ use std::rc::Rc;
 
 const PHONE: Size = Size::new(300.0, 500.0);
 const SQUARE: Size = Size::new(100.0, 100.0);
+/// A preset the app stores as `A4_STORED`, in whole pixels.
+const A4: Size = Size::new(595.276, 841.89);
+const A4_STORED: Size = Size::new(595.0, 842.0);
 /// A size no preset has: Size shows Custom.
 const ODD: Size = Size::new(70.0, 90.0);
 
-fn presets() -> [ArtboardPreset; 3] {
-    [ArtboardPreset::new("Phone", PHONE), ArtboardPreset::new("Square", SQUARE), ArtboardPreset::new("Phone Pro", PHONE)]
+fn presets() -> [ArtboardPreset; 4] {
+    [("Phone", PHONE), ("Square", SQUARE), ("Phone Pro", PHONE), ("A4", A4)].map(|(name, size)| ArtboardPreset::new(name, size))
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -28,7 +31,7 @@ enum Widget {
     Section,
 }
 
-/// The app: it gives the shown board every size the widget reports, and keeps the events.
+/// The app: it gives the shown board every size the widget reports, in whole pixels, and keeps the events.
 struct App {
     board: &'static str,
     /// The key it gives the board, for boards that share a name.
@@ -257,16 +260,76 @@ fn a_pick_begun_on_one_board_does_not_resize_the_next() {
     }
 }
 
+/// The app rounds the previewed preset: that is still the preview, and a size of its own after it still ends the pick.
+#[trial]
+fn a_preview_the_app_rounds_keeps_the_pick() {
+    for widget in WIDGETS {
+        let previewing = || {
+            let (mut fixture, app) = shown(widget, ODD);
+            preview(&mut fixture, Key::ArrowDown);
+            for _ in 0..3 {
+                fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+            }
+            assert_eq!(app.borrow().size, A4_STORED, "{widget:?}: A4 previews");
+            (fixture, app)
+        };
+
+        let (mut fixture, app) = previewing();
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!((app.borrow().size, gesture(&app.borrow().events).0), (ODD, ODD), "{widget:?}");
+
+        let (mut fixture, app) = previewing();
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        let (_, last) = gesture(&app.borrow().events);
+        assert_eq!(app.borrow().size, A4_STORED, "{widget:?}");
+        assert!(matches!(last, EditEvent::Commit { before: Mixed::Same(ODD), after: A4_STORED, .. }), "{widget:?}: {last:?}");
+
+        let (mut fixture, app) = previewing();
+        let set = Size::new(594.0, 842.0);
+        app.borrow_mut().size = set;
+        fixture.settle();
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(app.borrow().size, set, "{widget:?}: {:?}", app.borrow().events);
+    }
+}
+
+/// Gives the closed Size field the keyboard focus.
+fn focus_size(fixture: &mut Fixture, widget: Widget) {
+    // The section's header is the first Tab stop, before its Size field.
+    for _ in 0..if matches!(widget, Widget::Section) { 2 } else { 1 } {
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+    }
+}
+
+/// `key` pressed and released, for several keys in one frame.
+fn tap(key: Key) -> [Event; 2] {
+    [true, false].map(|pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE })
+}
+
+/// Escape gives the old size back, so the arrow key after it steps from that size and not from the preview.
+#[trial]
+fn a_step_in_the_frame_of_an_escape_tells_the_size_escape_gave_back() {
+    for widget in WIDGETS {
+        let (mut fixture, app) = shown(widget, ODD);
+        focus_size(&mut fixture, widget);
+        let face = fixture.by_role(Role::COMBO_BOX).first().expect("the Size select").rect.center();
+        fixture.frame(vec![moved(face)]).frame(vec![wheel_lines(-1.0)]).idle(1);
+        assert_eq!(app.borrow().size, PHONE, "{widget:?}: the wheel previews");
+        fixture.frame([tap(Key::Escape), tap(Key::ArrowDown)].concat()).settle();
+        let app = app.borrow();
+        assert_eq!(app.size, PHONE, "{widget:?}");
+        let [.., cancel, step] = &app.events[..] else { panic!("{widget:?}: a cancel and a step: {:?}", app.events) };
+        assert!(matches!(cancel, EditEvent::Cancel { before: Some(Mixed::Same(ODD)), .. }), "{widget:?}: {cancel:?}");
+        assert!(matches!(step, EditEvent::Set { before: Mixed::Same(ODD), after: PHONE, .. }), "{widget:?}: {step:?}");
+    }
+}
+
 #[trial]
 fn two_steps_in_one_frame_each_tell_the_size_before_them() {
     for widget in WIDGETS {
         let (mut fixture, app) = shown(widget, ODD);
-        let down = |pressed| Event::Key { key: Key::ArrowDown, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
-        // The section's header is the first Tab stop, before its Size field.
-        for _ in 0..if matches!(widget, Widget::Section) { 2 } else { 1 } {
-            fixture.key(Key::Tab, Modifiers::NONE).settle();
-        }
-        fixture.frame(vec![down(true), down(false), down(true), down(false)]).settle();
+        focus_size(&mut fixture, widget);
+        fixture.frame([tap(Key::ArrowDown), tap(Key::ArrowDown)].concat()).settle();
         let events = &app.borrow().events;
         let steps = [(ODD, PHONE), (PHONE, SQUARE)];
         let told = events.iter().map(|event| match event {

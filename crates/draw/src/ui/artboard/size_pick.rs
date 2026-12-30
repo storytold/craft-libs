@@ -11,6 +11,8 @@ use egui::{IdSalt, Ui};
 
 /// How far apart two sizes that count as the same may be, in pixels: a rect away from the origin rounds its size.
 const SAME_SIZE: f64 = 1e-6;
+/// How far an app that stores whole pixels may move a previewed size: less than one pixel a side.
+const ROUNDED: f64 = 1.0 - SAME_SIZE;
 
 /// The running Size pick, kept under the Size field.
 #[derive(Clone, Copy, Debug, Default)]
@@ -65,7 +67,11 @@ pub(super) fn size_select(ui: &mut Ui, words: &ArtboardWords, target: Option<IdS
 }
 
 fn same_size(a: Size, b: Size) -> bool {
-    (a.width - b.width).abs() < SAME_SIZE && (a.height - b.height).abs() < SAME_SIZE
+    sizes_within(a, b, SAME_SIZE)
+}
+
+fn sizes_within(a: Size, b: Size, apart: f64) -> bool {
+    (a.width - b.width).abs() < apart && (a.height - b.height).abs() < apart
 }
 
 fn preset_size(presets: &[ArtboardPreset], row: Option<usize>) -> Option<Size> {
@@ -82,9 +88,10 @@ impl SizePick {
         }
     }
 
-    /// Whether `size` is the previewed row's: a preset's own, or for Custom the size the pick began with.
+    /// Whether `size` is the previewed row's, as the app may have rounded it: a preset's own, or for Custom the size
+    /// the pick began with.
     fn previews(&self, presets: &[ArtboardPreset], size: Size) -> bool {
-        self.previewed.and_then(|row| preset_size(presets, row).or(self.began)).is_some_and(|previewed| same_size(previewed, size))
+        self.previewed.and_then(|row| preset_size(presets, row).or(self.began)).is_some_and(|previewed| sizes_within(previewed, size, ROUNDED))
     }
 
     /// The row Size shows: the previewed one while the target has its size, so that an app that resizes on the preview
@@ -94,31 +101,32 @@ impl SizePick {
         previewed.unwrap_or_else(|| presets.iter().position(|preset| same_size(preset.size, shown)))
     }
 
-    /// The select's events as sizes. Every `before` is the size the edit began with.
+    /// The select's events as sizes. Every `before` is the size the edit began with: `shown`, or the one an earlier
+    /// event of this pass left.
     fn sizes(&mut self, picks: EditEvents<Option<usize>>, presets: &[ArtboardPreset], shown: Size) -> EditEvents<Size> {
-        picks.into_iter().filter_map(|pick| self.size_event(pick, presets, shown)).collect()
+        let mut current = shown;
+        let events = picks.into_iter().filter_map(|pick| {
+            let event = self.size_event(pick, presets, current)?;
+            current = event.landed().copied().unwrap_or(current);
+            Some(event)
+        });
+        events.collect()
     }
 
-    /// One event of the select as a size. Custom has no size of its own: it previews the size the pick began with, and
-    /// a pick that ends on it changes nothing.
-    fn size_event(&mut self, pick: EditEvent<Option<usize>>, presets: &[ArtboardPreset], shown: Size) -> Option<EditEvent<Size>> {
-        // After another edit in the same pass, the size before is that edit's preset.
-        let size_before = |before: Mixed<Option<usize>>| match before {
-            Mixed::Same(row) => preset_size(presets, row).unwrap_or(shown),
-            Mixed::Mixed => shown,
-        };
+    /// One event of the select as a size, over a target of the size `current`. Custom has no size of its own: it
+    /// previews the size the pick began with, and a pick that ends on it changes nothing.
+    fn size_event(&mut self, pick: EditEvent<Option<usize>>, presets: &[ArtboardPreset], current: Size) -> Option<EditEvent<Size>> {
         Some(match pick {
-            EditEvent::Begin { id, before, label, doc_key, .. } => {
-                let began = size_before(before);
-                self.began = Some(began);
-                EditEvent::begin(id, Mixed::Same(began), label, doc_key)
+            EditEvent::Begin { id, label, doc_key, .. } => {
+                self.began = Some(current);
+                EditEvent::begin(id, Mixed::Same(current), label, doc_key)
             }
             EditEvent::Update { id, value, .. } => {
                 self.previewed = Some(value);
-                EditEvent::update(id, preset_size(presets, value).or(self.began).unwrap_or(shown))
+                EditEvent::update(id, preset_size(presets, value).or(self.began).unwrap_or(current))
             }
             EditEvent::Commit { id, after, .. } => {
-                let began = Mixed::Same(self.end().unwrap_or(shown));
+                let began = Mixed::Same(self.end().unwrap_or(current));
                 match preset_size(presets, after) {
                     Some(size) => EditEvent::commit(id, began, size),
                     None => EditEvent::cancel(id, CancelReason::Unchanged, Some(began)),
@@ -129,9 +137,7 @@ impl SizePick {
                 let began = self.end().filter(|_| before.is_some());
                 EditEvent::cancel(id, reason, began.map(Mixed::Same))
             }
-            EditEvent::Set { before, after, label, doc_key, .. } => {
-                EditEvent::set(Mixed::Same(size_before(before)), preset_size(presets, after)?, label, doc_key)
-            }
+            EditEvent::Set { after, label, doc_key, .. } => EditEvent::set(Mixed::Same(current), preset_size(presets, after)?, label, doc_key),
             _ => return None,
         })
     }
