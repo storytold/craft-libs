@@ -427,6 +427,7 @@ fn behaviors(w: &mut Writer, x: &mut Exp, ids: &mut Ids, e: &Eff) {
             }
             // As PowerPoint writes it: the shape half fades and grows a little, and comes back.
             "pulse" => {
+                let dur = dur.max(MIN_PULSE);
                 w.tag("p:animEffect").attr("transition", "out").attr("filter", "fade").open();
                 w.open("p:cBhvr", &[]);
                 w.tag("p:cTn").attr("id", ids.next()).attr("dur", dur).attr("tmFilter", "0, 0; .2, .5; .8, .5; 1, 0").empty();
@@ -436,7 +437,7 @@ fn behaviors(w: &mut Writer, x: &mut Exp, ids: &mut Ids, e: &Eff) {
                 let by = (a.amount.filter(|v| v.is_finite() && *v > 0.0).unwrap_or(1.05).clamp(0.01, 100.0) * 100_000.0).round() as i64;
                 w.open("p:animScale", &[]);
                 w.open("p:cBhvr", &[]);
-                w.tag("p:cTn").attr("id", ids.next()).attr("dur", (dur / 2).max(1)).attr("autoRev", 1).attr("fill", "hold").empty();
+                w.tag("p:cTn").attr("id", ids.next()).attr("dur", dur / 2).attr("autoRev", 1).attr("fill", "hold").empty();
                 tgt(w, e.spid, e.paragraph);
                 w.close();
                 w.tag("p:by").attr("x", by).attr("y", by).empty();
@@ -539,13 +540,17 @@ fn effect_par(w: &mut Writer, x: &mut Exp, ids: &mut Ids, e: &Eff, first_in_clic
     w.close();
 }
 
+/// A pulse goes and comes back, a millisecond each way at least.
+const MIN_PULSE: u32 = 2;
+
 fn end_time(e: &Eff) -> u32 {
+    let once = if e.a.effect == "pulse" { e.a.duration_ms.max(MIN_PULSE) } else { e.a.duration_ms };
     let rep = match e.a.repeat {
         0 | 1 => 1,
         u32::MAX => 1,
         n => n.min(100),
     };
-    e.a.delay_ms.saturating_add(e.a.duration_ms.saturating_mul(rep)).min(3_600_000)
+    e.a.delay_ms.saturating_add(once.saturating_mul(rep)).min(3_600_000)
 }
 
 /// click groups → after-groups → effects

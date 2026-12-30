@@ -117,6 +117,33 @@ fn new_effects_do_what_they_say_in_powerpoint() {
     let fly = written(Exit, "flyOut", "b");
     assert!(fly.contains("<p:strVal val=\"ppt_y\"/>") && fly.contains("<p:strVal val=\"1+ppt_h/2\"/>") && !fly.contains("#ppt"));
     let pulse = written(Emphasis, "pulse", "");
-    assert!(pulse.contains("tmFilter=\"0, 0; .2, .5; .8, .5; 1, 0\"") && pulse.contains("<p:by x=\"105000\" y=\"105000\"/>"));
-    assert!(pulse.contains("dur=\"500\"") && pulse.contains("dur=\"250\" autoRev=\"1\""), "{pulse}");
+    // What the fade and the growth say of themselves.
+    let own = |of: &str| {
+        let from = pulse.split_once(&format!("<{of}")).unwrap().1;
+        from.split_once(&format!("</{of}>")).unwrap().0.to_string()
+    };
+    let (fade, scale) = (own("p:animEffect"), own("p:animScale"));
+    assert!(fade.contains("dur=\"500\" tmFilter=\"0, 0; .2, .5; .8, .5; 1, 0\""), "{fade}");
+    assert!(scale.contains("dur=\"250\" autoRev=\"1\"") && scale.contains("<p:by x=\"105000\" y=\"105000\"/>"), "{scale}");
+}
+
+/// The next effect waits for the way back too, however short the pulse is.
+#[test]
+fn an_effect_after_a_short_pulse_starts_when_it_ends() {
+    let mut p = deck();
+    p.slides.truncate(1);
+    let s = Arc::make_mut(&mut p.slides[0]);
+    let of = |effect: &str, start| Animation {
+        shape: s.shapes[0].id,
+        class: craft_pptx::anim::AnimClass::Emphasis,
+        effect: effect.into(),
+        start,
+        duration_ms: 1,
+        repeat: 100,
+        ..Default::default()
+    };
+    let list = vec![of("pulse", AnimStart::OnClick), of("growShrink", AnimStart::AfterPrevious)];
+    (s.transition, s.animations) = (None, list);
+    let xml = crate::common::part(&crate::common::export(&p), "ppt/slides/slide1.xml");
+    assert!(xml.contains("dur=\"1\" autoRev=\"1\"") && xml.contains("<p:cond delay=\"200\"/>"), "{xml}");
 }
