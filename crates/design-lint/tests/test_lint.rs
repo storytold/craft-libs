@@ -1760,6 +1760,12 @@ fn a_limit_is_short_below_five_seconds_and_goes_by_a_name() {
         "assert!(matches!(peer.reply_within(Duration::from_secs(1)), Reply::Frame(_)))",
         "assert_eq!(peer.reply_within(Duration::from_secs(1)), Err(Refused))",
         "assert_eq!(peer.reply_within(Duration::from_secs(1)).unwrap_err().kind(), ErrorKind::Refused)",
+        "assert_eq!(peer.reply_within(Duration::from_secs(1)).unwrap_err(), RecvTimeoutError::Disconnected)",
+        "assert_eq!(Error::Peer(3), peer.reply_within(Duration::from_secs(1)).expect_err(\"a reply\"))",
+        "assert!(!peer.reply_within(Duration::from_secs(1)).is_err())",
+        "assert!(!peer.reply_within(Duration::from_secs(1)).is_none())",
+        "assert!(peer.reply_within(Duration::from_secs(1)).err().is_none())",
+        "assert_eq!(peer.reply_within(Duration::from_secs(1)).err().unwrap().kind(), ErrorKind::Refused)",
     ] {
         assert_eq!(hits(&test(call), &[]), [(SHORT_LIMIT, 4)], "{call}");
     }
@@ -1774,6 +1780,15 @@ fn a_limit_is_short_below_five_seconds_and_goes_by_a_name() {
         "match peer.reply_within(Duration::from_secs(1)) { Ok(reply) => check(reply), _ => panic!(\"no reply\") }",
         "let Ok(reply) = peer.reply_within(Duration::from_secs(1)) else { panic!(\"no reply\") }",
         "stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); let n = stream.read(&mut buffer).unwrap()",
+        "stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); std::io::Read::read_exact(&mut stream, &mut reply).unwrap()",
+        "let result = peer.reply_within(Duration::from_secs(1)); assert!(!result.is_err())",
+        "let error = peer.reply_within(Duration::from_secs(1)).unwrap_err(); assert_eq!(error, RecvTimeoutError::Disconnected)",
+        "let event = peer.next_within(Duration::from_secs(1)).unwrap(); assert!(event.is_some())",
+        "let waits = Waits { short: Duration::from_secs(1), long: LONG }; peer.reply_within(waits.short).unwrap()",
+        "let all = All { waits: Waits { first: Duration::from_secs(1) }, name }; peer.reply(&all.waits).unwrap()",
+        "all.waits.timeout = Duration::from_secs(1); peer.reply(&all.waits).unwrap()",
+        "peer.stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); peer.stream.read_exact(&mut reply).unwrap()",
+        "if let Some(event) = peer.next_within(Duration::from_secs(1)).unwrap() { check(event) } else { panic!(\"no event\") }",
     ];
     for call in sequences {
         assert_eq!(hits(&test(call), &[]), [(SHORT_LIMIT, 4)], "{call}");
@@ -1795,6 +1810,40 @@ fn a_limit_is_short_below_five_seconds_and_goes_by_a_name() {
         "assert!(matches!(peer.reply_within(Duration::from_secs(1)), Err(Error::Peer(text)) if text.contains(\"in time\")))",
         "assert!(matches!(peer.reply_within(Duration::from_secs(1)), Outcome::Hung(_)))",
         "assert!(matches!(peer.reply_within(Duration::from_secs(1)), Err(_)))",
+        "assert!(matches!(peer.reply_within(Duration::from_secs(1)), Err(LinkError::Io(_))))",
+        "stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap(); assert!(Read::read(&mut stream, &mut buffer).is_err())",
+        "let limits = PeerLimits { first: Duration::from_secs(1) }; Peer::new(limits).unwrap()",
+    ] {
+        assert_eq!(hits(&test(call), &[]), [], "{call}");
+    }
+}
+
+/// A test that expects the limit to end the work can look at the outcome in several steps, and a limit counts only for
+/// the call that gets it.
+#[test]
+fn a_limit_that_ends_the_work_is_right_in_every_form() {
+    let test = |call: &str| format!("#[test]\nfn t() {{\n    let peer = TcpListener::bind(ANY).unwrap();\n    {call};\n}}\n");
+    for call in [
+        "let event = peer.next_within(Duration::from_secs(1)).unwrap(); assert!(event.is_none())",
+        "let event = peer.next_within(Duration::from_secs(1)).unwrap(); assert_eq!(event, None)",
+        "let mut event = first; event = peer.next_within(Duration::from_secs(1)).unwrap(); assert!(event.is_none())",
+        "let Ok(event) = peer.next_within(Duration::from_secs(1)) else { panic!(\"no answer\") }; assert!(event.is_none())",
+        "let done = peer.done_within(Duration::from_secs(1)).unwrap(); assert!(!done)",
+        "match peer.next_within(Duration::from_secs(1)).unwrap() { None => {} Some(event) => panic!(\"{event}\") }",
+        "if let Some(event) = peer.next_within(Duration::from_secs(1)).unwrap() { panic!(\"{event}\") }",
+        "while let Some(event) = peer.next_within(Duration::from_secs(1)).unwrap() { seen.push(event) }",
+        "let Some(event) = peer.next_within(Duration::from_secs(1)).unwrap() else { return }",
+        "let error = peer.reply_within(Duration::from_secs(1)).unwrap_err(); assert_eq!(error, RecvTimeoutError::Timeout)",
+        "assert_eq!(peer.reply_within(Duration::from_secs(1)).unwrap_err(), RecvTimeoutError::Timeout)",
+        "assert_eq!(peer.reply_within(Duration::from_secs(1)).unwrap_err(), Kind::TIMED_OUT)",
+        "assert_eq!(peer.reply_within(Duration::from_secs(1)).unwrap_err(), expected)",
+        "assert!(peer.reply_within(Duration::from_secs(1)).err().is_some())",
+        "let error = peer.reply_within(Duration::from_secs(1)).err(); assert!(error.is_some())",
+        "let error = peer.reply_within(Duration::from_secs(1)).err().unwrap(); check(error)",
+        "let error = peer.reply_within(Duration::from_secs(1)).err().unwrap(); assert_eq!(error.kind(), ErrorKind::TimedOut)",
+        "assert!(!peer.reply_within(Duration::from_secs(1)).is_ok())",
+        "let waits = Waits { short: Duration::from_secs(1), long: LONG }; peer.reply_within(waits.long).unwrap()",
+        "let all = All { waits: Waits { first: Duration::from_secs(1) }, rest: LONG }; peer.reply_within(all.rest).unwrap()",
     ] {
         assert_eq!(hits(&test(call), &[]), [], "{call}");
     }

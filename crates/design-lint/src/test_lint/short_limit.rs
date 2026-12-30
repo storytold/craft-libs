@@ -18,7 +18,7 @@ use syn::parse::ParseStream;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned as _;
 use syn::visit::{self, Visit};
-use syn::{BinOp, Block, Expr, ExprCall, ExprMethodCall, FnArg, Item, Lit, Local, Macro, Member, Signature, Stmt, Token, UnOp};
+use syn::{BinOp, Block, Expr, ExprCall, ExprMethodCall, FnArg, Item, Lit, Local, Macro, Member, Pat, Signature, Stmt, Token, UnOp};
 
 use super::{Body, SHORT_LIMIT, Words, evaluated_macro_args, finding, peel};
 use crate::report::Finding;
@@ -219,8 +219,17 @@ impl Expected {
         if says_time || names.iter().any(|name| *name == "None" || ENDED.iter().any(|ended| name.contains(ended))) {
             return Self::Ended;
         }
-        if names.is_empty() { Self::Any } else { Self::Done }
+        // The time that ran out on a socket is an `Err(LinkError::Io(_))` too.
+        if names.iter().all(|name| *name == "Io") { Self::Any } else { Self::Done }
     }
+}
+
+/// The result of work under a limit, or a part of it, that a local holds.
+#[derive(Clone, Default)]
+struct Outcome {
+    limits: Limits,
+    /// Whether the local holds the error, as after `unwrap_err()` or `err()`.
+    error: bool,
 }
 
 /// What a name stood for before a block declared another local with it.
@@ -228,7 +237,7 @@ struct Shadowed {
     name: String,
     duration: Option<Duration>,
     held: Option<Limits>,
-    outcome: Option<Limits>,
+    outcome: Option<Outcome>,
 }
 
 struct Flow<'a> {
@@ -238,11 +247,11 @@ struct Flow<'a> {
     /// The locals that hold a limit: a struct with one, or a socket that got one.
     held: HashMap<String, Limits>,
     /// The locals that hold the result of work under a limit.
-    outcomes: HashMap<String, Limits>,
+    outcomes: HashMap<String, Outcome>,
     /// The limits that are set for the reads of a socket.
     reads: HashSet<Place>,
-    /// The field that each value of a struct expression or an assignment is for.
-    fields: HashMap<Place, String>,
+    /// Where the values of each field are, in struct expressions and assignments: from the first place up to the second.
+    fields: HashMap<String, Vec<(Place, Place)>>,
     /// What the locals of the blocks around the current node hide, in order.
     shadowed: Vec<Shadowed>,
     /// The limits that something has to finish within.
@@ -271,7 +280,7 @@ impl Flow<'_> {
     }
 
     /// Declares a local or a constant in the current block.
-    fn declare(&mut self, name: String, length: Option<Duration>, held: Limits, outcome: Limits) {
+    fn declare(&mut self, name: String, length: Option<Duration>, held: Limits, outcome: Outcome) {
         let duration = match length {
             Some(length) => self.durations.insert(name.clone(), length),
             None => self.durations.remove(&name),
@@ -281,12 +290,41 @@ impl Flow<'_> {
         self.shadowed.push(Shadowed { name, duration, held, outcome });
     }
 
+    /// What a local holds of the result of work under a limit.
+    fn told_by(&self, path: &syn::ExprPath) -> Option<&Outcome> {
+        self.outcomes.get(&path.path.get_ident()?.to_string())
+    }
+
+    /// Whether an expression is the error of a result, or a part of the error.
+    fn is_error(&self, expr: &Expr) -> bool {
+        match peel(expr) {
+            Expr::MethodCall(call) => ["err", "expect_err", "unwrap_err"].iter().any(|name| call.method == name) || self.is_error(&call.receiver),
+            Expr::Path(path) => self.told_by(path).is_some_and(|outcome| outcome.error),
+            _ => false,
+        }
+    }
+
+    /// Notes where the value of a field is.
+    fn field(&mut self, name: &Member, value: &Expr) {
+        if let Member::Named(name) = name {
+            let end = value.span().end();
+            self.fields.entry(name.to_string()).or_default().push((place(value), (end.line, end.column)));
+        }
+    }
+
+    /// Whether a limit is in a value of a field.
+    fn is_in_field(&self, limit: Place, name: &str) -> bool {
+        self.fields.get(name).is_some_and(|values| values.iter().any(|&(start, end)| (start..end).contains(&limit)))
+    }
+
     /// The limits that the work of an expression has to finish within to succeed.
     fn work(&self, expr: &Expr) -> Limits {
         match peel(expr) {
+            // `result.err().unwrap()` needs an error, and a limit that ends the work gives one.
+            _ if self.is_error(expr) => Limits::new(),
             Expr::Await(e) => self.work(&e.base),
             Expr::Try(e) => self.work(&e.expr),
-            Expr::Path(path) => path.path.get_ident().and_then(|name| self.outcomes.get(&name.to_string())).cloned().unwrap_or_default(),
+            Expr::Path(path) => self.told_by(path).map(|outcome| outcome.limits.clone()).unwrap_or_default(),
             Expr::Call(call) => {
                 let Some(name) = call_name(call) else { return Limits::new() };
                 // `TcpStream::connect_timeout(..)` waits up to its limit.
@@ -325,8 +363,11 @@ impl Flow<'_> {
     /// The limits of the work whose outcome an expression tells: its result, or the error of it.
     fn outcome(&self, expr: &Expr) -> Limits {
         match peel(expr) {
+            Expr::Path(path) => self.told_by(path).map(|outcome| outcome.limits.clone()).unwrap_or_default(),
             // The guard and the `WaitTimeoutResult` of a condition variable, also after a panic of another thread.
             Expr::MethodCall(call) if is_unwrapped_wait(call) => of_call(expr, self.limits(&call.receiver)),
+            // `result.err().unwrap()`
+            Expr::MethodCall(call) if succeeds(call) && self.is_error(&call.receiver) => self.outcome(&call.receiver),
             Expr::MethodCall(call) if TELLS.iter().any(|tells| call.method == tells) => self.outcome(&call.receiver),
             Expr::MethodCall(call) if SAME.iter().any(|same| call.method == same) => self.outcome(&call.receiver),
             _ => self.work(expr),
@@ -349,14 +390,30 @@ impl Flow<'_> {
         }
     }
 
-    /// Whether an expression takes the outcome out of work under a limit, so its value no longer waits for anything.
-    fn is_settled(&self, expr: &Expr) -> bool {
-        match peel(expr) {
-            Expr::Try(e) => !self.work(&e.expr).is_empty(),
-            Expr::MethodCall(call) if succeeds(call) || call.method == "unwrap_err" || call.method == "expect_err" => {
-                !self.work(&call.receiver).is_empty()
+    /// What a condition such as `result.is_err()`, or its opposite, says about a result. `None` for another method.
+    fn states(&self, call: &ExprMethodCall, negated: bool) -> Option<Expected> {
+        let method = call.method.to_string();
+        // `result.err().is_some()` says that there is an error.
+        let error = self.is_error(&call.receiver);
+        Some(match (method.as_str(), negated, error) {
+            ("is_ok" | "is_ok_and" | "is_some" | "is_some_and", false, false) | ("is_err" | "is_none", true, false) => Expected::Done,
+            ("is_none", false, true) | ("is_some", true, true) => Expected::Done,
+            ("is_none", false, false) | ("is_some", true, false) => Expected::Ended,
+            ("is_ok" | "is_ok_and" | "is_some" | "is_some_and" | "is_err" | "is_err_and" | "is_none" | "is_none_or", ..) => Expected::Any,
+            _ => return None,
+        })
+    }
+
+    /// Notes that the test goes on when a condition such as `let Some(event) = client.next_event(limit).unwrap()` does
+    /// not hold, which is how a wait without an event ends.
+    fn passes_without(&mut self, cond: &Expr) {
+        match peel(cond) {
+            Expr::Binary(e) if matches!(e.op, BinOp::And(_)) => {
+                self.passes_without(&e.left);
+                self.passes_without(&e.right);
             }
-            _ => false,
+            Expr::Let(e) if is_some(&e.pat) => self.end(self.work(&e.expr)),
+            _ => {}
         }
     }
 
@@ -395,12 +452,12 @@ impl Flow<'_> {
             // `assert!(!timeout.timed_out())` of a condition variable, and `assert!(!watcher.wait(limit))`.
             Expr::Unary(e) if matches!(e.op, UnOp::Not(_)) => match peel(&e.expr) {
                 Expr::MethodCall(call) if call.method == "timed_out" => self.need(self.outcome(&call.receiver)),
+                // `assert!(!result.is_err())`
+                Expr::MethodCall(call) if let Some(expected) = self.states(call, true) => self.expect(expected, self.outcome(&call.receiver)),
                 _ => self.end(self.work(&e.expr)),
             },
-            Expr::MethodCall(call) if ["is_ok", "is_ok_and", "is_some", "is_some_and"].iter().any(|name| call.method == name) => {
-                self.need(self.work(&call.receiver));
-            }
-            Expr::MethodCall(call) if call.method == "is_none" || call.method == "timed_out" => self.end(self.outcome(&call.receiver)),
+            Expr::MethodCall(call) if let Some(expected) = self.states(call, false) => self.expect(expected, self.outcome(&call.receiver)),
+            Expr::MethodCall(call) if call.method == "timed_out" => self.end(self.outcome(&call.receiver)),
             // `assert!(limits.is_empty())`
             Expr::MethodCall(call) if LOOKS.contains(&first_word(&call.method.to_string())) => {}
             Expr::Macro(e) if e.mac.path.is_ident("matches") => self.matches(&e.mac),
@@ -426,7 +483,9 @@ impl Flow<'_> {
                 Expr::Path(path) => path.path.is_ident("None"),
                 _ => false,
             };
-            if result || Words::of(tokens.clone()).has("ErrorKind") {
+            // `assert_eq!(result.unwrap_err(), RecvTimeoutError::Disconnected)`
+            let error = is_variant(expected) && self.is_error(value);
+            if result || error || Words::of(tokens.clone()).has("ErrorKind") {
                 self.expect(Expected::of(tokens), self.outcome(value));
             } else if let Expr::Binary(_) = peel(value) {
                 self.holds(value);
@@ -445,7 +504,7 @@ impl<'ast> Visit<'ast> for Flow<'_> {
         for stmt in &block.stmts {
             if let Stmt::Item(Item::Const(item)) = stmt {
                 let length = duration(&item.expr, &self.durations);
-                self.declare(item.ident.to_string(), length, Limits::new(), Limits::new());
+                self.declare(item.ident.to_string(), length, Limits::new(), Outcome::default());
             }
         }
         visit::visit_block(self, block);
@@ -463,10 +522,13 @@ impl<'ast> Visit<'ast> for Flow<'_> {
         // `else { return }` ends the test without a failure.
         if init.diverge.as_ref().is_some_and(|(_, other)| panics(other) || Words::of(other.to_token_stream()).has("Err")) {
             self.expect(Expected::of(local.pat.to_token_stream()), self.work(&init.expr));
+        } else if init.diverge.is_some() && is_some(&local.pat) {
+            self.end(self.work(&init.expr));
         }
-        let settled = init.diverge.is_some() || self.is_settled(&init.expr);
         let held = self.carried(&init.expr);
-        let outcome = if settled { Limits::new() } else { self.outcome(&init.expr) };
+        // An unwrapped value still tells how the work ended: `Client::next_event` gives `Ok(None)` after its limit.
+        let error = self.is_error(&init.expr) || init.diverge.is_some() && Words::of(local.pat.to_token_stream()).has("Err");
+        let outcome = Outcome { limits: self.outcome(&init.expr), error };
         let length = duration(&init.expr, &self.durations);
         let mut names = Names::default();
         names.visit_pat(&local.pat);
@@ -480,7 +542,7 @@ impl<'ast> Visit<'ast> for Flow<'_> {
         match &*e.left {
             Expr::Path(path) => {
                 let Some(name) = path.path.get_ident().map(ToString::to_string) else { return };
-                let outcome = if self.is_settled(&e.right) { Limits::new() } else { self.outcome(&e.right) };
+                let outcome = Outcome { limits: self.outcome(&e.right), error: self.is_error(&e.right) };
                 self.held.insert(name.clone(), self.carried(&e.right));
                 self.outcomes.insert(name.clone(), outcome);
                 let length = duration(&e.right, &self.durations);
@@ -490,10 +552,16 @@ impl<'ast> Visit<'ast> for Flow<'_> {
                 let (Some(owner), Member::Named(name)) = (root(&e.left), &field.member) else { return };
                 let name = name.to_string();
                 let set = (names_a_limit(&name) && self.is_short(&e.right)).then(|| limit(&e.right));
-                let held = self.held.entry(owner).or_default();
-                held.retain(|(limit, _), _| self.fields.get(limit) != Some(&name));
+                let mut held = self.held.remove(&owner).unwrap_or_default();
+                held.retain(|(limit, _), _| !self.is_in_field(*limit, &name));
                 held.extend(set);
-                self.fields.insert(place(&e.right), name);
+                self.held.insert(owner, held);
+                // The value of `options.limits.retry` is in the field `limits` too.
+                let mut left = &*e.left;
+                while let Expr::Field(field) = peel(left) {
+                    self.field(&field.member, &e.right);
+                    left = &field.base;
+                }
             }
             _ => {}
         }
@@ -502,14 +570,20 @@ impl<'ast> Visit<'ast> for Flow<'_> {
     fn visit_expr_struct(&mut self, e: &'ast syn::ExprStruct) {
         visit::visit_expr_struct(self, e);
         for field in &e.fields {
-            if let Member::Named(name) = &field.member {
-                self.fields.insert(place(&field.expr), name.to_string());
-            }
+            self.field(&field.member, &field.expr);
         }
+    }
+
+    fn visit_expr_while(&mut self, e: &'ast syn::ExprWhile) {
+        visit::visit_expr_while(self, e);
+        self.passes_without(&e.cond);
     }
 
     fn visit_expr_if(&mut self, e: &'ast syn::ExprIf) {
         self.visit_expr(&e.cond);
+        if !e.else_branch.as_ref().is_some_and(|(_, other)| panics(other)) {
+            self.passes_without(&e.cond);
+        }
         let before = self.held.clone();
         self.visit_block(&e.then_branch);
         let then = std::mem::replace(&mut self.held, before);
@@ -551,6 +625,10 @@ impl<'ast> Visit<'ast> for Flow<'_> {
         let mut arms = e.arms.iter().filter(takes_a_timeout).map(|arm| panics(&arm.body)).peekable();
         if arms.peek().is_some() && arms.all(|panics| panics) {
             self.need(self.work(&e.expr));
+        }
+        // `None => {}` for a wait that ends without an event.
+        if e.arms.iter().any(|arm| Expected::of(arm.pat.to_token_stream()) == Expected::Ended && !panics(&arm.body)) {
+            self.end(self.work(&e.expr));
         }
     }
 
@@ -638,6 +716,19 @@ impl<'ast> Visit<'ast> for Mentions<'_> {
         }
     }
 
+    /// `waits.long` is one field: the limits in the other fields of `waits` are not for the call that takes it. A limit in
+    /// no field, such as the one of a socket, counts for every part of its owner.
+    fn visit_expr_field(&mut self, e: &'ast syn::ExprField) {
+        let mut base = Mentions { flow: self.flow, found: Limits::new() };
+        base.visit_expr(&e.base);
+        if let Member::Named(name) = &e.member {
+            let name = name.to_string();
+            let flow = self.flow;
+            base.found.retain(|(limit, _), _| flow.is_in_field(*limit, &name) || !flow.fields.keys().any(|other| flow.is_in_field(*limit, other)));
+        }
+        self.found.extend(base.found);
+    }
+
     fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
         if let Some(limits) = path.path.get_ident().and_then(|name| self.flow.held.get(&name.to_string())) {
             self.found.extend(limits.clone());
@@ -705,9 +796,35 @@ fn owner(call: &ExprCall) -> Option<String> {
     path.path.segments.iter().rev().nth(1).map(|owner| owner.ident.to_string())
 }
 
-/// Whether a call is of an associated function, such as `Client::new(limits)`.
+/// Whether a call is of an associated function, such as `Client::new(limits)`, and not a method of a socket with its type
+/// or trait before it, such as `Read::read_exact(&mut stream, &mut reply)`.
 fn is_constructor(call: &ExprCall) -> bool {
-    owner(call).is_some_and(|owner| owner.starts_with(char::is_uppercase))
+    let reads = call_name(call).is_some_and(|name| READS.contains(&first_word(&name)));
+    owner(call).is_some_and(|owner| {
+        let socket = ["BufRead", "Read"].contains(&owner.as_str()) || IO_TYPES.contains(&owner.as_str());
+        owner.starts_with(char::is_uppercase) && !(socket && reads)
+    })
+}
+
+/// Whether a pattern is `Some(..)`.
+fn is_some(pat: &Pat) -> bool {
+    matches!(pat, Pat::TupleStruct(some) if some.path.is_ident("Some"))
+}
+
+/// Whether an expression names a variant with its type: `RecvTimeoutError::Disconnected`, `Error::Peer(3)`. What a constant
+/// or a function gives is not known.
+fn is_variant(expr: &Expr) -> bool {
+    let path = match peel(expr) {
+        Expr::Path(path) => &path.path,
+        Expr::Struct(value) => &value.path,
+        Expr::Call(call) => match peel(&call.func) {
+            Expr::Path(path) => &path.path,
+            _ => return false,
+        },
+        _ => return false,
+    };
+    let last = path.segments.last().map(|name| name.ident.to_string()).unwrap_or_default();
+    path.segments.len() > 1 && last.starts_with(char::is_uppercase) && last.contains(char::is_lowercase)
 }
 
 /// The local or constant that an expression is, or is a part of.

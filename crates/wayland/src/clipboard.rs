@@ -2533,6 +2533,10 @@ mod tests {
                     read = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
                 }
                 unfocused.push((echoed, read, clip.owns(marker, b"token")));
+                // One wait for an echo that never comes is enough. The comparison below fails.
+                if !echoed {
+                    break;
+                }
             }
             drop(clip);
             stop.store(true, Ordering::SeqCst);
@@ -2676,8 +2680,6 @@ mod tests {
         let mime = "text/plain";
         let marker = "application/x-craft-clipboard-owner";
         let refused = || Err(WriteError::Failed(format!("a Wayland clipboard selection can offer at most {MAX_OFFER_MIMES} formats")));
-        let mut outcomes = Vec::new();
-        let mut expected = Vec::new();
         for order in [server::SelectionOnEnter::Before, server::SelectionOnEnter::After] {
             for count in [MAX_OFFER_MIMES, MAX_OFFER_MIMES + 1, 4 * MAX_OFFER_MIMES] {
                 let (server_end, client_end) = UnixStream::pair().unwrap();
@@ -2717,20 +2719,20 @@ mod tests {
                     read = clip.read(mime, 1024, Instant::now() + READ_TIMEOUT);
                 }
                 let formats = clip.formats().map(|formats| formats.len());
-                outcomes.push((order, count, written, echoed, read, clip.owns(marker, b"token"), clip.owns(marker, b"before"), formats));
+                let outcome = (order, count, written, echoed, read, clip.owns(marker, b"token"), clip.owns(marker, b"before"), formats);
                 drop(clip);
                 stop.store(true, Ordering::SeqCst);
                 server_thread.join().unwrap();
 
-                expected.push(if count <= MAX_OFFER_MIMES {
+                let expected = if count <= MAX_OFFER_MIMES {
                     (order, count, Ok(()), true, Ok(Some(b"own".to_vec())), Ok(Some(true)), Ok(Some(false)), Ok(count))
                 } else {
                     (order, count, refused(), true, Ok(Some(b"before".to_vec())), Ok(Some(false)), Ok(Some(true)), Ok(2))
-                });
+                };
+                // In the loop, so that an echo that never comes costs one wait and not one for each count.
+                assert_eq!(outcome, expected);
             }
         }
-
-        assert_eq!(outcomes, expected);
     }
 
     #[test]
