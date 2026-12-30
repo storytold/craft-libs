@@ -137,7 +137,7 @@ fn checked_texels(width: u32, height: u32, limits: GBufferLimits) -> Result<usiz
 /// An empty vector with room for `n` values, or an error when the memory cannot be reserved.
 fn reserved<T>(n: usize) -> Result<Vec<T>> {
     let mut v = Vec::new();
-    v.try_reserve_exact(n).map_err(|e| GeomError::Invalid(format!("G-buffer memory for {n} values: {e}")))?;
+    v.try_reserve_exact(n).map_err(|_| GeomError::OutOfMemory("G-buffer texels"))?;
     Ok(v)
 }
 
@@ -454,8 +454,8 @@ struct BoundaryHit {
 }
 
 /// The error of a list of boundary hits that cannot grow.
-fn boundary_memory(e: std::collections::TryReserveError) -> GeomError {
-    GeomError::Invalid(format!("G-buffer boundary hits: {e}"))
+fn boundary_memory(_: std::collections::TryReserveError) -> GeomError {
+    GeomError::OutOfMemory("G-buffer boundary hits")
 }
 
 /// The directions from a texel center into a triangle that holds it on its boundary, at most half
@@ -593,7 +593,7 @@ fn last_listings(mesh: &Mesh, material: usize) -> Result<Vec<Range<usize>>> {
         }
         while let Some((&start, &end)) = covered.range(r.start..=r.end).next() {
             if start > lo {
-                out.try_reserve(1).map_err(|e| GeomError::Invalid(format!("G-buffer triangle ranges: {e}")))?;
+                out.try_reserve(1).map_err(|_| GeomError::OutOfMemory("G-buffer triangle ranges"))?;
                 out.push(lo..start);
             }
             lo = lo.max(end);
@@ -601,7 +601,7 @@ fn last_listings(mesh: &Mesh, material: usize) -> Result<Vec<Range<usize>>> {
             covered.remove(&start);
         }
         if lo < r.end {
-            out.try_reserve(1).map_err(|e| GeomError::Invalid(format!("G-buffer triangle ranges: {e}")))?;
+            out.try_reserve(1).map_err(|_| GeomError::OutOfMemory("G-buffer triangle ranges"))?;
             out.push(lo..r.end);
         }
         if let Some(pieces) = out.get_mut(first_piece..) {
