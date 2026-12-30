@@ -2782,4 +2782,13 @@ fn a_q_element_gets_its_quotation_marks() {
     // Its CSS can take them away, and an unclosed one ends with its paragraph.
     assert_eq!(text("<style>q { quotes: none }</style><p><q>bare</q></p>"), ["bare"]);
     assert_eq!(text("<p><q>open</p><p>next</p>"), ["“open”", "next"]);
+    // So can the CSS around it, unless its own brings them back.
+    assert_eq!(text("<div style='quotes:none'><q>bare</q> <q style='quotes:auto'>marked</q></div>"), ["bare “marked”"]);
+}
+
+#[test]
+fn a_page_break_before_a_q_is_before_its_mark() {
+    let blocks = parse("<p><q style='break-before:page'>first</q></p><p>next</p>").blocks;
+    let breaks: Vec<bool> = blocks.iter().map(|b| matches!(b, FBlock::Para(p) if p.page_break)).collect();
+    assert_eq!(breaks, [true, false]);
 }

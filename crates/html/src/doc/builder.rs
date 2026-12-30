@@ -50,6 +50,8 @@ struct El {
     used: bool,
     /// The marks a `<q>` shows before and after its text.
     quotes: Option<(char, char)>,
+    /// `quotes: none` is in force, for this element and what it holds.
+    no_quotes: bool,
 }
 
 struct TableB {
@@ -891,10 +893,18 @@ impl<'r> Builder<'r> {
         self.start_para().inlines.push(Inline::Ruby { base, ruby, fmt: f });
     }
 
-    /// The quotation marks a `<q>` shows around its text: single ones inside another's. None when
-    /// its CSS takes them away (`quotes: none`).
-    fn quotes_of(&self, name: &str, css: &str) -> Option<(char, char)> {
-        if name != "q" || decls(css).filter(|(k, _)| k == "quotes").last().is_some_and(|(_, v)| v.eq_ignore_ascii_case("none")) {
+    /// Whether an element's CSS, or what it inherits, takes quotation marks away (`quotes: none`).
+    fn no_quotes(&self, css: &str) -> bool {
+        let inherited = self.stack.last().is_some_and(|e| e.no_quotes);
+        decls(css).filter(|(k, _)| k == "quotes").last().map_or(inherited, |(_, v)| match v.to_ascii_lowercase().as_str() {
+            "inherit" | "unset" => inherited,
+            v => v == "none",
+        })
+    }
+
+    /// The quotation marks a `<q>` shows around its text: single ones inside another's.
+    fn quotes_of(&self, name: &str, no_quotes: bool) -> Option<(char, char)> {
+        if name != "q" || no_quotes {
             return None;
         }
         let outer = self.stack.iter().filter(|e| e.name == "q").count();
@@ -1439,10 +1449,9 @@ impl<'r> Builder<'r> {
         let spacing =
             if (kind != ElKind::Inline || self.page) && !matches!(name, "body" | "html") { block_spacing(&css) } else { Spacing::default() };
         let auto_margins = self.page && (name == "p" || matches!(kind, ElKind::Heading(_)));
-        let quotes = self.quotes_of(name, &css);
-        if let Some((start, _)) = quotes {
-            self.push_quote(start, &fmt);
-        }
+        let no_quotes = self.no_quotes(&css);
+        let quotes = self.quotes_of(name, no_quotes);
+        let start_quote = quotes.map(|(start, _)| (start, fmt.clone()));
         self.stack.push(El {
             name: name.to_string(),
             kind,
@@ -1456,7 +1465,12 @@ impl<'r> Builder<'r> {
             page_break_after,
             used: false,
             quotes,
+            no_quotes,
         });
+        // With the element open, as its own CSS also applies to the paragraph the mark starts.
+        if let Some((start, fmt)) = start_quote {
+            self.push_quote(start, &fmt);
+        }
     }
 
     pub(super) fn end(&mut self, name: &str) {
