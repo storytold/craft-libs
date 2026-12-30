@@ -687,6 +687,7 @@ fn image_sequences_name_their_first_image() {
         shot("file:///m/plates", "sh020.", 1, 4),
         shot("file:///m/plates/", "handles.", -5, 4),
         shot("plates%20b/", "sh030.", 7, 0),
+        shot("file:///m/plates", "wide.", 3, 21),
     ];
     let track = serde_json::json!({"OTIO_SCHEMA": "Track.1", "kind": "Video", "children": shots});
     let doc = serde_json::json!({"OTIO_SCHEMA": "Timeline.1", "tracks": {"OTIO_SCHEMA": "Stack.1", "children": [track]}}).to_string();
@@ -696,12 +697,43 @@ fn image_sequences_name_their_first_image() {
     let clips = &p.sequence(imported.sequences[0]).unwrap().video_tracks[0].items;
     let files: Vec<_> = clips.iter().map(|c| media_key(p, c.item)).collect();
     // what the official library's `target_url_for_image_number(0)` gives for each
-    assert_eq!(files, ["/m/plates/sh010.1001.exr", "/m/plates/sh020.0001.exr", "/m/plates/handles.-0005.exr", "/proj/plates b/sh030.7.exr"]);
+    let wide = format!("/m/plates/wide.{:0>21}.exr", 3);
+    assert_eq!(files, ["/m/plates/sh010.1001.exr", "/m/plates/sh020.0001.exr", "/m/plates/handles.-0005.exr", "/proj/plates b/sh030.7.exr", &wide]);
     for clip in clips {
         let info = &p.item(clip.item).unwrap().as_media().unwrap().info;
         assert_eq!(info.kind, MediaKind::ImageSequence);
         assert_eq!(info.video.as_ref().unwrap().frame_rate, FrameRate::FPS_25);
         assert_eq!(clip.source_in, FrameRate::FPS_25.tick_of(10));
+    }
+}
+
+/// A sequence, its first image on its own and the same images at another rate are three media, in any
+/// order; the same sequence again is the same media.
+#[trial]
+fn an_image_sequence_is_not_its_first_image() {
+    let range = serde_json::json!({"OTIO_SCHEMA": "TimeRange.1", "start_time": {"OTIO_SCHEMA": "RationalTime.1", "rate": 24.0, "value": 0},
+        "duration": {"OTIO_SCHEMA": "RationalTime.1", "rate": 24.0, "value": 24}});
+    let clip =
+        |media: serde_json::Value| serde_json::json!({"OTIO_SCHEMA": "Clip.2", "source_range": range, "media_references": {"DEFAULT_MEDIA": media}});
+    let sequence = |rate: f64| {
+        clip(
+            serde_json::json!({"OTIO_SCHEMA": "ImageSequenceReference.1", "target_url_base": "file:///m/", "name_prefix": "a.", "name_suffix": ".exr",
+            "start_frame": 1, "frame_step": 1, "rate": rate, "frame_zero_padding": 4}),
+        )
+    };
+    let image = clip(serde_json::json!({"OTIO_SCHEMA": "ExternalReference.1", "target_url": "file:///m/a.0001.exr"}));
+    let shots = [sequence(24.0), image, sequence(25.0), sequence(24.0)];
+    for order in [[0, 1, 2, 3], [1, 2, 0, 3]] {
+        let track = serde_json::json!({"OTIO_SCHEMA": "Track.1", "kind": "Video", "children": order.map(|i: usize| shots[i].clone())});
+        let doc = serde_json::json!({"OTIO_SCHEMA": "Timeline.1", "tracks": {"OTIO_SCHEMA": "Stack.1", "children": [track]}}).to_string();
+        let (imported, _) = import(doc.as_bytes(), Format::Otio, None).unwrap();
+        let p = &imported.project;
+        let clips = &p.sequence(imported.sequences[0]).unwrap().video_tracks[0].items;
+        let media = |shot: usize| clips[order.iter().position(|&i| i == shot).unwrap()].item;
+        let info = |shot: usize| &p.item(media(shot)).unwrap().as_media().unwrap().info;
+        assert_eq!(media(0), media(3), "{order:?}");
+        assert_eq!([0, 1, 2].map(|i| info(i).kind == MediaKind::ImageSequence), [true, false, true], "{order:?}");
+        assert_eq!([0, 2].map(|i| info(i).video.as_ref().unwrap().frame_rate), [FrameRate::FPS_24, FrameRate::FPS_25], "{order:?}");
     }
 }
 

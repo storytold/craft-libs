@@ -801,8 +801,8 @@ fn first_image_url(r: &Value) -> String {
     let slash = if folder.is_empty() || folder.ends_with('/') { "" } else { "/" };
     let first = number("start_frame").unwrap_or(1);
     let sign = if first < 0 { "-" } else { "" };
-    // no image number has more digits than an i64
-    let digits = number("frame_zero_padding").unwrap_or(0).clamp(0, 20) as usize;
+    // no file system has names of more than 255 characters
+    let digits = number("frame_zero_padding").unwrap_or(0).clamp(0, 255) as usize;
     format!("{folder}{slash}{prefix}{sign}{:0digits$}{suffix}", first.unsigned_abs())
 }
 
@@ -1141,7 +1141,8 @@ impl Imp<'_, '_, '_> {
                 let url = if image_sequence { first_image_url(r) } else { r.get("target_url").and_then(Value::as_str).unwrap_or("").to_string() };
                 let path = resolve_url(&url, self.opts.base_dir);
                 let display = if name.is_empty() { file_name(&path).to_string() } else { name.clone() };
-                let key = format!("file:{path}");
+                // The first image on its own, and the same images at another rate, are other media.
+                let key = if image_sequence { format!("sequence:{}/{}:{path}", rate.num, rate.den) } else { format!("file:{path}") };
                 let existed = self.b.find_media(&key);
                 let id = self.b.file_media(&key, &display, &path, &spec, None);
                 if existed.is_none() {
