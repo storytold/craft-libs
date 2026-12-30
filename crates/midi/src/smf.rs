@@ -256,12 +256,9 @@ fn warn(warnings: &mut Option<&mut Vec<String>>, what: String) {
     }
 }
 
-/// Whether `rest`, what follows the last track the header counts, is the blocks Cakewalk ends its
-/// files with: `$$`, a big-endian block number, a little-endian length and the data. Read as a
-/// chunk, one can claim far more bytes than the file has.
-fn is_cakewalk_tail(rest: &[u8]) -> bool {
-    rest.starts_with(b"$$\0") && !rest.windows(4).any(|w| w == b"MTrk")
-}
+/// The start of the blocks Cakewalk ends its files with: `$$`, a big-endian block number, a
+/// little-endian length and the data. Read as a chunk, one can claim far more bytes than the file has.
+const CAKEWALK_BLOCK: &[u8] = b"$$\0";
 
 /// Strict (`warnings` is `None`): any damage is an error. Lenient: damage is a warning.
 fn read(bytes: &[u8], mut warnings: Option<&mut Vec<String>>) -> Result<(Smf, Extra), MidiError> {
@@ -303,9 +300,12 @@ fn read(bytes: &[u8], mut warnings: Option<&mut Vec<String>>) -> Result<(Smf, Ex
     let (mut end, mut seen, mut lyrics) = (0i64, 0usize, 0usize);
     let mut over_limit = false;
 
+    // Found once: a search from each block would take time by the square of the file's size.
+    let last_track = bytes.windows(4).rposition(|w| w == b"MTrk");
     while !cur.is_empty() {
         let chunk_at = cur.at();
-        if seen >= declared.max(1) && is_cakewalk_tail(bytes.get(cur.pos..).unwrap_or_default()) {
+        let is_block = bytes.get(cur.pos..).is_some_and(|rest| rest.starts_with(CAKEWALK_BLOCK));
+        if is_block && seen >= declared && last_track.is_none_or(|at| at < cur.pos) {
             break;
         }
         let head = cur.bytes(4).and_then(|id| Ok((id, cur.u32()?)));

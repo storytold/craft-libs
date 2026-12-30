@@ -289,6 +289,18 @@ fn cakewalks_blocks_after_the_last_track_do_not_spoil_the_song() {
     assert!(read_smf(&one.chain(cakewalk[song.len()..].iter().copied()).collect::<Vec<_>>()).is_err());
     // So is a further track the header does not count, behind those blocks.
     assert!(read_smf(&[&cakewalk[..], &track(&body(67))].concat()).is_err());
+    // A header that counts no track has none missing.
+    let none = header(1, 0, 96);
+    assert_eq!(read_smf(&[&none[..], &cakewalk[song.len()..]].concat()), read_smf(&none));
+}
+
+/// Would take minutes if each block searched the rest of the file for a track.
+#[test]
+fn a_track_behind_many_cakewalk_blocks_is_read_quickly() {
+    let body = [0x00, 0x90, 60, 100, 0x10, 0x80, 60, 0];
+    let blocks = b"$$\x00\x10\x00\x00\x00\x00".repeat(1 << 17);
+    let bytes = [&file(0, 96, &[body.to_vec()])[..], &blocks, &track(&body)].concat();
+    assert_eq!(read_smf(&bytes).unwrap().tracks.len(), 2);
 }
 
 #[test]
