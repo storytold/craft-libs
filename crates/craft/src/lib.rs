@@ -331,6 +331,8 @@ pub use craft_mime as mime;
 pub use craft_naming as naming;
 #[cfg(feature = "native-crash")]
 pub use craft_native_crash as native_crash;
+#[cfg(feature = "ndof")]
+pub use craft_ndof as ndof;
 #[cfg(feature = "nest")]
 pub use craft_nest as nest;
 #[cfg(feature = "nightly")]

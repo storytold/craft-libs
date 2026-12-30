@@ -349,3 +349,21 @@ The media catalog tests generate their OP-Atom files and Broadcast Wave recordin
 The OP-Atom rename regression in `crates/aaf/src/aaf/tests.rs` generates its AAF edits and both mono MXFs at runtime from literal identifiers and synthetic PCM samples. The fixture generator and inputs are original Craft-Libs test material under MIT OR Apache-2.0.
 
 The Samsung SRW tests in `crates/raw/tests/it/srw_corpus.rs` use external CC0-1.0 photographs contributed to [raw.pixls.us](https://raw.pixls.us/). The test lists their repository IDs and sensor hashes. The files were downloaded from the site's repository and verified against its published SHA-256 checksums. No photographs are bundled.
+
+## Linux 3D mouse support
+
+The SpaceNav reader in `craft-ndof` uses the Rust standard library. Its implementation and
+synthetic tests are original work under MIT OR Apache-2.0. The event definitions follow
+the [public SpaceNav documentation](https://spacenav.sourceforge.net/man_libspnav/)
+and [native packet layout](https://docs.rs/spnav-rs/0.1.1/spnav_rs/protocol/index.html).
+
+## Windows 3D mouse support
+
+The shared 3D mouse reader uses [hidapi 2.6.7](https://crates.io/crates/hidapi/2.6.7)
+with the `windows-native` feature (MIT). Copyright 2017 The hidapi-rs Developers.
+The optional driver connection uses [WinSafe 0.0.29](https://crates.io/crates/winsafe/0.0.29)
+with the `advapi` and `oleaut` features (MIT). Both copyright and license notices are in [NOTICE](NOTICE).
+
+The packet decoder moved from [CADCraft](https://github.com/storytold/cadcraft/blob/e8f0de32736020ae7111b483753c6899385937dc/apps/cadcraft/src/spacemouse/motion.rs)
+(MIT OR Apache-2.0, used under MIT). The Windows tests use original synthetic HID
+reports for combined and split motion and button transitions.

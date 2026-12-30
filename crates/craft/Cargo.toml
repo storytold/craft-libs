@@ -268,6 +268,7 @@ craft-crop-geom = { workspace = true, optional = true }
 craft-pathops = { workspace = true, optional = true }
 craft-trace = { workspace = true, optional = true }
 craft-asr = { workspace = true, optional = true }
+craft-ndof = { workspace = true, optional = true }
 craft-nest = { workspace = true, optional = true }
 craft-naming = { workspace = true, optional = true }
 craft-scanner = { workspace = true, optional = true }
@@ -872,6 +873,8 @@ mime-detect = ["mime", "craft-mime/detect"]
 naming = ["dep:craft-naming"]
 
 native-crash = ["dep:craft-native-crash"]
+
+ndof = ["dep:craft-ndof"]
 
 nest = ["dep:craft-nest"]
 nest-voxel = ["nest", "craft-nest/voxel"]
