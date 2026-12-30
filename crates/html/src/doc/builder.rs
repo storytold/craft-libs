@@ -149,7 +149,18 @@ fn declares_border(attrs: &[(String, String)], css: &str, is_table: bool) -> boo
             _ => continue,
         };
         let value = value.to_ascii_lowercase();
-        let on = !value.is_empty() && !value.split_whitespace().any(|tok| matches!(tok, "none" | "hidden" | "0" | "0px" | "0pt"));
+        // Split at white space outside parentheses: the numbers of a colour function
+        // (`rgb(255 0 0)`) are not the border's width.
+        let mut depth = 0usize;
+        let mut components = value.split(|c: char| {
+            match c {
+                '(' => depth += 1,
+                ')' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            depth == 0 && c.is_whitespace()
+        });
+        let on = !value.is_empty() && !components.any(|tok| matches!(tok, "none" | "hidden" | "0" | "0px" | "0pt"));
         if let Some(s) = sides.get_mut(set) {
             s.fill(on);
         }

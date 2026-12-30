@@ -94,6 +94,35 @@ fn borderless_tables_get_no_grid_style() {
     assert_eq!(table_style("<style>table { border: 1px solid }</style><table style='border:none'><tr><td>a</table>").as_deref(), Some(""));
 }
 
+/// storytold/craft-libs#13109: the numbers inside a colour function are not the border's width, so
+/// a `0` among them does not turn the border off.
+#[test]
+fn a_zero_inside_a_border_colour_function_does_not_make_the_table_borderless() {
+    for bordered in [
+        "<table style='border: 1px solid rgb(255 0 0)'><tr><td>a</table>",
+        "<table style='border:1px solid rgb(0 0 0)'><tr><td>a</table>",
+        "<table style='border: RGB( 0 0 0 / 50% ) solid 1px'><tr><td>a</table>",
+        "<table><tr><td style='border: 1px solid rgb(0 0 0)'>a</table>",
+        "<table style='border-bottom: 2px solid rgb(0 128 0)'><tr><td>a</table>",
+        "<table><tr><td style='border-left: thin dotted hsl(0 100% 50%)'>a</table>",
+        "<style>table { border: 1px solid rgb(255 0 0) }</style><table><tr><td>a</table>",
+    ] {
+        assert_eq!(table_style(bordered).as_deref(), Some("TableGrid"), "{bordered}");
+    }
+    // A zero width, `none` and `hidden` beside such a colour still turn the border off.
+    for borderless in [
+        "<table style='border: 0 solid rgb(255 0 0)'><tr><td>a</table>",
+        "<table style='border: rgb(255 0 0) solid 0px'><tr><td>a</table>",
+        "<table style='border: 1px none rgb(0 0 0)'><tr><td>a</table>",
+        "<table style='border: 1px hidden rgb(255 0 0)'><tr><td>a</table>",
+        "<table><tr><td style='border-top: 0pt solid rgb(0 0 0)'>a</table>",
+        "<table style='border-bottom: 1px solid rgb(0 0 0); border-bottom: none'><tr><td>a</table>",
+        "<table style='border: 1px solid rgb(0 0 0); border: rgb(0 0 0) none'><tr><td>a</table>",
+    ] {
+        assert_eq!(table_style(borderless).as_deref(), Some(""), "{borderless}");
+    }
+}
+
 #[test]
 fn borderless_tables_export_without_cell_borders() {
     // #438: a table without grid style and borders writes no cell borders and reopens borderless.
