@@ -393,6 +393,35 @@ fn the_wheel_over_a_locked_thumb_moves_the_nearest_unlocked_one() {
     assert_eq!(focused(&fixture), Some(0), "the wheel did not focus the thumb it moved");
 }
 
+/// Alt on the wheel moves one half of a split thumb alone, also where the thumb reports Alt.
+#[trial]
+fn alt_on_the_wheel_moves_a_half_alone_where_the_thumb_reports_alt() {
+    let values = Rc::new(RefCell::new(Mixed::each([40.0, 60.0])));
+    let travel = Rc::new(Cell::new(Rangef::NOTHING));
+    let (shown, seen) = (Rc::clone(&values), Rc::clone(&travel));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut values = shown.borrow_mut();
+        let thumbs = [Thumb::new("low").split().alt_reports(), Thumb::new("high").alt_reports()];
+        let row = ThumbRow::new(Bind::bound(&mut *values), 0.0..=255.0).step(1.0).thumbs(thumbs).label("Blend");
+        seen.set(row.show_at(ui, FIELD).travel);
+    });
+    fixture.motion(MotionMode::Off).settle();
+    let low = Pos2::new(travel.get().min + travel.get().span() * 40.0 / 255.0, FIELD.center().y);
+    fixture.click_at(low).settle();
+    fixture.hold(Modifiers::ALT).frame(vec![pointer::moved(low)]);
+    let wheel = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::new(0.0, 10.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::ALT,
+        source: egui::MouseWheelSource::Wheel,
+    };
+    fixture.frame(vec![wheel]);
+    let [low, high] = values.borrow().map(|value| value.same().copied().unwrap_or(f64::NAN));
+    assert!(low > 40.0, "the half under the pointer moves: {low}");
+    assert_eq!(high, 60.0, "the other half stays");
+}
+
 /// A drag reports its thumb held until the release, and the pass of the release reports none.
 #[trial]
 fn the_release_of_a_drag_reports_no_thumb_held() {

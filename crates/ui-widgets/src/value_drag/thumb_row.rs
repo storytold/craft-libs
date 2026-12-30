@@ -1326,8 +1326,9 @@ impl<const N: usize> Component for ThumbRow<'_, N> {
                 if falling {
                     moved.scroll = -moved.scroll;
                 }
-                // Alt on a thumb that reports it is the report, not the fine scale: the wheel moves it a whole step.
-                if rules.thumbs[thumb].alt_reports {
+                // Alt on a thumb that reports it is the report, not the fine scale: the wheel moves it a whole step. On a
+                // split thumb Alt still moves the half alone, which is a whole step too.
+                if rules.thumbs[thumb].alt_reports && rules.partner(thumb).is_none() {
                     moved.mods.alt = false;
                 }
                 cx.set(rules.apply(&RowOp::new(thumb, ThumbOp::Wheel(moved, rtl)), &current(&*cx)));
