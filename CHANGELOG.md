@@ -7769,6 +7769,18 @@ Breaking (migrate as shown):
   `wasm32` a range whose sum overflows `usize` is reported as out of range instead of
   overflowing. The remaps rely on this check.
 
+### craft-scanner: classic TWAIN drivers on Windows
+
+- Scan from Windows scanners that have only a classic TWAIN driver (`twain`): `installed`, `TwainScanner::open`,
+  `prepare` and `TwainJob::acquire`, one BMP file per page. It uses the TWAIN manager (`TWAINDSM.dll`) in the
+  app's own folder or the Windows system folder, ships none of it, and loads nothing until the app lists drivers,
+  opens one or scans.
+- A TWAIN driver runs inside the app, so a `DriverMarker` file records each load. After a run that ended with the
+  manager or a driver loaded, listing, opening and scanning return the new `ErrorKind::ConfirmReload` until the person
+  agrees to load it again.
+- The calls into the driver are in `src/twain/ffi.rs`, the crate's one `unsafe` module (RFC-0137). The crate's README
+  describes stops, sources, page sizes and drivers that do not close.
+
 ### craft-scanner: document acquisition
 
 - Move the reusable part of PdfCraft's scanner work (storytold/pdfcraft#9274) into a shared crate.

@@ -32,12 +32,16 @@ pub enum ErrorKind {
     Address,
     /// The scan reached a page or data limit.
     Limit,
+    /// TWAIN was loaded when the app last stopped without closing it. Load it again only once the person
+    /// has been told why and agreed (`twain::DriverMarker` on Windows).
+    ConfirmReload,
     Other,
 }
 
-/// A single scanner job whose end could not be confirmed: an eSCL submission, or the job of a Linux
-/// scanner driver that was killed while it ran or whose end was not seen. Every copy identifies
-/// only this job, so a late acknowledgement cannot clear a later one.
+/// A single scanner job whose end could not be confirmed: an eSCL submission, the job of a Linux
+/// scanner driver that was killed while it ran or whose end was not seen, or a TWAIN driver whose
+/// job may still be running or that did not close. Every copy identifies only this job, so a late
+/// acknowledgement cannot clear a later one.
 #[derive(Clone, Debug)]
 pub struct DeviceCheck(std::sync::Arc<std::sync::atomic::AtomicBool>);
 

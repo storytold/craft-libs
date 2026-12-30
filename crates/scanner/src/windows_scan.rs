@@ -216,6 +216,7 @@ fn area_profiles(mode: Source, min: (u32, u32), areas: &[Size], colour: Colour, 
             escl: None,
             native_route: 0,
             wia_area: Some(area),
+            twain: false,
         });
     }
     profiles
@@ -352,7 +353,8 @@ pub struct WindowsScan {
     pub warning: Option<String>,
     pub pdf: bool,
     pub dpi: f64,
-    /// Windows.Devices.Scanners has no deskew setting, so a feeder scan reports [`Deskew::Unavailable`].
+    /// Windows.Devices.Scanners has no deskew setting, so a feeder scan reports [`Deskew::Unavailable`]; a
+    /// scanner's TWAIN driver may offer it ([`crate::twain`]).
     pub deskew: Deskew,
     /// The source the pages came from: for an automatic source, the feeder (one side or both) or the glass it
     /// turned to.

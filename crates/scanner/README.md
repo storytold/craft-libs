@@ -1,8 +1,8 @@
 # craft-scanner
 
 Document acquisition from scanners: the [Mopria eSCL protocol](https://mopria.org/mopria-escl-specification)
-over the local network, installed Windows scanners through `Windows.Devices.Scanners`, and SANE drivers on Linux
-through the system's `scanimage`. Not available on wasm32.
+over the local network, installed Windows scanners through `Windows.Devices.Scanners` or a classic TWAIN driver,
+and SANE drivers on Linux through the system's `scanimage`. Not available on wasm32.
 
 On Linux, install `scanimage` separately. The system's `/bin/cat` holds the driver's process group
 during cancellation by waiting on a private pipe. It receives no scanner data. The driver starts
@@ -63,7 +63,15 @@ process. A folder left to be removed once its driver stops, which then cannot be
   moves to a new address, or to select a replacement scanner, start with a new client, read fresh
   capabilities and confirm the settings again. The hostname remains available for TLS.
 - `windows_scan` and `linux_scan`: the same capabilities, settings and progress events for installed drivers.
-  Windows uses the system scanner API. A driver available only through TWAIN is outside this crate.
+  Windows uses the system scanner API, and `twain` reaches a scanner whose driver is available only through
+  TWAIN. `twain` loads the TWAIN manager the user installed (`TWAINDSM.dll`) from the app's own folder or the
+  Windows system folder, never `PATH` or the working folder, at run time and ships, links and reads none of it.
+  It is loaded by its full path, so one the app's process has already loaded from elsewhere is not used. A
+  64-bit app can use only 64-bit TWAIN drivers. Each TWAIN session enters a single-threaded COM apartment, which
+  some drivers need; listing and opening run on the calling thread, so call `twain::installed` and
+  `TwainScanner::open` from a thread that is not already in the multithreaded apartment: on a thread that is,
+  they return `Unsupported` and load nothing. Scans run on a thread of
+  their own.
   A Windows scanner stores the device ID. Inspection, preparation and acquisition each open it on the
   calling thread. A thread outside any apartment joins the process's multithreaded apartment; a
   caller's own apartment is kept. This works on 32-bit and 64-bit Windows. Only acquisition submits a job.
@@ -221,6 +229,19 @@ interface uses, run
 `cargo test -p craft-scanner --features route-tests real_route_backend` to exercise the system
 lookup. The route query does not require a scanner or send it a packet.
 
+## Testing a TWAIN scanner
+
+The default tests use scripted drivers and a stand-in TWAIN manager. On Windows with a TWAIN driver
+and its scanner, put a page on the glass and two or more sheets in the feeder and run
+`cargo test -p craft-scanner --features twain-hardware-tests a_real_twain_driver -- --ignored --nocapture`
+with `CRAFT_TWAIN_DEVICE` set to part of the driver's product name. Build for the driver's width;
+a 32-bit driver needs `--target i686-pc-windows-msvc`. The test plants a crash marker and checks
+that nothing loads, then lists and opens, and asks for a glass scan while the feeder holds paper: it
+is refused where the driver senses paper in its feeder, and otherwise scans the glass's one page.
+It then cancels a feeder scan after its first page and, once the device has rested, scans the glass
+again, for one page. Where that is refused, as the driver senses sheets the cancel left in the feeder,
+the test scans those sheets instead. A scan that is not cancelled must finish without a failure.
+
 ## Shared contract and maintenance
 
 PdfCraft is the first identified consumer. It supplies the picker, confirmation, PDF inspection and
@@ -234,13 +255,15 @@ Under [RFC-0010](https://github.com/storytold/craft-contrib/blob/main/rfcs/0010-
 with PdfCraft as the first consumer because acquisition and device ownership require a shared backend
 contract. The craft-libs maintainers own compatibility, releases and security updates, and will review
 continued shared ownership at the first release after adoption if no second app has adopted it.
-No exception to workspace lints is needed.
+The crate's one lint exception is TWAIN's: under
+[RFC-0137](https://github.com/storytold/craft-contrib/blob/main/rfcs/0137-windows-twain-unsafe.md) its `Cargo.toml`
+copies the workspace lints with `unsafe_code = "deny"` instead of `"forbid"`, allowed only in `src/twain/ffi.rs`.
 
 ## Limits and network boundary
 
 - Routes using the same physical device ID through `with_device_id` share a lease and cooldown in this
   process. Other processes, including another instance of the same app, can still submit a scan.
-- Inspect `check_before_retry()` on `Acquisition`, `SaneScan` and `ScanError`. A returned `DeviceCheck`
+- Inspect `check_before_retry()` on `Acquisition`, `SaneScan`, `TwainScan` and `ScanError`. A returned `DeviceCheck`
   means the previous submission or release is unconfirmed; on Linux, that the driver was killed
   while it still ran, or ended in a way the scan could not see, which can leave its job open on the scanner. Keep the documents that arrived.
   The same device key remains blocked after cooldown (`ErrorKind::CheckRequired`). Only after
@@ -318,24 +341,81 @@ No exception to workspace lints is needed.
   `SaneScanner::with_device_id` exclude one another.
 - A configured device ID and its eSCL endpoint share the job reservation, idle check and
   cooldown. A connection refusal before submission leaves both free.
-- A feeder can pull sheets slightly crooked. A SANE feeder scan
+- A feeder can pull sheets slightly crooked. A TWAIN feeder scan asks the driver to straighten its pages
+  (`ICAP_AUTOMATICDESKEW`, counted only when the driver's setting reads back as on), and a SANE feeder scan
   turns on the driver's own on/off deskew option when it lists one. Every result's `deskew` says whether the
   pages were asked for straight. eSCL's scan request and `Windows.Devices.Scanners` have no such setting: their
   feeder scans report `Deskew::Unavailable`, which an app should pass on to the user. This crate does not
   straighten pages itself. `Settings::with_straightening(false)` turns the driver's straightening off, so the
-  pages arrive as fed. A SANE driver that keeps straightening on anyway reports `Deskew::StillOn`.
+  pages arrive as fed. A TWAIN or SANE driver that keeps straightening on anyway reports `Deskew::StillOn`.
 - `Source::Auto`, offered when a scanner has a glass and a feeder, scans the feeder when it holds paper and
   the glass otherwise, with the settings both accept. eSCL uses the same peer for the feeder status
   check, submission and any glass retry. If a hostname cannot be reached to select a peer, the scan
   stops. Once a peer is selected, a failed status request or missing feeder state selects the glass
   even when paper is loaded, with a warning identifying the source.
-  Windows and SANE try the feeder first and turn to the glass only if it reports no paper before
+  Windows, TWAIN and SANE try the feeder first and turn to the glass only if it reports no paper before
   any page arrives. `WindowsJob::acquire` holds the reservation internally. Glass fallback runs only
   while it holds that reservation. If the feeder reports no paper and Windows does not confirm that
-  the feeder job stopped, the glass scan does not start and the scan returns `Busy`.
+  the feeder job stopped, the glass scan does not start and the scan returns `Busy`. TWAIN turns to
+  the glass only when the driver never started the feeder scan or has disabled it. Once a stop was asked it does
+  not, whether the driver's settings, its start or its first transfer found the feeder empty: the empty feeder is
+  then the scan's error, with that attempt's stop outcome.
+  A TWAIN glass scan is refused with `ErrorKind::Unsupported`, before the scan starts, when the driver
+  reports both that its feeder senses paper and that it holds some: such a driver may scan the feeder's
+  sheets for a glass scan. Opening a TWAIN driver, and every scan, turns off the settings by which it chooses the
+  source or the colour mode itself, which it may remember from an earlier session. A scan is `Unsupported` when the
+  driver goes on choosing the colour mode, or goes on choosing the source and does not say whether its feeder holds
+  paper.
   A jam or other fault is the scan's error. `Source::AutoDuplex`, offered when the feeder scans both sides, does the
   same with a two-sided feeder scan. Its resolutions are those both sources take; for a scanner that advertises
   very many resolution ranges, `Capabilities::resolutions_complete` says when that comparison hit its bound.
+- A TWAIN scan gives up when the driver reports no page ready within two minutes. `cancelled` is checked during that
+  wait and between pages. A page transfer in progress cannot be interrupted, since TWAIN offers no way to abort it.
+  A caller that needs a hard time bound runs the scan where it can abandon it, such as another process. The scan runs on a
+  thread of its own, which handles the driver's window messages, so the calling thread's own messages stay in its
+  queue. `report` and `cancelled` still run on the calling thread. Read `TwainScan::stop` for retained pages and
+  `ScanError::stop_outcome` for a failed scan, as for Windows: `StopOutcome::Cancelled` means the driver disabled
+  the scan after the stop, and `StopOutcome::Unconfirmed` that it did not, so the scanner may still be running.
+  A scan stopped before the driver was told to start is `ErrorKind::Cancelled` with no stop outcome.
+  When the driver showed its own window, where the person may change the source, `TwainScan::source` and
+  `ScanError::stop_outcome` name the one the driver reported once a page was ready, and the one asked for when it
+  reported none, as in a scan stopped before then. A driver that cannot say which source it uses after showing that
+  window ends the scan as `ErrorKind::Unsupported`, as its pages cannot be named. `TwainScan::dpi` is the first
+  page's horizontal resolution, whatever later pages report (`TwainScan::page_dpi`). When the driver gave that page
+  none, it is the requested resolution if the driver's window stayed hidden, and 0 if the driver showed its window. A
+  page over half an inch wider or longer than the paper chosen, by its `page_dpi`, is kept, and `TwainScan::warning`
+  says so; a smaller excess, or a page of unknown resolution, gets no such warning.
+  The driver is asked to keep its progress window off as well as its settings window, since progress goes to
+  `report` and a stop comes from `cancelled`; a driver without that setting still scans, and may show its window.
+- A TWAIN driver runs inside the app, so a driver that crashes takes the open documents with it (RFC-0137).
+  Nothing loads the TWAIN manager or a driver until called: call `twain::installed` only when the person opens
+  TWAIN scanning or asks to list TWAIN scanners, never at startup or in background discovery, and
+  `TwainScanner::open` only once they pick a scanner. Both take a `twain::DriverMarker`, a file the app chooses,
+  and a scanner's jobs keep the one it was opened with. It records what is loading and empties on a clean close or
+  cancel. If the app stopped with the manager or a driver loaded, listing, opening and acquiring return
+  `ErrorKind::ConfirmReload` without loading anything until the app
+  shows the person `DriverMarker::left_over` and they agree, then calls `DriverMarker::confirm_reload` with the
+  `LeftOver` they were shown. A marker that records another load by then, even a later load of the same driver, is
+  not cleared, and returns `ConfirmReload` again. A driver that does not close keeps the marker as well, also when
+  the scan ended by a panic; the device then takes no job until the app has checked that it is idle, and a
+  job by another route under the same device ID is refused with that check (`ScanError::check_before_retry`). A
+  TWAIN job is refused before that, with no check: as `Busy` while the driver is left open, as below, and else as
+  `ConfirmReload`. A driver that does not close after `TwainScanner::open` read what it offers leaves the same
+  check, which the open's error names, on the driver and on the device it was opened under; no job was sent, so
+  neither rests. A manager or driver left open stays loaded
+  in the app, so listing, opening and acquiring then return `Busy` until the app is restarted: agreeing to reload
+  answers the marker for the next run and does not let this one call the driver again. While the app runs with
+  a driver left open it keeps the marker locked: another instance that shares the marker gets `Busy`, not
+  `ConfirmReload`, and loads nothing until this one has stopped.
+- `TwainScanner::open` takes a driver's product name, and opens the driver only when one installed driver has
+  that name: where two share it, neither is opened (`ErrorKind::Unsupported`), as nothing says which the person
+  picked. A scan opens the driver again by that name, and only while it still names the maker it named when it
+  was opened (`ErrorKind::NotInstalled` otherwise). A manager that lists more than 256 drivers is an error, in
+  `twain::installed` too: its list was not read to the end.
+- Reading what a driver offers sends it settings, so `TwainScanner::open` is refused while a job of that driver
+  runs (`Busy`) or waits for its check (`CheckRequired`) in this process. When the driver's physical device is
+  known, `TwainScanner::open_with_device_id` names it before the read, which is then refused beside another
+  route's job on that device as well; `with_device_id` names it only afterwards.
 
 Choosing a device, confirming a scan, building a PDF from the pages and every user-visible decision
 stay in each app. Acquisition errors use `ScanError`. Its `message()` gives an English explanation and
