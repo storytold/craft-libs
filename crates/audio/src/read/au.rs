@@ -2,7 +2,7 @@
 //! big-endian 32-bit fields, a text of any length, and big-endian samples up to the end.
 
 use super::source::Src;
-use crate::pcm::PcmKind;
+use crate::pcm::{PcmKind, be_u32};
 use crate::{AudioError, AudioInfo, ChannelLayout, CodecId, Container, Result, SampleFormat};
 
 /// The fixed fields: `.snd`, where the samples start, their length, encoding, rate and channels.
@@ -31,7 +31,13 @@ pub(crate) fn is_au(b: &[u8]) -> bool {
 
 /// Read the header of the Sun audio file in `src`.
 pub(crate) fn parse(src: &Src<'_>) -> Result<AuLayout> {
-    let field = |i: u64| src.be_u32(i * 4).ok_or_else(|| AudioError::Malformed("Sun audio header cut short".into()));
+    let cut_short = || AudioError::Malformed("Sun audio header cut short".into());
+    let size = src.size();
+    if size < HEADER {
+        return Err(cut_short());
+    }
+    let header = src.read(0, HEADER as usize)?;
+    let field = |i: usize| be_u32(&header, i * 4).ok_or_else(cut_short);
     let (start, length, encoding, rate, channels) = (u64::from(field(1)?), field(2)?, field(3)?, field(4)?, field(5)?);
     if start < HEADER {
         return Err(AudioError::Malformed(format!("Sun audio samples start at {start}, inside the header")));
@@ -54,7 +60,8 @@ pub(crate) fn parse(src: &Src<'_>) -> Result<AuLayout> {
         27 => (CodecId::ALaw, int(2), SampleFormat::Compressed, Some(a_law)),
         other => return Err(AudioError::Unsupported(format!("Sun audio encoding {other}"))),
     };
-    let there = src.size().saturating_sub(start);
+    let there =
+        size.checked_sub(start).ok_or_else(|| AudioError::Malformed(format!("Sun audio samples start at {start}, past the end of the file")))?;
     let length = if length == UNKNOWN_LENGTH { there } else { u64::from(length).min(there) };
     let frame_bytes = (if expand.is_some() { 1 } else { kind.bytes() as u64 }) * u64::from(channels);
     let layout = match channels {

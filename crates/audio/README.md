@@ -529,7 +529,7 @@ match craft_audio::decode(&bytes, None) {
 | Opus | native | native, packets (`opus::Encoder`; no file writer) |
 | AC-3, E-AC-3 | native | native; `.ac3` / `.eac3` through `encode` / `FileEncoder`, packets through `ac3::encoder::Encoder` |
 | Vorbis | native in Ogg; symphonia in Matroska | native, Ogg Vorbis files (`encode_ogg_vorbis`) |
-| ADPCM, A-law, µ-law (A-law and µ-law in AU: native) | symphonia | — |
+| ADPCM, A-law, µ-law (in AU: A-law and µ-law native, ADPCM not read) | symphonia | — |
 
 | Container | Demuxer | Timing |
 |---|---|---|

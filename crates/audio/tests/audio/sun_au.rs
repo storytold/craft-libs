@@ -71,7 +71,11 @@ fn a_file_that_cannot_be_read_is_an_error() {
         bytes[field * 4..field * 4 + 4].copy_from_slice(&value.to_be_bytes());
         assert!(matches!(decode(&bytes, Some("au")), Err(AudioError::Malformed(_))), "field {field} = {value}");
     }
-    for cut in 0..28 {
+    for cut in 0..4 {
         assert!(decode(&good[..cut], Some("au")).map_or(0, |(_, audio)| audio.frames()) == 0, "cut at {cut}");
+    }
+    // Cut in the header, or before the samples it says there are.
+    for cut in 4..28 {
+        assert!(matches!(decode(&good[..cut], Some("au")), Err(AudioError::Malformed(_))), "cut at {cut}");
     }
 }
