@@ -74,8 +74,8 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Scene> {
         let args = step_arguments(entity_body);
         match entity_name.as_str() {
             "SI_UNIT" => {
-                if let Some(scale) = parse_si_length_unit(&args) {
-                    length_units.insert(id, LengthUnitDecl::Si(scale));
+                if let Some(decl) = si_length_decl(&args) {
+                    length_units.insert(id, decl);
                 }
             }
             "LENGTH_MEASURE_WITH_UNIT" | "MEASURE_WITH_UNIT" => {
@@ -563,14 +563,14 @@ fn si_prefix_scale(prefix: &str) -> Option<f64> {
     }
 }
 
-/// Parse `SI_UNIT(prefix, name)` arguments, returning `Some(metres_per_unit)` when `name` is `.METRE.`.
-fn parse_si_length_unit(args: &[&str]) -> Option<f64> {
+/// Declaration for `SI_UNIT(prefix, name)` arguments when `name` is `.METRE.` (`None` for other
+/// quantities). A metre with a prefix this reader does not know is a length of unknown scale.
+fn si_length_decl(args: &[&str]) -> Option<LengthUnitDecl> {
     let prefix = args.first()?;
-    let unit = args.get(1)?.trim();
-    if !unit.eq_ignore_ascii_case(".METRE.") {
+    if !args.get(1)?.trim().eq_ignore_ascii_case(".METRE.") {
         return None;
     }
-    si_prefix_scale(prefix)
+    Some(si_prefix_scale(prefix).map_or(LengthUnitDecl::Unsupported, LengthUnitDecl::Si))
 }
 
 /// Parse `LENGTH_MEASURE(25.4)` or a plain positive finite float.
@@ -643,14 +643,14 @@ fn complex_components(body: &str) -> Vec<(String, &str)> {
 fn record_complex_unit_entity(id: u64, entity_body: &str, length_units: &mut HashMap<u64, LengthUnitDecl>, unit_contexts: &mut Vec<Vec<u64>>) {
     let components = complex_components(entity_body);
     let mut is_length = false;
-    let mut si_scale: Option<f64> = None;
+    let mut si_decl: Option<LengthUnitDecl> = None;
     let mut conversion_measure: Option<u64> = None;
     for (name, raw_args) in &components {
         match name.as_str() {
             "LENGTH_UNIT" => is_length = true,
             "SI_UNIT" => {
                 let args = step_arguments(raw_args);
-                si_scale = parse_si_length_unit(&args);
+                si_decl = si_length_decl(&args);
             }
             "CONVERSION_BASED_UNIT" => {
                 let args = step_arguments(raw_args);
@@ -663,8 +663,8 @@ fn record_complex_unit_entity(id: u64, entity_body: &str, length_units: &mut Has
         }
     }
     if is_length {
-        let decl = if let Some(scale) = si_scale {
-            LengthUnitDecl::Si(scale)
+        let decl = if let Some(decl) = si_decl {
+            decl
         } else if let Some(measure_id) = conversion_measure {
             LengthUnitDecl::Conversion(measure_id)
         } else {
@@ -696,6 +696,9 @@ fn resolve_length_unit(id: u64, length_units: &HashMap<u64, LengthUnitDecl>, mea
     }
 }
 
+/// Metres per coordinate unit. A file that declares no units at all is read as metres; once it
+/// assigns units explicitly, a length that cannot be resolved is refused, as the writer would
+/// otherwise declare metres for coordinates of unknown size.
 fn resolve_file_length_scale(
     length_units: &HashMap<u64, LengthUnitDecl>,
     measures: &HashMap<u64, (f64, u64)>,
@@ -715,10 +718,15 @@ fn resolve_file_length_scale(
 
     if !unit_contexts.is_empty() {
         for context in unit_contexts {
+            let mut has_length = false;
             for &unit_id in context {
                 if length_units.contains_key(&unit_id) {
                     record(resolve_length_unit(unit_id, length_units, measures, 8)?)?;
+                    has_length = true;
                 }
+            }
+            if !has_length {
+                return Err(Error::Unsupported("STEP: the unit context assigns no length unit this reader can resolve".into()));
             }
         }
     } else if !length_units.is_empty() {

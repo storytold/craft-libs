@@ -253,3 +253,27 @@ fn step_rejects_unsupported_and_conflicting_length_units() {
         ENDSEC;END-ISO-10303-21;";
     assert!(matches!(step::read(conflicting, &Limits::default()), Err(Error::Unsupported(_))));
 }
+
+#[test]
+fn step_assumes_metres_only_when_no_units_are_declared() {
+    let file = |units: &str| {
+        format!(
+            "ISO-10303-21;DATA;\
+            #1=CARTESIAN_POINT('',(0.,0.,0.));#2=CARTESIAN_POINT('',(1.,0.,0.));#3=CARTESIAN_POINT('',(0.,1.,0.));\
+            #4=POLY_LOOP('',(#1,#2,#3));{units}ENDSEC;END-ISO-10303-21;"
+        )
+    };
+    assert!(step::read(file("").as_bytes(), &Limits::default()).is_ok(), "unitless input keeps the metre fallback");
+
+    let context = "#11=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#10))REPRESENTATION_CONTEXT('Context','3D'));";
+    assert!(step::read(file(&format!("#10=SI_UNIT(.MILLI.,.METRE.);{context}")).as_bytes(), &Limits::default()).is_ok());
+    for (what, units) in [
+        ("a dangling unit reference", context.to_owned()),
+        ("only an angle unit", format!("#10=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));{context}")),
+        ("an unknown prefix on a simple metre", format!("#10=SI_UNIT(.BOGUS.,.METRE.);{context}")),
+        ("an unknown prefix on a complex metre", format!("#10=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.BOGUS.,.METRE.));{context}")),
+        ("an unknown prefix without a context", "#10=SI_UNIT(.BOGUS.,.METRE.);".to_owned()),
+    ] {
+        assert!(matches!(step::read(file(&units).as_bytes(), &Limits::default()), Err(Error::Unsupported(_))), "{what} must be refused");
+    }
+}
