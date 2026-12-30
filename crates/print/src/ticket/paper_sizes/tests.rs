@@ -80,6 +80,15 @@ fn a_postscript_custom_size_is_listed_at_its_own_width_and_height() {
     assert_eq!(listed_from(&postscript_custom(), Some(set)), [("PSCustomMediaSize".into(), 612_000, 254_000, true)]);
 }
 
+/// Fails when a PostScript height parameter is treated as a missing side of a standard paper.
+#[trial]
+fn a_standard_paper_with_a_postscript_height_parameter_takes_the_ticket_size() {
+    let a4 = option("k:ISOA4", "A4", &(value("MediaSizeWidth", "210000") + &reference("PSHeight")));
+    assert!(listed_from(&a4, None).is_empty());
+    let set = ticket(&a4, &[("PSHeight", "250000")]);
+    assert_eq!(listed_from(&a4, Some(set)), [("ISOA4".into(), 210_000, 250_000, true)]);
+}
+
 /// Fails when a custom size the ticket does not choose is dropped or takes the parameter's default.
 #[trial]
 fn a_custom_size_the_ticket_does_not_choose_has_the_size_of_the_paper_it_does() {
@@ -154,6 +163,84 @@ fn small_and_repeated_sheets_are_listed_and_sheets_without_a_size_are_not() {
     .concat();
     let label = ("Label".to_string(), 12_000, 6_000, false);
     assert_eq!(listed_from(&options, None), [label.clone(), label, ("Dot".into(), 1, 5_080_000, false)]);
+}
+
+/// Fails when a standard paper with one side is dropped, or is not turned the way the driver gives it.
+#[trial]
+fn a_standard_paper_with_one_side_is_listed_at_its_standard_size() {
+    let letter = sheet("k:NorthAmericaLetter", "Letter", "215900", "279400");
+    let listed = |a4: String| listed_from(&(letter.clone() + &a4), None).split_off(1);
+    let (upright, turned) = ([("ISOA4".to_string(), 210_000, 297_000, false)], [("ISOA4".to_string(), 297_000, 210_000, false)]);
+    assert_eq!(listed(sheet("k:ISOA4", "A4", "210000", "0")), upright);
+    assert_eq!(listed(sheet("k:ISOA4", "A4 210 x 297 mm", "0", "297250")), upright, "a height within the tolerance");
+    assert_eq!(listed(sheet("k:ISOA4", "A4", "297000", "0")), turned);
+    assert_eq!(listed(sheet("k:ISOA4", "A4", "0", "210000")), turned);
+    assert_eq!(listed(option("k:ISOA4", "A4", &value("MediaSizeWidth", "210000"))), upright, "the height is missing");
+    assert_eq!(
+        listed(format!(r#"<f:Option name="k:ISOA4">{}</f:Option>"#, value("MediaSizeWidth", "210000") + &value("MediaSizeHeight", "0"))),
+        upright,
+        "no display name"
+    );
+}
+
+#[trial]
+fn a_paper_with_both_sides_keeps_its_size_when_another_is_completed() {
+    let options = sheet("k:ISOA4", "A4", "210100", "297000") + &sheet("k:NorthAmericaLetter", "Letter", "215900", "0");
+    assert_eq!(listed_from(&options, None), [("ISOA4".into(), 210_100, 297_000, false), ("NorthAmericaLetter".into(), 215_900, 279_400, false)]);
+}
+
+#[trial]
+fn a_roll_with_a_ticket_height_does_not_hide_a_standard_paper_with_one_side() {
+    let roll = option("k:Roll", "A4", &(value("MediaSizeWidth", "210000") + &reference("MediaSizeHeight")));
+    let options = roll + &sheet("k:ISOA4", "A4", "210000", "0");
+    assert_eq!(listed_from(&options, None), [("ISOA4".into(), 210_000, 297_000, false)]);
+}
+
+/// Fails when a paper with one side is listed although a job on that size would not print on it.
+#[trial]
+fn a_paper_with_one_side_that_is_not_the_standard_one_is_left_out() {
+    for (name, label, width, height) in [
+        ("k:ISOA4", "A4", "209749", "0"),
+        // Within the tolerance of 210 mm, not of the 595.28 points a list in points gives for it.
+        ("k:ISOA4", "A4", "209750", "0"),
+        ("k:ISOA4", "A4 Extra", "210000", "0"),
+        ("v:ISOA4", "A4", "210000", "0"),
+        ("k:ISOA4", "A4", "0", "0"),
+        ("k:ISOA4", "A4", "210000", "-1"),
+        ("k:ISOA4", "A4", "210000", "wide"),
+        ("k:ISOA4Rotated", "A4", "297000", "0"),
+    ] {
+        assert!(listed_from(&sheet(name, label, width, height), None).is_empty(), "{name} {label:?} {width} x {height}");
+    }
+    let parameter = option("k:ISOA4", "A4", &(value("MediaSizeWidth", "210000") + &reference("MediaSizeHeight")));
+    assert!(listed_from(&parameter, None).is_empty(), "a height a ticket sets");
+    let a4 = sheet("k:ISOA4", "A4", "210000", "0");
+    let both = a4.clone() + &sheet("v:A4", "A4", "210000", "297000");
+    assert_eq!(listed_from(&both, None), [("A4".into(), 210_000, 297_000, false)], "the driver's full A4 is the one a job takes");
+    for twin in [a4.clone(), sheet("k:Other", "A4", "210000", "0"), sheet("k:Other", "A4", "210000", "wide")] {
+        assert!(listed_from(&(a4.clone() + &twin), None).is_empty(), "a job can't tell it from {twin}");
+    }
+    let unprefixed = a4.replace(r#"name="k:ISOA4""#, &format!(r#"xmlns="{NS_PSK}" name="ISOA4""#));
+    assert!(listed_from(&unprefixed, None).is_empty(), "a name a job reads in no namespace");
+}
+
+/// Fails when an option that has both fixed sides is no longer read by its first width and height.
+#[trial]
+fn a_postscript_size_beside_fixed_sides_is_still_read_from_the_ticket() {
+    let fixed = value("MediaSizeWidth", "210000") + &value("MediaSizeHeight", "297000");
+    let options = option("k:PSCustomMediaSize", "Custom", &(reference("PSWidth") + &reference("PSHeight") + &fixed));
+    let set = ticket(&postscript_custom(), &[("PSWidth", "612000"), ("PSHeight", "254000")]);
+    assert_eq!(listed_from(&options, Some(set)), [("PSCustomMediaSize".into(), 612_000, 254_000, true)]);
+}
+
+/// Fails when papers that share their known side get each other's size.
+#[trial]
+fn standard_papers_that_share_their_known_side_are_told_apart_by_name() {
+    let options = sheet("k:NorthAmericaLegal", "Legal", "215900", "0") + &sheet("k:NorthAmericaLetter", "Letter", "215900", "0");
+    assert_eq!(
+        listed_from(&options, None),
+        [("NorthAmericaLegal".into(), 215_900, 355_600, false), ("NorthAmericaLetter".into(), 215_900, 279_400, false)]
+    );
 }
 
 /// Fails when the list stops at the 256 sheets of `windows_paper_catalog`, or never stops.

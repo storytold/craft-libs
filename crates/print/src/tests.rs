@@ -537,6 +537,18 @@ fn the_driver_dialog_returns_the_paper_and_orientation_the_user_changed() {
         Some(DriverSheet { size: Some((100_100, 150_000)), landscape: None }),
         "a custom size edited a little"
     );
+    let a4_sheet = sheet_settings(Some(1), Some(9), Some(A4), 0);
+    let near_a4 = sheet_settings(Some(1), Some(256), Some((2101, 2970)), 0);
+    let wider_a4 = Some(DriverSheet { size: Some((210_100, 297_000)), landscape: None });
+    for number in [None, Some(0)] {
+        let sides = sheet_settings(Some(1), number, Some((2101, 2970)), 0);
+        assert_eq!(sheet_chosen(&a4_sheet, &sides), wider_a4, "to sides under the number {number:?}");
+        assert_eq!(sheet_chosen(&sides, &a4_sheet), a4, "from sides under the number {number:?}");
+    }
+    assert_eq!(sheet_chosen(&a4_sheet, &near_a4), wider_a4, "a listed paper changed to a custom one of nearly its size");
+    assert_eq!(sheet_chosen(&by_number, &near_a4), wider_a4, "a paper given by its number alone");
+    assert_eq!(sheet_chosen(&near_a4, &a4_sheet), a4, "and a custom one changed to the listed paper");
+    assert_eq!(sheet_chosen(&a4_sheet, &sheet_settings(Some(1), Some(256), Some(A4), 0)), unchanged, "a custom size equal to the listed paper");
     // A paper of the driver's that it doesn't list, given its sides after another option changed.
     let unlisted = sheet_settings(Some(1), Some(700), None, 0);
     assert_eq!(sheet_chosen(&unlisted, &sheet_settings(Some(1), Some(700), Some((800, 1200)), 7)), unchanged, "the same number");
