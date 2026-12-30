@@ -14,6 +14,8 @@ use std::ops::Range;
 /// One text editing widget.
 pub(crate) struct Edit<'a> {
     pub id: Id,
+    /// The component that shows the widget: the widget's state outlives it for a while (`text_fields`).
+    pub owner: Id,
     pub rect: Rect,
     /// The buffer; `None` shows `text` read-only.
     pub text: &'a mut String,
@@ -111,6 +113,7 @@ pub(crate) struct Shown {
 pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) -> Shown {
     let Edit {
         id,
+        owner,
         rect,
         text,
         read_only,
@@ -146,6 +149,7 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         cut,
         idle,
     } = edit;
+    super::text_fields::note(ui.ctx(), owner, id);
     let cut = cut.filter(|_| !multiline && galley.is_none());
     // The same font and optical size as a label of the same role: one text path.
     let tokens = &env.tokens;
@@ -505,6 +509,26 @@ struct IdlePlace {
 /// The key of a widget's [`IdlePlace`] in its temp data.
 fn idle_key(id: Id) -> Id {
     id.with("craft_text_idle")
+}
+
+/// The key of a multi-line widget's scroll in its temp data, `(offset, most)`: the offset, and the most it can scroll
+/// as its last pass found it. The text part owns both.
+pub(crate) fn scroll_key(id: Id) -> Id {
+    id.with("craft_text_scroll")
+}
+
+/// Drops where the widget's last idle run put its line: the next pass that shows the widget runs it.
+pub(super) fn forget_idle_place(ctx: &Context, id: Id) {
+    drop(super::memory::take_boxed::<IdlePlace>(ctx, idle_key(id)));
+}
+
+/// Drops everything kept of the widget `id`: its caret, selection, undo history and scroll.
+pub(super) fn forget(ctx: &Context, id: Id) {
+    forget_idle_place(ctx, id);
+    discard_display_cursor(ctx, id);
+    drop(super::memory::take_boxed::<(f32, f32)>(ctx, scroll_key(id)));
+    // The removal of a persisted value does not hand it over; the state holds plain data, so it drops under the lock.
+    super::memory::locked(ctx, |data| data.remove::<TextEditState>(id));
 }
 
 /// Whether a line over `text` with the hint `hint`, in a `Ui` the widget leaves enabled (`undisabled`), can be drawn

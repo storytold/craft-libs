@@ -4,6 +4,36 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### The focus of closed documents and windows leaves memory
+
+- Repinned egui at `1934b1694837761c72bc078cf4ea737ff24d76aa`, matching `craft::egui_fork::REV`. The winit pin does not
+  change. The new pin brings these changes:
+  - storytold/egui#160: egui drops the focusable widgets that are no longer shown, so an app that shows widgets under
+    new ids for each document does not grow with every document. A closed viewport drops its focus state, so a viewport
+    that opens again under the same id starts without focus. Replayed parts keep taking arrow keys and accessibility
+    focus requests.
+  - storytold/egui#161: zbus 5.19.2 and zvariant 5.15.2 in egui's own lock file.
+
+### craft-ui-contract: a fault in the accessibility tree no longer ends the app
+
+- While a program reads the controls of an app, a pass that hands over a node no other node lists, a child without a
+  node, or a child listed twice makes the platform adapter panic, and on Windows that ends the process. The runtime now
+  repairs such an update before the adapter gets it: a node that nothing lists goes under the window, and the extra
+  children are taken out. A release build logs one report for the first faulty pass that egui keeps. The report
+  describes up to five faults and counts the rest.
+- Debug builds and builds with the `testing` feature panic on such an update, unless egui discards its
+  pass, and describe its first faults, so an app's interface tests can fail after this update where a component makes
+  one. `craft_ui::testing::access::join_tree` runs the same check on an update a test holds.
+
+### craft-ui-contract, craft-window: no black corners around dialogs and menus above the palettes on Windows
+
+- On Windows, a dialog, menu or tooltip that shows in a window of its own had black corners outside its rounded frame.
+  An opaque fill of the frame now reaches the window's corners, and Windows 11 is asked to round the window. Where the
+  system does not take that request, as on Windows 10, the window and its outline are square, and a rounded bevel stays
+  rounded. Apps change nothing.
+- New `craft_window::native::NativeWindow::round_corners` and `Corners`: `round_corners` asks Windows 11 to cut the
+  corners. Other systems do nothing. New `NativeWindow::untitled_at` finds a window without a title by its place on Windows.
+
 ### craft-design-lint: `test/short-limit` finds a short time limit that a test has to finish within
 
 - `test-lint` reports a test over a socket, a thread or a program that gives the code under test a real time limit under
@@ -295,6 +325,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   memory slot when it goes. When such a container was hidden for a while and shows again with
   `Collapse::initially_open(false)`, it starts closed.
 - The records of components that have gone and of their popups are dropped.
+- The caret, selection, undo history and scroll offset kept for a text field, or for a text with selectable characters,
+  go some time after it left the screen. They stay for the last 32 places whose fields left, and for at least the last
+  256 fields. The fields that leave in one frame count as one place. A field that is shown again after that starts
+  without a caret and at the top of its text. As before, a field that was hidden starts without undo steps.
+- A list, tree, table or grid whose lead, selection, columns, drags and renames are at their defaults leaves no memory
+  slot for them when it goes. Its scroll position stays.
 - Dropping a memoized view's returned value or a derived value whose destructor uses the interface's memory (such as
   `reset_scroll`) no longer panics.
 

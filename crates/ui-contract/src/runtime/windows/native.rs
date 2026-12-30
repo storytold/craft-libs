@@ -8,10 +8,10 @@ use super::shell::{base_shell, maximized_now, os_of, window_info};
 use super::spec::{Standing, WindowLevel};
 use super::viewport::{applied_level, owners_below};
 use super::{HandOff, Record, SEARCH_EVERY, shared};
-use crate::runtime::egui::{pass, repaint, viewports};
+use crate::runtime::egui::{pass, repaint, viewports, window_fill};
 use crate::runtime::frame::PerViewport;
 use craft_host::target::{Caps, DoubleClick, Os, WindowState};
-use craft_window::native::{NativeWindow, X11Search, X11Window};
+use craft_window::native::{Corners, NativeWindow, X11Search, X11Window};
 use craft_window::policy::Frame;
 use egui::{Context, Pos2, Rect, Vec2, ViewportId};
 use std::sync::Arc;
@@ -370,6 +370,31 @@ pub(super) fn keep_borderless(ctx: &Context, viewport: ViewportId) {
     if let Some(native) = native_of(ctx, viewport) {
         native.keep_borderless(viewports::current(ctx).fullscreen);
     }
+}
+
+/// Fills the window's corners and asks Windows to match the frame's radius.
+/// The border is square unless Windows accepts a rounded preference. Runs at the end of each window pass.
+pub(super) fn fill_corners(ctx: &Context, viewport: ViewportId) {
+    let Some(radius) = window_fill::fill_corners(ctx) else { return };
+    let corners = Corners::of_radius(radius * ctx.zoom_factor());
+    let accepted = PerViewport::<Record>::with(ctx, viewport, |record| record.rounded);
+    let taken = accepted == Some(corners)
+        || native_of(ctx, viewport).or_else(|| untitled(ctx, viewport)).is_some_and(|native| {
+            let taken = native.round_corners(corners);
+            if taken {
+                PerViewport::<Record>::with(ctx, viewport, |record| record.rounded = Some(corners));
+            }
+            taken
+        });
+    if !taken || corners == Corners::Square {
+        window_fill::square_border(ctx);
+    }
+}
+
+/// The OS window of a popup without a title ([`show_popup`](super::viewport::show_popup)), by where it starts.
+fn untitled(ctx: &Context, viewport: ViewportId) -> Option<NativeWindow> {
+    let (title, facts) = PerViewport::<Record>::with(ctx, viewport, |record| (record.title.clone(), record.facts));
+    title?.is_empty().then(|| NativeWindow::untitled_at(client_origin(ctx, &facts?)?)).flatten()
 }
 
 /// Gives the root window its OS window (`handle` finds it from eframe's window handle; it runs until the window is
