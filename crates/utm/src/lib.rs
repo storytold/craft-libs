@@ -262,6 +262,9 @@ pub fn parse_config(bytes: &[u8]) -> Result<Machine, Error> {
         .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
         .map(str::to_owned);
 
+    let apple_efi = backend == Backend::Apple
+        && boot.and_then(|d| d.get("UEFIBoot")).and_then(as_bool) == Some(true)
+        && boot.and_then(|d| d.get("EfiVariableStoragePath")).and_then(Value::as_str).is_some_and(|path| !path.is_empty());
     let mut direct_kernel_boot = boot.and_then(|d| d.get("LinuxKernelPath")).and_then(Value::as_str).is_some_and(|path| !path.trim().is_empty());
 
     let firmware = match backend {
@@ -359,7 +362,7 @@ pub fn parse_config(bytes: &[u8]) -> Result<Machine, Error> {
         memory_mib,
         guest,
         operating_system,
-        direct_kernel_boot,
+        direct_kernel_boot: direct_kernel_boot && !apple_efi,
         sound,
         tpm,
         disks,
@@ -602,6 +605,10 @@ mod tests {
             <string>Linux</string>
             <key>UEFIBoot</key>
             <true/>
+            <key>EfiVariableStoragePath</key>
+            <string>efi_vars.fd</string>
+            <key>LinuxKernelPath</key>
+            <string>vmlinuz</string>
         </dict>
         <key>CPUCount</key>
         <integer>0</integer>
@@ -644,6 +651,9 @@ mod tests {
         assert_eq!(vm.disks[0].image_name, "root.img");
         assert_eq!(vm.disks[0].format, DiskFormat::Raw);
         assert!(!vm.disks[0].read_only);
+
+        let kernel_only = apple_plist.replace("<key>EfiVariableStoragePath</key>\n            <string>efi_vars.fd</string>", "");
+        assert!(parse_config(kernel_only.as_bytes()).expect("Apple kernel boot without an EFI store").direct_kernel_boot);
 
         // A read-only disk image is still a disk; only .iso media is skipped.
         let read_only_root = apple_plist.replace(
