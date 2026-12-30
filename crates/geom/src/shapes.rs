@@ -238,9 +238,18 @@ pub fn apply_shape_arc(path: PathData, center: Point, start_deg: f64, end_deg: f
     let s0 = u0 * (n as f64);
     let s1 = (u0 + du) * (n as f64);
     let k0 = (s0.floor() as usize).min(n.saturating_sub(1));
-    let t0 = (s0 - k0 as f64).clamp(0.0, 1.0);
-    let k1 = s1.floor() as usize;
-    let t1 = (s1 - k1 as f64).clamp(0.0, 1.0);
+    let mut t0 = (s0 - k0 as f64).clamp(0.0, 1.0);
+    let mut k1 = s1.floor() as usize;
+    let mut t1 = (s1 - k1 as f64).clamp(0.0, 1.0);
+    if full {
+        // It ends exactly where it starts: on the anchor itself when a piece to it would be too short to keep.
+        if t0 <= 1e-9 {
+            t0 = 0.0;
+        } else if t0 >= 1.0 - 1e-9 {
+            t0 = 1.0;
+        }
+        (k1, t1) = (k0 + n, t0);
+    }
     let mut cubics = Vec::new();
     if k0 == k1 {
         if t1 > t0 + 1e-9 {
@@ -1897,7 +1906,7 @@ mod tests {
         let r = Rect::new(0.0, 0.0, 100.0, 60.0);
         // Opened, an outline is drawn whole: it ends on its first anchor instead of closing to it.
         for shape in [ellipse(r), rectangle(r), star(r.center(), 30.0, 12.0, 5, 0.0)] {
-            for (start, end) in [(0.0, -1e-10), (0.0, 360.0), (100.0, 460.0)] {
+            for (start, end) in [(0.0, -1e-10), (0.0, 360.0), (100.0, 460.0), (90.00000005, 450.00000005), (89.99999995, 449.99999995)] {
                 let opened = apply_shape_arc(shape.clone(), r.center(), start, end, EllipseMode::Arc);
                 let ends = &opened.subpaths[0].anchors;
                 assert!(!opened.is_closed() && ends[0].p.distance(ends[ends.len() - 1].p) < 1e-9, "{start} to {end}: {ends:?}");
