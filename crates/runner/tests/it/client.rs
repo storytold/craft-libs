@@ -3,6 +3,7 @@
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
+use craft_ipc::wire::MAX_PICTURES;
 use craft_runner::protocol::{Click, JobSupport, JobType, Missing, Origin, Prompt, PromptError, ProtocolRange, method};
 use craft_runner::testing::{MODEL, StandInRunner};
 use serde_json::json;
@@ -222,6 +223,26 @@ fn a_job_that_fails_leaves_the_connection_usable() {
     end(&runner.models()).unwrap();
     assert_eq!(stand_in.kept(), (1, 0));
 
+    // A mask of another size than the picture is refused before its pixels are asked for.
+    let wide = json!({"origin": Origin::local("x"), "output": {"job": "segment", "w": 5, "h": 2}});
+    stand_in.set_answer(method::JOB_RESULT, Some(wide));
+    let asked = count(&stand_in, "mask");
+    assert!(matches!(end(&red_click(&runner, &picture)), Err(RunnerError::Answer(_))));
+    assert_eq!(count(&stand_in, "mask"), asked);
+    stand_in.set_answer(method::JOB_RESULT, None);
+    end(&runner.models()).unwrap();
+    assert_eq!(stand_in.kept(), (1, 0));
+
+    // The stand-in gives no result of a job that goes on or failed, whatever a progress report says.
+    stand_in.set_answer(method::JOB_PROGRESS, Some(json!({"state": "done"})));
+    stand_in.hold(None);
+    assert!(matches!(end(&red_click(&runner, &picture)), Err(RunnerError::Refused { .. })));
+    stand_in.release();
+    stand_in.set_failure(Some("no memory".into()));
+    assert!(matches!(end(&red_click(&runner, &picture)), Err(RunnerError::Refused { .. })));
+    stand_in.set_failure(None);
+    stand_in.set_answer(method::JOB_PROGRESS, None);
+
     let outside = Prompt::Clicks(vec![Click::include(5.0, 0.0)]);
     assert_eq!(end(&runner.segment(&picture, outside)), Err(RunnerError::Prompt(PromptError::OutsidePicture)));
     assert!(matches!(runner.picture(4, 2, 16, vec![0; 31]), Err(RunnerError::Picture(_))));
@@ -272,13 +293,54 @@ fn an_installation_goes_on_without_its_job_and_ends_when_it_is_canceled() {
 }
 
 #[test]
-fn a_runner_that_does_not_answer_is_left_after_the_time_limit() {
+fn a_callback_that_panics_ends_the_jobs_and_not_the_app() {
+    fn broken() {
+        panic!("the callback of the app");
+    }
     let stand_in = StandInRunner::start().unwrap();
+    stand_in.hold(None);
     let mut options = options(&stand_in);
-    options.answer_timeout = Duration::ZERO;
+    options.on_change = Some(Arc::new(broken));
     let runner = Runner::new(options);
-    stand_in.pause();
-    assert_eq!(end(&runner.look()), Err(RunnerError::TimedOut));
+    let picture = picture(&runner);
+    let job = red_click(&runner, &picture);
+    assert_eq!(end(&job), Err(RunnerError::Lost));
+    assert_eq!(end(&red_click(&runner, &picture)), Err(RunnerError::Lost));
+}
+
+#[test]
+fn a_share_outside_its_range_is_not_shown() {
+    let stand_in = StandInRunner::start().unwrap();
+    let runner = Runner::new(options(&stand_in));
+    let picture = picture(&runner);
+    for share in [-0.5, 1.5] {
+        stand_in.hold(Some(share));
+        let asked = count(&stand_in, method::JOB_PROGRESS);
+        let job = red_click(&runner, &picture);
+        // The job was asked twice, so the first answer has been used.
+        assert!(stand_in.wait_for_call(method::JOB_PROGRESS, asked + 2));
+        assert_eq!(job.status(), JobStatus::Running(None), "{share}");
+        stand_in.release();
+        assert!(end(&job).is_ok());
+    }
+}
+
+#[test]
+fn a_job_with_a_picture_too_many_is_refused_and_the_others_go_on() {
+    let stand_in = StandInRunner::start().unwrap();
+    stand_in.hold(None);
+    let runner = Runner::new(options(&stand_in));
+    let pictures: Vec<_> = (0..=MAX_PICTURES).map(|_| picture(&runner)).collect();
+    let mut jobs: Vec<_> = pictures[..MAX_PICTURES].iter().map(|picture| red_click(&runner, picture)).collect();
+    let refused = end(&red_click(&runner, &pictures[MAX_PICTURES]));
+    assert!(matches!(&refused, Err(RunnerError::Refused { code, .. }) if code == "busy"), "{refused:?}");
+    assert_eq!(stand_in.kept(), (MAX_PICTURES, MAX_PICTURES));
+    drop(jobs.remove(0));
+    assert!(stand_in.wait_for_call(method::JOB_CANCEL, 1));
+    let next = red_click(&runner, &pictures[MAX_PICTURES]);
+    stand_in.release();
+    assert!(end(&next).is_ok());
+    assert!(jobs.iter().all(|job| end(job).is_ok()));
 }
 
 #[test]

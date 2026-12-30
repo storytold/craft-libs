@@ -261,7 +261,8 @@ back pictures that it made from them. It lists `pictures` in `caps`. A server wi
 5. Errors: `CFRM` with the header `{"req","error":"..."}` and `payload_len` 0. After an error about the
    header of a picture record the server closes the connection, because it has not read the payload.
 6. Control connection: `picture.close {"ticket"}` -> `{}`. Only the control connection that opened a
-   ticket can close it. The ticket also closes when that connection ends.
+   ticket can close it. The ticket also closes when that connection ends. The server then closes the
+   connections that are attached to the ticket.
 
 By default, the server allows 10 s plus 1 s for each 8 MiB to receive a picture or send a result.
 Rows are from the top.

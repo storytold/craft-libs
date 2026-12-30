@@ -43,11 +43,14 @@ pub struct RunnerOptions {
     pub start_on_demand: bool,
     /// Called after each change of a job, on the thread that does the work. An app asks for a new frame
     /// here. The app's own call of [`Job::cancel`], and a request that is refused at once, do not call it.
+    /// A panic in it ends that thread: every job, also a later one, ends with [`RunnerError::Lost`].
     pub on_change: Option<Arc<dyn Fn() + Send + Sync>>,
     /// How long to wait for one answer, 30 seconds by default and at most 60. A transfer gets one more
-    /// second for each 8 MiB.
+    /// second for each 8 MiB. A program that is started has 15 seconds to publish its instance record,
+    /// whatever this is.
     pub answer_timeout: Duration,
-    /// How often a running job is asked for its progress, 50 milliseconds by default.
+    /// How long to wait before the running jobs are asked for their progress again, 50 milliseconds by
+    /// default and at least 1. A new request ends the wait early.
     pub progress_interval: Duration,
     /// The folder with the instance records. `None` is the folder of the user.
     pub runtime: Option<RuntimeDir>,
@@ -175,8 +178,8 @@ impl Drop for HeldPicture {
 
 /// The connection of an app to the runner. Make one and keep it.
 ///
-/// Making it starts nothing and connects to nothing. Every method returns at once with a [`Job`], and
-/// a thread of its own does the work. A runner that stops ends the jobs it had with
+/// Making it starts nothing and connects to nothing. Every method returns at once. Except for
+/// [`Runner::picture`] they give a [`Job`], and a thread of its own does the work. A runner that stops ends the jobs it had with
 /// [`RunnerError::Lost`], and the next job looks for a runner again. Jobs go on when this is dropped.
 pub struct Runner {
     number: u64,

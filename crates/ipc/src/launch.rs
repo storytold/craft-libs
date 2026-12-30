@@ -77,6 +77,21 @@ pub fn launch_at(
     runtime: Option<&RuntimeDir>,
     on_phase: &mut dyn FnMut(Phase),
 ) -> Result<InstanceRecord, LinkError> {
+    launch_at_within(app, bin, args, extra_env, runtime, Duration::from_secs(crate::wire::REPLY_DEADLINE_SECS), on_phase)
+}
+
+/// Like [`launch_at`], and the program has `answer_timeout` for each of its two answers, to `auth` and
+/// to `link.hello`. It is at most [`wire::REPLY_DEADLINE_SECS`](crate::wire::REPLY_DEADLINE_SECS). The
+/// wait for the discovery record before that is up to 15 seconds and does not depend on it.
+pub fn launch_at_within(
+    app: &str,
+    bin: &Path,
+    args: &[OsString],
+    extra_env: &[(&str, &str)],
+    runtime: Option<&RuntimeDir>,
+    answer_timeout: Duration,
+    on_phase: &mut dyn FnMut(Phase),
+) -> Result<InstanceRecord, LinkError> {
     // `resolve` already checked `bin`. The caller may pass any path, and time has passed.
     trust::check_executable(bin)?;
     let mut cmd = Command::new(bin);
@@ -101,17 +116,23 @@ pub fn launch_at(
         .map_err(LinkError::io)?;
     on_phase(Phase::Spawned);
     if let Some(dir) = runtime {
-        finish_launch(app, pid, dir, on_phase)
+        finish_launch(app, pid, dir, answer_timeout, on_phase)
     } else {
         let owned = RuntimeDir::resolve()?;
-        finish_launch(app, pid, &owned, on_phase)
+        finish_launch(app, pid, &owned, answer_timeout, on_phase)
     }
 }
 
-fn finish_launch(app: &str, pid: u32, dir: &RuntimeDir, on_phase: &mut dyn FnMut(Phase)) -> Result<InstanceRecord, LinkError> {
+fn finish_launch(
+    app: &str,
+    pid: u32,
+    dir: &RuntimeDir,
+    answer_timeout: Duration,
+    on_phase: &mut dyn FnMut(Phase),
+) -> Result<InstanceRecord, LinkError> {
     let record = wait_for_record(dir, app, pid)?;
     on_phase(Phase::RecordSeen);
-    greet(&record, app)?;
+    greet(&record, app, answer_timeout)?;
     on_phase(Phase::HelloOk);
     Ok(record)
 }
@@ -131,8 +152,8 @@ fn wait_for_record(dir: &RuntimeDir, app: &str, pid: u32) -> Result<InstanceReco
     }
 }
 
-fn greet(record: &InstanceRecord, app: &str) -> Result<(), LinkError> {
-    let mut client = Client::connect(record).map_err(as_not_ready)?;
+fn greet(record: &InstanceRecord, app: &str, answer_timeout: Duration) -> Result<(), LinkError> {
+    let mut client = Client::connect_within(record, answer_timeout).map_err(as_not_ready)?;
     let identity = HelloClient {
         app: app.to_string(),
         app_version: "launch".into(),
@@ -794,7 +815,14 @@ mod tests {
         if let Ok(dir) = std::env::var("CRAFT_LAUNCH_DIR") {
             child_launch(&dir);
         }
-        parent_launch();
+        parent_launch(None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_publishes_its_record_and_does_not_answer_in_time_is_a_timeout() {
+        // No time at all, so the result does not depend on how fast the child is.
+        parent_launch(Some(Duration::ZERO));
     }
 
     #[cfg(unix)]
@@ -844,8 +872,9 @@ mod tests {
         }
     }
 
+    /// Launch the child. `answer_timeout` is for a launch that is expected to run out of time.
     #[cfg(unix)]
-    fn parent_launch() {
+    fn parent_launch(answer_timeout: Option<Duration>) {
         let _spawning = crate::SPAWN_GUARD.write().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut bytes = [0u8; 4];
         getrandom::getrandom(&mut bytes).unwrap();
@@ -862,7 +891,15 @@ mod tests {
         let script = path.join("launcher");
         std::fs::write(&script, format!("#!/bin/sh\nexec '{}' \"$@\"\n", exe.display())).unwrap();
         chmod(&script, 0o755);
-        let result = launch_at("effectcraft", &script, &args, &[("CRAFT_LAUNCH_DIR", dir_text)], Some(&runtime), &mut |phase| phases.push(phase));
+        let env = [("CRAFT_LAUNCH_DIR", dir_text)];
+        let mut on_phase = |phase: Phase| phases.push(phase);
+        if let Some(limit) = answer_timeout {
+            let result = launch_at_within("effectcraft", &script, &args, &env, Some(&runtime), limit, &mut on_phase);
+            assert!(matches!(result, Err(LinkError::Timeout)), "{result:?}");
+            assert_eq!(phases, vec![Phase::Spawned, Phase::RecordSeen]);
+            return;
+        }
+        let result = launch_at("effectcraft", &script, &args, &env, Some(&runtime), &mut on_phase);
         let record = result.unwrap_or_else(|err| panic!("launch_at failed: {err}; phases={phases:?}"));
         assert_eq!(phases, vec![Phase::Spawned, Phase::RecordSeen, Phase::HelloOk]);
         let ready = std::fs::read_to_string(path.join("ready")).unwrap();

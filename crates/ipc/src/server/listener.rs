@@ -604,7 +604,7 @@ impl<W: Write, S: std::ops::Deref<Target = AtomicBool>> Write for Stoppable<W, S
 
 /// Retries reads that time out, retaining a split record while enforcing its completion deadline.
 pub(super) struct Patient<'a, R> {
-    pub(super) inner: &'a mut R,
+    pub(super) inner: R,
     pub(super) deadline: Instant,
     pub(super) stop: &'a std::sync::atomic::AtomicBool,
 }

@@ -210,7 +210,8 @@ impl Worker {
             return Err(RunnerError::NotRunning);
         }
         let env: Vec<(&str, &str)> = program.env.iter().map(|(key, value)| (key.as_str(), value.as_str())).collect();
-        let launched = launch::launch_at(PROGRAM, &program.path, &program.args, &env, Some(&runtime), &mut |_| {});
+        let timeout = self.options.answer_timeout;
+        let launched = launch::launch_at_within(PROGRAM, &program.path, &program.args, &env, Some(&runtime), timeout, &mut |_| {});
         // Another app may have started a runner at the same moment. Then the one started here can
         // have ended, and the other one is used.
         match (self.find(&runtime)?, launched) {
@@ -403,7 +404,8 @@ impl Worker {
                 return Some(active);
             }
             JobState::Running => {
-                let share = progress.fraction.filter(|share| share.is_finite()).map(|share| share.clamp(0.0, 1.0));
+                // The share is only for a person to look at, so a wrong one does not end the job.
+                let share = progress.fraction.filter(|share| (0.0..=1.0).contains(share));
                 active.work.progress(JobStatus::Running(share));
                 return Some(active);
             }
@@ -464,5 +466,24 @@ mod tests {
             }
             assert_eq!(is_runner(&record), runner, "{caps:?}");
         }
+    }
+
+    #[test]
+    fn a_connection_whose_answer_is_late_is_left_and_the_next_request_makes_a_new_one() {
+        let stand_in = crate::testing::StandInRunner::start().unwrap();
+        let options = stand_in.options();
+        let limit = options.answer_timeout;
+        let (_commands, inbox) = mpsc::channel();
+        let mut worker = Worker::new(options, inbox);
+        assert!(matches!(worker.look(false), Ok(Availability::Ready(_))));
+        stand_in.pause();
+        worker.options.answer_timeout = std::time::Duration::ZERO;
+        assert_eq!(worker.look(false), Err(RunnerError::TimedOut));
+        assert!(stand_in.wait_for_call(method::CAPABILITIES, 2), "the request was sent");
+        assert!(worker.session.is_none(), "the late answer is not taken for the next one");
+        stand_in.resume();
+        worker.options.answer_timeout = limit;
+        assert!(matches!(worker.look(false), Ok(Availability::Ready(_))));
+        assert_eq!(worker.sessions, 2);
     }
 }

@@ -25,8 +25,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - On Windows `launch::resolve` finds `<app>.exe` in a folder of `PATH`. Before, it looked only for `<app>`, and only when
   the variable was spelled `PATH`.
 - `launch::resolve` no longer panics when an environment variable is not Unicode. `cache::private_cache_dir` no longer
-  panics either: it returns an error when `CRAFT_LINK_CACHE_DIR`, `XDG_CACHE_HOME` or `HOME` is not Unicode, and it does
-  not read the other variables.
+  panics either: it reads `CRAFT_LINK_CACHE_DIR`, `XDG_CACHE_HOME` and `HOME` in this order until one gives the folder,
+  and returns an error when one that it reads is not Unicode.
+- `launch::launch_at_within` is `launch_at` with a time limit for the answers of the started program.
+- `Client::reconnect` waits as long as `Client::connect_within` allows. `BulkClient::request_reply` returns
+  `LinkError::Invalid` for an error reply whose `error` is not a string. Before, it returned the text `frame error`.
 
 ### craft-design-lint: `test/short-limit` finds a short time limit that a test has to finish within
 

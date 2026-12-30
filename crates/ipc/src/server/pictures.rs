@@ -2,8 +2,8 @@
 //! attached to a picture's ticket.
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::sync::atomic::Ordering;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -46,6 +46,10 @@ impl PictureDesk {
 
     pub(super) fn has(&self, ticket: &str) -> bool {
         lock(&self.open).contains_key(ticket)
+    }
+
+    fn reader<'a, R: Read>(&'a self, inner: R, ticket: &'a str, deadline: Instant, stop: &'a AtomicBool) -> impl Read + use<'a, R> {
+        Patient { inner: TicketReader { inner, desk: self, ticket }, deadline, stop }
     }
 
     /// `picture.open`.
@@ -120,6 +124,23 @@ impl PictureDesk {
     }
 }
 
+/// Reads that fail once the ticket has closed.
+struct TicketReader<'a, R> {
+    inner: R,
+    desk: &'a PictureDesk,
+    ticket: &'a str,
+}
+
+impl<R: Read> Read for TicketReader<'_, R> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        let result = self.inner.read(out);
+        if !self.desk.has(self.ticket) {
+            return Err(io::ErrorKind::ConnectionAborted.into());
+        }
+        result
+    }
+}
+
 /// A picture on its way. Dropped before it is delivered, it leaves the ticket as it was, so the
 /// client can send the picture again.
 struct Incoming<'a> {
@@ -136,7 +157,8 @@ impl Incoming<'_> {
         }
         self.desk.app.receive(self.ticket, Picture::new(self.layout, pixels)?)?;
         self.delivered = true;
-        Ok(())
+        // The ticket can close while the app takes the picture in. The app then releases it.
+        if self.desk.has(self.ticket) { Ok(()) } else { Err(unknown_ticket()) }
     }
 }
 
@@ -158,7 +180,8 @@ impl Drop for Incoming<'_> {
 
 type Writer = Arc<Mutex<Box<dyn Write + Send>>>;
 
-/// Serve a connection that is attached to a picture's ticket, until it ends.
+/// Serve a connection that is attached to a picture's ticket, until it ends or the ticket closes. A
+/// connection counts toward the limit, so none stays for a picture that is gone.
 pub(super) fn picture_loop(reader: &mut BufReader<Box<dyn Read + Send>>, writer: &Writer, hub: &Hub, desk: &PictureDesk, ticket: &str) {
     loop {
         if hub.stop.load(Ordering::SeqCst) {
@@ -168,16 +191,17 @@ pub(super) fn picture_loop(reader: &mut BufReader<Box<dyn Read + Send>>, writer:
         match reader.fill_buf() {
             Ok([]) => return,
             Ok(_) => {}
-            Err(err) if idle_accept(&err) => continue,
+            Err(err) if idle_accept(&err) && desk.has(ticket) => continue,
             Err(_) => return,
         }
-        let mut patient = Patient { inner: &mut *reader, deadline: Instant::now() + hub.limits.partial_line, stop: &hub.stop };
-        let served = match wire::read_picture_record(&mut patient) {
+        let record = wire::read_picture_record(&mut desk.reader(&mut *reader, ticket, Instant::now() + hub.limits.partial_line, &hub.stop));
+        let served = match record {
             Ok(PictureRecord::Put { header, payload_len }) => put(reader, writer, hub, desk, ticket, &header, payload_len),
             Ok(PictureRecord::Get { header }) => get(writer, hub, desk, ticket, &header),
             Err(_) => return,
         };
-        if served.is_err() {
+        // A client that keeps asking never runs into the timeout above.
+        if served.is_err() || !desk.has(ticket) {
             return;
         }
     }
@@ -202,7 +226,7 @@ fn put(
         }
     };
     let deadline = Instant::now() + hub.limits.partial_line + transfer_time(payload_len);
-    let pixels = wire::read_payload(&mut Patient { inner: reader, deadline, stop: &hub.stop }, payload_len)?;
+    let pixels = wire::read_payload(&mut desk.reader(reader, ticket, deadline, &hub.stop), payload_len)?;
     let answer = match incoming.deliver(pixels) {
         Ok(()) => json!({"req": header.get("req").cloned().unwrap_or(Value::Null)}),
         Err(err) => error_header(header, &err.to_string()),
@@ -224,19 +248,25 @@ fn get(writer: &Writer, hub: &Hub, desk: &PictureDesk, ticket: &str, header: &Va
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{OnceLock, Weak};
+    use std::time::Duration;
+
     use super::*;
 
-    /// Writes down which methods were called.
+    /// Writes down which methods were called. With a desk it closes a ticket while it takes the picture.
     #[derive(Default)]
-    struct Diary(Mutex<Vec<&'static str>>);
+    struct Diary(Mutex<Vec<&'static str>>, OnceLock<Weak<PictureDesk>>);
 
     impl Pictures for Diary {
         fn open(&self, _ticket: &str, _layout: &PictureLayout) -> Result<(), LinkError> {
             Ok(())
         }
 
-        fn receive(&self, _ticket: &str, _picture: Picture) -> Result<(), LinkError> {
+        fn receive(&self, ticket: &str, _picture: Picture) -> Result<(), LinkError> {
             lock(&self.0).push("receive");
+            if let Some(desk) = self.1.get().and_then(Weak::upgrade) {
+                desk.close(1, &json!({"ticket": ticket}))?;
+            }
             Ok(())
         }
 
@@ -247,6 +277,26 @@ mod tests {
         fn close(&self, _ticket: &str) {
             lock(&self.0).push("close");
         }
+    }
+
+    #[test]
+    fn a_read_poll_ends_an_incomplete_payload_when_the_ticket_closes() {
+        struct CloseOnPoll<'a>(&'a PictureDesk, &'a str);
+
+        impl Read for CloseOnPoll<'_> {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                self.0.close(1, &json!({"ticket": self.1})).expect("the reader must not poll again after close");
+                Err(io::ErrorKind::TimedOut.into())
+            }
+        }
+
+        let desk = PictureDesk::new(Arc::new(Diary::default()));
+        let announced = json!({"w": 2, "h": 1, "stride": 8, "format": "rgba8_premul", "len": 8});
+        let ticket = desk.open(1, &announced).unwrap()["ticket"].as_str().unwrap().to_string();
+        let source = b"abcd".as_slice().chain(CloseOnPoll(&desk, &ticket));
+        let stop = AtomicBool::new(false);
+        let mut reader = desk.reader(source, &ticket, Instant::now() + Duration::from_secs(3600), &stop);
+        assert_eq!(reader.read_exact(&mut [0; 8]).unwrap_err().kind(), io::ErrorKind::ConnectionAborted);
     }
 
     #[test]
@@ -267,5 +317,18 @@ mod tests {
         desk.begin(&open, header, 8).unwrap().deliver(vec![0; 8]).unwrap();
         assert!(desk.begin(&open, header, 8).is_err(), "a ticket takes one picture");
         assert_eq!(*lock(&diary.0), ["close", "receive"]);
+    }
+
+    #[test]
+    fn a_picture_that_is_closed_while_the_app_takes_it_in_is_released_and_not_confirmed() {
+        let diary = Arc::new(Diary::default());
+        let desk = Arc::new(PictureDesk::new(Arc::clone(&diary) as Arc<dyn Pictures>));
+        assert!(diary.1.set(Arc::downgrade(&desk)).is_ok());
+        let announced = json!({"w": 2, "h": 1, "stride": 8, "format": "rgba8_premul", "len": 8});
+        let ticket = desk.open(1, &announced).unwrap()["ticket"].as_str().unwrap().to_string();
+        let incoming = desk.begin(&ticket, announced.as_object().unwrap(), 8).unwrap();
+        assert!(incoming.deliver(vec![0; 8]).is_err());
+        // The second call comes after the app has the picture.
+        assert_eq!(*lock(&diary.0), ["receive", "close", "close"]);
     }
 }

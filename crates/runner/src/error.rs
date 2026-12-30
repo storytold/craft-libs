@@ -75,8 +75,12 @@ impl std::fmt::Display for RunnerError {
 impl std::error::Error for RunnerError {}
 
 impl RunnerError {
-    /// The error for a runner that speaks only `runner` while the app speaks `app`.
+    /// The error for a runner that speaks only `runner` while the app speaks `app`. Versions in the wrong
+    /// order, or one that the app speaks too, tell nothing about which program must be updated.
     pub(crate) fn other_protocol(runner: ProtocolRange, app: ProtocolRange) -> Self {
+        if runner.min > runner.max || runner.newest_common(app).is_some() {
+            return Self::Answer(format!("it has no protocol version in common, and it speaks {} to {}", runner.min, runner.max));
+        }
         if runner.max < app.min { Self::TooOld(runner) } else { Self::TooNew(runner) }
     }
 
@@ -104,5 +108,29 @@ impl RunnerError {
             return Self::other_protocol(ProtocolRange { min: range.server_min, max: range.server_max }, ProtocolRange::SUPPORTED);
         }
         Self::Refused { code: refusal.code, message: refusal.message }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_versions_that_do_not_meet_tell_which_program_is_old() {
+        let range = |min, max| ProtocolRange { min, max };
+        let app = range(2, 3);
+        for (runner, expect) in [
+            (range(1, 1), Some(RunnerError::TooOld(range(1, 1)))),
+            (range(4, 5), Some(RunnerError::TooNew(range(4, 5)))),
+            (range(3, 4), None),
+            (range(1, 2), None),
+            (range(5, 1), None),
+        ] {
+            let found = RunnerError::other_protocol(runner, app);
+            match expect {
+                Some(expect) => assert_eq!(found, expect),
+                None => assert!(matches!(found, RunnerError::Answer(_)), "{runner:?}: {found:?}"),
+            }
+        }
     }
 }

@@ -31,11 +31,11 @@ fn draw(job: &Job<Segmented>) {
 }
 ```
 
-- Every method of `Runner` returns at once with a `Job`. A thread of the crate does the work. Look at the job when the app draws, and set `RunnerOptions::on_change` to ask for a new frame when a job changes. `Job::wait` waits, so do not call it on the thread that draws.
+- Every method of `Runner` returns at once. A method that needs the runner returns a `Job`, and a thread of the crate does the work. `Runner::picture` only checks the pixels, so it returns the handle or the error directly. Look at the job when the app draws, and set `RunnerOptions::on_change` to ask for a new frame when a job changes. `Job::wait` waits, so do not call it on the thread that draws.
 - `Runner::look` tells whether a runner is there: `NotInstalled`, `NotRunning`, `Ready` with its job types, `TooOld` or `TooNew`. It starts nothing. A job starts the installed runner unless `RunnerOptions::start_on_demand` is off.
 - `Job::cancel` ends the job for the app at once. Dropping a job cancels it too, except the installation or removal of a model.
 - A runner that stops ends its jobs with `RunnerError::Lost`. The next job looks for a runner again.
-- A picture is sent with its first job and is used again by the next ones. Drop its handle to release it. A picture can have at most 256 MiB, and at most 8 pictures can have jobs that have not ended; a job with a ninth ends with `RunnerError::Refused` and the code `busy`. A handle works only with the `Runner` that made it.
+- A picture is sent with its first job and is used again by the next ones. When an app uses more than 4 pictures, the runner can release the ones that were used longest ago and have no job; such a picture is sent again with its next job. A picture is released for good when its handle and its jobs are gone. A picture can have at most 256 MiB, and at most 8 pictures can have jobs that have not ended; a job with a ninth ends with `RunnerError::Refused` and the code `busy`. A handle works only with the `Runner` that made it.
 - `Segmented::origin` says which model or service did the work and whether anything left the computer. Show this to the person.
 - `Runner::install_model` and `Runner::remove_model` are for an action of a person. Scripts, plug-ins and AI agents must not reach them.
 
@@ -44,5 +44,3 @@ An answer from the runner must come within 30 seconds (`RunnerOptions::answer_ti
 ## Tests of an app
 
 The feature `testing` has `testing::StandInRunner`, a runner inside the test process that needs no model. `StandInRunner::options` gives the options for a `Runner` that finds it. It can hold its jobs, stop, speak another protocol version and miss its model.
-
-The Windows code paths have not been run on Windows.

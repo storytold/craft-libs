@@ -16,7 +16,7 @@ use serde_json::{Map, Value, json};
 
 use crate::InstanceRecord;
 use crate::auth::is_lower_hex;
-use crate::bulk::attach_bulk;
+use crate::bulk::{attach_bulk, error_text};
 use crate::client::{Client, Transport, is_timeout};
 use crate::error::{ErrorObject, LinkError};
 use crate::wire;
@@ -265,7 +265,9 @@ impl PictureClient {
     }
 
     /// Send the picture and wait until the server has it. When `stop` is set, the call ends with
-    /// `Err` and the server drops what arrived.
+    /// `Err`. The server drops a picture of which only a part arrived. It keeps one that arrived whole
+    /// before the call ended, so close the ticket with [`Client::picture_close`] to be sure that the
+    /// picture is released.
     pub fn send(&mut self, picture: &Picture, stop: &AtomicBool) -> Result<Result<(), String>, LinkError> {
         let layout = picture.layout();
         let req = self.request_id()?;
@@ -329,7 +331,7 @@ fn read_answer(reader: &mut impl Read, req: u64) -> Result<Result<Head, String>,
     }
     match header.get("error") {
         Some(_) if payload_len != 0 => Err(LinkError::Invalid("an error record has a payload".into())),
-        Some(message) => Ok(Err(message.as_str().unwrap_or("picture error").to_string())),
+        Some(message) => error_text(message).map(Err),
         None => Ok(Ok((header, payload_len))),
     }
 }

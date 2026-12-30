@@ -46,7 +46,7 @@ for a model that `model.install` can install. `id` and `message` are optional.
 ### Jobs
 
 `state` is `waiting`, `running`, `done`, `failed` or `canceled`. `fraction` is from 0 to 1 and is absent when the runner
-cannot tell. `error` is a text in English for a person.
+cannot tell. An app treats a number outside that range as absent. `error` is a text in English for a person.
 
 - Another program cannot guess the id of a job.
 - The runner keeps a job that has ended until `job.cancel`, or until its picture closes.

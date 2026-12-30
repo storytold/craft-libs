@@ -17,7 +17,7 @@ pub enum JobStatus {
     /// jobs come first.
     Waiting,
     /// The runner works on it. The share that is done is from 0 to 1, and `None` when the runner
-    /// cannot tell.
+    /// cannot tell or gives a number outside that range.
     Running(Option<f32>),
     /// It has ended with a result.
     Done,
@@ -171,6 +171,10 @@ impl<T> Promise<T> {
 
 impl<T> Drop for Promise<T> {
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            // The app's own callback can be what panicked. A second panic here would end the app.
+            self.slot.lock().on_change = None;
+        }
         self.slot.change(JobStatus::Failed, Some(Err(RunnerError::Lost)));
     }
 }

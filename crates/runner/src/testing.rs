@@ -40,6 +40,19 @@ struct Work {
     mask: Option<Picture>,
     /// The model that is not installed yet.
     install: Option<String>,
+    /// How the job ended, once it has. `Err` is why it failed.
+    ended: Option<Result<(), String>>,
+}
+
+impl Work {
+    fn new(ticket: Option<String>, mask: Option<Picture>, install: Option<String>) -> Self {
+        Self { ticket, mask, install, ended: None }
+    }
+
+    /// The mask of a job that has ended with one.
+    fn result(&self) -> Option<&Picture> {
+        self.mask.as_ref().filter(|_| self.ended == Some(Ok(())))
+    }
 }
 
 struct State {
@@ -155,7 +168,8 @@ impl StandInRunner {
         }
     }
 
-    /// Keep the jobs running, with this share done, until [`StandInRunner::release`].
+    /// Keep the jobs that start from now on running, with this share done, until
+    /// [`StandInRunner::release`]. A job that starts without this has ended at once.
     pub fn hold(&self, fraction: Option<f32>) {
         let mut state = self.desk.lock();
         (state.held, state.fraction) = (true, fraction);
@@ -165,7 +179,7 @@ impl StandInRunner {
     pub fn release(&self) {
         let mut state = self.desk.lock();
         state.held = false;
-        install(&mut state);
+        end_jobs(&mut state);
     }
 
     /// Answer no request until [`StandInRunner::resume`].
@@ -195,11 +209,11 @@ impl StandInRunner {
         self.desk.lock().origin = origin;
     }
 
-    /// End the jobs with this error. `None` lets them succeed.
+    /// End the jobs with this error. `None` lets them succeed. A job that has ended stays as it is.
     pub fn set_failure(&self, failure: Option<String>) {
         let mut state = self.desk.lock();
         state.failure = failure;
-        install(&mut state);
+        end_jobs(&mut state);
     }
 
     /// Give this result for `method`, whatever the protocol says. The call still has its effect. `None`
@@ -217,7 +231,8 @@ impl StandInRunner {
         self.desk.lock().refuse_pictures = refuse;
     }
 
-    /// The methods that were called so far, in order. A picture that arrived whole is `picture`.
+    /// The methods that were called so far, in order. A picture that arrived whole is `picture`, and a
+    /// request for the pixels of a mask is `mask`.
     pub fn calls(&self) -> Vec<String> {
         self.desk.lock().calls.clone()
     }
@@ -311,9 +326,10 @@ impl Pictures for RunnerSide {
     }
 
     fn result(&self, ticket: &str, id: &str) -> Result<Picture, LinkError> {
-        let state = self.0.lock();
-        let work = state.work.get(id).filter(|work| work.ticket.as_deref() == Some(ticket) && !state.held);
-        work.and_then(|work| work.mask.clone()).ok_or_else(|| LinkError::BadParams("no such result".into()))
+        let mut state = self.0.lock();
+        self.note(&mut state, "mask");
+        let work = state.work.get(id).filter(|work| work.ticket.as_deref() == Some(ticket));
+        work.and_then(Work::result).cloned().ok_or_else(|| LinkError::BadParams("no such result".into()))
     }
 
     fn close(&self, ticket: &str) {
@@ -361,7 +377,7 @@ fn answer(state: &mut State, method: &str, params: Value) -> Result<Value, Refus
             if !state.models.iter().any(|known| known.id == model) {
                 return Err(unknown("model"));
             }
-            add_work(state, Work { ticket: None, mask: None, install: Some(model) })
+            add_work(state, Work::new(None, None, Some(model)))
         }
         method::MODEL_REMOVE => {
             let ModelRef { model } = parse(params)?;
@@ -374,7 +390,7 @@ fn answer(state: &mut State, method: &str, params: Value) -> Result<Value, Refus
 fn add_work(state: &mut State, work: Work) -> Result<Value, Refusal> {
     let id = craft_ipc::random_uuid().map_err(|err| ("internal", err.to_string(), json!({})))?;
     state.work.insert(id.clone(), work);
-    install(state);
+    end_jobs(state);
     reply(JobRef::new(id))
 }
 
@@ -398,39 +414,44 @@ fn start_job(state: &mut State, request: JobRequest) -> Result<Value, Refusal> {
     let layout = picture.layout();
     request.prompt.check(layout.w(), layout.h()).map_err(|err| (code::BAD_PARAMS, err.to_string(), json!({})))?;
     let mask = mask(picture, &request.prompt).map_err(|err| (code::BAD_PARAMS, err.to_string(), json!({})))?;
-    add_work(state, Work { ticket: Some(request.picture), mask: Some(mask), install: None })
+    add_work(state, Work::new(Some(request.picture), Some(mask), None))
 }
 
-fn progress(state: &mut State, job: &JobRef) -> Result<Value, Refusal> {
-    if !state.work.contains_key(&job.id) {
-        return Err(unknown("job"));
+fn progress(state: &State, job: &JobRef) -> Result<Value, Refusal> {
+    let work = state.work.get(&job.id).ok_or_else(|| unknown("job"))?;
+    let mut progress = JobProgress::new(match &work.ended {
+        None => JobState::Running,
+        Some(Ok(())) => JobState::Done,
+        Some(Err(_)) => JobState::Failed,
+    });
+    match &work.ended {
+        None => progress.fraction = state.fraction,
+        Some(ended) => progress.error = ended.as_ref().err().cloned(),
     }
+    reply(progress)
+}
+
+/// End the jobs that go on, unless they are held. A job that has ended stays as it is.
+fn end_jobs(state: &mut State) {
     if state.held {
-        let mut progress = JobProgress::new(JobState::Running);
-        progress.fraction = state.fraction;
-        return reply(progress);
-    }
-    if let Some(failure) = &state.failure {
-        let mut progress = JobProgress::new(JobState::Failed);
-        progress.error = Some(failure.clone());
-        return reply(progress);
-    }
-    reply(JobProgress::new(JobState::Done))
-}
-
-/// Finish the installations that nothing holds. No app needs to ask for it.
-fn install(state: &mut State) {
-    if state.held || state.failure.is_some() {
         return;
     }
-    let models: Vec<String> = state.work.values_mut().filter_map(|work| work.install.take()).collect();
+    let ended = state.failure.clone().map_or(Ok(()), Err);
+    let mut models = Vec::new();
+    for work in state.work.values_mut().filter(|work| work.ended.is_none()) {
+        if ended.is_ok() {
+            models.extend(work.install.take());
+        }
+        work.ended = Some(ended.clone());
+    }
     for model in models {
         set_installed(state, &model, true);
     }
 }
 
 fn result(state: &State, job: &JobRef) -> Result<Value, Refusal> {
-    let mask = state.work.get(&job.id).and_then(|work| work.mask.as_ref()).ok_or_else(|| unknown("job"))?;
+    let work = state.work.get(&job.id).ok_or_else(|| unknown("job"))?;
+    let mask = work.result().ok_or_else(|| (code::BAD_PARAMS, "the job has no result".into(), json!({})))?;
     let (w, h) = (mask.layout().w(), mask.layout().h());
     reply(JobResult::new(state.origin.clone(), JobOutput::Segment { w, h }))
 }
@@ -453,4 +474,25 @@ fn mask(picture: &Picture, prompt: &Prompt) -> Result<Picture, LinkError> {
         pixels.extend((0..w).map(|x| if covers(pixel(x, y)) { 255 } else { 0 }));
     }
     Picture::new(PictureLayout::packed(layout.w(), layout.h(), PictureFormat::Gray8)?, pixels)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_job_that_has_ended_keeps_its_result() {
+        let stand_in = StandInRunner::start().unwrap();
+        let mut state = stand_in.desk.lock();
+        let layout = PictureLayout::packed(1, 1, PictureFormat::Rgba8Premul).unwrap();
+        state.pictures.insert("ticket".into(), Some(Picture::new(layout, vec![255; 4]).unwrap()));
+        let start = json!({"job": "segment", "picture": "ticket", "prompt": {"description": "anything"}});
+        let done = answer(&mut state, method::JOB_START, start.clone()).unwrap();
+        state.failure = Some("no memory".into());
+        let failed = answer(&mut state, method::JOB_START, start).unwrap();
+        state.failure = None;
+        end_jobs(&mut state);
+        assert!(answer(&mut state, method::JOB_RESULT, done).is_ok());
+        assert_eq!(answer(&mut state, method::JOB_RESULT, failed).unwrap_err().0, code::BAD_PARAMS);
+    }
 }

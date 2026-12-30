@@ -84,7 +84,9 @@ impl Client {
     /// Like [`Client::call`], with a time limit of the caller's and with the two failures apart. The
     /// outer `Err` is the connection: drop the client, since a reply that arrives late would be read as
     /// the answer to the next request. The inner `Err` is what the peer answered, with its `code` and
-    /// `data` as sent. An error that the peer sent as a string has an empty `code`.
+    /// `data` as sent. An error that the peer sent as a string has an empty `code`. An error object
+    /// without a `code`, or with a field of the wrong type, is `Err(Invalid)`; `message` and `data` may
+    /// be absent.
     ///
     /// `timeout` limits the wait for the reply, and is at most [`wire::REPLY_DEADLINE_SECS`].
     pub fn call_reply(&mut self, method: &str, params: Value, timeout: Duration) -> Result<Result<Value, ErrorObject>, LinkError> {
@@ -168,9 +170,10 @@ impl Client {
     }
 
     /// Connect to the stored record again. Does not scan discovery.
-    /// Sends auth again. Sends the stored hello when one succeeded.
+    /// Sends auth again. Sends the stored hello when one succeeded. Each of the two waits as long as
+    /// the timeout of [`Client::connect_within`].
     pub fn reconnect(&mut self) -> Result<(), LinkError> {
-        let reader = open_reader(&self.record, Instant::now() + Duration::from_secs(wire::REPLY_DEADLINE_SECS))?;
+        let reader = open_reader(&self.record, Instant::now() + self.reply_timeout)?;
         self.reader = reader;
         self.partial.clear();
         self.events.clear();
@@ -405,11 +408,11 @@ fn open_transport(endpoint: &Endpoint, wait: Duration) -> Result<(Transport, boo
         Endpoint::Pipe { name } => {
             #[cfg(windows)]
             {
-                Ok((Transport::Pipe(PipeTransport::new(connect_pipe(name)?)?), true))
+                Ok((Transport::Pipe(PipeTransport::new(connect_pipe(name, wait)?)?), true))
             }
             #[cfg(not(windows))]
             {
-                Ok((Transport::Local(connect_pipe(name)?), true))
+                Ok((Transport::Local(connect_pipe(name, wait)?), true))
             }
         }
         Endpoint::Tcp { port } => {
@@ -431,8 +434,7 @@ fn connect_unix(path: &str) -> Result<Stream, LinkError> {
 /// Named pipes are the Windows endpoint. Other platforms cannot open one.
 /// This returns [`LinkError::Invalid`] instead of pretending the pipe connected.
 #[cfg(not(windows))]
-fn connect_pipe(name: &str) -> Result<Stream, LinkError> {
-    let _ = name;
+fn connect_pipe(_name: &str, _wait: Duration) -> Result<Stream, LinkError> {
     Err(LinkError::Invalid("named pipes are a Windows endpoint and are not connected on this platform".into()))
 }
 
@@ -440,9 +442,13 @@ fn connect_pipe(name: &str) -> Result<Stream, LinkError> {
 type NativePipe = interprocess::os::windows::named_pipe::DuplexPipeStream<interprocess::os::windows::named_pipe::pipe_mode::Bytes>;
 
 #[cfg(windows)]
-fn connect_pipe(name: &str) -> Result<NativePipe, LinkError> {
+fn connect_pipe(name: &str, wait: Duration) -> Result<NativePipe, LinkError> {
     let path = widestring::U16CString::from_str(format!(r"\\.\pipe\{name}")).map_err(LinkError::io)?;
-    Ok(NativePipe::connect_by_path(path.as_ucstr())?)
+    match NativePipe::connect_by_path_with_wait_mode(path.as_ucstr(), interprocess::ConnectWaitMode::Timeout(wait)) {
+        Ok(pipe) => Ok(pipe),
+        Err(err) if is_timeout(&err) => Err(LinkError::Timeout),
+        Err(err) => Err(err.into()),
+    }
 }
 
 fn authenticate(reader: &mut BufReader<Transport>, token: &str, deadline: Instant) -> Result<(), LinkError> {
@@ -676,8 +682,15 @@ fn split_reply(value: &Value) -> Result<Result<Value, ErrorObject>, LinkError> {
     match value.get("error") {
         Some(Value::String(text)) => Ok(Err(object("", text, Map::new()))),
         Some(Value::Object(map)) => {
-            let text = |key: &str| map.get(key).and_then(Value::as_str).unwrap_or_default();
-            Ok(Err(object(text("code"), text("message"), map.get("data").and_then(Value::as_object).cloned().unwrap_or_default())))
+            let not_a_string = |key: &str| LinkError::Invalid(format!("error {key} is not a string"));
+            let code = map.get("code").and_then(Value::as_str).ok_or_else(|| not_a_string("code"))?;
+            let message = map.get("message").map_or(Ok(""), |text| text.as_str().ok_or_else(|| not_a_string("message")))?;
+            let data = match map.get("data") {
+                None | Some(Value::Null) => Map::new(),
+                Some(Value::Object(data)) => data.clone(),
+                Some(_) => return Err(LinkError::Invalid("error data is not an object".into())),
+            };
+            Ok(Err(object(code, message, data)))
         }
         Some(_) => Err(LinkError::Invalid("error is not a string or an object".into())),
         None => Err(LinkError::Invalid("reply has no error".into())),
@@ -945,6 +958,9 @@ mod tests {
         });
         let mut client = Client::connect(&record).unwrap();
         client.reconnect().unwrap();
+        // The peer takes no third connection, so only the client's own limit ends this one.
+        client.reply_timeout = Duration::ZERO;
+        assert!(matches!(client.reconnect(), Err(LinkError::Timeout)));
         drop(client);
         let first = rx.recv_timeout(Duration::from_secs(5)).unwrap();
         let second = rx.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -1032,6 +1048,25 @@ mod tests {
                 assert_eq!(got, "4243");
             }
             other => panic!("expected mismatch, got {other}"),
+        }
+    }
+
+    #[test]
+    fn an_error_with_a_field_of_the_wrong_type_is_not_a_refusal() {
+        let split = |error: Value| split_reply(&json!({"id": 1, "ok": false, "error": error}));
+        let refusal = split(json!({"code": "busy", "message": "later", "data": {"slots": 2}})).unwrap().unwrap_err();
+        assert_eq!((refusal.code.as_str(), refusal.message.as_str(), &refusal.data["slots"]), ("busy", "later", &json!(2)));
+        let short = split(json!({"code": "busy", "data": null})).unwrap().unwrap_err();
+        assert_eq!((short.code.as_str(), short.message.as_str(), short.data.len()), ("busy", "", 0));
+        assert_eq!(split(json!("plain")).unwrap().unwrap_err().message, "plain");
+        for error in [
+            json!({"message": "no code"}),
+            json!({"code": 7, "message": "later"}),
+            json!({"code": "busy", "message": 7}),
+            json!({"code": "busy", "data": [1]}),
+            json!(7),
+        ] {
+            assert!(matches!(split(error.clone()), Err(LinkError::Invalid(_))), "{error}");
         }
     }
 

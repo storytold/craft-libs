@@ -362,10 +362,15 @@ impl BulkClient {
             return Err(LinkError::Invalid("reply req does not match the request".into()));
         }
         if let Some(message) = reply.get("error") {
-            return Ok(Err(message.as_str().unwrap_or("frame error").to_string()));
+            return error_text(message).map(Err);
         }
         parse_reply(req, &reply, pixels).map(Ok)
     }
+}
+
+/// The text in the `error` field of a reply header. Any other value breaks the contract.
+pub(crate) fn error_text(error: &Value) -> Result<String, LinkError> {
+    error.as_str().map(str::to_string).ok_or_else(|| LinkError::Invalid("reply error is not a string".into()))
 }
 
 fn parse_reply(req: u64, reply: &Value, pixels: Vec<u8>) -> Result<Frame, LinkError> {

@@ -59,6 +59,10 @@ struct Album {
     held: Mutex<HashMap<String, Picture>>,
     closed: Mutex<Vec<String>>,
     closing: Condvar,
+    /// Refuse the pictures that arrive.
+    full: AtomicBool,
+    /// Set when a whole picture has arrived, before the client is told.
+    arrived: AtomicBool,
 }
 
 impl Pictures for Album {
@@ -67,7 +71,11 @@ impl Pictures for Album {
     }
 
     fn receive(&self, ticket: &str, picture: Picture) -> Result<(), LinkError> {
+        if self.full.load(Ordering::SeqCst) {
+            return Err(LinkError::NotReady("no memory".into()));
+        }
         self.held.lock().unwrap().insert(ticket.to_string(), picture);
+        self.arrived.store(true, Ordering::SeqCst);
         Ok(())
     }
 
@@ -166,7 +174,8 @@ fn a_picture_arrives_whole_and_its_results_come_back() {
 
     control.picture_close(&ticket, HANG).unwrap().unwrap();
     assert_eq!(*rig.album.closed.lock().unwrap(), std::slice::from_ref(&ticket));
-    assert!(bulk.result("alpha", &mask, &go()).unwrap().is_err(), "a closed picture has no results");
+    // The server closes this connection, or answers one last time before it does.
+    assert!(!matches!(bulk.result("alpha", &mask, &go()), Ok(Ok(_))), "a closed picture has no results");
     assert!(PictureClient::attach(&rig.record, &ticket, HANG).is_err());
     rig.server.shutdown().unwrap();
 }
@@ -216,6 +225,37 @@ fn a_stopped_transfer_leaves_nothing_with_the_app() {
     let mut bulk = PictureClient::attach(&rig.record, &ticket, HANG).unwrap();
     assert!(bulk.send(&picture, &AtomicBool::new(true)).is_err());
     assert!(rig.album.held.lock().unwrap().is_empty());
+    rig.server.shutdown().unwrap();
+}
+
+#[test]
+fn a_transfer_stopped_before_the_answer_is_released_with_its_ticket() {
+    let rig = boot(true);
+    let mut control = Client::connect(&rig.record).unwrap();
+    let picture = color(2, 2);
+    let ticket = control.picture_open(&picture.layout(), HANG).unwrap().unwrap();
+    let mut bulk = PictureClient::attach(&rig.record, &ticket, HANG).unwrap();
+    // The app has the whole picture when this stops the client.
+    assert!(bulk.send(&picture, &rig.album.arrived).is_err());
+    assert!(rig.album.held.lock().unwrap().contains_key(&ticket));
+    control.picture_close(&ticket, HANG).unwrap().unwrap();
+    assert!(rig.album.held.lock().unwrap().is_empty());
+    rig.server.shutdown().unwrap();
+}
+
+#[test]
+fn a_picture_that_the_app_refused_can_be_sent_again_on_the_same_connection() {
+    let rig = boot(true);
+    let mut control = Client::connect(&rig.record).unwrap();
+    let picture = color(2, 2);
+    let ticket = control.picture_open(&picture.layout(), HANG).unwrap().unwrap();
+    let mut bulk = PictureClient::attach(&rig.record, &ticket, HANG).unwrap();
+    rig.album.full.store(true, Ordering::SeqCst);
+    assert!(bulk.send(&picture, &go()).unwrap().is_err());
+    rig.album.full.store(false, Ordering::SeqCst);
+    bulk.send(&picture, &go()).unwrap().unwrap();
+    assert!(rig.album.held.lock().unwrap()[&ticket] == picture);
+    assert!(!matches!(bulk.send(&picture, &go()), Ok(Ok(()))), "a ticket takes one picture");
     rig.server.shutdown().unwrap();
 }
 
@@ -329,6 +369,46 @@ mod bytes {
             then(&mut stream);
         });
         (record, handle, Tmp(dir))
+    }
+
+    #[test]
+    fn a_connection_ends_when_the_ticket_it_is_attached_to_closes() {
+        let rig = boot(true);
+        let mut control = Client::connect(&rig.record).unwrap();
+        let ticket = control.picture_open(&color(2, 1).layout(), HANG).unwrap().unwrap();
+        let mut stream = attach(&rig.record, &ticket);
+        control.picture_close(&ticket, HANG).unwrap().unwrap();
+        assert_eq!(stream.read(&mut [0; 1]).unwrap(), 0, "the server closes the connection");
+        rig.server.shutdown().unwrap();
+    }
+
+    #[test]
+    fn closing_a_ticket_ends_a_connection_with_an_incomplete_picture() {
+        let rig = boot(true);
+        let mut control = Client::connect(&rig.record).unwrap();
+        let ticket = control.picture_open(&color(2, 1).layout(), HANG).unwrap().unwrap();
+        let mut stream = attach(&rig.record, &ticket);
+        stream.write_all(&record(HEADER, 8, b"abcd")).unwrap();
+        control.picture_close(&ticket, HANG).unwrap().unwrap();
+        // A close that races the header check can send a refusal before EOF.
+        std::io::copy(&mut stream, &mut std::io::sink()).unwrap();
+        assert!(rig.album.held.lock().unwrap().is_empty());
+        rig.server.shutdown().unwrap();
+    }
+
+    #[test]
+    fn an_error_that_is_not_a_text_or_has_a_payload_is_not_a_refusal() {
+        for (header, payload) in [(json!({"req": 1, "error": 7}), &b""[..]), (json!({"req": 1, "error": "no"}), b"x")] {
+            let name = header.to_string();
+            let (record, server, _tmp) = fake_server(move |stream| {
+                wire::read_cfrq(stream).unwrap();
+                wire::write_cfrm(stream, &header, payload).unwrap();
+            });
+            let mut bulk = PictureClient::attach(&record, &"a".repeat(32), HANG).unwrap();
+            let got = bulk.result("mask", &color(2, 1).layout(), &go());
+            assert!(matches!(got, Err(LinkError::Invalid(_))), "{name}: {got:?}");
+            server.join().unwrap();
+        }
     }
 
     #[test]
